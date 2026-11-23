@@ -6,9 +6,9 @@
 
 ## Current
 
-Executing plan /home/tony/.claude/plans/abstract-munching-magpie-of-b55cc06f-c89c-4147-bf15-d0c8c81ebce5.md (T1–T17; the todo list tracks progress). T1–T14 done. Next: T15 Simplify (outsource-slurm, proto, CLI, provider and market changes; nf-outsource), T16 docs, T17 debrief.
+Plan /home/tony/.claude/plans/abstract-munching-magpie-of-b55cc06f-c89c-4147-bf15-d0c8c81ebce5.md is done (T1–T17, 2026-11-23). Tony reviews the lift next session. Open: the two questions under Waiting on the user, and the Stack below.
 
-Releases: 5.1 98c26809, 5.2 7d4ed8ad, 5.3 8fa50dde, 5.4 64f6f4ec (feat/outsource 1fa95564). Live on mizar, alcor, altair, shogun; capella and lyra asleep, take it at next refresh.
+Releases: 5.1 98c26809, 5.2 7d4ed8ad, 5.3 8fa50dde, 5.4 64f6f4ec, 5.5 2186af4c (simplify pass, docs, skill; live-checks to trillium, fir and unhinted settled). Live on mizar, alcor, altair, shogun; capella and lyra asleep, take it at next refresh.
 
 T14 (2026-11-23) fixed: folder identity hashes the tree listing, a dirty repo's id includes its dirt (warnings field gone); `resources` fields default; one apptainer pull per image under flock, on the provider host (cluster login node) before the job, with APPTAINER_TMPDIR/CACHEDIR under the provider root; one stage per material (flock + rename); Slurm tasks write `<workdir>/log`, so breaks carry a tail; instance size counts produces only; a directed round waits up to 300 s for its provider, late bids log as late; the attach/connect bridge exits when either side closes (the "first big offer drops every link" bug: a remote plugin restart left a bridge on a dead socket until the next write).
 
