@@ -29,6 +29,37 @@ pub fn exists(msg: impl Into<String>) -> VerbError {
     VerbError::new("FileExistsError", msg)
 }
 
+pub fn io_err(e: std::io::Error) -> VerbError {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        not_found(e.to_string())
+    } else {
+        VerbError::runtime(e.to_string())
+    }
+}
+
+/// Stream a response body into the new file `local` and return its size. A failure removes
+/// the partial file.
+pub async fn stream_to_file(resp: reqwest::Response, local: &Path) -> Result<i64> {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    let written: Result<i64> = async {
+        let mut file = tokio::fs::File::create(local).await.map_err(io_err)?;
+        let (mut stream, mut size) = (resp.bytes_stream(), 0i64);
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| VerbError::runtime(e.to_string()))?;
+            file.write_all(&chunk).await.map_err(io_err)?;
+            size += chunk.len() as i64;
+        }
+        file.flush().await.map_err(io_err)?;
+        Ok(size)
+    }
+    .await;
+    if written.is_err() {
+        let _ = tokio::fs::remove_file(local).await;
+    }
+    written
+}
+
 /// One file or folder. `path` is relative to the bucket root and is what the verbs take back.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Entry {
@@ -61,16 +92,7 @@ pub trait Bucket: Send + Sync {
     /// Stream one file into `dest`. A Google-native doc is exported.
     async fn get(&self, path: &str, dest: &Path) -> Result<Got>;
     /// Up to `len` bytes of the file `path` from `offset`, into `dest`, and the file's entry.
-    async fn get_range(&self, path: &str, offset: u64, len: u64, dest: &Path) -> Result<(Got, Entry)> {
-        let e = self.stat(path).await?;
-        let mut got = self.get(path, dest).await?;
-        let data = std::fs::read(&got.path).map_err(|e| VerbError::runtime(e.to_string()))?;
-        let size = data.len() as u64;
-        let (start, end) = (offset.min(size) as usize, offset.saturating_add(len).min(size) as usize);
-        std::fs::write(&got.path, &data[start..end]).map_err(|e| VerbError::runtime(e.to_string()))?;
-        got.size = (end - start) as i64;
-        Ok((got, Entry { size: size as i64, ..e }))
-    }
+    async fn get_range(&self, path: &str, offset: u64, len: u64, dest: &Path) -> Result<(Got, Entry)>;
     /// Upload the local file `src` to `path`. Without `parents` a missing parent is not-found.
     async fn put(&self, path: &str, src: &Path, mime: Option<&str>, parents: bool) -> Result<Entry>;
     async fn rm(&self, path: &str) -> Result<()>;

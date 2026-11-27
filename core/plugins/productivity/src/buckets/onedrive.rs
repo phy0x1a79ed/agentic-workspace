@@ -7,13 +7,11 @@ use std::path::Path;
 
 use async_trait::async_trait;
 use awm_plugin_sdk::{Hub, VerbError};
-use futures_util::StreamExt;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, COOKIE, RANGE};
 use reqwest::{RequestBuilder, Response, StatusCode};
 use serde_json::{json, Value};
-use tokio::io::AsyncWriteExt;
 
-use super::{exists, is_a_dir, not_a_dir, not_found, Bucket, Entry, Got, Result};
+use super::{exists, io_err, is_a_dir, not_a_dir, not_found, stream_to_file, Bucket, Entry, Got, Result};
 use crate::config::BucketConfig;
 use crate::tab::Tab;
 
@@ -38,10 +36,6 @@ struct Urls {
     api: String,
     file: String,
     add: String,
-}
-
-fn io(e: impl std::fmt::Display) -> VerbError {
-    VerbError::runtime(e.to_string())
 }
 
 impl OneDrive {
@@ -112,7 +106,7 @@ impl OneDrive {
                 }
                 c.clone()
             };
-            let r = req().header(COOKIE, cookie).send().await.map_err(|e| io(format!("{what} {path}: {e}")))?;
+            let r = req().header(COOKIE, cookie).send().await.map_err(|e| VerbError::runtime(format!("{what} {path}: {e}")))?;
             let status = r.status();
             if status.is_success() {
                 return Ok(r);
@@ -122,13 +116,13 @@ impl OneDrive {
                 continue;
             }
             if auth {
-                return Err(io(format!("EAUTH: {what} {path}: HTTP {status} (no access, or the SharePoint session needs signing in again through `browser viewer`)")));
+                return Err(VerbError::runtime(format!("EAUTH: {what} {path}: HTTP {status} (no access, or the SharePoint session needs signing in again through `browser viewer`)")));
             }
             let text: String = r.text().await.unwrap_or_default().chars().take(300).collect();
             if status == StatusCode::NOT_FOUND {
                 return Err(not_found(format!("{what} {path}: not found")));
             }
-            return Err(io(format!("{what} {path}: HTTP {status} {text}")));
+            return Err(VerbError::runtime(format!("{what} {path}: HTTP {status} {text}")));
         }
         unreachable!("the second pass returns")
     }
@@ -140,7 +134,7 @@ impl OneDrive {
 
     async fn digest(&self, u: &Urls, path: &str) -> Result<String> {
         let r = self.send("contextinfo", path, || self.http.post(format!("{}/contextinfo", u.api)).header(ACCEPT, JSON_ACCEPT)).await?;
-        let v: Value = r.json().await.map_err(io)?;
+        let v: Value = r.json().await.map_err(|e| VerbError::runtime(e.to_string()))?;
         Ok(v["FormDigestValue"].as_str().unwrap_or_default().to_string())
     }
 
@@ -150,31 +144,20 @@ impl OneDrive {
         if e.is_dir {
             return Err(is_a_dir(format!("bucket {:?}: {path:?} is a folder", self.name)));
         }
-        let size = e.size as u64;
-        let end = offset.saturating_add(len).min(size);
+        let end = offset.saturating_add(len).min(e.size as u64);
         let local = dest.join(super::local_segment(&e.name));
-        let mut file = tokio::fs::File::create(&local).await.map_err(io)?;
         let mut got = Got { filename: e.name.clone(), mime: String::new(), size: 0, path: local.display().to_string() };
-        if end > offset {
-            let url = format!("{}/$value", self.urls(path).await?.file);
-            let whole = offset == 0 && end == size;
-            let r = self.send("get", path, || match whole {
-                true => self.http.get(&url),
-                false => self.http.get(&url).header(RANGE, format!("bytes={offset}-{}", end - 1)),
-            });
-            let r = r.await?;
-            if !whole && r.status() != StatusCode::PARTIAL_CONTENT {
-                return Err(io(format!("get {path}: SharePoint answered a range with HTTP {}", r.status())));
-            }
-            got.mime = r.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
-            let mut body = r.bytes_stream();
-            while let Some(chunk) = body.next().await {
-                let chunk = chunk.map_err(|x| io(format!("get {path}: {x}")))?;
-                file.write_all(&chunk).await.map_err(io)?;
-                got.size += chunk.len() as i64;
-            }
+        if end <= offset {
+            tokio::fs::write(&local, b"").await.map_err(io_err)?;
+            return Ok((got, e));
         }
-        file.flush().await.map_err(io)?;
+        let url = format!("{}/$value", self.urls(path).await?.file);
+        let r = self.send("get", path, || self.http.get(&url).header(RANGE, format!("bytes={offset}-{}", end - 1))).await?;
+        if r.status() != StatusCode::PARTIAL_CONTENT {
+            return Err(VerbError::runtime(format!("get {path}: SharePoint answered a range with HTTP {}", r.status())));
+        }
+        got.mime = r.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        got.size = stream_to_file(r, &local).await?;
         Ok((got, e))
     }
 
@@ -192,6 +175,13 @@ impl OneDrive {
         self.run("transfer", &[json!(self.abs(src).await?), json!(self.abs(dst).await?), json!(from.is_dir), json!(copy)]).await?;
         self.stat(dst).await
     }
+}
+
+/// The next `n` bytes of `file`.
+async fn chunk(file: &mut tokio::fs::File, n: u64) -> Result<Vec<u8>> {
+    let mut buf = vec![0u8; n as usize];
+    tokio::io::AsyncReadExt::read_exact(file, &mut buf).await.map_err(io_err)?;
+    Ok(buf)
 }
 
 fn parent(path: &str) -> &str {
@@ -223,7 +213,7 @@ impl Bucket for OneDrive {
     /// One request up to [`CHUNK_BYTES`], else an upload session of that many bytes a request.
     async fn put(&self, path: &str, src: &Path, _mime: Option<&str>, parents: bool) -> Result<Entry> {
         let mut file = tokio::fs::File::open(src).await.map_err(|x| not_found(format!("{}: {x}", src.display())))?;
-        let size = file.metadata().await.map_err(io)?.len();
+        let size = file.metadata().await.map_err(io_err)?.len();
         if parents {
             self.mkdir(parent(path)).await?;
         }
@@ -234,26 +224,22 @@ impl Bucket for OneDrive {
             "FileNotFoundError" => not_found(format!("bucket {:?}: the folder above {path:?} does not exist (pass parents to create it)", self.name)),
             _ => e,
         };
-        let mut chunk = vec![0u8; CHUNK_BYTES.min(size) as usize];
         if size <= CHUNK_BYTES {
-            tokio::io::AsyncReadExt::read_exact(&mut file, &mut chunk).await.map_err(io)?;
-            added(chunk).await.map_err(missing)?;
+            added(chunk(&mut file, size).await?).await.map_err(missing)?;
             return self.stat(path).await;
         }
         added(vec![]).await.map_err(missing)?;
-        let id = format!("{:032x}", rand::random::<u128>());
-        let id = format!("{}-{}-{}-{}-{}", &id[..8], &id[8..12], &id[12..16], &id[16..20], &id[20..]);
+        let id = uuid::Uuid::new_v4();
         let mut at = 0u64;
         while at < size {
-            let n = CHUNK_BYTES.min(size - at) as usize;
-            tokio::io::AsyncReadExt::read_exact(&mut file, &mut chunk[..n]).await.map_err(io)?;
-            let op = match (at, at + n as u64 == size) {
+            let n = CHUNK_BYTES.min(size - at);
+            let op = match (at, at + n == size) {
                 (0, _) => format!("StartUpload(uploadId=guid'{id}')"),
                 (_, false) => format!("ContinueUpload(uploadId=guid'{id}',fileOffset={at})"),
                 (_, true) => format!("FinishUpload(uploadId=guid'{id}',fileOffset={at})"),
             };
-            self.post("put", path, &format!("{}/{op}", u.file), &digest, chunk[..n].to_vec()).await?;
-            at += n as u64;
+            self.post("put", path, &format!("{}/{op}", u.file), &digest, chunk(&mut file, n).await?).await?;
+            at += n;
         }
         self.stat(path).await
     }

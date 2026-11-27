@@ -142,9 +142,9 @@ where
             return Err(format!("a piece asks for more after {written} bytes of a file of {total:?}"));
         }
         let reply = more(overlay).await?;
-        let piece = serde_json::from_str::<Value>(&reply).ok().and_then(|r| r["files"].get(0).cloned()).filter(|p| p["b64"].is_string());
-        let Some(mut piece) = piece else { return Err(format!("the piece after {written} bytes: {reply:.300}")) };
-        b64 = piece["b64"].as_str().unwrap_or_default().to_string();
+        let mut piece = serde_json::from_str::<Value>(&reply).ok().and_then(|mut r| r.pointer_mut("/files/0").map(Value::take)).unwrap_or_default();
+        let Value::String(data) = piece["b64"].take() else { return Err(format!("the piece after {written} bytes: {reply:.300}")) };
+        b64 = data;
         next = piece.get_mut("more").map(Value::take);
     }
     file.flush().await.map_err(|e| e.to_string())?;

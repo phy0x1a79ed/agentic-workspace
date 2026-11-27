@@ -139,8 +139,11 @@ async fn file_get(State(s): State<St>, h: HeaderMap, AxPath(id): AxPath<String>,
     }
     let Some(n) = st.node(&id).cloned() else { return missing(&id) };
     if q.get("alt").map(String::as_str) == Some("media") {
-        let chunks: Vec<std::result::Result<Vec<u8>, Infallible>> = n.content.chunks(64 * 1024).map(|c| Ok(c.to_vec())).collect();
-        return Body::from_stream(futures_util::stream::iter(chunks)).into_response();
+        let span = h.get("range").and_then(|r| r.to_str().ok()?.strip_prefix("bytes=")?.split_once('-').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap() + 1)));
+        let (at, end) = span.unwrap_or((0, n.content.len()));
+        let chunks: Vec<std::result::Result<Vec<u8>, Infallible>> = n.content[at..end].chunks(64 * 1024).map(|c| Ok(c.to_vec())).collect();
+        let status = if span.is_some() { Sc::PARTIAL_CONTENT } else { Sc::OK };
+        return (status, Body::from_stream(futures_util::stream::iter(chunks))).into_response();
     }
     let mut m = st.meta(&id);
     m["parents"] = json!([n.parent]);

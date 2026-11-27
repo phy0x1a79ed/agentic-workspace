@@ -13,15 +13,14 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use awm_plugin_sdk::VerbError;
-use futures_util::StreamExt;
 use reqwest::header::{CONTENT_RANGE, LOCATION, RANGE};
 use reqwest::{RequestBuilder, Response, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::Mutex;
 
-use super::{exists, is_a_dir, not_a_dir, not_found, Bucket, Entry, Got, Result};
+use super::{exists, io_err, is_a_dir, not_a_dir, not_found, stream_to_file, Bucket, Entry, Got, Result};
 use crate::config::BucketConfig;
 
 mod auth;
@@ -135,14 +134,6 @@ fn safe_name(name: &str) -> String {
     if t.is_empty() { "attachment-0".into() } else { t.into() }
 }
 
-fn io_err(e: std::io::Error) -> VerbError {
-    if e.kind() == std::io::ErrorKind::NotFound {
-        not_found(e.to_string())
-    } else {
-        VerbError::runtime(e.to_string())
-    }
-}
-
 async fn http_error(resp: Response) -> VerbError {
     let status = resp.status();
     let url = resp.url().to_string();
@@ -218,6 +209,49 @@ impl GoogleDrive {
     }
 
     /// Send with a bearer token, refreshing it once on a 401. A non-2xx (but 308) is `HttpError`.
+    /// Stream the file `path`, or `len` bytes of it from `offset`, into `dest`.
+    async fn fetch(&self, path: &str, dest: &Path, range: Option<(u64, u64)>) -> Result<(Got, Entry)> {
+        let meta = self.resolve(path).await?;
+        if meta.is_dir() {
+            return Err(is_a_dir(format!("bucket {:?}: {path:?} is a folder", self.cfg.name)));
+        }
+        let mut entry = Self::entry(&meta, path);
+        let mut name = if meta.name.is_empty() { split(path).last().unwrap_or(&"").to_string() } else { meta.name.clone() };
+        let local = |name: &str| dest.join(safe_name(name));
+        let (resp, mime) = match export_for(&meta.mime_type) {
+            Some((out, ext)) => {
+                if !name.to_lowercase().ends_with(ext) {
+                    name.push_str(ext);
+                }
+                let url = self.api(&format!("/{}/export", meta.id));
+                (self.send(|| self.http.get(&url).query(&[("mimeType", out)])).await?, out.to_string())
+            }
+            None => {
+                let url = self.api(&format!("/{}", meta.id));
+                let size = entry.size.max(0) as u64;
+                let span = range.map(|(at, len)| (at.min(size), at.saturating_add(len).min(size)));
+                if span.is_some_and(|(at, end)| at >= end) {
+                    tokio::fs::write(local(&name), b"").await.map_err(io_err)?;
+                    return Ok((Got { path: local(&name).display().to_string(), filename: name, mime: meta.mime_type.clone(), size: 0 }, entry));
+                }
+                let req = || {
+                    let r = self.http.get(&url).query(&[("alt", "media"), ("supportsAllDrives", "true")]);
+                    match span {
+                        Some((at, end)) => r.header(RANGE, format!("bytes={at}-{}", end - 1)),
+                        None => r,
+                    }
+                };
+                (self.send(req).await?, meta.mime_type.clone())
+            }
+        };
+        let size = stream_to_file(resp, &local(&name)).await?;
+        if export_for(&meta.mime_type).is_some() {
+            entry.size = size;
+        }
+        let got = Got { filename: name.clone(), mime: if mime.is_empty() { "application/octet-stream".into() } else { mime }, size, path: local(&name).display().to_string() };
+        Ok((got, entry))
+    }
+
     async fn send(&self, build: impl Fn() -> RequestBuilder) -> Result<Response> {
         let tok = self.token(None).await?;
         let mut resp = build().bearer_auth(&tok).send().await?;
@@ -456,51 +490,12 @@ impl Bucket for GoogleDrive {
     }
 
     async fn get(&self, path: &str, dest: &Path) -> Result<Got> {
-        let meta = self.resolve(path).await?;
-        if meta.is_dir() {
-            return Err(is_a_dir(format!("bucket {:?}: {path:?} is a folder", self.cfg.name)));
-        }
-        let mut name = if meta.name.is_empty() { split(path).last().unwrap_or(&"").to_string() } else { meta.name.clone() };
-        let (url, query, mime): (String, Vec<(&str, &str)>, String) = match export_for(&meta.mime_type) {
-            Some((out, ext)) => {
-                if !name.to_lowercase().ends_with(ext) {
-                    name.push_str(ext);
-                }
-                (self.api(&format!("/{}/export", meta.id)), vec![("mimeType", out)], out.to_string())
-            }
-            None => (
-                self.api(&format!("/{}", meta.id)),
-                vec![("alt", "media"), ("supportsAllDrives", "true")],
-                meta.mime_type.clone(),
-            ),
-        };
-        let resp = self.send(|| self.http.get(&url).query(&query)).await?;
-        let local = dest.join(safe_name(&name));
-        let written: Result<i64> = async {
-            let mut file = tokio::fs::File::create(&local).await.map_err(io_err)?;
-            let (mut stream, mut size) = (resp.bytes_stream(), 0i64);
-            while let Some(chunk) = stream.next().await {
-                let chunk = chunk?;
-                file.write_all(&chunk).await.map_err(io_err)?;
-                size += chunk.len() as i64;
-            }
-            file.flush().await.map_err(io_err)?;
-            Ok(size)
-        }
-        .await;
-        let size = match written {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = tokio::fs::remove_file(&local).await;
-                return Err(e);
-            }
-        };
-        Ok(Got {
-            filename: name,
-            mime: if mime.is_empty() { "application/octet-stream".into() } else { mime },
-            size,
-            path: local.display().to_string(),
-        })
+        Ok(self.fetch(path, dest, None).await?.0)
+    }
+
+    /// An exported doc comes whole, since Drive cannot range an export.
+    async fn get_range(&self, path: &str, offset: u64, len: u64, dest: &Path) -> Result<(Got, Entry)> {
+        self.fetch(path, dest, Some((offset, len))).await
     }
 
     async fn put(&self, path: &str, src: &Path, mime: Option<&str>, parents: bool) -> Result<Entry> {
