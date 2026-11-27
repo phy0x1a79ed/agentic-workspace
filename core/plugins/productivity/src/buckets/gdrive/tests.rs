@@ -319,6 +319,7 @@ fn cfg(root: &str) -> BucketConfig {
         client_id: "c-test".into(),
         client_secret: "s-test".into(),
         refresh_token: "r-test".into(),
+        cooperative: false,
     }
 }
 
@@ -377,6 +378,10 @@ async fn get_streams_a_large_file_and_sanitises_the_name() {
     assert_eq!(got.path, dir.path().join("big_file_.bin").display().to_string());
     assert_eq!(got.size, data.len() as i64);
     assert_eq!(std::fs::read(&got.path).unwrap(), data);
+    let tail = tempfile::tempdir().unwrap();
+    let (piece, e) = s.bucket("").get_range("big file?.bin", 3 * 1024 * 1024, 1 << 20, tail.path()).await.unwrap();
+    assert_eq!((piece.size, e.size), (17, data.len() as i64));
+    assert_eq!(std::fs::read(&piece.path).unwrap(), &data[3 * 1024 * 1024..]);
 }
 
 #[tokio::test]

@@ -1,24 +1,12 @@
 // Installs window.__awmDrive in a signed-in *.sharepoint.com tab: OneDrive and SharePoint
-// through the SharePoint REST API, same-origin, so the session's cookies ride along. Paths are
+// through the SharePoint REST API, same-origin, so the session's cookies ride along. File bytes
+// never pass through here: `urls` names where productivity fetches them itself. Paths are
 // server-relative (/personal/<x>/Documents/..., /teams/<x>/Shared Documents/...). A write
 // carries the X-RequestDigest from _api/contextinfo. A failure's message starts with ENOENT,
 // EISDIR, ENOTDIR, EINVAL or EAUTH when it is one of those.
 window.__awmDrive = window.__awmDrive || {};
-if (window.__awmDrive._v !== 1) {
-  const O = {_v: 1};
-  O.b64 = function (buf) {
-    const bytes = new Uint8Array(buf);
-    let bin = '';
-    for (let i = 0; i < bytes.length; i += 0x8000)
-      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    return btoa(bin);
-  };
-  O.unb64 = function (b64) {
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return bytes;
-  };
+if (window.__awmDrive._v !== 2) {
+  const O = {_v: 2};
   O.err = (code, msg) => new Error(code + ': ' + msg);
   O.isCode = (e, code) => String(e && e.message).startsWith(code + ':');
   O.segs = path => String(path || '').split('/').filter(Boolean);
@@ -118,17 +106,11 @@ if (window.__awmDrive._v !== 1) {
     if (d) return O.entry(d, true);
     throw O.err('ENOENT', path + ': not found');
   };
-  O.get = async function (path, maxBytes) {
-    const f = await O.file(path);
-    if (!f) {
-      if (await O.folder(path)) throw O.err('EISDIR', path + ' is a folder');
-      throw O.err('ENOENT', path + ': not found');
-    }
-    if (Number(f.Length || 0) > maxBytes)
-      throw O.err('EINVAL', path + ' is ' + f.Length + ' bytes; the browser path carries ' + maxBytes + ' at most. Open ' + O.webUrl(path, false) + ' instead');
-    const r = await O.fetch(O.fileUrl(path) + '/$value', {});
-    if (!r.ok) throw await O.fail(r, 'get', path);
-    return {filename: f.Name || O.segs(path).pop() || 'file', mime: r.headers.get('Content-Type') || '', b64: O.b64(await r.arrayBuffer())};
+  // The REST URLs productivity fetches file bytes from itself, with this tab's cookies.
+  O.urls = function (path) {
+    const name = O.segs(path).pop() || '';
+    return {api: O.api(path), file: O.fileUrl(path),
+      add: O.folderUrl(O.parent(path)) + "/Files/AddUsingPath(decodedurl='" + O.lit(name) + "',overwrite=true)"};
   };
   O.mkdir = async function (path) {
     const segs = O.segs(path);
@@ -149,18 +131,6 @@ if (window.__awmDrive._v !== 1) {
       if (!d) throw await O.fail(r, 'mkdir', cur);
     }
     return O.entry(d, true);
-  };
-  O.put = async function (path, b64, parents) {
-    const name = O.segs(path).pop();
-    const parent = O.parent(path);
-    if (parents) await O.mkdir(parent);
-    const digest = await O.digest(path);
-    const r = await O.post(O.folderUrl(parent) + "/Files/add(url='" + O.lit(name) + "',overwrite=true)", digest, O.unb64(b64));
-    if (r.ok) return O.entry(await r.json(), false);
-    const e = await O.fail(r, 'put', path);
-    if (O.isCode(e, 'ENOENT') && !(await O.folder(parent)))
-      throw O.err('ENOENT', 'parent folder ' + parent + ' does not exist (pass parents to create it)');
-    throw e;
   };
   // To the recycle bin, never a hard delete.
   O.rm = async function (path) {

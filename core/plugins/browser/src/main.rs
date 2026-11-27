@@ -253,6 +253,10 @@ fn service(svc: Service, book: Book, settings: Arc<Settings>, chrome: Arc<Chrome
     service_verbs(svc, book, settings, chrome)
 }
 
+fn service_url(s: &Settings, site: &str) -> Result<String, BookError> {
+    s.service_sites.iter().find(|(k, _)| k == site).map(|(_, u)| u.clone()).ok_or_else(|| BookError::Usage(format!("no service site named {site:?}")))
+}
+
 /// The productivity service's verbs: its own tab per site in the service window.
 fn service_verbs(svc: Service, book: Book, settings: Arc<Settings>, chrome: Arc<Chrome>) -> Service {
     let site = || p("site", "string", true, "A site the browser config names, such as slack, teams or discord.");
@@ -262,10 +266,21 @@ fn service_verbs(svc: Service, book: Book, settings: Arc<Settings>, chrome: Arc<
         |b, call, _who| {
             productivity_only(&call)?;
             let (site, method) = (usage(req(&call, "site"))?, usage(req(&call, "method"))?);
-            let url = s.service_sites.iter().find(|(k, _)| *k == site).map(|(_, u)| u.clone()).ok_or_else(|| BookError::Usage(format!("no service site named {site:?}")))?;
+            let url = service_url(&s, &site)?;
             c.ensure().await?;
             b.service_send(&site, &url, &method, call.args.get("params").cloned().unwrap_or(Value::Null)).await
         });
+    let (s, c) = (settings.clone(), chrome.clone());
+    let svc = verb!(svc, book, [s, c], "service_cookies", "The cookies of the site's service tab for the site's own URL, for productivity to fetch from it directly. Only the productivity service may call it.",
+        json!([site()]),
+        |b, call, _who| {
+            productivity_only(&call)?;
+            let site = usage(req(&call, "site"))?;
+            let url = service_url(&s, &site)?;
+            c.ensure().await?;
+            b.service_cookies(&site, &url).await
+        })
+        .hidden();
     let svc = verb!(svc, book, "sessions_live", "A node's reflection names its live sessions: the browser closes that node's seats whose session is not named. Only a node's own service, never a session, may call it.",
         json!([p("live", "array", true, "The session ids live on the calling node.")]),
         |b, call, _who| {
@@ -518,7 +533,7 @@ mod tests {
     async fn a_session_reaches_no_service_verb() {
         let book = Arc::new(SeatBook::new(Arc::new(seats::tests::FakeChrome::new("shared")), None, None));
         let svc = built(book).into_test().await.unwrap();
-        for (verb, args) in [("service_cdp", json!({"site": "teams", "method": "Runtime.evaluate"})), ("service_close", json!({"site": "teams"}))] {
+        for (verb, args) in [("service_cdp", json!({"site": "teams", "method": "Runtime.evaluate"})), ("service_close", json!({"site": "teams"})), ("service_cookies", json!({"site": "teams"}))] {
             let out = call(&svc, verb, args, Some("trusted")).await;
             assert!(out["error"].as_str().unwrap().contains("only the productivity service"), "{verb}: {out}");
         }

@@ -15,11 +15,13 @@
 //! the bytes inline: the tool may run on another node, or in a unit that cannot read the path.
 
 use std::collections::HashSet;
+use std::future::Future;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use tokio::io::AsyncWriteExt;
 
 /// What one call carries inline, raw bytes before base64.
 pub const MAX_INLINE_BYTES: u64 = 24 << 20;
@@ -75,11 +77,21 @@ fn inline(path: &str) -> Result<Value, String> {
 }
 
 /// Rewrite `result` when it holds `files` with inline content. Any other reply comes back as it was.
-pub fn localize(result: &str, node: &str) -> String {
-    localize_in(result, node, &std::env::temp_dir())
+/// A file entry that carries `more` is the first piece of a bigger file: `more(overlay)` makes
+/// the call again with `overlay` over its arguments, and each piece it returns is appended.
+pub async fn localize<F, Fut>(result: &str, node: &str, more: F) -> String
+where
+    F: FnMut(Value) -> Fut,
+    Fut: Future<Output = Result<String, String>>,
+{
+    localize_in(result, node, &std::env::temp_dir(), more).await
 }
 
-fn localize_in(result: &str, node: &str, tmp: &Path) -> String {
+async fn localize_in<F, Fut>(result: &str, node: &str, tmp: &Path, mut more: F) -> String
+where
+    F: FnMut(Value) -> Fut,
+    Fut: Future<Output = Result<String, String>>,
+{
     let Ok(Value::Object(mut reply)) = serde_json::from_str::<Value>(result) else { return result.to_string() };
     let Some(Value::Array(files)) = reply.get_mut("files") else { return result.to_string() };
     if !files.iter().any(|f| f.get("b64").is_some_and(Value::is_string)) {
@@ -94,15 +106,9 @@ fn localize_in(result: &str, node: &str, tmp: &Path) -> String {
         let Some(entry) = file.as_object_mut() else { continue };
         let Some(Value::String(b64)) = entry.remove("b64") else { continue };
         let name = unique(&safe_name(entry.get("filename").and_then(Value::as_str).unwrap_or(""), idx), &mut used);
-        let written = base64::engine::general_purpose::STANDARD
-            .decode(b64.trim())
-            .map_err(|e| format!("bad base64: {e}"))
-            .and_then(|bytes| {
-                let path = dir.join(&name);
-                std::fs::write(&path, &bytes).map(|_| (path, bytes.len())).map_err(|e| e.to_string())
-            });
-        match written {
-            Ok((path, size)) => {
+        let path = dir.join(&name);
+        match write_pieces(&path, b64, entry, &mut more).await {
+            Ok(size) => {
                 entry.insert("path".into(), json!(path.to_string_lossy()));
                 entry.insert("size".into(), json!(size));
             }
@@ -114,6 +120,46 @@ fn localize_in(result: &str, node: &str, tmp: &Path) -> String {
     reply.insert("dir".into(), json!(dir.to_string_lossy()));
     reply.insert("node".into(), json!(node));
     Value::Object(reply).to_string()
+}
+
+/// Write the piece `b64` to `path`, then each next piece while one carries `more`. The entry's
+/// `total` bounds the loop, so a tool cannot keep it going.
+async fn write_pieces<F, Fut>(path: &Path, mut b64: String, entry: &mut Map<String, Value>, more: &mut F) -> Result<u64, String>
+where
+    F: FnMut(Value) -> Fut,
+    Fut: Future<Output = Result<String, String>>,
+{
+    let mut file = tokio::fs::File::create(path).await.map_err(|e| e.to_string())?;
+    let total = entry.remove("total").and_then(|t| t.as_u64());
+    let mut next = entry.remove("more");
+    let mut written = 0u64;
+    loop {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim()).map_err(|e| format!("bad base64: {e}"))?;
+        file.write_all(&bytes).await.map_err(|e| e.to_string())?;
+        written += bytes.len() as u64;
+        let Some(overlay) = next.take().filter(Value::is_object) else { break };
+        if bytes.is_empty() || total.is_none_or(|t| written >= t) {
+            return Err(format!("a piece asks for more after {written} bytes of a file of {total:?}"));
+        }
+        let reply = more(overlay).await?;
+        let piece = serde_json::from_str::<Value>(&reply).ok().and_then(|r| r["files"].get(0).cloned()).filter(|p| p["b64"].is_string());
+        let Some(mut piece) = piece else { return Err(format!("the piece after {written} bytes: {reply:.300}")) };
+        b64 = piece["b64"].as_str().unwrap_or_default().to_string();
+        next = piece.get_mut("more").map(Value::take);
+    }
+    file.flush().await.map_err(|e| e.to_string())?;
+    Ok(written)
+}
+
+/// The arguments of a call with `overlay` set over them: a `{verb, args}` envelope's `args`, or
+/// the flat arguments themselves.
+pub fn with_more(args: &Value, overlay: &Value) -> Value {
+    let mut args = args.clone();
+    let inner = if args.get("verb").is_some() { args.get_mut("args") } else { Some(&mut args) };
+    if let (Some(Value::Object(inner)), Value::Object(overlay)) = (inner, overlay) {
+        inner.extend(overlay.clone());
+    }
+    args
 }
 
 fn make_dir(tmp: &Path) -> std::io::Result<PathBuf> {
@@ -152,11 +198,15 @@ mod tests {
         base64::engine::general_purpose::STANDARD.encode(bytes)
     }
 
-    #[test]
-    fn inline_files_become_files_on_this_node() {
+    async fn none(_: Value) -> Result<String, String> {
+        Err("no more".into())
+    }
+
+    #[tokio::test]
+    async fn inline_files_become_files_on_this_node() {
         let tmp = tempfile::tempdir().unwrap();
         let reply = json!({"node": "alcor", "count": 1, "files": [{"filename": "a b.csv", "mime": "text/csv", "b64": b64(b"x,y\n1,2\n")}]}).to_string();
-        let out: Value = serde_json::from_str(&localize_in(&reply, "altair", tmp.path())).unwrap();
+        let out: Value = serde_json::from_str(&localize_in(&reply, "altair", tmp.path(), none).await).unwrap();
         assert_eq!(out["node"], "altair");
         let file = &out["files"][0];
         assert!(file.get("b64").is_none());
@@ -217,10 +267,10 @@ mod tests {
         assert!(inline_file_arg("social", &mut folder).unwrap_err().contains("not a file"));
     }
 
-    #[test]
-    fn a_reply_is_localized_safely_and_one_without_inline_files_is_untouched() {
+    #[tokio::test]
+    async fn a_reply_is_localized_safely_and_one_without_inline_files_is_untouched() {
         for text in ["not json", r#"{"files": [{"path": "/x"}]}"#, r#"{"count": 0}"#, r#"["b64"]"#] {
-            assert_eq!(localize_in(text, "altair", Path::new("/nonexistent")), text);
+            assert_eq!(localize_in(text, "altair", Path::new("/nonexistent"), none).await, text);
         }
         let tmp = tempfile::tempdir().unwrap();
         let reply = json!({"files": [
@@ -230,11 +280,42 @@ mod tests {
             {"filename": "", "b64": b64(b"4")},
             {"filename": "a", "b64": "!!"},
         ]}).to_string();
-        let out: Value = serde_json::from_str(&localize_in(&reply, "n", tmp.path())).unwrap();
+        let out: Value = serde_json::from_str(&localize_in(&reply, "n", tmp.path(), none).await).unwrap();
         let files = out["files"].as_array().unwrap();
         let dir = out["dir"].as_str().unwrap();
         let names: Vec<&str> = files[..4].iter().map(|f| f["path"].as_str().unwrap().strip_prefix(&format!("{dir}/")).unwrap()).collect();
         assert_eq!(names, ["passwd", "d.txt", "d-1.txt", "file-3"], "a name cannot leave the dir and a clash keeps both");
         assert!(files[4]["error"].as_str().unwrap().contains("base64") && files[4].get("path").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_pieced_file_is_fetched_whole_and_a_tool_cannot_loop_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = b"abcdefg";
+        let piece = |at: usize| {
+            let end = (at + 3).min(data.len());
+            let mut f = json!({"filename": "big.bin", "b64": b64(&data[at..end]), "total": data.len()});
+            if end < data.len() {
+                f["more"] = json!({"offset": end});
+            }
+            json!({"files": [f]}).to_string()
+        };
+        let asked = std::sync::Mutex::new(vec![]);
+        let more = |o: Value| {
+            asked.lock().unwrap().push(with_more(&json!({"verb": "bucket_get", "args": {"path": "p", "offset": 0}}), &o));
+            let r = piece(o["offset"].as_u64().unwrap() as usize);
+            async move { Ok(r) }
+        };
+        let out: Value = serde_json::from_str(&localize_in(&piece(0), "altair", tmp.path(), more).await).unwrap();
+        let file = &out["files"][0];
+        assert_eq!(std::fs::read(file["path"].as_str().unwrap()).unwrap(), data);
+        assert_eq!(file["size"], 7);
+        assert!(file.get("more").is_none() && file.get("total").is_none());
+        assert_eq!(asked.lock().unwrap()[0], json!({"verb": "bucket_get", "args": {"path": "p", "offset": 3}}));
+
+        let forever = json!({"files": [{"filename": "f", "b64": b64(b"x"), "total": 2, "more": {"offset": 1}}]}).to_string();
+        let again = |_| { let r = forever.clone(); async move { Ok(r) } };
+        let out: Value = serde_json::from_str(&localize_in(&forever, "altair", tmp.path(), again).await).unwrap();
+        assert!(out["files"][0]["error"].as_str().unwrap().contains("asks for more"), "{out}");
     }
 }

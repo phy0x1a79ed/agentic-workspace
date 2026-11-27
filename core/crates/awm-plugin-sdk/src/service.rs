@@ -640,11 +640,18 @@ fn ws_base(hub_url: &str) -> String {
     hub_url.replacen("https://", "wss://", 1).replacen("http://", "ws://", 1)
 }
 
+async fn connect_control(url: &str) -> Result<(tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, tokio_tungstenite::tungstenite::handshake::client::Response), tokio_tungstenite::tungstenite::Error> {
+    let mut cfg = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
+    cfg.max_message_size = Some(awm_proto::CONTROL_WS_BYTES);
+    cfg.max_frame_size = Some(awm_proto::CONTROL_WS_BYTES);
+    tokio_tungstenite::connect_async_with_config(url, Some(cfg), false).await
+}
+
 async fn serve(shared: &Arc<Shared>, sid: &str, manifest: &Value, conn: u64, last_up: &mut Instant, on_ready: &mut Option<BoxFut<()>>) -> Result<(), Stop> {
     use tokio_tungstenite::tungstenite::Error;
     let env = shared.ctx.env();
     let url = format!("{}/hub/service/control/{sid}", ws_base(&env.hub_url));
-    let ws = match tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(url.as_str())).await {
+    let ws = match tokio::time::timeout(Duration::from_secs(10), connect_control(&url)).await {
         Err(_) => return Err(Stop::Retry("control WS open timed out".into())),
         Ok(Ok((ws, _))) => ws,
         Ok(Err(Error::Http(resp))) if matches!(resp.status().as_u16(), 403 | 409) => {
