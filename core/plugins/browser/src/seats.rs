@@ -547,6 +547,13 @@ impl SeatBook {
         Ok(self.shared.send(method, params, Some(&flat)).await?)
     }
 
+    /// The cookies the site's service tab sends to its own URL, so productivity can fetch from
+    /// that origin directly. The one place cookies leave Chrome.
+    pub async fn service_cookies(&self, site: &str, url: &str) -> Result<Value, BookError> {
+        let (_, flat) = self.service_tab(site, url).await?;
+        Ok(self.shared.send("Network.getCookies", json!({"urls": [url]}), Some(&flat)).await?)
+    }
+
     /// Close the site's service tab, if open.
     pub async fn service_close(&self, site: &str) -> Result<bool, BookError> {
         let mut st = self.state.lock().await;

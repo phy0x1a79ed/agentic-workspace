@@ -1184,6 +1184,7 @@ dependencies = [
  "toml",
  "tracing",
  "urlencoding",
+ "uuid",
  "webpki-roots 0.26.11",
 ]
 

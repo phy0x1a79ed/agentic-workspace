@@ -272,6 +272,23 @@
       "tool": "browser_service_cdp"
     },
     {
+      "name": "service_cookies",
+      "description": "The cookies of the site's service tab for the site's own URL, for productivity to fetch from it directly. Only the productivity service may call it.",
+      "params": [
+        {
+          "name": "site",
+          "type": "string",
+          "required": true,
+          "description": "A site the browser config names, such as slack, teams or discord."
+        }
+      ],
+      "tool": "browser_service_cookies",
+      "surfaces": [
+        "cli",
+        "http"
+      ]
+    },
+    {
       "name": "sessions_live",
       "description": "A node's reflection names its live sessions: the browser closes that node's seats whose session is not named. Only a node's own service, never a session, may call it.",
       "params": [

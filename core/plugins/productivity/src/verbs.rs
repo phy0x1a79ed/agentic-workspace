@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use awm_chat::slack::api::Client;
-use awm_chat::{chan, msg, value, MAX_INLINE_BYTES};
+use awm_chat::{chan, msg, permission, value, MAX_INLINE_BYTES};
 use awm_plugin_sdk::{Call, VerbError};
 use base64::Engine;
 use serde_json::{json, Value};
@@ -255,8 +255,37 @@ impl Productivity {
         Ok(DraftFile { filename: got.filename, mime: got.mime, data })
     }
 
-    pub async fn buckets_verb(&self) -> R {
-        let probes = self.buckets.iter().map(|(cfg, b)| async move {
+    /// Refuse a seat's or cooperative session's call unless it reads or adds to a cooperative
+    /// bucket: no `src` or `path` file read on alcor, no overwrite (channels.md R125 item 10).
+    pub async fn cooperative_refusal(&self, verb: &str, args: &Value) -> Result<(), VerbError> {
+        let refuse = |why: String| Err(permission(format!("a cooperative session {why}")));
+        if !awm_trust::COOPERATIVE_BUCKET_VERBS.contains(&verb) {
+            return refuse(format!("may not call productivity.{verb}"));
+        }
+        if verb == "buckets" {
+            return Ok(());
+        }
+        let name = s(args, "bucket");
+        if !self.buckets.iter().any(|(c, _)| c.name == name && c.cooperative) {
+            return refuse(format!("may not use bucket {name:?}"));
+        }
+        match verb {
+            "bucket_cp" if truthy(args.get("overwrite")) => refuse("never overwrites".into()),
+            "bucket_put" if !s(args, "src").is_empty() || args.get("files").and_then(Value::as_array).into_iter().flatten().any(|f| f.get("path").is_some()) => {
+                refuse("uploads a `file` from its own node, never a path on alcor".into())
+            }
+            "bucket_put" => match self.bucket(&name)?.stat(&s(args, "path")).await {
+                Ok(_) => refuse(format!("never overwrites, and {:?} exists", s(args, "path"))),
+                Err(e) if e.error_class == "FileNotFoundError" => Ok(()),
+                Err(e) => Err(e),
+            },
+            _ => Ok(()),
+        }
+    }
+
+    /// Every bucket, or only the cooperative ones.
+    pub async fn buckets_verb(&self, cooperative: bool) -> R {
+        let probes = self.buckets.iter().filter(|(cfg, _)| cfg.cooperative || !cooperative).map(|(cfg, b)| async move {
             let reason = match b {
                 None => "failed to build (see the productivity service log)".to_string(),
                 Some(b) => probed(b.probe()).await,
@@ -289,36 +318,39 @@ impl Productivity {
         Ok(json!({"entry": self.bucket(&s(&call.args, "bucket"))?.mkdir(&s(&call.args, "path")).await?}))
     }
 
-    /// A file that fits one reply comes back inline, and the caller's gateway writes it on the
-    /// caller's node. A bigger file or a folder stays in a temp dir here, on alcor.
+    /// A file comes back inline, a piece of up to [`MAX_INLINE_BYTES`] at a time from `offset`.
+    /// A piece short of the end carries `more`, the arguments for the next piece, and the
+    /// caller's gateway fetches them all into one file on the caller's node. `modified` fails a
+    /// piece of a file that changed since the first. A folder stays in a temp dir here, on alcor.
     pub async fn bucket_get(&self, call: Call) -> R {
         let b = self.bucket(&s(&call.args, "bucket"))?;
-        let dir = tempfile::Builder::new().prefix("awm-productivity-").tempdir().map_err(|e| VerbError::runtime(e.to_string()))?.keep();
         let path = s(&call.args, "path");
-        let got = match b.get(&path, &dir).await {
-            Ok(got) if got.size >= 0 && (got.size as usize) <= MAX_INLINE_BYTES => {
-                let data = std::fs::read(&got.path).map_err(|e| VerbError::runtime(e.to_string()));
-                let _ = std::fs::remove_dir_all(&dir);
-                let file = awm_chat::Downloaded { filename: got.filename, mime: got.mime, data: data? };
-                return awm_chat::inline_files(&[file], &self.here);
-            }
-            Ok(got) => serde_json::to_value(&got).unwrap(),
+        let offset = int(call.args.get("offset"), 0).max(0) as u64;
+        let tmp = tempfile::Builder::new().prefix("awm-productivity-").tempdir().map_err(|e| VerbError::runtime(e.to_string()))?;
+        let (got, entry) = match b.get_range(&path, offset, MAX_INLINE_BYTES as u64, tmp.path()).await {
+            Ok(got) => got,
             Err(e) if e.error_class == "IsADirectoryError" => {
+                let dir = tmp.keep();
                 let tree = buckets::get_tree(b.as_ref(), &path, &dir, int(call.args.get("limit"), 10000).max(1) as usize).await;
-                match tree {
-                    Ok(t) => t,
-                    Err(e) => {
-                        let _ = std::fs::remove_dir_all(&dir);
-                        return Err(e);
-                    }
+                if tree.is_err() {
+                    let _ = std::fs::remove_dir_all(&dir);
                 }
+                return Ok(json!({"files": [tree?], "count": 1, "dir": dir.display().to_string(), "node": self.here}));
             }
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&dir);
-                return Err(e);
-            }
+            Err(e) => return Err(e),
         };
-        Ok(json!({"files": [got], "count": 1, "dir": dir.display().to_string(), "node": self.here}))
+        let modified = s(&call.args, "modified");
+        if !modified.is_empty() && modified != entry.modified {
+            return Err(VerbError::runtime(format!("bucket_get: {path:?} changed while it was being fetched (modified {modified} then {}); fetch it again", entry.modified)));
+        }
+        let data = std::fs::read(&got.path).map_err(|e| VerbError::runtime(e.to_string()))?;
+        let next = offset + data.len() as u64;
+        let mut out = awm_chat::inline_files(&[awm_chat::Downloaded { filename: got.filename, mime: got.mime, data }], &self.here)?;
+        if next < entry.size as u64 {
+            out["files"][0]["total"] = json!(entry.size);
+            out["files"][0]["more"] = json!({"offset": next, "modified": entry.modified});
+        }
+        Ok(out)
     }
 
     /// `files` (a file the caller's gateway inlined from `file`), else `src`, a path on alcor.

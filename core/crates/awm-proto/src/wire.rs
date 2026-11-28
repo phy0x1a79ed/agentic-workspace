@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::usage::Surface;
 
+/// The largest control-socket message either way, in one frame: a call or a reply that carries
+/// a full 24 MiB inline file as base64. Both ends set it, since a sender never splits a frame.
+pub const CONTROL_WS_BYTES: usize = 64 << 20;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Lane {
