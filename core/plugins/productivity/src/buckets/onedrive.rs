@@ -7,7 +7,7 @@ use std::path::Path;
 
 use async_trait::async_trait;
 use awm_plugin_sdk::{Hub, VerbError};
-use reqwest::header::{ACCEPT, CONTENT_TYPE, COOKIE, RANGE};
+use reqwest::header::{ACCEPT, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, RANGE};
 use reqwest::{RequestBuilder, Response, StatusCode};
 use serde_json::{json, Value};
 
@@ -129,12 +129,12 @@ impl OneDrive {
     }
 
     async fn post(&self, what: &str, path: &str, url: &str, digest: &str, body: Vec<u8>) -> Result<Value> {
-        let r = self.send(what, path, || self.http.post(url).header("X-RequestDigest", digest).header(ACCEPT, JSON_ACCEPT).body(body.clone())).await?;
+        let r = self.send(what, path, || self.http.post(url).header("X-RequestDigest", digest).header(ACCEPT, JSON_ACCEPT).header(CONTENT_LENGTH, body.len()).body(body.clone())).await?;
         Ok(r.json().await.unwrap_or(Value::Null))
     }
 
     async fn digest(&self, u: &Urls, path: &str) -> Result<String> {
-        let r = self.send("contextinfo", path, || self.http.post(format!("{}/contextinfo", u.api)).header(ACCEPT, JSON_ACCEPT)).await?;
+        let r = self.send("contextinfo", path, || self.http.post(format!("{}/contextinfo", u.api)).header(ACCEPT, JSON_ACCEPT).header(CONTENT_LENGTH, 0)).await?;
         let v: Value = r.json().await.map_err(|e| VerbError::runtime(e.to_string()))?;
         Ok(v["FormDigestValue"].as_str().unwrap_or_default().to_string())
     }
