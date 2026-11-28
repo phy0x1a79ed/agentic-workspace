@@ -40,15 +40,26 @@ pub fn io_err(e: std::io::Error) -> VerbError {
 /// Stream a response body into the new file `local` and return its size. A failure removes
 /// the partial file.
 pub async fn stream_to_file(resp: reqwest::Response, local: &Path) -> Result<i64> {
+    stream_span(resp, local, 0, u64::MAX).await
+}
+
+/// Write the `take` bytes of a response body that follow its first `skip` bytes, for a server
+/// that answers a range request with the whole file.
+pub async fn stream_span(resp: reqwest::Response, local: &Path, mut skip: u64, mut take: u64) -> Result<i64> {
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
     let written: Result<i64> = async {
         let mut file = tokio::fs::File::create(local).await.map_err(io_err)?;
         let (mut stream, mut size) = (resp.bytes_stream(), 0i64);
-        while let Some(chunk) = stream.next().await {
+        while take > 0 {
+            let Some(chunk) = stream.next().await else { break };
             let chunk = chunk.map_err(|e| VerbError::runtime(e.to_string()))?;
-            file.write_all(&chunk).await.map_err(io_err)?;
-            size += chunk.len() as i64;
+            let from = skip.min(chunk.len() as u64);
+            skip -= from;
+            let part = &chunk[from as usize..(chunk.len() as u64).min(from.saturating_add(take)) as usize];
+            file.write_all(part).await.map_err(io_err)?;
+            take -= part.len() as u64;
+            size += part.len() as i64;
         }
         file.flush().await.map_err(io_err)?;
         Ok(size)
@@ -233,5 +244,36 @@ pub fn build(cfg: &crate::config::BucketConfig, hub: &awm_plugin_sdk::Hub) -> an
         "google_drive" => gdrive::GoogleDrive::create(cfg.clone()),
         "onedrive" => onedrive::OneDrive::create(cfg, hub.clone()),
         other => anyhow::bail!("no bucket backend for kind {other:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::AsyncWriteExt;
+
+    #[tokio::test]
+    async fn a_whole_file_answer_to_a_range_keeps_only_the_range() {
+        let body: Vec<u8> = (0..=255u8).cycle().take(100_000).collect();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/f", listener.local_addr().unwrap());
+        let served = body.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut req = [0u8; 1024];
+                let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut req).await;
+                sock.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", served.len()).as_bytes()).await.unwrap();
+                for part in served.chunks(7_000) {
+                    sock.write_all(part).await.unwrap();
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        for (skip, take) in [(0, 10), (6_999, 7_002), (99_990, 50), (0, u64::MAX)] {
+            let local = dir.path().join("f");
+            let size = super::stream_span(reqwest::get(&url).await.unwrap(), &local, skip, take).await.unwrap();
+            let want = &body[skip as usize..body.len().min(skip.saturating_add(take) as usize)];
+            assert_eq!((size as usize, std::fs::read(&local).unwrap()), (want.len(), want.to_vec()), "skip {skip} take {take}");
+        }
     }
 }

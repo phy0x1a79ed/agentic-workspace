@@ -7,11 +7,11 @@ use std::path::Path;
 
 use async_trait::async_trait;
 use awm_plugin_sdk::{Hub, VerbError};
-use reqwest::header::{ACCEPT, CONTENT_TYPE, COOKIE, RANGE};
+use reqwest::header::{ACCEPT, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, RANGE};
 use reqwest::{RequestBuilder, Response, StatusCode};
 use serde_json::{json, Value};
 
-use super::{exists, io_err, is_a_dir, not_a_dir, not_found, stream_to_file, Bucket, Entry, Got, Result};
+use super::{exists, io_err, is_a_dir, not_a_dir, not_found, stream_span, Bucket, Entry, Got, Result};
 use crate::config::BucketConfig;
 use crate::tab::Tab;
 
@@ -36,6 +36,7 @@ struct Urls {
     api: String,
     file: String,
     add: String,
+    raw: String,
 }
 
 impl OneDrive {
@@ -92,7 +93,7 @@ impl OneDrive {
     async fn urls(&self, path: &str) -> Result<Urls> {
         let v = self.run("urls", &[json!(self.abs(path).await?)]).await?;
         let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-        Ok(Urls { api: s("api"), file: s("file"), add: s("add") })
+        Ok(Urls { api: s("api"), file: s("file"), add: s("add"), raw: s("raw") })
     }
 
     /// Send the request with the tab's cookies. A refusal or a bounce to sign-in fetches the
@@ -128,12 +129,12 @@ impl OneDrive {
     }
 
     async fn post(&self, what: &str, path: &str, url: &str, digest: &str, body: Vec<u8>) -> Result<Value> {
-        let r = self.send(what, path, || self.http.post(url).header("X-RequestDigest", digest).header(ACCEPT, JSON_ACCEPT).body(body.clone())).await?;
+        let r = self.send(what, path, || self.http.post(url).header("X-RequestDigest", digest).header(ACCEPT, JSON_ACCEPT).header(CONTENT_LENGTH, body.len()).body(body.clone())).await?;
         Ok(r.json().await.unwrap_or(Value::Null))
     }
 
     async fn digest(&self, u: &Urls, path: &str) -> Result<String> {
-        let r = self.send("contextinfo", path, || self.http.post(format!("{}/contextinfo", u.api)).header(ACCEPT, JSON_ACCEPT)).await?;
+        let r = self.send("contextinfo", path, || self.http.post(format!("{}/contextinfo", u.api)).header(ACCEPT, JSON_ACCEPT).header(CONTENT_LENGTH, 0)).await?;
         let v: Value = r.json().await.map_err(|e| VerbError::runtime(e.to_string()))?;
         Ok(v["FormDigestValue"].as_str().unwrap_or_default().to_string())
     }
@@ -151,13 +152,15 @@ impl OneDrive {
             tokio::fs::write(&local, b"").await.map_err(io_err)?;
             return Ok((got, e));
         }
-        let url = format!("{}/$value", self.urls(path).await?.file);
+        let url = self.urls(path).await?.raw;
         let r = self.send("get", path, || self.http.get(&url).header(RANGE, format!("bytes={offset}-{}", end - 1))).await?;
-        if r.status() != StatusCode::PARTIAL_CONTENT {
-            return Err(VerbError::runtime(format!("get {path}: SharePoint answered a range with HTTP {}", r.status())));
-        }
+        let skip = match r.status() {
+            StatusCode::PARTIAL_CONTENT => 0,
+            StatusCode::OK => offset,
+            s => return Err(VerbError::runtime(format!("get {path}: SharePoint answered HTTP {s}"))),
+        };
         got.mime = r.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
-        got.size = stream_to_file(r, &local).await?;
+        got.size = stream_span(r, &local, skip, end - offset).await?;
         Ok((got, e))
     }
 
