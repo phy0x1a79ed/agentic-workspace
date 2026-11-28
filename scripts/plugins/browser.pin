@@ -1,5 +1,5 @@
 # The browser core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/browser.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=browser-80210327bfd6
-file=awm-plugin-browser-80210327bfd6-linux-x86_64-musl
-sha256=4a1e0b88cd0d9b706eded1616aa8b17f6143070e0bfc0de2f4c14fa3e8906c36
+version=browser-e8d12294e895
+file=awm-plugin-browser-e8d12294e895-linux-x86_64-musl
+sha256=16908317efd21597f084e5124d4b96de0e60f40da18fb4ddd0e77c344835aef8
