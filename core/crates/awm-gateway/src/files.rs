@@ -7,6 +7,11 @@
 //! reply to name it: `files[].path`, `dir`, and `node` set to this node. The gateway runs
 //! outside any private `/tmp`, so the session reads what it wrote.
 //!
+//! A file too big for one reply comes in pieces. Each piece's entry carries `total`, the whole
+//! file's size, and `more`, the arguments to set over the call's own for the next piece. The
+//! gateway makes that call again as the same caller, so every gate runs on each piece, and
+//! appends each piece to one file until a piece has no `more`.
+//!
 //! Only a call that starts on this node from a session surface is rewritten. A call that
 //! arrives from another node carries its `b64` back to the node that asked.
 //!
