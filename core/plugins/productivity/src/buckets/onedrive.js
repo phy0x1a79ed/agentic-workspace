@@ -5,8 +5,8 @@
 // carries the X-RequestDigest from _api/contextinfo. A failure's message starts with ENOENT,
 // EISDIR, ENOTDIR, EINVAL or EAUTH when it is one of those.
 window.__awmDrive = window.__awmDrive || {};
-if (window.__awmDrive._v !== 2) {
-  const O = {_v: 2};
+if (window.__awmDrive._v !== 3) {
+  const O = {_v: 3};
   O.err = (code, msg) => new Error(code + ': ' + msg);
   O.isCode = (e, code) => String(e && e.message).startsWith(code + ':');
   O.segs = path => String(path || '').split('/').filter(Boolean);
@@ -109,7 +109,7 @@ if (window.__awmDrive._v !== 2) {
   // The REST URLs productivity fetches file bytes from itself, with this tab's cookies.
   O.urls = function (path) {
     const name = O.segs(path).pop() || '';
-    return {api: O.api(path), file: O.fileUrl(path),
+    return {api: O.api(path), file: O.fileUrl(path), raw: location.origin + O.segs(path).map(s => '/' + encodeURIComponent(s)).join(''),
       add: O.folderUrl(O.parent(path)) + "/Files/AddUsingPath(decodedurl='" + O.lit(name) + "',overwrite=true)"};
   };
   O.mkdir = async function (path) {
