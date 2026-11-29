@@ -180,6 +180,26 @@ impl App {
         Ok(json!({"ok": true, "seat": self.public(&seat).await}))
     }
 
+    /// Hand a seat one line from the calling agent, as a chat message would come.
+    async fn wake(&self, call: Call) -> Result<Value, VerbError> {
+        let (account, channel, text) = (s(&call.args, "account"), s(&call.args, "channel"), s(&call.args, "text"));
+        if text.trim().is_empty() {
+            return Err(VerbError::value("seats wake needs text: the line the seat's agent reads"));
+        }
+        let seat = self.seats.store.get(&account, &channel).await.ok_or_else(|| Self::no_seat(&account, &channel))?;
+        let wanted: Level = seat.decl.level.parse().unwrap_or(Level::Untrusted);
+        if call.level() < wanted {
+            return Err(VerbError::permission(format!("seats wake: a {} call writes into no seat above its own level, and this seat is {}", call.level().as_str(), wanted.as_str())));
+        }
+        let sender = match holders::caller(&call, "a seat line").await {
+            Ok(h) => format!("{}@{}, {}, session {}", if h.name.is_empty() { "agent" } else { &h.name }, h.node, call.level().as_str(), h.session),
+            Err(_) => format!("unknown@{}, {}", call.peer_node().unwrap_or(&call.ctx.env().node), call.level().as_str()),
+        };
+        self.seats.take_line(&seat.key(), &format!("[agent/{sender}] {text}")).await;
+        let seat = self.seats.store.get(&account, &channel).await.unwrap_or(seat);
+        Ok(json!({"ok": true, "seat": self.public(&seat).await}))
+    }
+
     /// Declare the room seat of a scope on this node, hold its channel room, and answer its link.
     async fn room(&self, call: Call) -> Result<Value, VerbError> {
         let (project, scope) = (s(&call.args, "project"), s(&call.args, "scope"));
@@ -280,6 +300,13 @@ fn service(svc: Service, app: Arc<App>) -> Service {
         "Declare the room seat of a scope on this node, if it is not yet, and answer its channel room `link`. A guest talks to the seat's agent through that link; the agent starts on the first message, stops after 4 idle hours and resumes on the next. The link stays the same. Remote Control starts off. `level` (default trusted) may not pass the caller's own.",
         json!([param("project", "string", true), param("scope", "string", true), param("level", "string", false)]),
         room
+    );
+    let svc = verb!(
+        svc,
+        "wake",
+        "Hand a seat one line from your session, as a chat message comes: it queues, starts or resumes the seat's agent, and reaches the agent as `[agent/<name>@<node>, <level>, session <id>] <text>`. The agent reads it as a request from you, not the chat; ask it to post in the chat if you need that. `account` and `channel` are the seat's id halves as `seats list` shows it; call on the seat's node with peer. Your level must reach the seat's. While seats are paused a seat with no agent counts the line missed, as it would a chat message.",
+        json!([param("account", "string", true), param("channel", "string", true), param("text", "string", true)]),
+        wake
     );
     let svc = verb!(svc, "list", "This node's seats, whether they are paused, and the state of the link to social.", json!([]), list);
     let svc = verb!(svc, "reset", "Clear a seat's start breaker and its missing-scope hold, then look at it again. Trusted only.", account_channel(), reset);

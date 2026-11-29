@@ -384,8 +384,8 @@ impl Seats {
         self.spawn_drive(seat.key());
     }
 
-    /// Take one line from a room seat's channel room. False when the seat is gone.
-    pub async fn take_room(self: &Arc<Self>, key: &Key, line: &str) -> bool {
+    /// Take one line that names no chat message: a room message, or an agent's. False when the seat is gone.
+    pub async fn take_line(self: &Arc<Self>, key: &Key, line: &str) -> bool {
         let Some(seat) = self.store.get(&key.0, &key.1).await else { return false };
         if self.queue(seat, None, "", "", line, false).await.is_some() {
             self.spawn_drive(key.clone());
@@ -717,8 +717,11 @@ impl Seats {
                     Outcome::Delivered => {
                         let now = self.world.now();
                         self.store.delivered(q.id, now).await;
-                        let latest = Latest { account: seat.account().into(), channel: seat.channel().into(), thread: q.thread_id.clone(), message_id: q.message_id.clone() };
-                        self.set_line(&seat.session_id, latest, now).await;
+                        // A line that names no message leaves the agent answering the chat's latest one.
+                        if !q.message_id.is_empty() {
+                            let latest = Latest { account: seat.account().into(), channel: seat.channel().into(), thread: q.thread_id.clone(), message_id: q.message_id.clone() };
+                            self.set_line(&seat.session_id, latest, now).await;
+                        }
                         break;
                     }
                     Outcome::Gone => return Err(None),
