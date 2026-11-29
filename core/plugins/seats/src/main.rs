@@ -196,7 +196,6 @@ impl App {
             Err(_) => format!("unknown@{}, {}", call.peer_node().unwrap_or(&call.ctx.env().node), call.level().as_str()),
         };
         self.seats.take_line(&seat.key(), &format!("[agent/{sender}] {text}")).await;
-        let seat = self.seats.store.get(&account, &channel).await.unwrap_or(seat);
         Ok(json!({"ok": true, "seat": self.public(&seat).await}))
     }
 

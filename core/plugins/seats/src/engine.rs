@@ -330,7 +330,11 @@ impl Seats {
         self.world.up("unmount", json!({"account": seat.account(), "channel_id": seat.channel(), "session_id": seat.session_id})).await;
     }
 
+    /// Record the line an agent answers by default. A line that names no message, a room's or an agent's, leaves the last one standing.
     async fn set_line(&self, session: &str, latest: Latest, now: f64) {
+        if latest.message_id.is_empty() {
+            return;
+        }
         if latest.account != ROOM {
             self.world.up("line", json!({"session_id": session, "account": latest.account, "channel_id": latest.channel, "thread_id": latest.thread, "message_id": latest.message_id})).await;
         }
@@ -717,11 +721,8 @@ impl Seats {
                     Outcome::Delivered => {
                         let now = self.world.now();
                         self.store.delivered(q.id, now).await;
-                        // A line that names no message leaves the agent answering the chat's latest one.
-                        if !q.message_id.is_empty() {
-                            let latest = Latest { account: seat.account().into(), channel: seat.channel().into(), thread: q.thread_id.clone(), message_id: q.message_id.clone() };
-                            self.set_line(&seat.session_id, latest, now).await;
-                        }
+                        let latest = Latest { account: seat.account().into(), channel: seat.channel().into(), thread: q.thread_id.clone(), message_id: q.message_id.clone() };
+                        self.set_line(&seat.session_id, latest, now).await;
                         break;
                     }
                     Outcome::Gone => return Err(None),
