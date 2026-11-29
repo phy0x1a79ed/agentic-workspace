@@ -272,17 +272,6 @@ fn http() -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder().timeout(Duration::from_secs(60)).user_agent("awm-dvc").build().unwrap_or_default()
 }
 
-/// reqwest's error with its whole source chain, which names the DNS, TCP or TLS fault.
-fn chain(e: &reqwest::Error) -> String {
-    let mut why = e.to_string();
-    let mut cause = std::error::Error::source(e);
-    while let Some(c) = cause {
-        why = format!("{why}: {c}");
-        cause = c.source();
-    }
-    why
-}
-
 impl TokenStore {
     pub fn new(state_dir: &Path) -> Self {
         Self {
@@ -342,7 +331,7 @@ impl TokenStore {
             Some(s) => req = req.basic_auth(&t.client_id, Some(s)),
             None => form.push(("client_id", &t.client_id)),
         }
-        let resp = req.form(&form).send().map_err(|e| gerr(format!("Globus auth: {}", chain(&e))))?;
+        let resp = req.form(&form).send().map_err(|e| gerr(format!("Globus auth: {:#}", anyhow::Error::new(e))))?;
         let status = resp.status();
         let body: Value = resp.json().unwrap_or(Value::Null);
         if !status.is_success() {
@@ -431,7 +420,7 @@ impl Native {
             if let Some(b) = body {
                 req = req.json(b);
             }
-            let resp = req.send().map_err(|e| gerr(format!("Globus {method} {path}: {}", chain(&e))))?;
+            let resp = req.send().map_err(|e| gerr(format!("Globus {method} {path}: {:#}", anyhow::Error::new(e))))?;
             let status = resp.status();
             if status.as_u16() == 401 && attempt == 0 {
                 continue;
