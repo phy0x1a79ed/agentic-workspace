@@ -16,6 +16,7 @@ use awm_harness::claude::records::{read_json, read_json_strict, Object};
 use awm_harness::claude::roster::{self, Job, JobId};
 use awm_harness::claude::{kept, pins, trust};
 use awm_plugin_sdk::config::{self, EdgeList};
+use awm_plugin_sdk::privacy;
 use awm_plugin_sdk::ids::{Name, Platform, SessionId};
 use regex::Regex;
 use serde::Serialize;
@@ -1985,6 +1986,7 @@ fn job_row<E: Effects>(fx: &E, sessions: &Sessions, s: &Session, rec: Option<&Ob
         "session_id": s.canonical(),
         "alive": alive,
         "transcript": transcript_of(paths, s.session_id.as_deref()),
+        "private": private_session(paths, s.cwd.as_deref(), Some(&s.short), s.session_id.as_deref()),
     });
     let Value::Object(row) = row else { unreachable!("a json! object") };
     row
@@ -2015,6 +2017,7 @@ fn interactive_row<E: Effects>(fx: &E, rec: &Object, panes: &BTreeMap<u32, Strin
         "session_id": session_id.and_then(ledger::key),
         "alive": true,
         "transcript": transcript_of(paths, session_id),
+        "private": private_session(paths, text(rec.get("cwd")), None, session_id),
     });
     let Value::Object(row) = row else { unreachable!("a json! object") };
     row
@@ -2029,7 +2032,41 @@ pub fn project_scope(paths: &Paths, cwd: Option<&str>) -> (Option<String>, Optio
     }
 }
 
-/// Live interactive Claude Code sessions, from their per-process records.
+/// Whether a private mark covers the session: its cwd, its project or scope, or any directory a
+/// transcript of it ran in. `job` names a background job, whose earlier transcripts its state
+/// links. A marks file that does not read covers every session. Reads files.
+pub fn private_session(paths: &Paths, cwd: Option<&str>, job: Option<&str>, session_uuid: Option<&str>) -> bool {
+    if cwd.is_some_and(privacy::hidden_path) {
+        return true;
+    }
+    if let (Some(project), scope) = project_scope(paths, cwd) {
+        if privacy::hidden(&project, scope.as_deref()) {
+            return true;
+        }
+    }
+    session_transcripts(paths, job, session_uuid).iter().any(|t| privacy::transcript_entered(t))
+}
+
+/// The transcripts of a session: its own, and for a background job those its state links.
+pub fn session_transcripts(paths: &Paths, job: Option<&str>, session_uuid: Option<&str>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = session_uuid.and_then(|sid| find_transcript(paths, sid)).into_iter().collect();
+    let state = job.map(|j| read_json(&paths.home.job_state(j))).unwrap_or_default();
+    if let Some(scanned) = text(state.get("linkScanPath")).map(PathBuf::from) {
+        let folder = scanned.parent().map(Path::to_path_buf).unwrap_or_default();
+        for key in ["sessionId", "resumeSessionId"] {
+            if let Some(sid) = text(state.get(key)) {
+                out.push(folder.join(format!("{sid}.jsonl")));
+            }
+        }
+        out.push(scanned);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Live interactive Claude Code sessions, from their per-process records. A terminal that parked
+/// its conversation into a background job is not one: the job lists that conversation.
 fn interactive_records<E: Effects>(fx: &E) -> Vec<Object> {
     let Ok(dir) = std::fs::read_dir(fx.paths().home.sessions()) else { return Vec::new() };
     let mut files: Vec<PathBuf> = dir.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
@@ -2040,6 +2077,7 @@ fn interactive_records<E: Effects>(fx: &E) -> Vec<Object> {
         .filter(|rec| {
             let pid = rec.get("pid").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok());
             text(rec.get("kind")) != Some("bg")
+                && text(rec.get("parkedJobId")).is_none()
                 && pid.and_then(|p| fx.procs().start(p)).is_some_and(|live| live == rec.get("procStart").map(py_str).unwrap_or_else(|| "None".into()))
         })
         .collect()
@@ -2973,6 +3011,10 @@ mod tests {
         assert!(tmux["name"] == json!("dev") && tmux["scope"] == json!("demo"));
         let order: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(order, [ledger::key(uuid).unwrap(), "main".into(), chosen_id(&w)], "oldest first");
+
+        w.edit_json(&w.paths.home.session_record(ME), |r| r["parkedJobId"] = json!("66a3cc58"));
+        let rows = by_key(&collect(&w, None, None).await);
+        assert!(!rows.iter().any(|(k, _)| k == "main"), "a terminal that parked its conversation is no session");
     }
 
     // --- pins --------------------------------------------------------------------

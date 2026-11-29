@@ -47,7 +47,7 @@ class Writer:
     def upsert(self, card: dict[str, Any]) -> None:
         tid = card["task_id"]
         nid = ids.card_note_id(tid)
-        if card.get("folded_into"):
+        if card.get("folded_into") or card.get("deleted"):
             self._forget(tid, nid)
             return
         section = render.section_of(card)
@@ -120,7 +120,8 @@ class Writer:
             log.exception("task %s: the source note %s was not linked", tid, src)
 
     def _forget(self, tid: str, nid: str) -> None:
-        """A card folded into another by task_join: its note, its marker and its clone go."""
+        """A card folded into another by task_join, or deleted with a private session: its note,
+        its marker and its clone go."""
         self.fence.delete(nid)
         try:
             self.fence.drop_marker(tid)

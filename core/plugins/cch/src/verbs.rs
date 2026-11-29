@@ -36,7 +36,7 @@ pub const DESCRIPTION: &str = "The Claude Code harness: finds, starts, stops, re
 pub const CONTRACT_VERBS: [&str; 12] =
     ["platform", "resolve", "find", "status", "list", "send", "interrupt", "start", "stop", "resume", "set", "compact"];
 /// The optional verbs `platform` lists as capabilities: every verb outside the contract.
-pub const OPTIONAL_VERBS: [&str; 18] = [
+pub const OPTIONAL_VERBS: [&str; 19] = [
     "mode",
     "remote_control",
     "mcp",
@@ -47,6 +47,7 @@ pub const OPTIONAL_VERBS: [&str; 18] = [
     "pending",
     "probe",
     "live_session_ids",
+    "private",
     "caller_of_token",
     "pool_claim",
     "pool_seed",
@@ -237,6 +238,13 @@ pub fn specs() -> Vec<Spec> {
             "The Claude session UUIDs a running Claude Code process holds. Refuses when a record cannot be read, so \
              a caller never acts on a shorter list than the truth.",
             json!([]),
+            Some(30),
+        ),
+        spec(
+            "private",
+            "Whether a private mark covers the session: its folder, its project or any folder its transcript ran in. \
+             A session this node cannot place counts as private, so a caller never leaks one it cannot see.",
+            json!([req("session_id", "string", "")]),
             Some(30),
         ),
         spec(
@@ -579,25 +587,6 @@ pub fn write_revive_record(record: &std::path::Path, boot: &str, report: &Value)
 
 // --- list ----------------------------------------------------------------------
 
-/// Whether the transcripts of the session `session_id` ever ran with their cwd under a private
-/// mark. Reads files.
-fn entered_mark(home: &ClaudeHome, session_id: Option<&str>) -> bool {
-    let Some(job) = session_id.and_then(|s| SessionId::parse(s).ok()).and_then(|id| id.job_dir().map(str::to_string)) else {
-        return false;
-    };
-    let state = records::read_json(&home.job_state(&job));
-    let Some(scanned) = opt_text(state.get("linkScanPath")) else { return false };
-    let scanned = std::path::PathBuf::from(scanned);
-    let folder = scanned.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-    let mut transcripts = vec![scanned];
-    for key in ["sessionId", "resumeSessionId"] {
-        if let Some(sid) = opt_text(state.get(key)) {
-            transcripts.push(folder.join(format!("{sid}.jsonl")));
-        }
-    }
-    transcripts.iter().any(|t| privacy::transcript_entered(t))
-}
-
 /// Each job row with the `task_id` its lineage record names, when it names one. Reads files.
 fn with_tasks(paths: &Paths, rows: Vec<Value>) -> Vec<Value> {
     rows.into_iter()
@@ -676,6 +665,7 @@ impl<B: Backend> App<B> {
             "pending" => Ok(self.pending().await),
             "probe" => Ok(self.probe(args, as_).await),
             "live_session_ids" => Ok(self.live_session_ids().await),
+            "private" => Ok(self.private(args).await),
             "caller_of_token" => {
                 Ok(self.backend.isolated().caller_answer(args.get("token").unwrap_or(&Value::Null)).await)
             }
@@ -1103,11 +1093,10 @@ impl<B: Backend> App<B> {
         let held = self.backend.pool(PoolOp::Status).await.unwrap_or_else(|e| json!({"error": e}));
         let iso = self.backend.isolated().list_rows(project.as_deref(), scope.as_deref(), flag(args, "include_stopped", false)).await;
         let (peer, stamp) = (privacy::from_peer(as_), as_.map(str::to_string));
-        let home = self.backend.home().clone();
         let (sessions, held) = blocking(move || {
             let held = if peer { pool_for_peer(held, stamp.as_deref()) } else { held };
             if peer {
-                rows.retain(|r| !entered_mark(&home, r.get("session_id").and_then(Value::as_str)));
+                rows.retain(|r| r.get("private") != Some(&json!(true)));
             }
             rows.extend(iso);
             let mut sessions = privacy::visible_rows(rows, stamp.as_deref());
@@ -1134,6 +1123,32 @@ impl<B: Backend> App<B> {
         let here = self.backend.node_name();
         let local = || async { Ok(self.list(&json!({}), None).await) };
         probe(&node, &here, local, |call| self.backend.call_peer(call)).await
+    }
+
+    async fn private(&self, args: &Value) -> Value {
+        let Some(id) = opt_text(args.get("session_id")).and_then(|s| SessionId::parse(&s).ok()) else {
+            return json!({"ok": false, "reason": "private needs a canonical session_id"});
+        };
+        let canonical = json!(id.canonical());
+        let named = |r: &&Value| r.get("session_id") == Some(&canonical);
+        let rows = self.backend.collect(None, None).await;
+        if let Some(row) = rows.iter().find(named) {
+            return json!({"ok": true, "private": row.get("private") == Some(&json!(true))});
+        }
+        let iso = self.backend.isolated().list_rows(None, None, true).await;
+        if let Some(row) = iso.iter().find(named) {
+            return json!({"ok": true, "private": privacy::visible_rows(vec![row.clone()], Some("peer")).is_empty()});
+        }
+        let paths = self.backend.paths().clone();
+        let private = blocking(move || {
+            let found: Vec<_> = lifecycle::session_transcripts(&paths, id.job_dir(), Some(&id.harness_native()))
+                .into_iter()
+                .filter(|t| t.is_file())
+                .collect();
+            found.is_empty() || found.iter().any(|t| privacy::transcript_entered(t))
+        })
+        .await;
+        json!({"ok": true, "private": private})
     }
 
     async fn live_session_ids(&self) -> Value {
