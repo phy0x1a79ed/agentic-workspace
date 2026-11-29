@@ -221,6 +221,10 @@ pub struct NodeState {
     pub down: Option<Ts>,
     #[serde(default)]
     pub back: Option<Back>,
+    /// The private sessions already forgotten, kept in memory only so no id reaches a reader. A
+    /// restart forgets each once more, which also clears a card an earlier roster left behind.
+    #[serde(skip)]
+    pub forgotten: BTreeSet<String>,
 }
 
 /// A session that went live, went, was renamed, changed state or is to be forgotten, for
@@ -581,6 +585,7 @@ fn set_tools(state: &mut NodeState, rows: Vec<ToolRow>, now: Ts, out: &mut Appli
 fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option<Ts>, now: Ts, out: &mut Applied) {
     match item {
         Item::Hello { role, portal, sessions, services, tools, plugins, private } => {
+            state.forgotten.retain(|id| private.contains(id));
             for id in private {
                 forget(state, node, id, now, out);
             }
@@ -684,8 +689,7 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
 }
 
 /// Drop a private session with no `gone`, so nothing on the board hints at it, and out of the
-/// usage count. The `forget` event goes out even when the roster held nothing, as an earlier
-/// roster may have left a card behind.
+/// usage count. The `forget` event goes out once per session.
 fn forget(state: &mut NodeState, node: &str, session_id: String, now: Ts, out: &mut Applied) {
     if state.sessions.remove(&session_id).is_some() {
         out.changed.insert("sessions");
@@ -693,7 +697,9 @@ fn forget(state: &mut NodeState, node: &str, session_id: String, now: Ts, out: &
     if state.starts.remove(&session_id).is_some() {
         out.changed.insert("nodes");
     }
-    out.sessions.push(SessionEvent { event: "forget", ..live(node, &Session { session_id, ..Session::default() }, now) });
+    if state.forgotten.insert(session_id.clone()) {
+        out.sessions.push(SessionEvent { event: "forget", ..live(node, &Session { session_id, ..Session::default() }, now) });
+    }
 }
 
 #[cfg(test)]
@@ -795,11 +801,15 @@ mod tests {
         got.sort();
         assert_eq!(got, [("gone", "a1"), ("live", "a3")]);
 
-        let Item::Hello { role, portal, sessions, services, tools, plugins, .. } = hello(vec![sess("a3")]) else { unreachable!() };
-        let a = r.apply("mizar", vec![Item::Hello { role, portal, sessions, services, tools, plugins, private: vec!["a2".into()] }], now);
+        let hushed = || {
+            let Item::Hello { role, portal, sessions, services, tools, plugins, .. } = hello(vec![sess("a3")]) else { unreachable!() };
+            Item::Hello { role, portal, sessions, services, tools, plugins, private: vec!["a2".into()] }
+        };
+        let a = r.apply("mizar", vec![hushed()], now);
         let got: Vec<_> = a.sessions.iter().map(|e| (e.event, e.session_id.as_str())).collect();
         assert_eq!(got, [("forget", "a2")], "a private session leaves with no gone");
         assert_eq!(r.sessions_in_window("mizar", now), 2, "nor does it count");
+        assert!(r.apply("mizar", vec![hushed()], now).sessions.is_empty(), "a session is forgotten once");
 
         let quiet = r.apply("mizar", vec![hello(vec![sess("a3")])], now);
         assert!(quiet.changed.is_empty() && quiet.sessions.is_empty(), "a hello that changes nothing says nothing");

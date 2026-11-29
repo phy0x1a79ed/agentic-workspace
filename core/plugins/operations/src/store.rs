@@ -889,7 +889,6 @@ impl Store {
         Ok(serde_json::from_value(v).unwrap_or_default())
     }
 
-    /// A session that is live: its row is active again, and a Stale card moves to Working.
     /// A session a private mark covers: its rows and messages go, and so does each card it leaves
     /// with no session. A deleted card leaves only a `deleted` event, which the board push turns
     /// into the removal of its note. The cards it deleted.
@@ -915,6 +914,7 @@ impl Store {
         Ok(serde_json::from_value(v).unwrap_or_default())
     }
 
+    /// A session that is live: its row is active again, and a Stale card moves to Working.
     pub fn session_live(&self, session_id: &str) -> Result<Vec<String>> {
         let v = self.write(None, |tx| {
             let ids = match_rows(&tx.tx, session_id)?;

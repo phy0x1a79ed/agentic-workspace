@@ -33,7 +33,7 @@ fn harness_with(arbutus: impl FnOnce(&Env) -> Option<Arc<Approvals>>, card_url: 
     let front = Arc::new(Front {
         relay, node: "mizar".into(), outside: out.clone(), arbutus, card_url: card_url.map(str::to_string),
         approver_origin: ORIGIN.into(), remind_s: 60.0, clock: clock.clock(),
-        link_wait: std::time::Duration::ZERO, asking: Default::default(), roster_moved: Default::default(),
+        link_wait: std::time::Duration::ZERO, asking: Default::default(), roster_moved: Default::default(), hushed_ids: Default::default(),
     });
     H { env, front, out, clock }
 }
