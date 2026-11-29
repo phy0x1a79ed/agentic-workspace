@@ -70,13 +70,13 @@ impl RosterPart {
 
     /// Persist and publish what one change did.
     fn publish(&self, ctx: &Context, node: Option<&str>, applied: &Applied, roster: &Roster) {
+        for ev in &applied.sessions {
+            ctx.emit("sessions", ev);
+        }
         if applied.changed.is_empty() {
             return;
         }
         self.save(roster);
-        for ev in &applied.sessions {
-            ctx.emit("sessions", ev);
-        }
         ctx.emit("roster", json!({"rev": roster.rev, "node": node, "changed": applied.changed, "ts": Utc::now()}));
         self.changed.notify_one();
     }

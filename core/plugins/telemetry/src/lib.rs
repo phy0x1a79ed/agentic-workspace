@@ -59,7 +59,7 @@ pub async fn run_node() -> anyhow::Result<()> {
     svc.on_ready(async move {
         let hub = ctx.hub().clone();
         let probe = Arc::new(node::GatewayProbe::new(hub.clone(), node.clone()));
-        let part = node::start(hub.clone(), node, swarm, probe.clone(), node::forward_through(hub), node::marks());
+        let part = node::start(hub.clone(), node, swarm, probe.clone(), node::forward_through(hub));
         let _ = part.tx.send(node::Msg::Resync);
         tokio::spawn(probe.beat(part.tx.clone()));
     })

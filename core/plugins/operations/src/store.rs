@@ -830,7 +830,10 @@ impl Store {
             if !seen.insert(tid.clone()) {
                 continue;
             }
-            let Some(row) = raw_task(&db, tid)? else { continue };
+            let Some(row) = raw_task(&db, tid)? else {
+                cards.push(json!({"task_id": tid, "deleted": true}));
+                continue;
+            };
             cards.push(board_card(&db, &row, approvals.as_ref())?);
         }
         Ok(json!({"cards": cards, "mark": mark, "more": more}))
@@ -887,6 +890,31 @@ impl Store {
     }
 
     /// A session that is live: its row is active again, and a Stale card moves to Working.
+    /// A session a private mark covers: its rows and messages go, and so does each card it leaves
+    /// with no session. A deleted card leaves only a `deleted` event, which the board push turns
+    /// into the removal of its note. The cards it deleted.
+    pub fn session_forget(&self, session_id: &str) -> Result<Vec<String>> {
+        let v = self.write(None, |tx| {
+            let mut deleted = vec![];
+            for (sid, tid) in match_rows(&tx.tx, session_id)? {
+                tx.tx.execute("DELETE FROM sessions WHERE session_id=?", params![sid])?;
+                tx.tx.execute("DELETE FROM messages WHERE task_id=? AND session_id=?", params![tid, sid])?;
+                let left: i64 = tx.tx.query_row("SELECT COUNT(*) FROM sessions WHERE task_id=?", params![tid], |r| r.get(0))?;
+                if left > 0 {
+                    tx.event(&tid, "session_forgotten", json!({}))?;
+                    continue;
+                }
+                for table in ["messages", "events", "tasks"] {
+                    tx.tx.execute(&format!("DELETE FROM {table} WHERE task_id=?"), params![tid])?;
+                }
+                tx.event(&tid, "deleted", json!({}))?;
+                deleted.push(tid);
+            }
+            Ok(json!(deleted))
+        })?;
+        Ok(serde_json::from_value(v).unwrap_or_default())
+    }
+
     pub fn session_live(&self, session_id: &str) -> Result<Vec<String>> {
         let v = self.write(None, |tx| {
             let ids = match_rows(&tx.tx, session_id)?;
