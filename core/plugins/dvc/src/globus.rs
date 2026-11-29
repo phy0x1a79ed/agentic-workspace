@@ -272,29 +272,15 @@ fn http() -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder().timeout(Duration::from_secs(60)).user_agent("awm-dvc").build().unwrap_or_default()
 }
 
-/// Send a request, retrying failures to connect or answer with backoff; the error names reqwest's whole cause chain.
-/// A retried transfer POST is safe: it carries the submission_id that makes Globus deduplicate it.
-fn send(what: &str, build: impl Fn() -> reqwest::blocking::RequestBuilder) -> Result<reqwest::blocking::Response> {
-    let mut backoff = [5u64, 15, 45].into_iter();
-    loop {
-        let e = match build().send() {
-            Ok(resp) => return Ok(resp),
-            Err(e) => e,
-        };
-        let mut why = e.to_string();
-        let mut cause = std::error::Error::source(&e);
-        while let Some(c) = cause {
-            why = format!("{why}: {c}");
-            cause = c.source();
-        }
-        match backoff.next() {
-            Some(s) if e.is_connect() || e.is_timeout() => {
-                tracing::warn!("{what}: {why}; retrying in {s}s");
-                std::thread::sleep(Duration::from_secs(s));
-            }
-            _ => return Err(gerr(format!("{what}: {why}"))),
-        }
+/// reqwest's error with its whole source chain, which names the DNS, TCP or TLS fault.
+fn chain(e: &reqwest::Error) -> String {
+    let mut why = e.to_string();
+    let mut cause = std::error::Error::source(e);
+    while let Some(c) = cause {
+        why = format!("{why}: {c}");
+        cause = c.source();
     }
+    why
 }
 
 impl TokenStore {
@@ -350,18 +336,13 @@ impl TokenStore {
     }
 
     fn post_token(&self, t: &Tokens, form: &[(&str, &str)]) -> Result<Value> {
-        let url = format!("{}/v2/oauth2/token", self.auth_url.trim_end_matches('/'));
+        let mut req = self.http.post(format!("{}/v2/oauth2/token", self.auth_url.trim_end_matches('/')));
         let mut form: Vec<(&str, &str)> = form.to_vec();
-        if t.client_secret.is_none() {
-            form.push(("client_id", &t.client_id));
+        match &t.client_secret {
+            Some(s) => req = req.basic_auth(&t.client_id, Some(s)),
+            None => form.push(("client_id", &t.client_id)),
         }
-        let resp = send("Globus auth", || {
-            let req = self.http.post(&url).form(&form);
-            match &t.client_secret {
-                Some(s) => req.basic_auth(&t.client_id, Some(s)),
-                None => req,
-            }
-        })?;
+        let resp = req.form(&form).send().map_err(|e| gerr(format!("Globus auth: {}", chain(&e))))?;
         let status = resp.status();
         let body: Value = resp.json().unwrap_or(Value::Null);
         if !status.is_success() {
@@ -446,13 +427,11 @@ impl Native {
         let url = format!("{}{path}", self.base.trim_end_matches('/'));
         for attempt in 0..2 {
             let token = self.tokens.access_token(attempt > 0)?;
-            let resp = send(&format!("Globus {method} {path}"), || {
-                let req = self.http.request(method.clone(), &url).bearer_auth(&token);
-                match body {
-                    Some(b) => req.json(b),
-                    None => req,
-                }
-            })?;
+            let mut req = self.http.request(method.clone(), &url).bearer_auth(token);
+            if let Some(b) = body {
+                req = req.json(b);
+            }
+            let resp = req.send().map_err(|e| gerr(format!("Globus {method} {path}: {}", chain(&e))))?;
             let status = resp.status();
             if status.as_u16() == 401 && attempt == 0 {
                 continue;
