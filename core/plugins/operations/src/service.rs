@@ -160,6 +160,7 @@ impl Outside for HubOutside {
 
 pub struct HubArbutus {
     pub hub: Hub,
+    pub node: String,
     pub approver: Arc<Approver>,
 }
 
@@ -190,8 +191,16 @@ impl ArbutusIo for HubArbutus {
         Box::pin(async move { self.approver.decide_by_admin(request_id, admin, approve).await.map_err(|e| e.message) })
     }
 
-    fn tell<'a>(&'a self, session: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>> {
-        Box::pin(async move { awm_plugin_sdk::sessions::tell(&self.hub, session, line).await.map(|_| ()).map_err(|e| e.to_string()) })
+    fn tell<'a>(&'a self, node: &'a str, session: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>> {
+        Box::pin(async move {
+            let peer = Some(node).filter(|n| !n.is_empty() && *n != self.node).map(str::to_string);
+            let opts = CallOpts { peer, timeout: Duration::from_secs(30), ..CallOpts::default() };
+            let out = self.hub.call_with("reflection", "message", json!({"to": {"id": session}, "text": line}), &opts).await.map_err(|e| e.to_string())?;
+            if failed(&out) {
+                return Err(format!("{node} did not take the line: {}", out.get("error").cloned().unwrap_or(out.clone())));
+            }
+            Ok(())
+        })
     }
 }
 
@@ -454,7 +463,7 @@ pub async fn serve() -> anyhow::Result<()> {
     };
     let relay = Arc::new(Relay::open(&node, &s.relay_db, client)?);
     let arb = home.as_ref().filter(|_| arbutus::approval_channel().is_some())
-        .map(|h| Arc::new(Approvals::new(Arc::new(HubArbutus { hub: hub.clone(), approver: h.approver.clone() }))));
+        .map(|h| Arc::new(Approvals::new(Arc::new(HubArbutus { hub: hub.clone(), node: node.clone(), approver: h.approver.clone() }))));
     let outside: Arc<dyn Outside> = Arc::new(HubOutside { hub: hub.clone(), node: node.clone() });
     let front = Arc::new(Front {
         relay: relay.clone(), node: node.clone(), outside, arbutus: arb.clone(), card_url: s.card_url.clone(),
