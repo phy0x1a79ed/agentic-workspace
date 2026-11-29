@@ -126,7 +126,7 @@ impl Rooms {
                         Some(Err(e)) => return Err(e.into()),
                     };
                     if let (Some(event), Some(cursor)) = (f.get("event"), f["cursor"].as_u64()) {
-                        if !self.seats.take_room(key, &line(scope, event)).await {
+                        if !self.seats.take_line(key, &line(scope, event)).await {
                             anyhow::bail!("the seat is gone");
                         }
                         tx.send(Message::Text(json!({"ack": cursor}).to_string().into())).await?;

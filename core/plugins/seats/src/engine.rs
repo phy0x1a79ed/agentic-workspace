@@ -330,7 +330,11 @@ impl Seats {
         self.world.up("unmount", json!({"account": seat.account(), "channel_id": seat.channel(), "session_id": seat.session_id})).await;
     }
 
+    /// Record the line an agent answers by default. A line that names no message, a room's or an agent's, leaves the last one standing.
     async fn set_line(&self, session: &str, latest: Latest, now: f64) {
+        if latest.message_id.is_empty() {
+            return;
+        }
         if latest.account != ROOM {
             self.world.up("line", json!({"session_id": session, "account": latest.account, "channel_id": latest.channel, "thread_id": latest.thread, "message_id": latest.message_id})).await;
         }
@@ -384,8 +388,8 @@ impl Seats {
         self.spawn_drive(seat.key());
     }
 
-    /// Take one line from a room seat's channel room. False when the seat is gone.
-    pub async fn take_room(self: &Arc<Self>, key: &Key, line: &str) -> bool {
+    /// Take one line that names no chat message: a room message, or an agent's. False when the seat is gone.
+    pub async fn take_line(self: &Arc<Self>, key: &Key, line: &str) -> bool {
         let Some(seat) = self.store.get(&key.0, &key.1).await else { return false };
         if self.queue(seat, None, "", "", line, false).await.is_some() {
             self.spawn_drive(key.clone());
