@@ -112,6 +112,7 @@ pub async fn start_all(gw: &Arc<Gateway>, hold: bool) {
 /// gateway does not run is stood down.
 async fn rehydrate(gw: &Arc<Gateway>, specs: &[ServiceSpec]) -> HashMap<String, Adopted> {
     let mut out = HashMap::new();
+    let mut stand_down = Vec::new();
     for (name, e) in gw.supervisor.journal.snapshot() {
         let (Some(pid), Some(start)) = (e.pid, e.start_time) else { continue };
         let pgid = e.pgid.unwrap_or(pid);
@@ -119,7 +120,7 @@ async fn rehydrate(gw: &Arc<Gateway>, specs: &[ServiceSpec]) -> HashMap<String, 
             tracing::info!("service {name}: journaled pid {pid} is gone");
             if survival::group_alive(pgid) && survival::group_is_ours(pgid, start) {
                 tracing::warn!("service {name}: its leader is gone but its group {pgid} is not; standing the group down");
-                clear_group(pgid).await;
+                stand_down.push(pgid);
             }
             gw.supervisor.journal.update_existing(&name, |e| (e.pid, e.pgid, e.start_time, e.service_id) = (None, None, None, None));
             continue;
@@ -134,7 +135,7 @@ async fn rehydrate(gw: &Arc<Gateway>, specs: &[ServiceSpec]) -> HashMap<String, 
                 if let Err(why) = claimed {
                     tracing::warn!("service {name}: cannot adopt pid {pid} ({why}); standing it down to respawn");
                     gw.supervisor.journal.update_existing(&name, |e| (e.pid, e.pgid, e.start_time, e.service_id) = (None, None, None, None));
-                    clear_group(pgid).await;
+                    stand_down.push(pgid);
                     continue;
                 }
                 tracing::info!("service {name}: adopting pid {pid}");
@@ -147,10 +148,11 @@ async fn rehydrate(gw: &Arc<Gateway>, specs: &[ServiceSpec]) -> HashMap<String, 
             None => {
                 tracing::warn!("service {name}: journaled pid {pid} is alive but the service is not wanted; standing it down");
                 gw.supervisor.journal.remove(&name);
-                clear_group(pgid).await;
+                stand_down.push(pgid);
             }
         }
     }
+    futures_util::future::join_all(stand_down.into_iter().map(clear_group)).await;
     out
 }
 
