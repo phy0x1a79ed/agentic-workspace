@@ -1055,7 +1055,9 @@ async fn reset_from_the_chat_stops_the_agent_and_starts_afresh_on_the_unanswered
 async fn an_agent_line_resumes_an_idle_seat_like_a_chat_message_and_keeps_the_chat_thread() {
     let mut t = T::new(false);
     t.send("task").await;
-    t.world.advance(IDLE_S);
+    let sent = t.world.now();
+    t.world.w().active.insert("job-1".into(), sent);
+    t.world.advance(IDLE_S + 1.0);
     t.tick().await;
     assert_eq!(t.seat().await.state, State::Empty, "idle-stopped");
 
