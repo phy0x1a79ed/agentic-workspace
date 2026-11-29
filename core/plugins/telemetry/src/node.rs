@@ -337,6 +337,10 @@ impl Probe for GatewayProbe {
         Box::pin(async move {
             let (services, tools, plugins) = self.read_tools().await?;
             let listed = self.hub.call("reflection", "list_other", json!({}), None).await?;
+            // A harness that did not answer lists none of its sessions: a hello would end them all.
+            if let Some(errors) = listed.get("errors").filter(|e| e.as_array().is_some_and(|a| !a.is_empty())) {
+                anyhow::bail!("list_other is partial: {errors}");
+            }
             let (hidden, shown): (Vec<&Value>, Vec<&Value>) = listed
                 .get("sessions")
                 .and_then(Value::as_array)
