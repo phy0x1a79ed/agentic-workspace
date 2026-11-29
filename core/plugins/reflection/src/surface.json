@@ -520,7 +520,7 @@
   {
    "name": "harness_event",
    "tool": "reflection_harness_event",
-   "description": "A harness plugin reports how a command with a follow-up ended, done or lost, or that a session cleared itself, clear (harness-contract.md § Events). A provider also reports a session's lifecycle: started, stopped, remote_control, renamed or state.",
+   "description": "A harness plugin reports how a command with a follow-up ended, done or lost, or that a session cleared itself, clear (harness-contract.md § Events). A provider also reports a session's lifecycle: started, stopped, remote_control, renamed, state or private.",
    "params": [
     {
      "name": "session_id",
@@ -531,7 +531,7 @@
      "name": "kind",
      "type": "string",
      "required": true,
-     "description": "done, lost, clear, or a lifecycle kind: started, stopped, remote_control, renamed, state"
+     "description": "done, lost, clear, or a lifecycle kind: started, stopped, remote_control, renamed, state, private"
     },
     {
      "name": "parent",
@@ -611,6 +611,11 @@
      "name": "retired",
      "type": "boolean",
      "description": "With stopped: the stop was a retire, not a crash."
+    },
+    {
+     "name": "private",
+     "type": "boolean",
+     "description": "A private mark covers the session. Kind private reports the moment it became so."
     }
    ],
    "surfaces": [
