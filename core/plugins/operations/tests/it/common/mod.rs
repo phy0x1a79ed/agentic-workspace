@@ -245,7 +245,7 @@ pub struct FakeArbutus {
     pub ap: Arc<Approver>,
     pub posts: Mutex<Vec<(String, String, String, String)>>,
     pub quiet: Mutex<Vec<bool>>,
-    pub lines: Mutex<Vec<(String, String)>>,
+    pub lines: Mutex<Vec<(String, String, String)>>,
 }
 
 impl FakeArbutus {
@@ -257,7 +257,7 @@ impl FakeArbutus {
         self.posts.lock().unwrap().clone()
     }
 
-    pub fn lines(&self) -> Vec<(String, String)> {
+    pub fn lines(&self) -> Vec<(String, String, String)> {
         self.lines.lock().unwrap().clone()
     }
 }
@@ -279,9 +279,9 @@ impl ArbutusIo for FakeArbutus {
         Box::pin(async move { self.ap.decide_by_admin(request_id, admin, approve).await.map_err(|e| e.message) })
     }
 
-    fn tell<'a>(&'a self, session: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>> {
+    fn tell<'a>(&'a self, node: &'a str, session: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>> {
         Box::pin(async move {
-            self.lines.lock().unwrap().push((session.into(), line.into()));
+            self.lines.lock().unwrap().push((node.into(), session.into(), line.into()));
             Ok(())
         })
     }

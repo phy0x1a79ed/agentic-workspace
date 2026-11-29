@@ -98,8 +98,8 @@ async fn ryan_approve_mints_the_shogun_certificate() {
     assert_eq!(s(&h.record(&rid)["decided_by"]), "ryan");
     let last = h.io.posts().last().cloned().unwrap();
     assert!(last.3 == "100.1" && last.2.contains("Approved by ryan"), "{last:?}");
-    let (job, line) = h.io.lines()[0].clone();
-    assert!(job == SESSION && line.contains("approval_get"), "{line}");
+    let (node, job, line) = h.io.lines()[0].clone();
+    assert!(node == "shogun" && job == SESSION && line.contains("approval_get"), "{node} {line}");
 }
 
 #[tokio::test]
@@ -109,7 +109,7 @@ async fn deny_denies_on_the_approver() {
     h.reply("deny", TONY).await;
     assert_eq!(h.status(&rid), "denied");
     assert_eq!(s(&h.record(&rid)["state"]), "denied");
-    assert!(h.io.lines()[0].1.contains("Nothing was granted"));
+    assert!(h.io.lines()[0].2.contains("Nothing was granted"));
 }
 
 #[tokio::test]

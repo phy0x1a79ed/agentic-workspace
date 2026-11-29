@@ -84,7 +84,8 @@ pub trait ArbutusIo: Send + Sync {
     fn request<'a>(&'a self, request_id: &'a str) -> BoxFut<'a, Result<Value, String>>;
     /// Grant or deny the request on the approver, in the named admin's name.
     fn decide<'a>(&'a self, request_id: &'a str, admin: &'a str, approve: bool) -> BoxFut<'a, Result<Value, String>>;
-    fn tell<'a>(&'a self, session: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>>;
+    /// Type a line into a session on the named node.
+    fn tell<'a>(&'a self, node: &'a str, session: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>>;
 }
 
 pub struct Approvals {
@@ -214,7 +215,7 @@ impl Approvals {
             format!("Admin approval {r} is {state}, by {admin} in Slack. Nothing was granted.")
         };
         if let Some(session) = rec["session"].as_str().filter(|j| !j.is_empty()) {
-            if let Err(e) = self.io.tell(session, &line).await {
+            if let Err(e) = self.io.tell(rec["node"].as_str().unwrap_or_default(), session, &line).await {
                 tracing::info!("operations: {session} did not take the approval line: {e}");
             }
         }
