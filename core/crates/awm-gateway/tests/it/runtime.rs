@@ -321,6 +321,43 @@ async fn stale_env_judges_spawned_and_adopted_plugins() {
     awm_gateway::supervisor::stop_all(&next).await;
 }
 
+/// An adopted process keeps the egress proxy it was spawned with: the next gateway serves the
+/// journaled port, or respawns the process when it cannot.
+#[tokio::test]
+async fn adoption_keeps_the_egress_port() {
+    let proxy_of = |pid: i32| -> String {
+        let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
+        let line = env.split(|b| *b == 0).find(|kv| kv.starts_with(b"HTTPS_PROXY=")).expect("HTTPS_PROXY in the spawn env").to_vec();
+        String::from_utf8(line).unwrap().trim_start_matches("HTTPS_PROXY=").to_string()
+    };
+    let node = Node::new();
+    node.plugin("idle", "", "");
+    let gw = node.open(no_peers()).await;
+    awm_gateway::supervisor::start_all(&gw, false).await;
+    let pid = until("the spawn", || pid_of(&gw, "idle")).await;
+    let proxy = proxy_of(pid);
+
+    awm_gateway::supervisor::leave_running(&gw);
+    until("the old proxy closed", || std::net::TcpListener::bind(proxy.trim_start_matches("http://")).ok().map(drop)).await;
+    let next = node.open(no_peers()).await;
+    awm_gateway::supervisor::start_all(&next, false).await;
+    assert_eq!(pid_of(&next, "idle"), Some(pid), "the live process is adopted");
+    assert_eq!(next.egress.port_of("idle").map(|p| format!("http://127.0.0.1:{p}")), Some(proxy.clone()), "the adopting gateway serves the spawn's port");
+    assert!(std::net::TcpStream::connect(proxy.trim_start_matches("http://")).is_ok(), "the adopted process's proxy answers");
+
+    // The port is taken while no gateway runs: the next gateway respawns rather than adopt a
+    // process whose proxy it cannot serve.
+    awm_gateway::supervisor::leave_running(&next);
+    let squatter = until("the port free to squat", || std::net::TcpListener::bind(proxy.trim_start_matches("http://")).ok()).await;
+    let last = node.open(no_peers()).await;
+    awm_gateway::supervisor::start_all(&last, false).await;
+    let respawned = until("the respawn", || pid_of(&last, "idle").filter(|p| *p != pid)).await;
+    assert_ne!(proxy_of(respawned), proxy, "the respawn gets a port this gateway serves");
+    drop(squatter);
+    node.release_all();
+    awm_gateway::supervisor::stop_all(&last).await;
+}
+
 /// A peer's notice starts the plugins whose needs now resolve and stops those whose needs broke.
 /// It reads no config and no new folder, and restarts nothing else.
 #[tokio::test]

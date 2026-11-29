@@ -127,6 +127,16 @@ async fn rehydrate(gw: &Arc<Gateway>, specs: &[ServiceSpec]) -> HashMap<String, 
         let wanted = specs.iter().find(|s| s.name == name).filter(|s| s.enabled && gw.cfg().external(&s.name).is_none());
         match wanted {
             Some(spec) => {
+                let claimed = match e.egress_port {
+                    Some(port) => gw.egress.claim(gw.weak(), &spec.plugin, port).await.map_err(|err| format!("its egress port {port}: {err}")),
+                    None => Err("no egress port was journaled".to_string()),
+                };
+                if let Err(why) = claimed {
+                    tracing::warn!("service {name}: cannot adopt pid {pid} ({why}); standing it down to respawn");
+                    gw.supervisor.journal.update_existing(&name, |e| (e.pid, e.pgid, e.start_time, e.service_id) = (None, None, None, None));
+                    clear_group(pgid).await;
+                    continue;
+                }
                 tracing::info!("service {name}: adopting pid {pid}");
                 gw.hub.rehydrate(&name, &spec.plugin, Some(pid as i64));
                 if let Some(env) = e.env.clone() {
@@ -326,6 +336,7 @@ async fn run_service(gw: Arc<Gateway>, spec: ServiceSpec, retired: Arc<AtomicBoo
                         e.start_time = start;
                         e.service_id = None;
                         e.env = Some(env);
+                        e.egress_port = gw.egress.port_of(&spec.plugin);
                     });
                 }
                 tracing::info!("service {} started, pid {:?}", spec.name, pid);
@@ -546,5 +557,6 @@ pub async fn stop_all(gw: &Arc<Gateway>) {
 /// adopt. Their journal stays as it is.
 pub fn leave_running(gw: &Arc<Gateway>) {
     gw.stopping.store(true, Ordering::SeqCst);
+    gw.egress.close();
     tracing::info!("stopping: {} services left running for the next gateway", gw.supervisor.groups().len());
 }

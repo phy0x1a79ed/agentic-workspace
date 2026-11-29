@@ -24,6 +24,7 @@ const LOOPBACK: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 #[derive(Default)]
 pub struct Egress {
     ports: Mutex<HashMap<String, u16>>,
+    listeners: Mutex<Vec<tokio::task::AbortHandle>>,
 }
 
 impl Egress {
@@ -33,12 +34,51 @@ impl Egress {
         if let Some(port) = ports.get(plugin) {
             return Ok(*port);
         }
-        let std_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let port = self.listen(gw, plugin, 0)?;
+        ports.insert(plugin.to_string(), port);
+        Ok(port)
+    }
+
+    pub fn port_of(&self, plugin: &str) -> Option<u16> {
+        self.ports.lock().unwrap_or_else(|p| p.into_inner()).get(plugin).copied()
+    }
+
+    /// Serve `plugin` on `port`, the port an adopted process was spawned with.
+    pub async fn claim(&self, gw: Weak<Gateway>, plugin: &str, port: u16) -> std::io::Result<()> {
+        match self.port_of(plugin) {
+            Some(have) if have == port => return Ok(()),
+            Some(have) => return Err(std::io::Error::other(format!("{plugin} already has egress port {have}"))),
+            None => {}
+        }
+        // The last gateway's listener may take a moment to let go of the port.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match self.listen(gw.clone(), plugin, port) {
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                r => break r.map(drop)?,
+            };
+        }
+        self.ports.lock().unwrap_or_else(|p| p.into_inner()).insert(plugin.to_string(), port);
+        Ok(())
+    }
+
+    /// Close every proxy port, as the gateway's exit does.
+    pub fn close(&self) {
+        self.ports.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        for l in self.listeners.lock().unwrap_or_else(|p| p.into_inner()).drain(..) {
+            l.abort();
+        }
+    }
+
+    fn listen(&self, gw: Weak<Gateway>, plugin: &str, port: u16) -> std::io::Result<u16> {
+        let std_listener = std::net::TcpListener::bind(("127.0.0.1", port))?;
         std_listener.set_nonblocking(true)?;
         let port = std_listener.local_addr()?.port();
         let listener = TcpListener::from_std(std_listener)?;
         let name = plugin.to_string();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let (gw, name) = (gw.clone(), name.clone());
                 tokio::spawn(async move {
@@ -48,7 +88,7 @@ impl Egress {
                 });
             }
         });
-        ports.insert(plugin.to_string(), port);
+        self.listeners.lock().unwrap_or_else(|p| p.into_inner()).push(task.abort_handle());
         Ok(port)
     }
 }
