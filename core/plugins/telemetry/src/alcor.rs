@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use awm_plugin_sdk::supervise::SubscriptionOpts;
-use awm_plugin_sdk::{config, Call, CallOpts, Context, Hub, Service, SupervisedSubscription, VerbError};
+use awm_plugin_sdk::{config, Call, CallOpts, Context, Hub, Lane, Service, SupervisedSubscription, VerbError};
 use chrono::Utc;
 use serde_json::{json, Value};
 use tokio::sync::Notify;
@@ -70,7 +70,7 @@ impl RosterPart {
 
     /// Persist and publish what one change did.
     fn publish(&self, ctx: &Context, node: Option<&str>, applied: &Applied, roster: &Roster) {
-        for ev in &applied.sessions {
+        for ev in applied.sessions.iter().filter(|e| !e.private) {
             ctx.emit("sessions", ev);
         }
         if applied.changed.is_empty() {
@@ -81,12 +81,12 @@ impl RosterPart {
         self.changed.notify_one();
     }
 
-    /// The roster as the vault's Ops note takes it.
+    /// The roster as the vault's Ops note takes it, private sessions included.
     fn ops_push(&self) -> Value {
         let singles = (self.singletons)();
         let roster = self.lock();
         json!({
-            "nodes": roster.nodes_view(None, Utc::now())["nodes"],
+            "nodes": roster.nodes_view(None, true, Utc::now())["nodes"],
             "services": roster.services_view(&singles)["services"],
             "seats": roster.seats_view()["seats"],
         })
@@ -229,6 +229,12 @@ fn account_rows(account: &str, reply: &Value) -> Vec<Value> {
     .collect()
 }
 
+/// Whether a call may see private sessions: only a plugin of this node acting on its own
+/// account, which on alcor is operations drawing the board. Sessions, peers and the CLI may not.
+fn sees_private(c: &Call) -> bool {
+    c.caller.lane == Lane::Service && c.caller.session.is_none() && c.as_.is_none() && c.caller.node == c.ctx.env().node
+}
+
 /// The `telemetry` tool on alcor.
 pub fn service(svc: Service, part: Arc<RosterPart>) -> Service {
     let (p1, p2, p3, p4) = (part.clone(), part.clone(), part.clone(), part);
@@ -238,7 +244,7 @@ pub fn service(svc: Service, part: Arc<RosterPart>) -> Service {
             let p = p1.clone();
             async move {
                 let only = c.str_arg("node").map(config::label);
-                Ok::<Value, VerbError>(p.lock().nodes_view(only.as_deref(), Utc::now()))
+                Ok::<Value, VerbError>(p.lock().nodes_view(only.as_deref(), sees_private(&c), Utc::now()))
             }
         })
         .verb(verbs::TOOL, "services", verbs::SERVICES, verbs::params("services"), move |_c: Call| {
@@ -313,6 +319,25 @@ mod tests {
         let got = t.call_as("report", json!({"swarm": "tony", "node": "lyra", "items": [{"type": "usage", "tool": "journal"}]}), from("lyra"), None).await.unwrap();
         assert_eq!(got["resync"], true);
         assert!(t.frames().is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_a_local_plugin_sees_private_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let part = RosterPart::load(tmp.path().join("state"), Some("tony".into()), singles()).unwrap();
+        let mut t = service(Service::new(env(tmp.path(), "alcor")), part).into_test().await.unwrap();
+        t.call_as("report", json!({"swarm": "tony", "node": "mizar", "items": [{"type": "hello",
+            "sessions": [{"session_id": "a1"}, {"session_id": "p1", "private": true}]}]}), from("mizar"), Some("peer:mizar")).await.unwrap();
+        let events: Vec<_> = t.frames().into_iter().filter(|f| f["topic"] == "sessions").map(|f| f["payload"]["session_id"].clone()).collect();
+        assert_eq!(events, [json!("a1")], "no stream names a private session");
+
+        let ids = |v: Value| v["nodes"][0]["sessions"].as_array().unwrap().iter().map(|s| s["session_id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let plugin = Caller { node: "alcor".into(), lane: Lane::Service, ..Caller::default() };
+        assert_eq!(ids(t.call_as("nodes", json!({}), plugin.clone(), None).await.unwrap()), ["a1", "p1"]);
+        let session = Caller { session: Some("s9".into()), ..from("alcor") };
+        assert_eq!(ids(t.call_as("nodes", json!({}), session, None).await.unwrap()), ["a1"]);
+        assert_eq!(ids(t.call_as("nodes", json!({}), plugin, Some("peer:lyra")).await.unwrap()), ["a1"]);
+        assert_eq!(ids(t.call_as("nodes", json!({}), from("alcor"), None).await.unwrap()), ["a1"], "the CLI does not");
     }
 
     #[tokio::test]

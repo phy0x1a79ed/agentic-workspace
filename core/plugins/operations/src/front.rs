@@ -18,9 +18,6 @@ use crate::relay::{async_trait_free::BoxFut, ClientError, Relay};
 
 pub const TITLE_CHARS: usize = 80;
 
-/// The answer to a card write a private session made: it stays on the node, so no card holds it.
-static PRIVATE: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| json!({"ok": true, "private": true, "tracked": false}));
-
 /// What the front asks of other plugins. Each degrades: a missing answer is no session, no
 /// notice or no DM, never a failed call.
 pub trait Outside: Send + Sync {
@@ -40,9 +37,6 @@ pub trait Outside: Send + Sync {
     /// Each session the roster holds on a node, with its claude.ai link. None when the roster has
     /// no answer for that node.
     fn links<'a>(&'a self, node: &'a str) -> BoxFut<'a, Option<HashMap<String, Option<String>>>>;
-    /// Whether a private mark covers the Claude Code session, as its own node (`peer`, or this
-    /// one) says. True when that node gives no answer: a card must never leak a private session.
-    fn private<'a>(&'a self, peer: Option<&'a str>, session: &'a str) -> BoxFut<'a, bool>;
 }
 
 /// How a session can be reached after asking for Remote Control.
@@ -173,8 +167,6 @@ pub struct Front {
     /// The Remote Control marks of DMs still being composed: their link belongs in that DM.
     pub asking: Mutex<HashSet<String>>,
     pub roster_moved: tokio::sync::Notify,
-    /// The sessions found private: none turns public again.
-    pub hushed_ids: Mutex<HashSet<String>>,
 }
 
 pub const VERBS: [&str; 25] = [
@@ -241,28 +233,6 @@ impl Front {
         Ok(c)
     }
 
-    /// The caller's session as `session` finds it, or None when a private mark covers it there and
-    /// its card writes stay on its node. Only a Claude Code session can be private, and one that is
-    /// private stays private, so a known one costs no call.
-    async fn card_session(&self, args: &Value, stamp: &Stamp, required: bool) -> Result<Option<(Option<String>, Caller)>, String> {
-        let (session, c) = self.session(args, stamp, required).await?;
-        Ok((!self.hushed(session.as_deref(), &c).await).then_some((session, c)))
-    }
-
-    async fn hushed(&self, session: Option<&str>, c: &Caller) -> bool {
-        let Some(s) = session.filter(|s| awm_plugin_sdk::ids::SessionId::parse(s).is_ok_and(|id| id.job_dir().is_some())) else {
-            return false;
-        };
-        if self.hushed_ids.lock().unwrap().contains(s) {
-            return true;
-        }
-        let private = self.outside.private(c.node.as_deref(), s).await;
-        if private {
-            self.hushed_ids.lock().unwrap().insert(s.to_string());
-        }
-        private
-    }
-
     async fn task_of(&self, session: Option<&str>) -> Result<Option<String>, String> {
         let Some(s) = session else { return Ok(None) };
         let out = unwrap_stale(self.relay.read("task_for_session", json!({"session_id": s})).await.map_err(err)?);
@@ -272,7 +242,7 @@ impl Front {
     // -- the task verbs (sessions.md R57, R58) ------------------------------------------
 
     pub async fn task_open(&self, a: &Value, st: &Stamp) -> Answer {
-        let Some((session, c)) = self.card_session(a, st, false).await? else { return Ok(PRIVATE.clone()) };
+        let (session, c) = self.session(a, st, false).await?;
         let title = str_of(a, "title").or_else(|| c.name.clone()).unwrap_or_default();
         let w = merge(json!({"title": title.trim(), "session_id": session, "peer": a.get("peer"), "tags": a.get("tags"),
                              "name": str_of(a, "name").or_else(|| c.name.clone())}), Front::whereabouts(&c));
@@ -280,7 +250,7 @@ impl Front {
     }
 
     pub async fn task_attach(&self, a: &Value, st: &Stamp) -> Answer {
-        let Some((session, c)) = self.card_session(a, st, true).await? else { return Ok(PRIVATE.clone()) };
+        let (session, c) = self.session(a, st, true).await?;
         let role = str_of(a, "role").unwrap_or_else(|| "worker".into());
         let w = merge(json!({"task_id": a.get("task_id"), "session_id": session, "role": role,
                              "name": str_of(a, "name").or_else(|| c.name.clone())}), Front::whereabouts(&c));
@@ -288,7 +258,7 @@ impl Front {
     }
 
     pub async fn task_join(&self, a: &Value, st: &Stamp) -> Answer {
-        let Some((session, c)) = self.card_session(a, st, true).await? else { return Ok(PRIVATE.clone()) };
+        let (session, c) = self.session(a, st, true).await?;
         let w = merge(json!({"task_id": a.get("task_id"), "session_id": session}), Front::whereabouts(&c));
         let out = self.relay.write("task_join", w).await.map_err(err)?;
         let main = str_of(&out, "main_session_id");
@@ -304,7 +274,7 @@ impl Front {
     }
 
     pub async fn task_report(&self, a: &Value, st: &Stamp) -> Answer {
-        let Some((session, _)) = self.card_session(a, st, false).await? else { return Ok(PRIVATE.clone()) };
+        let (session, _) = self.session(a, st, false).await?;
         let task_id = match str_of(a, "task_id") {
             Some(t) => Some(t),
             None => self.task_of(session.as_deref()).await?,
@@ -363,9 +333,6 @@ impl Front {
             None => "blocked".into(),
         };
         let (session, c) = self.session(a, st, false).await?;
-        if kind != "approval" && self.hushed(session.as_deref(), &c).await {
-            return self.ask_by_dm(&kind, &str_of(a, "reason").or_else(|| str_of(a, "summary")).unwrap_or_default(), &c).await;
-        }
         if kind == "approval" {
             return self.arbutus_open(a, session.as_deref(), &c).await;
         }
@@ -544,13 +511,10 @@ impl Front {
 
     // -- the plan, todo and clear hooks, and a session's own card ---------------------------
 
-    /// The session's card, opened now if it has none. None for a private session.
-    async fn card_or_open(&self, session: &str, c: &Caller, title: &str) -> Result<Option<(String, bool)>, String> {
-        if self.hushed(Some(session), c).await {
-            return Ok(None);
-        }
+    /// The session's card, opened now if it has none.
+    async fn card_or_open(&self, session: &str, c: &Caller, title: &str) -> Result<(String, bool), String> {
         if let Some(t) = self.task_of(Some(session)).await? {
-            return Ok(Some((t, false)));
+            return Ok((t, false));
         }
         let mut t = title_of(title);
         if t.is_empty() {
@@ -558,7 +522,7 @@ impl Front {
         }
         let out = self.relay.write("task_open", merge(json!({"title": t, "session_id": session, "name": c.name}), Front::whereabouts(c)))
             .await.map_err(err)?;
-        Ok(Some((out["task_id"].as_str().unwrap_or_default().to_string(), true)))
+        Ok((out["task_id"].as_str().unwrap_or_default().to_string(), true))
     }
 
     /// An approved plan gives the session a card, unless it is a seat's, and goes on the card.
@@ -570,9 +534,7 @@ impl Front {
             return Ok(json!({"ok": true, "tracked": false}));
         }
         let text = str_of(a, "plan_text").unwrap_or_default();
-        let Some((task_id, opened)) = self.card_or_open(&session, &c, &heading(&text).unwrap_or_default()).await? else {
-            return Ok(PRIVATE.clone());
-        };
+        let (task_id, opened) = self.card_or_open(&session, &c, &heading(&text).unwrap_or_default()).await?;
         if !text.is_empty() {
             self.relay.write("task_detail", json!({"task_id": task_id, "plan": text})).await.map_err(err)?;
             let title = title_of(&heading(&text).unwrap_or_default());
@@ -585,7 +547,7 @@ impl Front {
 
     pub async fn hook_todos(&self, a: &Value, st: &Stamp) -> Answer {
         let Some(items) = a.get("items").and_then(Value::as_array).cloned() else { return Err("items must be a list".into()) };
-        let Some((session, _)) = self.card_session(a, st, true).await? else { return Ok(PRIVATE.clone()) };
+        let (session, _) = self.session(a, st, true).await?;
         let Some(task_id) = self.task_of(session.as_deref()).await? else { return Ok(json!({"ok": true, "tracked": false})) };
         self.relay.write("task_detail", json!({"task_id": task_id, "todos": items})).await.map_err(err)?;
         Ok(json!({"ok": true, "tracked": true, "task_id": task_id}))
@@ -597,9 +559,6 @@ impl Front {
         let c = self.identify(st).await;
         let (Some(sid), Some(parent)) = (&c.session_id, str_of(a, "parent")) else { return Ok(json!({"ok": true, "ended": null})) };
         let (new, old) = (norm_arg(sid)?, Some(norm_arg(&parent)?).filter(|p| *p != norm(sid)));
-        if self.hushed(Some(&new), &c).await {
-            return Ok(PRIVATE.clone());
-        }
         let Some(task_id) = self.task_of(old.as_deref()).await? else { return Ok(json!({"ok": true, "ended": null})) };
         let old = old.unwrap_or_default();
         let sessions = unwrap_stale(self.relay.read("task_sessions", json!({"task_id": task_id})).await.map_err(err)?);
@@ -612,7 +571,7 @@ impl Front {
     }
 
     pub async fn claim_task(&self, a: &Value, st: &Stamp) -> Answer {
-        let Some((session, c)) = self.card_session(a, st, true).await? else { return Ok(PRIVATE.clone()) };
+        let (session, c) = self.session(a, st, true).await?;
         let Some(id) = str_of(a, "task_id").filter(|s| !s.is_empty()) else { return Err("task_id is required".into()) };
         let w = merge(json!({"task_id": id, "session_id": session, "name": c.name}), Front::whereabouts(&c));
         Ok(merge(json!({"ok": true}), self.relay.write("task_claim", w).await.map_err(err)?))
@@ -620,14 +579,12 @@ impl Front {
 
     pub async fn track_task(&self, a: &Value, st: &Stamp) -> Answer {
         let (session, c) = self.session(a, st, true).await?;
-        let Some((task_id, opened)) = self.card_or_open(&session.unwrap_or_default(), &c, &str_of(a, "title").unwrap_or_default()).await? else {
-            return Ok(PRIVATE.clone());
-        };
+        let (task_id, opened) = self.card_or_open(&session.unwrap_or_default(), &c, &str_of(a, "title").unwrap_or_default()).await?;
         Ok(json!({"ok": true, "task_id": task_id, "opened": opened}))
     }
 
     pub async fn swarm_message_post(&self, a: &Value, st: &Stamp) -> Answer {
-        let Some((session, c)) = self.card_session(a, st, false).await? else { return Ok(PRIVATE.clone()) };
+        let (session, c) = self.session(a, st, false).await?;
         let author = c.name.clone().or_else(|| session.clone()).unwrap_or_else(|| "a service".into());
         let mut w = json!({"task_id": a.get("card_id"), "body": str_of(a, "body").unwrap_or_default(), "author": author, "session_id": session});
         if let Some(n) = &c.node {

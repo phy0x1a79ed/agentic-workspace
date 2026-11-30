@@ -210,22 +210,3 @@ fn messages_live_on_the_card() {
     assert!(st.task_message("nosuchid", "x", None, None, None, None).is_err());
 }
 
-#[test]
-fn a_forgotten_session_takes_its_own_card_and_leaves_shared_ones() {
-    let (_d, st) = fresh();
-    let own = open(&st, "her body type", "ccP");
-    st.task_message(&own, "a private line", Some("avatar"), None, Some("ccP"), None).unwrap();
-    let shared = open(&st, "shared work", "ccA");
-    st.task_attach(&shared, "ccQ", "worker", Seat::default(), None).unwrap();
-    let mark = st.board_changes(0, None).unwrap()["mark"].as_i64().unwrap();
-
-    assert_eq!(st.session_forget("ccP").unwrap(), [own.clone()]);
-    assert!(st.task_get(&own).is_err(), "the private card is gone, not in History");
-    assert_eq!(st.session_forget("ccQ").unwrap(), Vec::<String>::new());
-    let left: Vec<String> = st.task_sessions(&shared).unwrap().iter().map(|x| s(&x["session_id"])).collect();
-    assert_eq!(left, ["ccA"]);
-
-    let cards = st.board_changes(mark, None).unwrap()["cards"].clone();
-    assert!(cards.as_array().unwrap().contains(&json!({"task_id": own, "deleted": true})), "{cards}");
-    assert!(!cards.to_string().contains("her body type"));
-}
