@@ -295,6 +295,13 @@ impl Provider {
         &self.inner.cfg.id
     }
 
+    /// What Fleet status shows of this provider: its capacity and how many jobs it runs now.
+    pub fn summary(&self) -> serde_json::Value {
+        let i = &self.inner;
+        let running = i.state.lock().unwrap().running.len();
+        serde_json::json!({"id": i.cfg.id, "ssh": i.cfg.ssh, "slots": i.cfg.slots, "cpus": i.cpus, "mem_mb": i.mem_mb, "running": running})
+    }
+
     /// Stops this process's work on running promises. Jobs keep running; a new `Provider` on the
     /// same state dir picks them up.
     pub fn shutdown(&self) {
