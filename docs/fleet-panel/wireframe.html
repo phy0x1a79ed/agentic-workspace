@@ -12,7 +12,7 @@
   --title:#ffffff; --sub:#90ee90; --val:#6bc6fa; --need:#f4b648; --bad:#ff6f6f; --ok:#7fdc8f;
   /* Rainmeter skin colours, from capella's VRAM / HDD 1 / Network DL skins */
   --rm-text:rgba(255,255,255,.9); --rm-dim:rgba(255,255,255,.32); --rm-mem:rgb(24,154,211); --rm-temp:rgb(215,85,85);
-  --rm-fill:rgba(200,200,200,.32); --rm-graph:rgba(255,255,255,.04); --rm-track:rgba(255,255,255,.1);
+  --rm-fill:rgba(200,200,200,.34); --rm-graph:rgba(0,0,0,.32); --rm-track:rgba(255,255,255,.14);
   --f-ui:"Barlow Semi Condensed","Barlow","Segoe UI",system-ui,sans-serif;
   --f-body:"Barlow","Segoe UI",system-ui,sans-serif;
   --f-rm:"Segoe UI Semibold","Segoe UI","Barlow",system-ui,sans-serif;
@@ -175,18 +175,19 @@ a{color:var(--val)}
 .rm-hd .r{margin-left:auto;font-size:10px;color:var(--rm-dim);font-family:var(--f-mono)}
 .rm-hd .r.old{color:var(--need)}
 .blk{display:flex;flex-direction:column;gap:3px}
-.blk .row{display:flex;align-items:baseline;gap:8px;font-size:10.5px;letter-spacing:.02em}
-.blk .ttl{color:var(--rm-dim);text-transform:uppercase;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.blk .row{display:flex;align-items:baseline;gap:6px;font-size:11.5px;font-weight:600}
+.blk .ttl{color:var(--rm-dim);text-transform:uppercase;font-size:12px;font-weight:500;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .blk .use{color:var(--rm-text);font-variant-numeric:tabular-nums}
-.blk .mem{color:var(--rm-mem);font-variant-numeric:tabular-nums;min-width:62px;text-align:right}
-.blk .cap{color:var(--rm-text);font-size:10px;font-variant-numeric:tabular-nums}
-.usedbar{height:2px;background:var(--rm-track)}
+.blk .mem{color:var(--rm-mem);font-variant-numeric:tabular-nums;text-align:right}
+.blk .cap{color:var(--rm-text);font-size:10.5px;font-variant-numeric:tabular-nums}
+.blk.ip .row{padding:2px 0}
+.usedbar{height:3px;background:var(--rm-track)}
 .usedbar i{display:block;height:100%;background:var(--rm-text)}
 .usedbar i.warn{background:var(--need)}
-.graph{position:relative;height:45px;background:var(--rm-graph)}
+.graph{position:relative;height:45px;background:var(--rm-graph);box-shadow:inset 0 0 0 1px rgba(255,255,255,.16)}
 .graph svg{position:absolute;inset:0;width:100%;height:100%}
-.graph .lt{position:absolute;left:3px;bottom:1px;font-size:10px;color:var(--rm-temp)}
-.graph .rt{position:absolute;right:4px;top:2px;font-size:9.5px;text-align:right;line-height:1.3}
+.graph .lt{position:absolute;left:4px;bottom:2px;font-size:11px;font-weight:600;color:var(--rm-temp)}
+.graph .rt{position:absolute;right:5px;top:3px;font-size:10.5px;font-weight:600;text-align:right;line-height:1.3}
 .graph .rt .r{color:var(--rm-mem)}.graph .rt .w{color:var(--rm-text)}
 .rm-ft{display:flex;gap:8px;align-items:center;font-size:10.5px;color:var(--rm-dim);border-top:1px solid rgba(255,255,255,.06);padding-top:7px}
 .rm-ft button{color:var(--rm-text)}
@@ -257,12 +258,13 @@ details>summary::-webkit-details-marker{display:none}
 const NODES=[
   {id:"mizar",role:"homebase",cores:12,ram:64,gpus:[],disks:[{name:"/",total:1800,used:612}],temp:true,seen:2},
   {id:"altair",role:"work",cores:16,ram:128,gpus:[],disks:[{name:"/",total:1000,used:420},{name:"/data",total:3600,used:2410}],temp:true,seen:1},
-  {id:"capella",role:"desktop",cores:16,ram:64,gpus:[{name:"RX 6900 XT",vram:16},{name:"RTX 3060 Ti",vram:8}],disks:[{name:"C:",total:2000,used:880},{name:"A:",total:4000,used:2950}],temp:true,seen:17},
+  {id:"capella",role:"desktop",cores:16,ram:64,gpus:[{name:"RX 6900 XT",vram:16},{name:"RTX 3060 Ti",vram:8}],disks:[{name:"C:",total:213,used:173},{name:"A:",total:3400,used:2468},{name:"B:",total:838,used:458},{name:"G:",total:1800,used:1613},{name:"D:",total:931,used:743}],temp:true,seen:17},
   {id:"alcor",role:"standby",cores:4,ram:16,gpus:[],disks:[{name:"/",total:240,used:71}],temp:false,seen:1},
   {id:"shogun",role:"admin",cores:8,ram:32,gpus:[],disks:[{name:"/",total:1000,used:210}],temp:true,seen:9},
   {id:"lyra",role:"laptop",cores:8,ram:16,gpus:[],disks:[{name:"/",total:512,used:462}],temp:true,seen:10},
 ];
 const REL={mizar:"13bd203",altair:"13bd203",capella:"13bd203",alcor:"13bd203",shogun:"13bd203",lyra:"b27bc42"};
+const IP={mizar:"100.64.0.2",altair:"100.64.0.3",capella:"172.16.0.21",alcor:"100.64.0.5",shogun:"100.64.0.6",lyra:"100.64.0.7"};
 const UPT={mizar:"4d",altair:"9d",capella:"1d",alcor:"18d",shogun:"6d",lyra:"2h"};
 const SESS=[
   {id:"s1",name:"macos-bu-checkin",node:"altair",proj:"macos_bu/dev",st:"need",ask:"Still waiting on scope: do we include everything under sgeadm, or only the home directories?",model:"opus · high",age:"3d"},
@@ -424,8 +426,11 @@ function widgetHTML(n){const m=M[n.id];const v=visible();const ss=v.filter(s=>s.
     ${n.disks.map((d,i)=>{const dm=m.disks[i];const pct=d.used/d.total*100;return `<div class="blk"><div class="row"><span class="ttl">DISK ${d.name}</span><span class="cap">${d.total-d.used}G Free / ${d.total>=1000?(d.total/1000).toFixed(1)+"T":d.total+"G"}</span></div>
       <div class="usedbar"><i class="${pct>85?"warn":""}" style="width:${pct.toFixed(0)}%"></i></div>
       ${graph(dm.w,[[dm.r,"var(--rm-mem)"]],`<span class="rt"><span class="r">${rate(dm.r.at(-1))} R</span><br><span class="w">${rate(dm.w.at(-1))} W</span></span>`)}</div>`}).join("")}
-    <div class="blk"><div class="row"><span class="ttl">NETWORK</span><span class="use">↓ ${rate(m.dn.at(-1))}</span><span class="mem">↑ ${rate(m.up.at(-1))}</span></div>
-      ${graph(m.dn,[[m.up,"var(--rm-mem)"]])}</div>
+    <div class="blk ip"><div class="row"><span class="ttl">ADAPTER IP</span><span class="use mono" style="font-weight:500;font-size:11px">${IP[n.id]}</span></div></div>
+    <div class="blk"><div class="row"><span class="ttl">DOWNLOAD</span><span class="cap">${rate(m.dn.at(-1))} | ${rate(Math.max(...m.dn))}</span></div>
+      ${graph(m.dn,[[m.dn,"var(--rm-mem)"]])}</div>
+    <div class="blk"><div class="row"><span class="ttl">UPLOAD</span><span class="cap">${rate(m.up.at(-1))} | ${rate(Math.max(...m.up))}</span></div>
+      ${graph(m.up,[[m.up,"var(--rm-mem)"]])}</div>
     <div class="rm-ft"><button data-sessof="${n.id}">${ss.length} sessions</button>${need?`<span class="need">· ${need} need you</span>`:""}<span class="svc ${up<svc?"bad":""}">${up}/${svc} services</span></div>
   </div>`}
 function problems(){const out=[];
