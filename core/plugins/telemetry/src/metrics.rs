@@ -342,11 +342,46 @@ fn which(bin: &str) -> bool {
 }
 
 /// The counters a WSL node reads from Windows, which its own /proc does not see.
-const WINDOWS_COUNTERS: &str = r#"$c = '\Processor(_Total)\% Processor Time','\Memory\Available Bytes','\LogicalDisk(*)\Disk Read Bytes/sec','\LogicalDisk(*)\Disk Write Bytes/sec','\Network Interface(*)\Bytes Received/sec','\Network Interface(*)\Bytes Sent/sec','\GPU Engine(*engtype_3D)\Utilization Percentage'
+const WINDOWS_COUNTERS: &str = r#"Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices; using System.Collections.Generic;
+public static class Dxgi {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct Desc1 { [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Description; public uint VendorId, DeviceId, SubSysId, Revision; public UIntPtr Dedicated, DedicatedSystem, Shared; public uint LuidLow; public int LuidHigh; public uint Flags; }
+  [ComImport, Guid("770aae78-f26f-4dba-a829-253c83d1b387"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IFactory1 { void A(); void B(); void C(); void D(); void E(); void F(); void G(); void H(); void I(); [PreserveSig] int EnumAdapters1(uint i, out IAdapter1 a); }
+  [ComImport, Guid("29038f61-3839-4626-91fd-086879011a05"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IAdapter1 { void A(); void B(); void C(); void D(); void E(); void F(); void G(); [PreserveSig] int GetDesc1(out Desc1 d); }
+  [DllImport("dxgi.dll")] static extern int CreateDXGIFactory1(ref Guid g, out IFactory1 f);
+  public static Desc1[] List() {
+    var g = typeof(IFactory1).GUID; IFactory1 f; var l = new List<Desc1>();
+    if (CreateDXGIFactory1(ref g, out f) != 0) return l.ToArray();
+    IAdapter1 a;
+    for (uint i = 0; f.EnumAdapters1(i, out a) == 0; i++) { Desc1 d; if (a.GetDesc1(out d) == 0 && (d.Flags & 2) == 0) l.Add(d); }
+    return l.ToArray();
+  }
+}
+"@
+$adapters = foreach ($d in [Dxgi]::List()) {
+  $shared = $d.Dedicated.ToUInt64() -lt 1GB
+  @{ name = $d.Description; luid = ('luid_0x{0:x8}_0x{1:x8}' -f $d.LuidHigh, $d.LuidLow); shared = $shared
+     total = $(if ($shared) { $d.Shared.ToUInt64() } else { $d.Dedicated.ToUInt64() }) }
+}
+$c = '\Processor(_Total)\% Processor Time','\Memory\Available Bytes','\LogicalDisk(*)\Disk Read Bytes/sec','\LogicalDisk(*)\Disk Write Bytes/sec','\Network Interface(*)\Bytes Received/sec','\Network Interface(*)\Bytes Sent/sec','\GPU Engine(*engtype_3D)\Utilization Percentage','\GPU Adapter Memory(*)\Dedicated Usage','\GPU Adapter Memory(*)\Shared Usage'
 $total = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
 Get-Counter -Counter $c -Continuous -SampleInterval 1 -ErrorAction SilentlyContinue | ForEach-Object {
   $s = @{ 'mem_total' = $total }
-  foreach ($x in $_.CounterSamples) { $s[$x.Path] = $x.CookedValue }
+  $gpu = @{}
+  foreach ($x in $_.CounterSamples) {
+    $p = $x.Path.ToLower()
+    if ($p -match '\\gpu (engine|adapter memory)\(.*(luid_0x[0-9a-f]+_0x[0-9a-f]+)') {
+      $k = $Matches[2] + $(if ($p.EndsWith('dedicated usage')) { 'd' } elseif ($p.EndsWith('shared usage')) { 's' } else { 'u' })
+      $gpu[$k] = $gpu[$k] + $x.CookedValue
+    } else { $s[$x.Path] = $x.CookedValue }
+  }
+  $s['gpus'] = @(foreach ($a in $adapters) {
+    @{ name = $a.name; util = [math]::Min(100, [double]$gpu[$a.luid + 'u']); mem_total = $a.total
+       mem_used = [double]$gpu[$a.luid + $(if ($a.shared) { 's' } else { 'd' })] }
+  })
   [Console]::Out.WriteLine(($s | ConvertTo-Json -Compress)); [Console]::Out.Flush()
 }"#;
 
@@ -372,11 +407,11 @@ async fn windows_child(children: Arc<Mutex<Children>>) {
 }
 
 /// Fold one line of Windows counters into a sample: the whole machine's CPU, memory and network,
-/// each drive's rates on its /mnt mount, and the GPU's 3D engine when nvidia-smi gave none.
+/// each drive's rates on its /mnt mount, and every display adapter. nvidia-smi's row stands for an
+/// NVIDIA adapter of the same name, because it carries the temperature.
 fn windows_into(s: &mut Value, w: &Value) {
     let Some(map) = w.as_object() else { return };
     let mut net = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-    let mut gpu = None::<f64>;
     for (path, v) in map {
         let Some(v) = v.as_f64() else { continue };
         let p = path.to_lowercase();
@@ -395,8 +430,6 @@ fn windows_into(s: &mut Value, w: &Value) {
             }
         } else if p.contains("\\network interface(") {
             if p.ends_with("received/sec") { net.0 = net.0.max(v); net.2 += v } else { net.1 = net.1.max(v); net.3 += v }
-        } else if p.contains("\\gpu engine(") {
-            gpu = Some(gpu.unwrap_or(0.0) + v);
         }
     }
     if net.2 + net.3 > 0.0 {
@@ -407,8 +440,17 @@ fn windows_into(s: &mut Value, w: &Value) {
         n["down"] = json!(net.0.round());
         n["up"] = json!(net.1.round());
     }
-    if let (Some(g), false) = (gpu, s["gpus"].is_array()) {
-        s["gpus"] = json!([{"name": "GPU", "util": (g.min(100.0) * 10.0).round() / 10.0}]);
+    if let Some(adapters) = w["gpus"].as_array().filter(|a| !a.is_empty()) {
+        let nvidia = s["gpus"].as_array().cloned().unwrap_or_default();
+        let rows: Vec<Value> = adapters
+            .iter()
+            .map(|a| nvidia.iter().find(|n| n["name"] == a["name"]).cloned().unwrap_or_else(|| {
+                let mut a = a.clone();
+                a["util"] = json!((a["util"].as_f64().unwrap_or(0.0) * 10.0).round() / 10.0);
+                a
+            }))
+            .collect();
+        s["gpus"] = json!(rows);
     }
 }
 
@@ -573,12 +615,14 @@ mod tests {
                        "\\\\capella\\memory\\available bytes": 400.0,
                        "\\\\capella\\logicaldisk(c:)\\disk read bytes/sec": 10.4, "\\\\capella\\logicaldisk(_total)\\disk read bytes/sec": 99.0,
                        "\\\\capella\\network interface(wi-fi)\\bytes received/sec": 7.0,
-                       "\\\\capella\\gpu engine(pid_1_engtype_3d)\\utilization percentage": 30.0,
-                       "\\\\capella\\gpu engine(pid_2_engtype_3d)\\utilization percentage": 12.5});
+                       "gpus": [{"name": "NVIDIA GeForce RTX 3060 Ti", "util": 1.0, "mem_used": 1.0, "mem_total": 8.0},
+                                {"name": "AMD Radeon RX 6900 XT", "util": 42.54, "mem_used": 3.0, "mem_total": 16.0}]});
+        s["gpus"] = json!([{"name": "NVIDIA GeForce RTX 3060 Ti", "util": 5.0, "temp": 38.0}]);
         windows_into(&mut s, &w);
         assert_eq!((s["cpu"].clone(), s["mem"]["used"].clone()), (json!(42.0), json!(600.0)));
         assert_eq!((s["disks"][0]["read"].clone(), s["net"]["down"].clone()), (json!(10.0), json!(7.0)));
-        assert_eq!(s["gpus"][0]["util"], 42.5);
+        assert_eq!(s["gpus"][0]["temp"], 38.0, "nvidia-smi's row stands for its adapter");
+        assert_eq!((s["gpus"][1]["util"].clone(), s["gpus"][1]["mem_total"].clone()), (json!(42.5), json!(16.0)), "an adapter nvidia-smi misses still shows");
     }
 
     #[test]

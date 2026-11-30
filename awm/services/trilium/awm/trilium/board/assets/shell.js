@@ -12,7 +12,7 @@ body.awm-shell.awm-launch-open #launcher-pane { display: flex !important; }
 .awm-launch:hover, body.awm-launch-open .awm-launch { background: var(--hover-item-background-color, rgba(127,127,127,.2)); }
 body.awm-shell:not(.awm-tree-pinned) #left-pane { position: fixed !important; top: 40px; bottom: 0; left: 0; width: 280px !important; height: auto !important;
   z-index: 1000; transform: translateX(-102%); transition: transform .18s ease; box-shadow: 12px 0 40px rgba(0,0,0,.35); }
-body.awm-shell.awm-launch-open:not(.awm-tree-pinned) #left-pane, body.awm-shell.awm-launch-open .awm-edge { left: 53px; }
+body.awm-shell.awm-launch-open.awm-tree-open:not(.awm-tree-pinned) #left-pane, body.awm-shell.awm-launch-open .awm-edge { left: 53px; }
 body.awm-shell.awm-tree-open:not(.awm-tree-pinned) #left-pane { transform: none; }
 body.awm-shell:not(.awm-tree-pinned) #horizontal-main-container > .gutter { display: none; }
 body.awm-shell:not(.awm-tree-pinned) #rest-pane { width: auto !important; flex: 1 1 0; }

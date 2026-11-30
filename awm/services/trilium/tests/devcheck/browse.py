@@ -196,6 +196,7 @@ def shell(page) -> None:
     check("the launcher folds behind one button", page.eval_on_selector("#launcher-pane", "e => getComputedStyle(e).display") == "none")
     page.click(".awm-launch")
     check("the button shows the launcher", page.eval_on_selector("#launcher-pane", "e => getComputedStyle(e).display") != "none")
+    check("the folded tree leaves the launcher clear", page.evaluate("document.elementFromPoint(25, 300).closest('#launcher-pane') !== null"))
     page.mouse.move(700, 400)
     page.wait_for_timeout(400)
     page.click(".awm-launch")

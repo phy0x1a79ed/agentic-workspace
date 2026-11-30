@@ -319,9 +319,11 @@ impl GatewayProbe {
             if tx.send(Msg::Item(Box::new(Item::Boot(Boot { id: id.clone(), at, revive })))).is_err() {
                 return;
             }
-            // A node without the outsource plugin hosts no providers and sends none.
+            // The gateway routes a node's call to another node's outsource when it has none. That
+            // answer names the other node, and this node hosts no providers.
             if let Ok(v) = self.hub.call("outsource", "providers", json!({}), None).await {
-                let rows: Vec<ProviderRow> = serde_json::from_value(v["providers"].clone()).unwrap_or_default();
+                let mine = v["node"].as_str().map(config::label) == Some(self.node.clone());
+                let rows: Vec<ProviderRow> = if mine { serde_json::from_value(v["providers"].clone()).unwrap_or_default() } else { vec![] };
                 if tx.send(Msg::Item(Box::new(Item::Providers { rows }))).is_err() {
                     return;
                 }

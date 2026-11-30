@@ -102,7 +102,7 @@ mod awm {
         svc = svc
             .verb("outsource", "providers", "This node's providers: capacity and running jobs.", json!([]), move |_: Call| {
                 let rows = rows.as_ref().map(|h| h.summary()).unwrap_or_default();
-                async move { Ok::<_, VerbError>(json!({"providers": rows})) }
+                async move { Ok::<_, VerbError>(json!({"node": config::here(), "providers": rows})) }
             })
             .hidden();
         let ctx = svc.context();
