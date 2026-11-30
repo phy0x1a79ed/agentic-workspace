@@ -1,10 +1,9 @@
 //! The approver against the soft authenticator: enrolment, the device sign-in, approval requests
-//! on the requester's own task, grants, orders, the 2fa burst and the portal sign-in.
+//! on the requester's own card, grants, orders, the 2fa burst and the portal sign-in.
 //! Every id, host and key here is synthetic.
 
 use awm_plugin_operations::approver::{request_kinds, ApproverError, CHALLENGE_TTL_S, REQUEST_TTL_S, SERVICE_WINDOW_S, SESSION_TTL_S};
 use awm_plugin_operations::passkeys::soft::SoftAuthenticator;
-use awm_plugin_operations::store::Open;
 use awm_trust::grant::{b64u, unb64u, verify_grant, verify_order, Expect, GrantError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -245,31 +244,25 @@ async fn request_validation() {
 }
 
 #[tokio::test]
-async fn a_request_attaches_to_the_requesters_task() {
+async fn a_request_holds_the_requesters_card_in_needs_you() {
     let e = env();
-    let opened = e.store.task_open("Fix the tunnel", Open { session_id: Some("cc-1".into()), node: Some("mizar".into()), ..Open::default() }, None).unwrap();
-    let task = s(&opened["task_id"]).to_string();
     let r1 = e.ap.approval_request("trust_raise", Some("mizar"), "needs high", 30, trust_payload(), Some("cc-1"), None).await.unwrap();
-    assert_eq!(r1["task_id"], task.as_str());
-    let card = e.store.task_get(&task).unwrap();
+    let task = s(&r1["card_id"]).to_string();
+    assert_eq!(task, "cc-1", "the requester's session is its card");
+    let card = e.store.card_get(&task).unwrap();
     assert_eq!((card["section"].as_str(), card["status"].as_str()), (Some("needs_you"), Some("approval")));
-    assert_eq!(card["title"], "Fix the tunnel");
-    assert_eq!(card["meta"]["reason"], "trust_raise: needs high (30 min)");
     let r2 = e.hold(Some("cc-1")).await;
-    assert_eq!(r2["task_id"], task.as_str());
+    assert_eq!(r2["card_id"], task.as_str());
     assert_eq!(r1["expires"].as_f64().unwrap(), e.clock.now() + REQUEST_TTL_S);
 
     let (d, mut pk) = e.enrol("phone");
     let a = e.approval_assertion(&mut pk, s(&r1["request_id"]));
     e.ap.approve(s(&r1["request_id"]), &a).await.unwrap();
-    let card = e.store.task_get(&task).unwrap();
-    assert_eq!(card["section"], "needs_you", "another request of the task still waits");
+    assert_eq!(e.store.card_get(&task).unwrap()["section"], "needs_you", "another request of the card still waits");
     e.clock.advance(5.0);
     e.ap.reject(s(&r2["request_id"]), &d).await.unwrap();
-    let card = e.store.task_get(&task).unwrap();
-    assert_eq!(card["section"], "working");
-    assert_eq!(card["status"], Value::Null);
-    assert_eq!(card["meta"]["reason"], Value::Null);
+    let card = e.store.card_get(&task).unwrap();
+    assert_eq!((card["section"].as_str(), card["status"].clone()), (Some("idle"), Value::Null));
 
     let list = e.ap.approvals_of(&task);
     assert_eq!(list.len(), 2);
@@ -298,8 +291,7 @@ async fn sweep_expires_and_a_decided_request_stays_decided() {
     e.ap.sweep().await;
     assert_eq!(e.ap.approval_get(&rid).unwrap()["status"], "expired");
     assert_eq!(e.ap.next_expiry(), None);
-    let card = e.store.task_get(s(&r["task_id"])).unwrap();
-    assert_eq!(card["section"], "working");
+    assert_eq!(e.store.card_get(s(&r["card_id"])).unwrap()["section"], "idle");
     assert_eq!(code(e.ap.approve(&rid, &a).await), "decided");
     assert_eq!(code(e.ap.reject(&rid, "dX").await), "decided");
 }
@@ -334,9 +326,8 @@ async fn only_the_requester_cancels() {
     assert_eq!(code(e.ap.approval_cancel(s(&anon["request_id"]), None).await), "not_requester");
     let out = e.ap.approval_cancel(&rid, Some(&me)).await.unwrap();
     assert_eq!(out["status"], "cancelled");
-    let card = e.store.task_get(s(&r["task_id"])).unwrap();
-    assert_eq!(card["section"], "working");
-    assert_eq!(e.ap.approvals_of(s(&r["task_id"]))[0]["state"], "cancelled");
+    assert_eq!(e.store.card_get(s(&r["card_id"])).unwrap()["section"], "idle");
+    assert_eq!(e.ap.approvals_of(s(&r["card_id"]))[0]["state"], "cancelled");
 }
 
 #[tokio::test]
@@ -393,9 +384,8 @@ async fn admin_ssh_grant_and_certificate() {
     let pubkey = ssh_pubkey();
     let payload = json!({"pubkey": pubkey, "nodes": ["capella", "altair"]});
     let r = e.ap.approval_request("admin_ssh", None, "fix sshd", 30, payload.clone(), Some("cc-123"), None).await.unwrap();
-    let card = e.store.task_get(s(&r["task_id"])).unwrap();
+    let card = e.store.card_get(s(&r["card_id"])).unwrap();
     assert_eq!((card["section"].as_str(), card["status"].as_str()), (Some("needs_you"), Some("approval")));
-    assert_eq!(card["title"], "admin_ssh on capella,altair: fix sshd");
     let rid = s(&r["request_id"]).to_string();
     let a = e.approval_assertion(&mut pk, &rid);
     let out = e.ap.approve(&rid, &a).await.unwrap();
@@ -458,11 +448,7 @@ async fn agent_opens_a_card_and_an_order_the_node_verifies() {
     }
     assert!(e.ap.order_pull(AGENT_NODE, None, 0.0).await.unwrap().as_array().unwrap().is_empty(), "a refused agent issues no order");
     let out = e.ap.agent(AGENT_NODE, None, None, Some("note_1-x")).await.unwrap();
-    let task = s(&out["task_id"]).to_string();
-    let card = e.store.task_get(&task).unwrap();
-    assert_eq!(card["section"], "needs_you");
-    assert_eq!(card["source_note"], "note_1-x");
-    assert_eq!(card["peer"], AGENT_NODE);
+    assert!(out.get("task_id").is_none() && out.get("card_id").is_none(), "an order makes no card: {out}");
     let envs = e.ap.order_pull(AGENT_NODE, None, 0.0).await.unwrap();
     let envs = envs.as_array().unwrap();
     assert_eq!(envs.len(), 1);
@@ -470,7 +456,7 @@ async fn agent_opens_a_card_and_an_order_the_node_verifies() {
     let body = verify_order(&envs[0], &gp, AGENT_NODE, e.now()).unwrap();
     assert_eq!(body["kind"], "agent");
     assert_eq!(body["order_id"], out["order_id"]);
-    assert_eq!(body["payload"], json!({"task_id": task, "node": AGENT_NODE, "note_id": "note_1-x"}));
+    assert_eq!(body["payload"], json!({"node": AGENT_NODE, "note_id": "note_1-x"}));
     assert_eq!(body["not_after"].as_i64().unwrap(), e.now() + 600);
     assert!(matches!(verify_order(&envs[0], &gp, "deneb", e.now()), Err(GrantError::WrongOrderNode { .. })));
     assert_eq!(verify_order(&envs[0], &gp, AGENT_NODE, e.now() + 600), Err(GrantError::Expired));
@@ -480,8 +466,7 @@ async fn agent_opens_a_card_and_an_order_the_node_verifies() {
     let plain = e.ap.agent(AGENT_NODE, Some("sonnet"), Some("low"), None).await.unwrap();
     let envs = e.ap.order_pull(AGENT_NODE, None, 0.0).await.unwrap();
     let last = envs.as_array().unwrap().iter().find(|x| x["order"]["order_id"] == plain["order_id"]).unwrap().clone();
-    assert_eq!(last["order"]["payload"], json!({"task_id": plain["task_id"], "node": AGENT_NODE, "model": "sonnet", "effort": "low"}));
-    assert_eq!(e.store.task_get(s(&plain["task_id"])).unwrap()["source_note"], Value::Null);
+    assert_eq!(last["order"]["payload"], json!({"node": AGENT_NODE, "model": "sonnet", "effort": "low"}));
 }
 
 #[tokio::test]
@@ -499,22 +484,24 @@ async fn retire_issues_an_order_naming_the_session_and_opens_no_card() {
 }
 
 #[tokio::test]
-async fn a_failed_agent_order_retires_its_card_only_when_no_session_reached_it() {
+async fn a_started_agent_order_gives_its_sessions_card_the_note() {
     let e = env();
-    let out = e.ap.agent(AGENT_NODE, None, None, None).await.unwrap();
+    let out = e.ap.agent(AGENT_NODE, None, None, Some("note_1-x")).await.unwrap();
     e.ap.order_done(s(&out["order_id"]), false, "no harness").unwrap();
-    let card = e.store.task_get(s(&out["task_id"])).unwrap();
-    assert_eq!((card["section"].as_str(), card["status"].as_str()), (Some("history"), Some("failed")));
-    let out = e.ap.agent(AGENT_NODE, None, None, None).await.unwrap();
-    e.store.task_attach(s(&out["task_id"]), "cc01", "main", Default::default(), None).unwrap();
-    e.ap.order_done(s(&out["order_id"]), false, "late").unwrap();
-    assert_eq!(e.store.task_get(s(&out["task_id"])).unwrap()["section"], "needs_you");
+    assert!(e.store.card_get("cc01").is_err(), "a failed order touches no card");
+    let out = e.ap.agent(AGENT_NODE, None, None, Some("note_1-x")).await.unwrap();
+    e.ap.order_done(s(&out["order_id"]), true, "session cc01").unwrap();
+    let card = e.store.card_get("cc01").unwrap();
+    assert_eq!((card["source_note"].as_str(), card["node"].as_str()), (Some("note_1-x"), Some(AGENT_NODE)));
+    let plain = e.ap.agent(AGENT_NODE, None, None, None).await.unwrap();
+    e.ap.order_done(s(&plain["order_id"]), true, "session cc02").unwrap();
+    assert!(e.store.card_get("cc02").is_err(), "an order with no note leaves the card to the roster");
 }
 
 #[tokio::test]
 async fn orders_pull_by_kind_and_are_done_once() {
     let e = env();
-    let env1 = e.ap.issue_order("agent", AGENT_NODE, json!({"task_id": "AAAAAAAA", "node": AGENT_NODE})).unwrap();
+    let env1 = e.ap.issue_order("agent", AGENT_NODE, json!({"node": AGENT_NODE})).unwrap();
     let id = s(&env1["order"]["order_id"]).to_string();
     let other = vec!["other_kind".to_string()];
     assert!(e.ap.order_pull(AGENT_NODE, Some(other.as_slice()), 0.0).await.unwrap().as_array().unwrap().is_empty());

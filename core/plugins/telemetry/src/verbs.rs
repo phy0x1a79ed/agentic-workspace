@@ -10,6 +10,9 @@ pub const SERVICES: &str = "Each singleton service of the edge list, with its ho
 pub const SEATS: &str = "Every seat on social's roster, as social last reported it: its state, node, Remote Control switch and claude.ai link.";
 pub const REPORT: &str = "Take a batch of facts from one node's telemetry-node part: a hello with its whole state, or session, service, usage and tool changes. Answers resync true when the roster needs a hello first. Only that node may report for itself.";
 
+pub const METRICS_SYNC: &str = "A node's telemetry-node part sends its new machine samples and waits until someone watches it. Answers want and the last sample alcor holds. Only that node may sync for itself.";
+pub const METRICS: &str = "One node's machine samples after a time, waiting up to wait_s for the first. Asking keeps the node sending while you ask. For this node's plugins.";
+
 pub const ROSTER_TOPIC: &str = "Each change of the roster: {rev, node, changed, ts}, where changed names the parts that changed (nodes, sessions, services, usage, seats).";
 pub const SESSIONS_TOPIC: &str = "Each session that goes live, goes, is renamed or changes state: {event: live | gone | renamed | state, session_id, task_id?, node, ts, name?, state?, needs?, retired?}. state is working, blocked or done, needs is why while blocked, and retired marks a gone that was a retire.";
 
@@ -21,6 +24,17 @@ pub fn params(verb: &str) -> Value {
             {"name": "swarm", "type": "string", "required": true, "description": "The swarm the node opted in to, from its install config's [telemetry] swarm."},
             {"name": "node", "type": "string", "required": true, "description": "The reporting node."},
             {"name": "items", "type": "array", "required": true, "description": "The facts, each {type: hello | session | service | usage | tools, ...}."},
+        ]),
+        "metrics_sync" => json!([
+            {"name": "swarm", "type": "string", "required": true, "description": "The swarm the node opted in to."},
+            {"name": "node", "type": "string", "required": true, "description": "The syncing node."},
+            {"name": "samples", "type": "array", "required": false, "description": "Samples after the last one alcor holds, each {ts, cpu?, mem?, disks, net?, gpus?}."},
+            {"name": "ssh", "type": "object", "required": false, "description": "The node's SSH connections, as ssh status lists them."},
+        ]),
+        "metrics" => json!([
+            {"name": "node", "type": "string", "required": true, "description": "The node."},
+            {"name": "after", "type": "number", "required": false, "description": "Only samples after this time, in epoch seconds."},
+            {"name": "wait_s", "type": "number", "required": false, "description": "How long to wait for the first sample, up to 25."},
         ]),
         _ => json!([]),
     }

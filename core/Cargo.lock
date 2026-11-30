@@ -1135,7 +1135,6 @@ dependencies = [
  "tower",
  "tracing",
  "url",
- "uuid",
 ]
 
 [[package]]
@@ -1352,6 +1351,7 @@ dependencies = [
  "awm-plugin-sdk",
  "chrono",
  "futures-util",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",

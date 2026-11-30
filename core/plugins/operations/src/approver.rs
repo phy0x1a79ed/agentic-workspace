@@ -150,7 +150,7 @@ CREATE TABLE IF NOT EXISTS enrol_links (token_sha TEXT PRIMARY KEY, expires REAL
     used_at REAL, request_id TEXT);
 CREATE TABLE IF NOT EXISTS reg_challenges (reg_id TEXT PRIMARY KEY, challenge TEXT NOT NULL,
     token_sha TEXT NOT NULL, user_id TEXT NOT NULL, created REAL NOT NULL);
-CREATE TABLE IF NOT EXISTS requests (request_id TEXT PRIMARY KEY, task_id TEXT, kind TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS requests (request_id TEXT PRIMARY KEY, card_id TEXT, kind TEXT NOT NULL,
     node TEXT, reason TEXT, minutes INTEGER, payload TEXT, requester_session TEXT,
     created REAL NOT NULL, expires REAL NOT NULL, status TEXT NOT NULL, decided_at REAL,
     device TEXT, grant_env TEXT, cert TEXT, poll_secret_sha TEXT, enrol_token TEXT);
@@ -241,6 +241,10 @@ impl Approver {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "busy_timeout", 5000)?;
         db.execute_batch(SCHEMA)?;
+        if db.prepare("SELECT task_id FROM requests LIMIT 0").is_ok() {
+            // Cards were tasks once: a request's card is now its requester's.
+            db.execute_batch("ALTER TABLE requests RENAME COLUMN task_id TO card_id; UPDATE requests SET card_id=requester_session;")?;
+        }
         Ok(Approver {
             path: path.into(), db: Mutex::new(db), keys, config, store, tools, clock,
             changed: Mutex::new(HashMap::new()), nonces: Mutex::new(HashMap::new()),
@@ -567,36 +571,30 @@ impl Approver {
         if taken {
             return Err(bad(format!("request id {request_id} is taken")));
         }
-        let where_ = node.map(str::to_string).or_else(|| {
-            payload.get("nodes").and_then(Value::as_array).map(|n| n.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","))
-        }).filter(|s| !s.is_empty()).unwrap_or_else(|| "alcor".into());
-        let title: String = format!("{kind} on {where_}: {reason}").trim().trim_end_matches(':').chars().take(160).collect();
-        let summary = summary_of(kind, reason, minutes);
         let now = self.now();
         let store = self.store.clone();
-        let (rs, rid, t, n, s) = (requester_session.map(str::to_string), request_id.clone(), title, node.map(str::to_string), summary);
-        let card = tokio::task::spawn_blocking(move || store.approval_attach(rs.as_deref(), &rid, &t, n.as_deref(), &s))
+        let (rs, rid) = (requester_session.map(str::to_string), request_id.clone());
+        let card_id = tokio::task::spawn_blocking(move || store.approval_attach(rs.as_deref(), &rid))
             .await
             .map_err(|e| ApproverError::new("failed", e.to_string()))??;
-        let task_id = card["task_id"].as_str().unwrap_or_default().to_string();
         self.conn().execute(
-            "INSERT INTO requests(request_id, task_id, kind, node, reason, minutes, payload, requester_session, created, expires, status) \
+            "INSERT INTO requests(request_id, card_id, kind, node, reason, minutes, payload, requester_session, created, expires, status) \
              VALUES (?,?,?,?,?,?,?,?,?,?,'pending')",
-            params![request_id, task_id, kind, node, reason, minutes, Value::Object(payload).to_string(), requester_session, now, now + REQUEST_TTL_S],
+            params![request_id, card_id, kind, node, reason, minutes, Value::Object(payload).to_string(), requester_session, now, now + REQUEST_TTL_S],
         )?;
         self.signal("sweep");
-        Ok(json!({"request_id": request_id, "task_id": task_id, "expires": now + REQUEST_TTL_S}))
+        Ok(json!({"request_id": request_id, "card_id": card_id, "expires": now + REQUEST_TTL_S}))
     }
 
     fn request_row(&self, request_id: &str) -> AResult<Map<String, Value>> {
         let db = self.conn();
         let mut st = db.prepare(
-            "SELECT request_id, task_id, kind, node, reason, minutes, requester_session, created, expires, status, decided_at, cert, payload, grant_env, device \
+            "SELECT request_id, card_id, kind, node, reason, minutes, requester_session, created, expires, status, decided_at, cert, payload, grant_env, device \
              FROM requests WHERE request_id=?",
         )?;
         let row = st.query_row([request_id], |r| {
             let mut m = Map::new();
-            for (i, k) in ["request_id", "task_id", "kind", "node", "reason", "minutes", "requester_session", "created", "expires", "status", "decided_at", "cert", "payload", "grant_env", "device"].iter().enumerate() {
+            for (i, k) in ["request_id", "card_id", "kind", "node", "reason", "minutes", "requester_session", "created", "expires", "status", "decided_at", "cert", "payload", "grant_env", "device"].iter().enumerate() {
                 let v: rusqlite::types::Value = r.get(i)?;
                 m.insert((*k).into(), sql_json(v));
             }
@@ -672,14 +670,14 @@ impl Approver {
         if n != 1 {
             return Err(ApproverError::new("decided", format!("the request is already {}", r["status"].as_str().unwrap_or_default())));
         }
-        if let Some(task) = r["task_id"].as_str() {
+        if let Some(card) = r["card_id"].as_str() {
             let others: i64 = self.conn().query_row(
-                "SELECT COUNT(*) FROM requests WHERE task_id=? AND status='pending' AND expires>? AND request_id<>?",
-                params![task, self.now(), request_id],
+                "SELECT COUNT(*) FROM requests WHERE card_id=? AND status='pending' AND expires>? AND request_id<>?",
+                params![card, self.now(), request_id],
                 |x| x.get(0),
             )?;
-            let (store, task, rid, out) = (self.store.clone(), task.to_string(), request_id.to_string(), outcome.to_string());
-            let moved = tokio::task::spawn_blocking(move || store.approval_resolve(&task, &rid, &out, others > 0)).await;
+            let (store, card, rid, out) = (self.store.clone(), card.to_string(), request_id.to_string(), outcome.to_string());
+            let moved = tokio::task::spawn_blocking(move || store.approval_resolve(&card, &rid, &out, others > 0)).await;
             if let Ok(Err(e)) | Err(e) = moved.map_err(|e| crate::store::QueueError::Refused(e.to_string())) {
                 tracing::warn!("operations: could not move the card of {request_id} to {outcome}: {e}");
             }
@@ -788,14 +786,14 @@ impl Approver {
         }
     }
 
-    /// A task's approvals, as `board_changes` carries them (CONTRACT.md item 4).
-    pub fn approvals_of(&self, task_id: &str) -> Vec<Value> {
+    /// A card's approvals, as `board_changes` carries them (CONTRACT.md item 4).
+    pub fn approvals_of(&self, card_id: &str) -> Vec<Value> {
         let now = self.now();
         let db = self.conn();
-        let Ok(mut st) = db.prepare("SELECT request_id, status, kind, reason, minutes, created, decided_at, expires FROM requests WHERE task_id=? ORDER BY created") else {
+        let Ok(mut st) = db.prepare("SELECT request_id, status, kind, reason, minutes, created, decided_at, expires FROM requests WHERE card_id=? ORDER BY created") else {
             return vec![];
         };
-        st.query_map([task_id], |r| {
+        st.query_map([card_id], |r| {
             let (status, expires): (String, f64) = (r.get(1)?, r.get(7)?);
             let state = match status.as_str() {
                 "denied" => "rejected".to_string(),
@@ -863,8 +861,9 @@ impl Approver {
         Ok(json!({"order_id": env["order"]["order_id"]}))
     }
 
-    /// Start an agent on `node` from the vault: a card in Needs you and a signed `agent`
-    /// order. No text from the vault reaches the agent, so a model or effort must be a listed one.
+    /// Start an agent on `node` from the vault with a signed `agent` order. Its session's card
+    /// takes the note once the order reports the session. No text from the vault reaches the
+    /// agent, so a model or effort must be a listed one.
     pub async fn agent(&self, node: &str, model: Option<&str>, effort: Option<&str>, note_id: Option<&str>) -> AResult<Value> {
         let node = self.order_node("agent", Some(node))?;
         if model.is_some_and(|m| !AGENT_MODELS.contains(&m)) {
@@ -876,10 +875,7 @@ impl Approver {
                 return Err(bad("note_id is a vault note id"));
             }
         }
-        let (store, nd, nt) = (self.store.clone(), node.clone(), note_id.map(str::to_string));
-        let card = tokio::task::spawn_blocking(move || store.agent_card(&nd, nt.as_deref())).await.map_err(|e| ApproverError::new("failed", e.to_string()))??;
-        let task_id = card["task_id"].as_str().unwrap_or_default().to_string();
-        let mut payload = json!({"task_id": task_id, "node": node});
+        let mut payload = json!({"node": node});
         if let Some(n) = note_id {
             payload["note_id"] = json!(n);
         }
@@ -890,7 +886,7 @@ impl Approver {
             payload["effort"] = json!(e);
         }
         let env = self.issue_order("agent", &node, payload)?;
-        Ok(json!({"task_id": task_id, "order_id": env["order"]["order_id"]}))
+        Ok(json!({"order_id": env["order"]["order_id"]}))
     }
 
     /// Retire a session on `node` from the vault: a signed `retire` order its reflection runs as `stop`.
@@ -932,11 +928,16 @@ impl Approver {
             "UPDATE orders SET done_at=?, ok=?, note=? WHERE order_id=? AND done_at IS NULL",
             params![self.now(), ok as i64, note, order_id],
         )?;
-        if n == 1 && !ok {
-            let payload: Option<String> = self.conn().query_row("SELECT payload FROM orders WHERE order_id=? AND kind='agent'", [order_id], |r| r.get(0)).optional()?;
-            let task = payload.and_then(|p| serde_json::from_str::<Value>(&p).ok()).and_then(|p| p["task_id"].as_str().map(str::to_string));
-            if let Some(task) = task {
-                self.store.agent_order_failed(&task, &note).map_err(|e| ApproverError::new("failed", e.to_string()))?;
+        if n == 1 && ok {
+            // reflection reports a started agent as `session <id>`: its card takes the order's note.
+            let row: Option<(String, Option<String>)> =
+                self.conn().query_row("SELECT node, payload FROM orders WHERE order_id=? AND kind='agent'", [order_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            if let Some((node, payload)) = row {
+                let note_id = payload.and_then(|p| serde_json::from_str::<Value>(&p).ok()).and_then(|p| p["note_id"].as_str().map(str::to_string));
+                let session = note.strip_prefix("session ").map(crate::front::norm).filter(|s| !s.is_empty() && s != "?");
+                if let (Some(note_id), Some(session)) = (note_id, session) {
+                    self.store.card_note(&session, Some(&node), &note_id).map_err(|e| ApproverError::new("failed", e.to_string()))?;
+                }
             }
         }
         Ok(json!({"order_id": order_id, "recorded": n == 1}))

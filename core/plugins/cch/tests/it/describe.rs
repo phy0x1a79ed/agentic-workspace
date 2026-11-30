@@ -57,13 +57,15 @@ fn differences() -> Vec<String> {
     diffs
 }
 
-/// The listed changes against the baseline. `start` drops its duplicate `task_id`, `role` and
-/// `suggest`. `private` is new. `stop` also types /exit into a terminal session. `resume` gains `model` and `effort`. The rows of `list` gain `session_id`, `parent`, `alive`, `transcript` and `task_id`,
+/// The listed changes against the baseline. `start` drops both copies of `task_id` and `role`,
+/// which cards no longer take, and its duplicate `suggest`. `private` is new. `stop` also types /exit into a terminal session. `resume` gains `model` and `effort`. The rows of `list` gain `session_id`, `parent`, `alive`, `transcript` and `task_id`,
 /// which the describe does not show: `verbs.rs` tests them.
 #[test]
 fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
     let want = [
         "private: new verb",
+        "start: drops param task_id",
+        "start: drops param role",
         "start: drops param task_id",
         "start: drops param role",
         "start: drops param suggest",

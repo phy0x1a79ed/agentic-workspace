@@ -9,16 +9,15 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 
 use crate::approver::Approver;
-use crate::store::{Open, Seat, Store};
+use crate::store::Store;
 
-pub const VERBS: [&str; 22] = [
-    "task_autotitle", "task_open", "task_attach", "task_join", "task_report", "task_session_end", "task_claim", "task_detail", "task_message",
-    "task_messages", "task_for_session", "task_sessions", "task_get", "task_list", "approval_request", "approval_get", "approval_wait",
-    "approval_cancel", "order_pull", "order_done", "keys", "ops_post",
+pub const VERBS: [&str; 12] = [
+    "card_ask", "card_detail", "card_clear", "card_get", "approval_request", "approval_get", "approval_wait", "approval_cancel",
+    "order_pull", "order_done", "keys", "ops_post",
 ];
 
 /// The verbs whose `node` the door's key decides: a node speaks only for itself.
-const NODE_STAMPED: [&str; 5] = ["task_open", "task_attach", "task_join", "task_claim", "task_message"];
+const NODE_STAMPED: [&str; 3] = ["card_ask", "card_detail", "card_clear"];
 
 pub struct Home {
     pub store: Arc<Store>,
@@ -27,10 +26,6 @@ pub struct Home {
 
 fn s(a: &Value, k: &str) -> Option<String> {
     a.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
-}
-
-fn seat(a: &Value) -> Seat {
-    Seat { node: s(a, "node"), name: s(a, "name") }
 }
 
 fn need(a: &Value, k: &str) -> Result<String, String> {
@@ -45,7 +40,7 @@ impl Home {
     /// One verb from a relay. An `Err` is a refusal the relay must not replay.
     pub async fn call(&self, verb: &str, args: Value, node: Option<&str>) -> Result<Value, String> {
         let mut a = if args.is_object() { args } else { json!({}) };
-        if !verb.starts_with("task_") {
+        if !verb.starts_with("card_") {
             if let Some(m) = a.as_object_mut() {
                 m.remove("op_id");
             }
@@ -61,74 +56,26 @@ impl Home {
         let q = |r: Result<Value, crate::store::QueueError>| r.map_err(|e| e.to_string());
         let ae = |e: crate::approver::ApproverError| format!("{}: {}", e.code, e.message);
         match verb {
-            "task_open" => {
-                let title = s(&a, "title").unwrap_or_default();
-                let tags = a.get("tags").and_then(Value::as_array).map(|t| t.iter().filter_map(|x| x.as_str().map(str::to_string)).collect());
-                let o = Open {
-                    session_id: s(&a, "session_id"), task_id: s(&a, "task_id"), kind: s(&a, "kind"), peer: s(&a, "peer"), node: s(&a, "node"),
-                    section: s(&a, "section"), status: s(&a, "status"), tags, meta: a.get("meta").and_then(Value::as_object).cloned(),
-                    name: s(&a, "name"), source_note: None,
-                };
-                blocking(move || q(st.task_open(&title, o, op.as_deref()))).await?
+            "card_ask" => {
+                let sid = need(&a, "session_id")?;
+                blocking(move || q(st.card_ask(&sid, s(&a, "node").as_deref(), &s(&a, "kind").unwrap_or_default(),
+                                               &s(&a, "reason").unwrap_or_default(), op.as_deref()))).await?
             }
-            "task_attach" => {
-                let (t, sid) = (need(&a, "task_id")?, need(&a, "session_id")?);
-                let role = s(&a, "role").unwrap_or_else(|| "worker".into());
-                blocking(move || q(st.task_attach(&t, &sid, &role, seat(&a), op.as_deref()))).await?
-            }
-            "task_join" => {
-                let (t, sid) = (need(&a, "task_id")?, need(&a, "session_id")?);
-                blocking(move || q(st.task_join(&t, &sid, seat(&a), op.as_deref()))).await?
-            }
-            "task_report" => {
-                let t = need(&a, "task_id")?;
-                blocking(move || q(st.task_report(&t, s(&a, "session_id").as_deref(), &s(&a, "state").unwrap_or_default(),
-                                                  s(&a, "reason").as_deref(), op.as_deref()))).await?
-            }
-            "task_autotitle" => {
-                let t = need(&a, "task_id")?;
-                blocking(move || q(st.task_autotitle(&t, &s(&a, "title").unwrap_or_default(), op.as_deref()))).await?
-            }
-            "task_session_end" => {
-                let (t, sid) = (need(&a, "task_id")?, need(&a, "session_id")?);
-                blocking(move || q(st.task_session_end(&t, &sid, op.as_deref()))).await?
-            }
-            "task_claim" => {
-                let (t, sid) = (need(&a, "task_id")?, need(&a, "session_id")?);
-                blocking(move || q(st.task_claim(&t, &sid, seat(&a), op.as_deref()))).await?
-            }
-            "task_detail" => {
-                let t = need(&a, "task_id")?;
+            "card_detail" => {
+                let sid = need(&a, "session_id")?;
                 blocking(move || {
                     let todos = a.get("todos").and_then(Value::as_array).cloned();
-                    q(st.task_detail(&t, a.get("plan").and_then(Value::as_str), todos.as_deref(), op.as_deref()))
+                    q(st.card_detail(&sid, s(&a, "node").as_deref(), a.get("plan").and_then(Value::as_str), todos.as_deref(), op.as_deref()))
                 }).await?
             }
-            "task_message" => {
-                let t = need(&a, "task_id")?;
-                blocking(move || q(st.task_message(&t, a.get("body").and_then(Value::as_str).unwrap_or_default(), s(&a, "author").as_deref(),
-                                                   s(&a, "node").as_deref(), s(&a, "session_id").as_deref(), op.as_deref()))).await?
+            "card_clear" => {
+                let (sid, parent) = (need(&a, "session_id")?, need(&a, "parent")?);
+                blocking(move || q(st.card_clear(&sid, &parent, s(&a, "node").as_deref(), op.as_deref()))).await?
             }
-            "task_messages" => {
-                let t = need(&a, "task_id")?;
-                let after = a.get("after").and_then(Value::as_i64).unwrap_or(0);
-                blocking(move || st.task_messages(&t, after).map(Value::Array).map_err(|e| e.to_string())).await?
+            "card_get" => {
+                let id = need(&a, "session_id")?;
+                blocking(move || q(st.card_get(&id))).await?
             }
-            "task_for_session" => {
-                let sid = need(&a, "session_id")?;
-                blocking(move || st.task_for_session(&sid).map(|t| json!(t)).map_err(|e| e.to_string())).await?
-            }
-            "task_sessions" => {
-                let t = need(&a, "task_id")?;
-                blocking(move || st.task_sessions(&t).map(Value::Array).map_err(|e| e.to_string())).await?
-            }
-            "task_get" => {
-                let t = need(&a, "task_id")?;
-                blocking(move || st.task_get(&t).map_err(|e| e.to_string())).await?
-            }
-            "task_list" => blocking(move || {
-                q(st.task_list(s(&a, "section").as_deref(), s(&a, "q").as_deref(), a.get("before").and_then(Value::as_f64), a.get("limit").and_then(Value::as_i64)))
-            }).await?,
             "approval_get" => ap.approval_get(&need(&a, "request_id")?).map_err(ae),
             "order_done" => ap.order_done(&need(&a, "order_id")?, a.get("ok").is_some_and(crate::service::truthy), &s(&a, "note").unwrap_or_default()).map_err(ae),
             "keys" => Ok(json!({"grant_pub": ap.keys.grant_pub_b64u(), "ack_pub": ap.keys.ack_pub_spki_b64u(), "ssh_user_ca": ap.keys.ssh_ca_pub()})),
@@ -136,7 +83,7 @@ impl Home {
                 if let Some(rid) = s(&a, "request_id") {
                     if let Ok(seen) = ap.approval_get(&rid) {
                         if seen["requester_session"] == a.get("session_id").cloned().unwrap_or(Value::Null) {
-                            let pick: Map<String, Value> = ["request_id", "task_id", "expires"].iter().map(|k| ((*k).to_string(), seen[*k].clone())).collect();
+                            let pick: Map<String, Value> = ["request_id", "card_id", "expires"].iter().map(|k| ((*k).to_string(), seen[*k].clone())).collect();
                             return Ok(Value::Object(pick));
                         }
                     }

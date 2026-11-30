@@ -3,6 +3,7 @@
 //! `telemetry-node` is the part on every node that opts in.
 
 pub mod alcor;
+pub mod metrics;
 pub mod node;
 pub mod roster;
 pub mod verbs;
@@ -59,6 +60,7 @@ pub async fn run_node() -> anyhow::Result<()> {
     svc.on_ready(async move {
         let hub = ctx.hub().clone();
         let probe = Arc::new(node::GatewayProbe::new(hub.clone(), node.clone()));
+        metrics::start(hub.clone(), node.clone(), swarm.clone());
         let part = node::start(hub.clone(), node, swarm, probe.clone(), node::forward_through(hub));
         let _ = part.tx.send(node::Msg::Resync);
         tokio::spawn(probe.beat(part.tx.clone()));

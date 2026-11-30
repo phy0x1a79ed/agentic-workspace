@@ -159,9 +159,9 @@ function entitiesChanged(box, relevant, handler) {
   ctx.registerHandler("entitiesReloaded", listener);
 }
 
-const CARD_LABELS = ["section", "status", "peer", "taskId", "pendingApprovals", "historyAt", "updatedAt",
+const CARD_LABELS = ["section", "status", "node", "private", "sessionId", "pendingApprovals", "updatedAt", "endedAt",
                      "queueChangedAt"];
-const COLUMN_IDS = ["awmSwarmColNeedsYou", "awmSwarmColWorking", "awmSwarmColHistory"];
+const COLUMN_IDS = ["awmSwarmColNeedsYou", "awmSwarmColWorking", "awmSwarmColIdle", "awmSwarmColEnded"];
 const cardsChanged = (lr) => lr.getBranchRows().some((r) => COLUMN_IDS.includes(r.parentNoteId))
   || lr.getAttributeRows().some((r) => CARD_LABELS.includes(r.name));
 const rosterChanged = (lr) => lr.isNoteContentReloaded(SWARM_ROSTER_ID) || lr.isNoteReloaded(SWARM_ROSTER_ID);

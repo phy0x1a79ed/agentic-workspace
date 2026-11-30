@@ -38,7 +38,6 @@ pub const OVER_CEILING: [&str; 2] = ["xhigh", "max"];
 /// The mode of a started session. A gated mode keys on its own name; every other session is a
 /// plain worker.
 pub const DEFAULT_MODE: &str = "worker";
-pub const TASK_ROLES: [&str; 2] = ["main", "worker"];
 
 /// How long `claude stop` may run: awm-harness's CLI timeout.
 pub const STOP_TIMEOUT: Duration = cli::TIMEOUT;
@@ -47,7 +46,6 @@ pub const STOP_TIMEOUT: Duration = cli::TIMEOUT;
 pub const LINK_WAIT: Duration = Duration::from_secs(8);
 pub const LINK_POLL: Duration = Duration::from_millis(500);
 pub const SCOPE_CREATE_TIMEOUT: Duration = Duration::from_secs(1700);
-pub const TASK_ATTACH_TIMEOUT: Duration = Duration::from_secs(60);
 /// A lineage record younger than this is never pruned, so a record written the instant a job
 /// registers cannot be collected before the roster shows it.
 pub const PRUNE_GRACE_S: f64 = 120.0;
@@ -80,7 +78,7 @@ pub const BRIEF: &str = r#"You are a worker session, started by {started_by}. {w
 
 {route}
 
-**Name yourself for the task.** Rename yourself to `<task>/<descriptor>` with `reflection(verb="rename")`, under about 40 characters, such as `redux-build/sessions`. Every session of one task shares the `<task>` prefix. The name is for Tony to read. awm tracks you by session id and task id, never by name. {task}
+**Name yourself for the task.** Rename yourself to `<task>/<descriptor>` with `reflection(verb="rename")`, under about 40 characters, such as `redux-build/sessions`. Every session of one task shares the `<task>` prefix. The name is for Tony to read. awm tracks you by session id, never by name.
 
 **Ask Tony with `request_human`.** When you need Tony, call `operations(verb="request_human", args={{kind:"blocked", reason:…}})`, because nobody watches this terminal.
 
@@ -109,8 +107,6 @@ pub const HINT_SUGGEST: &str =
     "Your starter suggests {project}/{scope}. Take it when the work fits there. Choose another scope when it does not. ";
 pub const HINT_PROJECT: &str = "Your starter suggests the project {project}. ";
 
-pub const TASK_JOINED: &str = "You joined task `{task_id}` as its {role}.";
-
 pub const REPORT_TO_PARENT: &str = r#"to the session that started you: `SendMessage` it when `ListAgents` lists it, else `reflection(verb="message", args={{to:{{id:"{target}"}}, text:…}})`"#;
 pub const REPORT_TO_PROMPT: &str =
     "where your first prompt asks. When it names no place, your debrief journal is the report";
@@ -127,8 +123,6 @@ static PATH_PART: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A
 static TOOL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9_*.-]{0,127}(\([^,()\n]{1,200}\))?$").unwrap());
 static MODEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._\[\]:-]*$").unwrap());
-/// A task id (sessions.md R58): the first 8 characters of a urlsafe base64 UUID.
-static TASK_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]{8}$").unwrap());
 static SESSION_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9A-Za-z-]+$").unwrap());
 
 // --- refusals ----------------------------------------------------------------
@@ -502,8 +496,6 @@ pub struct Spec {
     /// No scope, or one only suggested: the session starts in the lobby.
     pub lobby: bool,
     pub suggest: bool,
-    pub task_id: Option<String>,
-    pub role: Option<String>,
     pub prompt: Option<String>,
     pub system_prompt: Option<String>,
     pub autocompact: Option<i64>,
@@ -564,19 +556,6 @@ pub fn parse(args: &Value) -> Result<Spec, Refused> {
     }
     let suggest = flag(given("suggest"), "suggest", false)?;
     let lobby = scope.is_none() || suggest;
-    let task_id = match set("task_id") {
-        None => None,
-        Some(Value::String(t)) if py_match(&TASK_ID, t) => Some(t.clone()),
-        Some(_) => return refuse("task_id must be a task id, as reflection whoami reports it"),
-    };
-    let role = match set("role") {
-        None => None,
-        Some(Value::String(r)) if TASK_ROLES.contains(&r.as_str()) => Some(r.clone()),
-        Some(_) => return Err(Refused::new(format!("role must be one of {}", TASK_ROLES.join(", ")))),
-    };
-    if role.is_some() && task_id.is_none() {
-        return refuse("role needs a task_id");
-    }
     let name = match set("name") {
         Some(Value::String(n)) => n.clone(),
         Some(_) => return refuse("name must be a string"),
@@ -638,8 +617,6 @@ pub fn parse(args: &Value) -> Result<Spec, Refused> {
         name,
         lobby,
         suggest,
-        task_id,
-        role,
         prompt,
         system_prompt,
         autocompact,
@@ -875,14 +852,7 @@ pub fn brief_text(spec: &Spec, caller_rec: Option<&Object>) -> String {
             fill(ROUTE_SCOPE, &[("project", project), ("scope", scope), ("move", &mv)]),
         )
     };
-    let task = match &spec.task_id {
-        Some(task_id) => fill(TASK_JOINED, &[("task_id", task_id), ("role", spec.role.as_deref().unwrap_or("worker"))]),
-        None => String::new(),
-    };
-    fill(
-        BRIEF,
-        &[("started_by", &started_by), ("where", &where_), ("route", &route), ("task", &task), ("report_to", &report_to)],
-    )
+    fill(BRIEF, &[("started_by", &started_by), ("where", &where_), ("route", &route), ("report_to", &report_to)])
 }
 
 // --- start ---------------------------------------------------------------------
@@ -935,10 +905,6 @@ async fn start_inner<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Res
     let caller_rec = blocking(fx, move |fx| caller_record(fx, &pid)).await;
     let parent = session_ref(caller_rec.as_ref());
     let caller = caller_name(as_);
-    if spec.task_id.is_some() && spec.role.is_none() {
-        // A board or service start opens the task's work; a session's start helps with it.
-        spec.role = Some(if parent.is_some() { "worker" } else { "main" }.into());
-    }
     if spec.brief {
         spec.brief_text = Some(brief_text(&spec, caller_rec.as_ref()));
         spec.prompt = task_prompt(&spec, caller_rec.as_ref());
@@ -980,10 +946,6 @@ async fn start_inner<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Res
         if spec.scope.is_some() || spec.project.is_some() {
             record.insert("suggested".into(), json!({"project": spec.project, "scope": spec.scope}));
         }
-    }
-    if let Some(task_id) = &spec.task_id {
-        record.insert("task_id".into(), json!(task_id));
-        record.insert("task_role".into(), json!(spec.role));
     }
     if let Some(tags) = &spec.tags {
         record.insert("tags".into(), json!(tags));
@@ -1036,10 +998,6 @@ async fn start_inner<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Res
     drop(guard);
 
     let session_id = Some(id);
-    let task_warning = match &spec.task_id {
-        Some(_) => attach_task(fx, &spec, session_id.as_deref()).await,
-        None => None,
-    };
     let pinned = spec.pin && pin(fx, &session.short).await;
     tracing::info!(
         "cx: started {} as {} in {} (mode {}{})",
@@ -1059,36 +1017,10 @@ async fn start_inner<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Res
     if let Some(suggested) = record.get("suggested") {
         out["suggested"] = suggested.clone();
     }
-    if let Some(task_id) = &spec.task_id {
-        out["task_id"] = json!(task_id);
-        out["role"] = json!(spec.role);
-    }
-    let warnings: Vec<String> = [tag_warning, task_warning].into_iter().flatten().collect();
-    if !warnings.is_empty() {
-        out["warning"] = json!(warnings.join("; "));
+    if let Some(w) = tag_warning {
+        out["warning"] = json!(w);
     }
     Ok(out)
-}
-
-/// Put the new session on its task's card (sessions.md R57 step 3). A failure is a warning, never
-/// a reason to stop a session that already runs.
-async fn attach_task<E: Effects>(fx: &E, spec: &Spec, session_id: Option<&str>) -> Option<String> {
-    let task_id = spec.task_id.as_deref().unwrap_or_default();
-    let Some(session_id) = session_id else {
-        return Some(format!("the session started, but its session id is unknown, so it is not on task {task_id}"));
-    };
-    let args = json!({"task_id": task_id, "session_id": session_id, "role": spec.role, "name": spec.name});
-    match fx.gateway().call(Call::new("operations", "task_attach", args).timeout(TASK_ATTACH_TIMEOUT)).await {
-        Err(e) => {
-            tracing::warn!("cx: could not attach {session_id} to task {task_id}: {e}");
-            Some(format!("the session started, but was not put on task {task_id}: {e}"))
-        }
-        Ok(out) if out.get("ok") == Some(&Value::Bool(false)) => {
-            let why = ["reason", "error"].iter().find_map(|k| out.get(*k).filter(|v| truthy(Some(v)))).map_or("None".into(), py_str);
-            Some(format!("the session started, but task {task_id} refused it: {why}"))
-        }
-        Ok(_) => None,
-    }
 }
 
 /// Set the scope's tags; a failure is a warning, never a reason not to start.
