@@ -139,6 +139,7 @@ pub async fn serve(gw: Arc<Gateway>) -> anyhow::Result<()> {
     axum::serve(listener, app.into_make_service_with_connect_info::<Peer>())
         .with_graceful_shutdown(shutdown_signal(gw.clone()))
         .await?;
+    gw.usage.flush();
     let _ = std::fs::remove_file(gw.state.join("gateway.json"));
     Ok(())
 }

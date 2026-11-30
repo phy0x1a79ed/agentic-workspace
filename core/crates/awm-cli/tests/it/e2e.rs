@@ -1047,9 +1047,9 @@ fn a_caller_reaches_a_peers_singleton_through_its_door() {
         assert_eq!((who["caller"]["node"].as_str(), who["caller"]["lane"].as_str()), (Some("alcor"), Some("service")), "{who}");
         assert_eq!(who["as"], "peer:alcor");
     }
-    // alcor's usage log holds each door call, so telemetry sees a failing door.
+    // alcor's usage log holds the failing door call and the recovery; the repeat waits as a count.
     let oks: Vec<Value> = usage_log(&alcor_state).into_iter().filter(|e| e["tool"] == "trilium").map(|e| e["ok"].clone()).collect();
-    assert_eq!(oks, [json!(false), json!(true), json!(true)]);
+    assert_eq!(oks, [json!(false), json!(true)]);
     let args = std::fs::read_to_string(&door.args).unwrap();
     assert!(args.contains("\n-p\n2201\n127.0.0.1\nport\n"), "the door listens on deneb's public address, and the request is not on the command line: {args}");
     assert!(args.contains("\n-l\nawm\n"), "the caller logs in as the door's user: {args}");
@@ -1505,6 +1505,7 @@ fn a_plugin_hears_service_and_usage_events() {
     let payloads = until("the usage event", "uselisten", &|ps| ps.iter().any(|p| p["tool"] == "uselisten" && p["verb"] == "heard"));
     let ev = payloads.iter().find(|p| p["tool"] == "uselisten" && p["verb"] == "heard").unwrap();
     assert_eq!((&ev["plugin"], &ev["surface"], &ev["ok"]), (&json!("uselisten"), &json!("cli"), &json!(true)), "{ev}");
-    assert!(usage_log(&state).contains(ev), "the event differs from the line written: {ev}");
+    let same_kind = |l: &Value| ["plugin", "surface", "tool", "verb"].iter().all(|k| l[k] == ev[k]);
+    assert!(usage_log(&state).iter().any(same_kind), "no line written for the event's kind: {ev}");
     assert!(gw.stop().success());
 }

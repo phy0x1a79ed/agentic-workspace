@@ -60,6 +60,9 @@ pub struct UsageEvent {
     pub ok: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ms: Option<u64>,
+    /// The calls this line stands for, itself included, when above 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<u64>,
 }
 
 fn v1() -> u32 {
@@ -78,6 +81,7 @@ impl UsageEvent {
             name: None,
             ok: None,
             ms: None,
+            n: None,
         }
     }
 
