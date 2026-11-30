@@ -117,6 +117,8 @@ def board(page) -> None:
     retire = ".awm-drawer .awm-retire"
     page.click(retire)
     check("the first Retire press arms it and calls nothing", not calls("/api/session/retire"), page.inner_text(retire))
+    page.click("[data-card=stub-needs]")
+    check("a redraw between the presses keeps Retire armed", page.inner_text(retire) == "Press again to retire", page.inner_text(retire))
     page.click(retire)
     page.wait_for_timeout(600)
     check("Reject and Retire post to the contract routes",
