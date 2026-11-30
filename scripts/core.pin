@@ -1,5 +1,5 @@
 # The awm core binary (static musl) that a deploy places at ~/.local/bin/awm.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=core-b74b41189dbf
-file=awm-core-b74b41189dbf-linux-x86_64-musl
-sha256=bc9430460ef4dea07b367760d8ae76d29b01e6988bee265b4bd5bb69ce741f6a
+version=core-64958d5b4a3b
+file=awm-core-64958d5b4a3b-linux-x86_64-musl
+sha256=422a2cd5af894cf277f530648f59be47b93e695ba8974c6db44a6cb62c2fc567
