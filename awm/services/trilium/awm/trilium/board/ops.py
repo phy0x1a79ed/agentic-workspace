@@ -47,19 +47,15 @@ def _epoch(v: Any) -> float | None:
 
 
 def _node(row: dict[str, Any], portals: dict[str, str]) -> dict[str, Any]:
-    """One ``telemetry nodes`` row, as the pages read it. ``enabled`` is None from an older node."""
+    """One ``telemetry nodes`` row, as the pages read it. Its sessions are cards, so the row leaves
+    them out. ``enabled`` is None from an older node."""
     name = text(row.get("node") or row.get("name"))
     portal = text(row.get("portal"))
     if not portal:
         host = next((h for h, n in portals.items() if n == name), "")
         portal = f"https://{host}/" if host else ""
-    sessions = [{"session_id": text(s.get("session_id")), "name": text(s.get("name")), "rc_url": text(s.get("link") or s.get("rc_url")),
-                 "scope": text(s.get("scope")), "project": text(s.get("project")),
-                 "task_id": text(s.get("task_id")), "kind": text(s.get("kind")),
-                 "remote_control": bool(s.get("remote_control"))}
-                for s in row.get("sessions") or [] if isinstance(s, dict)]
     return {"name": name, "role": text(row.get("role")), "portal": portal,
-            "last_seen": _epoch(row.get("last_seen")), "sessions": sessions,
+            "last_seen": _epoch(row.get("last_seen")),
             "sessions_7d": int(row.get("sessions_7d") or 0),
             "services": [{"service": text(u.get("service")), "plugin": text(u.get("plugin")),
                           "up": bool(u.get("up")), "enabled": u.get("enabled"), "tools": u.get("tools") or []}

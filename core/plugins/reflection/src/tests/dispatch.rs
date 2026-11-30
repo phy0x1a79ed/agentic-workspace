@@ -111,12 +111,12 @@ async fn test_a_session_no_harness_knows_reads_untrusted() {
 async fn test_start_other_passes_the_spec_through_and_records_trust() {
     let fx = Fx::new();
     let out = fx
-        .run("start_other", json!({"_caller_pid": ME, "project": "awm", "scope": "x", "task_id": "t9", "role": "worker",
+        .run("start_other", json!({"_caller_pid": ME, "project": "awm", "scope": "x",
                                     "trust": "cooperative", "name": "ana"}))
         .await;
     let starts = fx.cc().calls_of("start");
     assert_eq!(starts.len(), 1);
-    assert!(starts[0]["task_id"] == "t9" && starts[0]["pid"] == ME, "{}", starts[0]);
+    assert!(starts[0]["name"] == "ana" && starts[0]["pid"] == ME, "{}", starts[0]);
     assert_eq!(out["trust"], "cooperative", "{out}");
     assert_eq!(fx.app.level_of(Some(&new_id()), false).await, "cooperative");
     assert!(fx.trust_file().await[new_id()]["origin"].as_str().unwrap().starts_with("session:"));

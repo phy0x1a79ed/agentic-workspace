@@ -19,7 +19,6 @@ pub struct Settings {
     pub rate_max: i64,
     pub peers: Vec<String>,
     pub portals: HashMap<String, String>,
-    pub card_url: Option<String>,
     pub home: String,
     pub remind_s: f64,
 }
@@ -90,7 +89,6 @@ impl Settings {
             peers: strings(cfg.get("peers")),
             portals: cfg.get("portals").and_then(Value::as_object)
                 .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|n| (k.clone(), n.to_string()))).collect()).unwrap_or_default(),
-            card_url: env("AWM_BOARD_CARD_URL").or_else(|| c("card_url")),
             home,
             remind_s: env("AWM_OPERATIONS_REMIND_S").and_then(|s| s.parse().ok()).unwrap_or(3600.0),
             approver_dir: dir,

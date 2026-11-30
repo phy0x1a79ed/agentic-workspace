@@ -5,18 +5,11 @@ dirs = ["${HOME}/.awm/operations", "${AWM_APPROVER_DIR:-${HOME}/.awm/approver}"]
 
 [[additive]]
 path = "${HOME}/.awm/operations/queue.db"
-table = "tasks"
-column = "body"
+table = "cards"
 
 [[additive]]
 path = "${HOME}/.awm/operations/queue.db"
-table = "tasks"
-column = "source_note"
-
-[[additive]]
-path = "${HOME}/.awm/operations/queue.db"
-table = "sessions"
-column = "job"
+table = "lineage"
 
 [[additive]]
 path = "${HOME}/.awm/operations/queue.db"

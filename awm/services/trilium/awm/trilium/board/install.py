@@ -53,7 +53,7 @@ def _render_note(fence: Fence, parent: str, note_id: str, title: str,
 
 
 def ensure_tasks(fence: Fence, parent: str = ids.BOOK_ID) -> None:
-    """The tasks book and one folder per column. They are read-only to Tony in the vault."""
+    """The tasks book and one folder per section. They are read-only to Tony in the vault."""
     if fence.note(ids.TASKS_ID) is None:
         fence.create(parent, "tasks", "book", note_id=ids.TASKS_ID,
                      labels={**ids.MANAGED, "swarmTasks": ""})
@@ -65,15 +65,24 @@ def ensure_tasks(fence: Fence, parent: str = ids.BOOK_ID) -> None:
                          labels={**ids.MANAGED, "swarmColumn": section})
 
 
-def _fold_stale_column(fence: Fence) -> None:
-    if fence.note(ids.LEGACY_STALE_ID) is None:
-        return
-    history = ids.COLUMN_IDS["history"]
-    for kid in fence.children(ids.LEGACY_STALE_ID):
-        labels = {a["name"]: a.get("value") for a in kid.get("attributes") or [] if a.get("type") == "label"}
-        fence.update(kid["noteId"], labels={"section": "history", "status": "stale", "historyAt": labels.get("updatedAt")})
-        fence.move(kid["noteId"], history)
-    fence.delete(ids.LEGACY_STALE_ID)
+def _label(note: dict[str, Any], name: str) -> str | None:
+    return next((a.get("value") for a in note.get("attributes") or []
+                 if a.get("type") == "label" and a.get("name") == name), None)
+
+
+def _drop_task_board(fence: Fence) -> None:
+    """The task board's cards go with their markers: operations announces every session card
+    again after its own import."""
+    folders = [i for i in ids.LEGACY_COLUMN_IDS if fence.note(i) is not None]
+    for folder in folders + [ids.COLUMN_IDS["needs_you"], ids.COLUMN_IDS["working"]]:
+        for kid in fence.children(folder):
+            task = _label(kid, "taskId")
+            if task is None:
+                continue
+            fence.drop_marker(task)
+            fence.delete(kid["noteId"])
+    for folder in folders:
+        fence.delete(folder)
 
 
 def _fold_ops_page(fence: Fence) -> None:
@@ -102,6 +111,6 @@ def install(fence: Fence, parent: str = ids.BOOK_ID) -> dict[str, Any]:
           _asset("bot.js"), labels={"run": "frontendStartup", "swarmBot": ""})
     _fold_ops_page(fence)
     ensure_tasks(fence, ids.ROOT_ID)
-    _fold_stale_column(fence)
+    _drop_task_board(fence)
     return {"board": ids.ROOT_ID, "ops": ids.OPS_ID, "tasks": ids.TASKS_ID,
             "bot": ids.BOT_SCRIPT_ID, "alcor_origin": origin}

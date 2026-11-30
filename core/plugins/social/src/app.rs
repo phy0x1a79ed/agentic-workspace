@@ -783,7 +783,11 @@ impl Social {
             }
             "ask" => {
                 let ask_kind = s(b, "kind");
-                let args = if ask_kind == "review" { json!({"kind": ask_kind, "summary": s(b, "text")}) } else { json!({"kind": ask_kind, "reason": s(b, "text")}) };
+                let mut args = if ask_kind == "review" { json!({"kind": ask_kind, "summary": s(b, "text")}) } else { json!({"kind": ask_kind, "reason": s(b, "text")}) };
+                // The seat's own card takes the question.
+                if let Some(seat) = self.seats.store.get(&account, &channel).await.filter(|st| !st.session_id.is_empty()) {
+                    args["session_id"] = json!(seat.session_id);
+                }
                 if let Err(e) = self.hub.call("operations", "request_human", args, None).await {
                     tracing::warn!("request_human ({ask_kind}) failed: {e}");
                 }

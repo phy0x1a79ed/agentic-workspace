@@ -212,10 +212,9 @@ impl<G: Gateway> App<G> {
     async fn whoami(&self, frame: &Frame) -> Result<Value, Failure> {
         let (p, who) = self.resolve_caller(frame).await?;
         let sid = text(&who, "session_id").unwrap_or_default().to_string();
-        let task = if sid.is_empty() { Value::Null } else { self.task_of(&sid).await };
         let session = text(&who, "name").map_or_else(|| json!(sid), |n| json!(n));
         let extra = json!({"ok": true, "harness": p.tool, "platform": p.code, "trust": self.level(&who).await,
-                           "task_id": task, "session": session});
+                           "session": session});
         Ok(merged(&who, &extra))
     }
 

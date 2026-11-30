@@ -336,7 +336,7 @@ impl Gateway for FakeGateway {
                 _ => json!({}),
             }),
             "operations" if self.operations_down.load(Ordering::SeqCst) => Err(CallError::Down("operations is down".into())),
-            "operations" => Ok(json!({"task_id": "task-9"})),
+            "operations" => Ok(json!({})),
             "reflection" => Err(CallError::Down("no route".into())),
             _ => Err(CallError::Refused(format!("{}: not installed", call.tool))),
         }

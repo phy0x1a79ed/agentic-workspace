@@ -1,5 +1,5 @@
-//! `cch hook report`: tells the local `operations` service a session's plan and todos, and Tony's
-//! `claim task <id>` prompt. The session's state moves its card, so no hook moves one.
+//! `cch hook report`: tells the local `operations` service a session's plan and todos. The
+//! session's state moves its card, so no hook moves one.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -27,13 +27,6 @@ fn report(hub: &dyn Hub, sid: &str, verb: &str, mut args: Value) -> Value {
             Err(_) => return json!({}),
         }
     }
-}
-
-/// The task id of a `claim task <id>` prompt.
-fn claimed(prompt: &str) -> Option<&str> {
-    let mut words = prompt.split_whitespace();
-    let (claim, task, id) = (words.next()?, words.next()?, words.next()?);
-    (claim.eq_ignore_ascii_case("claim") && task.eq_ignore_ascii_case("task") && words.next().is_none()).then_some(id)
 }
 
 fn item_id(v: Option<&Value>) -> Option<String> {
@@ -81,17 +74,8 @@ pub fn handle(hub: &dyn Hub, home: &Path, p: &Value) {
     let tool = p.get("tool_name").and_then(Value::as_str).unwrap_or_default();
     let input = p.get("tool_input").filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}));
     let subagent = p.get("agent_id").is_some_and(|v| !v.is_null() && v != "");
-    match p.get("hook_event_name").and_then(Value::as_str) {
-        Some("SessionStart") => {
-            return;
-        }
-        Some("UserPromptSubmit") => {
-            if let Some(id) = claimed(p.get("prompt").and_then(Value::as_str).unwrap_or_default()) {
-                report(hub, sid, "claim_task", json!({"task_id": id}));
-            }
-            return;
-        }
-        _ => {}
+    if p.get("hook_event_name").and_then(Value::as_str) != Some("PostToolUse") {
+        return;
     }
     match tool {
         "ExitPlanMode" if !subagent => {
@@ -139,9 +123,9 @@ mod tests {
     }
 
     #[test]
-    fn plan_approval_and_a_claim_prompt_report_but_a_plan_write_or_other_prompt_does_not() {
+    fn a_plan_approval_reports_but_a_plan_write_or_a_prompt_does_not() {
         let (_t, home) = fixture();
-        let hub = stub(json!({"task_id": "T1"}));
+        let hub = stub(json!({"card_id": "T1"}));
         let write = json!({"session_id": "s1", "hook_event_name": "PostToolUse", "tool_name": "Write",
                            "tool_input": {"file_path": home.join("plans/p.md")}});
         let prompt = |text: &str| json!({"session_id": "s1", "hook_event_name": "UserPromptSubmit", "prompt": text});
@@ -151,10 +135,7 @@ mod tests {
         assert!(hub.calls.borrow().is_empty());
         let approved = json!({"session_id": "s1", "hook_event_name": "PostToolUse", "tool_name": "ExitPlanMode", "tool_response": {"plan": "# P"}});
         handle(&hub, &home, &approved);
-        handle(&hub, &home, &prompt("  Claim task Ab12Cd34 "));
-        let calls = hub.calls.borrow();
-        assert_eq!(calls[0], ("operations_hook_plan_approved".to_string(), json!({"session_id": "s1", "plan_text": "# P"})));
-        assert_eq!(calls[1], ("operations_claim_task".to_string(), json!({"session_id": "s1", "task_id": "Ab12Cd34"})));
+        assert_eq!(*hub.calls.borrow(), [("operations_hook_plan_approved".to_string(), json!({"session_id": "s1", "plan_text": "# P"}))]);
     }
 
     #[test]

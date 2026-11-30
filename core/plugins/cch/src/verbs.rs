@@ -97,8 +97,6 @@ fn start_params() -> Value {
         opt("project", "string", "The project the scope belongs to. Without a scope it is only a hint in the brief."),
         opt("scope", "string", "The scope whose worktree is the session's directory. Omit it to start in the lobby."),
         opt("suggest", "boolean", "Treat project and scope as a suggested route, as for a follow-up session (sessions.md R18): start in the lobby and let the session choose."),
-        opt("task_id", "string", "The task the session joins (sessions.md R57 step 3). Pass your own from reflection whoami when you start a session for your task."),
-        opt("role", "string", "main or worker on the task. Defaults to worker when a session calls, else main."),
         opt("prompt", "string", "The first task. Without one the session starts empty."),
         opt("system_prompt", "string", "Text appended to the system prompt (claude --append-system-prompt). Unlike the prompt, a compaction never rewrites it."),
         opt("autocompact", "integer", "The auto-compact window in tokens, 100000 to 1000000. Claude Code compacts about 33k below it. Omitted means the model's own window."),
@@ -856,7 +854,6 @@ impl<B: Backend> App<B> {
             prompt: spec.prompt.clone().unwrap_or_default(),
             model: Some(spec.model.clone()),
             effort: Some(spec.effort.clone()),
-            task_id: spec.task_id.clone(),
         };
         let node = self.backend.node_name();
         let resolve = |project, scope| self.backend.resolve_worktree(project, scope);

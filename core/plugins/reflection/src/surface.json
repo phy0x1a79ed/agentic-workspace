@@ -389,16 +389,6 @@
      "description": "Tags to set on the scope (scope tag), such as ['lab', '<person>'] for work a lab member asked for. A tagging failure is returned as a warning and does not stop the start."
     },
     {
-     "name": "task_id",
-     "type": "string",
-     "description": "The board task the session works on (sessions.md)."
-    },
-    {
-     "name": "role",
-     "type": "string",
-     "description": "main or worker; the default is worker when a session starts it, else main. Needs task_id: role without task_id is refused."
-    },
-    {
      "name": "trust",
      "type": "string",
      "description": "The new session's trust level. Never above the caller's."

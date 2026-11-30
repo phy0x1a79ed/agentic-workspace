@@ -1,176 +1,112 @@
 {
   "cards": [
     {
-      "task_id": "T0000001",
-      "title": "Fix the tunnel",
-      "kind": "task",
+      "card_id": "cc11111111111111111111111111111111",
+      "session_id": "cc11111111111111111111111111111111",
+      "node": "mizar",
+      "title": "fix-tunnel",
+      "name": "fix-tunnel",
       "section": "needs_you",
       "status": "approval",
-      "peer": "mizar",
-      "tags": [
-        "infra"
-      ],
-      "meta": {
-        "reason": "vault_hold: checks tripped (15 min)",
-        "plan": "# Fix the tunnel\n\nsteps",
-        "todos": [
-          {
-            "id": "1",
-            "subject": "port hooks",
-            "status": "in_progress"
-          }
-        ]
-      },
-      "created": 1800000001.0,
-      "updated": 1800000004.0,
-      "done_at": null,
-      "parent_task": null,
-      "sessions": [
+      "reason": null,
+      "state": "working",
+      "plan": "# Fix the tunnel\n\nsteps",
+      "todos": [
         {
-          "session_id": "cc0123456789abcdef0123456789abcdef",
-          "name": "fix-tunnel",
-          "role": "main",
-          "active": true,
-          "node": "mizar",
-          "rc_url": null,
-          "started": 1800000001.0,
-          "ended": null,
-          "project": null,
-          "scope": null
-        },
-        {
-          "session_id": "cc3333333333333333333333333333333a",
-          "name": null,
-          "role": "joined",
-          "active": true,
-          "node": "mizar",
-          "rc_url": null,
-          "started": 1800000007.0,
-          "ended": null,
-          "project": null,
-          "scope": null
+          "id": "1",
+          "subject": "port hooks",
+          "status": "in_progress"
         }
       ],
+      "rc_url": "https://claude.ai/code/cc11111111111111111111111111111111",
+      "project": "awm",
+      "scope": "dev",
+      "private": false,
       "source_note": null,
+      "created": 1790000001.0,
+      "updated": 1790000003.0,
+      "ended_at": null,
       "approvals": [
         {
           "request_id": "q000000000001",
           "state": "pending",
           "summary": "vault_hold: checks tripped (15 min)",
-          "requested_at": 1800000004.0,
+          "requested_at": 1790000003.0,
           "decided_at": null
-        }
-      ],
-      "messages": [
-        {
-          "seq": 1,
-          "ts": 1800000003.0,
-          "author": "fix-tunnel",
-          "node": "mizar",
-          "session_id": "cc0123456789abcdef0123456789abcdef",
-          "body": "deploy passed"
         }
       ]
     },
     {
-      "task_id": "T0000002",
-      "title": "An idea",
-      "kind": "note",
+      "card_id": "cc22222222222222222222222222222222",
+      "session_id": "cc55555555555555555555555555555555",
+      "node": "mizar",
+      "title": "",
+      "name": null,
       "section": "needs_you",
-      "status": null,
-      "peer": null,
-      "tags": [],
-      "meta": {
-        "reason": null,
-        "plan": null,
-        "todos": null
-      },
-      "created": 1800000005.0,
-      "updated": 1800000005.0,
-      "done_at": null,
-      "parent_task": null,
-      "sessions": [],
+      "status": "review",
+      "reason": "look at the diff",
+      "state": "done",
+      "plan": null,
+      "todos": null,
+      "rc_url": "https://claude.ai/code/cc22222222222222222222222222222222",
+      "project": "awm",
+      "scope": "dev",
+      "private": false,
       "source_note": null,
+      "created": 1790000001.0,
+      "updated": 1790000008.0,
+      "ended_at": null,
       "approvals": []
     },
     {
-      "task_id": "T0000003",
-      "title": "Side quest",
-      "kind": "task",
-      "section": "working",
-      "status": null,
-      "peer": "mizar",
-      "tags": [],
-      "meta": {
-        "reason": null,
-        "plan": null,
-        "todos": null
-      },
-      "created": 1800000007.0,
-      "updated": 1800000008.0,
-      "done_at": null,
-      "parent_task": null,
-      "sessions": [],
+      "card_id": "cc33333333333333333333333333333333",
+      "session_id": "cc33333333333333333333333333333333",
+      "node": "lyra",
+      "title": "hush",
+      "name": "hush",
+      "section": "needs_you",
+      "status": "blocked",
+      "reason": null,
+      "state": "blocked",
+      "plan": null,
+      "todos": null,
+      "rc_url": "https://claude.ai/code/cc33333333333333333333333333333333",
+      "project": "awm",
+      "scope": "dev",
+      "private": false,
       "source_note": null,
-      "approvals": [],
-      "folded_into": "T0000001"
-    },
-    {
-      "task_id": "T0000004",
-      "title": "Old work",
-      "kind": "task",
-      "section": "history",
-      "status": "done",
-      "peer": "lyra",
-      "tags": [],
-      "meta": {
-        "reason": null,
-        "plan": null,
-        "todos": null
-      },
-      "created": 1800000009.0,
-      "updated": 1800000011.0,
-      "done_at": 1800000011.0,
-      "parent_task": null,
-      "sessions": [
-        {
-          "session_id": "cc4444444444444444444444444444444b",
-          "name": "old-work",
-          "role": "main",
-          "active": false,
-          "node": "lyra",
-          "rc_url": null,
-          "started": 1800000009.0,
-          "ended": 1800000010.0,
-          "project": null,
-          "scope": null
-        }
-      ],
-      "source_note": null,
+      "created": 1790000005.0,
+      "updated": 1790000006.0,
+      "ended_at": null,
       "approvals": []
     },
     {
-      "task_id": "T0000005",
-      "title": "Agent on mizar from note n0000005",
-      "kind": "task",
-      "section": "needs_you",
+      "card_id": "cc44444444444444444444444444444444",
+      "session_id": "cc44444444444444444444444444444444",
+      "node": "lyra",
+      "title": "old-work",
+      "name": "old-work",
+      "section": "ended",
       "status": null,
-      "peer": "mizar",
-      "tags": [],
-      "meta": {
-        "reason": null,
-        "plan": null,
-        "todos": null
-      },
-      "created": 1800000012.0,
-      "updated": 1800000012.0,
-      "done_at": null,
-      "parent_task": null,
-      "sessions": [],
+      "reason": null,
+      "state": "done",
+      "plan": null,
+      "todos": null,
+      "rc_url": "https://claude.ai/code/cc44444444444444444444444444444444",
+      "project": "awm",
+      "scope": "dev",
+      "private": false,
       "source_note": "n0000005",
+      "created": 1790000005.0,
+      "updated": 1790000007.0,
+      "ended_at": 1790000006.0,
       "approvals": []
+    },
+    {
+      "card_id": "cc55555555555555555555555555555555",
+      "deleted": true
     }
   ],
-  "mark": 16,
+  "mark": 18,
   "more": false
 }

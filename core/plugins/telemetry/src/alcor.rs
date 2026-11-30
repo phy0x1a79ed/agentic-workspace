@@ -24,6 +24,8 @@ pub struct RosterPart {
     singletons: Singletons,
     /// Rings at each roster change, for the push to the vault (fleet.md R79).
     changed: Notify,
+    /// Each node's machine figures, while someone watches the Fleet status page.
+    desk: crate::metrics::Desk,
 }
 
 /// The singletons of this node's edge list.
@@ -46,7 +48,7 @@ impl RosterPart {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Roster::default(),
             Err(e) => return Err(anyhow::anyhow!("{}: {e}", file.display())),
         };
-        Ok(Arc::new(Self { roster: Mutex::new(roster), file, swarm, singletons, changed: Notify::new() }))
+        Ok(Arc::new(Self { roster: Mutex::new(roster), file, swarm, singletons, changed: Notify::new(), desk: Default::default() }))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Roster> {
@@ -237,7 +239,8 @@ fn sees_private(c: &Call) -> bool {
 
 /// The `telemetry` tool on alcor.
 pub fn service(svc: Service, part: Arc<RosterPart>) -> Service {
-    let (p1, p2, p3, p4) = (part.clone(), part.clone(), part.clone(), part);
+    let (p1, p2, p3, p4, p5) = (part.clone(), part.clone(), part.clone(), part.clone(), part.clone());
+    let p6 = part;
     svc.emitter("roster", Some(verbs::ROSTER_TOPIC))
         .emitter("sessions", Some(verbs::SESSIONS_TOPIC))
         .verb(verbs::TOOL, "nodes", verbs::NODES, verbs::params("nodes"), move |c: Call| {
@@ -262,6 +265,18 @@ pub fn service(svc: Service, part: Arc<RosterPart>) -> Service {
             let p = p4.clone();
             async move { p.report(&c) }
         })
+        .verb(verbs::TOOL, "metrics_sync", verbs::METRICS_SYNC, verbs::params("metrics_sync"), move |c: Call| {
+            let p = p5.clone();
+            async move { crate::metrics::sync_verb(&p.desk, p.swarm.as_deref(), &c).await }
+        })
+        .hidden()
+        .timeout(crate::metrics::HOLD + Duration::from_secs(20))
+        .verb(verbs::TOOL, "metrics", verbs::METRICS, verbs::params("metrics"), move |c: Call| {
+            let p = p6.clone();
+            async move { crate::metrics::ask_verb(&p.desk, &c).await }
+        })
+        .hidden()
+        .timeout(Duration::from_secs(40))
         .hidden()
 }
 
