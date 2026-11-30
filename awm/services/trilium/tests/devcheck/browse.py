@@ -171,6 +171,7 @@ def fleet(page) -> None:
     check("the edge table marks each edge's key", sorted(keys) == ["S", "S", "U", "U", "U"], str(keys))
     page.screenshot(path=str(SHOTS / "fleet.png"), full_page=True)
 
+    check("the first draw asks every node in one call", calls("/api/metrics")[0]["path"] == "/api/metrics", str(calls("/api/metrics")[:1]))
     set_hidden(page, True)
     page.wait_for_timeout(3000)
     before = len(calls("/api/metrics"))

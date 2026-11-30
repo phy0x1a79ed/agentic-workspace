@@ -15,7 +15,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use awm_plugin_sdk::{Call, CallOpts, Hub, VerbError};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Notify;
@@ -92,13 +92,13 @@ fn sample_loop(ring: Ring, children: Arc<Mutex<Children>>) {
 
 async fn sync_loop(hub: Hub, node: String, swarm: String, ring: Ring) {
     let opts = CallOpts { timeout: HOLD + Duration::from_secs(20), ..CallOpts::default() };
-    let (mut want, mut have) = (false, 0.0);
+    let (mut want, mut fresh, mut failed, mut have) = (false, false, false, 0.0);
     let mut ssh_at: Option<Instant> = None;
     loop {
         let mut args = json!({"swarm": swarm, "node": node, "samples": []});
         if want {
             args["samples"] = json!(after(&ring.lock().unwrap_or_else(|p| p.into_inner()), have));
-            if ssh_at.is_none_or(|t| t.elapsed() >= SSH_EVERY) {
+            if !fresh && ssh_at.is_none_or(|t| t.elapsed() >= SSH_EVERY) {
                 ssh_at = Some(Instant::now());
                 if let Ok(out) = hub.call_with("ssh", "status", json!({}), &CallOpts { timeout: Duration::from_secs(5), ..CallOpts::default() }).await {
                     args["ssh"] = out["connections"].clone();
@@ -107,18 +107,23 @@ async fn sync_loop(hub: Hub, node: String, swarm: String, ring: Ring) {
         }
         match hub.call_with(crate::verbs::TOOL, "metrics_sync", args, &opts).await {
             Ok(out) => {
+                let was = want;
                 want = out["want"] == true;
+                fresh = want && !was;
+                failed = false;
                 have = out["have"].as_f64().unwrap_or(have);
-                if want {
+                if want && was {
                     tokio::time::sleep(PUSH_EVERY).await;
-                } else {
+                } else if !want {
                     ssh_at = None;
                 }
             }
             Err(e) => {
                 tracing::debug!("metrics_sync: {e}");
                 want = false;
-                tokio::time::sleep(Duration::from_secs(15)).await;
+                if std::mem::replace(&mut failed, true) {
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                }
             }
         }
     }
@@ -488,6 +493,23 @@ impl Desk {
         f(nodes.entry(node.to_string()).or_default())
     }
 
+    /// Every node's held samples at once, for a page coming on screen. Each node counts as asked,
+    /// so its held sync returns and it starts sending.
+    pub fn ask_all(&self) -> Value {
+        let nodes: Map<String, Value> = {
+            let mut nodes = self.nodes.lock().unwrap_or_else(|p| p.into_inner());
+            nodes
+                .iter_mut()
+                .map(|(name, w)| {
+                    w.asked = Some(Instant::now());
+                    (name.clone(), json!({"samples": w.ring, "ssh": w.ssh}))
+                })
+                .collect()
+        };
+        self.asked.notify_waiters();
+        json!({"nodes": nodes})
+    }
+
     /// A node's sync: keep its new samples, then answer once someone watches it, or after [`HOLD`].
     pub async fn sync(&self, node: &str, samples: Vec<Value>, ssh: Option<Value>, hold: Duration) -> Value {
         let added = self.with(node, |w| {
@@ -568,7 +590,8 @@ pub async fn ask_verb(desk: &Desk, c: &Call) -> Result<Value, VerbError> {
     if c.caller.node != c.ctx.env().node || c.as_.is_some() {
         return Err(VerbError::permission("metrics answers this node's own plugins only"));
     }
-    let node = awm_plugin_sdk::config::label(&c.req::<String>("node")?);
+    let Some(node) = c.arg::<String>("node")? else { return Ok(desk.ask_all()) };
+    let node = awm_plugin_sdk::config::label(&node);
     let after = c.arg::<f64>("after")?.unwrap_or(0.0);
     let wait = c.arg::<f64>("wait_s")?.unwrap_or(0.0).clamp(0.0, 25.0);
     Ok(desk.ask(&node, after, Duration::from_secs_f64(wait)).await)
@@ -606,6 +629,12 @@ mod tests {
         assert_eq!(desk.ask("lyra", 2.0, Duration::ZERO).await["samples"], json!([s(3.0)]), "a sample already held is not kept twice");
         tokio::time::advance(WATCH_FOR + Duration::from_secs(1)).await;
         assert_eq!(desk.sync("lyra", vec![], None, Duration::ZERO).await["want"], false, "the viewer left");
+
+        let d = desk.clone();
+        let held = tokio::spawn(async move { d.sync("lyra", vec![], None, HOLD).await });
+        tokio::task::yield_now().await;
+        assert_eq!(desk.ask_all()["nodes"]["lyra"]["samples"], json!([s(1.0), s(2.0), s(3.0)]), "a page coming on screen gets every node's held samples in one answer");
+        assert_eq!(held.await.unwrap()["want"], true, "and the node starts sending");
     }
 
     #[test]

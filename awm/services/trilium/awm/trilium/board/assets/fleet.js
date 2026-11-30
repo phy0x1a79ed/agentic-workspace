@@ -1,8 +1,8 @@
 // Fleet status: a verdict, the problems, one card per node in the style of capella's Rainmeter
 // skins, the singletons, live SSH connections, the outsource providers, the edge permissions and the plugin grid. The roster note gives the
 // fleet. Machine figures come from alcor's metrics route, asked only while this note is on
-// screen: each answer holds until the node sends more, so the page runs no timer, and on coming
-// back it takes the backlog since its last sample in one answer.
+// screen. One answer for every node arrives with the page's first draw. After it, each node's
+// answer holds until the node sends more, so the page runs no timer.
 
 const box = api.$container[0];
 const $ = (sel) => box.querySelector(sel);
@@ -14,6 +14,9 @@ let roster = {};
 let counts = new Map();          // node -> {all, need}: live cards, private ones left out
 const metrics = new Map();       // node -> {samples, ssh, err, busy}
 let onScreen = false;
+// Asked before anything else, so the figures arrive with the roster and not after it.
+let first = document.hidden ? null : swarmCall(origin, "/api/metrics", undefined, "GET");
+first?.catch(() => {});
 
 const enc = encodeURIComponent;
 const last = (a) => a[a.length - 1];
@@ -294,11 +297,30 @@ function redraw() {
 
 // -- the metrics pull: only while this note is on screen ----------------------------------------------------------------------
 
-// Each answer holds at alcor until the node sends more. A failed or empty answer stops the pull for
-// that node until the note comes on screen again or the roster changes, so nothing spins.
+function figures(name) {
+  if (!metrics.has(name)) metrics.set(name, { samples: [], ssh: null, err: null, busy: false });
+  return metrics.get(name);
+}
+
+// Keeps the samples newer than the last one held. Returns whether any were.
+function take(m, out) {
+  const after = (last(m.samples) || {}).ts;
+  const fresh = (out.samples || []).filter((s) => !after || s.ts > after);
+  m.ssh = out.ssh || null;
+  if (!fresh.length) return false;
+  m.err = null;
+  m.samples = m.samples.concat(fresh).slice(-KEEP);
+  return true;
+}
+
+function takeAll(all) {
+  for (const [name, out] of Object.entries((all && all.nodes) || {})) take(figures(name), out);
+}
+
+// Each answer holds at alcor until the node sends more, so an empty answer is asked again. A
+// failed answer stops the pull for that node until the note comes on screen again or the roster changes.
 async function follow(name) {
-  const m = metrics.get(name) || { samples: [], ssh: null, err: null, busy: false };
-  metrics.set(name, m);
+  const m = figures(name);
   if (m.busy) return;
   m.busy = true;
   try {
@@ -308,11 +330,7 @@ async function follow(name) {
       try {
         out = await swarmCall(origin, `/api/metrics?node=${enc(name)}${after ? `&after=${after}` : ""}`, undefined, "GET");
       } catch (e) { m.err = e.message; redraw(); return; }
-      const fresh = (out.samples || []).filter((s) => !after || s.ts > after);
-      m.ssh = out.ssh || null;
-      if (!fresh.length) { m.err = "the node sent nothing"; redraw(); return; }
-      m.err = null;
-      m.samples = m.samples.concat(fresh).slice(-KEEP);
+      if (!take(m, out)) m.err = "the node sent nothing";
       redraw();
     }
   } finally { m.busy = false; }
@@ -320,8 +338,11 @@ async function follow(name) {
 
 async function followAll() {
   if (!onScreen) return;
-  // One call first, so a sign-in opens once and not once per node.
-  try { await swarmCall(origin, "/api/session", undefined, "GET"); } catch (e) { return; }
+  // One call for every node first, so a sign-in opens once and not once per node.
+  const ask = first || swarmCall(origin, "/api/metrics", undefined, "GET");
+  first = null;
+  try { takeAll(await ask); } catch (e) { return; }
+  redraw();
   for (const n of nodes()) if (!silent(n)) follow(n.name);
 }
 
@@ -355,7 +376,9 @@ async function loadCounts() {
 }
 
 async function load() {
-  [roster] = await Promise.all([swarmRoster(), loadCounts()]);
+  const [r, , all] = await Promise.all([swarmRoster(), loadCounts(), first?.catch(() => null)]);
+  roster = r;
+  takeAll(all);
   drawProviders();
   drawEdges();
   draw();

@@ -465,19 +465,24 @@ async fn twofa_burst(State(v): S, method: Method, h: HeaderMap, Json(b): Json<Va
 
 #[derive(serde::Deserialize)]
 struct MetricsQ {
-    node: String,
+    node: Option<String>,
     after: Option<f64>,
 }
 
-/// One node's machine figures for the Fleet status page. The call holds until the node sends a
+/// Machine figures for the Fleet status page. With a node, the call holds until that node sends a
 /// sample, so the page asks again as soon as it has an answer, and asks nothing while hidden.
+/// Without one, it answers at once with every node's held samples, for the page's first draw.
 async fn metrics(State(v): S, method: Method, h: HeaderMap, Query(q): Query<MetricsQ>) -> Response {
     if let Err(r) = v.device(&method, &h) {
         return r;
     }
     let Some(hub) = v.hub.as_ref() else { return deny("failed", "no gateway") };
     let opts = awm_plugin_sdk::CallOpts { timeout: std::time::Duration::from_secs(30), ..Default::default() };
-    match hub.call_with("telemetry", "metrics", json!({"node": q.node, "after": q.after.unwrap_or(0.0), "wait_s": 20}), &opts).await {
+    let args = match q.node {
+        Some(node) => json!({"node": node, "after": q.after.unwrap_or(0.0), "wait_s": 20}),
+        None => json!({}),
+    };
+    match hub.call_with("telemetry", "metrics", args, &opts).await {
         Ok(out) => Json(out).into_response(),
         Err(e) => deny("failed", &e.to_string()),
     }
