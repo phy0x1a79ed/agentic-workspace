@@ -140,7 +140,7 @@ impl Relay {
             fwd.insert("x-forwarded-for", ip);
         }
         let raw = req.raw.clone();
-        edge.bridge(req, &door.up, &raw, fwd).await
+        edge.bridge(req, &door.up, &raw, fwd, None).await
     }
 }
 

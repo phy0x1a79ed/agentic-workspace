@@ -34,6 +34,10 @@ const SLICE_RESOLVE_TTL: Duration = Duration::from_secs(5);
 const SLICE_CACHE_SWEEP: usize = 4096;
 
 const PLUGINS_TIMEOUT: Duration = Duration::from_secs(10);
+/// Covers a cold start of the shared Chrome.
+const VIEWER_WAKE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Well inside the browser service's idle stop.
+const VIEWER_HEARTBEAT: Duration = Duration::from_secs(300);
 
 /// The loopback origins of the upstreams other than the gateway, each `None` when off.
 #[derive(Debug, Clone, Default)]
@@ -332,6 +336,9 @@ impl Front {
                 return not_found();
             }
             let Some(inner) = viewer::upstream_raw_path(&raw) else { return not_found() };
+            if wants_html(&req) {
+                wake_viewer(&self.hub).await;
+            }
             return edge.forward(req, viewer_up, &inner, &sub, refreshed.as_deref(), Forward::default()).await;
         }
         edge.forward(req, &edge.config.upstream, &raw, &sub, refreshed.as_deref(), Forward::default()).await
@@ -494,7 +501,11 @@ impl Front {
             }
             fwd.insert("x-awm-as", edge::as_header(&sub));
         }
-        edge.bridge(req, up, &target_raw, fwd).await
+        if is_viewer {
+            wake_viewer(&self.hub).await;
+        }
+        let beside = is_viewer.then(|| keep_viewer_awake(self.hub.clone()));
+        edge.bridge(req, up, &target_raw, fwd, beside).await
     }
 }
 
@@ -521,6 +532,25 @@ fn gate(edge: &Edge, req: &Req) -> Result<Option<String>, Response> {
 
 fn internal() -> Response {
     edge::plain_text(500, "Internal Server Error")
+}
+
+/// Ask the browser service to start its shared Chrome, which holds the viewer, and to count this
+/// as use so its idle stop waits. A failure leaves the request to go on as it would have.
+async fn wake_viewer(hub: &Hub) {
+    let opts = CallOpts { timeout: VIEWER_WAKE_TIMEOUT, ..CallOpts::default() };
+    if let Err(e) = hub.call_with("browser", "viewer", json!({}), &opts).await {
+        tracing::debug!("viewer wake failed: {e}");
+    }
+}
+
+/// Wake the viewer every [`VIEWER_HEARTBEAT`], for as long as the caller polls this.
+fn keep_viewer_awake(hub: Hub) -> BoxFut<'static, ()> {
+    Box::pin(async move {
+        loop {
+            tokio::time::sleep(VIEWER_HEARTBEAT).await;
+            wake_viewer(&hub).await;
+        }
+    })
 }
 
 fn wants_html(req: &Req) -> bool {

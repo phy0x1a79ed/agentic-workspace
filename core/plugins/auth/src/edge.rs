@@ -345,8 +345,9 @@ impl Edge {
 
     /// Open `up` at `raw` with the handshake headers `fwd`, and splice the client's socket to it
     /// once both sides agree. A refused upstream handshake answers the client with its status,
-    /// never accept-then-close: the tether relay's clients read a 404 on a held slot.
-    pub async fn bridge(&self, mut req: Req, up: &str, raw: &[u8], fwd: HeaderMap) -> Response {
+    /// never accept-then-close: the tether relay's clients read a 404 on a held slot. `beside`
+    /// runs beside the splice, and whichever ends first ends both.
+    pub async fn bridge(&self, mut req: Req, up: &str, raw: &[u8], fwd: HeaderMap, beside: Option<BoxFut<'static, ()>>) -> Response {
         let (Some(key), Some(version)) = (req.parts.headers.get("sec-websocket-key"), req.parts.headers.get("sec-websocket-version")) else {
             return refuse(400);
         };
@@ -411,7 +412,13 @@ impl Edge {
         let on_up = hyper::upgrade::on(&mut resp);
         tokio::spawn(async move {
             let (Ok(client), Ok(upstream)) = (on_client.await, on_up.await) else { return };
-            let _ = tokio::io::copy_bidirectional(&mut TokioIo::new(client), &mut TokioIo::new(upstream)).await;
+            let (mut client, mut upstream) = (TokioIo::new(client), TokioIo::new(upstream));
+            let splice = tokio::io::copy_bidirectional(&mut client, &mut upstream);
+            let beside = beside.unwrap_or_else(|| Box::pin(std::future::pending()));
+            tokio::select! {
+                _ = splice => {}
+                _ = beside => {}
+            }
         });
         accepted
     }
