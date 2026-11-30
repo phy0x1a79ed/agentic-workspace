@@ -2,7 +2,7 @@
 //! the store knows of the session, and the one-time import of the task store.
 
 use awm_plugin_operations::store::{LiveSession, Roster, Store};
-use crate::common::{count, s};
+use crate::common::s;
 use serde_json::{json, Value};
 
 fn fresh() -> (tempfile::TempDir, Store) {
@@ -138,57 +138,4 @@ fn detail_clips_the_plan_and_todos_and_moves_nothing() {
     assert_eq!((c["todos"].as_array().unwrap().len(), c["plan"].as_str().unwrap().len()), (200, 20_000), "a todo update keeps the plan");
     st.card_note("ccA", None, "n0te").unwrap();
     assert_eq!(st.card_get("ccA").unwrap()["source_note"], "n0te");
-}
-
-/// The task store's last shape, as alcor holds it before the first start of the card store.
-const TASK_STORE: &str = "
-CREATE TABLE tasks (task_id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'task', section TEXT NOT NULL,
-    status TEXT, peer TEXT, tags TEXT NOT NULL DEFAULT '[]', body_ref TEXT, meta TEXT NOT NULL DEFAULT '{}', parent_task TEXT,
-    folded_into TEXT, created REAL NOT NULL, updated REAL NOT NULL, done_at REAL, body TEXT, source_note TEXT);
-CREATE TABLE sessions (session_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(task_id), role TEXT NOT NULL,
-    active INTEGER NOT NULL DEFAULT 1, node TEXT, name TEXT, rc_url TEXT, started REAL NOT NULL, ended REAL, project TEXT, scope TEXT);
-CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, ts REAL NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}');
-CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, ts REAL NOT NULL, author TEXT, node TEXT, session_id TEXT, body TEXT NOT NULL);
-CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE applied_ops (op_id TEXT PRIMARY KEY, result TEXT NOT NULL, ts REAL NOT NULL);
-INSERT INTO tasks VALUES ('T1', 'redux queue', 'task', 'working', NULL, 'mizar', '[]', NULL, '{\"plan\": \"# Q\", \"todos\": [{\"id\": \"1\"}]}', NULL, NULL, 1, 5, NULL, NULL, 'n1');
-INSERT INTO sessions VALUES ('ccA0', 'T1', 'main', 0, 'mizar', 'q', NULL, 1, 2, 'awm', 'dev');
-INSERT INTO sessions VALUES ('ccA', 'T1', 'main', 1, 'mizar', 'q', 'https://claude.ai/code/a', 2, NULL, 'awm', 'dev');
-INSERT INTO tasks VALUES ('T2', 'shipped', 'task', 'history', 'done', 'lyra', '[]', NULL, '{}', NULL, NULL, 1, 6, 6, NULL, NULL);
-INSERT INTO sessions VALUES ('ccH', 'T2', 'main', 0, 'lyra', NULL, NULL, 1, 6, NULL, NULL);
-INSERT INTO tasks VALUES ('T3', 'gone quiet', 'task', 'stale', NULL, 'lyra', '[]', NULL, '{}', NULL, NULL, 1, 7, NULL, NULL, NULL);
-INSERT INTO sessions VALUES ('ccS1', 'T3', 'main', 0, 'lyra', NULL, NULL, 1, 3, NULL, NULL);
-INSERT INTO sessions VALUES ('ccS2', 'T3', 'worker', 0, 'lyra', NULL, NULL, 2, 4, NULL, NULL);
-INSERT INTO tasks VALUES ('T4', 'Agent on lyra', 'task', 'needs_you', NULL, 'lyra', '[]', NULL, '{}', NULL, NULL, 1, 8, NULL, NULL, NULL);
-INSERT INTO events(task_id, ts, kind) VALUES ('T1', 1, 'open'), ('T2', 1, 'open'), ('T3', 1, 'open');
-";
-
-#[test]
-fn the_task_store_becomes_session_cards_once() {
-    let d = tempfile::tempdir().unwrap();
-    let path = d.path().join("q.db");
-    rusqlite::Connection::open(&path).unwrap().execute_batch(TASK_STORE).unwrap();
-    let st = Store::open(&path, false).unwrap();
-    let a = st.card_get("ccA").unwrap();
-    assert_eq!((s(&a["title"]), s(&a["section"]), s(&a["plan"]), s(&a["source_note"])), ("q".into(), "idle".into(), "# Q".into(), "n1".into()));
-    assert_eq!(a["todos"], json!([{"id": "1"}]));
-    let ended = st.card_get("ccS2").unwrap();
-    assert_eq!((s(&ended["section"]), ended["ended_at"].as_f64()), ("ended".into(), Some(4.0)), "a task with no live session keeps its last");
-    for gone in ["ccA0", "ccH", "ccS1"] {
-        assert!(st.card_get(gone).is_err(), "{gone}");
-    }
-    for table in ["cards", "lineage"] {
-        assert_eq!(count(&st, table), 2, "{table}");
-    }
-    let feed = st.board_changes(0, None).unwrap();
-    let ids: Vec<String> = feed["cards"].as_array().unwrap().iter().map(|c| s(&c["card_id"])).collect();
-    assert_eq!(ids, ["ccA", "ccS2"], "the old feed is gone and each card is announced again");
-    assert!(feed["mark"].as_i64().unwrap() > 3, "the feed's ids run on past the vault's old mark");
-    let db = rusqlite::Connection::open(&path).unwrap();
-    for old in ["tasks", "sessions", "messages", "kv"] {
-        assert!(db.query_row("SELECT 1 FROM sqlite_master WHERE name=?", [old], |_| Ok(())).is_err(), "{old} is dropped");
-    }
-    drop(st);
-    let again = Store::open(&path, false).unwrap();
-    assert_eq!(again.board_changes(0, None).unwrap()["cards"].as_array().unwrap().len(), 2, "a second start imports nothing");
 }

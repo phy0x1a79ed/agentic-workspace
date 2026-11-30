@@ -15,9 +15,6 @@ SHELL_SCRIPT_ID = "awmSwarmShellJs"
 OPS_ID = "awmSwarmOps"
 ROSTER_ID = "awmSwarmRoster"
 PORTALS_ID = "awmSwarmPortals"
-#: The Ops page and its script, before Ops joined the Control panel. Install deletes them.
-LEGACY_OPS_PAGE_ID = "awmSwarmOpsPage"
-LEGACY_OPS_SCRIPT_ID = "awmSwarmOpsJs"
 
 #: The three subtrees the writer owns. Nothing else is written, bar the two acts of fleet.md R106.
 ROOTS = (TASKS_ID, OPS_ID, ROOT_ID)
@@ -28,9 +25,6 @@ COLUMNS = (("needs_you", "awmSwarmColNeedsYou", "Needs you"),
            ("idle", "awmSwarmColIdle", "Idle"),
            ("ended", "awmSwarmColEnded", "Ended"))
 COLUMN_IDS = {section: note_id for section, note_id, _ in COLUMNS}
-
-#: The folders of the task board. Install deletes them with the task cards they hold.
-LEGACY_COLUMN_IDS = ("awmSwarmColHistory", "awmSwarmColStale")
 
 MANAGED = {"agentManaged": "", "readOnly": ""}
 MARKDOWN = "text/x-markdown"

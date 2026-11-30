@@ -364,12 +364,11 @@ impl Store {
                 std::fs::create_dir_all(dir)?;
             }
         }
-        let mut db = Connection::open(&path)?;
+        let db = Connection::open(&path)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "foreign_keys", "ON")?;
         db.pragma_update(None, "busy_timeout", 5000)?;
         db.execute_batch(SCHEMA)?;
-        migrate(&mut db, clock())?;
         Ok(Store { path, db: Mutex::new(db), clock, on_event: Mutex::new(None), on_notice: Mutex::new(None), approvals: Mutex::new(None) })
     }
 
@@ -655,71 +654,4 @@ fn card_json(c: &Card) -> Value {
         "rc_url": c.rc_url, "project": c.project, "scope": c.scope, "private": c.private, "source_note": c.source_note,
         "created": c.created, "updated": c.updated, "ended_at": c.ended_at,
     })
-}
-
-fn table_exists(db: &Connection, table: &str) -> rusqlite::Result<bool> {
-    db.query_row("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", [table], |_| Ok(())).optional().map(|r| r.is_some())
-}
-
-/// The task store's last shape becomes session cards, once. Each open task gives a card to each
-/// of its live sessions, or to its last session when none is live. The old feed is dropped and
-/// every card is announced again, so the vault redraws the board from scratch.
-fn migrate(db: &mut Connection, now: f64) -> rusqlite::Result<()> {
-    if !table_exists(db, "tasks")? {
-        return Ok(());
-    }
-    let tx = db.transaction()?;
-    type Old = (String, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, f64, Option<f64>, bool, String, Option<String>, Option<String>, f64);
-    let rows: Vec<Old> = {
-        let mut st = tx.prepare(
-            "SELECT s.task_id, s.session_id, s.node, s.name, s.rc_url, s.project, s.scope, s.started, s.ended, s.active, t.title, t.meta, \
-             t.source_note, t.updated FROM sessions s JOIN tasks t ON t.task_id=s.task_id \
-             WHERE t.section<>'history' AND t.folded_into IS NULL ORDER BY s.task_id, s.active DESC, s.started DESC",
-        )?;
-        let rows = st
-            .query_map([], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?,
-                    r.get::<_, i64>(9)? != 0, r.get(10)?, r.get(11)?, r.get(12)?, r.get(13)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        rows
-    };
-    tx.execute("DELETE FROM events", [])?;
-    if tx.prepare("SELECT task_id FROM events LIMIT 0").is_ok() {
-        tx.execute("ALTER TABLE events RENAME COLUMN task_id TO card_id", [])?;
-    }
-    let mut kept_task: Option<(String, bool)> = None;
-    for (task, sid, node, name, rc_url, project, scope, started, ended, active, title, meta, source_note, updated) in rows {
-        let first = kept_task.as_ref().is_none_or(|(t, _)| *t != task);
-        if !first && !(active && kept_task.as_ref().is_some_and(|(_, a)| *a)) {
-            continue;
-        }
-        if first {
-            kept_task = Some((task, active));
-        }
-        let meta: Value = meta.and_then(|m| serde_json::from_str(&m).ok()).unwrap_or(Value::Null);
-        let mut c = Card::new(&sid, node.as_deref(), started);
-        c.name = name.or(Some(title));
-        c.plan = meta["plan"].as_str().map(str::to_string);
-        c.todos = meta.get("todos").filter(|t| t.is_array()).map(Value::to_string);
-        c.rc_url = rc_url;
-        c.project = project;
-        c.scope = scope;
-        c.source_note = source_note;
-        c.updated = updated;
-        c.ended_at = (!active).then(|| ended.unwrap_or(updated));
-        let (section, status) = c.place();
-        c.section = section.into();
-        c.status = status;
-        tx.execute(
-            &format!("INSERT OR IGNORE INTO cards({CARD_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
-            params![c.card_id, c.session_id, c.node, c.name, c.section, c.status, c.state, c.needs, c.ask_kind, c.ask_reason,
-                    c.approval as i64, c.plan, c.todos, c.rc_url, c.project, c.scope, c.private as i64, c.source_note,
-                    c.created, c.updated, c.ended_at],
-        )?;
-        tx.execute("INSERT OR IGNORE INTO lineage(session_id, card_id) VALUES (?,?)", params![sid, sid])?;
-        tx.execute("INSERT INTO events(card_id, ts, kind, data) VALUES (?,?,'import','{}')", params![sid, now])?;
-    }
-    tx.execute_batch("DROP TABLE IF EXISTS messages; DROP TABLE sessions; DROP TABLE tasks; DROP TABLE IF EXISTS kv;")?;
-    tx.commit()
 }

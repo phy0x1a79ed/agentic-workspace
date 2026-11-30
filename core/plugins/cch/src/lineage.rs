@@ -489,8 +489,6 @@ lineage_record! {
     brief: bool,
     lobby: bool,
     suggested: Suggested,
-    task_id: String,
-    task_role: String,
     tags: Vec<String>,
     replaces: String,
     session_id: String,

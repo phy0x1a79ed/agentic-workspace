@@ -20,7 +20,6 @@ use crate::control::{ControlError, Target};
 use crate::isolated::{Record, StartRequest};
 use crate::lane::LaneError;
 use crate::lifecycle;
-use crate::paths::Paths;
 use crate::resume::{r9, PLATFORM};
 use crate::sender::{SendError, SendRequest};
 use crate::target::ResolveError;
@@ -585,23 +584,6 @@ pub fn write_revive_record(record: &std::path::Path, boot: &str, report: &Value)
 
 // --- list ----------------------------------------------------------------------
 
-/// Each job row with the `task_id` its lineage record names, when it names one. Reads files.
-fn with_tasks(paths: &Paths, rows: Vec<Value>) -> Vec<Value> {
-    rows.into_iter()
-        .map(|mut row| {
-            let task = row
-                .get("session_id")
-                .and_then(Value::as_str)
-                .and_then(|id| lifecycle::read_lineage(paths, id))
-                .and_then(|rec| opt_text(rec.get("task_id")));
-            if let (Some(task), Some(map)) = (task, row.as_object_mut()) {
-                map.insert("task_id".into(), json!(task));
-            }
-            row
-        })
-        .collect()
-}
-
 /// The pool summary as a peer may see it: only its visible sessions, and only those warm.
 fn pool_for_peer(mut held: Value, as_: Option<&str>) -> Value {
     let sessions = held.get_mut("sessions").map(Value::take).and_then(|v| match v {
@@ -1084,9 +1066,7 @@ impl<B: Backend> App<B> {
             return json!({"ok": false, "reason": reason});
         }
         let (project, scope) = (opt_text(args.get("project")), opt_text(args.get("scope")));
-        let rows = self.backend.collect(project.clone(), scope.clone()).await;
-        let paths = self.backend.paths().clone();
-        let mut rows = blocking(move || with_tasks(&paths, rows)).await;
+        let mut rows = self.backend.collect(project.clone(), scope.clone()).await;
         let held = self.backend.pool(PoolOp::Status).await.unwrap_or_else(|e| json!({"error": e}));
         let iso = self.backend.isolated().list_rows(project.as_deref(), scope.as_deref(), flag(args, "include_stopped", false)).await;
         let (peer, stamp) = (privacy::from_peer(as_), as_.map(str::to_string));
@@ -1566,19 +1546,15 @@ mod tests {
     // tests/test_lifecycle.py
 
     #[tokio::test]
-    async fn list_rows_carry_the_task_of_their_lineage_record_and_the_isolated_rows() {
+    async fn list_rows_carry_the_isolated_rows() {
         let b = rig(|f| Fake {
             rows: vec![json!({"session_id": JOB_SID, "transcript": "/t/a.jsonl"}), json!({"session_id": sid_of("bbbb2222")}), json!({"session_id": null})],
             ..f
         });
-        lineage(&b.app.backend, JOB, json!({"session_id": JOB_SID, "mode": "worker", "task_id": "AbCd-_12"}));
-        lineage(&b.app.backend, "bbbb2222", json!({"session_id": sid_of("bbbb2222"), "mode": "worker"}));
         b.app.backend.isolated_session(json!({"claude_session_id": ISO_SID, "name": "boxed", "project": "p", "scope": "s"}), true);
         let out = run(&b.app, "list", json!({})).await;
         let rows = out["sessions"].as_array().unwrap();
-        assert_eq!(rows[0]["task_id"], "AbCd-_12");
         assert_eq!(rows[0]["transcript"], "/t/a.jsonl", "a local caller sees the transcript");
-        assert!(rows[1].get("task_id").is_none() && rows[2].get("task_id").is_none());
         assert_eq!((&rows[3]["kind"], &rows[3]["name"], &rows[3]["live"]), (&json!("isolated"), &json!("boxed"), &json!(true)));
     }
 

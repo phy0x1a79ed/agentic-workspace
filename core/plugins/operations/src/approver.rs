@@ -241,10 +241,6 @@ impl Approver {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "busy_timeout", 5000)?;
         db.execute_batch(SCHEMA)?;
-        if db.prepare("SELECT task_id FROM requests LIMIT 0").is_ok() {
-            // Cards were tasks once: a request's card is now its requester's.
-            db.execute_batch("ALTER TABLE requests RENAME COLUMN task_id TO card_id; UPDATE requests SET card_id=requester_session;")?;
-        }
         Ok(Approver {
             path: path.into(), db: Mutex::new(db), keys, config, store, tools, clock,
             changed: Mutex::new(HashMap::new()), nonces: Mutex::new(HashMap::new()),

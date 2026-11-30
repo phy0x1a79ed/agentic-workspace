@@ -13,6 +13,8 @@ function el0(tag, id, text) { const e = document.createElement(tag); e.id = id; 
 const SWARM_BOARD_ID = "awmSwarmBoard";
 const SWARM_ROSTER_ID = "awmSwarmRoster";
 const TASKS_ID = "awmSwarmTasks";
+// The Control panel's grouping. Fleet status writes it to open one node's sessions.
+const VIEW_KEY = "awm-board-view";
 
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
@@ -26,6 +28,19 @@ function el(tag, attrs = {}, ...kids) {
 
 // Display text for a value that may be absent: never the word null.
 const show = (v) => (v === null || v === undefined ? "" : String(v));
+const empty = (text) => el("div", { class: "awm-empty" }, text);
+
+// How long ago an epoch-seconds stamp was, shortest unit first.
+function ago(ts, never = "") {
+  const v = Number(ts);
+  if (!v) return never;
+  const s = Math.max(0, Math.round(Date.now() / 1000 - v));
+  return s < 90 ? `${s}s` : s < 5400 ? `${Math.round(s / 60)}m` : s < 129600 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
+}
+
+// Per-browser settings: a JSON value, or the fallback when storage is absent or blocked.
+const remembered = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch (e) { return fallback; } };
+const remember = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* none */ } };
 
 async function swarmOrigin() {
   const board = await api.getNote(SWARM_BOARD_ID);

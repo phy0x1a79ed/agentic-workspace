@@ -74,9 +74,6 @@ pub fn handle(hub: &dyn Hub, home: &Path, p: &Value) {
     let tool = p.get("tool_name").and_then(Value::as_str).unwrap_or_default();
     let input = p.get("tool_input").filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}));
     let subagent = p.get("agent_id").is_some_and(|v| !v.is_null() && v != "");
-    if p.get("hook_event_name").and_then(Value::as_str) != Some("PostToolUse") {
-        return;
-    }
     match tool {
         "ExitPlanMode" if !subagent => {
             let plan = p.get("tool_response").and_then(|r| r.get("plan")).and_then(Value::as_str).unwrap_or_default();
@@ -123,29 +120,16 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_approval_reports_but_a_plan_write_or_a_prompt_does_not() {
+    fn a_plan_approval_reports_but_a_plan_write_does_not() {
         let (_t, home) = fixture();
         let hub = stub(json!({"card_id": "T1"}));
         let write = json!({"session_id": "s1", "hook_event_name": "PostToolUse", "tool_name": "Write",
                            "tool_input": {"file_path": home.join("plans/p.md")}});
-        let prompt = |text: &str| json!({"session_id": "s1", "hook_event_name": "UserPromptSubmit", "prompt": text});
-        for p in [write, prompt("hi"), prompt("claim task T1 now")] {
-            handle(&hub, &home, &p);
-        }
+        handle(&hub, &home, &write);
         assert!(hub.calls.borrow().is_empty());
         let approved = json!({"session_id": "s1", "hook_event_name": "PostToolUse", "tool_name": "ExitPlanMode", "tool_response": {"plan": "# P"}});
         handle(&hub, &home, &approved);
         assert_eq!(*hub.calls.borrow(), [("operations_hook_plan_approved".to_string(), json!({"session_id": "s1", "plan_text": "# P"}))]);
-    }
-
-    #[test]
-    fn a_session_start_reports_nothing_here() {
-        let (_t, home) = fixture();
-        let hub = stub(json!({}));
-        handle(&hub, &home, &json!({"session_id": "s2", "hook_event_name": "SessionStart", "source": "startup"}));
-        assert!(hub.calls.borrow().is_empty());
-        handle(&hub, &home, &json!({"session_id": "s2", "hook_event_name": "SessionStart", "source": "clear"}));
-        assert!(hub.calls.borrow().is_empty(), "the brief hook reports a clear, with its parent");
     }
 
     #[test]

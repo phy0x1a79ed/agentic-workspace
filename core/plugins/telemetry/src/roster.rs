@@ -42,8 +42,6 @@ pub struct Session {
     pub scope: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task_id: Option<String>,
     /// The session's claude.ai link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
@@ -225,8 +223,6 @@ pub struct NodeState {
 pub struct SessionEvent {
     pub event: &'static str,
     pub session_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub task_id: Option<String>,
     pub node: String,
     pub ts: Ts,
     /// The new name, on a `renamed` event.
@@ -477,7 +473,7 @@ fn rebooted(name: &str, n: &NodeState, back: &Back) -> String {
 
 /// The harness's revive report (`revived`, `live` and `failed`), with each session by its name.
 fn revive_text(report: &Value, sessions: &BTreeMap<String, Session>) -> String {
-    let name = |id: &str| sessions.get(id).and_then(|s| s.name.clone()).unwrap_or_else(|| id.chars().take(8).collect());
+    let name = |id: &str| sessions.get(id).filter(|s| !s.private).and_then(|s| s.name.clone()).unwrap_or_else(|| id.chars().take(8).collect());
     let ids = |k: &str| report.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
     let revived: Vec<String> = ids("revived").iter().filter_map(Value::as_str).map(name).collect();
     let mut text = format!("It revived {} pinned sessions", revived.len());
@@ -516,7 +512,6 @@ fn live(node: &str, s: &Session, ts: Ts) -> SessionEvent {
     SessionEvent {
         event: "live",
         session_id: s.session_id.clone(),
-        task_id: s.task_id.clone(),
         node: node.into(),
         ts,
         name: None,
@@ -628,7 +623,6 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
                         session.project = session.project.or_else(|| old.project.clone());
                         session.scope = session.scope.or_else(|| old.scope.clone());
                         session.kind = session.kind.or_else(|| old.kind.clone());
-                        session.task_id = session.task_id.or_else(|| old.task_id.clone());
                         session.pool = session.pool.or_else(|| old.pool.clone());
                         session.started = session.started.or(old.started);
                         if event != "private" {
@@ -729,9 +723,9 @@ mod tests {
         assert_eq!(a.sessions.iter().map(|e| (e.event, e.session_id.as_str())).collect::<Vec<_>>(), [("live", "a1")]);
         assert!(a.changed.contains("nodes") && a.changed.contains("sessions"));
 
-        let started = Item::Session { event: "started".into(), session: Session { task_id: Some("CW".into()), ..sess("b2") }, ts: Some(now) };
+        let started = Item::Session { event: "started".into(), session: sess("b2"), ts: Some(now) };
         let a = r.apply("mizar", vec![started], now);
-        assert_eq!((a.sessions[0].event, a.sessions[0].task_id.as_deref()), ("live", Some("CW")));
+        assert_eq!((a.sessions[0].event, a.sessions[0].session_id.as_str()), ("live", "b2"));
         assert_eq!(r.nodes["mizar"].sessions.len(), 2);
 
         let stopped = Item::Session { event: "stopped".into(), session: Session { session_id: "a1".into(), ..Session::default() }, ts: Some(now) };
