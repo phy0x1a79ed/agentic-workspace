@@ -79,10 +79,14 @@ function shell() {
   // A context menu or dropdown from the tree lives outside it. Leaving for one keeps the tree open.
   const menuOpen = () => document.querySelector("#context-menu-container[style*='block'], .dropdown-menu.show");
   edge.addEventListener("pointerenter", open);
-  pane.addEventListener("pointerleave", (ev) => {
-    if (pinned() || menuOpen() || (ev.relatedTarget && edge.contains(ev.relatedTarget))) return;
+  // Leaving the pane or the edge strip for anywhere but the other one closes the tree.
+  const leave = (ev) => {
+    const to = ev.relatedTarget;
+    if (pinned() || menuOpen() || (to && (pane.contains(to) || edge.contains(to)))) return;
     body.classList.remove("awm-tree-open");
-  });
+  };
+  pane.addEventListener("pointerleave", leave);
+  edge.addEventListener("pointerleave", leave);
   document.addEventListener("pointerdown", (ev) => {
     if (!pinned() && !pane.contains(ev.target) && !edge.contains(ev.target) && !menuOpen()) body.classList.remove("awm-tree-open");
   }, true);

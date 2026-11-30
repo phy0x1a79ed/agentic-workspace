@@ -147,6 +147,9 @@ pub enum Item {
     Boot(Boot),
     /// The node's outsource providers, read on each beat.
     Providers { rows: Vec<ProviderRow> },
+    /// A fact from a newer node that this roster does not know. It changes nothing.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -699,6 +702,7 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
             set_tools(state, tools, now, out);
         }
         Item::Boot(boot) => set_boot(state, boot, silent_from, now, out),
+        Item::Unknown => {}
         Item::Providers { rows } => {
             if rows != state.providers {
                 state.providers = rows;

@@ -243,7 +243,7 @@ function draw() {
   v.querySelector(".vs").textContent = `${connected} live SSH connections · ${singles.filter((s) => s.health === "up").length} of ${singles.length} singletons up${hosts.length ? ` on ${hosts.join(" and ")}` : ""}`;
   $(".awm-problems").replaceChildren(...(pr.length ? [el("h3", { class: "awm-sh" }, "Problems"), el("div", { class: "awm-probs" },
     ...pr.map(([level, node, text]) => el("div", { class: `awm-prob ${level}` }, el("span", { class: "awm-tag node" }, node), el("span", {}, text))))] : []));
-  const callers = (s) => ((edgeList().singletons || []).find((t) => t.tool === s.service && t.host === s.host) || {}).callers || [];
+  const callers = (s) => (((roster.edges || {}).singletons || []).find((t) => t.tool === s.service && t.host === s.host) || {}).callers || [];
   $(".awm-sgs").replaceChildren(...(singles.length ? singles.map((s) => el("div", { class: "awm-sg", title: `callers: ${callers(s).join(", ") || "its host only"}` },
     s.health === "up" ? mark("up", "up") : s.health === "down" ? mark("down", "down") : el("span", { class: "g-off", title: "unknown" }, "?"),
     el("span", { class: "awm-mono" }, s.service), el("span", { class: "awm-tag node" }, s.host)))
@@ -253,8 +253,6 @@ function draw() {
 }
 
 // -- the roster's static sections: drawn on a roster change, not on each sample -----------------------------------------------
-
-const edgeList = () => roster.edges || {};
 
 function drawProviders() {
   const hosts = nodes().filter((n) => (n.providers || []).length);
@@ -270,13 +268,13 @@ function drawProviders() {
 const KEY = { user: ["k-user", "U", "user key: a shell login"], service: ["k-svc", "S", "service key"] };
 
 function drawEdges() {
-  const edges = edgeList().edges || [];
+  const edges = (roster.edges || {}).edges || [];
   const names = [...new Set(edges.flatMap((e) => [e.from, e.to]))].sort();
   const at = new Map(edges.map((e) => [`${e.from}>${e.to}`, e]));
   const cell = (from, to) => {
     const e = at.get(`${from}>${to}`);
     if (!e) return el("td", {}, "");
-    const [cls, letter, what] = KEY[e.key] || KEY.user;
+    const [cls, letter, what] = KEY[e.key];
     const tools = e.key === "service" ? `, opens ${e.tools.join(", ") || "nothing"}` : "";
     return el("td", {}, el("span", { class: cls, title: `${from} → ${to} over ${e.network}: ${what}${tools}` }, letter));
   };

@@ -46,16 +46,14 @@ fn singles(e: &EdgeList) -> Vec<(String, String)> {
 /// Fleet status's permissions table: each directed edge between live nodes, and each singleton with its callers.
 fn edges_view(e: &EdgeList) -> Value {
     let live = |n: &str| e.nodes.get(n).is_some_and(|n| !n.planned);
-    let lower = |d: &dyn std::fmt::Debug| format!("{d:?}").to_lowercase();
     let edges: Vec<Value> = e
         .edges
         .iter()
         .flat_map(|(from, tos)| tos.iter().map(move |(to, edge)| (from, to, edge)))
         .filter(|(from, to, _)| live(from) && live(to))
-        .map(|(from, to, edge)| json!({"from": from, "to": to, "network": lower(&edge.network), "key": lower(&edge.key), "tools": edge.tools}))
+        .map(|(from, to, edge)| json!({"from": from, "to": to, "network": edge.network, "key": edge.key, "tools": edge.tools}))
         .collect();
-    let singletons: Vec<Value> = e.singletons.iter().map(|s| json!({"tool": s.tool, "host": s.host, "callers": s.callers})).collect();
-    json!({"edges": edges, "singletons": singletons})
+    json!({"edges": edges, "singletons": e.singletons})
 }
 
 impl RosterPart {
@@ -140,8 +138,7 @@ impl RosterPart {
         if !from.is_empty() && from != node {
             return Err(VerbError::permission(format!("a report for {node} must come from {node}, not {from}")));
         }
-        // A fact this roster does not know, from a newer node, is dropped alone: the rest still apply.
-        let items: Vec<Item> = call.req::<Vec<Value>>("items")?.into_iter().filter_map(|i| serde_json::from_value(i).ok()).collect();
+        let items: Vec<Item> = call.req("items")?;
         let mut roster = self.lock();
         let applied = roster.apply(&node, items, Utc::now());
         self.publish(&call.ctx, Some(&node), &applied, &roster);

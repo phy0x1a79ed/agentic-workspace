@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub const EDGES_FILE_ENV: &str = "AWM_EDGES_FILE";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Network {
     Lan,
@@ -19,7 +19,7 @@ pub enum Network {
 
 /// Which key an edge's caller logs in with (fleet.md R92). A user key is a shell login as
 /// Tony. A service key runs the forced command that the target's `authorized_keys` names.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EdgeKey {
     #[default]
@@ -87,7 +87,7 @@ pub struct Door {
     pub user: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Singleton {
     pub tool: String,
     pub host: String,
