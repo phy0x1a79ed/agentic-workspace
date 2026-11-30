@@ -30,7 +30,7 @@ pub async fn run(m: ArgMatches) -> anyhow::Result<()> {
     match name {
         "serve" => {
             let cfg = roles::MarketConfig::load()?;
-            roles::serve(outsource_market::Market::new(&roles::node()), cfg.socket.unwrap_or_else(roles::default_socket), cfg.links).await
+            roles::serve(outsource_market::Market::new(&roles::node()), roles::providers().await?, cfg.socket.unwrap_or_else(roles::default_socket), cfg.links).await
         }
         "attach" => roles::bridge(roles::provider_socket()).await,
         "connect" => roles::bridge(roles::default_socket()).await,

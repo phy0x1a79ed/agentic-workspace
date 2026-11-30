@@ -13,7 +13,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-use crate::roster::{parse_ts, Boot, Item, PluginRow, ServiceRow, Session, ToolRow, Ts};
+use crate::roster::{parse_ts, Boot, Item, PluginRow, ProviderRow, ServiceRow, Session, ToolRow, Ts};
 
 /// The node part reports at least this often, so the roster can tell a silent node.
 pub const BEAT: Duration = Duration::from_secs(60);
@@ -295,8 +295,8 @@ pub fn this_boot() -> anyhow::Result<(String, Ts)> {
 }
 
 impl GatewayProbe {
-    /// Send the node's boot to the roster every [`BEAT`], with the harness's revive report once
-    /// it says the report is this boot's, and the whole state every [`RESYNC_BEATS`].
+    /// Send the node's boot and its outsource providers to the roster every [`BEAT`], with the
+    /// harness's revive report once it says the report is this boot's, and the whole state every [`RESYNC_BEATS`].
     pub async fn beat(self: Arc<Self>, tx: mpsc::UnboundedSender<Msg>) {
         let (id, at) = match this_boot() {
             Ok(b) => b,
@@ -318,6 +318,13 @@ impl GatewayProbe {
             };
             if tx.send(Msg::Item(Box::new(Item::Boot(Boot { id: id.clone(), at, revive })))).is_err() {
                 return;
+            }
+            // A node without the outsource plugin hosts no providers and sends none.
+            if let Ok(v) = self.hub.call("outsource", "providers", json!({}), None).await {
+                let rows: Vec<ProviderRow> = serde_json::from_value(v["providers"].clone()).unwrap_or_default();
+                if tx.send(Msg::Item(Box::new(Item::Providers { rows }))).is_err() {
+                    return;
+                }
             }
         }
     }

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use awm_plugin_sdk::supervise::SubscriptionOpts;
+use awm_plugin_sdk::config::EdgeList;
 use awm_plugin_sdk::{config, Call, CallOpts, Context, Hub, Lane, Service, SupervisedSubscription, VerbError};
 use chrono::Utc;
 use serde_json::{json, Value};
@@ -14,41 +15,57 @@ use tokio::sync::Notify;
 use crate::roster::{Applied, Item, Roster};
 use crate::verbs;
 
-/// The singletons `telemetry services` lists, as `(tool, host)`.
-pub type Singletons = Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>;
+/// The edge list, read fresh at each use: `telemetry services` lists its singletons, and the vault's push carries it.
+pub type Edges = Arc<dyn Fn() -> EdgeList + Send + Sync>;
 
 pub struct RosterPart {
     roster: Mutex<Roster>,
     file: PathBuf,
     swarm: Option<String>,
-    singletons: Singletons,
+    edges: Edges,
     /// Rings at each roster change, for the push to the vault (fleet.md R79).
     changed: Notify,
     /// Each node's machine figures, while someone watches the Fleet status page.
     desk: crate::metrics::Desk,
 }
 
-/// The singletons of this node's edge list.
-pub fn edge_singletons() -> Singletons {
-    Arc::new(|| match config::edges() {
-        Ok(e) => e.singletons.iter().map(|s| (s.tool.clone(), s.host.clone())).collect(),
-        Err(e) => {
-            tracing::warn!("edges.yml unreadable, so no singleton is listed: {e:#}");
-            vec![]
-        }
+/// This node's edge list. An unreadable one is an empty fleet.
+pub fn edge_list() -> Edges {
+    Arc::new(|| {
+        config::edges().unwrap_or_else(|e| {
+            tracing::warn!("edges.yml unreadable, so no edge or singleton is listed: {e:#}");
+            EdgeList::default()
+        })
     })
+}
+
+fn singles(e: &EdgeList) -> Vec<(String, String)> {
+    e.singletons.iter().map(|s| (s.tool.clone(), s.host.clone())).collect()
+}
+
+/// Fleet status's permissions table: each directed edge between live nodes, and each singleton with its callers.
+fn edges_view(e: &EdgeList) -> Value {
+    let live = |n: &str| e.nodes.get(n).is_some_and(|n| !n.planned);
+    let edges: Vec<Value> = e
+        .edges
+        .iter()
+        .flat_map(|(from, tos)| tos.iter().map(move |(to, edge)| (from, to, edge)))
+        .filter(|(from, to, _)| live(from) && live(to))
+        .map(|(from, to, edge)| json!({"from": from, "to": to, "network": edge.network, "key": edge.key, "tools": edge.tools}))
+        .collect();
+    json!({"edges": edges, "singletons": e.singletons})
 }
 
 impl RosterPart {
     /// Load the roster kept in `<state_dir>/roster.json`. A missing file is an empty roster.
-    pub fn load(state_dir: PathBuf, swarm: Option<String>, singletons: Singletons) -> anyhow::Result<Arc<Self>> {
+    pub fn load(state_dir: PathBuf, swarm: Option<String>, edges: Edges) -> anyhow::Result<Arc<Self>> {
         let file = state_dir.join("roster.json");
         let roster = match std::fs::read_to_string(&file) {
             Ok(text) => serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Roster::default(),
             Err(e) => return Err(anyhow::anyhow!("{}: {e}", file.display())),
         };
-        Ok(Arc::new(Self { roster: Mutex::new(roster), file, swarm, singletons, changed: Notify::new(), desk: Default::default() }))
+        Ok(Arc::new(Self { roster: Mutex::new(roster), file, swarm, edges, changed: Notify::new(), desk: Default::default() }))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Roster> {
@@ -85,12 +102,13 @@ impl RosterPart {
 
     /// The roster as the vault's Ops note takes it, private sessions included.
     fn ops_push(&self) -> Value {
-        let singles = (self.singletons)();
+        let edges = (self.edges)();
         let roster = self.lock();
         json!({
             "nodes": roster.nodes_view(None, true, Utc::now())["nodes"],
-            "services": roster.services_view(&singles)["services"],
+            "services": roster.services_view(&singles(&edges))["services"],
             "seats": roster.seats_view()["seats"],
+            "edges": edges_view(&edges),
         })
     }
 
@@ -253,7 +271,7 @@ pub fn service(svc: Service, part: Arc<RosterPart>) -> Service {
         .verb(verbs::TOOL, "services", verbs::SERVICES, verbs::params("services"), move |_c: Call| {
             let p = p2.clone();
             async move {
-                let singles = (p.singletons)();
+                let singles = singles(&(p.edges)());
                 Ok::<Value, VerbError>(p.lock().services_view(&singles))
             }
         })
@@ -296,8 +314,16 @@ mod tests {
         }
     }
 
-    fn singles() -> Singletons {
-        Arc::new(|| vec![("social".into(), "alcor".into())])
+    fn fleet() -> Edges {
+        Arc::new(|| {
+            EdgeList::parse(
+                "nodes: {alcor: {role: homebase}, mizar: {role: desktop}, vega: {role: work, planned: true}}\n\
+                 edges: {mizar: {alcor: tailscale, vega: lan}, alcor: {mizar: {network: lan, key: service, tools: [journal]}}}\n\
+                 singleton_doors: {alcor: {port: 2201, network: tailscale}}\n\
+                 singletons: [{tool: social, host: alcor, callers: [mizar]}]\n",
+            )
+            .unwrap()
+        })
     }
 
     fn from(node: &str) -> Caller {
@@ -307,8 +333,8 @@ mod tests {
     #[tokio::test]
     async fn reports_are_checked_kept_and_published() {
         let tmp = tempfile::tempdir().unwrap();
-        let part = RosterPart::load(tmp.path().join("services/telemetry"), Some("tony".into()), singles()).unwrap();
-        let mut t = service(Service::new(env(tmp.path(), "alcor")), part).into_test().await.unwrap();
+        let part = RosterPart::load(tmp.path().join("services/telemetry"), Some("tony".into()), fleet()).unwrap();
+        let mut t = service(Service::new(env(tmp.path(), "alcor")), part.clone()).into_test().await.unwrap();
         let hello = json!({"swarm": "tony", "node": "mizar", "items": [{"type": "hello", "role": "home",
             "sessions": [{"session_id": "a1", "link": "https://claude.ai/code/a1"}]}]});
 
@@ -330,6 +356,18 @@ mod tests {
         assert_eq!(nodes["nodes"][0]["sessions"][0]["link"], "https://claude.ai/code/a1");
         assert_eq!(nodes["nodes"][0]["sessions_7d"], 1);
 
+        // A fact this roster does not know is dropped alone.
+        let rows = json!([{"id": "mizar", "slots": 4, "running": 1}]);
+        let items = json!([{"type": "providers", "rows": rows}, {"type": "from_a_newer_node"}]);
+        t.call_as("report", json!({"swarm": "tony", "node": "mizar", "items": items}), from("mizar"), None).await.unwrap();
+        let push = part.ops_push();
+        assert_eq!(push["nodes"][0]["providers"], rows);
+        assert_eq!(push["edges"]["edges"], json!([
+            {"from": "alcor", "to": "mizar", "network": "lan", "key": "service", "tools": ["journal"]},
+            {"from": "mizar", "to": "alcor", "network": "tailscale", "key": "user", "tools": []}]), "a planned node's edges are left out");
+        assert_eq!(push["edges"]["singletons"][0]["callers"], json!(["mizar"]));
+        t.frames();
+
         // A report from a node the roster lost asks for a hello, and changes nothing.
         let got = t.call_as("report", json!({"swarm": "tony", "node": "lyra", "items": [{"type": "usage", "tool": "journal"}]}), from("lyra"), None).await.unwrap();
         assert_eq!(got["resync"], true);
@@ -339,7 +377,7 @@ mod tests {
     #[tokio::test]
     async fn only_a_local_plugin_sees_private_sessions() {
         let tmp = tempfile::tempdir().unwrap();
-        let part = RosterPart::load(tmp.path().join("state"), Some("tony".into()), singles()).unwrap();
+        let part = RosterPart::load(tmp.path().join("state"), Some("tony".into()), fleet()).unwrap();
         let mut t = service(Service::new(env(tmp.path(), "alcor")), part).into_test().await.unwrap();
         t.call_as("report", json!({"swarm": "tony", "node": "mizar", "items": [{"type": "hello",
             "sessions": [{"session_id": "a1"}, {"session_id": "p1", "private": true}]}]}), from("mizar"), Some("peer:mizar")).await.unwrap();
@@ -359,12 +397,12 @@ mod tests {
     async fn the_roster_survives_a_restart() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("state");
-        let part = RosterPart::load(dir.clone(), Some("tony".into()), singles()).unwrap();
+        let part = RosterPart::load(dir.clone(), Some("tony".into()), fleet()).unwrap();
         let t = service(Service::new(env(tmp.path(), "alcor")), part).into_test().await.unwrap();
         t.call_as("report", json!({"swarm": "tony", "node": "alcor", "items": [{"type": "hello",
             "services": [{"service": "social", "tools": ["social"], "up": true}]}]}), from("alcor"), None).await.unwrap();
         drop(t);
-        let part = RosterPart::load(dir, Some("tony".into()), singles()).unwrap();
+        let part = RosterPart::load(dir, Some("tony".into()), fleet()).unwrap();
         let t = service(Service::new(env(tmp.path(), "alcor")), part).into_test().await.unwrap();
         let v = t.call("services", json!({})).await.unwrap();
         assert_eq!(v["services"][0]["health"], "up");

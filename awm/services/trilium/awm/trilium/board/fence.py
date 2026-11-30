@@ -1,7 +1,7 @@
 """The board writer's only door into the vault (fleet.md R106 item 2, queue.md R66).
 
 Reads go anywhere. A write must land inside the writer's roots (``AWM_TRILIUM_WRITER_ROOTS``,
-default tasks, Ops and the board page), with two exceptions that the per-note bot button needs:
+default tasks, Ops, the Control panel and Fleet status), with two exceptions that the per-note bot button needs:
 a labelled marker note under any source note, and a clone of a source note under a card.
 Removing a clone removes its branch and never the note.
 """
@@ -140,10 +140,10 @@ class Fence:
         self._require("move", note_id, parent)
         self.c.move_note(note_id, parent)
 
-    def nest_root(self, note_id: str, parent: str) -> None:
-        """Put one root under another. Nothing else moves a root."""
-        if note_id not in self.roots or parent not in self.roots:
-            raise Refused(f"nest_root of {note_id} under {parent} refused: both must be roots")
+    def place_root(self, note_id: str, parent: str) -> None:
+        """Put a root under this parent and nowhere else. Nothing else moves a root."""
+        if note_id not in self.roots:
+            raise Refused(f"place_root of {note_id} refused: it is not a writer root")
         if (self.note(note_id) or {}).get("parentNoteIds") != [parent]:
             self.c.move_note(note_id, parent)
 

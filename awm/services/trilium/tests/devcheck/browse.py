@@ -155,7 +155,7 @@ def board(page) -> None:
 
 
 def fleet(page) -> None:
-    open_note(page, "iF0A3SWEGqUx/awmSwarmBoard/awmSwarmFleet", ".awm-wgrid")
+    open_note(page, "iF0A3SWEGqUx/awmSwarmFleet", ".awm-wgrid")
     page.wait_for_function("document.querySelectorAll('.awm-fleet .awm-graph').length >= 4", timeout=30000)
     names = page.eval_on_selector_all(".awm-rm-hd .nm", "e => e.map(x => x.textContent)")
     check("one node card per node", names == ["alcor", "altair", "deneb", "lyra", "mizar"], str(names))
@@ -165,6 +165,10 @@ def fleet(page) -> None:
     grp = page.eval_on_selector_all(".awm-wc.grp", "e => [...new Set(e.map(x => x.textContent))]")
     check("blocks group as CPU, Network, Disks, Accelerators", grp == ["CPU", "Network", "Disks", "Accelerators"], str(grp))
     check("SSH shows altair's connection to fir", page.query_selector(".awm-ssh th.p:text-is('fir')") is not None)
+    groups = page.eval_on_selector_all(".awm-pg", "gs => gs.map(g => [g.querySelector('.awm-pg-hd').lastChild.textContent, g.querySelectorAll('.awm-pr').length])")
+    check("providers group under their host node", groups == [["altair", 2], ["mizar", 1]], str(groups))
+    keys = page.eval_on_selector_all(".awm-edges td span", "s => s.map(x => x.textContent)")
+    check("the edge table marks each edge's key", sorted(keys) == ["S", "S", "U", "U", "U"], str(keys))
     page.screenshot(path=str(SHOTS / "fleet.png"), full_page=True)
 
     set_hidden(page, True)
@@ -192,6 +196,8 @@ def shell(page) -> None:
     check("the launcher folds behind one button", page.eval_on_selector("#launcher-pane", "e => getComputedStyle(e).display") == "none")
     page.click(".awm-launch")
     check("the button shows the launcher", page.eval_on_selector("#launcher-pane", "e => getComputedStyle(e).display") != "none")
+    page.mouse.move(700, 400)
+    page.wait_for_timeout(400)
     page.click(".awm-launch")
     page.mouse.move(400, 400)
     page.mouse.move(3, 400)
@@ -201,6 +207,15 @@ def shell(page) -> None:
     page.mouse.move(900, 400)
     page.wait_for_timeout(300)
     check("the tree hides when the mouse leaves", not page.evaluate("document.body.classList.contains('awm-tree-open')"))
+    page.mouse.move(3, 400)
+    page.hover("#left-pane .tree-actions")
+    page.click(".awm-pin")
+    quick = page.eval_on_selector("#left-pane .quick-search", "e => e.getBoundingClientRect().left")
+    launch = page.eval_on_selector(".awm-launch", "e => e.getBoundingClientRect().right")
+    check("pinning keeps the tree beside the launcher button", page.evaluate("document.body.classList.contains('awm-tree-pinned')")
+          and page.evaluate("!document.elementFromPoint(20, 60).closest('.awm-launch')"), f"quick-search {quick}, launch {launch}")
+    page.hover("#left-pane .tree-actions")
+    page.click(".awm-pin")
 
     book = SEED["book"]
     page.goto(f"{VAULT}/#root/iF0A3SWEGqUx/{book}")
@@ -235,6 +250,7 @@ def bot(page) -> None:
 def main() -> int:
     lib = os.path.join(sys.prefix, "lib")
     env = {**os.environ, "LD_LIBRARY_PATH": ":".join(filter(None, [lib, os.environ.get("LD_LIBRARY_PATH")]))}
+    urllib.request.urlopen(urllib.request.Request(f"{ALCOR}/_calls", method="DELETE"))
     with sync_playwright() as p:
         browser = p.chromium.launch(args=["--no-sandbox"], env=env)
         ctx = browser.new_context(viewport={"width": 1500, "height": 900})

@@ -151,8 +151,8 @@ be the enforcement: a mesh node's edge runs no profile and never consults it.
 
 The Control panel's writer runs inside this service and writes over loopback through `board/fence.py`.
 The fence refuses any write outside the roots `AWM_TRILIUM_WRITER_ROOTS` names (default
-`awmSwarmTasks,awmSwarmOps,awmSwarmBoard`: tasks, Ops data and the Control panel). It never moves
-or deletes a root. It has two acts outside the roots, for the per-note bot button
+`awmSwarmTasks,awmSwarmOps,awmSwarmBoard,awmSwarmFleet`: tasks, Ops data, the Control panel and
+Fleet status). It never deletes a root, and moves one only back under its install parent. It has two acts outside the roots, for the per-note bot button
 (`fleet.md` R106 item 2): its own labelled marker note under any note, and a clone of a
 source note under a card. Removing a clone removes the branch and never the note.
 `tests/test_board.py` pins the refusals.
