@@ -17,7 +17,7 @@ ROSTER_ID = "awmSwarmRoster"
 PORTALS_ID = "awmSwarmPortals"
 
 #: The three subtrees the writer owns. Nothing else is written, bar the two acts of fleet.md R106.
-ROOTS = (TASKS_ID, OPS_ID, ROOT_ID)
+ROOTS = (TASKS_ID, OPS_ID, ROOT_ID, FLEET_ID)
 
 #: Section folders under tasks, in board order: (card section, folder note id, folder title).
 COLUMNS = (("needs_you", "awmSwarmColNeedsYou", "Needs you"),

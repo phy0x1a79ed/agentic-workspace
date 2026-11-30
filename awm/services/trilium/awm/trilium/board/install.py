@@ -58,8 +58,8 @@ def ensure_tasks(fence: Fence, parent: str = ids.BOOK_ID) -> None:
     if fence.note(ids.TASKS_ID) is None:
         fence.create(parent, "tasks", "book", note_id=ids.TASKS_ID,
                      labels={**ids.MANAGED, "swarmTasks": ""})
-    elif parent in fence.roots:
-        fence.nest_root(ids.TASKS_ID, parent)
+    else:
+        fence.place_root(ids.TASKS_ID, parent)
     for section, note_id, title in ids.COLUMNS:
         if fence.note(note_id) is None:
             fence.create(ids.TASKS_ID, title, "book", note_id=note_id,
@@ -82,7 +82,8 @@ def install(fence: Fence, parent: str = ids.BOOK_ID) -> dict[str, Any]:
     _code(fence, ids.ROOT_ID, ids.PAGE_ID, "control panel page", "text/html", _asset("board.html"))
     _code(fence, ids.PAGE_ID, ids.SCRIPT_ID, "board.js", ids.FRONTEND_JS, _asset("board.js"))
     fence.relation(ids.ROOT_ID, "renderNote", ids.PAGE_ID)
-    _render_note(fence, ids.ROOT_ID, ids.FLEET_ID, "Fleet status", {"swarmFleet": ""})
+    _render_note(fence, parent, ids.FLEET_ID, "Fleet status", {"swarmFleet": ""})
+    fence.place_root(ids.FLEET_ID, parent)
     _code(fence, ids.FLEET_ID, ids.FLEET_PAGE_ID, "fleet status page", "text/html", _asset("fleet.html"))
     _code(fence, ids.FLEET_PAGE_ID, ids.FLEET_SCRIPT_ID, "fleet.js", ids.FRONTEND_JS, _asset("fleet.js"))
     fence.relation(ids.FLEET_ID, "renderNote", ids.FLEET_PAGE_ID)

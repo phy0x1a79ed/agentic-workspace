@@ -120,7 +120,7 @@ def test_install_makes_the_pages_idempotently(world):
            if a["type"] == "relation"}
     assert rel[(ids.ROOT_ID, "renderNote")] == ids.PAGE_ID
     assert rel[(ids.FLEET_ID, "renderNote")] == ids.FLEET_PAGE_ID
-    assert fake.notes[ids.FLEET_ID]["type"] == "render" and fake.notes[ids.FLEET_ID]["parents"] == [ids.ROOT_ID]
+    assert fake.notes[ids.FLEET_ID]["type"] == "render" and fake.notes[ids.FLEET_ID]["parents"] == [ids.BOOK_ID]
     assert (ids.OPS_ID, "renderNote") not in rel
     assert fake.notes[ids.ROOT_ID]["type"] == "render" and fake.notes[ids.ROOT_ID]["title"] == "Control panel"
     assert fake.notes[ids.OPS_ID]["type"] == "book" and fake.notes[ids.OPS_ID]["parents"] == [ids.ROOT_ID]
@@ -128,6 +128,9 @@ def test_install_makes_the_pages_idempotently(world):
     bot = ids.BOT_SCRIPT_ID
     assert fake.labels(bot)["run"] == "frontendStartup"
     assert fake.notes[bot]["mime"] == "application/javascript;env=frontend"
+    fence.c.move_note(ids.FLEET_ID, ids.ROOT_ID)
+    install.install(fence)
+    assert fake.notes[ids.FLEET_ID]["parents"] == [ids.BOOK_ID], "an older install's Fleet status moves up"
     assert "approverOrigin" not in fake.labels(ids.ROOT_ID)
     assert "/*COMMON*/" not in fake.notes[ids.PAGE_ID]["content"]
     for js in (ids.SCRIPT_ID, ids.FLEET_SCRIPT_ID, bot):

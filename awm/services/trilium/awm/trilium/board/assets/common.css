@@ -1,3 +1,9 @@
+.awm-board, .awm-fleet { --fg: var(--main-text-color, #e9eef4); --muted: var(--muted-text-color, #8996a6); --dim: rgba(137,150,166,.75);
+  --line: rgba(160,190,220,.16); --panel: rgba(127,127,127,.06); --panel-hi: rgba(127,127,127,.13); --bg: var(--main-background-color, #0d1117);
+  --f-ui: "Barlow Semi Condensed", "Segoe UI", system-ui, sans-serif; --f-mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; }
+.awm-board, .awm-fleet, .awm-wgrid { --need: #f4b648; --val: #6bc6fa; --sub: #7fcf7f; --bad: #ff6f6f; --ok: #7fdc8f; --priv: rgba(183,148,246,.75); --on-need: #04131d; }
+body.light-theme :is(.awm-board, .awm-fleet) { --dim: #5f6b7a; --line: rgba(40,60,90,.18);
+  --need: #8a5300; --val: #0a5f99; --sub: #2b6e2f; --bad: #b3261e; --ok: #2b6e2f; --priv: #6b46c1; --on-need: #fff; }
 .awm-chip { font-size: 11px; padding: 1px 6px; border-radius: 9px; border: 1px solid rgba(127,127,127,.5); white-space: nowrap; }
 .awm-chip.status { border-color: #d68910; }
 .awm-chip.ok { border-color: #1e8449; }
