@@ -89,7 +89,7 @@ struct Rig {
     _dir: tempfile::TempDir,
 }
 
-/// The edge as `service.rs` builds it, with the gateway, and the vault-less front
+/// The edge as `service.rs` builds it, with the gateway, the hub and the vault-less front
 /// all pointing at one scratch upstream.
 async fn rig(public: bool) -> Rig {
     let (up, seen) = upstream().await;
@@ -98,7 +98,7 @@ async fn rig(public: bool) -> Rig {
     std::fs::write(&ca_path, CA).unwrap();
     let origin = format!("http://{up}");
     let upstreams = Upstreams { vault: None, tether: None, viewer: Some(origin.clone()) };
-    let front = Front::new(public, upstreams, Hub::new("http://127.0.0.1:1", None), Landing::open(&dir.path().join("landing.db")).unwrap());
+    let front = Front::new(public, upstreams, Hub::new(&origin, None), Landing::open(&dir.path().join("landing.db")).unwrap());
     let config = EdgeConfig { upstream: origin, ca_path, ca_download: !public, same_site: if public { "strict" } else { "lax" }, behind_proxy: true, identity_cookies: &[] };
     let edge = Arc::new(Edge::new(Arc::new(AuthGate::new(Arc::new(Fixed))), Arc::new(Grants::new(None, "node")), config, Box::new(front)));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -228,23 +228,77 @@ async fn private_profile() {
     assert!(!logged.contains("grant=") && !logged.contains("SECRET") && !logged.contains("x=1"), "{logged}");
 }
 
+const VIEWER_WAKE: &str = r#"{"args":{"args":{},"verb":"viewer"},"name":"browser"}"#;
+
+fn is_wake(seen: &Seen) -> bool {
+    seen.target == "/invoke" && serde_json::from_slice::<serde_json::Value>(&seen.body).ok() == serde_json::from_str(VIEWER_WAKE).ok()
+}
+
+fn viewer_socket(cookie: &str) -> String {
+    let upgrade = ["Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version: 13"];
+    request("GET", "/viewer/websockify", &upgrade).replace("Connection: close\r\n", "").replace("\r\n\r\n", &format!("\r\n{cookie}\r\n\r\n"))
+}
+
 #[tokio::test]
-async fn the_viewer_mount_admits_a_person_only() {
+async fn the_viewer_mount_admits_a_person_only_and_wakes_the_browser() {
     let mut rig = rig(false).await;
     let alice = session("alice");
-    let reply = send(rig.edge, request("GET", "/viewer/vnc.html?path=viewer/websockify", &[alice.as_str()]), "").await;
+    // A page load wakes the browser first, so a stopped Chrome is up before the page is asked for.
+    let reply = send(rig.edge, request("GET", "/viewer/vnc.html?path=viewer/websockify", &[alice.as_str(), "Accept: text/html"]), "").await;
     assert_eq!(reply.status, 200);
+    assert!(is_wake(&rig.seen.try_recv().unwrap()));
     assert_eq!(rig.seen.try_recv().unwrap().target, "/vnc.html?path=viewer/websockify");
+    let reply = send(rig.edge, request("GET", "/viewer/core/rfb.js", &[alice.as_str()]), "").await;
+    assert_eq!((reply.status, rig.seen.try_recv().unwrap().target.as_str()), (200, "/core/rfb.js"));
     for refused in [session("peer:mizar"), session("operator")] {
-        let reply = send(rig.edge, request("GET", "/viewer/vnc.html", &[refused.as_str()]), "").await;
+        let reply = send(rig.edge, request("GET", "/viewer/vnc.html", &[refused.as_str(), "Accept: text/html"]), "").await;
         assert_eq!((reply.status, rig.seen.try_recv().is_err()), (404, true));
     }
 
-    let upgrade = ["Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version: 13"];
-    let open = |cookie: &str| request("GET", "/viewer/websockify", &upgrade).replace("Connection: close\r\n", "").replace("\r\n\r\n", &format!("\r\n{cookie}\r\n\r\n"));
-    assert!(handshake(rig.edge, open(&session("peer"))).await.0.starts_with("HTTP/1.1 403"));
-    assert!(handshake(rig.edge, open(&alice)).await.0.starts_with("HTTP/1.1 101"));
+    assert!(handshake(rig.edge, viewer_socket(&session("peer"))).await.0.starts_with("HTTP/1.1 403"));
+    assert!(rig.seen.try_recv().is_err());
+    assert!(handshake(rig.edge, viewer_socket(&alice)).await.0.starts_with("HTTP/1.1 101"));
+    assert!(is_wake(&rig.seen.recv().await.unwrap()));
     assert_eq!(rig.seen.recv().await.unwrap().target, "/websockify");
+}
+
+/// An open viewer keeps waking the browser, and stops once the socket closes, or one abandoned
+/// socket would hold Chrome up for good.
+#[tokio::test(start_paused = true)]
+async fn an_open_viewer_socket_keeps_the_browser_awake_until_it_closes() {
+    let mut rig = rig(false).await;
+    let (head, tcp) = handshake(rig.edge, viewer_socket(&session("alice"))).await;
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    assert!(is_wake(&rig.seen.recv().await.unwrap()));
+    assert_eq!(rig.seen.recv().await.unwrap().target, "/websockify");
+
+    tokio::time::sleep(std::time::Duration::from_secs(301)).await;
+    assert!(is_wake(&rig.seen.recv().await.unwrap()));
+
+    drop(tcp);
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    tokio::time::sleep(std::time::Duration::from_secs(900)).await;
+    assert!(rig.seen.try_recv().is_err());
+}
+
+/// A browser service that is down never holds up the viewer.
+#[tokio::test]
+async fn an_unreachable_hub_still_serves_the_viewer() {
+    let (up, mut seen) = upstream().await;
+    let dir = tempfile::tempdir().unwrap();
+    let ca_path = dir.path().join("ca.pem");
+    std::fs::write(&ca_path, CA).unwrap();
+    let origin = format!("http://{up}");
+    let upstreams = Upstreams { vault: None, tether: None, viewer: Some(origin.clone()) };
+    let front = Front::new(false, upstreams, Hub::new("http://127.0.0.1:1", None), Landing::open(&dir.path().join("landing.db")).unwrap());
+    let config = EdgeConfig { upstream: origin, ca_path, ca_download: true, same_site: "lax", behind_proxy: true, identity_cookies: &[] };
+    let edge = Arc::new(Edge::new(Arc::new(AuthGate::new(Arc::new(Fixed))), Arc::new(Grants::new(None, "node")), config, Box::new(front)));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    edge::serve_plain(edge, listener);
+
+    let reply = send(addr, request("GET", "/viewer/vnc.html", &[session("alice").as_str(), "Accept: text/html"]), "").await;
+    assert_eq!((reply.status, seen.try_recv().unwrap().target.as_str()), (200, "/vnc.html"));
 }
 
 #[tokio::test]
