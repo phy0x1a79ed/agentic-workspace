@@ -644,7 +644,10 @@ async fn serve(shared: &Arc<Shared>, sid: &str, manifest: &Value, conn: u64, las
     use tokio_tungstenite::tungstenite::Error;
     let env = shared.ctx.env();
     let url = format!("{}/hub/service/control/{sid}", ws_base(&env.hub_url));
-    let ws = match tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(url.as_str())).await {
+    let mut cfg = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
+    cfg.max_message_size = Some(awm_proto::CONTROL_WS_BYTES);
+    cfg.max_frame_size = Some(awm_proto::CONTROL_WS_BYTES);
+    let ws = match tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async_with_config(url.as_str(), Some(cfg), false)).await {
         Err(_) => return Err(Stop::Retry("control WS open timed out".into())),
         Ok(Ok((ws, _))) => ws,
         Ok(Err(Error::Http(resp))) if matches!(resp.status().as_u16(), 403 | 409) => {

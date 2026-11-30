@@ -139,8 +139,11 @@ async fn file_get(State(s): State<St>, h: HeaderMap, AxPath(id): AxPath<String>,
     }
     let Some(n) = st.node(&id).cloned() else { return missing(&id) };
     if q.get("alt").map(String::as_str) == Some("media") {
-        let chunks: Vec<std::result::Result<Vec<u8>, Infallible>> = n.content.chunks(64 * 1024).map(|c| Ok(c.to_vec())).collect();
-        return Body::from_stream(futures_util::stream::iter(chunks)).into_response();
+        let span = h.get("range").and_then(|r| r.to_str().ok()?.strip_prefix("bytes=")?.split_once('-').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap() + 1)));
+        let (at, end) = span.unwrap_or((0, n.content.len()));
+        let chunks: Vec<std::result::Result<Vec<u8>, Infallible>> = n.content[at..end].chunks(64 * 1024).map(|c| Ok(c.to_vec())).collect();
+        let status = if span.is_some() { Sc::PARTIAL_CONTENT } else { Sc::OK };
+        return (status, Body::from_stream(futures_util::stream::iter(chunks))).into_response();
     }
     let mut m = st.meta(&id);
     m["parents"] = json!([n.parent]);
@@ -319,6 +322,7 @@ fn cfg(root: &str) -> BucketConfig {
         client_id: "c-test".into(),
         client_secret: "s-test".into(),
         refresh_token: "r-test".into(),
+        cooperative: false,
     }
 }
 
@@ -377,6 +381,10 @@ async fn get_streams_a_large_file_and_sanitises_the_name() {
     assert_eq!(got.path, dir.path().join("big_file_.bin").display().to_string());
     assert_eq!(got.size, data.len() as i64);
     assert_eq!(std::fs::read(&got.path).unwrap(), data);
+    let tail = tempfile::tempdir().unwrap();
+    let (piece, e) = s.bucket("").get_range("big file?.bin", 3 * 1024 * 1024, 1 << 20, tail.path()).await.unwrap();
+    assert_eq!((piece.size, e.size), (17, data.len() as i64));
+    assert_eq!(std::fs::read(&piece.path).unwrap(), &data[3 * 1024 * 1024..]);
 }
 
 #[tokio::test]

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::brief;
-use crate::store::{Decl, Failure, Latest, Queued, Seat, Seed, State, Store};
+use crate::store::{Decl, Failure, Latest, Queued, Seat, Seed, State, Store, ROOM};
 
 /// Transitions one look at a seat may take before it waits for the next tick.
 const STEPS_PER_LOOK: usize = 3;
@@ -100,7 +100,13 @@ pub struct Incoming {
     pub new: bool,
     /// A line that waited in social before seats moved here, which a pause does not discard.
     pub kept: bool,
+    /// The sender's own words, for the chat commands.
+    pub text: String,
 }
+
+/// What a chat member sends to drop the seat's conversation and start a new agent.
+pub const RESET_COMMAND: &str = "!reset";
+const RESET_HINT: &str = "Send !reset to clear this conversation and try again.";
 
 /// What a switch did to the seat's live session.
 #[derive(Debug, Clone, PartialEq)]
@@ -134,6 +140,8 @@ pub struct Agent {
     /// When its session last changed state, in epoch seconds, or 0 when unknown. Once it waits,
     /// this is the end of its last turn.
     pub active_at: f64,
+    /// The CLI prompt it waits on mid-turn, which nobody in a chat can answer; empty when none.
+    pub stuck: String,
 }
 
 /// Each live session here.
@@ -158,11 +166,16 @@ pub struct Seats {
     reported_live: Mutex<Option<Vec<String>>>,
     /// When each occupied seat's agent goes idle, as last seen, for the tick's timer.
     idle_at: Mutex<HashMap<Key, f64>>,
+    /// The stuck agent each seat's chat was last told of, so it is told once.
+    told_stuck: Mutex<HashMap<Key, String>>,
     wake: tokio::sync::Notify,
 }
 
 fn label(s: &Seat) -> String {
     let d = &s.decl;
+    if s.is_room() {
+        return format!("room {}/{}", d.project, d.scope);
+    }
     let server = if d.kind == "dm" || d.server.is_empty() { d.account.clone() } else { d.server.clone() };
     let chat = match d.kind.as_str() {
         "dm" => format!("DM {}", d.slug),
@@ -174,7 +187,7 @@ fn label(s: &Seat) -> String {
 
 impl Seats {
     pub fn new(store: Store, settings: Settings, world: Arc<dyn World>) -> Arc<Self> {
-        Arc::new(Self { store, settings: RwLock::new(settings), world, locks: Mutex::new(HashMap::new()), reported_live: Mutex::new(None), idle_at: Mutex::new(HashMap::new()), wake: tokio::sync::Notify::new() })
+        Arc::new(Self { store, settings: RwLock::new(settings), world, locks: Mutex::new(HashMap::new()), reported_live: Mutex::new(None), idle_at: Mutex::new(HashMap::new()), told_stuck: Mutex::new(HashMap::new()), wake: tokio::sync::Notify::new() })
     }
 
     pub fn settings(&self) -> Settings {
@@ -220,6 +233,11 @@ impl Seats {
                 let settings = self.settings();
                 (settings.model, settings.effort)
             })
+    }
+
+    /// The project the seat's agent runs in: its own, else social's.
+    fn project(&self, s: &Seat) -> String {
+        Some(s.decl.project.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| self.settings().project)
     }
 
     /// What `seats list` and `social seats` show of the seat.
@@ -281,16 +299,45 @@ impl Seats {
         self.world.up("ask", json!({"kind": kind, "text": text})).await;
     }
 
+    /// Say what went wrong in the seat's own chat, where its people wait on an answer.
+    async fn tell(&self, seat: &Seat, text: &str) {
+        if !seat.is_room() {
+            self.world.up("send", json!({"account": seat.account(), "channel": seat.channel(), "text": format!("[seat] {text}")})).await;
+        }
+    }
+
+    /// Stop an agent the seat gives up on, so it frees the scope its next agent claims.
+    async fn stop_abandoned(&self, seat: &Seat) {
+        if seat.adopted || seat.session_id.is_empty() {
+            return;
+        }
+        if let Err(why) = self.world.stop(&seat.session_id).await {
+            tracing::info!("seat {}: stopping its abandoned agent {} failed: {why}", label(seat), seat.session_id);
+        }
+    }
+
     async fn mounted(&self, s: &Seat, session: &str) {
+        if s.is_room() {
+            return;
+        }
         self.world.up("mount", json!({"account": s.account(), "channel_id": s.channel(), "channel_name": s.decl.channel_name, "session_id": session, "session_name": s.decl.name})).await;
     }
 
     async fn unbind(&self, seat: &Seat) {
+        if seat.is_room() {
+            return;
+        }
         self.world.up("unmount", json!({"account": seat.account(), "channel_id": seat.channel(), "session_id": seat.session_id})).await;
     }
 
+    /// Record the line an agent answers by default. A line that names no message, a room's or an agent's, leaves the last one standing.
     async fn set_line(&self, session: &str, latest: Latest, now: f64) {
-        self.world.up("line", json!({"session_id": session, "account": latest.account, "channel_id": latest.channel, "thread_id": latest.thread, "message_id": latest.message_id})).await;
+        if latest.message_id.is_empty() {
+            return;
+        }
+        if latest.account != ROOM {
+            self.world.up("line", json!({"session_id": session, "account": latest.account, "channel_id": latest.channel, "thread_id": latest.thread, "message_id": latest.message_id})).await;
+        }
         self.store.set_line(session, &latest, now).await;
     }
 
@@ -321,29 +368,62 @@ impl Seats {
 
     /// Take one line from social.
     pub async fn take(self: &Arc<Self>, m: Incoming) {
-        let mut seat = self.upsert(&m.seat).await;
-        let now = self.world.now();
-        if self.paused() && seat.state == State::Empty && !m.kept {
-            seat.missed += 1;
-            self.save(&seat).await;
-            return;
+        let seat = self.upsert(&m.seat).await;
+        if m.outside.is_empty() && m.text.trim().eq_ignore_ascii_case(RESET_COMMAND) {
+            return self.start_over(seat.key()).await;
         }
-        self.store.enqueue(Some(m.id), seat.account(), seat.channel(), &m.message_id, &m.thread_id, &m.line, now).await;
-        seat.last_message = now;
+        let Some(mut seat) = self.queue(seat, Some(m.id), &m.message_id, &m.thread_id, &m.line, m.kept).await else { return };
         if !m.outside.is_empty() && seat.held != "admitted" && !seat.held.starts_with("outside") {
             seat.held = format!("outside:{}", m.outside);
             self.save(&seat).await;
             self.ask("blocked", &format!("A sender outside the lab wrote in the seat {}. Its messages wait until `seats admit account={} channel={}` on {}.", label(&seat), seat.account(), seat.channel(), seat.decl.node)).await;
             return;
         }
-        self.save(&seat).await;
-        if m.new && seat.decl.kind == "dm" {
+        if m.new {
             self.world.up("tag", json!({"name": format!("user:{}", seat.decl.slug), "description": format!("journals of the seat agent for {}", seat.decl.slug)})).await;
-            self.ask("review", &format!("A new DM seat opened: {} on {}. Its agent starts now.", label(&seat), seat.decl.node)).await;
+            if seat.decl.kind == "dm" {
+                self.ask("review", &format!("A new DM seat opened: {} on {}. Its agent starts now.", label(&seat), seat.decl.node)).await;
+            }
         }
+        self.spawn_drive(seat.key());
+    }
+
+    /// Take one line that names no chat message: a room message, or an agent's. False when the seat is gone.
+    pub async fn take_line(self: &Arc<Self>, key: &Key, line: &str) -> bool {
+        let Some(seat) = self.store.get(&key.0, &key.1).await else { return false };
+        if self.queue(seat, None, "", "", line, false).await.is_some() {
+            self.spawn_drive(key.clone());
+        }
+        true
+    }
+
+    /// Queue one line for the seat, or count it missed while paused with nobody seated.
+    async fn queue(&self, mut seat: Seat, origin: Option<i64>, message_id: &str, thread_id: &str, line: &str, kept: bool) -> Option<Seat> {
+        let now = self.world.now();
+        if self.paused() && seat.state == State::Empty && !kept {
+            seat.missed += 1;
+            self.save(&seat).await;
+            return None;
+        }
+        self.store.enqueue(origin, seat.account(), seat.channel(), message_id, thread_id, line, now).await;
+        seat.last_message = now;
+        self.save(&seat).await;
+        Some(seat)
+    }
+
+    fn spawn_drive(self: &Arc<Self>, key: Key) {
         let me = self.clone();
-        let key = seat.key();
         tokio::spawn(async move { me.drive(&key, None).await });
+    }
+
+    /// Record the room's link once channel gave it.
+    pub async fn set_room_link(&self, key: &Key, link: &str) {
+        let lock = self.lock(key);
+        let _held = lock.lock().await;
+        if let Some(mut s) = self.store.get(&key.0, &key.1).await.filter(|s| s.room_link != link) {
+            s.room_link = link.into();
+            self.save(&s).await;
+        }
     }
 
     /// Bring one seat in line with its queue and the clock. `live` is this node's live sessions
@@ -409,9 +489,18 @@ impl Seats {
                 if sync_rc(&mut seat, live) {
                     self.save(&seat).await;
                 }
-                if !pending.is_empty() && !self.pump(&mut seat, &pending).await {
-                    self.lost(&mut seat, "stopped taking messages").await;
-                    return true;
+                if let Some(prompt) = live.and_then(|l| l.get(&seat.session_id)).map(|a| a.stuck.as_str()).filter(|p| !p.is_empty()) {
+                    self.stuck(&seat, prompt).await;
+                }
+                if !pending.is_empty() {
+                    if let Err(refused) = self.pump(&mut seat, &pending).await {
+                        if let Some(why) = refused {
+                            self.stop_abandoned(&seat).await;
+                            self.tell(&seat, &format!("The agent for this chat stopped taking messages ({why}), so a new one starts on your messages now.")).await;
+                        }
+                        self.lost(&mut seat, "stopped taking messages").await;
+                        return true;
+                    }
                 }
                 self.stop_if_idle(seat, live, now).await
             }
@@ -479,6 +568,15 @@ impl Seats {
         }
     }
 
+    /// Tell the chat and Ops, once per agent, that it waits on a prompt nobody there can answer.
+    async fn stuck(&self, seat: &Seat, prompt: &str) {
+        let first = self.told_stuck.lock().unwrap().insert(seat.key(), seat.session_id.clone()).as_deref() != Some(seat.session_id.as_str());
+        if first {
+            self.tell(seat, &format!("The agent for this chat is stuck on a prompt it cannot answer here: \"{prompt}\". {RESET_HINT}")).await;
+            self.notice(&format!("the agent of the seat {} ({}@{}) is stuck on a prompt: {prompt}.", label(seat), seat.session_id, seat.decl.node)).await;
+        }
+    }
+
     /// The agent went without the seat stopping it: free the seat, with a notice unless the
     /// session was only adopted.
     async fn lost(&self, seat: &mut Seat, how: &str) {
@@ -501,6 +599,9 @@ impl Seats {
     }
 
     async fn react(&self, seat: &Seat, pending: &[Queued]) {
+        if seat.is_room() {
+            return;
+        }
         if let Some(last) = pending.iter().rev().find(|q| !q.message_id.is_empty()) {
             self.world.up("react", json!({"account": seat.account(), "channel": seat.channel(), "message_id": last.message_id, "emoji": "👀"})).await;
         }
@@ -508,6 +609,7 @@ impl Seats {
 
     async fn failed_start(&self, mut seat: Seat, why: &str) {
         let now = self.world.now();
+        self.stop_abandoned(&seat).await;
         self.unbind(&seat).await;
         self.store.unbrief(seat.account(), seat.channel()).await;
         seat.state = State::Empty;
@@ -518,8 +620,14 @@ impl Seats {
         self.save(&seat).await;
         let reset = format!("`seats reset account={} channel={}` on {}", seat.account(), seat.channel(), seat.decl.node);
         match failure {
-            Failure::Tripped => self.notice(&format!("the seat {} could not start an agent 4 times in an hour ({why}). It holds its messages for 6 hours, or until {reset}.", label(&seat))).await,
-            Failure::First => self.notice(&format!("the seat {} could not start an agent ({why}). It tries again on its own, or now with {reset}.", label(&seat))).await,
+            Failure::Tripped => {
+                self.notice(&format!("the seat {} could not start an agent 4 times in an hour ({why}). It holds its messages for 6 hours, or until {reset}.", label(&seat))).await;
+                self.tell(&seat, &format!("I could not start an agent for this chat 4 times in an hour ({why}). Your messages wait for 6 hours. {RESET_HINT}")).await;
+            }
+            Failure::First => {
+                self.notice(&format!("the seat {} could not start an agent ({why}). It tries again on its own, or now with {reset}.", label(&seat))).await;
+                self.tell(&seat, &format!("I could not start an agent for this chat ({why}). I will try again on my own. {RESET_HINT}")).await;
+            }
             Failure::Again => {}
         }
     }
@@ -528,11 +636,12 @@ impl Seats {
     async fn cold_start(&self, mut seat: Seat, pending: &[Queued]) {
         let now = self.world.now();
         let settings = self.settings();
-        if self.world.scope_ready(&settings.project, &seat.decl.scope).await == Some(false) {
+        let project = self.project(&seat);
+        if self.world.scope_ready(&project, &seat.decl.scope).await == Some(false) {
             if seat.held != "scope" {
                 seat.held = "scope".into();
                 self.save(&seat).await;
-                self.ask("blocked", &format!("The seat {} has no scope {}/{} on {}. Create it, then run `seats reset account={} channel={}` there.", label(&seat), settings.project, seat.decl.scope, seat.decl.node, seat.account(), seat.channel())).await;
+                self.ask("blocked", &format!("The seat {} has no scope {}/{} on {}. Create it, then run `seats reset account={} channel={}` there.", label(&seat), project, seat.decl.scope, seat.decl.node, seat.account(), seat.channel())).await;
             }
             return;
         }
@@ -544,13 +653,14 @@ impl Seats {
         let facts = brief::Facts {
             docs: &settings.docs,
             decl: &seat.decl,
-            project: &settings.project,
+            project: &project,
             previous: previous.as_ref().map(|p| (p.session_id.as_str(), p.node.as_str())),
             missed: seat.missed,
+            has_brief: std::path::Path::new(&settings.docs).join(&seat.decl.brief).is_file(),
         };
         let (model, effort) = self.pair(&seat);
         let mut spec = json!({
-            "project": settings.project, "scope": seat.decl.scope, "name": seat.decl.name, "prompt": brief::brief(&facts, &lines),
+            "project": project, "scope": seat.decl.scope, "name": seat.decl.name, "prompt": brief::brief(&facts, &lines),
             "trust": seat.decl.level, "model": model, "effort": effort, "remote_control": seat.remote_control,
             "pin": true, "brief": false,
         });
@@ -600,8 +710,9 @@ impl Seats {
         }
     }
 
-    /// Push every waiting line to the seat's agent, in order. False when the agent is lost.
-    async fn pump(&self, seat: &mut Seat, pending: &[Queued]) -> bool {
+    /// Push every waiting line to the seat's agent, in order. Err when the agent is lost, with
+    /// why it refused the line unless its session is simply gone.
+    async fn pump(&self, seat: &mut Seat, pending: &[Queued]) -> Result<(), Option<String>> {
         for q in pending {
             let started = self.world.now();
             let mut delay = Backoff::doubling(2.0, 30.0);
@@ -614,18 +725,18 @@ impl Seats {
                         self.set_line(&seat.session_id, latest, now).await;
                         break;
                     }
-                    Outcome::Gone => return false,
+                    Outcome::Gone => return Err(None),
                     Outcome::Retry(why) => {
                         if self.world.now() - started >= PUSH_RETRY_S {
                             tracing::info!("seat {}: {} refused a line past the retry window: {why}", label(seat), seat.session_id);
-                            return false;
+                            return Err(Some(serde_json::from_str::<Value>(&why).ok().and_then(|v| v["reason"].as_str().map(str::to_string)).unwrap_or(why)));
                         }
                         self.world.sleep(delay.wait().as_secs_f64()).await;
                     }
                 }
             }
         }
-        true
+        Ok(())
     }
 
     /// Every seat once, and social told when the set of live sessions changed.
@@ -698,6 +809,39 @@ impl Seats {
         }
     }
 
+    /// A chat member's `!reset`: stop the agent, forget its conversation and its failures, and
+    /// start a new agent on the lines still unanswered.
+    async fn start_over(self: &Arc<Self>, key: Key) {
+        {
+            let lock = self.lock(&key);
+            let _held = lock.lock().await;
+            let Some(mut seat) = self.store.get(&key.0, &key.1).await else { return };
+            if seat.adopted {
+                self.tell(&seat, "This chat's agent is a session Tony runs by hand, so !reset leaves it alone. Ask Tony to restart it.").await;
+                return;
+            }
+            self.stop_abandoned(&seat).await;
+            if !seat.session_id.is_empty() {
+                self.unbind(&seat).await;
+            }
+            seat.clear_agent();
+            seat.previous = Default::default();
+            seat.breaker = Default::default();
+            if seat.held == "scope" {
+                seat.held.clear();
+            }
+            self.store.unbrief(seat.account(), seat.channel()).await;
+            self.save(&seat).await;
+            self.told_stuck.lock().unwrap().remove(&key);
+            let text = match self.store.pending(seat.account(), seat.channel()).await.is_empty() {
+                true => "Cleared. Your next message starts a fresh conversation.",
+                false => "Starting over with a fresh conversation. Your unanswered messages go to the new agent.",
+            };
+            self.tell(&seat, text).await;
+        }
+        self.spawn_drive(key);
+    }
+
     pub async fn reset(self: &Arc<Self>, account: &str, channel: &str) -> Option<Seat> {
         let mut s = self.store.get(account, channel).await?;
         s.breaker = Default::default();
@@ -744,10 +888,10 @@ impl Seats {
     }
 
     /// Forget each seat social's roster lacks, with the lines that wait for it. A live agent
-    /// keeps running, without the seat.
+    /// keeps running, without the seat. A room seat is this node's own, so social never lists it.
     pub async fn keep(&self, roster: HashSet<&str>) {
         for s in self.store.all().await {
-            if !roster.contains(s.id().as_str()) {
+            if !s.is_room() && !roster.contains(s.id().as_str()) {
                 let lock = self.lock(&s.key());
                 let _held = lock.lock().await;
                 tracing::info!("seat {}: social no longer declares it, forgotten", label(&s));

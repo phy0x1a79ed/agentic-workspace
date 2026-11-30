@@ -102,10 +102,11 @@ def test_the_record_carries_sessions_with_claude_links_and_approvals_pending_fir
     assert fake.labels(ids.card_note_id("a"))["pendingApprovals"] == "1"
 
 
-def test_a_folded_card_loses_its_note(world):
+@pytest.mark.parametrize("gone", [{"folded_into": "b"}, {"deleted": True}])
+def test_a_folded_or_deleted_card_loses_its_note(world, gone):
     fake, fence, w = world
     w.upsert(card("a"))
-    w.upsert(card("a", folded_into="b"))
+    w.upsert({"task_id": "a", **gone})
     assert ids.card_note_id("a") not in fake.notes
 
 

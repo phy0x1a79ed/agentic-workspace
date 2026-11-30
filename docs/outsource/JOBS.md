@@ -1,0 +1,64 @@
+# outsource wire flow and job kinds
+
+## Purpose & Contents
+
+This file is the contract between the outsource entries, providers and callers that the types in `core/crates/outsource-proto` cannot express alone: the order of messages, who answers what, and the `spec` and slots of each job kind. Design reasons are in `DECISIONS.md` here and in `docs/dex-poc/DECISIONS.md`.
+
+## Message flow
+
+Every message is an `Envelope` from `outsource-proto`. `to` names a provider id, an entry or a caller id. Each `ask` gets exactly one reply: `return`, `raise` or `doesNotUnderstand`. A `send` gets no reply. The market replies to an unknown promise with `raise UnknownPromise`.
+
+The market is one, with an entry on every node. Each entry is a market of its own with its own promises and watchers, named by its node. Below, "the market" is the entry a promise was posted at. Each node runs one host process for its providers. Every entry that reaches the node attaches to it: its own entry in process, another node's entry through `outsource attach` over ssh, which joins stdio to `~/.outsource/provider.sock`. A local caller that speaks the wire itself, such as the Nextflow plugin, runs `outsource connect`, which joins stdio to the entry's socket. Both bridges exit when either side closes, so a remote restart drops the link at once.
+
+1. An entry opens each link to a node's providers with a `vocab` send `{properties}`: its whole vocabulary. The first `vocab` on a link names the entry by its `from`. The host merges it, sends the merged vocabulary back, then sends one `register` ask per provider it hosts to that entry, with `routes`: the providers its rsync reaches. The entry returns `null`.
+2. A caller sends an `offer` ask with `{set}`. The market returns `{"promise": <id>}` at once.
+3. The market sends `offer` with `{set, promise, inbound}` to each eligible provider. `inbound` names the providers whose registered `routes` reach that provider. A provider is eligible when its link is up, its version range holds the offer envelope's `v`, and the set's `place` is a subset of its registered `props`.
+4. Each provider answers with a `bid` ask. `values` carries `time` and `waste` (the share of allocated cores the job leaves idle). `values: null` is a decline with a `reason`. The market returns `null`.
+5. The round closes `window_ms` after the offers go out, or earlier when every eligible provider answered. A directed round (`to`) waits up to 300 s for its one provider. A bid after its round closed is logged as late and dropped. With no bid that carries values, the promise fails with `NoBids`.
+6. The market sends `award` with `{promise, set}` to the winner. It sends `event` with phase `awarded` to every other bidder, so they release the capacity they priced in.
+7. The winner sends a `started` ask, then a `settle` ask. `kept` settles the promise. `broken` starts a fresh round without every provider that broke this promise. A fresh round with no bids fails the promise with `NoBids`.
+8. A caller's `status` on an awarded or started promise makes the market ask the provider `status` with `{promise}`. The provider returns a `PromiseStatus` as it sees it, with `life` from its backend. The market applies a settled or failed answer as if a `settle` had arrived. It returns its own `PromiseStatus` with the provider's `life`. A provider whose link is down gives `life: "unavailable"`.
+9. A caller's `cancel` before award fails the promise with `Cancelled` and awards nothing. After award, the market sends `cancel` to the provider and fails the promise with `Cancelled`. The provider kills the job and sends nothing more for it.
+10. A caller's `dispose` with `{ids, holder?}` groups the ids by holder: `holder` when given, else the provider whose settle named the id. The market asks each holder `dispose` with `{ids}` and returns once all holders return. An id with no known holder counts as done.
+11. A caller's `review` on a settled promise is sent on to the provider that settled it. The market also records the per-axis error for that provider and contract.
+12. A caller's `watch` makes the market send `event` with the `PromiseStatus` to that link on every phase change of the named promises, or of all promises.
+13. A provider that must move data between itself and a provider it has no route to asks the market `transfer` with `{from, to, src, dest, files?}`. The market asks the other end the same `transfer` and relays its reply. That end runs rsync over its own route to the asker: it pushes when it is `from` and pulls when it is `to`. `src` lands in the directory `dest` under its base name, or each path in `files`, relative to `src`, lands at that path under `dest`.
+14. A provider sends every message about a promise to the entry that awarded it, and keeps that entry with the promise across restarts. A bid goes to the entry that sent the offer. A reply goes to the `from` of its ask.
+15. A `vocab` merges by union: keys and values join, a list closes an open key, and the description with the newer `updated` wins. An entry sends its vocabulary to every link with a registered provider after a `property_add`, or when a received `vocab` changes it. A host sends its vocabulary to every attached entry when a merge changes it. A host keeps its vocabulary in `~/.outsource/vocab.json`. An entry keeps its own in memory.
+16. When a link drops, its providers become ineligible. Their awarded promises stay awarded. When a provider id registers again, the market asks it `status` for each open promise awarded to it and applies each answer. `raise UnknownPromise` counts as a broken promise.
+
+The contract of a set, for history and corrections, is the `contract` prop of its first compute step, else that step's `op`.
+
+## Identity
+
+- A compute step's slot id is `slot_id(step.key(), slot)`. The requester can compute it before the award.
+- A provider indexes each result under its expanded set: the step's `props`, the pair `op=<op>`, one pair `input=<id>` per input, and any dependency versions it used. A request hits when its own pairs (the same construction without the provider's extras) are a subset of a stored entry's pairs. A hit settles with the stored instance ids, not the request's slot ids.
+- An imported instance's id is `instance_id(props)` of the property set its index YAML declares.
+- A material that no outsource step produced is identified without reading its content, with `origin` naming the node that holds it:
+  - a file by `{path, mtime_ns, origin}`;
+  - a git repo by `{git: HEAD, origin}`, plus a hash of its uncommitted changes when it has any;
+  - any other folder by `{path, mtime_ns: <hash of the sorted listing of name, size and mtime>, origin}`.
+- **CAUTION** The probe runs as one shell call on the holder. A folder's hash walks the whole tree, so a very large plain folder makes every offer slower. Type it or make it a repo.
+
+## Job kinds
+
+A step's `op` picks the kind. The provider writes each kind as a `run.sh` in a fresh work dir and hands it to its backend.
+
+| op | spec | slots | result |
+|---|---|---|---|
+| `task` | `{script, stage, outputs}` | `["out"]` | `out` is the work dir after the script exits 0. Its listing holds the relative paths that match `outputs` |
+| `cargo` | `{git, rev, bin, target?, features?}` | `["bin"]` | `bin` is the built binary file |
+| `place` | `{path, src?}` | none | each input id is copied into `path` at the provider `to`, under the base name of its source. With `files: true`, only the listed relative paths are copied, keeping those paths |
+| `prep` | `{}` | none | each input id the provider lacks is fetched into its holdings. A `.env` input's image is pulled into the env cache |
+
+- `task.env` is `{stage, container}`. The provider pulls `container` into its env cache, keyed by the staged `.env`'s id, and runs `script` inside it with apptainer. A provider without apptainer declines.
+- The pull runs on the provider's host (a cluster's login node) before the job, one pull per image at a time under a lock. Compute nodes may have no route to a registry. `APPTAINER_TMPDIR` and `APPTAINER_CACHEDIR` sit beside the env cache, because a compute node may not write `/tmp` or `$HOME`.
+- `task.script` is the shell body to run. `task.stage` maps a name in the work dir to `{id, path?, src?}`. `path` selects a file inside a directory instance. `task.outputs` is a list of globs.
+- `src` (per stage item, or `place.src` keyed by id) is the absolute path at the input's place. Give it only when the input's `start` fact names no `path`.
+- A settled `at` fact names the holder's path in `o.path`. Copy settled facts into a later set's `start`, and the next provider fetches without `src`.
+- A provider runs `place` as one shell script on the host that holds its instances, never through its backend. A cluster provider therefore moves data from the login node over one ssh call and queues nothing for it.
+- A provider declines a set with a compute step whose `resources` exceed its `cpus` or `mem_mb`. A compute step with no `est` takes `default_secs` at its declared `cpus` and less on a provider with more, by Amdahl's law with a serial share of `1/cpus`.
+- A provider without cargo declines `cargo`. A placement-only provider declines every set that holds a non-placement step.
+- A placement step's inputs are slot ids of earlier steps in the same set, or ids the provider holds. A provider resolves a slot id that a cache hit replaced to the stored id.
+- A step whose input the provider does not hold is fetched from the nearest place in the set's `start` facts. The fetch time goes into the bid. A holder the provider has no route to, but that is `inbound`, prices and moves like a pull: at run time the provider asks a `transfer` into `held/<id>/` and holds the result before the step runs.
+- A `place` whose `to` the provider has no route to, but that is `inbound`, asks a `transfer`, so `to` pulls.

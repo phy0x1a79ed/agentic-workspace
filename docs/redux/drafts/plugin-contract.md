@@ -282,6 +282,9 @@ A call to another node goes to the local gateway with `peer` (`fleet.md` R86, R9
 4. A verb that acts on the calling session itself, such as `reflection compact` or `operations hook_plan`, is refused with a `peer`: the far node has no calling session.
 5. A file path in a peer call is a path on the far node. No call carries file bytes across nodes.
 6. A call or stream from another node never names a project, scope or path this node marks private (`<AWM_DIR>/private.json`, `awm.config.privacy`). It is answered as an unknown tool, and an emitted payload a mark covers never reaches a peer.
+   - A session is private when its cwd is under a mark, when its project or scope is marked, or when its transcript ever entered a marked path. cch decides this once per session, and the answer stays true. Every reader takes it from cch (the `private` flag on a list row or session event, or the `private` verb).
+   - A private session leaves its node only as a `forget` of its id. The roster drops the id with no `gone` and no count, and the board deletes every card that held only that session.
+   - A card write for a private session stays on its node. When cch does not answer, the write counts as private.
 
 A call to a tool that the table holds but that is not up yet waits up to 10 s, then fails with 503 and names the tool (R117 item 7). A tool the table does not hold fails at once with `not installed` (§ Calls).
 

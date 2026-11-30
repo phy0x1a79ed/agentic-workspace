@@ -318,7 +318,7 @@
     {
       "name": "bucket_get",
       "tool": "productivity_bucket_get",
-      "description": "Download a file from a bucket. A file up to 24 MiB lands in a fresh temp dir on the node you call from, as `files[0].path`. A bigger file, or a folder, downloads to a temp dir on alcor (`node`), streamed in chunks (OneDrive takes 40 MiB a file at most); a folder refuses over `limit` entries (default 10000) and lists the files that fail in `failures`. Google-native docs are exported (Docs→pdf, Sheets→csv).",
+      "description": "Download a file from a bucket into a fresh temp dir on the node you call from, as `files[0].path`, at any size. A folder downloads to a temp dir on alcor (`node`); it refuses over `limit` entries (default 10000) and lists the files that fail in `failures`. Google-native docs are exported (Docs→pdf, Sheets→csv).",
       "timeout": 3600,
       "params": [
         {
@@ -335,6 +335,17 @@
           "name": "limit",
           "type": "number",
           "required": false
+        },
+        {
+          "name": "offset",
+          "type": "number",
+          "required": false,
+          "description": "Where the piece starts. Your gateway sets it from a piece's `more`."
+        },
+        {
+          "name": "modified",
+          "required": false,
+          "description": "The file's modified time at the first piece. Your gateway sets it from a piece's `more`."
         }
       ]
     },

@@ -1,5 +1,5 @@
 # The reflection core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/reflection.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=reflection-f3006992671a
-file=awm-plugin-reflection-f3006992671a-linux-x86_64-musl
-sha256=f2cb69984e89950c2334660f2c73ae2d7bf6e0210aac64f8df44d0952ad9c2b1
+version=reflection-4813ceff4179
+file=awm-plugin-reflection-4813ceff4179-linux-x86_64-musl
+sha256=c85b588fa731ca7ecc680c9330da90cacab5b7251f69bea666e9e87ab2dd42e6

@@ -60,6 +60,17 @@ impl Tab {
         serde_json::from_str(out).map_err(|e| VerbError::runtime(format!("{} page gave {out:.200}: {e}", self.site)))
     }
 
+    /// The `Cookie` header the tab sends to its site's own URL, so a fetch outside the page
+    /// carries its signed-in session.
+    pub async fn cookies(&self) -> Result<String, VerbError> {
+        let v = self.hub.call("browser", "service_cookies", json!({"site": self.site}), None).await.map_err(|e| VerbError::runtime(format!("browser cookies of {}: {e}", self.site)))?;
+        if let Some(e) = v["error"].as_str() {
+            return Err(VerbError::runtime(format!("browser cookies of {}: {e}", self.site)));
+        }
+        let pairs: Vec<String> = v["cookies"].as_array().into_iter().flatten().map(|c| format!("{}={}", c["name"].as_str().unwrap_or_default(), c["value"].as_str().unwrap_or_default())).collect();
+        Ok(pairs.join("; "))
+    }
+
     pub async fn close(&self) {
         let _ = self.hub.call("browser", "service_close", json!({"site": self.site}), None).await;
     }

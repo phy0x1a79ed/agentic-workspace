@@ -16,6 +16,7 @@ use awm_harness::claude::records::{read_json, read_json_strict, Object};
 use awm_harness::claude::roster::{self, Job, JobId};
 use awm_harness::claude::{kept, pins, trust};
 use awm_plugin_sdk::config::{self, EdgeList};
+use awm_plugin_sdk::privacy;
 use awm_plugin_sdk::ids::{Name, Platform, SessionId};
 use regex::Regex;
 use serde::Serialize;
@@ -738,6 +739,10 @@ fn remote_control(value: Option<&Value>, name: &str) -> Result<Option<String>, R
     }
 }
 
+/// Settings for a session nobody watches. A safeguards flag otherwise parks the session on a
+/// dialog that asks whether to switch models, and a seat's start times out behind it.
+pub const UNATTENDED_SETTINGS: &str = r#"{"switchModelsOnFlag":true}"#;
+
 /// The claude flags for a start, every valued flag in its `=` form.
 ///
 /// The `=` form keeps a value that starts with `-` from being read as a flag, and it is what
@@ -754,9 +759,12 @@ pub fn build_flags(paths: &Paths, spec: &Spec) -> Vec<String> {
     };
     if spec.restricted {
         flags.push("--restricted".into());
-        if paths.restricted_settings.exists() {
-            flags.push(format!("--settings={}", paths.restricted_settings.display()));
-        }
+    }
+    // The restricted settings file carries the unattended settings too: the CLI takes one `--settings`.
+    if spec.restricted && paths.restricted_settings.exists() {
+        flags.push(format!("--settings={}", paths.restricted_settings.display()));
+    } else {
+        flags.push(format!("--settings={UNATTENDED_SETTINGS}"));
     }
     if !spec.tools.is_empty() {
         flags.push(format!("--tools={}", spec.tools.join(",")));
@@ -1218,11 +1226,15 @@ async fn is_dir(path: &Path) -> bool {
     tokio::fs::metadata(path).await.is_ok_and(|m| m.is_dir())
 }
 
-/// Whether a live job, a start in flight or an interactive session already holds `name`.
+/// Whether a live job or an interactive session already holds `name`. Called under the start
+/// lock, so a pending record of `name` is left by a start that already failed: it is dropped,
+/// so the retry is not refused, and a job that appears late becomes an orphan.
 pub fn name_taken<E: Effects>(fx: &E, name: &str) -> bool {
+    for (token, _) in lineage::pending_records(fx.paths()).iter().filter(|(_, p)| p.name.as_deref() == Some(name)) {
+        drop_pending(fx.paths(), token);
+    }
     let sessions = Sessions::new(fx.paths(), fx.procs());
     sessions.load().iter().any(|s| s.has_record && s.name == name && sessions.is_alive(s))
-        || lineage::pending_records(fx.paths()).iter().any(|(_, p)| p.name.as_deref() == Some(name))
         || interactive_records(fx).iter().any(|rec| text(rec.get("name")) == Some(name))
 }
 
@@ -1974,6 +1986,7 @@ fn job_row<E: Effects>(fx: &E, sessions: &Sessions, s: &Session, rec: Option<&Ob
         "session_id": s.canonical(),
         "alive": alive,
         "transcript": transcript_of(paths, s.session_id.as_deref()),
+        "private": private_session(paths, s.cwd.as_deref(), Some(&s.short), s.session_id.as_deref()),
     });
     let Value::Object(row) = row else { unreachable!("a json! object") };
     row
@@ -2004,6 +2017,7 @@ fn interactive_row<E: Effects>(fx: &E, rec: &Object, panes: &BTreeMap<u32, Strin
         "session_id": session_id.and_then(ledger::key),
         "alive": true,
         "transcript": transcript_of(paths, session_id),
+        "private": private_session(paths, text(rec.get("cwd")), None, session_id),
     });
     let Value::Object(row) = row else { unreachable!("a json! object") };
     row
@@ -2018,7 +2032,41 @@ pub fn project_scope(paths: &Paths, cwd: Option<&str>) -> (Option<String>, Optio
     }
 }
 
-/// Live interactive Claude Code sessions, from their per-process records.
+/// Whether a private mark covers the session: its cwd, its project or scope, or any directory a
+/// transcript of it ran in. `job` names a background job, whose earlier transcripts its state
+/// links. A marks file that does not read covers every session. Reads files.
+pub fn private_session(paths: &Paths, cwd: Option<&str>, job: Option<&str>, session_uuid: Option<&str>) -> bool {
+    if cwd.is_some_and(privacy::hidden_path) {
+        return true;
+    }
+    if let (Some(project), scope) = project_scope(paths, cwd) {
+        if privacy::hidden(&project, scope.as_deref()) {
+            return true;
+        }
+    }
+    session_transcripts(paths, job, session_uuid).iter().any(|t| privacy::transcript_entered(t))
+}
+
+/// The transcripts of a session: its own, and for a background job those its state links.
+pub fn session_transcripts(paths: &Paths, job: Option<&str>, session_uuid: Option<&str>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = session_uuid.and_then(|sid| find_transcript(paths, sid)).into_iter().collect();
+    let state = job.map(|j| read_json(&paths.home.job_state(j))).unwrap_or_default();
+    if let Some(scanned) = text(state.get("linkScanPath")).map(PathBuf::from) {
+        let folder = scanned.parent().map(Path::to_path_buf).unwrap_or_default();
+        for key in ["sessionId", "resumeSessionId"] {
+            if let Some(sid) = text(state.get(key)) {
+                out.push(folder.join(format!("{sid}.jsonl")));
+            }
+        }
+        out.push(scanned);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Live interactive Claude Code sessions, from their per-process records. A terminal that parked
+/// its conversation into a background job is not one: the job lists that conversation.
 fn interactive_records<E: Effects>(fx: &E) -> Vec<Object> {
     let Ok(dir) = std::fs::read_dir(fx.paths().home.sessions()) else { return Vec::new() };
     let mut files: Vec<PathBuf> = dir.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
@@ -2029,6 +2077,7 @@ fn interactive_records<E: Effects>(fx: &E) -> Vec<Object> {
         .filter(|rec| {
             let pid = rec.get("pid").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok());
             text(rec.get("kind")) != Some("bg")
+                && text(rec.get("parkedJobId")).is_none()
                 && pid.and_then(|p| fx.procs().start(p)).is_some_and(|live| live == rec.get("procStart").map(py_str).unwrap_or_else(|| "None".into()))
         })
         .collect()
@@ -2796,6 +2845,18 @@ mod tests {
         assert_eq!(w.mode_of(CHILD_PID.into()).as_deref(), Some("representative"));
     }
 
+    #[tokio::test]
+    async fn test_a_retry_after_a_failed_launch_is_not_refused_by_its_pending_record() {
+        let w = Fx::new();
+        w.fail_launch(true);
+        start_fit(&w, on(json!({}))).await;
+        assert_eq!(w.pendings().len(), 1);
+        *w.launcher.lock().unwrap() = None;
+        let out = start_fit(&w, on(json!({}))).await;
+        assert!(out["session_id"].is_string(), "{out}");
+        assert!(w.pendings().is_empty());
+    }
+
     // --- stop --------------------------------------------------------------------
 
     #[tokio::test]
@@ -2843,6 +2904,14 @@ mod tests {
         let flags = w.flags(0);
         assert!(flags.contains(&format!("--settings={}", w.paths.restricted_settings.display())));
         assert!(!flags.contains(&"--allow-dangerously-skip-permissions".into()), "the CLI refuses bypass under --restricted");
+    }
+
+    #[tokio::test]
+    async fn test_a_start_switches_models_on_a_safeguards_flag_instead_of_asking() {
+        let w = Fx::new();
+        start_fit(&w, on(json!({}))).await;
+        let settings: Vec<_> = w.flags(0).into_iter().filter(|f| f.starts_with("--settings=")).collect();
+        assert_eq!(settings, [format!("--settings={UNATTENDED_SETTINGS}")]);
     }
 
     #[tokio::test]
@@ -2942,6 +3011,10 @@ mod tests {
         assert!(tmux["name"] == json!("dev") && tmux["scope"] == json!("demo"));
         let order: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(order, [ledger::key(uuid).unwrap(), "main".into(), chosen_id(&w)], "oldest first");
+
+        w.edit_json(&w.paths.home.session_record(ME), |r| r["parkedJobId"] = json!("66a3cc58"));
+        let rows = by_key(&collect(&w, None, None).await);
+        assert!(!rows.iter().any(|(k, _)| k == "main"), "a terminal that parked its conversation is no session");
     }
 
     // --- pins --------------------------------------------------------------------

@@ -41,6 +41,7 @@ async fn a_message_waits_for_its_host_is_routed_once_and_resent_until_acked() {
     assert_eq!(reply["rows"].as_array().unwrap().len(), 1, "one line for one message");
     let row = &reply["rows"][0];
     assert_eq!((row["kind"].as_str(), row["line"].as_str(), row["new"].as_bool()), (Some("line"), Some("[slack/DM/tester, cooperative, msg 1.0] hi"), Some(true)));
+    assert_eq!(row["text"], "hi", "the sender's own words, for the seat's chat commands");
     assert_eq!((row["seat"]["node"].as_str(), row["seat"]["scope"].as_str(), row["seat"]["brief"].as_str()), (Some("altair"), Some("seats/tester"), Some("briefs/slack-slack.md")));
     assert_eq!(row["seat"]["name"], "seat:slack/dm/tester");
     assert_eq!(reply["settings"]["paused"], true);
@@ -116,6 +117,7 @@ async fn sync_drops_a_seat_the_config_no_longer_declares_and_redeclares_the_rest
     t.seats.declared("opal", "C0TEST", &Place { platform: "slack".into(), server: "Hallam Hive".into(), kind: ChatKind::Channel, chat_name: "general".into(), ..Default::default() }).await;
     let mut cfg = t.seats.cfg.clone();
     cfg.rules[0].except = vec!["D0TEST".into()];
+    cfg.chats[0].level = Level::Trusted;
     let seats = Seats::new(t.seats.store.0.clone(), cfg, vec![AccountConfig { name: "opal".into(), platform: "slack".into(), ..Default::default() }]);
     seats.sync().await;
     assert!(seats.store.get("opal", "D0TEST").await.is_none());
@@ -124,6 +126,7 @@ async fn sync_drops_a_seat_the_config_no_longer_declares_and_redeclares_the_rest
     assert_eq!((roster["kind"].as_str(), roster["seats"].clone()), (Some("roster"), json!([])), "altair hosts no seat now");
     let mizar = seats.pull("mizar", 0, 0.0).await;
     assert_eq!((mizar["rows"][0]["kind"].as_str(), mizar["rows"][0]["seat"]["name"].as_str()), (Some("decl"), Some("seat:slack/hallam-hive/general")));
+    assert_eq!(mizar["rows"][0]["seat"]["level"], "trusted", "a level changed in the config reaches the stored seat");
 }
 
 #[tokio::test]
@@ -136,4 +139,19 @@ async fn a_message_from_an_excepted_sender_drops_its_stored_seat() {
     assert_eq!(seats.route(&dm("2.0")).await, Routed::NotSeat);
     assert!(seats.store.get("opal", "D0TEST").await.is_none());
     assert_eq!(seats.pull("altair", 0, 0.0).await["rows"].as_array().unwrap().last().unwrap()["kind"], "roster");
+}
+
+#[tokio::test]
+async fn a_room_seat_a_host_reports_is_recorded_once_and_outlives_a_sync() {
+    let t = t();
+    let public = json!({"project": "cyanoverse", "scope": "engcyc-visualizer", "level": "trusted"});
+    t.seats.room("altair", "cyanoverse:engcyc-visualizer", &public).await;
+    t.seats.room("mizar", "cyanoverse:engcyc-visualizer", &public).await;
+    let s = t.seats.store.get(ROOM, "cyanoverse:engcyc-visualizer").await.unwrap();
+    assert_eq!((s.node.as_str(), s.scope.as_str()), ("altair", "engcyc-visualizer"), "another node's report takes no room seat over");
+    assert_eq!(t.seats.name(&s), "seat:room/cyanoverse/engcyc-visualizer");
+    t.seats.sync().await;
+    assert!(t.seats.store.get(ROOM, "cyanoverse:engcyc-visualizer").await.is_some(), "the config never declares a room seat, so a sync keeps it");
+    let rows = t.seats.pull("altair", 0, 0.0).await["rows"].as_array().unwrap().clone();
+    assert!(rows.iter().all(|r| r["account"] != ROOM && !r["seats"].as_array().is_some_and(|a| a.iter().any(|id| id.as_str().is_some_and(|i| i.starts_with("room/"))))), "and sends its host no decl or roster of it");
 }
