@@ -12,6 +12,9 @@ pub const USAGE_WINDOW_DAYS: i64 = 7;
 
 /// A watched node silent this long is down. Its node part beats every minute.
 pub const SILENT_FOR: Duration = Duration::minutes(3);
+/// The roster's host is cut off when no other node has reported this recently. Nodes beat every
+/// minute, so a live fleet always has a report this fresh.
+pub const LINK_FRESH: Duration = Duration::seconds(90);
 /// How long a node that came back has to send the beat that says whether it rebooted.
 pub const SETTLE_FOR: Duration = Duration::seconds(90);
 /// How long a rebooted node has to report its harness's revive.
@@ -281,6 +284,11 @@ pub struct Roster {
     pub nodes: BTreeMap<String, NodeState>,
     #[serde(default)]
     pub seats: BTreeMap<String, Value>,
+    /// Silence counts from no earlier than this: the watch's start, then each return from a cut-off.
+    #[serde(skip)]
+    pub link_back: Option<Ts>,
+    #[serde(skip)]
+    pub cut_off: bool,
 }
 
 fn newest(a: Option<Ts>, b: Option<Ts>) -> Option<Ts> {
@@ -347,35 +355,50 @@ impl Roster {
         out
     }
 
-    /// One tick of the down/up watch over the `watched` nodes: the messages the operator is owed
-    /// now. Silence before `since`, when this roster started, does not count.
-    pub fn watch(&mut self, watched: &[String], now: Ts, since: Ts) -> Vec<String> {
+    /// One tick of the down/up watch: marks every node's silence, and returns the messages the
+    /// operator is owed now about the `watched` ones. Silence before `since`, when this roster
+    /// started, does not count, and nor does silence while `host` itself is cut off.
+    pub fn watch(&mut self, host: &str, watched: &[String], now: Ts) -> Vec<String> {
+        let mut others = self.nodes.iter().filter(|(name, _)| *name != host).filter_map(|(_, n)| n.last_seen).peekable();
+        let cut_off = others.peek().is_some() && others.all(|t| now - t >= LINK_FRESH);
+        if cut_off {
+            self.cut_off = true;
+            return vec![];
+        }
+        if std::mem::take(&mut self.cut_off) {
+            self.link_back = Some(now);
+        }
+        let mut changed = false;
         let mut said = vec![];
         for (name, n) in self.nodes.iter_mut() {
-            if !watched.contains(name) {
-                n.back = None;
-                continue;
-            }
-            let quiet = n.last_seen.map(|t| t.max(since));
+            let tell = watched.contains(name);
+            let quiet = n.last_seen.max(self.link_back);
             if n.down.is_none() && quiet.is_some_and(|t| now - t >= SILENT_FOR) {
                 n.down = Some(now);
                 n.back = None;
-                said.push(format!("{name} has not reported since {}.", clock(n.last_seen)));
+                changed = true;
+                if tell {
+                    said.push(format!("{name} has not reported since {}.", clock(n.last_seen)));
+                }
             }
             let Some(back) = n.back.as_ref().filter(|b| now - b.at >= SETTLE_FOR) else { continue };
             let revive = n.boot.as_ref().and_then(|b| b.revive.as_ref());
-            let text = match (back.rebooted, revive) {
-                (false, _) => format!("{name} is back, with no reboot. It was silent from {}.", clock(back.silent_from)),
-                (true, Some(report)) => format!("{} {}", rebooted(name, n, back), revive_text(report, &n.sessions)),
-                (true, None) if now - back.at >= REVIVE_WAIT => {
-                    format!("{} Its harness reported no revive within {} min: check cch.log there.", rebooted(name, n, back), REVIVE_WAIT.num_minutes())
-                }
-                (true, None) => continue,
+            let text = match (tell, back.rebooted, revive) {
+                (false, ..) => None,
+                (true, false, _) => Some(format!("{name} is back, with no reboot. It was silent from {}.", clock(back.silent_from))),
+                (true, true, Some(report)) => Some(format!("{} {}", rebooted(name, n, back), revive_text(report, &n.sessions))),
+                (true, true, None) if now - back.at >= REVIVE_WAIT => Some(format!(
+                    "{} Its harness reported no revive within {} min: check cch.log there.",
+                    rebooted(name, n, back),
+                    REVIVE_WAIT.num_minutes()
+                )),
+                (true, true, None) => continue,
             };
             n.back = None;
-            said.push(text);
+            said.extend(text);
+            changed = true;
         }
-        if !said.is_empty() {
+        if changed {
             self.rev += 1;
         }
         said
@@ -923,29 +946,37 @@ mod tests {
         let mut r = Roster::default();
         let start = t("2026-11-17T20:00:00Z");
         let at = |m: i64| start + Duration::minutes(m);
+        r.link_back = Some(at(9));
         let boot = |id: &str, revive: Option<Value>| Item::Boot(Boot { id: id.into(), at: start, revive });
-        let watched = ["altair".to_string()];
+        let watched = ["altair".to_string(), "mizar".to_string()];
         r.apply("altair", vec![hello(vec![sess("a1")]), boot("b1", None)], at(0));
+        r.apply("capella", vec![hello(vec![])], at(0));
         r.apply("lyra", vec![hello(vec![])], at(0));
-        assert!(r.watch(&watched, at(10), at(9)).is_empty(), "silence before the roster started does not count");
+        // lyra beats on every tick, so alcor's own link is up unless a row says otherwise.
+        let tick = |r: &mut Roster, m: i64| {
+            r.apply("lyra", vec![], at(m));
+            r.watch("alcor", &watched, at(m))
+        };
+        assert!(tick(&mut r, 10).is_empty(), "silence before the roster started does not count");
 
-        let down = r.watch(&watched, at(13), at(9));
+        let down = tick(&mut r, 13);
         assert_eq!(down.len(), 1, "only the watched node, and once: {down:?}");
         assert!(down[0].starts_with("altair has not reported since"));
-        assert!(r.watch(&watched, at(20), at(9)).is_empty());
+        assert!(r.nodes["capella"].down.is_some(), "an unwatched node is marked, with no message");
+        assert!(tick(&mut r, 20).is_empty());
 
         // A link that drops and returns, with no reboot.
         r.apply("altair", vec![boot("b1", None)], at(21));
-        assert!(r.watch(&watched, at(21), at(9)).is_empty(), "the back waits for a beat");
-        let back = r.watch(&watched, at(23), at(9));
+        assert!(tick(&mut r, 21).is_empty(), "the back waits for a beat");
+        let back = tick(&mut r, 23);
         assert!(back.len() == 1 && back[0].contains("is back, with no reboot"), "{back:?}");
 
         // A reboot too quick for a down: the new boot id says it, and the revive report waits.
         r.apply("altair", vec![boot("b2", None)], at(30));
-        assert!(r.watch(&watched, at(32), at(9)).is_empty(), "the rebooted node has not reported its revive yet");
+        assert!(tick(&mut r, 32).is_empty(), "the rebooted node has not reported its revive yet");
         let report = json!({"ok": false, "revived": ["a1"], "live": [], "failed": [{"session_id": "zz999999x", "error": "no transcript"}]});
         r.apply("altair", vec![boot("b2", Some(report))], at(33));
-        let back = r.watch(&watched, at(33), at(9));
+        let back = tick(&mut r, 33);
         assert_eq!(back.len(), 1);
         assert!(back[0].contains("rebooted at") && back[0].contains("revived 1 pinned sessions: a1-name"), "{back:?}");
         assert!(back[0].contains("1 failed: zz999999 (no transcript)"), "{back:?}");
@@ -953,9 +984,22 @@ mod tests {
         // A reboot whose harness never reports its revive.
         r.apply("altair", vec![boot("b3", None)], at(40));
         r.apply("altair", vec![boot("b3", None)], at(49));
-        assert!(r.watch(&watched, at(50), at(9)).is_empty());
+        assert!(tick(&mut r, 50).is_empty());
         r.apply("altair", vec![boot("b3", None)], at(55));
-        let back = r.watch(&watched, at(55), at(9));
+        let back = tick(&mut r, 55);
         assert!(back.len() == 1 && back[0].contains("reported no revive"), "{back:?}");
+
+        // alcor's own link drops: every other node falls silent at once, and nobody is down.
+        r.apply("mizar", vec![hello(vec![])], at(56));
+        assert!(tick(&mut r, 56).is_empty());
+        assert!(r.watch("alcor", &watched, at(60)).is_empty());
+        assert!(r.watch("alcor", &watched, at(70)).is_empty(), "a cut-off host says nothing");
+        assert!(r.nodes["altair"].down.is_none() && r.nodes["mizar"].down.is_none());
+        // The link returns. altair reports and owes no back; mizar is held a full SILENT_FOR from the return.
+        assert!(tick(&mut r, 71).is_empty());
+        r.apply("altair", vec![boot("b3", None)], at(72));
+        assert!(tick(&mut r, 73).is_empty());
+        let down = tick(&mut r, 74);
+        assert!(down.len() == 1 && down[0].starts_with("mizar has not reported"), "{down:?}");
     }
 }

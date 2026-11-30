@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from awm.trilium import hub_adapter
 from awm.trilium.board import ids, install, ops, service
 from awm.trilium.board.ops import OpsRenderer
 
@@ -40,6 +41,13 @@ PUSH = {
     "notices": [{"kind": "scope-hygiene", "node": "mizar", "title": "Scope hygiene",
                  "body": "2 removed", "ts": 1}],
 }
+
+
+def test_ops_render_declares_every_key_a_push_carries():
+    """The hub refuses an undeclared argument, so a key alcor adds to its push
+    and this declaration misses freezes the vault roster."""
+    verb = next(f for f in hub_adapter.API_MANIFEST["functions"] if f["name"] == "ops_render")
+    assert set(PUSH) <= {p["name"] for p in verb["params"]}
 
 
 @pytest.fixture

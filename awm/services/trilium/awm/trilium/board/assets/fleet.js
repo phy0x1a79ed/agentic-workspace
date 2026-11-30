@@ -8,7 +8,6 @@ const box = api.$container[0];
 const $ = (sel) => box.querySelector(sel);
 const origin = await swarmOrigin();
 const KEEP = 90;                 // samples drawn per graph
-const STALE_S = 900;             // a node silent this long is not reporting
 const DISK_WARN = 85;
 const W = 180, H = 45;
 let roster = {};
@@ -19,8 +18,8 @@ let onScreen = false;
 const enc = encodeURIComponent;
 const last = (a) => a[a.length - 1];
 const nodes = () => roster.nodes || [];
-const now = () => Date.now() / 1000;
-const silent = (n) => !n.last_seen || now() - n.last_seen > STALE_S;
+// alcor's roster decides silence, so a quiet fleet whose vault copy has not changed stays online.
+const silent = (n) => !n.last_seen || n.down;
 
 function bytes(v, unit = "") {
   if (v === undefined || v === null) return "–";
@@ -71,7 +70,7 @@ function blocks(n) {
   const b = {
     hd: el("div", { class: "awm-rm-hd" },
       n.portal ? el("a", { class: "nm", href: n.portal, target: "_blank", rel: "noopener", title: `open ${n.name}'s portal` }, n.name) : el("span", { class: "nm" }, n.name), el("span", { class: "role" }, n.role),
-      el("span", { class: `r${silent(n) ? " bad" : ""}`, title: "last report" }, ago(n.last_seen, "never"))),
+      silent(n) ? el("span", { class: "r bad", title: "last report" }, `since ${ago(n.last_seen, "never")}`) : el("span", { class: "r" }, "online")),
     ft: el("div", { class: "awm-rm-ft" },
       el("button", { type: "button", "data-sessions": n.name, onclick: () => openSessions(n.name) }, `${c.all} sessions`),
       c.need ? el("span", { class: "need" }, `· ${c.need} need you`) : null,

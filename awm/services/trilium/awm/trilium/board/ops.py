@@ -55,7 +55,7 @@ def _node(row: dict[str, Any], portals: dict[str, str]) -> dict[str, Any]:
         host = next((h for h, n in portals.items() if n == name), "")
         portal = f"https://{host}/" if host else ""
     return {"name": name, "role": text(row.get("role")), "portal": portal,
-            "last_seen": _epoch(row.get("last_seen")),
+            "last_seen": _epoch(row.get("last_seen")), "down": bool(row.get("down")),
             "sessions_7d": int(row.get("sessions_7d") or 0),
             "services": [{"service": text(u.get("service")), "plugin": text(u.get("plugin")),
                           "up": bool(u.get("up")), "enabled": u.get("enabled"), "tools": u.get("tools") or []}
