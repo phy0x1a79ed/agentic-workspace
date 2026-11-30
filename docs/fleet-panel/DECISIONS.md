@@ -112,6 +112,6 @@ On the proposed signals: "live ssh connections. otherwise, thats allgood".
 - Nothing crosses the network while no one is looking. The page pulls only while it is visible.
 - When the page becomes visible, it takes the backlog since its last sample in one catch-up, then follows live.
 - Metrics stay out of the alcor roster, so they add no roster writes.
-- The node cards sit in one horizontal row, top-aligned, and scroll sideways.
+- The node cards sit in one horizontal row and scroll sideways. Their blocks align across cards in a shared grid, in group order CPU, Network, Disks, Accelerators (Tony: "we want common cards first, but still sensible grouped"). A node with fewer disks or GPUs leaves those slots blank.
 
 **Landed.** Wireframe v3.2 simulates it. Build item: the node-side sampler and history, and the page's visible-only pull.

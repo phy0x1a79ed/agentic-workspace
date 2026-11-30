@@ -166,8 +166,12 @@ a{color:var(--val)}
 .prob.bad{border-left-color:var(--bad)}
 
 /* node widgets: the Rainmeter skin, one stack per node */
-.widgets{display:flex;gap:14px;align-items:flex-start;overflow-x:auto;padding-bottom:8px;scroll-snap-type:x proximity}
-.widgets .rm{flex:0 0 230px;scroll-snap-align:start}
+.widgets{overflow-x:auto;padding-bottom:8px}
+.wgrid{display:grid;column-gap:14px;row-gap:0;width:max-content;font-family:var(--f-rm);color:var(--rm-text);font-size:11px}
+.wc{background:rgba(14,19,26,.9);border-left:1px solid rgba(255,255,255,.05);border-right:1px solid rgba(255,255,255,.05);padding:6px 10px;min-width:0}
+.wc-top{border-top:1px solid rgba(255,255,255,.05);border-radius:6px 6px 0 0;padding-top:10px}
+.wc-bot{border-bottom:1px solid rgba(255,255,255,.05);border-radius:0 0 6px 6px;padding-bottom:10px}
+.wc.grp-lbl{padding:12px 10px 2px;font:600 10px/1 var(--f-ui);letter-spacing:.16em;text-transform:uppercase;color:var(--sub);opacity:.7}
 .rm{background:linear-gradient(180deg,rgba(18,24,32,.85),rgba(10,14,20,.85));border:1px solid rgba(255,255,255,.05);border-radius:6px;padding:10px 10px 12px;display:flex;flex-direction:column;gap:12px;font-family:var(--f-rm);color:var(--rm-text);font-size:11px;text-align:left;width:100%}
 .rm:hover{border-color:rgba(255,255,255,.12)}
 .rm-hd{display:flex;align-items:baseline;gap:8px;padding-bottom:6px;border-bottom:1px solid rgba(255,255,255,.06)}
@@ -415,25 +419,34 @@ function histo(a,max=100){const bw=W/a.length;return a.map((v,i)=>{const h=Math.
 function line(a,max=100){return a.map((v,i)=>`${i?"L":"M"}${(i/(a.length-1)*W).toFixed(1)},${(H-v/max*H).toFixed(1)}`).join("")}
 function graph(fill,lines,overlay=""){return `<div class="graph"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><path d="${histo(fill)}" fill="var(--rm-fill)"/>${lines.map(([a,c])=>`<path d="${line(a)}" fill="none" stroke="${c}" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`).join("")}</svg>${overlay}</div>`}
 const rate=v=>v>=100?(v/100).toFixed(1)+" MB/s":(v*10).toFixed(0)+" kB/s";
-function widgetHTML(n){const m=M[n.id];const v=visible();const ss=v.filter(s=>s.node===n.id);const need=ss.filter(s=>s.st==="need").length;
+// Node cards are columns of one grid, so a block type sits on the same row in every card:
+// CPU, then network, then disks, then accelerators. A node with fewer disks or GPUs leaves its slots blank.
+function nodeBlocks(n){const m=M[n.id];const v=visible();const ss=v.filter(s=>s.node===n.id);const need=ss.filter(s=>s.st==="need").length;
   const cells=Object.values(PLUG).map(p=>p[NODE_ORDER.indexOf(n.id)]);const svc=cells.filter(c=>c==="u"||c==="x").length,up=cells.filter(c=>c==="u").length;
   const old=REL[n.id]!==REL.mizar;const ramGB=(m.ram.at(-1)/100*n.ram).toFixed(1);
-  return `<div class="rm" data-w="${n.id}">
-    <div class="rm-hd"><span class="nm">${n.id}</span><span class="role">${n.role}</span><span class="r ${old?"old":""}" title="release · uptime · last report">${REL[n.id]} · ${UPT[n.id]} · ${n.seen}s</span></div>
-    <div class="blk"><div class="row"><span class="ttl">CPU &amp; RAM · ${n.cores}c</span><span class="use">USE: ${m.cpu.at(-1).toFixed(0)}%</span><span class="mem">MEM: ${ramGB}G</span></div>
-      ${graph(m.cpu,[[m.ram,"var(--rm-mem)"]].concat(m.temp?[[m.temp,"var(--rm-temp)"]]:[]),m.temp?`<span class="lt">${m.temp.at(-1).toFixed(0)}°C</span>`:"")}</div>
-    ${n.gpus.map((g,i)=>{const gm=m.gpus[i];return `<div class="blk"><div class="row"><span class="ttl">${g.name}</span><span class="use">USE: ${gm.use.at(-1).toFixed(0)}%</span><span class="mem">MEM: ${(gm.mem.at(-1)/100*g.vram).toFixed(1)}G</span></div>
-      ${graph(gm.use,[[gm.mem,"var(--rm-mem)"],[gm.temp,"var(--rm-temp)"]],`<span class="lt">${gm.temp.at(-1).toFixed(0)}°C</span>`)}</div>`}).join("")}
-    ${n.disks.map((d,i)=>{const dm=m.disks[i];const pct=d.used/d.total*100;return `<div class="blk"><div class="row"><span class="ttl">DISK ${d.name}</span><span class="cap">${d.total-d.used}G Free / ${d.total>=1000?(d.total/1000).toFixed(1)+"T":d.total+"G"}</span></div>
+  return {
+    hd:`<div class="rm-hd"><span class="nm">${n.id}</span><span class="role">${n.role}</span><span class="r ${old?"old":""}" title="release · uptime · last report">${REL[n.id]} · ${UPT[n.id]} · ${n.seen}s</span></div>`,
+    cpu:`<div class="blk"><div class="row"><span class="ttl">CPU &amp; RAM · ${n.cores}c</span><span class="use">USE: ${m.cpu.at(-1).toFixed(0)}%</span><span class="mem">MEM: ${ramGB}G</span></div>
+      ${graph(m.cpu,[[m.ram,"var(--rm-mem)"]].concat(m.temp?[[m.temp,"var(--rm-temp)"]]:[]),m.temp?`<span class="lt">${m.temp.at(-1).toFixed(0)}°C</span>`:"")}</div>`,
+    ip:`<div class="blk ip"><div class="row"><span class="ttl">ADAPTER IP</span><span class="use mono" style="font-weight:500;font-size:11px">${IP[n.id]}</span></div></div>`,
+    dn:`<div class="blk"><div class="row"><span class="ttl">DOWNLOAD</span><span class="cap">${rate(m.dn.at(-1))} | ${rate(Math.max(...m.dn))}</span></div>${graph(m.dn,[[m.dn,"var(--rm-mem)"]])}</div>`,
+    up:`<div class="blk"><div class="row"><span class="ttl">UPLOAD</span><span class="cap">${rate(m.up.at(-1))} | ${rate(Math.max(...m.up))}</span></div>${graph(m.up,[[m.up,"var(--rm-mem)"]])}</div>`,
+    disks:n.disks.map((d,i)=>{const dm=m.disks[i];const pct=d.used/d.total*100;return `<div class="blk"><div class="row"><span class="ttl">DISK ${d.name}</span><span class="cap">${d.total-d.used}G Free / ${d.total>=1000?(d.total/1000).toFixed(1)+"T":d.total+"G"}</span></div>
       <div class="usedbar"><i class="${pct>85?"warn":""}" style="width:${pct.toFixed(0)}%"></i></div>
-      ${graph(dm.w,[[dm.r,"var(--rm-mem)"]],`<span class="rt"><span class="r">${rate(dm.r.at(-1))} R</span><br><span class="w">${rate(dm.w.at(-1))} W</span></span>`)}</div>`}).join("")}
-    <div class="blk ip"><div class="row"><span class="ttl">ADAPTER IP</span><span class="use mono" style="font-weight:500;font-size:11px">${IP[n.id]}</span></div></div>
-    <div class="blk"><div class="row"><span class="ttl">DOWNLOAD</span><span class="cap">${rate(m.dn.at(-1))} | ${rate(Math.max(...m.dn))}</span></div>
-      ${graph(m.dn,[[m.dn,"var(--rm-mem)"]])}</div>
-    <div class="blk"><div class="row"><span class="ttl">UPLOAD</span><span class="cap">${rate(m.up.at(-1))} | ${rate(Math.max(...m.up))}</span></div>
-      ${graph(m.up,[[m.up,"var(--rm-mem)"]])}</div>
-    <div class="rm-ft"><button data-sessof="${n.id}">${ss.length} sessions</button>${need?`<span class="need">· ${need} need you</span>`:""}<span class="svc ${up<svc?"bad":""}">${up}/${svc} services</span></div>
-  </div>`}
+      ${graph(dm.w,[[dm.r,"var(--rm-mem)"]],`<span class="rt"><span class="r">${rate(dm.r.at(-1))} R</span><br><span class="w">${rate(dm.w.at(-1))} W</span></span>`)}</div>`}),
+    gpus:n.gpus.map((g,i)=>{const gm=m.gpus[i];return `<div class="blk"><div class="row"><span class="ttl">${g.name}</span><span class="use">USE: ${gm.use.at(-1).toFixed(0)}%</span><span class="mem">MEM: ${(gm.mem.at(-1)/100*g.vram).toFixed(1)}G</span></div>
+      ${graph(gm.use,[[gm.mem,"var(--rm-mem)"],[gm.temp,"var(--rm-temp)"]],`<span class="lt">${gm.temp.at(-1).toFixed(0)}°C</span>`)}</div>`}),
+    ft:`<div class="rm-ft"><button data-sessof="${n.id}">${ss.length} sessions</button>${need?`<span class="need">· ${need} need you</span>`:""}<span class="svc ${up<svc?"bad":""}">${up}/${svc} services</span></div>`};}
+function widgetsHTML(){const B=NODES.map(nodeBlocks);const maxD=Math.max(...NODES.map(n=>n.disks.length)),maxG=Math.max(...NODES.map(n=>n.gpus.length));
+  const rows=[["hd","hd"],["cpu","grp"],["ip","grp"],["dn",""],["up",""]];
+  for(let i=0;i<maxD;i++)rows.push([["disks",i],i?"":"grp"]);
+  for(let i=0;i<maxG;i++)rows.push([["gpus",i],i?"":"grp"]);
+  rows.push(["ft","ft"]);
+  const label={cpu:"CPU",ip:"Network",disks:"Disks",gpus:"Accelerators"};
+  let html="";rows.forEach(([k,cl],r)=>{const key=Array.isArray(k)?k[0]:k;
+    if(cl==="grp")html+=B.map((b,c)=>`<div class="wc grp-lbl" style="grid-column:${c+1}">${label[key]}</div>`).join("");
+    html+=B.map((b,c)=>{const cell=Array.isArray(k)?b[k[0]][k[1]]:b[k];return `<div class="wc ${cl==="hd"?"wc-top":cl==="ft"?"wc-bot":""}" style="grid-column:${c+1}">${cell||""}</div>`}).join("")});
+  return `<div class="wgrid" style="grid-template-columns:repeat(${NODES.length},230px)">${html}</div>`}
 function problems(){const out=[];
   NODES.forEach(n=>{n.disks.forEach(d=>{const p=d.used/d.total*100;if(p>85)out.push(["warn",n.id,`Disk ${d.name} ${p.toFixed(0)}% full, ${d.total-d.used} GB left`])});
     if(REL[n.id]!==REL.mizar)out.push(["warn",n.id,`On release ${REL[n.id]}; the rest run ${REL.mizar}`]);if(n.seen>120)out.push(["bad",n.id,`No report for ${n.seen}s`])});
@@ -453,7 +466,7 @@ function fsHTML(){const pr=problems();
     <div class="bar"><h1>Fleet status</h1></div>
     <div class="verdict ${pr.length?"has":""}"><span class="vd"></span><div><div class="vt">${NODES.length} nodes reporting · ${pr.length?pr.length+(pr.length>1?" problems":" problem"):"no problems"}</div><div class="vs">${live} live SSH connections · ${SINGLE.length} singletons up on alcor · release ${REL.mizar}</div></div></div>
     ${pr.length?`<section><h3 class="sh">Problems</h3><div class="probs">${pr.map(([lv,n,t])=>`<div class="prob ${lv}"><span class="tag node">${n}</span><span>${esc(t)}</span></div>`).join("")}</div></section>`:""}
-    <section><h3 class="sh">Nodes</h3><div class="widgets" id="widgets">${NODES.map(widgetHTML).join("")}</div></section>
+    <section><h3 class="sh">Nodes</h3><div class="widgets" id="widgets">${widgetsHTML()}</div></section>
     <div class="two">
       <section><h3 class="sh">Singletons</h3><div class="sgs">${sing}</div></section>
       <section><h3 class="sh">SSH connections <span class="n">${live}</span></h3>${ssh}</section>
@@ -511,7 +524,7 @@ seed();renderAll();
 // on becoming visible it takes the backlog since its last sample in one catch-up, then follows live.
 let lastPull=Date.now();
 function pull(){const missed=Math.min(N,Math.round((Date.now()-lastPull)/1000));for(let i=0;i<missed;i++)step();lastPull=Date.now();
-  if(S.tab==="fs"){const w=$("#widgets");if(w){const sl=w.scrollLeft;w.innerHTML=NODES.map(widgetHTML).join("");w.scrollLeft=sl;bindFS()}}}
+  if(S.tab==="fs"){const w=$("#widgets");if(w){const sl=w.scrollLeft;w.innerHTML=widgetsHTML();w.scrollLeft=sl;bindFS()}}}
 setInterval(()=>{if(!document.hidden)pull()},1000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden){pull();toast("Caught up from the nodes' history")}});
 </script>
