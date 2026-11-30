@@ -99,3 +99,19 @@ On the proposed signals: "live ssh connections. otherwise, thats allgood".
 - Revealed private sessions hide again after 60 s with no page activity, and when the page loses visibility.
 
 **Landed.** Wireframe v3.
+
+## node-telemetry — 2026-11-29
+
+**Question.** How do node metrics reach the Fleet status page?
+
+**Tony's words.**
+> loads locally hold record, but only send update (catchup) over network when the page is visible -> prevents constant input/uipdate
+
+**Design.**
+- Each node samples CPU, RAM, temperature, GPU, disks and network locally and keeps the history itself.
+- Nothing crosses the network while no one is looking. The page pulls only while it is visible.
+- When the page becomes visible, it takes the backlog since its last sample in one catch-up, then follows live.
+- Metrics stay out of the alcor roster, so they add no roster writes.
+- The node cards sit in one horizontal row, top-aligned, and scroll sideways.
+
+**Landed.** Wireframe v3.2 simulates it. Build item: the node-side sampler and history, and the page's visible-only pull.

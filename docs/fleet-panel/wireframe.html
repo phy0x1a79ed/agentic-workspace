@@ -166,7 +166,8 @@ a{color:var(--val)}
 .prob.bad{border-left-color:var(--bad)}
 
 /* node widgets: the Rainmeter skin, one stack per node */
-.widgets{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px;align-items:start}
+.widgets{display:flex;gap:14px;align-items:flex-start;overflow-x:auto;padding-bottom:8px;scroll-snap-type:x proximity}
+.widgets .rm{flex:0 0 230px;scroll-snap-align:start}
 .rm{background:linear-gradient(180deg,rgba(18,24,32,.85),rgba(10,14,20,.85));border:1px solid rgba(255,255,255,.05);border-radius:6px;padding:10px 10px 12px;display:flex;flex-direction:column;gap:12px;font-family:var(--f-rm);color:var(--rm-text);font-size:11px;text-align:left;width:100%}
 .rm:hover{border-color:rgba(255,255,255,.12)}
 .rm-hd{display:flex;align-items:baseline;gap:8px;padding-bottom:6px;border-bottom:1px solid rgba(255,255,255,.06)}
@@ -506,5 +507,11 @@ function poke(){clearTimeout(idleT);if(S.showPriv)idleT=setTimeout(hidePriv,6000
 document.addEventListener("visibilitychange",()=>{if(document.hidden)hidePriv()});
 
 seed();renderAll();
-setInterval(()=>{step();if(S.tab==="fs"){const w=$("#widgets");if(w){w.innerHTML=NODES.map(widgetHTML).join("");bindFS()}}},1000);
+// Nodes sample every second into their own history. The page pulls only while it is visible;
+// on becoming visible it takes the backlog since its last sample in one catch-up, then follows live.
+let lastPull=Date.now();
+function pull(){const missed=Math.min(N,Math.round((Date.now()-lastPull)/1000));for(let i=0;i<missed;i++)step();lastPull=Date.now();
+  if(S.tab==="fs"){const w=$("#widgets");if(w){const sl=w.scrollLeft;w.innerHTML=NODES.map(widgetHTML).join("");w.scrollLeft=sl;bindFS()}}}
+setInterval(()=>{if(!document.hidden)pull()},1000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden){pull();toast("Caught up from the nodes' history")}});
 </script>
