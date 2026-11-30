@@ -82,3 +82,20 @@ On the proposed signals: "live ssh connections. otherwise, thats allgood".
 - Then one row per node (role, release, uptime, last report, CPU, RAM, GPU, disk, network), the singletons with host and health, and live SSH connections per HPC host and node.
 
 **Landed.** Wireframe v2. Supersedes the open dedupe-services-plugins topic.
+
+## layout-v3 — 2026-11-29
+
+**Question.** How are the two notes laid out?
+
+**Tony's words.**
+> I wanted the status cards to be a separate page from the sessions. For the session cards, let's do full width, single column vertical scroll, but with the sections clearly marked. ... So for status, sections are status, and for nodes, sections are nodes. For the per node status cards, I wanted them to be in the style of the desktop widgets on Capella.
+
+> For the private sessions, can you also give them an outline so that they're distinguishable? ... and maybe a 1-minute auto hide on no activity on the page.
+
+**Design.**
+- The Control panel holds only sessions: one full-width column, sticky section headers. Sections are the statuses (Needs you, Working, Idle) or the nodes. Ended folds at the end.
+- Fleet status holds the node cards. Each node card copies capella's own Rainmeter skins (VRAM, HDD 1, Network DL): a dim title, white USE and blue MEM on one line, a 180×45 graph with a grey usage histogram, a blue memory line and a red temperature line. A disk block adds a 2 px used bar and R/W rates. Network shows down as the histogram and up as the blue line.
+- A private card has a dashed violet outline.
+- Revealed private sessions hide again after 60 s with no page activity, and when the page loses visibility.
+
+**Landed.** Wireframe v3.

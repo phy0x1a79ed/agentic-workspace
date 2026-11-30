@@ -9,7 +9,9 @@ wireframe
 
 ## Waiting on the user
 
-- wireframe: feedback on v1 (https://claude.ai/artifact/4UaCQZj4v18PiffhhH5W1C).
+- private-sessions: ship the backend first with T4 dropped? (asked 2026-11-29, unanswered)
+- wireframe: Tony's capella screenshot, to tune the widgets
+- wireframe: feedback on v3 (https://claude.ai/artifact/4UaCQZj4v18PiffhhH5W1C).
 
 ## Preferences
 
@@ -34,4 +36,5 @@ wireframe
 - filters — group by status or node, filters narrow
 - private-sessions (UI) — subtle reveal control, no trace when hidden
 - fleet-status — separate note, problems first, SSH connections, merged plugin grid behind a click
+- layout-v3 — sessions-only panel in one column, Rainmeter node widgets on Fleet status, private outline, 60 s auto-hide
 - trilium-shell — tab dedupe, nav behind a button, edge-reveal tree, panel as one web-app note
