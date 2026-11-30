@@ -21,9 +21,15 @@ type Kind = (String, Surface, Option<String>, Option<String>, Option<String>);
 /// One kind's state since its last written line.
 struct Run {
     written: DateTime<Utc>,
-    failed: bool,
     pending: u64,
     last: UsageEvent,
+}
+
+impl Run {
+    fn take_pending(&mut self) -> Option<UsageEvent> {
+        let n = std::mem::take(&mut self.pending);
+        (n > 0).then(|| UsageEvent { n: Some(n), ..self.last.clone() })
+    }
 }
 
 pub struct UsageStore {
@@ -54,28 +60,29 @@ impl UsageStore {
         let mut runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
         let mut n = None;
         if let Some(run) = runs.get_mut(&kind) {
-            if !failed && !run.failed && at - run.written < CARRY {
+            if !failed && run.last.ok != Some(false) && at - run.written < CARRY {
                 run.pending += 1;
                 run.last = event.clone();
                 return event;
             }
-            if run.pending > 0 && failed {
-                self.append(&UsageEvent { n: Some(run.pending), ..run.last.clone() });
+            if failed {
+                if let Some(line) = run.take_pending() {
+                    self.append(&line);
+                }
             } else if run.pending > 0 {
                 n = Some(run.pending + 1);
             }
         }
         self.append(&UsageEvent { n, ..event.clone() });
-        runs.insert(kind, Run { written: at, failed, pending: 0, last: event.clone() });
+        runs.insert(kind, Run { written: at, pending: 0, last: event.clone() });
         event
     }
 
     /// Write one line for every kind with counted repeats. Call on a graceful stop.
     pub fn flush(&self) {
         let mut runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
-        for run in runs.values_mut().filter(|r| r.pending > 0) {
-            self.append(&UsageEvent { n: Some(run.pending), ..run.last.clone() });
-            run.pending = 0;
+        for line in runs.values_mut().filter_map(Run::take_pending) {
+            self.append(&line);
         }
     }
 
