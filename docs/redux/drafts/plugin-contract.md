@@ -313,7 +313,7 @@ The gateway emits each change in the loaded plugin set on its own topic, `awm/pl
 The gateway emits two more topics of its own, `awm/services` and `awm/usage`.
 
 1. `awm/services`: `{service, plugin, event, pid, ts}` at each service register (`event` is `up`) and each disconnect of its control socket (`down`). `ts` is RFC 3339 UTC.
-2. `awm/usage`: each usage event, as the gateway appends it to `<AWM_DIR>/usage/`. The payload is the same JSON object as the file line (§ Usage event). A call that arrives through a singleton's door runs on the host as a service-lane call, so its event carries the called `tool`.
+2. `awm/usage`: every usage event, including the repeats the file collapses. The payload is the event object of § Usage event, without `n`. A call that arrives through a singleton's door runs on the host as a service-lane call, so its event carries the called `tool`.
 3. Boot emits nothing. A subscriber reads `GET /hub/table` when it connects, then applies the events.
 4. Both topics stay on this node. A stream request from a peer for either is answered as an unknown stream, and no peer receives their payloads (§ Peer calls, item 6).
 
@@ -331,7 +331,7 @@ The gateway measures each plugin by the surface it is used through (R132). One e
 >  "ok":true, "ms":12}
 > ```
 
-`surface` is one of `mcp`, `cli`, `http`, `plugin`, `page`, `code` and `background`. `tool` and `verb` are set for a call. `name` is the page name for `page` and the job name for `background`. `ok` and `ms` are optional.
+`surface` is one of `mcp`, `cli`, `http`, `plugin`, `page`, `code` and `background`. `tool` and `verb` are set for a call. `name` is the page name for `page` and the job name for `background`. `ok` and `ms` are optional. `n` appears only in the file, as below.
 
 Who records each surface:
 
@@ -345,4 +345,13 @@ Who records each surface:
 
 The Python helpers are `awm.usage.record_background(job, ok, ms)` and `awm.usage.record_code(plugin, name)`, in `awm/service_components/usage` (redux-plugins lane).
 
-The gateway fills `v`, `ts` and, for a control-WS frame, `plugin`. It appends each event to `<AWM_DIR>/usage/<YYYY-MM-DD>.jsonl` and keeps a 60-day tally per plugin and surface. `GET /usage` and `awm usage` read the tally.
+The gateway fills `v`, `ts` and, for a control-WS frame, `plugin`. It writes events to `<AWM_DIR>/usage/<YYYY-MM-DD>.jsonl` and keeps a 60-day tally per plugin and surface. `GET /usage` and `awm usage` read the tally.
+
+The file records what happens, not each repeat. A kind is the tuple (`plugin`, `surface`, `tool`, `verb`, `name`).
+
+1. The first event of a kind, every failure (`ok:false`) and the first success after a failure write a line at once.
+2. An identical successful repeat writes nothing. The gateway counts it in memory.
+3. The kind's next line carries the count as `n`: the events the line stands for, itself included. That line comes at the next failure, or with the first repeat an hour or more after the kind's last line, or at a graceful gateway stop.
+4. A reader of the file sums `n`, with a missing `n` counting as 1.
+
+**CAUTION** A killed gateway loses up to an hour of repeat counts per kind. It never loses a first event or a failure. Polling services make most of the calls, so a line per call wrote megabytes a day to a network disk.
