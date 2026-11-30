@@ -242,21 +242,33 @@ function approvalRow(a) {
       : el("div", { class: "awm-row" }, el("span", { class: "awm-tag" }, show(a.state)), el("small", {}, when(a.decided_at || a.requested_at))));
 }
 
-// Retire takes two presses. The first arms the button. Leaving it, or a redraw, disarms it.
+// Retire takes two presses within ARM_MS. The presses are kept by session, because a card update
+// redraws the drawer and replaces the button between them.
+const retires = new Map();
+const ARM_MS = 5000;
+
 function retireButton(node, sid) {
-  const idle = () => { b.removeAttribute("data-armed"); b.textContent = "Retire session"; };
-  const b = el("button", { class: "awm-btn danger awm-retire", type: "button", "data-session": sid,
-    onpointerleave: (e) => { if (e.pointerType === "mouse" && !b.disabled) idle(); },
-    onblur: () => { if (!b.disabled) idle(); },
-    onclick: async () => {
-      if (!b.hasAttribute("data-armed")) { b.setAttribute("data-armed", ""); b.textContent = "Press again to retire"; return; }
-      b.disabled = true;
-      b.textContent = "Retiring…";
-      try {
-        await swarmCall(origin, "/api/session/retire", { node, session_id: sid });
-        toast(`Retiring the session on ${node}`);
-      } catch (e) { b.disabled = false; idle(); toast(e.message, true); }
-    } }, "Retire session");
+  const b = el("button", { class: "awm-btn danger awm-retire", type: "button", "data-session": sid });
+  const draw = () => {
+    const r = retires.get(sid), age = r ? Date.now() - r.at : Infinity;
+    const sent = r && r.sent && age < GIVE_UP_MS, armed = r && !r.sent && age < ARM_MS;
+    if (r && !sent && !armed) retires.delete(sid);
+    if (armed) setTimeout(draw, ARM_MS - age);
+    b.disabled = !!sent;
+    b.toggleAttribute("data-armed", !!armed);
+    b.textContent = sent ? "Retiring…" : armed ? "Press again to retire" : "Retire session";
+  };
+  b.addEventListener("click", async () => {
+    const armed = b.hasAttribute("data-armed");
+    retires.set(sid, { at: Date.now(), sent: armed });
+    draw();
+    if (!armed) return;
+    try {
+      await swarmCall(origin, "/api/session/retire", { node, session_id: sid });
+      toast(`Retiring the session on ${node}`);
+    } catch (e) { retires.delete(sid); draw(); toast(e.message, true); }
+  });
+  draw();
   return b;
 }
 
