@@ -578,11 +578,6 @@
      "description": "The session's row kind, with a lifecycle kind."
     },
     {
-     "name": "task_id",
-     "type": "string",
-     "description": "The operations task, when the session has one."
-    },
-    {
      "name": "rc_url",
      "type": "string",
      "description": "The Remote Control link, while it is on."

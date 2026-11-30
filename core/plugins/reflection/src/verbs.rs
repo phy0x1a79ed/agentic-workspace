@@ -723,7 +723,7 @@ impl<G: Gateway> App<G> {
         let ts = chrono::DateTime::from_timestamp_millis(self.node.now_ms()).map(|t| t.to_rfc3339());
         let mut out = json!({"event": field("kind"), "session_id": field("session_id"), "name": field("name"),
                              "node": self.node.name(), "project": project, "scope": scope, "kind": field("session_kind"), "ts": ts});
-        for key in ["task_id", "rc_url", "state", "needs", "retired", "pool", "private"] {
+        for key in ["rc_url", "state", "needs", "retired", "pool", "private"] {
             if let Some(v) = event.get(key).filter(|v| truthy(Some(v))) {
                 out[key] = v.clone();
             }

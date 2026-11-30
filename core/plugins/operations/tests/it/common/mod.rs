@@ -244,12 +244,6 @@ pub fn ssh_pubkey() -> String {
     format!("{} user@laptop", k.public_key().to_openssh().unwrap())
 }
 
-/// The number of rows in one table of the store's database, read on a second connection.
-pub fn count(store: &Store, table: &str) -> i64 {
-    let db = rusqlite::Connection::open(store.path()).unwrap();
-    db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
-}
-
 pub fn s(v: &Value) -> String {
     v.as_str().unwrap_or_else(|| panic!("not a string: {v}")).to_string()
 }

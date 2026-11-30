@@ -98,7 +98,6 @@ pub fn session_of(v: &Value) -> Option<Session> {
         project: s("project"),
         scope: s("scope"),
         kind: s("kind").or_else(|| s("mode")),
-        task_id: s("task_id"),
         remote_control: v.get("remote_control").and_then(Value::as_bool).unwrap_or(link.is_some()),
         link,
         started: parse_ts(v.get("started_at")).or_else(|| parse_ts(v.get("started"))),
@@ -361,7 +360,7 @@ mod tests {
     #[test]
     fn payloads_map_to_messages() {
         let ev = json!({"event": "started", "session_id": "s1", "name": "x", "node": "mizar", "project": "awm",
-                        "scope": "lobby", "kind": "worker", "task_id": "CW", "rc_url": "https://claude.ai/code/s1", "ts": "2026-11-07T10:00:00Z"});
+                        "scope": "lobby", "kind": "worker", "rc_url": "https://claude.ai/code/s1", "ts": "2026-11-07T10:00:00Z"});
         let Some(Msg::Item(item)) = message("reflection", "sessions", &ev, "mizar") else { panic!() };
         let Item::Session { event, session, ts } = *item else { panic!() };
         assert_eq!((event.as_str(), Some(session.session_id.as_str()), session.link.as_deref()), ("started", Some("s1"), Some("https://claude.ai/code/s1")));

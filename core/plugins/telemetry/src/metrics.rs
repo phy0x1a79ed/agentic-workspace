@@ -62,16 +62,19 @@ pub fn start(hub: Hub, node: String, swarm: String) {
     if is_wsl() {
         tokio::spawn(windows_child(children.clone()));
     }
-    tokio::spawn(sample_loop(ring.clone(), children));
+    let sampled = ring.clone();
+    std::thread::Builder::new()
+        .name("metrics-sampler".into())
+        .spawn(move || sample_loop(sampled, children))
+        .expect("the sampler thread starts");
     tokio::spawn(sync_loop(hub, node, swarm, ring));
 }
 
-async fn sample_loop(ring: Ring, children: Arc<Mutex<Children>>) {
+/// Reads /proc, /sys and statvfs, which block, so it runs on its own thread, once a second.
+fn sample_loop(ring: Ring, children: Arc<Mutex<Children>>) {
     let mut probe = Probe::default();
-    let mut every = tokio::time::interval(Duration::from_secs(1));
-    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        every.tick().await;
+        let tick = std::time::Instant::now();
         let (gpus, windows) = {
             let c = children.lock().unwrap_or_else(|p| p.into_inner());
             (c.gpus.clone(), c.windows.clone())
@@ -82,6 +85,8 @@ async fn sample_loop(ring: Ring, children: Arc<Mutex<Children>>) {
             r.pop_front();
         }
         r.push_back(sample);
+        drop(r);
+        std::thread::sleep(Duration::from_secs(1).saturating_sub(tick.elapsed()));
     }
 }
 

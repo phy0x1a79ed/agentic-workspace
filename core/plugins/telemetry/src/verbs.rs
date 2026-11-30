@@ -14,7 +14,7 @@ pub const METRICS_SYNC: &str = "A node's telemetry-node part sends its new machi
 pub const METRICS: &str = "One node's machine samples after a time, waiting up to wait_s for the first. Asking keeps the node sending while you ask. For this node's plugins.";
 
 pub const ROSTER_TOPIC: &str = "Each change of the roster: {rev, node, changed, ts}, where changed names the parts that changed (nodes, sessions, services, usage, seats).";
-pub const SESSIONS_TOPIC: &str = "Each session that goes live, goes, is renamed or changes state: {event: live | gone | renamed | state, session_id, task_id?, node, ts, name?, state?, needs?, retired?}. state is working, blocked or done, needs is why while blocked, and retired marks a gone that was a retire.";
+pub const SESSIONS_TOPIC: &str = "Each session that goes live, goes, is renamed or changes state: {event: live | gone | renamed | state, session_id, node, ts, name?, state?, needs?, retired?}. state is working, blocked or done, needs is why while blocked, and retired marks a gone that was a retire.";
 
 pub fn params(verb: &str) -> Value {
     match verb {

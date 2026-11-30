@@ -242,16 +242,12 @@ def test_one_bad_card_does_not_stop_the_rest(world):
     assert ids.card_note_id("b") in fake.notes
 
 
-def test_install_drops_the_task_board_and_nests_tasks(world, source):
+def test_install_resets_the_mark_of_an_empty_board_and_nests_tasks(world):
     fake, fence, w = world
-    fence.create(ids.TASKS_ID, "History", "book", note_id="awmSwarmColHistory")
-    old = fence.create("awmSwarmColHistory", "old", "text", note_id="swcold", labels={"taskId": "T0000001"})
-    live = fence.create(ids.COLUMN_IDS["working"], "task", "text", note_id="swclive", labels={"taskId": "T0000002"})
-    fence.add_marker("srcNote", "T0000002", "Agent task", "<p>x</p>", relation_to=live)
-    w.upsert(card("a", "working"))
-    for _ in range(2):
-        install.install(fence)
-    for gone in (old, live, "awmSwarmColHistory", ids.marker_note_id("T0000002")):
-        assert gone not in fake.notes, gone
-    assert ids.card_note_id("a") in fake.notes and "srcNote" in fake.notes, "a session card and the source stay"
+    w.set_mark(7)
+    install.install(fence)
+    assert w.mark() == 0, "an empty board asks alcor for every card again"
     assert fake.notes[ids.TASKS_ID]["parents"] == [ids.ROOT_ID]
+    w.apply(0, [card("a", "working")], 9)
+    install.install(fence)
+    assert w.mark() == 9, "a board with cards keeps its mark"

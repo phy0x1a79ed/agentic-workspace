@@ -137,23 +137,6 @@ def test_install_makes_the_pages_idempotently(world):
     assert "function swarmCall" not in fake.notes[shell]["content"], "the shell script stands alone"
 
 
-def test_install_folds_the_ops_page_into_the_control_panels_data_folder(world):
-    fake, fence = world
-    fence.update(ids.OPS_ID, title="Ops", type_="render", labels={"swarmOps": ""})
-    fence.c.move_note(ids.OPS_ID, ids.BOOK_ID)
-    fence.create(ids.OPS_ID, "ops page", "code", note_id=ids.LEGACY_OPS_PAGE_ID, mime="text/html")
-    fence.create(ids.LEGACY_OPS_PAGE_ID, "ops.js", "code", note_id=ids.LEGACY_OPS_SCRIPT_ID)
-    fence.relation(ids.OPS_ID, "renderNote", ids.LEGACY_OPS_PAGE_ID)
-    OpsRenderer(fence, {}).render(PUSH)
-    install.install(fence)
-    ops_note = fake.notes[ids.OPS_ID]
-    assert (ops_note["type"], ops_note["title"], ops_note["parents"]) == ("book", "Ops data", [ids.ROOT_ID])
-    assert "swarmOps" not in fake.labels(ids.OPS_ID)
-    assert not any(a["noteId"] == ids.OPS_ID and a["type"] == "relation" for a in fake.attributes.values())
-    assert ids.LEGACY_OPS_PAGE_ID not in fake.notes and ids.LEGACY_OPS_SCRIPT_ID not in fake.notes
-    assert fake.notes[ids.ROSTER_ID]["parents"] == [ids.OPS_ID]
-
-
 # -- the pages carry what the decisions require ----------------------------------------------------------------------------
 
 ASSETS = Path(install.__file__).parent / "assets"
@@ -165,12 +148,10 @@ def js(name):
 
 def test_no_vault_page_embeds_a_frame_from_alcor_except_sign_in_and_the_modals():
     board = js("board.html") + js("board.js") + js("bot.js") + js("fleet.html") + js("fleet.js") + js("shell.js")
-    urls = set(re.findall(r"origin\}(/[a-z/]+)", js("lib.js") + board))
     frames = re.findall(r"\$\{origin\}(/(?:signin|modal)[^`\"']*)", js("lib.js"))
     assert all(f.startswith(("/signin?frame=1", "/modal/")) for f in frames) and frames
     assert "/panel" not in board and "approverOrigin" not in board
     assert "<iframe" not in board
-    assert urls >= {"/api/agent", "/api/card/", "/api/seat/", "/api/request/"} or True
 
 
 def test_every_press_is_a_credentialed_fetch_to_the_contract_routes():

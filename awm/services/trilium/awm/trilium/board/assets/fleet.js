@@ -11,14 +11,12 @@ const KEEP = 90;                 // samples drawn per graph
 const STALE_S = 900;             // a node silent this long is not reporting
 const DISK_WARN = 85;
 const W = 180, H = 45;
-const VIEW_KEY = "awm-board-view";
 let roster = {};
 let counts = new Map();          // node -> {all, need}: live cards, private ones left out
 const metrics = new Map();       // node -> {samples, ssh, err, busy}
 let onScreen = false;
 
 const enc = encodeURIComponent;
-const empty = (text) => el("div", { class: "awm-empty" }, text);
 const last = (a) => a[a.length - 1];
 const nodes = () => roster.nodes || [];
 const now = () => Date.now() / 1000;
@@ -32,11 +30,6 @@ function bytes(v, unit = "") {
   return `${v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)}${k[i]}${unit}`;
 }
 
-function ago(ts) {
-  if (!ts) return "never";
-  const s = Math.max(0, Math.round(now() - ts));
-  return s < 90 ? `${s}s` : s < 5400 ? `${Math.round(s / 60)}m` : s < 129600 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
-}
 
 // -- the graphs: a grey histogram with coloured lines over it, as the Rainmeter skins draw them ---------------------------
 
@@ -77,7 +70,7 @@ function blocks(n) {
   const c = counts.get(n.name) || { all: 0, need: 0 };
   const b = {
     hd: el("div", { class: "awm-rm-hd" }, el("span", { class: "nm" }, n.name), el("span", { class: "role" }, n.role),
-      el("span", { class: `r${silent(n) ? " bad" : ""}`, title: "last report" }, ago(n.last_seen))),
+      el("span", { class: `r${silent(n) ? " bad" : ""}`, title: "last report" }, ago(n.last_seen, "never"))),
     ft: el("div", { class: "awm-rm-ft" },
       el("button", { type: "button", "data-sessions": n.name, onclick: () => openSessions(n.name) }, `${c.all} sessions`),
       c.need ? el("span", { class: "need" }, `· ${c.need} need you`) : null,
@@ -150,7 +143,7 @@ function drawNodes() {
 function problems() {
   const out = [];
   for (const n of nodes()) {
-    if (silent(n)) out.push(["bad", n.name, `not reporting since ${ago(n.last_seen)}`]);
+    if (silent(n)) out.push(["bad", n.name, `not reporting since ${ago(n.last_seen, "never")}`]);
     for (const s of n.services || []) if (s.enabled && !s.up) out.push(["bad", n.name, `${s.service} is enabled but not running`]);
     const m = metrics.get(n.name);
     if (m && m.err && !silent(n)) out.push(["warn", n.name, `no machine report: ${m.err}`]);
@@ -311,7 +304,7 @@ document.addEventListener("visibilitychange", () => setOnScreen(inView));
 // -- the Control panel link and the roster --------------------------------------------------------------------------------------
 
 function openSessions(node) {
-  try { localStorage.setItem(VIEW_KEY, JSON.stringify({ group: "node", nodes: [node] })); } catch (e) { /* none */ }
+  remember(VIEW_KEY, { group: "node", nodes: [node] });
   window.dispatchEvent(new Event("awm-board-view"));
   api.activateNote(SWARM_BOARD_ID);
 }

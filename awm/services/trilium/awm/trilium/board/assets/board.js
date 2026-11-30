@@ -15,10 +15,6 @@ const NEAR_PX = 200;
 const PRIVATE_IDLE_MS = 60000;
 const MODELS = ["haiku", "sonnet", "opus", "fable"];
 const EFFORTS = ["low", "medium", "high"];
-const VIEW_KEY = "awm-board-view";
-
-const remembered = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch (e) { return fallback; } };
-const remember = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* none */ } };
 
 // What Tony picked survives a reload. Fleet status writes the same key to open a node's sessions.
 const saved = remembered(VIEW_KEY, {});
@@ -38,17 +34,7 @@ let again = false;
 const label = (n, name) => n.getLabelValue(name) || "";
 const isPrivate = (n) => n.hasLabel("private");
 const visible = (n) => showPrivate || !isPrivate(n);
-const empty = (text) => el("div", { class: "awm-empty" }, text);
 const claudeLink = (url) => (/^https:\/\/claude\.ai\//.test(url || "") ? url : null);
-
-function ago(ts) {
-  const v = Number(ts);
-  if (!v) return "";
-  const s = Math.max(0, Math.round(Date.now() / 1000 - v));
-  if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m`;
-  if (s < 86400) return `${Math.round(s / 3600)}h`;
-  return `${Math.round(s / 86400)}d`;
-}
 
 const when = (ts) => (Number(ts) ? new Date(Number(ts) * 1000).toLocaleString() : "");
 
@@ -463,5 +449,13 @@ window.addEventListener("awm-board-view", () => {
   }).observe(pane);
 })();
 
-entitiesChanged(box, (lr) => cardsChanged(lr) || rosterChanged(lr), render);
+// A roster refresh (seats, last seen) touches no card record, so it redraws from the cards in hand.
+async function reroster() {
+  roster = await swarmRoster();
+  draw();
+  await drawer();
+}
+
+entitiesChanged(box, cardsChanged, render);
+entitiesChanged(box, (lr) => rosterChanged(lr) && !cardsChanged(lr), reroster);
 await render();

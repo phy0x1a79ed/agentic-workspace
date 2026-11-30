@@ -149,11 +149,11 @@ async fn a_session_start_and_stop_reach_the_roster_within_seconds() {
     roster.lock().await.frames();
 
     fake.emit("reflection", "sessions", json!({"event": "started", "session_id": "w1", "name": "worker", "node": "mizar",
-        "project": "awm", "scope": "lobby", "kind": "worker", "task_id": "CWPY", "rc_url": "https://claude.ai/code/s-w1", "ts": chrono::Utc::now().to_rfc3339()}));
+        "project": "awm", "scope": "lobby", "kind": "worker", "rc_url": "https://claude.ai/code/s-w1", "ts": chrono::Utc::now().to_rfc3339()}));
     let (v, took) = until(&roster, "start", |v| ids(v) == ["boot", "w1"]).await;
     assert!(took < Duration::from_secs(2), "start took {took:?}");
     let w1 = v["nodes"][0]["sessions"].as_array().unwrap().iter().find(|s| s["session_id"] == "w1").unwrap().clone();
-    assert_eq!((w1["link"].as_str(), w1["task_id"].as_str()), (Some("https://claude.ai/code/s-w1"), Some("CWPY")));
+    assert_eq!(w1["link"].as_str(), Some("https://claude.ai/code/s-w1"));
     assert_eq!(v["nodes"][0]["sessions_7d"], 2);
     let frames = roster.lock().await.frames();
     assert_eq!(topics(&frames), [("sessions".into(), "live".into()), ("roster".into(), "".into())]);
@@ -168,7 +168,7 @@ async fn a_session_start_and_stop_reach_the_roster_within_seconds() {
 
     // A session that turns private leaves every reader but the board: no event, no count.
     fake.emit("reflection", "sessions", json!({"event": "started", "session_id": "p1", "name": "hush", "node": "mizar", "project": "awm",
-        "rc_url": "https://claude.ai/code/p1", "task_id": "T"}));
+        "rc_url": "https://claude.ai/code/p1"}));
     until(&roster, "start", |v| ids(v) == ["boot", "p1"]).await;
     roster.lock().await.frames();
     fake.emit("reflection", "sessions", json!({"event": "private", "session_id": "p1", "name": "hush", "node": "mizar", "private": true}));

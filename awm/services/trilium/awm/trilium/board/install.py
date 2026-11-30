@@ -15,6 +15,7 @@ from typing import Any
 
 from awm.trilium.board import ids
 from awm.trilium.board.fence import Fence
+from awm.trilium.board.writer import MARK
 
 DEFAULT_ALCOR_ORIGIN = "https://auth.tony-xy-liu.com"
 ASSETS = resources.files("awm.trilium.board") / "assets"
@@ -65,38 +66,11 @@ def ensure_tasks(fence: Fence, parent: str = ids.BOOK_ID) -> None:
                          labels={**ids.MANAGED, "swarmColumn": section})
 
 
-def _label(note: dict[str, Any], name: str) -> str | None:
-    return next((a.get("value") for a in note.get("attributes") or []
-                 if a.get("type") == "label" and a.get("name") == name), None)
-
-
-def _drop_task_board(fence: Fence) -> None:
-    """The task board's cards go with their markers: operations announces every session card
-    again after its own import."""
-    folders = [i for i in ids.LEGACY_COLUMN_IDS if fence.note(i) is not None]
-    for folder in folders + [ids.COLUMN_IDS["needs_you"], ids.COLUMN_IDS["working"]]:
-        for kid in fence.children(folder):
-            task = _label(kid, "taskId")
-            if task is None:
-                continue
-            fence.drop_marker(task)
-            fence.delete(kid["noteId"])
-    for folder in folders:
-        fence.delete(folder)
-
-
-def _fold_ops_page(fence: Fence) -> None:
-    """The Ops note becomes the data folder of the Control panel. Its page and script go."""
-    for note_id in (ids.LEGACY_OPS_SCRIPT_ID, ids.LEGACY_OPS_PAGE_ID):
-        if fence.note(note_id) is not None:
-            fence.delete(note_id)
-    if fence.note(ids.OPS_ID) is None:
-        fence.create(ids.ROOT_ID, "Ops data", "book", note_id=ids.OPS_ID, labels=ids.MANAGED)
-        return
-    fence.update(ids.OPS_ID, title="Ops data", type_="book",
-                 labels={**ids.MANAGED, "swarmOps": None, "alcorOrigin": None, "approverOrigin": None})
-    fence.unrelate(ids.OPS_ID, "renderNote")
-    fence.nest_root(ids.OPS_ID, ids.ROOT_ID)
+def _heal_mark(fence: Fence) -> None:
+    """With every card folder empty the vault holds no card, whatever its mark says, so alcor
+    resends them all from the start."""
+    if not any(fence.children(note_id) for note_id in ids.COLUMN_IDS.values()):
+        fence.update(ids.TASKS_ID, labels={MARK: "0"})
 
 
 def install(fence: Fence, parent: str = ids.BOOK_ID) -> dict[str, Any]:
@@ -116,8 +90,9 @@ def install(fence: Fence, parent: str = ids.BOOK_ID) -> dict[str, Any]:
           _asset("bot.js"), labels={"run": "frontendStartup", "swarmBot": ""})
     _code(fence, ids.ROOT_ID, ids.SHELL_SCRIPT_ID, "shell.js", ids.FRONTEND_JS,
           (ASSETS / "shell.js").read_text(), labels={"run": "frontendStartup", "swarmShell": ""})
-    _fold_ops_page(fence)
+    if fence.note(ids.OPS_ID) is None:
+        fence.create(ids.ROOT_ID, "Ops data", "book", note_id=ids.OPS_ID, labels=ids.MANAGED)
     ensure_tasks(fence, ids.ROOT_ID)
-    _drop_task_board(fence)
+    _heal_mark(fence)
     return {"board": ids.ROOT_ID, "fleet": ids.FLEET_ID, "ops": ids.OPS_ID, "tasks": ids.TASKS_ID,
             "bot": ids.BOT_SCRIPT_ID, "shell": ids.SHELL_SCRIPT_ID, "alcor_origin": origin}

@@ -27,8 +27,8 @@ async function openMenu(anchor, noteId) {
     ...(nodes.length ? nodes.map((n) => el("div", { class: "item", role: "menuitem", onclick: async () => {
       closeMenu();
       try {
-        const out = await swarmCall(origin, "/api/agent", { node: n.name, note_id: noteId });
-        toast(`Agent starting on ${n.name}${out.task_id ? ` (${out.task_id})` : ""}`);
+        await swarmCall(origin, "/api/agent", { node: n.name, note_id: noteId });
+        toast(`Agent starting on ${n.name}`);
       } catch (e) { toast(e.message, true); }
     } }, el("span", {}, n.name), el("small", {}, `${n.sessions} in 7d`)))
       : [el("div", { class: "head" }, "No node in the roster.")]));

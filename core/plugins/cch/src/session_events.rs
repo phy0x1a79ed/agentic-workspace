@@ -178,7 +178,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tokio::task::spawn_blocking(f).await.ok()
 }
 
-fn event(kind: &str, claude_session_id: &str, f: &Facts, task_id: Option<String>) -> Value {
+fn event(kind: &str, claude_session_id: &str, f: &Facts) -> Value {
     let mut out = json!({
         "kind": kind,
         "session_id": r9(claude_session_id),
@@ -187,9 +187,6 @@ fn event(kind: &str, claude_session_id: &str, f: &Facts, task_id: Option<String>
         "session_kind": f.row_kind,
         "private": f.private,
     });
-    if let Some(task) = task_id {
-        out["task_id"] = json!(task);
-    }
     match (kind, f.state.as_deref()) {
         // cch's own stop writes `stopped` before the kill: a retire, not a crash.
         ("stopped", Some("stopped")) => out["retired"] = json!(true),
@@ -286,11 +283,7 @@ impl<F: Effects> Watcher<F> {
             let id = r9(claude_session_id);
             blocking(move || ledger::load(&path).get(&id).copied()).await.flatten()
         };
-        let task_id = {
-            let (paths, id) = (self.paths.clone(), r9(claude_session_id));
-            blocking(move || lineage::read_lineage(&paths, &id).and_then(|r| r.task_id)).await.flatten()
-        };
-        let mut ev = event(kind, claude_session_id, f, task_id);
+        let mut ev = event(kind, claude_session_id, f);
         if let Some(stage) = pool {
             ev["pool"] = json!(stage);
         }
@@ -409,9 +402,8 @@ impl<F: Effects> Watcher<F> {
             needs: None,
             private: rec.as_ref().and_then(|r| r.cwd.as_deref()).is_some_and(awm_plugin_sdk::privacy::hidden_path),
         };
-        let task_id = rec.as_ref().and_then(|r| text(r.extra.get("task_id")));
         if !self.quiet {
-            let _ = self.out.send(event(if up { "started" } else { "stopped" }, &claude_session_id, &facts, task_id));
+            let _ = self.out.send(event(if up { "started" } else { "stopped" }, &claude_session_id, &facts));
         }
     }
 
@@ -776,7 +768,6 @@ mod tests {
     const SID_A: &str = "00000000-0000-4000-8000-000000000001";
     const SID_B: &str = "00000000-0000-4000-8000-000000000002";
     const JOB: &str = "a1b2c3d4";
-    const TASK: &str = "task-0001";
 
     /// Changes the test pushes, and the pids the test says are alive.
     struct FakeFx {
@@ -943,22 +934,20 @@ mod tests {
         assert_eq!(ev["session_id"], json!(r9(SID_A)));
         assert!(ev["name"] == json!("first") && ev["cwd"] == json!("/work/alpha"));
         assert_eq!(ev["session_kind"], json!("interactive"));
-        assert!(ev.get("rc_url").is_none() && ev.get("task_id").is_none());
+        assert!(ev.get("rc_url").is_none());
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_background_start_carries_its_job_name_and_task_from_the_lineage_record() {
+    async fn a_background_start_carries_its_job_name() {
         let mut w = World::open();
         w.start().await;
         w.job_state(JOB, "worker", Some("cse_01Job"));
-        std::fs::write(w.paths.lineage_path(&r9(SID_B)), json!({"task_id": TASK}).to_string()).unwrap();
         w.background(102, SID_B, JOB);
         w.push(Change::Session(102));
         let sent = w.finish().await;
         assert_eq!(kinds(&sent), ["started"]);
         let ev = &sent[0];
         assert!(ev["session_id"] == json!(r9(SID_B)) && ev["name"] == json!("worker") && ev["session_kind"] == json!("bg"), "{ev}");
-        assert_eq!(ev["task_id"], json!(TASK));
         assert_eq!(ev["rc_url"], json!("https://claude.ai/code/session_01Job"));
     }
 

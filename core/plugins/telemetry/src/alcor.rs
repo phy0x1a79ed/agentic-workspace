@@ -310,7 +310,7 @@ mod tests {
         let part = RosterPart::load(tmp.path().join("services/telemetry"), Some("tony".into()), singles()).unwrap();
         let mut t = service(Service::new(env(tmp.path(), "alcor")), part).into_test().await.unwrap();
         let hello = json!({"swarm": "tony", "node": "mizar", "items": [{"type": "hello", "role": "home",
-            "sessions": [{"session_id": "a1", "link": "https://claude.ai/code/a1", "task_id": "CW"}]}]});
+            "sessions": [{"session_id": "a1", "link": "https://claude.ai/code/a1"}]}]});
 
         let e = t.call_as("report", hello.clone(), from("lyra"), Some("peer:lyra")).await.unwrap_err();
         assert!(e.message.contains("must come from mizar"), "{e:?}");
@@ -323,7 +323,7 @@ mod tests {
         let topics: Vec<_> = frames.iter().map(|f| f["topic"].as_str().unwrap_or("")).collect();
         assert_eq!(topics, ["sessions", "roster"]);
         assert_eq!(frames[0]["payload"]["event"], "live");
-        assert_eq!(frames[0]["payload"]["task_id"], "CW");
+        assert_eq!(frames[0]["payload"]["session_id"], "a1");
         assert!(tmp.path().join("services/telemetry/roster.json").is_file());
 
         let nodes = t.call("nodes", json!({})).await.unwrap();
