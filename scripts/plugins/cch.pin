@@ -1,5 +1,5 @@
 # The cch core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/cch.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=cch-54d323177dc6
-file=awm-plugin-cch-54d323177dc6-linux-x86_64-musl
-sha256=68b76e02fc4ccc41d423cbe44bb022558863f35a5666764b49af900fab4a6d14
+version=cch-78fcbdf32dba
+file=awm-plugin-cch-78fcbdf32dba-linux-x86_64-musl
+sha256=504c73288d822a5e2051905660a0862115835a7c89245dd2a205ef379624bff0
