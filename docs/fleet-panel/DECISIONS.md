@@ -22,3 +22,46 @@
 **Design.** card-model settles it. The single session list is the only place a session appears. A node tile shows a count of its sessions and a link that filters the list to that node.
 
 **Landed.** Spec item for the wireframe.
+
+## filters — 2026-11-29
+
+**Question.** How should the single session list be organized and filtered?
+
+**Tony's words.**
+> every session gets a card, and then the card has information related to like the session. Then there's multiple ways to like organize and filter cards, which would be like per node or by status.
+
+**Design.**
+- Every session gets a card, including seats.
+- Group the cards by status or by node. Filters narrow either view.
+- The card holds the session's own information: needs, plan, todos, approvals, Remote Control link, Retire, and the seat settings when it is a seat.
+
+**Landed.** Wireframe v1.
+
+## private-sessions (UI) — 2026-11-29
+
+**Question.** How does the panel show private sessions?
+
+**Tony's words.**
+> This would also let us show and hide private sessions. I think the show and hide private sessions needs to be somewhat subtle ... If the hide private session is too obvious, then that's kind of dumb.
+
+**Design.**
+- The panel receives private sessions and hides them by default.
+- A low-key control reveals them. Hidden private sessions leave no trace in counts or labels.
+- The backend half (the roster holding private sessions for Trilium only) follows the absorbed plan in private-sessions-plan.md. Its T4 restart-blank check stays open.
+
+**Landed.** Wireframe v1 for the control. Backend still open.
+
+## trilium-shell — 2026-11-29
+
+**Question.** Which Trilium changes ride along with the panel?
+
+**Tony's words.**
+> If I click on a note twice, it should go to the previous tab rather than opening a new one. Also, I'd like for the main nav bar to be hidden in like maybe a button, and then for the notes tree to also hide until I mouse over, or mouse gets near the left. ... Then the control panel is a single node in here, but functions more like a web app.
+
+**Design.**
+- Opening a note that already has a tab focuses that tab.
+- The launcher bar folds behind one button.
+- The note tree hides and slides in when the mouse nears the left edge.
+- The Control panel is one note that behaves as a web app.
+
+**Landed.** Wireframe v1 (simulated shell).
