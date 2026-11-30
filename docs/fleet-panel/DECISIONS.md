@@ -115,3 +115,16 @@ On the proposed signals: "live ssh connections. otherwise, thats allgood".
 - The node cards sit in one horizontal row and scroll sideways. Their blocks align across cards in a shared grid, in group order CPU, Network, Disks, Accelerators (Tony: "we want common cards first, but still sensible grouped"). A node with fewer disks or GPUs leaves those slots blank.
 
 **Landed.** Wireframe v3.2 simulates it. Build item: the node-side sampler and history, and the page's visible-only pull.
+
+## header and wireframe — 2026-11-29
+
+**Question.** Is the mock, including the slimmed header, the design to build?
+
+**Tony's words.** "looks good, in any case"
+
+**Design.**
+- The header holds the title, the live indicator (which doubles as the private-session reveal), a 2FA button that opens an arm-1/2/4 pop-up, and "+ New agent", which opens a node/model/effort pop-up. The search box is gone.
+- The Singletons list comes from edges.yml: ten on alcor and three on deneb (relay, trilium, zotero). Fleet status flags a singleton copy that runs off its host.
+- Wireframe v3.4 is the reference: https://claude.ai/artifact/4UaCQZj4v18PiffhhH5W1C, file docs/fleet-panel/wireframe.html.
+
+**Landed.** Wireframe v3.4.
