@@ -33,7 +33,7 @@ fn harness_with(arbutus: impl FnOnce(&Env) -> Option<Arc<Approvals>>, card_url: 
     let front = Arc::new(Front {
         relay, node: "mizar".into(), outside: out.clone(), arbutus, card_url: card_url.map(str::to_string),
         approver_origin: ORIGIN.into(), remind_s: 60.0, clock: clock.clock(),
-        link_wait: std::time::Duration::ZERO, asking: Default::default(), roster_moved: Default::default(), hushed_ids: Default::default(),
+        link_wait: std::time::Duration::ZERO, asking: Default::default(), roster_moved: Default::default(),
     });
     H { env, front, out, clock }
 }
@@ -420,19 +420,3 @@ async fn the_home_verbs_answer_only_on_the_home_node() {
     assert_eq!(ops.handle("devices", json!({}), none(), None, None).await, want);
 }
 
-#[tokio::test]
-async fn a_private_session_writes_no_card() {
-    let h = harness();
-    h.out.private.lock().unwrap().push(A.into());
-    let out = h.call("task_open", pid(11), json!({"title": "secret work"})).await;
-    assert_eq!((out["ok"].clone(), out["private"].clone()), (json!(true), json!(true)), "{out}");
-    let plan = h.call("hook_plan_approved", pid(11), json!({"plan_text": "# Secret plan"})).await;
-    assert_eq!(plan["private"], true, "{plan}");
-    let out = h.call("request_human", pid(11), json!({"kind": "blocked", "reason": "a private question"})).await;
-    assert!(ok(&out) && out.get("task_id").is_none(), "{out}");
-    let cards = h.env.store.task_list(None, None, None, None).unwrap()["cards"].clone();
-    assert_eq!(cards, json!([]), "no card holds the private session");
-
-    let out = h.call("task_open", pid(22), json!({"title": "open work"})).await;
-    assert!(out["task_id"].is_string(), "a session no mark covers still gets its card: {out}");
-}

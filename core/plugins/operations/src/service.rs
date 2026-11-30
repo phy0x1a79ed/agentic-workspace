@@ -83,24 +83,6 @@ impl Outside for HubOutside {
         })
     }
 
-    fn private<'a>(&'a self, peer: Option<&'a str>, session: &'a str) -> BoxFut<'a, bool> {
-        Box::pin(async move {
-            let peer = peer.filter(|p| *p != self.node).map(str::to_string);
-            let opts = CallOpts { peer, timeout: Duration::from_secs(10), ..CallOpts::default() };
-            match self.hub.call_with("harness-cc", "private", json!({"session_id": session}), &opts).await {
-                Ok(out) if out["ok"] == json!(true) => out["private"] != json!(false),
-                Ok(out) => {
-                    tracing::warn!("operations: cch cannot tell whether {session} is private, so its card write stays here: {out}");
-                    true
-                }
-                Err(e) => {
-                    tracing::warn!("operations: cch cannot tell whether {session} is private, so its card write stays here: {e}");
-                    true
-                }
-            }
-        })
-    }
-
     fn tell<'a>(&'a self, peer: Option<&'a str>, session: &'a str, text: &'a str) -> BoxFut<'a, bool> {
         Box::pin(async move {
             let peer = peer.filter(|p| *p != self.node).map(str::to_string);
@@ -330,13 +312,12 @@ pub fn roster_of(nodes: &Value) -> HashMap<String, Vec<LiveSession>> {
     }).collect()
 }
 
-/// One `telemetry/sessions` event: a session that went live, went, took a new name, changed
-/// state or is to be forgotten as private.
+/// One `telemetry/sessions` event: a session that went live, went, took a new name or changed
+/// state.
 pub fn on_session_event(store: &Store, e: &Value) -> anyhow::Result<Vec<String>> {
     let Some(sid) = e["session_id"].as_str().filter(|s| !s.is_empty()) else { return Ok(vec![]) };
     let mut moved = match e["event"].as_str() {
         Some("gone") => return Ok(store.session_gone(sid, e["retired"] == json!(true))?),
-        Some("forget") => return Ok(store.session_forget(sid)?),
         Some("live") => store.session_live(sid)?,
         Some("renamed") => return Ok(store.session_renamed(sid, e["name"].as_str().unwrap_or_default())?),
         Some("state") => vec![],
@@ -382,11 +363,13 @@ pub fn follow_sessions(hub: Hub, store: Arc<Store>) -> SupervisedSubscription {
     )
 }
 
+/// Fold the roster into the cards. Private sessions reach operations only this way: telemetry
+/// streams no event for them.
 async fn join_session_details(hub: &Hub, store: Arc<Store>) {
     match hub.call("telemetry", "nodes", json!({}), None).await {
         Ok(nodes) => {
             let roster = roster_of(&nodes);
-            if let Err(e) = blocking(move || store.session_details(&roster)).await {
+            if let Err(e) = blocking(move || store.reconcile(&roster).and_then(|_| store.session_details(&roster))).await {
                 tracing::warn!("operations: session details: {e}");
             }
         }
@@ -468,7 +451,7 @@ pub async fn serve() -> anyhow::Result<()> {
     let front = Arc::new(Front {
         relay: relay.clone(), node: node.clone(), outside, arbutus: arb.clone(), card_url: s.card_url.clone(),
         approver_origin: s.origin.clone(), remind_s: s.remind_s, clock: Arc::new(crate::now),
-        link_wait: Duration::from_secs(15), asking: Default::default(), roster_moved: Default::default(), hushed_ids: Default::default(),
+        link_wait: Duration::from_secs(15), asking: Default::default(), roster_moved: Default::default(),
     });
     let ops = Arc::new(Ops { front: front.clone(), home: home.clone() });
     let service = register(service, ops);

@@ -75,7 +75,6 @@ impl Probe for FakeProbe {
                 services: vec![ServiceRow { service: "journal".into(), plugin: Some("journal".into()), tools: vec!["journal".into()], up: true, enabled: Some(true) }],
                 tools: vec![ToolRow { tool: "journal".into(), host: None }, ToolRow { tool: "social".into(), host: Some("alcor".into()) }],
                 plugins: vec![],
-                private: vec![],
             })
         })
     }
@@ -167,17 +166,16 @@ async fn a_session_start_and_stop_reach_the_roster_within_seconds() {
     let frames = roster.lock().await.frames();
     assert_eq!(topics(&frames), [("sessions".into(), "gone".into()), ("roster".into(), "".into())]);
 
-    // A session that turns private leaves the roster with a forget alone: no gone, no count.
+    // A session that turns private leaves every reader but the board: no event, no count.
     fake.emit("reflection", "sessions", json!({"event": "started", "session_id": "p1", "name": "hush", "node": "mizar", "project": "awm",
         "rc_url": "https://claude.ai/code/p1", "task_id": "T"}));
     until(&roster, "start", |v| ids(v) == ["boot", "p1"]).await;
     roster.lock().await.frames();
     fake.emit("reflection", "sessions", json!({"event": "private", "session_id": "p1", "name": "hush", "node": "mizar", "private": true}));
-    let (v, _) = until(&roster, "forget", |v| ids(v) == ["boot"]).await;
+    let (v, _) = until(&roster, "private", |v| ids(v) == ["boot"]).await;
     assert_eq!(v["nodes"][0]["sessions_7d"], 2, "the private session no longer counts for the week");
     let frames = roster.lock().await.frames();
-    assert_eq!(topics(&frames), [("sessions".into(), "forget".into()), ("roster".into(), "".into())]);
-    assert!(frames[0]["payload"].get("name").is_none(), "{}", frames[0]["payload"]);
+    assert_eq!(topics(&frames), [("roster".into(), "".into())]);
 
     // A service going down, and a use of a singleton from mizar.
     fake.emit("awm", "services", json!({"service": "journal", "plugin": "journal", "event": "down", "pid": 7, "ts": "2026-11-07T10:02:00Z"}));

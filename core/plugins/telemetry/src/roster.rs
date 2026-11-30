@@ -63,6 +63,9 @@ pub struct Session {
     /// The warm pool's ledger stage: `spare`, `claimed` or `kept`. None for a session the pool did not make.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<String>,
+    /// A private mark covers it (contract § Peer calls item 6): only the Trilium view shows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 /// One service of a node's gateway.
@@ -117,13 +120,7 @@ pub enum Item {
         tools: Vec<ToolRow>,
         #[serde(default)]
         plugins: Vec<PluginRow>,
-        /// The node's private sessions, by id: forgotten, as [`Item::Forget`] each.
-        #[serde(default)]
-        private: Vec<String>,
     },
-    /// A session a private mark covers: the roster drops every trace of it, and says only
-    /// `forget` to the node's own operations.
-    Forget { session_id: String },
     /// One `reflection/sessions` event.
     Session { event: String, session: Session, #[serde(default)] ts: Option<Ts> },
     /// One `awm/services` event.
@@ -221,14 +218,9 @@ pub struct NodeState {
     pub down: Option<Ts>,
     #[serde(default)]
     pub back: Option<Back>,
-    /// The private sessions already forgotten, kept in memory only so no id reaches a reader. A
-    /// restart forgets each once more, which also clears a card an earlier roster left behind.
-    #[serde(skip)]
-    pub forgotten: BTreeSet<String>,
 }
 
-/// A session that went live, went, was renamed, changed state or is to be forgotten, for
-/// `telemetry/sessions`.
+/// A session that went live, went, was renamed or changed state, for `telemetry/sessions`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SessionEvent {
     pub event: &'static str,
@@ -247,6 +239,9 @@ pub struct SessionEvent {
     /// On `gone`: the session was retired, not lost.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub retired: bool,
+    /// The session is private, so the event stays off the stream.
+    #[serde(skip)]
+    pub private: bool,
 }
 
 /// What one report changed.
@@ -297,7 +292,8 @@ impl Roster {
         }
         let cutoff = now - Duration::days(USAGE_WINDOW_DAYS);
         let before = state.starts.len();
-        state.starts.retain(|_, t| *t >= cutoff);
+        let sessions = &state.sessions;
+        state.starts.retain(|id, t| *t >= cutoff && !sessions.get(id).is_some_and(|s| s.private));
         if state.starts.len() != before {
             out.changed.insert("nodes");
         }
@@ -372,8 +368,8 @@ impl Roster {
     }
 
     /// `telemetry nodes`: each node with its role, last seen, sessions, 7-day count and the
-    /// services it can use.
-    pub fn nodes_view(&self, only: Option<&str>, now: Ts) -> Value {
+    /// services it can use. Private sessions show only when `private` is set.
+    pub fn nodes_view(&self, only: Option<&str>, private: bool, now: Ts) -> Value {
         let rows: Vec<Value> = self
             .nodes
             .iter()
@@ -385,7 +381,7 @@ impl Roster {
                     "portal": n.portal,
                     "last_seen": n.last_seen,
                     "sessions_7d": self.sessions_in_window(name, now),
-                    "sessions": n.sessions.values().filter(|s| s.pool.as_deref() != Some("spare")).collect::<Vec<_>>(),
+                    "sessions": n.sessions.values().filter(|s| s.pool.as_deref() != Some("spare") && (private || !s.private)).collect::<Vec<_>>(),
                     "services": n.services.iter().map(|(s, st)| json!({
                         "service": s, "plugin": st.plugin, "tools": st.tools, "up": st.up, "since": st.since, "enabled": st.enabled,
                     })).collect::<Vec<_>>(),
@@ -527,6 +523,7 @@ fn live(node: &str, s: &Session, ts: Ts) -> SessionEvent {
         state: s.state.clone(),
         needs: s.needs.clone(),
         retired: false,
+        private: s.private,
     }
 }
 
@@ -584,11 +581,7 @@ fn set_tools(state: &mut NodeState, rows: Vec<ToolRow>, now: Ts, out: &mut Appli
 
 fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option<Ts>, now: Ts, out: &mut Applied) {
     match item {
-        Item::Hello { role, portal, sessions, services, tools, plugins, private } => {
-            state.forgotten.retain(|id| private.contains(id));
-            for id in private {
-                forget(state, node, id, now, out);
-            }
+        Item::Hello { role, portal, sessions, services, tools, plugins } => {
             set_plugins(state, plugins, out);
             if (state.role.as_ref(), state.portal.as_ref()) != (role.as_ref(), portal.as_ref()) {
                 (state.role, state.portal) = (role, portal);
@@ -605,7 +598,9 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
                     Some(old) => state_change(node, old, s, now, out),
                     None => {
                         out.sessions.push(live(node, s, now));
-                        state.starts.entry(id.clone()).or_insert(s.started.unwrap_or(now));
+                        if !s.private {
+                            state.starts.entry(id.clone()).or_insert(s.started.unwrap_or(now));
+                        }
                     }
                 }
             }
@@ -625,7 +620,7 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
                         out.changed.insert("sessions");
                     }
                 }
-                "started" | "remote_control" | "renamed" | "state" => {
+                "started" | "remote_control" | "renamed" | "state" | "private" => {
                     let old = state.sessions.get(&session.session_id).cloned();
                     if let Some(old) = &old {
                         // An update event names only what changed; the rest stays as it was.
@@ -636,6 +631,9 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
                         session.task_id = session.task_id.or_else(|| old.task_id.clone());
                         session.pool = session.pool.or_else(|| old.pool.clone());
                         session.started = session.started.or(old.started);
+                        if event != "private" {
+                            session.private |= old.private;
+                        }
                         if session.state.is_none() {
                             (session.state, session.needs) = (old.state.clone(), old.needs.clone());
                         }
@@ -650,7 +648,9 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
                     } else {
                         session.started = session.started.or(Some(ts));
                         out.sessions.push(live(node, &session, ts));
-                        state.starts.entry(session.session_id.clone()).or_insert(session.started.unwrap_or(ts));
+                        if !session.private {
+                            state.starts.entry(session.session_id.clone()).or_insert(session.started.unwrap_or(ts));
+                        }
                     }
                     if old.as_ref() != Some(&session) {
                         state.sessions.insert(session.session_id.clone(), session);
@@ -683,22 +683,7 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
             set_services(state, services, now, out);
             set_tools(state, tools, now, out);
         }
-        Item::Forget { session_id } => forget(state, node, session_id, now, out),
         Item::Boot(boot) => set_boot(state, boot, silent_from, now, out),
-    }
-}
-
-/// Drop a private session with no `gone`, so nothing on the board hints at it, and out of the
-/// usage count. The `forget` event goes out once per session.
-fn forget(state: &mut NodeState, node: &str, session_id: String, now: Ts, out: &mut Applied) {
-    if state.sessions.remove(&session_id).is_some() {
-        out.changed.insert("sessions");
-    }
-    if state.starts.remove(&session_id).is_some() {
-        out.changed.insert("nodes");
-    }
-    if state.forgotten.insert(session_id.clone()) {
-        out.sessions.push(SessionEvent { event: "forget", ..live(node, &Session { session_id, ..Session::default() }, now) });
     }
 }
 
@@ -722,7 +707,6 @@ mod tests {
             services: vec![ServiceRow { service: "social".into(), plugin: Some("social".into()), tools: vec!["social".into()], up: true, enabled: Some(true) }],
             tools: vec![ToolRow { tool: "journal".into(), host: None }, ToolRow { tool: "social".into(), host: Some("alcor".into()) }],
             plugins: vec![],
-            private: vec![],
         }
     }
 
@@ -732,7 +716,7 @@ mod tests {
         let now = t("2026-01-01T00:00:00Z");
         let pooled = |id: &str, pool: &str| Session { session_id: id.into(), pool: Some(pool.into()), ..Session::default() };
         r.apply("n", vec![hello(vec![pooled("w", "spare"), pooled("c", "claimed")])], now);
-        let v = r.nodes_view(None, now);
+        let v = r.nodes_view(None, false, now);
         assert_eq!(v["nodes"][0]["sessions"].as_array().unwrap().iter().map(|s| s["session_id"].as_str().unwrap()).collect::<Vec<_>>(), ["c"]);
         assert_eq!(v["nodes"][0]["services"][0]["enabled"], true);
     }
@@ -801,18 +785,29 @@ mod tests {
         got.sort();
         assert_eq!(got, [("gone", "a1"), ("live", "a3")]);
 
-        let hushed = || {
-            let Item::Hello { role, portal, sessions, services, tools, plugins, .. } = hello(vec![sess("a3")]) else { unreachable!() };
-            Item::Hello { role, portal, sessions, services, tools, plugins, private: vec!["a2".into()] }
-        };
-        let a = r.apply("mizar", vec![hushed()], now);
-        let got: Vec<_> = a.sessions.iter().map(|e| (e.event, e.session_id.as_str())).collect();
-        assert_eq!(got, [("forget", "a2")], "a private session leaves with no gone");
-        assert_eq!(r.sessions_in_window("mizar", now), 2, "nor does it count");
-        assert!(r.apply("mizar", vec![hushed()], now).sessions.is_empty(), "a session is forgotten once");
-
-        let quiet = r.apply("mizar", vec![hello(vec![sess("a3")])], now);
+        let quiet = r.apply("mizar", vec![hello(vec![sess("a2"), sess("a3")])], now);
         assert!(quiet.changed.is_empty() && quiet.sessions.is_empty(), "a hello that changes nothing says nothing");
+    }
+
+    #[test]
+    fn a_private_session_shows_only_in_the_private_view() {
+        let mut r = Roster::default();
+        let now = t("2026-11-07T10:00:00Z");
+        let hushed = |id: &str| Session { private: true, ..sess(id) };
+        let a = r.apply("mizar", vec![hello(vec![sess("a1"), hushed("p1")])], now);
+        assert!(a.sessions.iter().all(|e| e.private == (e.session_id == "p1")), "each event carries its session's flag");
+        let ids = |r: &Roster, private: bool| -> Vec<String> {
+            let v = r.nodes_view(None, private, now);
+            v["nodes"][0]["sessions"].as_array().unwrap().iter().map(|s| s["session_id"].as_str().unwrap().to_string()).collect()
+        };
+        assert_eq!(ids(&r, false), ["a1"]);
+        assert_eq!(ids(&r, true), ["a1", "p1"]);
+        assert_eq!(r.sessions_in_window("mizar", now), 1, "a private session does not count");
+
+        let turned = Item::Session { event: "renamed".into(), session: hushed("a1"), ts: Some(now) };
+        r.apply("mizar", vec![turned], now);
+        assert!(ids(&r, false).is_empty());
+        assert_eq!(r.sessions_in_window("mizar", now), 0, "a session that turns private leaves the count");
     }
 
     #[test]
@@ -828,7 +823,7 @@ mod tests {
         assert_eq!(r.sessions_in_window("mizar", day8), 1);
         r.apply("mizar", vec![Item::Usage { tool: "journal".into(), last_used: Some(day8), last_ok: None }], day8);
         assert_eq!(r.nodes["mizar"].starts.keys().collect::<Vec<_>>(), ["mid"], "a report prunes the window");
-        assert_eq!(r.nodes_view(None, day8)["nodes"][0]["sessions_7d"], 1);
+        assert_eq!(r.nodes_view(None, false, day8)["nodes"][0]["sessions_7d"], 1);
     }
 
     #[test]
@@ -849,7 +844,7 @@ mod tests {
         assert_eq!(row["last_used"], json!(later));
         assert_eq!(v["services"][1]["health"], "unknown", "alcor runs no service with the 2fa tool");
         assert_eq!(v["services"][2]["health"], "unknown", "deneb never reported");
-        let reach = |r: &Roster, at, i: usize| r.nodes_view(Some("mizar"), at)["nodes"][0]["uses"][i]["reach"].clone();
+        let reach = |r: &Roster, at, i: usize| r.nodes_view(Some("mizar"), false, at)["nodes"][0]["uses"][i]["reach"].clone();
         assert_eq!(reach(&r, later, 0), "untried", "mizar never called journal");
         assert_eq!(reach(&r, later, 1), "failing", "mizar's newest call failed");
         let fixed = t("2026-11-07T10:10:00Z");

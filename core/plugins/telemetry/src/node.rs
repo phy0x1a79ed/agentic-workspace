@@ -62,9 +62,6 @@ pub fn message(service: &str, topic: &str, payload: &Value, here: &str) -> Optio
                 return None;
             }
             let event = s("event")?;
-            if is_private(payload) {
-                return Some(Msg::Item(Box::new(Item::Forget { session_id: s("session_id")? })));
-            }
             let mut session = session_of(payload)?;
             if event == "remote_control" {
                 session.remote_control = payload.get("remote_control").and_then(Value::as_bool).unwrap_or(session.link.is_some());
@@ -109,13 +106,8 @@ pub fn session_of(v: &Value) -> Option<Session> {
         state,
         retired: v.get("retired").and_then(Value::as_bool).unwrap_or(false),
         pool: s("pool"),
+        private: v.get("private").and_then(Value::as_bool).unwrap_or(false),
     })
-}
-
-/// Whether a private mark covers a session (contract § Peer calls item 6). It leaves the node
-/// only as a forget.
-pub fn is_private(v: &Value) -> bool {
-    v.get("private").and_then(Value::as_bool) == Some(true)
 }
 
 /// Send every message to the roster, batching what queued while a report was in flight.
@@ -341,17 +333,16 @@ impl Probe for GatewayProbe {
             if let Some(errors) = listed.get("errors").filter(|e| e.as_array().is_some_and(|a| !a.is_empty())) {
                 anyhow::bail!("list_other is partial: {errors}");
             }
-            let (hidden, shown): (Vec<&Value>, Vec<&Value>) = listed
+            let sessions = listed
                 .get("sessions")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
                 .filter(|r| r.get("node").and_then(Value::as_str).is_none_or(|n| config::label(n) == self.node))
-                .partition(|r| is_private(r));
-            let sessions = shown.into_iter().filter_map(session_of).collect();
-            let private = hidden.into_iter().filter_map(|r| r.get("session_id").and_then(Value::as_str).map(str::to_string)).collect();
+                .filter_map(session_of)
+                .collect();
             let role = config::edges().ok().and_then(|e| e.nodes.get(&self.node).map(|n| n.role.clone()));
-            Ok(Item::Hello { role, portal: config::edge_url(), sessions, services, tools, plugins, private })
+            Ok(Item::Hello { role, portal: config::edge_url(), sessions, services, tools, plugins })
         })
     }
 
@@ -388,10 +379,11 @@ mod tests {
     }
 
     #[test]
-    fn a_private_session_leaves_as_a_forget_only() {
-        let ev = json!({"event": "renamed", "session_id": "s1", "name": "secret", "node": "m", "needs": "why", "private": true});
+    fn a_private_session_leaves_flagged() {
+        let ev = json!({"event": "renamed", "session_id": "s1", "name": "secret", "node": "m", "private": true});
         let Some(Msg::Item(item)) = message("reflection", "sessions", &ev, "m") else { panic!() };
-        assert_eq!(*item, Item::Forget { session_id: "s1".into() });
+        let Item::Session { session, .. } = *item else { panic!() };
+        assert!(session.private && session.name.as_deref() == Some("secret"));
     }
 
 }
