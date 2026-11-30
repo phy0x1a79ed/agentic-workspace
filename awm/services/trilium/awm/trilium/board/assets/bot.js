@@ -4,7 +4,7 @@
 // when the tree draws a row, so nothing here waits on a clock.
 
 const origin = await swarmOrigin();
-const SKIP_LABELS = ["swarmCard", "awmMarker", "agentManaged", "swarmBoard", "swarmOps"];
+const SKIP_LABELS = ["swarmCard", "awmMarker", "agentManaged", "swarmBoard", "swarmFleet", "swarmOps"];
 
 function hasSkipLabel(note) {
   return !note || SKIP_LABELS.some((l) => note.hasLabel(l));

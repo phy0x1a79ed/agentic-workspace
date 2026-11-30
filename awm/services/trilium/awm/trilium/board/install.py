@@ -1,4 +1,4 @@
-"""The Control panel and the bot button, as notes in the vault (queue.md R61, fleet.md R147).
+"""The Control panel, Fleet status and the bot button, as notes in the vault (queue.md R61, fleet.md R147).
 
 ``install`` is idempotent and writes only what differs, so the writer runs it at each start and
 ``awm trilium board_install`` runs it by hand. The page is a code note the vault executes: the
@@ -100,17 +100,24 @@ def _fold_ops_page(fence: Fence) -> None:
 
 
 def install(fence: Fence, parent: str = ids.BOOK_ID) -> dict[str, Any]:
-    """Create or update the Control panel, its data folders and the bot button script."""
+    """Create or update the Control panel, Fleet status, their data folders and the bot button
+    and shell scripts."""
     origin = alcor_origin()
     labels = {"alcorOrigin": origin, "approverOrigin": None}
     _render_note(fence, parent, ids.ROOT_ID, "Control panel", {"swarmBoard": "", **labels})
     _code(fence, ids.ROOT_ID, ids.PAGE_ID, "control panel page", "text/html", _asset("board.html"))
     _code(fence, ids.PAGE_ID, ids.SCRIPT_ID, "board.js", ids.FRONTEND_JS, _asset("board.js"))
     fence.relation(ids.ROOT_ID, "renderNote", ids.PAGE_ID)
+    _render_note(fence, ids.ROOT_ID, ids.FLEET_ID, "Fleet status", {"swarmFleet": ""})
+    _code(fence, ids.FLEET_ID, ids.FLEET_PAGE_ID, "fleet status page", "text/html", _asset("fleet.html"))
+    _code(fence, ids.FLEET_PAGE_ID, ids.FLEET_SCRIPT_ID, "fleet.js", ids.FRONTEND_JS, _asset("fleet.js"))
+    fence.relation(ids.FLEET_ID, "renderNote", ids.FLEET_PAGE_ID)
     _code(fence, ids.ROOT_ID, ids.BOT_SCRIPT_ID, "bot button.js", ids.FRONTEND_JS,
           _asset("bot.js"), labels={"run": "frontendStartup", "swarmBot": ""})
+    _code(fence, ids.ROOT_ID, ids.SHELL_SCRIPT_ID, "shell.js", ids.FRONTEND_JS,
+          (ASSETS / "shell.js").read_text(), labels={"run": "frontendStartup", "swarmShell": ""})
     _fold_ops_page(fence)
     ensure_tasks(fence, ids.ROOT_ID)
     _drop_task_board(fence)
-    return {"board": ids.ROOT_ID, "ops": ids.OPS_ID, "tasks": ids.TASKS_ID,
-            "bot": ids.BOT_SCRIPT_ID, "alcor_origin": origin}
+    return {"board": ids.ROOT_ID, "fleet": ids.FLEET_ID, "ops": ids.OPS_ID, "tasks": ids.TASKS_ID,
+            "bot": ids.BOT_SCRIPT_ID, "shell": ids.SHELL_SCRIPT_ID, "alcor_origin": origin}

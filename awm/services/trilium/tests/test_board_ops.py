@@ -62,7 +62,7 @@ def test_render_writes_one_roster_note_that_the_pages_read(world):
     assert roster["services"][0]["health"] == "up" and roster["services"][0]["service"] == "journal"
     assert [(u["service"], u["enabled"]) for u in mizar["services"]] == [("trilium", None)]  # an older node sends no enabled
     assert roster["seats"] == [{"seat": "acct/123", "label": "seat:discord/lab/steward",
-                                "state": "empty", "remote_control": False, "rc_url": "", "node": "",
+                                "state": "empty", "remote_control": False, "rc_url": "", "node": "", "session_id": "",
                                 "rc_live": "", "ts": "", "model": "sonnet", "effort": "low",
                                 "refresh": True, "refresh_live": ""}]
 
@@ -119,6 +119,8 @@ def test_install_makes_the_pages_idempotently(world):
     rel = {(a["noteId"], a["name"]): a["value"] for a in fake.attributes.values()
            if a["type"] == "relation"}
     assert rel[(ids.ROOT_ID, "renderNote")] == ids.PAGE_ID
+    assert rel[(ids.FLEET_ID, "renderNote")] == ids.FLEET_PAGE_ID
+    assert fake.notes[ids.FLEET_ID]["type"] == "render" and fake.notes[ids.FLEET_ID]["parents"] == [ids.ROOT_ID]
     assert (ids.OPS_ID, "renderNote") not in rel
     assert fake.notes[ids.ROOT_ID]["type"] == "render" and fake.notes[ids.ROOT_ID]["title"] == "Control panel"
     assert fake.notes[ids.OPS_ID]["type"] == "book" and fake.notes[ids.OPS_ID]["parents"] == [ids.ROOT_ID]
@@ -128,8 +130,11 @@ def test_install_makes_the_pages_idempotently(world):
     assert fake.notes[bot]["mime"] == "application/javascript;env=frontend"
     assert "approverOrigin" not in fake.labels(ids.ROOT_ID)
     assert "/*COMMON*/" not in fake.notes[ids.PAGE_ID]["content"]
-    for js in (ids.SCRIPT_ID, bot):
+    for js in (ids.SCRIPT_ID, ids.FLEET_SCRIPT_ID, bot):
         assert "function swarmCall" in fake.notes[js]["content"]
+    shell = ids.SHELL_SCRIPT_ID
+    assert fake.labels(shell)["run"] == "frontendStartup"
+    assert "function swarmCall" not in fake.notes[shell]["content"], "the shell script stands alone"
 
 
 def test_install_folds_the_ops_page_into_the_control_panels_data_folder(world):
@@ -159,7 +164,7 @@ def js(name):
 
 
 def test_no_vault_page_embeds_a_frame_from_alcor_except_sign_in_and_the_modals():
-    board = js("board.html") + js("board.js") + js("bot.js")
+    board = js("board.html") + js("board.js") + js("bot.js") + js("fleet.html") + js("fleet.js") + js("shell.js")
     urls = set(re.findall(r"origin\}(/[a-z/]+)", js("lib.js") + board))
     frames = re.findall(r"\$\{origin\}(/(?:signin|modal)[^`\"']*)", js("lib.js"))
     assert all(f.startswith(("/signin?frame=1", "/modal/")) for f in frames) and frames
@@ -172,13 +177,20 @@ def test_every_press_is_a_credentialed_fetch_to_the_contract_routes():
     lib, board, bot = js("lib.js"), js("board.js"), js("bot.js")
     assert 'credentials: "include"' in lib
     assert "/api/agent" in board and "/api/agent" in bot
-    assert "/api/card/" in board and "/api/seat/remote_control" in board and "/api/service/toggle" in board and "/api/request/" in board
+    assert "/api/session/retire" in board and "/api/seat/remote_control" in board and "/api/seat/refresh" in board
+    assert "/api/request/" in board
     assert "note_id" in bot
+    fleet = js("fleet.js")
+    assert "/api/metrics?node=" in fleet and "/api/service/toggle" in fleet
 
 
 def test_the_new_code_has_no_timers_and_no_polling():
+    """The one timer: the Control panel hides revealed private cards after a minute with no activity."""
     for path in [*ASSETS.iterdir(), *Path(service.__file__).parent.glob("*.py")]:
         text = path.read_text()
+        if path.name == "board.js":
+            assert text.count("setTimeout(") == 1 and "setTimeout(hidePrivate, PRIVATE_IDLE_MS)" in text
+            text = text.replace("setTimeout(", "")
         for banned in ("setInterval", "setTimeout", "requestAnimationFrame", "asyncio.sleep",
                        "time.sleep", "threading.Timer"):
             assert banned not in text, f"{banned} in {path.name}"

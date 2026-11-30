@@ -1,4 +1,4 @@
-"""Open the Control panel and a note in the dev vault and assert what a person would see.
+"""Open the Control panel, Fleet status and a note in the dev vault and assert what a person would see.
 
 Env awm-queue (playwright). Needs the dev server on 37750, alcor_stub on 37751 and seed.py run.
 """
@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -26,8 +25,8 @@ def check(name: str, ok: bool, detail: str = "") -> None:
     print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail else ""))
 
 
-def calls() -> list[dict]:
-    return json.load(urllib.request.urlopen(f"{ALCOR}/_calls"))
+def calls(prefix: str = "") -> list[dict]:
+    return [c for c in json.load(urllib.request.urlopen(f"{ALCOR}/_calls")) if c.get("path", "").startswith(prefix)]
 
 
 def settle(page) -> None:
@@ -38,203 +37,217 @@ def settle(page) -> None:
     page.wait_for_timeout(700)
 
 
+def open_note(page, path: str, ready: str) -> None:
+    page.goto(f"{VAULT}/#root/{path}")
+    settle(page)
+    for _ in range(4):  # the dev server's on-demand bundler sometimes fails the first module fetch
+        try:
+            page.locator(ready).locator("visible=true").first.wait_for(timeout=20000)
+            return
+        except Exception:
+            page.reload()
+            settle(page)
+    page.locator(ready).locator("visible=true").first.wait_for(timeout=30000)
+
+
+def set_hidden(page, hidden: bool) -> None:
+    page.evaluate("h => { Object.defineProperty(document, 'hidden', {value: h, configurable: true});"
+                  " document.dispatchEvent(new Event('visibilitychange')); }", hidden)
+
+
+def heads(page) -> list[str]:
+    return page.eval_on_selector_all(".awm-board .awm-sections .awm-hd h2", "e => e.map(x => x.textContent)")
+
+
+def board(page) -> None:
+    open_note(page, "iF0A3SWEGqUx/awmSwarmBoard", ".awm-card")
+    page.evaluate("localStorage.removeItem('awm-board-view')")
+    page.reload()
+    settle(page)
+    page.locator(".awm-card").locator("visible=true").first.wait_for(timeout=30000)
+    check("status sections: Needs you, Working, Idle", heads(page) == ["Needs you", "Working", "Idle"], str(heads(page)))
+    check("no 'null' on the cards", "null" not in page.inner_text(".awm-sections").lower())
+    check("a private card is hidden and uncounted",
+          not page.query_selector("[data-card=stub-private]") and page.inner_text("[data-show=working] .n") == "1")
+    page.screenshot(path=str(SHOTS / "board-1.png"))
+
+    page.click(".awm-live")
+    page.wait_for_selector(".awm-card.awm-priv[data-card=stub-private]")
+    check("the live indicator reveals private cards with an outline",
+          page.eval_on_selector(".awm-priv", "e => getComputedStyle(e).outlineStyle") == "dashed")
+    set_hidden(page, True)
+    set_hidden(page, False)
+    check("a hidden page hides private cards again", not page.query_selector("[data-card=stub-private]"))
+
+    page.click("[data-group=node]")
+    check("node sections", heads(page) == ["alcor", "altair", "deneb", "lyra", "mizar"], str(heads(page)))
+    page.click(".awm-nodefilter [data-node=altair]")
+    check("a node filter narrows the sections", heads(page) == ["altair"], str(heads(page)))
+    page.click(".awm-nodefilter [data-node=altair]")
+    page.click("[data-group=status]")
+
+    # New agent: the first press has no cookie, so a 401 opens the sign-in frame and the call repeats.
+    page.click(".awm-new")
+    nodes = page.eval_on_selector_all(".awm-pop .awm-r:first-of-type .opt", "e => e.map(x => x.firstChild.textContent)")
+    check("New agent nodes: fewest 7-day sessions first, no deneb", nodes == ["alcor", "lyra", "altair", "mizar"], str(nodes))
+    for value in ("altair", "sonnet", "medium"):
+        page.click(f".awm-pop .opt:text-is('{value}')") if value != "altair" else page.click(".awm-pop .opt >> text=altair")
+    frames: list[str] = []
+    page.on("framenavigated", lambda f: frames.append(f.url))
+    page.click(".awm-pop .awm-btn.primary")
+    page.wait_for_function("[...document.querySelectorAll('.awm-toast')].some(t => t.textContent.includes('Agent starting'))", timeout=15000)
+    check("a 401 opens the sign-in frame, then the call repeats", any("/signin?frame=1" in u for u in frames), str(frames))
+    agent = calls("/api/agent")
+    check("New agent posts node, model and effort",
+          agent and agent[-1]["body"] == {"node": "altair", "model": "sonnet", "effort": "medium"}, str(agent[-1:]))
+
+    page.click("[data-card=stub-needs]")
+    page.wait_for_selector(".awm-drawer:not([hidden]) .awm-ask")
+    drawer = page.inner_text(".awm-drawer")
+    check("the drawer shows the ask, todos and a claude.ai link",
+          "Which layout" in drawer and "draft" in drawer and page.query_selector(".awm-drawer a[href^='https://claude.ai/']"), drawer[:120])
+    appr = page.eval_on_selector_all(".awm-drawer .awm-appr", "e => e.map(x => x.querySelector('button') ? 'pending' : 'past')")
+    check("approvals: pending first", appr == ["pending", "past"], str(appr))
+    page.click(".awm-drawer button:text-is('Approve with passkey')")
+    page.wait_for_selector(".awm-shade iframe")
+    check("Approve opens alcor's modal", "/modal/approve/req-1" in page.get_attribute(".awm-shade iframe", "src"))
+    page.frame_locator(".awm-shade iframe").locator("#go").click()
+    page.wait_for_function("!document.querySelector('.awm-shade')")
+    page.click(".awm-drawer button:text-is('Reject')")
+    retire = ".awm-drawer .awm-retire"
+    page.click(retire)
+    check("the first Retire press arms it and calls nothing", not calls("/api/session/retire"), page.inner_text(retire))
+    page.click(retire)
+    page.wait_for_timeout(600)
+    check("Reject and Retire post to the contract routes",
+          calls("/api/request/req-1/reject") and [c["body"] for c in calls("/api/session/retire")] == [{"node": "mizar", "session_id": "stub-needs"}],
+          str(calls("/api/session/retire")))
+    page.screenshot(path=str(SHOTS / "drawer.png"))
+
+    page.click("[data-card=seat-session]")
+    page.wait_for_selector(".awm-drawer [data-seat='acct/111']")
+    picked = page.eval_on_selector_all(".awm-drawer [data-seat] select", "e => e.map(x => x.value)")
+    check("a seat's card carries its model and effort", picked == ["opus", "high"], str(picked))
+    page.select_option(".awm-drawer select[aria-label=model]", "sonnet")
+    page.click(".awm-drawer button:text-is('Refresh')")
+    page.click(".awm-drawer [data-seat] input[type=checkbox]")
+    page.wait_for_timeout(800)
+    check("Refresh and the Remote Control switch post to the seat routes",
+          calls("/api/seat/refresh")[-1]["body"] == {"seat": "acct/111", "model": "sonnet", "effort": "high"}
+          and calls("/api/seat/remote_control")[-1]["body"] == {"seat": "acct/111", "on": False}, str(calls("/api/seat/")))
+    page.keyboard.press("Escape")
+
+    page.click(".awm-ended > summary")
+    page.wait_for_function("document.querySelectorAll('.awm-ended .awm-erow').length >= 30")
+    page.evaluate("document.querySelector('.awm-board .awm-scroll').scrollTop = 1e9")
+    page.wait_for_timeout(800)
+    page.evaluate("document.querySelector('.awm-board .awm-scroll').scrollTop = 1e9")
+    page.wait_for_function("document.querySelectorAll('.awm-ended .awm-erow').length >= 60", timeout=15000)
+    check("Ended pages in as it scrolls", True)
+
+    page.click(".awm-twofa")
+    page.click(".awm-pop .opt:text-is('2')")
+    page.wait_for_selector(".awm-shade iframe")
+    check("2FA opens the twofa modal", "/modal/twofa?count=2" in page.get_attribute(".awm-shade iframe", "src"))
+    page.frame_locator(".awm-shade iframe").locator("#go").click()
+    page.wait_for_function("!document.querySelector('.awm-shade')")
+    page.screenshot(path=str(SHOTS / "control-panel.png"))
+
+
+def fleet(page) -> None:
+    open_note(page, "iF0A3SWEGqUx/awmSwarmBoard/awmSwarmFleet", ".awm-wgrid")
+    page.wait_for_function("document.querySelectorAll('.awm-fleet .awm-graph').length >= 4", timeout=30000)
+    names = page.eval_on_selector_all(".awm-rm-hd .nm", "e => e.map(x => x.textContent)")
+    check("one node card per node", names == ["alcor", "altair", "deneb", "lyra", "mizar"], str(names))
+    probs = page.inner_text(".awm-problems")
+    check("problems: silent node, failed service, full disk, down singleton",
+          all(p in probs for p in ("not reporting", "scopeview is enabled but not running", "/data is 92% full", "trilium is down")), probs)
+    grp = page.eval_on_selector_all(".awm-wc.grp", "e => [...new Set(e.map(x => x.textContent))]")
+    check("blocks group as CPU, Network, Disks, Accelerators", grp == ["CPU", "Network", "Disks", "Accelerators"], str(grp))
+    check("SSH shows altair's connection to fir", page.query_selector(".awm-ssh th.p:text-is('fir')") is not None)
+    page.screenshot(path=str(SHOTS / "fleet.png"), full_page=True)
+
+    set_hidden(page, True)
+    page.wait_for_timeout(3000)
+    before = len(calls("/api/metrics"))
+    page.wait_for_timeout(5000)
+    check("no metrics request while the note is hidden", len(calls("/api/metrics")) == before, f"{before} -> {len(calls('/api/metrics'))}")
+    set_hidden(page, False)
+    page.wait_for_timeout(1500)
+    again = [c for c in calls("/api/metrics")[before:] if "node=altair" in c["path"] or "node=mizar" in c["path"]]
+    check("coming back asks for the backlog after the last sample", again and all("after=" in c["path"] for c in again), str(again[:2]))
+
+    page.click(".awm-plugins > summary")
+    page.click(".awm-plugins tr[data-plugin=scopeview] td:nth-of-type(5) button")
+    page.wait_for_timeout(600)
+    check("a plugin cell switches its service", calls("/api/service/toggle")[-1]["body"] == {"node": "mizar", "service": "scopeview", "on": False},
+          str(calls("/api/service/toggle")))
+
+    page.click("[data-sessions=altair]")
+    page.locator(".awm-board .awm-card").locator("visible=true").first.wait_for(timeout=20000)
+    check("a node's session count opens the Control panel by that node", heads(page) == ["altair"], str(heads(page)))
+
+
+def shell(page) -> None:
+    check("the launcher folds behind one button", page.eval_on_selector("#launcher-pane", "e => getComputedStyle(e).display") == "none")
+    page.click(".awm-launch")
+    check("the button shows the launcher", page.eval_on_selector("#launcher-pane", "e => getComputedStyle(e).display") != "none")
+    page.click(".awm-launch")
+    page.mouse.move(400, 400)
+    page.mouse.move(3, 400)
+    page.wait_for_timeout(400)
+    check("the tree slides in from the left edge", page.evaluate("document.body.classList.contains('awm-tree-open')"))
+    page.screenshot(path=str(SHOTS / "tree-open.png"))
+    page.mouse.move(900, 400)
+    page.wait_for_timeout(300)
+    check("the tree hides when the mouse leaves", not page.evaluate("document.body.classList.contains('awm-tree-open')"))
+
+    book = SEED["book"]
+    page.goto(f"{VAULT}/#root/iF0A3SWEGqUx/{book}")
+    settle(page)
+    page.evaluate("glob.appContext.tabManager.openContextWithNote('awmSwarmFleet', {activate: true})")
+    page.wait_for_timeout(1500)
+    page.evaluate(f"glob.appContext.tabManager.getActiveContext().setNote('{book}')")
+    page.wait_for_timeout(800)
+    state = page.evaluate("""() => { const t = glob.appContext.tabManager; return [t.getMainNoteContexts().length,
+        t.getActiveContext().note.noteId, t.getMainNoteContexts().map(c => c.note && c.note.noteId)]; }""")
+    check("opening a note open in another tab focuses that tab", state[0] == 2 and state[1] == book, str(state))
+
+
+SEED = json.loads((SHOTS / "seed.json").read_text())
+
+
+def bot(page) -> None:
+    page.goto(f"{VAULT}/#root/iF0A3SWEGqUx/{SEED['book']}/{SEED['source']}")
+    page.wait_for_timeout(1500)
+    page.evaluate("document.body.classList.add('awm-tree-pinned')")
+    row = page.locator(".fancytree-node", has_text=SEED["title"]).first
+    row.hover()
+    page.wait_for_selector(".awm-bot-button", state="attached", timeout=15000)
+    row.locator(".awm-bot-button").click(force=True)
+    page.wait_for_selector(".awm-menu .item")
+    page.click(".awm-menu .item >> text=altair")
+    page.wait_for_timeout(600)
+    sent = [c for c in calls("/api/agent") if c["body"].get("note_id")]
+    check("the bot button posts {node, note_id}", sent and sent[-1]["body"]["note_id"] == SEED["source"], str(sent[-1:]))
+
+
 def main() -> int:
     lib = os.path.join(sys.prefix, "lib")
     env = {**os.environ, "LD_LIBRARY_PATH": ":".join(filter(None, [lib, os.environ.get("LD_LIBRARY_PATH")]))}
     with sync_playwright() as p:
         browser = p.chromium.launch(args=["--no-sandbox"], env=env)
         ctx = browser.new_context(viewport={"width": 1500, "height": 900})
-        ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=VAULT)
         page = ctx.new_page()
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-
-        # -- the board ----------------------------------------------------------------------
-        page.goto(f"{VAULT}/#root/iF0A3SWEGqUx/awmSwarmBoard")
-        settle(page)
-        for _ in range(4):  # the dev server's on-demand bundler sometimes fails the first module fetch
+        for part in (board, fleet, shell, bot):
             try:
-                page.locator(".awm-card").locator("visible=true").first.wait_for(timeout=20000)
-                break
-            except Exception:
-                page.screenshot(path=str(SHOTS / "retry-load.png"))
-                page.reload()
-                settle(page)
-        page.locator(".awm-card").locator("visible=true").first.wait_for(timeout=30000)
-        heads = [s.inner_text().strip() for s in page.query_selector_all(".awm-sections > details > summary")]
-        check("the cards' sections, then the fleet's", [h.split(" (")[0] for h in heads]
-              == ["Needs you", "Working", "History", "Nodes", "Seats", "Plugins", "Services", "Notices"], str(heads))
-        try:
-            urllib.request.urlopen(f"{VAULT}/etapi/notes/awmSwarmColTriage")
-            gone = False
-        except urllib.error.HTTPError as e:
-            gone = e.code == 404
-        check("no Swarm triage folder in the vault", gone)
-        page.screenshot(path=str(SHOTS / "board-1.png"))
-
-        page.click(".awm-card[data-task='stub-needs']")
-        page.wait_for_selector(".awm-info .awm-id")
-        info = page.inner_text(".awm-info")
-        check("info panel does not repeat the title", "Card stub-needs" not in info, info[:80])
-        check("no 'null' in the panel or on the cards", "null" not in info.lower() and "null" not in page.inner_text(".awm-sections").lower())
-        chips = page.eval_on_selector(".awm-card[data-task='stub-needs']", "e => [...e.querySelectorAll('.awm-chip')].map(c => c.textContent)")
-        check("chips are status and node (plus the approval count)", "blocked" in chips and "mizar" in chips, str(chips))
-        links = page.eval_on_selector_all(".awm-info table a", "a => a.map(x => x.href)")
-        check("sessions table links to claude.ai", any(h.startswith("https://claude.ai/") for h in links), str(links))
-        appr = page.eval_on_selector_all(".awm-appr .awm-chip", "e => e.map(x => x.textContent)")
-        check("approvals: pending first, then history", appr[:2] == ["pending", "approved"], str(appr))
-        page.click(".awm-info .awm-id")
-        clip = page.evaluate("navigator.clipboard.readText()")
-        check("clicking the id copies it", clip == "stub-needs", clip)
-
-        before = page.eval_on_selector(".awm-sections", "e => e.getBoundingClientRect().width")
-        box = page.eval_on_selector(".awm-divider", "e => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }")
-        page.mouse.move(*box)
-        page.mouse.down()
-        page.mouse.move(box[0] - 220, box[1], steps=8)
-        page.mouse.up()
-        after = page.eval_on_selector(".awm-sections", "e => e.getBoundingClientRect().width")
-        check("the divider resizes rows and panel", after < before - 150, f"{before:.0f} -> {after:.0f}")
-
-        opts = page.eval_on_selector_all(".awm-spawn-node label", "o => o.map(x => x.textContent)")
-        check("New agent nodes: fewest 7-day sessions first, no stations, no deneb",
-              opts == ["lyra", "altair", "mizar"], str(opts))
-        chosen = page.eval_on_selector_all(".awm-spawn input:checked", "e => e.map(x => x.value)")
-        check("New agent defaults: least-used node, Opus, high", chosen == ["lyra", "opus", "high"], str(chosen))
-        page.locator(".awm-spawn").screenshot(path=str(SHOTS / "new-agent.png"))
-
-        # History: open, scroll the sentinel into view, more than one page arrives.
-        page.click(".awm-sections details[data-section='history'] summary")
-        page.wait_for_timeout(1500)
-        page.screenshot(path=str(SHOTS / "history.png"))
-        page.wait_for_function("document.querySelectorAll('details[data-section=history] .awm-card').length >= 30")
-        first = page.eval_on_selector_all("details[data-section=history] .awm-card", "e => e.length")
-        check("History shows one page until scrolled", first < 72, str(first))
-        page.evaluate("document.querySelector('.awm-sections').scrollTop = 1e9")
-        page.wait_for_timeout(500)
-        page.evaluate("document.querySelector('.awm-sections').scrollTop = 1e9")
-        page.wait_for_function("document.querySelectorAll('details[data-section=history] .awm-card').length >= 60")
-        n = page.eval_on_selector_all("details[data-section=history] .awm-card", "e => e.length")
-        check("History pages in older cards as the sentinel shows (30 per page)", n > first, f"{first} -> {n}")
-
-        # New agent: first press has no cookie -> 401 -> sign-in frame -> retry.
-        for value in ("altair", "sonnet", "medium"):
-            page.check(f".awm-spawn input[value={value}]", force=True)
-        seen_frames: list[str] = []
-        page.on("framenavigated", lambda f: seen_frames.append(f.url))
-        page.click(".awm-newbtn")
-        page.wait_for_function("[...document.querySelectorAll('.awm-toast')].some(t => t.textContent.includes('Agent starting'))", timeout=15000)
-        check("a 401 opens the sign-in frame, then the call is repeated",
-              any("/signin?frame=1" in u for u in seen_frames), str(seen_frames))
-        agent = [c for c in calls() if c.get("path") == "/api/agent"]
-        check("New agent posts node, model and effort to alcor",
-              agent and agent[-1]["body"] == {"node": "altair", "model": "sonnet", "effort": "medium"}, str(agent))
-
-        # Approve opens the modal frame; the modal tells the page.
-        page.click(".awm-appr button:text-is('Approve')")
-        page.wait_for_selector(".awm-shade iframe")
-        src = page.get_attribute(".awm-shade iframe", "src")
-        check("Approve opens alcor's modal", "/modal/approve/req-1" in src, src)
-        page.wait_for_timeout(1500)
-        page.screenshot(path=str(SHOTS / "modal.png"))
-        print("shade:", page.evaluate("""() => { const s = document.querySelector('.awm-shade'); const c = getComputedStyle(s);
-            const r = s.querySelector('iframe').getBoundingClientRect(); return [c.position, c.display, c.zIndex, r.width, r.height, r.x, r.y]; }"""))
-        print("frames:", [f.url for f in page.frames], "shades:", page.eval_on_selector_all(".awm-shade", "e => e.length"))
-        page.frame_locator(".awm-shade iframe").locator("#go").click()
-        page.wait_for_function("!document.querySelector('.awm-shade')")
-        check("the modal's postMessage closes it", True)
-
-        page.click(".awm-appr button:text-is('Reject')")
-        page.click(".awm-info >> button:text-is('Close')")
-        page.wait_for_timeout(500)
-        paths = [c.get("path") for c in calls()]
-        check("Reject and Close are fetches to the contract routes",
-              "/api/request/req-1/reject" in paths and "/api/card/stub-needs/close" in paths, str(paths))
-        page.screenshot(path=str(SHOTS / "board-2.png"))
-        page.click("button[data-count='2']")
-        page.wait_for_selector(".awm-shade iframe")
-        check("2fa strip opens the twofa modal", "/modal/twofa?count=2" in page.get_attribute(".awm-shade iframe", "src"))
-        page.frame_locator(".awm-shade iframe").locator("#go").click()
-        page.wait_for_function("!document.querySelector('.awm-shade')")
-
-        # -- the fleet, on the same page --------------------------------------------------
-        for key in ("seats", "services"):
-            page.click(f".awm-sections details[data-section='{key}'] > summary")
-        page.wait_for_selector(".awm-sections .awm-node", timeout=30000)
-        nodes = page.eval_on_selector_all(".awm-node", "e => e.map(x => x.dataset.node)")
-        check("Nodes: one card per node", sorted(nodes) == ["altair", "capella", "deneb", "lyra", "mizar"], str(nodes))
-        check("Nodes: sessions link to claude.ai",
-              page.eval_on_selector_all(".awm-node[data-node=mizar] a", "a => a.some(x => x.href.startsWith('https://claude.ai/'))"))
-        check("Seats and Services render",
-              page.query_selector_all(".awm-seats tr[data-seat]") and page.query_selector_all(".awm-services td .awm-state.unreachable"))
-        cards_before = page.eval_on_selector_all("details[data-section=history] .awm-card", "e => e.length")
-        page.fill(".awm-search", "mizr")
-        page.wait_for_timeout(300)
-        shown = page.eval_on_selector_all(".awm-node", "e => e.map(x => x.dataset.node)")
-        check("the search forgives a typo in Nodes", shown == ["mizar"], str(shown))
-        heads = page.eval_on_selector_all(".awm-sections > details > summary", "e => e.length")
-        check("the search keeps every section header", heads == 8, str(heads))
-        check("the search leaves History alone",
-              page.eval_on_selector_all("details[data-section=history] .awm-card", "e => e.length") == cards_before)
-        page.fill(".awm-search", "")
-        page.click("tr[data-seat='acct/222'] input")
-        page.wait_for_timeout(800)
-        seat = [c for c in calls() if c.get("path") == "/api/seat/remote_control"]
-        check("the seat switch posts {seat, on}", seat and seat[-1]["body"] == {"seat": "acct/222", "on": True}, str(seat))
-        picked = page.eval_on_selector_all("tr[data-seat='acct/111'] select", "e => e.map(x => x.value)")
-        check("the seat row presets its model and effort", picked == ["opus", "high"], str(picked))
-        page.select_option("tr[data-seat='acct/111'] select[aria-label=model]", "sonnet")
-        page.click("tr[data-seat='acct/111'] button >> text=Refresh")
-        page.wait_for_timeout(800)
-        ref = [c for c in calls() if c.get("path") == "/api/seat/refresh"]
-        check("Refresh posts {seat, model, effort}",
-              ref and ref[-1]["body"] == {"seat": "acct/111", "model": "sonnet", "effort": "high"}, str(ref))
-        retire = ".awm-node[data-node=mizar] .awm-retire"
-        retires = lambda: [c for c in calls() if c.get("path") == "/api/session/retire"]
-        page.click(retire)
-        page.wait_for_timeout(300)
-        armed = page.inner_text(retire)
-        check("the first Retire press arms it and calls nothing", armed == "Confirm retire?" and not retires(), armed)
-        page.mouse.move(0, 0)
-        check("leaving the armed Retire disarms it", page.inner_text(retire) == "Retire", page.inner_text(retire))
-        page.click(retire)
-        page.click(retire)
-        page.wait_for_timeout(800)
-        check("the second press posts {node, session_id}",
-              [c["body"] for c in retires()] == [{"node": "mizar", "session_id": "ccdaf676e8000040008000000000000000"}], str(retires()))
-        page.evaluate("document.querySelector('.awm-sections').scrollTop = 1e9")
-        page.wait_for_timeout(800)
-        n2 = page.eval_on_selector_all("details[data-section=history] .awm-card", "e => e.length")
-        check("reading the fleet pages no History", n2 == cards_before, f"{cards_before} -> {n2}")
-        page.screenshot(path=str(SHOTS / "control-panel.png"), full_page=True)
-
-        # -- the bot button ----------------------------------------------------------------------
-        page.goto(f"{VAULT}/#root/iF0A3SWEGqUx/qUFGgLTobIn8/QisB6tefNykl")
-        page.wait_for_timeout(1500)
-        row = page.locator(".fancytree-node", has_text="Federation update").first
-        row.hover()
-        page.wait_for_selector(".awm-bot-button", state="attached", timeout=15000)
-        check("the bot button sits beside the create-child button",
-              page.evaluate("""() => { const b = document.querySelector('.awm-bot-button'); const a = b.parentNode.querySelector('.add-note-button');
-                                       return !!a && b.nextElementSibling === a; }"""))
-        row.locator(".awm-bot-button").click(force=True)
-        page.wait_for_selector(".awm-menu .item")
-        items = page.eval_on_selector_all(".awm-menu .item span:first-child", "e => e.map(x => x.textContent)")
-        check("the bot dropdown lists the same nodes", items == ["lyra", "altair", "mizar"], str(items))
-        page.screenshot(path=str(SHOTS / "bot-menu.png"))
-        page.click(".awm-menu .item >> text=altair")
-        page.wait_for_timeout(600)
-        bot = [c for c in calls() if c.get("path") == "/api/agent" and c["body"].get("note_id")]
-        check("the press posts {node, note_id}", bot and bot[-1]["body"]["node"] == "altair" and bot[-1]["body"]["note_id"] == "QisB6tefNykl", str(bot))
-
-        page.goto(f"{VAULT}/#root/iF0A3SWEGqUx/awmSwarmTasks/awmSwarmColNeedsYou/swc737475622d6e65656473")
-        page.wait_for_timeout(1500)
-        page.locator(".fancytree-node", has_text="Card stub-needs").first.hover()
-        page.wait_for_timeout(1500)
-        inside = page.evaluate("""() => { const n = [...document.querySelectorAll('.fancytree-node')].find(e => e.textContent.includes('Card stub-needs'));
-                                           return n ? n.querySelectorAll('.awm-bot-button').length : -1; }""")
-        check("a card's note has no bot button", inside == 0, str(inside))
+                part(page)
+            except Exception as e:  # one broken part still lets the others report
+                page.screenshot(path=str(SHOTS / f"{part.__name__}-error.png"))
+                check(f"{part.__name__} ran to the end", False, str(e).splitlines()[0])
         check("no page errors", not [e for e in errors if "awm" in e.lower() or "swarm" in e.lower()], str(errors[:5]))
         browser.close()
     bad = [r for r in results if not r[1]]

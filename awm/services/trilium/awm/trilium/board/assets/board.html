@@ -1,96 +1,120 @@
 <style>
 /*COMMON*/
-.awm-board { display: flex; flex-direction: column; gap: 8px; height: 100%; padding: 8px; box-sizing: border-box; font-size: 14px; }
-.awm-top { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-.awm-search { flex: 1; min-width: 160px; max-width: 360px; padding: 4px 8px; }
-.awm-live { font-size: 12px; opacity: .75; }
-.awm-live[data-down] { color: #c0392b; opacity: 1; font-weight: 600; }
-.awm-spawn { display: flex; gap: 6px 14px; align-items: center; flex-wrap: wrap; flex: none; padding: 6px 8px; border: 1px solid rgba(127,127,127,.35); border-radius: 6px; }
-.awm-spawn h3 { margin: 0; font-size: 14px; font-weight: 600; }
-.awm-field { display: flex; gap: 6px; align-items: center; }
-.awm-field > small { opacity: .75; }
-.awm-seg { display: flex; flex-wrap: wrap; }
-.awm-seg label { position: relative; cursor: pointer; }
-.awm-seg input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
-.awm-seg span { display: block; padding: 3px 10px; border: 1px solid rgba(127,127,127,.55); margin-left: -1px; }
-.awm-seg label:first-child span { margin-left: 0; border-radius: 4px 0 0 4px; }
-.awm-seg label:last-child span { border-radius: 0 4px 4px 0; }
-.awm-seg label:only-child span { border-radius: 4px; }
-.awm-seg label:hover span { background: rgba(127,127,127,.15); }
-.awm-seg input:checked + span { background: #2e86c1; border-color: #2e86c1; color: #fff; }
-.awm-seg input:focus-visible + span { outline: 2px solid #2e86c1; outline-offset: 1px; }
-.awm-field:has(.awm-spawn-node) { flex: 1 1 100%; }
-.awm-seg.awm-spawn-node { flex: 1; display: grid; grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)); gap: 4px; }
-.awm-spawn-node label span, .awm-spawn-node label:first-child span, .awm-spawn-node label:last-child span { margin-left: 0; border-radius: 4px; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.awm-main { display: flex; min-height: 0; flex: 1; }
-.awm-sections { flex: 0 0 var(--awm-left, 55%); overflow: auto; min-width: 220px; }
-.awm-divider { flex: 0 0 7px; cursor: col-resize; background: rgba(127,127,127,.25); border-radius: 3px; margin: 0 4px; touch-action: none; }
-.awm-divider:hover, .awm-divider[data-drag] { background: rgba(80,130,220,.6); }
-.awm-detail { flex: 1 1 0; overflow: auto; min-width: 240px; display: flex; flex-direction: column; gap: 10px; }
-.awm-sections details { margin-bottom: 6px; }
-.awm-sections summary { font-weight: 600; cursor: pointer; padding: 4px 0; }
-.awm-card { display: flex; gap: 6px; align-items: center; padding: 4px 6px; border-radius: 4px; cursor: pointer; }
-.awm-card:hover { background: var(--hover-item-background-color, rgba(127,127,127,.12)); }
-.awm-card[aria-selected="true"] { background: var(--active-item-background-color, rgba(80,130,220,.25)); }
-.awm-card .t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.awm-board { --fg: var(--main-text-color, #e9eef4); --muted: var(--muted-text-color, #8996a6); --dim: rgba(137,150,166,.75);
+  --line: rgba(160,190,220,.16); --panel: rgba(127,127,127,.06); --panel-hi: rgba(127,127,127,.13);
+  --bg: var(--main-background-color, #0d1117); --need: #f4b648; --val: #6bc6fa; --sub: #7fcf7f; --bad: #ff6f6f; --ok: #7fdc8f;
+  --priv: rgba(183,148,246,.75); --f-ui: "Barlow Semi Condensed", "Segoe UI", system-ui, sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+  position: relative; height: 100%; font-size: 14px; color: var(--fg); overflow: hidden; }
+.awm-scroll { height: 100%; overflow: auto; }
+.awm-wrap { display: flex; flex-direction: column; gap: 14px; max-width: 1100px; margin: 0 auto; padding: 14px 18px 60px; box-sizing: border-box; }
+.awm-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.awm-bar h1 { font: 600 20px/1 var(--f-ui); margin: 0 6px 0 0; }
+.awm-spacer { flex: 1; }
+.awm-live { display: inline-flex; align-items: center; gap: 7px; font: 500 12.5px/1 var(--f-ui); color: var(--dim); padding: 4px 6px; border-radius: 6px; border: 0; background: none; cursor: pointer; }
+.awm-live .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.awm-live[data-down] .dot { background: var(--bad); }
+.awm-live[data-reveal] .dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ok); }
+.awm-icon { width: 30px; height: 30px; border-radius: 7px; display: grid; place-items: center; color: var(--muted); border: 1px solid var(--line); background: none; cursor: pointer; }
+.awm-icon:hover { color: var(--fg); background: var(--panel-hi); }
+.awm-filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.awm-lbl { font: 600 11px/1 var(--f-ui); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+.awm-seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; padding: 2px; gap: 2px; }
+.awm-seg button { padding: 4px 10px; border-radius: 6px; font: 500 13px/1.2 var(--f-ui); color: var(--muted); border: 0; background: none; cursor: pointer; }
+.awm-seg button[aria-pressed="true"] { background: var(--panel-hi); color: var(--fg); }
+.awm-fchip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); font: 500 13px/1.2 var(--f-ui); color: var(--muted); background: none; cursor: pointer; }
+.awm-fchip[aria-pressed="true"] { border-color: rgba(107,198,250,.5); color: var(--fg); background: rgba(107,198,250,.08); }
+.awm-fchip .n { font-family: var(--f-mono); font-size: 11.5px; color: var(--dim); }
+.awm-sections { display: flex; flex-direction: column; gap: 22px; }
+.awm-hd { position: sticky; top: 0; z-index: 5; background: var(--bg); display: flex; align-items: baseline; gap: 10px; padding: 10px 2px 8px; border-bottom: 1px solid var(--line); margin-bottom: 8px; }
+.awm-hd h2 { font: 600 15px/1 var(--f-ui); letter-spacing: .14em; text-transform: uppercase; margin: 0; }
+.awm-hd .n { font-family: var(--f-mono); font-size: 12px; color: var(--dim); }
+.awm-hd .aside { margin-left: auto; font-size: 12px; color: var(--dim); }
+.awm-hd.need h2, .awm-hd .need { color: var(--need); }
+.awm-hd.work h2 { color: var(--val); }
+.awm-hd.idle h2 { color: var(--muted); }
+.awm-hd.node h2 { color: var(--sub); letter-spacing: .08em; }
+.awm-list { display: flex; flex-direction: column; gap: 6px; }
+.awm-card { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 16px; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer;
+  background: var(--panel); border: 1px solid var(--line); border-left: 3px solid transparent; border-radius: 8px; padding: 10px 14px; box-sizing: border-box; }
+.awm-card:hover { background: var(--panel-hi); }
+.awm-card[aria-selected="true"] { border-color: rgba(107,198,250,.6); }
+.awm-card.need { border-left-color: var(--need); }
+.awm-card.work { border-left-color: var(--val); }
+.awm-card.idle { border-left-color: rgba(127,127,127,.25); }
+.awm-card .t { font: 600 15px/1.25 var(--f-ui); display: flex; gap: 8px; align-items: center; min-width: 0; }
+.awm-card .t span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.awm-card .right { display: flex; gap: 6px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+.awm-card .line { grid-column: 1/-1; font-size: 13px; line-height: 1.4; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.awm-card.need .line { color: var(--need); white-space: normal; }
+.awm-card .sub { grid-column: 1/-1; display: flex; gap: 10px; font-size: 11.5px; color: var(--dim); }
+.awm-card .sub .age { margin-left: auto; }
+.awm-priv { outline: 1px dashed var(--priv); outline-offset: -1px; }
+.awm-priv[aria-selected="true"] { outline-style: solid; }
+.awm-lock { color: var(--priv); font-size: 11px; }
+.awm-tag { font-family: var(--f-mono); font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: rgba(127,127,127,.1); color: var(--muted); white-space: nowrap; }
+.awm-tag.node { color: var(--sub); }
+.awm-tag.seat { color: var(--val); }
+.awm-tag.appr { color: #04131d; background: var(--need); }
+.awm-mono { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
+.awm-empty { font-size: 12.5px; color: var(--dim); padding: 6px 2px; }
+.awm-ended > summary { cursor: pointer; list-style: none; }
+.awm-ended > summary::-webkit-details-marker { display: none; }
+.awm-ended .awm-hd { position: static; }
+.awm-erow { display: grid; grid-template-columns: minmax(0,1fr) 80px 90px; gap: 12px; padding: 7px 14px; font-size: 13px; color: var(--muted);
+  border: 0; border-bottom: 1px solid rgba(160,190,220,.06); background: none; text-align: left; font-family: inherit; cursor: pointer; width: 100%; }
+.awm-erow:hover { background: var(--panel); }
+.awm-erow span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .awm-sentinel { height: 1px; }
-.awm-empty { opacity: .6; padding: 2px 6px; }
-.awm-id { font-family: monospace; font-size: 12px; cursor: copy; border-bottom: 1px dotted currentColor; }
+.awm-drawer { position: absolute; top: 0; right: 0; bottom: 0; width: min(400px, 100%); background: var(--bg); border-left: 1px solid var(--line);
+  box-shadow: -18px 0 50px rgba(0,0,0,.35); z-index: 20; display: flex; flex-direction: column; }
+.awm-drawer[hidden] { display: none; }
+@media (min-width: 1100px) { .awm-board[data-drawer] .awm-scroll { padding-right: 400px; } }
+.awm-dr-hd { padding: 14px 16px 12px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+.awm-dr-hd .top { display: flex; gap: 8px; align-items: flex-start; }
+.awm-dr-hd h2 { font: 600 19px/1.2 var(--f-ui); margin: 0; flex: 1; overflow-wrap: anywhere; }
+.awm-dr-hd .tags, .awm-dr-hd .acts { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.awm-dr-body { padding: 14px 16px 30px; overflow: auto; display: flex; flex-direction: column; gap: 18px; }
+.awm-sec h5 { font: 600 11px/1 var(--f-ui); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); margin: 0 0 8px; }
+.awm-kv { display: grid; grid-template-columns: 90px 1fr; gap: 5px 10px; font-size: 13px; margin: 0; }
+.awm-kv dt { color: var(--dim); }
+.awm-kv dd { margin: 0; overflow-wrap: anywhere; }
+.awm-ask { background: rgba(244,182,72,.08); border: 1px solid rgba(244,182,72,.25); border-radius: 8px; padding: 10px 12px; line-height: 1.45; font-size: 13.5px; white-space: pre-wrap; }
+.awm-appr { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.awm-appr .sum { white-space: pre-wrap; }
 .awm-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.awm-info h4 { margin: 8px 0 4px; font-size: 13px; }
-.awm-info table { border-collapse: collapse; width: 100%; font-size: 12px; }
-.awm-info td, .awm-info th { text-align: left; padding: 2px 6px; border-bottom: 1px solid rgba(127,127,127,.25); }
-.awm-info p { margin: 4px 0; }
-.awm-appr { border: 1px solid rgba(127,127,127,.35); border-radius: 6px; padding: 6px 8px; margin: 4px 0; }
-.awm-appr .sum { margin: 2px 0 4px; white-space: pre-wrap; }
-.awm-fleet, .awm-fleet * { user-select: text; -webkit-user-select: text; }
-.awm-nodes { display: flex; flex-direction: column; gap: 12px; }
-.awm-node { border: 1px solid rgba(127,127,127,.4); border-radius: 8px; padding: 10px 12px; }
-.awm-node header { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-.awm-node header b { font-size: 16px; }
-.awm-node ul { margin: 6px 0 0; padding-left: 16px; }
-.awm-fleet table { border-collapse: collapse; width: 100%; font-size: 13px; }
-.awm-fleet th, .awm-fleet td { text-align: left; padding: 3px 8px; border-bottom: 1px solid rgba(127,127,127,.25); }
-.awm-fleet small { opacity: .7; }
-.awm-fleet .cell { text-align: center; }
-.awm-fleet pre { white-space: pre-wrap; }
-.awm-grid { overflow-x: auto; }
-.awm-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 6px; font-size: 12px; }
-.awm-state { font-size: 15px; line-height: 1; }
-.awm-state.enabled { color: #2e9e4f; }
-.awm-state.disabled { color: #888; }
-.awm-state.failed { color: #d33; }
-.awm-state.uninstalled { opacity: .35; }
-.awm-state.reachable { color: #2f7fd6; }
-.awm-state.unreachable { color: #d33; }
-.awm-state.unknown { color: #b58900; }
-.awm-switch { background: none; border: 1px solid rgba(127,127,127,.4); border-radius: 4px; cursor: pointer; padding: 1px 7px; }
+.awm-todo { display: flex; gap: 8px; font-size: 13px; color: var(--muted); padding: 2px 0; }
+.awm-todo.done { color: var(--dim); text-decoration: line-through; }
+.awm-todo.cur { color: var(--fg); }
+.awm-todo i { font-style: normal; width: 14px; color: var(--dim); }
+.awm-plan { white-space: pre-wrap; font-size: 12.5px; max-height: 260px; overflow: auto; margin: 6px 0 0; }
+.awm-id { font-family: var(--f-mono); font-size: 12px; cursor: copy; border-bottom: 1px dotted currentColor; }
+@media (max-width: 640px) {
+  .awm-card { grid-template-columns: 1fr; }
+  .awm-card .right { justify-content: flex-start; }
+  .awm-erow { grid-template-columns: minmax(0,1fr) 90px; }
+  .awm-erow .nd { display: none; }
+}
 </style>
 <div class="awm-board">
-  <div class="awm-top">
-    <input class="awm-search" type="search" placeholder="Search cards, nodes, sessions, seats, plugins, services">
-    <span class="awm-twofa">2fa <button class="awm-btn" data-count="1" type="button">1</button> <button class="awm-btn" data-count="2" type="button">2</button> <button class="awm-btn" data-count="4" type="button">4</button></span>
-    <span class="awm-live"></span>
+  <div class="awm-scroll">
+    <div class="awm-wrap">
+      <div class="awm-bar">
+        <h1>Control panel</h1>
+        <span class="awm-spacer"></span>
+        <button class="awm-live" type="button"><span class="dot"></span><span class="txt"></span></button>
+        <button class="awm-icon awm-twofa" type="button" title="Arm 2FA" aria-label="Arm 2FA"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="5.5" cy="10.5" r="3"/><path d="M7.7 8.3 14 2M11.5 4.5 13 6"/></svg></button>
+        <button class="awm-btn primary awm-new" type="button">+ New agent</button>
+      </div>
+      <div class="awm-filters awm-groups"></div>
+      <div class="awm-filters awm-nodefilter"></div>
+      <div class="awm-sections"></div>
+      <details class="awm-ended">
+        <summary><div class="awm-hd idle"><h2>Ended</h2><span class="aside">retired sessions, newest first</span></div></summary>
+        <div class="awm-list"></div>
+        <div class="awm-sentinel"></div>
+      </details>
+    </div>
   </div>
-  <section class="awm-spawn" aria-label="New agent">
-    <h3>New agent</h3>
-    <div class="awm-field"><small>Node</small><div class="awm-seg awm-spawn-node" role="radiogroup" aria-label="Node"></div></div>
-    <div class="awm-field"><small>Model</small><div class="awm-seg" role="radiogroup" aria-label="Model">
-      <label><input type="radio" name="awm-spawn-model" value="haiku"><span>Haiku</span></label>
-      <label><input type="radio" name="awm-spawn-model" value="sonnet"><span>Sonnet</span></label>
-      <label><input type="radio" name="awm-spawn-model" value="opus" checked><span>Opus</span></label>
-      <label><input type="radio" name="awm-spawn-model" value="fable"><span>Fable</span></label>
-    </div></div>
-    <div class="awm-field"><small>Effort</small><div class="awm-seg" role="radiogroup" aria-label="Effort">
-      <label><input type="radio" name="awm-spawn-effort" value="low"><span>Low</span></label>
-      <label><input type="radio" name="awm-spawn-effort" value="medium"><span>Medium</span></label>
-      <label><input type="radio" name="awm-spawn-effort" value="high" checked><span>High</span></label>
-    </div></div>
-    <button class="awm-btn primary awm-newbtn" type="button">Start agent</button>
-  </section>
-  <div class="awm-main">
-    <div class="awm-sections"></div>
-    <div class="awm-divider" role="separator" aria-orientation="vertical" title="Drag to resize"></div>
-    <aside class="awm-detail"><div class="awm-info"><p class="awm-empty">Select a card.</p></div></aside>
-  </div>
+  <aside class="awm-drawer" hidden></aside>
 </div>
