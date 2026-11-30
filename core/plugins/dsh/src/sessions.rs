@@ -163,7 +163,7 @@ impl Sessions {
             }
             if let Some(fork_id) = self.procs.environ(p).get("DSH_SESSION_ID").filter(|v| !v.is_empty()) {
                 return json!({"ok": true, "mine": true, "session_id": r9(fork_id), "hosting": "web",
-                              "fork_session_id": fork_id, "pid": p});
+                              "fork_session_id": fork_id, "pid": p, "mode": null});
             }
             pid = self.procs.ppid(p) as i64;
             seen += 1;
@@ -189,7 +189,7 @@ impl Sessions {
         if let [row] = running.as_slice() {
             return json!({"ok": true, "mine": true, "session_id": row["session_id"], "hosting": "web",
                           "fork_session_id": row["fork_session_id"], "name": row["name"], "cwd": row["cwd"],
-                          "pid": fork_pid});
+                          "pid": fork_pid, "mode": null});
         }
         json!({"ok": true, "mine": true, "session_id": null,
                "error": format!("the call came through the DeepSeek harness's one MCP client, which carries no session id, \
@@ -571,6 +571,7 @@ pub mod tests {
         let r = rig_with(procs, default_items()).await;
         let out = r.s.resolve(Some(300), Some(50)).await;
         assert_eq!((out["mine"].clone(), out["session_id"].clone()), (json!(true), json!(R9)));
+        assert_eq!(out.get("mode"), Some(&Value::Null), "a missing mode reads as unknown and locks the session out");
     }
 
     fn two_items(running: &[usize]) -> Vec<Value> {
@@ -593,6 +594,7 @@ pub mod tests {
         let out = r.s.resolve(Some(60), Some(50)).await;
         assert_eq!(out["mine"], true);
         assert_eq!(out["session_id"].as_str(), want.as_deref());
+        assert_eq!(out.get("mode"), Some(&Value::Null));
     }
 
     #[tokio::test]
