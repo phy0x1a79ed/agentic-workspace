@@ -29,7 +29,7 @@ pub async fn run_roster() -> anyhow::Result<()> {
     let svc = Service::from_env()?;
     let cfg = config::InstallConfig::load()?;
     let (swarm, watched) = (swarm(&cfg), watched(&cfg));
-    let part = alcor::RosterPart::load(svc.context().env().state_dir(), swarm.clone(), alcor::edge_singletons())?;
+    let part = alcor::RosterPart::load(svc.context().env().state_dir(), swarm.clone(), alcor::edge_list())?;
     let ctx = svc.context();
     let follow = part.clone();
     alcor::service(svc, part)

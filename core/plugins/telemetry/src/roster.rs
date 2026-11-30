@@ -100,6 +100,22 @@ pub struct ToolRow {
     pub host: Option<String>,
 }
 
+/// One outsource provider a node hosts, as `outsource providers` lists it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProviderRow {
+    pub id: String,
+    /// The ssh destination its jobs run on, when not the node itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<String>,
+    pub slots: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_mb: Option<u64>,
+    #[serde(default)]
+    pub running: u32,
+}
+
 /// One fact a node part forwards. A report carries a batch of them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -129,6 +145,11 @@ pub enum Item {
     Tools { services: Vec<ServiceRow>, tools: Vec<ToolRow>, #[serde(default)] plugins: Vec<PluginRow> },
     /// The node's minute beat: its boot, and its harness's revive report once this boot has one.
     Boot(Boot),
+    /// The node's outsource providers, read on each beat.
+    Providers { rows: Vec<ProviderRow> },
+    /// A fact from a newer node that this roster does not know. It changes nothing.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -209,6 +230,8 @@ pub struct NodeState {
     pub tools: BTreeMap<String, ToolUse>,
     #[serde(default)]
     pub plugins: Vec<PluginRow>,
+    #[serde(default)]
+    pub providers: Vec<ProviderRow>,
     #[serde(default)]
     pub boot: Option<Boot>,
     /// When the watch told the operator the node went silent.
@@ -382,6 +405,7 @@ impl Roster {
                         "service": s, "plugin": st.plugin, "tools": st.tools, "up": st.up, "since": st.since, "enabled": st.enabled,
                     })).collect::<Vec<_>>(),
                     "plugins": n.plugins,
+                    "providers": n.providers,
                     "down": n.down,
                     "uses": n.tools.iter().map(|(t, u)| json!({
                         "tool": t, "host": u.host, "listed": u.listed, "reach": u.reach(),
@@ -678,6 +702,13 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
             set_tools(state, tools, now, out);
         }
         Item::Boot(boot) => set_boot(state, boot, silent_from, now, out),
+        Item::Unknown => {}
+        Item::Providers { rows } => {
+            if rows != state.providers {
+                state.providers = rows;
+                out.changed.insert("nodes");
+            }
+        }
     }
 }
 

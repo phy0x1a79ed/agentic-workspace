@@ -59,6 +59,12 @@ class H(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self._send(204, "")
 
+    def do_DELETE(self):
+        if urlparse(self.path).path == "/_calls":
+            CALLS.clear()
+            return self._send(204, "")
+        self._send(404, "{}")
+
     def do_GET(self):
         u = urlparse(self.path)
         if u.path == "/_calls":

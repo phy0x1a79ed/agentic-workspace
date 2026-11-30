@@ -9,6 +9,7 @@ use awm_plugin_sdk::axum::extract::ws::{Message, WebSocketUpgrade};
 use awm_plugin_sdk::axum::extract::{Path, State};
 use awm_plugin_sdk::axum::routing::get;
 use awm_plugin_sdk::axum::Router;
+use awm_plugin_sdk::config::EdgeList;
 use awm_plugin_sdk::{Caller, Env, Hub, Service, TestService};
 use awm_plugin_telemetry::alcor::{self, RosterPart};
 use awm_plugin_telemetry::node::{self, Forward, Probe};
@@ -126,7 +127,9 @@ fn topics(frames: &[Value]) -> Vec<(String, String)> {
 #[tokio::test]
 async fn a_session_start_and_stop_reach_the_roster_within_seconds() {
     let tmp = tempfile::tempdir().unwrap();
-    let part = RosterPart::load(tmp.path().join("state"), Some("tony".into()), Arc::new(|| vec![("social".into(), "alcor".into())])).unwrap();
+    let part = RosterPart::load(tmp.path().join("state"), Some("tony".into()), Arc::new(|| {
+        EdgeList::parse("nodes: {alcor: {role: homebase}}\nsingleton_doors: {alcor: {port: 2201, network: tailscale}}\nsingletons: [{tool: social, host: alcor, callers: []}]\n").unwrap()
+    })).unwrap();
     let roster: Roster = Arc::new(tokio::sync::Mutex::new(alcor::service(Service::new(env(tmp.path())), part).into_test().await.unwrap()));
 
     let fake = FakeEmitter::default();

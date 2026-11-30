@@ -22,16 +22,27 @@ plugins = lambda *names: [{"name": n, "version": "1.0.0", "core": n in ("auth", 
 nodes = [
     {"node": "mizar", "role": "homebase", "last_seen": now - 30, "sessions_7d": 41,
      "services": [svc("auth"), svc("reflection"), svc("telemetry-node"), svc("scopeview", up=False)],
-     "plugins": plugins("auth", "reflection", "telemetry-node", "scopeview", "dashboard")},
+     "plugins": plugins("auth", "reflection", "telemetry-node", "scopeview", "dashboard"),
+     "providers": [{"id": "mizar", "slots": 4, "cpus": 16, "mem_mb": 64000, "running": 1}]},
     {"node": "altair", "role": "work", "last_seen": now - 90, "sessions_7d": 9,
      "services": [svc("auth"), svc("reflection"), svc("telemetry-node"), svc("dsh", up=False, enabled=False)],
-     "plugins": plugins("auth", "reflection", "telemetry-node", "dsh")},
+     "plugins": plugins("auth", "reflection", "telemetry-node", "dsh"),
+     "providers": [{"id": "altair", "slots": 8, "cpus": 64, "mem_mb": 256000, "running": 0},
+                   {"id": "sockeye", "ssh": "sockeye.arc.ubc.ca", "slots": 20, "running": 3}]},
     {"node": "lyra", "role": "laptop", "last_seen": now - 4000, "sessions_7d": 3,
      "services": [svc("auth"), svc("reflection")], "plugins": plugins("auth", "reflection")},
     {"node": "alcor", "role": "standby", "last_seen": now - 5, "sessions_7d": 0,
      "services": [svc("auth"), svc("operations"), svc("telemetry")], "plugins": plugins("auth", "operations", "telemetry")},
     {"node": "deneb", "role": "front", "last_seen": now - 2, "sessions_7d": 0, "services": [svc("trilium")], "plugins": plugins("trilium")},
 ]
+edges = {"edges": [{"from": "mizar", "to": "altair", "network": "tailscale", "key": "user", "tools": []},
+                   {"from": "altair", "to": "mizar", "network": "tailscale", "key": "user", "tools": []},
+                   {"from": "mizar", "to": "alcor", "network": "tailscale", "key": "user", "tools": []},
+                   {"from": "alcor", "to": "deneb", "network": "lan", "key": "service", "tools": ["trilium"]},
+                   {"from": "lyra", "to": "alcor", "network": "zerotier", "key": "service", "tools": ["operations", "telemetry"]}],
+         "singletons": [{"tool": "operations", "host": "alcor", "callers": ["mizar", "altair", "lyra"]},
+                        {"tool": "telemetry", "host": "alcor", "callers": ["mizar", "altair", "lyra", "deneb"]},
+                        {"tool": "trilium", "host": "deneb", "callers": ["alcor"]}]}
 services = [{"tool": "operations", "service": "operations", "host": "alcor", "health": "up"},
             {"tool": "telemetry", "service": "telemetry", "host": "alcor", "health": "up"},
             {"tool": "trilium", "service": "trilium", "host": "deneb", "health": "down"}]
@@ -71,6 +82,6 @@ for _, folder, _ in ids.COLUMNS:
 board = service.Board(fence)
 base = board.apply({})["mark"]
 print("applied:", board.apply({"base": base, "cards": cards, "mark": base + len(cards)}))
-board.render({"nodes": nodes, "services": services, "seats": seats, "notices": []})
+board.render({"nodes": nodes, "services": services, "seats": seats, "edges": edges, "notices": []})
 print("agent_nodes:", board.ops._stored()["agent_nodes"])
 print("origin:", [a["value"] for a in fence.note(ids.ROOT_ID)["attributes"] if a["name"] == "alcorOrigin"])

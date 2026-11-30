@@ -93,6 +93,18 @@ mod awm {
                 }
             });
         }
+        let hosted = roles::providers().await;
+        if let Err(e) = &hosted {
+            tracing::error!("outsource: no providers here: {e:#}");
+        }
+        let hosted = hosted.ok();
+        let rows = hosted.clone();
+        svc = svc
+            .verb("outsource", "providers", "This node's providers: capacity and running jobs.", json!([]), move |_: Call| {
+                let rows = rows.as_ref().map(|h| h.summary()).unwrap_or_default();
+                async move { Ok::<_, VerbError>(json!({"providers": rows})) }
+            })
+            .hidden();
         let ctx = svc.context();
         let events = roles::local_client(&market, "awm-events");
         let mut rx = events.events().expect("fresh client");
@@ -105,11 +117,13 @@ mod awm {
             }
         });
         let socket = roles::MarketConfig::load()?.socket.unwrap_or_else(roles::default_socket);
-        tokio::spawn(async move {
-            if let Err(e) = roles::serve(market, socket, links()).await {
-                tracing::error!("outsource service: {e:#}");
-            }
-        });
+        if let Some(hosted) = hosted {
+            tokio::spawn(async move {
+                if let Err(e) = roles::serve(market, hosted, socket, links()).await {
+                    tracing::error!("outsource service: {e:#}");
+                }
+            });
+        }
         svc.run().await
     }
 }

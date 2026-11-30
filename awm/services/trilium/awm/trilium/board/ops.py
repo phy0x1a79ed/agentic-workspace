@@ -61,7 +61,19 @@ def _node(row: dict[str, Any], portals: dict[str, str]) -> dict[str, Any]:
                           "up": bool(u.get("up")), "enabled": u.get("enabled"), "tools": u.get("tools") or []}
                          for u in row.get("services") or [] if isinstance(u, dict)],
             "plugins": [{"name": text(p.get("name")), "version": text(p.get("version")), "core": bool(p.get("core"))}
-                        for p in row.get("plugins") or [] if isinstance(p, dict)]}
+                        for p in row.get("plugins") or [] if isinstance(p, dict)],
+            "providers": [{"id": text(p.get("id")), "ssh": text(p.get("ssh")), "slots": int(p.get("slots") or 0),
+                           "cpus": p.get("cpus"), "mem_mb": p.get("mem_mb"), "running": int(p.get("running") or 0)}
+                          for p in row.get("providers") or [] if isinstance(p, dict)]}
+
+
+def _edges(edges: dict[str, Any]) -> dict[str, Any]:
+    """The edge list as Fleet status's permissions table reads it."""
+    return {"edges": [{"from": text(e.get("from")), "to": text(e.get("to")), "network": text(e.get("network")),
+                       "key": text(e.get("key")), "tools": e.get("tools") or []}
+                      for e in edges.get("edges") or [] if isinstance(e, dict)],
+            "singletons": [{"tool": text(s.get("tool")), "host": text(s.get("host")), "callers": s.get("callers") or []}
+                           for s in edges.get("singletons") or [] if isinstance(s, dict)]}
 
 
 def agent_nodes(nodes: list[dict[str, Any]]) -> list[str]:
@@ -73,10 +85,11 @@ def agent_nodes(nodes: list[dict[str, Any]]) -> list[str]:
 
 
 def build_roster(nodes: list[dict], services: list[dict], seats: list[dict],
-                 notices: list[dict], portals: dict[str, str]) -> dict[str, Any]:
+                 notices: list[dict], portals: dict[str, str], edges: dict[str, Any] | None = None) -> dict[str, Any]:
     cards = [_node(n, portals) for n in nodes]
     return {
         "nodes": sorted(cards, key=lambda n: n["name"]),
+        "edges": _edges(edges or {}),
         "agent_nodes": agent_nodes(cards),
         "services": [{"service": text(s.get("tool") or s.get("service")), "host": text(s.get("host")),
                       "health": text(s.get("health")) or "unknown"}
@@ -148,8 +161,9 @@ class OpsRenderer:
         stored = self._stored()
         notices = _rows(args, "notices") if "notices" in args else stored.get("notices", [])
         if "nodes" in args or not stored:
+            edges = args.get("edges") if isinstance(args.get("edges"), dict) else {}
             roster = build_roster(_rows(args, "nodes"), _rows(args, "services"), _rows(args, "seats"),
-                                  notices, self.portals)
+                                  notices, self.portals, edges)
         else:
             roster = {**stored, "notices": build_roster([], [], [], notices, {})["notices"]}
         if stored and clocks_only(stored, roster):

@@ -20,6 +20,7 @@ NODES = [
      "sessions": [{"session_id": "cc00000000000040008000000000ab12", "name": "plugin-redux/port-trilium", "link": "https://claude.ai/code/s1",
                    "scope": "awm/x", "remote_control": True}],
      "services": [{"service": "trilium", "up": True}],
+     "providers": [{"id": "mizar", "slots": 4, "cpus": 16, "mem_mb": 64000, "running": 1}],
      "uses": [{"tool": "journal", "host": "alcor", "listed": True, "last_checked": 5, "last_used": 4},
               {"tool": "zotero", "host": "deneb", "listed": False}]},
     {"node": "capella", "role": "station", "sessions_7d": 0, "sessions": []},
@@ -34,6 +35,8 @@ PUSH = {
     "services": [{"tool": "journal", "host": "alcor", "service": "journal", "health": "up"}],
     "seats": [{"seat": "acct/123", "name": "seat:discord/lab/steward", "state": "empty",
                "remote_control": False, "model": "sonnet", "effort": "low", "refresh": True}],
+    "edges": {"edges": [{"from": "mizar", "to": "alcor", "network": "tailscale", "key": "service", "tools": ["journal"]}],
+              "singletons": [{"tool": "social", "host": "alcor", "callers": ["mizar"]}]},
     "notices": [{"kind": "scope-hygiene", "node": "mizar", "title": "Scope hygiene",
                  "body": "2 removed", "ts": 1}],
 }
@@ -59,6 +62,8 @@ def test_render_writes_one_roster_note_that_the_pages_read(world):
     mizar = next(n for n in roster["nodes"] if n["name"] == "mizar")
     assert mizar["portal"] == "https://mizar.test/" and mizar["sessions_7d"] == 12
     assert "sessions" not in mizar, "sessions are cards, not roster rows"
+    assert mizar["providers"] == [{"id": "mizar", "ssh": "", "slots": 4, "cpus": 16, "mem_mb": 64000, "running": 1}]
+    assert roster["edges"] == PUSH["edges"]
     assert roster["services"][0]["health"] == "up" and roster["services"][0]["service"] == "journal"
     assert [(u["service"], u["enabled"]) for u in mizar["services"]] == [("trilium", None)]  # an older node sends no enabled
     assert roster["seats"] == [{"seat": "acct/123", "label": "seat:discord/lab/steward",
@@ -120,7 +125,7 @@ def test_install_makes_the_pages_idempotently(world):
            if a["type"] == "relation"}
     assert rel[(ids.ROOT_ID, "renderNote")] == ids.PAGE_ID
     assert rel[(ids.FLEET_ID, "renderNote")] == ids.FLEET_PAGE_ID
-    assert fake.notes[ids.FLEET_ID]["type"] == "render" and fake.notes[ids.FLEET_ID]["parents"] == [ids.ROOT_ID]
+    assert fake.notes[ids.FLEET_ID]["type"] == "render" and fake.notes[ids.FLEET_ID]["parents"] == [ids.BOOK_ID]
     assert (ids.OPS_ID, "renderNote") not in rel
     assert fake.notes[ids.ROOT_ID]["type"] == "render" and fake.notes[ids.ROOT_ID]["title"] == "Control panel"
     assert fake.notes[ids.OPS_ID]["type"] == "book" and fake.notes[ids.OPS_ID]["parents"] == [ids.ROOT_ID]
@@ -128,6 +133,9 @@ def test_install_makes_the_pages_idempotently(world):
     bot = ids.BOT_SCRIPT_ID
     assert fake.labels(bot)["run"] == "frontendStartup"
     assert fake.notes[bot]["mime"] == "application/javascript;env=frontend"
+    fence.c.move_note(ids.FLEET_ID, ids.ROOT_ID)
+    install.install(fence)
+    assert fake.notes[ids.FLEET_ID]["parents"] == [ids.BOOK_ID], "an older install's Fleet status moves up"
     assert "approverOrigin" not in fake.labels(ids.ROOT_ID)
     assert "/*COMMON*/" not in fake.notes[ids.PAGE_ID]["content"]
     for js in (ids.SCRIPT_ID, ids.FLEET_SCRIPT_ID, bot):

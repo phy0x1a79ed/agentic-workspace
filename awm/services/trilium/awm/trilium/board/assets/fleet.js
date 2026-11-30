@@ -1,5 +1,5 @@
 // Fleet status: a verdict, the problems, one card per node in the style of capella's Rainmeter
-// skins, the singletons, live SSH connections and the plugin grid. The roster note gives the
+// skins, the singletons, live SSH connections, the outsource providers, the edge permissions and the plugin grid. The roster note gives the
 // fleet. Machine figures come from alcor's metrics route, asked only while this note is on
 // screen: each answer holds until the node sends more, so the page runs no timer, and on coming
 // back it takes the backlog since its last sample in one answer.
@@ -243,12 +243,45 @@ function draw() {
   v.querySelector(".vs").textContent = `${connected} live SSH connections · ${singles.filter((s) => s.health === "up").length} of ${singles.length} singletons up${hosts.length ? ` on ${hosts.join(" and ")}` : ""}`;
   $(".awm-problems").replaceChildren(...(pr.length ? [el("h3", { class: "awm-sh" }, "Problems"), el("div", { class: "awm-probs" },
     ...pr.map(([level, node, text]) => el("div", { class: `awm-prob ${level}` }, el("span", { class: "awm-tag node" }, node), el("span", {}, text))))] : []));
-  $(".awm-sgs").replaceChildren(...(singles.length ? singles.map((s) => el("div", { class: "awm-sg" },
+  const callers = (s) => (((roster.edges || {}).singletons || []).find((t) => t.tool === s.service && t.host === s.host) || {}).callers || [];
+  $(".awm-sgs").replaceChildren(...(singles.length ? singles.map((s) => el("div", { class: "awm-sg", title: `callers: ${callers(s).join(", ") || "its host only"}` },
     s.health === "up" ? mark("up", "up") : s.health === "down" ? mark("down", "down") : el("span", { class: "g-off", title: "unknown" }, "?"),
     el("span", { class: "awm-mono" }, s.service), el("span", { class: "awm-tag node" }, s.host)))
     : [empty("No singletons in the roster.")]));
   drawNodes();
   if ($(".awm-plugins").open) drawPlugins();
+}
+
+// -- the roster's static sections: drawn on a roster change, not on each sample -----------------------------------------------
+
+function drawProviders() {
+  const hosts = nodes().filter((n) => (n.providers || []).length);
+  $(".awm-prov-n").textContent = String(hosts.reduce((k, n) => k + n.providers.length, 0));
+  $(".awm-provs").replaceChildren(...(hosts.length ? hosts.map((n) => el("div", { class: "awm-pg" },
+    el("div", { class: "awm-pg-hd" }, silent(n) ? mark("off", "node not reporting") : mark("up", "online"), " ", n.name),
+    ...n.providers.map((p) => el("div", { class: "awm-pr" },
+      el("span", { class: "awm-mono" }, p.id), p.ssh ? el("span", { class: "awm-tag", title: "its jobs run over ssh here" }, p.ssh) : null,
+      el("span", { class: "cap" }, `${p.running}/${p.slots} slots`, p.cpus ? ` · ${p.cpus} cpu` : "", p.mem_mb ? ` · ${bytes(p.mem_mb * 2 ** 20)}` : "")))))
+    : [empty("No node reports an outsource provider.")]));
+}
+
+const KEY = { user: ["k-user", "U", "user key: a shell login"], service: ["k-svc", "S", "service key"] };
+
+function drawEdges() {
+  const edges = (roster.edges || {}).edges || [];
+  const names = [...new Set(edges.flatMap((e) => [e.from, e.to]))].sort();
+  const at = new Map(edges.map((e) => [`${e.from}>${e.to}`, e]));
+  const cell = (from, to) => {
+    const e = at.get(`${from}>${to}`);
+    if (!e) return el("td", {}, "");
+    const [cls, letter, what] = KEY[e.key];
+    const tools = e.key === "service" ? `, opens ${e.tools.join(", ") || "nothing"}` : "";
+    return el("td", {}, el("span", { class: cls, title: `${from} → ${to} over ${e.network}: ${what}${tools}` }, letter));
+  };
+  $(".awm-edges").replaceChildren(names.length ? el("div", { class: "awm-mx-wrap" }, el("table", { class: "awm-mx" },
+    el("thead", {}, el("tr", {}, el("th", { class: "p" }, "from \\ to"), ...names.map((n) => el("th", {}, n)))),
+    el("tbody", {}, ...names.map((f) => el("tr", {}, el("th", { class: "p" }, f), ...names.map((t) => cell(f, t)))))))
+    : empty("The roster carries no edge list."));
 }
 
 // One redraw per microtask, however many answers land together.
@@ -323,6 +356,8 @@ async function loadCounts() {
 
 async function load() {
   [roster] = await Promise.all([swarmRoster(), loadCounts()]);
+  drawProviders();
+  drawEdges();
   draw();
   followAll();
 }

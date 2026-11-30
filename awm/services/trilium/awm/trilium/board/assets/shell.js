@@ -5,13 +5,12 @@
 
 const ctx = window.glob && window.glob.appContext;
 const SHELL_CSS = `
-body.awm-shell .tab-row-container { padding-left: 40px; }
 body.awm-shell #launcher-pane { display: none !important; }
 body.awm-shell.awm-launch-open #launcher-pane { display: flex !important; }
-.awm-launch { position: fixed; top: 6px; left: 6px; z-index: 1001; width: 30px; height: 28px; border-radius: 6px; border: 0;
+.awm-launch { flex: none; align-self: center; margin: 0 4px; width: 30px; height: 28px; border-radius: 6px; border: 0;
   background: transparent; color: var(--launcher-pane-text-color, inherit); cursor: pointer; display: grid; place-items: center; }
 .awm-launch:hover, body.awm-launch-open .awm-launch { background: var(--hover-item-background-color, rgba(127,127,127,.2)); }
-body.awm-shell:not(.awm-tree-pinned) #left-pane { position: fixed !important; top: 40px; bottom: 0; left: 0; width: 280px !important;
+body.awm-shell:not(.awm-tree-pinned) #left-pane { position: fixed !important; top: 40px; bottom: 0; left: 0; width: 280px !important; height: auto !important;
   z-index: 1000; transform: translateX(-102%); transition: transform .18s ease; box-shadow: 12px 0 40px rgba(0,0,0,.35); }
 body.awm-shell.awm-launch-open:not(.awm-tree-pinned) #left-pane, body.awm-shell.awm-launch-open .awm-edge { left: 53px; }
 body.awm-shell.awm-tree-open:not(.awm-tree-pinned) #left-pane { transform: none; }
@@ -19,9 +18,7 @@ body.awm-shell:not(.awm-tree-pinned) #horizontal-main-container > .gutter { disp
 body.awm-shell:not(.awm-tree-pinned) #rest-pane { width: auto !important; flex: 1 1 0; }
 .awm-edge { position: fixed; top: 40px; bottom: 0; left: 0; width: 12px; z-index: 999; }
 body.awm-tree-pinned .awm-edge { display: none; }
-.awm-pin { position: absolute; top: 6px; right: 8px; z-index: 2; border: 0; background: none; color: var(--muted-text-color, inherit);
-  font-size: 12px; cursor: pointer; opacity: .7; }
-.awm-pin[aria-pressed="true"] { color: var(--main-text-color, inherit); opacity: 1; }
+#left-pane .tree-actions .awm-pin[aria-pressed="true"] { color: var(--main-text-color, inherit); background: var(--hover-item-background-color, rgba(127,127,127,.2)); }
 @media (prefers-reduced-motion: reduce) { body.awm-shell #left-pane { transition: none; } }
 `;
 
@@ -68,7 +65,7 @@ function shell() {
 
   const pane = document.getElementById("left-pane");
   const edge = Object.assign(document.createElement("div"), { className: "awm-edge" });
-  const pin = Object.assign(document.createElement("button"), { className: "awm-pin", type: "button", title: "Keep the tree open", textContent: "pin" });
+  const pin = Object.assign(document.createElement("button"), { className: "awm-pin tree-floating-button bx bx-pin", type: "button", title: "Keep the tree open" });
   const pinned = () => body.classList.contains("awm-tree-pinned");
   pin.setAttribute("aria-pressed", String(pinned()));
   pin.addEventListener("click", () => {
@@ -82,16 +79,20 @@ function shell() {
   // A context menu or dropdown from the tree lives outside it. Leaving for one keeps the tree open.
   const menuOpen = () => document.querySelector("#context-menu-container[style*='block'], .dropdown-menu.show");
   edge.addEventListener("pointerenter", open);
-  pane.addEventListener("pointerleave", (ev) => {
-    if (pinned() || menuOpen() || (ev.relatedTarget && edge.contains(ev.relatedTarget))) return;
+  // Leaving the pane or the edge strip for anywhere but the other one closes the tree.
+  const leave = (ev) => {
+    const to = ev.relatedTarget;
+    if (pinned() || menuOpen() || (to && (pane.contains(to) || edge.contains(to)))) return;
     body.classList.remove("awm-tree-open");
-  });
+  };
+  pane.addEventListener("pointerleave", leave);
+  edge.addEventListener("pointerleave", leave);
   document.addEventListener("pointerdown", (ev) => {
     if (!pinned() && !pane.contains(ev.target) && !edge.contains(ev.target) && !menuOpen()) body.classList.remove("awm-tree-open");
   }, true);
-  pane.style.position = pane.style.position || "relative";
-  pane.append(pin);
-  body.append(launch, edge);
+  (pane.querySelector(".tree-actions") || pane).append(pin);
+  document.querySelector(".tab-row-container").prepend(launch);
+  body.append(edge);
 }
 
 if (ctx && !document.body.classList.contains("mobile") && document.getElementById("left-pane") && !document.getElementById("awm-shell-style")) {
