@@ -165,6 +165,10 @@ def fleet(page) -> None:
     grp = page.eval_on_selector_all(".awm-wc.grp", "e => [...new Set(e.map(x => x.textContent))]")
     check("blocks group as CPU, Network, Disks, Accelerators", grp == ["CPU", "Network", "Disks", "Accelerators"], str(grp))
     check("SSH shows altair's connection to fir", page.query_selector(".awm-ssh th.p:text-is('fir')") is not None)
+    groups = page.eval_on_selector_all(".awm-pg", "gs => gs.map(g => [g.querySelector('.awm-pg-hd').lastChild.textContent, g.querySelectorAll('.awm-pr').length])")
+    check("providers group under their host node", groups == [["altair", 2], ["mizar", 1]], str(groups))
+    keys = page.eval_on_selector_all(".awm-edges td span", "s => s.map(x => x.textContent)")
+    check("the edge table marks each edge's key", sorted(keys) == ["S", "S", "U", "U", "U"], str(keys))
     page.screenshot(path=str(SHOTS / "fleet.png"), full_page=True)
 
     set_hidden(page, True)

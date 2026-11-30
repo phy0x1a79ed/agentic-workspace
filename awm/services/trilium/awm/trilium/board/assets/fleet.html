@@ -64,6 +64,12 @@ table.awm-mx { border-collapse: collapse; width: 100%; font-size: 12.5px; }
 .awm-mx td button { width: 22px; height: 22px; border-radius: 5px; display: inline-grid; place-items: center; background: none; border: 0; color: inherit; cursor: pointer; }
 .awm-mx td button:hover { background: var(--panel-hi); }
 .g-up { color: var(--ok); } .g-off { color: var(--dim); } .g-down { color: var(--bad); } .g-lib { color: var(--muted); } .g-wait { color: var(--need); }
+.awm-provs { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
+.awm-pg { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; }
+.awm-pg-hd { font: 600 13px/1 var(--f-ui); }
+.awm-pr { display: flex; gap: 8px; align-items: baseline; font-size: 12.5px; }
+.awm-pr .cap { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.k-user { color: var(--val); font-weight: 600; } .k-svc { color: var(--priv); font-weight: 600; }
 .awm-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--dim); }
 .awm-plugins > summary { cursor: pointer; list-style: none; display: flex; gap: 10px; align-items: center; }
 .awm-plugins > summary::-webkit-details-marker { display: none; }
@@ -80,6 +86,11 @@ table.awm-mx { border-collapse: collapse; width: 100%; font-size: 12.5px; }
     <div class="awm-two">
       <section><h3 class="awm-sh">Singletons</h3><div class="awm-sgs"></div></section>
       <section><h3 class="awm-sh">SSH connections <span class="n awm-ssh-n"></span></h3><div class="awm-ssh"></div></section>
+    </div>
+    <div class="awm-two">
+      <section><h3 class="awm-sh">Outsource providers <span class="n awm-prov-n"></span></h3><div class="awm-provs"></div></section>
+      <section><h3 class="awm-sh">Edges</h3><div class="awm-edges"></div>
+        <div class="awm-legend"><span><span class="k-user">U</span> user key</span><span><span class="k-svc">S</span> service key, hover for its tools</span></div></section>
     </div>
     <details class="awm-plugins"><summary><span class="awm-sh" style="margin:0">Show all plugins</span><small class="awm-plug-n"></small></summary><div></div></details>
   </div>
