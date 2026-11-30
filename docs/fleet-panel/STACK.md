@@ -5,11 +5,11 @@ Decisions: docs/fleet-panel/DECISIONS.md
 
 ## Current
 
-card-model
+filters
 
 ## Waiting on the user
 
-- card-model: does "1 board per session" mean one card per session?
+- filters: which filters the session list needs, and the default view.
 
 ## Preferences
 
@@ -17,8 +17,8 @@ card-model
 
 ## Stack
 
-- card-model — "is 1 board per session a viable change?"
-- dedupe-sessions — "sessions are doubled in task cards (and the cards themselves) and per node"
+- filters — child of card-model: "one list that is filtered"
+- private-sessions — absorbed from the retired trilium-show-private-sessions session (scope awm/board-private-sessions, no code changes). Its unapproved plan is at docs/fleet-panel/private-sessions-plan.md. Tony: "private still needs to work as is currently. just that trillium becomes privy." and "T4 makes me nervous" (the restart-blank readiness check). Open: whether the fix rides this redesign or ships first.
 - node-telemetry — "CPU usage, GPU usage if any, disk etc." Reference: capella Rainmeter "Detailed Tech" skins (CPU & RAM + VRAM, Network DL/UL histogram, Disk C: free bar + read/write histogram).
 - dedupe-services-plugins — "redundancy between services and plugins"
 - header — "a search that I never use + a collection of misc functions that dont fit"
@@ -30,4 +30,5 @@ card-model
 
 ## Closed
 
-- (none)
+- card-model — one card per session, no tasks, one filtered list
+- dedupe-sessions — settled by card-model
