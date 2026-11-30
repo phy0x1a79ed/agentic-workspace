@@ -77,6 +77,10 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps({"ok": True}))
             if u.path == "/api/metrics":
                 q = parse_qs(u.query)
+                if "node" not in q:
+                    now = time.time()
+                    return self._send(200, json.dumps({"nodes": {n: {"samples": [sample(n, now - 120 + i) for i in range(121)], "ssh": m.get("ssh")}
+                                                                 for n, m in MACHINES.items()}}))
                 node = q["node"][0]
                 if node not in MACHINES:
                     return self._send(502, json.dumps({"error": f"{node} did not answer"}))
