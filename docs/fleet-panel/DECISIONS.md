@@ -65,3 +65,20 @@
 - The Control panel is one note that behaves as a web app.
 
 **Landed.** Wireframe v1 (simulated shell).
+
+## fleet-status — 2026-11-29
+
+**Question.** Where do per-node details, plugins and services go, and what does that page say?
+
+**Tony's words.**
+> maybe a separate tab or even a separate page entirely ... that goes over the per node characteristics, and that's the current plugins and services ... This other page should be like a fleet status page, like how are things looking, health, etc.
+
+On the proposed signals: "live ssh connections. otherwise, thats allgood".
+
+**Design.**
+- Fleet status is its own Trilium note. The Control panel keeps compact node tiles that link to it.
+- Plugins and services merge into one grid behind "Show all plugins". A cell shows the plugin's service on that node: running, stopped, failed, or library.
+- The page leads with a verdict line, then a problems list: a node not reporting, a service failed or enabled but down, disk over 85%, a node on an older release.
+- Then one row per node (role, release, uptime, last report, CPU, RAM, GPU, disk, network), the singletons with host and health, and live SSH connections per HPC host and node.
+
+**Landed.** Wireframe v2. Supersedes the open dedupe-services-plugins topic.

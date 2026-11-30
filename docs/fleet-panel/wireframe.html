@@ -186,6 +186,28 @@ a{color:var(--val)}
 .toast.show{opacity:1;transform:translate(-50%,0)}
 .hint{position:absolute;left:3px;top:50%;width:3px;height:42px;margin-top:-21px;border-radius:2px;background:rgba(160,190,220,.18);z-index:29;pointer-events:none}
 
+/* fleet status */
+.verdict{display:flex;gap:14px;align-items:center;padding:14px 16px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.verdict .vd{width:12px;height:12px;border-radius:50%;background:var(--ok);flex:none;box-shadow:0 0 12px rgba(127,220,143,.5)}
+.verdict.has .vd{background:var(--need);box-shadow:0 0 12px rgba(244,182,72,.5)}
+.verdict .vt{font:600 19px/1.2 var(--f-ui);color:var(--title)}
+.verdict .vs{font-size:12.5px;color:var(--muted);margin-top:3px}
+.sh{font:600 12px/1 var(--f-ui);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin:0 0 8px;display:flex;gap:8px;align-items:center}
+.sh .n{font-family:var(--f-mono);color:var(--dim);letter-spacing:0}
+.probs{display:flex;flex-direction:column;gap:6px}
+.prob{display:flex;gap:10px;align-items:center;padding:8px 12px;border-radius:8px;font-size:13.5px;background:var(--panel);border-left:3px solid var(--need)}
+.prob.bad{border-left-color:var(--bad)}
+.mx.nodes td{text-align:left;min-width:120px}
+.mx.nodes td:nth-child(2),.mx.nodes td:nth-child(3),.mx.nodes td:nth-child(4){min-width:0}
+.mx.nodes .m{grid-template-columns:1fr auto}
+.mx .nm2{font:600 14px var(--f-ui);color:var(--title)}
+.warnc{color:var(--need)}
+.na{color:var(--dim);font-size:12px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:16px;align-items:start}
+.sgs{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px}
+.sg{display:flex;gap:8px;align-items:center;padding:6px 9px;border:1px solid var(--line);border-radius:7px;font-size:12.5px}
+.sg .tag{margin-left:auto}
+@media (max-width:820px){.two{grid-template-columns:1fr}}
 @media (max-width:640px){
   .tree{width:82vw}
   .erow{grid-template-columns:minmax(0,1fr) 70px}
@@ -227,7 +249,7 @@ const NODES=[
   {id:"capella",role:"desktop",cores:16,ram:64,disk:[880,2000],gpu:{name:"RTX 4080",vram:16},seen:17},
   {id:"alcor",role:"standby",cores:4,ram:16,disk:[71,240],gpu:null,seen:1},
   {id:"shogun",role:"admin",cores:8,ram:32,disk:[210,1000],gpu:null,seen:9},
-  {id:"lyra",role:"laptop",cores:8,ram:16,disk:[302,512],gpu:null,seen:10},
+  {id:"lyra",role:"laptop",cores:8,ram:16,disk:[462,512],gpu:null,seen:10},
 ];
 const SESS=[
   {id:"s1",name:"macos-bu-checkin",node:"altair",proj:"macos_bu/dev",st:"need",ask:"Still waiting on scope: do we include everything under sgeadm, or only the home directories?",model:"opus · high",age:"3d"},
@@ -274,8 +296,8 @@ const SINGLE=new Set(["operations","telemetry","social","2fa","browser","ibkr","
 
 // ---------- state ----------
 const S={group:"status",state:"live",nodes:new Set(),showPriv:false,sel:null,tabs:[{id:"cp",title:"Control panel"},{id:"inbox",title:"Inbox"}],tab:"cp",treePinned:false,metrics:{}};
-const NOTES={cp:{title:"Control panel",ic:"◧"},inbox:{title:"Inbox",ic:"✉"},awm:{title:"awm",ic:"▸"},fp:{title:"fleet-panel decisions",ic:"·",d:1},arch:{title:"Architecture notes",ic:"·",d:1},journal:{title:"Journal",ic:"▸"},nov:{title:"2026-11-29",ic:"·",d:1},papers:{title:"Papers",ic:"▸"},cyano:{title:"Cyanoverse draft",ic:"·",d:1},ops:{title:"Ops data",ic:"·",d:1}};
-const TREE=["cp","inbox","awm","fp","arch","journal","nov","papers","cyano"];
+const NOTES={cp:{title:"Control panel",ic:"◧"},fs:{title:"Fleet status",ic:"◉"},inbox:{title:"Inbox",ic:"✉"},awm:{title:"awm",ic:"▸"},fp:{title:"fleet-panel decisions",ic:"·",d:1},arch:{title:"Architecture notes",ic:"·",d:1},journal:{title:"Journal",ic:"▸"},nov:{title:"2026-11-29",ic:"·",d:1},papers:{title:"Papers",ic:"▸"},cyano:{title:"Cyanoverse draft",ic:"·",d:1},ops:{title:"Ops data",ic:"·",d:1}};
+const TREE=["cp","fs","inbox","awm","fp","arch","journal","nov","papers","cyano"];
 const $=s=>document.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 let toastT;function toast(m){const t=$("#toast");t.textContent=m;t.classList.add("show");clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove("show"),1800)}
@@ -363,13 +385,6 @@ function cpHTML(){const v=visible();const cnt=k=>v.filter(s=>s.st===k).length;co
     <details class="ended"><summary><span class="lbl">Ended</span><span class="chip"><span class="n">${ended.length}</span></span><span style="font-size:12px;color:var(--dim)">retired sessions, newest first</span></summary>
       ${ended.map(e=>`<div class="erow"><span>${e.priv?'<span style="color:var(--dim)">◌ </span>':""}${esc(e.name)}</span><span class="sc">${esc(e.proj)}</span><span class="tag node" style="justify-self:start">${e.node}</span><span class="ag mono">${e.when}</span></div>`).join("")}
     </details>
-    <details class="plug" id="plug"><summary><span class="lbl">Plugins</span><span style="font-size:12px;color:var(--dim)">one row per plugin; a cell shows its service on that node</span></summary>
-      <div class="legend" style="margin-top:10px"><span><b class="g-up">●</b> running</span><span><b class="g-off">○</b> stopped</span><span><b class="g-down">✕</b> failed</span><span><b class="g-lib">▪</b> library, no service</span><span>◆ singleton host</span></div>
-      <div class="mx-wrap"><table class="mx"><thead><tr><th class="p">plugin</th>${NODE_ORDER.map(n=>`<th class="${S.nodes.has(n)?"colsel":""}">${n}</th>`).join("")}</tr></thead><tbody>
-      ${Object.entries(PLUG).map(([p,v])=>`<tr><th class="p">${p}${v[6]?"<small>core</small>":""}</th>${NODE_ORDER.map((n,i)=>{const c=v[i];const g={u:["●","g-up","running"],o:["○","g-off","stopped"],x:["✕","g-down","failed"],l:["▪","g-lib","library"]}[c];
-        return `<td class="${S.nodes.has(n)?"colsel":""}">${g?`<button class="${g[1]}" data-cell="${p}|${n}" title="${p} on ${n}: ${g[2]}">${SINGLE.has(p)&&c==="u"?"◆":g[0]}</button>`:""}</td>`}).join("")}</tr>`).join("")}
-      </tbody></table></div>
-    </details>
   </div>
   <aside class="drawer ${S.sel?"open":""}" id="drawer">${S.sel?drawerHTML(SESS.find(s=>s.id===S.sel)):""}</aside>`}
 function drawerHTML(s){if(!s)return"";
@@ -383,11 +398,52 @@ function drawerHTML(s){if(!s)return"";
     <div class="sec"><h5>Todos</h5>${TODOS.map(t=>`<div class="todo ${t[1]?"done":""} ${t[2]?"cur":""}"><i>${t[1]?"✓":t[2]?"▸":"○"}</i>${t[0]}</div>`).join("")}</div>
     <div class="sec"><button class="btn danger" id="retire">Retire session</button></div>
   </div>`}
+// ---------- fleet status ----------
+const REL={mizar:"5b58931",altair:"5b58931",capella:"5b58931",alcor:"5b58931",shogun:"5b58931",lyra:"b27bc42"};
+const UP={mizar:"4d 2h",altair:"9d 6h",capella:"1d 3h",alcor:"18d",shogun:"6d 11h",lyra:"2h 40m"};
+const HPC=["fir","nibi","trillium","trillium-gpu","sockeye","sockeye1","sockeye2","sockeye3"];
+const SSHC={altair:{fir:"c",nibi:"c",trillium:"c","trillium-gpu":"c",sockeye:"c"},mizar:{},capella:{},alcor:{},shogun:{},lyra:{nibi:"h"}};
+function problems(){const out=[];const cur=REL.mizar;
+  NODES.forEach(n=>{const dp=n.disk[0]/n.disk[1]*100;if(dp>85)out.push(["warn",n.id,`Disk ${dp.toFixed(0)}% full, ${n.disk[1]-n.disk[0]} GB left`]);
+    if(REL[n.id]!==cur)out.push(["warn",n.id,`On release ${REL[n.id]}, the rest run ${cur}`]);if(n.seen>120)out.push(["bad",n.id,`No report for ${n.seen}s`])});
+  Object.entries(PLUG).forEach(([p,v])=>NODE_ORDER.forEach((n,i)=>{if(v[i]==="x")out.push(["bad",n,`${p} failed`])}));
+  Object.entries(SSHC).forEach(([n,h])=>Object.entries(h).forEach(([k,c])=>{if(c==="h")out.push(["bad",n,`ssh to ${k} held by the circuit breaker; approve in Discord to retry`])}));
+  return out}
+function plugMatrix(){return `<div class="legend"><span><b class="g-up">●</b> running</span><span><b class="g-off">○</b> stopped</span><span><b class="g-down">✕</b> failed</span><span><b class="g-lib">▪</b> library, no service</span><span><b class="g-up">◆</b> singleton host</span></div>
+  <div class="mx-wrap"><table class="mx"><thead><tr><th class="p">plugin</th>${NODE_ORDER.map(n=>`<th>${n}</th>`).join("")}</tr></thead><tbody>
+  ${Object.entries(PLUG).map(([p,v])=>`<tr><th class="p">${p}${v[6]?"<small>core</small>":""}</th>${NODE_ORDER.map((n,i)=>{const c=v[i];const g={u:["●","g-up","running"],o:["○","g-off","stopped"],x:["✕","g-down","failed"],l:["▪","g-lib","library"]}[c];
+    return `<td>${g?`<button class="${g[1]}" data-cell="${p}|${n}" title="${p} on ${n}: ${g[2]}">${SINGLE.has(p)&&c==="u"?"◆":g[0]}</button>`:""}</td>`}).join("")}</tr>`).join("")}
+  </tbody></table></div>`}
+function bar(p,txt){return `<div class="m"><span class="track"><i class="${cls(p)}" style="width:${p.toFixed(0)}%"></i></span><span class="v">${txt}</span></div>`}
+function fsHTML(){const pr=problems();const bad=pr.length;
+  const rows=NODES.map(n=>{const m=S.metrics[n.id];const dp=n.disk[0]/n.disk[1]*100;const old=REL[n.id]!==REL.mizar;
+    return `<tr><th class="p"><span class="nm2">${n.id}</span><small>${n.role}</small></th>
+      <td class="mono ${old?"warnc":""}">${REL[n.id]}</td><td class="mono">${UP[n.id]}</td><td class="mono">${n.seen}s</td>
+      <td>${bar(m.cpu,m.cpu.toFixed(0)+"% · "+n.cores+"c")}</td><td>${bar(m.ram,(m.ram/100*n.ram).toFixed(0)+"/"+n.ram+" GB")}</td>
+      <td>${n.gpu?bar(m.gpu,m.gpu.toFixed(0)+"% · "+(m.vram/100*n.gpu.vram).toFixed(1)+"/"+n.gpu.vram+" GB"):'<span class="na">no GPU</span>'}</td>
+      <td>${bar(dp,(n.disk[1]-n.disk[0])+" GB free")}</td>
+      <td><svg class="spark" viewBox="0 0 180 22" preserveAspectRatio="none" style="width:120px"><path d="${sparkPath(m.net)} L180,22 L0,22Z" fill="rgba(107,198,250,.12)"/><path d="${sparkPath(m.net)}" fill="none" stroke="#6bc6fa" stroke-width="1.2"/></svg></td></tr>`}).join("");
+  const sing=[...SINGLE].map(p=>{const i=PLUG[p].findIndex(c=>c==="u"||c==="x");const host=NODE_ORDER[i];const c=PLUG[p][i];return `<div class="sg"><b class="${c==="u"?"g-up":"g-down"}">${c==="u"?"●":"✕"}</b><span class="mono">${p}</span><span class="tag node">${host}</span></div>`}).join("");
+  const sshT=`<div class="mx-wrap"><table class="mx"><thead><tr><th class="p">host</th>${NODE_ORDER.map(n=>`<th>${n}</th>`).join("")}</tr></thead><tbody>${HPC.map(h=>`<tr><th class="p">${h}</th>${NODE_ORDER.map(n=>{const c=SSHC[n][h];return `<td>${c==="c"?'<span class="g-up" title="connected">●</span>':c==="h"?'<span class="g-down" title="held by the circuit breaker">⊘</span>':""}</td>`}).join("")}</tr>`).join("")}</tbody></table></div>`;
+  const live=Object.values(SSHC).reduce((a,h)=>a+Object.values(h).filter(c=>c==="c").length,0);
+  return `<div class="cp fs">
+    <div class="verdict ${bad?"has":""}"><span class="vd"></span><div><div class="vt">${NODES.length} nodes reporting · ${bad?bad+(bad>1?" problems":" problem"):"no problems"}</div><div class="vs">${live} live SSH connections · ${SINGLE.size} singletons up on alcor · release ${REL.mizar}</div></div></div>
+    ${bad?`<section><h3 class="sh">Problems</h3><div class="probs">${pr.map(([lv,n,t])=>`<div class="prob ${lv}"><span class="tag node">${n}</span><span>${esc(t)}</span></div>`).join("")}</div></section>`:""}
+    <section><h3 class="sh">Nodes</h3><div class="mx-wrap"><table class="mx nodes"><thead><tr><th class="p">node</th><th>release</th><th>uptime</th><th>report</th><th>cpu</th><th>ram</th><th>gpu</th><th>disk</th><th>net</th></tr></thead><tbody>${rows}</tbody></table></div></section>
+    <div class="two">
+      <section><h3 class="sh">Singletons</h3><div class="sgs">${sing}</div></section>
+      <section><h3 class="sh">SSH connections <span class="n">${live}</span></h3>${sshT}</section>
+    </div>
+    <details class="plug" id="plug"><summary><span class="sh" style="margin:0">Show all plugins</span><span style="font-size:12px;color:var(--dim)">${Object.keys(PLUG).length} plugins across ${NODES.length} nodes</span></summary><div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">${plugMatrix()}</div></details>
+  </div>`}
+function bindFS(){document.querySelectorAll("[data-cell]").forEach(b=>b.onclick=()=>{const[p,n]=b.dataset.cell.split("|");toast(`${p} on ${n}: start/stop asks for a passkey`)})}
 function renderPage(){const p=$("#page");
-  if(S.tab==="cp"){const open=$("#plug")?.open,eo=document.querySelector(".ended")?.open;p.innerHTML=cpHTML();if(open)$("#plug").open=true;if(eo)document.querySelector(".ended").open=true;bindCP()}
+  if(S.tab==="fs"){const open=$("#plug")?.open;p.innerHTML=fsHTML();if(open)$("#plug").open=true;bindFS();return}
+  if(S.tab==="cp"){const eo=document.querySelector(".ended")?.open;p.innerHTML=cpHTML();if(eo)document.querySelector(".ended").open=true;bindCP()}
   else{const n=NOTES[S.tab];p.innerHTML=`<article class="note"><h1>${esc(n.title)}</h1><div class="meta">An ordinary note. Open it again from the tree and Trilium switches to this tab instead of opening a second one.</div><p>Move the mouse to the left edge to bring the note tree in. The launcher sits behind the button at the top left.</p></article>`}}
 function renderAll(){renderTabs();renderTree();renderPage()}
-function refreshTiles(){if(S.tab!=="cp")return;const f=document.querySelector(".fleet");if(f)f.innerHTML=NODES.map(tileHTML).join("")}
+function refreshTiles(){if(S.tab==="fs"){const t=document.querySelector(".mx.nodes tbody"),pl=$("#plug")?.open,sc=$("#page").scrollTop;renderPage();if(pl)$("#plug").open=true;$("#page").scrollTop=sc;return}
+  if(S.tab!=="cp")return;const f=document.querySelector(".fleet");if(f)f.innerHTML=NODES.map(tileHTML).join("")}
 
 let popEl=null;function closePop(){popEl?.remove();popEl=null}
 function pop(anchor,html,bind){closePop();const r=anchor.getBoundingClientRect(),pr=$("#page").getBoundingClientRect();popEl=document.createElement("div");popEl.className="pop";popEl.innerHTML=html;$("#page").appendChild(popEl);
@@ -397,7 +453,7 @@ const NEW={node:null,model:"opus",effort:"high"};
 function bindCP(){
   document.querySelectorAll("[data-group]").forEach(b=>b.onclick=()=>{S.group=b.dataset.group;save();renderPage()});
   document.querySelectorAll("[data-state]").forEach(b=>b.onclick=()=>{S.state=b.dataset.state;renderPage()});
-  document.querySelectorAll("[data-node]").forEach(b=>b.onclick=e=>{if(e.target.closest("[data-plugs]")){S.nodes=new Set([b.dataset.node]);renderPage();const pl=$("#plug");pl.open=true;pl.scrollIntoView({behavior:"smooth"});return}
+  document.querySelectorAll("[data-node]").forEach(b=>b.onclick=e=>{if(e.target.closest("[data-plugs]")){openNote("fs");return}
     const n=b.dataset.node;S.nodes.has(n)?S.nodes.delete(n):S.nodes.add(n);renderPage()});
   $("#clearNodes")&&($("#clearNodes").onclick=()=>{S.nodes.clear();renderPage()});
   document.querySelectorAll("[data-sess]").forEach(b=>b.onclick=()=>{S.sel=S.sel===b.dataset.sess?null:b.dataset.sess;renderPage()});
