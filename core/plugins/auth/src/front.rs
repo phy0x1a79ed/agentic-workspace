@@ -501,17 +501,10 @@ impl Front {
             }
             fwd.insert("x-awm-as", edge::as_header(&sub));
         }
-        let mut beside = None;
         if is_viewer {
             wake_viewer(&self.hub).await;
-            let hub = self.hub.clone();
-            beside = Some(Box::pin(async move {
-                loop {
-                    tokio::time::sleep(VIEWER_HEARTBEAT).await;
-                    wake_viewer(&hub).await;
-                }
-            }) as BoxFut<'static, ()>);
         }
+        let beside = is_viewer.then(|| keep_viewer_awake(self.hub.clone()));
         edge.bridge(req, up, &target_raw, fwd, beside).await
     }
 }
@@ -544,13 +537,20 @@ fn internal() -> Response {
 /// Ask the browser service to start its shared Chrome, which holds the viewer, and to count this
 /// as use so its idle stop waits. A failure leaves the request to go on as it would have.
 async fn wake_viewer(hub: &Hub) {
-    let call = json!({"name": "browser", "args": {"verb": "viewer", "args": {}}});
     let opts = CallOpts { timeout: VIEWER_WAKE_TIMEOUT, ..CallOpts::default() };
-    match hub.invoke_raw(&call, &opts).await {
-        Ok((200, _)) => {}
-        Ok((status, body)) => tracing::debug!("viewer wake answered {status}: {body}"),
-        Err(e) => tracing::debug!("viewer wake failed: {e}"),
+    if let Err(e) = hub.call_with("browser", "viewer", json!({}), &opts).await {
+        tracing::debug!("viewer wake failed: {e}");
     }
+}
+
+/// Wake the viewer every [`VIEWER_HEARTBEAT`], for as long as the caller polls this.
+fn keep_viewer_awake(hub: Hub) -> BoxFut<'static, ()> {
+    Box::pin(async move {
+        loop {
+            tokio::time::sleep(VIEWER_HEARTBEAT).await;
+            wake_viewer(&hub).await;
+        }
+    })
 }
 
 fn wants_html(req: &Req) -> bool {

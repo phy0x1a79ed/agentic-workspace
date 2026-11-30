@@ -92,13 +92,18 @@ struct Rig {
 /// The edge as `service.rs` builds it, with the gateway, the hub and the vault-less front
 /// all pointing at one scratch upstream.
 async fn rig(public: bool) -> Rig {
+    rig_with_hub(public, None).await
+}
+
+/// [`rig`] with the hub at `hub` instead of the scratch upstream.
+async fn rig_with_hub(public: bool, hub: Option<&str>) -> Rig {
     let (up, seen) = upstream().await;
     let dir = tempfile::tempdir().unwrap();
     let ca_path = dir.path().join("ca.pem");
     std::fs::write(&ca_path, CA).unwrap();
     let origin = format!("http://{up}");
     let upstreams = Upstreams { vault: None, tether: None, viewer: Some(origin.clone()) };
-    let front = Front::new(public, upstreams, Hub::new(&origin, None), Landing::open(&dir.path().join("landing.db")).unwrap());
+    let front = Front::new(public, upstreams, Hub::new(hub.unwrap_or(&origin), None), Landing::open(&dir.path().join("landing.db")).unwrap());
     let config = EdgeConfig { upstream: origin, ca_path, ca_download: !public, same_site: if public { "strict" } else { "lax" }, behind_proxy: true, identity_cookies: &[] };
     let edge = Arc::new(Edge::new(Arc::new(AuthGate::new(Arc::new(Fixed))), Arc::new(Grants::new(None, "node")), config, Box::new(front)));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -228,10 +233,8 @@ async fn private_profile() {
     assert!(!logged.contains("grant=") && !logged.contains("SECRET") && !logged.contains("x=1"), "{logged}");
 }
 
-const VIEWER_WAKE: &str = r#"{"args":{"args":{},"verb":"viewer"},"name":"browser"}"#;
-
 fn is_wake(seen: &Seen) -> bool {
-    seen.target == "/invoke" && serde_json::from_slice::<serde_json::Value>(&seen.body).ok() == serde_json::from_str(VIEWER_WAKE).ok()
+    seen.target == "/invoke" && serde_json::from_slice::<serde_json::Value>(&seen.body).ok() == Some(serde_json::json!({"name": "browser", "args": {"verb": "viewer", "args": {}}}))
 }
 
 fn viewer_socket(cookie: &str) -> String {
@@ -284,21 +287,9 @@ async fn an_open_viewer_socket_keeps_the_browser_awake_until_it_closes() {
 /// A browser service that is down never holds up the viewer.
 #[tokio::test]
 async fn an_unreachable_hub_still_serves_the_viewer() {
-    let (up, mut seen) = upstream().await;
-    let dir = tempfile::tempdir().unwrap();
-    let ca_path = dir.path().join("ca.pem");
-    std::fs::write(&ca_path, CA).unwrap();
-    let origin = format!("http://{up}");
-    let upstreams = Upstreams { vault: None, tether: None, viewer: Some(origin.clone()) };
-    let front = Front::new(false, upstreams, Hub::new("http://127.0.0.1:1", None), Landing::open(&dir.path().join("landing.db")).unwrap());
-    let config = EdgeConfig { upstream: origin, ca_path, ca_download: true, same_site: "lax", behind_proxy: true, identity_cookies: &[] };
-    let edge = Arc::new(Edge::new(Arc::new(AuthGate::new(Arc::new(Fixed))), Arc::new(Grants::new(None, "node")), config, Box::new(front)));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    edge::serve_plain(edge, listener);
-
-    let reply = send(addr, request("GET", "/viewer/vnc.html", &[session("alice").as_str(), "Accept: text/html"]), "").await;
-    assert_eq!((reply.status, seen.try_recv().unwrap().target.as_str()), (200, "/vnc.html"));
+    let mut rig = rig_with_hub(false, Some("http://127.0.0.1:1")).await;
+    let reply = send(rig.edge, request("GET", "/viewer/vnc.html", &[session("alice").as_str(), "Accept: text/html"]), "").await;
+    assert_eq!((reply.status, rig.seen.try_recv().unwrap().target.as_str()), (200, "/vnc.html"));
 }
 
 #[tokio::test]
