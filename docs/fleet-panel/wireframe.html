@@ -308,9 +308,11 @@ const PLUG={
   "seats":["u","u","","","u",""],"wake":["u","","","u","",""],"avatar":["u","","","","",""],"corpus-review":["","","u","","",""],"vpn":["","u","","","",""],
   "dex-navigator":["l","","","","",""],"rlm-factorio":["o","","","","",""],"genai":["","","","u","u",""],"productivity":["","","","u","u",""],
   "operations":["","","","u","",""],"telemetry":["","","","u","",""],"social":["","","","u","",""],"2fa":["","","","u","",""],"browser":["","","","u","",""],
-  "ibkr":["","","","u","",""],"massive":["","","","u","",""],"rt":["","","","u","",""],"ssh-arbiter":["","","","u","",""],
+  "ibkr":["","","","u","",""],"massive":["","","","u","",""],"ssh-arbiter":["","","","u","",""],
 };
-const SINGLE=["operations","telemetry","social","2fa","browser","ibkr","massive","rt","ssh-arbiter"];
+// singletons and their hosts, from the fleet's edges.yml
+const SINGLE_HOST={"2fa":"alcor","ssh-arbiter":"alcor","operations":"alcor","browser":"alcor","social":"alcor","productivity":"alcor","genai":"alcor","telemetry":"alcor","ibkr":"alcor","massive":"alcor","relay":"deneb","trilium":"deneb","zotero":"deneb"};
+const SINGLE=Object.keys(SINGLE_HOST);
 const HPC=["fir","nibi","trillium","trillium-gpu","sockeye","sockeye1","sockeye2","sockeye3"];
 const SSHC={altair:{fir:"c",nibi:"c",trillium:"c","trillium-gpu":"c",sockeye:"c"},mizar:{},capella:{},alcor:{},shogun:{},lyra:{}};
 
@@ -451,6 +453,7 @@ function problems(){const out=[];
   NODES.forEach(n=>{n.disks.forEach(d=>{const p=d.used/d.total*100;if(p>85)out.push(["warn",n.id,`Disk ${d.name} ${p.toFixed(0)}% full, ${d.total-d.used} GB left`])});
     if(REL[n.id]!==REL.mizar)out.push(["warn",n.id,`On release ${REL[n.id]}; the rest run ${REL.mizar}`]);if(n.seen>120)out.push(["bad",n.id,`No report for ${n.seen}s`])});
   Object.entries(PLUG).forEach(([p,v])=>NODE_ORDER.forEach((n,i)=>{if(v[i]==="x")out.push(["bad",n,`${p} failed`])}));
+  SINGLE.forEach(p=>(PLUG[p]||[]).slice(0,6).forEach((c,i)=>{if(c==="u"&&NODE_ORDER[i]!==SINGLE_HOST[p])out.push(["warn",NODE_ORDER[i],`${p} is a singleton hosted on ${SINGLE_HOST[p]}, but a copy also runs here`])}));
   Object.entries(SSHC).forEach(([n,h])=>Object.entries(h).forEach(([k,c])=>{if(c==="h")out.push(["bad",n,`ssh to ${k} held by the circuit breaker; approve in Discord to retry`])}));
   return out}
 function plugMatrix(){return `<div class="legend"><span><b class="g-up">●</b> running</span><span><b class="g-off">○</b> stopped</span><span><b class="g-down">✕</b> failed</span><span><b class="g-lib">▪</b> library, no service</span><span><b class="g-up">◆</b> singleton host</span></div>
@@ -460,11 +463,11 @@ function plugMatrix(){return `<div class="legend"><span><b class="g-up">●</b> 
   </tbody></table></div>`}
 function fsHTML(){const pr=problems();
   const live=Object.values(SSHC).reduce((a,h)=>a+Object.values(h).filter(c=>c==="c").length,0);
-  const sing=SINGLE.map(p=>{const i=PLUG[p].findIndex(c=>c==="u"||c==="x");const c=PLUG[p][i];return `<div class="sg"><b class="${c==="u"?"g-up":"g-down"}">${c==="u"?"●":"✕"}</b><span class="mono">${p}</span><span class="tag node">${NODE_ORDER[i]}</span></div>`}).join("");
+  const sing=SINGLE.map(p=>{const h=SINGLE_HOST[p];const i=NODE_ORDER.indexOf(h);const c=i<0?"u":(PLUG[p]||[])[i];return `<div class="sg"><b class="${c==="u"?"g-up":"g-down"}">${c==="u"?"●":"✕"}</b><span class="mono">${p}</span><span class="tag node">${h}</span></div>`}).join("");
   const ssh=`<div class="mx-wrap"><table class="mx"><thead><tr><th class="p">host</th>${NODE_ORDER.map(n=>`<th>${n}</th>`).join("")}</tr></thead><tbody>${HPC.map(h=>`<tr><th class="p">${h}</th>${NODE_ORDER.map(n=>{const c=SSHC[n][h];return `<td>${c==="c"?'<span class="g-up" title="connected">●</span>':c==="h"?'<span class="g-down" title="held by the circuit breaker">⊘</span>':""}</td>`}).join("")}</tr>`).join("")}</tbody></table></div>`;
   return `<div class="wrap" style="max-width:1400px">
     <div class="bar"><h1>Fleet status</h1></div>
-    <div class="verdict ${pr.length?"has":""}"><span class="vd"></span><div><div class="vt">${NODES.length} nodes reporting · ${pr.length?pr.length+(pr.length>1?" problems":" problem"):"no problems"}</div><div class="vs">${live} live SSH connections · ${SINGLE.length} singletons up on alcor · release ${REL.mizar}</div></div></div>
+    <div class="verdict ${pr.length?"has":""}"><span class="vd"></span><div><div class="vt">${NODES.length} nodes reporting · ${pr.length?pr.length+(pr.length>1?" problems":" problem"):"no problems"}</div><div class="vs">${live} live SSH connections · ${SINGLE.length} singletons up on alcor and deneb · release ${REL.mizar}</div></div></div>
     ${pr.length?`<section><h3 class="sh">Problems</h3><div class="probs">${pr.map(([lv,n,t])=>`<div class="prob ${lv}"><span class="tag node">${n}</span><span>${esc(t)}</span></div>`).join("")}</div></section>`:""}
     <section><h3 class="sh">Nodes</h3><div class="widgets" id="widgets">${widgetsHTML()}</div></section>
     <div class="two">

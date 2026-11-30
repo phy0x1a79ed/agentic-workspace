@@ -10,6 +10,7 @@ wireframe
 ## Waiting on the user
 
 - private-sessions: ship the backend first with T4 dropped? (asked 2026-11-29, unanswered)
+- header: keep v1's default (no search; 2FA and New agent as pop-ups)?
 - wireframe: feedback on v3 (https://claude.ai/artifact/4UaCQZj4v18PiffhhH5W1C).
 
 ## Preferences
@@ -22,6 +23,8 @@ wireframe
 - private-sessions — backend half. Absorbed from the retired trilium-show-private-sessions session (scope awm/board-private-sessions, no code changes). Its unapproved plan is at docs/fleet-panel/private-sessions-plan.md. Tony: "private still needs to work as is currently. just that trillium becomes privy." and "T4 makes me nervous" (the restart-blank readiness check). Open: whether the fix rides this redesign or ships first.
 - header — "a search that I never use + a collection of misc functions that dont fit"
 - wireframe — artifact of the fleet control panel and Trilium shell. v1 carries default answers for node-telemetry, dedupe-services-plugins and header; Tony iterates on it.
+
+- stray-singletons — roster shows genai and productivity also running on shogun, though edges.yml hosts them on alcor. Check before build.
 
 ## Workers
 
