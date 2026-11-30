@@ -404,12 +404,12 @@ function cpHTML(){const v=visible(),f=filtered(),cnt=k=>v.filter(s=>s.st===k).le
   </div>`}
 function drawerHTML(s){if(!s)return"";
   return `<div class="dr-hd"><div class="top"><h2>${s.priv?'<span style="color:var(--dim);font-size:14px">◌ </span>':""}${esc(s.name)}</h2><button class="iconbtn" id="drClose" aria-label="Close">✕</button></div>
-    <div style="display:flex;gap:6px;flex-wrap:wrap"><span class="tag ${s.st==="need"?"appr":""}">${ST[s.st]}</span><span class="tag node">${s.node}</span>${s.seat?`<span class="tag seat">seat · ${s.seat.chan}</span>`:""}<span class="tag">${s.model}</span></div></div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap"><span class="tag ${s.st==="need"?"appr":""}">${ST[s.st]}</span><span class="tag node">${s.node}</span>${s.seat?`<span class="tag seat">seat · ${s.seat.chan}</span>`:""}<span class="tag">${s.model}</span></div><a class="btn" style="align-self:flex-start;text-decoration:none" href="#" onclick="return false">Open in claude.ai ↗</a></div>
   <div class="dr-body">
-    ${s.st==="need"?`<div class="sec"><h5>Asking</h5><div class="askbox">${esc(s.ask)}</div><div style="margin-top:8px;font-size:12.5px;color:var(--dim)">Answer in the session: <a href="#" onclick="return false">open in claude.ai ↗</a></div></div>`:""}
+    ${s.st==="need"?`<div class="sec"><h5>Asking</h5><div class="askbox">${esc(s.ask)}</div></div>`:""}
     ${(s.appr||[]).map(a=>`<div class="sec"><h5>Approval</h5><div class="appr"><div>${esc(a.what)}</div><div class="acts"><button class="btn ok" data-appr="ok">Approve with passkey</button><button class="btn no" data-appr="no">Reject</button></div></div></div>`).join("")}
     ${s.seat?`<div class="sec"><h5>Seat</h5><div class="seatset"><select id="seatModel" aria-label="Model">${["haiku","sonnet","opus","fable"].map(m=>`<option ${m===s.seat.model?"selected":""}>${m}</option>`).join("")}</select><select id="seatEffort" aria-label="Effort">${["low","medium","high"].map(m=>`<option ${m===s.seat.effort?"selected":""}>${m}</option>`).join("")}</select><button class="btn" data-act="refresh">Refresh</button></div></div>`:""}
-    <div class="sec"><h5>Session</h5><dl class="kv"><dt>Scope</dt><dd class="mono">${esc(s.proj)}</dd><dt>Running</dt><dd>${s.age}</dd><dt>Remote</dt><dd><label class="switch"><input type="checkbox" id="rcSw" ${s.seat?.rc!==false?"checked":""}> Remote Control</label> · <a href="#" onclick="return false">claude.ai ↗</a></dd>${s.doing?`<dt>Doing</dt><dd>${esc(s.doing)}</dd>`:""}</dl></div>
+    <div class="sec"><h5>Session</h5><dl class="kv"><dt>Scope</dt><dd class="mono">${esc(s.proj)}</dd><dt>Running</dt><dd>${s.age}</dd><dt>Remote</dt><dd><label class="switch"><input type="checkbox" id="rcSw" ${s.seat?.rc!==false?"checked":""}> Remote Control</label></dd>${s.doing?`<dt>Doing</dt><dd>${esc(s.doing)}</dd>`:""}</dl></div>
     <div class="sec"><h5>Todos</h5>${TODOS.map(t=>`<div class="todo ${t[1]?"done":""} ${t[2]?"cur":""}"><i>${t[1]?"✓":t[2]?"▸":"○"}</i>${t[0]}</div>`).join("")}</div>
     <div class="sec"><button class="btn danger" id="retire">Retire session</button></div>
   </div>`}
