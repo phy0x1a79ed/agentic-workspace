@@ -69,7 +69,8 @@ function blocks(n) {
   const up = services.filter((x) => x.up).length;
   const c = counts.get(n.name) || { all: 0, need: 0 };
   const b = {
-    hd: el("div", { class: "awm-rm-hd" }, el("span", { class: "nm" }, n.name), el("span", { class: "role" }, n.role),
+    hd: el("div", { class: "awm-rm-hd" },
+      n.portal ? el("a", { class: "nm", href: n.portal, target: "_blank", rel: "noopener", title: `open ${n.name}'s portal` }, n.name) : el("span", { class: "nm" }, n.name), el("span", { class: "role" }, n.role),
       el("span", { class: `r${silent(n) ? " bad" : ""}`, title: "last report" }, ago(n.last_seen, "never"))),
     ft: el("div", { class: "awm-rm-ft" },
       el("button", { type: "button", "data-sessions": n.name, onclick: () => openSessions(n.name) }, `${c.all} sessions`),

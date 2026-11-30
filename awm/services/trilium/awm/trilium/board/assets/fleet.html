@@ -2,6 +2,7 @@
 /*COMMON*/
 .awm-fleet { --rm-text: rgba(255,255,255,.9); --rm-dim: rgba(255,255,255,.4); --rm-mem: rgb(24,154,211); --rm-temp: rgb(215,85,85);
   --rm-fill: rgba(200,200,200,.34); --rm-graph: rgba(0,0,0,.32); --rm-track: rgba(255,255,255,.14);
+  --rm-bg: rgba(14,19,26,.92); --rm-edge: rgba(255,255,255,.05); --rm-rule: rgba(255,255,255,.06); --rm-head: #fff; --rm-ring: rgba(255,255,255,.16);
   --f-rm: "Segoe UI Semibold", "Segoe UI", system-ui, sans-serif;
   height: 100%; overflow: auto; font-size: 14px; color: var(--fg); }
 .awm-fleet, .awm-fleet * { user-select: text; -webkit-user-select: text; }
@@ -21,12 +22,13 @@
 .awm-tag.node { color: var(--sub); }
 .awm-widgets { overflow-x: auto; padding-bottom: 8px; }
 .awm-wgrid { display: grid; column-gap: 14px; width: max-content; font-family: var(--f-rm); color: var(--rm-text); font-size: 11px; }
-.awm-wc { background: rgba(14,19,26,.92); border-left: 1px solid rgba(255,255,255,.05); border-right: 1px solid rgba(255,255,255,.05); padding: 6px 10px; min-width: 0; }
-.awm-wc.top { border-top: 1px solid rgba(255,255,255,.05); border-radius: 6px 6px 0 0; padding-top: 10px; }
-.awm-wc.bot { border-bottom: 1px solid rgba(255,255,255,.05); border-radius: 0 0 6px 6px; padding-bottom: 10px; }
-.awm-wc.grp { padding: 12px 10px 2px; font: 600 10px/1 var(--f-ui); letter-spacing: .16em; text-transform: uppercase; color: rgba(127,207,127,.7); }
-.awm-rm-hd { display: flex; align-items: baseline; gap: 8px; padding-bottom: 6px; border-bottom: 1px solid rgba(255,255,255,.06); }
-.awm-rm-hd .nm { font: 600 15px/1 var(--f-ui); letter-spacing: .04em; color: #fff; }
+.awm-wc { background: var(--rm-bg); border-left: 1px solid var(--rm-edge); border-right: 1px solid var(--rm-edge); padding: 6px 10px; min-width: 0; }
+.awm-wc.top { border-top: 1px solid var(--rm-edge); border-radius: 6px 6px 0 0; padding-top: 10px; }
+.awm-wc.bot { border-bottom: 1px solid var(--rm-edge); border-radius: 0 0 6px 6px; padding-bottom: 10px; }
+.awm-wc.grp { padding: 12px 10px 2px; font: 600 10px/1 var(--f-ui); letter-spacing: .16em; text-transform: uppercase; color: var(--sub); }
+.awm-rm-hd { display: flex; align-items: baseline; gap: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--rm-rule); }
+.awm-rm-hd .nm { font: 600 15px/1 var(--f-ui); letter-spacing: .04em; color: var(--rm-head); text-decoration: none; }
+.awm-rm-hd a.nm:hover { color: var(--val); text-decoration: underline; }
 .awm-rm-hd .role { font-size: 10.5px; color: var(--sub); }
 .awm-rm-hd .r { margin-left: auto; font-size: 10px; color: var(--rm-dim); font-family: var(--f-mono); }
 .awm-rm-hd .r.bad { color: var(--bad); }
@@ -39,13 +41,13 @@
 .awm-usedbar { height: 3px; background: var(--rm-track); }
 .awm-usedbar i { display: block; height: 100%; background: var(--rm-text); }
 .awm-usedbar i.warn { background: var(--need); }
-.awm-graph { position: relative; height: 45px; background: var(--rm-graph); box-shadow: inset 0 0 0 1px rgba(255,255,255,.16); }
+.awm-graph { position: relative; height: 45px; background: var(--rm-graph); box-shadow: inset 0 0 0 1px var(--rm-ring); }
 .awm-graph svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .awm-graph .lt { position: absolute; left: 4px; bottom: 2px; font-size: 11px; font-weight: 600; color: var(--rm-temp); }
 .awm-graph .rt { position: absolute; right: 5px; top: 3px; font-size: 10.5px; font-weight: 600; text-align: right; line-height: 1.3; }
 .awm-graph .rt .r { color: var(--rm-mem); }
 .awm-noreport { color: var(--rm-dim); font-size: 11px; padding: 8px 0; }
-.awm-rm-ft { display: flex; gap: 8px; align-items: center; font-size: 10.5px; color: var(--rm-dim); border-top: 1px solid rgba(255,255,255,.06); padding-top: 7px; }
+.awm-rm-ft { display: flex; gap: 8px; align-items: center; font-size: 10.5px; color: var(--rm-dim); border-top: 1px solid var(--rm-rule); padding-top: 7px; }
 .awm-rm-ft button { color: var(--rm-text); background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
 .awm-rm-ft button:hover { color: var(--val); }
 .awm-rm-ft .need { color: var(--need); }
