@@ -1,18 +1,34 @@
 //! Usage per plugin (R132): one JSONL file per day under `<state>/usage/`, tallied on read.
+//!
+//! Identical successful repeats of a call collapse: the first call of a kind, every failure and
+//! the first success after a failure write a line at once. Later repeats are counted in memory
+//! and carried as `n` on the kind's next line, at most an hour later, or on `flush`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 use awm_proto::{Surface, UsageEvent};
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 pub const WINDOW_DAYS: i64 = 60;
+const CARRY: chrono::Duration = chrono::Duration::hours(1);
+
+type Kind = (String, Surface, Option<String>, Option<String>, Option<String>);
+
+/// One kind's state since its last written line.
+struct Run {
+    written: DateTime<Utc>,
+    failed: bool,
+    pending: u64,
+    last: UsageEvent,
+}
 
 pub struct UsageStore {
     dir: PathBuf,
-    write: Mutex<()>,
+    runs: Mutex<HashMap<Kind, Run>>,
 }
 
 #[derive(Debug, Default, Serialize, PartialEq, Eq)]
@@ -26,29 +42,53 @@ pub struct Tally {
 
 impl UsageStore {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir, write: Mutex::new(()) }
+        Self { dir, runs: Mutex::new(HashMap::new()) }
     }
 
-    /// Append `event` to its day's file. Returns the event as written, with `v` and `ts` filled.
+    /// Count `event`, writing a line when it is news. Returns the event with `v` and `ts` filled.
     pub fn record(&self, event: UsageEvent) -> UsageEvent {
         let event = event.stamped();
-        let path = self.dir.join(format!("{}.jsonl", event.day()));
-        let line = match serde_json::to_string(&event) {
-            Ok(l) => l,
-            Err(e) => {
-                tracing::warn!("usage event not encoded: {e}");
+        let at = DateTime::parse_from_rfc3339(&event.ts).map(|t| t.with_timezone(&Utc)).unwrap_or_else(|_| Utc::now());
+        let failed = event.ok == Some(false);
+        let kind = (event.plugin.clone(), event.surface, event.tool.clone(), event.verb.clone(), event.name.clone());
+        let mut runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
+        let mut n = None;
+        if let Some(run) = runs.get_mut(&kind) {
+            if !failed && !run.failed && at - run.written < CARRY {
+                run.pending += 1;
+                run.last = event.clone();
                 return event;
             }
-        };
-        let _guard = self.write.lock().unwrap_or_else(|p| p.into_inner());
-        let result = std::fs::create_dir_all(&self.dir).and_then(|_| {
+            if run.pending > 0 && failed {
+                self.append(&UsageEvent { n: Some(run.pending), ..run.last.clone() });
+            } else if run.pending > 0 {
+                n = Some(run.pending + 1);
+            }
+        }
+        self.append(&UsageEvent { n, ..event.clone() });
+        runs.insert(kind, Run { written: at, failed, pending: 0, last: event.clone() });
+        event
+    }
+
+    /// Write one line for every kind with counted repeats. Call on a graceful stop.
+    pub fn flush(&self) {
+        let mut runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
+        for run in runs.values_mut().filter(|r| r.pending > 0) {
+            self.append(&UsageEvent { n: Some(run.pending), ..run.last.clone() });
+            run.pending = 0;
+        }
+    }
+
+    fn append(&self, event: &UsageEvent) {
+        let path = self.dir.join(format!("{}.jsonl", event.day()));
+        let result = serde_json::to_string(event).map_err(std::io::Error::other).and_then(|line| {
+            std::fs::create_dir_all(&self.dir)?;
             let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
             writeln!(f, "{line}")
         });
         if let Err(e) = result {
             tracing::warn!("usage event not written to {}: {e}", path.display());
         }
-        event
     }
 
     /// Count the last `days` days of events. Files past the 60-day window are deleted.
@@ -77,15 +117,62 @@ impl UsageStore {
             }
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
             for ev in text.lines().filter_map(|l| serde_json::from_str::<UsageEvent>(l).ok()) {
-                *tally.plugins.entry(ev.plugin.clone()).or_default().entry(ev.surface).or_default() += 1;
+                let n = ev.n.unwrap_or(1);
+                *tally.plugins.entry(ev.plugin.clone()).or_default().entry(ev.surface).or_default() += n;
                 let key = match (&ev.tool, &ev.verb, &ev.name) {
                     (Some(t), Some(v), _) => format!("{} {t} {v}", ev.surface.as_str()),
                     (_, _, Some(n)) => format!("{} {n}", ev.surface.as_str()),
                     _ => ev.surface.as_str().to_string(),
                 };
-                *tally.detail.entry(ev.plugin).or_default().entry(key).or_default() += 1;
+                *tally.detail.entry(ev.plugin).or_default().entry(key).or_default() += n;
             }
         }
         tally
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(min: i64, ok: bool) -> UsageEvent {
+        let ts = Utc::now() - chrono::Duration::minutes(200 - min);
+        UsageEvent {
+            ts: ts.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            tool: Some("seats".into()),
+            verb: Some("list_other".into()),
+            ok: Some(ok),
+            ..UsageEvent::new("seats", Surface::Plugin)
+        }
+    }
+
+    fn lines(dir: &std::path::Path) -> Vec<(Option<bool>, Option<u64>)> {
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();
+        files.sort();
+        files
+            .iter()
+            .flat_map(|p| std::fs::read_to_string(p).unwrap().lines().map(String::from).collect::<Vec<_>>())
+            .map(|l| serde_json::from_str::<UsageEvent>(&l).unwrap())
+            .map(|e| (e.ok, e.n))
+            .collect()
+    }
+
+    #[test]
+    fn repeats_collapse_into_counted_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = UsageStore::new(dir.path().to_path_buf());
+        let seq = [(0, true), (1, true), (2, true), (3, false), (4, false), (5, true), (6, true), (7, true), (70, true), (71, true)];
+        for (min, ok) in seq {
+            store.record(call(min, ok));
+        }
+        let before_flush = lines(dir.path());
+        store.flush();
+        let after = lines(dir.path());
+        let t = |b, n| (Some(b), n);
+        // first; two repeats before the failure; failure; failure; recovery; past the hour carries 2+1.
+        let expect = [t(true, None), t(true, Some(2)), t(false, None), t(false, None), t(true, None), t(true, Some(3))];
+        assert_eq!(before_flush, expect);
+        assert_eq!(after[expect.len()..], [t(true, Some(1))]);
+        assert_eq!(store.tally(2).plugins["seats"][&Surface::Plugin], seq.len() as u64);
     }
 }
