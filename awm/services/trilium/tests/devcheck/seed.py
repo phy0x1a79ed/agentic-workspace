@@ -29,7 +29,7 @@ nodes = [
      "plugins": plugins("auth", "reflection", "telemetry-node", "dsh"),
      "providers": [{"id": "altair", "slots": 8, "cpus": 64, "mem_mb": 256000, "running": 0},
                    {"id": "sockeye", "ssh": "sockeye.arc.ubc.ca", "slots": 20, "running": 3}]},
-    {"node": "lyra", "role": "laptop", "last_seen": now - 4000, "sessions_7d": 3,
+    {"node": "lyra", "role": "laptop", "last_seen": now - 4000, "down": now - 3800, "sessions_7d": 3,
      "services": [svc("auth"), svc("reflection")], "plugins": plugins("auth", "reflection")},
     {"node": "alcor", "role": "standby", "last_seen": now - 5, "sessions_7d": 0,
      "services": [svc("auth"), svc("operations"), svc("telemetry")], "plugins": plugins("auth", "operations", "telemetry")},

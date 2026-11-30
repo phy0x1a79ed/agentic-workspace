@@ -145,16 +145,19 @@ impl RosterPart {
         Ok(json!({"ok": true, "rev": roster.rev, "resync": applied.resync}))
     }
 
-    /// Tell the operator, once a minute at most, which watched nodes went silent and which came back.
+    /// Mark, once a minute, which nodes went silent and which came back, and tell the operator
+    /// about the watched ones.
     pub async fn watch_nodes(self: Arc<Self>, ctx: Context, watched: Vec<String>) {
         let since = Utc::now();
+        let host = config::label(&ctx.env().node);
         let mut every = tokio::time::interval(Duration::from_secs(60));
         loop {
             every.tick().await;
             let said = {
                 let mut roster = self.lock();
-                let said = roster.watch(&watched, Utc::now(), since);
-                if !said.is_empty() {
+                let rev = roster.rev;
+                let said = roster.watch(&host, &watched, Utc::now(), since);
+                if roster.rev != rev {
                     self.publish(&ctx, None, &Applied { changed: ["nodes"].into(), ..Applied::default() }, &roster);
                 }
                 said

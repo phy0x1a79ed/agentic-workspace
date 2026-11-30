@@ -136,6 +136,7 @@ API_MANIFEST: dict[str, Any] = {
                 {"name": "nodes", "type": "array", "required": False, "description": "telemetry nodes rows."},
                 {"name": "services", "type": "array", "required": False, "description": "telemetry services rows."},
                 {"name": "seats", "type": "array", "required": False, "description": "telemetry seats rows."},
+                {"name": "edges", "type": "object", "required": False, "description": "telemetry edges, per node."},
                 {"name": "notices", "type": "array", "required": False, "description": "operations ops_list rows."},
             ],
         },

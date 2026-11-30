@@ -55,7 +55,8 @@ fn order_start(body: &Value) -> Value {
     let mut start = json!({
         "remote_control": true, "suggest": true, "pin": true, "brief": false,
         "model": text(p, "model").unwrap_or("opus"), "effort": text(p, "effort").unwrap_or("medium"),
-        "started_by": "Tony from the vault", "name": "vault agent",
+        "started_by": "Tony from the vault",
+        "name": format!("vault agent {}", text(body, "order_id").unwrap_or("").chars().skip(1).take(6).collect::<String>()),
     });
     if let Some(note) = text(p, "note_id") {
         start["prompt"] = json!(format!("Read the note {note} as context only, then wait for Tony."));
