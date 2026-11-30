@@ -5,11 +5,10 @@ Decisions: docs/fleet-panel/DECISIONS.md
 
 ## Current
 
-private-sessions
+build (plan approved 2026-11-29; docs/fleet-panel/PLAN.md; todo list mirrors T1-T22)
 
 ## Waiting on the user
 
-- private-sessions: ship the backend first with T4 dropped? (asked 2026-11-29, unanswered)
 
 ## Preferences
 
@@ -18,11 +17,8 @@ private-sessions
 
 ## Stack
 
-- private-sessions — backend half. Absorbed from the retired trilium-show-private-sessions session (scope awm/board-private-sessions, no code changes). Its unapproved plan is at docs/fleet-panel/private-sessions-plan.md. Tony: "private still needs to work as is currently. just that trillium becomes privy." and "T4 makes me nervous" (the restart-blank readiness check). Open: whether the fix rides this redesign or ships first.
 
-- stray-singletons — roster shows genai and productivity also running on shogun, though edges.yml hosts them on alcor. Check before build.
 
-- build-plan — break the accepted design into worker tasks
 
 ## Workers
 
@@ -39,4 +35,7 @@ private-sessions
 - node-telemetry — nodes keep history, page pulls a catch-up only while visible
 - header — slim header accepted with the mock
 - wireframe — v3.4 accepted ("looks good")
+- private-sessions backend — ships first on its own train (PLAN T2-T3), T4 dropped
+- stray-singletons — PLAN T9
+- build-plan — PLAN.md approved
 - trilium-shell — tab dedupe, nav behind a button, edge-reveal tree, panel as one web-app note
