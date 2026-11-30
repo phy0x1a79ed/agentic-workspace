@@ -284,7 +284,7 @@ pub struct Roster {
     pub nodes: BTreeMap<String, NodeState>,
     #[serde(default)]
     pub seats: BTreeMap<String, Value>,
-    /// When the host's own link last came back from a cut-off.
+    /// Silence counts from no earlier than this: the watch's start, then each return from a cut-off.
     #[serde(skip)]
     pub link_back: Option<Ts>,
     #[serde(skip)]
@@ -358,7 +358,7 @@ impl Roster {
     /// One tick of the down/up watch: marks every node's silence, and returns the messages the
     /// operator is owed now about the `watched` ones. Silence before `since`, when this roster
     /// started, does not count, and nor does silence while `host` itself is cut off.
-    pub fn watch(&mut self, host: &str, watched: &[String], now: Ts, since: Ts) -> Vec<String> {
+    pub fn watch(&mut self, host: &str, watched: &[String], now: Ts) -> Vec<String> {
         let mut others = self.nodes.iter().filter(|(name, _)| *name != host).filter_map(|(_, n)| n.last_seen).peekable();
         let cut_off = others.peek().is_some() && others.all(|t| now - t >= LINK_FRESH);
         if cut_off {
@@ -368,12 +368,11 @@ impl Roster {
         if std::mem::take(&mut self.cut_off) {
             self.link_back = Some(now);
         }
-        let floor = self.link_back.map_or(since, |t| t.max(since));
         let mut changed = false;
         let mut said = vec![];
         for (name, n) in self.nodes.iter_mut() {
             let tell = watched.contains(name);
-            let quiet = n.last_seen.map(|t| t.max(floor));
+            let quiet = n.last_seen.max(self.link_back);
             if n.down.is_none() && quiet.is_some_and(|t| now - t >= SILENT_FOR) {
                 n.down = Some(now);
                 n.back = None;
@@ -383,22 +382,20 @@ impl Roster {
                 }
             }
             let Some(back) = n.back.as_ref().filter(|b| now - b.at >= SETTLE_FOR) else { continue };
-            if !tell {
-                n.back = None;
-                changed = true;
-                continue;
-            }
             let revive = n.boot.as_ref().and_then(|b| b.revive.as_ref());
-            let text = match (back.rebooted, revive) {
-                (false, _) => format!("{name} is back, with no reboot. It was silent from {}.", clock(back.silent_from)),
-                (true, Some(report)) => format!("{} {}", rebooted(name, n, back), revive_text(report, &n.sessions)),
-                (true, None) if now - back.at >= REVIVE_WAIT => {
-                    format!("{} Its harness reported no revive within {} min: check cch.log there.", rebooted(name, n, back), REVIVE_WAIT.num_minutes())
-                }
-                (true, None) => continue,
+            let text = match (tell, back.rebooted, revive) {
+                (false, ..) => None,
+                (true, false, _) => Some(format!("{name} is back, with no reboot. It was silent from {}.", clock(back.silent_from))),
+                (true, true, Some(report)) => Some(format!("{} {}", rebooted(name, n, back), revive_text(report, &n.sessions))),
+                (true, true, None) if now - back.at >= REVIVE_WAIT => Some(format!(
+                    "{} Its harness reported no revive within {} min: check cch.log there.",
+                    rebooted(name, n, back),
+                    REVIVE_WAIT.num_minutes()
+                )),
+                (true, true, None) => continue,
             };
             n.back = None;
-            said.push(text);
+            said.extend(text);
             changed = true;
         }
         if changed {
@@ -949,6 +946,7 @@ mod tests {
         let mut r = Roster::default();
         let start = t("2026-11-17T20:00:00Z");
         let at = |m: i64| start + Duration::minutes(m);
+        r.link_back = Some(at(9));
         let boot = |id: &str, revive: Option<Value>| Item::Boot(Boot { id: id.into(), at: start, revive });
         let watched = ["altair".to_string(), "mizar".to_string()];
         r.apply("altair", vec![hello(vec![sess("a1")]), boot("b1", None)], at(0));
@@ -957,7 +955,7 @@ mod tests {
         // lyra beats on every tick, so alcor's own link is up unless a row says otherwise.
         let tick = |r: &mut Roster, m: i64| {
             r.apply("lyra", vec![], at(m));
-            r.watch("alcor", &watched, at(m), at(9))
+            r.watch("alcor", &watched, at(m))
         };
         assert!(tick(&mut r, 10).is_empty(), "silence before the roster started does not count");
 
@@ -994,8 +992,8 @@ mod tests {
         // alcor's own link drops: every other node falls silent at once, and nobody is down.
         r.apply("mizar", vec![hello(vec![])], at(56));
         assert!(tick(&mut r, 56).is_empty());
-        assert!(r.watch("alcor", &watched, at(60), at(9)).is_empty());
-        assert!(r.watch("alcor", &watched, at(70), at(9)).is_empty(), "a cut-off host says nothing");
+        assert!(r.watch("alcor", &watched, at(60)).is_empty());
+        assert!(r.watch("alcor", &watched, at(70)).is_empty(), "a cut-off host says nothing");
         assert!(r.nodes["altair"].down.is_none() && r.nodes["mizar"].down.is_none());
         // The link returns. altair reports and owes no back; mizar is held a full SILENT_FOR from the return.
         assert!(tick(&mut r, 71).is_empty());
