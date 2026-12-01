@@ -346,7 +346,8 @@ fn which(bin: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
 }
 
-/// The counters a WSL node reads from Windows, which its own /proc does not see.
+/// The counters a WSL node reads from Windows, which its own /proc does not see. Temperatures
+/// come from LibreHardwareMonitor when install-windows-sensors.ps1 has put it on the host.
 const WINDOWS_COUNTERS: &str = r#"Add-Type -TypeDefinition @"
 using System; using System.Runtime.InteropServices; using System.Collections.Generic;
 public static class Dxgi {
@@ -373,9 +374,25 @@ $adapters = foreach ($d in [Dxgi]::List()) {
 }
 $c = '\Processor(_Total)\% Processor Time','\Memory\Available Bytes','\LogicalDisk(*)\Disk Read Bytes/sec','\LogicalDisk(*)\Disk Write Bytes/sec','\Network Interface(*)\Bytes Received/sec','\Network Interface(*)\Bytes Sent/sec','\GPU Engine(*engtype_3D)\Utilization Percentage','\GPU Adapter Memory(*)\Dedicated Usage','\GPU Adapter Memory(*)\Shared Usage'
 $total = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
+try {
+  Add-Type -Path "$env:ProgramData\awm\lhm\LibreHardwareMonitorLib.dll"
+  $lhm = New-Object LibreHardwareMonitor.Hardware.Computer -Property @{ IsCpuEnabled = $true; IsGpuEnabled = $true }
+  $lhm.Open()
+  $probes = @(foreach ($h in $lhm.Hardware) { if ($h.HardwareType -ne 'GpuNvidia') {
+    $h.Update()
+    $t = @($h.Sensors | Where-Object { $_.SensorType -eq 'Temperature' -and $_.Name -match 'Tctl|Package|^GPU Core$' })
+    if ($t) { @{ hw = $h; sensors = $t; cpu = $h.HardwareType -eq 'Cpu' } }
+  } })
+} catch { $probes = @() }
 Get-Counter -Counter $c -Continuous -SampleInterval 1 -ErrorAction SilentlyContinue | ForEach-Object {
   $s = @{ 'mem_total' = $total }
   $gpu = @{}
+  $temps = @{}
+  try { foreach ($p in $probes) {
+    $p.hw.Update()
+    $t = ($p.sensors.Value | Measure-Object -Maximum).Maximum
+    if ($t) { if ($p.cpu) { $s['cpu_temp'] = $t } else { $temps[$p.hw.Name] = $t } }
+  } } catch {}
   foreach ($x in $_.CounterSamples) {
     $p = $x.Path.ToLower()
     if ($p -match '\\gpu (engine|adapter memory)\(.*(luid_0x[0-9a-f]+_0x[0-9a-f]+)') {
@@ -384,8 +401,10 @@ Get-Counter -Counter $c -Continuous -SampleInterval 1 -ErrorAction SilentlyConti
     } else { $s[$x.Path] = $x.CookedValue }
   }
   $s['gpus'] = @(foreach ($a in $adapters) {
-    @{ name = $a.name; util = [math]::Min(100, [double]$gpu[$a.luid + 'u']); mem_total = $a.total
-       mem_used = [double]$gpu[$a.luid + $(if ($a.shared) { 's' } else { 'd' })] }
+    $row = @{ name = $a.name; util = [math]::Min(100, [double]$gpu[$a.luid + 'u']); mem_total = $a.total
+              mem_used = [double]$gpu[$a.luid + $(if ($a.shared) { 's' } else { 'd' })] }
+    if ($temps.Contains($a.name)) { $row.temp = $temps[$a.name] }
+    $row
   })
   [Console]::Out.WriteLine(($s | ConvertTo-Json -Compress)); [Console]::Out.Flush()
 }"#;
@@ -412,7 +431,7 @@ async fn windows_child(children: Arc<Mutex<Children>>) {
 }
 
 /// Fold one line of Windows counters into a sample: the whole machine's CPU, memory and network,
-/// each drive's rates on its /mnt mount, and every display adapter. nvidia-smi's row stands for an
+/// each drive's rates on its /mnt mount, the CPU temperature, and every display adapter. nvidia-smi's row stands for an
 /// NVIDIA adapter of the same name, because it carries the temperature.
 fn windows_into(s: &mut Value, w: &Value) {
     let Some(map) = w.as_object() else { return };
@@ -421,7 +440,9 @@ fn windows_into(s: &mut Value, w: &Value) {
         let Some(v) = v.as_f64() else { continue };
         let p = path.to_lowercase();
         let instance = p.split('(').nth(1).and_then(|x| x.split(')').next()).unwrap_or("");
-        if p.ends_with("\\% processor time") {
+        if p == "cpu_temp" {
+            s["cpu_temp"] = json!((v * 10.0).round() / 10.0);
+        } else if p.ends_with("\\% processor time") {
             s["cpu"] = json!((v * 10.0).round() / 10.0);
         } else if p.ends_with("\\available bytes") {
             if let Some(total) = map.get("mem_total").and_then(Value::as_f64) {
@@ -640,18 +661,19 @@ mod tests {
     #[test]
     fn windows_counters_fill_the_whole_machine_and_each_drive() {
         let mut s = json!({"ts": 1.0, "cpu": 3.0, "disks": [{"mount": "/mnt/c", "used": 1, "total": 2}], "net": {"iface": "eth0"}});
-        let w = json!({"mem_total": 1000.0, "\\\\capella\\processor(_total)\\% processor time": 42.04,
+        let w = json!({"mem_total": 1000.0, "cpu_temp": 57.75, "\\\\capella\\processor(_total)\\% processor time": 42.04,
                        "\\\\capella\\memory\\available bytes": 400.0,
                        "\\\\capella\\logicaldisk(c:)\\disk read bytes/sec": 10.4, "\\\\capella\\logicaldisk(_total)\\disk read bytes/sec": 99.0,
                        "\\\\capella\\network interface(wi-fi)\\bytes received/sec": 7.0,
                        "gpus": [{"name": "NVIDIA GeForce RTX 3060 Ti", "util": 1.0, "mem_used": 1.0, "mem_total": 8.0},
-                                {"name": "AMD Radeon RX 6900 XT", "util": 42.54, "mem_used": 3.0, "mem_total": 16.0}]});
+                                {"name": "AMD Radeon RX 6900 XT", "util": 42.54, "mem_used": 3.0, "mem_total": 16.0, "temp": 52.0}]});
         s["gpus"] = json!([{"name": "NVIDIA GeForce RTX 3060 Ti", "util": 5.0, "temp": 38.0}]);
         windows_into(&mut s, &w);
-        assert_eq!((s["cpu"].clone(), s["mem"]["used"].clone()), (json!(42.0), json!(600.0)));
+        assert_eq!((s["cpu"].clone(), s["mem"]["used"].clone(), s["cpu_temp"].clone()), (json!(42.0), json!(600.0), json!(57.8)));
         assert_eq!((s["disks"][0]["read"].clone(), s["net"]["down"].clone()), (json!(10.0), json!(7.0)));
         assert_eq!(s["gpus"][0]["temp"], 38.0, "nvidia-smi's row stands for its adapter");
         assert_eq!((s["gpus"][1]["util"].clone(), s["gpus"][1]["mem_total"].clone()), (json!(42.5), json!(16.0)), "an adapter nvidia-smi misses still shows");
+        assert_eq!(s["gpus"][1]["temp"], 52.0, "with the temperature the Windows probe read");
     }
 
     #[test]
