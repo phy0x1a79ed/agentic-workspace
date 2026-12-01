@@ -586,10 +586,22 @@ tab focus off, and the rest of the shell stays.
 CAUTION: the pages put their overlays and toasts on the document, outside the render
 note's container. The scripts therefore inject the shared stylesheet into the document head.
 
+The pages draw live cards from one package note, `awmSwarmState` under tasks. It holds one
+label per live card, named `card_<hex of the card id>`, whose value is the card's display state
+as compact JSON. A page reads the package in one request. Trilium's websocket then carries
+every changed label row, value included, to each open page, so a push costs an open page no
+request. The package is labels and not a note body for that reason: a body change reaches the
+page only as a notice, and the page must fetch the body again. A drawer reads its card's record
+note only when it opens. Ended cards stay out of the package and page in by search.
+
+CAUTION: the writer updates a card's note, record and package label in the same push. A page
+that reads a card from its note instead of the package sees fewer fields, because card notes
+carry only what the Ended search and the section folders need.
+
 CAUTION: the `boardMark` label on `tasks` says which of alcor's card changes the vault holds,
 and alcor sends only changes after it. A vault that loses its cards while the mark stays, such
-as a restore or a hand delete, shows an empty board. Install resets the mark when every section
-folder is empty, so a writer restart repairs it.
+as a restore or a hand delete, shows an empty board. Install resets the mark when the package
+holds no card label, so a writer restart refills the package and the card notes.
 
 `tests/devcheck/` drives the pages on the fork's dev server against a stub of alcor.
 

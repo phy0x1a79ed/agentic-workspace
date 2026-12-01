@@ -56,7 +56,7 @@ def test_labels_carry_the_session_its_node_and_privacy(world):
     fake, fence, w = world
     w.upsert(card("a", "needs_you", status="blocked", node="alcor", private=True, session_id="ccN"))
     labels = fake.labels(ids.card_note_id("a"))
-    assert (labels["status"], labels["node"], labels["private"], labels["sessionId"], labels["cardId"]) == ("blocked", "alcor", "", "ccN", "a")
+    assert (labels["node"], labels["private"], labels["sessionId"], labels["cardId"]) == ("alcor", "", "ccN", "a")
     w.upsert(card("a", "working"))
     assert "private" not in fake.labels(ids.card_note_id("a")), "a session that leaves private loses the label"
 
@@ -91,7 +91,6 @@ def test_the_record_carries_the_session_link_ask_and_approvals_pending_first(wor
     rec = json.loads(fake.notes[ids.record_note_id("a")]["content"])
     assert (rec["rc_url"], rec["reason"], rec["section"]) == ("https://claude.ai/code/session_x", "look", "needs_you")
     assert [a["request_id"] for a in rec["approvals"]] == ["r2", "r3", "r1"]
-    assert fake.labels(ids.card_note_id("a"))["pendingApprovals"] == "1"
 
 
 def test_a_folded_card_loses_its_note(world):

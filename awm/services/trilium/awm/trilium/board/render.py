@@ -39,15 +39,17 @@ def title_of(card: dict[str, Any]) -> str:
     return text(card.get("title")) or text(card.get("scope")) or text(card["card_id"])
 
 
+def where_of(card: dict[str, Any]) -> str:
+    return "/".join(x for x in (text(card.get("project")), text(card.get("scope"))) if x)
+
+
 def card_labels(card: dict[str, Any]) -> dict[str, str | None]:
     """The labels on a card's note. A None value removes the label."""
     values: dict[str, Any] = {
         "swarmCard": "", "readOnly": "", "cardId": card["card_id"], "sessionId": card.get("session_id"),
-        "section": section_of(card), "status": card.get("status"), "node": card.get("node"),
+        "section": section_of(card), "node": card.get("node"),
         "private": "" if card.get("private") else None,
-        "updatedAt": int(card.get("updated") or 0) or None,
         "endedAt": int(card["ended_at"]) if card.get("ended_at") else None,
-        "pendingApprovals": len(pending(card)) or None,
         "sourceNote": card.get("source_note"),
     }
     return {k: None if v is None else str(v) for k, v in values.items()}
@@ -58,7 +60,7 @@ def card_body(card: dict[str, Any]) -> str:
     e = html.escape
     head = " · ".join(x for x in (section_of(card).replace("_", " "), text(card.get("status")),
                                   text(card.get("node"))) if x)
-    where = "/".join(x for x in (text(card.get("project")), text(card.get("scope"))) if x)
+    where = where_of(card)
     parts = [f"<h3>{e(head)}</h3>",
              f"<p>Session {e(text(card.get('session_id')))}{' in ' + e(where) if where else ''}, "
              f"updated {e(iso(card.get('updated')))}</p>"]
@@ -88,9 +90,8 @@ def card_state(card: dict[str, Any]) -> str:
     doing = next((t.get("subject") or t.get("content") for t in card.get("todos") or []
                   if t.get("status") == "in_progress"), None) or card.get("status")
     section = section_of(card)
-    where = "/".join(x for x in (text(card.get("project")), text(card.get("scope"))) if x)
     values = {"title": title_of(card), "section": section, "node": card.get("node"),
-              "session": card.get("session_id"), "where": where,
+              "session": card.get("session_id"), "where": where_of(card),
               "line": (card.get("reason") if section == "needs_you" else None) or doing,
               "created": int(card.get("created") or 0), "updated": int(card.get("updated") or 0),
               "approvals": len(pending(card)),
