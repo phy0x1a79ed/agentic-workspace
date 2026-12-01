@@ -158,7 +158,7 @@ For a host with a 2FA device, a connect first takes that host's slot from the ar
 
 ## Deploy
 
-mizar holds the canonical repo of awm. Sessions take work live with the `ship` skill, which holds the protocol and names these commands:
+mizar holds the canonical repo of awm. Sessions take work live with the `release-train` skill, which holds the protocol and names these commands:
 
 - Pins: `scripts/refresh-pins.sh`. In a worktree, set `AWM_DIR` to the canonical `<workspace>/.awm`, or the pins build into a store no node reads.
 - Smoke tests: `scripts/run-tests.sh --smoke --changed release`.

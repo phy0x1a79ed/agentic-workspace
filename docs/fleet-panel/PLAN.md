@@ -105,7 +105,7 @@ Gotchas: deploy nodes first and alcor last, because an old node sending a forget
 
 ### T3. Ship the private-sessions change on its own train
 
-Layer: release. Run the ship skill: feat to dev, then the release train with restarts of telemetry-node on every node first, then telemetry and operations on alcor. Check the board shows a private card again.
+Layer: release. Run the `release-train` skill: feat to dev, then the release train with restarts of telemetry-node on every node first, then telemetry and operations on alcor. Check the board shows a private card again.
 
 Removes: none.
 
@@ -213,7 +213,7 @@ Handoff: backend and frontend are committed on the branch with the shas. Next is
 
 ### T19. Ship to every node and check it live
 
-Layer: release. Run the ship skill. Restart in the T18 order. Run board_install so deneb gets the new notes. Ask Tony to hard-reload and check both notes, the reveal and the tab focus in his browser.
+Layer: release. Run the `release-train` skill. Restart in the T18 order. Run board_install so deneb gets the new notes. Ask Tony to hard-reload and check both notes, the reveal and the tab focus in his browser.
 
 Removes: none.
 

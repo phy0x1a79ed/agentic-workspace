@@ -24,7 +24,7 @@ struct Cli {
 enum Cmd {
     /// Run the routine service (the default).
     Serve,
-    /// Make each node of the fleet run a release commit. See the skill `ship`.
+    /// Make each node of the fleet run a release commit. See the skill `release-train`.
     Rollout(RolloutArgs),
     /// The pre-redux state check.
     State {
