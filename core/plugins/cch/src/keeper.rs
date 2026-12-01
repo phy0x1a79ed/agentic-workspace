@@ -599,10 +599,9 @@ struct State {
     env_pushed: bool,
     /// The extra `PATH` directories read from the kept unit's environment, once.
     unit_path: Option<Vec<String>>,
-    unit_env_read: bool,
-    /// Whether the memory limits went to the kept unit, tried once per keeper so a manager that
-    /// refuses them is not asked every tick.
-    memory_applied: bool,
+    /// Whether this keeper has seen its unit run: it then reads the unit's `PATH` and sets its
+    /// memory limits, once, so a manager that refuses them is not asked every tick.
+    unit_primed: bool,
 }
 
 /// The last reconcile's outcome and when it ran, for `status`.
@@ -720,12 +719,11 @@ impl<H: Host> Keeper<H> {
 
         if let Some(d) = d.as_ref().filter(|d| d.unit.as_deref() == Some(unit_name.as_str())) {
             state.transient_since = None;
-            if self.knobs.session_path.is_none() && !state.unit_env_read {
-                state.unit_env_read = true;
-                state.unit_path = self.unit_path(bus).await;
-            }
-            if !state.memory_applied {
-                state.memory_applied = true;
+            if !state.unit_primed {
+                state.unit_primed = true;
+                if self.knobs.session_path.is_none() {
+                    state.unit_path = self.unit_path(bus).await;
+                }
                 let memory = memory_properties(&self.knobs, &self.host.meminfo().await);
                 if !memory.is_empty() {
                     let ran = self.set_memory(bus, memory.clone()).await;
@@ -788,7 +786,6 @@ impl<H: Host> Keeper<H> {
     async fn launch(&self, state: &mut State, bus: &[(String, String)], unit: &UnitState, reason: &str) -> Value {
         let unit_name = self.unit_name();
         let memory = memory_properties(&self.knobs, &self.host.meminfo().await);
-        state.memory_applied = true;
         let proc = if unit.load_state.as_deref() == Some("loaded") {
             // A dead unit whose sessions still run stays loaded, and its name cannot be reused, so
             // it is started again in place.

@@ -35,6 +35,14 @@ Before cch answers any verb, it runs the first three steps in order:
 
 To roll back, revert the code. Copy `services/cch/pending/` back into reflection's `pending/` and remove its `MIGRATED` marker, so reflection's sweep declares no live promise lost.
 
+## Daemon memory cap
+
+The keeper caps the daemon unit's memory, so a runaway agent job is killed inside the unit instead of hanging the node. The default leaves the node the larger of 2 GiB and 15% of its RAM. The `AWM_KEEP_MEMORY_*` knobs override it. The keeper sets the cap on the first tick that sees its unit run, live and with no restart. A cap set this way lasts until the next boot, and the keeper sets it again after that boot.
+
+**CAUTION** The daemon's sessions and every process they start share the one cap. A single job larger than the cap gets killed, even when the node has memory free outside it.
+
+**CAUTION** A daemon that runs in another unit, such as Claude Code's own `claude-daemon.service`, gets no cap. The keeper adopts it as it is. Run `systemctl --user show awm-claude-daemon.service -p MemoryMax` to check a node.
+
 ## Session events
 
 cch reports `started`, `stopped`, `renamed` and `remote_control` to reflection `harness_event` as they happen. It sends them only while reflection's `harness_event` describe lists the param `session_kind`. Python reflection lacks that param and would write the events into its ledger. At boot cch reads the current state and sends nothing.
