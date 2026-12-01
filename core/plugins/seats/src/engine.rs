@@ -453,8 +453,8 @@ impl Seats {
         let gone = |s: &Seat| live.is_some_and(|l| !l.contains_key(&s.session_id));
         match seat.state {
             State::Empty => {
-                if let Some(l) = self.returned(&seat, live).await {
-                    self.reclaim(seat, &l).await;
+                if self.returned(&seat, live).await {
+                    self.reclaim(seat, live).await;
                     return true;
                 }
                 let held = seat.held.starts_with("outside") || seat.held == "scope";
@@ -603,28 +603,27 @@ impl Seats {
         self.save(seat).await;
     }
 
-    /// The live roster, when the agent that vanished from this empty seat is back in it, say
-    /// after a host reboot revived it. A message brings no roster, so the seat looks itself.
-    async fn returned(&self, seat: &Seat, live: Option<&Agents>) -> Option<Agents> {
+    /// The agent that vanished from this empty seat is live again, say after a host reboot
+    /// revived it. A message brings no roster, so the seat looks itself.
+    async fn returned(&self, seat: &Seat, live: Option<&Agents>) -> bool {
         let p = &seat.previous;
         if !p.vanished || p.node != seat.decl.node {
-            return None;
+            return false;
         }
-        let live = match live {
-            Some(l) => l.clone(),
-            None => self.world.live().await?,
-        };
-        live.contains_key(&p.session_id).then_some(live)
+        match live {
+            Some(l) => l.contains_key(&p.session_id),
+            None => self.world.live().await.is_some_and(|l| l.contains_key(&p.session_id)),
+        }
     }
 
     /// Take back the agent that vanished from the seat and came back.
-    async fn reclaim(&self, mut seat: Seat, live: &Agents) {
+    async fn reclaim(&self, mut seat: Seat, live: Option<&Agents>) {
         let previous = std::mem::take(&mut seat.previous);
         tracing::info!("seat {}: its agent {} came back, so the seat takes it back", label(&seat), previous.session_id);
         seat.state = State::Occupied;
         seat.session_id = previous.session_id;
         seat.adopted = previous.adopted;
-        sync_rc(&mut seat, Some(live));
+        sync_rc(&mut seat, live);
         self.save(&seat).await;
         self.mounted(&seat, &seat.session_id).await;
     }
