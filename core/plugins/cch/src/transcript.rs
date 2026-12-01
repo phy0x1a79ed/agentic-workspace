@@ -255,6 +255,9 @@ pub struct Tail {
     // first read reaches back far enough to see an earlier compaction's start line and boundary.
     started: HashMap<String, i64>,
     compacted_at: i64,
+    // Claude Code applies `/rename` at once, even mid-turn, and records it only as a
+    // `custom-title` entry: no prompt line, and no timestamp.
+    title: Option<String>,
     open_tools: HashSet<String>,
     landed_at: HashMap<String, i64>,
     consumed_at: HashMap<String, i64>,
@@ -292,6 +295,7 @@ impl Tail {
             consumed: HashSet::new(),
             started: HashMap::new(),
             compacted_at: 0,
+            title: None,
             open_tools: HashSet::new(),
             landed_at: HashMap::new(),
             consumed_at: HashMap::new(),
@@ -464,6 +468,7 @@ impl Tail {
                     self.note_output(Some(line), entry, &stdout);
                 }
             }
+            "custom-title" => self.title = Some(str_of(entry.get("customTitle")).trim().to_string()),
             "queue-operation" => self.ingest_queue(entry),
             "attachment" => {
                 let Some(attachment) = object_of(entry, "attachment") else { return };
@@ -582,10 +587,16 @@ impl Tail {
     /// Only a plain `user` entry answers it; a queue event says a line changed hands, which for a
     /// slash command can be a whole turn earlier. Pass `since_ms` (the moment of injection): an
     /// earlier compaction left the identical `/compact` start line within reach of a first read.
+    /// A `/rename X` has run once the session's title is `X`, whenever that happened.
     pub fn started(&self, text: &str, since_ms: Option<i64>) -> Option<bool> {
-        self.known(|| match self.started.get(text.trim()) {
-            None => false,
-            Some(stamp) => since_ms.is_none_or(|since| *stamp > since),
+        let text = text.trim();
+        let renamed = text.strip_prefix("/rename ").is_some_and(|name| self.title.as_deref() == Some(name.trim()));
+        self.known(|| {
+            renamed
+                || match self.started.get(text) {
+                    None => false,
+                    Some(stamp) => since_ms.is_none_or(|since| *stamp > since),
+                }
         })
     }
 
@@ -884,6 +895,20 @@ mod tests {
         tail.poll().await;
         assert_eq!(tail.consumed("/compact"), Some(true));
         assert_eq!(tail.started("/compact", None), Some(false));
+    }
+
+    #[tokio::test]
+    async fn test_a_rename_has_run_once_the_title_matches() {
+        // Applied mid-turn with no prompt line: only the untimestamped title entry shows it.
+        let fx = sessions();
+        let mut tail = fx.tail();
+        tail.watch("/rename  new-name ");
+        append(&fx.path, &[json!({"type": "custom-title", "customTitle": "old-name", "sessionId": SESSION})]);
+        tail.poll().await;
+        assert_eq!(tail.started("/rename  new-name ", Some(1_000_000)), Some(false));
+        append(&fx.path, &[json!({"type": "custom-title", "customTitle": "new-name", "sessionId": SESSION})]);
+        tail.poll().await;
+        assert_eq!(tail.started("/rename  new-name ", Some(1_000_000)), Some(true));
     }
 
     #[tokio::test]
