@@ -73,7 +73,7 @@ pub const BACKOFF: [&str; 3] = ["RestartSec=10s", "RestartSteps=6", "RestartMaxD
 /// The fixed restart delay of a systemd older than [`BACKOFF_SINCE`].
 pub const NO_BACKOFF: [&str; 1] = ["RestartSec=1min"];
 
-const SHOW: [&str; 10] = [
+const SHOW: [&str; 8] = [
     "LoadState",
     "ActiveState",
     "SubState",
@@ -82,8 +82,6 @@ const SHOW: [&str; 10] = [
     "Result",
     "ExecMainCode",
     "ExecMainStatus",
-    "MemoryHigh",
-    "MemoryMax",
 ];
 
 const RUNNING_STATES: [&str; 3] = ["active", "activating", "reloading"];
@@ -100,11 +98,19 @@ pub fn orphan_env() -> Vec<(String, String)> {
     vec![("CLAUDE_PTY_ORPHAN_CHECK_MS".into(), check_ms.to_string())]
 }
 
-/// The unit's memory limits, from `AWM_KEEP_MEMORY_HIGH` and `AWM_KEEP_MEMORY_MAX`.
-pub fn memory_properties(knobs: &KeepKnobs) -> Vec<String> {
-    [("MemoryHigh", &knobs.memory_high), ("MemoryMax", &knobs.memory_max)]
+const GIB: u64 = 1 << 30;
+
+/// The unit's memory limits: each `AWM_KEEP_MEMORY_*` knob, else a size derived from `meminfo`.
+/// The default leaves the node the larger of 2 GiB and 15% of its RAM, and allows at most 2 GiB of
+/// swap. An unreadable `MemTotal` sets no default at all.
+pub fn memory_properties(knobs: &KeepKnobs, meminfo: &str) -> Vec<String> {
+    let kb = |key| crate::memwatch::meminfo_field(meminfo, key).map(|n| n * 1024);
+    let max = kb("MemTotal").map(|total| total.saturating_sub((total * 15 / 100).max(2 * GIB))).filter(|m| *m > 0);
+    let high = max.filter(|_| knobs.memory_max.is_none()).map(|m| m / 10 * 9);
+    let swap = max.and(kb("SwapTotal")).map(|s| s.min(2 * GIB));
+    [("MemoryHigh", &knobs.memory_high, high), ("MemoryMax", &knobs.memory_max, max), ("MemorySwapMax", &knobs.memory_swap_max, swap)]
         .into_iter()
-        .filter_map(|(prop, value)| value.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(|v| format!("{prop}={v}")))
+        .filter_map(|(prop, knob, default)| Some(format!("{prop}={}", knob.clone().or(default.map(|v| v.to_string()))?)))
         .collect()
 }
 
@@ -196,8 +202,6 @@ pub struct UnitState {
     pub result: Option<String>,
     pub exec_main_code: Option<String>,
     pub exec_main_status: Option<i64>,
-    pub memory_high: Option<String>,
-    pub memory_max: Option<String>,
 }
 
 impl UnitState {
@@ -229,8 +233,6 @@ pub fn parse_show(text: &str) -> UnitState {
         result: text("Result"),
         exec_main_code: text("ExecMainCode"),
         exec_main_status: int("ExecMainStatus"),
-        memory_high: text("MemoryHigh"),
-        memory_max: text("MemoryMax"),
     }
 }
 
@@ -354,6 +356,8 @@ pub trait Host: Send + Sync + 'static {
     fn unit(&self, bus: &[(String, String)]) -> impl Future<Output = UnitState> + Send;
     /// The kept unit's `systemctl show -p Environment` output.
     fn unit_environment(&self, bus: &[(String, String)]) -> impl Future<Output = String> + Send;
+    /// This node's `/proc/meminfo`, or empty when it cannot be read.
+    fn meminfo(&self) -> impl Future<Output = String> + Send;
     /// The systemd major version, or None when it cannot be read.
     fn systemd_version(&self) -> impl Future<Output = Option<u32>> + Send;
     /// Run the `systemd-run` command line `argv` on `bus`.
@@ -477,6 +481,10 @@ impl Host for SystemHost {
         self.systemctl(bus, vec!["show".into(), "-p".into(), "Environment".into(), self.unit.clone()]).await.stdout
     }
 
+    async fn meminfo(&self) -> String {
+        tokio::fs::read_to_string("/proc/meminfo").await.unwrap_or_default()
+    }
+
     async fn systemd_version(&self) -> Option<u32> {
         let out = run(&["systemctl".into(), "--version".into()], &[], Duration::from_secs(10)).await.ok()?;
         systemd_version(&out.stdout)
@@ -592,6 +600,9 @@ struct State {
     /// The extra `PATH` directories read from the kept unit's environment, once.
     unit_path: Option<Vec<String>>,
     unit_env_read: bool,
+    /// Whether the memory limits went to the kept unit, tried once per keeper so a manager that
+    /// refuses them is not asked every tick.
+    memory_applied: bool,
 }
 
 /// The last reconcile's outcome and when it ran, for `status`.
@@ -713,6 +724,15 @@ impl<H: Host> Keeper<H> {
                 state.unit_env_read = true;
                 state.unit_path = self.unit_path(bus).await;
             }
+            if !state.memory_applied {
+                state.memory_applied = true;
+                let memory = memory_properties(&self.knobs, &self.host.meminfo().await);
+                if !memory.is_empty() {
+                    let ran = self.set_memory(bus, memory.clone()).await;
+                    return json!({"action": "capped", "pid": d.pid, "memory": memory,
+                                  "error": (ran.code != 0).then(|| ran.error(400))});
+                }
+            }
             if unit.restarted() && d.uptime(now).unwrap_or(0.0) >= SETTLE_S {
                 self.host.systemctl(bus, vec!["reset-failed".into(), unit_name]).await;
                 return json!({"action": "settled", "pid": d.pid, "restarts": unit.n_restarts});
@@ -767,14 +787,14 @@ impl<H: Host> Keeper<H> {
 
     async fn launch(&self, state: &mut State, bus: &[(String, String)], unit: &UnitState, reason: &str) -> Value {
         let unit_name = self.unit_name();
-        let memory = memory_properties(&self.knobs);
+        let memory = memory_properties(&self.knobs, &self.host.meminfo().await);
+        state.memory_applied = true;
         let proc = if unit.load_state.as_deref() == Some("loaded") {
             // A dead unit whose sessions still run stays loaded, and its name cannot be reused, so
             // it is started again in place.
             self.host.systemctl(bus, vec!["reset-failed".into(), unit_name.clone()]).await;
             if !memory.is_empty() {
-                let args = ["set-property".to_string(), "--runtime".to_string(), unit_name.clone()].into_iter().chain(memory);
-                self.host.systemctl(bus, args.collect()).await;
+                self.set_memory(bus, memory).await;
             }
             self.host.systemctl(bus, vec!["start".into(), "--no-block".into(), unit_name]).await
         } else {
@@ -788,6 +808,12 @@ impl<H: Host> Keeper<H> {
             return json!({"action": "failed", "reason": reason, "error": proc.error(400)});
         }
         json!({"action": "launched", "reason": reason})
+    }
+
+    /// Set the kept unit's memory limits live, with no restart. They last until the next boot.
+    async fn set_memory(&self, bus: &[(String, String)], memory: Vec<String>) -> Ran {
+        let args = ["set-property".to_string(), "--runtime".to_string(), self.unit_name()].into_iter().chain(memory);
+        self.host.systemctl(bus, args.collect()).await
     }
 
     async fn no_manager(&self, state: &mut State) -> Value {
@@ -973,6 +999,7 @@ pub mod testing {
         pub start_on_launch: Option<Daemon>,
         pub claude_present: bool,
         pub lock_free: bool,
+        pub meminfo: String,
     }
 
     impl Default for FakeState {
@@ -996,6 +1023,7 @@ pub mod testing {
                 start_on_launch: None,
                 claude_present: true,
                 lock_free: true,
+                meminfo: String::new(),
             }
         }
     }
@@ -1054,6 +1082,10 @@ pub mod testing {
 
         async fn unit_environment(&self, _bus: &[(String, String)]) -> String {
             self.s().unit_env.clone()
+        }
+
+        async fn meminfo(&self) -> String {
+            self.s().meminfo.clone()
         }
 
         async fn systemd_version(&self) -> Option<u32> {
@@ -1186,6 +1218,34 @@ mod tests {
         let k = keeper(FakeState { running: Some(kept()), unit_state: state, ..FakeState::default() });
         assert_eq!(k.reconcile(false).await["action"], "none");
         assert!(calls(&k).is_empty());
+    }
+
+    fn meminfo(total_gib: u64, swap_gib: u64) -> String {
+        format!("MemTotal:       {} kB\nMemAvailable:    1024 kB\nSwapTotal:      {} kB\n", total_gib << 20, swap_gib << 20)
+    }
+
+    #[test]
+    fn memory_limits_default_from_the_nodes_ram_and_yield_to_the_knobs() {
+        let max_set = KeepKnobs { memory_max: Some("12G".into()), ..knobs() };
+        for (knobs, meminfo, want) in [
+            (knobs(), meminfo(16, 4), vec!["MemoryHigh=13142599920", "MemoryMax=14602888807", "MemorySwapMax=2147483648"]),
+            (knobs(), meminfo(58, 0), vec!["MemoryHigh=47641924728", "MemoryMax=52935471924", "MemorySwapMax=0"]),
+            (knobs(), String::new(), vec![]),
+            (max_set.clone(), String::new(), vec!["MemoryMax=12G"]),
+            (max_set, meminfo(16, 4), vec!["MemoryMax=12G", "MemorySwapMax=2147483648"]),
+        ] {
+            assert_eq!(memory_properties(&knobs, &meminfo), want, "{meminfo:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_a_running_kept_daemon_gets_its_memory_limits_once_with_no_restart() {
+        let state = UnitState { n_restarts: Some(0), ..unit(None, "active") };
+        let k = keeper(FakeState { running: Some(kept()), unit_state: state, meminfo: meminfo(16, 4), ..FakeState::default() });
+        assert_eq!(k.reconcile(false).await["action"], "capped");
+        assert_eq!(k.reconcile(false).await["action"], "none");
+        let set = call(&["systemctl", "set-property", "--runtime", UNIT, "MemoryHigh=13142599920", "MemoryMax=14602888807", "MemorySwapMax=2147483648"]);
+        assert_eq!(calls(&k), vec![set]);
     }
 
     #[tokio::test]
