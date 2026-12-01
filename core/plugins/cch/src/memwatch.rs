@@ -94,16 +94,12 @@ impl MemWatch {
 
 /// `(MemTotal, MemAvailable)` in kB, 0 for a field that is missing.
 pub fn parse_meminfo(text: &str) -> (u64, u64) {
-    let mut fields = HashMap::new();
-    for line in text.lines() {
-        let (key, rest) = line.split_once(':').unwrap_or((line, ""));
-        if let Some(n) = rest.split_whitespace().next().filter(|n| n.bytes().all(|b| b.is_ascii_digit())) {
-            if let Ok(n) = n.parse::<u64>() {
-                fields.insert(key, n);
-            }
-        }
-    }
-    (fields.get("MemTotal").copied().unwrap_or(0), fields.get("MemAvailable").copied().unwrap_or(0))
+    (meminfo_field(text, "MemTotal").unwrap_or(0), meminfo_field(text, "MemAvailable").unwrap_or(0))
+}
+
+/// The value of `key` in `/proc/meminfo` text, in kB.
+pub fn meminfo_field(text: &str, key: &str) -> Option<u64> {
+    text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')?.split_whitespace().next()?.parse().ok())
 }
 
 /// This node's `(MemTotal, MemAvailable)` in kB, or `(0, 0)` when `/proc/meminfo` cannot be read.
