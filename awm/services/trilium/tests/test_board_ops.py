@@ -182,11 +182,13 @@ def test_every_press_is_a_credentialed_fetch_to_the_contract_routes():
 
 
 def test_the_new_code_has_no_timers_and_no_polling():
-    """The one timer: the Control panel hides revealed private cards after a minute with no activity."""
+    """The two timers, both on the Control panel: revealed private cards hide after a minute with no
+    activity, and an armed Retire disarms after its window."""
     for path in [*ASSETS.iterdir(), *Path(service.__file__).parent.glob("*.py")]:
         text = path.read_text()
         if path.name == "board.js":
-            assert text.count("setTimeout(") == 1 and "setTimeout(hidePrivate, PRIVATE_IDLE_MS)" in text
+            assert text.count("setTimeout(") == 2 and "setTimeout(hidePrivate, PRIVATE_IDLE_MS)" in text
+            assert "setTimeout(draw, ARM_MS - age)" in text
             text = text.replace("setTimeout(", "")
         for banned in ("setInterval", "setTimeout", "requestAnimationFrame", "asyncio.sleep",
                        "time.sleep", "threading.Timer"):

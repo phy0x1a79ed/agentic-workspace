@@ -108,7 +108,7 @@ Handoff: branch `feat/board-private-sessions` in `projects/awm/board-private-ses
 
 ### T8. Ship to every node and check Trilium live
 
-Follow the `ship` skill, with alcor last. Then check:
+Follow the `release-train` skill, with alcor last. Then check:
 
 1. A private session shows on the Trilium board and the Ops page.
 2. `awm telemetry nodes` run from a session leaves it out.
