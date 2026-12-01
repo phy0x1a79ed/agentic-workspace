@@ -38,7 +38,6 @@
 "cli:globus" = "the Globus backup endpoint shares capella's home directory"
 "npm:chrome-devtools-mcp" = "capella-local tool; no awm service uses it"
 "claude-mcp:zotero" = "Tony's Zotero library is reachable from capella only"
-"secret-file:caviar-board-token.json" = "caviar's board token, kept for Tony to hand over"
 
 "config-dir:claude" = "capella desktop config"
 "config-dir:gcloud" = "capella's Google Cloud work"
@@ -210,8 +209,6 @@
 "ssh-file:shaula.pub" = "key for a shaula login; keys are never copied between nodes"
 "ssh-file:shaula-peer" = "key for a shaula login; keys are never copied between nodes"
 "ssh-file:shaula-peer.pub" = "key for a shaula login; keys are never copied between nodes"
-"ssh-file:admin-approvals" = "admin-gate state for shaula, which only altair reaches"
-"ssh-file:admin-unlock" = "admin-gate state for shaula, which only altair reaches"
 
 "system-unit:awmpeer-cred.service" = "the awmpeer account; Tony declined it on capella"
 "system-unit:awmpeer-egress.service" = "the awmpeer account; Tony declined it on capella"

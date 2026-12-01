@@ -1,4 +1,4 @@
-// Shared by the board, Ops and the bot button. The installer puts this text in front of each page
+// Shared by the Control panel and the bot button. The installer puts this text in front of each page
 // script, so every script is one self-contained unit with no module loading to go wrong.
 //
 // Every press is a fetch to alcor's API with the device credential (queue.md R64 item 5). The only
@@ -12,7 +12,11 @@ function el0(tag, id, text) { const e = document.createElement(tag); e.id = id; 
 
 const SWARM_BOARD_ID = "awmSwarmBoard";
 const SWARM_ROSTER_ID = "awmSwarmRoster";
+// The package: one label per live card, its name card_<hex of the card id>, its value the card as JSON.
+const SWARM_STATE_ID = "awmSwarmState";
 const TASKS_ID = "awmSwarmTasks";
+// The Control panel's grouping. Fleet status writes it to open one node's sessions.
+const VIEW_KEY = "awm-board-view";
 
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
@@ -26,6 +30,19 @@ function el(tag, attrs = {}, ...kids) {
 
 // Display text for a value that may be absent: never the word null.
 const show = (v) => (v === null || v === undefined ? "" : String(v));
+const empty = (text) => el("div", { class: "awm-empty" }, text);
+
+// How long ago an epoch-seconds stamp was, shortest unit first.
+function ago(ts, never = "") {
+  const v = Number(ts);
+  if (!v) return never;
+  const s = Math.max(0, Math.round(Date.now() / 1000 - v));
+  return s < 90 ? `${s}s` : s < 5400 ? `${Math.round(s / 60)}m` : s < 129600 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
+}
+
+// Per-browser settings: a JSON value, or the fallback when storage is absent or blocked.
+const remembered = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch (e) { return fallback; } };
+const remember = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* none */ } };
 
 async function swarmOrigin() {
   const board = await api.getNote(SWARM_BOARD_ID);
@@ -131,14 +148,14 @@ async function swarmCall(origin, path, body, method = "POST") {
 function toast(text, bad = false) {
   const t = el("div", { class: "awm-toast" + (bad ? " bad" : "") }, text);
   document.body.append(t);
-  t.addEventListener("animationend", () => t.remove());
+  // Script-driven, because Trilium's motion setting strips CSS animations.
+  t.animate([{ opacity: 1, offset: 0.85 }, { opacity: 0 }], { duration: 4000 }).finished.then(() => t.remove());
 }
 
 // -- the node dropdown (queue.md R63 item 1) ----------------------------------------------------------
 
 // A <select>-like popup of the nodes that run agents, fewest sessions in 7 days first.
-async function nodeChoices() {
-  const roster = await swarmRoster();
+function nodeChoices(roster) {
   const by = Object.fromEntries((roster.nodes || []).map((n) => [n.name, n]));
   return (roster.agent_nodes || []).map((name) => ({ name, sessions: (by[name] || {}).sessions_7d || 0 }));
 }
@@ -159,9 +176,15 @@ function entitiesChanged(box, relevant, handler) {
   ctx.registerHandler("entitiesReloaded", listener);
 }
 
-const CARD_LABELS = ["section", "status", "peer", "taskId", "pendingApprovals", "historyAt", "updatedAt",
-                     "queueChangedAt"];
-const cardsChanged = (lr) => lr.getBranchRows().length > 0
-  || lr.getAttributeRows().some((r) => CARD_LABELS.includes(r.name))
-  || lr.isNoteContentReloaded(SWARM_ROSTER_ID);
+const packageChanged = (lr) => lr.getAttributeRows().some((r) => r.noteId === SWARM_STATE_ID);
+const pushed = (lr) => lr.getAttributeRows().some((r) => r.noteId === SWARM_BOARD_ID && r.name === "queueChangedAt");
 const rosterChanged = (lr) => lr.isNoteContentReloaded(SWARM_ROSTER_ID) || lr.isNoteReloaded(SWARM_ROSTER_ID);
+
+// The package's live cards: card id -> its label value. parseCard reads one value, null if unreadable.
+const packageOf = (note) => new Map((note ? note.getOwnedLabels() : []).filter((a) => a.name.startsWith("card_"))
+  .map((a) => [unhex(a.name.slice(5)), a.value]));
+const parseCard = (id, v) => { try { return { ...JSON.parse(v), id }; } catch (e) { return null; } };
+
+// A card id as the writer spells it in note ids and label names.
+const hex = (id) => [...new TextEncoder().encode(id)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const unhex = (h) => new TextDecoder().decode(Uint8Array.from(h.match(/../g) || [], (b) => parseInt(b, 16)));

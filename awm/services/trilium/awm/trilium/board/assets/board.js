@@ -1,259 +1,481 @@
-// The Swarm board (queue.md R61-R66): four sections of card headers, a search, a draggable divider
-// and an info panel with the task's sessions and approvals. Cards are notes the writer keeps; every
-// press is a fetch to alcor's API. The page re-renders when Trilium reports changed entities.
+// The Control panel: one card per session, in one column under sticky section headers. Sections
+// are the statuses or the nodes, filters narrow either, and Ended pages in at the bottom. A card
+// opens a drawer with what the session asks, its approvals, seat settings, todos and Retire.
+// Private cards appear only after the live indicator reveals them, and hide again after a minute
+// with no activity on the page or when the page goes hidden. Every press is a fetch to alcor's API.
+// Live cards come from the package note, read once. Trilium's websocket then patches its labels and
+// the page redraws from them. Only an opened drawer reads a card's record.
 
+const firstPackage = api.getNote(SWARM_STATE_ID);
+const firstRoster = swarmRoster();
 const box = api.$container[0];
 const $ = (sel) => box.querySelector(sel);
-const SECTIONS = [["needs_you", "Needs you"], ["working", "Working"], ["stale", "Stale"], ["history", "History"]];
-const PAGE = 50;
 const origin = await swarmOrigin();
-const open = { needs_you: true, working: true, stale: true, history: false };
-let selected = null;       // task id
-let historyShown = [];
-let historyMore = false;
+const STATUSES = [["needs_you", "Needs you", "need"], ["working", "Working", "work"], ["idle", "Idle", "idle"]];
+const STATUS_RANK = Object.fromEntries(STATUSES.map(([k], i) => [k, i]));
+const PAGE = 30;
+const NEAR_PX = 200;
+const PRIVATE_IDLE_MS = 60000;
+const MODELS = ["haiku", "sonnet", "opus", "fable"];
+const EFFORTS = ["low", "medium", "high"];
+
+// What Tony picked survives a reload. Fleet status writes the same key to open a node's sessions.
+const saved = remembered(VIEW_KEY, {});
+const view = { group: saved.group === "node" ? "node" : "status", show: "live", nodes: new Set(saved.nodes || []) };
+const saveView = () => remember(VIEW_KEY, { group: view.group, nodes: [...view.nodes] });
+let showPrivate = false;
+let selected = null;        // card id
+let live = [];              // the package's cards, newest first: {id, title, section, node, session, ...}
+let raw = new Map();        // card id -> its package label value, to tell which cards changed
+let rec = null;             // the selected card's record: {id, data}
+let roster = {};
+let ended = [];             // ended cards, in the same shape, read from their notes
+let endedMore = false;
 let paging = false;
-let rendering = false;
-let again = false;
+let nearEnd = false;
 
 const label = (n, name) => n.getLabelValue(name) || "";
-const quoted = (q) => `"${q.replace(/["\\]/g, " ").trim()}"`;
-const rcLink = (url) => /^https:\/\/claude\.ai\//.test(url || "");
+const visible = (c) => showPrivate || !c.private;
+const claudeLink = (url) => (/^https:\/\/claude\.ai\//.test(url || "") ? url : null);
 
-// -- the sections ---------------------------------------------------------------------------------
+const when = (ts) => (Number(ts) ? new Date(Number(ts) * 1000).toLocaleString() : "");
 
-const parts = {};
-for (const [key, name] of SECTIONS) {
-  const count = el("span", { class: "n" });
-  const list = el("div", { class: "awm-list" });
-  const d = el("details", { "data-section": key }, el("summary", {}, `${name} `, count));
-  if (open[key]) d.setAttribute("open", "");
-  d.addEventListener("toggle", () => { open[key] = d.open; });
-  d.append(list);
-  if (key === "history") d.append(el("div", { class: "awm-sentinel" }));
-  parts[key] = { d, count, list };
-}
-$(".awm-sections").replaceChildren(...SECTIONS.map(([key]) => parts[key].d));
-
-function header(n) {
-  const status = label(n, "status"), node = label(n, "peer"), waiting = Number(label(n, "pendingApprovals")) || 0;
-  return el("div", { class: "awm-card", role: "option", "data-task": label(n, "taskId"),
-                     "aria-selected": selected === label(n, "taskId") ? "true" : "false",
-                     onclick: () => select(n) },
-    el("span", { class: "t" }, n.title),
-    waiting ? el("span", { class: "awm-chip pending" }, `${waiting} to approve`) : null,
-    status ? el("span", { class: "awm-chip status" }, status) : null,
-    node ? el("span", { class: "awm-chip node" }, node) : null);
-}
-
-function fill(key, notes, more) {
-  parts[key].count.textContent = `(${notes.length}${more ? "+" : ""})`;
-  parts[key].list.replaceChildren(...(notes.length ? notes.map(header)
-    : [el("div", { class: "awm-empty" }, "No cards.")]));
-}
-
-async function cards(section) {
-  return api.searchForNotes(`#swarmCard #section=${section} orderBy #updatedAt desc`);
-}
-
-async function historyPage(before) {
-  const cursor = before ? ` #historyAt < ${Number(before)}` : "";
-  return api.searchForNotes(`#swarmCard #section=history${cursor} orderBy #historyAt desc limit ${PAGE}`);
-}
-
-async function render() {
-  if (rendering) { again = true; return; }
-  rendering = true;
+async function recordOf(cardId) {
   try {
-    do {
-      again = false;
-      const q = $(".awm-search").value.trim();
-      if (q) {
-        const v = quoted(q);
-        const hits = await api.searchForNotes(`#swarmCard and (note.title *=* ${v} or #taskId = ${v} `
-          + `or #peer = ${v} or #status = ${v}) orderBy #updatedAt desc`);
-        for (const [key] of SECTIONS) fill(key, hits.filter((n) => label(n, "section") === key), false);
-      } else {
-        for (const [key] of SECTIONS) {
-          if (key !== "history") { fill(key, await cards(key), false); continue; }
-          // History keeps the pages Tony scrolled through; a change reloads only the first page.
-          const first = await historyPage(null);
-          const have = new Set(first.map((n) => n.noteId));
-          const older = historyShown.filter((n) => !have.has(n.noteId) && label(n, "historyAt")
-            && Number(label(n, "historyAt")) <= Number(label(first[first.length - 1] || n, "historyAt")));
-          historyShown = first.concat(older);
-          if (!paging) historyMore = first.length === PAGE || older.length > 0;
-          fill("history", historyShown, historyMore);
-        }
-      }
-      await status();
-      if (selected) {
-        const n = (await api.searchForNotes(`#swarmCard #taskId = ${quoted(selected)}`))[0];
-        if (n) await panel(n);
-      }
-    } while (again);
-  } finally { rendering = false; }
+    const note = await api.getNote("swr" + hex(cardId));
+    return JSON.parse((note && (await note.getBlob()).content) || "{}");
+  } catch (e) { return {}; }
+}
+
+function readPackage(note) {
+  const next = packageOf(note);
+  const changed = (id) => raw.get(id) !== next.get(id);
+  const gone = [...raw.keys()].some((id) => !next.has(id));
+  if (rec && changed(rec.id)) rec = null;
+  raw = next;
+  live = [...next].map(([id, v]) => parseCard(id, v)).filter((c) => c && STATUS_RANK[c.section] !== undefined).sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  return gone;
+}
+
+// An ended card from its note, in the package's shape.
+const endedCard = (n) => ({ id: label(n, "cardId"), title: n.title, section: "ended", node: label(n, "node"),
+                            session: label(n, "sessionId"), private: n.hasLabel("private"), ended: Number(label(n, "endedAt")) || 0 });
+
+const seatOf = (sid) => (roster.seats || []).find((s) => s.session_id && s.session_id === sid);
+const where = (r) => [r.project, r.scope].filter(Boolean).join("/");
+const todos = (r) => (r.todos || []).filter((t) => t && (t.subject || t.content));
+
+// -- the sections ------------------------------------------------------------------------------------------
+
+function card(c) {
+  const { id, section, node } = c;
+  const kind = (STATUSES.find(([k]) => k === section) || [])[2] || "idle";
+  const seat = seatOf(c.session);
+  return el("button", { type: "button", class: `awm-card ${kind}${c.private ? " awm-priv" : ""}`, "data-card": id,
+                        "aria-selected": selected === id ? "true" : "false", onclick: () => select(selected === id ? null : id) },
+    el("div", { class: "t" }, c.private ? el("span", { class: "awm-lock", title: "Private" }, "◌") : null, el("span", {}, show(c.title))),
+    el("div", { class: "right" },
+      c.approvals ? el("span", { class: "awm-tag appr" }, `${c.approvals} to approve`) : null,
+      seat ? el("span", { class: "awm-tag seat" }, "seat") : null,
+      view.group === "status" ? el("span", { class: "awm-tag node" }, show(node))
+        : el("span", { class: "awm-tag" }, (STATUSES.find(([k]) => k === section) || [, section])[1])),
+    c.line ? el("div", { class: "line" }, show(c.line)) : null,
+    el("div", { class: "sub" }, el("span", { class: "awm-mono" }, show(c.where)),
+      seat ? el("span", {}, [seat.model, seat.effort].filter(Boolean).join(" · ")) : null,
+      el("span", { class: "awm-mono age" }, ago(c.created))));
+}
+
+function section(key, title, cls, cards, aside = null) {
+  return el("section", { "data-section": key },
+    el("div", { class: `awm-hd ${cls}` }, el("h2", {}, title), el("span", { class: "n" }, String(cards.length)), aside),
+    el("div", { class: "awm-list" }, ...(cards.length ? cards.map(card) : [empty("Nothing here.")])));
+}
+
+const nodeNames = () => [...new Set((roster.nodes || []).map((n) => n.name).concat(live.map((c) => c.node)).filter(Boolean))].sort();
+
+function filterChip(attrs, text, n, pressed, onclick) {
+  return el("button", { type: "button", class: "awm-fchip", "aria-pressed": pressed ? "true" : "false", onclick, ...attrs },
+    text, " ", el("span", { class: "n" }, String(n)));
+}
+
+function draw() {
+  const shown = live.filter(visible);
+  const inNodes = (c) => !view.nodes.size || view.nodes.has(c.node);
+  const inShow = (c) => view.show === "live" || c.section === view.show;
+  const cards = shown.filter((c) => inNodes(c) && inShow(c));
+  const count = (k) => shown.filter((c) => c.section === k).length;
+  const redraw = (change) => () => { change(); saveView(); draw(); drawEnded(); };
+  $(".awm-groups").replaceChildren(
+    el("span", { class: "awm-lbl" }, "Sections"),
+    el("div", { class: "awm-seg" }, ...[["status", "Status"], ["node", "Node"]].map(([g, t]) =>
+      el("button", { type: "button", "data-group": g, "aria-pressed": view.group === g ? "true" : "false",
+                     onclick: redraw(() => { view.group = g; }) }, t))),
+    el("span", { class: "awm-lbl" }, "Show"),
+    filterChip({ "data-show": "live" }, "Live", shown.length, view.show === "live", redraw(() => { view.show = "live"; })),
+    ...STATUSES.map(([k, t]) => filterChip({ "data-show": k }, t, count(k), view.show === k, redraw(() => { view.show = k; }))));
+  $(".awm-nodefilter").replaceChildren(el("span", { class: "awm-lbl" }, "Nodes"),
+    ...nodeNames().map((n) => filterChip({ "data-node": n }, n, shown.filter((c) => c.node === n).length,
+      view.nodes.has(n), redraw(() => { if (!view.nodes.delete(n)) view.nodes.add(n); }))));
+  let secs;
+  if (view.group === "status") {
+    secs = STATUSES.filter(([k]) => view.show === "live" || view.show === k)
+      .map(([k, t, cls]) => section(k, t, cls, cards.filter((c) => c.section === k)));
+  } else {
+    secs = nodeNames().filter((n) => !view.nodes.size || view.nodes.has(n)).map((n) => {
+      const mine = cards.filter((c) => c.node === n).sort((a, b) => STATUS_RANK[a.section] - STATUS_RANK[b.section]);
+      const need = mine.filter((c) => c.section === "needs_you").length;
+      return section(n, n, "node", mine, need ? el("span", { class: "aside need" }, `${need} need you`) : null);
+    });
+  }
+  $(".awm-sections").replaceChildren(...secs);
+}
+
+// -- Ended ---------------------------------------------------------------------------------------------------------
+
+const endedPart = $(".awm-ended");
+
+function endedRow(c) {
+  return el("button", { type: "button", class: `awm-erow${c.private ? " awm-priv" : ""}`, "data-card": c.id, onclick: () => select(c.id) },
+    el("span", {}, c.private ? el("span", { class: "awm-lock" }, "◌ ") : null, c.title),
+    el("span", { class: "nd" }, el("span", { class: "awm-tag node" }, c.node)),
+    el("span", { class: "awm-mono" }, when(c.ended).split(",")[0]));
+}
+
+function drawEnded() {
+  const rows = ended.filter((c) => visible(c) && (!view.nodes.size || view.nodes.has(c.node)));
+  endedPart.querySelector(".awm-list").replaceChildren(...(rows.length ? rows.map(endedRow) : [empty("No ended sessions loaded.")]));
+}
+
+const endedPage = async (before) => (await api.searchForNotes(
+  `#swarmCard #section=ended${before ? ` #endedAt < ${Number(before)}` : ""} orderBy #endedAt desc limit ${PAGE}`)).map(endedCard);
+
+async function loadEnded() {
+  const first = await endedPage(null);
+  const have = new Set(first.map((c) => c.id));
+  const tail = (first[first.length - 1] || {}).ended || 0;
+  // A change reloads only the first page. The older pages Tony scrolled through stay.
+  const older = ended.filter((c) => !have.has(c.id) && c.ended <= tail);
+  ended = first.concat(older);
+  if (!paging) endedMore = first.length === PAGE || older.length > 0;
+  drawEnded();
 }
 
 async function pageBack() {
-  const last = historyShown[historyShown.length - 1];
-  if (paging || !historyMore || !last || $(".awm-search").value.trim()) return;
+  if (paging) return;
   paging = true;
   try {
-    const page = await historyPage(label(last, "historyAt"));
-    historyMore = page.length === PAGE;
-    historyShown = historyShown.concat(page);
-    fill("history", historyShown, historyMore);
+    while (endedPart.open && endedMore && ended.length && nearEnd) {
+      const page = await endedPage(ended[ended.length - 1].ended);
+      endedMore = page.length === PAGE;
+      ended = ended.concat(page);
+      drawEnded();
+    }
   } finally { paging = false; }
 }
 
-// History loads older cards as the sentinel scrolls into view (R61 item 5).
-new IntersectionObserver((seen) => { if (seen.some((e) => e.isIntersecting)) pageBack(); },
-                         { root: $(".awm-sections"), rootMargin: "200px" })
-  .observe(parts.history.d.querySelector(".awm-sentinel"));
+endedPart.addEventListener("toggle", () => { if (endedPart.open) loadEnded().then(pageBack); });
+new IntersectionObserver((seen) => { nearEnd = seen[seen.length - 1].isIntersecting; if (nearEnd) pageBack(); },
+                         { root: $(".awm-scroll"), rootMargin: `${NEAR_PX}px` })
+  .observe(endedPart.querySelector(".awm-sentinel"));
+
+// -- render ------------------------------------------------------------------------------------------------------------
+
+// A package change redraws from the labels in hand. A card that left it may have ended.
+async function repackage() {
+  const gone = readPackage(await api.getNote(SWARM_STATE_ID));
+  draw();
+  if (gone && endedPart.open) await loadEnded();
+  await drawer();
+}
 
 async function status() {
   const root = await api.getNote(SWARM_BOARD_ID);
-  const live = $(".awm-live");
   const at = Number(root && root.getLabelValue("queueChangedAt")) || 0;
-  if (at) { live.textContent = `alcor pushed ${new Date(at * 1000).toLocaleTimeString()}`; delete live.dataset.down; }
-  else { live.textContent = "alcor has not pushed yet"; live.dataset.down = ""; }
+  const b = $(".awm-live");
+  b.querySelector(".txt").textContent = at ? `alcor · ${new Date(at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "alcor has not pushed";
+  b.title = at ? `alcor pushed at ${new Date(at * 1000).toLocaleString()}` : "alcor has not pushed yet";
+  if (at) delete b.dataset.down; else b.dataset.down = "";
 }
 
-// -- the info panel -------------------------------------------------------------------------------------
+// -- private sessions ---------------------------------------------------------------------------------------------------
 
-async function recordOf(n) {
-  const kids = await n.getChildNotes();
-  const rec = kids.find((k) => k.title === "record");
-  try { if (rec) return JSON.parse((await rec.getBlob()).content || "{}"); } catch (e) { /* shown empty */ }
-  return {};
+let idleTimer = null;
+const hidePrivate = () => setPrivate(false);
+function armHide() {
+  clearTimeout(idleTimer);
+  if (showPrivate) idleTimer = setTimeout(hidePrivate, PRIVATE_IDLE_MS);
 }
 
-function when(ts) {
-  const v = Number(ts);
-  return v ? new Date(v * 1000).toLocaleString() : "";
+function setPrivate(on) {
+  if (showPrivate === on) return;
+  showPrivate = on;
+  if (on) $(".awm-live").dataset.reveal = ""; else delete $(".awm-live").dataset.reveal;
+  armHide();
+  const sel = selected && live.concat(ended).find((c) => c.id === selected);
+  if (!on && sel && sel.private) selected = null;
+  draw();
+  drawEnded();
+  drawer();
 }
+$(".awm-live").addEventListener("click", () => setPrivate(!showPrivate));
+for (const ev of ["pointermove", "keydown", "pointerdown", "wheel", "touchstart"]) {
+  box.addEventListener(ev, () => { if (showPrivate) armHide(); }, { passive: true });
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden && box.isConnected) hidePrivate(); });
+
+// -- the drawer ------------------------------------------------------------------------------------------------------------
 
 async function act(path, ok, body) {
-  try {
-    await swarmCall(origin, path, body);
-    toast(ok);
-  } catch (e) { toast(e.message, true); }
+  try { await swarmCall(origin, path, body); toast(ok); } catch (e) { toast(e.message, true); }
 }
 
 function approvalRow(a) {
   const pending = a.state === "pending";
-  const cls = a.state === "approved" ? "ok" : (pending ? "pending" : (a.state === "rejected" ? "bad" : ""));
   return el("div", { class: "awm-appr", "data-request": show(a.request_id) },
-    el("div", { class: "awm-row" }, el("span", { class: `awm-chip ${cls}` }, show(a.state)),
-      el("small", {}, when(a.requested_at || a.created)), a.decided_at ? el("small", {}, `→ ${when(a.decided_at)}`) : null),
     el("div", { class: "sum" }, show(a.summary)),
     pending ? el("div", { class: "awm-row" },
       el("button", { class: "awm-btn primary", type: "button", onclick: async () => {
-        if (await approvalModal(origin, a.request_id)) toast("Approved"); } }, "Approve"),
-      el("button", { class: "awm-btn danger", type: "button", onclick: () =>
-        act(`/api/request/${encodeURIComponent(a.request_id)}/reject`, "Rejected") }, "Reject")) : null);
+        if (await approvalModal(origin, a.request_id)) toast("Approved"); } }, "Approve with passkey"),
+      el("button", { class: "awm-btn", type: "button", onclick: () =>
+        act(`/api/request/${encodeURIComponent(a.request_id)}/reject`, "Rejected") }, "Reject"))
+      : el("div", { class: "awm-row" }, el("span", { class: "awm-tag" }, show(a.state)), el("small", {}, when(a.decided_at || a.requested_at))));
 }
 
-async function panel(n) {
-  const rec = await recordOf(n);
-  const taskId = label(n, "taskId");
-  const section = label(n, "section");
-  const sessions = rec.sessions || [];
-  const approvals = rec.approvals || [];
+// Retire takes two presses within ARM_MS. The presses are kept by session, because a card update
+// redraws the drawer and replaces the button between them.
+const retires = new Map();
+const ARM_MS = 5000;
+
+function retireButton(node, sid) {
+  const b = el("button", { class: "awm-btn danger awm-retire", type: "button", "data-session": sid });
+  const draw = () => {
+    const r = retires.get(sid), age = r ? Date.now() - r.at : Infinity;
+    const sent = r && r.sent && age < GIVE_UP_MS, armed = r && !r.sent && age < ARM_MS;
+    if (r && !sent && !armed) retires.delete(sid);
+    if (armed) setTimeout(draw, ARM_MS - age);
+    b.disabled = !!sent;
+    b.toggleAttribute("data-armed", !!armed);
+    b.textContent = sent ? "Retiring…" : armed ? "Press again to retire" : "Retire session";
+  };
+  b.addEventListener("click", async () => {
+    const armed = b.hasAttribute("data-armed");
+    retires.set(sid, { at: Date.now(), sent: armed });
+    draw();
+    if (!armed) return;
+    try {
+      await swarmCall(origin, "/api/session/retire", { node, session_id: sid });
+      toast(`Retiring the session on ${node}`);
+    } catch (e) { retires.delete(sid); draw(); toast(e.message, true); }
+  });
+  draw();
+  return b;
+}
+
+// A flip or a Refresh waits for the seat's answer: a seat event newer than the row it was sent on.
+const flips = new Map();
+const refreshes = new Map();
+const picks = new Map();
+const GIVE_UP_MS = 120000;
+
+function answered(waits, s, answer) {
+  const w = waits.get(s.seat);
+  if (!w) return null;
+  if (Date.now() - w.at > GIVE_UP_MS) { waits.delete(s.seat); return null; }
+  if (!s[answer] || s.ts === w.ts) return null;
+  waits.delete(s.seat);
+  return w;
+}
+
+function settleSeats() {
+  for (const s of roster.seats || []) {
+    const f = answered(flips, s, "rc_live");
+    if (f) {
+      const failed = s.rc_live.startsWith("failed");
+      toast(failed ? `${s.label}: Remote Control ${f.want ? "on" : "off"} ${s.rc_live}` : `${s.label}: Remote Control ${s.remote_control ? "on" : "off"}`, failed);
+    }
+    if (answered(refreshes, s, "refresh_live")) {
+      toast(`${s.label}: ${s.model} at ${s.effort} effort ${s.refresh_live === "pending" ? "once its agent is between turns" : "from its next start"}`);
+    }
+  }
+}
+
+function seatSection(s) {
+  const pick = picks.get(s.seat) || { model: s.model, effort: s.effort };
+  const choose = (name, options) => {
+    const opts = options.includes(pick[name]) || !pick[name] ? options : options.concat(pick[name]);
+    const sel = el("select", { "aria-label": name }, ...opts.map((v) => el("option", { value: v, selected: v === pick[name] }, v)));
+    sel.addEventListener("change", () => picks.set(s.seat, { ...pick, [name]: sel.value }));
+    return sel;
+  };
+  const model = choose("model", MODELS), effort = choose("effort", EFFORTS);
+  const waiting = refreshes.has(s.seat) || s.refresh;
+  const refresh = el("button", { class: "awm-btn", type: "button", disabled: waiting }, waiting ? "Pending" : "Refresh");
+  refresh.addEventListener("click", async () => {
+    refresh.disabled = true;
+    refresh.textContent = "Pending";
+    refreshes.set(s.seat, { ts: s.ts, at: Date.now() });
+    try {
+      await swarmCall(origin, "/api/seat/refresh", { seat: s.seat, model: model.value, effort: effort.value });
+      picks.delete(s.seat);
+      toast(`${s.label}: refresh on ${model.value} at ${effort.value} effort requested`);
+    } catch (e) { refreshes.delete(s.seat); refresh.disabled = false; refresh.textContent = "Refresh"; toast(e.message, true); }
+  });
+  const sw = el("input", { type: "checkbox", title: "Remote Control" });
+  sw.checked = !!s.remote_control;
+  sw.disabled = flips.has(s.seat);
+  sw.addEventListener("change", async () => {
+    const want = sw.checked;
+    sw.checked = !want;
+    sw.disabled = true;
+    flips.set(s.seat, { want, ts: s.ts, at: Date.now() });
+    try {
+      // The seat id holds a slash, so it travels in the body.
+      await swarmCall(origin, "/api/seat/remote_control", { seat: s.seat, on: want });
+      toast(`${s.label}: Remote Control ${want ? "on" : "off"} requested`);
+    } catch (e) { flips.delete(s.seat); sw.disabled = false; toast(e.message, true); }
+  });
+  return el("div", { class: "awm-sec", "data-seat": s.seat }, el("h5", {}, `Seat · ${s.label}`),
+    el("div", { class: "awm-row" }, model, effort, refresh),
+    el("div", { class: "awm-row" }, el("label", {}, sw, flips.has(s.seat) ? " Remote Control (requested)" : " Remote Control")));
+}
+
+async function drawer() {
+  const d = $(".awm-drawer");
+  const c = selected && (live.find((x) => x.id === selected) || ended.find((x) => x.id === selected));
+  for (const b of box.querySelectorAll(".awm-card")) b.setAttribute("aria-selected", b.dataset.card === selected ? "true" : "false");
+  if (!c || !visible(c)) { d.hidden = true; d.replaceChildren(); delete $(".awm-board").dataset.drawer; return; }
+  if (!rec || rec.id !== c.id) {
+    const data = await recordOf(c.id);
+    if (selected !== c.id) return;
+    rec = { id: c.id, data };
+  }
+  const r = rec.data;
+  const { section, node, session: sid } = c;
+  const seat = seatOf(sid);
+  const approvals = r.approvals || [];
   const pending = approvals.filter((a) => a.state === "pending");
-  const past = approvals.filter((a) => a.state !== "pending");
-  const info = [
-    el("div", { class: "awm-row" },
-      el("span", { class: "awm-id", title: "Copy the task id", onclick: async () => {
-        try { await navigator.clipboard.writeText(taskId); toast(`Copied ${taskId}`); }
-        catch (e) { toast("The browser refused the copy.", true); } } }, taskId),
-      el("span", { class: "awm-chip" }, section.replace("_", " ")),
-      el("button", { class: "awm-btn", type: "button", onclick: () => api.activateNote(n.noteId) }, "Open note"),
-      rec.source_note ? el("button", { class: "awm-btn", type: "button",
-                                       onclick: () => api.activateNote(rec.source_note) }, "Source note") : null,
-      section !== "history" ? el("button", { class: "awm-btn", type: "button", onclick: () =>
-        act(`/api/card/${encodeURIComponent(taskId)}/close`, "Closed") }, "Close") : null,
-      section !== "history" ? el("button", { class: "awm-btn danger", type: "button", onclick: () =>
-        act(`/api/card/${encodeURIComponent(taskId)}/reject`, "Rejected") }, "Reject") : null),
-    rec.reason ? el("p", {}, show(rec.reason)) : null,
-    el("h4", {}, "Sessions"),
-    sessions.length ? el("table", {},
-      el("tr", {}, ...["session", "role", "node", "state", ""].map((h) => el("th", {}, h))),
-      ...sessions.map((s) => el("tr", {},
-        el("td", {}, show(s.name || s.session_id)), el("td", {}, show(s.role)), el("td", {}, show(s.node)),
-        el("td", {}, s.active ? "active" : "ended"),
-        el("td", {}, rcLink(s.rc_url) ? el("a", { href: s.rc_url, target: "_blank", rel: "noopener" }, "Remote Control") : ""))))
-      : el("p", { class: "awm-empty" }, "No sessions yet."),
-    el("h4", {}, `Approvals${pending.length ? ` (${pending.length} pending)` : ""}`),
-    ...(approvals.length ? pending.map(approvalRow).concat(past.map(approvalRow))
-      : [el("p", { class: "awm-empty" }, "No approvals.")]),
-  ];
-  const todos = (rec.todos || []).filter((t) => t && (t.subject || t.content));
-  if (todos.length) {
-    info.push(el("h4", {}, "Todos"), el("ul", {}, ...todos.map((t) =>
-      el("li", {}, `${t.status === "completed" ? "☑" : "☐"} ${show(t.subject || t.content)}`))));
-  }
-  $(".awm-info").replaceChildren(...info);
+  const link = claudeLink(r.rc_url);
+  const list = todos(r);
+  const current = list.findIndex((t) => t.status === "in_progress");
+  settleSeats();
+  d.replaceChildren(
+    el("div", { class: "awm-dr-hd" },
+      el("div", { class: "top" }, el("h2", {}, c.private ? el("span", { class: "awm-lock" }, "◌ ") : null, show(c.title)),
+        el("button", { class: "awm-icon", type: "button", "aria-label": "Close", onclick: () => select(null) }, "✕")),
+      el("div", { class: "tags" }, el("span", { class: `awm-tag${section === "needs_you" ? " appr" : ""}` }, section.replace("_", " ")),
+        el("span", { class: "awm-tag node" }, show(node)), seat ? el("span", { class: "awm-tag seat" }, "seat") : null),
+      el("div", { class: "acts" },
+        link ? el("a", { class: "awm-btn", href: link, target: "_blank", rel: "noopener" }, "Open in claude.ai ↗") : null,
+        el("button", { class: "awm-btn", type: "button", onclick: () => api.activateNote("swc" + hex(c.id)) }, "Open note"),
+        r.source_note ? el("button", { class: "awm-btn", type: "button", onclick: () => api.activateNote(r.source_note) }, "Source note") : null)),
+    el("div", { class: "awm-dr-body" },
+      r.reason ? el("div", { class: "awm-sec" }, el("h5", {}, section === "needs_you" ? "Asking" : "Last ask"), el("div", { class: "awm-ask" }, show(r.reason))) : null,
+      approvals.length ? el("div", { class: "awm-sec" }, el("h5", {}, `Approvals${pending.length ? ` · ${pending.length} pending` : ""}`),
+        el("div", { class: "awm-list" }, ...approvals.map(approvalRow))) : null,
+      seat ? seatSection(seat) : null,
+      el("div", { class: "awm-sec" }, el("h5", {}, "Session"), el("dl", { class: "awm-kv" },
+        el("dt", {}, "Scope"), el("dd", { class: "awm-mono" }, where(r) || "–"),
+        el("dt", {}, "Started"), el("dd", {}, when(r.created)),
+        r.ended_at ? [el("dt", {}, "Ended"), el("dd", {}, when(r.ended_at))] : null,
+        r.status ? [el("dt", {}, "Status"), el("dd", {}, show(r.status))] : null,
+        el("dt", {}, "Session"), el("dd", {}, el("span", { class: "awm-id", title: "Copy the session id", onclick: async () => {
+          try { await navigator.clipboard.writeText(sid); toast(`Copied ${sid}`); } catch (e) { toast("The browser refused the copy.", true); } } }, sid))),
+        r.plan ? el("details", {}, el("summary", {}, "Plan"), el("pre", { class: "awm-plan" }, show(r.plan))) : null),
+      list.length ? el("div", { class: "awm-sec" }, el("h5", {}, "Todos"), ...list.map((t, i) => {
+        const done = t.status === "completed";
+        return el("div", { class: `awm-todo${done ? " done" : ""}${i === current ? " cur" : ""}` },
+          el("i", {}, done ? "✓" : i === current ? "▸" : "○"), show(t.subject || t.content));
+      })) : null,
+      section !== "ended" && node && sid ? el("div", { class: "awm-sec" }, retireButton(node, sid)) : null));
+  d.hidden = false;
+  $(".awm-board").dataset.drawer = "";
 }
 
-async function select(n) {
-  selected = label(n, "taskId");
-  for (const c of box.querySelectorAll(".awm-card")) {
-    c.setAttribute("aria-selected", c.dataset.task === selected ? "true" : "false");
-  }
-  await panel(n);
+function select(id) {
+  selected = id;
+  drawer();
 }
 
-// -- the header: search, New agent, 2fa -------------------------------------------------------------------
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && selected && box.isConnected) select(null); });
 
-async function fillNodes() {
-  const pick = $(".awm-node");
-  const nodes = await nodeChoices();
-  const have = pick.value;
-  pick.replaceChildren(...nodes.map((n) => el("option", { value: n.name }, `${n.name} (${n.sessions} in 7d)`)));
-  if (have && nodes.some((n) => n.name === have)) pick.value = have;
-  $(".awm-newbtn").disabled = nodes.length === 0;
-  if (!nodes.length) pick.replaceChildren(el("option", { value: "" }, "no nodes in the roster"));
+// -- New agent and 2FA pop-ups ------------------------------------------------------------------------------------------
+
+let pop = null;
+function closePop() { if (pop) { pop.remove(); pop = null; } }
+document.addEventListener("mousedown", (ev) => { if (pop && !pop.contains(ev.target) && !ev.target.closest(".awm-new, .awm-twofa")) closePop(); }, true);
+
+function openPop(anchor, fill) {
+  closePop();
+  pop = el("div", { class: "awm-pop", role: "dialog" });
+  document.body.append(pop);
+  fill(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.top = `${r.bottom + 6}px`;
+  pop.style.left = `${Math.max(8, Math.min(r.right - pop.offsetWidth, window.innerWidth - pop.offsetWidth - 8))}px`;
 }
 
-$(".awm-newbtn").addEventListener("click", async () => {
-  const node = $(".awm-node").value;
-  if (!node) return;
-  try {
-    const out = await swarmCall(origin, "/api/agent", { node });
-    toast(`Agent starting on ${node}${out.task_id ? ` (${out.task_id})` : ""}`);
-  } catch (e) { toast(e.message, true); }
+const optRow = (values, pressed, onpick, extra = () => null) => el("div", { class: "awm-r" }, ...values.map((v) =>
+  el("button", { type: "button", class: "opt", "aria-pressed": pressed(v) ? "true" : "false", onclick: () => onpick(v) }, v, extra(v))));
+
+const spawn = remembered("awm-spawn", { model: "opus", effort: "high" });
+
+$(".awm-new").addEventListener("click", (ev) => openPop(ev.currentTarget, function fill(p) {
+  const nodes = nodeChoices(roster).map((n) => n.name);
+  if (!nodes.includes(spawn.node)) spawn.node = nodes[0];
+  const repick = (k) => (v) => { spawn[k] = v; remember("awm-spawn", spawn); fill(p); };
+  const liveOn = (n) => live.filter((c) => visible(c) && c.node === n).length;
+  p.replaceChildren(
+    el("span", { class: "awm-lbl" }, "Node"),
+    nodes.length ? optRow(nodes, (v) => v === spawn.node, repick("node"), (v) => el("small", {}, String(liveOn(v)))) : empty("No nodes in the roster."),
+    el("span", { class: "awm-lbl" }, "Model"), optRow(MODELS, (v) => v === spawn.model, repick("model")),
+    el("span", { class: "awm-lbl" }, "Effort"), optRow(EFFORTS, (v) => v === spawn.effort, repick("effort")),
+    el("button", { class: "awm-btn primary", type: "button", disabled: !spawn.node, onclick: async () => {
+      closePop();
+      try {
+        await swarmCall(origin, "/api/agent", { node: spawn.node, model: spawn.model, effort: spawn.effort });
+        toast(`Agent starting on ${spawn.node}`);
+      } catch (e) { toast(e.message, true); }
+    } }, spawn.node ? `Start on ${spawn.node}` : "Start"));
+}));
+
+$(".awm-twofa").addEventListener("click", (ev) => openPop(ev.currentTarget, (p) => p.replaceChildren(
+  el("span", { class: "awm-lbl" }, "Arm 2FA burst"),
+  optRow(["1", "2", "4"], () => false, async (n) => { closePop(); if (await twofaModal(origin, n)) toast(`Armed for ${n}`); }))));
+
+// Fleet status opens a node's sessions by writing the view and telling an open panel.
+window.addEventListener("awm-board-view", () => {
+  if (!box.isConnected) return;
+  const v = remembered(VIEW_KEY, {});
+  view.group = v.group === "node" ? "node" : "status";
+  view.nodes = new Set(v.nodes || []);
+  view.show = "live";
+  draw();
+  drawEnded();
 });
 
-for (const b of box.querySelectorAll(".awm-twofa button")) {
-  b.addEventListener("click", async () => { if (await twofaModal(origin, b.dataset.count)) toast("Armed"); });
-}
-
-$(".awm-search").addEventListener("input", render);
-
-// -- the divider ------------------------------------------------------------------------------------------------
-
-(function divider() {
-  const bar = $(".awm-divider"), main = $(".awm-main");
-  try { const w = localStorage.getItem("awm-board-left"); if (w) main.style.setProperty("--awm-left", w); } catch (e) { /* none */ }
-  bar.addEventListener("pointerdown", (ev) => {
-    bar.setPointerCapture(ev.pointerId);
-    bar.dataset.drag = "";
-  });
-  bar.addEventListener("pointermove", (ev) => {
-    if (!("drag" in bar.dataset)) return;
-    const rect = main.getBoundingClientRect();
-    const px = Math.max(220, Math.min(rect.width - 260, ev.clientX - rect.left));
-    main.style.setProperty("--awm-left", `${px}px`);
-  });
-  const stop = () => {
-    delete bar.dataset.drag;
-    try { localStorage.setItem("awm-board-left", main.style.getPropertyValue("--awm-left")); } catch (e) { /* none */ }
-  };
-  bar.addEventListener("pointerup", stop);
-  bar.addEventListener("pointercancel", stop);
+// Trilium's note pane scrolls a column of auto heights, so the page takes the pane's height itself
+// and its own column scrolls.
+(function fitPane() {
+  const board = $(".awm-board"), pane = box.closest(".scrolling-container");
+  if (!pane) return;
+  new ResizeObserver(() => {
+    const above = board.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop;
+    board.style.height = `${Math.max(320, pane.clientHeight - above)}px`;
+  }).observe(pane);
 })();
 
-entitiesChanged(box, cardsChanged, () => { render(); fillNodes(); });
-await fillNodes();
-await render();
+async function reroster() {
+  roster = await swarmRoster();
+  draw();
+  await drawer();
+}
+
+// The package note is loaded before the handlers go on, so Trilium applies every later label row to it.
+const [pkg, r0] = await Promise.all([firstPackage, firstRoster]);
+roster = r0;
+readPackage(pkg);
+draw();
+status();
+entitiesChanged(box, packageChanged, repackage);
+entitiesChanged(box, pushed, status);
+entitiesChanged(box, rosterChanged, reroster);

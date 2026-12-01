@@ -4,7 +4,7 @@
 
 This file is the contract between a plugin and the Rust gateway of the redux (`install.md` R112, R115 to R117, R132). It holds the manifest format, the wire protocol a service speaks, the call interface a plugin uses to reach another plugin, and the usage event. The plugin-redux scope owns it. Other lanes build against it.
 
-Status: draft v1.13. Build against it. The git log of this file holds what each version changed.
+Status: draft v1.14. Build against it. The git log of this file holds what each version changed.
 
 ## Plugin folder
 
@@ -33,12 +33,6 @@ Example, for a plugin that serves one MCP tool, one hidden tool and one page:
 > path = "."               # folder that holds run.sh, relative to the plugin
 > run = "run.sh"
 > install = "install.sh"   # optional. Relative to path. Builds the runtime (§ Runtime)
->
-> [[service.archive]]      # today's service.toml [[archive]], unchanged
-> name = "journals"
-> mode = "index"
-> export = "journal_export"
-> topic = "posts"
 >
 > [[tool]]
 > name = "journal"         # unique across the fleet, the tool's permanent id
@@ -237,6 +231,17 @@ A service in the install config's `[[external]]` list runs under its own system 
 4. Load the secrets its plugin's `needs.secrets` names with `LoadCredential=secrets.env:/etc/awm/secrets/<tool>.env`. Keep the source file root's alone (mode 0600, in a 0700 directory), holding only that plugin's names, as `secrets.env` lines. systemd gives the unit a copy only its user reads, and `awm.gatewayclient` puts the lines into the environment when the service imports it. The gateway's `secrets.env` does not carry them. `test/singletons/secrets.sh` proves one singleton cannot read another's secret.
 5. Point `AWM_DIR` at the unit's own state directory. A service keeps its files, and fetches its binaries, under `AWM_DIR`.
 
+The gateway runs an external plugin's `install` hooks itself, as the gateway's user, on the stamp rule of § Runtime. The old service keeps serving while they run. When the hooks ran, or a restart names the plugin, each of its external services hears `shutdown`, and its unit's `Restart=always` brings it back on the new install. A failed hook refuses the plugin and leaves the old service up.
+
+- **CAUTION** Write a hook that replaces files under a running service. The gateway cannot hold a systemd unit down while the hook runs.
+- **CAUTION** The `shutdown` reaches only a registered service. A service that has not registered yet keeps its old install until its next restart.
+
+### Who reaches the gateway
+
+The main listener admits a connection only from the gateway's own Unix account, read from the kernel's socket table. It also admits a request that carries a known service token, and the control and bridge sockets of an external service that registered with its token. It refuses every other account, and every client off the host's loopback. So an external service sends `X-Awm-Service-Token` on every HTTP call, and `awm.gatewayclient` does this when `AWM_HUB_TOKEN_FILE` is set. A register that carries one service's token is refused for any other name.
+
+Inside the gateway's account, a caller that sends no pid header passes as a host shell. The uid is the only boundary the kernel enforces there.
+
 ## Isolated sessions
 
 An isolated session runs in a container and has no host pid (`fleet.md` R109). cch writes its MCP config to call `<door>/mcp` with the header `X-Awm-Caller-Token`.
@@ -277,6 +282,9 @@ A call to another node goes to the local gateway with `peer` (`fleet.md` R86, R9
 4. A verb that acts on the calling session itself, such as `reflection compact` or `operations hook_plan`, is refused with a `peer`: the far node has no calling session.
 5. A file path in a peer call is a path on the far node. No call carries file bytes across nodes.
 6. A call or stream from another node never names a project, scope or path this node marks private (`<AWM_DIR>/private.json`, `awm.config.privacy`). It is answered as an unknown tool, and an emitted payload a mark covers never reaches a peer.
+   - A session is private when its cwd is under a mark, when its project or scope is marked, or when its transcript ever entered a marked path. cch decides this once per session, and the answer stays true. Every reader takes it from cch (the `private` flag on a list row or session event, or the `private` verb).
+   - A private session reaches the alcor roster flagged. Only operations and the vault push read it, to draw the Control panel in Trilium. Every other read and stream of the roster leaves it out, with no event and no count.
+   - A card write for a private session reaches the board, which shows the card only behind its reveal (`queue.md` R61 item 3).
 
 A call to a tool that the table holds but that is not up yet waits up to 10 s, then fails with 503 and names the tool (R117 item 7). A tool the table does not hold fails at once with `not installed` (§ Calls).
 
@@ -305,7 +313,7 @@ The gateway emits each change in the loaded plugin set on its own topic, `awm/pl
 The gateway emits two more topics of its own, `awm/services` and `awm/usage`.
 
 1. `awm/services`: `{service, plugin, event, pid, ts}` at each service register (`event` is `up`) and each disconnect of its control socket (`down`). `ts` is RFC 3339 UTC.
-2. `awm/usage`: each usage event, as the gateway appends it to `<AWM_DIR>/usage/`. The payload is the same JSON object as the file line (§ Usage event). A call that arrives through a singleton's door runs on the host as a service-lane call, so its event carries the called `tool`.
+2. `awm/usage`: every usage event, including the repeats the file collapses. The payload is the event object of § Usage event, without `n`. A call that arrives through a singleton's door runs on the host as a service-lane call, so its event carries the called `tool`.
 3. Boot emits nothing. A subscriber reads `GET /hub/table` when it connects, then applies the events.
 4. Both topics stay on this node. A stream request from a peer for either is answered as an unknown stream, and no peer receives their payloads (§ Peer calls, item 6).
 
@@ -323,7 +331,7 @@ The gateway measures each plugin by the surface it is used through (R132). One e
 >  "ok":true, "ms":12}
 > ```
 
-`surface` is one of `mcp`, `cli`, `http`, `plugin`, `page`, `code` and `background`. `tool` and `verb` are set for a call. `name` is the page name for `page` and the job name for `background`. `ok` and `ms` are optional.
+`surface` is one of `mcp`, `cli`, `http`, `plugin`, `page`, `code` and `background`. `tool` and `verb` are set for a call. `name` is the page name for `page` and the job name for `background`. `ok` and `ms` are optional. `n` appears only in the file, as below.
 
 Who records each surface:
 
@@ -337,4 +345,13 @@ Who records each surface:
 
 The Python helpers are `awm.usage.record_background(job, ok, ms)` and `awm.usage.record_code(plugin, name)`, in `awm/service_components/usage` (redux-plugins lane).
 
-The gateway fills `v`, `ts` and, for a control-WS frame, `plugin`. It appends each event to `<AWM_DIR>/usage/<YYYY-MM-DD>.jsonl` and keeps a 60-day tally per plugin and surface. `GET /usage` and `awm usage` read the tally.
+The gateway fills `v`, `ts` and, for a control-WS frame, `plugin`. It writes events to `<AWM_DIR>/usage/<YYYY-MM-DD>.jsonl` and keeps a 60-day tally per plugin and surface. `GET /usage` and `awm usage` read the tally.
+
+The file records what happens, not each repeat. A kind is the tuple (`plugin`, `surface`, `tool`, `verb`, `name`).
+
+1. The first event of a kind, every failure (`ok:false`) and the first success after a failure write a line at once.
+2. An identical successful repeat writes nothing. The gateway counts it in memory.
+3. The kind's next line carries the count as `n`: the events the line stands for, itself included. That line comes at the next failure, or with the first repeat an hour or more after the kind's last line, or at a graceful gateway stop.
+4. A reader of the file sums `n`, with a missing `n` counting as 1.
+
+**CAUTION** A killed gateway loses up to an hour of repeat counts per kind. It never loses a first event or a failure. Polling services make most of the calls, so a line per call wrote megabytes a day to a network disk.

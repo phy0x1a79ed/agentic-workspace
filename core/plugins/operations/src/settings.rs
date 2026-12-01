@@ -19,7 +19,6 @@ pub struct Settings {
     pub rate_max: i64,
     pub peers: Vec<String>,
     pub portals: HashMap<String, String>,
-    pub card_url: Option<String>,
     pub home: String,
     pub remind_s: f64,
 }
@@ -71,6 +70,9 @@ impl Settings {
             .map(|m| m.iter().map(|(k, v)| (k.clone(), strings(Some(v)))).collect())
             .unwrap_or_default();
         allowed.entry("agent".into()).or_insert_with(|| vec![home.clone()]);
+        for kind in ["retire", "service"] {
+            allowed.entry(kind.into()).or_insert_with(|| vec!["*".into()]);
+        }
         let board_origins = match env("AWM_APPROVER_BOARD_ORIGINS") {
             Some(s) => s.split(',').filter(|o| !o.is_empty()).map(str::to_string).collect(),
             None => strings(cfg.get("board_origins")),
@@ -87,7 +89,6 @@ impl Settings {
             peers: strings(cfg.get("peers")),
             portals: cfg.get("portals").and_then(Value::as_object)
                 .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|n| (k.clone(), n.to_string()))).collect()).unwrap_or_default(),
-            card_url: env("AWM_BOARD_CARD_URL").or_else(|| c("card_url")),
             home,
             remind_s: env("AWM_OPERATIONS_REMIND_S").and_then(|s| s.parse().ok()).unwrap_or(3600.0),
             approver_dir: dir,

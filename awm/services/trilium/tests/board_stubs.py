@@ -11,11 +11,11 @@ from awm.trilium.board.fence import Fence
 from .fake_vault import FakeVault
 
 
-def card(task_id: str = "t1", section: str = "working", **kw: Any) -> dict[str, Any]:
-    base = {"task_id": task_id, "title": f"Card {task_id}", "kind": "task", "section": section,
-            "status": None, "peer": "mizar", "tags": [], "meta": {}, "parent_task": None,
-            "created": 1000.0, "updated": 2000.0, "done_at": None, "sessions": [],
-            "approvals": [], "source_note": None}
+def card(card_id: str = "t1", section: str = "working", **kw: Any) -> dict[str, Any]:
+    base = {"card_id": card_id, "session_id": card_id, "node": "mizar", "title": f"Card {card_id}",
+            "name": f"Card {card_id}", "section": section, "status": None, "reason": None, "state": None,
+            "plan": None, "todos": None, "rc_url": None, "project": "awm", "scope": "dev", "private": False,
+            "source_note": None, "created": 1000.0, "updated": 2000.0, "ended_at": None, "approvals": []}
     base.update(kw)
     return base
 

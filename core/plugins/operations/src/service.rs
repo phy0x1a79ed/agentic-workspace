@@ -1,8 +1,7 @@
 //! The operations service: its verbs and their caller gates, and on alcor the store, the
-//! approver's vault API, the singleton door, the board feed's emit, the Stale feed from
-//! telemetry and the `agent` order executor.
+//! approver's vault API, the singleton door, the board feed's emit and the roster feed from
+//! telemetry.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +16,7 @@ use crate::home::{Home, LocalClient};
 use crate::keys::Keys;
 use crate::relay::{async_trait_free::BoxFut, Relay, StoreClient};
 use crate::settings::Settings;
-use crate::store::{LiveSession, Store};
+use crate::store::{LiveSession, Roster, Store};
 
 /// Python's truthiness for a JSON flag.
 pub fn truthy(v: &Value) -> bool {
@@ -42,16 +41,23 @@ pub const NO_SESSION: [&str; 2] = ["ops_post", "devices"];
 
 pub struct HubOutside {
     pub hub: Hub,
-    pub node: String,
-}
-
-fn operator_dm() -> (String, String) {
-    let var = |n: &str| std::env::var(n).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-    (var("AWM_OPERATOR_DM_ACCOUNT").unwrap_or_else(|| "discord-bot".into()), var("AWM_OPERATOR_DM_CHANNEL").unwrap_or_else(|| "1522674357762261112".into()))
 }
 
 fn failed(out: &Value) -> bool {
     out.get("ok") == Some(&json!(false))
+}
+
+impl HubOutside {
+    async fn send(&self, account: &str, channel: &str, text: &str) -> bool {
+        let opts = CallOpts { timeout: Duration::from_secs(30), ..CallOpts::default() };
+        match self.hub.call_with("social", "send", json!({"account": account, "channel": channel, "text": text}), &opts).await {
+            Ok(out) => !failed(&out),
+            Err(e) => {
+                tracing::warn!("operations: could not reach Tony: {e}");
+                false
+            }
+        }
+    }
 }
 
 impl Outside for HubOutside {
@@ -59,37 +65,18 @@ impl Outside for HubOutside {
         Box::pin(awm_plugin_sdk::sessions::session_of(&self.hub, pid))
     }
 
-    fn tell<'a>(&'a self, peer: Option<&'a str>, job: &'a str, text: &'a str) -> BoxFut<'a, bool> {
-        Box::pin(async move {
-            let peer = peer.filter(|p| *p != self.node).map(str::to_string);
-            let opts = CallOpts { peer, timeout: Duration::from_secs(30), ..CallOpts::default() };
-            match self.hub.call_with("reflection", "message", json!({"to": job, "text": text}), &opts).await {
-                Ok(out) => !failed(&out),
-                Err(e) => {
-                    tracing::warn!("operations: could not tell {job}: {e}");
-                    false
-                }
-            }
-        })
-    }
-
     fn dm<'a>(&'a self, text: &'a str) -> BoxFut<'a, bool> {
         Box::pin(async move {
-            let (account, channel) = operator_dm();
-            let opts = CallOpts { timeout: Duration::from_secs(30), ..CallOpts::default() };
-            match self.hub.call_with("social", "send", json!({"account": account, "channel": channel, "text": text}), &opts).await {
-                Ok(out) => !failed(&out),
-                Err(e) => {
-                    tracing::warn!("operations: could not DM Tony: {e}");
-                    false
-                }
-            }
+            let (account, channel) = awm_plugin_sdk::config::operator_dm();
+            self.send(&account, &channel, text).await
         })
     }
 }
 
 pub struct HubArbutus {
     pub hub: Hub,
+    pub node: String,
+    pub approver: Arc<Approver>,
 }
 
 impl ArbutusIo for HubArbutus {
@@ -111,12 +98,24 @@ impl ArbutusIo for HubArbutus {
         })
     }
 
-    fn run<'a>(&'a self, name: &'a str, bundles: &'a std::path::Path, approved_by: &'a str) -> BoxFut<'a, (i32, String)> {
-        Box::pin(arbutus::run_approve(name, bundles, approved_by))
+    fn request<'a>(&'a self, request_id: &'a str) -> BoxFut<'a, Result<Value, String>> {
+        Box::pin(async move { self.approver.approval_get(request_id).map_err(|e| e.message) })
     }
 
-    fn tell<'a>(&'a self, job: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>> {
-        Box::pin(async move { awm_plugin_sdk::sessions::tell(&self.hub, job, line).await.map(|_| ()).map_err(|e| e.to_string()) })
+    fn decide<'a>(&'a self, request_id: &'a str, admin: &'a str, approve: bool) -> BoxFut<'a, Result<Value, String>> {
+        Box::pin(async move { self.approver.decide_by_admin(request_id, admin, approve).await.map_err(|e| e.message) })
+    }
+
+    fn tell<'a>(&'a self, node: &'a str, session: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>> {
+        Box::pin(async move {
+            let peer = Some(node).filter(|n| !n.is_empty() && *n != self.node).map(str::to_string);
+            let opts = CallOpts { peer, timeout: Duration::from_secs(30), ..CallOpts::default() };
+            let out = self.hub.call_with("reflection", "message", json!({"to": {"id": session}, "text": line}), &opts).await.map_err(|e| e.to_string())?;
+            if failed(&out) {
+                return Err(format!("{node} did not take the line: {}", out.get("error").cloned().unwrap_or(out.clone())));
+            }
+            Ok(())
+        })
     }
 }
 
@@ -142,7 +141,7 @@ pub struct Ops {
 }
 
 fn stamp(call: &awm_plugin_sdk::Call) -> Stamp {
-    Stamp { pid: call.caller_pid(), session_id: call.caller_session_id().map(str::to_string), claim: call.caller_claim().cloned() }
+    Stamp { pid: call.caller_pid(), session_id: call.caller_session_id().map(str::to_string), claim: call.caller_claim().cloned(), peer: awm_plugin_sdk::config::caller_peer(call.as_.as_deref()).map(str::to_string), plugin: call.plugin.clone().filter(|_| call.as_.is_none()) }
 }
 
 fn refusal(msg: impl Into<String>) -> Value {
@@ -229,57 +228,58 @@ pub fn register(mut service: Service, ops: Arc<Ops>) -> Service {
 
 // -- the home node's loops -------------------------------------------------------------------
 
+fn text(v: &Value) -> Option<String> {
+    v.as_str().filter(|x| !x.is_empty()).map(str::to_string)
+}
+
 /// The roster's live sessions per node, from `telemetry nodes` (CONTRACT.md d5c3a3f2).
-pub fn roster_of(nodes: &Value) -> HashMap<String, Vec<LiveSession>> {
+pub fn roster_of(nodes: &Value) -> Roster {
     nodes["nodes"].as_array().cloned().unwrap_or_default().iter().filter_map(|n| {
         let node = n["node"].as_str()?.to_string();
-        let live = n["sessions"].as_array().cloned().unwrap_or_default().iter().map(|s| LiveSession {
-            session_id: s["session_id"].as_str().filter(|x| !x.is_empty()).map(str::to_string),
-            job: s["job"].as_str().filter(|x| !x.is_empty()).map(str::to_string),
-        }).collect();
+        let live = n["sessions"].as_array().cloned().unwrap_or_default().iter().filter_map(|s| Some(LiveSession {
+            session_id: crate::front::norm(s["session_id"].as_str().filter(|x| !x.is_empty())?),
+            name: text(&s["name"]), link: text(&s["link"]), project: text(&s["project"]), scope: text(&s["scope"]),
+            state: text(&s["state"]), needs: text(&s["needs"]), private: s["private"] == json!(true),
+        })).collect();
         Some((node, live))
     }).collect()
 }
 
-/// One `telemetry/sessions` event: a session that went live or went.
-pub fn on_session_event(store: &Store, e: &Value) -> anyhow::Result<Vec<String>> {
-    let node = e["node"].as_str().unwrap_or_default();
-    let (sid, job) = (e["session_id"].as_str(), e["job"].as_str());
-    Ok(match e["event"].as_str() {
-        Some("gone") => store.session_gone(sid, job, node)?,
-        Some("live") => store.session_live(sid, job, node)?,
-        _ => vec![],
-    })
+/// Fold the roster into the cards. Every session reaches operations this way, private ones
+/// included: telemetry streams no event for those.
+async fn fold_roster(hub: &Hub, store: Arc<Store>) {
+    match hub.call("telemetry", "nodes", json!({}), None).await {
+        Ok(nodes) => {
+            let roster = roster_of(&nodes);
+            if let Err(e) = blocking(move || store.reconcile(&roster)).await {
+                tracing::warn!("operations: roster fold: {e}");
+            }
+        }
+        Err(e) => tracing::warn!("operations: telemetry nodes: {e}"),
+    }
 }
 
-/// Follow telemetry's session feed, reconciling with its roster at each (re)connect.
-pub fn follow_sessions(hub: Hub, store: Arc<Store>) -> SupervisedSubscription {
+/// Fold the roster at every (re)connect and whenever its sessions change.
+pub fn follow_roster(hub: Hub, store: Arc<Store>) -> SupervisedSubscription {
     let opts = SubscriptionOpts { idle_timeout: Duration::from_secs(3600), ..SubscriptionOpts::default() };
-    let (h1, s1) = (hub.clone(), store.clone());
+    let (s1, h1) = (store.clone(), hub.clone());
     SupervisedSubscription::spawn(
-        "operations/telemetry.sessions",
+        "operations/telemetry.roster",
         opts,
         move || {
-            let (hub, store) = (h1.clone(), s1.clone());
+            let (hub, store) = (hub.clone(), s1.clone());
             async move {
-                let sub = hub.subscribe("telemetry", "sessions", None, None).await?;
-                match hub.call("telemetry", "nodes", json!({}), None).await {
-                    Ok(nodes) => {
-                        let roster = roster_of(&nodes);
-                        match blocking(move || store.reconcile(&roster)).await {
-                            Ok(out) => tracing::info!("operations: reconciled with telemetry: {out}"),
-                            Err(e) => tracing::warn!("operations: reconcile failed: {e}"),
-                        }
-                    }
-                    Err(e) => tracing::warn!("operations: telemetry nodes: {e}"),
-                }
+                let sub = hub.subscribe("telemetry", "roster", None, None).await?;
+                fold_roster(&hub, store).await;
                 Ok(sub)
             }
         },
         move |event: Value| {
-            let store = store.clone();
+            let (store, hub) = (store.clone(), h1.clone());
             async move {
-                blocking(move || on_session_event(&store, &event)).await?;
+                if event["changed"].as_array().is_some_and(|c| c.contains(&json!("sessions"))) {
+                    fold_roster(&hub, store).await;
+                }
                 Ok(())
             }
         },
@@ -300,12 +300,10 @@ pub async fn sweep_loop(ap: Arc<Approver>) {
 /// Wire the whole service from the environment and run it.
 pub async fn serve() -> anyhow::Result<()> {
     let service = Service::from_env()?;
-    let env = service.context().env().clone();
     let hub = service.context().hub().clone();
     let s = Settings::from_env()?;
     let node = crate::settings::node_name();
     let init = std::env::var("AWM_OPERATIONS_INIT").is_ok_and(|v| v == "1");
-    crate::snapshot::take(&env.awm_dir)?;
 
     let mut home = None;
     let mut approver_handle = None;
@@ -327,19 +325,13 @@ pub async fn serve() -> anyhow::Result<()> {
         Arc::new(crate::door::DoorClient { argv, timeout: crate::door::TIMEOUT })
     };
     let relay = Arc::new(Relay::open(&node, &s.relay_db, client)?);
-    let arb = arbutus::approval_channel().map(|_| Arc::new(Approvals::new(Arc::new(HubArbutus { hub: hub.clone() }))));
-    let outside: Arc<dyn Outside> = Arc::new(HubOutside { hub: hub.clone(), node: node.clone() });
+    let arb = home.as_ref().filter(|_| arbutus::approval_channel().is_some())
+        .map(|h| Arc::new(Approvals::new(Arc::new(HubArbutus { hub: hub.clone(), node: node.clone(), approver: h.approver.clone() }))));
+    let outside: Arc<dyn Outside> = Arc::new(HubOutside { hub: hub.clone() });
     let front = Arc::new(Front {
-        relay: relay.clone(), node: node.clone(), outside, arbutus: arb.clone(), card_url: s.card_url.clone(),
+        relay: relay.clone(), node: node.clone(), outside, arbutus: arb.clone(),
         approver_origin: s.origin.clone(), remind_s: s.remind_s, clock: Arc::new(crate::now),
     });
-    if let Some(a) = &arb {
-        let f = front.clone();
-        a.set_on_decided(Arc::new(move |task: String, line: String| {
-            let f = f.clone();
-            Box::pin(async move { f.arbutus_decided(&task, &line).await })
-        }));
-    }
     let ops = Arc::new(Ops { front: front.clone(), home: home.clone() });
     let service = register(service, ops);
 
@@ -372,7 +364,7 @@ pub async fn serve() -> anyhow::Result<()> {
             );
         }
         if let (Some(h), Some(ap)) = (home, approver_handle) {
-            follow_sessions(h2.clone(), h.store.clone());
+            follow_roster(h2.clone(), h.store.clone());
             let vault = Arc::new(crate::vault_push::HubVault { hub: h2.clone() });
             tokio::spawn(crate::vault_push::Pusher::attach(h.store.clone(), vault).run());
             tokio::spawn(sweep_loop(ap.clone()));

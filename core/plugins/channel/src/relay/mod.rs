@@ -5,7 +5,8 @@
 //! door stamps the node (fleet.md R98). Nothing here calls out: no push, no door, no edge (R79).
 //! A member's node holds a `feed` long-poll instead, which returns what arrived after each
 //! member's cursor and renews each member's lease. A member whose node stops renewing it
-//! lapses, and a room with no member left ends (channels.md R72 item 5).
+//! lapses, and a room with no member left ends (channels.md R72 item 5). A persistent room's
+//! members never lapse: its holder's node may be down for a while, and the room waits for it.
 //!
 //! Messages wait in the store, so a restart loses none that a member has not fetched. An
 //! encrypted room keeps only sealed text and the key exchange, so it has one member (R73).
@@ -30,8 +31,9 @@ const FEED_MAX_S: f64 = 60.0;
 pub const PRUNE: Duration = Duration::from_secs(30);
 /// How long a closed room's messages are kept for members still to fetch them.
 const KEEP_CLOSED_S: f64 = 7.0 * 24.0 * 3600.0;
-/// The keys of a message a member may send: plaintext, a sealed message, or a key exchange.
-const BODY_KEYS: [&str; 4] = ["text", "sealed", "n", "spake2"];
+/// The keys of a message a member may send: plaintext, a file the tether relay holds, a sealed
+/// message, or a key exchange.
+const BODY_KEYS: [&str; 5] = ["text", "file", "sealed", "n", "spake2"];
 const LASTS: [&str; 2] = ["task", "persistent"];
 
 /// rooms.sealed: no encryption, an offer is out, our side has sent sealed text.
@@ -113,7 +115,7 @@ impl Relay {
             }
         }
         if body.is_empty() {
-            return Err(refuse("a message carries `text`, `sealed` with `n`, or `spake2`"));
+            return Err(refuse("a message carries `text`, `file`, `sealed` with `n`, or `spake2`"));
         }
         if body.contains_key("spake2") {
             if self.store.members(name).len() > 1 {
@@ -123,7 +125,7 @@ impl Relay {
         }
         if body.contains_key("sealed") {
             self.store.seal(name, SEALED);
-        } else if body.contains_key("text") && row.sealed == SEALED {
+        } else if (body.contains_key("text") || body.contains_key("file")) && row.sealed == SEALED {
             return Err(refuse(format!("room {name} is encrypted, so plaintext is refused")));
         }
         self.store.renew(&m.node, Some(std::slice::from_ref(&m.session)));

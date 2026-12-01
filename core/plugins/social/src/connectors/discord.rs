@@ -181,6 +181,41 @@ impl DiscordConnector {
         permission(format!("discord {channel}: nobody has written to Opal here yet, and Opal never messages a person first"))
     }
 
+    /// A fresh session replays nothing, so fetch what each seat and mounted chat got since its
+    /// last message. A resume needs none of this: the gateway replays the gap itself. The first
+    /// sight of a chat only sets its cursor.
+    async fn catch_up(&self, tx: &mpsc::UnboundedSender<Inbound>) {
+        for channel in self.hooks.db.gap_chats(self.name()).await {
+            let Ok(id) = channel.parse::<u64>() else { continue };
+            let cursor = self.hooks.db.cursor(self.name(), &channel).await.and_then(|c| c.parse::<u64>().ok());
+            let page = match cursor {
+                Some(after) => self.http.channel_messages(Id::new(id)).after(Id::new(after)).limit(PAGE).await.map_err(http_err),
+                None => self.http.channel_messages(Id::new(id)).limit(1).await.map_err(http_err),
+            };
+            let mut page = match page {
+                Ok(r) => r.models().await.unwrap_or_default(),
+                Err(e) => {
+                    tracing::warn!(account = %self.name(), "discord resync of {channel} failed: {}", e.message);
+                    continue;
+                }
+            };
+            page.sort_by_key(|m| m.id.get());
+            if let Some(newest) = page.last() {
+                self.hooks.db.set_cursor(self.name(), &channel, &newest.id.get().to_string()).await;
+            }
+            if cursor.is_none() {
+                continue;
+            }
+            for m in &page {
+                let found = self.cache().message(self.name(), m);
+                if let Some(mut msg) = found {
+                    msg.resynced = true;
+                    let _ = tx.send(msg);
+                }
+            }
+        }
+    }
+
     async fn register(&self, app: u64) {
         let body = serde_json::to_vec(&approve_payload()).unwrap_or_default();
         let req = match Request::builder(&Route::SetGlobalCommands { application_id: app }).body(body).build() {
@@ -278,6 +313,7 @@ fn http_err(e: twilight_http::Error) -> VerbError {
             };
             VerbError::new(class, format!("{s} {} (error code: {code}): {text}", reason(s)))
         }
+        ErrorType::Validation => value(format!("discord: {e}")),
         _ => runtime(format!("discord: {e}")),
     }
 }
@@ -366,9 +402,14 @@ impl Connector for DiscordConnector {
                     self.mark_ready();
                     tracing::info!(account = %self.name(), "discord ready");
                     let me = self.clone();
-                    tokio::spawn(async move { me.register(app).await });
+                    let gap = tx.clone();
+                    tokio::spawn(async move {
+                        me.catch_up(&gap).await;
+                        me.register(app).await;
+                    });
                 }
                 Next::Message(m) => {
+                    self.hooks.db.set_cursor(self.name(), &m.channel_id, &m.message_id).await;
                     let _ = tx.send(*m);
                 }
                 Next::Interaction(i) => {
@@ -384,8 +425,20 @@ impl Connector for DiscordConnector {
 
     async fn send(&self, channel: &str, text: &str, thread: Option<&str>, files: &[OutFile]) -> Result<Sent> {
         self.ensure().await?;
-        let target = thread.filter(|t| !t.is_empty()).unwrap_or(channel);
-        let (id, kind) = self.resolve(target).await?;
+        // A thread on Discord is a channel. A message id given as the thread is answered as a reply.
+        let (id, kind, reply) = match thread.filter(|t| !t.is_empty() && *t != channel) {
+            Some(t) => match self.resolve(t).await {
+                Ok((id, kind)) => (id, kind, None),
+                Err(_) => {
+                    let (id, kind) = self.resolve(channel).await?;
+                    (id, kind, Some(snowflake(t)?))
+                }
+            },
+            None => {
+                let (id, kind) = self.resolve(channel).await?;
+                (id, kind, None)
+            }
+        };
         if matches!(kind, ChannelType::Private | ChannelType::Group) && !self.spoken_in(id).await? {
             return Err(self.first_contact(id));
         }
@@ -402,6 +455,9 @@ impl Connector for DiscordConnector {
         if dm {
             req = req.flags(MessageFlags::SUPPRESS_EMBEDS);
         }
+        if let Some(message) = reply {
+            req = req.reply(Id::new(message));
+        }
         let sent = req.await.map_err(http_err)?.model().await.map_err(|e| runtime(e.to_string()))?;
         let mut out = Sent::new();
         out.insert("message_id".into(), json!(sent.id.get().to_string()));
@@ -414,9 +470,9 @@ impl Connector for DiscordConnector {
         self.ensure().await?;
         let (id, _) = self.resolve(channel).await?;
         let mut before = before.filter(|b| !b.is_empty()).map(snowflake).transpose()?;
-        let place = {
+        let (place, me) = {
             let c = self.cache();
-            c.place(id, c.chans.get(&id).and_then(|c| c.guild))
+            (c.place(id, c.chans.get(&id).and_then(|c| c.guild)), c.me_id())
         };
         let mut out = vec![];
         while out.len() < limit {
@@ -424,7 +480,7 @@ impl Connector for DiscordConnector {
             let page = self.page(id, want, before).await?;
             let full = page.len() == want as usize;
             before = page.last().map(|m| m.id.get());
-            out.extend(page.iter().map(|m| inbound(&self.cfg.name, m, &place, true)));
+            out.extend(page.iter().map(|m| inbound(&self.cfg.name, m, &place, me, true)));
             if !full {
                 break;
             }
@@ -457,6 +513,13 @@ impl Connector for DiscordConnector {
             out.push(Downloaded { filename, mime: a.content_type.clone().unwrap_or_default(), data });
         }
         Ok(out)
+    }
+
+    async fn edit(&self, channel: &str, message_id: &str, text: &str) -> Result<()> {
+        self.ensure().await?;
+        let (id, _) = self.resolve(channel).await?;
+        self.http.update_message(Id::new(id), Id::new(snowflake(message_id)?)).content(Some(text)).await.map_err(http_err)?;
+        Ok(())
     }
 
     async fn react(&self, channel: &str, message_id: &str, emoji: &str, remove: bool) -> Result<Value> {

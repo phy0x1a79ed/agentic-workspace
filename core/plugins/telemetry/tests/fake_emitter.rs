@@ -9,6 +9,7 @@ use awm_plugin_sdk::axum::extract::ws::{Message, WebSocketUpgrade};
 use awm_plugin_sdk::axum::extract::{Path, State};
 use awm_plugin_sdk::axum::routing::get;
 use awm_plugin_sdk::axum::Router;
+use awm_plugin_sdk::config::EdgeList;
 use awm_plugin_sdk::{Caller, Env, Hub, Service, TestService};
 use awm_plugin_telemetry::alcor::{self, RosterPart};
 use awm_plugin_telemetry::node::{self, Forward, Probe};
@@ -71,15 +72,16 @@ impl Probe for FakeProbe {
             Ok(Item::Hello {
                 role: Some("home".into()),
                 portal: Some("https://mizar.example:8443".into()),
-                sessions: vec![Session { job: "boot".into(), link: Some("https://claude.ai/code/boot".into()), ..Session::default() }],
-                services: vec![ServiceRow { service: "journal".into(), plugin: Some("journal".into()), tools: vec!["journal".into()], up: true }],
+                sessions: vec![Session { session_id: "boot".into(), link: Some("https://claude.ai/code/boot".into()), ..Session::default() }],
+                services: vec![ServiceRow { service: "journal".into(), plugin: Some("journal".into()), tools: vec!["journal".into()], up: true, enabled: Some(true) }],
                 tools: vec![ToolRow { tool: "journal".into(), host: None }, ToolRow { tool: "social".into(), host: Some("alcor".into()) }],
+                plugins: vec![],
             })
         })
     }
 
     fn tools(&self) -> BoxFuture<'_, anyhow::Result<Item>> {
-        Box::pin(async { Ok(Item::Tools { services: vec![], tools: vec![ToolRow { tool: "journal".into(), host: None }] }) })
+        Box::pin(async { Ok(Item::Tools { services: vec![], tools: vec![ToolRow { tool: "journal".into(), host: None }], plugins: vec![] }) })
     }
 }
 
@@ -112,10 +114,10 @@ async fn until<F: Fn(&Value) -> bool>(roster: &Roster, what: &str, f: F) -> (Val
     }
 }
 
-fn jobs(v: &Value) -> Vec<String> {
-    let mut j: Vec<String> = v["nodes"][0]["sessions"].as_array().into_iter().flatten().filter_map(|s| s["job"].as_str()).map(str::to_string).collect();
-    j.sort();
-    j
+fn ids(v: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = v["nodes"][0]["sessions"].as_array().into_iter().flatten().filter_map(|s| s["session_id"].as_str()).map(str::to_string).collect();
+    ids.sort();
+    ids
 }
 
 fn topics(frames: &[Value]) -> Vec<(String, String)> {
@@ -125,16 +127,18 @@ fn topics(frames: &[Value]) -> Vec<(String, String)> {
 #[tokio::test]
 async fn a_session_start_and_stop_reach_the_roster_within_seconds() {
     let tmp = tempfile::tempdir().unwrap();
-    let part = RosterPart::load(tmp.path().join("state"), Some("tony".into()), Arc::new(|| vec![("social".into(), "alcor".into())])).unwrap();
+    let part = RosterPart::load(tmp.path().join("state"), Some("tony".into()), Arc::new(|| {
+        EdgeList::parse("nodes: {alcor: {role: homebase}}\nsingleton_doors: {alcor: {port: 2201, network: tailscale}}\nsingletons: [{tool: social, host: alcor, callers: []}]\n").unwrap()
+    })).unwrap();
     let roster: Roster = Arc::new(tokio::sync::Mutex::new(alcor::service(Service::new(env(tmp.path())), part).into_test().await.unwrap()));
 
     let fake = FakeEmitter::default();
     let base = fake.clone().serve().await;
     let hub = Hub::new(&base, None);
-    let _part = node::start(hub, "mizar".into(), "tony".into(), Arc::new(FakeProbe), forward_to(roster.clone()), Arc::new(|p: &str, _: Option<&str>| p == "secret"));
+    let _part = node::start(hub, "mizar".into(), "tony".into(), Arc::new(FakeProbe), forward_to(roster.clone()));
 
     // Each subscription's first connect sends the hello read at connect.
-    let (v, _) = until(&roster, "hello", |v| jobs(v) == ["boot"]).await;
+    let (v, _) = until(&roster, "hello", |v| ids(v) == ["boot"]).await;
     assert_eq!(v["nodes"][0]["role"], "home");
     assert_eq!(v["nodes"][0]["sessions"][0]["link"], "https://claude.ai/code/boot");
     for (service, topic) in node::TOPICS {
@@ -147,31 +151,34 @@ async fn a_session_start_and_stop_reach_the_roster_within_seconds() {
     }
     roster.lock().await.frames();
 
-    fake.emit("reflection", "sessions", json!({"event": "started", "job": "w1", "session_id": "s-w1", "name": "worker", "node": "mizar",
-        "project": "awm", "scope": "lobby", "kind": "worker", "task_id": "CWPY", "rc_url": "https://claude.ai/code/s-w1", "ts": "2026-11-07T10:00:00Z"}));
-    let (v, took) = until(&roster, "start", |v| jobs(v) == ["boot", "w1"]).await;
+    fake.emit("reflection", "sessions", json!({"event": "started", "session_id": "w1", "name": "worker", "node": "mizar",
+        "project": "awm", "scope": "lobby", "kind": "worker", "rc_url": "https://claude.ai/code/s-w1", "ts": chrono::Utc::now().to_rfc3339()}));
+    let (v, took) = until(&roster, "start", |v| ids(v) == ["boot", "w1"]).await;
     assert!(took < Duration::from_secs(2), "start took {took:?}");
-    let w1 = v["nodes"][0]["sessions"].as_array().unwrap().iter().find(|s| s["job"] == "w1").unwrap().clone();
-    assert_eq!((w1["link"].as_str(), w1["task_id"].as_str()), (Some("https://claude.ai/code/s-w1"), Some("CWPY")));
+    let w1 = v["nodes"][0]["sessions"].as_array().unwrap().iter().find(|s| s["session_id"] == "w1").unwrap().clone();
+    assert_eq!(w1["link"].as_str(), Some("https://claude.ai/code/s-w1"));
     assert_eq!(v["nodes"][0]["sessions_7d"], 2);
     let frames = roster.lock().await.frames();
     assert_eq!(topics(&frames), [("sessions".into(), "live".into()), ("roster".into(), "".into())]);
-    assert_eq!(frames[0]["payload"]["session_id"], "s-w1");
+    assert_eq!(frames[0]["payload"]["session_id"], "w1");
 
-    fake.emit("reflection", "sessions", json!({"event": "stopped", "job": "w1", "session_id": "s-w1", "node": "mizar", "ts": "2026-11-07T10:01:00Z"}));
-    let (v, took) = until(&roster, "stop", |v| jobs(v) == ["boot"]).await;
+    fake.emit("reflection", "sessions", json!({"event": "stopped", "session_id": "w1", "node": "mizar", "ts": "2026-11-07T10:01:00Z"}));
+    let (v, took) = until(&roster, "stop", |v| ids(v) == ["boot"]).await;
     assert!(took < Duration::from_secs(2), "stop took {took:?}");
     assert_eq!(v["nodes"][0]["sessions_7d"], 2, "a stopped session still counts for the week");
     let frames = roster.lock().await.frames();
     assert_eq!(topics(&frames), [("sessions".into(), "gone".into()), ("roster".into(), "".into())]);
 
-    // A session in a private project reaches the roster as its job alone.
-    fake.emit("reflection", "sessions", json!({"event": "started", "job": "p1", "name": "hush", "node": "mizar", "project": "secret",
-        "rc_url": "https://claude.ai/code/p1", "task_id": "T"}));
-    let (v, _) = until(&roster, "private start", |v| jobs(v) == ["boot", "p1"]).await;
-    let p1 = v["nodes"][0]["sessions"].as_array().unwrap().iter().find(|s| s["job"] == "p1").unwrap().clone();
-    assert!(p1.get("name").is_none() && p1.get("project").is_none() && p1.get("link").is_none() && p1.get("task_id").is_none(), "{p1}");
+    // A session that turns private leaves every reader but the board: no event, no count.
+    fake.emit("reflection", "sessions", json!({"event": "started", "session_id": "p1", "name": "hush", "node": "mizar", "project": "awm",
+        "rc_url": "https://claude.ai/code/p1"}));
+    until(&roster, "start", |v| ids(v) == ["boot", "p1"]).await;
     roster.lock().await.frames();
+    fake.emit("reflection", "sessions", json!({"event": "private", "session_id": "p1", "name": "hush", "node": "mizar", "private": true}));
+    let (v, _) = until(&roster, "private", |v| ids(v) == ["boot"]).await;
+    assert_eq!(v["nodes"][0]["sessions_7d"], 2, "the private session no longer counts for the week");
+    let frames = roster.lock().await.frames();
+    assert_eq!(topics(&frames), [("roster".into(), "".into())]);
 
     // A service going down, and a use of a singleton from mizar.
     fake.emit("awm", "services", json!({"service": "journal", "plugin": "journal", "event": "down", "pid": 7, "ts": "2026-11-07T10:02:00Z"}));
@@ -189,5 +196,5 @@ async fn a_session_start_and_stop_reach_the_roster_within_seconds() {
 
     // A plugin change reads the node's tools again.
     fake.emit("awm", "plugins", json!({"plugin": "kb", "event": "removed", "version": "x", "root": "core"}));
-    until(&roster, "refresh", |v| v["nodes"][0]["uses"].as_array().unwrap().iter().any(|u| u["tool"] == "social" && u["available"] == false)).await;
+    until(&roster, "refresh", |v| v["nodes"][0]["uses"].as_array().unwrap().iter().any(|u| u["tool"] == "social" && u["listed"] == false)).await;
 }

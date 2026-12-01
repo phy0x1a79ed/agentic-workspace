@@ -1,7 +1,7 @@
 //! Browser seats against a fake Chrome: confinement, trust, the viewer, and a restart.
 
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex as SyncMutex;
 
@@ -175,13 +175,29 @@ async fn own_container_carries_the_profile_the_level_allows_and_close_deletes_it
 }
 
 #[tokio::test]
-async fn a_restart_adopts_the_service_tabs_already_open() {
+async fn service_tabs_are_adopted_confined_and_closed() {
     let chrome = Arc::new(FakeChrome::new("shared"));
     let first = SeatBook::new(chrome.clone(), None, None);
-    let teams = first.service_tab("teams", "https://teams.microsoft.com/v2/").await.unwrap();
+    let eval = || json!({"expression": "1"});
+    first.service_send("teams", "https://teams.microsoft.com/v2/", "Runtime.evaluate", eval()).await.unwrap();
     let again = SeatBook::new(chrome.clone(), None, None);
-    assert_eq!(again.service_tab("teams", "https://teams.microsoft.com").await.unwrap(), teams);
-    assert_eq!(chrome.calls().iter().filter(|c| c.0 == "Target.createTarget").count(), 1);
+    again.service_send("teams", "https://teams.microsoft.com", "Runtime.evaluate", eval()).await.unwrap();
+    let calls = chrome.calls();
+    assert_eq!(calls.iter().filter(|c| c.0 == "Target.createTarget").count(), 1, "a restart adopts the open tab");
+    let evals: Vec<_> = calls.iter().filter(|c| c.0 == "Runtime.evaluate").map(|c| c.2.clone().unwrap()).collect();
+    assert_eq!(evals.len(), 2);
+    assert!(evals.iter().all(|s| s.starts_with("s0-")), "{evals:?}");
+
+    assert!(seat_msg(again.service_send("teams", "https://teams.microsoft.com", "Network.getAllCookies", json!({})).await).contains("not open"));
+
+    // A new connection invalidates the flat session.
+    chrome.generation.store(1, Ordering::SeqCst);
+    again.service_send("teams", "https://teams.microsoft.com", "Runtime.evaluate", eval()).await.unwrap();
+    assert!(chrome.calls().last().unwrap().2.as_deref().unwrap().starts_with("s1-"));
+
+    assert!(again.service_close("teams").await.unwrap());
+    assert!(!again.service_close("teams").await.unwrap());
+    assert_eq!(chrome.with(|s| s.windows.len()), 0);
 }
 
 #[tokio::test]
@@ -203,6 +219,8 @@ async fn seats_survive_a_restart_and_a_chrome_reconnect() {
     let book = SeatBook::new(chrome.clone(), None, Some(store.clone()));
     assert_eq!(book.load().await.unwrap(), 2);
     let closes_before = chrome.calls().iter().filter(|c| c.0 == "Target.closeTarget").count();
+    let lost = book.navigate(&gone.seat, "mizar/job-b", &gone.tabs[0], "https://example.org").await;
+    assert!(matches!(lost, Err(BookError::Seat(m)) if m.contains("call seat_open")), "a lost window tells its session to open a new seat");
     book.verify().await.unwrap();
     assert_eq!(chrome.calls().iter().filter(|c| c.0 == "Target.closeTarget").count(), closes_before, "a restart closes no window");
     let seats = book.list(None).await;
@@ -212,3 +230,16 @@ async fn seats_survive_a_restart_and_a_chrome_reconnect() {
 }
 
 use std::os::unix::fs::PermissionsExt;
+
+#[tokio::test]
+async fn close_orphans_closes_only_the_seats_of_dead_sessions_on_that_node() {
+    let (chrome, book) = book();
+    let live = book.open("mizar/live", "trusted", None, false).await.unwrap();
+    let dead = book.open("mizar/dead", "trusted", None, false).await.unwrap();
+    let other = book.open("lyra/dead", "trusted", None, false).await.unwrap();
+    let closed = book.close_orphans("mizar", &HashSet::from(["live".to_string()])).await;
+    assert_eq!(closed, vec![dead.seat.clone()]);
+    assert!(!chrome.with(|s| s.windows.contains_key(&dead.tabs[0])));
+    let left: Vec<String> = book.list(None).await.iter().map(|s| s["seat"].as_str().unwrap().to_string()).collect();
+    assert_eq!(left, vec![live.seat, other.seat]);
+}

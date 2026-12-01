@@ -3,7 +3,7 @@
   "functions": [
     {
       "name": "seat_open",
-      "description": "Attach this session to its own browser window. A trusted session gets Tony's profile unless it asks for a blank one. A cooperative session always gets a blank one. Returns the seat id.",
+      "description": "Attach this session to its own browser window. A trusted session on a node the browser lists gets Tony's profile unless it asks for a blank one. A trusted session on another node gets it once Tony approves that session: asking for profile tony files the request and answers pending until he does. Any other session gets a blank one. Returns the seat id. Call seat_close with this seat when you are done. The browser also closes it when this session ends.",
       "params": [
         {
           "name": "profile",
@@ -185,6 +185,37 @@
       "tool": "browser_screenshot"
     },
     {
+      "name": "pick_login",
+      "description": "Fill a login field from the logins Chrome saved for this site, as a person picks one from Chrome's list. Chrome fills the value, so the caller never sees a password. Pick on the username field, submit, then pick on the password field when the site asks for it on its own page.",
+      "params": [
+        {
+          "name": "seat",
+          "type": "string",
+          "required": true,
+          "description": "The seat id that seat_open returned."
+        },
+        {
+          "name": "tab",
+          "type": "string",
+          "required": true,
+          "description": "A tab id of this seat's window."
+        },
+        {
+          "name": "selector",
+          "type": "string",
+          "required": true,
+          "description": "A CSS selector for the username or password field."
+        },
+        {
+          "name": "choice",
+          "type": "integer",
+          "required": false,
+          "description": "Which saved login to pick, counting from 1 at the top of Chrome's list. Defaults to 1."
+        }
+      ],
+      "tool": "browser_pick_login"
+    },
+    {
       "name": "signin",
       "description": "Ask Tony to pass a captcha or sign in on this seat's window. Files a request on the approvals queue and raises the window in the viewer.",
       "params": [
@@ -211,9 +242,81 @@
     },
     {
       "name": "viewer",
-      "description": "The one viewer that shows every window.",
+      "description": "The one viewer that shows every window. Starts the shared Chrome when it is stopped.",
       "params": [],
       "tool": "browser_viewer"
+    },
+    {
+      "name": "service_cdp",
+      "description": "Run a page-level DevTools method on the site's tab in the service window, opening the tab first. Only the productivity service may call it.",
+      "params": [
+        {
+          "name": "site",
+          "type": "string",
+          "required": true,
+          "description": "A site the browser config names, such as slack, teams or discord."
+        },
+        {
+          "name": "method",
+          "type": "string",
+          "required": true,
+          "description": ""
+        },
+        {
+          "name": "params",
+          "type": "object",
+          "required": false,
+          "description": ""
+        }
+      ],
+      "tool": "browser_service_cdp"
+    },
+    {
+      "name": "service_cookies",
+      "description": "The cookies of the site's service tab for the site's own URL, for productivity to fetch from it directly. Only the productivity service may call it.",
+      "params": [
+        {
+          "name": "site",
+          "type": "string",
+          "required": true,
+          "description": "A site the browser config names, such as slack, teams or discord."
+        }
+      ],
+      "tool": "browser_service_cookies",
+      "surfaces": [
+        "cli",
+        "http"
+      ]
+    },
+    {
+      "name": "sessions_live",
+      "description": "A node's reflection names its live sessions: the browser closes that node's seats whose session is not named. Only a node's own service, never a session, may call it.",
+      "params": [
+        {
+          "name": "live",
+          "type": "array",
+          "required": true,
+          "description": "The session ids live on the calling node."
+        }
+      ],
+      "tool": "browser_sessions_live",
+      "surfaces": [
+        "cli",
+        "http"
+      ]
+    },
+    {
+      "name": "service_close",
+      "description": "Close the site's tab in the service window. Only the productivity service may call it.",
+      "params": [
+        {
+          "name": "site",
+          "type": "string",
+          "required": true,
+          "description": "A site the browser config names, such as slack, teams or discord."
+        }
+      ],
+      "tool": "browser_service_close"
     }
   ],
   "emitters": [],

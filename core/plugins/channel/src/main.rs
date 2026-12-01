@@ -78,15 +78,37 @@ fn name_arg(call: &Call) -> Option<&str> {
     call.str_arg("name").filter(|n| !n.is_empty())
 }
 
+/// The plugin services that may hold rooms themselves: genai for the Muse link, seats for room seats.
+const SERVICE_HOLDERS: [&str; 2] = ["genai", "seats"];
+
+/// A plugin service on this node, with no session behind the call, that may hold a room.
+/// Its `key` names one of several rooms it holds: holder `service:<plugin>/<key>`.
+fn service_holder(call: &Call) -> Result<Option<Holder>, VerbError> {
+    let c = &call.caller;
+    let Some(plugin) = call.plugin.as_deref() else { return Ok(None) };
+    let own = c.lane == awm_plugin_sdk::Lane::Service && c.node == call.ctx.env().node && c.session.is_none();
+    if !own || !SERVICE_HOLDERS.contains(&plugin) {
+        return Ok(None);
+    }
+    let name = match call.str_arg("key").filter(|k| !k.is_empty()) {
+        None => plugin.to_string(),
+        Some(k) if k.chars().all(|ch| ch.is_ascii_alphanumeric() || "-_./".contains(ch)) => format!("{plugin}/{k}"),
+        Some(k) => return Err(channel::refuse(format!("`key` takes letters, digits and - _ . /, not '{k}'"))),
+    };
+    Ok(Some(Holder { node: c.node.clone(), session: format!("{}{name}", channel::SERVICE_PREFIX), name, level: "trusted".into(), isolated: false }))
+}
+
 async fn holder(call: &Call) -> Result<Holder, VerbError> {
+    if let Some(h) = service_holder(call)? {
+        return Ok(h);
+    }
     let h = awm_plugin_sdk::holders::caller(call, "a channel").await?;
     Ok(Holder {
         node: h.node,
         session: h.session,
-        job: h.job,
         name: h.name,
         level: call.caller_trust().filter(|t| !t.is_empty()).unwrap_or("untrusted").to_string(),
-        isolated: awm_plugin_sdk::ids::to_r9(call.caller_session_id()).is_some(),
+        isolated: call.caller_session_id().is_some_and(|s| awm_plugin_sdk::ids::SessionId::parse(s).is_ok()),
     })
 }
 
@@ -108,11 +130,13 @@ async fn channel_verb(ch: Arc<Channels>, call: Call) -> Result<Value, VerbError>
             };
             ch.write(&who, &text, name_arg(&call), w).await
         }
+        "send" => ch.send(&who, &channel::text(&call.args, "path"), call.str_arg("b64"), &text, name_arg(&call), call.str_arg("filename")).await,
         "drain" => {
             let wait = number(&call, "wait")?.unwrap_or(0) as f64;
             ch.drain(&who, name_arg(&call), wait, number(&call, "until")?, number(&call, "task")?, yes(&call, "raw")).await
         }
         "status" => ch.status(&who, name_arg(&call)).await,
+        "attach" => ch.attach(&who).await,
         "encrypt" => ch.encrypt(&who, name_arg(&call)).await,
         "close" => ch.close(&who, name_arg(&call), number(&call, "task")?).await,
         other => Err(channel::refuse(format!("unknown verb {other}"))),
@@ -160,9 +184,9 @@ async fn run_channel(svc: Service) -> anyhow::Result<()> {
             Box::pin(async move { hub.call_with("relay", verb, args, &CallOpts { timeout, ..CallOpts::default() }).await.map_err(relay_error) })
         }),
         machines,
-        send: Arc::new(move |node, job, text| {
+        send: Arc::new(move |node, session, text| {
             let hub = h2.clone();
-            Box::pin(async move { awm_plugin_sdk::push::reflect(&hub, &node, &job, &text).await })
+            Box::pin(async move { awm_plugin_sdk::push::reflect(&hub, &node, &session, &text).await })
         }),
         transcripts: channel::lines::Transcripts { root: dir.join("transcripts") },
         list_sessions: Arc::new(move || {
@@ -179,15 +203,19 @@ async fn run_channel(svc: Service) -> anyhow::Result<()> {
             tokio::spawn(stream.clone().watch_forever(socket));
             ready.resume();
             tokio::spawn(ready.clone().feed_forever());
-            let prune = ready.clone();
-            let watch = awm_plugin_sdk::sessions::SessionWatch::new(hub, "channel", move |_node| {
-                let prune = prune.clone();
-                async move {
-                    prune.prune().await;
+            let door = ready.clone();
+            tokio::spawn(async move {
+                if let Err(e) = door.serve_door().await {
+                    tracing::error!("channel's direct socket for services stopped: {e}");
                 }
             });
-            watch.ensure(&awm_plugin_sdk::config::node_name());
-
+            awm_plugin_sdk::sessions::SessionWatch::new(hub, "channel", move |_node| {
+                let ready = ready.clone();
+                async move {
+                    ready.prune().await;
+                }
+            })
+            .ensure(&awm_plugin_sdk::config::node_name());
         })
         .on_shutdown(async move {
             down.stop();
@@ -338,7 +366,7 @@ async fn main() -> anyhow::Result<()> {
     awm_plugin_sdk::telemetry::init();
     let awm_dir = awm_plugin_sdk::config::awm_dir();
     awm_statecheck::cli::state_subcommand("channel", include_str!("../state.toml"), &awm_plugin_sdk::config::service_dir("channel"), &awm_dir)?;
-    let svc = Service::from_env()?.state(include_str!("../state.toml"));
+    let svc = Service::from_env()?;
     let service = svc.context().env().service.clone();
     match service.as_str() {
         "relay" => run_relay(svc).await,

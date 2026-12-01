@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use awm_plugin_operations::passkeys::soft::SoftAuthenticator;
 use awm_plugin_operations::server::{router, Vault, COOKIE};
-use awm_plugin_operations::store::Open;
 use awm_trust::grant::{unb64u, verify_grant, Expect};
 use axum::body::Body;
 use axum::extract::ConnectInfo;
@@ -142,9 +141,10 @@ fn guarded(rid: &str, device: &str) -> Vec<(Method, String, Option<Value>)> {
     vec![
         p(Method::GET, "/api/session".into(), None),
         p(Method::POST, "/api/agent".into(), Some(json!({"node": AGENT_NODE}))),
-        p(Method::POST, "/api/card/AAAAAAAA/close".into(), Some(json!({}))),
-        p(Method::POST, "/api/card/AAAAAAAA/reject".into(), Some(json!({}))),
+        p(Method::POST, "/api/session/retire".into(), Some(json!({"node": AGENT_NODE, "session_id": "cc01"}))),
         p(Method::POST, "/api/seat/remote_control".into(), Some(json!({"seat": "s1", "on": true}))),
+        p(Method::POST, "/api/seat/refresh".into(), Some(json!({"seat": "s1", "model": "sonnet", "effort": "low"}))),
+        p(Method::POST, "/api/service/toggle".into(), Some(json!({"node": AGENT_NODE, "service": "dsh", "on": false}))),
         p(Method::GET, format!("/api/request/{rid}"), None),
         p(Method::POST, format!("/api/request/{rid}/options"), Some(json!({}))),
         p(Method::POST, format!("/api/request/{rid}/approve"), Some(json!({"assertion": {}}))),
@@ -153,6 +153,7 @@ fn guarded(rid: &str, device: &str) -> Vec<(Method, String, Option<Value>)> {
         p(Method::POST, "/api/twofa/options".into(), Some(json!({"count": 2, "device": "phone"}))),
         p(Method::POST, "/api/twofa/burst".into(), Some(json!({"nonce": "n", "count": 2, "device": "phone", "assertion": {}}))),
         p(Method::GET, "/api/devices".into(), None),
+        p(Method::GET, "/api/metrics?node=lyra".into(), None),
         p(Method::POST, format!("/api/device/{device}/revoke/options"), Some(json!({}))),
         p(Method::POST, format!("/api/device/{device}/revoke"), Some(json!({"nonce": "n", "assertion": {}}))),
     ]
@@ -166,7 +167,6 @@ async fn every_guarded_route_needs_a_live_signin() {
     let (d, _, live) = t.signed_in("phone");
     let r = t.e.hold(None).await;
     let rid = s(&r["request_id"]).to_string();
-    let card = t.e.store.task_open("A card", Open::default(), None).unwrap();
     let expired = t.e.ap.session_new(&d, None).unwrap();
     t.e.clock.advance(12.0 * 3600.0 + 1.0);
     let live = {
@@ -175,7 +175,6 @@ async fn every_guarded_route_needs_a_live_signin() {
     };
     let garbage = awm_trust::grant::b64u(&[9u8; 32]);
     for (m, path, body) in guarded(&rid, &d) {
-        let path = path.replace("AAAAAAAA", s(&card["task_id"]));
         for cookie in [None, Some("not-a-cookie"), Some(garbage.as_str()), Some(expired.as_str())] {
             let resp = t.send(m.clone(), &path, Some(BOARD), cookie, body.clone()).await;
             assert_eq!(resp.status, StatusCode::UNAUTHORIZED, "{m} {path} {cookie:?}: {}", resp.text());
@@ -183,7 +182,6 @@ async fn every_guarded_route_needs_a_live_signin() {
         }
     }
     assert_eq!(t.e.ap.approval_get(&rid).unwrap()["status"], "pending");
-    assert_eq!(t.e.store.task_get(s(&card["task_id"])).unwrap()["section"], "working");
     assert!(t.e.tools.calls().is_empty());
     assert!(t.e.ap.order_pull(AGENT_NODE, None, 0.0).await.unwrap().as_array().unwrap().is_empty());
     assert_eq!(t.e.ap.devices().unwrap()[0]["revoked_at"], Value::Null);
@@ -316,26 +314,6 @@ fn enc(s: &str) -> String {
 // -- everyday actions --------------------------------------------------------------------------
 
 #[tokio::test]
-async fn cards_close_and_reject_to_history() {
-    let t = vt();
-    let (_, _, c) = t.signed_in("phone");
-    let one = t.e.store.task_open("Close me", Open::default(), None).unwrap();
-    let two = t.e.store.task_open("Reject me", Open::default(), None).unwrap();
-    let r = t.post(&format!("/api/card/{}/close", s(&one["task_id"])), Some(&c), json!({})).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
-    let card = t.e.store.task_get(s(&one["task_id"])).unwrap();
-    assert_eq!((card["section"].as_str(), card["status"].as_str()), (Some("history"), Some("done")));
-    let r = t.post(&format!("/api/card/{}/reject", s(&two["task_id"])), Some(&c), json!({})).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
-    let card = t.e.store.task_get(s(&two["task_id"])).unwrap();
-    assert_eq!((card["section"].as_str(), card["status"].as_str()), (Some("history"), Some("rejected")));
-    let r = t.post(&format!("/api/card/{}/frobnicate", s(&one["task_id"])), Some(&c), json!({})).await;
-    assert_eq!((r.status, r.code()), (StatusCode::BAD_REQUEST, json!("unknown_action")));
-    let r = t.post("/api/card/ZZZZZZZZ/close", Some(&c), json!({})).await;
-    assert!(!r.status.is_success(), "{}", r.text());
-}
-
-#[tokio::test]
 async fn more_than_rate_max_everyday_actions_a_minute_is_refused() {
     let t = vt_with(env_with(3));
     let (_, _, c) = t.signed_in("phone");
@@ -345,8 +323,7 @@ async fn more_than_rate_max_everyday_actions_a_minute_is_refused() {
     let r = t.post("/api/agent", Some(&c), json!({"node": AGENT_NODE})).await;
     assert_eq!((r.status, r.code()), (StatusCode::TOO_MANY_REQUESTS, json!("rate")));
     assert!(t.e.ap.order_pull(AGENT_NODE, None, 0.0).await.unwrap().as_array().unwrap().is_empty());
-    let card = t.e.store.task_open("Close me", Open::default(), None).unwrap();
-    let r = t.post(&format!("/api/card/{}/close", s(&card["task_id"])), Some(&c), json!({})).await;
+    let r = t.post("/api/session/retire", Some(&c), json!({"node": AGENT_NODE, "session_id": "cc01"})).await;
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
     // A read is not an everyday action.
     assert_eq!(t.get("/api/devices", Some(&c)).await.status, StatusCode::OK);

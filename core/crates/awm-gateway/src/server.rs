@@ -5,8 +5,9 @@ use std::sync::Arc;
 use awm_proto::{CallContext, Caller, Lane, Surface, UsageEvent};
 use axum::body::Body;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
@@ -16,6 +17,7 @@ use serde_json::{json, Value};
 
 use crate::gateway::{ApiError, Gateway};
 use crate::hub::Claim;
+use crate::loopback::Peer;
 use crate::supervisor;
 
 const SERVICE_TOKEN_HEADER: &str = "x-awm-service-token";
@@ -56,7 +58,32 @@ pub fn router(gw: Arc<Gateway>) -> Router {
         .route("/p/{plugin}/{page}/{*path}", get(page_file))
         // A call can carry a file inline (`files.rs`), and a door host receives it here.
         .layer(DefaultBodyLimit::max(crate::files::MAX_REQUEST_BYTES))
+        .layer(axum::middleware::from_fn_with_state(gw.clone(), admit))
         .with_state(gw)
+}
+
+/// Only the gateway's own Unix account reaches the main listener, plus a service that proves
+/// itself with its token, and the sockets of an `[[external]]` service that registered so.
+async fn admit(State(gw): Gw, ConnectInfo(peer): ConnectInfo<Peer>, req: Request, next: Next) -> Response {
+    if peer.uid == Some(crate::loopback::own_uid()) || admits_foreign(&gw, req.uri().path(), req.headers()) {
+        return next.run(req).await;
+    }
+    let who = peer.uid.map_or_else(|| "a client off this host's loopback".to_string(), |uid| format!("uid {uid}"));
+    tracing::warn!("refused {} {} from {who}", req.method(), req.uri().path());
+    ApiError::new(403, format!("{who} is not this gateway's account, and sent no service token")).into_response()
+}
+
+fn admits_foreign(gw: &Gateway, path: &str, h: &HeaderMap) -> bool {
+    match header(h, SERVICE_TOKEN_HEADER) {
+        Some(token) => gw.knows_token(token),
+        None => service_socket(path).and_then(|id| gw.hub.name_of_id(id)).is_some_and(|name| gw.cfg().external(&name).is_some()),
+    }
+}
+
+/// The service id in a control or bridge socket path.
+fn service_socket(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/hub/service/control/").or_else(|| path.strip_prefix("/hub/service/bridge/"))?;
+    rest.split('/').next().filter(|id| !id.is_empty())
 }
 
 /// The isolated door's own listener: `/mcp` and nothing else, so a container that reaches it
@@ -109,7 +136,10 @@ pub async fn serve(gw: Arc<Gateway>) -> anyhow::Result<()> {
     }
     supervisor::start_all(&gw, hold).await;
     let app = router(gw.clone());
-    axum::serve(listener, app).with_graceful_shutdown(shutdown_signal(gw.clone())).await?;
+    axum::serve(listener, app.into_make_service_with_connect_info::<Peer>())
+        .with_graceful_shutdown(shutdown_signal(gw.clone()))
+        .await?;
+    gw.usage.flush();
     let _ = std::fs::remove_file(gw.state.join("gateway.json"));
     Ok(())
 }
@@ -274,10 +304,14 @@ async fn invoke(State(gw): Gw, h: HeaderMap, body: Option<Json<Value>>) -> Resul
     if session {
         crate::files::inline_file_arg(name, &mut args).map_err(|e| ApiError::new(400, e))?;
     }
+    let again = session.then(|| args.clone());
     let mut result = gw.invoke(name, args, &ctx).await?;
     // The session's node is where inline file content lands; a plugin or a peer takes it as sent.
-    if session {
-        result = crate::files::localize(&result, &gw.node);
+    // Each further piece is the session's own call again, through every gate.
+    if let Some(args) = &again {
+        let (gw, ctx) = (&gw, &ctx);
+        let more = |overlay: Value| async move { gw.invoke(name, crate::files::with_more(args, &overlay), ctx).await.map_err(|e| e.detail.to_string()) };
+        result = crate::files::localize(&result, &gw.node, more).await;
     }
     Ok(Json(json!({"result": result})))
 }
@@ -315,13 +349,12 @@ async fn register(State(gw): Gw, h: HeaderMap, Json(req): Json<RegisterReq>) -> 
     if req.overlay {
         return Err(ApiError::new(409, "the Rust gateway does not run shadow overlays"));
     }
-    if let Some(path) = gw.token_file_of(&req.name) {
-        let expected = std::fs::read_to_string(&path).unwrap_or_default();
-        let sent = header(&h, SERVICE_TOKEN_HEADER).unwrap_or_default();
-        if expected.trim().is_empty() || expected.trim() != sent {
-            tracing::warn!("service {}: register without its service token; refused", req.name);
-            return Err(ApiError::new(403, format!("service {:?} needs its service token", req.name)));
-        }
+    // A token that is not this service's is refused, so one service cannot register as another.
+    let sent = header(&h, SERVICE_TOKEN_HEADER);
+    let must_prove = sent.is_some() || gw.token_file_of(&req.name).is_some();
+    if must_prove && !gw.token_matches(&req.name, sent.unwrap_or_default()) {
+        tracing::warn!("service {}: register without its service token; refused", req.name);
+        return Err(ApiError::new(403, format!("service {:?} needs its service token", req.name)));
     }
     if let Some(m) = req.mount.as_deref().filter(|m| !crate::mount::valid_mount(m)) {
         return Err(ApiError::new(400, format!("mount {m:?} is not a loopback http URL")));
@@ -343,12 +376,17 @@ async fn register(State(gw): Gw, h: HeaderMap, Json(req): Json<RegisterReq>) -> 
     })))
 }
 
+/// A socket that takes a full inline file in one frame.
+fn sized(ws: WebSocketUpgrade) -> WebSocketUpgrade {
+    ws.max_message_size(awm_proto::CONTROL_WS_BYTES).max_frame_size(awm_proto::CONTROL_WS_BYTES)
+}
+
 async fn control(State(gw): Gw, Path(id): Path<String>, ws: WebSocketUpgrade) -> Response {
     // Refuse before the upgrade, as today: the Python adapter reads 403 and 409 as "stand down".
     if !gw.hub.services().iter().any(|s| s.id == id) {
         return (StatusCode::FORBIDDEN, "unknown service").into_response();
     }
-    ws.max_message_size(64 << 20).on_upgrade(move |socket| control_socket(gw, id, socket))
+    sized(ws).on_upgrade(move |socket| control_socket(gw, id, socket))
 }
 
 async fn control_socket(gw: Arc<Gateway>, id: String, socket: WebSocket) {
@@ -437,7 +475,7 @@ async fn stream(
         }
         None => gw.open_local(&path, &ctx)?,
     };
-    Ok(ws.max_message_size(64 << 20).on_upgrade(move |socket| crate::streams::relay(socket, pipe)))
+    Ok(sized(ws).on_upgrade(move |socket| crate::streams::relay(socket, pipe)))
 }
 
 /// `GET /hub/service/bridge/<service_id>/<bridge_id>`: a service's end of a direct session.
@@ -446,7 +484,7 @@ async fn bridge(State(gw): Gw, Path((id, bridge)): Path<(String, String)>, ws: W
     if !gw.stream_sessions.expects_bridge(&service, &bridge) {
         return (StatusCode::NOT_FOUND, "no session waits for this bridge").into_response();
     }
-    ws.max_message_size(64 << 20).on_upgrade(move |socket| async move { gw.stream_sessions.bridge(&service, &bridge, socket) })
+    sized(ws).on_upgrade(move |socket| async move { gw.stream_sessions.bridge(&service, &bridge, socket) })
 }
 
 /// This node's tools, for a peer's name table, less the singletons that leave the peer out.

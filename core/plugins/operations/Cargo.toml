@@ -26,7 +26,6 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 tokio.workspace = true
 tracing.workspace = true
-uuid.workspace = true
 url = "2"
 rusqlite = { version = "0.41", features = ["bundled"] }
 rand = "0.8"

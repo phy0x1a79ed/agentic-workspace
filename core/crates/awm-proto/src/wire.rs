@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::usage::Surface;
 
+/// The largest control-socket message either way, in one frame: a call or a reply that carries
+/// a full 24 MiB inline file as base64. Both ends set it, since a sender never splits a frame.
+pub const CONTROL_WS_BYTES: usize = 64 << 20;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Lane {
@@ -26,12 +30,14 @@ pub struct Caller {
     /// The node a relayed call started from, when it is not `node` (fleet.md R98 item 3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
-    /// The calling session's job and name on its own node, which a singleton's host needs to
-    /// act on the session through its door.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub job: Option<String>,
+    /// The calling session's name on its own node, which a singleton's host needs to act on the
+    /// session through its door.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The calling session's row kind, such as `bg`. A holder on another node reads it from the
+    /// door claim, since only a background or isolated session can hold.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 impl Caller {

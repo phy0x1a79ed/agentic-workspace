@@ -310,12 +310,18 @@ class Etapi:
                         type: str = "label") -> int:
         """Remove every attribute of this name the note owns. Returns how many
         went; an inherited one is not the note's to remove and is left."""
-        gone = 0
-        for a in self.attributes(note_id):
-            if (a.get("name") == name and a.get("type") == type
+        return len(self.clear_attributes(note_id=note_id, names={name}, type=type))
+
+    def clear_attributes(self, *, note_id: str, names: set[str], type: str = "label",
+                         attributes: list[dict] | None = None) -> list[str]:
+        """Remove the note's own attributes of these names, reading the note at most once.
+        Pass `attributes` when the caller has already read the note. Returns the names removed."""
+        gone = []
+        for a in self.attributes(note_id) if attributes is None else attributes:
+            if (a.get("name") in names and a.get("type") == type
                     and a.get("noteId") == note_id):
                 self.delete_attribute(a["attributeId"])
-                gone += 1
+                gone.append(a["name"])
         return gone
 
     # -- attachments ---------------------------------------------------------
@@ -329,11 +335,12 @@ class Etapi:
     def attachment_content(self, attachment_id: str) -> bytes:
         return self._request("GET", f"/etapi/attachments/{attachment_id}/content").content
 
-    def create_attachment(self, *, owner_id: str, title: str, mime: str,
-                          role: str = "file") -> dict:
+    def create_attachment(self, *, owner_id: str, title: str, mime: str) -> dict:
         """Make an empty attachment. The bytes go in separately: ETAPI
         validates the create body's `content` as a string, which a PDF is
-        not."""
+        not. A picture gets the role "image", without which Trilium's
+        `api/attachments/<id>/image/` route refuses to serve it."""
+        role = "image" if mime.startswith("image/") else "file"
         return self._request("POST", "/etapi/attachments", json={
             "ownerId": owner_id, "title": title, "mime": mime, "role": role,
             "content": "",
@@ -351,7 +358,7 @@ class Etapi:
         self._request("DELETE", f"/etapi/attachments/{attachment_id}")
 
     def upsert_attachment(self, *, owner_id: str, title: str, mime: str,
-                          blob: bytes, role: str = "file") -> dict:
+                          blob: bytes) -> dict:
         """Attach these bytes to this note under this title, replacing what
         was there. Matched on title, because an attachment has no other stable
         name. Skipped only when the bytes are the same: a length check alone
@@ -370,8 +377,7 @@ class Etapi:
             self.set_attachment_content(att["attachmentId"], blob)
             return {"attachment_id": att["attachmentId"], "created": False,
                     "changed": True}
-        made = self.create_attachment(owner_id=owner_id, title=title, mime=mime,
-                                      role=role)
+        made = self.create_attachment(owner_id=owner_id, title=title, mime=mime)
         self.set_attachment_content(made["attachmentId"], blob)
         return {"attachment_id": made["attachmentId"], "created": True,
                 "changed": True}

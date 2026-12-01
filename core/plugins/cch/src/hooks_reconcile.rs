@@ -44,11 +44,7 @@ pub const HOOKS: [Hook; 5] = [
     Hook {
         name: "report",
         legacy_file: LEGACY_REPORT,
-        entries: &[
-            ("PostToolUse", Some("Write|Edit|ExitPlanMode|TaskCreate|TaskUpdate|TodoWrite"), 15),
-            ("UserPromptSubmit", None, 15),
-            ("SessionStart", Some("clear"), 15),
-        ],
+        entries: &[("PostToolUse", Some("ExitPlanMode|TaskCreate|TaskUpdate|TodoWrite"), 15)],
     },
 ];
 
@@ -167,7 +163,23 @@ fn place(list: &mut Vec<Value>, want: Value, matcher: &Matcher) -> Placed {
     }
 }
 
-/// Brings every awm entry in `doc` to today's command. Answers the changes and whether an old
+/// Drops this hook from every entry in `list`, and each entry it leaves empty. Answers whether
+/// anything went.
+fn strip(list: &mut Vec<Value>, matcher: &Matcher) -> bool {
+    let before = list.len();
+    let mut changed = false;
+    list.retain_mut(|item| {
+        let Some(Value::Array(hooks)) = item.get_mut("hooks") else { return true };
+        let n = hooks.len();
+        hooks.retain(|h| !matcher.ours(h));
+        changed |= hooks.len() != n;
+        !hooks.is_empty()
+    });
+    changed || list.len() != before
+}
+
+/// Brings every awm entry in `doc` to today's command, and drops it from events it no longer
+/// hooks. Answers the changes and whether an old
 /// script's entry was replaced.
 fn patch(paths: &Paths, doc: &mut Map<String, Value>) -> Result<(Vec<String>, bool), String> {
     let hooks = doc.entry("hooks").or_insert_with(|| json!({}));
@@ -185,6 +197,16 @@ fn patch(paths: &Paths, doc: &mut Map<String, Value>) -> Result<(Vec<String>, bo
                 Placed::Replaced { legacy } => {
                     replaced_legacy |= legacy;
                     changes.push(format!("{event} {}: replaced", hook.name));
+                }
+            }
+        }
+        for (event, list) in hooks.iter_mut() {
+            if hook.entries.iter().any(|&(e, _, _)| e == event) {
+                continue;
+            }
+            if let Value::Array(list) = list {
+                if strip(list, &matcher) {
+                    changes.push(format!("{event} {}: removed", hook.name));
                 }
             }
         }
@@ -282,7 +304,8 @@ async fn keep_report_paths(paths: &Paths) -> io::Result<()> {
     for &(event, matcher, timeout) in hook.entries {
         events.insert(event.to_string(), json!([entry(paths, hook, matcher, timeout)]));
     }
-    let doc = json!({"awaySummaryEnabled": false, "hooks": events});
+    // Holds `lifecycle::UNATTENDED_SETTINGS` too, since a restricted start passes only this file.
+    let doc = json!({"awaySummaryEnabled": false, "switchModelsOnFlag": true, "hooks": events});
     if let Some(dir) = paths.restricted_settings.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
@@ -410,9 +433,10 @@ mod tests {
         reconcile_at(&paths, Utc::now()).await;
         assert!(std::fs::read_to_string(hooks.join(LEGACY_REPORT)).unwrap().contains("hook report"), "the old path now runs cch");
         let restricted: Value = serde_json::from_str(&std::fs::read_to_string(&paths.restricted_settings).unwrap()).unwrap();
-        for event in ["PostToolUse", "UserPromptSubmit", "SessionStart"] {
-            assert!(restricted["hooks"][event][0]["hooks"][0]["command"].as_str().unwrap().contains("hook report"), "{event}");
-        }
+        let unattended: Map<String, Value> = serde_json::from_str(crate::lifecycle::UNATTENDED_SETTINGS).unwrap();
+        assert!(unattended.iter().all(|(k, v)| restricted[k] == *v), "a restricted start is unattended too");
+        assert!(restricted["hooks"]["PostToolUse"][0]["hooks"][0]["command"].as_str().unwrap().contains("hook report"));
+        assert!(!commands(&read(&paths)["hooks"]["UserPromptSubmit"]).iter().any(|c| c.contains("hook report") || c.contains(LEGACY_REPORT)), "a prompt runs no report hook");
     }
 
     fn foreign(command: &str) -> Value {
@@ -462,16 +486,16 @@ mod tests {
         let done = reconcile_at(&paths, day(0)).await;
         assert_eq!(done.error, None);
         let (added, replaced): (Vec<_>, Vec<_>) = done.changes.iter().partition(|c| c.contains(" report: added"));
-        assert_eq!((added.len(), replaced.len()), (3, 6), "{:?}", done.changes);
+        assert_eq!((added.len(), replaced.len()), (1, 6), "{:?}", done.changes);
         assert!(replaced.iter().all(|c| c.ends_with("replaced")));
         let doc = read(&paths);
         let hooks = &doc["hooks"];
-        assert_eq!(commands(&hooks["SessionStart"]), [command(&paths, "brief"), "echo started".into(), command(&paths, "report")]);
+        assert_eq!(commands(&hooks["SessionStart"]), [command(&paths, "brief"), "echo started".to_string()]);
         assert_eq!(commands(&hooks["PostToolUse"]), ["/usr/local/bin/notify".to_string(), command(&paths, "plan-mode"), command(&paths, "report")]);
         assert_eq!(hooks["PostToolUse"][1]["matcher"], "ExitPlanMode");
         assert_eq!(hooks["PostToolUse"][1]["hooks"][0]["timeout"], 20);
         assert_eq!(hooks["PreToolUse"][0]["matcher"], "Agent|Task");
-        for (event, entries) in [("SubagentStart", 1), ("SubagentStop", 1), ("UserPromptSubmit", 2)] {
+        for (event, entries) in [("SubagentStart", 1), ("SubagentStop", 1), ("UserPromptSubmit", 1)] {
             assert_eq!(hooks[event].as_array().unwrap().len(), entries, "{event}");
         }
         let text = doc.to_string();
@@ -491,7 +515,7 @@ mod tests {
         let done = reconcile_at(&paths, day(0)).await;
         assert_eq!(done.error, None);
         assert_eq!(done.backup, None);
-        assert_eq!(read(&paths)["hooks"]["SessionStart"], json!([entry(&paths, &HOOKS[2], None, 6), entry(&paths, &HOOKS[4], Some("clear"), 15)]));
+        assert_eq!(read(&paths)["hooks"]["SessionStart"], json!([entry(&paths, &HOOKS[2], None, 6)]));
     }
 
     #[tokio::test]

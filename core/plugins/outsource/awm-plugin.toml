@@ -1,0 +1,18 @@
+# outsource: the compute market. The service is this node's entry and the host of its providers. The entry
+# attaches to the providers of every node this one has an edge to. Design: docs/outsource/DECISIONS.md.
+[plugin]
+name = "outsource"
+version = "0.1.0"
+
+[[service]]
+name = "outsource"
+
+[[tool]]
+name = "outsource"
+major = 1
+tier = "on"
+
+[needs]
+secrets = []
+network = []
+platform = ["linux"]

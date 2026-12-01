@@ -2,7 +2,7 @@
 //! `harness_event` as it happens: inotify on Claude Code's records, one pidfd per live session and
 //! `docker events` for isolated sessions. Nothing polls.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::CString;
 use std::future::Future;
 use std::io;
@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use awm_harness::claude::home::ClaudeHome;
 use awm_harness::claude::records::{read_json, Object};
-use awm_harness::claude::roster::bridge_link;
+use awm_harness::claude::roster::{bridge_link, Bridge};
 use awm_plugin_sdk::procfs;
 use serde_json::{json, Value};
 use tokio::io::unix::AsyncFd;
@@ -26,6 +26,8 @@ use tokio::time::{sleep, sleep_until, Instant};
 
 use crate::gateway::{Call, Gateway};
 use crate::isolated;
+use crate::ledger;
+use crate::lifecycle;
 use crate::lineage;
 use crate::paths::Paths;
 use crate::resume::r9;
@@ -75,9 +77,14 @@ struct Facts {
     job: Option<String>,
     name: Option<String>,
     cwd: Option<String>,
-    bridge: Option<String>,
+    bridge: Bridge,
     /// The `kind` of the session's `list` row.
     row_kind: &'static str,
+    /// A background job's `state` and, while it is blocked, its `needs`.
+    state: Option<String>,
+    needs: Option<String>,
+    /// A private mark covers the session. Once true it stays true: what it did is still private.
+    private: bool,
 }
 
 /// One session record as read from disk.
@@ -86,6 +93,8 @@ struct Record {
     claude_session_id: String,
     proc_start: String,
     facts: Facts,
+    /// A terminal that handed its conversation to a background job and holds only the fleet view.
+    parked: bool,
 }
 
 struct Tracked {
@@ -109,8 +118,9 @@ fn proc_start_of(v: Option<&Value>) -> String {
 }
 
 /// `pid`'s session record, joined to its job's own record for a background session: the job
-/// record is the only one that follows a rename, and the one Remote Control writes for a job.
-fn read_record(home: &ClaudeHome, pid: u32) -> Option<Record> {
+/// record is the only one that follows a rename.
+fn read_record(paths: &Paths, pid: u32) -> Option<Record> {
+    let home = &paths.home;
     let rec = read_json(&home.session_record(pid));
     let claude_session_id = text(rec.get("sessionId"))?;
     if rec.get("pid").is_some_and(|p| p.as_u64() != Some(u64::from(pid))) {
@@ -121,23 +131,31 @@ fn read_record(home: &ClaudeHome, pid: u32) -> Option<Record> {
     let facts = match &job {
         Some(short) => {
             let st: Object = read_json(&home.job_state(short));
+            let state = text(st.get("state"));
             Facts {
+                needs: text(st.get("needs")).filter(|_| state.as_deref() == Some("blocked")),
+                state,
                 name: text(st.get("name")).or_else(|| text(rec.get("name"))),
                 cwd: text(rec.get("cwd")).or_else(|| text(st.get("cwd"))),
-                bridge: text(st.get("bridgeSessionId")),
+                bridge: Bridge::read(&st, Some(&rec)),
                 job: job.clone(),
                 row_kind: "bg",
+                private: false,
             }
         }
         None => Facts {
             job: None,
             name: text(rec.get("name")),
             cwd: text(rec.get("cwd")),
-            bridge: text(rec.get("bridgeSessionId")),
+            bridge: Bridge::read(&rec, None),
             row_kind: "interactive",
+            state: None,
+            needs: None,
+            private: false,
         },
     };
-    Some(Record { claude_session_id, proc_start: proc_start_of(rec.get("procStart")), facts })
+    let parked = text(rec.get("parkedJobId")).is_some() && !bg;
+    Some(Record { claude_session_id, proc_start: proc_start_of(rec.get("procStart")), facts, parked })
 }
 
 /// The pids of the session records under `home`, in order.
@@ -160,19 +178,25 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tokio::task::spawn_blocking(f).await.ok()
 }
 
-fn event(kind: &str, claude_session_id: &str, f: &Facts, task_id: Option<String>) -> Value {
+fn event(kind: &str, claude_session_id: &str, f: &Facts) -> Value {
     let mut out = json!({
         "kind": kind,
         "session_id": r9(claude_session_id),
-        "job": f.job,
         "name": f.name,
         "cwd": f.cwd,
         "session_kind": f.row_kind,
+        "private": f.private,
     });
-    if let Some(task) = task_id {
-        out["task_id"] = json!(task);
+    match (kind, f.state.as_deref()) {
+        // cch's own stop writes `stopped` before the kill: a retire, not a crash.
+        ("stopped", Some("stopped")) => out["retired"] = json!(true),
+        (_, Some(state)) => {
+            out["state"] = json!(state);
+            out["needs"] = json!(f.needs);
+        }
+        _ => {}
     }
-    let rc_url = bridge_link(f.bridge.as_deref());
+    let rc_url = bridge_link(f.bridge.id());
     if kind == "remote_control" || rc_url.is_some() {
         out["rc_url"] = json!(rc_url);
     }
@@ -232,7 +256,21 @@ struct Watcher<F> {
     /// Each watched pid: the session its record names, and the process start it was opened for.
     by_pid: HashMap<u32, (String, String)>,
     out: mpsc::UnboundedSender<Value>,
+    /// The jobs a pid was ever seen for. A new pid for one of them is a relaunch.
+    seen_jobs: HashSet<String>,
+    rc: mpsc::UnboundedSender<Rc>,
     quiet: bool,
+}
+
+/// What the Remote Control restore hears of a background job.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Rc {
+    /// The job came back under a new pid.
+    Relaunched(String),
+    /// The job's Remote Control bridge came or went.
+    Bridge(String),
+    /// The server dropped the job's bridge.
+    Dropped(String),
 }
 
 impl<F: Effects> Watcher<F> {
@@ -240,14 +278,16 @@ impl<F: Effects> Watcher<F> {
         if self.quiet {
             return;
         }
-        let task_id = match f.job.clone() {
-            Some(job) => {
-                let paths = self.paths.clone();
-                blocking(move || lineage::read_lineage(&paths, &job).and_then(|r| r.task_id)).await.flatten()
-            }
-            None => None,
+        let pool = {
+            let path = self.paths.ledger_path();
+            let id = r9(claude_session_id);
+            blocking(move || ledger::load(&path).get(&id).copied()).await.flatten()
         };
-        let _ = self.out.send(event(kind, claude_session_id, f, task_id));
+        let mut ev = event(kind, claude_session_id, f);
+        if let Some(stage) = pool {
+            ev["pool"] = json!(stage);
+        }
+        let _ = self.out.send(ev);
     }
 
     /// Take `pid` off the session it was counted for; the session departs when no pid is left.
@@ -262,10 +302,20 @@ impl<F: Effects> Watcher<F> {
     }
 
     async fn session(&mut self, pid: u32) {
-        let home = self.paths.home.clone();
+        let paths = self.paths.clone();
         // A record that is gone or unreadable says nothing: the pidfd reports the exit.
-        let Some(rec) = blocking(move || read_record(&home, pid)).await.flatten() else { return };
+        let Some(mut rec) = blocking(move || read_record(&paths, pid)).await.flatten() else { return };
+        if rec.parked {
+            self.exited(pid);
+            return;
+        }
         let sid = rec.claude_session_id.clone();
+        let was_private = self.sessions.get(&sid).is_some_and(|t| t.facts.private);
+        rec.facts.private = was_private || {
+            let (paths, f, sid) = (self.paths.clone(), rec.facts.clone(), sid.clone());
+            let private = move || lifecycle::private_session(&paths, f.cwd.as_deref(), f.job.as_deref(), Some(&sid));
+            blocking(private).await.unwrap_or(true)
+        };
         match self.by_pid.get(&pid).cloned() {
             Some((held, start)) if held == sid && start == rec.proc_start => {}
             Some((_, start)) if start == rec.proc_start => {
@@ -283,6 +333,11 @@ impl<F: Effects> Watcher<F> {
                     return;
                 }
                 self.by_pid.insert(pid, (sid.clone(), rec.proc_start.clone()));
+                if let Some(job) = &rec.facts.job {
+                    if !self.seen_jobs.insert(job.clone()) && !self.quiet {
+                        let _ = self.rc.send(Rc::Relaunched(job.clone()));
+                    }
+                }
             }
         }
         let Some(t) = self.sessions.get_mut(&sid) else {
@@ -294,11 +349,23 @@ impl<F: Effects> Watcher<F> {
         t.pids.insert(pid);
         t.departing = None;
         let before = std::mem::replace(&mut t.facts, rec.facts.clone());
+        if !before.private && rec.facts.private {
+            self.emit("private", &sid, &rec.facts).await;
+            return;
+        }
         if before.name != rec.facts.name {
             self.emit("renamed", &sid, &rec.facts).await;
         }
         if before.bridge != rec.facts.bridge {
             self.emit("remote_control", &sid, &rec.facts).await;
+            if let Some(job) = rec.facts.job.clone().filter(|_| !self.quiet) {
+                let _ = self.rc.send(if rec.facts.bridge == Bridge::Dropped { Rc::Dropped(job) } else { Rc::Bridge(job) });
+            }
+        }
+        if (&before.state, &before.needs) != (&rec.facts.state, &rec.facts.needs)
+            && rec.facts.state.as_deref() != Some("stopped")
+        {
+            self.emit("state", &sid, &rec.facts).await;
         }
     }
 
@@ -329,12 +396,14 @@ impl<F: Effects> Watcher<F> {
             job: None,
             name: rec.as_ref().and_then(|r| r.name.clone()),
             cwd: rec.as_ref().and_then(|r| r.cwd.clone()),
-            bridge: None,
+            bridge: Bridge::Off,
             row_kind: "isolated",
+            state: None,
+            needs: None,
+            private: rec.as_ref().and_then(|r| r.cwd.as_deref()).is_some_and(awm_plugin_sdk::privacy::hidden_path),
         };
-        let task_id = rec.as_ref().and_then(|r| text(r.extra.get("task_id")));
         if !self.quiet {
-            let _ = self.out.send(event(if up { "started" } else { "stopped" }, &claude_session_id, &facts, task_id));
+            let _ = self.out.send(event(if up { "started" } else { "stopped" }, &claude_session_id, &facts));
         }
     }
 
@@ -376,11 +445,12 @@ impl<F: Effects> Watcher<F> {
 }
 
 /// Watch with `fx` and report through `gw` until `fx` runs out of changes. The state on disk at
-/// the start is read silently: a restart sends nothing.
-pub async fn watch<G: Gateway + 'static, F: Effects>(paths: Arc<Paths>, gw: Arc<G>, fx: F) {
+/// the start is read silently: a restart sends nothing. Each job that comes back under a new pid,
+/// and each bridge change of a job, goes to `rc`.
+pub async fn watch<G: Gateway + 'static, F: Effects>(paths: Arc<Paths>, gw: Arc<G>, fx: F, rc: mpsc::UnboundedSender<Rc>) {
     let (out, events) = mpsc::unbounded_channel();
     let reporter = tokio::spawn(report(gw, events));
-    let mut w = Watcher { paths, fx, sessions: BTreeMap::new(), by_pid: HashMap::new(), out, quiet: true };
+    let mut w = Watcher { paths, fx, sessions: BTreeMap::new(), by_pid: HashMap::new(), out, seen_jobs: HashSet::new(), rc, quiet: true };
     w.rescan().await;
     w.quiet = false;
     loop {
@@ -399,9 +469,9 @@ pub async fn watch<G: Gateway + 'static, F: Effects>(paths: Arc<Paths>, gw: Arc<
 }
 
 /// Report this node's session events to reflection for as long as cch runs. Never returns.
-pub async fn run<G: Gateway + 'static>(paths: Arc<Paths>, gw: Arc<G>) {
+pub async fn run<G: Gateway + 'static>(paths: Arc<Paths>, gw: Arc<G>, rc: mpsc::UnboundedSender<Rc>) {
     match Live::start(&paths) {
-        Ok(fx) => watch(paths, gw, fx).await,
+        Ok(fx) => watch(paths, gw, fx, rc).await,
         Err(e) => tracing::warn!("cch: session events are off: {e}"),
     }
     std::future::pending::<()>().await;
@@ -698,7 +768,6 @@ mod tests {
     const SID_A: &str = "00000000-0000-4000-8000-000000000001";
     const SID_B: &str = "00000000-0000-4000-8000-000000000002";
     const JOB: &str = "a1b2c3d4";
-    const TASK: &str = "task-0001";
 
     /// Changes the test pushes, and the pids the test says are alive.
     struct FakeFx {
@@ -736,6 +805,7 @@ mod tests {
         alive: Arc<Mutex<HashSet<u32>>>,
         watched: Arc<Mutex<HashSet<u32>>>,
         task: Option<JoinHandle<()>>,
+        relaunches: Option<mpsc::UnboundedReceiver<Rc>>,
     }
 
     impl World {
@@ -753,6 +823,7 @@ mod tests {
                 alive: Arc::default(),
                 watched: Arc::default(),
                 task: None,
+                relaunches: None,
             }
         }
 
@@ -781,8 +852,11 @@ mod tests {
         }
 
         fn job_state(&self, job: &str, name: &str, bridge: Option<&str>) {
+            self.job_record(job, json!({"name": name, "cwd": "/work/beta"}), bridge);
+        }
+
+        fn job_record(&self, job: &str, mut st: Value, bridge: Option<&str>) {
             std::fs::create_dir_all(self.paths.home.jobs().join(job)).unwrap();
-            let mut st = json!({"name": name, "cwd": "/work/beta"});
             if let Some(b) = bridge {
                 st["bridgeSessionId"] = json!(b);
             }
@@ -800,8 +874,10 @@ mod tests {
             let (tx, changes) = mpsc::unbounded_channel();
             let (booted, boot_done) = tokio::sync::oneshot::channel();
             let fx = FakeFx { changes, alive: self.alive.clone(), watched: self.watched.clone(), booted: Some(booted) };
+            let (relaunched, relaunches) = mpsc::unbounded_channel();
             self.tx = Some(tx);
-            self.task = Some(tokio::spawn(watch(self.paths.clone(), self.gw.clone(), fx)));
+            self.relaunches = Some(relaunches);
+            self.task = Some(tokio::spawn(watch(self.paths.clone(), self.gw.clone(), fx, relaunched)));
             boot_done.await.unwrap();
         }
 
@@ -856,24 +932,22 @@ mod tests {
         assert_eq!(kinds(&sent), ["started"]);
         let ev = &sent[0];
         assert_eq!(ev["session_id"], json!(r9(SID_A)));
-        assert!(ev["name"] == json!("first") && ev["cwd"] == json!("/work/alpha") && ev["job"].is_null());
+        assert!(ev["name"] == json!("first") && ev["cwd"] == json!("/work/alpha"));
         assert_eq!(ev["session_kind"], json!("interactive"));
-        assert!(ev.get("rc_url").is_none() && ev.get("task_id").is_none());
+        assert!(ev.get("rc_url").is_none());
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_background_start_carries_its_job_name_and_task_from_the_lineage_record() {
+    async fn a_background_start_carries_its_job_name() {
         let mut w = World::open();
         w.start().await;
         w.job_state(JOB, "worker", Some("cse_01Job"));
-        std::fs::write(w.paths.lineage_path(JOB), json!({"job": JOB, "task_id": TASK}).to_string()).unwrap();
         w.background(102, SID_B, JOB);
         w.push(Change::Session(102));
         let sent = w.finish().await;
         assert_eq!(kinds(&sent), ["started"]);
         let ev = &sent[0];
-        assert!(ev["job"] == json!(JOB) && ev["name"] == json!("worker") && ev["session_kind"] == json!("bg"), "{ev}");
-        assert_eq!(ev["task_id"], json!(TASK));
+        assert!(ev["session_id"] == json!(r9(SID_B)) && ev["name"] == json!("worker") && ev["session_kind"] == json!("bg"), "{ev}");
         assert_eq!(ev["rc_url"], json!("https://claude.ai/code/session_01Job"));
     }
 
@@ -892,6 +966,44 @@ mod tests {
         assert_eq!(*w.watched.lock().unwrap(), HashSet::from([202]));
     }
 
+    /// A job back under a new pid, by a swap or a relaunch after its stop, is reported once so its
+    /// Remote Control switch can be put back, and so is its bridge coming up after and the server
+    /// dropping it. A job's first pid is a start, not a relaunch.
+    #[tokio::test(start_paused = true)]
+    async fn a_job_back_under_a_new_pid_is_a_relaunch() {
+        let mut w = World::open();
+        w.background(102, SID_B, JOB);
+        w.job_state(JOB, "worker", None);
+        w.start().await;
+        w.kill(102);
+        sleep(Duration::from_secs(1)).await;
+        w.background(202, SID_B, JOB);
+        w.push(Change::Session(202));
+        sleep(Duration::from_millis(10)).await;
+        w.kill(202);
+        sleep(SWAP_GRACE * 30).await;
+        w.background(302, SID_B, JOB);
+        w.push(Change::Session(302));
+        sleep(Duration::from_millis(10)).await;
+        w.job_state(JOB, "worker", Some("cse_bridge"));
+        w.push(Change::Session(302));
+        sleep(Duration::from_millis(10)).await;
+        let path = w.paths.home.session_record(302);
+        let mut rec: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        rec["bridgeSessionId"] = Value::Null;
+        std::fs::write(&path, rec.to_string()).unwrap();
+        w.push(Change::Session(302));
+        w.background(402, SID_A, "e5f6a7b8");
+        w.push(Change::Session(402));
+        w.finish().await;
+        let mut got = Vec::new();
+        while let Ok(rc) = w.relaunches.as_mut().unwrap().try_recv() {
+            got.push(rc);
+        }
+        let back = Rc::Relaunched(JOB.into());
+        assert_eq!(got, [back.clone(), back, Rc::Bridge(JOB.into()), Rc::Dropped(JOB.into())]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_clear_stops_the_old_id_and_starts_the_new_one_on_the_same_pid() {
         let mut w = World::open();
@@ -904,6 +1016,31 @@ mod tests {
         assert_eq!(kinds(&sent), ["started", "stopped"]);
         assert!(sent[0]["session_id"] == json!(r9(SID_B)) && sent[1]["session_id"] == json!(r9(SID_A)));
         assert_eq!(*w.watched.lock().unwrap(), HashSet::from([101]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_job_state_change_is_sent_once_and_a_retire_marks_its_stop() {
+        let mut w = World::open();
+        w.background(102, SID_B, JOB);
+        w.job_record(JOB, json!({"name": "worker", "state": "working", "needs": "approve plan"}), None);
+        w.start().await;
+        let blocked = json!({"name": "worker", "state": "blocked", "needs": "pick one", "detail": "a"});
+        for (st, detail) in [(&blocked, "a"), (&blocked, "b")] {
+            let mut st = st.clone();
+            st["detail"] = json!(detail);
+            w.job_record(JOB, st, None);
+            w.push(Change::Job(JOB.into()));
+            sleep(Duration::from_millis(10)).await;
+        }
+        w.job_record(JOB, json!({"name": "worker", "state": "stopped"}), None);
+        w.push(Change::Job(JOB.into()));
+        sleep(Duration::from_millis(10)).await;
+        w.kill(102);
+        sleep(SWAP_GRACE * 2).await;
+        let sent = w.finish().await;
+        assert_eq!(kinds(&sent), ["state", "stopped"], "a detail-only rewrite and the stop write send no state");
+        assert!(sent[0]["state"] == json!("blocked") && sent[0]["needs"] == json!("pick one"), "{}", sent[0]);
+        assert_eq!(sent[1]["retired"], json!(true));
     }
 
     #[test]

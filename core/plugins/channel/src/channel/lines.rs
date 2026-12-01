@@ -1,6 +1,6 @@
 //! What a holder sees: one capped line per message, and a transcript to grep.
 
-use std::io::Write;
+use std::io::{Read, Seek, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -69,6 +69,40 @@ impl Transcripts {
             tracing::warn!("channel {name}: could not write its transcript: {e}");
         }
         path
+    }
+
+    /// A service holder's inbox: one JSON object per line, for a program to read past a byte offset.
+    fn inbox_path(&self, name: &str) -> PathBuf {
+        self.root.join(format!("{name}.inbox.jsonl"))
+    }
+
+    pub fn append_inbox(&self, name: &str, entry: &serde_json::Value) {
+        let write = || -> std::io::Result<()> {
+            std::fs::create_dir_all(&self.root)?;
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(self.inbox_path(name))?;
+            f.write_all(format!("{entry}\n").as_bytes())
+        };
+        if let Err(e) = write() {
+            tracing::warn!("channel {name}: could not write its inbox: {e}");
+        }
+    }
+
+    /// The whole entries written past `offset`, each with the offset just after it.
+    pub fn read_inbox(&self, name: &str, offset: u64) -> Vec<(serde_json::Value, u64)> {
+        let mut rest = vec![];
+        let read = std::fs::File::open(self.inbox_path(name)).and_then(|mut f| f.seek(std::io::SeekFrom::Start(offset)).and_then(|_| f.read_to_end(&mut rest)));
+        if read.is_err() {
+            return vec![];
+        }
+        let mut entries = vec![];
+        let mut at = 0;
+        while let Some(n) = rest[at..].iter().position(|b| *b == b'\n') {
+            if let Ok(entry) = serde_json::from_slice(&rest[at..at + n]) {
+                entries.push((entry, offset + (at + n + 1) as u64));
+            }
+            at += n + 1;
+        }
+        entries
     }
 }
 

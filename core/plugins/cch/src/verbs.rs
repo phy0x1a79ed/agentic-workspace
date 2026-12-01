@@ -1,7 +1,7 @@
 //! Tool `harness-cc`, the harness contract over Claude Code sessions: its 29 verbs as one table of
 //! specs, and the dispatcher that maps each verb's arguments onto the module that does the work.
 //!
-//! A verb that acts on a session names it with `session_id` (R9) or `ref` (a job id, a name or a
+//! A verb that acts on a session names it with `session_id` (R9) or `ref` (a name or a
 //! session UUID). With neither it acts on the session at `pid`, the caller pid reflection passes.
 
 use std::future::Future;
@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use awm_harness::claude::{daemonlog, live, pins, records, ClaudeHome};
 use awm_harness::contract::args::{bool_lenient, int_lenient};
-use awm_harness::contract::{self, target_params};
+use awm_harness::contract::{self, find_params, target_params};
 use awm_plugin_sdk::{privacy, procfs, Call, Service, VerbError};
+use awm_plugin_sdk::ids::{Platform, SessionId};
 use serde_json::{json, Map, Value};
 
 use crate::app::{Backend, Life, Op, PeerCall, PoolOp};
@@ -19,7 +20,6 @@ use crate::control::{ControlError, Target};
 use crate::isolated::{Record, StartRequest};
 use crate::lane::LaneError;
 use crate::lifecycle;
-use crate::paths::Paths;
 use crate::resume::{r9, PLATFORM};
 use crate::sender::{SendError, SendRequest};
 use crate::target::ResolveError;
@@ -35,16 +35,18 @@ pub const DESCRIPTION: &str = "The Claude Code harness: finds, starts, stops, re
 pub const CONTRACT_VERBS: [&str; 12] =
     ["platform", "resolve", "find", "status", "list", "send", "interrupt", "start", "stop", "resume", "set", "compact"];
 /// The optional verbs `platform` lists as capabilities: every verb outside the contract.
-pub const OPTIONAL_VERBS: [&str; 17] = [
+pub const OPTIONAL_VERBS: [&str; 19] = [
     "mode",
     "remote_control",
     "mcp",
     "link",
     "adopt",
     "revive_pinned",
+    "revive_report",
     "pending",
     "probe",
     "live_session_ids",
+    "private",
     "caller_of_token",
     "pool_claim",
     "pool_seed",
@@ -57,8 +59,6 @@ pub const OPTIONAL_VERBS: [&str; 17] = [
 /// Shorter than a seat keeper's own call to the witness, so a slow peer still gets an answer
 /// back to the keeper.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
-
-const REF_TEXT: &str = "A job id, a session name or a Claude session UUID.";
 
 /// One published verb.
 pub struct Spec {
@@ -82,7 +82,7 @@ fn req(name: &str, ty: &str, description: &str) -> Value {
 }
 
 fn targeted(extra: Vec<Value>) -> Value {
-    let mut out = target_params(REF_TEXT);
+    let mut out = target_params();
     out.extend(extra);
     Value::Array(out)
 }
@@ -96,8 +96,6 @@ fn start_params() -> Value {
         opt("project", "string", "The project the scope belongs to. Without a scope it is only a hint in the brief."),
         opt("scope", "string", "The scope whose worktree is the session's directory. Omit it to start in the lobby."),
         opt("suggest", "boolean", "Treat project and scope as a suggested route, as for a follow-up session (sessions.md R18): start in the lobby and let the session choose."),
-        opt("task_id", "string", "The task the session joins (sessions.md R57 step 3). Pass your own from reflection whoami when you start a session for your task."),
-        opt("role", "string", "main or worker on the task. Defaults to worker when a session calls, else main."),
         opt("prompt", "string", "The first task. Without one the session starts empty."),
         opt("system_prompt", "string", "Text appended to the system prompt (claude --append-system-prompt). Unlike the prompt, a compaction never rewrites it."),
         opt("autocompact", "integer", "The auto-compact window in tokens, 100000 to 1000000. Claude Code compacts about 33k below it. Omitted means the model's own window."),
@@ -112,10 +110,10 @@ fn start_params() -> Value {
         opt("restricted", "boolean", "Confine file tools to the worktree and ignore user settings (claude --restricted)."),
         opt("strict_mcp", "boolean", "Load only the awm MCP server, from the workspace config."),
         opt("remote_control", "boolean", "Remote Control, on unless false, named for the session with each `/` as `-`; a plain label names it instead. The result's `link` is the claude.ai link, null with a `link_reason` if it has not connected within a few seconds."),
-        opt("pin", "boolean", "Pin the job, so the daemon's idle retirement passes it over. A pinned job is a kept session: stopping it unpins it and removes it with `claude rm`."),
-        opt("brief", "boolean", "Append the worker lifecycle brief to the system prompt: work in the right scope, ask Tony through the board, sign off and stop when done. Default true. A pinned start never gets it."),
+        opt("pin", "boolean", "Pin the job, so the daemon's idle retirement passes it over. Default true. Stopping a pinned job unpins it and removes it with `claude rm`."),
+        opt("brief", "boolean", "Append the worker lifecycle brief to the system prompt: work in the right scope, ask Tony through the board, sign off and stop when done. Default true."),
         opt("started_by", "string", "Who the brief says started the session when no session called, such as 'Tony from Discord'. A calling session is named instead."),
-        opt("replaces", "string", "The job this session replaces. Its last turns are appended to the prompt, it is stopped (and removed when pinned) if cx started it, and the new job's lineage records it."),
+        opt("replaces", "string", "The session_id this session replaces. Its last turns are appended to the prompt, it is stopped (and removed when pinned) if cx started it, and the new session's lineage records it."),
         opt("tags", "array", "Tags to set on the scope (scope tag), such as ['lab', '<person>'] for work a lab member asked for. A tagging failure is returned as a warning and does not stop the start."),
         opt("pid", "integer", "The starting session's pid."),
         opt("trust", "string", ""),
@@ -133,7 +131,7 @@ pub fn specs() -> Vec<Spec> {
             json!([req("pid", "integer", "")]),
             Some(30),
         ),
-        spec("find", "The sessions a ref names.", json!([req("ref", "string", "")]), Some(30)),
+        spec("find", "The sessions, live or stopped, whose whole name is name, any case.", Value::Array(find_params()), Some(30)),
         spec("status", "A session's live state.", targeted(vec![]), Some(30)),
         spec(
             "list",
@@ -161,7 +159,7 @@ pub fn specs() -> Vec<Spec> {
         spec("start", "Start a named background session in a scope's worktree.", start_params(), Some(1800)),
         spec(
             "stop",
-            "Stop a session and remove its job. With keep, the job stays and a resume brings it back: only a wait keeps it.",
+            "Stop a background session and remove its job, or type /exit into a terminal session, which needs confirm. With keep, the job stays and a resume brings it back: only a wait keeps it.",
             targeted(vec![opt("keep", "boolean", ""), opt("confirm", "boolean", "")]),
             Some(30),
         ),
@@ -171,6 +169,8 @@ pub fn specs() -> Vec<Spec> {
             targeted(vec![
                 opt("prompt", "string", ""),
                 opt("adopt_lineage", "boolean", "Resume a job that start did not create."),
+                opt("model", "string", "A retired session resumes on this model instead of its recorded one."),
+                opt("effort", "string", "A retired session resumes at this effort instead of its recorded one."),
             ]),
             Some(90),
         ),
@@ -214,8 +214,14 @@ pub fn specs() -> Vec<Spec> {
             Some(60),
         ),
         spec("link", "A session's claude.ai link.", targeted(vec![]), Some(30)),
-        spec("adopt", "Take on a job started outside start.", targeted(vec![req("job", "string", "The job id.")]), Some(30)),
+        spec("adopt", "Take on a job started outside start.", targeted(vec![]), Some(30)),
         spec("revive_pinned", "Resume each pinned job whose process is gone.", json!([]), Some(600)),
+        spec(
+            "revive_report",
+            "The report of the last revive after a reboot, and whether it is this boot's.",
+            json!([]),
+            Some(10),
+        ),
         spec("pending", "The follow-ups cch still owes.", json!([]), None),
         spec(
             "probe",
@@ -229,6 +235,13 @@ pub fn specs() -> Vec<Spec> {
             "The Claude session UUIDs a running Claude Code process holds. Refuses when a record cannot be read, so \
              a caller never acts on a shorter list than the truth.",
             json!([]),
+            Some(30),
+        ),
+        spec(
+            "private",
+            "Whether a private mark covers the session: its folder, its project or any folder its transcript ran in. \
+             A session this node cannot place counts as private, so a caller never leaks one it cannot see.",
+            json!([req("session_id", "string", "")]),
             Some(30),
         ),
         spec(
@@ -370,35 +383,22 @@ fn flag(args: &Value, key: &str, default: bool) -> bool {
     bool_lenient(args.get(key), default)
 }
 
-/// A Claude session UUID from the digits of an R9 id; digits of any other length pass as they are.
-fn uuid_of(session_id: &str) -> String {
-    let digits: Vec<char> = session_id.chars().skip(2).collect();
-    if digits.len() != 32 {
-        return digits.into_iter().collect();
-    }
-    let part = |a: usize, b: usize| digits[a..b].iter().collect::<String>();
-    [part(0, 8), part(8, 12), part(12, 16), part(16, 20), part(20, 32)].join("-")
-}
-
-/// The `job` control takes: the session `session_id` or `ref` names, or None for the caller's own.
+/// The canonical id in `session_id`, checked to be a Claude Code one, or None for the caller's own.
 fn session_ref(args: &Value) -> Result<Option<String>, ResolveError> {
-    let sid = text_or_empty(args.get("session_id")).trim().to_lowercase();
-    if !sid.is_empty() {
-        if !sid.starts_with(PLATFORM) {
-            return Err(ResolveError(format!(
-                "{} is not a Claude Code session id (it does not start with {})",
-                py_repr(&sid),
-                py_repr(PLATFORM)
-            )));
-        }
-        return Ok(Some(uuid_of(&sid)));
+    let sid = text_or_empty(args.get("session_id"));
+    if sid.is_empty() {
+        return Ok(None);
     }
-    Ok(Some(text_or_empty(args.get("ref")).trim().to_string()).filter(|r| !r.is_empty()))
+    match SessionId::parse(&sid) {
+        Ok(id) if id.platform() == Platform::Claude => Ok(Some(sid)),
+        Ok(_) => Err(ResolveError(format!("{} is not a Claude Code session id", py_repr(&sid)))),
+        Err(e) => Err(ResolveError(e.to_string())),
+    }
 }
 
 /// A raw Claude session id in `session_id` moves to `claude_session_id`, its R9 id taking its place.
 fn with_ids(mut out: Value) -> Value {
-    let raw = out.get("session_id").and_then(Value::as_str).filter(|s| !s.is_empty() && !awm_plugin_sdk::ids::is_r9(s));
+    let raw = out.get("session_id").and_then(Value::as_str).filter(|s| !s.is_empty() && SessionId::parse(s).is_err());
     if let Some(sid) = raw.map(str::to_string) {
         out["claude_session_id"] = json!(sid);
         out["session_id"] = json!(r9(&sid));
@@ -408,7 +408,7 @@ fn with_ids(mut out: Value) -> Value {
 
 fn row(t: &Target) -> Value {
     with_ids(json!({
-        "session_id": t.session_id, "name": t.name, "job": t.job, "pid": t.pid, "live": t.alive, "kind": t.kind.as_str(),
+        "session_id": t.session_id, "name": t.name, "pid": t.pid, "live": t.alive, "kind": t.kind.as_str(),
     }))
 }
 
@@ -539,61 +539,50 @@ where
 
 /// The kernel's id of this boot.
 pub const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
-/// The file under cx's state dir that records the boot the pinned jobs were last revived in.
-pub const BOOT_MARK: &str = "pinned-revived-boot";
+/// The file under cx's state dir that records the last boot revive: `{boot, report}`.
+pub const REVIVE_RECORD: &str = "pinned-revived.json";
+
 pub const REVIVE_TRIES: u32 = 10;
 pub const REVIVE_WAIT: Duration = Duration::from_secs(30);
 
-/// Whether cch starts for the first time since the host booted, recording at `mark` that it has.
-/// No mark yet is a first install, not a reboot: it records the boot and revives nothing.
-pub fn first_start_this_boot(boot_id: &std::path::Path, mark: &std::path::Path) -> bool {
-    let Ok(boot) = std::fs::read_to_string(boot_id) else { return false };
-    let boot = boot.trim();
-    let before = std::fs::read_to_string(mark).ok().map(|b| b.trim().to_string());
-    let written = mark.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(mark, boot));
-    if let Err(e) = written {
-        tracing::warn!("cch: could not record the boot: {e}");
-        return false;
+/// The boot a revive is due for: this one, when `record` names an earlier boot.
+/// No record is a first install, not a reboot: it records this boot and revives nothing.
+pub fn revive_due(boot_id: &std::path::Path, record: &std::path::Path) -> Option<String> {
+    let (boot, rec) = boot_and_record(boot_id, record);
+    let boot = boot?;
+    match rec.get("boot").and_then(Value::as_str) {
+        Some(b) if b == boot => None,
+        Some(_) => Some(boot),
+        None => {
+            write_revive_record(record, &boot, &json!({"ok": true, "first_install": true}));
+            None
+        }
     }
-    before.is_some_and(|b| b != boot)
+}
+
+/// This boot's id, and the record of the last boot revive.
+fn boot_and_record(boot_id: &std::path::Path, record: &std::path::Path) -> (Option<String>, Map<String, Value>) {
+    let boot = std::fs::read_to_string(boot_id).ok().map(|b| b.trim().to_string());
+    (boot, records::read_json(record))
+}
+
+/// Record at `record` that the pinned jobs of `boot` are revived, with the revive's `report`.
+pub fn write_revive_record(record: &std::path::Path, boot: &str, report: &Value) {
+    let tmp = record.with_extension("tmp");
+    let body = json!({"boot": boot, "report": report}).to_string();
+    let written = record
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&tmp, body))
+        .and_then(|()| std::fs::rename(&tmp, record));
+    if let Err(e) = written {
+        tracing::warn!("cch: could not record the boot revive: {e}");
+    }
 }
 
 // --- isolated sessions ---------------------------------------------------------
 
 // --- list ----------------------------------------------------------------------
-
-/// Whether job `job`'s transcripts ever ran with their cwd under a private mark. Reads files.
-fn entered_mark(home: &ClaudeHome, job: Option<&str>) -> bool {
-    let Some(job) = job.filter(|j| !j.is_empty()) else { return false };
-    let state = records::read_json(&home.job_state(job));
-    let Some(scanned) = opt_text(state.get("linkScanPath")) else { return false };
-    let scanned = std::path::PathBuf::from(scanned);
-    let folder = scanned.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-    let mut transcripts = vec![scanned];
-    for key in ["sessionId", "resumeSessionId"] {
-        if let Some(sid) = opt_text(state.get(key)) {
-            transcripts.push(folder.join(format!("{sid}.jsonl")));
-        }
-    }
-    transcripts.iter().any(|t| privacy::transcript_entered(t))
-}
-
-/// Each job row with the `task_id` its lineage record names, when it names one. Reads files.
-fn with_tasks(paths: &Paths, rows: Vec<Value>) -> Vec<Value> {
-    rows.into_iter()
-        .map(|mut row| {
-            let task = row
-                .get("job")
-                .and_then(Value::as_str)
-                .and_then(|job| lifecycle::read_lineage(paths, job))
-                .and_then(|rec| opt_text(rec.get("task_id")));
-            if let (Some(task), Some(map)) = (task, row.as_object_mut()) {
-                map.insert("task_id".into(), json!(task));
-            }
-            row
-        })
-        .collect()
-}
 
 /// The pool summary as a peer may see it: only its visible sessions, and only those warm.
 fn pool_for_peer(mut held: Value, as_: Option<&str>) -> Value {
@@ -602,7 +591,7 @@ fn pool_for_peer(mut held: Value, as_: Option<&str>) -> Value {
         _ => None,
     });
     let shown = privacy::visible_rows(sessions.unwrap_or_default(), as_);
-    let names: Vec<Value> = shown.iter().filter_map(|r| r.get("session").cloned()).collect();
+    let names: Vec<Value> = shown.iter().filter_map(|r| r.get("session_id").cloned()).collect();
     if let Some(map) = held.as_object_mut() {
         if let Some(Value::Array(warm)) = map.get_mut("warm") {
             warm.retain(|s| names.contains(s));
@@ -615,7 +604,7 @@ fn pool_for_peer(mut held: Value, as_: Option<&str>) -> Value {
 // --- the verbs ---------------------------------------------------------------
 
 /// The keys a verb's arguments carry that lifecycle does not take.
-const NOT_LIFECYCLE: [&str; 5] = ["pid", "session_id", "ref", "keep", "confirm"];
+const NOT_LIFECYCLE: [&str; 4] = ["pid", "session_id", "keep", "confirm"];
 
 /// The verb table over its effects.
 pub struct App<B> {
@@ -643,10 +632,7 @@ impl<B: Backend> App<B> {
             "set" => self.set(args).await,
             "compact" => self.compact(args).await,
             "mode" => self.mode(args).await,
-            "remote_control" => {
-                let op = Op::RemoteControl { on: flag(args, "on", false), name: opt_text(args.get("name")) };
-                self.control(args, op).await
-            }
+            "remote_control" => self.remote_control(args).await,
             "mcp" => {
                 let op =
                     Op::Mcp { action: text_or_empty(args.get("action")), server: text_or_empty(args.get("server")) };
@@ -655,9 +641,11 @@ impl<B: Backend> App<B> {
             "link" => self.control(args, Op::Link).await,
             "adopt" => self.adopt(args, as_).await,
             "revive_pinned" => Ok(self.revive_pinned().await),
+            "revive_report" => Ok(self.revive_report().await),
             "pending" => Ok(self.pending().await),
             "probe" => Ok(self.probe(args, as_).await),
             "live_session_ids" => Ok(self.live_session_ids().await),
+            "private" => Ok(self.private(args).await),
             "caller_of_token" => {
                 Ok(self.backend.isolated().caller_answer(args.get("token").unwrap_or(&Value::Null)).await)
             }
@@ -677,6 +665,21 @@ impl<B: Backend> App<B> {
         Ok(self.backend.control(op, job, pid_arg(args)).await?)
     }
 
+    /// Switch Remote Control, and record the switch on the job's lineage record once it took or
+    /// queued, so a resume or a relaunch comes back the same way.
+    async fn remote_control(&self, args: &Value) -> Result<Value, Failure> {
+        let (on, name) = (flag(args, "on", false), opt_text(args.get("name")));
+        let out = self.control(args, Op::RemoteControl { on, name: name.clone() }).await?;
+        if let (true, Some(id)) = (truthy(out.get("ok")), opt_text(out.get("session_id"))) {
+            let paths = self.backend.paths().clone();
+            let recorded = blocking(move || lifecycle::record_remote_control(&paths, &id, on, name.as_deref())).await;
+            if let Err(e) = recorded {
+                tracing::warn!("cch: could not record the Remote Control switch: {e}");
+            }
+        }
+        Ok(out)
+    }
+
     /// The isolated session that `session_id` or `ref` names, if any.
     async fn isolated(&self, args: &Value) -> Result<Option<Record>, Failure> {
         Ok(match session_ref(args)? {
@@ -685,12 +688,13 @@ impl<B: Backend> App<B> {
         })
     }
 
-    /// `args` as lifecycle takes them: the ref as `job`, the caller pid as `_caller_pid`.
+    /// `args` as lifecycle takes them: the session as `session_id`, the caller pid as
+    /// `_caller_pid`.
     fn lifecycle_args(args: &Value) -> Result<Map<String, Value>, Failure> {
         let mut out = args.as_object().cloned().unwrap_or_default();
         NOT_LIFECYCLE.iter().for_each(|k| drop(out.remove(*k)));
-        if let Some(job) = session_ref(args)? {
-            out.insert("job".into(), json!(job));
+        if let Some(sid) = session_ref(args)? {
+            out.insert("session_id".into(), json!(sid));
         }
         if let Some(pid) = pid_int(args) {
             out.insert(lifecycle::CALLER_PID.into(), json!(pid));
@@ -711,10 +715,9 @@ impl<B: Backend> App<B> {
         let at = who.get("pid").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok()).unwrap_or_default();
         let home = self.backend.home().clone();
         let cwd = transcript::session_and_cwd_for(&home, at).await.1;
-        let (job, name, proc_start) = blocking(move || {
-            let job = records::job_of_pid(&home, at);
-            let name = job.as_deref().and_then(|j| job_name(&home, j));
-            (job, name, procfs::start_ticks(at))
+        let (name, proc_start) = blocking(move || {
+            let name = records::job_of_pid(&home, at).and_then(|j| job_name(&home, &j));
+            (name, procfs::start_ticks(at))
         })
         .await;
         let lane = who.get("hosting").cloned().unwrap_or(Value::Null);
@@ -723,6 +726,8 @@ impl<B: Backend> App<B> {
             Some("daemon") => json!("background"),
             _ => lane.clone(),
         };
+        // The gateway copies `kind` into the door claim.
+        let kind = awm_plugin_sdk::holders::kind_of(hosting.as_str());
         let mode = self.backend.mode_of(pid).await;
         Ok(with_ids(json!({
             "ok": true,
@@ -732,8 +737,8 @@ impl<B: Backend> App<B> {
             "pid": at,
             "lane": lane,
             "hosting": hosting,
+            "kind": kind,
             "pane": who.get("pane"),
-            "job": job,
             "proc_start": proc_start,
             "cwd": cwd,
             "mode": mode.as_wire(),
@@ -741,15 +746,10 @@ impl<B: Backend> App<B> {
     }
 
     async fn find(&self, args: &Value) -> Result<Value, Failure> {
-        if let Some(rec) = self.isolated(args).await? {
-            return Ok(self.backend.isolated().find_answer(&rec).await);
-        }
-        let job = session_ref(args)?;
-        match self.backend.resolve(job, None).await {
-            Ok(t) => Ok(json!({"ok": true, "matches": [row(&t)]})),
-            Err(ControlError::Unknown(_)) => Ok(json!({"ok": true, "matches": []})),
-            Err(e) => Err(e.into()),
-        }
+        let name = text_or_empty(args.get("name"));
+        let mut sessions: Vec<Value> = self.backend.named(&name).await.iter().map(row).collect();
+        sessions.extend(self.backend.isolated().named(&name).await);
+        Ok(json!({"ok": true, "sessions": sessions}))
     }
 
     async fn status(&self, args: &Value) -> Result<Value, Failure> {
@@ -821,7 +821,7 @@ impl<B: Backend> App<B> {
         if let Some(reason) = refusal {
             return json!({"ok": false, "reason": reason});
         }
-        let spec = match lifecycle::parse(self.backend.paths(), args) {
+        let spec = match lifecycle::parse(args) {
             Ok(spec) => spec,
             Err(r) => return r.answer(),
         };
@@ -836,7 +836,6 @@ impl<B: Backend> App<B> {
             prompt: spec.prompt.clone().unwrap_or_default(),
             model: Some(spec.model.clone()),
             effort: Some(spec.effort.clone()),
-            task_id: spec.task_id.clone(),
         };
         let node = self.backend.node_name();
         let resolve = |project, scope| self.backend.resolve_worktree(project, scope);
@@ -853,18 +852,18 @@ impl<B: Backend> App<B> {
         let (job, pid) = (session_ref(args)?, pid_arg(args));
         let confirm = flag(args, "confirm", false);
         let t = self.backend.resolve(job.clone(), pid).await.ok();
-        let started = match t.as_ref().filter(|t| !t.is_self).and_then(|t| t.job.clone()).filter(|j| !j.is_empty()) {
-            Some(j) => {
+        let started = match t.as_ref().filter(|t| !t.is_self).and_then(Target::canonical) {
+            Some(id) => {
                 let paths = self.backend.paths().clone();
-                let probe = j.clone();
-                blocking(move || lifecycle::read_lineage(&paths, &probe).is_some_and(|r| !r.is_empty())).await.then_some(j)
+                let probe = id.clone();
+                blocking(move || lifecycle::read_lineage(&paths, &probe).is_some_and(|r| !r.is_empty())).await.then_some(id)
             }
             None => None,
         };
         let mut out = if !flag(args, "keep", false) {
             self.backend.control(Op::Stop { confirm, keep: false }, job, pid).await?
-        } else if let Some(j) = started {
-            let fwd = json!({"job": j, lifecycle::CALLER_PID: pid_int(args)});
+        } else if let Some(id) = started {
+            let fwd = json!({"session_id": id, lifecycle::CALLER_PID: pid_int(args)});
             self.backend.lifecycle(Life::Stop, fwd, as_.map(str::to_string)).await
         } else {
             self.backend.control(Op::Stop { confirm, keep: true }, job, pid).await?
@@ -885,9 +884,13 @@ impl<B: Backend> App<B> {
         }
         let mut fwd = Self::lifecycle_args(args)?;
         fwd.remove("adopt_lineage");
-        if let (true, Some(job)) = (flag(args, "adopt_lineage", false), opt_text(fwd.get("job"))) {
+        if let (true, Some(sid)) = (flag(args, "adopt_lineage", false), opt_text(fwd.get("session_id"))) {
             let paths = self.backend.paths().clone();
-            let error = blocking(move || lifecycle::ensure_lineage(&paths, &job, "wait", &Map::new())).await;
+            let error = blocking(move || match SessionId::parse(&sid).ok().and_then(|id| lifecycle::job_of_session(&paths, &id)) {
+                Some(_) => lifecycle::ensure_lineage(&paths, &sid, "wait", &Map::new()),
+                None => Some(format!("no job holds session {sid}")),
+            })
+            .await;
             if let Some(error) = error {
                 return Ok(json!({"ok": false, "reason": error}));
             }
@@ -952,39 +955,43 @@ impl<B: Backend> App<B> {
         Ok(serde_json::to_value(out).unwrap_or_default())
     }
 
-    /// Resume each pinned job whose process is gone, after a reboot (fleet lane).
+    /// Resume each pinned job whose process is gone, after a reboot (fleet lane, sessions.md R150).
     pub async fn revive_pinned(&self) -> Value {
         let live = self.backend.live_jobs().await;
         let (mut revived, mut still, mut failed) = (vec![], vec![], vec![]);
         for job in pins::pinned(self.backend.home()).await {
-            if live.contains(&job) {
-                still.push(job);
-                continue;
-            }
             let (paths, j) = (self.backend.paths().clone(), job.clone());
-            let extra: Map<String, Value> = [("pinned".to_string(), json!(true))].into_iter().collect();
-            if let Some(error) = blocking(move || lifecycle::ensure_lineage(&paths, &j, "revive_pinned", &extra)).await {
-                failed.push(json!({"job": job, "error": error}));
+            let Some(id) = blocking(move || lifecycle::session_of_job(&paths, &j)).await else {
+                failed.push(json!({"session_id": null, "error": format!("job {job} has no session on record")}));
+                continue;
+            };
+            if live.contains(&job) {
+                still.push(id);
                 continue;
             }
-            let out = self.backend.lifecycle(Life::Resume, json!({"job": job}), None).await;
+            let extra: Map<String, Value> = [("pinned".to_string(), json!(true))].into_iter().collect();
+            let (paths, key) = (self.backend.paths().clone(), id.clone());
+            if let Some(error) = blocking(move || lifecycle::ensure_lineage(&paths, &key, "revive_pinned", &extra)).await {
+                failed.push(json!({"session_id": id, "error": error}));
+                continue;
+            }
+            let out = self.backend.lifecycle(Life::Resume, json!({"session_id": id}), None).await;
             if truthy(out.get("ok")) {
-                revived.push(job);
+                revived.push(id);
             } else {
                 let why = out.get("reason").filter(|r| truthy(Some(r))).or_else(|| out.get("error"));
-                failed.push(json!({"job": job, "error": why}));
+                failed.push(json!({"session_id": id, "error": why}));
             }
         }
         json!({"ok": failed.is_empty(), "revived": revived, "live": still, "failed": failed})
     }
 
     /// Bring back the pinned jobs a host reboot ended, once the daemon is up (fleet.md R139).
-    /// `boot_id` is the kernel's boot id, `mark` where the last revived boot is recorded.
-    pub async fn revive_after_boot(&self, boot_id: &std::path::Path, mark: &std::path::Path) {
-        let (boot_id, mark) = (boot_id.to_path_buf(), mark.to_path_buf());
-        if !blocking(move || first_start_this_boot(&boot_id, &mark)).await {
-            return;
-        }
+    /// `boot_id` is the kernel's boot id, `record` the last boot revive. Only a revive that ends
+    /// `ok` records its boot, so a pass the process died in runs again on the next start.
+    pub async fn revive_after_boot(&self, boot_id: &std::path::Path, record: &std::path::Path) {
+        let (id, rec) = (boot_id.to_path_buf(), record.to_path_buf());
+        let Some(boot) = blocking(move || revive_due(&id, &rec)).await else { return };
         for _ in 0..REVIVE_TRIES {
             if let Err(e) = self.backend.ensure_daemon("revived").await {
                 tracing::info!("cch: waiting for the daemon to revive pinned jobs: {e}");
@@ -999,11 +1006,24 @@ impl<B: Backend> App<B> {
                 out["failed"]
             );
             if out["ok"] == true {
+                let rec = record.to_path_buf();
+                blocking(move || write_revive_record(&rec, &boot, &out)).await;
                 return;
             }
             tokio::time::sleep(REVIVE_WAIT).await;
         }
         tracing::error!("cch: pinned jobs not all revived after the reboot");
+    }
+
+    /// The last boot revive's report, and whether it is this boot's.
+    async fn revive_report(&self) -> Value {
+        let record = self.backend.paths().cx_state.join(REVIVE_RECORD);
+        blocking(move || {
+            let (boot, rec) = boot_and_record(std::path::Path::new(BOOT_ID), &record);
+            let this_boot = boot.is_some() && rec.get("boot").and_then(Value::as_str) == boot.as_deref();
+            json!({"ok": true, "this_boot": this_boot, "report": rec.get("report")})
+        })
+        .await
     }
 
     async fn pool(&self, op: PoolOp) -> Result<Value, Failure> {
@@ -1046,17 +1066,14 @@ impl<B: Backend> App<B> {
             return json!({"ok": false, "reason": reason});
         }
         let (project, scope) = (opt_text(args.get("project")), opt_text(args.get("scope")));
-        let rows = self.backend.collect(project.clone(), scope.clone()).await;
-        let paths = self.backend.paths().clone();
-        let mut rows = blocking(move || with_tasks(&paths, rows)).await;
+        let mut rows = self.backend.collect(project.clone(), scope.clone()).await;
         let held = self.backend.pool(PoolOp::Status).await.unwrap_or_else(|e| json!({"error": e}));
         let iso = self.backend.isolated().list_rows(project.as_deref(), scope.as_deref(), flag(args, "include_stopped", false)).await;
         let (peer, stamp) = (privacy::from_peer(as_), as_.map(str::to_string));
-        let home = self.backend.home().clone();
         let (sessions, held) = blocking(move || {
             let held = if peer { pool_for_peer(held, stamp.as_deref()) } else { held };
             if peer {
-                rows.retain(|r| !entered_mark(&home, r.get("job").and_then(Value::as_str)));
+                rows.retain(|r| r.get("private") != Some(&json!(true)));
             }
             rows.extend(iso);
             let mut sessions = privacy::visible_rows(rows, stamp.as_deref());
@@ -1083,6 +1100,32 @@ impl<B: Backend> App<B> {
         let here = self.backend.node_name();
         let local = || async { Ok(self.list(&json!({}), None).await) };
         probe(&node, &here, local, |call| self.backend.call_peer(call)).await
+    }
+
+    async fn private(&self, args: &Value) -> Value {
+        let Some(id) = opt_text(args.get("session_id")).and_then(|s| SessionId::parse(&s).ok()) else {
+            return json!({"ok": false, "reason": "private needs a canonical session_id"});
+        };
+        let canonical = json!(id.canonical());
+        let named = |r: &&Value| r.get("session_id") == Some(&canonical);
+        let rows = self.backend.collect(None, None).await;
+        if let Some(row) = rows.iter().find(named) {
+            return json!({"ok": true, "private": row.get("private") == Some(&json!(true))});
+        }
+        let iso = self.backend.isolated().list_rows(None, None, true).await;
+        if let Some(row) = iso.iter().find(named) {
+            return json!({"ok": true, "private": privacy::visible_rows(vec![row.clone()], Some("peer")).is_empty()});
+        }
+        let paths = self.backend.paths().clone();
+        let private = blocking(move || {
+            let found: Vec<_> = lifecycle::session_transcripts(&paths, id.job_dir(), Some(&id.harness_native()))
+                .into_iter()
+                .filter(|t| t.is_file())
+                .collect();
+            found.is_empty() || found.iter().any(|t| privacy::transcript_entered(t))
+        })
+        .await;
+        json!({"ok": true, "private": private})
     }
 
     async fn live_session_ids(&self) -> Value {
@@ -1272,6 +1315,10 @@ pub mod testing {
             self.target.clone().ok_or_else(|| crate::control::UnknownSession { unknown_ref: job.unwrap_or_default() }.into())
         }
 
+        async fn named(&self, name: &str) -> Vec<Target> {
+            self.target.clone().into_iter().filter(|t| t.name.as_deref() == Some(name)).collect()
+        }
+
         async fn control(&self, op: Op, job: Option<String>, pid: Option<u32>) -> Result<Value, ControlError> {
             self.ops.lock().unwrap().push((op.clone(), job.clone(), pid));
             if self.missing {
@@ -1340,8 +1387,8 @@ pub mod testing {
             self.pools.lock().unwrap().push(op.clone());
             Ok(match op {
                 PoolOp::Status => self.pool_status.clone(),
-                PoolOp::Claim(cwd) => json!({"session": null, "reason": format!("nothing warm for {cwd}")}),
-                PoolOp::Seed => json!({"session": null, "refused": "no daemon in a test"}),
+                PoolOp::Claim(cwd) => json!({"session_id": null, "reason": format!("nothing warm for {cwd}")}),
+                PoolOp::Seed => json!({"session_id": null, "refused": "no daemon in a test"}),
                 PoolOp::Remove { apply } => if apply { json!({"applied": []}) } else { json!({"plan": []}) },
             })
         }
@@ -1366,6 +1413,8 @@ mod tests {
     const SID: &str = "00000000-0000-4000-8000-000000000001";
     const R9: &str = "cc00000000000040008000000000000001";
     const JOB: &str = "abcd1234";
+    const JOB_UUID: &str = "abcd1234-0000-4000-8000-000000000000";
+    const JOB_SID: &str = "ccabcd1234000040008000000000000000";
     const ISO_SID: &str = "00000000-0000-4000-8000-0000000000aa";
 
     /// A fake over a temp dir that lives as long as the app.
@@ -1400,8 +1449,16 @@ mod tests {
         app.handle(verb, &args, None).await.unwrap()
     }
 
+    fn sid_of(job: &str) -> String {
+        format!("cc{job}000040008000000000000000")
+    }
+
     fn lineage(fake: &Fake, job: &str, record: Value) {
-        Fake::write(&fake.paths.lineage_path(job), record);
+        Fake::write(&fake.paths.lineage_path(&sid_of(job)), record);
+    }
+
+    fn held_job(fake: &Fake, job: &str) {
+        Fake::write(&fake.paths.home.job_state(job), json!({"sessionId": format!("{job}-0000-4000-8000-000000000000")}));
     }
 
     // --- tests/test_cch_hub.py ---
@@ -1410,9 +1467,9 @@ mod tests {
     async fn test_stop_with_keep_keeps_the_job_and_stops_the_caller_later() {
         let answer: Answer = Box::new(|_| json!({"ok": true, "stopping": true}));
         let b = rig(|f| Fake { target: Some(Target { is_self: true, ..target() }), answer, ..f });
-        let out = run(&b.app, "stop", json!({"ref": JOB, "pid": 4242, "confirm": true, "keep": true})).await;
+        let out = run(&b.app, "stop", json!({"session_id": JOB_SID, "pid": 4242, "confirm": true, "keep": true})).await;
         assert_eq!(out["stopping"], true);
-        assert_eq!(b.app.backend.ops(), [(Op::Stop { confirm: true, keep: true }, Some(JOB.to_string()), Some(4242))]);
+        assert_eq!(b.app.backend.ops(), [(Op::Stop { confirm: true, keep: true }, Some(JOB_SID.to_string()), Some(4242))]);
         assert!(b.app.backend.lifes().is_empty());
     }
 
@@ -1420,33 +1477,36 @@ mod tests {
     async fn test_stop_removes_the_job_by_default_and_names_the_session() {
         let sid = "00000000-0000-4000-8000-000000000002";
         let b = rig(|f| Fake { target: Some(Target { session_id: Some(sid.into()), ..target() }), ..f });
-        let out = run(&b.app, "stop", json!({"ref": JOB})).await;
-        assert_eq!(b.app.backend.ops(), [(Op::Stop { confirm: false, keep: false }, Some(JOB.to_string()), None)]);
+        let out = run(&b.app, "stop", json!({"session_id": JOB_SID})).await;
+        assert_eq!(b.app.backend.ops(), [(Op::Stop { confirm: false, keep: false }, Some(JOB_SID.to_string()), None)]);
         assert_eq!(out["session_id"], "cc00000000000040008000000000000002");
     }
 
     #[tokio::test]
     async fn test_resume_can_adopt_a_job_with_no_lineage() {
         let b = plain();
-        let out = run(&b.app, "resume", json!({"ref": JOB, "adopt_lineage": true})).await;
+        Fake::write(&b.app.backend.paths.home.job_state(JOB), json!({"sessionId": JOB_UUID}));
+        let out = run(&b.app, "resume", json!({"session_id": JOB_SID, "adopt_lineage": true})).await;
         assert!(out["ok"] == true && out.get("adopt_lineage").is_none(), "{out}");
         let written: Value =
-            serde_json::from_slice(&std::fs::read(b.app.backend.paths.lineage_path(JOB)).unwrap()).unwrap();
+            serde_json::from_slice(&std::fs::read(b.app.backend.paths.lineage_path(JOB_SID)).unwrap()).unwrap();
         assert_eq!((&written["origin"], &written["mode"]), (&json!("wait"), &json!("worker")));
-        assert_eq!(b.app.backend.lifes(), [(Life::Resume, json!({"job": JOB}), None)]);
+        assert_eq!(b.app.backend.lifes(), [(Life::Resume, json!({"session_id": JOB_SID}), None)]);
     }
 
     #[tokio::test]
-    async fn test_revive_pinned_resumes_only_the_dead_pins() {
+    async fn test_revive_pinned_resumes_every_dead_pinned_job() {
         let b = rig(|f| Fake { live: BTreeSet::from(["aaaa1111".to_string()]), ..f });
         let fake = &b.app.backend;
-        Fake::write(&fake.paths.home.pins(), json!(["aaaa1111", "bbbb2222"]));
-        for job in ["aaaa1111", "bbbb2222"] {
-            lineage(fake, job, json!({"job": job, "mode": "worker"}));
+        Fake::write(&fake.paths.home.pins(), json!(["aaaa1111", "bbbb2222", "cccc3333"]));
+        for (job, name) in [("aaaa1111", "seat:discord/x/y"), ("bbbb2222", "seat:slack/dm/tester"), ("cccc3333", "a worker")] {
+            held_job(fake, job);
+            lineage(fake, job, json!({"session_id": sid_of(job), "mode": "worker", "name": name}));
         }
         let out = run(&b.app, "revive_pinned", json!({})).await;
-        assert_eq!((&out["revived"], &out["live"], &out["failed"]), (&json!(["bbbb2222"]), &json!(["aaaa1111"]), &json!([])));
-        assert_eq!(fake.lifes(), [(Life::Resume, json!({"job": "bbbb2222"}), None)]);
+        let dead = [sid_of("bbbb2222"), sid_of("cccc3333")];
+        assert_eq!((&out["revived"], &out["live"], &out["failed"]), (&json!(dead), &json!([sid_of("aaaa1111")]), &json!([])));
+        assert_eq!(fake.lifes(), dead.map(|id| (Life::Resume, json!({"session_id": id}), None)));
     }
 
     #[tokio::test]
@@ -1458,6 +1518,15 @@ mod tests {
         });
         let out = run(&b.app, "resolve", json!({"pid": 77})).await;
         assert_eq!((&out["mine"], &out["mode"]), (&json!(false), &json!("reader")));
+    }
+
+    #[tokio::test]
+    async fn test_resolve_gives_the_kind_a_door_claim_carries() {
+        for (lane, kind) in [("daemon", "bg"), ("tmux", "interactive")] {
+            let b = rig(|f| Fake { caller: Box::new(move |_| Ok(json!({"hosting": lane, "session_id": SID, "pid": 77}))), ..f });
+            let out = run(&b.app, "resolve", json!({"pid": 77})).await;
+            assert_eq!(out["kind"], json!(kind), "{lane}");
+        }
     }
 
     // --- the lifecycle verbs and the pool --------------------------------------
@@ -1477,19 +1546,15 @@ mod tests {
     // tests/test_lifecycle.py
 
     #[tokio::test]
-    async fn list_rows_carry_the_task_of_their_lineage_record_and_the_isolated_rows() {
+    async fn list_rows_carry_the_isolated_rows() {
         let b = rig(|f| Fake {
-            rows: vec![json!({"job": JOB, "transcript": "/t/a.jsonl"}), json!({"job": "bbbb2222"}), json!({"job": null})],
+            rows: vec![json!({"session_id": JOB_SID, "transcript": "/t/a.jsonl"}), json!({"session_id": sid_of("bbbb2222")}), json!({"session_id": null})],
             ..f
         });
-        lineage(&b.app.backend, JOB, json!({"job": JOB, "mode": "worker", "task_id": "AbCd-_12"}));
-        lineage(&b.app.backend, "bbbb2222", json!({"job": "bbbb2222", "mode": "worker"}));
         b.app.backend.isolated_session(json!({"claude_session_id": ISO_SID, "name": "boxed", "project": "p", "scope": "s"}), true);
         let out = run(&b.app, "list", json!({})).await;
         let rows = out["sessions"].as_array().unwrap();
-        assert_eq!(rows[0]["task_id"], "AbCd-_12");
         assert_eq!(rows[0]["transcript"], "/t/a.jsonl", "a local caller sees the transcript");
-        assert!(rows[1].get("task_id").is_none() && rows[2].get("task_id").is_none());
         assert_eq!((&rows[3]["kind"], &rows[3]["name"], &rows[3]["live"]), (&json!("isolated"), &json!("boxed"), &json!(true)));
     }
 
@@ -1529,30 +1594,35 @@ mod tests {
             self.dir.path().join("boot_id")
         }
 
-        fn mark(&self) -> std::path::PathBuf {
-            self.dir.path().join("state").join("mark")
+        fn record(&self) -> std::path::PathBuf {
+            self.dir.path().join("state").join("record.json")
         }
 
         fn set(&self, boot: &str) {
             std::fs::write(self.id(), format!("{boot}\n")).unwrap();
         }
 
-        fn first(&self) -> bool {
-            first_start_this_boot(&self.id(), &self.mark())
+        fn due(&self) -> Option<String> {
+            revive_due(&self.id(), &self.record())
         }
     }
 
     #[tokio::test(start_paused = true)]
-    async fn test_after_a_reboot_the_pinned_jobs_are_revived() {
+    async fn test_after_a_reboot_the_dead_pinned_jobs_are_revived_once() {
         let boot = Boot::new();
         boot.set("boot-1");
-        boot.first();
+        assert_eq!(boot.due(), None, "a first install revives nothing");
         boot.set("boot-2");
+        assert_eq!((boot.due(), boot.due()), (Some("boot-2".into()), Some("boot-2".into())), "a dropped pass leaves it due");
         let b = rig(|f| Fake { daemon_up: std::sync::Mutex::new([Err("down".to_string())].into()), ..f });
         Fake::write(&b.app.backend.paths.home.pins(), json!(["bbbb2222"]));
-        b.app.revive_after_boot(&boot.id(), &boot.mark()).await;
+        held_job(&b.app.backend, "bbbb2222");
+        b.app.revive_after_boot(&boot.id(), &boot.record()).await;
         assert_eq!(*b.app.backend.ensured.lock().unwrap(), ["revived", "revived"], "it waits for the daemon");
-        assert_eq!(b.app.backend.lifes(), [(Life::Resume, json!({"job": "bbbb2222"}), None)]);
+        assert_eq!(b.app.backend.lifes(), [(Life::Resume, json!({"session_id": sid_of("bbbb2222")}), None)]);
+        assert_eq!(boot.due(), None, "a revive that ends ok records its boot");
+        let rec: Value = serde_json::from_slice(&std::fs::read(boot.record()).unwrap()).unwrap();
+        assert_eq!(rec["report"]["revived"], json!([sid_of("bbbb2222")]));
     }
 
     // --- tests/test_manifest_surface.py, the halves that need a handler ---
@@ -1578,7 +1648,7 @@ mod tests {
         let peer = |call: PeerCall| {
             assert_eq!((call.node.as_str(), call.tool, call.verb), ("altair", "harness-cc", "list"));
             assert!(call.timeout < Duration::from_secs(30));
-            std::future::ready(Ok(json!({"sessions": [{"job": "secret"}], "daemon": {"state": "up"}})))
+            std::future::ready(Ok(json!({"sessions": [{"session_id": "secret"}], "daemon": {"state": "up"}})))
         };
         let out = probe("altair", "deneb", no_local, peer).await;
         assert_eq!(out, json!({"ok": true, "node": "altair", "from": "deneb", "answers": true, "daemon": "up"}));

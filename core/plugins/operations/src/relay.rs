@@ -14,15 +14,10 @@ use async_trait_free::BoxFut;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
-use crate::ids::{mint_task_id, token};
+use crate::ids::token;
 
-pub const WRITES: [&str; 12] = [
-    "task_open", "task_attach", "task_join", "task_report", "task_session_end", "task_claim", "task_detail", "task_message",
-    "approval_request", "approval_cancel", "order_done", "ops_post",
-];
-pub const READS: [&str; 7] = ["task_for_session", "task_sessions", "task_get", "task_list", "task_messages", "approval_get", "keys"];
-/// The writes that put a session on a card, so the relay can answer task_for_session offline.
-const SESSION_WRITES: [&str; 4] = ["task_open", "task_attach", "task_join", "task_claim"];
+pub const WRITES: [&str; 7] = ["card_ask", "card_detail", "card_clear", "approval_request", "approval_cancel", "order_done", "ops_post"];
+pub const READS: [&str; 3] = ["card_get", "approval_get", "keys"];
 /// Long polls go straight to alcor: a stale copy would answer them wrongly.
 pub const POLLS: [&str; 2] = ["approval_wait", "order_pull"];
 
@@ -137,11 +132,7 @@ impl Relay {
                 a[k] = v;
             }
         };
-        if verb == "task_open" {
-            set_default(&mut args, "task_id", json!(mint_task_id()));
-            set_default(&mut args, "node", json!(self.node));
-        }
-        if ["task_attach", "task_join", "task_claim", "task_message"].contains(&verb) {
+        if verb.starts_with("card_") {
             set_default(&mut args, "node", json!(self.node));
         }
         if verb == "approval_request" {
@@ -163,32 +154,11 @@ impl Relay {
             return Ok(serde_json::from_str(&d).unwrap_or(Value::Null));
         }
         debug_assert!(queued);
-        Ok(self.provisional(verb, &args))
-    }
-
-    fn provisional(&self, verb: &str, args: &Value) -> Value {
         let mut out = json!({"queued": true, "outbox": self.pending(), "alcor_down_since": self.down_since()});
-        for k in ["task_id", "request_id"] {
-            if let Some(v) = args.get(k) {
-                out[k] = v.clone();
-            }
+        if let Some(r) = args.get("request_id") {
+            out["request_id"] = r.clone();
         }
-        if verb == "task_join" {
-            out["main_session_id"] = Value::Null;
-        }
-        if SESSION_WRITES.contains(&verb) {
-            if let (Some(s), Some(t)) = (args.get("session_id").and_then(Value::as_str), args.get("task_id").and_then(Value::as_str)) {
-                self.remember_session(s, t);
-            }
-        }
-        out
-    }
-
-    fn remember_session(&self, session_id: &str, task_id: &str) {
-        let _ = self.conn().execute(
-            "INSERT OR REPLACE INTO cache VALUES (?,?,?)",
-            params![format!("session:{session_id}"), json!(task_id).to_string(), self.now()],
-        );
+        Ok(out)
     }
 
     /// Send the outbox in order. Stops at the first unreachable write. Answers how many went.
@@ -214,16 +184,9 @@ impl Relay {
                 }
                 Ok(result) => {
                     self.up();
-                    {
-                        let db = self.conn();
-                        let _ = db.execute("DELETE FROM outbox WHERE seq=?", [seq]);
-                        let _ = db.execute("INSERT OR REPLACE INTO cache VALUES (?,?,?)", params![format!("op:{seq}"), result.to_string(), self.now()]);
-                    }
-                    if SESSION_WRITES.contains(&verb.as_str()) {
-                        if let (Some(t), Some(s)) = (result.get("task_id").and_then(Value::as_str), args.get("session_id").and_then(Value::as_str)) {
-                            self.remember_session(s, t);
-                        }
-                    }
+                    let db = self.conn();
+                    let _ = db.execute("DELETE FROM outbox WHERE seq=?", [seq]);
+                    let _ = db.execute("INSERT OR REPLACE INTO cache VALUES (?,?,?)", params![format!("op:{seq}"), result.to_string(), self.now()]);
                     sent += 1;
                 }
             }
@@ -243,19 +206,9 @@ impl Relay {
                 Ok(result) => {
                     self.up();
                     let _ = self.conn().execute("INSERT OR REPLACE INTO cache VALUES (?,?,?)", params![key, result.to_string(), self.now()]);
-                    if verb == "task_for_session" {
-                        if let (Some(t), Some(s)) = (result.as_str(), args.get("session_id").and_then(Value::as_str)) {
-                            self.remember_session(s, t);
-                        }
-                    }
                     return Ok(result);
                 }
             }
-        }
-        if verb == "task_for_session" {
-            let s = args.get("session_id").and_then(Value::as_str).unwrap_or_default();
-            let v: Option<String> = self.conn().query_row("SELECT value FROM cache WHERE key=?", [format!("session:{s}")], |r| r.get(0)).optional().ok().flatten();
-            return Ok(v.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or(Value::Null));
         }
         let row: Option<(String, f64)> = self.conn().query_row("SELECT value, ts FROM cache WHERE key=?", [&key], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten();
         Ok(json!({"stale": true, "alcor_down_since": self.down_since(), "outbox": self.pending(),
