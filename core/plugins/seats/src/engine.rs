@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::brief;
-use crate::store::{Decl, Failure, Latest, Queued, Seat, Seed, State, Store, ROOM};
+use crate::store::{Decl, Failure, Latest, Left, Queued, Seat, Seed, State, Store, ROOM};
 
 /// Transitions one look at a seat may take before it waits for the next tick.
 const STEPS_PER_LOOK: usize = 3;
@@ -453,6 +453,10 @@ impl Seats {
         let gone = |s: &Seat| live.is_some_and(|l| !l.contains_key(&s.session_id));
         match seat.state {
             State::Empty => {
+                if let Some(l) = self.returned(&seat, live).await {
+                    self.reclaim(seat, &l).await;
+                    return true;
+                }
                 let held = seat.held.starts_with("outside") || seat.held == "scope";
                 if pending.is_empty() || self.paused() || held || !seat.breaker.allows(now) {
                     return false;
@@ -483,7 +487,7 @@ impl Seats {
             }
             State::Occupied => {
                 if gone(&seat) {
-                    self.lost(&mut seat, "ended").await;
+                    self.lost(&mut seat, "ended", Left::Vanished).await;
                     return !pending.is_empty();
                 }
                 if sync_rc(&mut seat, live) {
@@ -498,7 +502,8 @@ impl Seats {
                             self.stop_abandoned(&seat).await;
                             self.tell(&seat, &format!("The agent for this chat stopped taking messages ({why}), so a new one starts on your messages now.")).await;
                         }
-                        self.lost(&mut seat, "stopped taking messages").await;
+                        // Only the roster tells a vanished agent: a push that finds it gone could find it gone again.
+                        self.lost(&mut seat, "stopped taking messages", Left::Other).await;
                         return true;
                     }
                 }
@@ -553,7 +558,7 @@ impl Seats {
         match self.world.stop(&seat.session_id).await {
             Ok(()) => {
                 tracing::info!("seat {}: stopped its {} agent {}", label(&seat), if refresh { "refreshed" } else { "idle" }, seat.session_id);
-                self.vacate(&mut seat, true).await;
+                self.vacate(&mut seat, Left::Idle).await;
                 if refresh {
                     let (model, effort) = self.pair(&seat);
                     let line = format!("[seat] The seat restarted you on {model} at {effort} effort, as Ops asked. Carry on where you left off.");
@@ -579,23 +584,49 @@ impl Seats {
 
     /// The agent went without the seat stopping it: free the seat, with a notice unless the
     /// session was only adopted.
-    async fn lost(&self, seat: &mut Seat, how: &str) {
+    async fn lost(&self, seat: &mut Seat, how: &str, left: Left) {
+        tracing::info!("seat {}: its agent {} {how}", label(seat), seat.session_id);
         if !seat.adopted {
             self.notice(&format!("the agent of the seat {} ({}@{}) {how}. The next message starts a new one.", label(seat), seat.session_id, seat.decl.node)).await;
         }
-        self.vacate(seat, false).await;
+        self.vacate(seat, left).await;
     }
 
-    /// The agent is gone: free the seat and keep its lines for the next agent. `stopped` says
-    /// the seat stopped it for idleness.
-    async fn vacate(&self, seat: &mut Seat, stopped: bool) {
+    /// The agent is gone: free the seat and keep its lines for the next agent.
+    async fn vacate(&self, seat: &mut Seat, left: Left) {
         if !seat.session_id.is_empty() {
-            seat.previous = seat.as_previous(stopped);
+            seat.previous = seat.as_previous(left);
             self.unbind(seat).await;
         }
         seat.clear_agent();
         self.store.unbrief(seat.account(), seat.channel()).await;
         self.save(seat).await;
+    }
+
+    /// The live roster, when the agent that vanished from this empty seat is back in it, say
+    /// after a host reboot revived it. A message brings no roster, so the seat looks itself.
+    async fn returned(&self, seat: &Seat, live: Option<&Agents>) -> Option<Agents> {
+        let p = &seat.previous;
+        if !p.vanished || p.node != seat.decl.node {
+            return None;
+        }
+        let live = match live {
+            Some(l) => l.clone(),
+            None => self.world.live().await?,
+        };
+        live.contains_key(&p.session_id).then_some(live)
+    }
+
+    /// Take back the agent that vanished from the seat and came back.
+    async fn reclaim(&self, mut seat: Seat, live: &Agents) {
+        let previous = std::mem::take(&mut seat.previous);
+        tracing::info!("seat {}: its agent {} came back, so the seat takes it back", label(&seat), previous.session_id);
+        seat.state = State::Occupied;
+        seat.session_id = previous.session_id;
+        seat.adopted = previous.adopted;
+        sync_rc(&mut seat, Some(live));
+        self.save(&seat).await;
+        self.mounted(&seat, &seat.session_id).await;
     }
 
     async fn react(&self, seat: &Seat, pending: &[Queued]) {
@@ -675,6 +706,7 @@ impl Seats {
         let resume = here.filter(|p| p.stopped && orphan.is_none()).map(|p| p.session_id.clone());
         let ids: Vec<i64> = pending.iter().map(|q| q.id).collect();
         seat.state = State::Starting;
+        seat.previous.vanished = false;
         seat.deadline = now + UP_S;
         seat.session_id.clear();
         seat.rc_url.clear();
@@ -866,8 +898,9 @@ impl Seats {
         let mut seat = self.upsert(decl).await;
         let now = self.world.now();
         if !seat.session_id.is_empty() && seat.session_id != session {
-            seat.previous = seat.as_previous(false);
+            seat.previous = seat.as_previous(Left::Other);
         }
+        seat.previous.vanished = false;
         seat.state = State::Occupied;
         seat.session_id = session.into();
         seat.adopted = true;
@@ -904,7 +937,7 @@ impl Seats {
     pub async fn released(&self, account: &str, channel: &str, session: &str) {
         if let Some(mut s) = self.store.get(account, channel).await {
             if s.session_id == session && s.state != State::Empty {
-                s.previous = s.as_previous(false);
+                s.previous = s.as_previous(Left::Other);
                 s.clear_agent();
                 self.save(&s).await;
             }
