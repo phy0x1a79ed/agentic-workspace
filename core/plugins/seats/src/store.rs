@@ -165,6 +165,17 @@ pub struct Previous {
     /// The seat stopped it for idleness, so the next message resumes its conversation.
     #[serde(default)]
     pub stopped: bool,
+    /// Its session went without the seat stopping it, so the seat takes it back if it returns.
+    #[serde(default)]
+    pub vanished: bool,
+}
+
+/// Why the seat's agent left it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Left {
+    Idle,
+    Vanished,
+    Other,
 }
 
 /// What social declares about a chat. It rides on every row social sends.
@@ -311,8 +322,8 @@ impl Seat {
     }
 
     /// The seat's current agent, as the next one's predecessor.
-    pub fn as_previous(&self, stopped: bool) -> Previous {
-        Previous { session_id: self.session_id.clone(), node: self.decl.node.clone(), adopted: self.adopted, stopped }
+    pub fn as_previous(&self, left: Left) -> Previous {
+        Previous { session_id: self.session_id.clone(), node: self.decl.node.clone(), adopted: self.adopted, stopped: left == Left::Idle, vanished: left == Left::Vanished }
     }
 
     /// The seat runs a session it started or adopted.

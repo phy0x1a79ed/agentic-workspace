@@ -443,7 +443,7 @@ async fn a_gone_push_returns_its_lines_and_starts_the_next_agent_with_them() {
 }
 
 #[tokio::test]
-async fn an_agent_that_vanished_gives_way_with_a_notice_unless_the_seat_only_adopted_it() {
+async fn an_agent_that_vanished_comes_back_to_its_seat_or_gives_way_to_the_next_start() {
     let mut t = T::new(false);
     t.send("task").await;
     let spec = t.world.w().specs[0].clone();
@@ -455,9 +455,26 @@ async fn an_agent_that_vanished_gives_way_with_a_notice_unless_the_seat_only_ado
     assert_eq!(t.seat().await.state, State::Empty);
     assert_eq!(t.world.w().specs.len(), 1, "nothing waits, so nothing starts");
     assert!(t.world.w().said.iter().any(|(c, x)| c == "NOTICE" && x.contains("job-1@altair) ended")));
-    t.send("back").await;
+    t.world.w().up.insert("job-1".into());
     t.tick().await;
-    assert_eq!(t.world.w().specs[1]["replaces"], "job-1", "an agent a reboot brought back gives way");
+    let s = t.seat().await;
+    assert_eq!((s.state, s.session_id.as_str(), s.adopted), (State::Occupied, "job-1", false), "a reboot brought it back, so the seat takes it back");
+    assert_eq!(t.world.w().specs.len(), 1, "taking an agent back starts nothing");
+
+    t.world.w().up.remove("job-1");
+    t.tick().await;
+    t.world.w().up.insert("job-1".into());
+    t.send("hello again").await;
+    assert_eq!((t.seat().await.session_id.as_str(), t.world.w().specs.len()), ("job-1", 1), "a message alone finds it back");
+    assert_eq!(t.world.got("job-1"), ["task", "hello again"]);
+
+    t.world.w().up.remove("job-1");
+    t.tick().await;
+    t.send("back").await;
+    assert_eq!(t.world.w().specs[1]["replaces"], "job-1", "an agent a reboot may bring back gives way to the new start");
+    t.world.w().up.insert("job-1".into());
+    t.tick().await;
+    assert_eq!(t.seat().await.session_id, "job-2", "the new start owns the seat");
 
     t.world.w().up.insert("hand-started".into());
     t.seats.adopt(&decl(), "hand-started").await;
@@ -465,8 +482,15 @@ async fn an_agent_that_vanished_gives_way_with_a_notice_unless_the_seat_only_ado
     t.world.w().up.remove("hand-started");
     t.tick().await;
     assert_eq!(t.world.w().said.len(), notices, "an adopted session ending is its starter's business");
-    t.send("again").await;
+    t.world.w().up.insert("hand-started".into());
     t.tick().await;
+    let s = t.seat().await;
+    assert_eq!((s.state, s.session_id.as_str(), s.adopted), (State::Occupied, "hand-started", true), "an adopted agent comes back adopted");
+
+    t.seats.released("opal", "D0TEST", "hand-started").await;
+    t.tick().await;
+    assert_eq!(t.seat().await.state, State::Empty, "a hand release is never taken back");
+    t.send("again").await;
     assert!(t.world.w().specs[2].get("replaces").is_none(), "a session the seat only adopted is never stopped");
 }
 
@@ -499,7 +523,7 @@ async fn an_idle_agent_stops_after_4_hours_and_the_next_message_resumes_its_conv
     t.world.w().stop_fails = false;
     t.tick().await;
     let s = t.seat().await;
-    assert_eq!((s.state, s.previous.session_id.as_str(), s.previous.stopped), (State::Empty, "job-1", true));
+    assert_eq!((s.state, s.previous.session_id.as_str(), s.previous.stopped, s.previous.vanished), (State::Empty, "job-1", true, false), "an idle stop is never taken back");
     assert_eq!(t.world.w().stopped, ["job-1"]);
     assert!(!t.world.noticed(), "an idle stop is no news");
 
