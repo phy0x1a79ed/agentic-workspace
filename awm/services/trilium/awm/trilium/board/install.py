@@ -64,12 +64,16 @@ def ensure_tasks(fence: Fence, parent: str = ids.BOOK_ID) -> None:
         if fence.note(note_id) is None:
             fence.create(ids.TASKS_ID, title, "book", note_id=note_id,
                          labels={**ids.MANAGED, "swarmColumn": section})
+    if fence.note(ids.STATE_ID) is None:
+        fence.create(ids.TASKS_ID, "live cards", "code", "{}", note_id=ids.STATE_ID,
+                     mime="application/json", labels={**ids.MANAGED, "swarmState": ""})
 
 
 def _heal_mark(fence: Fence) -> None:
-    """With every card folder empty the vault holds no card, whatever its mark says, so alcor
-    resends them all from the start."""
-    if not any(fence.children(note_id) for note_id in ids.COLUMN_IDS.values()):
+    """With no live card in the package, alcor resends every card from the start, which fills
+    the package and any empty card folder."""
+    state = fence.note(ids.STATE_ID) or {}
+    if not any(a.get("name", "").startswith("card_") for a in state.get("attributes") or []):
         fence.update(ids.TASKS_ID, labels={MARK: "0"})
 
 

@@ -5,6 +5,10 @@ of changed cards with the mark the page follows, and the writer upserts one note
 card sits in the folder of its section under ``tasks`` and moves when the section changes. The
 board is write-only from here: the writer never reads a card's section back.
 
+Each live card also has one label on the package note (``ids.STATE_ID``) holding what the panels
+draw. Trilium sends a changed label to every open page over its websocket, so the panels load the
+package once and patch it from those rows. A page's labels go in one write after its cards.
+
 A card started from a note (``source_note``) gets a clone of that note under it and a marker
 note under the source that links back; the marker goes when the session ends (fleet.md R106 item 2).
 """
@@ -44,12 +48,13 @@ class Writer:
 
     # -- one card -------------------------------------------------------------------
 
-    def upsert(self, card: dict[str, Any]) -> None:
+    def upsert(self, card: dict[str, Any]) -> str | None:
+        """Write the card's notes. Returns its package label value, None when it is not live."""
         cid = card["card_id"]
         nid = ids.card_note_id(cid)
         if card.get("deleted"):
             self._forget(cid, nid)
-            return
+            return None
         section = render.section_of(card)
         column = ids.COLUMN_IDS[section]
         labels = render.card_labels(card)
@@ -68,6 +73,7 @@ class Writer:
         else:
             self.fence.update(rid, content=record)
         self._source(card, nid, ended=section == "ended")
+        return None if section == "ended" else render.card_state(card)
 
     def _source(self, card: dict[str, Any], nid: str, *, ended: bool) -> None:
         src = card.get("source_note")
@@ -102,12 +108,15 @@ class Writer:
         if base is None or int(base) != current:
             return {"mark": current, "applied": 0}
         applied = 0
+        state: dict[str, str | None] = {}
         for card in cards:
             try:
-                self.upsert(card)
+                state[ids.state_label(card["card_id"])] = self.upsert(card)
                 applied += 1
             except Exception:  # noqa: BLE001 - one card never stops the rest
                 log.exception("card %s was not written", card.get("card_id"))
+        if state:
+            self.fence.update(ids.STATE_ID, labels=state)
         target = int(mark if mark is not None else current)
         if target > current:
             self.set_mark(target)

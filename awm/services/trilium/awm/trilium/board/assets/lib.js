@@ -12,6 +12,8 @@ function el0(tag, id, text) { const e = document.createElement(tag); e.id = id; 
 
 const SWARM_BOARD_ID = "awmSwarmBoard";
 const SWARM_ROSTER_ID = "awmSwarmRoster";
+// The package: one label per live card, its name card_<hex of the card id>, its value the card as JSON.
+const SWARM_STATE_ID = "awmSwarmState";
 const TASKS_ID = "awmSwarmTasks";
 // The Control panel's grouping. Fleet status writes it to open one node's sessions.
 const VIEW_KEY = "awm-board-view";
@@ -174,9 +176,15 @@ function entitiesChanged(box, relevant, handler) {
   ctx.registerHandler("entitiesReloaded", listener);
 }
 
-const CARD_LABELS = ["section", "status", "node", "private", "sessionId", "pendingApprovals", "updatedAt", "endedAt",
-                     "queueChangedAt"];
-const COLUMN_IDS = ["awmSwarmColNeedsYou", "awmSwarmColWorking", "awmSwarmColIdle", "awmSwarmColEnded"];
-const cardsChanged = (lr) => lr.getBranchRows().some((r) => COLUMN_IDS.includes(r.parentNoteId))
-  || lr.getAttributeRows().some((r) => CARD_LABELS.includes(r.name));
+const packageChanged = (lr) => lr.getAttributeRows().some((r) => r.noteId === SWARM_STATE_ID);
+const pushed = (lr) => lr.getAttributeRows().some((r) => r.noteId === SWARM_BOARD_ID && r.name === "queueChangedAt");
 const rosterChanged = (lr) => lr.isNoteContentReloaded(SWARM_ROSTER_ID) || lr.isNoteReloaded(SWARM_ROSTER_ID);
+
+// The package's live cards: card id -> its label value. parseCard reads one value, null if unreadable.
+const packageOf = (note) => new Map((note ? note.getOwnedLabels() : []).filter((a) => a.name.startsWith("card_"))
+  .map((a) => [unhex(a.name.slice(5)), a.value]));
+const parseCard = (id, v) => { try { return { ...JSON.parse(v), id }; } catch (e) { return null; } };
+
+// A card id as the writer spells it in note ids and label names.
+const hex = (id) => [...new TextEncoder().encode(id)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const unhex = (h) => new TextDecoder().decode(Uint8Array.from(h.match(/../g) || [], (b) => parseInt(b, 16)));

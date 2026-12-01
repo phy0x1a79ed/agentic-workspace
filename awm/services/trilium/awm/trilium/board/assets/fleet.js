@@ -4,6 +4,8 @@
 // screen. One answer for every node arrives with the page's first draw. After it, each node's
 // answer holds until the node sends more, so the page runs no timer.
 
+const firstPackage = api.getNote(SWARM_STATE_ID);
+const firstRoster = swarmRoster();
 const box = api.$container[0];
 const $ = (sel) => box.querySelector(sel);
 const origin = await swarmOrigin();
@@ -14,7 +16,7 @@ let roster = {};
 let counts = new Map();          // node -> {all, need}: live cards, private ones left out
 const metrics = new Map();       // node -> {samples, ssh, err, busy}
 let onScreen = false;
-// Asked before anything else, so the figures arrive with the roster and not after it.
+// Asked before anything else and never waited on: the page draws from the vault and the figures follow.
 let first = document.hidden ? null : swarmCall(origin, "/api/metrics", undefined, "GET");
 first?.catch(() => {});
 
@@ -363,26 +365,28 @@ function openSessions(node) {
   api.activateNote(SWARM_BOARD_ID);
 }
 
-async function loadCounts() {
-  const cards = await api.searchForNotes("#swarmCard #section != ended #!private");
+function countCards(note) {
   counts = new Map();
-  for (const c of cards) {
-    const n = c.getLabelValue("node") || "";
-    const k = counts.get(n) || { all: 0, need: 0 };
+  for (const [id, v] of packageOf(note)) {
+    const c = parseCard(id, v);
+    if (!c || c.private) continue;
+    const k = counts.get(c.node || "") || { all: 0, need: 0 };
     k.all++;
-    if (c.getLabelValue("section") === "needs_you") k.need++;
-    counts.set(n, k);
+    if (c.section === "needs_you") k.need++;
+    counts.set(c.node || "", k);
   }
 }
 
-async function load() {
-  const [r, , all] = await Promise.all([swarmRoster(), loadCounts(), first?.catch(() => null)]);
-  roster = r;
-  takeAll(all);
+function paint() {
   drawProviders();
   drawEdges();
   draw();
   followAll();
+}
+
+async function load() {
+  roster = await swarmRoster();
+  paint();
 }
 
 $(".awm-plugins").addEventListener("toggle", () => { if ($(".awm-plugins").open) drawPlugins(); });
@@ -397,6 +401,10 @@ $(".awm-plugins").addEventListener("toggle", () => { if ($(".awm-plugins").open)
   }).observe(pane);
 })();
 
+// The package note is loaded before the handlers go on, so Trilium applies every later label row to it.
+const [pkg, r0] = await Promise.all([firstPackage, firstRoster]);
+countCards(pkg);
+roster = r0;
+paint();
 entitiesChanged(box, rosterChanged, load);
-entitiesChanged(box, cardsChanged, () => loadCounts().then(redraw));
-await load();
+entitiesChanged(box, packageChanged, async () => { countCards(await api.getNote(SWARM_STATE_ID)); redraw(); });

@@ -124,9 +124,11 @@ class Fence:
             return False
         want = {k: v for k, v in labels.items() if v is not None}
         done = self.c.set_attributes(note_id=note_id, values=want, attributes=attrs)
-        gone = [k for k, v in labels.items() if v is None]
-        for name in gone:
-            done += [name] * self.c.clear_attribute(note_id=note_id, name=name)
+        gone = {k for k, v in labels.items() if v is None}
+        for a in (self.c.attributes(note_id) if gone and attrs is None else attrs or []):
+            if a.get("type") == "label" and a.get("noteId") == note_id and a.get("name") in gone:
+                self.c.delete_attribute(a["attributeId"])
+                done.append(a["name"])
         return bool(done)
 
     def relation(self, note_id: str, name: str, target: str) -> None:
