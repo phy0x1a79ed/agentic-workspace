@@ -14,6 +14,7 @@ FLEET_SCRIPT_ID = "awmSwarmFleetJs"
 SHELL_SCRIPT_ID = "awmSwarmShellJs"
 OPS_ID = "awmSwarmOps"
 ROSTER_ID = "awmSwarmRoster"
+STATE_ID = "awmSwarmState"
 PORTALS_ID = "awmSwarmPortals"
 
 #: The subtrees the writer owns. Nothing else is written, bar the two acts of fleet.md R106.
@@ -34,6 +35,11 @@ FRONTEND_JS = "application/javascript;env=frontend"
 def card_note_id(card_id: str) -> str:
     """A note id that ETAPI accepts for any card id."""
     return "swc" + card_id.encode().hex()
+
+
+def state_label(card_id: str) -> str:
+    """A label name Trilium accepts for any card id."""
+    return "card_" + card_id.encode().hex()
 
 
 def record_note_id(card_id: str) -> str:

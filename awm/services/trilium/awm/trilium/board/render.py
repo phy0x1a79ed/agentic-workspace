@@ -83,6 +83,21 @@ def card_record(card: dict[str, Any]) -> str:
                        "private": bool(card.get("private")), "approvals": approvals}, sort_keys=True)
 
 
+def card_state(card: dict[str, Any]) -> str:
+    """One live card as the panels draw it: the value of its label on the package note."""
+    doing = next((t.get("subject") or t.get("content") for t in card.get("todos") or []
+                  if t.get("status") == "in_progress"), None) or card.get("status")
+    section = section_of(card)
+    where = "/".join(x for x in (text(card.get("project")), text(card.get("scope"))) if x)
+    values = {"title": title_of(card), "section": section, "node": card.get("node"),
+              "session": card.get("session_id"), "where": where,
+              "line": (card.get("reason") if section == "needs_you" else None) or doing,
+              "created": int(card.get("created") or 0), "updated": int(card.get("updated") or 0),
+              "approvals": len(pending(card)),
+              "private": bool(card.get("private"))}
+    return json.dumps({k: v for k, v in values.items() if v}, separators=(",", ":"), ensure_ascii=False)
+
+
 def marker_html(card: dict[str, Any]) -> str:
     """The marker note under a source note: a link to the real card, with no stats."""
     e = html.escape

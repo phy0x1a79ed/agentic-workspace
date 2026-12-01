@@ -31,7 +31,7 @@ def folder_of(fake, card_id):
 def test_the_board_has_four_sections(world):
     fake, fence, *_ = world
     titles = [fake.notes[c]["title"] for c in fake.notes[ids.TASKS_ID]["children"]]
-    assert titles == ["Needs you", "Working", "Idle", "Ended"]
+    assert titles == ["Needs you", "Working", "Idle", "Ended", "live cards"]
 
 
 @pytest.mark.parametrize("section,column", [
@@ -242,6 +242,40 @@ def test_one_bad_card_does_not_stop_the_rest(world):
     assert ids.card_note_id("b") in fake.notes
 
 
+# -- the package the panels read -------------------------------------------------------------------------------------
+
+def package(fake):
+    return {k: json.loads(v) for k, v in fake.labels(ids.STATE_ID).items() if k.startswith("card_")}
+
+
+def test_the_package_holds_each_live_cards_display_state(world):
+    fake, fence, w = world
+    w.apply(0, [card("a", "needs_you", reason="look", private=True, approvals=[{"state": "pending"}]),
+                card("b", "working", status="busy", todos=[{"subject": "build", "status": "in_progress"}])], 1)
+    assert package(fake) == {
+        ids.state_label("a"): {"title": "Card a", "section": "needs_you", "node": "mizar", "session": "a",
+                               "where": "awm/dev", "line": "look", "created": 1000, "updated": 2000, "approvals": 1, "private": True},
+        ids.state_label("b"): {"title": "Card b", "section": "working", "node": "mizar", "session": "b",
+                               "where": "awm/dev", "line": "build", "created": 1000, "updated": 2000}}
+
+
+def test_a_card_leaves_the_package_when_it_ends_or_folds_and_moves_with_its_section(world):
+    fake, fence, w = world
+    w.apply(0, [card("a", "working"), card("b", "working"), card("c", "idle")], 1)
+    w.apply(1, [card("a", "ended", ended_at=9), {"card_id": "b", "deleted": True}, card("c", "needs_you")], 2)
+    assert list(package(fake)) == [ids.state_label("c")]
+    assert package(fake)[ids.state_label("c")]["section"] == "needs_you"
+
+
+def test_a_replayed_page_writes_nothing_to_the_package(world):
+    fake, fence, w = world
+    cards = [card("a"), card("b")]
+    w.apply(0, cards, 1)
+    fake.calls.clear()
+    w.apply(1, cards, 1)
+    assert [c for c in fake.calls if c[0] in ("POST", "PATCH", "DELETE") and "attributes" in c[1]] == []
+
+
 def test_install_resets_the_mark_of_an_empty_board_and_nests_tasks(world):
     fake, fence, w = world
     w.set_mark(7)
@@ -251,3 +285,7 @@ def test_install_resets_the_mark_of_an_empty_board_and_nests_tasks(world):
     w.apply(0, [card("a", "working")], 9)
     install.install(fence)
     assert w.mark() == 9, "a board with cards keeps its mark"
+    for aid in [k for k, a in fake.attributes.items() if a["noteId"] == ids.STATE_ID and a["name"].startswith("card_")]:
+        fence.c.delete_attribute(aid)
+    install.install(fence)
+    assert w.mark() == 0, "an empty package asks alcor for every card again"
