@@ -378,19 +378,21 @@ try {
   Add-Type -Path "$env:ProgramData\awm\lhm\LibreHardwareMonitorLib.dll"
   $lhm = New-Object LibreHardwareMonitor.Hardware.Computer -Property @{ IsCpuEnabled = $true; IsGpuEnabled = $true }
   $lhm.Open()
-} catch { $lhm = $null }
+  $probes = @(foreach ($h in $lhm.Hardware) { if ($h.HardwareType -ne 'GpuNvidia') {
+    $h.Update()
+    $t = @($h.Sensors | Where-Object { $_.SensorType -eq 'Temperature' -and $_.Name -match 'Tctl|Package|^GPU Core$' })
+    if ($t) { @{ hw = $h; sensors = $t; cpu = $h.HardwareType -eq 'Cpu' } }
+  } })
+} catch { $probes = @() }
 Get-Counter -Counter $c -Continuous -SampleInterval 1 -ErrorAction SilentlyContinue | ForEach-Object {
   $s = @{ 'mem_total' = $total }
   $gpu = @{}
   $temps = @{}
-  if ($lhm) { try {
-    foreach ($h in $lhm.Hardware) {
-      if ($h.HardwareType -eq 'GpuNvidia') { continue }
-      $h.Update()
-      $t = $h.Sensors | Where-Object { $_.SensorType -eq 'Temperature' -and $_.Value -and $_.Name -match 'Tctl|Package|^GPU Core$' } | Measure-Object Value -Maximum
-      if ($t.Count) { if ($h.HardwareType -eq 'Cpu') { $s['cpu_temp'] = $t.Maximum } else { $temps[$h.Name] = $t.Maximum } }
-    }
-  } catch {} }
+  try { foreach ($p in $probes) {
+    $p.hw.Update()
+    $t = ($p.sensors.Value | Measure-Object -Maximum).Maximum
+    if ($t) { if ($p.cpu) { $s['cpu_temp'] = $t } else { $temps[$p.hw.Name] = $t } }
+  } } catch {}
   foreach ($x in $_.CounterSamples) {
     $p = $x.Path.ToLower()
     if ($p -match '\\gpu (engine|adapter memory)\(.*(luid_0x[0-9a-f]+_0x[0-9a-f]+)') {
