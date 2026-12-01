@@ -80,9 +80,9 @@ class Fence:
             frontier.extend((self.note(n) or {}).get("parentNoteIds") or [])
         return False
 
-    def _require(self, verb: str, *note_ids: str) -> None:
+    def _require(self, verb: str, *note_ids: str, parents: list[str] | None = None) -> None:
         for n in note_ids:
-            if not self.inside(n):
+            if not self.inside(n, parents):
                 raise Refused(f"{verb} on {n} refused: the board writer acts only under "
                               f"{', '.join(sorted(self.roots))}")
 
@@ -105,8 +105,8 @@ class Fence:
                content: str | None = None, mime: str | None = None,
                labels: dict[str, str | None] | None = None) -> bool:
         """Change what differs. Returns whether anything did, so a replay writes no revision."""
-        self._require("update", note_id)
         note = self.c.note(note_id)
+        self._require("update", note_id, parents=note.get("parentNoteIds") or [])
         changed = False
         fields = {k: v for k, v in (("title", title), ("type", type_), ("mime", mime))
                   if v is not None and note.get(k) != v}
@@ -125,10 +125,8 @@ class Fence:
         want = {k: v for k, v in labels.items() if v is not None}
         done = self.c.set_attributes(note_id=note_id, values=want, attributes=attrs)
         gone = {k for k, v in labels.items() if v is None}
-        for a in (self.c.attributes(note_id) if gone and attrs is None else attrs or []):
-            if a.get("type") == "label" and a.get("noteId") == note_id and a.get("name") in gone:
-                self.c.delete_attribute(a["attributeId"])
-                done.append(a["name"])
+        if gone:
+            done += self.c.clear_attributes(note_id=note_id, names=gone, attributes=attrs)
         return bool(done)
 
     def relation(self, note_id: str, name: str, target: str) -> None:
