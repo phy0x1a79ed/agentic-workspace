@@ -126,6 +126,17 @@ def board(page) -> None:
           str(calls("/api/session/retire")))
     page.screenshot(path=str(SHOTS / "drawer.png"))
 
+    check("Sessions leaves out a seat's agent", not page.query_selector("[data-card=seat-session]"))
+    page.click("[data-kind=seats]")
+    check("Seats shows each seat, an idle one too",
+          page.query_selector("[data-card=seat-session]") and page.query_selector("[data-card='seat:acct/222']")
+          and page.locator(".awm-ended").is_hidden())
+    page.click("[data-card='seat:acct/222']")
+    page.wait_for_selector(".awm-drawer [data-seat='acct/222']")
+    page.click(".awm-drawer [data-seat] input[type=checkbox]")
+    page.wait_for_function("[...document.querySelectorAll('.awm-toast')].some(t => t.textContent.includes('requested'))", timeout=15000)
+    check("an idle seat's Remote Control switch posts to the seat route",
+          calls("/api/seat/remote_control")[-1]["body"] == {"seat": "acct/222", "on": True}, str(calls("/api/seat/")))
     page.click("[data-card=seat-session]")
     page.wait_for_selector(".awm-drawer [data-seat='acct/111']")
     picked = page.eval_on_selector_all(".awm-drawer [data-seat] select", "e => e.map(x => x.value)")
@@ -138,6 +149,7 @@ def board(page) -> None:
           calls("/api/seat/refresh")[-1]["body"] == {"seat": "acct/111", "model": "sonnet", "effort": "high"}
           and calls("/api/seat/remote_control")[-1]["body"] == {"seat": "acct/111", "on": False}, str(calls("/api/seat/")))
     page.keyboard.press("Escape")
+    page.click("[data-kind=sessions]")
 
     page.click(".awm-ended > summary")
     page.wait_for_function("document.querySelectorAll('.awm-ended .awm-erow').length >= 30")
