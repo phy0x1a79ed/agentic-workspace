@@ -476,7 +476,7 @@ impl Roster {
 /// One seat in one shape, keyed by its id `<account>/<channel>`. Social reports a seat two ways:
 /// a `social seats` row `{id, name, kind, holder, seat: {state, node, remote_control, session_id,
 /// rc_url, ..} | null}` (tagged with its `account`), and a `social/seats` event
-/// `{seat: "<account>/<channel>", label, state, node, remote_control, session_id?, rc_url?, rc_live?,
+/// `{seat: "<account>/<channel>", label, state, node, level, scope, remote_control, session_id?, rc_url?, rc_live?,
 /// model, effort, refresh, refresh_live?, ts}`, where `rc_live` answers a Remote Control flip:
 /// `applied`, `none` or `failed: <why>`, and `refresh_live` a Refresh: `pending` or `kept`.
 /// A channel that social.toml does not declare a seat (`seat: null`) has no row.
@@ -498,7 +498,7 @@ fn seat_row(row: &Value) -> Option<(String, Value)> {
         "node": text(src, "node").unwrap_or_default(),
         "refresh": src.get("refresh").and_then(Value::as_bool).unwrap_or(false),
     });
-    for k in ["session_id", "rc_url", "rc_live", "model", "effort", "refresh_live"] {
+    for k in ["session_id", "rc_url", "rc_live", "model", "effort", "refresh_live", "level", "scope"] {
         if let Some(v) = text(src, k) {
             out[k] = json!(v);
         }
@@ -926,7 +926,7 @@ mod tests {
         // Real-shaped `social seats` rows (account tagged by the catch-up) land on the same key and shape as events.
         let mut r = Roster::default();
         let held = json!({"id": "C042", "name": "alice", "kind": "channel", "holder": null, "account": "slack-bot",
-            "seat": {"state": "occupied", "session_id": "cc1", "node": "alcor", "level": "trusted", "scope": null, "adopted": false, "queued": 0,
+            "seat": {"state": "occupied", "session_id": "cc1", "node": "alcor", "level": "trusted", "scope": "seats/alice", "adopted": false, "queued": 0,
                      "held": null, "breaker": null, "id": "slack-bot/C042", "remote_control": true, "rc_url": "https://claude.ai/code/s",
                      "model": "opus", "effort": "high", "refresh": false}});
         let free = json!({"id": "C043", "name": "bob", "kind": "channel", "holder": null, "seat": null, "account": "slack-bot"});
@@ -934,8 +934,10 @@ mod tests {
         let v = r.seats_view();
         assert_eq!(v["seats"].as_array().unwrap().len(), 1, "a channel with no declared seat has no row");
         assert_eq!(v["seats"][0], json!({"seat": "slack-bot/C042", "label": "alice", "state": "occupied", "remote_control": true, "node": "alcor",
-                                         "session_id": "cc1", "rc_url": "https://claude.ai/code/s", "model": "opus", "effort": "high", "refresh": false}));
+                                         "session_id": "cc1", "rc_url": "https://claude.ai/code/s", "model": "opus", "effort": "high", "refresh": false,
+                                         "level": "trusted", "scope": "seats/alice"}));
         let ev = json!({"seat": "slack-bot/C042", "label": "alice", "state": "occupied", "remote_control": true, "node": "alcor",
+                        "level": "trusted", "scope": "seats/alice",
                         "session_id": "cc1", "rc_url": "https://claude.ai/code/s", "model": "opus", "effort": "high", "refresh": false});
         assert!(r.seat_event(&ev).changed.is_empty(), "the live event parses to the row the catch-up made");
     }

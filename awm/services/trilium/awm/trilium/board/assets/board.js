@@ -69,7 +69,7 @@ const SEAT = "seat:";
 // Every seat as a card: its agent's own card when one is live and visible, else a stand-in that is idle.
 const seatCards = () => (roster.seats || []).map((s) =>
   live.find((c) => s.session_id && c.session === s.session_id && visible(c))
-  || { id: SEAT + s.seat, title: s.label, section: "idle", node: s.node, seat: s, where: s.seat, line: s.state === "empty" ? "" : s.state });
+  || { id: SEAT + s.seat, title: s.label, section: "idle", node: s.node, seat: s, where: s.scope || s.seat, line: s.state === "empty" ? "" : s.state });
 const cardsInView = () => (view.kind === "seats" ? seatCards() : live.filter((c) => visible(c) && !seatOf(c.session)));
 const where = (r) => [r.project, r.scope].filter(Boolean).join("/");
 const todos = (r) => (r.todos || []).filter((t) => t && (t.subject || t.content));
@@ -85,7 +85,7 @@ function card(c) {
     el("div", { class: "t" }, c.private ? el("span", { class: "awm-lock", title: "Private" }, "◌") : null, el("span", {}, show(c.title))),
     el("div", { class: "right" },
       c.approvals ? el("span", { class: "awm-tag appr" }, `${c.approvals} to approve`) : null,
-      seat ? el("span", { class: "awm-tag seat" }, "seat") : null,
+      seat ? el("span", { class: "awm-tag seat" }, seat.level || "seat") : null,
       seat && seat.remote_control ? el("span", { class: "awm-tag seat", title: "Remote Control is on" }, "RC") : null,
       view.group === "status" ? el("span", { class: "awm-tag node" }, show(node))
         : el("span", { class: "awm-tag" }, (STATUSES.find(([k]) => k === section) || [, section])[1])),
@@ -378,7 +378,7 @@ async function drawer() {
       el("div", { class: "top" }, el("h2", {}, c.private ? el("span", { class: "awm-lock" }, "◌ ") : null, show(c.title)),
         el("button", { class: "awm-icon", type: "button", "aria-label": "Close", onclick: () => select(null) }, "✕")),
       el("div", { class: "tags" }, el("span", { class: `awm-tag${section === "needs_you" ? " appr" : ""}` }, section.replace("_", " ")),
-        el("span", { class: "awm-tag node" }, show(node)), seat ? el("span", { class: "awm-tag seat" }, "seat") : null),
+        el("span", { class: "awm-tag node" }, show(node)), seat ? el("span", { class: "awm-tag seat" }, seat.level || "seat") : null),
       el("div", { class: "acts" },
         link ? el("a", { class: "awm-btn", href: link, target: "_blank", rel: "noopener" }, "Open in claude.ai ↗") : null,
         el("button", { class: "awm-btn", type: "button", onclick: () => api.activateNote("swc" + hex(c.id)) }, "Open note"),
@@ -414,11 +414,12 @@ function seatDrawer(d, s) {
       el("div", { class: "top" }, el("h2", {}, show(s.label)),
         el("button", { class: "awm-icon", type: "button", "aria-label": "Close", onclick: () => select(null) }, "✕")),
       el("div", { class: "tags" }, el("span", { class: "awm-tag" }, show(s.state) || "empty"), el("span", { class: "awm-tag node" }, show(s.node)),
-        el("span", { class: "awm-tag seat" }, "seat")),
+        el("span", { class: "awm-tag seat" }, show(s.level) || "seat")),
       link ? el("div", { class: "acts" }, el("a", { class: "awm-btn", href: link, target: "_blank", rel: "noopener" }, "Open in claude.ai ↗")) : null),
     el("div", { class: "awm-dr-body" }, seatSection(s),
       el("div", { class: "awm-sec" }, el("h5", {}, "Seat"), el("dl", { class: "awm-kv" },
         el("dt", {}, "Seat"), el("dd", { class: "awm-mono" }, show(s.seat)),
+        s.scope ? [el("dt", {}, "Scope"), el("dd", { class: "awm-mono" }, s.scope)] : null,
         s.session_id ? [el("dt", {}, "Session"), el("dd", { class: "awm-mono" }, s.session_id)] : null))));
   d.hidden = false;
   $(".awm-board").dataset.drawer = "";

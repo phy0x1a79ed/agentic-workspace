@@ -363,7 +363,7 @@ impl Seat {
 
     /// The `social/seats` event of this row.
     pub fn event(&self, ts: &str) -> Value {
-        let mut e = json!({"seat": self.id(), "label": self.decl.name, "state": self.state.as_str(), "remote_control": self.remote_control, "node": self.decl.node});
+        let mut e = json!({"seat": self.id(), "label": self.decl.name, "state": self.state.as_str(), "remote_control": self.remote_control, "node": self.decl.node, "level": self.decl.level, "scope": self.decl.scope});
         if !self.session_id.is_empty() {
             e["session_id"] = json!(self.session_id);
         }
