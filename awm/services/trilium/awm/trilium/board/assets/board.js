@@ -1,5 +1,6 @@
 // The Control panel: one card per session, in one column under sticky section headers. Sections
-// are the statuses or the nodes, filters narrow either, and Ended pages in at the bottom. A card
+// are the statuses or the nodes, filters narrow either, and Ended pages in at the bottom. Seats
+// shows every chat seat instead, idle ones too, so a seat's settings stay reachable with no agent. A card
 // opens a drawer with what the session asks, its approvals, seat settings, todos and Retire.
 // Private cards appear only after the live indicator reveals them, and hide again after a minute
 // with no activity on the page or when the page goes hidden. Every press is a fetch to alcor's API.
@@ -21,8 +22,9 @@ const EFFORTS = ["low", "medium", "high"];
 
 // What Tony picked survives a reload. Fleet status writes the same key to open a node's sessions.
 const saved = remembered(VIEW_KEY, {});
-const view = { group: saved.group === "node" ? "node" : "status", show: "live", nodes: new Set(saved.nodes || []) };
-const saveView = () => remember(VIEW_KEY, { group: view.group, nodes: [...view.nodes] });
+const view = { kind: saved.kind === "seats" ? "seats" : "sessions", group: saved.group === "node" ? "node" : "status",
+               show: "live", nodes: new Set(saved.nodes || []) };
+const saveView = () => remember(VIEW_KEY, { kind: view.kind, group: view.group, nodes: [...view.nodes] });
 let showPrivate = false;
 let selected = null;        // card id
 let live = [];              // the package's cards, newest first: {id, title, section, node, session, ...}
@@ -62,6 +64,13 @@ const endedCard = (n) => ({ id: label(n, "cardId"), title: n.title, section: "en
                             session: label(n, "sessionId"), private: n.hasLabel("private"), ended: Number(label(n, "endedAt")) || 0 });
 
 const seatOf = (sid) => (roster.seats || []).find((s) => s.session_id && s.session_id === sid);
+const SEAT = "seat:";
+
+// Every seat as a card: its agent's own card when one is live and visible, else a stand-in that is idle.
+const seatCards = () => (roster.seats || []).map((s) =>
+  live.find((c) => s.session_id && c.session === s.session_id && visible(c))
+  || { id: SEAT + s.seat, title: s.label, section: "idle", node: s.node, seat: s, where: s.seat, line: s.state === "empty" ? "" : s.state });
+const cardsInView = () => (view.kind === "seats" ? seatCards() : live.filter((c) => visible(c) && !seatOf(c.session)));
 const where = (r) => [r.project, r.scope].filter(Boolean).join("/");
 const todos = (r) => (r.todos || []).filter((t) => t && (t.subject || t.content));
 
@@ -70,13 +79,14 @@ const todos = (r) => (r.todos || []).filter((t) => t && (t.subject || t.content)
 function card(c) {
   const { id, section, node } = c;
   const kind = (STATUSES.find(([k]) => k === section) || [])[2] || "idle";
-  const seat = seatOf(c.session);
+  const seat = c.seat || seatOf(c.session);
   return el("button", { type: "button", class: `awm-card ${kind}${c.private ? " awm-priv" : ""}`, "data-card": id,
                         "aria-selected": selected === id ? "true" : "false", onclick: () => select(selected === id ? null : id) },
     el("div", { class: "t" }, c.private ? el("span", { class: "awm-lock", title: "Private" }, "◌") : null, el("span", {}, show(c.title))),
     el("div", { class: "right" },
       c.approvals ? el("span", { class: "awm-tag appr" }, `${c.approvals} to approve`) : null,
       seat ? el("span", { class: "awm-tag seat" }, "seat") : null,
+      seat && seat.remote_control ? el("span", { class: "awm-tag seat", title: "Remote Control is on" }, "RC") : null,
       view.group === "status" ? el("span", { class: "awm-tag node" }, show(node))
         : el("span", { class: "awm-tag" }, (STATUSES.find(([k]) => k === section) || [, section])[1])),
     c.line ? el("div", { class: "line" }, show(c.line)) : null,
@@ -91,7 +101,7 @@ function section(key, title, cls, cards, aside = null) {
     el("div", { class: "awm-list" }, ...(cards.length ? cards.map(card) : [empty("Nothing here.")])));
 }
 
-const nodeNames = () => [...new Set((roster.nodes || []).map((n) => n.name).concat(live.map((c) => c.node)).filter(Boolean))].sort();
+const nodeNames = () => [...new Set((roster.nodes || []).map((n) => n.name).concat(live.map((c) => c.node), (roster.seats || []).map((s) => s.node)).filter(Boolean))].sort();
 
 function filterChip(attrs, text, n, pressed, onclick) {
   return el("button", { type: "button", class: "awm-fchip", "aria-pressed": pressed ? "true" : "false", onclick, ...attrs },
@@ -99,13 +109,16 @@ function filterChip(attrs, text, n, pressed, onclick) {
 }
 
 function draw() {
-  const shown = live.filter(visible);
+  const shown = cardsInView();
   const inNodes = (c) => !view.nodes.size || view.nodes.has(c.node);
   const inShow = (c) => view.show === "live" || c.section === view.show;
   const cards = shown.filter((c) => inNodes(c) && inShow(c));
   const count = (k) => shown.filter((c) => c.section === k).length;
   const redraw = (change) => () => { change(); saveView(); draw(); drawEnded(); };
   $(".awm-groups").replaceChildren(
+    el("div", { class: "awm-seg" }, ...[["sessions", "Sessions"], ["seats", "Seats"]].map(([k, t]) =>
+      el("button", { type: "button", "data-kind": k, "aria-pressed": view.kind === k ? "true" : "false",
+                     onclick: redraw(() => { view.kind = k; }) }, t))),
     el("span", { class: "awm-lbl" }, "Sections"),
     el("div", { class: "awm-seg" }, ...[["status", "Status"], ["node", "Node"]].map(([g, t]) =>
       el("button", { type: "button", "data-group": g, "aria-pressed": view.group === g ? "true" : "false",
@@ -128,6 +141,7 @@ function draw() {
     });
   }
   $(".awm-sections").replaceChildren(...secs);
+  endedPart.hidden = view.kind === "seats";
 }
 
 // -- Ended ---------------------------------------------------------------------------------------------------------
@@ -341,9 +355,11 @@ function seatSection(s) {
 
 async function drawer() {
   const d = $(".awm-drawer");
-  const c = selected && (live.find((x) => x.id === selected) || ended.find((x) => x.id === selected));
+  const c = selected && [...live, ...ended, ...seatCards()].find((x) => x.id === selected);
   for (const b of box.querySelectorAll(".awm-card")) b.setAttribute("aria-selected", b.dataset.card === selected ? "true" : "false");
   if (!c || !visible(c)) { d.hidden = true; d.replaceChildren(); delete $(".awm-board").dataset.drawer; return; }
+  settleSeats();
+  if (c.id.startsWith(SEAT)) return seatDrawer(d, c.seat);
   if (!rec || rec.id !== c.id) {
     const data = await recordOf(c.id);
     if (selected !== c.id) return;
@@ -357,7 +373,6 @@ async function drawer() {
   const link = claudeLink(r.rc_url);
   const list = todos(r);
   const current = list.findIndex((t) => t.status === "in_progress");
-  settleSeats();
   d.replaceChildren(
     el("div", { class: "awm-dr-hd" },
       el("div", { class: "top" }, el("h2", {}, c.private ? el("span", { class: "awm-lock" }, "◌ ") : null, show(c.title)),
@@ -387,6 +402,24 @@ async function drawer() {
           el("i", {}, done ? "✓" : i === current ? "▸" : "○"), show(t.subject || t.content));
       })) : null,
       section !== "ended" && node && sid ? el("div", { class: "awm-sec" }, retireButton(node, sid)) : null));
+  d.hidden = false;
+  $(".awm-board").dataset.drawer = "";
+}
+
+// A seat with no live agent: its settings, and where its next agent will run.
+function seatDrawer(d, s) {
+  const link = claudeLink(s.rc_url);
+  d.replaceChildren(
+    el("div", { class: "awm-dr-hd" },
+      el("div", { class: "top" }, el("h2", {}, show(s.label)),
+        el("button", { class: "awm-icon", type: "button", "aria-label": "Close", onclick: () => select(null) }, "✕")),
+      el("div", { class: "tags" }, el("span", { class: "awm-tag" }, show(s.state) || "empty"), el("span", { class: "awm-tag node" }, show(s.node)),
+        el("span", { class: "awm-tag seat" }, "seat")),
+      link ? el("div", { class: "acts" }, el("a", { class: "awm-btn", href: link, target: "_blank", rel: "noopener" }, "Open in claude.ai ↗")) : null),
+    el("div", { class: "awm-dr-body" }, seatSection(s),
+      el("div", { class: "awm-sec" }, el("h5", {}, "Seat"), el("dl", { class: "awm-kv" },
+        el("dt", {}, "Seat"), el("dd", { class: "awm-mono" }, show(s.seat)),
+        s.session_id ? [el("dt", {}, "Session"), el("dd", { class: "awm-mono" }, s.session_id)] : null))));
   d.hidden = false;
   $(".awm-board").dataset.drawer = "";
 }
