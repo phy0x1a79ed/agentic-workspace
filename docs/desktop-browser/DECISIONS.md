@@ -80,3 +80,11 @@ Question: does `rlm-browser`'s `attached` mode need changing?
 - "rlm-browser is superceeded right? and no long in operation? no need to modify dead conde"
 - Design: leave `rlm-browser` untouched. It is off on every node and nothing calls it. This file names it as a decoy.
 - Landed: design only.
+
+## trust — 2026-12-02
+
+Question: which sessions may open a desktop seat on Tony's own profile?
+
+- "same as productivity. trust is open, even across nodes. cooperative is possible with permission like productivity. untrusted doesnt even know its an option"
+- Design: a trusted session opens a desktop seat from any node that reaches the desktop, with no grant. A cooperative session asks once through a `SessionGrants` kind, as `productivity_session` does, and gets `pending` until Tony approves that session. The gateway's level list keeps desktop seats out of an untrusted caller's catalog, so it never sees them.
+- Landed: design only.
