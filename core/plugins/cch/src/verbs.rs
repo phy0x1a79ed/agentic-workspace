@@ -665,19 +665,31 @@ impl<B: Backend> App<B> {
         Ok(self.backend.control(op, job, pid_arg(args)).await?)
     }
 
-    /// Switch Remote Control, and record the switch on the job's lineage record once it took or
-    /// queued, so a resume or a relaunch comes back the same way.
+    /// Switch Remote Control, and record the switch on the job's lineage record, so a resume or a
+    /// relaunch comes back the same way. The record is written first: turning off drops the bridge,
+    /// and the dropped-bridge watcher puts back whatever the record says at that moment.
     async fn remote_control(&self, args: &Value) -> Result<Value, Failure> {
         let (on, name) = (flag(args, "on", false), opt_text(args.get("name")));
-        let out = self.control(args, Op::RemoteControl { on, name: name.clone() }).await?;
-        if let (true, Some(id)) = (truthy(out.get("ok")), opt_text(out.get("session_id"))) {
-            let paths = self.backend.paths().clone();
-            let recorded = blocking(move || lifecycle::record_remote_control(&paths, &id, on, name.as_deref())).await;
-            if let Err(e) = recorded {
-                tracing::warn!("cch: could not record the Remote Control switch: {e}");
-            }
+        let target = self.control(args, Op::Link).await?;
+        let Some(id) = opt_text(target.get("session_id")) else {
+            return self.control(args, Op::RemoteControl { on, name }).await;
+        };
+        let (paths, sid) = (self.backend.paths().clone(), id.clone());
+        let had = blocking(move || lifecycle::read_lineage(&paths, &sid)).await;
+        let had = had.and_then(|rec| rec.get("remote_control").cloned()).unwrap_or_default();
+        self.record_switch(&id, on, name.clone()).await;
+        let out = self.control(args, Op::RemoteControl { on, name }).await;
+        if !out.as_ref().is_ok_and(|out| truthy(out.get("ok"))) {
+            self.record_switch(&id, truthy(Some(&had)), opt_text(Some(&had))).await;
         }
-        Ok(out)
+        out
+    }
+
+    async fn record_switch(&self, id: &str, on: bool, name: Option<String>) {
+        let (paths, id) = (self.backend.paths().clone(), id.to_string());
+        if let Err(e) = blocking(move || lifecycle::record_remote_control(&paths, &id, on, name.as_deref())).await {
+            tracing::warn!("cch: could not record the Remote Control switch: {e}");
+        }
     }
 
     /// The isolated session that `session_id` or `ref` names, if any.
@@ -1459,6 +1471,30 @@ mod tests {
 
     fn held_job(fake: &Fake, job: &str) {
         Fake::write(&fake.paths.home.job_state(job), json!({"sessionId": format!("{job}-0000-4000-8000-000000000000")}));
+    }
+
+    /// The dropped-bridge watcher reads the record while the switch is under way, so an off is on
+    /// record before `/rc` runs, and a refused one leaves the old label.
+    #[tokio::test]
+    async fn a_remote_control_off_is_on_record_before_the_bridge_drops() {
+        for (ok, after) in [(true, Value::Null), (false, json!("seat-x"))] {
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let b = rig(|mut f| {
+                lineage(&f, JOB, json!({"mode": "worker", "remote_control": "seat-x"}));
+                let (paths, seen) = (f.paths.clone(), seen.clone());
+                f.answer = Box::new(move |op| {
+                    if matches!(op, Op::RemoteControl { .. }) {
+                        *seen.lock().unwrap() = Some(lifecycle::read_lineage(&paths, JOB_SID).unwrap()["remote_control"].clone());
+                        return json!({"ok": ok, "session_id": JOB_SID});
+                    }
+                    json!({"ok": true, "session_id": JOB_SID})
+                });
+                f
+            });
+            run(&b.app, "remote_control", json!({"on": false, "session_id": JOB_SID})).await;
+            assert_eq!(*seen.lock().unwrap(), Some(Value::Null), "ok={ok}");
+            assert_eq!(lifecycle::read_lineage(&b.app.backend.paths, JOB_SID).unwrap()["remote_control"], after, "ok={ok}");
+        }
     }
 
     // --- tests/test_cch_hub.py ---
