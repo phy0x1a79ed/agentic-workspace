@@ -3,10 +3,10 @@
 Goal: settle the design for an awm tool that lets an agent on any edged node drive tabs of Tony's own desktop Chrome on capella or lyra. Decisions: `docs/desktop-browser/DECISIONS.md`.
 
 ## Current
-session-end
+extension-install
 
 ## Waiting on the user
-- session-end: detach when the session ends, keep the tabs?
+- extension-install: unpacked from a synced folder, self-reload on version mismatch?
 
 ## Preferences
 - 2026-12-02: leave rlm-browser off on capella ("do not enable on capella")
@@ -15,7 +15,6 @@ session-end
 - 2026-12-02: one browser tool with realms, not a second tool: "I want attach to also work with my browsers"
 
 ## Stack
-- session-end — what happens when an agent never releases
 - extension-install — how the extension gets into Tony's Chrome and stays current
 - devtools-mcp — the workspace `.mcp.json` registers chrome-devtools-mcp on the same Chrome; keep or drop
 
@@ -34,3 +33,4 @@ none
 - verbs — browser's own verb names plus snapshot/click/type/key in awm-cdp
 - decoy — rlm-browser is dead code; leave it untouched
 - trust — trusted open from any node; cooperative by approved grant; untrusted never sees it
+- session-end — a gone session detaches like seat_close; restarts end the seat

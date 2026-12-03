@@ -88,3 +88,11 @@ Question: which sessions may open a desktop seat on Tony's own profile?
 - "same as productivity. trust is open, even across nodes. cooperative is possible with permission like productivity. untrusted doesnt even know its an option"
 - Design: a trusted session opens a desktop seat from any node that reaches the desktop, with no grant. A cooperative session asks once through a `SessionGrants` kind, as `productivity_session` does, and gets `pending` until Tony approves that session. The gateway's level list keeps desktop seats out of an untrusted caller's catalog, so it never sees them.
 - Landed: design only.
+
+## session-end — 2026-12-02
+
+Question: what happens to a desktop seat whose agent never closes it?
+
+- "yers" to the proposal.
+- Design: the desktop provider takes the same `sessions_live` signal alcor's `browser` uses. A seat whose session is gone detaches like `seat_close`, and its group and tabs stay. A Chrome or provider restart ends every seat, and the next call answers that the seat is gone. Nothing reattaches silently. A tab Tony closes leaves the seat, and closing the whole group ends it.
+- Landed: design only.
