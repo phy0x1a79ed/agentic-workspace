@@ -1262,8 +1262,17 @@ impl Gateway {
                 let envelope = json!({"verb": verb, "args": if from_session { strip_stamps(&inner) } else { inner }});
                 match door {
                     Some(route) => {
+                        let filter = envelope["args"].get("verbs").cloned();
                         let request = crate::door::request(tool.clone(), envelope, &ctx.caller, &self.node);
-                        crate::door::call(&route, &request).await.map_err(ApiError::from)
+                        let text = crate::door::call(&route, &request).await.map_err(ApiError::from);
+                        match text {
+                            Ok(text) if verb == DESCRIBE && offers_desktop(&tool, ctx) => {
+                                let mut answer: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+                                describe_desktop(&mut answer, filter.as_ref());
+                                Ok(render(&answer))
+                            }
+                            other => other,
+                        }
                     }
                     None => self.peers.invoke(&peer, &tool, envelope, ctx).await.map_err(ApiError::from),
                 }
@@ -1426,7 +1435,7 @@ impl Gateway {
             } else {
                 self.describe(&entry, inner.get("verbs"), ctx.surface == Surface::Mcp)
             };
-            if DESKTOP_ROUTES.iter().any(|(t, _, _)| *t == tool) && awm_trust::stamped_level(ctx.caller.trust.as_deref(), ctx.caller.lane != Lane::Edge) != awm_trust::Level::Untrusted {
+            if offers_desktop(tool, ctx) {
                 describe_desktop(&mut answer, inner.get("verbs"));
             }
             return Ok(render(&answer));
@@ -1500,6 +1509,16 @@ fn domain_tool(name: &str, verbs: Option<Vec<VerbLine>>, runs: &str, peer: Optio
 /// The MCP verbs of a `describe` answer: each verb its `surfaces` lets onto MCP.
 /// Add the desktop seats to a desktop-routed singleton's description. Only a caller who may
 /// use them reads this, so an untrusted session never learns they exist.
+/// Whether `tool`'s describe offers desktop seats to this caller: a session above untrusted,
+/// asking its own gateway. A describe through a singleton door feeds every caller's MCP list,
+/// so the host leaves the desktop lines out of it.
+fn offers_desktop(tool: &str, ctx: &CallContext) -> bool {
+    let door = ctx.caller.lane == Lane::Service;
+    DESKTOP_ROUTES.iter().any(|(t, _, _)| *t == tool)
+        && !door
+        && awm_trust::stamped_level(ctx.caller.trust.as_deref(), ctx.caller.lane != Lane::Edge) != awm_trust::Level::Untrusted
+}
+
 fn describe_desktop(answer: &mut Value, filter: Option<&Value>) {
     let Some(verbs) = answer.get_mut("verbs").and_then(Value::as_array_mut) else { return };
     let desktop = |required: bool| json!({"name": "desktop", "required": required,
@@ -1710,6 +1729,23 @@ fn load_plugins(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_seats_are_offered_above_untrusted_and_never_through_a_door() {
+        let rows = [
+            ("browser", Lane::Local, Some("trusted"), true),
+            ("browser", Lane::Local, Some("cooperative"), true),
+            ("browser", Lane::Local, Some("untrusted"), false),
+            ("browser", Lane::Service, Some("trusted"), false),
+            ("journal", Lane::Local, Some("trusted"), false),
+        ];
+        for (tool, lane, trust, want) in rows {
+            let mut ctx = CallContext::local("mizar", Surface::Mcp);
+            ctx.caller.lane = lane;
+            ctx.caller.trust = trust.map(str::to_string);
+            assert_eq!(offers_desktop(tool, &ctx), want, "{tool} {lane:?} {trust:?}");
+        }
+    }
 
     #[test]
     fn domain_tool_verb_lines() {
