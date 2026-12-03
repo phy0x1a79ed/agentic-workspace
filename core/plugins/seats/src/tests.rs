@@ -41,6 +41,8 @@ struct W {
     hands: Vec<(String, String)>,
     live_reports: Vec<Value>,
     seat_reports: Vec<Value>,
+    /// Each `rename` call: session, name.
+    renames: Vec<(String, String)>,
     /// Each `remote_control` call: session, on, name.
     switched: Vec<(String, bool, String)>,
     switch_fails: bool,
@@ -170,6 +172,10 @@ impl World for Fake {
     }
     async fn scope_ready(&self, _p: &str, _s: &str) -> Option<bool> {
         Some(!self.w().scope_missing)
+    }
+    async fn rename(&self, session: &str, name: &str) -> Result<(), String> {
+        self.w().renames.push((session.into(), name.into()));
+        Ok(())
     }
     async fn remote_control(&self, session: &str, on: bool, name: &str) -> Result<(), String> {
         let mut w = self.w();
@@ -1034,6 +1040,22 @@ async fn a_room_seat_starts_in_its_own_project_and_tells_social_only_its_state()
     t.seats.keep(HashSet::new()).await;
     assert!(t.store.get(store::ROOM, "cyanoverse:engcyc-visualizer").await.is_some(), "social's roster never lists a room seat, so it never forgets one");
     assert!(!t.seats.take_line(&("room".into(), "gone".into()), &line).await, "a line for no seat is refused");
+}
+
+#[tokio::test]
+async fn an_agent_that_renamed_itself_is_renamed_back_once_per_name() {
+    let mut t = T::new(false);
+    t.send("task").await;
+    t.world.w().names.insert("job-1".into(), decl().name);
+    t.tick().await;
+    assert!(t.world.w().renames.is_empty(), "the seat's own name stays");
+    t.world.w().names.insert("job-1".into(), "mining rescrape".into());
+    t.tick().await;
+    t.tick().await;
+    assert_eq!(t.world.w().renames, [("job-1".to_string(), decl().name)], "renamed back once while the rename waits");
+    t.world.w().names.insert("job-1".into(), "another".into());
+    t.tick().await;
+    assert_eq!(t.world.w().renames.len(), 2, "a new name is renamed back again");
 }
 
 #[tokio::test]
