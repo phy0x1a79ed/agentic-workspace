@@ -36,7 +36,6 @@
 "bin:ssh-watch-notify.sh" = "capella's ssh-login alarm, driven by ssh-watch-notify.service"
 "cli:opencode" = "opencode is installed on capella only; Tony declined other agent CLIs elsewhere"
 "cli:globus" = "the Globus backup endpoint shares capella's home directory"
-"npm:chrome-devtools-mcp" = "capella-local tool; no awm service uses it"
 "claude-mcp:zotero" = "Tony's Zotero library is reachable from capella only"
 
 "config-dir:claude" = "capella desktop config"

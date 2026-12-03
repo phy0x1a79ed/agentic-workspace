@@ -191,6 +191,8 @@ pub fn call_refusal(level: Level, call: &Call) -> Option<String> {
         "2fa" => partial(TWOFA_READS.contains(&verb)),
         // ssh arms Duo for fir and sockeye, the grant of item 1 that untrusted lacks.
         "ssh" if untrusted => whole(),
+        // Tony's own desktop Chrome. A cooperative session asks the provider for his approval.
+        "browser-desktop" if untrusted => whole(),
         "reflection" if START_VERBS.contains(&verb) => partial(false),
         "reflection" if untrusted && (verb == "message" || (call.names_other && STEER_VERBS.contains(&verb))) => {
             Some("an untrusted session cannot start, steer or message other sessions".into())
@@ -292,7 +294,7 @@ mod tests {
         let c = Level::Cooperative;
         for (tool, verb) in [("social", "send"), ("social", "history"), ("social", "mount"), ("social", "describe"), ("operations", "request_human"),
                              ("2fa", "status"), ("ssh", "connect"), ("reflection", "compact"), ("reflection", "message"),
-                             ("journal", "post"), ("channel", "open"), ("browser", "tab_open"),
+                             ("journal", "post"), ("channel", "open"), ("browser", "tab_open"), ("browser-desktop", "seat_open"),
                              ("productivity", "describe"), ("productivity", "bucket_ls"), ("productivity", "bucket_put")] {
             assert_eq!(call_refusal(c, &call(tool, verb)), None, "{tool}.{verb}");
         }
@@ -311,7 +313,8 @@ mod tests {
         assert_eq!(call_refusal(u, &call("social", "send")), None);
         assert_eq!(call_refusal(u, &call("operations", "request_human")), None);
         assert_eq!(call_refusal(u, &call("reflection", "compact")), None, "its own session");
-        for (tool, verb) in [("2fa", "status"), ("productivity", "bucket_ls"), ("ssh", "connect"), ("reflection", "message"), ("reflection", "start_other")] {
+        for (tool, verb) in [("2fa", "status"), ("productivity", "bucket_ls"), ("ssh", "connect"), ("reflection", "message"), ("reflection", "start_other"),
+                             ("browser-desktop", "seat_open"), ("browser-desktop", "describe")] {
             assert!(call_refusal(u, &call(tool, verb)).is_some(), "{tool}.{verb}");
         }
         assert!(call_refusal(u, &Call { names_other: true, ..call("reflection", "interrupt") }).is_some());
