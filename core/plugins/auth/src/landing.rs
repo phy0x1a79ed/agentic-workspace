@@ -1,8 +1,8 @@
 //! The landing page's own store: which tags each page carries, which tags are selected as a
 //! filter, and each page's display name.
 //!
-//! `landing.db` keeps the schema of the former `httpsfront.db`, and [`copy_once`] carries that
-//! file over on the first start.
+//! `landing.db` grew from the former `httpsfront.db`: [`copy_once`] carries that file over on
+//! the first start, and the migrations bring it to the current shape.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -10,8 +10,8 @@ use std::sync::Mutex;
 
 use rusqlite::{params_from_iter, Connection, OpenFlags, OptionalExtension};
 
-/// The schema version the former `httpsfront.db` carried, and this store keeps.
-pub const SCHEMA_VERSION: i64 = 2;
+/// The store's schema version. The former `httpsfront.db` carried 2.
+pub const SCHEMA_VERSION: i64 = 3;
 
 pub const SCHEMA_SQL: &str = "\
 CREATE TABLE IF NOT EXISTS page_tags (
@@ -29,15 +29,28 @@ CREATE TABLE IF NOT EXISTS page_names (
 ";
 
 /// Upgrade steps for a store at an older version, as `(from, sql)`.
-const MIGRATIONS: &[(i64, &str)] = &[(
-    1,
-    "\
+///
+/// v3 keys pages by `<plugin>/<page>`. A v2 row keyed by a bare page name names no plugin, and
+/// two plugins' pages of that name shared it, so the step drops those rows.
+const MIGRATIONS: &[(i64, &str)] = &[
+    (
+        1,
+        "\
 CREATE TABLE IF NOT EXISTS page_names (
     page         TEXT PRIMARY KEY,
     display_name TEXT NOT NULL
 );
 ",
-)];
+    ),
+    (
+        2,
+        "\
+DELETE FROM page_tags WHERE instr(page, '/') = 0;
+DELETE FROM page_names WHERE instr(page, '/') = 0;
+DELETE FROM selected_tags WHERE tag NOT IN (SELECT DISTINCT tag FROM page_tags);
+",
+    ),
+];
 
 /// Copies `old` to `new` by `VACUUM INTO`, once. Returns whether it copied.
 ///

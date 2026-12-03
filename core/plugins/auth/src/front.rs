@@ -174,13 +174,13 @@ impl Front {
             Err(denied) => return denied,
         };
         let entries = self.page_entries(edge).await;
-        let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+        let keys: Vec<String> = entries.iter().map(|e| e.key.clone()).collect();
         let view = (|| -> rusqlite::Result<LandingView> {
             Ok(LandingView {
-                tags_by_page: self.landing.tags_by_page(&names)?,
+                tags_by_page: self.landing.tags_by_page(&keys)?,
                 tag_counts: self.landing.all_tag_counts()?,
                 selected_tags: self.landing.selected_tags()?,
-                display_names: self.landing.display_names(&names)?,
+                display_names: self.landing.display_names(&keys)?,
             })
         })();
         let Ok(view) = view else { return internal() };
