@@ -61,6 +61,8 @@ pub trait World: Send + Sync {
     async fn scope_ready(&self, project: &str, scope: &str) -> Option<bool>;
     /// `reflection remote_control` on `session`, or why it failed.
     async fn remote_control(&self, session: &str, on: bool, name: &str) -> Result<(), String>;
+    /// `reflection rename` on `session`, or why it failed.
+    async fn rename(&self, session: &str, name: &str) -> Result<(), String>;
     /// Type one line into a hand-mounted chat's holder.
     fn hand(&self, session: &str, line: &str);
     /// Queue one row for social.
@@ -168,6 +170,8 @@ pub struct Seats {
     idle_at: Mutex<HashMap<Key, f64>>,
     /// The stuck agent each seat's chat was last told of, so it is told once.
     told_stuck: Mutex<HashMap<Key, String>>,
+    /// The `session/name` each seat last renamed back, so a rename still queued is not typed again.
+    renamed: Mutex<HashMap<Key, String>>,
     wake: tokio::sync::Notify,
 }
 
@@ -187,7 +191,7 @@ fn label(s: &Seat) -> String {
 
 impl Seats {
     pub fn new(store: Store, settings: Settings, world: Arc<dyn World>) -> Arc<Self> {
-        Arc::new(Self { store, settings: RwLock::new(settings), world, locks: Mutex::new(HashMap::new()), reported_live: Mutex::new(None), idle_at: Mutex::new(HashMap::new()), told_stuck: Mutex::new(HashMap::new()), wake: tokio::sync::Notify::new() })
+        Arc::new(Self { store, settings: RwLock::new(settings), world, locks: Mutex::new(HashMap::new()), reported_live: Mutex::new(None), idle_at: Mutex::new(HashMap::new()), told_stuck: Mutex::new(HashMap::new()), renamed: Mutex::new(HashMap::new()), wake: tokio::sync::Notify::new() })
     }
 
     pub fn settings(&self) -> Settings {
@@ -495,6 +499,7 @@ impl Seats {
                 if sync_rc(&mut seat, live) {
                     self.save(&seat).await;
                 }
+                self.keep_name(&seat, live).await;
                 if let Some(prompt) = live.and_then(|l| l.get(&seat.session_id)).map(|a| a.stuck.as_str()).filter(|p| !p.is_empty()) {
                     self.stuck(&seat, prompt).await;
                 }
@@ -511,6 +516,20 @@ impl Seats {
                 }
                 self.stop_if_idle(seat, live, now).await
             }
+        }
+    }
+
+    /// A seat's agent carries the seat's name, which finds it again after a lost save. One that
+    /// renamed itself, or was adopted under its own name, is renamed back once per name it took.
+    async fn keep_name(&self, seat: &Seat, live: Option<&Agents>) {
+        let Some(name) = live.and_then(|l| l.get(&seat.session_id)).map(|a| a.name.as_str()).filter(|n| !n.is_empty() && *n != seat.decl.name) else { return };
+        let tried = format!("{}/{name}", seat.session_id);
+        if self.renamed.lock().unwrap().insert(seat.key(), tried.clone()).as_deref() == Some(tried.as_str()) {
+            return;
+        }
+        tracing::info!("seat {}: its agent {} is named {name}; renaming it back", label(seat), seat.session_id);
+        if let Err(why) = self.world.rename(&seat.session_id, &seat.decl.name).await {
+            tracing::info!("seat {}: renaming {} back failed: {why}", label(seat), seat.session_id);
         }
     }
 
