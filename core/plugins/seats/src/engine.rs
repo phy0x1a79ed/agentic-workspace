@@ -246,6 +246,7 @@ impl Seats {
         let (model, effort) = self.pair(s);
         public["model"] = json!(model);
         public["effort"] = json!(effort);
+        public["paused"] = json!(self.paused());
         public
     }
 
@@ -254,9 +255,10 @@ impl Seats {
     async fn report(&self, s: &Seat, answer: Option<(&str, &str)>) {
         let public = self.public(s).await;
         let mut event = s.event(&crate::now_iso());
-        for key in ["model", "effort", "refresh"] {
+        for key in ["model", "effort", "refresh", "held", "paused"] {
             event[key] = public[key].clone();
         }
+        event["hold_until"] = public["breaker"]["hold_until"].clone();
         if let Some((key, text)) = answer {
             event[key] = json!(text);
         }

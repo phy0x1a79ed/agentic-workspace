@@ -28,6 +28,7 @@
 .awm-hd.need h2, .awm-hd .need { color: var(--need); }
 .awm-hd.work h2 { color: var(--val); }
 .awm-hd.idle h2 { color: var(--muted); }
+.awm-hd.bad h2 { color: var(--bad); }
 .awm-hd.node h2 { color: var(--sub); letter-spacing: .08em; }
 .awm-list { display: flex; flex-direction: column; gap: 6px; }
 .awm-card { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 16px; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer;
@@ -37,6 +38,8 @@
 .awm-card.need { border-left-color: var(--need); }
 .awm-card.work { border-left-color: var(--val); }
 .awm-card.idle { border-left-color: rgba(127,127,127,.25); }
+.awm-card.bad { border-left-color: var(--bad); }
+.awm-card.bad .line { color: var(--bad); white-space: normal; }
 .awm-card .t { font: 600 15px/1.25 var(--f-ui); display: flex; gap: 8px; align-items: center; min-width: 0; }
 .awm-card .t span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .awm-card .right { display: flex; gap: 6px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }

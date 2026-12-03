@@ -50,7 +50,9 @@ seats = [{"seat": "acct/111", "name": "seat:discord/lab/steward", "state": "occu
           "model": "opus", "effort": "high", "refresh": False, "rc_url": "https://claude.ai/code/session_seat",
           "node": "altair", "session_id": "seat-session"},
          {"seat": "acct/222", "name": "seat:slack/lab/idle", "state": "empty", "remote_control": False,
-          "model": "opus", "effort": "medium", "refresh": False, "node": "altair"}]
+          "model": "opus", "effort": "medium", "refresh": False, "node": "altair"},
+         {"seat": "acct/333", "name": "seat:slack/lab/held", "state": "empty", "remote_control": False,
+          "model": "opus", "effort": "medium", "refresh": False, "node": "altair", "held": "outside:mallory"}]
 
 # One ordinary note to start an agent from: the first grandchild of the AWM book outside the board.
 c = fence.c
