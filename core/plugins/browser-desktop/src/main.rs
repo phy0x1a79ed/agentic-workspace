@@ -85,8 +85,12 @@ macro_rules! verb {
 }
 
 /// The page fetches the file with Tony's cookies and keeps it, for `download_read` to take in parts.
+/// A site that allows any origin refuses a fetch that carries cookies, so the page asks again without.
 const FETCH_JS: &str = r#"(async () => {
-  const r = await fetch(__URL__, {credentials: 'include'});
+  const url = __URL__;
+  let r;
+  try { r = await fetch(url, {credentials: 'include'}); }
+  catch { r = await fetch(url, {credentials: 'omit'}).catch(() => { throw new Error('this page may not fetch ' + url + ': navigate the tab to the file, then call download with no url'); }); }
   if (!r.ok) throw new Error('the server answered HTTP ' + r.status);
   window.__awmDownload = await r.blob();
   return {url: r.url, size: window.__awmDownload.size, type: window.__awmDownload.type, disposition: r.headers.get('content-disposition') || ''};
