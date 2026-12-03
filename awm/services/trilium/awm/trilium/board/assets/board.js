@@ -14,6 +14,9 @@ const $ = (sel) => box.querySelector(sel);
 const origin = await swarmOrigin();
 const STATUSES = [["needs_you", "Needs you", "need"], ["working", "Working", "work"], ["idle", "Idle", "idle"]];
 const STATUS_RANK = Object.fromEntries(STATUSES.map(([k], i) => [k, i]));
+const SEAT_SECTIONS = [["needs_you", "Needs you", "need"], ["error", "Error", "bad"], ["active", "Active", "work"], ["standby", "Standby", "idle"]];
+const sections = () => (view.kind === "seats" ? SEAT_SECTIONS : STATUSES);
+const rank = (k) => sections().findIndex(([x]) => x === k);
 const PAGE = 30;
 const NEAR_PX = 200;
 const PRIVATE_IDLE_MS = 60000;
@@ -66,19 +69,35 @@ const endedCard = (n) => ({ id: label(n, "cardId"), title: n.title, section: "en
 const seatOf = (sid) => (roster.seats || []).find((s) => s.session_id && s.session_id === sid);
 const SEAT = "seat:";
 
-// Every seat as a card: its agent's own card when one is live and visible, else a stand-in that is idle.
+// Every seat as a card: its agent's own card when one is live and visible, else a stand-in.
 const seatCards = () => (roster.seats || []).map((s) =>
   live.find((c) => s.session_id && c.session === s.session_id && visible(c))
   || { id: SEAT + s.seat, title: s.label, section: "idle", node: s.node, seat: s, where: s.scope || s.seat, line: s.state === "empty" ? "" : s.state });
-const cardsInView = () => (view.kind === "seats" ? seatCards() : live.filter((c) => visible(c) && !seatOf(c.session)));
+
+// A seat's section, and why when it is not plain Active or Standby. Standby: no agent, the next message starts one.
+function seatGroup(s, c) {
+  const down = (roster.nodes || []).some((n) => n.name === s.node && n.down);
+  const until = Number(s.hold_until) * 1000;
+  if ((s.held || "").startsWith("outside")) return ["needs_you", `${s.held.slice(8)} wrote from outside the lab; admit them or not`];
+  if (c && c.section === "needs_you") return ["needs_you", c.line];
+  if (s.held === "scope") return ["error", `its scope ${s.scope} is missing`];
+  if (until > Date.now()) return ["error", `4 starts failed; held until ${new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`];
+  if (down) return ["error", `${s.node} is down`];
+  if (s.paused) return ["error", `the seats on ${s.node} are paused`];
+  return [s.state === "empty" ? "standby" : "active", c && c.line];
+}
+
+const cardsInView = () => (view.kind === "seats"
+  ? seatCards().map((c) => { const [group, why] = seatGroup(c.seat || seatOf(c.session), c.seat ? null : c); return { ...c, group, line: why || c.line }; })
+  : live.filter((c) => visible(c) && !seatOf(c.session)).map((c) => ({ ...c, group: c.section })));
 const where = (r) => [r.project, r.scope].filter(Boolean).join("/");
 const todos = (r) => (r.todos || []).filter((t) => t && (t.subject || t.content));
 
 // -- the sections ------------------------------------------------------------------------------------------
 
 function card(c) {
-  const { id, section, node } = c;
-  const kind = (STATUSES.find(([k]) => k === section) || [])[2] || "idle";
+  const { id, group, node } = c;
+  const kind = (sections().find(([k]) => k === group) || [])[2] || "idle";
   const seat = c.seat || seatOf(c.session);
   return el("button", { type: "button", class: `awm-card ${kind}${c.private ? " awm-priv" : ""}`, "data-card": id,
                         "aria-selected": selected === id ? "true" : "false", onclick: () => select(selected === id ? null : id) },
@@ -88,7 +107,7 @@ function card(c) {
       seat ? el("span", { class: "awm-tag seat" }, seat.level || "seat") : null,
       seat && seat.remote_control ? el("span", { class: "awm-tag seat", title: "Remote Control is on" }, "RC") : null,
       view.group === "status" ? el("span", { class: "awm-tag node" }, show(node))
-        : el("span", { class: "awm-tag" }, (STATUSES.find(([k]) => k === section) || [, section])[1])),
+        : el("span", { class: "awm-tag" }, (sections().find(([k]) => k === group) || [, group])[1])),
     c.line ? el("div", { class: "line" }, show(c.line)) : null,
     el("div", { class: "sub" }, el("span", { class: "awm-mono" }, show(c.where)),
       seat ? el("span", {}, [seat.model, seat.effort].filter(Boolean).join(" · ")) : null,
@@ -111,32 +130,32 @@ function filterChip(attrs, text, n, pressed, onclick) {
 function draw() {
   const shown = cardsInView();
   const inNodes = (c) => !view.nodes.size || view.nodes.has(c.node);
-  const inShow = (c) => view.show === "live" || c.section === view.show;
+  const inShow = (c) => view.show === "live" || c.group === view.show;
   const cards = shown.filter((c) => inNodes(c) && inShow(c));
-  const count = (k) => shown.filter((c) => c.section === k).length;
+  const count = (k) => shown.filter((c) => c.group === k).length;
   const redraw = (change) => () => { change(); saveView(); draw(); drawEnded(); };
   $(".awm-groups").replaceChildren(
     el("div", { class: "awm-seg" }, ...[["sessions", "Sessions"], ["seats", "Seats"]].map(([k, t]) =>
       el("button", { type: "button", "data-kind": k, "aria-pressed": view.kind === k ? "true" : "false",
-                     onclick: redraw(() => { view.kind = k; }) }, t))),
+                     onclick: redraw(() => { view.kind = k; view.show = "live"; }) }, t))),
     el("span", { class: "awm-lbl" }, "Sections"),
     el("div", { class: "awm-seg" }, ...[["status", "Status"], ["node", "Node"]].map(([g, t]) =>
       el("button", { type: "button", "data-group": g, "aria-pressed": view.group === g ? "true" : "false",
                      onclick: redraw(() => { view.group = g; }) }, t))),
     el("span", { class: "awm-lbl" }, "Show"),
     filterChip({ "data-show": "live" }, "Live", shown.length, view.show === "live", redraw(() => { view.show = "live"; })),
-    ...STATUSES.map(([k, t]) => filterChip({ "data-show": k }, t, count(k), view.show === k, redraw(() => { view.show = k; }))));
+    ...sections().map(([k, t]) => filterChip({ "data-show": k }, t, count(k), view.show === k, redraw(() => { view.show = k; }))));
   $(".awm-nodefilter").replaceChildren(el("span", { class: "awm-lbl" }, "Nodes"),
     ...nodeNames().map((n) => filterChip({ "data-node": n }, n, shown.filter((c) => c.node === n).length,
       view.nodes.has(n), redraw(() => { if (!view.nodes.delete(n)) view.nodes.add(n); }))));
   let secs;
   if (view.group === "status") {
-    secs = STATUSES.filter(([k]) => view.show === "live" || view.show === k)
-      .map(([k, t, cls]) => section(k, t, cls, cards.filter((c) => c.section === k)));
+    secs = sections().filter(([k]) => view.show === "live" || view.show === k)
+      .map(([k, t, cls]) => section(k, t, cls, cards.filter((c) => c.group === k)));
   } else {
     secs = nodeNames().filter((n) => !view.nodes.size || view.nodes.has(n)).map((n) => {
-      const mine = cards.filter((c) => c.node === n).sort((a, b) => STATUS_RANK[a.section] - STATUS_RANK[b.section]);
-      const need = mine.filter((c) => c.section === "needs_you").length;
+      const mine = cards.filter((c) => c.node === n).sort((a, b) => rank(a.group) - rank(b.group));
+      const need = mine.filter((c) => c.group === "needs_you").length;
       return section(n, n, "node", mine, need ? el("span", { class: "aside need" }, `${need} need you`) : null);
     });
   }

@@ -106,6 +106,10 @@ impl World for Live {
         acked(self.hub.call_with("reflection", "remote_control", json!({"to": {"id": session}, "on": on, "name": name}), &opts(60)).await).map(drop)
     }
 
+    async fn rename(&self, session: &str, name: &str) -> Result<(), String> {
+        acked(self.hub.call_with("reflection", "rename", json!({"to": {"id": session}, "name": name}), &opts(60)).await).map(drop)
+    }
+
     fn hand(&self, session: &str, line: &str) {
         self.pusher.push(&self.here, session, line);
     }
