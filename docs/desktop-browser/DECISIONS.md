@@ -104,3 +104,12 @@ Question: how does the extension get into Tony's Chrome and stay current?
 - "sure" to the proposal.
 - Design: the desktop provider's install copies the extension into `%LOCALAPPDATA%\awm\chrome-extension` on each desktop, and a deploy refreshes it. Tony loads it unpacked once per machine, with Developer mode on. A fixed manifest `key` pins the extension id, and the provider checks that id on connect. On connect the extension compares its version with the provider's and calls `chrome.runtime.reload()` when they differ. Rejected: an unlisted Chrome Web Store listing, which needs a review per change.
 - Landed: design only.
+
+## devtools-mcp — 2026-12-02
+
+Question: does the `chrome-devtools` entry in the awm repo's `.mcp.json` stay?
+
+- "yes, it is basically useless now"
+- Finding: it points `--browserUrl` at `http://172.25.176.1:19222`, where nothing listens, and loads into every session as a decoy.
+- Design: remove the entry in the change that ships desktop seats. Remove capella's `npm:chrome-devtools-mcp` line from `awm/scripts/node-intent.toml` with it.
+- Landed: design only.
