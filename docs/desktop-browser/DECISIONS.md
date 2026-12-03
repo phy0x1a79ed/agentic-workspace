@@ -21,13 +21,15 @@ Question: how does the agent confirm it has the right tab?
 - Design: the agent asks in text before it connects. No prompt in Chrome.
 - Landed: design only.
 
-## placement — 2026-12-02
+## placement — 2026-12-02 (rewritten by the later placement topic)
 
-Question: where does the tool live?
+Question: where does the desktop half live, and how does `browser seat_open` reach it?
 
-- "2 components: some service on capella and lyra, which have desktop envs that I open browsers on. Then, agents on any node with ssh edge to these machines … can operate a tab on lyra or capella".
-- Design: a plugin that runs on capella and lyra only. Callers on other nodes name the node with `peer=`. The alcor `browser` singleton stays unchanged.
-- Landed: design only. Which edges to add is the topic `reach`.
+- First answer: "2 components: some service on capella and lyra, which have desktop envs that I open browsers on. Then, agents on any node with ssh edge to these machines … can operate a tab on lyra or capella".
+- Then: "we cant have a provider pattern? where alcor is a provider?" and, choosing between a relay through alcor (A) and gateway routing (B): "B".
+- Design: `browser` stays one tool name. alcor's container Chrome is one provider. capella and lyra each run a desktop provider of the same seat verbs. A call that names a desktop, or a seat id a desktop minted, goes from the caller's own gateway over its edge to that desktop's provider, never through alcor's door. This needs a gateway feature: a singleton's call routed to another node by an argument.
+- Reach follows the edges: mizar, capella and lyra. alcor's agents cannot open desktop seats.
+- Landed: design only.
 
 ## release — 2026-12-02
 
@@ -62,3 +64,19 @@ Question: which tool does the user mean by "the browser tool"?
 - Decided: the awm `browser` singleton on alcor. Its "attach" is `seat_open` ("Attach this session to its own browser window"). Desktop seats join it as a second kind of seat beside alcor's container Chrome.
 - Decoy: `rlm-browser` (game realms) also has an `attached` mode whose description says it drives "the desktop browser" over a debug port. A code search for "realm" found it first. It is not the tool the user means. Its service is off on every node (profile `gamebot`).
 - Landed: design only. How desktop seats route is the topic `placement`.
+
+## verbs — 2026-12-02
+
+Question: which verbs does an agent use on a desktop seat?
+
+- "sure" to reusing `browser`'s verb names with the snapshot loop added.
+- Design: desktop seats answer `browser`'s existing seat verbs (`tab_list`, `tab_open`, `tab_close`, `tab_activate`, `navigate`, `screenshot`, `cdp` with the `page_method_allowed` list, `seat_close`). `seat_open` gains `desktop` and `tab`. A verb lists the desktop's live tabs so the agent can confirm the target. `snapshot`, `click`, `type` and `key` join `browser`, implemented once in `awm-cdp` for both kinds of seat. On a desktop seat, `seat_close` only detaches.
+- Landed: design only.
+
+## decoy — 2026-12-02
+
+Question: does `rlm-browser`'s `attached` mode need changing?
+
+- "rlm-browser is superceeded right? and no long in operation? no need to modify dead conde"
+- Design: leave `rlm-browser` untouched. It is off on every node and nothing calls it. This file names it as a decoy.
+- Landed: design only.
