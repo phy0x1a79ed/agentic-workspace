@@ -84,36 +84,40 @@ macro_rules! verb {
     }};
 }
 
-/// The page fetches the file with Tony's cookies and keeps it, for `download_read` to take in parts.
-/// A site that allows any origin refuses a fetch that carries cookies, so the page asks again without.
-const FETCH_JS: &str = r#"(async () => {
-  const url = __URL__;
-  let r;
-  try { r = await fetch(url, {credentials: 'include'}); }
-  catch { r = await fetch(url, {credentials: 'omit'}).catch(() => { throw new Error('this page may not fetch ' + url + ': navigate the tab to the file, then call download with no url'); }); }
-  if (!r.ok) throw new Error('the server answered HTTP ' + r.status);
-  window.__awmDownload = await r.blob();
-  return {url: r.url, size: window.__awmDownload.size, type: window.__awmDownload.type, disposition: r.headers.get('content-disposition') || ''};
-})()"#;
-
-/// One part of the kept file, base64. The last part lets the page drop the file.
-const READ_JS: &str = r#"(async () => {
-  const b = window.__awmDownload;
-  if (!b) throw new Error('no download is waiting in this tab: call download first');
-  const bytes = new Uint8Array(await b.slice(__OFFSET__, __OFFSET__ + __PART__).arrayBuffer());
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
-  const eof = __OFFSET__ + bytes.length >= b.size;
-  if (eof) delete window.__awmDownload;
-  return {data: btoa(bin), eof};
-})()"#;
-const PART: u64 = 4 << 20;
+/// The size of one piece of a download, raw bytes.
+const PIECE: u64 = 4 << 20;
 
 /// The file name a download saves as: the caller's, else the server's, else the URL's last segment.
 fn download_name(asked: Option<&str>, disposition: &str, url: &str) -> String {
     let served = disposition.split(';').map(str::trim).find_map(|p| p.strip_prefix("filename=")).map(|f| f.trim_matches('"').to_string());
-    let from_url = || url.split(['?', '#']).next().and_then(|u| u.rsplit('/').find(|s| !s.is_empty())).map(str::to_string);
+    let from_url = || url.split(['?', '#']).next().and_then(|u| u.rsplit('/').find(|s| !s.is_empty())).map(|s| urlencoding::decode(s).map_or(s.to_string(), |d| d.into_owned()));
     asked.map(str::to_string).or(served).or_else(from_url).unwrap_or_else(|| "download".into())
+}
+
+/// The tab of this call's seat that `tab` names, attached for the page driver.
+async fn tab_page(b: &SeatBook, call: &Call, session: &str) -> Result<seats::DesktopPage, BookError> {
+    b.page(&arg(call, "seat")?, session, &arg(call, "tab")?).await
+}
+
+/// A download as the gateway's files reply: one piece, and the arguments for the next. The
+/// session's gateway writes the pieces into a file on its own node.
+async fn download(b: &SeatBook, call: &Call, session: &str) -> Result<Value, BookError> {
+    let tab_url = b.tab_url(&arg(call, "seat")?, session, &arg(call, "tab")?).await?;
+    let (id, offset, size) = match call.str_arg("id") {
+        Some(id) => (id.to_string(), call.args["offset"].as_u64().unwrap_or(0), call.args["total"].as_u64().unwrap_or(0)),
+        None => {
+            let url = call.str_arg("url").filter(|u| !u.is_empty()).unwrap_or(&tab_url);
+            let got = b.link().call("fetch", json!({"url": url})).await?;
+            let name = download_name(call.str_arg("name").filter(|n| !n.is_empty()), got["disposition"].as_str().unwrap_or(""), got["url"].as_str().unwrap_or(url));
+            let piece = b.link().call("read", json!({"id": got["id"], "offset": 0, "length": PIECE})).await?;
+            let size = got["size"].as_u64().unwrap_or(0);
+            let more = (size > PIECE).then(|| json!({"id": got["id"], "offset": PIECE, "total": size}));
+            return Ok(json!({"files": [{"filename": name, "b64": piece, "total": size, "more": more}], "url": got["url"], "type": got["type"]}));
+        }
+    };
+    let piece = b.link().call("read", json!({"id": id, "offset": offset, "length": PIECE})).await?;
+    let more = (offset + PIECE < size).then(|| json!({"id": id, "offset": offset + PIECE, "total": size}));
+    Ok(json!({"files": [{"b64": piece, "more": more}]}))
 }
 
 fn service(svc: Service, book: Book, grants: Arc<SessionGrants>, settings: Arc<Settings>) -> Service {
@@ -121,8 +125,8 @@ fn service(svc: Service, book: Book, grants: Arc<SessionGrants>, settings: Arc<S
     let tab = || p("tab", "string", true, "A tab id of this seat's group.");
     let elem = || p("ref", "integer", true, "An element's [n] from the latest snapshot.");
     let svc = svc.api("description", json!(DESCRIPTION)).api("emitters", json!([])).api("sessions", json!([])).api("config", settings.fragment());
-    let svc = verb!(svc, book, grants, "desktop_tabs", "Every tab of Tony's Chrome on this desktop, with the seat that holds it. Ask Tony to confirm the tab you mean before seat_open.", json!([]), |b, _call, _who| b.desktop_tabs().await);
-    let svc = verb!(svc, book, grants, "seat_open", &format!("Attach this session to a tab of Tony's Chrome, which joins a new tab group that is this seat. Name the tab by its id from desktop_tabs or by its URL, after Tony confirms it. With no tab, a new blank tab starts the group. {WHEN_DONE}"),
+    let svc = verb!(svc, book, grants, "desktop_tabs", "Every tab of Tony's Chrome on this desktop, with its group's name and the seat that holds it. Ask Tony to confirm the tab you mean before seat_open.", json!([]), |b, _call, _who| b.desktop_tabs().await);
+    let svc = verb!(svc, book, grants, "seat_open", &format!("Attach this session to a tab of Tony's Chrome, which joins a new tab group that is this seat. Name the tab by its id from desktop_tabs or by its URL, after Tony confirms it. A tab in a closed seat's group, named in desktop_tabs, reconnects to that group and its tabs. With no tab, a new blank tab starts the group. {WHEN_DONE}"),
         json!([p("tab", "string", false, "A tab id from desktop_tabs, or the URL of exactly one open tab.")]),
         |b, call, who| {
             let mut view = b.open(&who.0, &who.1, call.str_arg("tab")).await?;
@@ -147,8 +151,7 @@ fn service(svc: Service, book: Book, grants: Arc<SessionGrants>, settings: Arc<S
     });
     let svc = verb!(svc, book, grants, "tab_list", "This seat's tabs.", json!([seat()]), |b, call, who| b.tab_list(&arg(&call, "seat")?, &who.0).await);
     let svc = verb!(svc, book, grants, "navigate", "Load a URL in a tab of this seat.", json!([seat(), tab(), p("url", "string", true, "")]), |b, call, who| {
-        let pg = b.page(&arg(&call, "seat")?, &who.0, &arg(&call, "tab")?).await?;
-        Ok(page::Page::send(&pg, "Page.navigate", json!({"url": arg(&call, "url")?})).await?)
+        Ok(page::Page::send(&tab_page(&b, &call, &who.0).await?, "Page.navigate", json!({"url": arg(&call, "url")?})).await?)
     });
     let svc = verb!(svc, book, grants, "cdp", "Run a page-level DevTools method on a tab of this seat. Target, Browser, Storage and cookie-wide methods are refused.",
         json!([seat(), tab(), p("method", "string", true, ""), p("params", "object", false, "")]),
@@ -157,19 +160,18 @@ fn service(svc: Service, book: Book, grants: Arc<SessionGrants>, settings: Arc<S
             if !awm_cdp::page_method_allowed(&method) {
                 return Err(BookError::Seat(format!("{method} is not open to a seat")));
             }
-            let pg = b.page(&arg(&call, "seat")?, &who.0, &arg(&call, "tab")?).await?;
             let params = call.args.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
-            Ok(page::Page::send(&pg, &method, params).await?)
+            Ok(page::Page::send(&tab_page(&b, &call, &who.0).await?, &method, params).await?)
         });
     let svc = verb!(svc, book, grants, "screenshot", "A PNG of a tab, base64.", json!([seat(), tab()]), |b, call, who| {
-        let pg = b.page(&arg(&call, "seat")?, &who.0, &arg(&call, "tab")?).await?;
+        let pg = tab_page(&b, &call, &who.0).await?;
         cue::hide(&pg).await;
         Ok(page::Page::send(&pg, "Page.captureScreenshot", json!({"format": "png"})).await?)
     });
     let svc = verb!(svc, book, grants, "snapshot", "Read a tab: its URL, title, visible text and its interactive elements, each numbered [n] for click, type and key. Take a new snapshot after the page changes.",
-        json!([seat(), tab()]), |b, call, who| page::snapshot(&b.page(&arg(&call, "seat")?, &who.0, &arg(&call, "tab")?).await?).await);
+        json!([seat(), tab()]), |b, call, who| page::snapshot(&tab_page(&b, &call, &who.0).await?).await);
     let svc = verb!(svc, book, grants, "click", "Click an element of a tab with the mouse.", json!([seat(), tab(), elem()]), |b, call, who| {
-        let (pg, r) = (b.page(&arg(&call, "seat")?, &who.0, &arg(&call, "tab")?).await?, element(&call)?);
+        let (pg, r) = (tab_page(&b, &call, &who.0).await?, element(&call)?);
         b.target(&pg, r, "click").await;
         page::click(&pg, r).await
     });
@@ -177,32 +179,17 @@ fn service(svc: Service, book: Book, grants: Arc<SessionGrants>, settings: Arc<S
         json!([seat(), tab(), elem(), p("text", "string", true, ""), p("submit", "boolean", false, "Press Enter after typing.")]),
         |b, call, who| {
             let submit = call.args.get("submit").and_then(Value::as_bool).unwrap_or(false);
-            let (pg, r) = (b.page(&arg(&call, "seat")?, &who.0, &arg(&call, "tab")?).await?, element(&call)?);
+            let (pg, r) = (tab_page(&b, &call, &who.0).await?, element(&call)?);
             b.target(&pg, r, "type").await;
             page::type_text(&pg, r, &arg(&call, "text")?, submit).await
         });
     let svc = verb!(svc, book, grants, "key", "Press a key on the focused element of a tab: Enter, Tab, Escape, Backspace, an arrow, PageDown or one character, with modifiers joined by +, such as Control+a.",
         json!([seat(), tab(), p("key", "string", true, "")]),
-        |b, call, who| page::key(&b.page(&arg(&call, "seat")?, &who.0, &arg(&call, "tab")?).await?, &arg(&call, "key")?).await);
-    let svc = verb!(svc, book, grants, "download", "Fetch a file in a tab, with Tony's cookies, and save it on the calling agent's node: the answer names the path there. With no url, the tab's own address, such as a PDF the tab shows.",
-        json!([seat(), tab(), p("url", "string", false, "The file's URL. A page fetches only its own site's files, or a site that allows it: navigate to the file first when the fetch is refused."),
-               p("name", "string", false, "The file name to save as.")]),
-        |b, call, who| {
-            let pg = b.page(&arg(&call, "seat")?, &who.0, &arg(&call, "tab")?).await?;
-            let url = call.str_arg("url").filter(|u| !u.is_empty()).map_or("location.href".to_string(), |u| json!(u).to_string());
-            let got = cue::eval(&pg, &FETCH_JS.replace("__URL__", &url)).await?;
-            let name = download_name(call.str_arg("name").filter(|n| !n.is_empty()), got["disposition"].as_str().unwrap_or(""), got["url"].as_str().unwrap_or(""));
-            Ok(json!({"name": name, "url": got["url"], "size": got["size"], "type": got["type"], "part": PART}))
-        })
+        |b, call, who| page::key(&tab_page(&b, &call, &who.0).await?, &arg(&call, "key")?).await);
+    let svc = verb!(svc, book, grants, "download", "Fetch a file with Tony's cookies, as his Chrome does, and save it on the calling agent's node: the answer names the path there. With no url, the tab's own address, such as a PDF the tab shows.",
+        json!([seat(), tab(), p("url", "string", false, "The file's URL."), p("name", "string", false, "The file name to save as.")]),
+        |b, call, who| download(&b, &call, &who.0).await)
     .timeout(std::time::Duration::from_secs(300));
-    let svc = verb!(svc, book, grants, "download_read", "One part of the file download fetched, base64, from offset. The caller's gateway reads every part.",
-        json!([seat(), tab(), p("offset", "integer", true, "")]),
-        |b, call, who| {
-            let pg = b.page(&arg(&call, "seat")?, &who.0, &arg(&call, "tab")?).await?;
-            let offset = call.args.get("offset").and_then(Value::as_u64).unwrap_or(0);
-            cue::eval(&pg, &READ_JS.replace("__OFFSET__", &offset.to_string()).replace("__PART__", &PART.to_string())).await
-        })
-    .hidden();
     let svc = settings.verbs(svc);
     let b = book.clone();
     svc.verb(TOOL, "sessions_live", "A node's reflection names its live sessions: this desktop detaches that node's seats whose session is not named. Only a node's own service, never a session, may call it.",

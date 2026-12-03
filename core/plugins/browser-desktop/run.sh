@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Refresh the extension's Windows folder and Chrome's launch flag, then start the service.
+set -o pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 if [ -x "$ps" ]; then
