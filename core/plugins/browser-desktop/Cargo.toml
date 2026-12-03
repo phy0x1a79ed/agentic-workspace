@@ -24,4 +24,5 @@ uuid.workspace = true
 urlencoding.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 awm-trust = { workspace = true, features = ["testing"] }
