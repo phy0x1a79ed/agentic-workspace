@@ -45,3 +45,11 @@ Question: can we avoid Chrome's "started debugging this browser" bar?
 - Finding: the Claude extension 1.0.109 on capella calls `chrome.debugger.attach({tabId})` and sends `Input.dispatch*` and `Page.captureScreenshot`, the same mechanism as our design.
 - Design: use the same mechanism. The first build step attaches to a tab on capella's Chrome 158 and screenshots the Windows desktop to prove no bar shows.
 - Landed: design only.
+
+## reach — 2026-12-02
+
+Question: which nodes may call the tool, and which edges does that need?
+
+- "add real edges between capella nd lyra. no new alcor edges. agents on alcor will not be able to us ethis service, that is ok"
+- Design: user edges capella → lyra and lyra → capella in the cloud project's `homelab/edges.yml`. mizar keeps its existing edges to both. alcor gets no edge to either and cannot use the tool. The plugin joins capella's and lyra's plugin lists in the cloud inventory.
+- Landed: design only.

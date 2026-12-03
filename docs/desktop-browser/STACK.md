@@ -3,17 +3,16 @@
 Goal: settle the design for an awm tool that lets an agent on any edged node drive tabs of Tony's own desktop Chrome on capella or lyra. Decisions: `docs/desktop-browser/DECISIONS.md`.
 
 ## Current
-reach
+verbs
 
 ## Waiting on the user
-- reach: all four service-only edges (alcor → capella, alcor → lyra, capella ↔ lyra), or only alcor's two?
+- verbs: does the proposed verb set cover "freely and easily"?
 
 ## Preferences
 - 2026-12-02: no Chrome DevTools MCP ("large and bloaty")
 - 2026-12-02: no yellow debugging bar, same as the Claude extension
 
 ## Stack
-- reach — "agents on any node with ssh edge to these machines (lyra, capella, mizar, alcor)"
 - verbs — "operate the tabs in its group freely and easily"
 - trust — which sessions may drive Tony's own profile
 - session-end — what happens when an agent never releases
@@ -29,3 +28,4 @@ none
 - placement
 - release
 - debug-bar
+- reach
