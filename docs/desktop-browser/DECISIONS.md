@@ -39,13 +39,13 @@ Question: what does clean-up do when the agent is done?
 - Design: release detaches the debugger. The group and all its tabs stay as they are.
 - Landed: design only.
 
-## debug-bar — 2026-12-02
+## debug-bar — 2026-12-02 (rewritten after the T1 probe)
 
 Question: can we avoid Chrome's "started debugging this browser" bar?
 
-- "claude chrome extension doesnt have it... want the same."
-- Finding: the Claude extension 1.0.109 on capella calls `chrome.debugger.attach({tabId})` and sends `Input.dispatch*` and `Page.captureScreenshot`, the same mechanism as our design.
-- Design: use the same mechanism. The first build step attaches to a tab on capella's Chrome 158 and screenshots the Windows desktop to prove no bar shows.
+- "claude chrome extension doesnt have it... want the same." After the probe: "this is mostly cosmetic, but try to make it not visible however I start chrome on lyra and capella. (task bar at the bottom, clicking on links, etc). if fails, just looks ugly but still works as normal".
+- Finding: an unpacked extension's `chrome.debugger.attach` shows the bar on lyra's Chrome 158. Chromium's `debugger_api.cc` hides it only for the `--silent-debugger-extension-api` switch or a policy-installed extension. The Claude extension is a plain Web Store install, so it shows the bar too while attached. A throwaway profile launched with the switch showed no bar while attached.
+- Design: the desktop provider adds `--silent-debugger-extension-api` to every Chrome launch path it can write on its node: the taskbar and desktop shortcuts, and per-user `ChromeHTML`/`ChromePDF` open commands that shadow the machine ones. It re-applies them at each start. The flag takes effect at Chrome's next start. Seats stay attached for their whole life. Where the flag is missing, the bar shows and seats still work. The machine start-menu shortcut needs admin and stays as it is.
 - Landed: design only.
 
 ## reach — 2026-12-02
