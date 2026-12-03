@@ -758,9 +758,18 @@ impl<G: Gateway> App<G> {
             .flat_map(|r| [text(r, "session_id"), text(r, "name")])
             .flatten()
             .collect();
-        if let Err(e) = self.gw.call(Call::new("browser", "sessions_live", json!({"live": live}), TIMEOUT)).await {
-            tracing::debug!("reflection: the browser did not take this node's live sessions: {e}");
-        }
+        let args = json!({"live": live});
+        let desktops = self.gw.contract_rows("browser-desktop", 1).await.unwrap_or_default();
+        let targets = std::iter::once(("browser".to_string(), None)).chain(desktops.iter().filter_map(|r| Some((text(r, "name")?.to_string(), text(r, "peer").map(str::to_string)))));
+        let reports = targets.map(|(tool, peer)| {
+            let call = Call::new(&tool, "sessions_live", args.clone(), TIMEOUT).peer(peer.as_deref());
+            async move {
+                if let Err(e) = self.gw.call(call).await {
+                    tracing::debug!("reflection: {tool} on {peer:?} did not take this node's live sessions: {e}");
+                }
+            }
+        });
+        futures_util::future::join_all(reports).await;
     }
 
     /// A session cleared itself: its new id takes the old one as its parent (sessions.md R13).

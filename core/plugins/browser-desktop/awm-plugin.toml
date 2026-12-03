@@ -1,0 +1,22 @@
+# Desktop seats (docs/desktop-browser/DECISIONS.md): a session drives its own tab group of Tony's
+# own Chrome on a desktop node, through the extension in extension/. Agents reach it through the
+# browser tool with desktop=<node>, so its own tool stays out of the MCP list. rlm-browser's
+# `attached` mode is a different, retired thing.
+[plugin]
+name = "browser-desktop"
+version = "0.1.0"
+
+[[service]]
+name = "browser-desktop"
+run = "run.sh"
+
+[[tool]]
+name = "browser-desktop"
+major = 1
+service = "browser-desktop"
+tier = "off"
+implements = ["browser-desktop@1"]
+
+[needs]
+network = []
+platform = ["linux"]

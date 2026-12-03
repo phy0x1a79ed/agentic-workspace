@@ -1,0 +1,68 @@
+// A relay between the awm browser-desktop service on this machine and Chrome's tabs, tab groups
+// and debugger. It decides nothing: the service confines each agent to its own group.
+const SERVICE = "ws://127.0.0.1:17321";
+let ws = null, pinger = null;
+
+function post(msg) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
+}
+
+async function detachAll() {
+  for (const t of await chrome.debugger.getTargets()) {
+    if (t.attached && t.tabId !== undefined) await chrome.debugger.detach({tabId: t.tabId}).catch(() => {});
+  }
+}
+
+function connect() {
+  if (ws && ws.readyState <= 1) return;
+  ws = new WebSocket(SERVICE);
+  ws.onopen = () => {
+    post({hello: chrome.runtime.id, version: chrome.runtime.getManifest().version});
+    pinger = setInterval(() => post({ping: Date.now()}), 20000);
+  };
+  ws.onclose = () => {
+    clearInterval(pinger);
+    detachAll();
+    setTimeout(connect, 2000);
+  };
+  ws.onmessage = async (e) => {
+    const {id, op, args = {}} = JSON.parse(e.data);
+    try { post({id, result: await run(op, args)}); }
+    catch (err) { post({id, error: String((err && err.message) || err)}); }
+  };
+}
+
+const row = (t) => ({id: t.id, url: t.url, title: t.title, groupId: t.groupId, windowId: t.windowId, active: t.active});
+
+async function run(op, a) {
+  switch (op) {
+    case "reload": setTimeout(() => chrome.runtime.reload(), 100); return true;
+    case "reset": await detachAll(); return true;
+    case "tabs": return (await chrome.tabs.query(a.groupId === undefined ? {} : {groupId: a.groupId})).map(row);
+    case "create": {
+      const g = a.groupId === undefined ? null : await chrome.tabGroups.get(a.groupId);
+      const t = await chrome.tabs.create({url: a.url, active: false, ...(g ? {windowId: g.windowId} : {})});
+      if (g) await chrome.tabs.group({tabIds: [t.id], groupId: g.id});
+      return row(await chrome.tabs.get(t.id));
+    }
+    case "group": {
+      if (a.groupId !== undefined) return await chrome.tabs.group({tabIds: a.tabIds, groupId: a.groupId});
+      const g = await chrome.tabs.group({tabIds: a.tabIds});
+      await chrome.tabGroups.update(g, {title: a.title, color: "cyan"});
+      return g;
+    }
+    case "activate": await chrome.tabs.update(a.tabId, {active: true}); return true;
+    case "close": await chrome.tabs.remove(a.tabId); return true;
+    case "attach": await chrome.debugger.attach({tabId: a.tabId}, "1.3"); return true;
+    case "detach": await chrome.debugger.detach({tabId: a.tabId}).catch(() => {}); return true;
+    case "send": return await chrome.debugger.sendCommand({tabId: a.tabId}, a.method, a.params || {});
+    default: throw new Error("unknown op " + op);
+  }
+}
+
+chrome.debugger.onDetach.addListener((src, reason) => post({detached: src.tabId, reason}));
+chrome.alarms.create("wake", {periodInMinutes: 0.5});
+chrome.alarms.onAlarm.addListener(connect);
+chrome.runtime.onStartup.addListener(connect);
+chrome.runtime.onInstalled.addListener(connect);
+connect();
