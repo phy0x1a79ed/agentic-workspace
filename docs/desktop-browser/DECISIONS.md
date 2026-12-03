@@ -53,3 +53,12 @@ Question: which nodes may call the tool, and which edges does that need?
 - "add real edges between capella nd lyra. no new alcor edges. agents on alcor will not be able to us ethis service, that is ok"
 - Design: user edges capella → lyra and lyra → capella in the cloud project's `homelab/edges.yml`. mizar keeps its existing edges to both. alcor gets no edge to either and cannot use the tool. The plugin joins capella's and lyra's plugin lists in the cloud inventory.
 - Landed: design only.
+
+## name — 2026-12-02
+
+Question: which tool does the user mean by "the browser tool"?
+
+- "right now there is an attach option, among other types of browser realms available. I want attach to also work with my browsers as described"
+- Finding: the tool is `rlm-browser`. Its `acquire` takes `mode` `headless`, `rendered` or `attached`. `attached` drives an existing Chrome over a debug port (`RLM_ATTACH_CDP_URL`), allows one attached session at a time, and can forward to the owning node (`AWM_RLM_BROWSER_ATTACH_PEER`). Its service runs only under the `gamebot` profile, which no node sets today.
+- Design: extend `rlm-browser` rather than add a tool or change alcor's `browser` singleton. This reopens `placement`.
+- Landed: design only.
