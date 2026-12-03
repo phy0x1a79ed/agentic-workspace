@@ -103,6 +103,7 @@ function card(c) {
                         "aria-selected": selected === id ? "true" : "false", onclick: () => select(selected === id ? null : id) },
     el("div", { class: "t" }, c.private ? el("span", { class: "awm-lock", title: "Private" }, "◌") : null, el("span", {}, show(c.title))),
     el("div", { class: "right" },
+      urlsIn(c.line).length ? el("span", { class: "awm-tag", title: "The ask holds a link" }, "link") : null,
       c.approvals ? el("span", { class: "awm-tag appr" }, `${c.approvals} to approve`) : null,
       seat ? el("span", { class: "awm-tag seat" }, seat.level || "seat") : null,
       seat && seat.remote_control ? el("span", { class: "awm-tag seat", title: "Remote Control is on" }, "RC") : null,
@@ -265,7 +266,7 @@ async function act(path, ok, body) {
 function approvalRow(a) {
   const pending = a.state === "pending";
   return el("div", { class: "awm-appr", "data-request": show(a.request_id) },
-    el("div", { class: "sum" }, show(a.summary)),
+    el("div", { class: "sum" }, rich(a.summary)),
     pending ? el("div", { class: "awm-row" },
       el("button", { class: "awm-btn primary", type: "button", onclick: async () => {
         if (await approvalModal(origin, a.request_id)) toast("Approved"); } }, "Approve with passkey"),
@@ -400,10 +401,11 @@ async function drawer() {
         el("span", { class: "awm-tag node" }, show(node)), seat ? el("span", { class: "awm-tag seat" }, seat.level || "seat") : null),
       el("div", { class: "acts" },
         link ? el("a", { class: "awm-btn", href: link, target: "_blank", rel: "noopener" }, "Open in claude.ai ↗") : null,
+        ...urlsIn(r.reason).filter(isAgentBrowser).slice(0, 1).map((u) => el("a", { class: "awm-btn", href: u, target: "_blank", rel: "noopener" }, "Open agent browser ↗")),
         el("button", { class: "awm-btn", type: "button", onclick: () => api.activateNote("swc" + hex(c.id)) }, "Open note"),
         r.source_note ? el("button", { class: "awm-btn", type: "button", onclick: () => api.activateNote(r.source_note) }, "Source note") : null)),
     el("div", { class: "awm-dr-body" },
-      r.reason ? el("div", { class: "awm-sec" }, el("h5", {}, section === "needs_you" ? "Asking" : "Last ask"), el("div", { class: "awm-ask" }, show(r.reason))) : null,
+      r.reason ? el("div", { class: "awm-sec" }, el("h5", {}, section === "needs_you" ? "Asking" : "Last ask"), el("div", { class: "awm-ask" }, rich(r.reason))) : null,
       approvals.length ? el("div", { class: "awm-sec" }, el("h5", {}, `Approvals${pending.length ? ` · ${pending.length} pending` : ""}`),
         el("div", { class: "awm-list" }, ...approvals.map(approvalRow))) : null,
       seat ? seatSection(seat) : null,
