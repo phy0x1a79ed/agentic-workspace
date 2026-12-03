@@ -171,7 +171,7 @@ impl<G: Gateway> App<G> {
             }
         }
         let stale = cached.map(|(_, r)| r).unwrap_or_default();
-        let got = match self.gw.contract_rows().await {
+        let got = match self.gw.contract_rows("harness", 1).await {
             Ok(got) => got,
             Err(e) => {
                 tracing::warn!("reflection: cannot list the providers of {CONTRACT}: {e}");

@@ -290,7 +290,7 @@ async fn each_lifecycle_kind_emits_once_and_keeps_no_ledger_row() {
 }
 
 #[tokio::test]
-async fn a_stop_names_the_sessions_left_to_the_browser() {
+async fn a_stop_names_the_sessions_left_to_the_browser_and_each_desktop() {
     let fx = Fx::new();
     let other = new_id();
     fx.cc().set("j7", json!({"session_id": other, "name": "keeper", "pid": 91}));
@@ -301,6 +301,7 @@ async fn a_stop_names_the_sessions_left_to_the_browser() {
     assert_eq!(reports.len(), 1, "{reports:?}");
     let (verb, args) = &reports[0];
     assert_eq!((verb.as_str(), &args["live"]), ("sessions_live", &json!([other, "keeper"])));
+    assert_eq!(fx.gw().calls_to("browser-desktop"), reports, "each desktop hears the same list");
 }
 
 // --- orders ------------------------------------------------------------------------

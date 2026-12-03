@@ -89,7 +89,7 @@ function toggleTagMenu(btn, page) {
   const have = new Set(cardTags(card));
   const opts = Object.keys(TAG_COUNTS).sort().filter(t => !have.has(t));
   const ep = escapeHtml(page).replace(/'/g,"\\'");
-  const currentLabel = DISPLAY_NAMES[page] || page;
+  const currentLabel = DISPLAY_NAMES[page] || card.dataset.name;
   menu.innerHTML = opts.map(t =>
     `<button type="button" class="opt" onclick="addTag('${ep}','${escapeHtml(t).replace(/'/g,"\\'")}')">${escapeHtml(t)}</button>`
   ).join('') +
@@ -157,7 +157,7 @@ async function renameCard(page, name) {
   else { delete DISPLAY_NAMES[page]; }
   const card = document.querySelector(`.card[data-page="${CSS.escape(page)}"]`);
   if (card) {
-    card.querySelector('.pagelink').textContent = data.display_name || page;
+    card.querySelector('.pagelink').textContent = data.display_name || card.dataset.name;
     closeAllMenus();
     resortCards();
   }

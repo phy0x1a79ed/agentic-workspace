@@ -10,7 +10,8 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use awm_cdp::CdpError;
+use awm_cdp::page::FlatPage;
+pub use awm_cdp::seat::{BookError, Cdp, CdpFuture};
 use awm_plugin_sdk::Level;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -22,49 +23,8 @@ pub const PROFILES: [&str; 2] = ["tony", "blank"];
 
 pub use awm_cdp::page_method_allowed as seat_may_run;
 
-/// A refusal the verb answers as `{"error": ...}`, as the Python plugin did.
-#[derive(Debug)]
-pub enum BookError {
-    Seat(String),
-    Usage(String),
-    Cdp(CdpError),
-    Other(anyhow::Error),
-}
-
-impl From<CdpError> for BookError {
-    fn from(e: CdpError) -> Self {
-        BookError::Cdp(e)
-    }
-}
-
-impl From<anyhow::Error> for BookError {
-    fn from(e: anyhow::Error) -> Self {
-        BookError::Other(e)
-    }
-}
-
 fn seat_err(msg: &str) -> BookError {
     BookError::Seat(msg.to_string())
-}
-
-pub type CdpFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, CdpError>> + Send + 'a>>;
-
-/// A DevTools endpoint: the shared Chrome or a seat's own container.
-pub trait Cdp: Send + Sync {
-    fn send<'a>(&'a self, method: &'a str, params: Value, session: Option<&'a str>) -> CdpFuture<'a>;
-    /// Changes each time the endpoint is dialled again: flat session ids die with it.
-    fn generation(&self) -> u64 {
-        0
-    }
-}
-
-impl Cdp for awm_cdp::Browser {
-    fn send<'a>(&'a self, method: &'a str, params: Value, session: Option<&'a str>) -> CdpFuture<'a> {
-        Box::pin(awm_cdp::Browser::send(self, method, params, session))
-    }
-    fn generation(&self) -> u64 {
-        awm_cdp::Browser::generation(self)
-    }
 }
 
 pub type LaunchFuture = Pin<Box<dyn Future<Output = anyhow::Result<(String, u16)>> + Send>>;
@@ -430,18 +390,21 @@ impl SeatBook {
         Ok(Value::Array(rows))
     }
 
+    /// A tab of the seat, for the page driver.
+    pub async fn page(&self, seat_id: &str, session: &str, target: &str) -> Result<FlatPage, BookError> {
+        let mut st = self.state.lock().await;
+        let seat = self.fresh(&mut st, seat_id, session).await?;
+        let flat = seat.flat(target).ok_or_else(|| seat_err("that tab is not in this seat's window"))?.to_string();
+        Ok(FlatPage { cdp: seat.cdp(), session: flat })
+    }
+
     pub async fn cdp(&self, seat_id: &str, session: &str, target: &str, method: &str, params: Value) -> Result<Value, BookError> {
-        let (cdp, flat) = {
-            let mut st = self.state.lock().await;
-            let seat = self.fresh(&mut st, seat_id, session).await?;
-            let flat = seat.flat(target).ok_or_else(|| seat_err("that tab is not in this seat's window"))?.to_string();
-            (seat.cdp(), flat)
-        };
+        let page = self.page(seat_id, session, target).await?;
         if !seat_may_run(method) {
             return Err(BookError::Seat(format!("{method} is not open to a seat")));
         }
         let params = if params.is_null() { json!({}) } else { params };
-        Ok(cdp.send(method, params, Some(&flat)).await?)
+        Ok(page.cdp.send(method, params, Some(&page.session)).await?)
     }
 
     pub async fn navigate(&self, seat_id: &str, session: &str, target: &str, url: &str) -> Result<Value, BookError> {

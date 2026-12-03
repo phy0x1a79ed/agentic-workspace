@@ -156,12 +156,17 @@ async fn an_absent_tool_fails_at_once_and_a_starting_one_waits() {
 }
 
 /// The hook runs before the first start with its variables set, not again on an unchanged
-/// stamp, and again once the folder changes. A plugin with no `install` key runs none.
+/// stamp, and again once the folder changes. A page the hook builds is served. A plugin with no
+/// `install` key runs none.
 #[tokio::test]
 async fn the_install_hook_runs_when_the_stamp_moves() {
     let node = Node::new();
-    let dir = node.plugin("inst", "install = 'install.sh'\n", "");
-    std::fs::write(dir.join("install.sh"), "echo \"$AWM_PLUGIN $AWM_NODE_NAME $PWD\" >> \"$AWM_DIR/hook.log\"\n").unwrap();
+    let dir = node.plugin("inst", "install = 'install.sh'\n", "[[page]]\nname = 'inst'\ndir = 'www'\n");
+    std::fs::write(
+        dir.join("install.sh"),
+        "echo \"$AWM_PLUGIN $AWM_NODE_NAME $PWD\" >> \"$AWM_DIR/hook.log\"\nrm -rf www\nmkdir www\necho hi > www/index.html\n",
+    )
+    .unwrap();
     let plain = node.plugin("plain", "", "");
     std::fs::write(plain.join("install.sh"), "touch \"$AWM_DIR/plain-ran\"\n").unwrap();
     let gw = node.open(no_peers()).await;
@@ -173,6 +178,7 @@ async fn the_install_hook_runs_when_the_stamp_moves() {
     let line = std::fs::read_to_string(node.state.join("hook.log")).unwrap();
     assert_eq!(line.trim(), format!("inst here {}", dir.canonicalize().unwrap().display()));
     assert!(awm_gateway::hooks::stamp_path(&gw.state, "inst").is_file());
+    assert!(gw.page_dir("inst", "inst").is_some(), "the page the hook built is served");
 
     let first = pid_of(&gw, "inst");
     node.release_all();

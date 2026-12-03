@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use awm_proto::manifest::{parse_implements, Manifest, NeedTool, Needs};
+use awm_proto::manifest::{parse_implements, Manifest, NeedTool, Needs, PageDecl};
 use awm_proto::{valid_tool_name, Tier, MANIFEST_FILE};
 use serde::Serialize;
 
@@ -369,19 +369,7 @@ fn build_plugin(cand: &Candidate, input: &LoadInput, warnings: &mut Vec<String>)
     }
     tools.retain(|t| !t.services.is_empty());
 
-    let mut pages = Vec::new();
-    for p in &m.page {
-        let rel = p.dir.clone().unwrap_or_else(|| format!("pages/{}/dist", p.name));
-        if Path::new(&rel).is_absolute() || Path::new(&rel).components().any(|c| c == std::path::Component::ParentDir) {
-            return Err(format!("page {:?}: {rel:?} leaves the plugin folder", p.name));
-        }
-        // A page that is not built yet leaves the rest of its plugin running.
-        if !cand.dir.join(&rel).join(&p.entry).is_file() {
-            warnings.push(format!("plugin {name}: page {:?} has no built bundle at {rel}; not served", p.name));
-            continue;
-        }
-        pages.push(PageSpec { name: p.name.clone(), dir: inside(&cand.dir, &rel)?, entry: p.entry.clone() });
-    }
+    let pages = pages(name, &cand.dir, &m.page, warnings)?;
 
     Ok(Plugin {
         name: name.clone(),
@@ -395,6 +383,35 @@ fn build_plugin(cand: &Candidate, input: &LoadInput, warnings: &mut Vec<String>)
         needs: m.needs.clone(),
         install: install.into_iter().map(|(_, path)| path).collect(),
     })
+}
+
+/// The built ones of a plugin's `[[page]]`s. A page that is not built yet leaves the rest of its
+/// plugin running, so an install hook that builds one resolves its pages again.
+pub fn pages(plugin: &str, dir: &Path, decls: &[PageDecl], warnings: &mut Vec<String>) -> Result<Vec<PageSpec>, String> {
+    let mut pages = Vec::new();
+    for p in decls {
+        let rel = p.dir.clone().unwrap_or_else(|| format!("pages/{}/dist", p.name));
+        if Path::new(&rel).is_absolute() || Path::new(&rel).components().any(|c| c == std::path::Component::ParentDir) {
+            return Err(format!("page {:?}: {rel:?} leaves the plugin folder", p.name));
+        }
+        if !dir.join(&rel).join(&p.entry).is_file() {
+            warnings.push(format!("plugin {plugin}: page {:?} has no built bundle at {rel}; not served", p.name));
+            continue;
+        }
+        pages.push(PageSpec { name: p.name.clone(), dir: inside(dir, &rel)?, entry: p.entry.clone() });
+    }
+    Ok(pages)
+}
+
+/// The built pages of a loaded plugin, from its manifest as it is now.
+pub fn pages_now(plugin: &Plugin) -> Result<Vec<PageSpec>, String> {
+    let manifest = read_folder(&plugin.dir).ok_or_else(|| format!("{MANIFEST_FILE} is gone"))??;
+    let mut warnings = Vec::new();
+    let pages = pages(&plugin.name, &plugin.dir, &manifest.page, &mut warnings)?;
+    for w in warnings {
+        tracing::warn!("{w}");
+    }
+    Ok(pages)
 }
 
 /// Folders an install copy and the install stamp skip: build output, caches and VCS state.

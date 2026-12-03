@@ -75,7 +75,7 @@ def test_render_writes_one_roster_note_that_the_pages_read(world):
     assert roster["services"][0]["health"] == "up" and roster["services"][0]["service"] == "journal"
     assert [(u["service"], u["enabled"]) for u in mizar["services"]] == [("trilium", None)]  # an older node sends no enabled
     assert roster["seats"] == [{"seat": "acct/123", "label": "seat:discord/lab/steward",
-                                "state": "empty", "remote_control": False, "rc_url": "", "node": "", "level": "", "scope": "", "session_id": "",
+                                "state": "empty", "remote_control": False, "rc_url": "", "node": "", "level": "", "scope": "", "held": "", "paused": False, "hold_until": 0.0, "session_id": "",
                                 "rc_live": "", "ts": "", "model": "sonnet", "effort": "low",
                                 "refresh": True, "refresh_live": ""}]
 
