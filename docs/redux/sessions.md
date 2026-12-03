@@ -108,6 +108,7 @@ This doc holds a session's id, the id of its task, its lifecycle from start to r
      - The host reports the seat to social like any seat, and social records the first host's row and lists it, so the Ops panel shows it. Social's sync never drops a room seat.
      - A room seat starts with Remote Control off, as every seat does (`fleet.md` R147 item 7).
   8. **Agent wake.** `seats wake` on the seat's node hands a seat one line from another agent. The seat takes it as it takes a chat message: it queues the line, starts or resumes its agent, and delivers the line under the same breaker, scope hold and pause. The line names its sender as `[agent/<name>@<node>, <level>, session <id>]`. It sends no 👀 and leaves the agent's latest chat line in place, so `seats send` still answers the chat. A caller below the seat's level is refused. Tony: "it should funciton exactly like recieving a message from slack itself" (2026-11-29).
+  9. **Name.** A seat's agent keeps the seat's name, which is how the seat finds an agent it lost track of. The seat renames an agent that took another name. Tony: "seats can rename themselves. they shouldnt... their name follows a strict pattern..." (2026-12-02).
 
 ## Decisions
 
