@@ -477,8 +477,9 @@ impl Roster {
 /// a `social seats` row `{id, name, kind, holder, seat: {state, node, remote_control, session_id,
 /// rc_url, ..} | null}` (tagged with its `account`), and a `social/seats` event
 /// `{seat: "<account>/<channel>", label, state, node, level, scope, remote_control, session_id?, rc_url?, rc_live?,
-/// model, effort, refresh, refresh_live?, ts}`, where `rc_live` answers a Remote Control flip:
-/// `applied`, `none` or `failed: <why>`, and `refresh_live` a Refresh: `pending` or `kept`.
+/// model, effort, refresh, refresh_live?, held, paused, hold_until, ts}`, where `rc_live` answers a Remote Control flip:
+/// `applied`, `none` or `failed: <why>`, and `refresh_live` a Refresh: `pending` or `kept`. `held` is
+/// `outside:<sender>` or `scope`, and `hold_until` when the start breaker lets the seat start again.
 /// A channel that social.toml does not declare a seat (`seat: null`) has no row.
 fn seat_row(row: &Value) -> Option<(String, Value)> {
     let m = row.as_object()?;
@@ -497,8 +498,12 @@ fn seat_row(row: &Value) -> Option<(String, Value)> {
         "remote_control": src.get("remote_control").and_then(Value::as_bool).unwrap_or(false),
         "node": text(src, "node").unwrap_or_default(),
         "refresh": src.get("refresh").and_then(Value::as_bool).unwrap_or(false),
+        "paused": src.get("paused").and_then(Value::as_bool).unwrap_or(false),
     });
-    for k in ["session_id", "rc_url", "rc_live", "model", "effort", "refresh_live", "level", "scope"] {
+    if let Some(until) = src.get("hold_until").or_else(|| src.get("breaker").and_then(|b| b.get("hold_until"))).and_then(Value::as_f64) {
+        out["hold_until"] = json!(until);
+    }
+    for k in ["session_id", "rc_url", "rc_live", "model", "effort", "refresh_live", "level", "scope", "held"] {
         if let Some(v) = text(src, k) {
             out[k] = json!(v);
         }
@@ -915,12 +920,14 @@ mod tests {
         assert!(r.set_seats(&[empty]).changed.is_empty());
         r.seat_event(&json!({"seat": "slack/C042", "label": "alice", "state": "occupied", "remote_control": true, "node": "alcor",
                              "session_id": "cc1", "rc_url": "https://claude.ai/code/s", "rc_live": "failed: busy", "ts": "2026-11-07T10:00:00Z",
-                             "model": "sonnet", "effort": "low", "refresh": true, "refresh_live": "pending"}));
+                             "model": "sonnet", "effort": "low", "refresh": true, "refresh_live": "pending",
+                             "held": "outside:bob", "paused": true, "hold_until": 1800000000.0}));
         let v = r.seats_view();
         assert_eq!((v["seats"].as_array().unwrap().len(), v["seats"][0]["state"].as_str()), (1, Some("occupied")), "keyed on the seat id, not the label");
         assert_eq!(v["seats"][0]["rc_live"], json!("failed: busy"), "the answer to a Remote Control flip reaches Ops");
         let row = &v["seats"][0];
         assert_eq!((&row["model"], &row["effort"], &row["refresh"], &row["refresh_live"]), (&json!("sonnet"), &json!("low"), &json!(true), &json!("pending")), "and the pick and a Refresh's answer");
+        assert_eq!((&row["held"], &row["paused"], &row["hold_until"]), (&json!("outside:bob"), &json!(true), &json!(1800000000.0)), "and what holds the seat");
         assert!(r.seat_event(&json!({"state": "x", "name": "alice"})).changed.is_empty(), "a row with no seat id is ignored");
 
         // Real-shaped `social seats` rows (account tagged by the catch-up) land on the same key and shape as events.
@@ -935,7 +942,7 @@ mod tests {
         assert_eq!(v["seats"].as_array().unwrap().len(), 1, "a channel with no declared seat has no row");
         assert_eq!(v["seats"][0], json!({"seat": "slack-bot/C042", "label": "alice", "state": "occupied", "remote_control": true, "node": "alcor",
                                          "session_id": "cc1", "rc_url": "https://claude.ai/code/s", "model": "opus", "effort": "high", "refresh": false,
-                                         "level": "trusted", "scope": "seats/alice"}));
+                                         "level": "trusted", "scope": "seats/alice", "paused": false}));
         let ev = json!({"seat": "slack-bot/C042", "label": "alice", "state": "occupied", "remote_control": true, "node": "alcor",
                         "level": "trusted", "scope": "seats/alice",
                         "session_id": "cc1", "rc_url": "https://claude.ai/code/s", "model": "opus", "effort": "high", "refresh": false});
