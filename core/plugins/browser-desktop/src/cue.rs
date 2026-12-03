@@ -2,7 +2,7 @@
 //! commands run, and a box on the element a click or type is about to hit.
 //!
 //! Both live in a closed shadow root on `<html>`, take no pointer events and carry no text a
-//! snapshot reads. A navigation clears them, and the next command draws them again. A page
+//! snapshot reads. The colour comes from the settings, which hold it as `#rrggbb` only. A navigation clears them, and the next command draws them again. A page
 //! that runs no script, such as Chrome's PDF viewer, shows none.
 
 use awm_cdp::page::Page;
@@ -80,7 +80,7 @@ const CUE_JS: &str = r#"(() => {
 })()"#;
 
 /// Run `expression` in a tab and return its value.
-pub async fn eval(pg: &DesktopPage, expression: &str) -> Result<Value, BookError> {
+async fn eval(pg: &DesktopPage, expression: &str) -> Result<Value, BookError> {
     let out = pg.send("Runtime.evaluate", json!({"expression": expression, "returnByValue": true, "awaitPromise": true})).await?;
     match out.get("exceptionDetails") {
         Some(ex) => Err(BookError::Seat(ex["exception"]["description"].as_str().or(ex["text"].as_str()).unwrap_or("the page threw").to_string())),
@@ -88,11 +88,16 @@ pub async fn eval(pg: &DesktopPage, expression: &str) -> Result<Value, BookError
     }
 }
 
-/// Draw a cue. A page that refuses scripts only loses the cue, never the command.
+/// Draw a cue. The page keeps the cue code until it navigates, so only a page without it gets
+/// the whole script. A page that refuses scripts only loses the cue, never the command.
 async fn cue(pg: &DesktopPage, color: &str, call: &str) {
-    let color: String = color.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '#').collect();
-    let js = CUE_JS.replace("__COLOR__", &color).replace("__CALL__", call);
-    if let Err(e) = eval(pg, &js).await {
+    let short = format!("window.__awmCue ? (window.__awmCue.host.style.setProperty('--c', '{color}'), {call}, true) : false");
+    let drawn = match eval(pg, &short).await {
+        Ok(Value::Bool(true)) => Ok(Value::Bool(true)),
+        Ok(_) => eval(pg, &CUE_JS.replace("__COLOR__", color).replace("__CALL__", call)).await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = drawn {
         tracing::debug!(error = ?e, "no cue on this page");
     }
 }

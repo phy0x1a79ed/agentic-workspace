@@ -14,6 +14,7 @@ use tokio_tungstenite::tungstenite::Message;
 struct Chrome {
     /// Tab id, URL and group (-1 for none).
     tabs: Vec<(i64, String, i64)>,
+    titles: Vec<(i64, String)>,
     next: i64,
     ops: Vec<String>,
 }
@@ -27,6 +28,7 @@ impl Chrome {
         };
         match op {
             "tabs" => rows(&self.tabs, a["groupId"].as_i64()),
+            "groups" => json!(self.titles.iter().map(|(id, title)| json!({"id": id, "title": title})).collect::<Vec<_>>()),
             "create" => {
                 self.next += 1;
                 self.tabs.push((self.next, a["url"].as_str().unwrap().into(), a["groupId"].as_i64().unwrap_or(-1)));
@@ -35,6 +37,7 @@ impl Chrome {
             "group" => {
                 self.ops.push(format!("color {}", a["color"].as_str().unwrap_or("")));
                 let g = a["groupId"].as_i64().unwrap_or(500 + self.next);
+                self.titles.push((g, a["title"].as_str().unwrap_or("").into()));
                 for t in self.tabs.iter_mut().filter(|t| a["tabIds"].as_array().unwrap().contains(&json!(t.0))) {
                     t.2 = g;
                 }
@@ -97,7 +100,7 @@ async fn a_seat_is_a_group_that_only_its_session_drives_and_closing_it_only_deta
     let absent = call("seat_open", json!({}), me()).await.unwrap_err();
     assert!(absent.message.contains("Load unpacked"), "{absent:?}");
 
-    let chrome = Arc::new(Mutex::new(Chrome { tabs: vec![(1, PAGE_URL.into(), -1), (2, "https://tony.example/bank".into(), -1), (3, "chrome://newtab/".into(), -1), (4, "chrome://settings/".into(), -1)], next: 10, ops: vec![] }));
+    let chrome = Arc::new(Mutex::new(Chrome { tabs: vec![(1, PAGE_URL.into(), -1), (2, "https://tony.example/bank".into(), -1), (3, "chrome://newtab/".into(), -1), (4, "chrome://settings/".into(), -1)], next: 10, ..Chrome::default() }));
     assert!(extension(port, "https://evil.example", chrome.clone()).await.is_err(), "only the extension's origin connects");
     extension(port, &format!("chrome-extension://{}", link::EXTENSION_ID), chrome.clone()).await.unwrap();
     while link.generation().is_none() {
@@ -132,6 +135,10 @@ async fn a_seat_is_a_group_that_only_its_session_drives_and_closing_it_only_deta
     ops.sort();
     assert_eq!(ops, ["detach 1".to_string(), format!("detach {}", opened["tab"].as_str().unwrap())], "close only detaches");
     assert_eq!(chrome.lock().unwrap().tabs.len(), 5, "the group and its tabs stay");
+
+    let back = call("seat_open", json!({"tab": "1"}), me()).await.unwrap();
+    assert_eq!((&back["group"], &back["name"]), (&seat["group"], &seat["name"]), "a closed seat's group reconnects: {back}");
+    call("seat_close", json!({"seat": back["seat"]}), me()).await.unwrap();
 
     let refused = call("seat_open", json!({"tab": "4"}), me()).await.unwrap();
     assert!(refused["error"].as_str().unwrap().contains("chrome://settings"), "{refused}");

@@ -2,7 +2,7 @@
 
 ## Purpose & Contents
 
-This file holds each closed topic of the desktop-browser design discussion, in the order the topics closed. `STACK.md` beside it holds the open state.
+This file holds each decision of the desktop-browser design, in the order it closed: the design discussion of 2026-12-02, then the changes Tony asked for in the live walkthrough of 2026-12-03.
 
 ## approach — 2026-12-02
 
@@ -113,3 +113,44 @@ Question: does the `chrome-devtools` entry in the awm repo's `.mcp.json` stay?
 - Finding: it points `--browserUrl` at `http://172.25.176.1:19222`, where nothing listens, and loads into every session as a decoy.
 - Design: remove the entry in the change that ships desktop seats. Remove capella's `npm:chrome-devtools-mcp` line from `awm/scripts/node-intent.toml` with it.
 - Landed: design only.
+
+## new-tab — 2026-12-03
+
+Question: can a seat start from a New Tab, which no extension may attach to?
+
+- "need to be able to start driving from new tab, is there a way?"
+- Design: `seat_open` on an empty New Tab loads `about:blank` in it first, then attaches. Any other `chrome://` page is refused, so a seat never navigates away from a page Tony has open.
+- Landed: awm `5cc201ac`.
+
+## names-and-colours — 2026-12-03
+
+Question: what does a seat's tab group look like?
+
+- "the names are also too long. can we use the same name gen as the rooms tether awm tool? but just use 1 word?"
+- "use #EF553B for the outline colours rather than the current teal. can this be a dynamic setting?"
+- Design: a group is named with one word from tether's room vocabulary, free among the open seats. The settings page's "Desktop seats" contract holds `group_color`, one of Chrome's nine group colours (default red, the nearest to #EF553B), and `cue_color` (default #EF553B).
+- Landed: awm `5cc201ac`.
+
+## cues — 2026-12-03
+
+Question: how does Tony see that an agent is working a tab?
+
+- "bounding boxes on things being targetted (not like claude extension) and a fullpage border gradient (like claude extension) -> make these indicators \"pretty\" please which doesnt mean fancy"
+- Design: while commands run, the page shows a thin gradient frame with a soft inner glow, fading two seconds after the last command. Click and type first draw a rounded box with an `[n] click` or `[n] type` tag on the target. Both use `cue_color`, sit in a closed shadow root, and take no pointer events. A screenshot clears them.
+- Landed: awm `5cc201ac`.
+
+## downloads — 2026-12-03
+
+Question: where does a file an agent downloads through Tony's Chrome land?
+
+- "you had to get the downloads on lyra, you should get them here somehow, or at least have an easy way to do so". Tony chose the calling agent's node.
+- Design: `browser download` has the extension's service worker fetch the file with Tony's cookies. The provider answers with the gateway's pieced files reply, so the session's own gateway writes the file on its node and the answer names the path.
+- Landed: awm `5cc201ac`, `cecb2db0`.
+
+## reconnect — 2026-12-03 (adds to session-end)
+
+Question: Chrome saves every seat's group as a bookmarks-bar chip, so groups pile up. What happens to a closed seat's group?
+
+- "pile up is ok, but should be able to reconnect"
+- Design: a closed seat's group stays. `seat_open` on a tab in a word-named group that no live seat holds reconnects to that group, its name and its tabs. `desktop_tabs` names each tab's group. Tony's own groups never reconnect: a tab in one starts a new seat group.
+- Landed: awm `cecb2db0`.

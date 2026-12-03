@@ -21,6 +21,7 @@ tokio-tungstenite.workspace = true
 futures-util.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+urlencoding.workspace = true
 
 [dev-dependencies]
 awm-trust = { workspace = true, features = ["testing"] }

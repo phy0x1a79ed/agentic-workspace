@@ -42,12 +42,13 @@ const NATIVE_VERBS: [(&str, &str); 17] = [
 const DEFAULT_CALL_TIMEOUT_S: f64 = 120.0;
 /// Where the workspace keeps each core plugin's pin (plugin-contract § Runtime).
 const PLUGIN_PINS: &str = "scripts/plugins";
+/// The singleton whose seats may also live on a desktop, and the contract each desktop's
+/// provider implements. A call that names a desktop goes to that provider over an edge, never
+/// the door.
+const DESKTOP: (&str, &str, u32) = ("browser", "browser-desktop", 1);
 /// Verbs that drive the calling session's own process. Sent to a peer, one would find no
 /// calling session there, so the call is refused before it leaves the node. A singleton's verb
 /// that acts on the session goes through the door, which carries the session's identity.
-/// A singleton whose seats may also live on a desktop, and the contract each desktop's provider
-/// implements. A call that names a desktop goes to that provider over an edge, never the door.
-const DESKTOP_ROUTES: [(&str, &str, u32); 1] = [("browser", "browser-desktop", 1)];
 const SESSION_BOUND: [(&str, &[&str]); 1] = [("reflection", &["message_self", "compact", "mode", "whoami"])];
 /// Native verbs that change this node, so only a trusted caller here may run them.
 const NATIVE_WRITES: [&str; 11] =
@@ -399,11 +400,9 @@ impl Gateway {
     /// The provider and node a desktop call runs on: the desktop that `desktop` names, or that
     /// prefixes a seat id as `<node>:`. A desktop this node reaches no provider on is refused.
     fn desktop_route(&self, tool: &str, args: &Value) -> Result<Option<(String, String)>, ApiError> {
-        let Some((_, contract, major)) = DESKTOP_ROUTES.iter().find(|(t, _, _)| *t == tool) else { return Ok(None) };
-        let named = args.get("desktop").and_then(Value::as_str).filter(|d| !d.is_empty());
-        let prefixed = || args.get("seat").and_then(Value::as_str).and_then(|s| s.split_once(':')).map(|(n, _)| n);
-        let Some(desktop) = named.or_else(prefixed) else { return Ok(None) };
-        let found = self.providers(contract, *major).into_iter().find(|o| o.peer.as_deref().unwrap_or(&self.node) == desktop);
+        let (_, contract, major) = DESKTOP;
+        let Some(desktop) = desktop_named(tool, args) else { return Ok(None) };
+        let found = self.providers(contract, major).into_iter().find(|o| o.peer.as_deref().unwrap_or(&self.node) == desktop);
         match found {
             Some(o) => Ok(Some((o.name, desktop.to_string()))),
             None => Err(ApiError::new(400, format!(
@@ -1214,13 +1213,10 @@ impl Gateway {
         if !inner.is_object() {
             return Err(ApiError::new(400, "'args' must be an object"));
         }
-        if verb == "desktop_tabs" && DESKTOP_ROUTES.iter().any(|(t, _, _)| *t == tool) && inner.get("desktop").is_none() {
+        if verb == "desktop_tabs" && tool == DESKTOP.0 && desktop_named(&tool, &inner).is_none() {
             return Err(ApiError::new(400, format!("{tool}.desktop_tabs: name a desktop with desktop=<node>")));
         }
-        let route = self.desktop_route(&tool, &inner)?;
-        let delivers = verb == "download" && route.is_some();
-        let asked = (tool.clone(), inner.clone());
-        let (tool, inner, peer) = match route {
+        let (tool, inner, peer) = match self.desktop_route(&tool, &inner)? {
             Some((provider, at)) => {
                 let mut inner = inner;
                 inner.as_object_mut().expect("checked above").remove("desktop");
@@ -1283,38 +1279,7 @@ impl Gateway {
             None => self.invoke_local(&tool, &verb, inner, ctx, &tools).await,
         };
         self.record_call(plugin, &tool, &verb, ctx, result.is_ok(), started);
-        match result {
-            Ok(text) if delivers => Box::pin(self.deliver(&asked.0, &asked.1, &text, ctx)).await,
-            other => other,
-        }
-    }
-
-    /// A desktop download lands on the caller's node: read the file the desktop's page holds,
-    /// part by part, into `<state>/downloads/`, and answer with its path here.
-    async fn deliver(&self, tool: &str, args: &Value, fetched: &str, ctx: &CallContext) -> Result<String, ApiError> {
-        use base64::Engine as _;
-        let got: Value = serde_json::from_str(fetched).map_err(|_| ApiError::new(502, format!("{tool}.download: {fetched}")))?;
-        if got.get("error").is_some() || got.get("pending").is_some() {
-            return Ok(fetched.to_string());
-        }
-        let dir = self.state.join("downloads");
-        std::fs::create_dir_all(&dir).map_err(|e| ApiError::new(500, format!("{}: {e}", dir.display())))?;
-        let path = free_path(&dir, got["name"].as_str().unwrap_or("download"));
-        let mut bytes = Vec::new();
-        loop {
-            let read = json!({"verb": "download_read", "args": {"seat": args["seat"], "tab": args["tab"], "offset": bytes.len()}});
-            let part: Value = serde_json::from_str(&self.invoke(tool, read, ctx).await?).unwrap_or_default();
-            if let Some(e) = part.get("error") {
-                return Err(ApiError::new(502, format!("{tool}.download: {e}")));
-            }
-            let data = base64::engine::general_purpose::STANDARD.decode(part["data"].as_str().unwrap_or("")).map_err(|e| ApiError::new(502, format!("{tool}.download: {e}")))?;
-            bytes.extend(data);
-            if part["eof"] != json!(false) {
-                break;
-            }
-        }
-        std::fs::write(&path, &bytes).map_err(|e| ApiError::new(500, format!("{}: {e}", path.display())))?;
-        Ok(render(&json!({"path": path, "size": bytes.len(), "type": got["type"], "url": got["url"]})))
+        result
     }
 
     /// Why the caller's stamped level may not make this call (channels.md R125).
@@ -1398,7 +1363,7 @@ impl Gateway {
             return Err(refuse(format!("tool {tool:?} is not on this isolated session's whitelist")));
         }
         let mut inner = envelope.get("args").cloned().filter(|a| !a.is_null()).unwrap_or_else(|| json!({}));
-        if DESKTOP_ROUTES.iter().any(|(t, _, _)| *t == tool) && (inner.get("desktop").is_some_and(|d| !d.is_null()) || inner.get("seat").and_then(Value::as_str).is_some_and(|s| s.contains(':'))) {
+        if desktop_named(tool, &inner).is_some() {
             return Err(refuse("an isolated session gets no desktop seat".into()));
         }
         let tools = self.tools();
@@ -1540,50 +1505,42 @@ fn domain_tool(name: &str, verbs: Option<Vec<VerbLine>>, runs: &str, peer: Optio
     })
 }
 
-/// The MCP verbs of a `describe` answer: each verb its `surfaces` lets onto MCP.
-/// Add the desktop seats to a desktop-routed singleton's description. Only a caller who may
-/// use them reads this, so an untrusted session never learns they exist.
+/// The desktop a call of `tool` names: its `desktop`, or the node that prefixes its seat id as
+/// `<node>:`. Only the desktop singleton's calls name one.
+fn desktop_named<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
+    let named = args.get("desktop").and_then(Value::as_str).filter(|d| !d.is_empty());
+    let prefixed = || args.get("seat").and_then(Value::as_str).and_then(|s| s.split_once(':')).map(|(n, _)| n);
+    (tool == DESKTOP.0).then(|| named.or_else(prefixed)).flatten()
+}
+
 /// Whether `tool`'s describe offers desktop seats to this caller: a session above untrusted,
 /// asking its own gateway. A describe through a singleton door feeds every caller's MCP list,
 /// so the host leaves the desktop lines out of it.
 fn offers_desktop(tool: &str, ctx: &CallContext) -> bool {
-    let door = ctx.caller.lane == Lane::Service;
-    DESKTOP_ROUTES.iter().any(|(t, _, _)| *t == tool)
-        && !door
+    tool == DESKTOP.0
+        && ctx.caller.lane != Lane::Service
         && awm_trust::stamped_level(ctx.caller.trust.as_deref(), ctx.caller.lane != Lane::Edge) != awm_trust::Level::Untrusted
 }
 
-/// `name` in `dir`, as a bare file name, numbered when the name is taken.
-fn free_path(dir: &Path, name: &str) -> PathBuf {
-    let bare: String = name.rsplit(['/', '\\']).next().unwrap_or("").trim_start_matches('.').chars().filter(|c| !c.is_control()).collect();
-    let bare = if bare.is_empty() { "download".to_string() } else { bare };
-    let (stem, ext) = match bare.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
-        _ => (bare.clone(), String::new()),
-    };
-    (0..).map(|n| dir.join(if n == 0 { bare.clone() } else { format!("{stem} ({n}){ext}") })).find(|p| !p.exists()).expect("an unbounded range")
-}
-
+/// Add the desktop seats to the desktop singleton's description. Only a caller who may use
+/// them reads this, so an untrusted session never learns they exist.
 fn describe_desktop(answer: &mut Value, filter: Option<&Value>) {
     let Some(verbs) = answer.get_mut("verbs").and_then(Value::as_array_mut) else { return };
-    let desktop = |required: bool| json!({"name": "desktop", "required": required,
-        "description": "A desktop node, such as lyra or capella, to use Tony's own Chrome there."});
+    let p = |name: &str, required: bool, description: &str| json!({"name": name, "required": required, "description": description});
+    let desktop = |required: bool| p("desktop", required, "A desktop node, such as lyra or capella, to use Tony's own Chrome there.");
+    let wanted = |verb: &str| filter.and_then(Value::as_array).is_none_or(|w| w.iter().any(|x| x == verb));
     for v in verbs.iter_mut().filter(|v| v["verb"] == "seat_open") {
         if let Some(params) = v["params"].as_array_mut() {
             params.push(desktop(false));
-            params.push(json!({"name": "tab", "required": false,
-                "description": "With desktop: the tab to attach to, by its id from desktop_tabs or its URL. Ask Tony to confirm it first: \"to confirm, you mean the tab opened to <url>, correct?\". It joins a new tab group, the seat. Every other verb then takes the seat id and reaches only that group's tabs. seat_close detaches and leaves the group open."}));
+            params.push(p("tab", false, "With desktop: the tab to attach to, by its id from desktop_tabs or its URL. Ask Tony to confirm it first: \"to confirm, you mean the tab opened to <url>, correct?\". It joins a new tab group, the seat, or reconnects to the closed seat's group it is already in. Every other verb then takes the seat id and reaches only that group's tabs. seat_close detaches and leaves the group open."));
         }
     }
-    if filter.and_then(Value::as_array).is_none_or(|w| w.iter().any(|x| x == "desktop_tabs")) {
-        verbs.push(json!({"verb": "desktop_tabs", "description": "Every tab of Tony's own Chrome on a desktop, to confirm with Tony the tab you mean before seat_open with desktop.", "params": [desktop(true)]}));
+    if wanted("desktop_tabs") {
+        verbs.push(json!({"verb": "desktop_tabs", "description": "Every tab of Tony's own Chrome on a desktop, with its group's name, to confirm with Tony the tab you mean before seat_open with desktop.", "params": [desktop(true)]}));
     }
-    if filter.and_then(Value::as_array).is_none_or(|w| w.iter().any(|x| x == "download")) {
-        let p = |name: &str, required: bool, description: &str| json!({"name": name, "required": required, "description": description});
-        verbs.push(json!({"verb": "download", "description": "On a desktop seat: fetch a file in a tab, with Tony's cookies, and save it on this node. The answer names the path. With no url, the tab's own address, such as a PDF it shows.",
-            "params": [p("seat", true, "A desktop seat."), p("tab", true, "A tab of the seat."),
-                       p("url", false, "The file's URL. A page fetches only its own site's files or a site that allows it: navigate the tab to the file first when the fetch is refused."),
-                       p("name", false, "The file name to save as.")]}));
+    if wanted("download") {
+        verbs.push(json!({"verb": "download", "description": "On a desktop seat: fetch a file with Tony's cookies, as his Chrome does, and save it on this node. The answer names the path. With no url, the tab's own address, such as a PDF it shows.",
+            "params": [p("seat", true, "A desktop seat."), p("tab", true, "A tab of the seat."), p("url", false, "The file's URL."), p("name", false, "The file name to save as.")]}));
     }
 }
 
