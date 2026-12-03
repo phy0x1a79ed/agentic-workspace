@@ -45,6 +45,9 @@ const PLUGIN_PINS: &str = "scripts/plugins";
 /// Verbs that drive the calling session's own process. Sent to a peer, one would find no
 /// calling session there, so the call is refused before it leaves the node. A singleton's verb
 /// that acts on the session goes through the door, which carries the session's identity.
+/// A singleton whose seats may also live on a desktop, and the contract each desktop's provider
+/// implements. A call that names a desktop goes to that provider over an edge, never the door.
+const DESKTOP_ROUTES: [(&str, &str, u32); 1] = [("browser", "browser-desktop", 1)];
 const SESSION_BOUND: [(&str, &[&str]); 1] = [("reflection", &["message_self", "compact", "mode", "whoami"])];
 /// Native verbs that change this node, so only a trusted caller here may run them.
 const NATIVE_WRITES: [&str; 11] =
@@ -391,6 +394,21 @@ impl Gateway {
         };
         let user = edges.door_user(&s.host);
         Ok(Some(crate::door::DoorRoute { tool: tool.into(), host: s.host.clone(), address, port, user }))
+    }
+
+    /// The provider and node a desktop call runs on: the desktop that `desktop` names, or that
+    /// prefixes a seat id as `<node>:`. A desktop this node reaches no provider on is refused.
+    fn desktop_route(&self, tool: &str, args: &Value) -> Result<Option<(String, String)>, ApiError> {
+        let Some((_, contract, major)) = DESKTOP_ROUTES.iter().find(|(t, _, _)| *t == tool) else { return Ok(None) };
+        let named = args.get("desktop").and_then(Value::as_str).filter(|d| !d.is_empty());
+        let prefixed = || args.get("seat").and_then(Value::as_str).and_then(|s| s.split_once(':')).map(|(n, _)| n);
+        let Some(desktop) = named.or_else(prefixed) else { return Ok(None) };
+        let found = self.providers(contract, *major).into_iter().find(|o| o.peer.as_deref().unwrap_or(&self.node) == desktop);
+        match found {
+            Some(o) => Ok(Some((o.name, desktop.to_string()))),
+            None => Err(ApiError::new(400, format!(
+                "{tool}: {desktop} serves this node no desktop seats. The desktop needs the {contract} plugin, and this node an edge to it."))),
+        }
     }
 
     /// Who owns a tool name right now (R117 item 3).
@@ -1196,6 +1214,17 @@ impl Gateway {
         if !inner.is_object() {
             return Err(ApiError::new(400, "'args' must be an object"));
         }
+        if verb == "desktop_tabs" && DESKTOP_ROUTES.iter().any(|(t, _, _)| *t == tool) && inner.get("desktop").is_none() {
+            return Err(ApiError::new(400, format!("{tool}.desktop_tabs: name a desktop with desktop=<node>")));
+        }
+        let (tool, inner, peer) = match self.desktop_route(&tool, &inner)? {
+            Some((provider, at)) => {
+                let mut inner = inner;
+                inner.as_object_mut().expect("checked above").remove("desktop");
+                (provider, inner, Some(at))
+            }
+            None => (tool, inner, peer),
+        };
         // Checked before the call is relayed, so a node carries no call its origin may not make.
         if self.singleton_refuses(&tool, &ctx.caller) {
             tracing::info!("singleton gate: refused {tool}.{verb} to {:?}", ctx.caller.nodes_behind(&self.node).collect::<Vec<_>>());
@@ -1326,6 +1355,9 @@ impl Gateway {
             return Err(refuse(format!("tool {tool:?} is not on this isolated session's whitelist")));
         }
         let mut inner = envelope.get("args").cloned().filter(|a| !a.is_null()).unwrap_or_else(|| json!({}));
+        if DESKTOP_ROUTES.iter().any(|(t, _, _)| *t == tool) && (inner.get("desktop").is_some_and(|d| !d.is_null()) || inner.get("seat").and_then(Value::as_str).is_some_and(|s| s.contains(':'))) {
+            return Err(refuse("an isolated session gets no desktop seat".into()));
+        }
         let tools = self.tools();
         let ctx = CallContext {
             caller: holder.caller(&self.node),
@@ -1389,11 +1421,14 @@ impl Gateway {
             } else {
                 entry.clone()
             };
-            let answer = if tool == NATIVE_TOOL && inner.get("verbs").is_none() {
+            let mut answer = if tool == NATIVE_TOOL && inner.get("verbs").is_none() {
                 self.overview(ctx.surface == Surface::Mcp, &ctx.caller)
             } else {
                 self.describe(&entry, inner.get("verbs"), ctx.surface == Surface::Mcp)
             };
+            if DESKTOP_ROUTES.iter().any(|(t, _, _)| *t == tool) && awm_trust::stamped_level(ctx.caller.trust.as_deref(), ctx.caller.lane != Lane::Edge) != awm_trust::Level::Untrusted {
+                describe_desktop(&mut answer, inner.get("verbs"));
+            }
             return Ok(render(&answer));
         }
         if tool == NATIVE_TOOL && NATIVE_VERBS.iter().any(|(v, _)| *v == verb) {
@@ -1463,6 +1498,24 @@ fn domain_tool(name: &str, verbs: Option<Vec<VerbLine>>, runs: &str, peer: Optio
 }
 
 /// The MCP verbs of a `describe` answer: each verb its `surfaces` lets onto MCP.
+/// Add the desktop seats to a desktop-routed singleton's description. Only a caller who may
+/// use them reads this, so an untrusted session never learns they exist.
+fn describe_desktop(answer: &mut Value, filter: Option<&Value>) {
+    let Some(verbs) = answer.get_mut("verbs").and_then(Value::as_array_mut) else { return };
+    let desktop = |required: bool| json!({"name": "desktop", "required": required,
+        "description": "A desktop node, such as lyra or capella, to use Tony's own Chrome there."});
+    for v in verbs.iter_mut().filter(|v| v["verb"] == "seat_open") {
+        if let Some(params) = v["params"].as_array_mut() {
+            params.push(desktop(false));
+            params.push(json!({"name": "tab", "required": false,
+                "description": "With desktop: the tab to attach to, by its id from desktop_tabs or its URL. Ask Tony to confirm it first: \"to confirm, you mean the tab opened to <url>, correct?\". It joins a new tab group, the seat. Every other verb then takes the seat id and reaches only that group's tabs. seat_close detaches and leaves the group open."}));
+        }
+    }
+    if filter.and_then(Value::as_array).is_none_or(|w| w.iter().any(|x| x == "desktop_tabs")) {
+        verbs.push(json!({"verb": "desktop_tabs", "description": "Every tab of Tony's own Chrome on a desktop, to confirm with Tony the tab you mean before seat_open with desktop.", "params": [desktop(true)]}));
+    }
+}
+
 fn described_verbs(answer: &Value) -> Vec<VerbLine> {
     answer
         .get("verbs")

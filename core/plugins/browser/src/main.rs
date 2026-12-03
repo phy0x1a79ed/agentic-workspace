@@ -5,7 +5,6 @@ mod containers;
 mod seats;
 
 use std::path::{Path, PathBuf};
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,6 +14,9 @@ use serde_json::{json, Value};
 
 use crate::chrome::Chrome;
 use crate::containers::Containers;
+use awm_cdp::page;
+use awm_cdp::seat::{answer, live_sessions, node_service, owner as caller};
+
 use crate::seats::{BookError, SeatBook};
 
 const TOOL: &str = "browser";
@@ -85,26 +87,6 @@ fn profile_level<'a>(profile_nodes: &[String], call: &Call, level: &'a str) -> &
     }
 }
 
-/// The calling session and its level. A seat is keyed on the session and the node it runs on.
-/// A caller that is no session, such as a shell on this node, gets no key and so no seat.
-fn caller(call: &Call) -> (String, String) {
-    let c = &call.caller;
-    let claim = call.caller_claim();
-    let from_claim = |k: &str| claim.and_then(|v| v.get(k)).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
-    let session = c.session.clone().filter(|s| !s.is_empty()).or_else(|| from_claim("session_id")).or_else(|| from_claim("name"));
-    let key = session.map(|s| format!("{}/{s}", c.node)).unwrap_or_default();
-    (key, call.caller_trust().unwrap_or("untrusted").to_string())
-}
-
-/// The node a node-level call speaks for: a caller that is no session and did not hop.
-fn node_service(call: &Call) -> Result<String, BookError> {
-    let c = &call.caller;
-    if c.session.is_none() && c.origin.is_none() && !c.node.is_empty() {
-        return Ok(c.node.clone());
-    }
-    Err(BookError::Seat("only a node's own service names its live sessions".into()))
-}
-
 /// The service-tab verbs answer only productivity, calling on its own account from this node.
 fn productivity_only(call: &Call) -> Result<(), BookError> {
     let c = &call.caller;
@@ -112,16 +94,6 @@ fn productivity_only(call: &Call) -> Result<(), BookError> {
         return Ok(());
     }
     Err(BookError::Seat("only the productivity service drives the service tabs".into()))
-}
-
-fn answer(r: Result<Value, BookError>) -> Result<Value, VerbError> {
-    match r {
-        Ok(v) => Ok(v),
-        Err(BookError::Seat(msg)) => Ok(json!({"error": msg})),
-        Err(BookError::Usage(msg)) => Err(VerbError::value(msg)),
-        Err(BookError::Cdp(e)) => Err(VerbError::runtime(e.to_string())),
-        Err(BookError::Other(e)) => Err(VerbError::from_anyhow(e)),
-    }
 }
 
 fn req(call: &Call, name: &str) -> Result<String, VerbError> {
@@ -215,6 +187,7 @@ fn service(svc: Service, book: Book, settings: Arc<Settings>, chrome: Arc<Chrome
         let (id, t) = (usage(req(&call, "seat"))?, usage(req(&call, "tab"))?);
         b.cdp(&id, &who.0, &t, "Page.captureScreenshot", json!({"format": "png"})).await
     });
+    let svc = page_verbs(svc, &book, seat, tab);
     let c = chrome.clone();
     let svc = verb!(svc, book, [c], "pick_login", "Fill a login field from the logins Chrome saved for this site, as a person picks one from Chrome's list. Chrome fills the value, so the caller never sees a password. Pick on the username field, submit, then pick on the password field when the site asks for it on its own page.",
         json!([seat(), tab(), p("selector", "string", true, "A CSS selector for the username or password field."), p("choice", "integer", false, "Which saved login to pick, counting from 1 at the top of Chrome's list. Defaults to 1.")]),
@@ -253,6 +226,37 @@ fn service(svc: Service, book: Book, settings: Arc<Settings>, chrome: Arc<Chrome
     service_verbs(svc, book, settings, chrome)
 }
 
+/// Read and operate a page by the numbers `snapshot` gives its elements.
+fn page_verbs(svc: Service, book: &Book, seat: impl Fn() -> Value, tab: impl Fn() -> Value) -> Service {
+    let elem = || p("ref", "integer", true, "An element's [n] from the latest snapshot.");
+    let svc = verb!(svc, book, "snapshot", "Read a tab: its URL, title, visible text and its interactive elements, each numbered [n] for click, type and key. Take a new snapshot after the page changes.",
+        json!([seat(), tab()]), |b, call, who| {
+            let (id, t) = (usage(req(&call, "seat"))?, usage(req(&call, "tab"))?);
+            page::snapshot(&b.page(&id, &who.0, &t).await?).await
+        });
+    let svc = verb!(svc, book, "click", "Click an element of a tab with the mouse.", json!([seat(), tab(), elem()]), |b, call, who| {
+        let (id, t, r) = (usage(req(&call, "seat"))?, usage(req(&call, "tab"))?, element(&call)?);
+        page::click(&b.page(&id, &who.0, &t).await?, r).await
+    });
+    let svc = verb!(svc, book, "type", "Replace the text of a field with text, and press Enter after it when submit is true.",
+        json!([seat(), tab(), elem(), p("text", "string", true, ""), p("submit", "boolean", false, "Press Enter after typing.")]),
+        |b, call, who| {
+            let (id, t, r, text) = (usage(req(&call, "seat"))?, usage(req(&call, "tab"))?, element(&call)?, usage(req(&call, "text"))?);
+            let submit = call.args.get("submit").map(truthy).unwrap_or(false);
+            page::type_text(&b.page(&id, &who.0, &t).await?, r, &text, submit).await
+        });
+    verb!(svc, book, "key", "Press a key on the focused element of a tab: Enter, Tab, Escape, Backspace, an arrow, PageDown or one character, with modifiers joined by +, such as Control+a.",
+        json!([seat(), tab(), p("key", "string", true, "")]),
+        |b, call, who| {
+            let (id, t, k) = (usage(req(&call, "seat"))?, usage(req(&call, "tab"))?, usage(req(&call, "key"))?);
+            page::key(&b.page(&id, &who.0, &t).await?, &k).await
+        })
+}
+
+fn element(call: &Call) -> Result<u64, BookError> {
+    call.args.get("ref").and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim_matches(['[', ']']).parse().ok()))).ok_or_else(|| BookError::Usage("ref is an element's [n] from the latest snapshot".into()))
+}
+
 fn service_url(s: &Settings, site: &str) -> Result<String, BookError> {
     s.service_sites.iter().find(|(k, _)| k == site).map(|(_, u)| u.clone()).ok_or_else(|| BookError::Usage(format!("no service site named {site:?}")))
 }
@@ -285,8 +289,7 @@ fn service_verbs(svc: Service, book: Book, settings: Arc<Settings>, chrome: Arc<
         json!([p("live", "array", true, "The session ids live on the calling node.")]),
         |b, call, _who| {
             let node = node_service(&call)?;
-            let live: HashSet<String> = call.args.get("live").and_then(Value::as_array).ok_or_else(|| BookError::Usage("live must be a list of session ids".into()))?
-                .iter().filter_map(Value::as_str).map(str::to_string).collect();
+            let live = live_sessions(&call)?;
             let closed = b.close_orphans(&node, &live).await;
             if !closed.is_empty() {
                 tracing::info!(%node, seats = ?closed, "closed the seats of retired sessions");

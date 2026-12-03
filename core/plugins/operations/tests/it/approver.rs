@@ -234,7 +234,7 @@ async fn request_validation() {
     for m in [15, 1440] {
         e.ap.approval_request("trust_raise", Some("mizar"), "r", m, trust_payload(), None, None).await.unwrap();
     }
-    for k in ["browser_profile", "productivity_session"] {
+    for k in ["browser_profile", "productivity_session", "browser_desktop_session"] {
         e.ap.approval_request(k, Some("altair"), "r", 480, json!({"node": "altair", "session_id": "cc-1"}), None, None).await.unwrap();
     }
     let kinds = request_kinds();

@@ -39,9 +39,9 @@ pub const ORDER_KINDS: [&str; 3] = ["agent", "retire", "service"];
 /// How long one passkey approval keeps the Ops service switches open.
 pub const SERVICE_WINDOW_S: f64 = 300.0;
 /// The kinds whose grant opens a window for its minutes, so the summary names them.
-const WINDOW_KINDS: [&str; 6] = ["admin_ssh", "trust_raise", "browser_signin", "browser_profile", "productivity_session", "vault_hold"];
+const WINDOW_KINDS: [&str; 7] = ["admin_ssh", "trust_raise", "browser_signin", "browser_profile", "productivity_session", "browser_desktop_session", "vault_hold"];
 /// Kinds that open something to one session on the request's own node (`awm_trust::session_grant`).
-const SESSION_KINDS: [&str; 2] = ["browser_profile", "productivity_session"];
+const SESSION_KINDS: [&str; 3] = ["browser_profile", "productivity_session", "browser_desktop_session"];
 
 /// A note or session id: up to 64 letters, digits, `-` and `_`.
 fn is_id(s: &str) -> bool {
