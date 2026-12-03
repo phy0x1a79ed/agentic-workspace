@@ -29,6 +29,10 @@ def calls(prefix: str = "") -> list[dict]:
     return [c for c in json.load(urllib.request.urlopen(f"{ALCOR}/_calls")) if c.get("path", "").startswith(prefix)]
 
 
+def stub(method: str, path: str) -> None:
+    urllib.request.urlopen(urllib.request.Request(f"{ALCOR}/{path}", method=method))
+
+
 def settle(page) -> None:
     """Trilium restores the tabs of earlier runs; keep only the active one so selectors are unique."""
     page.wait_for_selector(".fancytree-node", state="attached", timeout=60000)
@@ -206,6 +210,26 @@ def fleet(page) -> None:
     check("a plugin cell switches its service", calls("/api/service/toggle")[-1]["body"] == {"node": "mizar", "service": "scopeview", "on": False},
           str(calls("/api/service/toggle")))
 
+    # An expired session while followAll keeps asking: one sign-in frame, and one tap clears it.
+    stub("PUT", "_hold")
+    page.context.clear_cookies(name="awm_device")
+    page.reload()
+    page.wait_for_selector(".awm-shade iframe", timeout=30000)
+    page.wait_for_timeout(1500)
+    frames: list[str] = []
+    page.on("framenavigated", lambda f: frames.append(f.url))
+    for _ in range(2):
+        set_hidden(page, True)
+        set_hidden(page, False)
+        page.wait_for_timeout(800)
+    shades = page.eval_on_selector_all(".awm-shade", "e => e.length")
+    check("an expired session opens one sign-in frame, however often followAll asks",
+          shades == 1 and not any("/signin" in u for u in frames), f"{shades} shades, {frames}")
+    page.frame_locator(".awm-shade iframe").locator("#go").click()
+    page.wait_for_selector(".awm-shade", state="detached", timeout=5000)
+    check("one tap clears every sign-in", not page.query_selector(".awm-shade"))
+    stub("DELETE", "_hold")
+
     page.click("[data-sessions=altair]")
     page.locator(".awm-board .awm-card").locator("visible=true").first.wait_for(timeout=20000)
     check("a node's session count opens the Control panel by that node", heads(page) == ["altair"], str(heads(page)))
@@ -270,7 +294,8 @@ def bot(page) -> None:
 def main() -> int:
     lib = os.path.join(sys.prefix, "lib")
     env = {**os.environ, "LD_LIBRARY_PATH": ":".join(filter(None, [lib, os.environ.get("LD_LIBRARY_PATH")]))}
-    urllib.request.urlopen(urllib.request.Request(f"{ALCOR}/_calls", method="DELETE"))
+    stub("DELETE", "_calls")
+    stub("DELETE", "_hold")
     with sync_playwright() as p:
         browser = p.chromium.launch(args=["--no-sandbox"], env=env)
         ctx = browser.new_context(viewport={"width": 1500, "height": 900})

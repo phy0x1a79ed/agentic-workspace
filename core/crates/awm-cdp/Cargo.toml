@@ -1,12 +1,13 @@
 [package]
 name = "awm-cdp"
-description = "A Chrome DevTools Protocol client for the browser plugins: one connection, the endpoint helpers, a docker runner and the Chrome finder."
+description = "A Chrome DevTools Protocol client for the browser plugins: one connection, the endpoint helpers, the seat error, the page driver, a docker runner and the Chrome finder."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
 
 [dependencies]
+awm-plugin-sdk.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true

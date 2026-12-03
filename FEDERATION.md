@@ -63,6 +63,8 @@ A singleton service fronts one external resource for the fleet, such as the 2FA 
 - A singleton's verb that acts on the calling session, such as `operations request_human` or a plan hook, goes through the door like any other. Only reflection's own-session verbs refuse a `peer`.
 - **CAUTION** The far node takes a `_caller_session` in a call's args as the calling node's word. So a gateway strips every `_caller_*` key from a session's own args before it relays them to another node.
 - A session's MCP list shows each singleton this node reaches, with the verbs its host's door last described.
+- **CAUTION** A `browser` call that names a desktop never goes through the door. Its `desktop=<node>`, or a seat id `<node>:<id>`, sends it from the caller's gateway to that node's `browser-desktop@1` provider, over an edge or locally. A node with no edge to the desktop gets a refusal. `DESKTOP` in `gateway.rs` holds the route.
+- The caller's gateway adds the desktop verbs to `browser describe` for a session above untrusted. A describe through the door never carries them, because it feeds every caller's MCP list.
 - An isolated session reaches a singleton on its whitelist through the door, as itself (`channels.md` R111).
 - The host sees the caller stamped `peer:<node>`.
 

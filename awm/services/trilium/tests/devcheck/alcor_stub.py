@@ -11,6 +11,8 @@ from urllib.parse import parse_qs, urlparse
 
 ORIGIN = "http://127.0.0.1:37750"
 CALLS: list[dict] = []
+#: While set, the signin frame waits for a press on #go, as a person with a passkey would.
+HOLD = False
 COOKIE = "awm_device=ok"
 GiB = 1 << 30
 #: The machines the metrics route reports: disks and GPUs differ, so the node cards line up blanks.
@@ -59,9 +61,21 @@ class H(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self._send(204, "")
 
+    def do_PUT(self):
+        global HOLD
+        if urlparse(self.path).path == "/_hold":
+            HOLD = True
+            return self._send(204, "")
+        self._send(404, "{}")
+
     def do_DELETE(self):
-        if urlparse(self.path).path == "/_calls":
+        global HOLD
+        path = urlparse(self.path).path
+        if path == "/_calls":
             CALLS.clear()
+            return self._send(204, "")
+        if path == "/_hold":
+            HOLD = False
             return self._send(204, "")
         self._send(404, "{}")
 
@@ -94,9 +108,10 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps({"node": node, "samples": [sample(node, t) for t in ts],
                                                    "ssh": MACHINES[node].get("ssh")}))
         if u.path == "/signin":
-            page = (f"<script>document.cookie='{COOKIE}; path=/; SameSite=Lax';"
-                    f"parent.postMessage({{type:'awm-signed-in'}}, '{ORIGIN}');</script>signed in")
-            return self._send(200, page, "text/html", [("Set-Cookie", f"{COOKIE}; Path=/; SameSite=Lax")])
+            page = (f"<script>function go() {{ document.cookie='{COOKIE}; path=/; SameSite=Lax';"
+                    f"parent.postMessage({{type:'awm-signed-in'}}, '{ORIGIN}'); }}</script>"
+                    f"<button id=go onclick=go()>Sign in</button>" + ("" if HOLD else "<script>go()</script>"))
+            return self._send(200, page, "text/html")
         if u.path.startswith("/modal/approve/"):
             rid = u.path.rsplit("/", 1)[1]
             CALLS.append({"path": u.path, "modal": True})

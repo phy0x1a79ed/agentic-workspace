@@ -185,6 +185,112 @@
       "tool": "browser_screenshot"
     },
     {
+      "name": "snapshot",
+      "description": "Read a tab: its URL, title, visible text and its interactive elements, each numbered [n] for click, type and key. Take a new snapshot after the page changes.",
+      "params": [
+        {
+          "name": "seat",
+          "type": "string",
+          "required": true,
+          "description": "The seat id that seat_open returned."
+        },
+        {
+          "name": "tab",
+          "type": "string",
+          "required": true,
+          "description": "A tab id of this seat's window."
+        }
+      ],
+      "tool": "browser_snapshot"
+    },
+    {
+      "name": "click",
+      "description": "Click an element of a tab with the mouse.",
+      "params": [
+        {
+          "name": "seat",
+          "type": "string",
+          "required": true,
+          "description": "The seat id that seat_open returned."
+        },
+        {
+          "name": "tab",
+          "type": "string",
+          "required": true,
+          "description": "A tab id of this seat's window."
+        },
+        {
+          "name": "ref",
+          "type": "integer",
+          "required": true,
+          "description": "An element's [n] from the latest snapshot."
+        }
+      ],
+      "tool": "browser_click"
+    },
+    {
+      "name": "type",
+      "description": "Replace the text of a field with text, and press Enter after it when submit is true.",
+      "params": [
+        {
+          "name": "seat",
+          "type": "string",
+          "required": true,
+          "description": "The seat id that seat_open returned."
+        },
+        {
+          "name": "tab",
+          "type": "string",
+          "required": true,
+          "description": "A tab id of this seat's window."
+        },
+        {
+          "name": "ref",
+          "type": "integer",
+          "required": true,
+          "description": "An element's [n] from the latest snapshot."
+        },
+        {
+          "name": "text",
+          "type": "string",
+          "required": true,
+          "description": ""
+        },
+        {
+          "name": "submit",
+          "type": "boolean",
+          "required": false,
+          "description": "Press Enter after typing."
+        }
+      ],
+      "tool": "browser_type"
+    },
+    {
+      "name": "key",
+      "description": "Press a key on the focused element of a tab: Enter, Tab, Escape, Backspace, an arrow, PageDown or one character, with modifiers joined by +, such as Control+a.",
+      "params": [
+        {
+          "name": "seat",
+          "type": "string",
+          "required": true,
+          "description": "The seat id that seat_open returned."
+        },
+        {
+          "name": "tab",
+          "type": "string",
+          "required": true,
+          "description": "A tab id of this seat's window."
+        },
+        {
+          "name": "key",
+          "type": "string",
+          "required": true,
+          "description": ""
+        }
+      ],
+      "tool": "browser_key"
+    },
+    {
       "name": "pick_login",
       "description": "Fill a login field from the logins Chrome saved for this site, as a person picks one from Chrome's list. Chrome fills the value, so the caller never sees a password. Pick on the username field, submit, then pick on the password field when the site asks for it on its own page.",
       "params": [

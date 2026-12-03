@@ -137,18 +137,19 @@ fn copy_once_carries_httpsfront_db_over_and_never_again() {
 
     assert!(copy_once(&old, &new).unwrap());
     assert_eq!(std::fs::read(&old).unwrap(), before, "the old file is never written");
+    // httpsfront keyed pages by bare name, which v3 drops.
     let store = Landing::open(&new).unwrap();
-    assert_eq!(store.tags_for_page("science").unwrap(), ["lab work"]);
-    assert_eq!(store.selected_tags().unwrap(), ["notes"]);
-    assert_eq!(store.display_name("trilium").unwrap().as_deref(), Some("Notes"));
-    store.add_tag("science", "new").unwrap();
+    assert!(store.tags_for_page("science").unwrap().is_empty());
+    assert!(store.selected_tags().unwrap().is_empty());
+    assert_eq!(store.display_name("trilium").unwrap(), None);
+    store.add_tag("claude-science/science", "new").unwrap();
     drop(store);
     assert_eq!(master(&new), vectors()["sqlite_master"]);
 
     // A second start finds landing.db and copies nothing over it.
     assert!(!copy_once(&old, &new).unwrap());
     let store = Landing::open(&new).unwrap();
-    assert_eq!(store.tags_for_page("science").unwrap(), ["lab work", "new"]);
+    assert_eq!(store.tags_for_page("claude-science/science").unwrap(), ["new"]);
     assert!(!new.with_extension("db.copying").exists());
 }
 
@@ -163,11 +164,12 @@ fn copy_once_reads_a_read_only_old_store() {
     std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o444)).unwrap();
     let new = dir.path().join("landing.db");
     assert!(copy_once(&old, &new).unwrap());
-    assert_eq!(Landing::open(&new).unwrap().all_tag_counts().unwrap().len(), 3);
+    let rows: i64 = Connection::open(&new).unwrap().query_row("SELECT COUNT(*) FROM page_tags", [], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 3);
 }
 
 #[test]
-fn a_version_1_store_gains_page_names() {
+fn a_version_1_store_migrates_to_plugin_page_keys() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("landing.db");
     {
@@ -177,17 +179,19 @@ fn a_version_1_store_gains_page_names() {
              CREATE TABLE selected_tags (tag TEXT PRIMARY KEY);
              CREATE TABLE schema_version (version INTEGER NOT NULL);
              INSERT INTO schema_version VALUES (1);
-             INSERT INTO page_tags VALUES ('science', 'physics');",
+             INSERT INTO page_tags VALUES ('science', 'physics');
+             INSERT INTO page_tags VALUES ('claude-science/science', 'lab');",
         )
         .unwrap();
     }
     let store = Landing::open(&path).unwrap();
-    store.set_display_name("science", "Lab").unwrap();
-    assert_eq!(store.display_name("science").unwrap().as_deref(), Some("Lab"));
-    assert_eq!(store.tags_for_page("science").unwrap(), ["physics"]);
+    store.set_display_name("claude-science/science", "Lab").unwrap();
+    assert_eq!(store.display_name("claude-science/science").unwrap().as_deref(), Some("Lab"));
+    assert!(store.tags_for_page("science").unwrap().is_empty());
+    assert_eq!(store.tags_for_page("claude-science/science").unwrap(), ["lab"]);
     drop(store);
     let version: i64 = Connection::open(&path).unwrap().query_row("SELECT version FROM schema_version", [], |r| r.get(0)).unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
 }
 
 // --- test_landing_tags: TestSelectedTagsPruning --------------------------------------------

@@ -17,7 +17,7 @@ fn entries(v: &Value) -> Vec<PageEntry> {
     v.as_array()
         .unwrap()
         .iter()
-        .map(|e| PageEntry { name: e["name"].as_str().unwrap().into(), href: e["href"].as_str().unwrap().into() })
+        .map(|e| PageEntry { key: e["key"].as_str().unwrap().into(), name: e["name"].as_str().unwrap().into(), href: e["href"].as_str().unwrap().into() })
         .collect()
 }
 
@@ -59,22 +59,41 @@ fn the_vault_waiting_page_is_pythons_byte_for_byte() {
 fn test_root_renders_display_name_label_but_keeps_technical_href_and_key() {
     let dir = tempfile::tempdir().unwrap();
     let store = Landing::open(&dir.path().join("landing.db")).unwrap();
-    store.set_display_name("science", "Science Lab").unwrap();
+    store.set_display_name("claude-science/science", "Science Lab").unwrap();
     let snapshot = json!({"plugins": [
         {"name": "claude-science", "pages": [{"name": "science", "dir": "/x/pages/science/dist", "entry": "index.html"}]},
         {"name": "journal", "pages": []},
     ]});
     let entries = pages::page_entries(&snapshot);
-    let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+    let keys: Vec<String> = entries.iter().map(|e| e.key.clone()).collect();
     let view = LandingView {
-        tags_by_page: store.tags_by_page(&names).unwrap(),
+        tags_by_page: store.tags_by_page(&keys).unwrap(),
         tag_counts: store.all_tag_counts().unwrap(),
         selected_tags: store.selected_tags().unwrap(),
-        display_names: store.display_names(&names).unwrap(),
+        display_names: store.display_names(&keys).unwrap(),
     };
     let body = pages::landing_page(&entries, &view, "awm");
-    assert!(body.contains("data-page=\"science\""));
+    assert!(body.contains("data-page=\"claude-science/science\" data-name=\"science\""));
     assert!(body.contains("href=\"/p/claude-science/science/\""));
     assert!(body.contains(">Science Lab<"));
+}
+
+/// Two plugins' pages of one name are two cards, each with its own label.
+#[test]
+fn pages_of_one_name_in_two_plugins_keep_separate_labels() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Landing::open(&dir.path().join("landing.db")).unwrap();
+    store.set_display_name("music/home", "music").unwrap();
+    let snapshot = json!({"plugins": [
+        {"name": "avatar", "pages": [{"name": "home"}]},
+        {"name": "music", "pages": [{"name": "home"}]},
+    ]});
+    let entries = pages::page_entries(&snapshot);
+    let keys: Vec<String> = entries.iter().map(|e| e.key.clone()).collect();
+    assert_eq!(keys, ["avatar/home", "music/home"]);
+    let view = LandingView { display_names: store.display_names(&keys).unwrap(), ..Default::default() };
+    let body = pages::landing_page(&entries, &view, "awm");
+    assert!(body.contains("href=\"/p/avatar/home/\">home<"));
+    assert!(body.contains("href=\"/p/music/home/\">music<"));
 }
 

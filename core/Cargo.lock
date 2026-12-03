@@ -554,6 +554,7 @@ name = "awm-cdp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "awm-plugin-sdk",
  "axum",
  "futures-util",
  "reqwest",
@@ -910,6 +911,24 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "awm-plugin-browser-desktop"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "awm-cdp",
+ "awm-plugin-sdk",
+ "awm-trust",
+ "base64 0.22.1",
+ "futures-util",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.26.2",
+ "tracing",
+ "urlencoding",
  "uuid",
 ]
 
