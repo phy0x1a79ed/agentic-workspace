@@ -3,12 +3,14 @@
 Goal: settle the design for an awm tool that lets an agent on any edged node drive tabs of Tony's own desktop Chrome on capella or lyra. Decisions: `docs/desktop-browser/DECISIONS.md`.
 
 ## Current
-placement (reopened): extend rlm-browser attached mode
+placement (reopened): how `browser seat_open` reaches capella and lyra
 
 ## Waiting on the user
-- placement: confirm extending rlm-browser `acquire(mode="attached")`, called with peer=capella|lyra
+- placement: A (desktops link up to alcor) or B (caller gateway routes to the desktop provider)?
+- decoy: delete rlm-browser `attached` mode, or point it at `browser`?
 
 ## Preferences
+- 2026-12-02: leave rlm-browser off on capella ("do not enable on capella")
 - 2026-12-02: no Chrome DevTools MCP ("large and bloaty")
 - 2026-12-02: no yellow debugging bar, same as the Claude extension
 - 2026-12-02: one browser tool with realms, not a second tool: "I want attach to also work with my browsers"
@@ -30,4 +32,4 @@ none
 - release
 - debug-bar
 - reach
-- name — the tool is `rlm-browser`
+- name — the tool is awm `browser`; `seat_open` is "attach"

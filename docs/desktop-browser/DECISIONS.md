@@ -58,7 +58,7 @@ Question: which nodes may call the tool, and which edges does that need?
 
 Question: which tool does the user mean by "the browser tool"?
 
-- "right now there is an attach option, among other types of browser realms available. I want attach to also work with my browsers as described"
-- Finding: the tool is `rlm-browser`. Its `acquire` takes `mode` `headless`, `rendered` or `attached`. `attached` drives an existing Chrome over a debug port (`RLM_ATTACH_CDP_URL`), allows one attached session at a time, and can forward to the owning node (`AWM_RLM_BROWSER_ATTACH_PEER`). Its service runs only under the `gamebot` profile, which no node sets today.
-- Design: extend `rlm-browser` rather than add a tool or change alcor's `browser` singleton. This reopens `placement`.
-- Landed: design only.
+- "I want attach to also work with my browsers as described", then "waht if you load awm browser?"
+- Decided: the awm `browser` singleton on alcor. Its "attach" is `seat_open` ("Attach this session to its own browser window"). Desktop seats join it as a second kind of seat beside alcor's container Chrome.
+- Decoy: `rlm-browser` (game realms) also has an `attached` mode whose description says it drives "the desktop browser" over a debug port. A code search for "realm" found it first. It is not the tool the user means. Its service is off on every node (profile `gamebot`).
+- Landed: design only. How desktop seats route is the topic `placement`.
