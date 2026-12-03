@@ -149,6 +149,12 @@ awm/ui_components/<name>/          shared Svelte library, imported as @awm/<name
 | Component | `src/index.ts`, a barrel that re-exports each public component, plus the `.svelte`, `.ts` and `.css` files it ships. |
 | Page | `index.html`, `src/main.ts` (the entry, which calls `mount(App, …)`), `src/App.svelte`, plus any page-local code under `src/lib/`. |
 
+The landing page at the node's root lists one card per `[[page]]`, and the card's default label is the page name.
+
+- Declare one `[[page]]` for each destination you want as its own card.
+- Name a plugin's main page after the plugin, such as `music`, not a generic `home`.
+- Serve sub-views, such as one view per item, as paths inside that page: `/p/<plugin>/<page>/<item>/`. A path with no extension falls back to the page's `index.html`.
+
 The single root `awm/vite.config.ts` resolves `@awm/<name>` and subpaths such as `@awm/primitives/style.css` to component source. Third-party deps such as svelte, vite and `bits-ui` go once in the root `awm/package.json`.
 
 ### Building a page
