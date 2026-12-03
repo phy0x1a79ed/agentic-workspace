@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
 use crate::link::Link;
+use crate::settings::Settings;
 
 #[derive(Clone)]
 pub struct Seat {
@@ -20,20 +21,31 @@ pub struct Seat {
     pub session: String,
     pub level: String,
     pub group: i64,
+    pub name: String,
     generation: u64,
     attached: HashSet<i64>,
 }
 
 impl Seat {
     fn view(&self) -> Value {
-        json!({"seat": self.seat, "level": self.level, "group": self.group})
+        json!({"seat": self.seat, "name": self.name, "level": self.level, "group": self.group})
     }
 }
 
 pub struct SeatBook {
     link: Arc<Link>,
     node: String,
+    settings: Arc<Settings>,
     seats: Mutex<Vec<Seat>>,
+}
+
+/// The New Tab page, which no extension may attach to: a seat starts it as a blank page.
+const NEW_TAB: [&str; 2] = ["chrome://newtab", "chrome://new-tab-page"];
+
+fn fresh_name(taken: &[String]) -> String {
+    let free: Vec<&str> = crate::words::WORDS.iter().copied().filter(|w| !taken.iter().any(|t| t == w)).collect();
+    let pick = uuid::Uuid::new_v4().as_u128() as usize % free.len().max(1);
+    free.get(pick).unwrap_or(&"seat").to_string()
 }
 
 fn seat_err(msg: impl Into<String>) -> BookError {
@@ -61,8 +73,8 @@ impl Page for DesktopPage {
 }
 
 impl SeatBook {
-    pub fn new(link: Arc<Link>, node: &str) -> Self {
-        SeatBook { link, node: node.into(), seats: Mutex::default() }
+    pub fn new(link: Arc<Link>, node: &str, settings: Arc<Settings>) -> Self {
+        SeatBook { link, node: node.into(), settings, seats: Mutex::default() }
     }
 
     async fn all_tabs(&self) -> Result<Vec<Value>, BookError> {
@@ -85,7 +97,8 @@ impl SeatBook {
         Ok(Value::Array(rows))
     }
 
-    /// Attach to `tab`, a tab id or a URL that names one tab, and put it in a new group.
+    /// Attach to `tab`, a tab id or a URL that names one tab, and put it in a new group of
+    /// the set colour, named with one word no other seat holds.
     pub async fn open(&self, session: &str, level: &str, tab: Option<&str>) -> Result<Value, BookError> {
         if session.is_empty() {
             return Err(seat_err("a seat belongs to a session: no calling session reached the browser"));
@@ -95,19 +108,26 @@ impl SeatBook {
             Some(t) => self.find(t).await?,
         };
         let generation = self.link.generation().ok_or(BookError::Cdp(awm_cdp::CdpError::Closed))?;
-        let taken: Vec<i64> = self.seats.lock().await.iter().map(|s| s.group).collect();
-        let current = self.all_tabs().await?.into_iter().find(|t| t["id"].as_i64() == Some(id)).and_then(|t| t["groupId"].as_i64());
-        if current.is_some_and(|g| taken.contains(&g)) {
+        let (taken, names): (Vec<i64>, Vec<String>) = self.seats.lock().await.iter().map(|s| (s.group, s.name.clone())).unzip();
+        let current = self.all_tabs().await?.into_iter().find(|t| t["id"].as_i64() == Some(id));
+        if current.as_ref().and_then(|t| t["groupId"].as_i64()).is_some_and(|g| taken.contains(&g)) {
             return Err(seat_err("that tab is in another agent's seat"));
         }
-        let short: String = session.rsplit('/').next().unwrap_or(session).chars().take(8).collect();
-        let group = self.link.call("group", json!({"tabIds": [id], "title": format!("awm {short}")})).await?.as_i64().unwrap_or_default();
+        let url = current.as_ref().and_then(|t| t["url"].as_str()).unwrap_or_default();
+        if NEW_TAB.iter().any(|p| url.starts_with(p)) {
+            self.link.call("blank", json!({"tabId": id})).await?;
+        } else if url.starts_with("chrome") {
+            return Err(seat_err(format!("Chrome lets no extension drive {url}: pick a web page or a New Tab")));
+        }
+        let name = fresh_name(&names);
+        let group = self.link.call("group", json!({"tabIds": [id], "title": name, "color": self.settings.color()})).await?.as_i64().unwrap_or_default();
         self.link.call("attach", json!({"tabId": id})).await?;
         let seat = Seat {
             seat: format!("{}:{}", self.node, uuid::Uuid::new_v4().simple().to_string().get(..12).unwrap_or_default()),
             session: session.into(),
             level: level.into(),
             group,
+            name,
             generation,
             attached: HashSet::from([id]),
         };
@@ -166,7 +186,7 @@ impl SeatBook {
         Ok((seat, id))
     }
 
-    /// A tab of the seat for the page driver, attached on first use.
+    /// A tab of the seat for the page driver, attached on first use, its frame showing.
     pub async fn page(&self, seat_id: &str, session: &str, tab: &str) -> Result<DesktopPage, BookError> {
         let (seat, id) = self.in_group(seat_id, session, tab).await?;
         if !seat.attached.contains(&id) {
@@ -175,7 +195,14 @@ impl SeatBook {
                 s.attached.insert(id);
             }
         }
-        Ok(DesktopPage { link: self.link.clone(), tab: id })
+        let pg = DesktopPage { link: self.link.clone(), tab: id };
+        crate::cue::pulse(&pg, &self.settings.cue_color()).await;
+        Ok(pg)
+    }
+
+    /// Box element `r` of a seat's tab before `action` hits it.
+    pub async fn target(&self, pg: &DesktopPage, r: u64, action: &str) {
+        crate::cue::target(pg, &self.settings.cue_color(), r, action).await
     }
 
     pub async fn tab_list(&self, seat_id: &str, session: &str) -> Result<Value, BookError> {

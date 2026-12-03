@@ -34,6 +34,17 @@ function connect() {
 
 const row = (t) => ({id: t.id, url: t.url, title: t.title, groupId: t.groupId, windowId: t.windowId, active: t.active});
 
+// Load about:blank in a tab and wait for it, since no extension may attach to the New Tab page.
+function blank(tabId) {
+  return new Promise((resolve) => {
+    const done = (id, change) => {
+      if (id === tabId && change.status === "complete") { chrome.tabs.onUpdated.removeListener(done); resolve(true); }
+    };
+    chrome.tabs.onUpdated.addListener(done);
+    chrome.tabs.update(tabId, {url: "about:blank"});
+  });
+}
+
 async function run(op, a) {
   switch (op) {
     case "reload": setTimeout(() => chrome.runtime.reload(), 100); return true;
@@ -48,9 +59,10 @@ async function run(op, a) {
     case "group": {
       if (a.groupId !== undefined) return await chrome.tabs.group({tabIds: a.tabIds, groupId: a.groupId});
       const g = await chrome.tabs.group({tabIds: a.tabIds});
-      await chrome.tabGroups.update(g, {title: a.title, color: "cyan"});
+      await chrome.tabGroups.update(g, {title: a.title, color: a.color});
       return g;
     }
+    case "blank": return await blank(a.tabId);
     case "activate": await chrome.tabs.update(a.tabId, {active: true}); return true;
     case "close": await chrome.tabs.remove(a.tabId); return true;
     case "attach": await chrome.debugger.attach({tabId: a.tabId}, "1.3"); return true;

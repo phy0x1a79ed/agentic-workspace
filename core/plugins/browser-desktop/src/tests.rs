@@ -33,6 +33,7 @@ impl Chrome {
                 json!({"id": self.next})
             }
             "group" => {
+                self.ops.push(format!("color {}", a["color"].as_str().unwrap_or("")));
                 let g = a["groupId"].as_i64().unwrap_or(500 + self.next);
                 for t in self.tabs.iter_mut().filter(|t| a["tabIds"].as_array().unwrap().contains(&json!(t.0))) {
                     t.2 = g;
@@ -41,6 +42,10 @@ impl Chrome {
             }
             "close" => {
                 self.tabs.retain(|t| t.0 != id);
+                json!(true)
+            }
+            "blank" => {
+                self.tabs.iter_mut().filter(|t| t.0 == id).for_each(|t| t.1 = "about:blank".into());
                 json!(true)
             }
             "send" => json!({"frameId": "f"}),
@@ -75,10 +80,11 @@ async fn a_seat_is_a_group_that_only_its_session_drives_and_closing_it_only_deta
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let link = Arc::new(Link::new(&extension_version(), absent("lyra")));
-    let book: Book = Arc::new(SeatBook::new(link.clone(), "lyra"));
+    let settings = Arc::new(Settings::new(std::env::temp_dir().join(format!("browser-desktop-settings-{}.json", std::process::id()))));
+    let book: Book = Arc::new(SeatBook::new(link.clone(), "lyra", settings.clone()));
     let env = Env { hub_url: "http://127.0.0.1:1".into(), service: TOOL.into(), plugin: TOOL.into(), node: "lyra".into(), awm_dir: "/nonexistent".into(), token_file: None };
     let approver = Arc::new(FakeApprover::default());
-    let svc = service(Service::new(env), book.clone(), Arc::new(grants(approver.clone(), None))).into_test().await.unwrap();
+    let svc = service(Service::new(env), book.clone(), Arc::new(grants(approver.clone(), None)), settings.clone()).into_test().await.unwrap();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(link.clone().serve(listener, tx));
     let call = |verb: &'static str, mut args: Value, c: Caller| {
@@ -91,7 +97,7 @@ async fn a_seat_is_a_group_that_only_its_session_drives_and_closing_it_only_deta
     let absent = call("seat_open", json!({}), me()).await.unwrap_err();
     assert!(absent.message.contains("Load unpacked"), "{absent:?}");
 
-    let chrome = Arc::new(Mutex::new(Chrome { tabs: vec![(1, PAGE_URL.into(), -1), (2, "https://tony.example/bank".into(), -1)], next: 10, ops: vec![] }));
+    let chrome = Arc::new(Mutex::new(Chrome { tabs: vec![(1, PAGE_URL.into(), -1), (2, "https://tony.example/bank".into(), -1), (3, "chrome://newtab/".into(), -1), (4, "chrome://settings/".into(), -1)], next: 10, ops: vec![] }));
     assert!(extension(port, "https://evil.example", chrome.clone()).await.is_err(), "only the extension's origin connects");
     extension(port, &format!("chrome-extension://{}", link::EXTENSION_ID), chrome.clone()).await.unwrap();
     while link.generation().is_none() {
@@ -107,6 +113,8 @@ async fn a_seat_is_a_group_that_only_its_session_drives_and_closing_it_only_deta
     let seat = call("seat_open", json!({"tab": PAGE_URL}), me()).await.unwrap();
     let id = seat["seat"].as_str().unwrap().to_string();
     assert!(id.starts_with("lyra:"), "{seat}");
+    assert!(words::WORDS.contains(&seat["name"].as_str().unwrap()), "a seat is named with one word: {seat}");
+    assert!(chrome.lock().unwrap().ops.contains(&"color red".to_string()), "red until the settings say otherwise");
     let opened = call("tab_open", json!({"seat": id, "url": "https://example.com"}), me()).await.unwrap();
     let tabs = call("tab_list", json!({"seat": id}), me()).await.unwrap();
     assert_eq!(tabs.as_array().unwrap().iter().map(|t| t["tab"].clone()).collect::<Vec<_>>(), [json!("1"), opened["tab"].clone()]);
@@ -123,7 +131,15 @@ async fn a_seat_is_a_group_that_only_its_session_drives_and_closing_it_only_deta
     let mut ops = chrome.lock().unwrap().ops.clone();
     ops.sort();
     assert_eq!(ops, ["detach 1".to_string(), format!("detach {}", opened["tab"].as_str().unwrap())], "close only detaches");
-    assert_eq!(chrome.lock().unwrap().tabs.len(), 3, "the group and its tabs stay");
+    assert_eq!(chrome.lock().unwrap().tabs.len(), 5, "the group and its tabs stay");
+
+    let refused = call("seat_open", json!({"tab": "4"}), me()).await.unwrap();
+    assert!(refused["error"].as_str().unwrap().contains("chrome://settings"), "{refused}");
+    svc.call_as("config_set", json!({"values": {"group_color": "blue"}}), me(), None).await.unwrap();
+    let new_tab = call("seat_open", json!({"tab": "3"}), me()).await.unwrap();
+    let ops = chrome.lock().unwrap().ops.clone();
+    assert!(ops.contains(&"blank 3".to_string()) && ops.contains(&"color blue".to_string()), "a New Tab starts blank, in the set colour: {ops:?}");
+    call("seat_close", json!({"seat": new_tab["seat"]}), me()).await.unwrap();
 
     let again = call("seat_open", json!({"tab": "2"}), me()).await.unwrap();
     let node = Caller { node: "mizar".into(), ..Caller::default() };

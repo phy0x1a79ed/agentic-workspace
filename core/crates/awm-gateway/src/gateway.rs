@@ -1217,7 +1217,10 @@ impl Gateway {
         if verb == "desktop_tabs" && DESKTOP_ROUTES.iter().any(|(t, _, _)| *t == tool) && inner.get("desktop").is_none() {
             return Err(ApiError::new(400, format!("{tool}.desktop_tabs: name a desktop with desktop=<node>")));
         }
-        let (tool, inner, peer) = match self.desktop_route(&tool, &inner)? {
+        let route = self.desktop_route(&tool, &inner)?;
+        let delivers = verb == "download" && route.is_some();
+        let asked = (tool.clone(), inner.clone());
+        let (tool, inner, peer) = match route {
             Some((provider, at)) => {
                 let mut inner = inner;
                 inner.as_object_mut().expect("checked above").remove("desktop");
@@ -1280,7 +1283,38 @@ impl Gateway {
             None => self.invoke_local(&tool, &verb, inner, ctx, &tools).await,
         };
         self.record_call(plugin, &tool, &verb, ctx, result.is_ok(), started);
-        result
+        match result {
+            Ok(text) if delivers => Box::pin(self.deliver(&asked.0, &asked.1, &text, ctx)).await,
+            other => other,
+        }
+    }
+
+    /// A desktop download lands on the caller's node: read the file the desktop's page holds,
+    /// part by part, into `<state>/downloads/`, and answer with its path here.
+    async fn deliver(&self, tool: &str, args: &Value, fetched: &str, ctx: &CallContext) -> Result<String, ApiError> {
+        use base64::Engine as _;
+        let got: Value = serde_json::from_str(fetched).map_err(|_| ApiError::new(502, format!("{tool}.download: {fetched}")))?;
+        if got.get("error").is_some() || got.get("pending").is_some() {
+            return Ok(fetched.to_string());
+        }
+        let dir = self.state.join("downloads");
+        std::fs::create_dir_all(&dir).map_err(|e| ApiError::new(500, format!("{}: {e}", dir.display())))?;
+        let path = free_path(&dir, got["name"].as_str().unwrap_or("download"));
+        let mut bytes = Vec::new();
+        loop {
+            let read = json!({"verb": "download_read", "args": {"seat": args["seat"], "tab": args["tab"], "offset": bytes.len()}});
+            let part: Value = serde_json::from_str(&self.invoke(tool, read, ctx).await?).unwrap_or_default();
+            if let Some(e) = part.get("error") {
+                return Err(ApiError::new(502, format!("{tool}.download: {e}")));
+            }
+            let data = base64::engine::general_purpose::STANDARD.decode(part["data"].as_str().unwrap_or("")).map_err(|e| ApiError::new(502, format!("{tool}.download: {e}")))?;
+            bytes.extend(data);
+            if part["eof"] != json!(false) {
+                break;
+            }
+        }
+        std::fs::write(&path, &bytes).map_err(|e| ApiError::new(500, format!("{}: {e}", path.display())))?;
+        Ok(render(&json!({"path": path, "size": bytes.len(), "type": got["type"], "url": got["url"]})))
     }
 
     /// Why the caller's stamped level may not make this call (channels.md R125).
@@ -1519,6 +1553,17 @@ fn offers_desktop(tool: &str, ctx: &CallContext) -> bool {
         && awm_trust::stamped_level(ctx.caller.trust.as_deref(), ctx.caller.lane != Lane::Edge) != awm_trust::Level::Untrusted
 }
 
+/// `name` in `dir`, as a bare file name, numbered when the name is taken.
+fn free_path(dir: &Path, name: &str) -> PathBuf {
+    let bare: String = name.rsplit(['/', '\\']).next().unwrap_or("").trim_start_matches('.').chars().filter(|c| !c.is_control()).collect();
+    let bare = if bare.is_empty() { "download".to_string() } else { bare };
+    let (stem, ext) = match bare.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
+        _ => (bare.clone(), String::new()),
+    };
+    (0..).map(|n| dir.join(if n == 0 { bare.clone() } else { format!("{stem} ({n}){ext}") })).find(|p| !p.exists()).expect("an unbounded range")
+}
+
 fn describe_desktop(answer: &mut Value, filter: Option<&Value>) {
     let Some(verbs) = answer.get_mut("verbs").and_then(Value::as_array_mut) else { return };
     let desktop = |required: bool| json!({"name": "desktop", "required": required,
@@ -1532,6 +1577,13 @@ fn describe_desktop(answer: &mut Value, filter: Option<&Value>) {
     }
     if filter.and_then(Value::as_array).is_none_or(|w| w.iter().any(|x| x == "desktop_tabs")) {
         verbs.push(json!({"verb": "desktop_tabs", "description": "Every tab of Tony's own Chrome on a desktop, to confirm with Tony the tab you mean before seat_open with desktop.", "params": [desktop(true)]}));
+    }
+    if filter.and_then(Value::as_array).is_none_or(|w| w.iter().any(|x| x == "download")) {
+        let p = |name: &str, required: bool, description: &str| json!({"name": name, "required": required, "description": description});
+        verbs.push(json!({"verb": "download", "description": "On a desktop seat: fetch a file in a tab, with Tony's cookies, and save it on this node. The answer names the path. With no url, the tab's own address, such as a PDF it shows.",
+            "params": [p("seat", true, "A desktop seat."), p("tab", true, "A tab of the seat."),
+                       p("url", false, "The file's URL. A page fetches only its own site's files or a site that allows it: navigate the tab to the file first when the fetch is refused."),
+                       p("name", false, "The file name to save as.")]}));
     }
 }
 

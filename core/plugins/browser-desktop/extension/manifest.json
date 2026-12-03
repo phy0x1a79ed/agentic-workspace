@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "awm desktop seats",
   "description": "Lets awm agents drive the tabs of their own tab group in this Chrome. It talks only to the awm service on this machine.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA77DD0w+gW4Zc2bZY280+nGVix66yzbCXBAUrHJLYZeVrikuONOllK8Svfz6tBMqUnXOfmSVS4IZRvtvSplyUrLeD0Dgr92XvLSCau9qMvBHCxZC100d+cs8p0rZoS24VvxbjwT8Jt88QNLUglWSw7RUv4H0N1YXyFR6XcqagSLKrNFuDIztugDjKWc8SPyP5VpyJWjHyuDu9KURc6bu6xfGSMvDxINYEXQoWaLpC2ny8OC0fvowFjUdWhQ/2FsgfETD8lYhsyGXOhMfgiUxVgejXJXpRrT304OEFTgQIJg3aG2t/wxoENzGgZwai+DhKyR2GHQEMZM2XQRYsGM3t3wIDAQAB",
   "permissions": ["debugger", "tabs", "tabGroups", "alarms"],
   "background": {"service_worker": "background.js"}
