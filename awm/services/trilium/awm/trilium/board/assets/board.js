@@ -14,7 +14,7 @@ const $ = (sel) => box.querySelector(sel);
 const origin = await swarmOrigin();
 const STATUSES = [["needs_you", "Needs you", "need"], ["working", "Working", "work"], ["idle", "Idle", "idle"]];
 const STATUS_RANK = Object.fromEntries(STATUSES.map(([k], i) => [k, i]));
-const SEAT_SECTIONS = [["needs_you", "Needs you", "need"], ["error", "Error", "bad"], ["active", "Active", "work"], ["ready", "Ready", "idle"]];
+const SEAT_SECTIONS = [["needs_you", "Needs you", "need"], ["error", "Error", "bad"], ["active", "Active", "work"], ["standby", "Standby", "idle"]];
 const sections = () => (view.kind === "seats" ? SEAT_SECTIONS : STATUSES);
 const rank = (k) => sections().findIndex(([x]) => x === k);
 const PAGE = 30;
@@ -74,7 +74,7 @@ const seatCards = () => (roster.seats || []).map((s) =>
   live.find((c) => s.session_id && c.session === s.session_id && visible(c))
   || { id: SEAT + s.seat, title: s.label, section: "idle", node: s.node, seat: s, where: s.scope || s.seat, line: s.state === "empty" ? "" : s.state });
 
-// A seat's section, and why when it is not plain Active or Ready. Ready: no agent, the next message starts one.
+// A seat's section, and why when it is not plain Active or Standby. Standby: no agent, the next message starts one.
 function seatGroup(s, c) {
   const down = (roster.nodes || []).some((n) => n.name === s.node && n.down);
   const until = Number(s.hold_until) * 1000;
@@ -84,7 +84,7 @@ function seatGroup(s, c) {
   if (until > Date.now()) return ["error", `4 starts failed; held until ${new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`];
   if (down) return ["error", `${s.node} is down`];
   if (s.paused) return ["error", `the seats on ${s.node} are paused`];
-  return [s.state === "empty" ? "ready" : "active", c && c.line];
+  return [s.state === "empty" ? "standby" : "active", c && c.line];
 }
 
 const cardsInView = () => (view.kind === "seats"

@@ -132,8 +132,8 @@ def board(page) -> None:
           page.query_selector("[data-card=seat-session]") and page.query_selector("[data-card='seat:acct/222']")
           and page.locator(".awm-ended").is_hidden())
     where = page.eval_on_selector_all(".awm-sections section", "e => e.map(s => [s.dataset.section, [...s.querySelectorAll('[data-card]')].map(c => c.dataset.card)])")
-    check("seat sections: an outsider's seat needs you, the agent's is active, the idle one is ready",
-          where == [["needs_you", ["seat:acct/333"]], ["error", []], ["active", ["seat-session"]], ["ready", ["seat:acct/222"]]], str(where))
+    check("seat sections: an outsider's seat needs you, the agent's is active, the idle one is on standby",
+          where == [["needs_you", ["seat:acct/333"]], ["error", []], ["active", ["seat-session"]], ["standby", ["seat:acct/222"]]], str(where))
     page.screenshot(path=str(SHOTS / "seats.png"))
     page.click("[data-card='seat:acct/222']")
     page.wait_for_selector(".awm-drawer [data-seat='acct/222']")
