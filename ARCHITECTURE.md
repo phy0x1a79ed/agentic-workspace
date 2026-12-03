@@ -104,6 +104,14 @@ The owning repo provides the rest of the contract. A Python plugin ships an `ins
 
 `awm install <source>…` installs or updates plugins as one change. A source is a folder or `git:<url>@<40-hex commit>`. A git source needs a passkey grant: an `operations approval_request` of kind `plugin_commits`, which the gateway checks against `AWM_APPROVER_GRANT_PUBKEY`. The plugins land in `<AWM_DIR>/installed/<name>`, pinned in `installed.toml`. When the reload refuses any of them, the whole change rolls back. `awm reload` applies a changed tree with no gateway restart and restarts only the plugins the caller names, and `install` names the plugins it replaced. `awm deploy --reload-restart <names>` hands its names to `awm reload --restart`. When the unit restarts too, the names restart after the new gateway answers.
 
+### Build closures
+
+A core plugin's pin covers its folder, the local crates it builds from, and its own entries in `core/Cargo.lock` (`scripts/pins.sh`, `plugin_version`). A release rebuilds only the plugins whose closure changed.
+
+- **CAUTION** `awm-plugin-sdk`, `awm-proto` and `awm-trust` are in every plugin's closure. One line changed in any of them rebuilds every plugin. `kb` alone links for over 10 minutes.
+- Treat a feature that needs a change in one of these three crates as an architectural fault. Put the rule in the feature's own plugin or crate.
+- Before you merge to `dev`, run `scripts/release-plugins.sh --dry-run` with `AWM_DIR` set. A stale pin outside your feature's plugins names a shared crate that your change must leave.
+
 ### The service contract
 
 The gateway starts each service as `bash run.sh` with a cleared environment. It passes an allow-list of inherited variables, `config.toml` `[env]`, the secrets the manifest declares, the proxy variables of § *Egress*, and these: `AWM_HUB_URL`, `AWM_SERVICE_NAME`, `AWM_PLUGIN`, `AWM_NODE_NAME`, `AWM_DIR`, `AWM_PORT`, `AWM_WORKSPACE` and `AWM_HUB_TOKEN_FILE`. `supervisor.rs` `spawn` is the list.
