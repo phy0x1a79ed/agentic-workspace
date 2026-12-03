@@ -12,4 +12,4 @@
 - Card: a small `link` tag shows that the ask holds a link. The card stays a button and opens the drawer.
 - Approval summaries get the same link treatment.
 
-**Landed.** A worker in awm/board-asks (`board.js`, `lib.js`).
+**Landed.** d0058fbd on feat/board-asks (`lib.js` rich(), `board.js`, `common.css`, `board.html`).

@@ -17,7 +17,7 @@ Decisions: docs/board-asks/DECISIONS.md
 - ask-history — "also need history of asks"
 
 ## Workers
-- links worker: build links-clickable in board.js/lib.js
+- links worker: landed d0058fbd (node --check ok; no pytest on mizar, not tried in Trilium, not deployed)
 - survey: approval kinds whose grant nothing checks (read-only)
 
 ## Closed
