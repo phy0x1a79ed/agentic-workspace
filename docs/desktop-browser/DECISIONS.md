@@ -96,3 +96,11 @@ Question: what happens to a desktop seat whose agent never closes it?
 - "yers" to the proposal.
 - Design: the desktop provider takes the same `sessions_live` signal alcor's `browser` uses. A seat whose session is gone detaches like `seat_close`, and its group and tabs stay. A Chrome or provider restart ends every seat, and the next call answers that the seat is gone. Nothing reattaches silently. A tab Tony closes leaves the seat, and closing the whole group ends it.
 - Landed: design only.
+
+## extension-install — 2026-12-02
+
+Question: how does the extension get into Tony's Chrome and stay current?
+
+- "sure" to the proposal.
+- Design: the desktop provider's install copies the extension into `%LOCALAPPDATA%\awm\chrome-extension` on each desktop, and a deploy refreshes it. Tony loads it unpacked once per machine, with Developer mode on. A fixed manifest `key` pins the extension id, and the provider checks that id on connect. On connect the extension compares its version with the provider's and calls `chrome.runtime.reload()` when they differ. Rejected: an unlisted Chrome Web Store listing, which needs a review per change.
+- Landed: design only.
