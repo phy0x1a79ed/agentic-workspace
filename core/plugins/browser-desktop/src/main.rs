@@ -187,7 +187,9 @@ fn service(svc: Service, book: Book, grants: Arc<SessionGrants>, settings: Arc<S
         json!([seat(), tab(), p("key", "string", true, "")]),
         |b, call, who| page::key(&tab_page(&b, &call, &who.0).await?, &arg(&call, "key")?).await);
     let svc = verb!(svc, book, grants, "download", "Fetch a file with Tony's cookies, as his Chrome does, and save it on the calling agent's node: the answer names the path there. With no url, the tab's own address, such as a PDF the tab shows.",
-        json!([seat(), tab(), p("url", "string", false, "The file's URL."), p("name", "string", false, "The file name to save as.")]),
+        json!([seat(), tab(), p("url", "string", false, "The file's URL."), p("name", "string", false, "The file name to save as."),
+               p("id", "string", false, "Set by the gateway for the next piece."), p("offset", "integer", false, "Set by the gateway for the next piece."),
+               p("total", "integer", false, "Set by the gateway for the next piece.")]),
         |b, call, who| download(&b, &call, &who.0).await)
     .timeout(std::time::Duration::from_secs(300));
     let svc = settings.verbs(svc);

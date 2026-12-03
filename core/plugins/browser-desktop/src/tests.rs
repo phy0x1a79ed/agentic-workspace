@@ -4,6 +4,8 @@
 use super::*;
 use std::sync::Mutex;
 
+use base64::Engine as _;
+
 use awm_plugin_sdk::{Caller, Env};
 use awm_trust::session_grant::testing::FakeApprover;
 use futures_util::{SinkExt, StreamExt};
@@ -51,6 +53,11 @@ impl Chrome {
                 self.tabs.iter_mut().filter(|t| t.0 == id).for_each(|t| t.1 = "about:blank".into());
                 json!(true)
             }
+            "fetch" => json!({"id": "d1", "url": a["url"], "size": FILE.len(), "type": "image/jpeg", "disposition": ""}),
+            "read" => {
+                let (at, len) = (a["offset"].as_u64().unwrap() as usize, a["length"].as_u64().unwrap() as usize);
+                json!(base64::engine::general_purpose::STANDARD.encode(&FILE[at.min(FILE.len())..(at + len).min(FILE.len())]))
+            }
             "send" => json!({"frameId": "f"}),
             _ => json!(true),
         }
@@ -58,6 +65,8 @@ impl Chrome {
 }
 
 const PAGE_URL: &str = "https://tony.example/inbox";
+/// A download a little over two pieces long.
+static FILE: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| (0..(2 * PIECE + 7)).map(|i| i as u8).collect());
 
 async fn extension(port: u16, origin: &str, chrome: Arc<Mutex<Chrome>>) -> anyhow::Result<()> {
     let mut req = format!("ws://127.0.0.1:{port}").into_client_request()?;
@@ -128,6 +137,20 @@ async fn a_seat_is_a_group_that_only_its_session_drives_and_closing_it_only_deta
     let taken = call("seat_open", json!({"tab": "1"}), who("mizar", "sess-b", "trusted")).await.unwrap();
     assert!(taken["error"].as_str().unwrap().contains("another agent's seat"), "{taken}");
     call("navigate", json!({"seat": id, "tab": opened["tab"], "url": "https://example.org"}), me()).await.unwrap();
+
+    // A download is the gateway's pieced files reply: each piece names the arguments of the next.
+    let mut args = json!({"seat": id, "tab": "1", "url": "https://cdn.example/Notre%20Dame.jpg"});
+    let first = call("download", args.clone(), me()).await.unwrap();
+    assert_eq!(first["files"][0]["filename"], "Notre Dame.jpg");
+    assert_eq!(first["files"][0]["total"], FILE.len());
+    let (mut got, mut piece) = (vec![], first["files"][0].clone());
+    loop {
+        got.extend(base64::engine::general_purpose::STANDARD.decode(piece["b64"].as_str().unwrap()).unwrap());
+        let Some(more) = piece["more"].as_object() else { break };
+        args.as_object_mut().unwrap().extend(more.clone());
+        piece = call("download", args.clone(), me()).await.unwrap()["files"][0].clone();
+    }
+    assert!(got == *FILE, "the pieces make the file");
 
     chrome.lock().unwrap().ops.clear();
     call("seat_close", json!({"seat": id}), me()).await.unwrap();
