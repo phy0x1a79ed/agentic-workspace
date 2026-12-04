@@ -7,6 +7,7 @@ const ctx = window.glob && window.glob.appContext;
 const SHELL_CSS = `
 body.awm-shell #launcher-pane { display: none !important; }
 body.awm-shell.awm-launch-open #launcher-pane { display: flex !important; }
+body.awm-shell .left-pane-toggle-button { display: none !important; }
 .awm-launch { flex: none; align-self: center; margin: 0 4px; width: 30px; height: 28px; border-radius: 6px; border: 0;
   background: transparent; color: var(--launcher-pane-text-color, inherit); cursor: pointer; display: grid; place-items: center; }
 .awm-launch:hover, body.awm-launch-open .awm-launch { background: var(--hover-item-background-color, rgba(127,127,127,.2)); }
@@ -64,6 +65,8 @@ function shell() {
   launch.addEventListener("click", () => body.classList.toggle("awm-launch-open"));
 
   const pane = document.getElementById("left-pane");
+  // The shell hides Trilium's left-pane button, so a pane that button turned off has to come back here.
+  if (getComputedStyle(pane).display === "none") ctx.triggerCommand("showLeftPane");
   const edge = Object.assign(document.createElement("div"), { className: "awm-edge" });
   const pin = Object.assign(document.createElement("button"), { className: "awm-pin tree-floating-button bx bx-pin", type: "button", title: "Keep the tree open" });
   const pinned = () => body.classList.contains("awm-tree-pinned");
@@ -71,25 +74,24 @@ function shell() {
   pin.addEventListener("click", () => {
     const on = !pinned();
     body.classList.toggle("awm-tree-pinned", on);
-    body.classList.remove("awm-tree-open");
     pin.setAttribute("aria-pressed", String(on));
     remember("awm-tree-pinned", on);
   });
-  const open = () => body.classList.add("awm-tree-open");
-  // A context menu or dropdown from the tree lives outside it. Leaving for one keeps the tree open.
-  const menuOpen = () => document.querySelector("#context-menu-container[style*='block'], .dropdown-menu.show");
-  edge.addEventListener("pointerenter", open);
-  // Leaving the pane or the edge strip for anywhere but the other one closes the tree.
-  const leave = (ev) => {
-    const to = ev.relatedTarget;
-    if (pinned() || menuOpen() || (to && (pane.contains(to) || edge.contains(to)))) return;
-    body.classList.remove("awm-tree-open");
+  const show = (on) => {
+    body.classList.toggle("awm-tree-open", on);
+    // Focus left in the hidden tree would let Delete and the arrow keys act on its notes.
+    if (!on && pane.contains(document.activeElement)) document.activeElement.blur();
   };
-  pane.addEventListener("pointerleave", leave);
-  edge.addEventListener("pointerleave", leave);
-  document.addEventListener("pointerdown", (ev) => {
-    if (!pinned() && !pane.contains(ev.target) && !edge.contains(ev.target) && !menuOpen()) body.classList.remove("awm-tree-open");
+  // What the mouse or a dragged note is over decides whether the tree shows. The tree's menus live
+  // outside it, so an open one keeps the tree, and so does typing in its search box.
+  const held = (ev) => document.querySelector("#context-menu-container[style*='block'], .dropdown-menu.show")
+    || (ev.type !== "pointerdown" && document.activeElement.matches("#left-pane .search-string"));
+  for (const type of ["pointerover", "pointermove", "pointerdown", "dragenter"]) document.addEventListener(type, (ev) => {
+    if (ev.buttons && (type === "pointerover" || type === "pointermove")) return; // selecting text up to the left edge
+    const over = pane.contains(ev.target) || edge.contains(ev.target);
+    if (!pinned() && over !== body.classList.contains("awm-tree-open") && (over || !held(ev))) show(over);
   }, true);
+  for (const event of ["quickSearch", "scrollToActiveNote"]) ctx.registerHandler(event, () => show(true));
   (pane.querySelector(".tree-actions") || pane).append(pin);
   document.querySelector(".tab-row-container").prepend(launch);
   body.append(edge);
