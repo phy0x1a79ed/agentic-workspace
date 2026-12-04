@@ -74,7 +74,6 @@ function shell() {
   pin.addEventListener("click", () => {
     const on = !pinned();
     body.classList.toggle("awm-tree-pinned", on);
-    body.classList.remove("awm-tree-open");
     pin.setAttribute("aria-pressed", String(on));
     remember("awm-tree-pinned", on);
   });
