@@ -79,10 +79,18 @@ function shell() {
   // A context menu or dropdown from the tree lives outside it. Leaving for one keeps the tree open.
   const menuOpen = () => document.querySelector("#context-menu-container[style*='block'], .dropdown-menu.show");
   edge.addEventListener("pointerenter", open);
+  // A drag cancels the pointer, which fires pointerleave with the mouse still on the tree. Until the
+  // drag ends, the element under it decides whether the tree shows.
+  let dragging = false;
+  document.addEventListener("dragstart", () => { dragging = true; }, true);
+  for (const end of ["drop", "dragend"]) document.addEventListener(end, () => { dragging = false; }, true);
+  document.addEventListener("dragenter", (ev) => {
+    if (!pinned()) body.classList.toggle("awm-tree-open", pane.contains(ev.target) || edge.contains(ev.target));
+  }, true);
   // Leaving the pane or the edge strip for anywhere but the other one closes the tree.
   const leave = (ev) => {
     const to = ev.relatedTarget;
-    if (pinned() || menuOpen() || (to && (pane.contains(to) || edge.contains(to)))) return;
+    if (dragging || pinned() || menuOpen() || (to && (pane.contains(to) || edge.contains(to)))) return;
     body.classList.remove("awm-tree-open");
   };
   pane.addEventListener("pointerleave", leave);
