@@ -235,6 +235,127 @@ def fleet(page) -> None:
     check("a node's session count opens the Control panel by that node", heads(page) == ["altair"], str(heads(page)))
 
 
+def tree(page) -> None:
+    """The unpinned tree stays open while it is in use. Real mouse, drag and touch input only: a script's events skip the pointer cancel."""
+    page.goto(f"{VAULT}/#root/iF0A3SWEGqUx/{SEED['book']}/{SEED['source']}")
+    page.reload()
+    settle(page)
+    mouse, key = page.mouse, page.keyboard
+
+    def shown() -> bool:
+        page.wait_for_timeout(350)
+        return page.evaluate("document.getElementById('left-pane').getBoundingClientRect().x >= 0")
+
+    def out() -> None:
+        mouse.move(900, 500)
+        mouse.move(910, 510)
+
+    def enter() -> None:
+        mouse.move(3, 500)
+        page.wait_for_timeout(350)
+
+    def row(title: str) -> tuple[float, float]:
+        box = page.locator("#left-pane .fancytree-title", has_text=title).first.bounding_box()
+        return box["x"] + 20, box["y"] + box["height"] / 2
+
+    page.wait_for_selector("body.awm-shell", state="attached")
+    out()
+    key.press("Control+.")
+    check("Ctrl+. shows the tree", shown())
+    out()
+    check("the tree hides at the next mouse move outside it", not shown())
+
+    key.press("Control+s")
+    check("Ctrl+S shows the tree with the cursor in its search box",
+          shown() and page.evaluate("document.activeElement.matches('#left-pane .search-string')"))
+    key.type("note")
+    out()
+    check("typing in the search box keeps the tree open", shown())
+    key.press("Enter")
+    page.wait_for_selector(".quick-search .dropdown-menu.show .dropdown-item")
+    check("the search results are on screen", page.eval_on_selector(".quick-search .dropdown-menu.show", "e => e.getBoundingClientRect().x >= 0"))
+    mouse.click(900, 200)  # a click in the padding below a note closes none of Trilium's menus
+    out()
+    check("the tree hides after a search is dismissed", not shown())
+
+    enter()
+    mouse.click(*row(SEED["title"]), button="right")
+    page.wait_for_selector("#context-menu-container", state="visible")
+    out()
+    check("a context menu keeps the tree open", shown())
+    mouse.click(900, 200)
+    out()
+    check("the tree hides after its menu is dismissed", not shown())
+
+    enter()
+    mouse.click(*row(SEED["title"]))
+    out()
+    check("the hidden tree gives up the keyboard", not shown() and not page.evaluate("document.activeElement.closest('#left-pane') !== null"))
+
+    page.evaluate("""document.body.append(Object.assign(document.createElement('iframe'), { id: 'awm-frame', srcdoc: 'a PDF',
+        style: 'position:fixed; left:280px; top:40px; width:900px; height:800px; z-index:900' }))""")
+    page.wait_for_timeout(300)
+    enter()
+    mouse.move(600, 500)
+    check("the tree hides when the mouse enters a frame, such as a PDF", not shown())
+    page.evaluate("document.getElementById('awm-frame').remove()")
+
+    mouse.move(700, 200)
+    mouse.down()
+    mouse.move(3, 200, steps=8)
+    check("selecting text up to the left edge leaves the tree hidden", not shown())
+    mouse.up()
+    out()
+
+    # Two fresh notes, so the drop moves nothing that another check reads.
+    one, two = (f"drag {page.evaluate('Date.now()')} {n}" for n in "ab")
+    ids = page.evaluate("""async ([parent, titles]) => {
+        const made = [];
+        for (const title of titles) made.push((await fetch(`api/notes/${parent}/children?target=into`, { method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-csrf-token': glob.csrfToken },
+            body: JSON.stringify({ title, content: '', type: 'text' }) }).then((r) => r.json())).note.noteId);
+        return made; }""", [SEED["book"], [one, two]])
+    page.locator("#left-pane .fancytree-title", has_text=two).wait_for(state="attached")
+    enter()
+    page.locator("#left-pane .fancytree-title", has_text=two).scroll_into_view_if_needed()
+    x, y = row(two)
+    mouse.move(x, y)
+    mouse.down()
+    mouse.move(x + 8, y + 2, steps=4)
+    check("a drag keeps the tree open", shown())
+    mouse.move(900, 500, steps=8)
+    check("a drag out of the tree hides it", not shown())
+    mouse.move(3, 500, steps=8)
+    check("a drag to the left edge brings it back", shown())
+    mouse.move(*row(one), steps=8)
+    page.wait_for_timeout(300)
+    mouse.up()
+    page.wait_for_timeout(1000)
+    parents = page.evaluate("id => glob.froca.getNoteFromCache(id).getParentNoteIds()", ids[1])
+    check("a dragged note lands on its target", parents == [ids[0]], str(parents))
+    out()
+
+    touch = page.context.new_cdp_session(page)
+    for name, x, want in (("on the left edge opens the tree", 4, True), ("elsewhere closes it", 900, False)):
+        touch.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": 500}]})
+        touch.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        check(f"a tap {name}", shown() == want)
+
+    page.evaluate("glob.appContext.triggerCommand('hideLeftPane')")
+    page.wait_for_timeout(800)
+    page.reload()
+    settle(page)
+    page.wait_for_selector("body.awm-shell", state="attached")
+    page.wait_for_timeout(800)
+    enter()
+    check("a left pane that was turned off comes back", page.locator("#left-pane .fancytree-node").first.is_visible() and shown())
+    page.click(".awm-launch")
+    check("the launcher offers no left-pane button", not page.locator(".left-pane-toggle-button").first.is_visible())
+    out()
+    page.wait_for_timeout(400)
+    page.click(".awm-launch")
+
+
 def shell(page) -> None:
     check("the launcher folds behind one button", page.eval_on_selector("#launcher-pane", "e => getComputedStyle(e).display") == "none")
     page.click(".awm-launch")
@@ -303,7 +424,7 @@ def main() -> int:
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-        for part in (board, fleet, shell, bot):
+        for part in (board, fleet, shell, tree, bot):
             try:
                 part(page)
             except Exception as e:  # one broken part still lets the others report
