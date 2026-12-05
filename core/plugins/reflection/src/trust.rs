@@ -29,7 +29,7 @@ pub trait TrustLib: Send + Sync {
     fn first_message_hint(&self) -> String;
 }
 
-/// The fleet's trust policy, from awm-trust. reflection never passes a raise grant.
+/// The fleet's trust policy, from awm-trust.
 pub struct Policy;
 
 fn level(s: &str) -> Result<Level, String> {
@@ -44,7 +44,7 @@ impl TrustLib for Policy {
 
     fn level_for_start(&self, starter: &str, requested: Option<&str>) -> Result<String, String> {
         let requested = requested.map(level).transpose()?;
-        awm_trust::level_for_start(level(starter)?, requested, None).map(|l| l.as_str().to_string()).map_err(|e| e.to_string())
+        awm_trust::level_for_start(level(starter)?, requested).map(|l| l.as_str().to_string()).map_err(|e| e.to_string())
     }
 
     fn first_message_hint(&self) -> String {
@@ -160,7 +160,7 @@ mod tests {
         assert!(p.may_steer("cooperative", "stop", Some("trusted")).is_err());
         assert!(p.may_steer("trusted", "stop", Some("trusted")).is_ok());
         assert_eq!(p.level_for_start("trusted", Some("cooperative")).unwrap(), "cooperative");
-        assert!(p.level_for_start("cooperative", Some("trusted")).unwrap_err().contains("grant"));
+        assert!(p.level_for_start("cooperative", Some("trusted")).unwrap_err().contains("cannot start a trusted session"));
         assert_eq!(p.first_message_hint(), FIRST_LOCAL_MESSAGE_HINT);
     }
 

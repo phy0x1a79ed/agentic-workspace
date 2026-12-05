@@ -1,5 +1,4 @@
 {
- "public_key_b64u": "AiMAX1kwLmGfa7JY6pdJj_cRFSn2kZeSvMCscSF8c_M",
  "levels": [
   "untrusted",
   "cooperative",
@@ -47,208 +46,27 @@
   {
    "starter": "trusted",
    "requested": null,
-   "session_id": null,
-   "grant": null,
-   "node": null,
-   "now": 1800000060,
    "level": "trusted"
   },
   {
    "starter": "trusted",
    "requested": "untrusted",
-   "session_id": null,
-   "grant": null,
-   "node": null,
-   "now": 1800000060,
    "level": "untrusted"
   },
   {
    "starter": "cooperative",
    "requested": "cooperative",
-   "session_id": null,
-   "grant": null,
-   "node": null,
-   "now": 1800000060,
    "level": "cooperative"
   },
   {
    "starter": "untrusted",
    "requested": "cooperative",
-   "session_id": null,
-   "grant": null,
-   "node": null,
-   "now": 1800000060,
-   "error": "a raise from untrusted to cooperative takes a grant Tony approves"
+   "error": "a untrusted session cannot start a cooperative session"
   },
   {
    "starter": "cooperative",
    "requested": "trusted",
-   "session_id": "cc-0001",
-   "grant": null,
-   "node": null,
-   "now": 1800000060,
-   "error": "a raise from cooperative to trusted takes a grant Tony approves"
-  },
-  {
-   "starter": "cooperative",
-   "requested": "trusted",
-   "session_id": "cc-0001",
-   "grant": {
-    "grant": {
-     "grant_id": "gTESTRAISE",
-     "request_id": "qTESTRAISE",
-     "kind": "trust_raise",
-     "node": "home",
-     "subject": "cc-0001",
-     "payload_sha256": "868da99354961c601e82fb0ef5770e04e2784a962c65d863ccc1a3be2aaefaca",
-     "not_before": 1800000000,
-     "not_after": 1800000900,
-     "approved_by_device": "dTESTDEV1"
-    },
-    "sig": "XWddk8H0cOPIdtX0HASeFI0dkkIM89-_TCxZd1xjGqXMHhIe-gyHbEmdpvB48aVV_OITUPHCncCs5a7xsIdkBA",
-    "key_id": "86c5ff3b0804a502"
-   },
-   "node": "home",
-   "now": 1800000060,
-   "level": "trusted"
-  },
-  {
-   "starter": "cooperative",
-   "requested": "trusted",
-   "session_id": "cc-0001",
-   "grant": {
-    "grant": {
-     "grant_id": "gTESTRAISE",
-     "request_id": "qTESTRAISE",
-     "kind": "trust_raise",
-     "node": "home",
-     "subject": "cc-0001",
-     "payload_sha256": "868da99354961c601e82fb0ef5770e04e2784a962c65d863ccc1a3be2aaefaca",
-     "not_before": 1800000000,
-     "not_after": 1800000900,
-     "approved_by_device": "dTESTDEV1"
-    },
-    "sig": "XWddk8H0cOPIdtX0HASeFI0dkkIM89-_TCxZd1xjGqXMHhIe-gyHbEmdpvB48aVV_OITUPHCncCs5a7xsIdkBA",
-    "key_id": "86c5ff3b0804a502"
-   },
-   "node": null,
-   "now": 1800000060,
-   "level": "trusted"
-  },
-  {
-   "starter": "cooperative",
-   "requested": "trusted",
-   "session_id": "cc-0001",
-   "grant": {
-    "grant": {
-     "grant_id": "gTESTRAISE",
-     "request_id": "qTESTRAISE",
-     "kind": "trust_raise",
-     "node": "home",
-     "subject": "cc-0001",
-     "payload_sha256": "868da99354961c601e82fb0ef5770e04e2784a962c65d863ccc1a3be2aaefaca",
-     "not_before": 1800000000,
-     "not_after": 1800000900,
-     "approved_by_device": "dTESTDEV1"
-    },
-    "sig": "XWddk8H0cOPIdtX0HASeFI0dkkIM89-_TCxZd1xjGqXMHhIe-gyHbEmdpvB48aVV_OITUPHCncCs5a7xsIdkBA",
-    "key_id": "86c5ff3b0804a502"
-   },
-   "node": "work",
-   "now": 1800000060,
-   "error": "raise to trusted refused: the grant does not cover node 'work'"
-  },
-  {
-   "starter": "cooperative",
-   "requested": "trusted",
-   "session_id": "cc-0002",
-   "grant": {
-    "grant": {
-     "grant_id": "gTESTRAISE",
-     "request_id": "qTESTRAISE",
-     "kind": "trust_raise",
-     "node": "home",
-     "subject": "cc-0001",
-     "payload_sha256": "868da99354961c601e82fb0ef5770e04e2784a962c65d863ccc1a3be2aaefaca",
-     "not_before": 1800000000,
-     "not_after": 1800000900,
-     "approved_by_device": "dTESTDEV1"
-    },
-    "sig": "XWddk8H0cOPIdtX0HASeFI0dkkIM89-_TCxZd1xjGqXMHhIe-gyHbEmdpvB48aVV_OITUPHCncCs5a7xsIdkBA",
-    "key_id": "86c5ff3b0804a502"
-   },
-   "node": "home",
-   "now": 1800000060,
-   "error": "raise to trusted refused: the grant is for 'cc-0001', not 'cc-0002'"
-  },
-  {
-   "starter": "untrusted",
-   "requested": "trusted",
-   "session_id": "cc-0001",
-   "grant": {
-    "grant": {
-     "grant_id": "gTESTRAISE",
-     "request_id": "qTESTRAISE",
-     "kind": "trust_raise",
-     "node": "home",
-     "subject": "cc-0001",
-     "payload_sha256": "868da99354961c601e82fb0ef5770e04e2784a962c65d863ccc1a3be2aaefaca",
-     "not_before": 1800000000,
-     "not_after": 1800000900,
-     "approved_by_device": "dTESTDEV1"
-    },
-    "sig": "XWddk8H0cOPIdtX0HASeFI0dkkIM89-_TCxZd1xjGqXMHhIe-gyHbEmdpvB48aVV_OITUPHCncCs5a7xsIdkBA",
-    "key_id": "86c5ff3b0804a502"
-   },
-   "node": "home",
-   "now": 1800000060,
-   "error": "raise to trusted refused: the grant does not cover this request"
-  },
-  {
-   "starter": "cooperative",
-   "requested": "trusted",
-   "session_id": "cc-0001",
-   "grant": {
-    "grant": {
-     "grant_id": "gTESTRAISE",
-     "request_id": "qTESTRAISE",
-     "kind": "trust_raise",
-     "node": "home",
-     "subject": "cc-0001",
-     "payload_sha256": "868da99354961c601e82fb0ef5770e04e2784a962c65d863ccc1a3be2aaefaca",
-     "not_before": 1800000000,
-     "not_after": 1800000900,
-     "approved_by_device": "dTESTDEV1"
-    },
-    "sig": "XWddk8H0cOPIdtX0HASeFI0dkkIM89-_TCxZd1xjGqXMHhIe-gyHbEmdpvB48aVV_OITUPHCncCs5a7xsIdkBA",
-    "key_id": "86c5ff3b0804a502"
-   },
-   "node": "home",
-   "now": 1800000900,
-   "error": "raise to trusted refused: expired"
-  },
-  {
-   "starter": "cooperative",
-   "requested": "trusted",
-   "session_id": "cc-0001",
-   "grant": {
-    "grant": {
-     "grant_id": "gTESTRAISE",
-     "request_id": "qTESTRAISE",
-     "kind": "trust_raise",
-     "node": "home",
-     "subject": "cc-0001",
-     "payload_sha256": "868da99354961c601e82fb0ef5770e04e2784a962c65d863ccc1a3be2aaefaca",
-     "not_before": 1800000000,
-     "not_after": 1800000900,
-     "approved_by_device": "dTESTDEV1"
-    },
-    "sig": "XWddk8H0cOPIdtX0HASeFI0dkkIM89-_TCxZd1xjGqXMHhIe-gyHbEmdpvB48aVV_OITUPHCncCs5a7xsIdkBA",
-    "key_id": "86c5ff3b0804a502"
-   },
-   "node": "home",
-   "now": 1799999999,
-   "error": "raise to trusted refused: not valid yet"
+   "error": "a cooperative session cannot start a trusted session"
   }
  ],
  "steers": [

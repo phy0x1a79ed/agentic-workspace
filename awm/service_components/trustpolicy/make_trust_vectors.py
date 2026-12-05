@@ -1,25 +1,17 @@
 """Write core/crates/awm-trust/tests/trust_vectors.json: trustpolicy's answers that awm-trust must match.
 
-Run it with grantlib, config, trustpolicy and cch on the path (scripts/run-tests.sh sets the
-same path). The grant key is grantlib's vector key, so the file is stable.
+Run it with config, trustpolicy and cch on the path (scripts/run-tests.sh sets the
+same path).
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
-
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-from verify_grant import b64u, canon, key_id
 
 import awm.trustpolicy as tp
 from awm.cch.lifecycle import Refused, check_effort
 
-KEY = Ed25519PrivateKey.from_private_bytes(hashlib.sha256(b"awm-grantlib test vector key").digest())
-PUB = KEY.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-T0 = 1_800_000_000
 OUT = Path(__file__).resolve().parents[3] / "core/crates/awm-trust/tests/trust_vectors.json"
 EDGES = {
     "nodes": {"home": {"role": "homebase"}, "laptop": {"role": "laptop"}, "work": {"role": "work"}},
@@ -31,20 +23,10 @@ def reachable(node: str) -> list[str]:
     return sorted(EDGES["edges"].get(node, {}))
 
 
-def raise_envelope(session_id: str, current: str, to: str, **over) -> dict:
-    payload = {"session_id": session_id, "from": current, "to": to}
-    body = {"grant_id": "gTESTRAISE", "request_id": "qTESTRAISE", "kind": "trust_raise",
-            "node": "home", "subject": session_id, "payload_sha256": hashlib.sha256(canon(payload)).hexdigest(),
-            "not_before": T0, "not_after": T0 + 900, "approved_by_device": "dTESTDEV1", **over}
-    return {"grant": body, "sig": b64u(KEY.sign(canon(body))), "key_id": key_id(KEY.public_key())}
-
-
-def start(starter, requested=None, session_id=None, grant=None, node=None, now=T0 + 60) -> dict:
-    case = {"starter": starter, "requested": requested, "session_id": session_id, "grant": grant,
-            "node": node, "now": now}
+def start(starter, requested=None) -> dict:
+    case = {"starter": starter, "requested": requested}
     try:
-        case["level"] = tp.level_for_start(starter, requested, session_id=session_id, grant=grant,
-                                           grant_key=PUB if grant else None, node=node, now=now)
+        case["level"] = tp.level_for_start(starter, requested)
     except tp.TrustError as exc:
         case["error"] = str(exc)
     return case
@@ -75,9 +57,7 @@ def effort(e: str) -> dict:
 
 
 def main() -> None:
-    good = raise_envelope("cc-0001", "cooperative", "trusted")
     cases = {
-        "public_key_b64u": b64u(PUB),
         "levels": list(tp.LEVELS),
         "steer_verbs": sorted(tp.STEER_VERBS),
         "first_local_message_hint": tp.FIRST_LOCAL_MESSAGE_HINT,
@@ -87,14 +67,7 @@ def main() -> None:
             start("trusted", "untrusted"),
             start("cooperative", "cooperative"),
             start("untrusted", "cooperative"),
-            start("cooperative", "trusted", session_id="cc-0001"),
-            start("cooperative", "trusted", session_id="cc-0001", grant=good, node="home"),
-            start("cooperative", "trusted", session_id="cc-0001", grant=good),
-            start("cooperative", "trusted", session_id="cc-0001", grant=good, node="work"),
-            start("cooperative", "trusted", session_id="cc-0002", grant=good, node="home"),
-            start("untrusted", "trusted", session_id="cc-0001", grant=good, node="home"),
-            start("cooperative", "trusted", session_id="cc-0001", grant=good, node="home", now=T0 + 900),
-            start("cooperative", "trusted", session_id="cc-0001", grant=good, node="home", now=T0 - 1),
+            start("cooperative", "trusted"),
         ],
         "steers": [steer(a, v, t) for a in tp.LEVELS
                    for v in ("message", "stop", "mcp", "start_other", "journal_post")
