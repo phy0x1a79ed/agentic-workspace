@@ -27,7 +27,7 @@
   - **credential:** approving mints a credential and returns it to the requester. A field names what to mint. Today's kinds: `admin_ssh` (ssh cert), `device_enrol` (enrol token).
 - Delete `invite` and `trust_raise`: the kinds, the Python helpers `knowledge_invite` and `trust_raise`, and the unwired raise path in awm-trust (`level_for_start`'s `raise`).
 
-**Landed.** Not yet. The build waits on ask-history, which may store asks in the same log.
+**Landed.** 410d4abf (trust_raise path removed), 64d526ae (types, deletions). Gates put `gate` in the payload; credentials put `mint`. An ask becomes the card's own ask (status `ask`), not an approval row. The requester ends it with `approval_cancel`, and a newer ask supersedes it. Not deployed.
 
 ## ask-history — 2026-12-05
 
@@ -41,4 +41,4 @@
 - The drawer shows the current ask on top, then an **Earlier asks** list, newest first. Links get the Open and Copy buttons.
 - There is no feed across sessions.
 
-**Landed.** Not yet. Built with approval-fulfils.
+**Landed.** 64d526ae. Asks that expire after 24 h, or end because the session went back to working, are recorded as `done`. Not deployed.
