@@ -60,7 +60,7 @@ impl App {
 }
 
 const VERBS: &[(&str, &str, &str)] = &[
-    ("post", "Put an HTML file on the public web at a random link, which anyone who has it can open. Answers with the link. Give `id` to replace a page at the same link.", r#"[{"name": "file", "type": "string", "required": true, "description": "The HTML file's absolute path on your node. One self-contained file, at most 24 MB."}, {"name": "title", "type": "string", "description": "What `list` calls the page. Visitors do not see it. Default the file's name."}, {"name": "password", "type": "string", "description": "Visitors must type this to read the page. Make it long: anyone with the link can guess at it offline. Nothing keeps a copy."}, {"name": "id", "type": "string", "description": "The page to replace."}]"#),
+    ("post", "Put an HTML file on the public web at a random link, which anyone who has it can open. Answers with the link. Give `id` to replace a page at the same link.", r#"[{"name": "file", "type": "string", "required": true, "description": "The HTML file's absolute path on your node. One self-contained file, at most 24 MB."}, {"name": "title", "type": "string", "description": "What `list` calls the page. Visitors do not see it. Default the file's name."}, {"name": "password", "type": "string", "description": "Visitors must type this to read the page. Make it long: anyone with the link can guess at it offline. Nothing keeps a copy."}, {"name": "id", "type": "string", "description": "The page to replace."}, {"name": "files", "type": "array", "description": "Your gateway fills this from `file`. Leave it out."}]"#),
     ("list", "Every posted page with its link.", r#"[]"#),
     ("remove", "Take a page down. Its link stops working.", r#"[{"name": "id", "type": "string", "required": true, "description": "The page's id."}]"#),
 ];
@@ -83,4 +83,15 @@ async fn main() -> anyhow::Result<()> {
         });
     }
     svc.run().await
+}
+
+#[cfg(test)]
+mod tests {
+    /// The gateway rewrites `file` into `files` before its argument check, so `post` must declare both.
+    #[test]
+    fn post_takes_the_files_the_gateway_inlines() {
+        let params: serde_json::Value = serde_json::from_str(super::VERBS[0].2).unwrap();
+        let names: Vec<&str> = params.as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"file") && names.contains(&"files"));
+    }
 }
