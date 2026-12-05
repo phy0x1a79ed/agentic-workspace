@@ -1174,6 +1174,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "awm-plugin-pages"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "awm-plugin-sdk",
+ "base64 0.22.1",
+ "chrono",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "awm-plugin-productivity"
 version = "0.1.0"
 dependencies = [
