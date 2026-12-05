@@ -28,3 +28,17 @@
 - Delete `invite` and `trust_raise`: the kinds, the Python helpers `knowledge_invite` and `trust_raise`, and the unwired raise path in awm-trust (`level_for_start`'s `raise`).
 
 **Landed.** Not yet. The build waits on ask-history, which may store asks in the same log.
+
+## ask-history — 2026-12-05
+
+**Question.** Where does the history of an agent's asks live, and who sees it?
+
+**User.** "per session, of asks"
+
+**Design.**
+- Each session's card record keeps a list of its asks. Each entry holds when the ask was made, its text, and when and how it ended: done, superseded by a newer ask, or session ended.
+- An ask is a reason the card shows while it is in "needs you", or an approval request of type `ask`.
+- The drawer shows the current ask on top, then an **Earlier asks** list, newest first. Links get the Open and Copy buttons.
+- There is no feed across sessions.
+
+**Landed.** Not yet. Built with approval-fulfils.
