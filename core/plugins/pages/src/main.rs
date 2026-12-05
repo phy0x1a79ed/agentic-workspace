@@ -1,5 +1,5 @@
-//! The pages service: unlisted public pages. A page's random id is the key to it, and nginx serves
-//! the files, so a page stays up while this service is down.
+//! The pages service: unlisted public pages. Each page is encrypted under its password or under a
+//! key its link carries, and nginx serves the files, so a page stays up while this service is down.
 
 mod seal;
 mod store;
@@ -27,7 +27,8 @@ fn refuse(e: impl std::fmt::Display) -> VerbError {
 
 impl App {
     fn view(&self, id: &str, p: &Page) -> Value {
-        json!({"id": id, "link": format!("{}/{id}", self.url), "title": p.title, "password": p.locked, "posted_at": p.posted_at})
+        let key = p.key.as_ref().map(|k| format!("#{k}")).unwrap_or_default();
+        json!({"id": id, "link": format!("{}/{id}{key}", self.url), "title": p.title, "password": p.locked, "posted_at": p.posted_at})
     }
 
     fn handle(&self, call: Call) -> Result<Value, VerbError> {
@@ -60,7 +61,7 @@ impl App {
 }
 
 const VERBS: &[(&str, &str, &str)] = &[
-    ("post", "Put an HTML file on the public web at a random link, which anyone who has it can open. Answers with the link. Give `id` to replace a page at the same link.", r#"[{"name": "file", "type": "string", "description": "Required: the HTML file's absolute path on your node. One self-contained file, at most 24 MB."}, {"name": "title", "type": "string", "description": "What `list` calls the page. Visitors do not see it. Default the file's name."}, {"name": "password", "type": "string", "description": "Visitors must type this to read the page. Make it long: anyone with the link can guess at it offline. Nothing keeps a copy."}, {"name": "id", "type": "string", "description": "The page to replace."}, {"name": "files", "type": "array", "description": "Your gateway fills this from `file`. Leave it out."}]"#),
+    ("post", "Put an HTML file on the public web at a random link, which anyone who has it can open. Answers with the link, whose part after # is the key that opens a page with no password. Give `id` to replace a page at the same link.", r#"[{"name": "file", "type": "string", "description": "Required: the HTML file's absolute path on your node. One self-contained file, at most 24 MB."}, {"name": "title", "type": "string", "description": "What `list` calls the page. Visitors do not see it. Default the file's name."}, {"name": "password", "type": "string", "description": "Visitors must type this to read the page. Make it long: anyone with the link can guess at it offline. Nothing keeps a copy."}, {"name": "id", "type": "string", "description": "The page to replace."}, {"name": "files", "type": "array", "description": "Your gateway fills this from `file`. Leave it out."}]"#),
     ("list", "Every posted page with its link.", r#"[]"#),
     ("remove", "Take a page down. Its link stops working.", r#"[{"name": "id", "type": "string", "required": true, "description": "The page's id."}]"#),
 ];
@@ -73,7 +74,9 @@ async fn main() -> anyhow::Result<()> {
     let index = awm_plugin_sdk::config::service_dir(TOOL).join("index.json");
     std::fs::create_dir_all(index.parent().expect("a file in the service's folder"))?;
     let url = format!("{}/pages", std::env::var("AWM_EDGE_URL")?.trim_end_matches('/'));
-    let app = Arc::new(App { store: Mutex::new(Store::open(root, index)?), url });
+    let store = Store::open(root, index)?;
+    store.write_decoy()?;
+    let app = Arc::new(App { store: Mutex::new(store), url });
     svc = svc.api("description", json!("Unlisted public web pages, for work Tony hands to people outside. `post` puts an HTML file online and answers with its link."));
     for (name, description, params) in VERBS {
         let app = app.clone();
