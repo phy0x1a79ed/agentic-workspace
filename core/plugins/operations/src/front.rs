@@ -275,7 +275,7 @@ impl Front {
             _ => self.identify(st).await.session_id,
         };
         let out = self.relay.write("approval_request", json!({
-            "kind": a.get("kind"), "node": a.get("node"), "reason": a.get("reason").cloned().unwrap_or(json!("")),
+            "type": a.get("type"), "node": a.get("node"), "reason": a.get("reason").cloned().unwrap_or(json!("")),
             "minutes": a.get("minutes").cloned().unwrap_or(json!(15)), "payload": a.get("payload"), "session_id": session,
         })).await.map_err(err)?;
         let modal = out.get("request_id").and_then(Value::as_str).map(|r| format!("{}/modal/approve/{r}", self.approver_origin.trim_end_matches('/')));

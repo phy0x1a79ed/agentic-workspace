@@ -159,7 +159,7 @@ async function pageApprove() {
   let req;
   try { req = await api(`/api/request/${encodeURIComponent(id)}`); } catch (e) { say(e.message, true); return; }
   const dl = el("dl");
-  row(dl, "Kind", req.kind);
+  row(dl, "Type", req.type);
   row(dl, "Node", req.node || "alcor");
   row(dl, "Reason", req.reason);
   row(dl, "Window", req.minutes ? `${req.minutes} minutes` : "");

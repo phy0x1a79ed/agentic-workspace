@@ -83,16 +83,43 @@ fn an_ask_waits_in_needs_you_until_the_session_works_again() {
 fn an_approval_holds_the_card_in_needs_you_until_none_waits() {
     let (_d, st) = fresh();
     st.reconcile(&roster("mizar", vec![live("ccA", Some("done"))])).unwrap();
-    assert_eq!(st.approval_attach(Some("ccA"), "q1").unwrap().as_deref(), Some("ccA"));
-    assert_eq!(st.approval_attach(None, "q9").unwrap(), None, "a request with no session has no card");
+    assert_eq!(st.approval_attach(Some("ccA"), "q1", None).unwrap().as_deref(), Some("ccA"));
+    assert_eq!(st.approval_attach(None, "q9", None).unwrap(), None, "a request with no session has no card");
     assert_eq!(place(&st, "ccA"), ("needs_you".into(), json!("approval")));
-    st.approval_attach(Some("ccA"), "q2").unwrap();
-    st.approval_resolve("ccA", "q1", "approved", true).unwrap();
+    st.approval_attach(Some("ccA"), "q2", None).unwrap();
+    st.approval_resolve("ccA", "q1", "approved", true, None).unwrap();
     assert_eq!(place(&st, "ccA"), ("needs_you".into(), json!("approval")), "another request still waits");
-    assert!(st.approval_resolve("ccA", "q2", "sideways", false).is_err());
-    st.approval_resolve("ccA", "q2", "denied", false).unwrap();
+    assert!(st.approval_resolve("ccA", "q2", "sideways", false, None).is_err());
+    st.approval_resolve("ccA", "q2", "denied", false, None).unwrap();
     assert_eq!(place(&st, "ccA"), ("idle".into(), Value::Null), "the card goes back to where its state puts it");
-    assert_eq!(st.approval_resolve("nosuch", "q3", "expired", false).unwrap(), Value::Null);
+    assert_eq!(st.approval_resolve("nosuch", "q3", "expired", false, None).unwrap(), Value::Null);
+}
+
+/// Each ask of the card as `(text, ended_how)`, oldest first.
+fn asks(st: &Store, id: &str) -> Vec<(String, Value)> {
+    st.card_get(id).unwrap()["asks"].as_array().unwrap().iter().map(|a| (s(&a["text"]), a["ended_how"].clone())).collect()
+}
+
+#[test]
+fn a_card_keeps_each_ask_and_how_it_ended() {
+    let (_d, st) = fresh();
+    st.reconcile(&roster("mizar", vec![live("ccA", Some("done"))])).unwrap();
+    st.card_ask("ccA", None, "blocked", "need a key", None).unwrap();
+    st.card_ask("ccA", None, "review", "look at the diff", None).unwrap();
+    st.reconcile(&roster("mizar", vec![live("ccA", Some("working"))])).unwrap();
+    st.approval_attach(Some("ccA"), "q1", Some("sign in: https://viewer.test/viewer/vnc.html")).unwrap();
+    assert_eq!(place(&st, "ccA"), ("needs_you".into(), json!("ask")));
+    assert_eq!(st.card_get("ccA").unwrap()["reason"], "sign in: https://viewer.test/viewer/vnc.html", "an ask request is the card's ask");
+    st.approval_resolve("ccA", "q0", "cancelled", false, Some("an older ask")).unwrap();
+    assert_eq!(place(&st, "ccA"), ("needs_you".into(), json!("ask")), "only the ask's own request ends it");
+    st.approval_resolve("ccA", "q1", "cancelled", false, Some("sign in: https://viewer.test/viewer/vnc.html")).unwrap();
+    st.reconcile(&roster("mizar", vec![LiveSession { needs: Some("pick a branch".into()), ..live("ccA", Some("blocked")) }])).unwrap();
+    st.reconcile(&roster("mizar", vec![])).unwrap();
+    let done = json!("done");
+    assert_eq!(asks(&st, "ccA"), [("need a key".into(), json!("superseded")), ("look at the diff".into(), done.clone()),
+                                  ("sign in: https://viewer.test/viewer/vnc.html".into(), done), ("pick a branch".into(), json!("session_ended"))]);
+    let all = &st.card_get("ccA").unwrap()["asks"];
+    assert!(all.as_array().unwrap().iter().all(|a| a["at"].as_f64().is_some() && a["ended_at"].as_f64().is_some()), "{all}");
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Arbutus admin approvals in Slack (fleet.md R91, users.md R123): Ryan's way, and Tony's
 //! when the passkey is out of reach, to approve the one grant that changes Arbutus.
 //!
-//! The agent opens an `admin_ssh` request for shogun with `approval_request`, then names it
+//! The agent opens an admin ssh credential request for shogun with `approval_request`, then names it
 //! in `request_human kind=approval`. The front posts it to the approval channel. An admin's
 //! `approve` or `deny` in that post's thread decides it on the approver, as a passkey tap
 //! would, and the agent fetches the certificate with `approval_get`. No verb grants: only a
@@ -51,8 +51,8 @@ pub fn slack_grantable(req: &Value) -> Result<(), String> {
     if req["status"] != "pending" {
         return Err(format!("the request is {}", req["status"].as_str().unwrap_or("unknown")));
     }
-    if req["kind"] != "admin_ssh" || req["payload"]["nodes"] != json!([SLACK_NODE]) {
-        return Err(format!("a Slack approval grants only admin_ssh for {SLACK_NODE} alone"));
+    if req["type"] != "credential" || req["payload"]["mint"] != "ssh_cert" || req["payload"]["nodes"] != json!([SLACK_NODE]) {
+        return Err(format!("a Slack approval grants only an admin ssh certificate for {SLACK_NODE} alone"));
     }
     Ok(())
 }

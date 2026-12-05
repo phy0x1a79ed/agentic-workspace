@@ -15,7 +15,7 @@ def card(card_id: str = "t1", section: str = "working", **kw: Any) -> dict[str, 
     base = {"card_id": card_id, "session_id": card_id, "node": "mizar", "title": f"Card {card_id}",
             "name": f"Card {card_id}", "section": section, "status": None, "reason": None, "state": None,
             "plan": None, "todos": None, "rc_url": None, "project": "awm", "scope": "dev", "private": False,
-            "source_note": None, "created": 1000.0, "updated": 2000.0, "ended_at": None, "approvals": []}
+            "source_note": None, "created": 1000.0, "updated": 2000.0, "ended_at": None, "asks": [], "approvals": []}
     base.update(kw)
     return base
 

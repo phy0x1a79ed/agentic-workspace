@@ -102,7 +102,7 @@ The owning repo provides the rest of the contract. A Python plugin ships an `ins
 
 ### Installed plugins
 
-`awm install <source>…` installs or updates plugins as one change. A source is a folder or `git:<url>@<40-hex commit>`. A git source needs a passkey grant: an `operations approval_request` of kind `plugin_commits`, which the gateway checks against `AWM_APPROVER_GRANT_PUBKEY`. The plugins land in `<AWM_DIR>/installed/<name>`, pinned in `installed.toml`. When the reload refuses any of them, the whole change rolls back. `awm reload` applies a changed tree with no gateway restart and restarts only the plugins the caller names, and `install` names the plugins it replaced. `awm deploy --reload-restart <names>` hands its names to `awm reload --restart`. When the unit restarts too, the names restart after the new gateway answers.
+`awm install <source>…` installs or updates plugins as one change. A source is a folder or `git:<url>@<40-hex commit>`. A git source needs a passkey grant: an `operations approval_request` of type `window` whose payload names the gate `plugin_commits` and every commit, which the gateway checks against `AWM_APPROVER_GRANT_PUBKEY`. The plugins land in `<AWM_DIR>/installed/<name>`, pinned in `installed.toml`. When the reload refuses any of them, the whole change rolls back. `awm reload` applies a changed tree with no gateway restart and restarts only the plugins the caller names, and `install` names the plugins it replaced. `awm deploy --reload-restart <names>` hands its names to `awm reload --restart`. When the unit restarts too, the names restart after the new gateway answers.
 
 ### Build closures
 

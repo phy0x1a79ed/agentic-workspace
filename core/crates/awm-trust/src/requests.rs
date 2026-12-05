@@ -25,10 +25,10 @@ pub enum RequestError {
     Call(String),
 }
 
-/// One grant request.
+/// One request. `ty` is what approving it does: `ask`, `window` or `credential`.
 #[derive(Debug, Clone)]
 pub struct Request<'a> {
-    pub kind: &'a str,
+    pub ty: &'a str,
     pub node: &'a str,
     pub reason: &'a str,
     pub minutes: u32,
@@ -44,7 +44,7 @@ impl Request<'_> {
             return Err(RequestError::Invalid(format!("a grant lasts {MIN_MINUTES} to {MAX_MINUTES} minutes, not {}", self.minutes)));
         }
         let payload = if self.payload.is_null() { json!({}) } else { self.payload.clone() };
-        Ok(json!({"kind": self.kind, "node": self.node, "reason": self.reason, "minutes": self.minutes, "payload": payload}))
+        Ok(json!({"type": self.ty, "node": self.node, "reason": self.reason, "minutes": self.minutes, "payload": payload}))
     }
 }
 
@@ -70,20 +70,20 @@ where
     Fut: Future<Output = Result<Value, String>>,
 {
     let rid = file_request(req, &mut call).await?;
-    let (kind, node) = (req.kind, req.node);
+    let (ty, node) = (req.ty, req.node);
     loop {
         let step = wait_s.min(WAIT_STEP_S);
         let rec = call("approval_wait", json!({"request_id": rid, "wait_s": step})).await.map_err(RequestError::Call)?;
         let state = rec.get("status").or_else(|| rec.get("state")).and_then(Value::as_str).unwrap_or("");
         match state {
             "approved" => return Ok(rec),
-            "denied" | "expired" | "cancelled" => return Err(RequestError::Denied(format!("request {rid} for {kind} on {node} was {state}"))),
+            "denied" | "expired" | "cancelled" => return Err(RequestError::Denied(format!("request {rid} for a {ty} on {node} was {state}"))),
             _ => {}
         }
         wait_s -= step;
         if wait_s == 0 {
             call("approval_cancel", json!({"request_id": rid})).await.map_err(RequestError::Call)?;
-            return Err(RequestError::Denied(format!("request {rid} for {kind} on {node} had no answer in time")));
+            return Err(RequestError::Denied(format!("request {rid} for a {ty} on {node} had no answer in time")));
         }
     }
 }
@@ -121,7 +121,7 @@ mod tests {
     }
 
     fn req(minutes: u32, reason: &str) -> Request<'_> {
-        Request { kind: "trust_raise", node: "home", reason, minutes, payload: Value::Null }
+        Request { ty: "window", node: "home", reason, minutes, payload: Value::Null }
     }
 
     fn run<T>(f: impl Future<Output = T>) -> T {

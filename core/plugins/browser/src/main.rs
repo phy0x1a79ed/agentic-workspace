@@ -22,7 +22,6 @@ use crate::seats::{BookError, SeatBook};
 const TOOL: &str = "browser";
 const DESCRIPTION: &str = "alcor's browser (fleet.md R102): each session drives its own Chrome window, its seat. One viewer shows them all.";
 /// How long an approval request for a sign-in stays open, the shortest grant there is.
-const SIGNIN_MINUTES: u64 = 15;
 const WHEN_DONE: &str = "Call seat_close with this seat when you are done. The browser also closes it when this session ends.";
 
 /// `<AWM_DIR>/browser.json`, as the cloud role writes it.
@@ -67,11 +66,11 @@ fn p(name: &str, ty: &str, required: bool, desc: &str) -> Value {
     json!({"name": name, "type": ty, "required": required, "description": desc})
 }
 
-const PROFILE_KIND: &str = "browser_profile";
+const PROFILE_GATE: &str = "browser_profile";
 
 /// Tony's profile for one trusted session on a node outside `profile_nodes` (fleet.md R102 item 6).
 fn profile_grants(approver: Arc<dyn Approver>, store: Option<PathBuf>) -> SessionGrants {
-    SessionGrants::load(Kind { kind: PROFILE_KIND, minutes: 480, what: "your browser profile, with your sign-ins" }, approver, store)
+    SessionGrants::load(Kind { gate: PROFILE_GATE, minutes: 480, what: "your browser profile, with your sign-ins" }, approver, store)
 }
 
 /// A session's level for Tony's profile. A seat's level is its node's word, and a node whose
@@ -204,7 +203,7 @@ fn service(svc: Service, book: Book, settings: Arc<Settings>, chrome: Arc<Chrome
             Ok(json!({"filled": true}))
         });
     let v = viewer.clone();
-    let svc = verb!(svc, book, [node, v], "signin", "Ask Tony to pass a captcha or sign in on this seat's window. Files a request on the approvals queue and raises the window in the viewer.",
+    let svc = verb!(svc, book, [node, v], "signin", "Ask Tony to pass a captcha or sign in on this seat's window. Puts the ask, with the viewer's link, on your card and raises the window in the viewer. It does not wait: watch the page, then end the ask with operations approval_cancel and its request_id.",
         json!([seat(), p("site", "string", true, ""), p("reason", "string", true, "")]),
         |b, call, who| {
             let (id, site, reason) = (usage(req(&call, "seat"))?, usage(req(&call, "site"))?, usage(req(&call, "reason"))?);
@@ -213,7 +212,8 @@ fn service(svc: Service, book: Book, settings: Arc<Settings>, chrome: Arc<Chrome
                 return Err(BookError::Usage("a request needs a reason Tony can read".into()));
             }
             let session = who.0.split_once('/').map(|(_, s)| s);
-            let args = json!({"kind": "browser_signin", "node": node, "reason": reason, "minutes": SIGNIN_MINUTES, "payload": {"seat": id, "site": site}, "session_id": session});
+            let text = if v.is_empty() { format!("{reason} (sign in to {site})") } else { format!("{reason} (sign in to {site} in the agent browser: {v})") };
+            let args = json!({"type": "ask", "node": node, "reason": text, "payload": {"seat": id, "site": site}, "session_id": session});
             let filed = call.hub().call("operations", "approval_request", args, None).await.map_err(|e| BookError::Other(e.into()))?;
             b.raise_window(&id, &who.0).await?;
             Ok(json!({"request_id": filed.get("request_id").cloned().unwrap_or(Value::Null), "viewer": v}))
@@ -482,16 +482,16 @@ mod tests {
         assert_eq!((again["pending"].clone(), again["request_id"].clone()), (json!(true), json!("q0")), "a pending request is not filed twice");
 
         let (rid, args) = ap.requests.lock().unwrap()[0].clone();
-        assert_eq!((args["kind"].clone(), args["node"].clone(), args["payload"].clone()), (json!("browser_profile"), json!("altair"), json!({"node": "altair", "session_id": "sess-j"})));
+        assert_eq!((args["type"].clone(), args["node"].clone(), args["payload"].clone()), (json!("window"), json!("altair"), json!({"gate": "browser_profile", "node": "altair", "session_id": "sess-j"})));
         assert_eq!(args["session_id"], "sess-j", "the request goes on the asking session's card");
         for (name, node, session, minutes) in [("another session", "altair", "sess-x", 30), ("another node", "lyra", "sess-j", 30), ("expired", "altair", "sess-j", -1)] {
-            ap.approve(&rid, PROFILE_KIND, node, session, minutes);
+            ap.approve(&rid, PROFILE_GATE, node, session, minutes);
             let out = open(altair.clone(), Some("tony")).await;
             assert_eq!(out["pending"], true, "{name}: a grant that does not fit files a new request: {out}");
             assert_ne!(out["request_id"], json!(rid), "{name}");
         }
         let rid = ap.requests.lock().unwrap().last().unwrap().0.clone();
-        ap.approve(&rid, PROFILE_KIND, "altair", "sess-j", 30);
+        ap.approve(&rid, PROFILE_GATE, "altair", "sess-j", 30);
         let seat = open(altair.clone(), Some("tony")).await;
         assert_eq!((seat["profile"].clone(), seat["level"].clone()), (json!("tony"), json!("trusted")), "{seat}");
         assert_eq!(open(altair.clone(), None).await["profile"], "tony", "the grant holds without asking again");

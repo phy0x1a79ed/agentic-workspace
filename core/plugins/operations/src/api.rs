@@ -23,31 +23,17 @@ fn rid() -> Value {
     p("request_id", "string", true, "")
 }
 
-/// The payload fields each request kind needs. The approver checks against this table.
-/// Opened only by the Ops page, so a session can never ask for it.
-pub const VAULT_ONLY_KIND: &str = "service_window";
+/// What approving a request does (approval-fulfils). The task is the reason and the payload,
+/// so a new task needs no new type.
+pub const TYPES: [&str; 3] = ["ask", "window", "credential"];
+/// The window whose grant opens the Ops service switches. Only the Ops page opens it.
+pub const VAULT_ONLY_GATE: &str = "service_window";
 
-pub const PAYLOADS: [(&str, &[&str]); 10] = [
-    ("admin_ssh", &["pubkey", "nodes"]),
-    ("trust_raise", &["session_id", "from", "to"]),
-    ("invite", &["perm", "reason", "holder_pubkey"]),
-    ("browser_signin", &["seat", "site"]),
-    ("browser_profile", &["node", "session_id"]),
-    ("productivity_session", &["node", "session_id"]),
-    ("browser_desktop_session", &["node", "session_id"]),
-    ("vault_hold", &[]),
-    ("plugin_commits", &["plugins"]),
-    ("service_window", &[]),
-];
-
-fn payload_help() -> String {
-    let kinds: Vec<String> = PAYLOADS.iter().filter(|(k, _)| *k != VAULT_ONLY_KIND).map(|(k, v)| format!("{k} {{{}}}", v.join(", "))).collect();
-    format!(
-        "{}. plugin_commits.plugins is [{{plugin, commit, source?, from?}}]: an install, or a move from one commit to another \
-         (install.md R116 item 2). One request approves every plugin commit of the change.",
-        kinds.join("; ")
-    )
-}
+const TYPE_HELP: &str = "ask: Tony does a task himself, such as a sign-in. Put any link in reason. It needs no passkey and grants nothing. \
+It ends when you call approval_cancel, file a newer ask or end. window: Tony's passkey signs a grant for `minutes`. payload names the gate \
+and what it opens, for example {gate, node, session_id} for one session, or {gate: plugin_commits, change, plugins} where plugins is \
+[{plugin, commit, source?, from?}]. credential: approving also mints a credential and returns it. payload.mint names it: \
+ssh_cert {pubkey, nodes} for admin ssh.";
 
 pub struct VerbSpec {
     pub name: &'static str,
@@ -67,12 +53,11 @@ fn h(name: &'static str, description: &str, params: Value) -> VerbSpec {
 
 /// Every verb, in Python's order, with the port's additions at the end.
 pub fn verbs() -> Vec<VerbSpec> {
-    let kinds: Vec<&str> = PAYLOADS.iter().filter(|(k, _)| *k != VAULT_ONLY_KIND).map(|(k, _)| *k).collect();
     vec![
         v("request_human", "Tell Tony you need him: kind blocked with a reason, or review with a summary. Tony answers in your \
 session, so end your turn after this call. When he might not see it otherwise, it goes to his Discord DM and turns on your Remote \
 Control so he can reach you. If Remote Control was off, its link follows in a second DM when you end your turn. urgent:true on a \
-block also posts to his notifications. kind approval posts your pending admin_ssh request for shogun alone to Slack, where Tony or Ryan can approve it.",
+block also posts to his notifications. kind approval posts your pending admin ssh credential request for shogun alone to Slack, where Tony or Ryan can approve it.",
           json!([p("kind", "string", false, "blocked, review or approval."), s("reason"), s("summary"),
                  p("urgent", "boolean", false, ""), p("request_id", "string", false, "kind approval: your approval_request's id.")])),
         h("hook_plan_approved", "The ExitPlanMode hook: put the approved plan on the session's card.", json!([sid_req(), s("plan_text")])),
@@ -80,13 +65,14 @@ block also posts to his notifications. kind approval posts your pending admin_ss
           json!([sid_req(), p("items", "array", true, "The full list, each item {id, subject, status}.")])),
         h("hook_session_clear", "The SessionStart hook on clear: the session keeps the card of `parent`, the session before the clear.",
           json!([p("parent", "string", false, "The session id from before the clear.")])),
-        v("approval_request", "Ask Tony to approve an action with his passkey. Returns request_id and modal_url. Expires after 24 h. Only your session can cancel it.",
-          json!([p("kind", "string", true, &(kinds.join(", ") + ".")), s("node"), p("reason", "string", true, ""),
-                 p("minutes", "integer", false, "Grant length, 15 to 1440. Default 15."), p("payload", "object", false, &payload_help()),
+        v("approval_request", "Ask Tony for something: a task he does himself, or an action he approves with his passkey. It goes on your card. \
+Returns request_id and modal_url. Expires after 24 h. Only your session can cancel it.",
+          json!([p("type", "string", true, TYPE_HELP), s("node"), p("reason", "string", true, "What you need, as Tony reads it on your card."),
+                 p("minutes", "integer", false, "Grant length, 15 to 1440. Default 15."), p("payload", "object", false, ""),
                  p("session_id", "string", false, "A plugin of this node filing for a session: that session's R9 id. The request goes on its card. From a session it is ignored.")])),
         v("approval_get", "A request's status, with its grant and ssh certificate once approved.", json!([rid()])),
         v("approval_wait", "Wait up to wait_s (at most 55) for a decision.", json!([rid(), p("wait_s", "number", false, "")])),
-        v("approval_cancel", "Withdraw your own pending request.", json!([rid()])),
+        v("approval_cancel", "Withdraw your own pending request, or end your ask once its task is done.", json!([rid()])),
         v("order_pull", "Signed orders waiting for a node. Long-polls up to wait_s (at most 55).",
           json!([p("node", "string", false, "Default: this node."), p("kinds", "array", false, ""), p("wait_s", "number", false, "")])),
         v("order_done", "Report how an order went.", json!([p("order_id", "string", true, ""), p("ok", "boolean", true, ""), s("note")])),

@@ -1,4 +1,4 @@
-//! Admin approvals in Slack (users.md R123): a session's admin_ssh request for shogun, posted
+//! Admin approvals in Slack (users.md R123): a session's admin ssh credential request for shogun, posted
 //! to Slack and decided on the approver by an admin's reply in its thread. The channel and the
 //! admins come from process-wide env vars, so every test holds one lock and sets the same
 //! synthetic values.
@@ -40,8 +40,8 @@ impl H {
     }
 
     async fn request(&self, nodes: Value) -> String {
-        let payload = json!({"pubkey": ssh_pubkey(), "nodes": nodes});
-        let r = self.env.ap.approval_request("admin_ssh", None, "Grow altair's root", 60, payload, Some(SESSION), None).await.unwrap();
+        let payload = json!({"mint": "ssh_cert", "pubkey": ssh_pubkey(), "nodes": nodes});
+        let r = self.env.ap.approval_request("credential", None, "Grow altair's root", 60, payload, Some(SESSION), None).await.unwrap();
         s(&r["request_id"])
     }
 

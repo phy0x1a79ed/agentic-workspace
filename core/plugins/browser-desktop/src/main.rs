@@ -22,10 +22,10 @@ use crate::seats::SeatBook;
 const TOOL: &str = "browser-desktop";
 const DESCRIPTION: &str = "Desktop seats: a session drives its own tab group of Tony's own Chrome on this node. Reached through browser with desktop=<node>.";
 const WHEN_DONE: &str = "Call seat_close with this seat when you are done: it detaches, and the group and its tabs stay open. The seat also detaches when this session ends.";
-const GRANT_KIND: &str = "browser_desktop_session";
+const GATE: &str = "browser_desktop_session";
 
 fn grants(approver: Arc<dyn Approver>, store: Option<std::path::PathBuf>) -> SessionGrants {
-    SessionGrants::load(Kind { kind: GRANT_KIND, minutes: 24 * 60, what: "your own desktop Chrome, signed in as you" }, approver, store)
+    SessionGrants::load(Kind { gate: GATE, minutes: 24 * 60, what: "your own desktop Chrome, signed in as you" }, approver, store)
 }
 
 fn p(name: &str, ty: &str, required: bool, desc: &str) -> Value {

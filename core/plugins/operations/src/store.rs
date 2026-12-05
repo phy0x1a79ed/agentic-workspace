@@ -20,6 +20,8 @@ pub const WORKING: &str = "working";
 pub const IDLE: &str = "idle";
 pub const ENDED: &str = "ended";
 pub const ASK_KINDS: [&str; 2] = ["blocked", "review"];
+/// The ask_kind of a card whose ask is an `ask` approval request.
+pub const ASK_REQUEST: &str = "ask";
 pub const APPROVAL_OUTCOMES: [&str; 4] = ["approved", "denied", "expired", "cancelled"];
 pub const PLAN_CHARS: usize = 20_000;
 pub const TODO_ITEMS: usize = 200;
@@ -62,6 +64,14 @@ CREATE TABLE IF NOT EXISTS events (
     kind TEXT NOT NULL,
     data TEXT NOT NULL DEFAULT '{}'
 );
+CREATE TABLE IF NOT EXISTS asks (
+    card_id TEXT NOT NULL REFERENCES cards(card_id) ON DELETE CASCADE,
+    at REAL NOT NULL,
+    text TEXT NOT NULL,
+    ended_at REAL,
+    ended_how TEXT
+);
+CREATE INDEX IF NOT EXISTS asks_card ON asks(card_id, at);
 CREATE TABLE IF NOT EXISTS applied_ops (
     op_id TEXT PRIMARY KEY,
     result TEXT NOT NULL,
@@ -231,6 +241,20 @@ impl Card {
         self.needs = needs;
     }
 
+    /// What the session asks of Tony now, whatever else holds the card in Needs you.
+    fn asking(&self) -> Option<&str> {
+        let text = if self.ended_at.is_some() {
+            None
+        } else if self.ask_kind.is_some() {
+            self.ask_reason.as_deref()
+        } else if self.state.as_deref() == Some("blocked") {
+            self.needs.as_deref()
+        } else {
+            None
+        };
+        text.filter(|t| !t.trim().is_empty())
+    }
+
     /// What the board shows as the reason a card waits.
     fn reason(&self) -> Option<&str> {
         match self.status.as_deref() {
@@ -317,6 +341,7 @@ impl Tx<'_> {
             return Ok(card);
         }
         card.updated = self.now;
+        self.track_ask(before, &card)?;
         self.tx.execute(
             "UPDATE cards SET session_id=?, node=?, name=?, section=?, status=?, state=?, needs=?, ask_kind=?, ask_reason=?, approval=?, \
              plan=?, todos=?, rc_url=?, project=?, scope=?, private=?, source_note=?, updated=?, ended_at=? WHERE card_id=?",
@@ -331,6 +356,40 @@ impl Tx<'_> {
         self.event(&card.card_id, why, d)?;
         Ok(card)
     }
+}
+
+impl Tx<'_> {
+    /// Keep the card's ask history (ask-history): a changed ask ends the open one and opens the new one.
+    fn track_ask(&self, before: &Card, card: &Card) -> Result<()> {
+        let now = card.asking();
+        if before.asking() == now {
+            return Ok(());
+        }
+        let how = if card.ended_at.is_some() {
+            "session_ended"
+        } else if now.is_some() {
+            "superseded"
+        } else {
+            "done"
+        };
+        self.tx.execute("UPDATE asks SET ended_at=?, ended_how=? WHERE card_id=? AND ended_at IS NULL", params![self.now, how, card.card_id])?;
+        if let Some(text) = now {
+            self.tx.execute("INSERT INTO asks(card_id, at, text) VALUES (?,?,?)", params![card.card_id, self.now, text])?;
+        }
+        Ok(())
+    }
+}
+
+/// A card's asks, oldest first.
+fn asks_of(db: &Connection, card_id: &str) -> Result<Value> {
+    let mut st = db.prepare("SELECT at, text, ended_at, ended_how FROM asks WHERE card_id=? ORDER BY at, rowid")?;
+    let rows = st
+        .query_map([card_id], |r| {
+            Ok(json!({"at": r.get::<_, f64>(0)?, "text": r.get::<_, String>(1)?, "ended_at": r.get::<_, Option<f64>>(2)?,
+                      "ended_how": r.get::<_, Option<String>>(3)?}))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Value::Array(rows))
 }
 
 fn card_of(db: &Connection, session_id: &str) -> Result<Option<Card>> {
@@ -491,7 +550,7 @@ impl Store {
             Some(c) => c,
             None => card_of(&db, id)?.ok_or_else(|| QueueError::Refused(format!("no card {id:?}")))?,
         };
-        Ok(card_json(&card))
+        Ok(card_json(&card, asks_of(&db, &card.card_id)?))
     }
 
     pub fn max_event_id(&self) -> Result<i64> {
@@ -500,13 +559,20 @@ impl Store {
 
     // -- approvals (fleet.md R97 item 1: a request belongs to its session's card) -------
 
-    /// Put the requester's card in Needs you for one new request. A request with no session has no card.
-    pub fn approval_attach(&self, session_id: Option<&str>, request_id: &str) -> Result<Option<String>> {
+    /// Put the requester's card in Needs you for one new request. An `ask` request becomes the
+    /// card's ask, with `ask` its text. A request with no session has no card.
+    pub fn approval_attach(&self, session_id: Option<&str>, request_id: &str, ask: Option<&str>) -> Result<Option<String>> {
         let Some(sid) = session_id.filter(|s| !s.is_empty()) else { return Ok(None) };
         let out = self.write(None, |tx| {
             let before = tx.ensure(sid, None)?;
             let mut card = before.clone();
-            card.approval = true;
+            match ask {
+                Some(text) => {
+                    card.ask_kind = Some(ASK_REQUEST.into());
+                    card.ask_reason = Some(clip(text, REASON_CHARS));
+                }
+                None => card.approval = true,
+            }
             let card = tx.save(&before, card, "approval", json!({"request_id": request_id, "state": "pending"}))?;
             Ok(json!(card.card_id))
         })?;
@@ -514,7 +580,8 @@ impl Store {
     }
 
     /// One decision on a request. The card leaves Needs you once no other request of its waits.
-    pub fn approval_resolve(&self, card_id: &str, request_id: &str, outcome: &str, others_pending: bool) -> Result<Value> {
+    /// An ended `ask` request, with `ask` its text, ends the card's ask while it is still that one.
+    pub fn approval_resolve(&self, card_id: &str, request_id: &str, outcome: &str, others_pending: bool, ask: Option<&str>) -> Result<Value> {
         if !APPROVAL_OUTCOMES.contains(&outcome) {
             return refuse(format!("outcome must be one of {APPROVAL_OUTCOMES:?}"));
         }
@@ -523,6 +590,10 @@ impl Store {
             let Some(before) = card_by_id(&tx.tx, card_id)? else { return Ok(Value::Null) };
             let mut card = before.clone();
             card.approval = others_pending;
+            if ask.is_some_and(|t| card.ask_kind.as_deref() == Some(ASK_REQUEST) && card.ask_reason.as_deref() == Some(&clip(t, REASON_CHARS))) {
+                card.ask_kind = None;
+                card.ask_reason = None;
+            }
             let card = tx.save(&before, card, "approval", json!({"request_id": request_id, "state": state, "outcome": outcome}))?;
             Ok(json!({"card_id": card.card_id, "status": outcome}))
         })
@@ -595,7 +666,7 @@ impl Store {
             }
             cards.push(match card_by_id(&db, id)? {
                 Some(c) => {
-                    let mut j = card_json(&c);
+                    let mut j = card_json(&c, asks_of(&db, id)?);
                     j["approvals"] = json!(approvals.as_ref().map(|f| f(id)).unwrap_or_default());
                     j
                 }
@@ -646,12 +717,12 @@ fn todo(i: &Map<String, Value>) -> Value {
 }
 
 /// A card as `card_get` and `board_changes` carry it (CONTRACT.md item 4).
-fn card_json(c: &Card) -> Value {
+fn card_json(c: &Card, asks: Value) -> Value {
     json!({
         "card_id": c.card_id, "session_id": c.session_id, "node": c.node, "title": c.title(), "name": c.name,
         "section": c.section, "status": c.status, "reason": c.reason(), "state": c.state, "plan": c.plan,
         "todos": c.todos.as_deref().and_then(|t| serde_json::from_str::<Value>(t).ok()),
         "rc_url": c.rc_url, "project": c.project, "scope": c.scope, "private": c.private, "source_note": c.source_note,
-        "created": c.created, "updated": c.updated, "ended_at": c.ended_at,
+        "created": c.created, "updated": c.updated, "ended_at": c.ended_at, "asks": asks,
     })
 }

@@ -274,21 +274,21 @@ pub(crate) mod tests {
     fn verifies_and_refuses() {
         let sk = key();
         let pk = sk.verifying_key().to_bytes();
-        let payload = json!({"session_id": "s1", "from": "cooperative", "to": "trusted"});
-        let grant = json!({"grant_id": "g1", "request_id": "r1", "kind": "trust_raise", "node": "home",
+        let payload = json!({"gate": "browser_profile", "node": "home", "session_id": "s1"});
+        let grant = json!({"grant_id": "g1", "request_id": "r1", "kind": "window", "node": "home",
             "subject": "s1", "payload_sha256": payload_digest(&payload), "not_before": 100, "not_after": 200,
             "approved_by_device": "d"});
         let env = sign(&sk, grant);
-        let ok = Expect { kind: Some("trust_raise"), node: Some("home"), subject: Some("s1"), payload: Some(&payload) };
+        let ok = Expect { kind: Some("window"), node: Some("home"), subject: Some("s1"), payload: Some(&payload) };
         assert_eq!(Grant::of(&verify_grant(&env, &pk, &ok, 150).unwrap()).unwrap().grant_id, "g1");
         assert_eq!(verify_grant(&env, &pk, &ok, 200).unwrap_err(), GrantError::Expired);
         assert_eq!(verify_grant(&env, &pk, &ok, 99).unwrap_err(), GrantError::NotYetValid);
-        let other = Expect { kind: Some("invite"), ..Default::default() };
-        assert_eq!(verify_grant(&env, &pk, &other, 150).unwrap_err().to_string(), "the grant is for 'trust_raise', not 'invite'");
+        let other = Expect { kind: Some("credential"), ..Default::default() };
+        assert_eq!(verify_grant(&env, &pk, &other, 150).unwrap_err().to_string(), "the grant is for 'window', not 'credential'");
         let mut forged = env.clone();
         forged["grant"]["subject"] = json!("s2");
         assert_eq!(verify_grant(&forged, &pk, &ok, 150).unwrap_err(), GrantError::BadSignature);
-        let wrong = Expect { payload: Some(&json!({"to": "trusted"})), ..ok };
+        let wrong = Expect { payload: Some(&json!({"gate": "browser_profile"})), ..ok };
         assert_eq!(verify_grant(&env, &pk, &wrong, 150).unwrap_err(), GrantError::WrongPayload);
         let pk2 = key().verifying_key().to_bytes();
         assert_eq!(verify_grant(&env, &pk2, &ok, 150).unwrap_err(), GrantError::WrongKey);

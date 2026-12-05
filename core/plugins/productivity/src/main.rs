@@ -51,7 +51,7 @@ pub use awm_plugin_sdk::privacy::CONFIDENTIAL as NOTICE;
 
 /// Tony's mail, chats and drives for one trusted session on a node outside `callers`.
 pub fn session_grants(approver: Arc<dyn Approver>, store: Option<PathBuf>) -> SessionGrants {
-    SessionGrants::load(Kind { kind: "productivity_session", minutes: 24 * 60, what: "your mail, chats and drives (productivity), confidential to that session" }, approver, store)
+    SessionGrants::load(Kind { gate: "productivity_session", minutes: 24 * 60, what: "your mail, chats and drives (productivity), confidential to that session" }, approver, store)
 }
 
 pub enum Gate {

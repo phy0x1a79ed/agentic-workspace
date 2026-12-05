@@ -339,20 +339,20 @@ async fn more_than_rate_max_everyday_actions_a_minute_is_refused() {
 async fn the_modal_reads_and_approves_one_request() {
     let t = vt();
     let (d, mut pk, c) = t.signed_in("phone");
-    let payload = json!({"session_id": "cc-1", "from": "low", "to": "high"});
-    let r = t.e.ap.approval_request("trust_raise", Some("mizar"), "needs high", 30, payload.clone(), Some("cc-1"), None).await.unwrap();
+    let payload = json!({"gate": "browser_profile", "node": "mizar", "session_id": "cc-1"});
+    let r = t.e.ap.approval_request("window", Some("mizar"), "needs high", 30, payload.clone(), Some("cc-1"), None).await.unwrap();
     let other = t.e.hold(None).await;
     let rid = s(&r["request_id"]).to_string();
     let view = t.get(&format!("/api/request/{rid}"), Some(&c)).await;
     assert_eq!(view.status, StatusCode::OK);
     let v = view.json();
-    assert_eq!((v["kind"].as_str(), v["node"].as_str(), v["reason"].as_str(), v["status"].as_str()), (Some("trust_raise"), Some("mizar"), Some("needs high"), Some("pending")));
+    assert_eq!((v["type"].as_str(), v["node"].as_str(), v["reason"].as_str(), v["status"].as_str()), (Some("window"), Some("mizar"), Some("needs high"), Some("pending")));
     assert_eq!(v["payload"], payload);
     assert!(v.get("grant").is_none() && v.get("cert").is_none());
     assert_eq!(t.get("/api/request/qZZZZZZZZZZZZ", Some(&c)).await.status, StatusCode::NOT_FOUND);
 
     let opts = t.post(&format!("/api/request/{rid}/options"), Some(&c), json!({})).await.json();
-    assert_eq!(opts["challenge"], awm_trust::grant::b64u(&awm_plugin_operations::approver::approval_challenge(&rid, "trust_raise", &payload)).as_str());
+    assert_eq!(opts["challenge"], awm_trust::grant::b64u(&awm_plugin_operations::approver::approval_challenge(&rid, "window", &payload)).as_str());
     let other_opts = t.post(&format!("/api/request/{}/options", s(&other["request_id"])), Some(&c), json!({})).await.json();
     let wrong = pk.assert(&other_opts);
     let r1 = t.post(&format!("/api/request/{rid}/approve"), Some(&c), json!({"assertion": wrong})).await;
@@ -365,7 +365,7 @@ async fn the_modal_reads_and_approves_one_request() {
     assert_eq!(ok.json()["status"], "approved");
     assert!(ok.json().get("grant").is_none(), "the browser never gets the grant: only the requester collects it");
     let got = t.e.ap.approval_get(&rid).unwrap();
-    let body = verify_grant(&got["grant"], &t.e.grant_pub(), &Expect { kind: Some("trust_raise"), node: Some("mizar"), payload: Some(&payload), ..Expect::default() }, t.e.now()).unwrap();
+    let body = verify_grant(&got["grant"], &t.e.grant_pub(), &Expect { kind: Some("window"), node: Some("mizar"), payload: Some(&payload), ..Expect::default() }, t.e.now()).unwrap();
     assert_eq!(body["approved_by_device"], d.as_str());
     let a2 = pk.assert(&opts);
     let again = t.post(&format!("/api/request/{rid}/approve"), Some(&c), json!({"assertion": a2})).await;

@@ -125,9 +125,9 @@ impl Env {
         pk.assert(&self.ap.approve_options(request_id).unwrap())
     }
 
-    /// A request with no payload rules: `vault_hold` on a node.
+    /// A window on a node whose payload names only its gate.
     pub async fn hold(&self, session: Option<&str>) -> Value {
-        self.ap.approval_request("vault_hold", Some("deneb"), "checks tripped", 30, json!({}), session, None).await.unwrap()
+        self.ap.approval_request("window", Some("deneb"), "checks tripped", 30, json!({"gate": "vault_check"}), session, None).await.unwrap()
     }
 }
 

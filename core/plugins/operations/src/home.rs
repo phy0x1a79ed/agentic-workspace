@@ -88,12 +88,12 @@ impl Home {
                         }
                     }
                 }
-                let kind = need(&a, "kind")?;
-                if kind == crate::api::VAULT_ONLY_KIND {
-                    return Err(format!("{kind} opens only from the Ops page"));
+                let ty = need(&a, "type")?;
+                if a.pointer("/payload/gate").and_then(Value::as_str) == Some(crate::api::VAULT_ONLY_GATE) {
+                    return Err(format!("{} opens only from the Ops page", crate::api::VAULT_ONLY_GATE));
                 }
                 let minutes = a.get("minutes").and_then(|m| m.as_i64().or_else(|| m.as_str().and_then(|s| s.parse().ok()))).unwrap_or(15);
-                ap.approval_request(&kind, s(&a, "node").as_deref(), &s(&a, "reason").unwrap_or_default(), minutes,
+                ap.approval_request(&ty, s(&a, "node").as_deref(), &s(&a, "reason").unwrap_or_default(), minutes,
                                     a.get("payload").cloned().unwrap_or(Value::Null), s(&a, "session_id").as_deref(), s(&a, "request_id").as_deref())
                     .await.map_err(ae)
             }

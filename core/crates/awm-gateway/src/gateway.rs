@@ -663,10 +663,10 @@ impl Gateway {
         Ok(json!({"installed": moved.iter().map(|(n, ..)| n).collect::<Vec<_>>(), "reload": report}))
     }
 
-    /// `Ok(None)` when `approval` approves `change`. Without one, file a `plugin_commits`
-    /// request and answer what to do next.
+    /// `Ok(None)` when `approval` approves `change`. Without one, file a window request for
+    /// its commits and answer what to do next.
     async fn approve(&self, change: &[crate::install::Pending], approval: Option<&str>) -> Result<Option<Value>, ApiError> {
-        use crate::install::{check_grant, commits_of, grant_key, request_payload, APPROVER_TOOL, COMMITS_KIND};
+        use crate::install::{check_grant, commits_of, grant_key, request_payload, APPROVER_TOOL};
         let cfg = self.cfg();
         let key = grant_key(&cfg.secrets_path(&self.state), &cfg.env).map_err(|e| ApiError::new(403, e))?;
         let ctx = CallContext { plugin: Some(NATIVE_TOOL.into()), ..CallContext::local(self.node.clone(), Surface::Plugin) };
@@ -683,7 +683,7 @@ impl Gateway {
         let Some(request_id) = approval else {
             let names: Vec<&str> = change.iter().map(|p| p.plugin.as_str()).collect();
             let asked = call("approval_request", json!({
-                "kind": COMMITS_KIND, "node": self.node, "reason": format!("install {} on {}", names.join(", "), self.node),
+                "type": "window", "node": self.node, "reason": format!("install {} on {}", names.join(", "), self.node),
                 "payload": request_payload(change)})).await?;
             let id = asked.get("request_id").cloned().unwrap_or(Value::Null);
             return Ok(Some(json!({

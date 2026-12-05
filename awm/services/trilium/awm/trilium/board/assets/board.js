@@ -390,6 +390,10 @@ async function drawer() {
   const seat = seatOf(sid);
   const approvals = r.approvals || [];
   const pending = approvals.filter((a) => a.state === "pending");
+  // The asks arrive oldest first. An approval can hide the open one from the reason.
+  const asks = r.asks || [], open = asks.find((a) => !a.ended_at);
+  const asking = r.reason || (open && open.text);
+  const earlier = asks.filter((a) => a.ended_at).reverse();
   const link = claudeLink(r.rc_url);
   const list = todos(r);
   const current = list.findIndex((t) => t.status === "in_progress");
@@ -401,11 +405,13 @@ async function drawer() {
         el("span", { class: "awm-tag node" }, show(node)), seat ? el("span", { class: "awm-tag seat" }, seat.level || "seat") : null),
       el("div", { class: "acts" },
         link ? el("a", { class: "awm-btn", href: link, target: "_blank", rel: "noopener" }, "Open in claude.ai ↗") : null,
-        ...urlsIn(r.reason).filter(isAgentBrowser).slice(0, 1).map((u) => el("a", { class: "awm-btn", href: u, target: "_blank", rel: "noopener" }, "Open agent browser ↗")),
+        ...urlsIn(asking).filter(isAgentBrowser).slice(0, 1).map((u) => el("a", { class: "awm-btn", href: u, target: "_blank", rel: "noopener" }, "Open agent browser ↗")),
         el("button", { class: "awm-btn", type: "button", onclick: () => api.activateNote("swc" + hex(c.id)) }, "Open note"),
         r.source_note ? el("button", { class: "awm-btn", type: "button", onclick: () => api.activateNote(r.source_note) }, "Source note") : null)),
     el("div", { class: "awm-dr-body" },
-      r.reason ? el("div", { class: "awm-sec" }, el("h5", {}, section === "needs_you" ? "Asking" : "Last ask"), el("div", { class: "awm-ask" }, rich(r.reason))) : null,
+      asking ? el("div", { class: "awm-sec" }, el("h5", {}, section === "needs_you" ? "Asking" : "Last ask"), el("div", { class: "awm-ask" }, rich(asking))) : null,
+      earlier.length ? el("div", { class: "awm-sec" }, el("h5", {}, "Earlier asks"), ...earlier.map((a) => el("div", {},
+        el("div", { class: "awm-ask" }, rich(a.text)), el("small", {}, `${when(a.at)} · ${show(a.ended_how).replace("_", " ")}`)))) : null,
       approvals.length ? el("div", { class: "awm-sec" }, el("h5", {}, `Approvals${pending.length ? ` · ${pending.length} pending` : ""}`),
         el("div", { class: "awm-list" }, ...approvals.map(approvalRow))) : null,
       seat ? seatSection(seat) : null,
