@@ -13,3 +13,18 @@
 - Approval summaries get the same link treatment.
 
 **Landed.** d0058fbd on feat/board-asks (`lib.js` rich(), `board.js`, `common.css`, `board.html`).
+
+## approval-fulfils — 2026-12-05
+
+**Question.** What should an approval be, given that some approvals grant nothing (`browser_signin`, `vault_hold`, `trust_raise`, `invite`)?
+
+**User.** "for the gates, we want the type to be open ended and split only on behaviour not by the task, othewise we will have a growing pile of tasks". "remove invite". "lets drop trust raise". "these look right".
+
+**Design.**
+- An approval request has a type named for what approving does. The task is free text plus a payload, so a new task never adds a type.
+  - **ask:** approving grants nothing and needs no passkey. Tony does the task himself. The card carries the link (for example the agent-browser viewer), and the agent detects that the task is done. Today's kinds: `browser_signin`, `vault_hold`.
+  - **window:** approving signs a time-limited grant. The gate checks type `window`, its node and subject, and the payload it expects, never a task name. Today's kinds: `browser_profile`, `productivity_session`, `browser_desktop_session`, `plugin_commits`, `service_window`.
+  - **credential:** approving mints a credential and returns it to the requester. A field names what to mint. Today's kinds: `admin_ssh` (ssh cert), `device_enrol` (enrol token).
+- Delete `invite` and `trust_raise`: the kinds, the Python helpers `knowledge_invite` and `trust_raise`, and the unwired raise path in awm-trust (`level_for_start`'s `raise`).
+
+**Landed.** Not yet. The build waits on ask-history, which may store asks in the same log.
