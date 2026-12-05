@@ -6,13 +6,16 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context};
 use serde::{Deserialize, Serialize};
 
-use crate::seal::seal;
+use crate::seal::{decoy, new_id, new_key, seal};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Page {
     pub title: String,
     pub locked: bool,
     pub posted_at: String,
+    /// The key an open page's link carries after `#`. A page with a password has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 pub struct Store {
@@ -37,26 +40,34 @@ impl Store {
         Ok(Self { root, index, pages })
     }
 
-    /// Post a page, or replace page `id`. `password` is None when the caller gave none, and empty to unlock.
+    /// Post a page, or replace page `id`. `password` is None when the caller gave none, and empty
+    /// to unlock. Every page is encrypted: under its password, or under a key its link carries.
     pub fn post(&mut self, id: Option<&str>, title: &str, html: &str, password: Option<&str>) -> anyhow::Result<String> {
-        let id = match id {
+        let (id, old_key) = match id {
             Some(id) => {
-                if self.page(id)?.locked && password.is_none() {
+                let page = self.page(id)?;
+                if page.locked && password.is_none() {
                     bail!("page {id} has a password: give it again, a new one, or an empty one to remove it");
                 }
-                id.to_string()
+                (id.to_string(), page.key.clone())
             }
-            None => uuid::Uuid::new_v4().simple().to_string(),
+            None => (new_id()?, None),
         };
         let password = password.filter(|p| !p.is_empty());
-        let body = match password {
-            Some(p) => seal(html, p)?,
-            None => html.to_string(),
+        let key = match password {
+            Some(_) => None,
+            None => Some(match old_key { Some(k) => k, None => new_key()? }),
         };
+        let body = seal(html, password.or(key.as_deref()).expect("a password or a key"))?;
         write(&self.root.join(format!("{id}.html")), body.as_bytes())?;
-        self.pages.insert(id.clone(), Page { title: title.into(), locked: password.is_some(), posted_at: chrono::Utc::now().to_rfc3339() });
+        self.pages.insert(id.clone(), Page { title: title.into(), locked: password.is_some(), posted_at: chrono::Utc::now().to_rfc3339(), key });
         self.save()?;
         Ok(id)
+    }
+
+    /// Write the decoy nginx serves for an id with no page, so a missing page looks like a locked one.
+    pub fn write_decoy(&self) -> anyhow::Result<()> {
+        write(&self.root.join("decoy.html"), decoy()?.as_bytes())
     }
 
     pub fn page(&self, id: &str) -> anyhow::Result<&Page> {
@@ -87,20 +98,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_locked_page_stays_encrypted_until_its_password_is_dropped_on_purpose() {
+    fn every_page_is_encrypted_and_a_locked_page_stays_locked_until_unlocked_on_purpose() {
         let tmp = tempfile::tempdir().unwrap();
         let open = || Store::open(tmp.path().into(), tmp.path().join("index.json")).unwrap();
         let mut s = open();
-        let id = s.post(None, "Report", "<p>secret</p>", Some("pw")).unwrap();
+        let id = s.post(None, "Report", "<p>zq-plain-1</p>", Some("pw")).unwrap();
+        assert!(id.len() == 16 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
         let file = tmp.path().join(format!("{id}.html"));
         let read = || std::fs::read_to_string(&file).unwrap();
-        assert!(!read().contains("secret"));
+        assert!(!read().contains("zq-plain") && s.page(&id).unwrap().key.is_none());
 
         let mut s = { drop(s); open() };
-        assert!(s.post(Some(&id), "Report", "<p>secret 2</p>", None).is_err());
-        assert!(!read().contains("secret"));
+        assert!(s.post(Some(&id), "Report", "<p>zq-plain-2</p>", None).is_err());
         s.post(Some(&id), "Report", "<p>open</p>", Some("")).unwrap();
-        assert_eq!(read(), "<p>open</p>");
+        let key = s.page(&id).unwrap().key.clone().expect("an open page's link carries a key");
+        assert!(key.len() == 8 && !read().contains("<p>open</p>"));
+        s.post(Some(&id), "Report", "<p>open 2</p>", None).unwrap();
+        assert_eq!(s.page(&id).unwrap().key.as_ref(), Some(&key), "replacing an open page keeps its link");
 
         assert!(s.post(Some("../../etc/x"), "t", "x", None).is_err(), "only a posted page's id names a file");
         s.remove(&id).unwrap();
