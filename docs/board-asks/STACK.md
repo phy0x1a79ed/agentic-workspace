@@ -15,6 +15,7 @@ Decisions: docs/board-asks/DECISIONS.md
 
 ## Workers
 - links worker: landed d0058fbd (node --check ok; no pytest on mizar, not tried in Trilium, not deployed)
+- build worker: approval types (ask/window/credential), delete invite + trust_raise, per-session ask history (operations store -> board drawer); Rust on altair
 
 ## Closed
 - links-clickable
