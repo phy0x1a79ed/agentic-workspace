@@ -28,7 +28,7 @@ pub enum Approval {
 }
 
 /// What a grant opens: the gate its payload names, how long it lasts and how Tony's card names it.
-pub struct Kind {
+pub struct Gate {
     pub gate: &'static str,
     pub minutes: u32,
     /// Finishes "<session> on <node> asks for …".
@@ -38,7 +38,7 @@ pub struct Kind {
 /// Each session's last request id for one gate, keyed `node/session` as seats are. The
 /// approver keeps the request and its grant, so each check asks it again.
 pub struct SessionGrants {
-    kind: Kind,
+    gate: Gate,
     approver: Arc<dyn Approver>,
     store: Option<PathBuf>,
     requests: Mutex<HashMap<String, String>>,
@@ -50,15 +50,15 @@ pub(crate) fn now() -> i64 {
 }
 
 impl SessionGrants {
-    pub fn load(kind: Kind, approver: Arc<dyn Approver>, store: Option<PathBuf>) -> Self {
+    pub fn load(gate: Gate, approver: Arc<dyn Approver>, store: Option<PathBuf>) -> Self {
         let requests = store.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        SessionGrants { kind, approver, store, requests: Mutex::new(requests), grant_key: Default::default() }
+        SessionGrants { gate, approver, store, requests: Mutex::new(requests), grant_key: Default::default() }
     }
 
     fn save(&self, requests: &HashMap<String, String>) {
         let Some(path) = &self.store else { return };
         if let Err(e) = std::fs::write(path, serde_json::to_vec(requests).expect("grants serialise")) {
-            tracing::warn!(error = %e, path = %path.display(), gate = self.kind.gate, "could not record the grant requests");
+            tracing::warn!(error = %e, path = %path.display(), gate = self.gate.gate, "could not record the grant requests");
         }
     }
 
@@ -75,7 +75,7 @@ impl SessionGrants {
     /// none is live or pending.
     pub async fn check(&self, node: &str, session: &str, ask: bool) -> anyhow::Result<Approval> {
         let key = format!("{node}/{session}");
-        let payload = json!({"gate": self.kind.gate, "node": node, "session_id": session});
+        let payload = json!({"gate": self.gate.gate, "node": node, "session_id": session});
         let mut requests = self.requests.lock().await;
         if let Some(rid) = requests.get(&key) {
             let got = self.approver.call("approval_get", json!({"request_id": rid})).await?;
@@ -88,7 +88,7 @@ impl SessionGrants {
         if !ask {
             return Ok(Approval::None);
         }
-        let Kind { minutes, what, .. } = self.kind;
+        let Gate { minutes, what, .. } = self.gate;
         let reason = format!("{session} on {node} asks for {what}, for {} h", minutes / 60);
         let req = Request { ty: "window", node, reason: &reason, minutes, payload };
         let rid = file_request(&req, |verb, mut args| async move {

@@ -43,8 +43,7 @@ function rich(text) {
   for (const m of s.matchAll(URL_RE)) {
     const u = m[0].replace(/[).,;:!?\]]+$/, "");
     out.push(s.slice(at, m.index), u, " ", openLink(u), " ",
-      el("button", { class: "awm-btn awm-sm", type: "button", onclick: async () => {
-        try { await navigator.clipboard.writeText(u); toast("Copied link"); } catch (e) { toast("The browser refused the copy.", true); } } }, "Copy"));
+      el("button", { class: "awm-btn awm-sm", type: "button", onclick: () => copy(u, "Copied link") }, "Copy"));
     at = m.index + u.length;
   }
   out.push(s.slice(at));
@@ -163,6 +162,10 @@ async function swarmCall(origin, path, body, method = "POST") {
     return data || {};
   }
   throw new SwarmError("Not signed in.");
+}
+
+async function copy(text, done) {
+  try { await navigator.clipboard.writeText(text); toast(done); } catch (e) { toast("The browser refused the copy.", true); }
 }
 
 function toast(text, bad = false) {

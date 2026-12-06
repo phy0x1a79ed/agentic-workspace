@@ -13,7 +13,7 @@ use std::sync::Arc;
 use awm_cdp::page;
 use awm_cdp::seat::{answer, live_sessions, node_service, owner, BookError};
 use awm_plugin_sdk::{Call, Level, Service, VerbError};
-use awm_trust::session_grant::{Approval, Approver, Kind, SessionGrants};
+use awm_trust::session_grant::{Approval, Approver, Gate, SessionGrants};
 use serde_json::{json, Value};
 
 use crate::link::{Event, Link};
@@ -25,7 +25,7 @@ const WHEN_DONE: &str = "Call seat_close with this seat when you are done: it de
 const GATE: &str = "browser_desktop_session";
 
 fn grants(approver: Arc<dyn Approver>, store: Option<std::path::PathBuf>) -> SessionGrants {
-    SessionGrants::load(Kind { gate: GATE, minutes: 24 * 60, what: "your own desktop Chrome, signed in as you" }, approver, store)
+    SessionGrants::load(Gate { gate: GATE, minutes: 24 * 60, what: "your own desktop Chrome, signed in as you" }, approver, store)
 }
 
 fn p(name: &str, ty: &str, required: bool, desc: &str) -> Value {

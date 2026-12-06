@@ -49,7 +49,7 @@ pub struct Grant {
     pub request_id: String,
     #[serde(default)]
     pub kind: String,
-    /// One node, or `None` when `nodes` lists them (an admin_ssh grant for a run).
+    /// One node, or `None` when `nodes` lists them (a credential grant for a run).
     #[serde(default)]
     pub node: Option<String>,
     #[serde(default)]

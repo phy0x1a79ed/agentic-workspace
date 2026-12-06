@@ -597,7 +597,7 @@ impl Approver {
         if r["status"] == "pending" && r["expires"].as_f64().unwrap_or(0.0) <= self.now() {
             r.insert("status".into(), json!("expired"));
         }
-        let payload = r.remove("payload").and_then(|p| p.as_str().and_then(|s| serde_json::from_str(s).ok())).unwrap_or(json!({}));
+        let payload = payload_of(r.remove("payload").as_ref().and_then(Value::as_str));
         let grant = r.remove("grant_env").and_then(|p| p.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok())).unwrap_or(Value::Null);
         r.remove("device");
         r.insert("payload".into(), payload);
@@ -682,7 +682,7 @@ impl Approver {
         if r["status"] != "pending" {
             return Err(ApproverError::new("decided", format!("the request is already {}", r["status"].as_str().unwrap_or_default())));
         }
-        let payload: Value = r["payload"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(json!({}));
+        let payload: Value = payload_of(r["payload"].as_str());
         let ty = r["type"].as_str().unwrap_or_default().to_string();
         let device = self.check_passkey(assertion, &approval_challenge(request_id, &ty, &payload))?;
         self.grant(request_id, &r, &payload, &device).await
@@ -698,7 +698,7 @@ impl Approver {
             return self.finish(request_id, "denied", Some(&device), &[]).await;
         }
         let r = self.request_row(request_id)?;
-        let payload: Value = r["payload"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(json!({}));
+        let payload: Value = payload_of(r["payload"].as_str());
         self.grant(request_id, &r, &payload, &device).await
     }
 
@@ -708,7 +708,7 @@ impl Approver {
         if r["type"] == "ask" {
             return Err(bad(ASK_GRANTS_NOTHING));
         }
-        let payload: Value = r["payload"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(json!({}));
+        let payload: Value = payload_of(r["payload"].as_str());
         self.passkey_options(&approval_challenge(request_id, r["type"].as_str().unwrap_or_default(), &payload))
     }
 
@@ -778,10 +778,14 @@ impl Approver {
 
     /// Cancel the pending asks of cards whose session ended.
     pub async fn end_asks_of(&self, card_ids: &[String]) {
+        if card_ids.is_empty() {
+            return;
+        }
         let ids: Vec<String> = {
             let db = self.conn();
-            let Ok(mut st) = db.prepare("SELECT request_id FROM requests WHERE kind='ask' AND status='pending' AND card_id=?") else { return };
-            card_ids.iter().flat_map(|c| st.query_map([c], |r| r.get(0)).map(|rows| rows.filter_map(Result::ok).collect::<Vec<_>>()).unwrap_or_default()).collect()
+            let marks = vec!["?"; card_ids.len()].join(",");
+            let Ok(mut st) = db.prepare(&format!("SELECT request_id FROM requests WHERE kind='ask' AND status='pending' AND card_id IN ({marks})")) else { return };
+            st.query_map(rusqlite::params_from_iter(card_ids), |r| r.get(0)).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
         };
         for id in ids {
             let _ = self.finish(&id, "cancelled", None, &[]).await;
@@ -1024,9 +1028,13 @@ impl Approver {
 
 /// An approval as the board names it: what its payload opens or mints, the reason, and its minutes.
 fn summary_of(payload: Option<&str>, reason: &str, minutes: i64) -> String {
-    let payload: Value = payload.and_then(|p| serde_json::from_str(p).ok()).unwrap_or_default();
+    let payload = payload_of(payload);
     let what = payload["gate"].as_str().or(payload["mint"].as_str()).unwrap_or("approval");
     format!("{what}: {reason} ({minutes} min)")
+}
+
+fn payload_of(payload: Option<&str>) -> Value {
+    payload.and_then(|p| serde_json::from_str(p).ok()).unwrap_or_else(|| json!({}))
 }
 
 fn rand_bytes(n: usize) -> Vec<u8> {

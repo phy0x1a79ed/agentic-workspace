@@ -121,7 +121,7 @@ function section(key, title, cls, cards, aside = null) {
     el("div", { class: "awm-list" }, ...(cards.length ? cards.map(card) : [empty("Nothing here.")])));
 }
 
-const byName = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true });
+const byName = new Intl.Collator(undefined, { numeric: true }).compare;
 const activity = (c) => c.active || c.created || 0;
 const bySort = (a, b) => (view.sort === "activity" && activity(b) - activity(a)) || byName(show(a.title), show(b.title));
 const nodeNames = () => [...new Set((roster.nodes || []).map((n) => n.name).concat(live.map((c) => c.node), (roster.seats || []).map((s) => s.node)).filter(Boolean))].sort();
@@ -161,9 +161,10 @@ function draw() {
     secs = sections().filter(([k]) => view.show === "live" || view.show === k)
       .map(([k, t, cls]) => section(k, t, cls, cards.filter((c) => c.group === k)));
   } else {
-    const latest = (n) => Math.max(0, ...cards.filter((c) => c.node === n).map(activity));
+    const latest = new Map();
+    for (const c of cards) latest.set(c.node, Math.max(latest.get(c.node) || 0, activity(c)));
     const nodes = nodeNames().filter((n) => !view.nodes.size || view.nodes.has(n));
-    if (view.sort === "activity") nodes.sort((a, b) => latest(b) - latest(a) || byName(a, b));
+    if (view.sort === "activity") nodes.sort((a, b) => (latest.get(b) || 0) - (latest.get(a) || 0) || byName(a, b));
     secs = nodes.map((n) => {
       const mine = cards.filter((c) => c.node === n).sort((a, b) => rank(a.group) - rank(b.group));
       const need = mine.filter((c) => c.group === "needs_you").length;
@@ -430,8 +431,7 @@ async function drawer() {
         el("dt", {}, "Started"), el("dd", {}, when(r.created)),
         r.ended_at ? [el("dt", {}, "Ended"), el("dd", {}, when(r.ended_at))] : null,
         r.status ? [el("dt", {}, "Status"), el("dd", {}, show(r.status))] : null,
-        el("dt", {}, "Session"), el("dd", {}, el("span", { class: "awm-id", title: "Copy the session id", onclick: async () => {
-          try { await navigator.clipboard.writeText(sid); toast(`Copied ${sid}`); } catch (e) { toast("The browser refused the copy.", true); } } }, sid))),
+        el("dt", {}, "Session"), el("dd", {}, el("span", { class: "awm-id", title: "Copy the session id", onclick: () => copy(sid, `Copied ${sid}`) }, sid))),
         r.plan ? el("details", {}, el("summary", {}, "Plan"), el("pre", { class: "awm-plan" }, show(r.plan))) : null),
       list.length ? el("div", { class: "awm-sec" }, el("h5", {}, "Todos"), ...list.map((t, i) => {
         const done = t.status === "completed";

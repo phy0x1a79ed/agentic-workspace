@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use awm_plugin_sdk::{Call, Lane, Service, VerbError};
-use awm_trust::session_grant::{Approval, Approver, Kind, SessionGrants};
+use awm_trust::session_grant::{Approval, Approver, Gate, SessionGrants};
 use serde_json::{json, Value};
 
 use crate::chrome::Chrome;
@@ -70,7 +70,7 @@ const PROFILE_GATE: &str = "browser_profile";
 
 /// Tony's profile for one trusted session on a node outside `profile_nodes` (fleet.md R102 item 6).
 fn profile_grants(approver: Arc<dyn Approver>, store: Option<PathBuf>) -> SessionGrants {
-    SessionGrants::load(Kind { gate: PROFILE_GATE, minutes: 480, what: "your browser profile, with your sign-ins" }, approver, store)
+    SessionGrants::load(Gate { gate: PROFILE_GATE, minutes: 480, what: "your browser profile, with your sign-ins" }, approver, store)
 }
 
 /// A session's level for Tony's profile. A seat's level is its node's word, and a node whose

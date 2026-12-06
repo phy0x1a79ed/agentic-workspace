@@ -64,12 +64,7 @@ def file_request(type_: str, *, node: str, reason: str, minutes: int = MIN_MINUT
 def request(type_: str, *, node: str, reason: str, minutes: int = MIN_MINUTES,
             payload: dict | None = None, wait_s: float = 24 * 3600, call: Call = _approver_call) -> dict:
     """File one request and wait for Tony. Returns the approver's final record."""
-    if not reason.strip():
-        raise ValueError("a request needs a reason Tony can read")
-    filed = call("approval_request", {
-        "type": type_, "node": node, "reason": reason, "minutes": _minutes(minutes),
-        "payload": payload or {}})
-    rid = filed["request_id"]
+    rid = file_request(type_, node=node, reason=reason, minutes=minutes, payload=payload, call=call)
     while True:
         step = min(wait_s, WAIT_STEP_S)
         rec = call("approval_wait", {"request_id": rid, "wait_s": step})
