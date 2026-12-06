@@ -105,12 +105,14 @@ function overlay(title, src, origin, onMessage, onClose) {
   document.body.append(shade);
 }
 
+// One sign-in per document: every page script bundles its own copy of lib.js,
+// so the pending frame lives on window for all of them to share.
 function signIn(origin) {
-  return new Promise((resolve) => {
+  return window.__awmSignIn ||= new Promise((resolve) => {
     let ok = false;
     overlay("Sign in", `${origin}/signin?frame=1`, origin,
             (m) => { if (m.type === "awm-signed-in") { ok = true; return true; } return false; },
-            () => resolve(ok));
+            () => { window.__awmSignIn = null; resolve(ok); });
   });
 }
 

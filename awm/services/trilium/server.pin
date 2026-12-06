@@ -3,6 +3,6 @@
 # apps/server/scripts/release-fork.sh. It stays in mizar's <AWM_DIR>/artifacts,
 # and awm's deploy pushes it to each push node that names an artifacts directory
 # (deploy.toml § artifacts). Bump all three together, then deploy awm.
-version=v0.105.0-116-g0462d391a0
-file=TriliumNotes-Server-v0.105.0-116-g0462d391a0-linux-x64.tar.xz
-sha256=b5431525eab062f8c9e84182df51b592467bbcafe6834b723bc205c24e176414
+version=v0.105.0-119-g4b4c28885d
+file=TriliumNotes-Server-v0.105.0-119-g4b4c28885d-linux-x64.tar.xz
+sha256=ef78905ad166a866d6535884204485b878b505639190039c5039e02bd1c555b5

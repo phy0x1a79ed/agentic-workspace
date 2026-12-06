@@ -922,11 +922,13 @@ dependencies = [
  "awm-cdp",
  "awm-plugin-sdk",
  "awm-trust",
+ "base64 0.22.1",
  "futures-util",
  "serde_json",
  "tokio",
  "tokio-tungstenite 0.26.2",
  "tracing",
+ "urlencoding",
  "uuid",
 ]
 
@@ -1169,6 +1171,21 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "awm-plugin-pages"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "awm-plugin-sdk",
+ "base64 0.22.1",
+ "chrono",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

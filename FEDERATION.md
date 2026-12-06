@@ -55,6 +55,7 @@ A singleton service fronts one external resource for the fleet, such as the 2FA 
 - The edge list's `singletons` names each singleton tool, its host and its `callers`. Its `singleton_doors` gives each host's door port and network.
 - `callers` lists the nodes that may call the singleton besides its host, as directed edges into it (R98 item 3). A planned caller counts once it exists.
 - On every other node the gateway reserves the tool name, so no local plugin can serve it.
+- **CAUTION** A node whose `config.toml` loads every plugin (`plugins = ["*"]`) runs a new singleton's plugin itself until its `edges.yml` names the host. Then its gateway refuses the plugin, and the deploy's checks fail on the refusal. Add the singleton to that node's `exclude` when the singleton lands.
 - A caller's gateway sends each call to the host's door, never over an edge. One call is one `ssh -l <user> -p <port> <address> port`, the request JSON on stdin so a file can ride in it, with the node's service key `~/.ssh/id_ed25519_awm_service`. `<user>` is the door's `user` in `edges.yml`, the account the host's door admits. The address is the host's address on the door's network in `edges.yml`, and an `internet` door uses the `public` address. A `peer` other than the host is refused.
 - `/hub/table` gives no singleton to another node, and a peer's table loses any singleton it lists. `awm table` shows each singleton this node reaches as a `door` row.
 - A plugin's need for a singleton this node reaches through a door holds from `edges.yml` alone. So a door that is down at boot refuses no plugin. A call while it is down fails with the door's address and ssh's error.
@@ -63,6 +64,8 @@ A singleton service fronts one external resource for the fleet, such as the 2FA 
 - A singleton's verb that acts on the calling session, such as `operations request_human` or a plan hook, goes through the door like any other. Only reflection's own-session verbs refuse a `peer`.
 - **CAUTION** The far node takes a `_caller_session` in a call's args as the calling node's word. So a gateway strips every `_caller_*` key from a session's own args before it relays them to another node.
 - A session's MCP list shows each singleton this node reaches, with the verbs its host's door last described.
+- **CAUTION** A `browser` call that names a desktop never goes through the door. Its `desktop=<node>`, or a seat id `<node>:<id>`, sends it from the caller's gateway to that node's `browser-desktop@1` provider, over an edge or locally. A node with no edge to the desktop gets a refusal. `DESKTOP` in `gateway.rs` holds the route.
+- The caller's gateway adds the desktop verbs to `browser describe` for a session above untrusted. A describe through the door never carries them, because it feeds every caller's MCP list.
 - An isolated session reaches a singleton on its whitelist through the door, as itself (`channels.md` R111).
 - The host sees the caller stamped `peer:<node>`.
 

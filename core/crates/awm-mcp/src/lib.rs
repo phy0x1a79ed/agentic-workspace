@@ -5,17 +5,20 @@
 //! the session without a restart.
 
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::Mutex;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+use tokio::task::AbortHandle;
 
 const PROTOCOL: &str = "2025-06-18";
 const POLL: Duration = Duration::from_secs(15);
 const LIST_CHANGED: &str = "notifications/tools/list_changed";
+const CANCELLED: &str = "notifications/cancelled";
 
 pub struct Proxy {
     url: String,
@@ -126,9 +129,14 @@ impl Proxy {
 
 /// Serve MCP over stdin and stdout, one JSON message per line.
 pub async fn run_stdio(url: &str) -> anyhow::Result<()> {
+    serve(url, tokio::io::stdin(), tokio::io::stdout()).await
+}
+
+/// Each request runs as its own task, and `notifications/cancelled` aborts it. The gateway
+/// takes the closed request as a cancel of the call.
+async fn serve(url: &str, input: impl AsyncRead + Unpin, mut output: impl AsyncWrite + Unpin) -> anyhow::Result<()> {
     let proxy = Arc::new(Proxy::new(url));
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let out = Arc::new(Mutex::new(tokio::io::stdout()));
+    let (out, mut outbox) = mpsc::unbounded_channel::<Value>();
     let watcher = tokio::spawn({
         let (proxy, out) = (proxy.clone(), out.clone());
         async move {
@@ -137,36 +145,63 @@ pub async fn run_stdio(url: &str) -> anyhow::Result<()> {
                 if proxy.list_changed().await {
                     // The client lists again on the notification; until then it is not told twice.
                     *proxy.listed.lock().unwrap_or_else(|p| p.into_inner()) = None;
-                    let note = json!({"jsonrpc": "2.0", "method": LIST_CHANGED});
-                    let mut out = out.lock().await;
-                    if out.write_all(format!("{note}\n").as_bytes()).await.is_err() || out.flush().await.is_err() {
+                    if out.send(json!({"jsonrpc": "2.0", "method": LIST_CHANGED})).is_err() {
                         return;
                     }
                 }
             }
         }
     });
-    while let Some(line) = lines.next_line().await? {
-        if line.trim().is_empty() {
-            continue;
+    let read = async move {
+        let mut lines = BufReader::new(input).lines();
+        let mut running: HashMap<String, AbortHandle> = HashMap::new();
+        while let Some(line) = lines.next_line().await? {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let msg = match serde_json::from_str::<Value>(&line) {
+                Ok(msg) => msg,
+                Err(e) => {
+                    out.send(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": e.to_string()}}))?;
+                    continue;
+                }
+            };
+            if msg["method"] == CANCELLED {
+                if let Some(call) = running.remove(&msg["params"]["requestId"].to_string()) {
+                    call.abort();
+                }
+                continue;
+            }
+            running.retain(|_, call| !call.is_finished());
+            let id = msg["id"].to_string();
+            let (proxy, out) = (proxy.clone(), out.clone());
+            let call = tokio::spawn(async move {
+                if let Some(reply) = proxy.handle(&msg).await {
+                    let _ = out.send(reply);
+                }
+            });
+            running.insert(id, call.abort_handle());
         }
-        let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => proxy.handle(&msg).await,
-            Err(e) => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": e.to_string()}})),
-        };
-        if let Some(reply) = reply {
-            let mut out = out.lock().await;
-            out.write_all(format!("{reply}\n").as_bytes()).await?;
-            out.flush().await?;
+        watcher.abort();
+        anyhow::Ok(())
+    };
+    // The outbox closes once the input has ended, the watcher is gone and every running call
+    // has answered.
+    let write = async {
+        while let Some(msg) = outbox.recv().await {
+            output.write_all(format!("{msg}\n").as_bytes()).await?;
+            output.flush().await?;
         }
-    }
-    watcher.abort();
+        anyhow::Ok(())
+    };
+    tokio::try_join!(read, write)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncReadExt;
 
     #[tokio::test]
     async fn no_change_before_the_client_lists() {
@@ -181,5 +216,73 @@ mod tests {
     fn the_digest_follows_the_list() {
         assert_eq!(digest(&json!([{"name": "a"}])), digest(&json!([{"name": "a"}])));
         assert_ne!(digest(&json!([{"name": "a"}])), digest(&json!([{"name": "b"}])));
+    }
+
+    /// A gateway that reports each call as it arrives. `hang` never answers and reports its
+    /// closed connection, `late` answers once released, and any other call answers at once.
+    async fn gateway(events: mpsc::UnboundedSender<&'static str>, release: Arc<tokio::sync::Notify>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let (events, release) = (events.clone(), release.clone());
+                tokio::spawn(async move {
+                    let mut seen = String::new();
+                    while !seen.ends_with('}') {
+                        let mut buf = [0; 4096];
+                        let n = conn.read(&mut buf).await.unwrap();
+                        seen.push_str(std::str::from_utf8(&buf[..n]).unwrap());
+                    }
+                    if seen.contains("hang") {
+                        events.send("hang arrived").unwrap();
+                        assert_eq!(conn.read(&mut [0; 16]).await.unwrap_or(0), 0);
+                        events.send("hang closed").unwrap();
+                        return;
+                    }
+                    if seen.contains("late") {
+                        events.send("late arrived").unwrap();
+                        release.notified().await;
+                    }
+                    let body = r#"{"result":"done"}"#;
+                    let head = format!("HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {}\r\n\r\n", body.len());
+                    conn.write_all((head + body).as_bytes()).await.unwrap();
+                });
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn a_hanging_call_blocks_no_other_and_stops_when_cancelled() {
+        let (events, mut event) = mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let url = gateway(events, release.clone()).await;
+        let (mut input, server_in) = tokio::io::duplex(4096);
+        let (server_out, output) = tokio::io::duplex(4096);
+        let server = tokio::spawn(async move { serve(&url, server_in, server_out).await });
+        let mut replies = BufReader::new(output).lines();
+        let call = |id: u64, name: &str| {
+            format!("{}\n", json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name}}))
+        };
+
+        input.write_all(call(1, "hang").as_bytes()).await.unwrap();
+        assert_eq!(event.recv().await, Some("hang arrived"));
+        input.write_all(call(2, "quick").as_bytes()).await.unwrap();
+        let reply: Value = serde_json::from_str(&replies.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!((&reply["id"], &reply["result"]["content"][0]["text"]), (&json!(2), &json!("done")));
+
+        let cancel = json!({"jsonrpc": "2.0", "method": CANCELLED, "params": {"requestId": 1}});
+        input.write_all(format!("{cancel}\n").as_bytes()).await.unwrap();
+        assert_eq!(event.recv().await, Some("hang closed"));
+
+        input.write_all(call(3, "late").as_bytes()).await.unwrap();
+        assert_eq!(event.recv().await, Some("late arrived"));
+        drop(input);
+        release.notify_one();
+        let reply: Value = serde_json::from_str(&replies.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(reply["id"], 3, "a running call answers after the input ends, and the cancelled one never does");
+        assert!(replies.next_line().await.unwrap().is_none());
+        server.await.unwrap().unwrap();
     }
 }

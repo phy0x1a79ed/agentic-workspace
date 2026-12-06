@@ -7,7 +7,7 @@ body.light-theme :is(.awm-board, .awm-fleet) { --dim: #5f6b7a; --line: rgba(40,6
 /* Fleet status's node cards. Trilium rewrites body to :scope inside a page's own style, so a theme rule lives here. */
 body.light-theme .awm-fleet { --rm-text: rgba(15,23,32,.9); --rm-dim: #5f6b7a; --rm-mem: #0a5f99; --rm-temp: #b3261e;
   --rm-fill: rgba(60,70,80,.28); --rm-graph: rgba(0,0,0,.04); --rm-track: rgba(0,0,0,.1);
-  --rm-bg: rgba(127,127,127,.06); --rm-edge: rgba(40,60,90,.18); --rm-rule: rgba(40,60,90,.12); --rm-head: #111; --rm-ring: rgba(40,60,90,.2); }
+  --rm-edge: rgba(40,60,90,.18); --rm-rule: rgba(40,60,90,.12); --rm-head: #111; --rm-ring: rgba(40,60,90,.2); }
 .awm-chip { font-size: 11px; padding: 1px 6px; border-radius: 9px; border: 1px solid rgba(127,127,127,.5); white-space: nowrap; }
 .awm-chip.status { border-color: #d68910; }
 .awm-chip.ok { border-color: #1e8449; }

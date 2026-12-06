@@ -94,7 +94,7 @@ async fn centre(page: &dyn Page, r: u64) -> Result<(f64, f64), BookError> {
 /// Click element `r` with the mouse, as a person does.
 pub async fn click(page: &dyn Page, r: u64) -> Result<Value, BookError> {
     let (x, y) = centre(page, r).await?;
-    front(page).await?;
+    wake(page).await?;
     page.send("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x, "y": y})).await?;
     for kind in ["mousePressed", "mouseReleased"] {
         page.send("Input.dispatchMouseEvent", json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1})).await?;
@@ -102,9 +102,11 @@ pub async fn click(page: &dyn Page, r: u64) -> Result<Value, BookError> {
     Ok(json!({"clicked": r}))
 }
 
-/// Chrome hit-tests no input on a background tab, so input first brings its tab to the front.
-async fn front(page: &dyn Page) -> Result<(), BookError> {
-    page.send("Page.bringToFront", json!({})).await?;
+/// Chrome drops input to a page that has never painted, as in a tab opened in the background.
+/// Focus emulation makes the page paint and take input while the tab stays where it is. It lasts
+/// until the debugger detaches, so a menu that one click opens is still open for the next.
+async fn wake(page: &dyn Page) -> Result<(), BookError> {
+    page.send("Emulation.setFocusEmulationEnabled", json!({"enabled": true})).await?;
     Ok(())
 }
 
@@ -183,7 +185,7 @@ pub async fn key(page: &dyn Page, combo: &str) -> Result<Value, BookError> {
     if let Some(t) = &text {
         down["text"] = json!(t);
     }
-    front(page).await?;
+    wake(page).await?;
     page.send("Input.dispatchKeyEvent", down).await?;
     page.send("Input.dispatchKeyEvent", json!({"type": "keyUp", "key": k, "code": code, "windowsVirtualKeyCode": vk, "modifiers": modifiers})).await?;
     Ok(json!({"pressed": combo}))
@@ -213,14 +215,14 @@ mod tests {
     }
 
     fn input(p: &FakePage) -> Vec<String> {
-        p.calls.lock().unwrap().iter().filter(|(m, _)| m.starts_with("Input.") || m.starts_with("Page.")).map(|(m, a)| format!("{m} {}", a["type"].as_str().unwrap_or("-"))).collect()
+        p.calls.lock().unwrap().iter().filter(|(m, _)| m.starts_with("Input.") || m.starts_with("Emulation.") || m.starts_with("Page.")).map(|(m, a)| format!("{m} {}", a["type"].as_str().unwrap_or("-"))).collect()
     }
 
     #[tokio::test]
     async fn click_moves_presses_and_releases_at_the_centre_and_a_stale_ref_asks_for_a_snapshot() {
         let p = page(json!([10.5, 20.0]));
         click(&p, 3).await.unwrap();
-        assert_eq!(input(&p), ["Page.bringToFront -", "Input.dispatchMouseEvent mouseMoved", "Input.dispatchMouseEvent mousePressed", "Input.dispatchMouseEvent mouseReleased"]);
+        assert_eq!(input(&p), ["Emulation.setFocusEmulationEnabled -", "Input.dispatchMouseEvent mouseMoved", "Input.dispatchMouseEvent mousePressed", "Input.dispatchMouseEvent mouseReleased"]);
         assert_eq!(p.calls.lock().unwrap()[2].1["x"], 10.5);
         let gone = page(Value::Null);
         match click(&gone, 3).await {
