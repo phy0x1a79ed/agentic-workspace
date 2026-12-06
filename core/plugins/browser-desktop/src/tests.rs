@@ -120,7 +120,7 @@ async fn a_seat_is_a_group_that_only_its_session_drives_and_closing_it_only_deta
     assert!(refused["error"].as_str().unwrap().contains("untrusted"), "{refused}");
     let pending = call("seat_open", json!({"tab": PAGE_URL}), who("mizar", "sess-c", "cooperative")).await.unwrap();
     assert_eq!(pending["pending"], true, "{pending}");
-    assert_eq!(approver.requests.lock().unwrap()[0].1["kind"], GRANT_KIND);
+    assert_eq!(approver.requests.lock().unwrap()[0].1["payload"]["gate"], GATE);
 
     let seat = call("seat_open", json!({"tab": PAGE_URL}), me()).await.unwrap();
     let id = seat["seat"].as_str().unwrap().to_string();

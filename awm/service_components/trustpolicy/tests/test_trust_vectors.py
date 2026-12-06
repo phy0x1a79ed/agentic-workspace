@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 from pathlib import Path
 
@@ -14,7 +13,6 @@ pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 VECTORS = json.loads((Path(__file__).resolve().parents[4]
                       / "core/crates/awm-trust/tests/trust_vectors.json").read_text())
-PUB = base64.urlsafe_b64decode(VECTORS["public_key_b64u"] + "=")
 
 
 def test_constants():
@@ -25,11 +23,7 @@ def test_constants():
 
 @pytest.mark.parametrize("case", VECTORS["starts"])
 def test_start(case):
-    grant = case["grant"]
-    run = lambda: tp.level_for_start(case["starter"], case["requested"],  # noqa: E731
-                                     session_id=case["session_id"], grant=grant,
-                                     grant_key=PUB if grant else None, node=case["node"],
-                                     now=case["now"])
+    run = lambda: tp.level_for_start(case["starter"], case["requested"])  # noqa: E731
     if "level" in case:
         assert run() == case["level"]
     else:

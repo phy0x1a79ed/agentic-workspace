@@ -323,7 +323,7 @@
     },
     {
       "name": "signin",
-      "description": "Ask Tony to pass a captcha or sign in on this seat's window. Files a request on the approvals queue and raises the window in the viewer.",
+      "description": "Ask Tony to pass a captcha or sign in on this seat's window. Puts the ask, with the viewer's link, on your card and raises the window in the viewer. It does not wait: watch the page, then end the ask with operations approval_cancel and its request_id.",
       "params": [
         {
           "name": "seat",

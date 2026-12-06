@@ -158,13 +158,13 @@ async fn an_urgent_block_reminds_tony_once() {
 #[tokio::test]
 async fn only_the_requesting_session_cancels() {
     let h = harness();
-    let r = h.call("approval_request", pid(11), json!({"kind": "vault_hold", "reason": "r", "session_id": B})).await;
+    let r = h.call("approval_request", pid(11), json!({"type": "ask", "reason": "r", "session_id": B})).await;
     assert!(ok(&r), "{r}");
     let rid = s(&r["request_id"]);
     assert_eq!(r["modal_url"], json!(format!("{ORIGIN}/modal/approve/{rid}")));
     assert_eq!(h.env.ap.approval_get(&rid).unwrap()["requester_session"], A, "a named session is ignored");
     let browser = Stamp { plugin: Some("browser".into()), ..none() };
-    let filed = h.call("approval_request", browser, json!({"kind": "vault_hold", "reason": "r", "session_id": B})).await;
+    let filed = h.call("approval_request", browser, json!({"type": "ask", "reason": "r", "session_id": B})).await;
     let theirs = s(&filed["request_id"]);
     assert_eq!(h.env.ap.approval_get(&theirs).unwrap()["requester_session"], B, "a plugin files for the session it names");
     assert!(ok(&h.call("approval_cancel", pid(22), json!({"request_id": theirs})).await));
@@ -188,8 +188,8 @@ async fn arbutus_approval_posts_the_callers_shogun_request() {
         Some(Arc::new(Approvals::with_dir(io, dir.path().to_path_buf())))
     });
     let io = fake.unwrap();
-    let req = h.call("approval_request", pid(11), json!({"kind": "admin_ssh", "reason": "grow altair", "minutes": 60,
-                                                          "payload": {"pubkey": crate::common::ssh_pubkey(), "nodes": ["shogun"]}})).await;
+    let req = h.call("approval_request", pid(11), json!({"type": "credential", "reason": "grow altair", "minutes": 60,
+                                                          "payload": {"mint": "ssh_cert", "pubkey": crate::common::ssh_pubkey(), "nodes": ["shogun"]}})).await;
     let rid = s(&req["request_id"]);
     let out = h.call("request_human", pid(11), json!({"kind": "approval", "request_id": rid})).await;
     assert!(ok(&out), "{out}");

@@ -26,11 +26,12 @@
       "created": 1790000001.0,
       "updated": 1790000003.0,
       "ended_at": null,
+      "asks": [],
       "approvals": [
         {
           "request_id": "q000000000001",
           "state": "pending",
-          "summary": "vault_hold: checks tripped (15 min)",
+          "summary": "vault_check: checks tripped (15 min)",
           "requested_at": 1790000003.0,
           "decided_at": null
         }
@@ -56,6 +57,14 @@
       "created": 1790000001.0,
       "updated": 1790000008.0,
       "ended_at": null,
+      "asks": [
+        {
+          "at": 1790000004.0,
+          "text": "look at the diff",
+          "ended_at": null,
+          "ended_how": null
+        }
+      ],
       "approvals": []
     },
     {
@@ -78,6 +87,14 @@
       "created": 1790000005.0,
       "updated": 1790000006.0,
       "ended_at": null,
+      "asks": [
+        {
+          "at": 1790000005.0,
+          "text": "approve the edit",
+          "ended_at": 1790000006.0,
+          "ended_how": "done"
+        }
+      ],
       "approvals": []
     },
     {
@@ -100,6 +117,7 @@
       "created": 1790000005.0,
       "updated": 1790000007.0,
       "ended_at": 1790000006.0,
+      "asks": [],
       "approvals": []
     },
     {

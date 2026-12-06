@@ -75,14 +75,20 @@ def card_body(card: dict[str, Any]) -> str:
 
 
 def card_record(card: dict[str, Any]) -> str:
-    """The JSON the board's drawer reads: the session's place and link, its asks and approvals,
-    its plan and todos."""
+    """The JSON the board's drawer reads: the session's place and link, its asks, newest last,
+    and approvals, its plan and todos."""
     approvals = sorted(card.get("approvals") or [],
                        key=lambda a: (a.get("state") != "pending", -float(a.get("requested_at") or 0)))
-    keep = ("card_id", "session_id", "node", "name", "status", "state", "reason", "plan", "todos",
+    keep = ("card_id", "session_id", "node", "name", "status", "state", "reason", "asks", "plan", "todos",
             "rc_url", "project", "scope", "source_note", "created", "ended_at")
     return json.dumps({**{k: card.get(k) for k in keep}, "title": title_of(card), "section": section_of(card),
                        "private": bool(card.get("private")), "approvals": approvals}, sort_keys=True)
+
+
+def active_of(card: dict[str, Any]) -> int:
+    """When the session last did something Tony sorts by: it started or asked. Todo and state
+    churn is left out, so working sessions keep their order."""
+    return int(max([float(card.get("created") or 0)] + [float(a.get("at") or 0) for a in card.get("asks") or []]))
 
 
 def card_state(card: dict[str, Any]) -> str:
@@ -93,7 +99,7 @@ def card_state(card: dict[str, Any]) -> str:
     values = {"title": title_of(card), "section": section, "node": card.get("node"),
               "session": card.get("session_id"), "where": where_of(card),
               "line": (card.get("reason") if section == "needs_you" else None) or doing,
-              "created": int(card.get("created") or 0), "updated": int(card.get("updated") or 0),
+              "created": int(card.get("created") or 0), "active": active_of(card),
               "approvals": len(pending(card)),
               "private": bool(card.get("private"))}
     return json.dumps({k: v for k, v in values.items() if v}, separators=(",", ":"), ensure_ascii=False)

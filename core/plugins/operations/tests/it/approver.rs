@@ -2,8 +2,9 @@
 //! on the requester's own card, grants, orders, the 2fa burst and the portal sign-in.
 //! Every id, host and key here is synthetic.
 
-use awm_plugin_operations::approver::{request_kinds, ApproverError, CHALLENGE_TTL_S, REQUEST_TTL_S, SERVICE_WINDOW_S, SESSION_TTL_S};
+use awm_plugin_operations::approver::{ApproverError, CHALLENGE_TTL_S, REQUEST_TTL_S, SERVICE_WINDOW_S, SESSION_TTL_S};
 use awm_plugin_operations::passkeys::soft::SoftAuthenticator;
+use awm_plugin_operations::store::LiveSession;
 use awm_trust::grant::{b64u, unb64u, verify_grant, verify_order, Expect, GrantError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -17,8 +18,8 @@ fn code<T: std::fmt::Debug>(r: Result<T, ApproverError>) -> &'static str {
     r.expect_err("expected a refusal").code
 }
 
-fn trust_payload() -> Value {
-    json!({"session_id": "cc-1", "from": "low", "to": "high"})
+fn gate() -> Value {
+    json!({"gate": "test_gate"})
 }
 
 fn grant_of(got: &Value) -> &Value {
@@ -68,7 +69,7 @@ async fn second_device_enrols_by_approval() {
     let st = e.ap.enrol_ask_status(&rid, &secret).unwrap();
     assert_eq!((st["status"].as_str(), &st["token"]), (Some("pending"), &Value::Null));
     let view = e.ap.approval_get(&rid).unwrap();
-    assert_eq!((view["kind"].as_str(), &view["payload"]), (Some("device_enrol"), &json!({"name": "laptop"})));
+    assert_eq!((view["type"].as_str(), &view["payload"]), (Some("credential"), &json!({"mint": "enrol_token", "name": "laptop"})));
     let a = e.approval_assertion(&mut pk, &rid);
     e.ap.approve(&rid, &a).await.unwrap();
     let st = e.ap.enrol_ask_status(&rid, &secret).unwrap();
@@ -192,7 +193,7 @@ async fn portal_takes_only_a_known_https_portal() {
     }
 }
 
-/// `(kind, node, minutes, payload, request_id)`.
+/// `(type, node, minutes, payload, request_id)`.
 type Case<'a> = (&'a str, Option<&'a str>, i64, Value, Option<&'a str>);
 
 // -- approval requests on the requester's task (fleet.md R97 item 1) -----------------------------
@@ -201,52 +202,58 @@ type Case<'a> = (&'a str, Option<&'a str>, i64, Value, Option<&'a str>);
 async fn request_validation() {
     let e = env();
     let pubkey = ssh_pubkey();
+    let ssh = |extra: Value| {
+        let mut p = json!({"mint": "ssh_cert"});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        p
+    };
+    let plugins = |list: Value| json!({"gate": "plugin_commits", "plugins": list});
+    let profile = |node: &str, session: &str| json!({"gate": "browser_profile", "node": node, "session_id": session});
     let cases: Vec<Case> = vec![
         ("nope", None, 30, json!({}), None),
-        ("admin_ssh", None, 30, json!({"pubkey": "x", "nodes": ["alcor"]}), None),
-        ("admin_ssh", None, 30, json!({"pubkey": "ssh-ed25519 AAAA", "nodes": []}), None),
-        ("admin_ssh", None, 30, json!({"pubkey": pubkey, "nodes": ["Not_A_Node"]}), None),
-        ("admin_ssh", None, 30, json!({"pubkey": pubkey}), None),
-        ("trust_raise", Some("mizar"), 5, trust_payload(), None),
-        ("trust_raise", Some("mizar"), 14, trust_payload(), None),
-        ("trust_raise", Some("mizar"), 1441, trust_payload(), None),
-        ("trust_raise", Some("mizar"), 30, json!({"session_id": "cc-1", "from": "low"}), None),
-        ("trust_raise", Some("Bad Node"), 30, trust_payload(), None),
-        ("browser_signin", None, 30, json!({"seat": "s1"}), None),
-        ("browser_profile", Some("altair"), 30, json!({"node": "mizar", "session_id": "cc-1"}), None),
-        ("browser_profile", None, 30, json!({"node": "altair", "session_id": "cc-1"}), None),
-        ("browser_profile", Some("altair"), 30, json!({"node": "altair", "session_id": "cc 1"}), None),
-        ("productivity_session", Some("altair"), 30, json!({"node": "mizar", "session_id": "cc-1"}), None),
-        ("vault_hold", Some("deneb"), 30, json!(["not", "an", "object"]), None),
-        ("plugin_commits", None, 30, json!({"plugins": []}), None),
-        ("plugin_commits", None, 30, json!({"plugins": [{"plugin": "zotero", "commit": "abc"}]}), None),
-        ("plugin_commits", None, 30, json!({"plugins": [{"plugin": "zotero", "commit": A}, {"plugin": "zotero", "commit": B}]}), None),
-        ("plugin_commits", None, 30, json!({"plugins": [{"plugin": "zotero", "commit": A, "extra": 1}]}), None),
-        ("plugin_commits", None, 30, json!({"plugins": [{"plugin": "zotero", "commit": A, "from": "abc"}]}), None),
-        ("plugin_commits", None, 30, json!({"plugins": [{"plugin": "Zotero", "commit": A}]}), None),
-        ("vault_hold", Some("deneb"), 30, json!({}), Some("bad")),
-        ("vault_hold", Some("deneb"), 30, json!({}), Some("qtooshort")),
+        ("admin_ssh", None, 30, ssh(json!({"pubkey": pubkey, "nodes": ["alcor"]})), None),
+        ("window", None, 30, json!({}), None),
+        ("window", None, 30, json!({"gate": "has space"}), None),
+        ("credential", None, 30, json!({"pubkey": pubkey, "nodes": ["alcor"]}), None),
+        ("credential", None, 30, json!({"mint": "root_password"}), None),
+        ("credential", None, 30, ssh(json!({"pubkey": "x", "nodes": ["alcor"]})), None),
+        ("credential", None, 30, ssh(json!({"pubkey": "ssh-ed25519 AAAA", "nodes": []})), None),
+        ("credential", None, 30, ssh(json!({"pubkey": pubkey, "nodes": ["Not_A_Node"]})), None),
+        ("credential", None, 30, ssh(json!({"pubkey": pubkey})), None),
+        ("window", Some("mizar"), 5, gate(), None),
+        ("window", Some("mizar"), 14, gate(), None),
+        ("window", Some("mizar"), 1441, gate(), None),
+        ("window", Some("Bad Node"), 30, gate(), None),
+        ("window", Some("altair"), 30, profile("mizar", "cc-1"), None),
+        ("window", None, 30, profile("altair", "cc-1"), None),
+        ("window", Some("altair"), 30, profile("altair", "cc 1"), None),
+        ("ask", Some("deneb"), 30, json!(["not", "an", "object"]), None),
+        ("window", None, 30, plugins(json!([])), None),
+        ("window", None, 30, plugins(json!([{"plugin": "zotero", "commit": "abc"}])), None),
+        ("window", None, 30, plugins(json!([{"plugin": "zotero", "commit": A}, {"plugin": "zotero", "commit": B}])), None),
+        ("window", None, 30, plugins(json!([{"plugin": "zotero", "commit": A, "extra": 1}])), None),
+        ("window", None, 30, plugins(json!([{"plugin": "zotero", "commit": A, "from": "abc"}])), None),
+        ("window", None, 30, plugins(json!([{"plugin": "Zotero", "commit": A}])), None),
+        ("ask", Some("deneb"), 30, json!({}), Some("bad")),
+        ("ask", Some("deneb"), 30, json!({}), Some("qtooshort")),
     ];
-    for (kind, node, minutes, payload, rid) in cases {
-        let r = e.ap.approval_request(kind, node, "r", minutes, payload.clone(), None, rid).await;
-        assert_eq!(code(r), "bad_request", "{kind} {node:?} {minutes} {payload} {rid:?}");
+    for (ty, node, minutes, payload, rid) in cases {
+        let r = e.ap.approval_request(ty, node, "r", minutes, payload.clone(), None, rid).await;
+        assert_eq!(code(r), "bad_request", "{ty} {node:?} {minutes} {payload} {rid:?}");
     }
     for m in [15, 1440] {
-        e.ap.approval_request("trust_raise", Some("mizar"), "r", m, trust_payload(), None, None).await.unwrap();
+        e.ap.approval_request("window", Some("mizar"), "r", m, gate(), None, None).await.unwrap();
     }
-    for k in ["browser_profile", "productivity_session", "browser_desktop_session"] {
-        e.ap.approval_request(k, Some("altair"), "r", 480, json!({"node": "altair", "session_id": "cc-1"}), None, None).await.unwrap();
+    for g in ["browser_profile", "productivity_session", "a_gate_nobody_named_before"] {
+        e.ap.approval_request("window", Some("altair"), "r", 480, json!({"gate": g, "node": "altair", "session_id": "cc-1"}), None, None).await.unwrap();
     }
-    let kinds = request_kinds();
-    for k in ["admin_ssh", "trust_raise", "invite", "browser_signin", "browser_profile", "productivity_session", "vault_hold", "plugin_commits", "device_enrol"] {
-        assert!(kinds.contains(&k), "{k}");
-    }
+    e.ap.approval_request("ask", None, "r", 15, Value::Null, None, None).await.unwrap();
 }
 
 #[tokio::test]
 async fn a_request_holds_the_requesters_card_in_needs_you() {
     let e = env();
-    let r1 = e.ap.approval_request("trust_raise", Some("mizar"), "needs high", 30, trust_payload(), Some("cc-1"), None).await.unwrap();
+    let r1 = e.ap.approval_request("window", Some("mizar"), "needs high", 30, gate(), Some("cc-1"), None).await.unwrap();
     let task = s(&r1["card_id"]).to_string();
     assert_eq!(task, "cc-1", "the requester's session is its card");
     let card = e.store.card_get(&task).unwrap();
@@ -268,9 +275,9 @@ async fn a_request_holds_the_requesters_card_in_needs_you() {
     assert_eq!(list.len(), 2);
     assert_eq!(list[0]["request_id"], r1["request_id"]);
     assert_eq!(list[0]["state"], "approved");
-    assert_eq!(list[0]["summary"], "trust_raise: needs high (30 min)");
+    assert_eq!(list[0]["summary"], "test_gate: needs high (30 min)");
     assert_eq!(list[1]["state"], "rejected");
-    assert_eq!(list[1]["summary"], "vault_hold: checks tripped (30 min)");
+    assert_eq!(list[1]["summary"], "vault_check: checks tripped (30 min)");
     for row in &list {
         let keys: Vec<&String> = row.as_object().unwrap().keys().collect();
         assert_eq!(keys.len(), 5, "{row}");
@@ -300,7 +307,7 @@ async fn sweep_expires_and_a_decided_request_stays_decided() {
 async fn reject_and_wait() {
     let e = env();
     let (d, _) = e.enrol("phone");
-    let r = e.ap.approval_request("trust_raise", Some("mizar"), "r", 30, trust_payload(), None, None).await.unwrap();
+    let r = e.ap.approval_request("window", Some("mizar"), "r", 30, gate(), None, None).await.unwrap();
     let rid = s(&r["request_id"]).to_string();
     let pending = e.ap.approval_wait(&rid, 0.0).await.unwrap();
     assert_eq!(pending["status"], "pending");
@@ -317,7 +324,7 @@ async fn reject_and_wait() {
 async fn only_the_requester_cancels() {
     let e = env();
     let me = format!("cc{}", "1".repeat(32));
-    let r = e.ap.approval_request("trust_raise", Some("mizar"), "r", 30, trust_payload(), Some(&me), None).await.unwrap();
+    let r = e.ap.approval_request("window", Some("mizar"), "r", 30, gate(), Some(&me), None).await.unwrap();
     let rid = s(&r["request_id"]).to_string();
     for who in [None, Some(format!("cc{}", "2".repeat(32)))] {
         assert_eq!(code(e.ap.approval_cancel(&rid, who.as_deref()).await), "not_requester");
@@ -334,7 +341,7 @@ async fn only_the_requester_cancels() {
 async fn a_waiting_request_wakes_on_decision() {
     let e = env();
     let (_, mut pk) = e.enrol("phone");
-    let r = e.ap.approval_request("browser_signin", None, "r", 30, json!({"seat": "s1", "site": "github"}), None, None).await.unwrap();
+    let r = e.ap.approval_request("window", None, "r", 30, gate(), None, None).await.unwrap();
     let rid = s(&r["request_id"]).to_string();
     let ap = e.ap.clone();
     let id = rid.clone();
@@ -382,8 +389,8 @@ async fn admin_ssh_grant_and_certificate() {
     let e = env();
     let (d, mut pk) = e.enrol("phone");
     let pubkey = ssh_pubkey();
-    let payload = json!({"pubkey": pubkey, "nodes": ["capella", "altair"]});
-    let r = e.ap.approval_request("admin_ssh", None, "fix sshd", 30, payload.clone(), Some("cc-123"), None).await.unwrap();
+    let payload = json!({"mint": "ssh_cert", "pubkey": pubkey, "nodes": ["capella", "altair"]});
+    let r = e.ap.approval_request("credential", None, "fix sshd", 30, payload.clone(), Some("cc-123"), None).await.unwrap();
     let card = e.store.card_get(s(&r["card_id"])).unwrap();
     assert_eq!((card["section"].as_str(), card["status"].as_str()), (Some("needs_you"), Some("approval")));
     let rid = s(&r["request_id"]).to_string();
@@ -393,7 +400,7 @@ async fn admin_ssh_grant_and_certificate() {
     let got = e.ap.approval_get(&rid).unwrap();
     assert_eq!(got["status"], "approved");
     let gp = e.grant_pub();
-    let body = verify_grant(grant_of(&got), &gp, &Expect { kind: Some("admin_ssh"), node: Some("altair"), subject: Some("cc-123"), payload: Some(&payload) }, e.now()).unwrap();
+    let body = verify_grant(grant_of(&got), &gp, &Expect { kind: Some("credential"), node: Some("altair"), subject: Some("cc-123"), payload: Some(&payload) }, e.now()).unwrap();
     assert_eq!(body["not_after"].as_i64().unwrap() - body["not_before"].as_i64().unwrap(), 30 * 60);
     assert_eq!(body["not_before"].as_i64().unwrap(), e.now());
     assert_eq!(body["approved_by_device"], d.as_str());
@@ -417,19 +424,54 @@ async fn admin_ssh_grant_and_certificate() {
 }
 
 #[tokio::test]
-async fn plugin_commits_grant_names_every_commit() {
+async fn a_window_grant_covers_exactly_its_payload() {
     let e = env();
     let (_, mut pk) = e.enrol("phone");
-    let payload = json!({"change": "c1", "plugins": [
+    let payload = json!({"gate": "plugin_commits", "change": "c1", "plugins": [
         {"plugin": "zotero", "commit": B, "from": A},
         {"plugin": "engcyc", "commit": A, "source": "git@example.test:engcyc.git"}]});
-    let r = e.ap.approval_request("plugin_commits", None, "zotero sync and a new engcyc", 30, payload, None, None).await.unwrap();
+    let r = e.ap.approval_request("window", Some("mizar"), "zotero sync and a new engcyc", 30, payload.clone(), None, None).await.unwrap();
     let rid = s(&r["request_id"]).to_string();
     let a = e.approval_assertion(&mut pk, &rid);
     e.ap.approve(&rid, &a).await.unwrap();
-    let body = &e.ap.approval_get(&rid).unwrap()["grant"]["grant"];
-    assert_eq!(body["kind"], "plugin_commits");
-    assert_eq!(body["commits"], json!([format!("engcyc@{A}"), format!("zotero@{B}")]));
+    let got = e.ap.approval_get(&rid).unwrap();
+    let expect = Expect { kind: Some("window"), node: Some("mizar"), payload: Some(&payload), ..Expect::default() };
+    verify_grant(grant_of(&got), &e.grant_pub(), &expect, e.now()).unwrap();
+    let other = json!({"gate": "plugin_commits", "change": "c2", "plugins": payload["plugins"]});
+    assert_eq!(verify_grant(grant_of(&got), &e.grant_pub(), &Expect { payload: Some(&other), ..expect }, e.now()), Err(GrantError::WrongPayload));
+}
+
+// -- asks (approval-fulfils) ---------------------------------------------------------------------
+
+#[tokio::test]
+async fn an_ask_is_the_cards_ask_until_its_requester_ends_it_or_a_newer_one_comes() {
+    let e = env();
+    let me = format!("cc{}", "1".repeat(32));
+    let old = e.ap.approval_request("ask", Some("mizar"), "sign in to github", 15, json!({"seat": "s1"}), Some(&me), None).await.unwrap();
+    let card = e.store.card_get(&me).unwrap();
+    assert_eq!((card["status"].as_str(), card["reason"].as_str()), (Some("ask"), Some("sign in to github")));
+    assert!(e.ap.approvals_of(&me).is_empty(), "an ask is no approval");
+    assert_eq!(code(e.ap.approve_options(s(&old["request_id"]))), "bad_request", "an ask takes no passkey");
+    let new = e.ap.approval_request("ask", Some("mizar"), "pass the captcha", 15, Value::Null, Some(&me), None).await.unwrap();
+    assert_eq!(e.ap.approval_get(s(&old["request_id"])).unwrap()["status"], "superseded");
+    assert_eq!(e.store.card_get(&me).unwrap()["reason"], "pass the captcha");
+    assert_eq!(e.ap.approval_cancel(s(&new["request_id"]), Some(&me)).await.unwrap()["status"], "cancelled");
+    let card = e.store.card_get(&me).unwrap();
+    assert_eq!(card["section"], "idle");
+    let late = e.ap.approval_request("ask", Some("mizar"), "approve the merge", 15, Value::Null, Some(&me), None).await.unwrap();
+    e.clock.advance(REQUEST_TTL_S + 1.0);
+    e.ap.sweep().await;
+    assert_eq!(e.ap.approval_get(s(&late["request_id"])).unwrap()["status"], "expired");
+    let live = LiveSession { session_id: me.clone(), ..LiveSession::default() };
+    e.store.reconcile(&[("mizar".to_string(), vec![live])].into()).unwrap();
+    let last = e.ap.approval_request("ask", Some("mizar"), "pick a branch", 15, Value::Null, Some(&me), None).await.unwrap();
+    let out = e.store.reconcile(&[("mizar".to_string(), vec![])].into()).unwrap();
+    let ended: Vec<String> = serde_json::from_value(out["ended"].clone()).unwrap();
+    assert_eq!(ended, [s(&card["card_id"])]);
+    e.ap.end_asks_of(&ended).await;
+    assert_eq!(e.ap.approval_get(s(&last["request_id"])).unwrap()["status"], "cancelled", "an ended session's ask closes with it");
+    let how: Vec<Value> = e.store.card_get(&me).unwrap()["asks"].as_array().unwrap().iter().map(|a| a["ended_how"].clone()).collect();
+    assert_eq!(how, [json!("superseded"), json!("done"), json!("expired"), json!("session_ended")]);
 }
 
 // -- orders (R97: alcor never acts on another node) ----------------------------------------------

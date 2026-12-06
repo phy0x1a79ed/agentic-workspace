@@ -1,6 +1,6 @@
 # Tony's own accounts and drives: gmail, his Slack, Google Drive and SharePoint, read and drafted,
 # never sent. One instance runs on alcor. It serves the nodes in productivity.toml's `callers`, a
-# trusted session elsewhere only once Tony approves its `productivity_session` grant, and seats
+# trusted session elsewhere only once Tony approves a `window` grant on its `productivity_session` gate, and seats
 # only the buckets marked `cooperative`. SharePoint file bytes go over HTTPS from here with the
 # browser service tab's cookies, so no file crosses the browser's control link.
 [plugin]

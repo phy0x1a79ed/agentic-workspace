@@ -28,56 +28,55 @@ def env(field: str, body: dict, key: Ed25519PrivateKey = KEY) -> dict:
 
 
 def main() -> None:
-    ssh = {"grant_id": "gTESTSSH01", "request_id": "qTESTREQ01", "kind": "admin_ssh",
+    ssh = {"grant_id": "gTESTSSH01", "request_id": "qTESTREQ01", "kind": "credential",
            "node": None, "nodes": ["altair", "capella"], "subject": "cc-0001",
-           "payload_sha256": hashlib.sha256(canon({"pubkey": "ssh-ed25519 AAAA test",
+           "payload_sha256": hashlib.sha256(canon({"mint": "ssh_cert", "pubkey": "ssh-ed25519 AAAA test",
                                                    "nodes": ["capella", "altair"]})).hexdigest(),
            "not_before": T0, "not_after": T0 + 1800, "approved_by_device": "dTESTDEV1"}
-    raise_ = {"grant_id": "gTESTTRU01", "request_id": "qTESTREQ02", "kind": "trust_raise",
+    window = {"grant_id": "gTESTWIN01", "request_id": "qTESTREQ02", "kind": "window",
               "node": "mizar", "subject": "cc-0002", "payload_sha256": "00" * 32,
               "not_before": T0, "not_after": T0 + 900, "approved_by_device": "dTESTDEV1"}
-    order = {"order_id": "oTESTORD01", "kind": "zotero_sync", "node": "deneb", "payload": {},
+    order = {"order_id": "oTESTORD01", "kind": "service", "node": "deneb", "payload": {},
              "not_after": T0 + 600}
     # Non-ASCII and escaped text in the signed body and the payload: every canon writer
     # must emit the same bytes for them.
-    raise_payload = {"session_id": "sé1", "from": "cooperative", "to": "trusted",
-                     "note": "tab\tquote\" ünï"}
-    raise_text = dict(raise_, grant_id="gTESTTRU02", subject="sé1",
-                      payload_sha256=hashlib.sha256(canon(raise_payload)).hexdigest())
-    tampered = copy.deepcopy(env("grant", raise_))
+    window_payload = {"gate": "sé_gate", "note": "tab\tquote\" ünï"}
+    window_text = dict(window, grant_id="gTESTWIN02", subject="sé1",
+                       payload_sha256=hashlib.sha256(canon(window_payload)).hexdigest())
+    tampered = copy.deepcopy(env("grant", window))
     tampered["grant"]["subject"] = "cc-9999"
-    floaty = dict(raise_, not_after=T0 + 900.5)
+    floaty = dict(window, not_after=T0 + 900.5)
     floaty_unsigned = {**env("grant", floaty), "sig": "AAAA"}
-    no_start = {k: v for k, v in raise_.items() if k != "not_before"}
-    no_start["grant_id"] = "gTESTTRU03"
-    ctrl_payload = {"session_id": "cc-0003", "from": "cooperative", "to": "trusted",
+    no_start = {k: v for k, v in window.items() if k != "not_before"}
+    no_start["grant_id"] = "gTESTWIN03"
+    ctrl_payload = {"gate": "cc_gate",
                     "note": "\x01 del\x7f sep\u2028 \\ /"}
-    ctrl = dict(raise_, grant_id="gTESTTRU04", subject="cc-0003",
+    ctrl = dict(window, grant_id="gTESTWIN04", subject="cc-0003",
                 payload_sha256=hashlib.sha256(canon(ctrl_payload)).hexdigest())
     cases = [
-        {"name": "admin_ssh grant, node in nodes", "check": "grant", "kind": "admin_ssh",
+        {"name": "credential grant, node in nodes", "check": "grant", "kind": "credential",
          "node": "altair", "now": T0 + 60, "envelope": env("grant", ssh), "expect": "ok"},
-        {"name": "admin_ssh grant, node not covered", "check": "grant", "node": "deneb",
+        {"name": "credential grant, node not covered", "check": "grant", "node": "deneb",
          "now": T0 + 60, "envelope": env("grant", ssh), "expect": "does not cover"},
-        {"name": "trust_raise grant", "check": "grant", "kind": "trust_raise", "node": "mizar",
-         "now": T0 + 60, "envelope": env("grant", raise_), "expect": "ok"},
-        {"name": "trust_raise grant, non-ASCII subject and payload", "check": "grant",
-         "kind": "trust_raise", "node": "mizar", "subject": "sé1", "payload": raise_payload,
-         "now": T0 + 60, "envelope": env("grant", raise_text), "expect": "ok"},
-        {"name": "wrong kind", "check": "grant", "kind": "admin_ssh", "now": T0 + 60,
-         "envelope": env("grant", raise_), "expect": "not 'admin_ssh'"},
+        {"name": "window grant", "check": "grant", "kind": "window", "node": "mizar",
+         "now": T0 + 60, "envelope": env("grant", window), "expect": "ok"},
+        {"name": "window grant, non-ASCII subject and payload", "check": "grant",
+         "kind": "window", "node": "mizar", "subject": "sé1", "payload": window_payload,
+         "now": T0 + 60, "envelope": env("grant", window_text), "expect": "ok"},
+        {"name": "wrong kind", "check": "grant", "kind": "credential", "now": T0 + 60,
+         "envelope": env("grant", window), "expect": "not 'credential'"},
         {"name": "one byte changed", "check": "grant", "now": T0 + 60, "envelope": tampered,
          "expect": "does not verify"},
         {"name": "signed by another key", "check": "grant", "now": T0 + 60,
-         "envelope": env("grant", raise_, OTHER), "expect": "does not verify"},
+         "envelope": env("grant", window, OTHER), "expect": "does not verify"},
         {"name": "key_id names another key", "check": "grant", "now": T0 + 60,
-         "envelope": {**env("grant", raise_), "key_id": "0" * 16}, "expect": "another key"},
+         "envelope": {**env("grant", window), "key_id": "0" * 16}, "expect": "another key"},
         {"name": "a float time", "check": "grant", "now": T0 + 60,
          "envelope": env("grant", floaty), "expect": "float"},
         {"name": "not valid yet", "check": "grant", "now": T0 - 1,
-         "envelope": env("grant", raise_), "expect": "not valid yet"},
+         "envelope": env("grant", window), "expect": "not valid yet"},
         {"name": "expired at not_after", "check": "grant", "now": T0 + 900,
-         "envelope": env("grant", raise_), "expect": "expired"},
+         "envelope": env("grant", window), "expect": "expired"},
         {"name": "order for this node", "check": "order", "node": "deneb", "now": T0 + 10,
          "envelope": env("order", order), "expect": "ok"},
         {"name": "order for another node", "check": "order", "node": "altair", "now": T0 + 10,
@@ -89,9 +88,9 @@ def main() -> None:
         {"name": "a float is named before the signature", "check": "grant", "now": T0 + 60,
          "envelope": floaty_unsigned, "expect": "not_after is a float, and signed times are integers"},
         {"name": "wrong subject", "check": "grant", "subject": "cc-9999", "now": T0 + 60,
-         "envelope": env("grant", raise_), "expect": "the grant is for 'cc-0002', not 'cc-9999'"},
-        {"name": "payload not covered", "check": "grant", "payload": {"session_id": "cc-0002"},
-         "now": T0 + 60, "envelope": env("grant", raise_),
+         "envelope": env("grant", window), "expect": "the grant is for 'cc-0002', not 'cc-9999'"},
+        {"name": "payload not covered", "check": "grant", "payload": {"gate": "other_gate"},
+         "now": T0 + 60, "envelope": env("grant", window),
          "expect": "the grant does not cover this request"},
         {"name": "control characters in the payload", "check": "grant", "subject": "cc-0003",
          "payload": ctrl_payload, "now": T0 + 60, "envelope": env("grant", ctrl), "expect": "ok"},

@@ -150,8 +150,8 @@ async fn a_trusted_session_elsewhere_gets_every_verb_once_tony_approves_it_with_
     assert_eq!((asked["pending"].clone(), asked["confidential"].as_str()), (json!(true), Some(crate::NOTICE)), "{asked}");
     assert_eq!(call(altair("sess-g")).await.unwrap()["request_id"], asked["request_id"], "a pending request is not filed twice");
     let (rid, filed) = ap.requests.lock().unwrap()[0].clone();
-    assert_eq!((filed["kind"].clone(), filed["minutes"].clone(), filed["payload"].clone(), filed["session_id"].clone()),
-        (json!("productivity_session"), json!(1440), json!({"node": "altair", "session_id": "sess-g"}), json!("sess-g")));
+    assert_eq!((filed["type"].clone(), filed["minutes"].clone(), filed["payload"].clone(), filed["session_id"].clone()),
+        (json!("window"), json!(1440), json!({"gate": "productivity_session", "node": "altair", "session_id": "sess-g"}), json!("sess-g")));
 
     ap.approve(&rid, "productivity_session", "altair", "sess-g", 30);
     let granted = call(altair("sess-g")).await.unwrap();

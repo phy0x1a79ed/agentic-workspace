@@ -697,30 +697,32 @@ fn gateway_end_to_end() {
     assert_eq!(code, 0, "{out} {errout}");
     assert!(out.contains("qfake") && out.contains(&format!("gitted@{sha}")), "{out}");
     let asked: Value = serde_json::from_str(&std::fs::read_to_string(node.state.join("approval.json")).unwrap()).unwrap();
-    assert_eq!(asked["kind"], "plugin_commits");
+    assert_eq!((asked["type"].as_str(), asked["payload"]["gate"].as_str()), (Some("window"), Some("plugin_commits")));
     assert_eq!(asked["payload"]["plugins"][0]["commit"], json!(sha));
     assert_eq!(http().get(format!("{url}/hub/tool/gitted")).send().unwrap().status().as_u16(), 404, "nothing loads before approval");
     let (code, out, _) = cli(&url, &["install", &source, "--approval", "qfake"]);
     assert!(code != 0 && out.contains("pending"), "a pending request must not install: {out}");
     let now = chrono_now();
-    let grant = |commits: Value, key: &ed25519_dalek::SigningKey| {
-        let body = json!({"grant_id": "gfake", "request_id": "qfake", "kind": "plugin_commits", "node": asked["node"],
-            "subject": "tony", "payload_sha256": awm_trust::grant::payload_digest(&asked["payload"]),
-            "not_before": now - 5, "not_after": now + 600, "approved_by_device": "dfake", "commits": commits});
+    let grant = |commit: &str, key: &ed25519_dalek::SigningKey| {
+        let mut payload = asked["payload"].clone();
+        payload["plugins"][0]["commit"] = json!(commit);
+        let body = json!({"grant_id": "gfake", "request_id": "qfake", "kind": "window", "node": asked["node"],
+            "subject": "tony", "payload_sha256": awm_trust::grant::payload_digest(&payload),
+            "not_before": now - 5, "not_after": now + 600, "approved_by_device": "dfake"});
         let sig = ed25519_dalek::Signer::sign(key, &awm_trust::grant::canonical(&body)).to_bytes();
-        json!({"status": "approved", "kind": "plugin_commits",
+        json!({"status": "approved", "type": "window",
                "grant": {"grant": body, "sig": b64(&sig), "key_id": awm_trust::grant::key_id(&pk)}})
     };
-    write(&node.state.join("approval.json"), &grant(json!([format!("gitted@{}", "0".repeat(40))]), &signer).to_string());
+    write(&node.state.join("approval.json"), &grant(&"0".repeat(40), &signer).to_string());
     let (code, out, _) = cli(&url, &["install", &source, "--approval", "qfake"]);
-    assert!(code != 0 && out.contains("not this change"), "a grant for another commit must not install: {out}");
+    assert!(code != 0 && out.contains("does not cover"), "a grant for another commit must not install: {out}");
     // A well-formed grant the approver's key did not sign approves nothing, whatever operations says.
     let forger = ed25519_dalek::SigningKey::from_bytes(&[10; 32]);
-    write(&node.state.join("approval.json"), &grant(json!([format!("gitted@{sha}")]), &forger).to_string());
+    write(&node.state.join("approval.json"), &grant(sha.as_str(), &forger).to_string());
     let (code, out, _) = cli(&url, &["install", &source, "--approval", "qfake"]);
     assert!(code != 0 && out.contains("does not verify"), "a grant with a bad signature must not install: {out}");
     assert_eq!(http().get(format!("{url}/hub/tool/gitted")).send().unwrap().status().as_u16(), 404);
-    write(&node.state.join("approval.json"), &grant(json!([format!("gitted@{sha}")]), &signer).to_string());
+    write(&node.state.join("approval.json"), &grant(sha.as_str(), &signer).to_string());
     let (code, out, errout) = cli(&url, &["install", &source, "--approval", "qfake"]);
     assert_eq!(code, 0, "{out} {errout}");
     let (code, out, _) = cli(&url, &["gitted", "echo", "--text", "from git"]);

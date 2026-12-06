@@ -30,6 +30,25 @@ function el(tag, attrs = {}, ...kids) {
 
 // Display text for a value that may be absent: never the word null.
 const show = (v) => (v === null || v === undefined ? "" : String(v));
+const URL_RE = /https?:\/\/[^\s<>"']+/g;
+const urlsIn = (text) => (show(text).match(URL_RE) || []).map((u) => u.replace(/[).,;:!?\]]+$/, ""));
+const isAgentBrowser = (u) => u.includes("/viewer/vnc.html");
+const openLabel = (u) => (isAgentBrowser(u) ? "Open agent browser ↗" : "Open ↗");
+const openLink = (u) => el("a", { class: "awm-btn awm-sm", href: u, target: "_blank", rel: "noopener" }, openLabel(u));
+
+// Text with each http(s) link followed by Open and Copy buttons.
+function rich(text) {
+  const s = show(text), out = [];
+  let at = 0;
+  for (const m of s.matchAll(URL_RE)) {
+    const u = m[0].replace(/[).,;:!?\]]+$/, "");
+    out.push(s.slice(at, m.index), u, " ", openLink(u), " ",
+      el("button", { class: "awm-btn awm-sm", type: "button", onclick: () => copy(u, "Copied link") }, "Copy"));
+    at = m.index + u.length;
+  }
+  out.push(s.slice(at));
+  return out;
+}
 const empty = (text) => el("div", { class: "awm-empty" }, text);
 
 // How long ago an epoch-seconds stamp was, shortest unit first.
@@ -145,6 +164,10 @@ async function swarmCall(origin, path, body, method = "POST") {
     return data || {};
   }
   throw new SwarmError("Not signed in.");
+}
+
+async function copy(text, done) {
+  try { await navigator.clipboard.writeText(text); toast(done); } catch (e) { toast("The browser refused the copy.", true); }
 }
 
 function toast(text, bad = false) {

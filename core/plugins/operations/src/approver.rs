@@ -38,26 +38,11 @@ pub const BURST_COUNTS: [i64; 3] = [1, 2, 4];
 pub const ORDER_KINDS: [&str; 3] = ["agent", "retire", "service"];
 /// How long one passkey approval keeps the Ops service switches open.
 pub const SERVICE_WINDOW_S: f64 = 300.0;
-/// The kinds whose grant opens a window for its minutes, so the summary names them.
-const WINDOW_KINDS: [&str; 7] = ["admin_ssh", "trust_raise", "browser_signin", "browser_profile", "productivity_session", "browser_desktop_session", "vault_hold"];
-/// Kinds that open something to one session on the request's own node (`awm_trust::session_grant`).
-const SESSION_KINDS: [&str; 3] = ["browser_profile", "productivity_session", "browser_desktop_session"];
+const ASK_GRANTS_NOTHING: &str = "an ask grants nothing: its requester ends it once the task is done";
 
 /// A note or session id: up to 64 letters, digits, `-` and `_`.
 fn is_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-/// What a relay may ask for, and device_enrol, which only `enrol_ask` opens.
-pub fn payload_fields(kind: &str) -> Option<&'static [&'static str]> {
-    if kind == "device_enrol" {
-        return Some(&["name"]);
-    }
-    crate::api::PAYLOADS.iter().find(|(k, _)| *k == kind).map(|(_, v)| *v)
-}
-
-pub fn request_kinds() -> Vec<&'static str> {
-    crate::api::PAYLOADS.iter().map(|(k, _)| *k).chain(["device_enrol"]).collect()
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -197,8 +182,8 @@ fn ssh_pub_line(s: &str) -> bool {
 }
 
 /// The challenge an approval's passkey signs: one request, never another (CONTRACT.md).
-pub fn approval_challenge(request_id: &str, kind: &str, payload: &Value) -> Vec<u8> {
-    Sha256::digest(canonical(&json!({"request_id": request_id, "kind": kind, "payload": payload}))).to_vec()
+pub fn approval_challenge(request_id: &str, ty: &str, payload: &Value) -> Vec<u8> {
+    Sha256::digest(canonical(&json!({"request_id": request_id, "type": ty, "payload": payload}))).to_vec()
 }
 
 /// The challenge a 2fa burst's passkey signs, bound to one modal's nonce.
@@ -241,6 +226,8 @@ impl Approver {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "busy_timeout", 5000)?;
         db.execute_batch(SCHEMA)?;
+        // The kind column holds a request's type. A request from before types holds a task name there: the next sweep expires it.
+        db.execute("UPDATE requests SET expires=MIN(expires, ?) WHERE status='pending' AND kind NOT IN ('ask', 'window', 'credential')", [clock()])?;
         Ok(Approver {
             path: path.into(), db: Mutex::new(db), keys, config, store, tools, clock,
             changed: Mutex::new(HashMap::new()), nonces: Mutex::new(HashMap::new()),
@@ -382,8 +369,8 @@ impl Approver {
     /// A new device asks to enrol. Tony approves the request in the modal (R64 item 1).
     pub async fn enrol_ask(&self, name: &str) -> AResult<Value> {
         let secret = token(24);
-        let mut out = self.approval_request("device_enrol", None, &format!("enrol device {}", if name.is_empty() { "unnamed" } else { name }),
-                                            15, json!({"name": name}), None, None).await?;
+        let mut out = self.approval_request("credential", None, &format!("enrol device {}", if name.is_empty() { "unnamed" } else { name }),
+                                            15, json!({"mint": "enrol_token", "name": name}), None, None).await?;
         self.conn().execute("UPDATE requests SET poll_secret_sha=? WHERE request_id=?", params![sha_hex(&secret), out["request_id"].as_str()])?;
         out["poll_secret"] = json!(secret);
         Ok(out)
@@ -391,7 +378,7 @@ impl Approver {
 
     pub fn enrol_ask_status(&self, request_id: &str, poll_secret: &str) -> AResult<Value> {
         let row: Option<(Option<String>, String, Option<String>, f64)> = self.conn().query_row(
-            "SELECT poll_secret_sha, status, enrol_token, expires FROM requests WHERE request_id=? AND kind='device_enrol'",
+            "SELECT poll_secret_sha, status, enrol_token, expires FROM requests WHERE request_id=? AND kind='credential'",
             [request_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         ).optional()?;
@@ -499,29 +486,31 @@ impl Approver {
 
     // -- approval requests (fleet.md R97) -----------------------------------------------------
 
-    fn check_payload(kind: &str, node: Option<&str>, payload: &Map<String, Value>) -> AResult<()> {
-        let fields = payload_fields(kind).unwrap_or(&[]);
-        let missing: Vec<&str> = fields.iter().copied().filter(|k| !payload.contains_key(*k)).collect();
-        if !missing.is_empty() {
-            return Err(bad(format!("{kind} payload lacks {missing:?}")));
-        }
-        if kind == "admin_ssh" {
-            let ok = payload["nodes"].as_array().is_some_and(|n| !n.is_empty() && n.iter().all(|x| x.as_str().is_some_and(valid_node)));
-            if !ok {
-                return Err(bad("nodes is a list of node names"));
+    /// Check a request against its type, and each payload field the approver knows by its name.
+    fn check_payload(ty: &str, node: Option<&str>, payload: &Map<String, Value>) -> AResult<()> {
+        let text = |k: &str| payload.get(k).and_then(Value::as_str);
+        match ty {
+            "ask" => {}
+            "window" if text("gate").is_some_and(is_id) => {}
+            "window" => return Err(bad("a window's payload names its gate")),
+            "credential" if text("mint") == Some("ssh_cert") => {
+                let ok = payload.get("nodes").and_then(Value::as_array).is_some_and(|n| !n.is_empty() && n.iter().all(|x| x.as_str().is_some_and(valid_node)));
+                if !ok {
+                    return Err(bad("nodes is a list of node names"));
+                }
+                if !text("pubkey").is_some_and(ssh_pub_line) {
+                    return Err(bad("pubkey is one OpenSSH public key line"));
+                }
             }
-            if !payload["pubkey"].as_str().is_some_and(ssh_pub_line) {
-                return Err(bad("pubkey is one OpenSSH public key line"));
-            }
+            "credential" if text("mint") == Some("enrol_token") => {}
+            "credential" => return Err(bad("a credential's payload.mint is ssh_cert or enrol_token")),
+            _ => return Err(bad(format!("type is one of {:?}", crate::api::TYPES))),
         }
-        if SESSION_KINDS.contains(&kind) {
-            let pn = payload["node"].as_str();
-            if !pn.is_some_and(valid_node) || pn != node || !payload["session_id"].as_str().is_some_and(is_id) {
-                return Err(bad(format!("{kind} names the request's node and one session id")));
-            }
+        if payload.contains_key("session_id") && (!text("node").is_some_and(valid_node) || text("node") != node || !text("session_id").is_some_and(is_id)) {
+            return Err(bad("a payload with a session_id names the request's node and one session id"));
         }
-        if kind == "plugin_commits" {
-            let plugins = payload["plugins"].as_array().filter(|p| !p.is_empty()).ok_or_else(|| bad("plugins is a list of {plugin, commit}"))?;
+        if let Some(plugins) = payload.get("plugins") {
+            let plugins = plugins.as_array().filter(|p| !p.is_empty()).ok_or_else(|| bad("plugins is a list of {plugin, commit}"))?;
             let mut names = std::collections::HashSet::new();
             for p in plugins {
                 let Some(o) = p.as_object() else { return Err(bad("plugins is a list of {plugin, commit}")) };
@@ -545,10 +534,7 @@ impl Approver {
     /// Open a request on the requester's own card (R97 item 1). A relay may pass the id it
     /// minted while alcor was away.
     #[allow(clippy::too_many_arguments)]
-    pub async fn approval_request(&self, kind: &str, node: Option<&str>, reason: &str, minutes: i64, payload: Value, requester_session: Option<&str>, request_id: Option<&str>) -> AResult<Value> {
-        if payload_fields(kind).is_none() {
-            return Err(bad(format!("kind is one of {:?}", request_kinds())));
-        }
+    pub async fn approval_request(&self, ty: &str, node: Option<&str>, reason: &str, minutes: i64, payload: Value, requester_session: Option<&str>, request_id: Option<&str>) -> AResult<Value> {
         if !(MINUTES_MIN..=MINUTES_MAX).contains(&minutes) {
             return Err(bad(format!("minutes is {MINUTES_MIN} to {MINUTES_MAX}")));
         }
@@ -557,7 +543,7 @@ impl Approver {
             Value::Null => Map::new(),
             _ => return Err(bad("payload is an object")),
         };
-        Approver::check_payload(kind, node, &payload)?;
+        Approver::check_payload(ty, node, &payload)?;
         let request_id = match request_id {
             None => format!("q{}", token(9)),
             Some(r) if valid_request_id(r) => r.to_string(),
@@ -568,15 +554,21 @@ impl Approver {
             return Err(bad(format!("request id {request_id} is taken")));
         }
         let now = self.now();
+        let ask = (ty == "ask").then(|| reason.to_string());
+        if ask.is_some() {
+            // A newer ask supersedes the session's older ones.
+            self.conn().execute("UPDATE requests SET status='superseded', decided_at=? WHERE kind='ask' AND status='pending' AND requester_session=?",
+                                params![now, requester_session])?;
+        }
         let store = self.store.clone();
         let (rs, rid) = (requester_session.map(str::to_string), request_id.clone());
-        let card_id = tokio::task::spawn_blocking(move || store.approval_attach(rs.as_deref(), &rid))
+        let card_id = tokio::task::spawn_blocking(move || store.approval_attach(rs.as_deref(), &rid, ask.as_deref()))
             .await
             .map_err(|e| ApproverError::new("failed", e.to_string()))??;
         self.conn().execute(
             "INSERT INTO requests(request_id, card_id, kind, node, reason, minutes, payload, requester_session, created, expires, status) \
              VALUES (?,?,?,?,?,?,?,?,?,?,'pending')",
-            params![request_id, card_id, kind, node, reason, minutes, Value::Object(payload).to_string(), requester_session, now, now + REQUEST_TTL_S],
+            params![request_id, card_id, ty, node, reason, minutes, Value::Object(payload).to_string(), requester_session, now, now + REQUEST_TTL_S],
         )?;
         self.signal("sweep");
         Ok(json!({"request_id": request_id, "card_id": card_id, "expires": now + REQUEST_TTL_S}))
@@ -590,7 +582,7 @@ impl Approver {
         )?;
         let row = st.query_row([request_id], |r| {
             let mut m = Map::new();
-            for (i, k) in ["request_id", "card_id", "kind", "node", "reason", "minutes", "requester_session", "created", "expires", "status", "decided_at", "cert", "payload", "grant_env", "device"].iter().enumerate() {
+            for (i, k) in ["request_id", "card_id", "type", "node", "reason", "minutes", "requester_session", "created", "expires", "status", "decided_at", "cert", "payload", "grant_env", "device"].iter().enumerate() {
                 let v: rusqlite::types::Value = r.get(i)?;
                 m.insert((*k).into(), sql_json(v));
             }
@@ -605,7 +597,7 @@ impl Approver {
         if r["status"] == "pending" && r["expires"].as_f64().unwrap_or(0.0) <= self.now() {
             r.insert("status".into(), json!("expired"));
         }
-        let payload = r.remove("payload").and_then(|p| p.as_str().and_then(|s| serde_json::from_str(s).ok())).unwrap_or(json!({}));
+        let payload = payload_of(r.remove("payload").as_ref().and_then(Value::as_str));
         let grant = r.remove("grant_env").and_then(|p| p.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok())).unwrap_or(Value::Null);
         r.remove("device");
         r.insert("payload".into(), payload);
@@ -668,12 +660,13 @@ impl Approver {
         }
         if let Some(card) = r["card_id"].as_str() {
             let others: i64 = self.conn().query_row(
-                "SELECT COUNT(*) FROM requests WHERE card_id=? AND status='pending' AND expires>? AND request_id<>?",
+                "SELECT COUNT(*) FROM requests WHERE card_id=? AND status='pending' AND expires>? AND request_id<>? AND kind<>'ask'",
                 params![card, self.now(), request_id],
                 |x| x.get(0),
             )?;
             let (store, card, rid, out) = (self.store.clone(), card.to_string(), request_id.to_string(), outcome.to_string());
-            let moved = tokio::task::spawn_blocking(move || store.approval_resolve(&card, &rid, &out, others > 0)).await;
+            let ask = (r["type"] == "ask").then(|| r["reason"].as_str().unwrap_or_default().to_string());
+            let moved = tokio::task::spawn_blocking(move || store.approval_resolve(&card, &rid, &out, others > 0, ask.as_deref())).await;
             if let Ok(Err(e)) | Err(e) = moved.map_err(|e| crate::store::QueueError::Refused(e.to_string())) {
                 tracing::warn!("operations: could not move the card of {request_id} to {outcome}: {e}");
             }
@@ -689,9 +682,9 @@ impl Approver {
         if r["status"] != "pending" {
             return Err(ApproverError::new("decided", format!("the request is already {}", r["status"].as_str().unwrap_or_default())));
         }
-        let payload: Value = r["payload"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(json!({}));
-        let kind = r["kind"].as_str().unwrap_or_default().to_string();
-        let device = self.check_passkey(assertion, &approval_challenge(request_id, &kind, &payload))?;
+        let payload: Value = payload_of(r["payload"].as_str());
+        let ty = r["type"].as_str().unwrap_or_default().to_string();
+        let device = self.check_passkey(assertion, &approval_challenge(request_id, &ty, &payload))?;
         self.grant(request_id, &r, &payload, &device).await
     }
 
@@ -705,29 +698,36 @@ impl Approver {
             return self.finish(request_id, "denied", Some(&device), &[]).await;
         }
         let r = self.request_row(request_id)?;
-        let payload: Value = r["payload"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(json!({}));
+        let payload: Value = payload_of(r["payload"].as_str());
         self.grant(request_id, &r, &payload, &device).await
     }
 
     /// The passkey options for one request's approval.
     pub fn approve_options(&self, request_id: &str) -> AResult<Value> {
         let r = self.request_row(request_id)?;
-        let payload: Value = r["payload"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(json!({}));
-        self.passkey_options(&approval_challenge(request_id, r["kind"].as_str().unwrap_or_default(), &payload))
+        if r["type"] == "ask" {
+            return Err(bad(ASK_GRANTS_NOTHING));
+        }
+        let payload: Value = payload_of(r["payload"].as_str());
+        self.passkey_options(&approval_challenge(request_id, r["type"].as_str().unwrap_or_default(), &payload))
     }
 
     async fn grant(&self, request_id: &str, r: &Map<String, Value>, payload: &Value, device: &str) -> AResult<Value> {
         let now = self.now() as i64;
         let minutes = r["minutes"].as_i64().unwrap_or(MINUTES_MIN);
-        let kind = r["kind"].as_str().unwrap_or_default();
+        let ty = r["type"].as_str().unwrap_or_default();
+        if ty == "ask" {
+            return Err(bad(ASK_GRANTS_NOTHING));
+        }
         let mut body = json!({
-            "grant_id": format!("g{}", token(9)), "request_id": request_id, "kind": kind, "node": r["node"],
+            "grant_id": format!("g{}", token(9)), "request_id": request_id, "kind": ty, "node": r["node"],
             "subject": r["requester_session"].as_str().unwrap_or("tony"),
             "payload_sha256": hex::encode(Sha256::digest(canonical(payload))),
             "not_before": now, "not_after": now + minutes * 60, "approved_by_device": device,
         });
         let mut cols: Vec<(&str, Value)> = vec![];
-        if kind == "admin_ssh" {
+        let mint = if ty == "credential" { payload["mint"].as_str() } else { None };
+        if mint == Some("ssh_cert") {
             let mut nodes: Vec<String> = payload["nodes"].as_array().cloned().unwrap_or_default().iter().filter_map(|n| n.as_str().map(str::to_string)).collect();
             nodes.sort();
             body["nodes"] = json!(nodes);
@@ -737,13 +737,7 @@ impl Approver {
                 .map_err(|e| ApproverError::new("failed", e.to_string()))?;
             cols.push(("cert", json!(cert)));
         }
-        if kind == "plugin_commits" {
-            let mut commits: Vec<String> = payload["plugins"].as_array().cloned().unwrap_or_default().iter()
-                .map(|p| format!("{}@{}", p["plugin"].as_str().unwrap_or_default(), p["commit"].as_str().unwrap_or_default())).collect();
-            commits.sort();
-            body["commits"] = json!(commits);
-        }
-        if kind == "device_enrol" {
+        if mint == Some("enrol_token") {
             let link = self.enrol_link(15, Some(request_id))?;
             cols.push(("enrol_token", link["token"].clone()));
         }
@@ -782,11 +776,28 @@ impl Approver {
         }
     }
 
+    /// Cancel the pending asks of cards whose session ended.
+    pub async fn end_asks_of(&self, card_ids: &[String]) {
+        if card_ids.is_empty() {
+            return;
+        }
+        let ids: Vec<String> = {
+            let db = self.conn();
+            let marks = vec!["?"; card_ids.len()].join(",");
+            let Ok(mut st) = db.prepare(&format!("SELECT request_id FROM requests WHERE kind='ask' AND status='pending' AND card_id IN ({marks})")) else { return };
+            st.query_map(rusqlite::params_from_iter(card_ids), |r| r.get(0)).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+        };
+        for id in ids {
+            let _ = self.finish(&id, "cancelled", None, &[]).await;
+        }
+    }
+
     /// A card's approvals, as `board_changes` carries them (CONTRACT.md item 4).
     pub fn approvals_of(&self, card_id: &str) -> Vec<Value> {
         let now = self.now();
         let db = self.conn();
-        let Ok(mut st) = db.prepare("SELECT request_id, status, kind, reason, minutes, created, decided_at, expires FROM requests WHERE card_id=? ORDER BY created") else {
+        // An ask shows as the card's own ask, not as an approval.
+        let Ok(mut st) = db.prepare("SELECT request_id, status, payload, reason, minutes, created, decided_at, expires FROM requests WHERE card_id=? AND kind<>'ask' ORDER BY created") else {
             return vec![];
         };
         st.query_map([card_id], |r| {
@@ -796,11 +807,11 @@ impl Approver {
                 "pending" if expires <= now => "expired".to_string(),
                 s => s.to_string(),
             };
-            let kind: String = r.get(2)?;
+            let payload: Option<String> = r.get(2)?;
             let reason: Option<String> = r.get(3)?;
             let minutes: Option<i64> = r.get(4)?;
             Ok(json!({"request_id": r.get::<_, String>(0)?, "state": state,
-                      "summary": summary_of(&kind, reason.as_deref().unwrap_or(""), minutes.unwrap_or(0)),
+                      "summary": summary_of(payload.as_deref(), reason.as_deref().unwrap_or(""), minutes.unwrap_or(0)),
                       "requested_at": r.get::<_, f64>(5)?, "decided_at": r.get::<_, Option<f64>>(6)?}))
         })
         .map(|rows| rows.filter_map(Result::ok).collect())
@@ -837,20 +848,20 @@ impl Approver {
             return Err(bad("service is a service name"));
         }
         let open = self.conn().query_row(
-            "SELECT 1 FROM requests WHERE kind='service_window' AND status='approved' AND requester_session IS NULL AND device=? AND decided_at>?",
-            params![device, self.now() - SERVICE_WINDOW_S],
+            "SELECT 1 FROM requests WHERE kind='window' AND json_extract(payload, '$.gate')=? AND status='approved' AND requester_session IS NULL AND device=? AND decided_at>?",
+            params![crate::api::VAULT_ONLY_GATE, device, self.now() - SERVICE_WINDOW_S],
             |_| Ok(()),
         ).optional()?.is_some();
         if !open {
             let pending: Option<String> = self.conn().query_row(
-                "SELECT request_id FROM requests WHERE kind='service_window' AND status='pending' AND requester_session IS NULL AND expires>?",
-                params![self.now()],
+                "SELECT request_id FROM requests WHERE kind='window' AND json_extract(payload, '$.gate')=? AND status='pending' AND requester_session IS NULL AND expires>?",
+                params![crate::api::VAULT_ONLY_GATE, self.now()],
                 |r| r.get(0),
             ).optional()?;
             if let Some(request_id) = pending {
                 return Ok(json!({"needs_approval": true, "request_id": request_id}));
             }
-            let r = self.approval_request("service_window", None, "Allow Ops to switch services for 5 minutes", MINUTES_MIN, json!({}), None, None).await?;
+            let r = self.approval_request("window", None, "Allow Ops to switch services for 5 minutes", MINUTES_MIN, json!({"gate": crate::api::VAULT_ONLY_GATE}), None, None).await?;
             return Ok(json!({"needs_approval": true, "request_id": r["request_id"]}));
         }
         let env = self.issue_order("service", &node, json!({"service": service, "on": on}))?;
@@ -1015,12 +1026,15 @@ impl Approver {
     }
 }
 
-fn summary_of(kind: &str, reason: &str, minutes: i64) -> String {
-    let mut s = format!("{kind}: {reason}");
-    if WINDOW_KINDS.contains(&kind) && minutes > 0 {
-        s.push_str(&format!(" ({minutes} min)"));
-    }
-    s
+/// An approval as the board names it: what its payload opens or mints, the reason, and its minutes.
+fn summary_of(payload: Option<&str>, reason: &str, minutes: i64) -> String {
+    let payload = payload_of(payload);
+    let what = payload["gate"].as_str().or(payload["mint"].as_str()).unwrap_or("approval");
+    format!("{what}: {reason} ({minutes} min)")
+}
+
+fn payload_of(payload: Option<&str>) -> Value {
+    payload.and_then(|p| serde_json::from_str(p).ok()).unwrap_or_else(|| json!({}))
 }
 
 fn rand_bytes(n: usize) -> Vec<u8> {

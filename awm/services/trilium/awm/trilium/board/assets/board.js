@@ -26,11 +26,11 @@ const EFFORTS = ["low", "medium", "high"];
 // What Tony picked survives a reload. Fleet status writes the same key to open a node's sessions.
 const saved = remembered(VIEW_KEY, {});
 const view = { kind: saved.kind === "seats" ? "seats" : "sessions", group: saved.group === "node" ? "node" : "status",
-               show: "live", nodes: new Set(saved.nodes || []) };
-const saveView = () => remember(VIEW_KEY, { kind: view.kind, group: view.group, nodes: [...view.nodes] });
+               sort: saved.sort === "name" ? "name" : "activity", show: "live", nodes: new Set(saved.nodes || []) };
+const saveView = () => remember(VIEW_KEY, { kind: view.kind, group: view.group, sort: view.sort, nodes: [...view.nodes] });
 let showPrivate = false;
 let selected = null;        // card id
-let live = [];              // the package's cards, newest first: {id, title, section, node, session, ...}
+let live = [];              // the package's cards: {id, title, section, node, session, active, ...}
 let raw = new Map();        // card id -> its package label value, to tell which cards changed
 let rec = null;             // the selected card's record: {id, data}
 let roster = {};
@@ -58,7 +58,7 @@ function readPackage(note) {
   const gone = [...raw.keys()].some((id) => !next.has(id));
   if (rec && changed(rec.id)) rec = null;
   raw = next;
-  live = [...next].map(([id, v]) => parseCard(id, v)).filter((c) => c && STATUS_RANK[c.section] !== undefined).sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  live = [...next].map(([id, v]) => parseCard(id, v)).filter((c) => c && STATUS_RANK[c.section] !== undefined);
   return gone;
 }
 
@@ -103,6 +103,7 @@ function card(c) {
                         "aria-selected": selected === id ? "true" : "false", onclick: () => select(selected === id ? null : id) },
     el("div", { class: "t" }, c.private ? el("span", { class: "awm-lock", title: "Private" }, "◌") : null, el("span", {}, show(c.title))),
     el("div", { class: "right" },
+      urlsIn(c.line).length ? el("span", { class: "awm-tag", title: "The ask holds a link" }, "link") : null,
       c.approvals ? el("span", { class: "awm-tag appr" }, `${c.approvals} to approve`) : null,
       seat ? el("span", { class: "awm-tag seat" }, seat.level || "seat") : null,
       seat && seat.remote_control ? el("span", { class: "awm-tag seat", title: "Remote Control is on" }, "RC") : null,
@@ -120,6 +121,9 @@ function section(key, title, cls, cards, aside = null) {
     el("div", { class: "awm-list" }, ...(cards.length ? cards.map(card) : [empty("Nothing here.")])));
 }
 
+const byName = new Intl.Collator(undefined, { numeric: true }).compare;
+const activity = (c) => c.active || c.created || 0;
+const bySort = (a, b) => (view.sort === "activity" && activity(b) - activity(a)) || byName(show(a.title), show(b.title));
 const nodeNames = () => [...new Set((roster.nodes || []).map((n) => n.name).concat(live.map((c) => c.node), (roster.seats || []).map((s) => s.node)).filter(Boolean))].sort();
 
 function filterChip(attrs, text, n, pressed, onclick) {
@@ -131,7 +135,7 @@ function draw() {
   const shown = cardsInView();
   const inNodes = (c) => !view.nodes.size || view.nodes.has(c.node);
   const inShow = (c) => view.show === "live" || c.group === view.show;
-  const cards = shown.filter((c) => inNodes(c) && inShow(c));
+  const cards = shown.filter((c) => inNodes(c) && inShow(c)).sort(bySort);
   const count = (k) => shown.filter((c) => c.group === k).length;
   const redraw = (change) => () => { change(); saveView(); draw(); drawEnded(); };
   $(".awm-groups").replaceChildren(
@@ -142,6 +146,10 @@ function draw() {
     el("div", { class: "awm-seg" }, ...[["status", "Status"], ["node", "Node"]].map(([g, t]) =>
       el("button", { type: "button", "data-group": g, "aria-pressed": view.group === g ? "true" : "false",
                      onclick: redraw(() => { view.group = g; }) }, t))),
+    el("span", { class: "awm-lbl" }, "Sort"),
+    el("div", { class: "awm-seg" }, ...[["activity", "Activity"], ["name", "Name"]].map(([k, t]) =>
+      el("button", { type: "button", "data-sort": k, "aria-pressed": view.sort === k ? "true" : "false",
+                     onclick: redraw(() => { view.sort = k; }) }, t))),
     el("span", { class: "awm-lbl" }, "Show"),
     filterChip({ "data-show": "live" }, "Live", shown.length, view.show === "live", redraw(() => { view.show = "live"; })),
     ...sections().map(([k, t]) => filterChip({ "data-show": k }, t, count(k), view.show === k, redraw(() => { view.show = k; }))));
@@ -153,7 +161,11 @@ function draw() {
     secs = sections().filter(([k]) => view.show === "live" || view.show === k)
       .map(([k, t, cls]) => section(k, t, cls, cards.filter((c) => c.group === k)));
   } else {
-    secs = nodeNames().filter((n) => !view.nodes.size || view.nodes.has(n)).map((n) => {
+    const latest = new Map();
+    for (const c of cards) latest.set(c.node, Math.max(latest.get(c.node) || 0, activity(c)));
+    const nodes = nodeNames().filter((n) => !view.nodes.size || view.nodes.has(n));
+    if (view.sort === "activity") nodes.sort((a, b) => (latest.get(b) || 0) - (latest.get(a) || 0) || byName(a, b));
+    secs = nodes.map((n) => {
       const mine = cards.filter((c) => c.node === n).sort((a, b) => rank(a.group) - rank(b.group));
       const need = mine.filter((c) => c.group === "needs_you").length;
       return section(n, n, "node", mine, need ? el("span", { class: "aside need" }, `${need} need you`) : null);
@@ -265,7 +277,7 @@ async function act(path, ok, body) {
 function approvalRow(a) {
   const pending = a.state === "pending";
   return el("div", { class: "awm-appr", "data-request": show(a.request_id) },
-    el("div", { class: "sum" }, show(a.summary)),
+    el("div", { class: "sum" }, rich(a.summary)),
     pending ? el("div", { class: "awm-row" },
       el("button", { class: "awm-btn primary", type: "button", onclick: async () => {
         if (await approvalModal(origin, a.request_id)) toast("Approved"); } }, "Approve with passkey"),
@@ -389,6 +401,10 @@ async function drawer() {
   const seat = seatOf(sid);
   const approvals = r.approvals || [];
   const pending = approvals.filter((a) => a.state === "pending");
+  // The asks arrive oldest first. An approval can hide the open one from the reason.
+  const asks = r.asks || [], open = asks.find((a) => !a.ended_at);
+  const asking = r.reason || (open && open.text);
+  const earlier = asks.filter((a) => a.ended_at).reverse();
   const link = claudeLink(r.rc_url);
   const list = todos(r);
   const current = list.findIndex((t) => t.status === "in_progress");
@@ -400,10 +416,13 @@ async function drawer() {
         el("span", { class: "awm-tag node" }, show(node)), seat ? el("span", { class: "awm-tag seat" }, seat.level || "seat") : null),
       el("div", { class: "acts" },
         link ? el("a", { class: "awm-btn", href: link, target: "_blank", rel: "noopener" }, "Open in claude.ai ↗") : null,
+        ...urlsIn(asking).filter(isAgentBrowser).slice(0, 1).map((u) => el("a", { class: "awm-btn", href: u, target: "_blank", rel: "noopener" }, "Open agent browser ↗")),
         el("button", { class: "awm-btn", type: "button", onclick: () => api.activateNote("swc" + hex(c.id)) }, "Open note"),
         r.source_note ? el("button", { class: "awm-btn", type: "button", onclick: () => api.activateNote(r.source_note) }, "Source note") : null)),
     el("div", { class: "awm-dr-body" },
-      r.reason ? el("div", { class: "awm-sec" }, el("h5", {}, section === "needs_you" ? "Asking" : "Last ask"), el("div", { class: "awm-ask" }, show(r.reason))) : null,
+      asking ? el("div", { class: "awm-sec" }, el("h5", {}, section === "needs_you" ? "Asking" : "Last ask"), el("div", { class: "awm-ask" }, rich(asking))) : null,
+      earlier.length ? el("div", { class: "awm-sec" }, el("h5", {}, "Earlier asks"), ...earlier.map((a) => el("div", {},
+        el("div", { class: "awm-ask" }, rich(a.text)), el("small", {}, `${when(a.at)} · ${show(a.ended_how).replace("_", " ")}`)))) : null,
       approvals.length ? el("div", { class: "awm-sec" }, el("h5", {}, `Approvals${pending.length ? ` · ${pending.length} pending` : ""}`),
         el("div", { class: "awm-list" }, ...approvals.map(approvalRow))) : null,
       seat ? seatSection(seat) : null,
@@ -412,8 +431,7 @@ async function drawer() {
         el("dt", {}, "Started"), el("dd", {}, when(r.created)),
         r.ended_at ? [el("dt", {}, "Ended"), el("dd", {}, when(r.ended_at))] : null,
         r.status ? [el("dt", {}, "Status"), el("dd", {}, show(r.status))] : null,
-        el("dt", {}, "Session"), el("dd", {}, el("span", { class: "awm-id", title: "Copy the session id", onclick: async () => {
-          try { await navigator.clipboard.writeText(sid); toast(`Copied ${sid}`); } catch (e) { toast("The browser refused the copy.", true); } } }, sid))),
+        el("dt", {}, "Session"), el("dd", {}, el("span", { class: "awm-id", title: "Copy the session id", onclick: () => copy(sid, `Copied ${sid}`) }, sid))),
         r.plan ? el("details", {}, el("summary", {}, "Plan"), el("pre", { class: "awm-plan" }, show(r.plan))) : null),
       list.length ? el("div", { class: "awm-sec" }, el("h5", {}, "Todos"), ...list.map((t, i) => {
         const done = t.status === "completed";

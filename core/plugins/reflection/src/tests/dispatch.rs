@@ -146,7 +146,7 @@ async fn test_a_start_above_the_callers_trust_is_refused() {
     let fx = Fx::new();
     fx.app.record_trust(&my_id(), "cooperative", "test").await;
     let out = fx.run("start_other", json!({"_caller_pid": ME, "project": "awm", "scope": "x", "trust": "trusted"})).await;
-    assert!(refused(&out) && error(&out).contains("grant"), "{out}");
+    assert!(refused(&out) && error(&out).contains("cannot start a trusted session"), "{out}");
     assert!(!fx.cc().verbs().contains(&"start".to_string()));
 }
 

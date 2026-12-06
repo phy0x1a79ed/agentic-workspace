@@ -3,10 +3,7 @@
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
-use serde_json::{json, Value};
-
 use crate::edges::EdgeList;
-use crate::grant::{verify_grant, Expect, GrantError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {
@@ -43,10 +40,8 @@ impl FromStr for Level {
 pub enum TrustError {
     #[error("trust level {0:?} is not untrusted, cooperative or trusted")]
     UnknownLevel(String),
-    #[error("a raise from {from} to {to} takes a grant Tony approves")]
-    NoGrant { from: &'static str, to: &'static str },
-    #[error("raise to {to} refused: {source}")]
-    Grant { to: &'static str, source: GrantError },
+    #[error("a {from} session cannot start a {to} session")]
+    AboveStarter { from: &'static str, to: &'static str },
     #[error("{0}")]
     Refused(String),
 }
@@ -66,7 +61,7 @@ pub const EFFORTS: [&str; 3] = ["low", "medium", "high"];
 /// Effort levels that exist but lie above the ceiling.
 pub const OVER_CEILING: [&str; 2] = ["xhigh", "max"];
 
-/// Why `effort` may not be used, or `Ok` when it may. Twin of cch's `check_effort`.
+/// Why `effort` may not be used, or `Ok` when it may.
 pub fn check_effort(effort: &str) -> Result<(), TrustError> {
     if OVER_CEILING.contains(&effort) {
         return Err(TrustError::Refused(format!("effort {effort} is above the limit. High is the upper limit for any model.")));
@@ -77,27 +72,12 @@ pub fn check_effort(effort: &str) -> Result<(), TrustError> {
     Ok(())
 }
 
-/// A raise above the starter: the session, its alcor-signed grant and the check key.
-pub struct Raise<'a> {
-    pub session_id: &'a str,
-    /// The node the grant must cover, or `None` for any.
-    pub node: Option<&'a str>,
-    pub envelope: &'a Value,
-    pub key: &'a [u8; 32],
-    pub now: i64,
-}
-
-/// The level a new session starts at: `requested` (default the starter's), never
-/// above the starter without a `trust_raise` grant naming the session.
-pub fn level_for_start(starter: Level, requested: Option<Level>, raise: Option<Raise>) -> Result<Level, TrustError> {
+/// The level a new session starts at: `requested` (default the starter's), never above the starter.
+pub fn level_for_start(starter: Level, requested: Option<Level>) -> Result<Level, TrustError> {
     let want = requested.unwrap_or(starter);
-    if want <= starter {
-        return Ok(want);
+    if want > starter {
+        return Err(TrustError::AboveStarter { from: starter.as_str(), to: want.as_str() });
     }
-    let r = raise.ok_or(TrustError::NoGrant { from: starter.as_str(), to: want.as_str() })?;
-    let payload = json!({"session_id": r.session_id, "from": starter.as_str(), "to": want.as_str()});
-    let expect = Expect { kind: Some("trust_raise"), node: r.node, subject: Some(r.session_id), payload: Some(&payload) };
-    verify_grant(r.envelope, r.key, &expect, r.now).map_err(|source| TrustError::Grant { to: want.as_str(), source })?;
     Ok(want)
 }
 
@@ -249,6 +229,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn effort_stops_at_high() {
+        assert!(EFFORTS.iter().all(|e| check_effort(e).is_ok()));
+        assert_eq!(check_effort("max").unwrap_err().to_string(), "effort max is above the limit. High is the upper limit for any model.");
+        assert_eq!(check_effort("bogus").unwrap_err().to_string(), "effort must be one of low, medium, high");
+    }
+
+    #[test]
     fn a_to_names_another_session() {
         use serde_json::json;
         assert!(Call::names_other(&json!({"to": {"id": "cc00"}})) && Call::names_other(&json!({"to": {"name": "x"}})));
@@ -266,23 +253,6 @@ mod tests {
         }
         assert_eq!(call_refusal(Level::Trusted, &call("reset")), None);
     }
-    use crate::grant::payload_digest;
-    use crate::grant::tests::{key, sign};
-
-    #[test]
-    fn raise_with_grant() {
-        let sk = key();
-        let pk = sk.verifying_key().to_bytes();
-        let payload = json!({"session_id": "s1", "from": "cooperative", "to": "trusted"});
-        let env = sign(&sk, json!({"grant_id": "g", "request_id": "r", "kind": "trust_raise", "node": "home",
-            "subject": "s1", "payload_sha256": payload_digest(&payload), "not_before": 0, "not_after": 10,
-            "approved_by_device": "d"}));
-        let raise = || Raise { session_id: "s1", node: Some("home"), envelope: &env, key: &pk, now: 5 };
-        assert_eq!(level_for_start(Level::Cooperative, Some(Level::Trusted), Some(raise())), Ok(Level::Trusted));
-        let other = Raise { session_id: "s2", ..raise() };
-        assert!(level_for_start(Level::Cooperative, Some(Level::Trusted), Some(other)).is_err());
-    }
-
     fn call<'a>(tool: &'a str, verb: &'a str) -> Call<'a> {
         Call { tool, verb, harness: false, names_other: false }
     }

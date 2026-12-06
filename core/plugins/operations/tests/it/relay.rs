@@ -91,7 +91,7 @@ async fn approvals_ride_the_outbox() {
     // A request made while alcor is away keeps its id, and only its session cancels it (R97 item 1).
     let p = pair();
     p.link.set_up(false);
-    let r = p.relay.write("approval_request", json!({"kind": "vault_hold", "node": "deneb", "reason": "checks tripped", "session_id": ME})).await.unwrap();
+    let r = p.relay.write("approval_request", json!({"type": "ask", "node": "deneb", "reason": "checks tripped", "session_id": ME})).await.unwrap();
     assert_eq!(r["queued"], true);
     let rid = s(&r["request_id"]);
     assert!(rid.starts_with('q') && rid.len() == 13, "{rid}");

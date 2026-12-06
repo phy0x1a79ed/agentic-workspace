@@ -40,8 +40,8 @@ fn board_changes_pages_by_event_with_one_card_per_session() {
     assert_eq!((one["mark"].clone(), one["more"].clone()), (json!(1), json!(true)), "a limit under 1 reads 1");
 }
 
-const CARD_KEYS: [&str; 21] = ["card_id", "session_id", "node", "title", "name", "section", "status", "reason", "state", "plan", "todos",
-                               "rc_url", "project", "scope", "private", "source_note", "created", "updated", "ended_at", "approvals", "deleted"];
+const CARD_KEYS: [&str; 22] = ["card_id", "session_id", "node", "title", "name", "section", "status", "reason", "state", "plan", "todos",
+                               "rc_url", "project", "scope", "private", "source_note", "created", "updated", "ended_at", "asks", "approvals", "deleted"];
 
 fn key_set(v: &Value) -> BTreeSet<String> {
     v.as_object().unwrap().keys().cloned().collect()
@@ -65,7 +65,7 @@ async fn fixture_board() -> Value {
     at(2.0);
     st.card_detail(S1, None, Some("# Fix the tunnel\n\nsteps"), Some(&[json!({"id": "1", "subject": "port hooks", "status": "in_progress"})]), None).unwrap();
     at(3.0);
-    ap.approval_request("vault_hold", Some("mizar"), "checks tripped", 15, Value::Null, Some(S1), Some("q000000000001")).await.unwrap();
+    ap.approval_request("window", Some("mizar"), "checks tripped", 15, json!({"gate": "vault_check"}), Some(S1), Some("q000000000001")).await.unwrap();
     at(4.0);
     st.card_ask(S2, None, "review", "look at the diff", None).unwrap();
     at(5.0);

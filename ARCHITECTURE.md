@@ -2,7 +2,7 @@
 
 ## Purpose & Contents
 
-This file is the reference for agents that change awm itself. It covers the core binary and its gateway, plugins and the service contract, the catalog that renders plugins onto MCP, HTTP and the CLI, the timeout ladder, the verb gates, the isolated door, egress, usage per plugin, kept Claude Code sessions, the journal, the search archive, genai, the service lifecycle, dev sandboxes, the data-layer internals, the frontend, federation pitfalls, a file map, and how to run tests.
+This file is the reference for agents that change awm itself. It covers the core binary and its gateway, plugins and the service contract, the catalog that renders plugins onto MCP, HTTP and the CLI, the timeout ladder, the verb gates, approval types, the isolated door, egress, usage per plugin, kept Claude Code sessions, the journal, the search archive, genai, the service lifecycle, dev sandboxes, the data-layer internals, the frontend, federation pitfalls, a file map, and how to run tests.
 
 Agent orientation goes in `AGENTS.md`. Workspace procedures go in `PROTOCOLS.md`. Human install and service authoring go in `README.md`. Cross-node design goes in `FEDERATION.md`.
 
@@ -102,7 +102,7 @@ The owning repo provides the rest of the contract. A Python plugin ships an `ins
 
 ### Installed plugins
 
-`awm install <source>…` installs or updates plugins as one change. A source is a folder or `git:<url>@<40-hex commit>`. A git source needs a passkey grant: an `operations approval_request` of kind `plugin_commits`, which the gateway checks against `AWM_APPROVER_GRANT_PUBKEY`. The plugins land in `<AWM_DIR>/installed/<name>`, pinned in `installed.toml`. When the reload refuses any of them, the whole change rolls back. `awm reload` applies a changed tree with no gateway restart and restarts only the plugins the caller names, and `install` names the plugins it replaced. `awm deploy --reload-restart <names>` hands its names to `awm reload --restart`. When the unit restarts too, the names restart after the new gateway answers.
+`awm install <source>…` installs or updates plugins as one change. A source is a folder or `git:<url>@<40-hex commit>`. A git source needs a passkey grant: an `operations approval_request` of type `window` whose payload names the gate `plugin_commits` and every commit, which the gateway checks against `AWM_APPROVER_GRANT_PUBKEY`. The plugins land in `<AWM_DIR>/installed/<name>`, pinned in `installed.toml`. When the reload refuses any of them, the whole change rolls back. `awm reload` applies a changed tree with no gateway restart and restarts only the plugins the caller names, and `install` names the plugins it replaced. `awm deploy --reload-restart <names>` hands its names to `awm reload --restart`. When the unit restarts too, the names restart after the new gateway answers.
 
 ### Build closures
 
@@ -171,6 +171,16 @@ The gateway finds the caller through a pid: `X-Awm-Session-Pid` from `awm mcp`, 
 **CAUTION** The mode gate is a guardrail on the agent-facing doors, not a trust boundary. The loopback gateway is open, and a request with no pid header carries no mode. A new restricted mode holds only while its session cannot make a raw HTTP request, so its launch must withhold Bash and WebFetch. The gate cannot cover Claude's built-in tools either.
 
 Two gates sit outside the gateway. `awm edge-serve` admits a call only along an edge, and `awm port` runs only the tools of this host's singleton door (`FEDERATION.md`).
+
+### Approval types
+
+An `operations approval_request` has one of three types, named for what approving does (`docs/board-asks/DECISIONS.md` § approval-fulfils). The task lives in the reason and the payload, so a new task never adds a type.
+
+- **ask** grants nothing and takes no passkey. It becomes the requester's card ask, and Tony does the task himself, often through a link in the reason. The requester ends it with `approval_cancel`, and a newer ask, the session ending or the 24 h expiry ends it too.
+- **window** signs a time-limited grant. The payload's `gate` names what it opens.
+- **credential** mints a credential and returns it to the requester. The payload's `mint` names what to mint.
+
+**CAUTION** A gate checks type `window`, the node, the subject and the exact payload it expects, never a task name. The payload a gate files and the payload it expects must agree field for field. When they drift, every check fails and the session asks Tony again on each call, with no error. `awm_trust::session_grant` builds both from one `Gate`, so use it for a per-session gate.
 
 ## The isolated door
 

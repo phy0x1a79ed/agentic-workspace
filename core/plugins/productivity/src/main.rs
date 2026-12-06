@@ -21,7 +21,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use awm_chat::{permission, unsupported, Channel, Downloaded, Identity, Inbound, Result};
 use awm_plugin_sdk::{Call, Service, VerbError};
-use awm_trust::session_grant::{Approval, Approver, Kind, SessionGrants};
+use awm_trust::session_grant::{self, Approval, Approver, SessionGrants};
 use awm_trust::Level;
 use serde_json::{json, Value};
 
@@ -51,7 +51,7 @@ pub use awm_plugin_sdk::privacy::CONFIDENTIAL as NOTICE;
 
 /// Tony's mail, chats and drives for one trusted session on a node outside `callers`.
 pub fn session_grants(approver: Arc<dyn Approver>, store: Option<PathBuf>) -> SessionGrants {
-    SessionGrants::load(Kind { kind: "productivity_session", minutes: 24 * 60, what: "your mail, chats and drives (productivity), confidential to that session" }, approver, store)
+    SessionGrants::load(session_grant::Gate { gate: "productivity_session", minutes: 24 * 60, what: "your mail, chats and drives (productivity), confidential to that session" }, approver, store)
 }
 
 pub enum Gate {

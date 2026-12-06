@@ -246,13 +246,18 @@ pub fn roster_of(nodes: &Value) -> Roster {
 }
 
 /// Fold the roster into the cards. Every session reaches operations this way, private ones
-/// included: telemetry streams no event for those.
-async fn fold_roster(hub: &Hub, store: Arc<Store>) {
+/// included: telemetry streams no event for those. An ended session's pending asks are cancelled.
+async fn fold_roster(hub: &Hub, ap: Arc<Approver>) {
     match hub.call("telemetry", "nodes", json!({}), None).await {
         Ok(nodes) => {
             let roster = roster_of(&nodes);
-            if let Err(e) = blocking(move || store.reconcile(&roster)).await {
-                tracing::warn!("operations: roster fold: {e}");
+            let store = ap.store.clone();
+            match blocking(move || store.reconcile(&roster)).await {
+                Ok(out) => {
+                    let ended: Vec<String> = serde_json::from_value(out["ended"].clone()).unwrap_or_default();
+                    ap.end_asks_of(&ended).await;
+                }
+                Err(e) => tracing::warn!("operations: roster fold: {e}"),
             }
         }
         Err(e) => tracing::warn!("operations: telemetry nodes: {e}"),
@@ -260,25 +265,25 @@ async fn fold_roster(hub: &Hub, store: Arc<Store>) {
 }
 
 /// Fold the roster at every (re)connect and whenever its sessions change.
-pub fn follow_roster(hub: Hub, store: Arc<Store>) -> SupervisedSubscription {
+pub fn follow_roster(hub: Hub, ap: Arc<Approver>) -> SupervisedSubscription {
     let opts = SubscriptionOpts { idle_timeout: Duration::from_secs(3600), ..SubscriptionOpts::default() };
-    let (s1, h1) = (store.clone(), hub.clone());
+    let (a1, h1) = (ap.clone(), hub.clone());
     SupervisedSubscription::spawn(
         "operations/telemetry.roster",
         opts,
         move || {
-            let (hub, store) = (hub.clone(), s1.clone());
+            let (hub, ap) = (hub.clone(), a1.clone());
             async move {
                 let sub = hub.subscribe("telemetry", "roster", None, None).await?;
-                fold_roster(&hub, store).await;
+                fold_roster(&hub, ap).await;
                 Ok(sub)
             }
         },
         move |event: Value| {
-            let (store, hub) = (store.clone(), h1.clone());
+            let (ap, hub) = (ap.clone(), h1.clone());
             async move {
                 if event["changed"].as_array().is_some_and(|c| c.contains(&json!("sessions"))) {
-                    fold_roster(&hub, store).await;
+                    fold_roster(&hub, ap).await;
                 }
                 Ok(())
             }
@@ -364,7 +369,7 @@ pub async fn serve() -> anyhow::Result<()> {
             );
         }
         if let (Some(h), Some(ap)) = (home, approver_handle) {
-            follow_roster(h2.clone(), h.store.clone());
+            follow_roster(h2.clone(), ap.clone());
             let vault = Arc::new(crate::vault_push::HubVault { hub: h2.clone() });
             tokio::spawn(crate::vault_push::Pusher::attach(h.store.clone(), vault).run());
             tokio::spawn(sweep_loop(ap.clone()));
