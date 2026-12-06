@@ -776,6 +776,18 @@ impl Approver {
         }
     }
 
+    /// Cancel the pending asks of cards whose session ended.
+    pub async fn end_asks_of(&self, card_ids: &[String]) {
+        let ids: Vec<String> = {
+            let db = self.conn();
+            let Ok(mut st) = db.prepare("SELECT request_id FROM requests WHERE kind='ask' AND status='pending' AND card_id=?") else { return };
+            card_ids.iter().flat_map(|c| st.query_map([c], |r| r.get(0)).map(|rows| rows.filter_map(Result::ok).collect::<Vec<_>>()).unwrap_or_default()).collect()
+        };
+        for id in ids {
+            let _ = self.finish(&id, "cancelled", None, &[]).await;
+        }
+    }
+
     /// A card's approvals, as `board_changes` carries them (CONTRACT.md item 4).
     pub fn approvals_of(&self, card_id: &str) -> Vec<Value> {
         let now = self.now();

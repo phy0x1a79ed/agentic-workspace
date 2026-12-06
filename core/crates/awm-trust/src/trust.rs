@@ -61,7 +61,7 @@ pub const EFFORTS: [&str; 3] = ["low", "medium", "high"];
 /// Effort levels that exist but lie above the ceiling.
 pub const OVER_CEILING: [&str; 2] = ["xhigh", "max"];
 
-/// Why `effort` may not be used, or `Ok` when it may. Twin of cch's `check_effort`.
+/// Why `effort` may not be used, or `Ok` when it may.
 pub fn check_effort(effort: &str) -> Result<(), TrustError> {
     if OVER_CEILING.contains(&effort) {
         return Err(TrustError::Refused(format!("effort {effort} is above the limit. High is the upper limit for any model.")));
@@ -227,6 +227,13 @@ pub fn journal_bound(edges: &EdgeList, level: Level, node: &str, project: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effort_stops_at_high() {
+        assert!(EFFORTS.iter().all(|e| check_effort(e).is_ok()));
+        assert_eq!(check_effort("max").unwrap_err().to_string(), "effort max is above the limit. High is the upper limit for any model.");
+        assert_eq!(check_effort("bogus").unwrap_err().to_string(), "effort must be one of low, medium, high");
+    }
 
     #[test]
     fn a_to_names_another_session() {

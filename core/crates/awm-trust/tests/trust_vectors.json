@@ -1780,35 +1780,5 @@
     ]
    ]
   }
- ],
- "efforts": [
-  {
-   "effort": "low",
-   "error": null
-  },
-  {
-   "effort": "medium",
-   "error": null
-  },
-  {
-   "effort": "high",
-   "error": null
-  },
-  {
-   "effort": "xhigh",
-   "error": "effort xhigh is above the limit. High is the upper limit for any model."
-  },
-  {
-   "effort": "max",
-   "error": "effort max is above the limit. High is the upper limit for any model."
-  },
-  {
-   "effort": "bogus",
-   "error": "effort must be one of low, medium, high"
-  },
-  {
-   "effort": "",
-   "error": "effort must be one of low, medium, high"
-  }
  ]
 }

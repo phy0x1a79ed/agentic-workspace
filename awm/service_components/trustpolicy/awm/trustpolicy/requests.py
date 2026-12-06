@@ -11,7 +11,6 @@ it is made (R100 items 1-2).
 from __future__ import annotations
 
 import base64
-import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
@@ -84,25 +83,3 @@ def request(type_: str, *, node: str, reason: str, minutes: int = MIN_MINUTES,
             call("approval_cancel", {"request_id": rid})
             raise GrantDenied(f"request {rid} for a {type_} on {node} had no answer in time")
 
-
-def admin_cert(nodes: list[str], reason: str, *, minutes: int = MIN_MINUTES,
-               key: Path = Path.home() / ".ssh" / "id_ed25519_admin",
-               call: Call = _approver_call) -> Path:
-    """One admin grant for every node of a run (R100 item 4): the ssh user
-    certificate lands beside ``key`` as ``<key>-cert.pub``. ssh then logs in as
-    each node's admin account with it, and the node checks alcor's CA."""
-    if not nodes:
-        raise ValueError("name at least one node")
-    if not key.exists():
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "awm-admin",
-                        "-f", str(key)], check=True)
-    pubkey = Path(f"{key}.pub").read_text().strip()
-    rec = request("credential", node=",".join(sorted(nodes)), reason=reason, minutes=minutes,
-                  payload={"mint": "ssh_cert", "pubkey": pubkey, "nodes": sorted(nodes)}, call=call)
-    cert = (rec.get("grant") or {}).get("ssh_cert") or rec.get("ssh_cert")
-    if not cert:
-        raise GrantDenied("the approver approved but returned no certificate")
-    path = Path(f"{key}-cert.pub")
-    path.write_text(cert.strip() + "\n")
-    path.chmod(0o600)
-    return path

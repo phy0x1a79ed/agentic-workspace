@@ -294,6 +294,8 @@ struct Tx<'a> {
     tx: Transaction<'a>,
     now: f64,
     events: Vec<BoardEvent>,
+    /// How an ask that ends in this write without a successor ended, when not `done`.
+    ask_ending: Option<&'static str>,
 }
 
 impl Tx<'_> {
@@ -370,7 +372,7 @@ impl Tx<'_> {
         } else if now.is_some() {
             "superseded"
         } else {
-            "done"
+            self.ask_ending.unwrap_or("done")
         };
         self.tx.execute("UPDATE asks SET ended_at=?, ended_how=? WHERE card_id=? AND ended_at IS NULL", params![self.now, how, card.card_id])?;
         if let Some(text) = now {
@@ -464,7 +466,7 @@ impl Store {
         }
         let now = (self.clock)();
         let (out, events) = {
-            let mut tx = Tx { tx: db.transaction_with_behavior(TransactionBehavior::Immediate)?, now, events: vec![] };
+            let mut tx = Tx { tx: db.transaction_with_behavior(TransactionBehavior::Immediate)?, now, events: vec![], ask_ending: None };
             let out = f(&mut tx)?;
             if let Some(op) = op {
                 tx.tx.execute("INSERT INTO applied_ops VALUES (?,?,?)", params![op, out.to_string(), now])?;
@@ -590,6 +592,9 @@ impl Store {
             let Some(before) = card_by_id(&tx.tx, card_id)? else { return Ok(Value::Null) };
             let mut card = before.clone();
             card.approval = others_pending;
+            if outcome == "expired" {
+                tx.ask_ending = Some("expired");
+            }
             if ask.is_some_and(|t| card.ask_kind.as_deref() == Some(ASK_REQUEST) && card.ask_reason.as_deref() == Some(&clip(t, REASON_CHARS))) {
                 card.ask_kind = None;
                 card.ask_reason = None;
@@ -603,10 +608,11 @@ impl Store {
 
     /// Fold telemetry's roster into the cards. Each session it lists has a card, with the
     /// roster's name, link, place and privacy, and its state. On each node it lists, a card whose
-    /// session it no longer lists ends. Nodes the roster does not list are left alone.
+    /// session it no longer lists ends, and is named in `ended`. Nodes the roster does not list are left alone.
     pub fn reconcile(&self, roster: &Roster) -> Result<Value> {
         self.write(None, |tx| {
             let mut changed = 0;
+            let mut ended = vec![];
             for (node, live) in roster {
                 let mut listed = HashSet::new();
                 for l in live {
@@ -637,11 +643,11 @@ impl Store {
                 for before in open.into_iter().filter(|c| !listed.contains(&c.card_id)) {
                     let mut card = before.clone();
                     card.ended_at = Some(tx.now);
-                    tx.save(&before, card, "ended", Value::Null)?;
+                    ended.push(tx.save(&before, card, "ended", Value::Null)?.card_id);
                     changed += 1;
                 }
             }
-            Ok(json!({"changed": changed}))
+            Ok(json!({"changed": changed, "ended": ended}))
         })
     }
 

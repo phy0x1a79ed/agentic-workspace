@@ -1,7 +1,7 @@
 """Write core/crates/awm-trust/tests/trust_vectors.json: trustpolicy's answers that awm-trust must match.
 
-Run it with config, trustpolicy and cch on the path (scripts/run-tests.sh sets the
-same path).
+Run it with config and trustpolicy on the path (scripts/run-tests.sh sets the same
+path).
 """
 
 from __future__ import annotations
@@ -10,7 +10,6 @@ import json
 from pathlib import Path
 
 import awm.trustpolicy as tp
-from awm.cch.lifecycle import Refused, check_effort
 
 OUT = Path(__file__).resolve().parents[3] / "core/crates/awm-trust/tests/trust_vectors.json"
 EDGES = {
@@ -48,14 +47,6 @@ def bound(level, node, project, scope) -> dict:
             "writes": [[p, s, b.may_write(p, s)] for _, p, s in probes[:4]]}
 
 
-def effort(e: str) -> dict:
-    try:
-        check_effort(e)
-        return {"effort": e, "error": None}
-    except Refused as exc:
-        return {"effort": e, "error": str(exc)}
-
-
 def main() -> None:
     cases = {
         "levels": list(tp.LEVELS),
@@ -74,7 +65,6 @@ def main() -> None:
                    for t in (None, *tp.LEVELS)],
         "bounds": [bound(level, node, p, s) for level in tp.LEVELS
                    for node in ("home", "work") for p, s in (("awm", "x"), (None, None))],
-        "efforts": [effort(e) for e in ("low", "medium", "high", "xhigh", "max", "bogus", "")],
     }
     OUT.write_text(json.dumps(cases, indent=1, ensure_ascii=False) + "\n")
 

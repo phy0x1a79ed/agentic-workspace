@@ -4,6 +4,7 @@
 
 use awm_plugin_operations::approver::{ApproverError, CHALLENGE_TTL_S, REQUEST_TTL_S, SERVICE_WINDOW_S, SESSION_TTL_S};
 use awm_plugin_operations::passkeys::soft::SoftAuthenticator;
+use awm_plugin_operations::store::LiveSession;
 use awm_trust::grant::{b64u, unb64u, verify_grant, verify_order, Expect, GrantError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -457,8 +458,20 @@ async fn an_ask_is_the_cards_ask_until_its_requester_ends_it_or_a_newer_one_come
     assert_eq!(e.ap.approval_cancel(s(&new["request_id"]), Some(&me)).await.unwrap()["status"], "cancelled");
     let card = e.store.card_get(&me).unwrap();
     assert_eq!(card["section"], "idle");
-    let how: Vec<&Value> = card["asks"].as_array().unwrap().iter().map(|a| &a["ended_how"]).collect();
-    assert_eq!(how, [&json!("superseded"), &json!("done")]);
+    let late = e.ap.approval_request("ask", Some("mizar"), "approve the merge", 15, Value::Null, Some(&me), None).await.unwrap();
+    e.clock.advance(REQUEST_TTL_S + 1.0);
+    e.ap.sweep().await;
+    assert_eq!(e.ap.approval_get(s(&late["request_id"])).unwrap()["status"], "expired");
+    let live = LiveSession { session_id: me.clone(), ..LiveSession::default() };
+    e.store.reconcile(&[("mizar".to_string(), vec![live])].into()).unwrap();
+    let last = e.ap.approval_request("ask", Some("mizar"), "pick a branch", 15, Value::Null, Some(&me), None).await.unwrap();
+    let out = e.store.reconcile(&[("mizar".to_string(), vec![])].into()).unwrap();
+    let ended: Vec<String> = serde_json::from_value(out["ended"].clone()).unwrap();
+    assert_eq!(ended, [s(&card["card_id"])]);
+    e.ap.end_asks_of(&ended).await;
+    assert_eq!(e.ap.approval_get(s(&last["request_id"])).unwrap()["status"], "cancelled", "an ended session's ask closes with it");
+    let how: Vec<Value> = e.store.card_get(&me).unwrap()["asks"].as_array().unwrap().iter().map(|a| a["ended_how"].clone()).collect();
+    assert_eq!(how, [json!("superseded"), json!("done"), json!("expired"), json!("session_ended")]);
 }
 
 // -- orders (R97: alcor never acts on another node) ----------------------------------------------

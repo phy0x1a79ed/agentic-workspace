@@ -53,19 +53,6 @@ def test_denied_raises():
         rq.request("window", node="home", reason="r", call=FakeApprover(["denied"]))
 
 
-def test_one_admin_grant_covers_every_node_of_a_run(tmp_path):
-    key = tmp_path / "id_admin"
-    key.write_text("private")
-    (tmp_path / "id_admin.pub").write_text("ssh-ed25519 AAAA awm-admin\n")
-    fake = FakeApprover(["approved"])
-    cert = rq.admin_cert(["deneb", "alcor"], "apply the fleet config", key=key, call=fake)
-    assert cert.read_text().startswith("ssh-ed25519-cert-v01@openssh.com")
-    filed = fake.calls[0][1]
-    assert filed["type"] == "credential"
-    assert filed["payload"] == {"mint": "ssh_cert", "pubkey": "ssh-ed25519 AAAA awm-admin", "nodes": ["alcor", "deneb"]}
-    assert filed["minutes"] == 15
-
-
 def test_grant_key_reads_node_config(tmp_path):
     (tmp_path / "grant-key.pub").write_text(base64.b64encode(bytes(32)).decode())
     assert rq.grant_key(tmp_path) == bytes(32)
