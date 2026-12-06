@@ -4,16 +4,16 @@ Goal: an agent's ask on the Trilium board gets done from the board — its links
 Decisions: docs/board-asks/DECISIONS.md
 
 ## Current
-- deploy (waiting on Tony)
+- cutover
 
 ## Waiting on the user
-- deploy: go-ahead to run the release train (operations + gateway + browser/productivity/browser-desktop + trilium board together)
+- plan approval for cutover
 
 ## Preferences
+- 2026-12-05: decide everything at once, then cut over soon
 
 ## Stack
-- deploy — release train for feat/board-asks; old window grants stop verifying, so sessions holding profile/productivity/desktop grants get asked again
-- followups — from the build worker: make_trust_vectors.py imports gone awm.cch; grantlib vectors still use trust_raise as a sample kind; Python admin_cert sends comma-joined node (approver refuses, pre-existing); stale docs: docs/redux/drafts, docs/redux-review, docs/plugin-redux/ports/awm-trust.md, docs/redux/fleet.md
+- cutover — build decisions 1–6 of cutover-decisions, release train, live check (plan mode)
 
 ## Workers
 (none)
@@ -22,3 +22,4 @@ Decisions: docs/board-asks/DECISIONS.md
 - links-clickable
 - approval-fulfils
 - ask-history
+- cutover-decisions

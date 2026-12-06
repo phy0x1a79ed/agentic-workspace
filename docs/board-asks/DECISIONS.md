@@ -42,3 +42,22 @@
 - There is no feed across sessions.
 
 **Landed.** 64d526ae. Asks that expire after 24 h, or end because the session went back to working, are recorded as `done`. Not deployed.
+
+## cutover-decisions — 2026-12-05
+
+**Question.** What remains to decide before cutover: two gaps in how asks end, the build worker's follow-ups, and the cutover itself.
+
+**User.** "1, close with session". "2, yes add expired". The other items were offered with a recommendation and Tony changed none of them.
+
+**Design.**
+1. A pending ask closes when its session ends. Its history entry reads `session_ended`.
+2. An ask's history gets an `expired` outcome for the 24 h timeout. An ask ended by the agent going back to working stays `done`.
+3. Delete the Python `admin_cert` helper (no caller; a comma-joined node is refused).
+4. Drop the dead `awm.cch` import from `make_trust_vectors.py` and the check that needs it. Regenerate `trust_vectors.json`.
+5. Change the grantlib sample kind from `trust_raise` to `window` with a `gate` payload. Regenerate the shared vectors.
+6. Update `docs/redux/fleet.md` and `docs/plugin-redux/ports/awm-trust.md`. Add one paragraph on the three approval types to `ARCHITECTURE.md`. Leave `docs/redux/drafts` and `docs/redux-review` as history.
+7. Build 1–6, then run one release train that takes operations, the gateway, the three gate plugins and the Trilium board live together.
+8. Old window grants stop verifying at cutover, so their holders are asked again. No migration code.
+9. After cutover, check the drawer live in Trilium, journal the work, and close the discussion.
+
+**Landed.** Not yet.
