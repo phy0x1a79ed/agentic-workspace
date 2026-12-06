@@ -22,7 +22,7 @@ Fix `verify_grant` to match Python:
 - return the raw body;
 - give each error Python's message text.
 
-Do not port `admin_cert`, `trust_raise`, `knowledge_invite` or `browser_signin`. They have no callers. Node labels and privacy marks come from the SDK.
+Node labels and privacy marks come from the SDK.
 
 Tests:
 - Extend `make_vectors.py`. Its 13 existing cases stay byte-identical.
