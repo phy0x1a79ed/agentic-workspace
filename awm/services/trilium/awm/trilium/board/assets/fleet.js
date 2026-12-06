@@ -360,7 +360,7 @@ document.addEventListener("visibilitychange", () => setOnScreen(inView));
 // -- the Control panel link and the roster --------------------------------------------------------------------------------------
 
 function openSessions(node) {
-  remember(VIEW_KEY, { group: "node", nodes: [node] });
+  remember(VIEW_KEY, { ...remembered(VIEW_KEY, {}), kind: "sessions", group: "node", nodes: [node] });
   window.dispatchEvent(new Event("awm-board-view"));
   api.activateNote(SWARM_BOARD_ID);
 }

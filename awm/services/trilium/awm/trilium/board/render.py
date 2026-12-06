@@ -85,6 +85,12 @@ def card_record(card: dict[str, Any]) -> str:
                        "private": bool(card.get("private")), "approvals": approvals}, sort_keys=True)
 
 
+def active_of(card: dict[str, Any]) -> int:
+    """When the session last did something Tony sorts by: it started or asked. Todo and state
+    churn is left out, so working sessions keep their order."""
+    return int(max([float(card.get("created") or 0)] + [float(a.get("at") or 0) for a in card.get("asks") or []]))
+
+
 def card_state(card: dict[str, Any]) -> str:
     """One live card as the panels draw it: the value of its label on the package note."""
     doing = next((t.get("subject") or t.get("content") for t in card.get("todos") or []
@@ -93,7 +99,7 @@ def card_state(card: dict[str, Any]) -> str:
     values = {"title": title_of(card), "section": section, "node": card.get("node"),
               "session": card.get("session_id"), "where": where_of(card),
               "line": (card.get("reason") if section == "needs_you" else None) or doing,
-              "created": int(card.get("created") or 0), "updated": int(card.get("updated") or 0),
+              "created": int(card.get("created") or 0), "active": active_of(card),
               "approvals": len(pending(card)),
               "private": bool(card.get("private"))}
     return json.dumps({k: v for k, v in values.items() if v}, separators=(",", ":"), ensure_ascii=False)
