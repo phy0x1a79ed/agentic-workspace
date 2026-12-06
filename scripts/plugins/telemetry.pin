@@ -1,5 +1,5 @@
 # The telemetry core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/telemetry.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=telemetry-8b7ee9a8d601
-file=awm-plugin-telemetry-8b7ee9a8d601-linux-x86_64-musl
-sha256=76085cf42040d1438d6e01779d56aed7fe4a2ab7ae97f690d8a976935229d406
+version=telemetry-8cb4a4685401
+file=awm-plugin-telemetry-8cb4a4685401-linux-x86_64-musl
+sha256=609cf3fc6203520e877eb80afa211e032e3ff45247b9bd5e51c0cdbfe2047765

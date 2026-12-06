@@ -1,5 +1,5 @@
 # The routine core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/routine.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=routine-01d94383f698
-file=awm-plugin-routine-01d94383f698-linux-x86_64-musl
-sha256=f9ddca4d350e58e1692bda772bdf56751c5d71fae779ccc94a58e99d10a2be64
+version=routine-fbbe124a6b0b
+file=awm-plugin-routine-fbbe124a6b0b-linux-x86_64-musl
+sha256=7d75c6275945d29f298620c0b551b820ca41cbfcaec99e5e99c08a483c83e04b

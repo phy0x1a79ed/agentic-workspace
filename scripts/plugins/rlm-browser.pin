@@ -1,5 +1,5 @@
 # The rlm-browser core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/rlm-browser.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=rlm-browser-53e6a2b79300
-file=awm-plugin-rlm-browser-53e6a2b79300-linux-x86_64-musl
-sha256=f5e65cfbd9cf467600148273af621829990d712929f89c7391ae668233f92728
+version=rlm-browser-8d0f4d1f7858
+file=awm-plugin-rlm-browser-8d0f4d1f7858-linux-x86_64-musl
+sha256=1422fdc6ede2e860b223f055ad4d2fc0bf49b863fec712577dd53b1128b2df5d
