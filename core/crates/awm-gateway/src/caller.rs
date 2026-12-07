@@ -127,16 +127,11 @@ pub fn fill(caller: &mut Caller, lookup: &Lookup, projects: &Path) -> Option<Str
 }
 
 /// Write the caller's trust and scope into a call's arguments, for services that predate the
-/// `caller` frame. Any value the caller sent is dropped first. A door call, which comes on the
+/// `caller` frame. Every `_caller_*` key the caller sent is dropped first. A door call, which comes on the
 /// service lane from another node, also gets the calling session as its claim.
 pub fn stamp(args: &mut Value, caller: &Caller, pid: Option<u32>, here: &str) {
     let Some(map) = args.as_object_mut() else { return };
-    map.remove(TRUST_KEY);
-    map.remove(SCOPE_KEY);
-    map.remove(SESSION_KEY);
-    map.remove(PID_KEY);
-    map.remove(PLUGIN_KEY);
-    map.remove(CLAIM_KEY);
+    map.retain(|k, _| !k.starts_with("_caller"));
     let door = caller.lane == awm_proto::Lane::Service && caller.node != here;
     if let Some(session) = caller.session.as_ref().filter(|_| door) {
         let node = caller.origin.as_deref().unwrap_or(&caller.node);
