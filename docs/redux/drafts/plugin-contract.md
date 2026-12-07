@@ -202,7 +202,7 @@ The gateway also writes the caller's trust and scope into the args of every call
 - `_caller_trust` is the calling session's level, from reflection's `session_of` answer.
 - `_caller_scope` is `<project>/<scope>` of that answer's `cwd`, as `awm.config.scope_of` reads it. It is absent outside a project.
 - `_caller_pid` is the pid of the calling session on this node: the pid the gateway's walk ended on. Only a local call from a session carries it. The gateway replaces any `_caller_pid` a caller sends.
-- `_caller_session` keeps its meaning: the `{kind, job, name}` claim of a session on another node. It survives only on an edge call.
+- `_caller_session` is the `{session_id, node, name?, kind?}` of a door call's session on another node. Only the door writes it. The gateway drops a copy a caller sends, on every lane.
 - `_caller_session_id` is the R9 id of an isolated session. Only the isolated door writes it (§ Isolated sessions). The gateway drops it from every other call.
 - `_caller_plugin` is the calling plugin. `awm.gatewayclient`'s adapter sets it from the call frame's `plugin` (§ Service wire protocol, step 4), and the gateway and the adapter both drop a copy a caller sends. A call from an agent or the CLI carries none. A verb that hands out a secret admits plugins by this key: auth gives `edge_material` only to httpsfront, dsh and claude-science, and refuses its device verbs to every plugin.
 

@@ -259,7 +259,8 @@ impl Call {
         self.str_arg(SESSION_KEY)
     }
 
-    /// `_caller_session`: the `{kind, job, name}` claim of a session on another node.
+    /// `_caller_session`: the `{session_id, node, name?, kind?}` of a door call's session on another
+    /// node. Only the gateway's door stamp writes it.
     pub fn caller_claim(&self) -> Option<&Value> {
         self.args.get(CLAIM_KEY).filter(|v| v.is_object())
     }

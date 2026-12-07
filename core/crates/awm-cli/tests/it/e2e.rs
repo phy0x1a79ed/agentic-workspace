@@ -794,9 +794,11 @@ fn a_peer_call_crosses_the_ssh_edge() {
     let ssh = fake_ssh(base, "near", "far", &far_state, &far.url);
     let near = Gateway::start_with(&near_state, &[("AWM_EDGE_SSH", ssh.to_str().unwrap())]);
 
+    // The caller has no session, so its claim in the args is forged.
+    let forged = json!({"_caller_session": {"session_id": "cc99", "name": "forged"}});
     let invoke = |peer: &str| {
         let resp = http().post(format!("{}/invoke", near.url))
-            .json(&json!({"name": "remote", "args": {"verb": "whoami", "args": {}, "peer": peer}}))
+            .json(&json!({"name": "remote", "args": {"verb": "whoami", "args": forged, "peer": peer}}))
             .send().unwrap();
         (resp.status().as_u16(), resp.json::<Value>().unwrap_or(Value::Null))
     };
@@ -805,6 +807,7 @@ fn a_peer_call_crosses_the_ssh_edge() {
     let result: Value = serde_json::from_str(body["result"].as_str().unwrap()).unwrap();
     assert_eq!(result["caller"]["node"], "near", "the far node runs it as a call from near: {result}");
     assert_eq!(result["as"], "peer:near", "a service sees a call from another node by its stamp: {result}");
+    assert_eq!(result["claim"], Value::Null, "only a door writes a session claim: {result}");
 
     // Streams cross the edge too: an emit subscription and a direct session on the far node.
     let mut sub = Stream::open(&format!("{}/hub/emit/remote/news?peer=far", near.url)).unwrap();
