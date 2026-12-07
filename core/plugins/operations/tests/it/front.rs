@@ -238,9 +238,8 @@ async fn the_operator_still_calls_them() {
 async fn the_vault_verbs_refuse_a_session_or_an_as() {
     let h = harness();
     let ops = h.ops();
-    for verb in service::NO_SESSION {
+    for (verb, plugin) in service::NO_SESSION.map(|v| (v, Some("trilium"))).into_iter().chain(service::NO_PLUGIN.map(|v| (v, None))) {
         let want = json!({"ok": false, "error": format!("{verb} takes this node's own services only")});
-        let plugin = (!service::NO_PLUGIN.contains(&verb)).then_some("trilium");
         assert_eq!(ops.handle(verb, json!({}), pid(11), None, plugin).await, want);
         let st = Stamp { session_id: Some(B.into()), ..Stamp::default() };
         assert_eq!(ops.handle(verb, json!({}), st, None, plugin).await, want);

@@ -236,31 +236,32 @@ async function pageEnrol() {
     return go;
   };
   const token = location.hash.slice(1);
+  main.append(el("label", {}, "Device name", name));
   if (token) {
     lede.textContent = "This registers a passkey with alcor's approver.";
-    main.append(el("label", {}, "Device name", name), enrol(token));
+    main.append(enrol(token));
     return;
   }
   lede.textContent = "Ask to add this device. Approve it in the vault, or on alcor.";
   const ask = primary("Request", async () => {
     ask.disabled = true;
-    let req;
-    try { req = await api("/api/enrol/ask", { name: name.value }); } catch (e) { say(e.message, true); ask.disabled = false; return; }
-    name.disabled = true;
-    ask.remove();
-    main.append(el("p", { class: "code" }, req.code));
-    say(`Check the card shows code ${req.code}, or run: awm operations enrol_approve code=${req.code}`);
-    // The page has no event to wait on, so it polls until the request ends.
-    const timer = setInterval(async () => {
+    try {
+      const req = await api("/api/enrol/ask", { name: name.value });
+      name.disabled = true;
+      ask.remove();
+      main.append(el("p", { class: "code" }, req.code));
+      say(`Check the card shows code ${req.code}, or run: awm operations enrol_approve code=${req.code}`);
+      // The page has no event to wait on, so it polls until the request ends.
       let st;
-      try { st = await api("/api/enrol/status", { request_id: req.request_id, poll_secret: req.poll_secret }); } catch (e) { say(e.message, true); clearInterval(timer); return; }
-      if (st.status === "pending") return;
-      clearInterval(timer);
+      do {
+        await new Promise((r) => setTimeout(r, 2000));
+        st = await api("/api/enrol/status", { request_id: req.request_id, poll_secret: req.poll_secret });
+      } while (st.status === "pending");
       if (st.status === "approved" && st.token) { say("Approved."); main.append(enrol(st.token)); }
       else say(`The request is ${st.status}.`, true);
-    }, 2000);
+    } catch (e) { say(e.message, true); ask.disabled = false; }
   });
-  main.append(el("label", {}, "Device name", name), ask);
+  main.append(ask);
 }
 
 async function pageDevices() {
@@ -269,7 +270,7 @@ async function pageDevices() {
   try { list = await api("/api/devices"); } catch (e) { say(e.message, true); return; }
   const ul = el("ul", { class: "rows" });
   for (const d of list) {
-    const meta = el("span", { class: "muted" }, `${d.device_id}, ${d.key === "synced" ? "synced key" : d.key}${d.revoked_at ? ", revoked" : ""}`);
+    const meta = el("span", { class: "muted" }, `${d.device_id}, ${d.key} key${d.revoked_at ? ", revoked" : ""}`);
     const li = el("li", {}, el("span", { class: "name" }, d.name || d.device_id, " ", meta));
     if (!d.revoked_at) {
       const b = el("button", { class: "plain", onclick: async () => {

@@ -35,8 +35,8 @@ pub fn truthy(v: &Value) -> bool {
 pub const NO_PLUGIN: [&str; 3] = ["devices", "device_revoke", "enrol_approve"];
 /// The order verbs: each node's reflection, or an operator.
 pub const ORDER_VERBS: [&str; 2] = ["order_pull", "order_done"];
-/// The verbs no session may call.
-pub const NO_SESSION: [&str; 3] = ["ops_post", "devices", "enrol_approve"];
+/// The verbs no session may call, besides the operator verbs in `NO_PLUGIN`.
+pub const NO_SESSION: [&str; 1] = ["ops_post"];
 // -- the gateway sides of the front, Arbutus and the approver ------------------------------
 
 pub struct HubOutside {
@@ -166,7 +166,7 @@ impl Ops {
         if ORDER_VERBS.contains(&verb) && plugin.is_some_and(|p| p != "reflection") {
             return refusal(format!("{verb} is not open to plugin {:?}", plugin.unwrap_or_default()));
         }
-        if NO_SESSION.contains(&verb) && (st.is_session() || as_.is_some()) {
+        if (NO_SESSION.contains(&verb) || NO_PLUGIN.contains(&verb)) && (st.is_session() || as_.is_some()) {
             return refusal(format!("{verb} takes this node's own services only"));
         }
         let home = || self.home.clone().ok_or_else(|| refusal("this verb lives on the home node (alcor)"));
@@ -189,9 +189,6 @@ impl Ops {
             }
             "devices" | "device_revoke" | "enrol_approve" => {
                 let h = match home() { Ok(h) => h, Err(e) => return e };
-                if as_.is_some() || st.is_session() {
-                    return refusal("an operator verb: run operations on alcor");
-                }
                 let arg = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default();
                 let out = match verb {
                     "devices" => h.approver.devices(),

@@ -69,7 +69,7 @@ async fn second_device_enrols_by_approval() {
     let st = e.ap.enrol_ask_status(&rid, &secret).unwrap();
     assert_eq!((st["status"].as_str(), &st["token"]), (Some("pending"), &Value::Null));
     let c = s(&ask["code"]).to_string();
-    assert!(c.len() == 5 && c.bytes().all(|b| b"ABCDEFGHJKMNPQRSTUVWXYZ23456789".contains(&b)), "{c}");
+    assert!(awm_plugin_operations::ids::is_enrol_code(&c), "{c}");
     let view = e.ap.approval_get(&rid).unwrap();
     assert_eq!((view["type"].as_str(), &view["payload"]), (Some("credential"), &json!({"mint": "enrol_token", "name": "laptop", "code": c})));
     assert_eq!(s(&view["reason"]), format!("enrol device laptop, code {c}"));
@@ -109,19 +109,14 @@ async fn devices_say_whether_their_key_syncs() {
     use awm_plugin_operations::passkeys::soft::{BE, UP, UV};
     let e = env();
     e.enrol("hello");
-    let token = s(&e.ap.enrol_link(15, None).unwrap()["token"]).to_string();
-    let begin = e.ap.enrol_begin(&token, "phone").unwrap();
     let mut pk = SoftAuthenticator::new(ORIGIN, RP_ID);
     pk.flags = UP | UV | BE;
-    e.ap.enrol_finish(&token, s(&begin["reg_id"]), &pk.register(&begin["options"]), "phone", None).unwrap();
+    e.enrol_key(s(&e.ap.enrol_link(15, None).unwrap()["token"]), "phone", pk);
     let keys = |ap: &awm_plugin_operations::approver::Approver| -> Vec<Value> { ap.devices().unwrap().as_array().unwrap().iter().map(|d| d["key"].clone()).collect() };
     assert_eq!(keys(&e.ap), [json!("this device"), json!("synced")]);
     // An approver.db from before the synced column: open adds it, and the old keys read unknown.
-    let db = e.dir.path().join("approver.db");
-    rusqlite::Connection::open(&db).unwrap().execute_batch("ALTER TABLE credentials DROP COLUMN synced").unwrap();
-    let keyset = awm_plugin_operations::keys::Keys::load(&e.dir.path().join("keys")).unwrap();
-    let ap = awm_plugin_operations::approver::Approver::open(&db, keyset, crate::vault_common::config(5), e.store.clone(), e.tools.clone(), false, e.clock.as_fn()).unwrap();
-    assert_eq!(keys(&ap), [json!("unknown"), json!("unknown")]);
+    rusqlite::Connection::open(e.dir.path().join("approver.db")).unwrap().execute_batch("ALTER TABLE credentials DROP COLUMN synced").unwrap();
+    assert_eq!(keys(&e.reopen()), [json!("unknown"), json!("unknown")]);
 }
 
 // -- the device sign-in (R84 items 1-2) ------------------------------------------------------
