@@ -1,5 +1,5 @@
 # The productivity core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/productivity.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=productivity-0143442c9b90
-file=awm-plugin-productivity-0143442c9b90-linux-x86_64-musl
-sha256=b71cb8977a223ebfdb37be53e8e46df4167f58d4539ab06de16e031ecad9c4d4
+version=productivity-b574e757602d
+file=awm-plugin-productivity-b574e757602d-linux-x86_64-musl
+sha256=57915e13d6fd372314ec31fbf3c132c2169100606f2c0d7fb530f861fd30a4a2

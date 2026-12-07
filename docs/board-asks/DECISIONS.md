@@ -27,7 +27,7 @@
   - **credential:** approving mints a credential and returns it to the requester. A field names what to mint. Today's kinds: `admin_ssh` (ssh cert), `device_enrol` (enrol token).
 - Delete `invite` and `trust_raise`: the kinds, the Python helpers `knowledge_invite` and `trust_raise`, and the unwired raise path in awm-trust (`level_for_start`'s `raise`).
 
-**Landed.** 410d4abf (trust_raise path removed), 64d526ae (types, deletions). Gates put `gate` in the payload; credentials put `mint`. An ask becomes the card's own ask (status `ask`), not an approval row. The requester ends it with `approval_cancel`, and a newer ask supersedes it. Not deployed.
+**Landed.** 410d4abf (trust_raise path removed), 64d526ae (types, deletions). Gates put `gate` in the payload; credentials put `mint`. An ask becomes the card's own ask (status `ask`), not an approval row. The requester ends it with `approval_cancel`, and a newer ask supersedes it.
 
 ## ask-history — 2026-12-05
 
@@ -41,7 +41,7 @@
 - The drawer shows the current ask on top, then an **Earlier asks** list, newest first. Links get the Open and Copy buttons.
 - There is no feed across sessions.
 
-**Landed.** 64d526ae. Asks that expire after 24 h, or end because the session went back to working, are recorded as `done`. Not deployed.
+**Landed.** 64d526ae. cutover-decisions added `expired` and closes an ask when its session ends.
 
 ## cutover-decisions — 2026-12-05
 
@@ -60,4 +60,4 @@
 8. Old window grants stop verifying at cutover, so their holders are asked again. No migration code.
 9. After cutover, check the drawer live in Trilium, journal the work, and close the discussion.
 
-**Landed.** Not yet.
+**Landed.** 810f9a5c (items 1–5), b905c3c5 (item 6), release ba0e5f9b rolled out to every node on 2026-12-05 (item 7). The live check passed: an ask with the agent-browser link showed **Open agent browser ↗** and **Copy**, and its cancel listed it under Earlier asks as `done`. The board also gained a Sort toggle (activity or name). Activity is a session's start or its latest ask.

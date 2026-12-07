@@ -65,7 +65,8 @@ pub fn kind_of(hosting: Option<&str>) -> &'static str {
     if hosting == Some("background") { "bg" } else { "interactive" }
 }
 
-/// What a borrower forwards as `_caller_session`: the local session `pid`, or None.
+/// The local session `pid` in the shape of a `_caller_session` claim, or None. A gateway drops
+/// any claim in a call's arguments, so this cannot speak for a session on another node.
 pub async fn claim(hub: &Hub, pid: u32) -> Option<Value> {
     let rec = crate::sessions::session_of(hub, pid).await?;
     let kind = kind_of(rec.get("hosting").and_then(Value::as_str));
