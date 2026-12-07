@@ -16,7 +16,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::ids::token;
+use crate::ids::{enrol_code, is_enrol_code, token};
 use crate::keys::Keys;
 use crate::passkeys;
 use crate::relay::async_trait_free::BoxFut;
@@ -130,7 +130,7 @@ CREATE TABLE IF NOT EXISTS devices (device_id TEXT PRIMARY KEY, name TEXT, devic
     created REAL, revoked_at REAL, locked_nonce TEXT, seq INTEGER NOT NULL, head TEXT NOT NULL,
     last_ack TEXT, last_result TEXT, last_ip TEXT, enrolled_by TEXT);
 CREATE TABLE IF NOT EXISTS credentials (cred_id TEXT PRIMARY KEY, device_id TEXT NOT NULL,
-    public_key TEXT NOT NULL, sign_count INTEGER NOT NULL, created REAL, revoked_at REAL);
+    public_key TEXT NOT NULL, sign_count INTEGER NOT NULL, created REAL, revoked_at REAL, synced INTEGER);
 CREATE TABLE IF NOT EXISTS enrol_links (token_sha TEXT PRIMARY KEY, expires REAL NOT NULL,
     used_at REAL, request_id TEXT);
 CREATE TABLE IF NOT EXISTS reg_challenges (reg_id TEXT PRIMARY KEY, challenge TEXT NOT NULL,
@@ -226,6 +226,10 @@ impl Approver {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "busy_timeout", 5000)?;
         db.execute_batch(SCHEMA)?;
+        // credentials.synced came after the first enrolments: their rows read NULL, shown as unknown.
+        if db.prepare("SELECT synced FROM credentials LIMIT 0").is_err() {
+            db.execute_batch("ALTER TABLE credentials ADD COLUMN synced INTEGER")?;
+        }
         // The kind column holds a request's type. A request from before types holds a task name there: the next sweep expires it.
         db.execute("UPDATE requests SET expires=MIN(expires, ?) WHERE status='pending' AND kind NOT IN ('ask', 'window', 'credential')", [clock()])?;
         Ok(Approver {
@@ -347,7 +351,7 @@ impl Approver {
         let _ = (token_sha, created);
         let (sha, request_id) = self.link(t)?;
         let challenge = hex::decode(challenge).map_err(|e| bad(e.to_string()))?;
-        let (cred_id, public_key, count) = passkeys::verify_registration(credential, &challenge, &self.config.origin, &self.config.rp_id())
+        let reg = passkeys::verify_registration(credential, &challenge, &self.config.origin, &self.config.rp_id())
             .map_err(|e| ApproverError::new("bad_passkey", e.to_string()))?;
         let now = self.now();
         let mut db = self.conn();
@@ -361,19 +365,52 @@ impl Approver {
             "INSERT INTO devices VALUES (?,?,'',?,NULL,NULL,0,?,NULL,NULL,?,?)",
             params![device_id, if name.is_empty() { "device" } else { name }, now, hex::encode(rand_bytes(32)), ip, request_id.unwrap_or_else(|| "link".into())],
         )?;
-        tx.execute("INSERT INTO credentials VALUES (?,?,?,?,?,NULL)", params![cred_id, device_id, public_key, count as i64, now])?;
+        tx.execute(
+            "INSERT INTO credentials (cred_id, device_id, public_key, sign_count, created, synced) VALUES (?,?,?,?,?,?)",
+            params![reg.cred_id, device_id, reg.public_key, reg.sign_count as i64, now, reg.synced],
+        )?;
         tx.commit()?;
         Ok(json!({"device": device_id}))
     }
 
     /// A new device asks to enrol. Tony approves the request in the modal (R64 item 1).
+    /// The page shows the request's code, and Tony matches it on the card or types it on alcor.
     pub async fn enrol_ask(&self, name: &str) -> AResult<Value> {
         let secret = token(24);
-        let mut out = self.approval_request("credential", None, &format!("enrol device {}", if name.is_empty() { "unnamed" } else { name }),
-                                            15, json!({"mint": "enrol_token", "name": name}), None, None).await?;
+        let code = loop {
+            let c = enrol_code();
+            if self.pending_enrol(&c)?.is_none() {
+                break c;
+            }
+        };
+        let label = if name.is_empty() { "unnamed" } else { name };
+        let mut out = self.approval_request("credential", None, &format!("enrol device {label}, code {code}"),
+                                            15, json!({"mint": "enrol_token", "name": name, "code": code}), None, None).await?;
         self.conn().execute("UPDATE requests SET poll_secret_sha=? WHERE request_id=?", params![sha_hex(&secret), out["request_id"].as_str()])?;
         out["poll_secret"] = json!(secret);
+        out["code"] = json!(code);
         Ok(out)
+    }
+
+    /// The pending, unexpired enrolment request that shows `code`, matched case-insensitively.
+    fn pending_enrol(&self, code: &str) -> AResult<Option<String>> {
+        Ok(self.conn().query_row(
+            "SELECT request_id FROM requests WHERE kind='credential' AND status='pending' AND expires>? \
+             AND json_extract(payload, '$.mint')='enrol_token' AND json_extract(payload, '$.code')=?",
+            params![self.now(), code.to_ascii_uppercase()],
+            |r| r.get(0),
+        ).optional()?)
+    }
+
+    /// Approve the enrolment request showing `code`, for alcor's operator at its shell.
+    pub async fn enrol_approve(&self, code: &str) -> AResult<Value> {
+        self.sweep().await;
+        let Some(request_id) = self.pending_enrol(code.trim())? else {
+            return Err(ApproverError::new("unknown_request", "no pending enrolment request shows that code"));
+        };
+        let r = self.request_row(&request_id)?;
+        let payload: Value = payload_of(r["payload"].as_str());
+        self.grant(&request_id, &r, &payload, "operator@alcor").await
     }
 
     pub fn enrol_ask_status(&self, request_id: &str, poll_secret: &str) -> AResult<Value> {
@@ -502,7 +539,11 @@ impl Approver {
                     return Err(bad("pubkey is one OpenSSH public key line"));
                 }
             }
-            "credential" if text("mint") == Some("enrol_token") => {}
+            "credential" if text("mint") == Some("enrol_token") => {
+                if !text("code").is_some_and(is_enrol_code) {
+                    return Err(bad("an enrolment's code is 5 characters from A-Z and 2-9, without I, L or O"));
+                }
+            }
             "credential" => return Err(bad("a credential's payload.mint is ssh_cert or enrol_token")),
             _ => return Err(bad(format!("type is one of {:?}", crate::api::TYPES))),
         }
@@ -970,11 +1011,16 @@ impl Approver {
 
     pub fn devices(&self) -> AResult<Value> {
         let db = self.conn();
-        let mut st = db.prepare("SELECT device_id, name, created, revoked_at, locked_nonce, seq, enrolled_by FROM devices ORDER BY created")?;
+        // One passkey per device: enrol_finish writes both rows together.
+        let mut st = db.prepare(
+            "SELECT d.device_id, d.name, d.created, d.revoked_at, d.locked_nonce, d.seq, d.enrolled_by, MAX(c.synced) \
+             FROM devices d LEFT JOIN credentials c USING(device_id) GROUP BY d.device_id ORDER BY d.created, d.rowid",
+        )?;
         let rows = st.query_map([], |r| {
+            let synced = match r.get::<_, Option<bool>>(7)? { Some(true) => "synced", Some(false) => "this device", None => "unknown" };
             Ok(json!({"device_id": r.get::<_, String>(0)?, "name": r.get::<_, Option<String>>(1)?, "created": r.get::<_, Option<f64>>(2)?,
                       "revoked_at": r.get::<_, Option<f64>>(3)?, "locked": r.get::<_, Option<String>>(4)?.is_some_and(|s| !s.is_empty()),
-                      "seq": r.get::<_, i64>(5)?, "enrolled_by": r.get::<_, Option<String>>(6)?}))
+                      "seq": r.get::<_, i64>(5)?, "enrolled_by": r.get::<_, Option<String>>(6)?, "key": synced}))
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(Value::Array(rows))
     }

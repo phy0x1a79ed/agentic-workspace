@@ -32,8 +32,8 @@ fn reg_options() -> Value {
 /// A registered authenticator, with what the approver stores: `(cred id, COSE key, sign count)`.
 fn enrolled(mut auth: SoftAuthenticator) -> (SoftAuthenticator, String, String, u32) {
     let cred = auth.register(&reg_options());
-    let (id, cose, count) = verify_registration(&cred, REG_CHALLENGE, ORIGIN, RP).unwrap();
-    (auth, id, cose, count)
+    let r = verify_registration(&cred, REG_CHALLENGE, ORIGIN, RP).unwrap();
+    (auth, r.cred_id, r.public_key, r.sign_count)
 }
 
 fn asr_options(id: &str) -> Value {
@@ -63,8 +63,8 @@ fn rust_accepts_what_python_registered_and_stored() {
     let v = vectors();
     let py = &v["python"];
     let (rp, origin) = (v["rp_id"].as_str().unwrap(), v["origin"].as_str().unwrap());
-    let (id, cose, count) = verify_registration(&py["registration"], &bytes(&v["registration_challenge"]), origin, rp).unwrap();
-    assert_eq!(json!([id, cose, count]), json!([py["cred_id"], py["cose_pub"], py["sign_count"]]));
+    let r = verify_registration(&py["registration"], &bytes(&v["registration_challenge"]), origin, rp).unwrap();
+    assert_eq!(json!([r.cred_id, r.public_key, r.sign_count]), json!([py["cred_id"], py["cose_pub"], py["sign_count"]]));
     let stored = py["cose_pub"].as_str().unwrap();
     assert_eq!(parse_cose(stored).unwrap().alg(), ALG_ES256);
     let new = verify_assertion(&py["assertion"], &bytes(&v["assertion_challenge"]), origin, rp, stored, py["sign_count"].as_u64().unwrap() as u32).unwrap();

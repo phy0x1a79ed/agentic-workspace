@@ -68,8 +68,11 @@ async fn second_device_enrols_by_approval() {
     let (rid, secret) = (s(&ask["request_id"]).to_string(), s(&ask["poll_secret"]).to_string());
     let st = e.ap.enrol_ask_status(&rid, &secret).unwrap();
     assert_eq!((st["status"].as_str(), &st["token"]), (Some("pending"), &Value::Null));
+    let c = s(&ask["code"]).to_string();
+    assert!(awm_plugin_operations::ids::is_enrol_code(&c), "{c}");
     let view = e.ap.approval_get(&rid).unwrap();
-    assert_eq!((view["type"].as_str(), &view["payload"]), (Some("credential"), &json!({"mint": "enrol_token", "name": "laptop"})));
+    assert_eq!((view["type"].as_str(), &view["payload"]), (Some("credential"), &json!({"mint": "enrol_token", "name": "laptop", "code": c})));
+    assert_eq!(s(&view["reason"]), format!("enrol device laptop, code {c}"));
     let a = e.approval_assertion(&mut pk, &rid);
     e.ap.approve(&rid, &a).await.unwrap();
     let st = e.ap.enrol_ask_status(&rid, &secret).unwrap();
@@ -81,6 +84,39 @@ async fn second_device_enrols_by_approval() {
     e.enrol_with(&token, "laptop");
     let by: Vec<Value> = e.ap.devices().unwrap().as_array().unwrap().iter().map(|d| d["enrolled_by"].clone()).collect();
     assert_eq!(by, [json!("link"), json!(rid)]);
+}
+
+#[tokio::test]
+async fn the_operator_approves_an_enrolment_by_its_code() {
+    let e = env();
+    e.enrol("phone");
+    assert_eq!(code(e.ap.enrol_approve("ABCDE").await), "unknown_request");
+    let ask = e.ap.enrol_ask("laptop").await.unwrap();
+    let (rid, secret) = (s(&ask["request_id"]).to_string(), s(&ask["poll_secret"]).to_string());
+    e.ap.enrol_approve(&format!(" {} ", s(&ask["code"]).to_lowercase())).await.unwrap();
+    assert_eq!(e.ap.approval_get(&rid).unwrap()["grant"]["grant"]["approved_by_device"], "operator@alcor");
+    let st = e.ap.enrol_ask_status(&rid, &secret).unwrap();
+    assert_eq!(st["status"], "approved");
+    e.enrol_with(s(&st["token"]), "laptop");
+    assert_eq!(code(e.ap.enrol_approve(s(&ask["code"])).await), "unknown_request", "a decided request is gone");
+    let late = e.ap.enrol_ask("tablet").await.unwrap();
+    e.clock.advance(REQUEST_TTL_S + 1.0);
+    assert_eq!(code(e.ap.enrol_approve(s(&late["code"])).await), "unknown_request", "an expired request is gone");
+}
+
+#[tokio::test]
+async fn devices_say_whether_their_key_syncs() {
+    use awm_plugin_operations::passkeys::soft::{BE, UP, UV};
+    let e = env();
+    e.enrol("hello");
+    let mut pk = SoftAuthenticator::new(ORIGIN, RP_ID);
+    pk.flags = UP | UV | BE;
+    e.enrol_key(s(&e.ap.enrol_link(15, None).unwrap()["token"]), "phone", pk);
+    let keys = |ap: &awm_plugin_operations::approver::Approver| -> Vec<Value> { ap.devices().unwrap().as_array().unwrap().iter().map(|d| d["key"].clone()).collect() };
+    assert_eq!(keys(&e.ap), [json!("this device"), json!("synced")]);
+    // An approver.db from before the synced column: open adds it, and the old keys read unknown.
+    rusqlite::Connection::open(e.dir.path().join("approver.db")).unwrap().execute_batch("ALTER TABLE credentials DROP COLUMN synced").unwrap();
+    assert_eq!(keys(&e.reopen()), [json!("unknown"), json!("unknown")]);
 }
 
 // -- the device sign-in (R84 items 1-2) ------------------------------------------------------
@@ -236,6 +272,10 @@ async fn request_validation() {
         ("window", None, 30, plugins(json!([{"plugin": "Zotero", "commit": A}])), None),
         ("ask", Some("deneb"), 30, json!({}), Some("bad")),
         ("ask", Some("deneb"), 30, json!({}), Some("qtooshort")),
+        ("credential", None, 30, json!({"mint": "enrol_token", "name": "x"}), None),
+        ("credential", None, 30, json!({"mint": "enrol_token", "code": "ABCD"}), None),
+        ("credential", None, 30, json!({"mint": "enrol_token", "code": "ABCDO"}), None),
+        ("credential", None, 30, json!({"mint": "enrol_token", "code": "abcde"}), None),
     ];
     for (ty, node, minutes, payload, rid) in cases {
         let r = e.ap.approval_request(ty, node, "r", minutes, payload.clone(), None, rid).await;

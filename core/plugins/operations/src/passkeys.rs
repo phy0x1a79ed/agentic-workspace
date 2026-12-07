@@ -359,7 +359,17 @@ fn check_attestation(fmt: &str, stmt: &[(Cbor, Cbor)], auth_data: &[u8], cdj: &[
     }
 }
 
-fn registration(credential: &Value, challenge: &[u8], origin: &str, rp_id: &str) -> Result<(String, String, u32), String> {
+/// What the approver stores of a registered passkey: ids and key in base64url.
+#[derive(Debug, PartialEq)]
+pub struct Registration {
+    pub cred_id: String,
+    pub public_key: String,
+    pub sign_count: u32,
+    /// The backup-eligible flag: a password manager may sync the key to other devices.
+    pub synced: bool,
+}
+
+fn registration(credential: &Value, challenge: &[u8], origin: &str, rp_id: &str) -> Result<Registration, String> {
     let (response, cdj) = parse_credential(credential)?;
     let att_obj = json_b64u(response, "attestationObject", "Credential response missing required attestationObject")?;
     check_client_data(&cdj, "webauthn.create", challenge, origin)?;
@@ -385,11 +395,10 @@ fn registration(credential: &Value, challenge: &[u8], origin: &str, rp_id: &str)
     let key = decode_cose(&attested.cose)?;
     let fmt = fmt.as_text().ok_or("malformed attestation type")?;
     check_attestation(fmt, stmt, auth_raw, &cdj, &key)?;
-    Ok((b64u(&attested.cred_id), b64u(&attested.cose), auth.sign_count))
+    Ok(Registration { cred_id: b64u(&attested.cred_id), public_key: b64u(&attested.cose), sign_count: auth.sign_count, synced: auth.flags & FLAG_BE != 0 })
 }
 
-/// `(credential id, COSE public key, sign count)` from a registration response, ids and key in base64url.
-pub fn verify_registration(credential: &Value, challenge: &[u8], origin: &str, rp_id: &str) -> Result<(String, String, u32), PasskeyError> {
+pub fn verify_registration(credential: &Value, challenge: &[u8], origin: &str, rp_id: &str) -> Result<Registration, PasskeyError> {
     registration(credential, challenge, origin, rp_id).map_err(PasskeyError::Registration)
 }
 
@@ -573,4 +582,6 @@ pub mod soft {
     pub const UP: u8 = FLAG_UP;
     /// UV, the user-verified flag bit.
     pub const UV: u8 = FLAG_UV;
+    /// BE, the backup-eligible flag bit: a synced passkey sets it.
+    pub const BE: u8 = FLAG_BE;
 }
