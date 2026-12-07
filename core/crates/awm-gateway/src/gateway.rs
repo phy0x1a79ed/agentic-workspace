@@ -1255,10 +1255,7 @@ impl Gateway {
                     return Err(ApiError::new(400, format!(
                         "{tool}.{verb} acts on your own session on this node, so it cannot run on peer {peer:?}; call it without peer")));
                 }
-                // The far node takes a session claim in the args as this node's word, so a
-                // session's own call carries none: its identity rides in the caller this node stamps.
-                let from_session = ctx.caller.lane == Lane::Local && ctx.caller.session.is_some();
-                let envelope = json!({"verb": verb, "args": if from_session { strip_stamps(&inner) } else { inner }});
+                let envelope = json!({"verb": verb, "args": strip_stamps(&inner)});
                 match door {
                     Some(route) => {
                         let filter = envelope["args"].get("verbs").cloned();
