@@ -100,7 +100,7 @@ async fn the_operator_approves_an_enrolment_by_its_code() {
     e.enrol_with(s(&st["token"]), "laptop");
     assert_eq!(code(e.ap.enrol_approve(s(&ask["code"])).await), "unknown_request", "a decided request is gone");
     let late = e.ap.enrol_ask("tablet").await.unwrap();
-    e.clock.advance(15.0 * 60.0 + 1.0);
+    e.clock.advance(REQUEST_TTL_S + 1.0);
     assert_eq!(code(e.ap.enrol_approve(s(&late["code"])).await), "unknown_request", "an expired request is gone");
 }
 

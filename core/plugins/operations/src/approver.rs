@@ -1014,7 +1014,7 @@ impl Approver {
         // One passkey per device: enrol_finish writes both rows together.
         let mut st = db.prepare(
             "SELECT d.device_id, d.name, d.created, d.revoked_at, d.locked_nonce, d.seq, d.enrolled_by, MAX(c.synced) \
-             FROM devices d LEFT JOIN credentials c USING(device_id) GROUP BY d.device_id ORDER BY d.created",
+             FROM devices d LEFT JOIN credentials c USING(device_id) GROUP BY d.device_id ORDER BY d.created, d.rowid",
         )?;
         let rows = st.query_map([], |r| {
             let synced = match r.get::<_, Option<bool>>(7)? { Some(true) => "synced", Some(false) => "this device", None => "unknown" };
