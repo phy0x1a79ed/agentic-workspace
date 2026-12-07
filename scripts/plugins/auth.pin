@@ -1,5 +1,5 @@
 # The auth core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/auth.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=auth-b2324f3a3cc8
-file=awm-plugin-auth-b2324f3a3cc8-linux-x86_64-musl
-sha256=cb04a533c0d93071e3444acc0c299817dc9cb178e81f1c2ebf1d825fae59ac43
+version=auth-e58619266fc1
+file=awm-plugin-auth-e58619266fc1-linux-x86_64-musl
+sha256=2b5e7eb7630cdfec427494b500a5a3893192d98a3a18f911c3d9c6da6bcad098

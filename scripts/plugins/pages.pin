@@ -1,5 +1,5 @@
 # The pages core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/pages.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=pages-260e5fb2bc9f
-file=awm-plugin-pages-260e5fb2bc9f-linux-x86_64-musl
-sha256=c19e24d2da2bb35104b4333f864c23b72f53db8a4cd7e533e73dc6e9ba4043db
+version=pages-9d4ca4709dfd
+file=awm-plugin-pages-9d4ca4709dfd-linux-x86_64-musl
+sha256=7874883b812c718558987283fb9da958e3521209f5f58d680662876132040fbd

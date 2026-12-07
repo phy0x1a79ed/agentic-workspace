@@ -1,5 +1,5 @@
 # The fileviewer core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/fileviewer.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=fileviewer-004036e0737d
-file=awm-plugin-fileviewer-004036e0737d-linux-x86_64-musl
-sha256=b69190d40f1547c715f5c4c49b8a60c86b845ec869bf19a394e11c1cd17a6c7a
+version=fileviewer-4934238e82ff
+file=awm-plugin-fileviewer-4934238e82ff-linux-x86_64-musl
+sha256=1ba8c239cddbaa01521a25d2c2f3de66f07075db5d9e5507a320a9ba945f1776

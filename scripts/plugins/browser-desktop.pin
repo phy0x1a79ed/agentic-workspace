@@ -1,5 +1,5 @@
 # The browser-desktop core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/browser-desktop.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=browser-desktop-49a02ae95d91
-file=awm-plugin-browser-desktop-49a02ae95d91-linux-x86_64-musl
-sha256=57a2aeb679fc7878296098d9a990e5895f0cd1c866c89de53df4ee5ef9a1a724
+version=browser-desktop-80701107795d
+file=awm-plugin-browser-desktop-80701107795d-linux-x86_64-musl
+sha256=974ebb1bba8a8d4c8f002ae192200168162e44075594f9e862b3cf117aa0bdab
