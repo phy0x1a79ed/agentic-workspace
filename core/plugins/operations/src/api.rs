@@ -82,6 +82,7 @@ Returns request_id and modal_url. Expires after 24 h. Only your session can canc
           json!([p("kind", "string", true, ""), p("node", "string", true, ""), p("title", "string", true, ""), p("body", "string", true, "")])),
         h("devices", "Enrolled devices. On alcor, for its operator only.", json!([])),
         h("device_revoke", "Revoke a device, its passkey and its sign-ins. On alcor, for its operator only.", json!([p("device_id", "string", true, "")])),
+        h("enrol_approve", "Approve the device enrolment request that shows this code. On alcor, for its operator only.", json!([p("code", "string", true, "the 5-character code the new device shows, in any case")])),
     ]
 }
 

@@ -32,11 +32,11 @@ pub fn truthy(v: &Value) -> bool {
 
 /// Verbs no plugin may call: the approver's devices and the orders. Any plugin may call any
 /// tool, so these name the callers they admit: operator calls only.
-pub const NO_PLUGIN: [&str; 2] = ["devices", "device_revoke"];
+pub const NO_PLUGIN: [&str; 3] = ["devices", "device_revoke", "enrol_approve"];
 /// The order verbs: each node's reflection, or an operator.
 pub const ORDER_VERBS: [&str; 2] = ["order_pull", "order_done"];
 /// The verbs no session may call.
-pub const NO_SESSION: [&str; 2] = ["ops_post", "devices"];
+pub const NO_SESSION: [&str; 3] = ["ops_post", "devices", "enrol_approve"];
 // -- the gateway sides of the front, Arbutus and the approver ------------------------------
 
 pub struct HubOutside {
@@ -187,15 +187,16 @@ impl Ops {
                     Err(e) => refusal(e.to_string()),
                 }
             }
-            "devices" | "device_revoke" => {
+            "devices" | "device_revoke" | "enrol_approve" => {
                 let h = match home() { Ok(h) => h, Err(e) => return e };
                 if as_.is_some() || st.is_session() {
                     return refusal("an operator verb: run operations on alcor");
                 }
-                let out = if verb == "devices" {
-                    h.approver.devices()
-                } else {
-                    h.approver.device_revoke(args.get("device_id").and_then(Value::as_str).unwrap_or_default())
+                let arg = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default();
+                let out = match verb {
+                    "devices" => h.approver.devices(),
+                    "device_revoke" => h.approver.device_revoke(arg("device_id")),
+                    _ => h.approver.enrol_approve(arg("code")).await,
                 };
                 out.unwrap_or_else(|e| e.as_json())
             }

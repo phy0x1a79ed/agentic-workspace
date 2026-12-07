@@ -220,21 +220,47 @@ async function pageTwofa() {
   main.append(go);
 }
 
+// With a link in the hash, enrol now. With none, ask: show a code, and wait for Tony to approve it.
 async function pageEnrol() {
-  const token = location.hash.slice(1);
   const name = el("input", { id: "name", placeholder: "phone" });
-  const go = primary("Enrol", async () => {
-    go.disabled = true;
-    try {
-      const begin = await api("/api/enrol/begin", { token, name: name.value });
-      const cred = await navigator.credentials.create({ publicKey: creationOptions(begin.options) });
-      const out = await api("/api/enrol/finish", { token, reg_id: begin.reg_id, name: name.value, credential: credentialJSON(cred) });
-      say(`Enrolled as ${out.device}. This browser is signed in.`);
-    } catch (e) { say(e.message, true); go.disabled = false; }
+  const enrol = (token) => {
+    const go = primary("Create passkey", async () => {
+      go.disabled = true;
+      try {
+        const begin = await api("/api/enrol/begin", { token, name: name.value });
+        const cred = await navigator.credentials.create({ publicKey: creationOptions(begin.options) });
+        const out = await api("/api/enrol/finish", { token, reg_id: begin.reg_id, name: name.value, credential: credentialJSON(cred) });
+        say(`Enrolled as ${out.device}. This browser is signed in.`);
+      } catch (e) { say(e.message, true); go.disabled = false; }
+    });
+    return go;
+  };
+  const token = location.hash.slice(1);
+  if (token) {
+    lede.textContent = "This registers a passkey with alcor's approver.";
+    main.append(el("label", {}, "Device name", name), enrol(token));
+    return;
+  }
+  lede.textContent = "Ask to add this device. Approve it in the vault, or on alcor.";
+  const ask = primary("Request", async () => {
+    ask.disabled = true;
+    let req;
+    try { req = await api("/api/enrol/ask", { name: name.value }); } catch (e) { say(e.message, true); ask.disabled = false; return; }
+    name.disabled = true;
+    ask.remove();
+    main.append(el("p", { class: "code" }, req.code));
+    say(`Check the card shows code ${req.code}, or run: awm operations enrol_approve code=${req.code}`);
+    // The page has no event to wait on, so it polls until the request ends.
+    const timer = setInterval(async () => {
+      let st;
+      try { st = await api("/api/enrol/status", { request_id: req.request_id, poll_secret: req.poll_secret }); } catch (e) { say(e.message, true); clearInterval(timer); return; }
+      if (st.status === "pending") return;
+      clearInterval(timer);
+      if (st.status === "approved" && st.token) { say("Approved."); main.append(enrol(st.token)); }
+      else say(`The request is ${st.status}.`, true);
+    }, 2000);
   });
-  if (!token) { say("Open the enrolment link alcor printed.", true); return; }
-  lede.textContent = "This registers a passkey with alcor's approver.";
-  main.append(el("label", {}, "Device name", name), go);
+  main.append(el("label", {}, "Device name", name), ask);
 }
 
 async function pageDevices() {
@@ -243,7 +269,7 @@ async function pageDevices() {
   try { list = await api("/api/devices"); } catch (e) { say(e.message, true); return; }
   const ul = el("ul", { class: "rows" });
   for (const d of list) {
-    const meta = el("span", { class: "muted" }, `${d.device_id}${d.revoked_at ? ", revoked" : ""}`);
+    const meta = el("span", { class: "muted" }, `${d.device_id}, ${d.key === "synced" ? "synced key" : d.key}${d.revoked_at ? ", revoked" : ""}`);
     const li = el("li", {}, el("span", { class: "name" }, d.name || d.device_id, " ", meta));
     if (!d.revoked_at) {
       const b = el("button", { class: "plain", onclick: async () => {

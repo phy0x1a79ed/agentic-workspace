@@ -240,7 +240,7 @@ async fn the_vault_verbs_refuse_a_session_or_an_as() {
     let ops = h.ops();
     for verb in service::NO_SESSION {
         let want = json!({"ok": false, "error": format!("{verb} takes this node's own services only")});
-        let plugin = (verb != "devices").then_some("trilium");
+        let plugin = (!service::NO_PLUGIN.contains(&verb)).then_some("trilium");
         assert_eq!(ops.handle(verb, json!({}), pid(11), None, plugin).await, want);
         let st = Stamp { session_id: Some(B.into()), ..Stamp::default() };
         assert_eq!(ops.handle(verb, json!({}), st, None, plugin).await, want);

@@ -68,8 +68,11 @@ async fn second_device_enrols_by_approval() {
     let (rid, secret) = (s(&ask["request_id"]).to_string(), s(&ask["poll_secret"]).to_string());
     let st = e.ap.enrol_ask_status(&rid, &secret).unwrap();
     assert_eq!((st["status"].as_str(), &st["token"]), (Some("pending"), &Value::Null));
+    let c = s(&ask["code"]).to_string();
+    assert!(c.len() == 5 && c.bytes().all(|b| b"ABCDEFGHJKMNPQRSTUVWXYZ23456789".contains(&b)), "{c}");
     let view = e.ap.approval_get(&rid).unwrap();
-    assert_eq!((view["type"].as_str(), &view["payload"]), (Some("credential"), &json!({"mint": "enrol_token", "name": "laptop"})));
+    assert_eq!((view["type"].as_str(), &view["payload"]), (Some("credential"), &json!({"mint": "enrol_token", "name": "laptop", "code": c})));
+    assert_eq!(s(&view["reason"]), format!("enrol device laptop, code {c}"));
     let a = e.approval_assertion(&mut pk, &rid);
     e.ap.approve(&rid, &a).await.unwrap();
     let st = e.ap.enrol_ask_status(&rid, &secret).unwrap();
@@ -81,6 +84,44 @@ async fn second_device_enrols_by_approval() {
     e.enrol_with(&token, "laptop");
     let by: Vec<Value> = e.ap.devices().unwrap().as_array().unwrap().iter().map(|d| d["enrolled_by"].clone()).collect();
     assert_eq!(by, [json!("link"), json!(rid)]);
+}
+
+#[tokio::test]
+async fn the_operator_approves_an_enrolment_by_its_code() {
+    let e = env();
+    e.enrol("phone");
+    assert_eq!(code(e.ap.enrol_approve("ABCDE").await), "unknown_request");
+    let ask = e.ap.enrol_ask("laptop").await.unwrap();
+    let (rid, secret) = (s(&ask["request_id"]).to_string(), s(&ask["poll_secret"]).to_string());
+    e.ap.enrol_approve(&format!(" {} ", s(&ask["code"]).to_lowercase())).await.unwrap();
+    assert_eq!(e.ap.approval_get(&rid).unwrap()["grant"]["grant"]["approved_by_device"], "operator@alcor");
+    let st = e.ap.enrol_ask_status(&rid, &secret).unwrap();
+    assert_eq!(st["status"], "approved");
+    e.enrol_with(s(&st["token"]), "laptop");
+    assert_eq!(code(e.ap.enrol_approve(s(&ask["code"])).await), "unknown_request", "a decided request is gone");
+    let late = e.ap.enrol_ask("tablet").await.unwrap();
+    e.clock.advance(15.0 * 60.0 + 1.0);
+    assert_eq!(code(e.ap.enrol_approve(s(&late["code"])).await), "unknown_request", "an expired request is gone");
+}
+
+#[tokio::test]
+async fn devices_say_whether_their_key_syncs() {
+    use awm_plugin_operations::passkeys::soft::{BE, UP, UV};
+    let e = env();
+    e.enrol("hello");
+    let token = s(&e.ap.enrol_link(15, None).unwrap()["token"]).to_string();
+    let begin = e.ap.enrol_begin(&token, "phone").unwrap();
+    let mut pk = SoftAuthenticator::new(ORIGIN, RP_ID);
+    pk.flags = UP | UV | BE;
+    e.ap.enrol_finish(&token, s(&begin["reg_id"]), &pk.register(&begin["options"]), "phone", None).unwrap();
+    let keys = |ap: &awm_plugin_operations::approver::Approver| -> Vec<Value> { ap.devices().unwrap().as_array().unwrap().iter().map(|d| d["key"].clone()).collect() };
+    assert_eq!(keys(&e.ap), [json!("this device"), json!("synced")]);
+    // An approver.db from before the synced column: open adds it, and the old keys read unknown.
+    let db = e.dir.path().join("approver.db");
+    rusqlite::Connection::open(&db).unwrap().execute_batch("ALTER TABLE credentials DROP COLUMN synced").unwrap();
+    let keyset = awm_plugin_operations::keys::Keys::load(&e.dir.path().join("keys")).unwrap();
+    let ap = awm_plugin_operations::approver::Approver::open(&db, keyset, crate::vault_common::config(5), e.store.clone(), e.tools.clone(), false, e.clock.as_fn()).unwrap();
+    assert_eq!(keys(&ap), [json!("unknown"), json!("unknown")]);
 }
 
 // -- the device sign-in (R84 items 1-2) ------------------------------------------------------
@@ -236,6 +277,10 @@ async fn request_validation() {
         ("window", None, 30, plugins(json!([{"plugin": "Zotero", "commit": A}])), None),
         ("ask", Some("deneb"), 30, json!({}), Some("bad")),
         ("ask", Some("deneb"), 30, json!({}), Some("qtooshort")),
+        ("credential", None, 30, json!({"mint": "enrol_token", "name": "x"}), None),
+        ("credential", None, 30, json!({"mint": "enrol_token", "code": "ABCD"}), None),
+        ("credential", None, 30, json!({"mint": "enrol_token", "code": "ABCDO"}), None),
+        ("credential", None, 30, json!({"mint": "enrol_token", "code": "abcde"}), None),
     ];
     for (ty, node, minutes, payload, rid) in cases {
         let r = e.ap.approval_request(ty, node, "r", minutes, payload.clone(), None, rid).await;
