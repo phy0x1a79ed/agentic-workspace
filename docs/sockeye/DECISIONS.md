@@ -27,3 +27,24 @@
 The descriptions go in the offer verb's schema and the outsource skill. shogun stops hosting a provider.
 
 **Landed.** Not built yet.
+
+## retry-reliability (2026-12-10)
+
+**Question.** What does the market do when a job fails, and what does reliability measure?
+
+**Tony.** "there shouldnt be retry behaviour at all"; "even though the task failed, all we care about was that it ran. so the correct response should have been to hand the error back as a successful run"; "Reliability is when the provider itself goes down during a job"; "repost and retry. if job completes (even on error) as in we get a message back, then that is the result we hand back"; "staging is separate. if staging failed, the job was never handed over"; "reliability is a metric that is scaled and tuned, not a hard filter for the next round".
+
+**Design.**
+- A job is handed over once staging succeeds. Whatever the provider reports when the job ends (any exit code, an image-pull error) is the result. The promise settles with it, and the caller judges it.
+- Only a provider that goes down mid-job (no report back) fails the job. The market then re-posts the offer to a fresh round. The provider that died is not excluded. It loses reliability.
+- Reliability = jobs reported back ÷ jobs handed over, per provider. It is an axis, not a filter, and it replaces dividing the time bid by a per-contract success rate. Old scores are discarded: on this definition every provider's history is clean (lyra 36/36, capella 76/76, altair 120/120, fir 27/27, nibi 29/29, trillium 16/16, sockeye 10/10).
+
+**Landed.** Not built yet.
+
+## lyra-skew (2026-12-10)
+
+**Question.** Why did factorio's 9 offers all land on lyra while capella sat idle?
+
+**Finding.** Each was first awarded to capella and exited 1 in 6 s: capella's Python 3.10 has no scipy, and the kit has no scipy wheel. The market counted that as capella breaking the promise, excluded it from the next round, and lyra won. Fixed by `retry-reliability`. factorio-local-play was told to add the scipy wheels.
+
+**Landed.** No outsource code. Reported to factorio-local-play.

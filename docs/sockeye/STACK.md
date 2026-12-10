@@ -6,11 +6,11 @@
 
 ## Current
 
-`usage-review` — which survey findings to fix in this round.
+`scoring` — offer-defined scoring over agnostic, well-scaled axes (from usage-review). Agreed in usage-review: fix log spam and state pruning.
 
 ## Waiting on the user
 
-- `usage-review`: which findings to fix now.
+- `scoring`: (1) log2 for unbounded axes, log2-odds for 0–1 axes, no robust-z? (2) persist reliability counts? (3) presets in a shared registry?
 
 ## Preferences
 
@@ -19,7 +19,6 @@
 ## Stack
 
 - `usage-review` — "review usage patterns to identify inefficiencies". Survey done 2026-12-10 (logs from Nov 23; almost all test traffic). Ranked: (1) deterministic failures re-awarded to every provider (12 offers x 6 = 72 breaks, e.g. 03bbf02d); (2) docker:// pulls Forbidden (25, = egress-proxy); (3) offers fan out to providers that must decline (no apptainer / no source for input / cpus); (4) log ~50-87% spam from stale ~/.outsource/outsource.toml `outsource provider` links and dropped attach links (lyra 140 drops at ~134 s); (5) failed promises never pruned from state.json, work dirs pile up (altair 147 dirs, capella 2.2 GB, lyra 796 MB); (6) bursts cascade re-rounds; (7) time bids near-tie, waste always 0; (8) no staging/transfer timings, no caller identity.
-- `lyra-skew` — factorio's report of uneven distribution to lyra (taken over 2026-12-10). 9 undirected offers from mizar 12:30–12:50 local, all to lyra, capella idle (16c/68 GB, link live). ~30 MB kit input, cpus 1, mem 512, default axes, dest mizar, ~357 s each. Tony: lyra is a laptop, should not win ties against capella. Promise ids in factorio's report (first 21afb484). Suspect: lyra holds the kit after the first stage, so later bids skip the fetch.
 - `egress-proxy` — provider image pulls go through HTTPS_PROXY=127.0.0.1:34189, which returns Forbidden for docker.io/quay.io on capella, lyra, altair; .env jobs blocked (Tony's call)
 - `omit` — "how can we omit providers in an offer?"
 - `verify` — gated offer from mizar settles on sockeye; ungated lands on mizar/capella/lyra
@@ -27,6 +26,9 @@
 ## Workers
 
 ## Closed
+
+- `retry-reliability` — any reported exit is the result; only a provider that goes down mid-job is re-posted; reliability = reported ÷ handed over.
+- `lyra-skew` — capella lacked scipy, re-round excluded it; fixed by retry-reliability.
 
 - `gate` — integer `resources.clearance`; providers 0 home, 1 altair+sockeye, 2 DRAC; shogun drops its provider.
 
