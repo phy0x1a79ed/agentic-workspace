@@ -6,11 +6,11 @@
 
 ## Current
 
-`scoring` — offer-defined scoring over agnostic, well-scaled axes (from usage-review). Agreed in usage-review: fix log spam and state pruning.
+`usage-review` — remaining findings, one at a time: fan-out declines, transfer/staging timings, caller identity, log spam (agreed), state pruning (agreed; retention open).
 
 ## Waiting on the user
 
-- `scoring`: (1) log2 for unbounded axes, log2-odds for 0–1 axes, no robust-z? (2) persist reliability counts? (3) presets in a shared registry?
+- `usage-review`: fan-out declines to providers that must decline.
 
 ## Preferences
 
@@ -26,6 +26,8 @@
 ## Workers
 
 ## Closed
+
+- `scoring` — log2 / log2-odds axes, offer weights or presets (balanced default, fast, safe, frugal), persisted reliability.
 
 - `retry-reliability` — any reported exit is the result; only a provider that goes down mid-job is re-posted; reliability = reported ÷ handed over.
 - `lyra-skew` — capella lacked scipy, re-round excluded it; fixed by retry-reliability.

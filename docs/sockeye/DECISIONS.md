@@ -48,3 +48,17 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 **Finding.** Each was first awarded to capella and exited 1 in 6 s: capella's Python 3.10 has no scipy, and the kit has no scipy wheel. The market counted that as capella breaking the promise, excluded it from the next round, and lyra won. Fixed by `retry-reliability`. factorio-local-play was told to add the scipy wheels.
 
 **Landed.** No outsource code. Reported to factorio-local-play.
+
+## scoring (2026-12-10)
+
+**Question.** How does the market score bids so that each offer decides what it cares about?
+
+**Tony.** "we dont want to hard code this, since different offers will care about different things"; "we should have a bunch of agnostic axes that are scaled to behave nicely ... Then whoever makes the offer can define a scoring function, or maybe pick from a few presets, or make presets"; "a provider can also cancel jobs and these would count as failures, unless it was the original offering agent that requested a cancel"; "default to balanced is fine ... can tune later".
+
+**Design.**
+- Providers report raw axis values only. Each axis gets a fixed transform onto log₂ units ("doublings"): log₂ for positive unbounded values (time, queue wait, bytes), log₂ odds for 0–1 values (reliability, utilization = 1 − waste). Robust-z, the hard-coded waste weight and the success-rate division of time go.
+- Cost = Σ weight × transformed value, lowest wins. An offer gives weights or names a preset.
+- Presets live in a shared registry, like the property vocabulary, and anyone can add one. Seed set (time / reliability / utilization): `balanced` 1/1/0.5 (default), `fast` 1/0.5/0, `safe` 1/3/0.5, `frugal` 0.5/1/2.
+- Reliability counts (handed over, reported back) persist across restarts, with a prior of 19 in 20. A provider-side cancel counts as a failure. A cancel the offering agent requested does not.
+
+**Landed.** Not built yet.
