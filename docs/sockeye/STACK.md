@@ -1,6 +1,6 @@
 # sockeye direct: Discussion stack
 
-**Goal.** Offers posted on mizar, capella and lyra can go to a sockeye provider with no relay, and only gated jobs go there ("not all jobs can go to sockeye").
+**Goal.** General outsource tuning (Tony, 2026-12-10: "can this session go to general tuning for outsourcing?"). Started as: offers posted on mizar, capella and lyra can go to a sockeye provider with no relay, and only gated jobs go there ("not all jobs can go to sockeye").
 
 **Decisions.** `docs/sockeye/DECISIONS.md`.
 
@@ -10,7 +10,7 @@
 
 ## Waiting on the user
 
-- `gate`: the gate's key and value, and where an offer carries it.
+- `gate`: (1) gate altair too? (2) ladder general<explore<academic<proper, explore stops at altair+sockeye? (3) value names.
 
 ## Preferences
 
@@ -18,7 +18,10 @@
 
 ## Stack
 
-- `gate` — "not all jobs can go to sockeye"
+- `gate` — "not all jobs can go to sockeye". State: offer field `purpose` (usage reason), providers list accepted purposes; tiers general (home) / explore (+altair, sockeye) / academic (+nibi, trillium) / proper (+fir).
+- `usage-review` — "review usage patterns to identify inefficiencies"
+- `lyra-skew` — factorio's report of uneven distribution to lyra (taken over 2026-12-10). 9 undirected offers from mizar 12:30–12:50 local, all to lyra, capella idle (16c/68 GB, link live). ~30 MB kit input, cpus 1, mem 512, default axes, dest mizar, ~357 s each. Tony: lyra is a laptop, should not win ties against capella. Promise ids in factorio's report (first 21afb484). Suspect: lyra holds the kit after the first stage, so later bids skip the fetch.
+- `egress-proxy` — provider image pulls go through HTTPS_PROXY=127.0.0.1:34189, which returns Forbidden for docker.io/quay.io on capella, lyra, altair; .env jobs blocked (Tony's call)
 - `omit` — "how can we omit providers in an offer?"
 - `verify` — gated offer from mizar settles on sockeye; ungated lands on mizar/capella/lyra
 
