@@ -45,8 +45,10 @@ Handoff of every decided topic to awm/mcp-tool-curation: `docs/outsource/curatio
 None.
 
 ## Closed
-- `egress-proxy`: `network = ["*"]`, decided in mcp-tool-curation 87c9079b (DECISIONS).
 
+- `omit`: property filter on the offer verb (DECISIONS).
+- `verify`: curation's all-plugin rebuild at clearance 1, plus three checks (DECISIONS).
+- `egress-proxy`: `network = ["*"]`, decided in mcp-tool-curation 87c9079b (DECISIONS).
 - `usage-review` — findings routed to topics; fix log spam; prune finished promises after 7 days.
 - `scu` — est = one mizar core's time (default 40m, duration strings); cpus range with a grant; provider speed benchmarked once at setup; callers never measure.
 - `caller` — promises record the awm caller (session, project, scope).
