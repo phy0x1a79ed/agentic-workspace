@@ -329,3 +329,23 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 **Design.** outsource's manifest takes `network = ["*"]`. Jobs and pulls use the provider's own internet.
 
 **Landed.** Not built yet.
+
+## omit (2026-12-11)
+
+**Question.** How does an offer leave out providers?
+
+**Tony.** "instead of doing like a black-white list, we have properties that we can then filter on."
+
+**Design.** No provider list in the offer. The offer verb exposes a property filter over provider props: properties a provider must have, and properties it must not have. The market applies it in the `fanout` pre-filter, before it sends the offer. `to` stays, for naming one provider.
+
+**Landed.** Not built yet. Handed to awm/mcp-tool-curation.
+
+## verify (2026-12-11)
+
+**Question.** What shows the build works?
+
+**Tony.** "Right" (to: the mcp-tool-curation acceptance, a rebuild of every plugin from mizar with no `to`, carries clearance 1 so sockeye may take part).
+
+**Design.** The acceptance is mcp-tool-curation's: the all-plugin rebuild, offered from mizar at clearance 1 with no `to`, settles and spreads over altair, capella and sockeye. Add these checks: a clearance-0 offer never reaches sockeye or the DRAC clusters and lands on a home node; capella and lyra still bid; a job that exits non-zero comes back as its result.
+
+**Landed.** Handed to awm/mcp-tool-curation.

@@ -6,11 +6,7 @@
 
 ## Current
 
-`omit` — does an offer still need a way to leave out providers, now that `gate` covers the sockeye case? Also open: the mcp-tool-curation acceptance (rebuild every plugin from mizar, no `to`, spreading over altair, capella and sockeye) needs the build offer at clearance 1 or more.
-
-Decided 2026-12-10 and not built (one build round, then release-train, then `verify`): `path`, `gate`, `retry-reliability`, `scoring`, `fanout`, `legs-accuracy`, `caller`, `scu`, `usage-review` (log spam, 7-day pruning). Each is a section in DECISIONS. Docs and tool descriptions written in the build must forbid callers from measuring runtimes, in one line.
-
-Releases so far: 5.1 98c26809 … 5.5 2186af4c (2026-11-23).
+Handoff of every decided topic to awm/mcp-tool-curation: `docs/outsource/curation-handoff.md`.
 
 ## Waiting on the user
 
@@ -28,8 +24,6 @@ Releases so far: 5.1 98c26809 … 5.5 2186af4c (2026-11-23).
 
 ## Stack
 
-- `omit` — "how can we omit providers in an offer?" Today only `to` (one provider); the set's `place` filter is not on the verb.
-- `verify` — after the build: from mizar a clearance-1 offer settles on sockeye with no copy kept on altair; a clearance-0 offer is declined by sockeye and lands on a home node; capella and lyra still bid; a non-zero exit comes back as the result. Report the offer shape to factorio-local-play (session factorio-local-play, game-bot/feat-fxdiff).
 - `t14-left`: nibi run stats; nf-outsource shared compile (entry accepts the transform shape, or a shared crate) and a time field.
 - `deploy`: "I just meant to now apply these changes and try it for real". Shipped release dbec46b1 (2026-11-22); nodes migrated to ~/.outsource; capella refreshed by the rollout but not migrated (still ~/.baitan); lyra asleep. Live check passed. First real job (solver build, rust-musl .env, no `to`) got NoBids: only altair has apptainer and it declines "no source for input": providers pull, and no node can reach mizar. Tony chose push-along-edges (b) over authorizing keys. Release 2 = dex-poc merge + push + provider-fit, then rerun the solver build. Leftover: refresh-pins.sh exited 0 on a cargo --locked failure; market gives up redialing a link whose binary is missing during rollout; e2e `far` needs ssh in the build container.
   Release 2 d45d926d (dex-poc merge e2aba1b1, push 7c56bf47, fit 04445929). Real job 1 SETTLED 2026-11-22 20:59: altair won (49 s bid vs capella 169 s; 4 nodes declined on cpus), wall 60 s, cpu 81 s, rss 412 MB, binary back on mizar. First attempt broke: protocol built inside the staged repo (skill now says outputs go in the work dir, ee1c3d94). altair now hosts fir + sockeye ([[cluster]], routes); nibi/trillium need a Duo master. mizar has no cluster masters. Instance size reported 107 MB for one 1.3 MB file (whole target dir?).
