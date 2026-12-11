@@ -215,7 +215,7 @@ fn ensure(op: &Op, a: &Value) -> Result<Value, Fail> {
             return Err(Fail::value(format!("worktree {} lies outside {}: a scope's worktree must be in its project's folder", given.display(), home.display())));
         }
     }
-    let (rec, created) = op.write(|c| {
+    let (status, created) = op.write(|c| {
         if db::project_id(c, &project)?.is_none() {
             if !new_project {
                 return Err(Fail::key(&format!("project {} not found — pass new_project=true to create it", awm_pycompat::repr::str_repr(&project))));
@@ -231,12 +231,12 @@ fn ensure(op: &Op, a: &Value) -> Result<Value, Fail> {
             display_name: display.as_deref(),
         };
         if let Some(rec) = db::agent_record(c, &project, &scope, true)? {
-            return Ok((rec, false));
+            return Ok((rec.status, false));
         }
-        let id = db::ensure_agent(c, &project, &scope, &new)?;
-        Ok((db::agent_by_id(c, &id)?.expect("just inserted"), true))
+        db::ensure_agent(c, &project, &scope, &new)?;
+        Ok((status.clone(), true))
     })?;
-    Ok(json!({"project": project, "scope": scope, "created": created, "status": rec.status}))
+    Ok(json!({"project": project, "scope": scope, "created": created, "status": status}))
 }
 
 /// scopes' verbs on `svc`.
