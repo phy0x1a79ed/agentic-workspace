@@ -6,7 +6,7 @@
 
 ## Current
 
-`egress-proxy` — outsource's manifest has `needs.network = []`, so awm's per-plugin egress proxy refuses every image pull and every job download (docker.io, quay.io Forbidden on capella, lyra, altair). Options put to Tony: (a) list registries in `needs.network`; (b) providers strip the proxy variables for jobs and pulls, recommended; (c) open the plugin fully.
+`omit` — does an offer still need a way to leave out providers, now that `gate` covers the sockeye case? Also open: the mcp-tool-curation acceptance (rebuild every plugin from mizar, no `to`, spreading over altair, capella and sockeye) needs the build offer at clearance 1 or more.
 
 Decided 2026-12-10 and not built (one build round, then release-train, then `verify`): `path`, `gate`, `retry-reliability`, `scoring`, `fanout`, `legs-accuracy`, `caller`, `scu`, `usage-review` (log spam, 7-day pruning). Each is a section in DECISIONS. Docs and tool descriptions written in the build must forbid callers from measuring runtimes, in one line.
 
@@ -14,7 +14,6 @@ Releases so far: 5.1 98c26809 … 5.5 2186af4c (2026-11-23).
 
 ## Waiting on the user
 
-- `egress-proxy`: (a), (b) or (c).
 - `deneb-entry` (paged 2026-11-23): deneb carries other scopes' drift, and a provider there breaks fleet R79. Drop, do anyway, or defer; recommended drop or defer. Note: `gate` lists deneb at clearance 0.
 
 ## Preferences
@@ -29,7 +28,6 @@ Releases so far: 5.1 98c26809 … 5.5 2186af4c (2026-11-23).
 
 ## Stack
 
-- `egress-proxy` — see Current.
 - `omit` — "how can we omit providers in an offer?" Today only `to` (one provider); the set's `place` filter is not on the verb.
 - `verify` — after the build: from mizar a clearance-1 offer settles on sockeye with no copy kept on altair; a clearance-0 offer is declined by sockeye and lands on a home node; capella and lyra still bid; a non-zero exit comes back as the result. Report the offer shape to factorio-local-play (session factorio-local-play, game-bot/feat-fxdiff).
 - `t14-left`: nibi run stats; nf-outsource shared compile (entry accepts the transform shape, or a shared crate) and a time field.
@@ -53,6 +51,7 @@ Releases so far: 5.1 98c26809 … 5.5 2186af4c (2026-11-23).
 None.
 
 ## Closed
+- `egress-proxy`: `network = ["*"]`, decided in mcp-tool-curation 87c9079b (DECISIONS).
 
 - `usage-review` — findings routed to topics; fix log spam; prune finished promises after 7 days.
 - `scu` — est = one mizar core's time (default 40m, duration strings); cpus range with a grant; provider speed benchmarked once at setup; callers never measure.

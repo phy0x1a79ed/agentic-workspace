@@ -319,3 +319,13 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 - Pruning: a provider deletes a finished promise (settled or failed) and its work dir 7 days after it ends. Held materials and pulled images stay.
 
 **Landed.** Not built yet.
+
+## egress-proxy (2026-12-11)
+
+**Question.** How does outsource reach the network for image pulls and job downloads, when its manifest has `needs.network = []` and awm's egress proxy refuses them?
+
+**Tony** (decided in awm/mcp-tool-curation, `tool-review/outsource/heavy-compute-route`, commit 87c9079b): "They should get whatever internet is provided by the provider."
+
+**Design.** outsource's manifest takes `network = ["*"]`. Jobs and pulls use the provider's own internet.
+
+**Landed.** Not built yet.
