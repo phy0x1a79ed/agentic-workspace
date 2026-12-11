@@ -6,11 +6,11 @@
 
 ## Current
 
-`usage-review` — remaining findings, one at a time: transfer/staging timings, caller identity, log spam (agreed), state pruning (agreed; retention open).
+`usage-review` — left: state pruning retention (log spam fix agreed; burst cascades and near-tie bids settled by `retry-reliability`, `scoring`, `scu`).
 
 ## Waiting on the user
 
-- `usage-review`: log spam and state pruning details (retention).
+- `usage-review`: keep finished promises and their work dirs 7 days?
 
 ## Preferences
 
@@ -28,18 +28,11 @@
 ## Closed
 
 - `scu` — est = 1 mizar core time (default 40m, duration strings), cpus range, provider speed benchmarked once at setup; callers never measure.
-
 - `caller` — promises record the awm caller (session, project, scope).
-
 - `legs-accuracy` — stage/exec/return legs, time = their sum; per-axis bias + spread vs measured, persisted; presets unchanged.
-
 - `fanout` — providers register fixed facts (clearance, caps, apptainer); market filters before sending.
-
 - `scoring` — log2 / log2-odds axes, offer weights or presets (balanced default, fast, safe, frugal), persisted reliability.
-
 - `retry-reliability` — any reported exit is the result; only a provider that goes down mid-job is re-posted; reliability = reported ÷ handed over.
 - `lyra-skew` — capella lacked scipy, re-round excluded it; fixed by retry-reliability.
-
 - `gate` — integer `resources.clearance`; providers 0 home, 1 altair+sockeye, 2 DRAC; shogun drops its provider.
-
 - `path` — cluster provider registers an ingress; holders push through its node's ssh master.
