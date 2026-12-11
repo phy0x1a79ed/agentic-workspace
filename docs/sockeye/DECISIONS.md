@@ -96,3 +96,17 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 **Design.** The entry records the caller (awm session, project and scope, from the gateway's private `_` keys, which are stripped today) on each promise. It shows in the promise record, the award and settle log lines, and `status`. It is for the record only: nothing scores or gates on it.
 
 **Landed.** Not built yet.
+
+## scu (2026-12-10)
+
+**Question.** What does a provider bid run time from, given that time varies with the size of the job?
+
+**Tony.** "nodes should instead estimate compute speed and transfer speed ... maybe the offer should include an expected runtime on a standard compute unit"; "est is just time for 1 core, and we should allow convenience for hours, days, etc. default can be 40 core-mins"; "1 core on mizar"; "for the initial parameters, yes measure. just be careful not to have agent callers measure before an outsourcing call ... explicitly forbid measuring runtimes in the tool desc/docs".
+
+**Design.**
+- The offer's `est` is the job's runtime alone on one core of mizar: seconds, or a duration string (`90s`, `40m`, `2h`, `1.5d`). It defaults to `40m`. The offer verb exposes it.
+- `resources.cpus` takes a number (exact) or `{min, max}`. The provider grants what it can spare in the range and bids on the grant. It exports `OUTSOURCE_CPUS` and the thread-count variables, and a local provider pins the job to its cores with `taskset`.
+- A provider's config states `speed` (per core, mizar = 1.0) and `bandwidth`. Run time = est ÷ (speed × granted cores); transfers = bytes ÷ bandwidth, plus the fixed overheads (queue, transfer setup, image pull). The bias correction refines speed and bandwidth from real jobs.
+- The starting `speed` of each provider is benchmarked once, when it is set up. Callers estimate `est` from what they know and never run or time the job first. The offer verb's description and the skill say so in one line.
+
+**Landed.** Not built yet.

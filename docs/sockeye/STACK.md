@@ -10,7 +10,7 @@
 
 ## Waiting on the user
 
-- `scu`: standard compute unit for runtime estimates.
+- `usage-review`: log spam and state pruning details (retention).
 
 ## Preferences
 
@@ -26,6 +26,8 @@
 ## Workers
 
 ## Closed
+
+- `scu` — est = 1 mizar core time (default 40m, duration strings), cpus range, provider speed benchmarked once at setup; callers never measure.
 
 - `caller` — promises record the awm caller (session, project, scope).
 
