@@ -242,7 +242,7 @@ async function pageEnrol() {
     main.append(enrol(token));
     return;
   }
-  lede.textContent = "Ask to add this device. Approve it in the vault, or on alcor.";
+  lede.textContent = "Ask to add this device. Approve it from a shell on alcor.";
   const ask = primary("Request", async () => {
     ask.disabled = true;
     try {
@@ -250,7 +250,7 @@ async function pageEnrol() {
       name.disabled = true;
       ask.remove();
       main.append(el("p", { class: "code" }, req.code));
-      say(`Check the card shows code ${req.code}, or run: awm operations enrol_approve code=${req.code}`);
+      say(`On alcor, run: awm operations enrol_approve code=${req.code}`);
       // The page has no event to wait on, so it polls until the request ends.
       let st;
       do {
