@@ -86,3 +86,13 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 - The presets do not change. Spread terms have weight 0 unless an offer names them.
 
 **Landed.** Not built yet.
+
+## caller (2026-12-10)
+
+**Question.** Should the market record who posted each offer?
+
+**Tony.** "yes"
+
+**Design.** The entry records the caller (awm session, project and scope, from the gateway's private `_` keys, which are stripped today) on each promise. It shows in the promise record, the award and settle log lines, and `status`. It is for the record only: nothing scores or gates on it.
+
+**Landed.** Not built yet.

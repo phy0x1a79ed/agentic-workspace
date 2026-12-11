@@ -10,7 +10,7 @@
 
 ## Waiting on the user
 
-- `usage-review`: caller identity.
+- `scu`: standard compute unit for runtime estimates.
 
 ## Preferences
 
@@ -26,6 +26,8 @@
 ## Workers
 
 ## Closed
+
+- `caller` — promises record the awm caller (session, project, scope).
 
 - `legs-accuracy` — stage/exec/return legs, time = their sum; per-axis bias + spread vs measured, persisted; presets unchanged.
 
