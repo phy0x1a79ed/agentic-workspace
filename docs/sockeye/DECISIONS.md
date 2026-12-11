@@ -110,3 +110,15 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 - The starting `speed` of each provider is benchmarked once, when it is set up. Callers estimate `est` from what they know and never run or time the job first. The offer verb's description and the skill say so in one line.
 
 **Landed.** Not built yet.
+
+## usage-review (2026-12-10)
+
+**Question.** Which inefficiencies from the usage survey do we fix?
+
+**Tony.** "log spam and state pruning, yes"; "lets review all, dont skip. one at a time"; "prune: 7 days is right".
+
+**Design.** Each survey finding went to a topic: repeated failures to `retry-reliability`, fan-out to `fanout`, timings to `legs-accuracy`, caller identity to `caller`, near-tie bids to `scoring` and `scu`, refused pulls to `egress-proxy`. Burst cascades go away with `retry-reliability`. Two fixes stay here:
+- Log spam: find what still dials the old `outsource provider` links (mizar's stale `~/.outsource/outsource.toml`), remove it, and find why the lyra attach link drops every ~134 s.
+- Pruning: a provider deletes a finished promise (settled or failed) and its work dir 7 days after it ends. Held materials and pulled images stay.
+
+**Landed.** Not built yet.

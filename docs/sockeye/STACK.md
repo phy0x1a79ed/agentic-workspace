@@ -6,11 +6,12 @@
 
 ## Current
 
-`usage-review` — left: state pruning retention (log spam fix agreed; burst cascades and near-tie bids settled by `retry-reliability`, `scoring`, `scu`).
+`egress-proxy` — refused image pulls.
 
 ## Waiting on the user
 
-- `usage-review`: keep finished promises and their work dirs 7 days?
+- Merge `docs/sockeye/` into the scope's own `docs/outsource/` stack?
+- `egress-proxy`: fix or leave.
 
 ## Preferences
 
@@ -18,7 +19,6 @@
 
 ## Stack
 
-- `usage-review` — "review usage patterns to identify inefficiencies". Survey done 2026-12-10 (logs from Nov 23; almost all test traffic). Ranked: (1) deterministic failures re-awarded to every provider (12 offers x 6 = 72 breaks, e.g. 03bbf02d); (2) docker:// pulls Forbidden (25, = egress-proxy); (3) offers fan out to providers that must decline (no apptainer / no source for input / cpus); (4) log ~50-87% spam from stale ~/.outsource/outsource.toml `outsource provider` links and dropped attach links (lyra 140 drops at ~134 s); (5) failed promises never pruned from state.json, work dirs pile up (altair 147 dirs, capella 2.2 GB, lyra 796 MB); (6) bursts cascade re-rounds; (7) time bids near-tie, waste always 0; (8) no staging/transfer timings, no caller identity.
 - `egress-proxy` — provider image pulls go through HTTPS_PROXY=127.0.0.1:34189, which returns Forbidden for docker.io/quay.io on capella, lyra, altair; .env jobs blocked (Tony's call)
 - `omit` — "how can we omit providers in an offer?"
 - `verify` — gated offer from mizar settles on sockeye; ungated lands on mizar/capella/lyra
@@ -27,6 +27,7 @@
 
 ## Closed
 
+- `usage-review` — findings routed to topics; fix log spam; prune finished promises after 7 days.
 - `scu` — est = 1 mizar core time (default 40m, duration strings), cpus range, provider speed benchmarked once at setup; callers never measure.
 - `caller` — promises record the awm caller (session, project, scope).
 - `legs-accuracy` — stage/exec/return legs, time = their sum; per-axis bias + spread vs measured, persisted; presets unchanged.
