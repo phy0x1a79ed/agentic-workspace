@@ -10,7 +10,7 @@
 
 ## Waiting on the user
 
-- `usage-review`: staging and transfer timings.
+- `usage-review`: caller identity.
 
 ## Preferences
 
@@ -26,6 +26,8 @@
 ## Workers
 
 ## Closed
+
+- `legs-accuracy` — stage/exec/return legs, time = their sum; per-axis bias + spread vs measured, persisted; presets unchanged.
 
 - `fanout` — providers register fixed facts (clearance, caps, apptainer); market filters before sending.
 

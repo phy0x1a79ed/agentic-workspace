@@ -72,3 +72,17 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 **Design.** On register, a provider also reports its fixed facts: clearance, cpu and memory caps, and whether it has apptainer. The market leaves out any provider that cannot qualify before it sends the offer. This is where the clearance gate lives, and a directed `to` cannot bypass it. Declines that depend on the job, such as "no source for input", stay with the provider.
 
 **Landed.** Not built yet.
+
+## legs-accuracy (2026-12-10)
+
+**Question.** How does the market time a job, and how are bids still checked against what was measured?
+
+**Tony.** "for HPC, queue waits count as run time ... the job was already handed over to the executor"; "we should record transfer time and realistically, add it to the runtime score. we should keep track of each leg so that we can decompose for inspection later"; "the bids were checked against actual measurements ... it must remain the case"; "that can be another axis: bid accuracy"; "or maybe for each score is better rather than a total"; "so the templates dont change".
+
+**Design.**
+- Each job has three legs, timed by whoever does them and kept in the settled promise's `stats`: `stage_s` (inputs in), `exec_s` (handed to the executor until the exit is reported, Slurm queue included) and `return_s` (results out). `wall_s` stays, so `exec_s − wall_s` shows the queue when inspected.
+- The time axis is stage + exec + return. A bid states each leg.
+- Every axis that a bid states and the market measures (time, reviewed quality axes) keeps a bias and a spread of log₂(measured ÷ bid) per provider (exec also per job type). The market adds the bias to the bid; a scoring function may weight the spread as `<axis>.spread`. Exec learns only from exit-0 runs; stage and return learn from every job. The records persist with the reliability counts.
+- The presets do not change. Spread terms have weight 0 unless an offer names them.
+
+**Landed.** Not built yet.
