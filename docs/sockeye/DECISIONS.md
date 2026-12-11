@@ -62,3 +62,13 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 - Reliability counts (handed over, reported back) persist across restarts, with a prior of 19 in 20. A provider-side cancel counts as a failure. A cancel the offering agent requested does not.
 
 **Landed.** Not built yet.
+
+## fanout (2026-12-10)
+
+**Question.** Should the market send an offer to providers that can only decline it?
+
+**Tony.** "that is a smart optimization, we can take it and fail fast a provider (from sending offer) if not possible to accept"
+
+**Design.** On register, a provider also reports its fixed facts: clearance, cpu and memory caps, and whether it has apptainer. The market leaves out any provider that cannot qualify before it sends the offer. This is where the clearance gate lives, and a directed `to` cannot bypass it. Declines that depend on the job, such as "no source for input", stay with the provider.
+
+**Landed.** Not built yet.

@@ -6,11 +6,11 @@
 
 ## Current
 
-`usage-review` — remaining findings, one at a time: fan-out declines, transfer/staging timings, caller identity, log spam (agreed), state pruning (agreed; retention open).
+`usage-review` — remaining findings, one at a time: transfer/staging timings, caller identity, log spam (agreed), state pruning (agreed; retention open).
 
 ## Waiting on the user
 
-- `usage-review`: fan-out declines to providers that must decline.
+- `usage-review`: staging and transfer timings.
 
 ## Preferences
 
@@ -26,6 +26,8 @@
 ## Workers
 
 ## Closed
+
+- `fanout` — providers register fixed facts (clearance, caps, apptainer); market filters before sending.
 
 - `scoring` — log2 / log2-odds axes, offer weights or presets (balanced default, fast, safe, frugal), persisted reliability.
 
