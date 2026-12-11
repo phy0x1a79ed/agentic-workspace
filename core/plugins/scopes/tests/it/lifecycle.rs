@@ -348,6 +348,20 @@ fn hub(r: &Rig) -> (PathBuf, PathBuf, PathBuf) {
     (proj.join("dev"), proj.join("p1"), proj.join("p2"))
 }
 
+#[test]
+fn ensure_keeps_worktrees_in_the_project_folder() {
+    let r = common::rig();
+    let (dev, _, _) = hub(&r);
+    let again = r.call("ensure", json!({"project": "fan", "scope": "dev", "worktree": dev.to_string_lossy(), "status": "completed"}), None).unwrap();
+    assert_eq!((again["created"].clone(), again["status"].clone()), (json!(false), json!("active")));
+    for outside in [r.projects.join("other/x"), r.projects.join("fan/../other/x")] {
+        let e = r.call("ensure", json!({"project": "fan", "scope": "x", "worktree": outside.to_string_lossy()}), None).unwrap_err();
+        assert!(e.message.contains("must be in its project's folder"), "{e:?}");
+    }
+    let e = r.call("create", json!({"project": "fan", "scope": "dev"}), None).unwrap_err();
+    assert!(e.message.starts_with("Scope 'dev' already exists in project 'fan' (status active, worktree "), "{e:?}");
+}
+
 fn by_scope(v: &Value) -> std::collections::BTreeMap<String, Value> {
     v["results"].as_array().unwrap().iter().map(|x| (x["scope"].as_str().unwrap().to_string(), x.clone())).collect()
 }
