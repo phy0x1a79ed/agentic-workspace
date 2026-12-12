@@ -25,6 +25,17 @@ A key file is a 32-byte Ed25519 seed, base64url, mode 0600. A public key travels
 
 An external service runs as its own user, so it cannot write `<run>/sock`. It listens at `$AWM_SOCKET` when the unit sets it, else at the fixed path under its own `AWM_DIR`. It names that path on register, and the gateway records it in the catalogue. Its socket has mode 0666, since every call proves its caller anyway.
 
+## A service's start
+
+The gateway spawns each build of a service with today's environment plus these:
+
+- `AWM_BUILD`: `stable` or `experimental`.
+- `AWM_SOCKET`: the path to listen on.
+- `AWM_PLUGIN_KEY_FILE`: the plugin's key file.
+- `AWM_PLUGIN_DIR`: the plugin folder, which holds `awm-plugin.toml`.
+
+The service registers as today, with `socket`, `key` (its public key), `build` and `sdk` (its SDK version) added to the body. It opens the control WebSocket as today and sends `ready` with its api, and it sends `usage` there. The gateway sends `shutdown` and `notify` there. No call travels on the control WebSocket. The service listens on its socket before it registers, and removes a stale socket file first.
+
 ## The socket protocol
 
 One connection carries one exchange. Every message is one line of JSON. A line is at most 64 MiB.
@@ -38,6 +49,13 @@ The body and the answer per `op`:
 - `call`: body `{tool, verb, args, face?, stable?, token?, chain?}`. `face` is `user` for a user verb and absent for a service verb. The answer is `{ok:true, result, experimental?}` or `{ok:false, error, error_class?, status?, experimental?}`. Closing the connection cancels the call.
 - `emit`: body `{topic}`. The answer is `{ok:true}`, then one line per payload, until either side closes.
 - `session`: body `{kind, init, token?, chain?}`. The answer is `{ok:true}` or `{ok:false, error}`. Then each side sends `WsMsg` lines, `{text}`, `{b64}` or `{close}`, until either side closes.
+
+The callee's SDK sets the caller arguments a handler reads:
+
+1. It drops every `_caller_` argument the body carries, unless the hello is the gateway's.
+2. It sets `_caller_plugin` to the caller's plugin, and `caller` to `{node, lane, ...}`: lane `local` from the gateway, `service` from a local plugin, `edge` from another node.
+3. A plugin caller with no token reads as `trusted`, as the service lane does today. The caller list is its gate.
+4. A call with a token reads trust, scope and session from its identity (§ Tokens).
 
 `status` on a failed call carries the HTTP status the gateway answers an agent with: 400 for bad arguments, 403 for a refusal, 404 for an unknown tool or verb.
 
@@ -123,13 +141,24 @@ edges.yml keeps the nodes, each node's public `key`, and the edges. An edge is `
 4. Promotion: after 20 successful calls to the experimental build, covering every verb the stable build answered, the experimental build becomes stable. A success is an answer with no transport error. `ok:false` in `builds.json` holds promotion, and the cutover sets it until its live checks pass.
 5. `gateway swap {plugin, version}` makes any installed version stable. `gateway stable {plugin}` flips an exclusive plugin to its stable build for every caller. Only a trusted caller may use either.
 
+## The gateway's socket
+
+`<run>/gateway.sock` speaks the socket protocol, and admits every plugin on the local catalogue by its key. Its tool is `gateway`. Besides the `gateway` tool's own verbs it serves these service verbs:
+
+- `token_resolve {token}` answers the `Identity`, or `ok:false` for an unknown or dead token.
+- `token_child {token, to}` answers `{token}`: a child for the local plugin `to`. Only the minting node answers it.
+- `token_link {token, chain?, to, to_node}` answers `{chain}`: the chain with a new link to `to` on `to_node`, signed with this node's key.
+
+Its emit topics are `awm/plugins`, `awm/services` and `awm/usage`, as today, under `to` = `gateway`.
+
 ## Tokens
 
 The token and its chain are `identity.md`'s. On the wire:
 
 1. The gateway mints a token for each agent call to a verb that declares `identity = true`, and passes it as `token`.
-2. A callee resolves a local token with `{op:"call", to:"gateway", tool:"gateway", verb:"token_resolve", args:{token}}` and caches the answer until its `expires`. A token from another node comes with `chain`, the list of links, which the callee's SDK checks against `nodes.json`.
-3. A plugin hands a token on with `token_child {token, to}` on the minting node, or `token_link {token, chain, to}` elsewhere. The SDK does this for every call it makes while it serves a call that carried a token.
+2. A callee resolves a token with no chain through `token_resolve`, and checks that the identity's `holder` is the caller. It caches the answer until its `expires`. A token with a chain is checked against `nodes.json` with `awm_trust::mesh::check_chain`, with no call.
+3. While a service serves a call that carried a token, the SDK hands the token on with each call it makes. A call to a local plugin on the minting node takes a `token_child`. Every other call takes a `token_link`.
+4. The SDK fills `_caller_trust` and `_caller_scope` from the identity of a call that carries a token, over what the caller sent.
 
 ## File arguments
 
