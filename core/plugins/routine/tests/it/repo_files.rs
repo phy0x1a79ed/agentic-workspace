@@ -91,7 +91,7 @@ fn node_refresh_retries_a_failed_result_and_keeps_a_good_one() {
     exe(&bin.join("systemctl"), "#!/bin/sh\nexit 1\n");
     exe(&bin.join("awm"), "#!/bin/sh\n[ \"$1\" = plugins ] && echo '{}' || echo '[]'\n");
     let to = "a".repeat(40);
-    let refresh = || sh(Command::new("bash").arg(node.join("scripts/node-refresh.sh")).arg(&to).env("PATH", format!("{}:{}", bin.display(), path_env())).env("AWM_DIR", node.join(".awm")).env_remove("AWM_REFRESH_IN_UNIT"));
+    let refresh = || sh(Command::new("bash").arg(node.join("scripts/node-refresh.sh")).arg(&to).env("PATH", format!("{}:{}", bin.display(), path_env())).env("AWM_DIR", node.join(".awm")).env("HOME", tmp.path()).env_remove("AWM_REFRESH_IN_UNIT"));
     let deploys = || std::fs::read_to_string(&calls).unwrap().lines().count();
 
     assert_eq!(refresh().status.code(), Some(1));

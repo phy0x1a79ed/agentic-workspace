@@ -507,7 +507,7 @@ async fn another_account_is_refused_unless_a_service_proves_itself() {
     };
 
     assert_eq!(gated(http.get(format!("{url}/status")).send().await.unwrap()).await, (403, true));
-    let invoke = http.post(format!("{url}/invoke")).json(&json!({"name": "awm", "args": {}})).send().await.unwrap();
+    let invoke = http.post(format!("{url}/invoke")).json(&json!({"name": "gateway", "args": {}})).send().await.unwrap();
     assert_eq!(gated(invoke).await, (403, true), "no pid header makes it the host");
     assert_eq!(gated(register("ext", "wrong").await.unwrap()).await, (403, true));
     assert_eq!(gated(register("other", "s3cret").await.unwrap()).await, (403, false), "one service's token registers no other");

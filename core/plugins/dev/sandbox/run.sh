@@ -166,9 +166,9 @@ EOF
 
 is_running() { [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; }
 
-# One "<name> <status> <pid>" line per service the gateway runs, from `awm services`.
+# One "<name> <status> <pid>" line per service the gateway runs, from `awm gateway services`.
 _services() {
-  AWM_GATEWAY_URL="$BASE" "$(_awm_bin)" services 2>/dev/null |
+  AWM_GATEWAY_URL="$BASE" "$(_awm_bin)" gateway services 2>/dev/null |
     jq -r '.[] | "\(.name) \(.status) \(if (.pid // 0) == 0 then "-" else .pid end)"'
 }
 
@@ -233,7 +233,7 @@ do_start() {
     nohup setsid "$bin" gateway serve --state "$STATE" >"$LOG_FILE" 2>&1 &
   echo $! >"$PID_FILE"
   _wait_up || { do_stop >/dev/null; exit 1; }
-  echo "[dev] gateway up — services starting; check: AWM_DIR=$STATE awm services"
+  echo "[dev] gateway up — services starting; check: AWM_DIR=$STATE awm gateway services"
   echo "[dev] logs: gateway=$LOG_FILE services=$STATE/logs/"
 }
 

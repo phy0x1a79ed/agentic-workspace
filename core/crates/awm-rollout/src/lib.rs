@@ -1,6 +1,7 @@
 //! Node rollout: make each node of the fleet run a release commit.
 //!
-//! The `release-train` skill moves `release` and then runs this. A failed node does not stop the others:
+//! The `release-train` skill moves `release` and then runs this through `scripts/rollout.sh`,
+//! which runs `awm rollout`. A failed node does not stop the others:
 //! the run reports every failure and exits non-zero. Rerunning is the recovery, because
 //! `node-refresh.sh` skips a node that already took the commit and retries one that failed.
 
@@ -12,16 +13,16 @@ mod sh;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use deployconf::DeployConfig;
 use serde_json::Value;
 use sh::Ran;
 
-use crate::runner::git;
-use crate::timers::quote as q;
+use quote as q;
 
 /// The checked pins of the release, or why they could not be, once per run.
 type Pins = Result<Vec<artifacts::Artifact>, String>;
@@ -31,6 +32,55 @@ pub const RESULT_MARK: &str = "AWM-REFRESH-RESULT ";
 const PROJECT: &str = "awm";
 const PUSH_BUDGET: f64 = 300.0;
 const REFRESH_BUDGET: f64 = 1800.0;
+
+fn git(root: &Path, args: &[&str]) -> Option<String> {
+    let out = Command::new("git").arg("-C").arg(root).args(args).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// `s` quoted for bash, bare when it needs no quotes.
+fn quote(s: &str) -> String {
+    if s.is_empty() {
+        return "''".into();
+    }
+    if s.chars().all(|c| c.is_ascii_alphanumeric() || "@%+=:,./-_".contains(c)) {
+        return s.into();
+    }
+    format!("'{}'", s.replace('\'', "'\"'\"'"))
+}
+
+fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [0; 2];
+    // SAFETY: pipe2 writes two fresh descriptors into fds, which we then own.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: both descriptors are open and owned by nothing else.
+    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+}
+
+/// `AWM_WORKSPACE`, else the nearest directory at or above the cwd that holds both `AGENTS.md`
+/// and `projects/`: a scope worktree holds its own `AGENTS.md` too.
+fn workspace() -> PathBuf {
+    if let Some(ws) = std::env::var_os("AWM_WORKSPACE").filter(|w| !w.is_empty()) {
+        return PathBuf::from(ws);
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    cwd.ancestors().find(|p| p.join("AGENTS.md").exists() && p.join("projects").is_dir()).unwrap_or(&cwd).to_path_buf()
+}
+
+fn node_name() -> String {
+    if let Some(n) = std::env::var("AWM_NODE_NAME").ok().filter(|n| !n.trim().is_empty()) {
+        return n.trim().to_string();
+    }
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname writes at most buf.len() bytes into buf.
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return String::new();
+    }
+    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..end]).into_owned()
+}
 
 fn parse_result(output: &str) -> Option<Value> {
     let line = output.lines().rev().find_map(|l| l.strip_prefix(RESULT_MARK))?;
@@ -120,7 +170,7 @@ impl Rollout {
         };
         let mut out = vec![];
         for node in nodes {
-            say(&format!("== {node} {}", crate::now()));
+            say(&format!("== {node} {}", chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)));
             let outcome = self.refresh_node(&node, to, &cfg, &pins, &logs.join(format!("{node}.log"))).unwrap_or_else(Outcome::Failed);
             out.push((node, outcome));
         }
@@ -243,7 +293,7 @@ fn report(outcomes: &[(String, Outcome)], to: &str) -> bool {
     clean
 }
 
-/// The `rollout` subcommand, as `scripts/rollout.sh` runs it.
+/// `awm rollout`, as `scripts/rollout.sh` runs it.
 #[derive(Debug, clap::Args)]
 pub struct RolloutArgs {
     /// What must restart on each node: plugin names (a,b), gateway, or none.
@@ -266,8 +316,8 @@ pub fn main(args: RolloutArgs) -> i32 {
 }
 
 fn rollout_main(a: RolloutArgs) -> Result<bool, String> {
-    let workspace = awm_plugin_sdk::config::canonical_workspace();
-    let awm_dir = awm_plugin_sdk::config::awm_dir();
+    let workspace = workspace();
+    let awm_dir = std::env::var_os("AWM_DIR").filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or_else(|| workspace.join(".awm"));
     let bare = workspace.join("projects").join(PROJECT).join(".bare");
     let to = git(&bare, &["rev-parse", "--verify", "-q", &format!("{}^{{commit}}", a.sha)]).ok_or_else(|| format!("no commit {} in {}", a.sha, bare.display()))?;
     if git(&bare, &["merge-base", "--is-ancestor", &to, "refs/heads/release"]).is_none() {
@@ -275,6 +325,6 @@ fn rollout_main(a: RolloutArgs) -> Result<bool, String> {
     }
     let install = std::env::var_os("AWM_INSTALL_CONFIG").filter(|c| !c.is_empty()).map(PathBuf::from).unwrap_or_else(|| awm_dir.join(fleetconf::FILE));
     let fleet = fleetconf::load(&install)?;
-    let rollout = Rollout { restart: restart_list(&a.restart)?, checkout: workspace, bare, awm_dir, node: awm_plugin_sdk::config::node_name(), fleet };
+    let rollout = Rollout { restart: restart_list(&a.restart)?, checkout: workspace, bare, awm_dir, node: node_name(), fleet };
     Ok(report(&rollout.run(&to)?, &to))
 }

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use awm_proto::manifest::{parse_implements, Manifest, NeedTool, Needs, PageDecl};
-use awm_proto::{valid_tool_name, Tier, MANIFEST_FILE};
+use awm_proto::{valid_tool_name, MANIFEST_FILE};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -42,7 +42,6 @@ pub struct ToolSpec {
     pub name: String,
     pub major: u32,
     pub services: Vec<String>,
-    pub tier: Tier,
     pub implements: Vec<(String, u32)>,
     pub plugin: String,
 }
@@ -354,7 +353,6 @@ fn build_plugin(cand: &Candidate, input: &LoadInput, warnings: &mut Vec<String>)
             name: t.name.clone(),
             major: t.major,
             services: served_by,
-            tier: t.tier,
             implements,
             plugin: name.clone(),
         });

@@ -1,6 +1,6 @@
 [plugin]
 name = "scopeview"
-refresh = "awm services restart scopeview"
+refresh = "awm gateway service-restart --name scopeview"
 version = "0.1.0"
 
 [[service]]

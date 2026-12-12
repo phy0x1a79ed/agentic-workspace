@@ -58,6 +58,7 @@ awm-proto = { path = "crates/awm-proto" }
 awm-gateway = { path = "crates/awm-gateway" }
 awm-mcp = { path = "crates/awm-mcp" }
 awm-cli = { path = "crates/awm-cli" }
+awm-rollout = { path = "crates/awm-rollout" }
 awm-trust = { path = "crates/awm-trust" }
 awm-edge = { path = "crates/awm-edge" }
 awm-pycompat = { path = "crates/awm-pycompat" }

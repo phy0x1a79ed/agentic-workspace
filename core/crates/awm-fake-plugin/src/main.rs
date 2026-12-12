@@ -14,7 +14,9 @@
 //! its bridge sends `{"init": <init>}` first, then echoes each message. With `FAKE_MOUNT` set
 //! it registers an HTTP mount that answers `mount <method> <path>`. With `FAKE_SUBSCRIBE` set to
 //! `<service>/<topic>` it subscribes once ready, and `heard()` answers
-//! `{"subscribed": bool, "payloads": [...]}`.
+//! `{"subscribed": bool, "payloads": [...]}`. As a fake machines backend it answers `list` with
+//! the machines in the JSON list `FAKE_MACHINES`, and `start` and `stop` as the machines contract
+//! says: a guarded machine refuses without `confirm`.
 
 use std::sync::{Arc, Mutex};
 
@@ -108,6 +110,9 @@ async fn main() -> anyhow::Result<()> {
             let got = heard_verb.lock().unwrap().clone();
             async move { Reply::Ok(json!({"subscribed": got.is_some(), "payloads": got.unwrap_or_default()})) }
         })
+        .verb(t, "list", "The FAKE_MACHINES machines.", json!([]), |_c: Call| async move { Reply::Ok(json!({"machines": fake_machines()})) })
+        .verb(t, "start", "Start a fake machine.", json!([{"name": "name", "required": true}, {"name": "confirm", "type": "boolean"}]), |c: Call| async move { machine("start", &c.args) })
+        .verb(t, "stop", "Stop a fake machine.", json!([{"name": "name", "required": true}, {"name": "confirm", "type": "boolean"}]), |c: Call| async move { machine("stop", &c.args) })
         .session("echo", echo_session);
     if let Some((service, topic)) = subscribe {
         svc = svc.on_ready(async move {
@@ -159,4 +164,17 @@ async fn call_needed(c: Call) -> Reply {
     let body = json!({"name": tool, "args": {"verb": c.args["verb"], "args": c.args.get("args").cloned().unwrap_or(json!({}))}});
     let (_, reply) = c.hub().invoke_raw(&body, &CallOpts::default()).await.map_err(|e| VerbError::value(e.to_string()))?;
     Ok(reply)
+}
+
+fn fake_machines() -> Vec<Value> {
+    std::env::var("FAKE_MACHINES").ok().and_then(|m| serde_json::from_str(&m).ok()).unwrap_or_default()
+}
+
+fn machine(verb: &str, args: &Value) -> Reply {
+    let name = args["name"].as_str().unwrap_or_default();
+    let Some(m) = fake_machines().into_iter().find(|m| m["name"] == name) else { return Err(VerbError::value(format!("no machine {name:?}"))) };
+    if m["guard"] == true && args["confirm"] != true {
+        return Err(VerbError::value(format!("{name} is guarded: ask Tony, then {verb} it again with confirm=true")));
+    }
+    Ok(json!({"name": name, "state": if verb == "start" { "up" } else { "down" }}))
 }

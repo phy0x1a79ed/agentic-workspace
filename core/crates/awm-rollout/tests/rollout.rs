@@ -1,10 +1,55 @@
 //! Node rollout: fleet order, a failed node, and a rerun.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use awm_plugin_routine::rollout::{fleetconf, restart_list, Outcome, Rollout, RESULT_MARK};
+use awm_rollout::{fleetconf, restart_list, Outcome, Rollout, RESULT_MARK};
 
-use crate::common::{git, Workspace};
+fn git(cwd: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").arg("-C").arg(cwd).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?} in {}: {}", cwd.display(), String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A temp workspace with projects/proj/.bare and a release checkout, standing in for a node.
+struct Workspace {
+    proj: PathBuf,
+    bare: PathBuf,
+}
+
+impl Workspace {
+    fn new(root: &Path) -> Self {
+        let proj = root.join("projects/proj");
+        let bare = proj.join(".bare");
+        let seed = root.join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        git(&seed, &["init", "-q", "-b", "dev"]);
+        std::fs::write(seed.join("app.txt"), "base\n").unwrap();
+        git(&seed, &["add", "-A"]);
+        git(&seed, &["commit", "-q", "-m", "base"]);
+        git(&seed, &["branch", "release"]);
+        std::fs::create_dir_all(&proj).unwrap();
+        git(root, &["clone", "-q", "--bare", &seed.to_string_lossy(), &bare.to_string_lossy()]);
+        git(&bare, &["worktree", "add", "-q", &proj.join("release").to_string_lossy(), "release"]);
+        Self { proj, bare }
+    }
+
+    fn scope(&self, name: &str, files: &[(&str, &str)], base: &str) {
+        let wt = self.proj.join(name);
+        git(&self.bare, &["worktree", "add", "-q", "-b", &format!("feat/{name}"), &wt.to_string_lossy(), base]);
+        for (rel, text) in files {
+            let p = wt.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, text).unwrap();
+        }
+        git(&wt, &["add", "-A"]);
+        git(&wt, &["commit", "-q", "-m", &format!("{name}: change")]);
+    }
+
+    fn rev(&self, r: &str) -> String {
+        git(&self.bare, &["rev-parse", r])
+    }
+}
 
 const REFRESH: &str = "[refresh]\nsync = \"true\"\ncommand = \"scripts/refresh.sh\"\n";
 

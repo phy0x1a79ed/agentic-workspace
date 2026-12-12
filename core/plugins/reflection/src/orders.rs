@@ -22,7 +22,7 @@ const NOTE_MAX: usize = 500;
 /// The order kinds `run_order` carries out.
 const KINDS: [&str; 3] = ["agent", "retire", "service"];
 
-/// The `awm services` arguments of a `service` order. Disabling reflection would end the process
+/// The `awm gateway` verb and service of a `service` order. Disabling reflection would end the process
 /// that reports the order, so a node's reflection stays on from here.
 fn service_args(payload: &Value) -> Result<[String; 2], String> {
     let name = text(payload, "service").filter(|n| n.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')).ok_or("no valid service name")?;
@@ -39,9 +39,9 @@ async fn run_service(payload: &Value) -> (bool, String) {
         Err(why) => return (false, why),
     };
     let awm = std::path::Path::new(&std::env::var("HOME").unwrap_or_default()).join(".local/bin/awm");
-    let run = tokio::process::Command::new(awm).arg("services").args(&args).kill_on_drop(true).output();
+    let run = tokio::process::Command::new(awm).args(["gateway", &args[0], "--name", &args[1]]).kill_on_drop(true).output();
     match tokio::time::timeout(SERVICE_TIMEOUT, run).await {
-        Err(_) => (false, "awm services timed out".into()),
+        Err(_) => (false, "awm gateway timed out".into()),
         Ok(Ok(o)) if o.status.success() => (true, format!("{} {}", args[0], args[1])),
         Ok(Ok(o)) => (false, clip(String::from_utf8_lossy(&o.stderr).into_owned())),
         Ok(Err(e)) => (false, clip(e.to_string())),

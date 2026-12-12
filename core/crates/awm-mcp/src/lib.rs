@@ -1,8 +1,9 @@
-//! `awm mcp`: a stateless stdio MCP server. Each `tools/list` reads the gateway's live
-//! catalog, and each `tools/call` posts to `/invoke`, so the gateway can restart under it.
-//! Once the client has listed the tools, the proxy rereads the catalog every `POLL` and
-//! sends `notifications/tools/list_changed` when it differs, so a hot reload (R144) reaches
-//! the session without a restart.
+//! `awm mcp`: a stateless stdio MCP server. Each `tools/list` reads the session's list from the
+//! gateway: `gateway`, `tools`, the node's pick and what the session loaded. Each `tools/call`
+//! posts to `/invoke`, so the gateway can restart under it. Once the client has listed the
+//! tools, the proxy rereads the list every `POLL` and sends `notifications/tools/list_changed`
+//! when it differs, so a hot reload (R144) or a new daily pick reaches the session without a
+//! restart. A `tools load` or `unload` sends it at once.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -10,6 +11,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
 
+use awm_proto::native;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
@@ -19,12 +21,16 @@ const PROTOCOL: &str = "2025-06-18";
 const POLL: Duration = Duration::from_secs(15);
 const LIST_CHANGED: &str = "notifications/tools/list_changed";
 const CANCELLED: &str = "notifications/cancelled";
+/// How long a load's answer waits for the client to list again.
+const RELIST_WAIT: Duration = Duration::from_secs(2);
 
 pub struct Proxy {
     url: String,
     client: reqwest::Client,
     /// A digest of the tool list the client last got. `None` until it lists them.
     listed: std::sync::Mutex<Option<u64>>,
+    /// Wakes a load's answer once the client has listed again.
+    relisted: tokio::sync::Notify,
 }
 
 fn digest(tools: &Value) -> u64 {
@@ -39,6 +45,7 @@ impl Proxy {
             url: url.into().trim_end_matches('/').to_string(),
             client: reqwest::Client::new(),
             listed: std::sync::Mutex::new(None),
+            relisted: tokio::sync::Notify::new(),
         }
     }
 
@@ -52,8 +59,9 @@ impl Proxy {
         }
     }
 
-    /// Answer one JSON-RPC message. A notification gets no answer.
-    pub async fn handle(&self, msg: &Value) -> Option<Value> {
+    /// Answer one JSON-RPC message. A notification gets no answer. `out` carries the
+    /// notification a load sends before its answer.
+    pub async fn handle(&self, msg: &Value, out: &mpsc::UnboundedSender<Value>) -> Option<Value> {
         let id = msg.get("id").cloned();
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         let id = id?;
@@ -65,7 +73,7 @@ impl Proxy {
             })),
             "ping" => Ok(json!({})),
             "tools/list" => self.list().await,
-            "tools/call" => Ok(self.call(msg.get("params").unwrap_or(&Value::Null)).await),
+            "tools/call" => Ok(self.call(msg.get("params").unwrap_or(&Value::Null), out).await),
             other => Err((-32601, format!("method {other:?} not found"))),
         };
         Some(match result {
@@ -77,6 +85,7 @@ impl Proxy {
     async fn list(&self) -> Result<Value, (i64, String)> {
         let tools = self.fetch().await?;
         *self.listed.lock().unwrap_or_else(|p| p.into_inner()) = Some(digest(&tools));
+        self.relisted.notify_waiters();
         Ok(json!({"tools": tools}))
     }
 
@@ -84,7 +93,8 @@ impl Proxy {
         let resp = self
             .client
             .get(format!("{}/tools", self.url))
-            .query(&[("view", "domains"), ("peers", "1")])
+            .query(&[("view", "session")])
+            .header(native::SESSION_PID_HEADER, session_pid().to_string())
             .send()
             .await
             .map_err(|e| (-32000, format!("awm gateway unreachable at {}: {e}", self.url)))?;
@@ -92,16 +102,15 @@ impl Proxy {
         Ok(body.get("tools").cloned().unwrap_or(json!([])))
     }
 
-    async fn call(&self, params: &Value) -> Value {
+    async fn call(&self, params: &Value, out: &mpsc::UnboundedSender<Value>) -> Value {
         let name = params.get("name").and_then(Value::as_str).unwrap_or("");
         let args = params.get("arguments").cloned().unwrap_or(json!({}));
-        // SAFETY: getppid has no preconditions.
-        let ppid = unsafe { libc::getppid() };
+        let changes_list = name == native::TOOLS && [native::LOAD, native::UNLOAD].iter().any(|v| args["verb"] == *v);
         let sent = self
             .client
             .post(format!("{}/invoke", self.url))
             .header("X-Awm-Surface", "mcp")
-            .header("X-Awm-Session-Pid", ppid.to_string())
+            .header(native::SESSION_PID_HEADER, session_pid().to_string())
             .json(&json!({"name": name, "args": args}))
             .send()
             .await;
@@ -123,8 +132,27 @@ impl Proxy {
                 }
             }
         };
+        if changes_list && !is_error {
+            self.relist(out).await;
+        }
         json!({"content": [{"type": "text", "text": text}], "isError": is_error})
     }
+
+    /// Tell the client its list changed, and hold the answer until it lists again, so the client
+    /// does not call the tool before it is listed.
+    async fn relist(&self, out: &mpsc::UnboundedSender<Value>) {
+        let relisted = self.relisted.notified();
+        *self.listed.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        if out.send(json!({"jsonrpc": "2.0", "method": LIST_CHANGED})).is_ok() {
+            let _ = tokio::time::timeout(RELIST_WAIT, relisted).await;
+        }
+    }
+}
+
+/// The session this proxy serves, by the pid of the harness that started it.
+fn session_pid() -> i32 {
+    // SAFETY: getppid has no preconditions.
+    unsafe { libc::getppid() }
 }
 
 /// Serve MCP over stdin and stdout, one JSON message per line.
@@ -176,7 +204,7 @@ async fn serve(url: &str, input: impl AsyncRead + Unpin, mut output: impl AsyncW
             let id = msg["id"].to_string();
             let (proxy, out) = (proxy.clone(), out.clone());
             let call = tokio::spawn(async move {
-                if let Some(reply) = proxy.handle(&msg).await {
+                if let Some(reply) = proxy.handle(&msg, &out).await {
                     let _ = out.send(reply);
                 }
             });

@@ -34,7 +34,7 @@ fn kill_group(pid: u32, sig: i32) {
 /// with stdin closed. Past `timeout` the group gets SIGTERM, then SIGKILL after [`GRACE`].
 pub fn bash(cmd: &str, cwd: &Path, timeout: Duration, env: &HashMap<String, String>) -> Ran {
     let fail = |what: &str, e: std::io::Error| Ran { code: 127, stdout: format!("{what}: {e}"), timed_out: false };
-    let (r, w) = match crate::proc::pipe() {
+    let (r, w) = match crate::pipe() {
         Ok(p) => p,
         Err(e) => return fail("pipe", e),
     };

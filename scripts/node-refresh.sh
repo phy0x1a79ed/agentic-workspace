@@ -129,7 +129,7 @@ step_health() {
 
 health_problems() {
     local services plugins
-    services=$(awm services 2>&1) || { echo "awm services: $services"; return 1; }
+    services=$(awm gateway services 2>&1) || { echo "awm gateway services: $services"; return 1; }
     plugins=$(awm plugins 2>&1) || { echo "awm plugins: $plugins"; return 1; }
     python3 -I -c '
 import json, sys

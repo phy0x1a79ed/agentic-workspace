@@ -66,7 +66,7 @@ fi
 
 registered() {
     curl -fsS --max-time 3 -X POST "$HUB/invoke" -H 'content-type: application/json' \
-        -d '{"name":"awm","args":{"verb":"services","args":{}}}' 2>/dev/null | python3 -c 'import sys, json
+        -d '{"name":"gateway","args":{"verb":"services","args":{}}}' 2>/dev/null | python3 -c 'import sys, json
 rows = json.loads(json.load(sys.stdin)["result"])
 sys.exit(0 if any(r["name"] == "rlm-factorio" and r["status"] == "ready" for r in rows) else 1)'
 }

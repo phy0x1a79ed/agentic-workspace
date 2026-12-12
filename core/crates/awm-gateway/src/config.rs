@@ -12,7 +12,7 @@ pub const DEFAULT_LISTEN: &str = "127.0.0.1:7819";
 /// core plugins (install.md R115 item 3). Every in-tree plugin is in one of them.
 pub const TREE_ROOTS: [&str; 3] = ["core/plugins", "awm/services", "awm/plugins"];
 /// The tools that gate trust. Only a core plugin may serve one (install.md R116 item 5).
-pub const DEFAULT_RESERVED: [&str; 4] = ["awm", "auth", "operations", "journal"];
+pub const DEFAULT_RESERVED: [&str; 5] = [awm_proto::native::GATEWAY, awm_proto::native::TOOLS, "auth", "operations", "journal"];
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

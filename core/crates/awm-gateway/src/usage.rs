@@ -16,7 +16,7 @@ use serde::Serialize;
 pub const WINDOW_DAYS: i64 = 60;
 const CARRY: chrono::Duration = chrono::Duration::hours(1);
 
-type Kind = (String, Surface, Option<String>, Option<String>, Option<String>);
+type Kind = (String, Surface, Option<String>, Option<String>, Option<String>, Option<String>);
 
 /// One kind's state since its last written line.
 struct Run {
@@ -56,7 +56,7 @@ impl UsageStore {
         let event = event.stamped();
         let at = DateTime::parse_from_rfc3339(&event.ts).map(|t| t.with_timezone(&Utc)).unwrap_or_else(|_| Utc::now());
         let failed = event.ok == Some(false);
-        let kind = (event.plugin.clone(), event.surface, event.tool.clone(), event.verb.clone(), event.name.clone());
+        let kind = (event.plugin.clone(), event.surface, event.tool.clone(), event.verb.clone(), event.name.clone(), event.session.clone());
         let mut runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
         let mut n = None;
         if let Some(run) = runs.get_mut(&kind) {
@@ -100,41 +100,47 @@ impl UsageStore {
 
     /// Count the last `days` days of events. Files past the 60-day window are deleted.
     pub fn tally(&self, days: i64) -> Tally {
-        let today = chrono::Utc::now().date_naive();
-        let first = today - chrono::Duration::days(days.clamp(1, WINDOW_DAYS) - 1);
-        let expired = today - chrono::Duration::days(WINDOW_DAYS);
         let mut tally = Tally { days, ..Tally::default() };
-        let Ok(entries) = std::fs::read_dir(&self.dir) else { return tally };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(day) = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.strip_suffix(".jsonl"))
-                .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
-            else {
-                continue;
-            };
+        let expired = chrono::Utc::now().date_naive() - chrono::Duration::days(WINDOW_DAYS);
+        for (day, path) in self.day_files() {
             if day < expired {
                 let _ = std::fs::remove_file(&path);
-                continue;
-            }
-            if day < first {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
-            for ev in text.lines().filter_map(|l| serde_json::from_str::<UsageEvent>(l).ok()) {
-                let n = ev.n.unwrap_or(1);
-                *tally.plugins.entry(ev.plugin.clone()).or_default().entry(ev.surface).or_default() += n;
-                let key = match (&ev.tool, &ev.verb, &ev.name) {
-                    (Some(t), Some(v), _) => format!("{} {t} {v}", ev.surface.as_str()),
-                    (_, _, Some(n)) => format!("{} {n}", ev.surface.as_str()),
-                    _ => ev.surface.as_str().to_string(),
-                };
-                *tally.detail.entry(ev.plugin).or_default().entry(key).or_default() += n;
             }
         }
+        for (_, ev) in self.events(days) {
+            let n = ev.n.unwrap_or(1);
+            *tally.plugins.entry(ev.plugin.clone()).or_default().entry(ev.surface).or_default() += n;
+            let key = match (&ev.tool, &ev.verb, &ev.name) {
+                (Some(t), Some(v), _) => format!("{} {t} {v}", ev.surface.as_str()),
+                (_, _, Some(n)) => format!("{} {n}", ev.surface.as_str()),
+                _ => ev.surface.as_str().to_string(),
+            };
+            *tally.detail.entry(ev.plugin).or_default().entry(key).or_default() += n;
+        }
         tally
+    }
+
+    /// Every event of the last `days` days, today included, with its day. It changes nothing.
+    pub fn events(&self, days: i64) -> Vec<(chrono::NaiveDate, UsageEvent)> {
+        let first = chrono::Utc::now().date_naive() - chrono::Duration::days(days.clamp(1, WINDOW_DAYS) - 1);
+        let mut out = Vec::new();
+        for (day, path) in self.day_files().into_iter().filter(|(d, _)| *d >= first) {
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            out.extend(text.lines().filter_map(|l| serde_json::from_str::<UsageEvent>(l).ok()).map(|ev| (day, ev)));
+        }
+        out
+    }
+
+    fn day_files(&self) -> Vec<(chrono::NaiveDate, PathBuf)> {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else { return vec![] };
+        entries
+            .flatten()
+            .map(|e| e.path())
+            .filter_map(|path| {
+                let day = path.file_name()?.to_str()?.strip_suffix(".jsonl")?;
+                Some((chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?, path))
+            })
+            .collect()
     }
 }
 

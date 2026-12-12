@@ -242,7 +242,7 @@ impl Fronts {
     }
 
     async fn refresh(&self, hub: &Hub) {
-        match hub.call("awm", "services", json!({}), None).await {
+        match hub.call("gateway", "services", json!({}), None).await {
             Ok(table) => self.reconcile(declared(&table)).await,
             Err(e) => tracing::warn!("auth: could not read the service table: {e}"),
         }
