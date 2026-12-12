@@ -336,6 +336,7 @@ fn gateway_end_to_end() {
     }
     assert!(!verbs.as_array().unwrap().iter().any(|v| v == "run_job"), "a hook-only verb lists on MCP: {verbs}");
     assert!(tools.iter().all(|t| t["inputSchema"]["properties"].get("peer").is_none()), "a tool schema lists peer: {tools:?}");
+    assert!(tools.iter().all(|t| t["inputSchema"]["properties"]["stable"]["type"] == "boolean"), "every tool takes stable: {tools:?}");
 
     let (text, err) = mcp.call("fake", json!({"verb": "describe"}));
     assert!(!err && text.contains("echo") && text.contains("text"), "fake describe: {text}");

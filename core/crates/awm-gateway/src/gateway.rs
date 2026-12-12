@@ -1327,6 +1327,8 @@ fn domain_tool(name: &str, verbs: Vec<VerbLine>, runs: &str) -> Value {
                      "description": "The operation to run. verb='describe' (optionally args={verbs:[<name>, ...]}) returns parameter schemas."},
             "args": {"type": "object",
                      "description": "Arguments for the chosen verb. An unknown argument is an error that returns the verb's schema."},
+            "stable": {"type": "boolean",
+                       "description": "Optional. Run only stable builds along the whole call, with no experimental notice."},
         }, "required": ["verb"]},
     })
 }
