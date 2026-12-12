@@ -125,29 +125,30 @@ hatch if the trust assumption ever changes is **one** DNS record — a `vault.`
 host bound to the same edge — not one per person.
 
 **Each verb admits some kinds of caller.** `_caller` in `hub_adapter.py` sorts
-every call into one of six kinds, and `ACCESS` names the kinds each verb
+every call into one of five kinds, and `ACCESS` names the kinds each verb
 admits. A verb missing from `ACCESS` fails at import. `tests/test_operator_only.py`
 holds the table.
 
 | Kind | Arrives as | Reaches |
 |---|---|---|
-| host | loopback with no session pid: the host's shell and services, the edge's `slice_resolve` | every verb but the two push verbs |
-| host session | loopback with the session pid the gateway stamps | `status`, `snapshots`, `url` |
-| peer service | `peer:<node>` with no session claim | those three, the note API and slices |
-| alcor service | `peer:alcor` with no session claim | the same, and the two push verbs |
-| peer agent | `peer:<node>` with a session claim | the same, with writes gated (below) |
-| person | any other `X-Awm-As`: a browser through `httpsfront` | `status`, `snapshots`, `url` |
+| host | this node, no session: the host's shell and services, the auth front's `slice_resolve` | every verb but the two push verbs |
+| host session | this node, from a session | `status`, `snapshots`, `url` |
+| peer service | the `edge` lane, no session | those three, the note API and slices |
+| alcor service | the `edge` lane from alcor, no session | the same, and the two push verbs |
+| peer agent | the `edge` lane with the calling session | the same, with writes gated (below) |
 
 The lifecycle verbs are the host's alone. The vault is shared, so `restore`
 discards everyone's work, and `snapshot` and `export` each rebuild the whole
 vault on a two-core box.
 
-The discriminator needs no new credential. `httpsfront` overwrites `X-Awm-As` on
-every request it forwards and never forwards an empty one, so **an absent
-identity means the call did not cross an edge**. The door stamps `peer:<node>`
-and restamps the session claim from its own, so a forged claim only lowers a
-caller to a peer agent. The public allow-list is defence in depth, and could not
-be the enforcement: a mesh node's edge runs no profile and never consults it.
+The SDK reads the lane off the caller's signed hello, so no caller can claim one.
+A call from another node names its session only with a token. So each verb that
+`_agent_gate` checks declares `identity = true` in `awm-plugin.toml`.
+
+**CAUTION** A gated verb without `identity = true` reads every agent on another
+node as a peer service, which skips the write gate. The public allow-list is
+defence in depth, and could not be the enforcement: a mesh node's edge runs no
+profile and never consults it.
 
 The Control panel's writer runs inside this service and writes over loopback through `board/fence.py`.
 The fence refuses any write outside the roots `AWM_TRILIUM_WRITER_ROOTS` names (default
@@ -434,7 +435,7 @@ sharing and the Agent writable switch, and nothing logs why.
 - The **edge** classifies `/slice/` as a verdict of its own (`policy.Verdict.SLICE`)
   and admits it with no subject. It resolves the token by calling
   `trilium_slice_resolve` over the gateway on loopback — a host-only verb, reached
-  because a loopback call carries no `X-Awm-As` and no session pid — and caches the answer for a few
+  because a call on this node with no session behind it is the host — and caches the answer for a few
   seconds so a page load is one round trip rather than hundreds. An unknown,
   revoked or expired token is a **404, not a 403**: a slice that no longer exists
   should look like a URL that never did.
