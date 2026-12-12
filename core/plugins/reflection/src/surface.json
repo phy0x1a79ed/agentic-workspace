@@ -435,11 +435,11 @@
     "cli",
     "http"
    ],
-   "description": "Whether `node` answers this node, as each harness plugin here that serves `probe` sees it, and its daemon state. Returns no sessions. A seat keeper on another node asks this to tell its own lost contact from the node being down.",
+   "description": "Whether `target` answers this node, as each harness plugin here that serves `probe` sees it, and its daemon state. Returns no sessions. A seat keeper on another node asks this to tell its own lost contact from the node being down.",
    "timeout": 30,
    "params": [
     {
-     "name": "node",
+     "name": "target",
      "type": "string",
      "required": true,
      "description": "The node to probe."

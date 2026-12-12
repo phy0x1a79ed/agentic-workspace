@@ -558,11 +558,12 @@ impl<G: Gateway> App<G> {
         merged(&out, &Value::Object(extras))
     }
 
-    /// Whether `node` answers this node, as each provider here that serves `probe` sees it.
+    /// Whether `target` answers this node, as each provider here that serves `probe` sees it.
+    /// The argument is not `node`, which the SDK takes as the node to run the verb on.
     async fn probe(&self, args: &Value) -> Value {
-        let node = text(args, "node").map(str::trim).unwrap_or_default().to_string();
+        let node = text(args, "target").map(str::trim).unwrap_or_default().to_string();
         if node.is_empty() {
-            return reason("probe needs a node");
+            return reason("probe needs a target node");
         }
         let probers: Vec<Provider> = self.providers().await.into_iter().filter(|p| p.serves("probe")).collect();
         if probers.is_empty() {
