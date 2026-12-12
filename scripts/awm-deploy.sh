@@ -45,9 +45,9 @@ if [ -z "$dry" ] && [ "$(cat "$awm_dir/models/.pin" 2>/dev/null)" != "$models_sh
     printf '%s\n' "$models_sha" > "$awm_dir/models/.pin"
 fi
 
-# A core plugin's skills/<skill>/SKILL.md is the Claude skill <skill>, on every node.
+# core/skills/<skill>/SKILL.md and a core plugin's skills/<skill>/SKILL.md are the Claude skill <skill>, on every node.
 if [ -z "$dry" ]; then
-    for skill in "$root"/core/plugins/*/skills/*/SKILL.md; do
+    for skill in "$root"/core/skills/*/SKILL.md "$root"/core/plugins/*/skills/*/SKILL.md; do
         [ -f "$skill" ] || continue
         install -D -m 0644 "$skill" "$HOME/.claude/skills/$(basename "$(dirname "$skill")")/SKILL.md"
     done
