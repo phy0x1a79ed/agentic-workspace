@@ -5,8 +5,8 @@ The marks live in ``AWM_DIR/marks/private.json`` as ``{"version": 1, "marks": [.
 where a plugin unit can bind the directory read-only. ``AWM_DIR/private.json``
 is a relative symlink to that file, and on a node not yet moved it is the file
 itself. The scopes service writes the file and every process reads it, rereading
-when the file changes. A caller stamped ``peer`` or ``peer:<node>`` sees nothing a
-mark covers. Every other caller, local or ``user:*``, sees everything.
+when the file changes. A caller from another node, on the ``edge`` lane, sees nothing a
+mark covers. A caller on this node sees everything.
 
 A file that exists but does not parse fails closed: each test below then answers
 "hidden" for anything it is asked about, and ``visible_rows`` gives a peer nothing.
@@ -50,12 +50,9 @@ def marks_path() -> Path:
     return marks_dir / FILENAME if marks_dir.is_dir() else Path(_cfg.AWM_DIR) / FILENAME
 
 
-def from_peer(as_: str | None) -> bool:
-    """Whether the caller stamp names another node: bare ``peer`` or ``peer:<node>``."""
-    if not isinstance(as_, str):
-        return False
-    stamp = as_.strip().lower()
-    return stamp == "peer" or stamp.startswith("peer:")
+def from_edge(caller: dict | None) -> bool:
+    """Whether a handler's caller came from another node."""
+    return isinstance(caller, dict) and caller.get("lane") == "edge"
 
 
 def _parse(raw: str) -> list[dict]:
@@ -268,9 +265,9 @@ def _row_hidden(row: dict) -> bool:
                for k in PATH_KEYS)
 
 
-def visible_rows(rows: list, as_: str | None) -> list:
-    """The rows a caller with stamp ``as_`` may see: all for a local caller."""
-    if not from_peer(as_):
+def visible_rows(rows: list, caller: dict | None) -> list:
+    """The rows ``caller`` may see: all for a caller on this node."""
+    if not from_edge(caller):
         return rows
     if _load() is None:
         return []

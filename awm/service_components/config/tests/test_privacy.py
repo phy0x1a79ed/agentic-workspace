@@ -1,4 +1,4 @@
-"""Private marks: who counts as a peer, what a mark covers, and how the file fails."""
+"""Private marks: who counts as a caller from another node, what a mark covers, and how the file fails."""
 
 from __future__ import annotations
 
@@ -38,13 +38,15 @@ def _mark(projects, project, scope=None):
     return {"project": project, "scope": scope, "path": str(path)}
 
 
-@pytest.mark.parametrize("stamp,peer", [
-    ("peer", True), ("peer:capella", True), (" PEER:Altair ", True), ("Peer", True),
-    ("user:tony", False), (None, False), ("", False), ("agent:awm/x", False),
-    ("peerless", False), (42, False),
+EDGE = {"node": "altair", "lane": "edge"}
+LOCAL = {"node": "mizar", "lane": "local"}
+
+
+@pytest.mark.parametrize("caller,edge", [
+    (EDGE, True), (LOCAL, False), ({"node": "mizar", "lane": "service"}, False), (None, False), ("peer:x", False),
 ])
-def test_from_peer(stamp, peer):
-    assert privacy.from_peer(stamp) is peer
+def test_from_edge(caller, edge):
+    assert privacy.from_edge(caller) is edge
 
 
 def test_missing_file_means_no_marks(projects):
@@ -52,7 +54,7 @@ def test_missing_file_means_no_marks(projects):
     assert not privacy.hidden("avatar")
     assert not privacy.hidden_path(projects / "avatar")
     rows = [{"project": "avatar"}]
-    assert privacy.visible_rows(rows, "peer:altair") == rows
+    assert privacy.visible_rows(rows, EDGE) == rows
 
 
 def test_project_mark_hides_project_and_nested_scopes(projects):
@@ -115,7 +117,7 @@ def test_slug_equality_and_prefix(projects):
     assert not privacy.hidden_slug(privacy.slug(projects / "awm"))
 
 
-def test_visible_rows_filters_only_for_peers(projects):
+def test_visible_rows_filters_only_for_a_caller_from_another_node(projects):
     privacy.write_marks([_mark(projects, "avatar")])
     rows = [
         {"project": "avatar", "scope": "Avatar/dev"},
@@ -126,20 +128,19 @@ def test_visible_rows_filters_only_for_peers(projects):
         "not-a-dict",
     ]
     assert privacy.visible_rows(rows, None) is rows
-    assert privacy.visible_rows(rows, "user:tony") is rows
-    assert privacy.visible_rows(rows, "peer:altair") == [
+    assert privacy.visible_rows(rows, LOCAL) is rows
+    assert privacy.visible_rows(rows, EDGE) == [
         {"project": "awm", "scope": "svc-a"},
         {"name": "tree", "worktree": str(projects / "avatar2")},
         "not-a-dict",
     ]
-    assert privacy.visible_rows(rows, "peer") == privacy.visible_rows(rows, "peer:x")
 
 
 def test_scope_mark_rows(projects):
     privacy.write_marks([_mark(projects, "avatar", "Avatar")])
     rows = [{"project": "avatar"}, {"project": "avatar", "scope": "Avatar/dev"},
             {"project": "avatar", "scope": "Mate-Engine"}]
-    assert privacy.visible_rows(rows, "peer") == [rows[0], rows[2]]
+    assert privacy.visible_rows(rows, EDGE) == [rows[0], rows[2]]
 
 
 def test_reloads_when_the_file_changes(projects, awm_dir):
@@ -174,8 +175,8 @@ def test_a_broken_file_fails_closed(awm_dir, projects, body):
     assert privacy.hidden("anything", "at/all")
     assert privacy.hidden_path("/etc")
     assert privacy.hidden_slug("-home-tony")
-    assert privacy.visible_rows([{"project": "awm"}, "x"], "peer:altair") == []
-    assert privacy.visible_rows([{"project": "awm"}], "user:tony") == [{"project": "awm"}]
+    assert privacy.visible_rows([{"project": "awm"}, "x"], EDGE) == []
+    assert privacy.visible_rows([{"project": "awm"}], LOCAL) == [{"project": "awm"}]
     assert privacy.hides_args({"project": "awm"})
     assert privacy.hides_args({"path": "/tmp"})
     assert not privacy.hides_args({"query": "notes"})
@@ -242,7 +243,7 @@ def test_a_dangling_link_fails_closed(awm_dir, where):
     else:
         (awm_dir / "private.json").symlink_to("marks/private.json")
     assert privacy.hidden("anything")
-    assert privacy.visible_rows([{"project": "awm"}], "peer") == []
+    assert privacy.visible_rows([{"project": "awm"}], EDGE) == []
     with pytest.raises(privacy.MarksUnreadable):
         privacy.marks()
 
@@ -252,7 +253,7 @@ def test_a_project_channel_names_the_project(projects):
     assert privacy.hidden("", "project:avatar")
     assert not privacy.hidden("", "project:avatar2")
     assert privacy.visible_rows([{"project": "", "scope": "project:avatar"},
-                                 {"project": "", "scope": "workspace"}], "peer") == [{"project": "", "scope": "workspace"}]
+                                 {"project": "", "scope": "workspace"}], EDGE) == [{"project": "", "scope": "workspace"}]
     assert privacy.hides_args({"scope": "project:avatar"})
     assert not privacy.hides_args({"scope": "dev"})
 

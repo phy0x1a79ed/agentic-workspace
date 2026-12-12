@@ -24,3 +24,4 @@ verbs = ["ping"]
 [[calls]]
 tool = "social"
 verbs = ["emit_probe", "send"]
+emits = ["command"]

@@ -54,7 +54,7 @@ _NODE_NAME = config.node_name()
 
 # The node that runs ssh-arbiter, which grants the one in-flight login per host
 # across the fleet.
-_ARBITER_PEER_ENV = "AWM_SSH_SLOT_PEER"
+_ARBITER_NODE_ENV = "AWM_SSH_SLOT_PEER"
 
 
 # Notable substrings in ssh stderr worth surfacing into ssh.log and the lease verdict's reason.
@@ -614,14 +614,14 @@ class SSHService:
         under it, then report the verdict. The open socket is the lease, so a drop
         mid-attempt locks the host on the arbiter. An unset or unreachable arbiter
         refuses the connect before any VPN, 2FA or ssh work."""
-        arbiter = gatewayclient.peer_env(_ARBITER_PEER_ENV)
+        arbiter = gatewayclient.node_env(_ARBITER_NODE_ENV)
         if not arbiter:
             return self._status_dict(
                 cfg, "error",
-                error=(f"{_ARBITER_PEER_ENV} names no connection arbiter on this "
+                error=(f"{_ARBITER_NODE_ENV} names no connection arbiter on this "
                        f"node, so no login to {cfg.host} was attempted"))
         try:
-            lease = await gatewayclient.acquire_lease("ssh-arbiter", cfg.host, peer=arbiter, node=_NODE_NAME)
+            lease = await gatewayclient.acquire_lease("ssh-arbiter", cfg.host, node=arbiter, requester=_NODE_NAME)
         except Exception as e:  # noqa: BLE001 — arbiter unreachable, fail closed
             log.error("connection arbiter %s unreachable for %s: %s", arbiter, cfg.host, e)
             return self._status_dict(

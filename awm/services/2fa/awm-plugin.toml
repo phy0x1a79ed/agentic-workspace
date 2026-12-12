@@ -23,3 +23,4 @@ platform = ["linux"]
 [[calls]]
 tool = "social"
 verbs = ["send"]
+emits = ["command"]
