@@ -696,10 +696,13 @@ fn gateway_end_to_end() {
     write(&src.join("inst/note.txt"), "a third version\n");
     let (code, out, errout) = cli(&url, &["install", src.join("inst").to_str().unwrap()]);
     assert_eq!(code, 0, "{out} {errout}");
-    let (_, out, _) = cli_until(&url, &["gateway", "services"], |_, out, _| out.contains("\"inst.experimental\"") && out.matches("\"ready\"").count() > 1);
-    let rows: Value = serde_json::from_str(&out).unwrap();
-    let up = |name: &str| rows.as_array().unwrap().iter().any(|r| r["name"] == name && r["status"] == "ready");
-    assert!(up("inst") && up("inst.experimental"), "both builds run: {out}");
+    let both_up = |out: &str| {
+        let rows: Value = serde_json::from_str(out).unwrap_or_default();
+        let up = |name: &str| rows.as_array().into_iter().flatten().any(|r| r["name"] == name && r["status"] == "ready");
+        up("inst") && up("inst.experimental")
+    };
+    let (_, out, _) = cli_until(&url, &["gateway", "services"], |_, out, _| both_up(out));
+    assert!(both_up(&out), "both builds run: {out}");
     let builds: Value = serde_json::from_str(&std::fs::read_to_string(node.state.join("builds.json")).unwrap()).unwrap();
     assert!(builds["inst"]["experimental"]["version"].is_string() && builds["inst"]["stable"]["ref"].is_string(), "{builds}");
     let (code, out, _) = cli(&url, &["inst-two", "echo", "--text", "two builds"]);
