@@ -125,7 +125,7 @@ async fn identity(shared: &Shared, hello: &Hello, token: Option<&str>, chain: &[
 fn caller_of(shared: &Shared, hello: &Hello, sent: Option<Caller>, identity: Option<&Identity>) -> Caller {
     let gateway = hello.plugin == GATEWAY_PLUGIN;
     let mut c = sent.filter(|_| gateway).unwrap_or_default();
-    c.lane = if hello.node != shared.ctx.env().node {
+    c.lane = if from_edge(shared, hello) {
         Lane::Edge
     } else if gateway {
         Lane::Local
@@ -218,6 +218,9 @@ async fn run_call(shared: &Shared, plugin: &str, p: Prepared, cancel: CancelToke
 async fn call(shared: &Shared, plugin: &str, p: Prepared, cancel: CancelToken) -> Result<Reply, Reply> {
     let Prepared { body, caller, identity } = p;
     let (tool, face) = (body.tool.as_str(), body.face);
+    if caller.lane == Lane::Edge && shared.marks.refuses(&body.args) {
+        return Err(Reply::refused(404, format!("{tool} not installed")));
+    }
     if let Some(node) = body.function.is_none().then(|| relay_to(shared, tool, &body.args)).flatten() {
         let what = format!("{tool}.{} on {node}", body.verb);
         let relayed = shared.ctx.hub().send(&what, Some(node.as_str()), tool, &body.verb, face, body.args, None).await;
@@ -341,9 +344,12 @@ async fn serve_emit(shared: &Shared, hello: &Hello, line: &str, mut r: BufReader
     if !finish(shared, &mut w, Reply::ok(Value::Null), None).await {
         return;
     }
+    let edge = from_edge(shared, hello);
+    let hidden = |p: &str| edge && serde_json::from_str::<Value>(p).is_ok_and(|v| shared.marks.emit_hidden(&v));
     loop {
         tokio::select! {
             payload = rx.recv() => match payload {
+                Some(p) if hidden(&p) => {}
                 Some(p) if write_line(&mut w, &p).await.is_ok() => {}
                 _ => return,
             },
@@ -352,12 +358,20 @@ async fn serve_emit(shared: &Shared, hello: &Hello, line: &str, mut r: BufReader
     }
 }
 
+/// Whether the exchange comes from another node, which no private mark lets through.
+fn from_edge(shared: &Shared, hello: &Hello) -> bool {
+    hello.node != shared.ctx.env().node
+}
+
 async fn serve_session(shared: &Shared, hello: &Hello, line: &str, r: BufReader<OwnedReadHalf>, mut w: OwnedWriteHalf) {
     let opened = async {
         let body: SessionBody = serde_json::from_str(line).map_err(|e| Reply::refused(400, format!("session: {e}")))?;
         admit(shared, hello, line, Asked::Session(&body.kind))?;
         let handler = shared.sessions.get(&body.kind).cloned().ok_or_else(|| Reply::refused(404, format!("no session handler for kind {:?}", body.kind)))?;
         shared.await_init(&format!("session {:?}", body.kind)).await.map_err(|e| Reply { ok: false, error: Some(e.message), ..Reply::default() })?;
+        if from_edge(shared, hello) && shared.marks.refuses(&body.init) {
+            return Err(Reply::refused(404, format!("{} not installed", shared.ctx.env().service)));
+        }
         let identity = identity(shared, hello, body.token.as_deref(), &body.chain).await?;
         Ok::<_, Reply>((body, handler, identity))
     };

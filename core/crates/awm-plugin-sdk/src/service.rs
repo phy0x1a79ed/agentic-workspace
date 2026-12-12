@@ -380,6 +380,8 @@ pub(crate) struct Shared {
     pub nonces: awm_trust::mesh::Nonces,
     /// Each resolved token's identity, until it expires.
     pub tokens: Mutex<HashMap<String, Identity>>,
+    /// The private marks, which keep a marked project from every other node.
+    pub marks: awm_trust::privacy::Marks,
 }
 
 impl Shared {
@@ -394,6 +396,7 @@ impl Shared {
             }
         };
         let paths = Paths::new(&env.awm_dir);
+        let marks = awm_trust::privacy::Marks::new(&env.awm_dir, &crate::config::workspace_root());
         Ok(Self {
             callers: Watched::new(paths.callers(&env.service)),
             nodes: Watched::new(paths.nodes()),
@@ -405,6 +408,7 @@ impl Shared {
             manifest,
             nonces: Default::default(),
             tokens: Mutex::default(),
+            marks,
         })
     }
 
