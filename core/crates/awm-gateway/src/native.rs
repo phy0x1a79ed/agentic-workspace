@@ -69,6 +69,11 @@ pub fn is_native(tool: &str) -> bool {
     tool == native::GATEWAY || tool == native::TOOLS
 }
 
+/// Whether the native `tool` answers `verb`.
+pub fn serves(tool: &str, verb: &str) -> bool {
+    is_native(tool) && table(tool).iter().any(|v| v.0 == verb)
+}
+
 fn table(tool: &str) -> &'static [NativeVerb] {
     if tool == native::TOOLS { &TOOLS_VERBS } else { &GATEWAY_VERBS }
 }

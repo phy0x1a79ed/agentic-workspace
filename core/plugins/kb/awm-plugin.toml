@@ -67,3 +67,9 @@ soft = true
 tool = "search"
 verbs = ["get", "query", "sources"]
 soft = true
+
+# The guide's plugin list.
+[[calls]]
+tool = "gateway"
+verbs = ["plugins"]
+soft = true

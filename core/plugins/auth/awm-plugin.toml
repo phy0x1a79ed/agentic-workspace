@@ -37,3 +37,9 @@ soft = true
 tool = "browser"
 verbs = ["viewer"]
 soft = true
+
+# The fronts each service declares.
+[[calls]]
+tool = "gateway"
+verbs = ["services"]
+soft = true

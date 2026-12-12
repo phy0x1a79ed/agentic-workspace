@@ -36,7 +36,7 @@ fn acked(reply: Result<Value, HubError>) -> Result<Value, String> {
 }
 
 /// The tools a seat's agent answers with, which its MCP list carries whatever the node's pick.
-const SEAT_TOOLS: [&str; 4] = ["seats", "social", "reflection", "journal"];
+const SEAT_TOOLS: [&str; 5] = ["seats", "social", "reflection", "journal", "channel"];
 
 /// The session a start or resume answered, by its canonical id.
 fn started(reply: &Result<Value, String>) -> Started {
@@ -46,18 +46,6 @@ fn started(reply: &Result<Value, String>) -> Started {
             None => Started::Refused(reason(v)),
         },
         Err(why) => Started::Refused(why.clone()),
-    }
-}
-
-impl Live {
-    /// Put the seat's tools on its session's MCP list. A tool this node lacks is skipped.
-    async fn load_seat_tools(&self, started: &Started) {
-        let Started::Session(session) = started else { return };
-        for tool in SEAT_TOOLS {
-            if let Err(e) = self.hub.call_with("tools", "load", json!({"name": tool, "session": session}), &opts(10)).await {
-                tracing::info!("seats: {tool} not loaded for {session}: {e}");
-            }
-        }
     }
 }
 
@@ -72,16 +60,13 @@ impl World for Live {
     }
 
     async fn start(&self, spec: Value) -> Started {
-        let out = started(&acked(self.hub.call_with("reflection", "start_other", spec, &opts(240)).await));
-        self.load_seat_tools(&out).await;
-        out
+        started(&acked(self.hub.call_with("reflection", "start_other", spec, &opts(240)).await))
     }
 
     async fn resume(&self, session: &str, model: &str, effort: &str, prompt: &str, remote_control: bool, name: &str) -> Started {
         let args = json!({"to": {"id": session}, "model": model, "effort": effort, "prompt": prompt});
         let reply = acked(self.hub.call_with("reflection", "resume_other", args, &opts(240)).await);
         let out = started(&reply);
-        self.load_seat_tools(&out).await;
         let linked = reply.ok().and_then(|v| v.get("link").and_then(Value::as_str).map(|l| !l.is_empty())).unwrap_or(false);
         if let Started::Session(new) = &out {
             if linked != remote_control {
@@ -126,6 +111,14 @@ impl World for Live {
 
     async fn rename(&self, session: &str, name: &str) -> Result<(), String> {
         acked(self.hub.call_with("reflection", "rename", json!({"to": {"id": session}, "name": name}), &opts(60)).await).map(drop)
+    }
+
+    async fn load_tools(&self, session: &str) {
+        for tool in SEAT_TOOLS {
+            if let Err(e) = self.hub.call_with("tools", "load", json!({"name": tool, "session": session}), &opts(10)).await {
+                tracing::info!("seats: {tool} not loaded for {session}: {e}");
+            }
+        }
     }
 
     fn hand(&self, session: &str, line: &str) {

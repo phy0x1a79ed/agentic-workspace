@@ -831,6 +831,14 @@ mod tests {
             }
             for c in &m.calls {
                 let callee = c.callee().unwrap_or_else(|e| panic!("{name}: {e}"));
+                if let Callee::Tool { name: tool, .. } = &callee {
+                    if crate::native::is_native(tool) {
+                        for v in &c.verbs {
+                            assert!(crate::native::serves(tool, v), "{name}: calls {tool} verb {v:?}, which the gateway does not serve");
+                        }
+                        continue;
+                    }
+                }
                 let served: Vec<_> = match &callee {
                     Callee::Tool { name: tool, .. } => tools.get(tool.as_str()).into_iter().copied().collect(),
                     Callee::Contract { name: contract, major } => {

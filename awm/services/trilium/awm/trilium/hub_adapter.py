@@ -2,7 +2,7 @@
 
 Registers with the gateway on the shared `ServiceAdapter` loop (register →
 ready → serve → reconnect), so the vault is a service like any other: visible
-in `awm services list`, health as a verb, and reachable from any node rather
+in `awm gateway services`, health as a verb, and reachable from any node rather
 than a node process somebody started by hand.
 
 Three things live under this one supervised process: the Trilium server on

@@ -167,7 +167,7 @@ done
 if [ "$seen" = 1 ]; then
     ok "service discovered"
 else
-    bad "service not ready in awm services; service log:"; tail -40 "$SVC_LOG" 2>/dev/null
+    bad "service not ready in awm gateway services; service log:"; tail -40 "$SVC_LOG" 2>/dev/null
     bad "gateway log:"; tail -20 "$GW_LOG"; exit 1
 fi
 wait_routable && ok "control channel routable" \

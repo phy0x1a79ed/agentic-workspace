@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use awm_proto::{native, Surface, UsageEvent};
-use chrono::NaiveDate;
+use chrono::{DateTime, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 
 pub const SIZE: usize = 10;
@@ -19,11 +19,13 @@ const HALF_LIFE_DAYS: f64 = 7.0;
 /// The native tool's name before the split. Its log lines are node jobs, never a pick.
 const OLD_NATIVE: &str = "awm";
 pub const FILE: &str = "pick.json";
+/// The local hour the pick turns over at, while the node's agents are least likely to be at work.
+const TURNOVER_HOUR: u32 = 3;
 
 /// The stored pick, which survives a gateway restart.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Pick {
-    /// The UTC day the pick was made.
+    /// The pick day it was made for: see [`pick_day`].
     pub day: String,
     pub tools: Vec<String>,
     /// The first day the log marks each session's call. A day before it has no marks, so its
@@ -48,6 +50,16 @@ impl Pick {
     }
 }
 
+/// The pick day `now` falls in. A pick day runs from one local 03:00 to the next.
+pub fn pick_day(now: DateTime<Local>) -> NaiveDate {
+    (now - chrono::Duration::hours(TURNOVER_HOUR.into())).date_naive()
+}
+
+/// When the pick day after `now`'s starts.
+pub fn next_turnover(now: DateTime<Local>) -> Option<DateTime<Local>> {
+    pick_day(now).succ_opt()?.and_hms_opt(TURNOVER_HOUR, 0, 5)?.and_local_timezone(Local).earliest()
+}
+
 /// Today's ranking and pick from the usage log, the stored pick and the tools this node has. It
 /// stores nothing: the gateway saves the pick, and `awm pick` only prints it.
 pub fn today(state: &Path, candidates: &BTreeSet<String>) -> (Vec<(String, f64)>, Pick) {
@@ -58,7 +70,7 @@ pub fn today(state: &Path, candidates: &BTreeSet<String>) -> (Vec<(String, f64)>
     let events = crate::usage::UsageStore::new(state.join("usage")).events(LOG_DAYS);
     let ranked = rank(&scores(&events, today, marked_since), candidates);
     let tools = choose(&ranked, &stored.map(|p| p.tools).unwrap_or_default());
-    (ranked, Pick { day: today.to_string(), tools, marked_since })
+    (ranked, Pick { day: pick_day(Local::now()).to_string(), tools, marked_since })
 }
 
 pub fn day_score(calls: u64) -> f64 {
@@ -138,6 +150,16 @@ mod tests {
             session: session.then(|| "cc1".into()),
             ..UsageEvent::new(tool, surface)
         }
+    }
+
+    #[test]
+    fn the_pick_turns_over_at_local_three() {
+        use chrono::TimeZone;
+        let at = |h| Local.with_ymd_and_hms(2026, 12, 12, h, 0, 0).unwrap();
+        assert_eq!(pick_day(at(2)), day("2026-12-11"), "before 03:00 is still the night before");
+        assert_eq!(pick_day(at(4)), day("2026-12-12"));
+        assert_eq!(next_turnover(at(2)), Some(Local.with_ymd_and_hms(2026, 12, 12, 3, 0, 5).unwrap()));
+        assert_eq!(next_turnover(at(4)), Some(Local.with_ymd_and_hms(2026, 12, 13, 3, 0, 5).unwrap()));
     }
 
     #[test]

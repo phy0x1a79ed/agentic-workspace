@@ -47,3 +47,9 @@ soft = true
 tool = "scope"
 verbs = ["resolve"]
 soft = true
+
+# Each seat session's tools, on its MCP list whatever the node's pick.
+[[calls]]
+tool = "tools"
+verbs = ["load"]
+soft = true

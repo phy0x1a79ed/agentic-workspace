@@ -316,6 +316,10 @@ fn gateway_end_to_end() {
     let (text, err) = mcp.call("tools", json!({"verb": "unload", "args": {"name": "caller"}}));
     assert!(!err && mcp.notes.len() == 1, "{text}");
     assert_eq!(names(&listed(&mut mcp)), ["fake", "gateway", "tools"]);
+    // While reflection cannot answer, the session keeps its loads: the pid lists as its last session.
+    write(&node.state.join("sessions.json"), &json!({std::process::id().to_string(): "restarting"}).to_string());
+    assert_eq!(names(&listed(&mut mcp)), ["fake", "gateway", "tools"], "{}", fail("a list with reflection unanswering"));
+    write(&node.state.join("sessions.json"), &mcp_session.to_string());
     let (text, err) = mcp.call("tools", json!({"verb": "describe", "args": {"name": "caller"}}));
     assert!(!err && text.contains("\"tool\": \"caller\"") && text.contains("echo"), "an unloaded tool's describe: {text}");
     let (text, err) = mcp.call("tools", json!({"verb": "describe"}));

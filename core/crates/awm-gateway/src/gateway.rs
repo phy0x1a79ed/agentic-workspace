@@ -35,6 +35,8 @@ const SESSION_BOUND: [(&str, &[&str]); 2] =
     [("reflection", &["message_self", "compact", "mode", "whoami"]), (native::TOOLS, &[native::LOAD, native::UNLOAD])];
 /// How long a singleton's verb list, read through its host's door, stands before it is read
 /// again, and how soon a failed read is tried again.
+/// How long a session's list waits on reflection before it falls back to the session's last answer.
+const LIST_LOOKUP_WAIT: Duration = Duration::from_secs(2);
 const DOOR_VERBS_TTL: Duration = Duration::from_secs(600);
 const DOOR_VERBS_RETRY: Duration = Duration::from_secs(60);
 
@@ -67,6 +69,8 @@ pub struct Gateway {
     reloading: tokio::sync::Mutex<()>,
     /// reflection's `session_of` answers by pid, with when they were fetched.
     sessions: std::sync::Mutex<HashMap<u32, (Instant, Value)>>,
+    /// The session each listing pid last resolved to, with the pid's start time.
+    listed: std::sync::Mutex<HashMap<u32, (u64, String)>>,
     /// The verbs of each singleton another host serves, for the MCP list.
     door_verbs: std::sync::Mutex<HashMap<String, DoorVerbs>>,
     installing: tokio::sync::Mutex<()>,
@@ -223,6 +227,7 @@ impl Gateway {
             peer_tools: RwLock::new(peer_tools),
             reloading: tokio::sync::Mutex::new(()),
             sessions: std::sync::Mutex::new(HashMap::new()),
+            listed: std::sync::Mutex::new(HashMap::new()),
             door_verbs: std::sync::Mutex::new(HashMap::new()),
             installing: tokio::sync::Mutex::new(()),
             hooks: Default::default(),
@@ -415,7 +420,7 @@ impl Gateway {
         owners
     }
 
-    /// The live table as `awm table` shows it to `caller`.
+    /// The live table as `awm gateway table` shows it to `caller`.
     pub fn table_view(&self, caller: &Caller) -> Value {
         let mut index = self.name_table();
         index.retain(|p| !self.singleton_refuses(&p.owner.name, caller));
@@ -923,6 +928,33 @@ impl Gateway {
         out
     }
 
+    /// The session a `view=session` list comes from. While reflection restarts or is slow, the
+    /// pid keeps the session it last listed as, so long as the same process holds it: a list that
+    /// fell back to the pick alone would drop every load in the session.
+    pub async fn list_session(&self, pid: u32) -> Option<String> {
+        use crate::caller::Lookup;
+        let lookup = tokio::time::timeout(LIST_LOOKUP_WAIT, self.resolve_caller(pid)).await;
+        let start = crate::survival::start_time(pid as i32);
+        let mut listed = self.listed.lock().unwrap_or_else(|p| p.into_inner());
+        match lookup {
+            Ok(Lookup::Session(a)) => {
+                let session = a.get("session_id").and_then(Value::as_str)?.to_string();
+                if !listed.contains_key(&pid) {
+                    listed.retain(|p, (s, _)| crate::survival::alive_as(*p as i32, *s));
+                }
+                if let Some(start) = start {
+                    listed.insert(pid, (start, session.clone()));
+                }
+                Some(session)
+            }
+            Ok(Lookup::NoOwner { .. }) => {
+                listed.remove(&pid);
+                None
+            }
+            _ => listed.get(&pid).filter(|(s, _)| Some(*s) == start).map(|(_, session)| session.clone()),
+        }
+    }
+
     /// A session's MCP list: `gateway`, `tools` and the node's pick, less the picked tools the
     /// session unloaded, plus the tools it loaded. With no session, the pick alone.
     pub fn session_list(&self, session: Option<&str>) -> Vec<Value> {
@@ -1250,17 +1282,16 @@ impl Gateway {
         awm_trust::call_refusal(level, &awm_trust::Call { tool, verb, harness, names_other })
     }
 
-    /// Make today's pick now unless the stored one is today's, then again after each UTC
-    /// midnight. Each MCP proxy sees the change on its next poll and tells its client.
+    /// Make today's pick now unless the stored one is today's, then again at each local 03:00.
+    /// Each MCP proxy sees the change on its next poll and tells its client.
     fn repick_daily(self: &Arc<Self>) {
         self.repick();
         let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
         let gw = Arc::downgrade(self);
         rt.spawn(async move {
             loop {
-                let now = chrono::Utc::now();
-                let next = (now.date_naive() + chrono::Duration::days(1)).and_hms_opt(0, 0, 5).map(|t| t.and_utc());
-                let wait = next.and_then(|t| (t - now).to_std().ok()).unwrap_or(Duration::from_secs(3600));
+                let now = chrono::Local::now();
+                let wait = crate::pick::next_turnover(now).and_then(|t| (t - now).to_std().ok()).unwrap_or(Duration::from_secs(3600));
                 tokio::time::sleep(wait).await;
                 let Some(g) = gw.upgrade() else { return };
                 g.repick();
@@ -1269,7 +1300,7 @@ impl Gateway {
     }
 
     fn repick(&self) {
-        let today = chrono::Utc::now().date_naive().to_string();
+        let today = crate::pick::pick_day(chrono::Local::now()).to_string();
         let pick = match Pick::load(&self.state).filter(|p| p.day == today) {
             Some(p) => p,
             None => {

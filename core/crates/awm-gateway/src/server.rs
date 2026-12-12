@@ -21,7 +21,6 @@ use crate::loopback::Peer;
 use crate::supervisor;
 
 const SERVICE_TOKEN_HEADER: &str = "x-awm-service-token";
-const LIST_LOOKUP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 type Gw = State<Arc<Gateway>>;
 
@@ -285,22 +284,16 @@ async fn tools(State(gw): Gw, h: HeaderMap, Query(q): Query<ToolsQuery>) -> Json
     let tools = match q.view.as_deref() {
         Some("session") => {
             let pid = header(&h, awm_proto::native::SESSION_PID_HEADER).and_then(|p| p.parse::<u32>().ok());
-            gw.session_list(list_session(&gw, pid).await.as_deref())
+            let session = match pid {
+                Some(pid) => gw.list_session(pid).await,
+                None => None,
+            };
+            gw.session_list(session.as_deref())
         }
         Some("domains") => gw.domain_tools(),
         _ => gw.flat_tools(),
     };
     Json(json!({"tools": tools}))
-}
-
-/// The session a list request comes from. A lookup that does not answer soon lists the pick
-/// alone: the proxy asks again on its next poll.
-async fn list_session(gw: &Gateway, pid: Option<u32>) -> Option<String> {
-    let lookup = tokio::time::timeout(LIST_LOOKUP_WAIT, gw.resolve_caller(pid?)).await.ok()?;
-    match lookup {
-        crate::caller::Lookup::Session(a) => a.get("session_id").and_then(Value::as_str).map(str::to_string),
-        _ => None,
-    }
 }
 
 /// A caller token belongs on `/mcp`. Anywhere else it would pass as a trusted local caller.

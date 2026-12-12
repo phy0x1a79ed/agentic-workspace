@@ -11,8 +11,9 @@ pub const DEFAULT_LISTEN: &str = "127.0.0.1:7819";
 /// The awm tree's plugin roots, below the workspace, in order. `core/plugins` holds the Rust
 /// core plugins (install.md R115 item 3). Every in-tree plugin is in one of them.
 pub const TREE_ROOTS: [&str; 3] = ["core/plugins", "awm/services", "awm/plugins"];
-/// The tools that gate trust. Only a core plugin may serve one (install.md R116 item 5).
-pub const DEFAULT_RESERVED: [&str; 5] = [awm_proto::native::GATEWAY, awm_proto::native::TOOLS, "auth", "operations", "journal"];
+/// The tools that gate trust, and `awm`, the old name of the gateway's own tool. Only a core plugin may
+/// serve one (install.md R116 item 5).
+pub const DEFAULT_RESERVED: [&str; 6] = [awm_proto::native::GATEWAY, awm_proto::native::TOOLS, "awm", "auth", "operations", "journal"];
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
