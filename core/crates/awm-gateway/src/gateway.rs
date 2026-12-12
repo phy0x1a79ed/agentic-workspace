@@ -1305,12 +1305,13 @@ impl Gateway {
 
     /// Run a user verb of `tool` on `node`, which serves it: the gateway dials the host's socket
     /// through the edge, as plugin `gateway` (mesh-wire § Faces).
-    pub async fn remote_call(&self, node: &str, tool: &str, verb: &str, args: Value, ctx: &CallContext) -> Result<String, ApiError> {
+    pub async fn remote_call(&self, node: &str, tool: &str, verb: &str, mut args: Value, ctx: &CallContext) -> Result<String, ApiError> {
         let peers = self.catalogue.peers();
         let entry = peers.get(node).and_then(|c| c.entry(tool)).ok_or_else(|| ApiError::not_installed(tool))?;
-        if entry.verb(verb).is_none_or(|v| !v.user) {
+        let Some(found) = entry.verb(verb).filter(|v| v.user) else {
             return Err(ApiError::new(404, format!("Unknown verb {verb:?} for domain {tool:?}")));
-        }
+        };
+        crate::files::upload(&mut args, &found.files).map_err(|e| ApiError::new(400, e))?;
         let build = entry.dial_build(ctx.stable).or_else(|| entry.builds.first()).map(|b| b.build).unwrap_or_default();
         let edge = self.catalogue.paths.edge(node);
         let wake = matches!(ctx.surface, Surface::Mcp | Surface::Cli);
