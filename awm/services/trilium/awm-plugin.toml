@@ -18,6 +18,46 @@ verbs = [
     "slice_resolve", "slice_revoke", "snapshot", "snapshots", "start", "status", "stop", "url",
 ]
 
+# A session on another node reaches these only with its token, which `_agent_gate` needs.
+[tool.verb.attachment_put]
+identity = true
+
+[tool.verb.attr_delete]
+identity = true
+
+[tool.verb.attr_set]
+identity = true
+
+[tool.verb.note_clone]
+identity = true
+
+[tool.verb.note_create]
+identity = true
+
+[tool.verb.note_delete]
+identity = true
+
+[tool.verb.note_move]
+identity = true
+
+[tool.verb.note_place]
+identity = true
+
+[tool.verb.note_update]
+identity = true
+
+[tool.verb.note_upsert]
+identity = true
+
+[tool.verb.slice_expose]
+identity = true
+
+[tool.verb.slice_list]
+identity = true
+
+[tool.verb.slice_revoke]
+identity = true
+
 [[page]]
 name = "trilium"
 dir = "pages/trilium/dist"

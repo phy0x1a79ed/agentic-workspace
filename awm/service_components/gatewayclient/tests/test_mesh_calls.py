@@ -115,7 +115,8 @@ callers = ["trusted", "cooperative"]
     body = {"tool": "journal", "verb": "write", "face": "user", "args": {"text": "hi", "_caller_trust": "cooperative"},
             "caller": {"node": NODE, "lane": "local", "session": SID, "trust": "cooperative"}}
     assert (await raw("journal", body))["result"] == {"text": "hi", "quiet": True, "who": SID,
-                                                      "level": "cooperative", "_caller_trust": "cooperative"}
+                                                      "level": "cooperative", "_caller_trust": "cooperative",
+                                                      "_caller_plugin": "gateway"}
     body["caller"]["trust"] = "untrusted"
     refused = await raw("journal", body)
     assert refused["status"] == 403 and "untrusted" in refused["error"]
@@ -326,12 +327,17 @@ async def test_a_token_resolves_by_its_chain_or_at_the_gateway_and_is_handed_on(
 async def test_a_file_argument_travels_as_bytes_to_a_temporary_file(net, tmp_path):
     src = tmp_path / "report.txt"
     src.write_bytes(b"hello \x00 bytes")
-    net.entry("journal", [{"name": "put", "level": "local", "files": ["path"]}])
-    await serve(net, "journal", {"put": lambda args: {"path": args["path"], "data": Path(args["path"]).read_text()}})
-    net.allow("journal", verbs=["put"])
+    net.entry("journal", [{"name": "put", "level": "local", "files": ["path"]},
+                          {"name": "put_all", "level": "local", "files": ["paths"]}])
+    await serve(net, "journal", {"put": lambda args: {"path": args["path"], "data": Path(args["path"]).read_text()},
+                                 "put_all": lambda args: [Path(p).read_text() if isinstance(p, str) else p
+                                                          for p in args["paths"]]})
+    net.allow("journal", verbs=["put", "put_all"])
     got = await gc.call("journal", "put", {"path": str(src)})
     assert got["data"] == "hello \x00 bytes" and got["path"] != str(src)
     assert Path(got["path"]).name == "report.txt" and not Path(got["path"]).exists()
+    inline = {"filename": "note.md", "text": "kept"}
+    assert await gc.call("journal", "put_all", {"paths": [str(src), inline]}) == ["hello \x00 bytes", inline]
     with pytest.raises(gc.GatewayCallError) as e:
         await gc.call("journal", "put", {"path": str(tmp_path / "missing")})
     assert e.value.status == 400

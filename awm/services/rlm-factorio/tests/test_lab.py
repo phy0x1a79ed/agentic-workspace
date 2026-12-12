@@ -662,8 +662,8 @@ def test_a_built_cache_mounts_read_only(monkeypatch):
 
 def test_seatless_calls_key_by_world_and_caller(LAB, engine):
     b = engine()
-    ha.HANDLERS["exec_lua"]({"session_id": LAB, "code": "rcon.print(1)"}, "agent-1")
-    ha.HANDLERS["exec_lua"]({"session_id": LAB, "code": "rcon.print(1)"}, "agent-2")
+    ha.HANDLERS["exec_lua"]({"session_id": LAB, "code": "rcon.print(1)"}, {"node": "mizar", "lane": "local", "session": "agent-1"})
+    ha.HANDLERS["exec_lua"]({"session_id": LAB, "code": "rcon.print(1)"}, {"node": "mizar", "lane": "local", "session": "agent-2"})
     call("sbx", session_id=LAB, verb="sandbox_list")
     container = "rlm-factorio-lab-t-appliance"
     assert b.conns == [f"{container}/agent-1", f"{container}/agent-2", f"{container}/anon"]

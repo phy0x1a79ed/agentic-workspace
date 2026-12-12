@@ -21,6 +21,10 @@ verbs = [
     "world_save",
 ]
 
+# The seat's owner is the calling session, which a call from another node names only with its token.
+[tool.verb.join]
+identity = true
+
 [needs]
 secrets = ["RLM_FACTORIO_ADMIN_TOKEN_FILE"]
 network = []

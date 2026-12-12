@@ -19,3 +19,8 @@ platform = ["linux"]
 [[calls]]
 tool = "2fa"
 verbs = ["burst", "status"]
+
+# The fleet-wide connection slot, held as an open session (ssh-arbiter).
+[[calls]]
+tool = "ssh-arbiter"
+sessions = ["lease"]

@@ -45,7 +45,7 @@ def vault(monkeypatch):
 
 
 def call(verb: str, **args):
-    """A verb as the console reaches it: `as_` is None, so the gate admits."""
+    """A verb as the host reaches it: no caller from another node, so the gate admits."""
     return asyncio.run(hub_adapter.HANDLERS[verb](args, None))
 
 
