@@ -6,8 +6,9 @@ build-backend = "setuptools.build_meta"
 name = "awm-gatewayclient"
 version = "0.1.0"
 requires-python = ">=3.11"
-description = "AWM gateway client: how a service process ORIGINATES a call to another service via the gateway (POST /invoke), with identity (X-Awm-As) threaded through. Plus a short-TTL positive-only RefCache for validate-by-calling reference checks. Pure imported source; no console scripts, no install.sh."
+description = "AWM plugin SDK for Python: the mesh socket a service serves on, and its calls, streams and sessions to other plugins over the mesh."
 dependencies = [
+    "cryptography>=42",
     "httpx",
     "websockets",
 ]

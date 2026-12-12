@@ -54,6 +54,5 @@ async def test_a_session_still_writing_its_record_is_retried_not_released(monkey
     async def refuse(*a, **kw):
         return {"ok": False, "error": "no Claude Code session record for pid 6595"}
 
-    monkeypatch.setattr(push.config, "node_name", lambda: "deneb")
     monkeypatch.setattr(push, "call", refuse)
     assert await push.reflect("deneb", "f97d97d7", "hello") == "retry"
