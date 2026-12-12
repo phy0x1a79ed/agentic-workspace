@@ -55,6 +55,14 @@ pub struct Transform {
     #[serde(default)]
     pub resources: Option<Resources>,
     #[serde(default)]
+    pub clearance: u32,
+    #[serde(default)]
+    pub internet: bool,
+    #[serde(default)]
+    pub place: Option<PropSet>,
+    #[serde(default)]
+    pub omit: Vec<PropSet>,
+    #[serde(default)]
     pub dest: Option<String>,
 }
 
@@ -63,6 +71,8 @@ pub struct Transform {
 pub struct Prep {
     pub requires: Vec<Req>,
     pub to: String,
+    #[serde(default)]
+    pub clearance: u32,
 }
 
 /// Where the caller stands: its node's provider id (the `origin` of every material) and the
@@ -223,6 +233,7 @@ pub async fn compile(args: Value, site: &Site) -> Result<OfferSet, String> {
     let mut set = new_set(steps, &mats, site, t.to);
     set.axes = axes.into_iter().map(|name| Axis { name, weight: 1.0, higher_better: false }).collect();
     set.resources = t.resources.unwrap_or_default();
+    (set.clearance, set.internet, set.place, set.omit) = (t.clearance, t.internet, t.place, t.omit);
     Ok(set)
 }
 
@@ -242,7 +253,9 @@ pub async fn compile_prep(args: Value, site: &Site) -> Result<OfferSet, String> 
         spec,
         to: None,
     };
-    Ok(new_set(vec![step], &mats, site, Some(p.to)))
+    let mut set = new_set(vec![step], &mats, site, Some(p.to));
+    set.clearance = p.clearance;
+    Ok(set)
 }
 
 async fn container_of(env: &Path, site: &Site) -> Result<String, String> {
@@ -317,6 +330,17 @@ mod tests {
 
     fn stage_id(c: &OfferSet, name: &str) -> String {
         c.steps[0].spec["stage"][name]["id"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn eligibility_fields_reach_the_set() {
+        let d = tempfile::tempdir().unwrap();
+        let args = json!({"requires": [], "produces": [], "protocol": "true", "resources": {"gpu": 1}, "clearance": 1, "internet": true,
+            "place": {"arch": "x86_64"}, "omit": [{"name": "fir"}, {"name": "nibi"}]});
+        let c = compile(args, &site(d.path())).await.unwrap();
+        assert_eq!((c.clearance, c.internet, c.resources.cpus(), c.resources.get("gpu")), (1, true, 1, 1));
+        assert_eq!(c.place, Some(props([("arch", "x86_64")])));
+        assert_eq!(c.omit, [props([("name", "fir")]), props([("name", "nibi")])]);
     }
 
     #[tokio::test]

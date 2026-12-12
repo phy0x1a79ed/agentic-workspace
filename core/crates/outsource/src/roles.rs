@@ -4,6 +4,7 @@ use crate::client::Client;
 use outsource_carrier::{dial, unix_connect, unix_listen, Link};
 use outsource_market::Market;
 use outsource_proto::vocab::Vocab;
+use outsource_proto::Ingress;
 use outsource_provider::{Hosted, Provider, ProviderConfig};
 use outsource_slurm::{SlurmBackend, SlurmConfig};
 use serde::Deserialize;
@@ -129,8 +130,11 @@ pub async fn providers() -> anyhow::Result<Hosted> {
     if cfg.id.is_empty() {
         cfg.id = hostname();
     }
+    let node = cfg.id.clone();
     let mut providers = vec![(Provider::local(cfg), file.imports)];
-    for c in file.cluster {
+    for mut c in file.cluster {
+        // A holder that reaches this node reaches the cluster through it.
+        c.provider.ingress = c.provider.ssh.clone().map(|ssh| Ingress { node: node.clone(), ssh });
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let saved = c.provider.resolved_state_dir().join("jobs.json");
         let backend = SlurmBackend::new(c.slurm, c.provider.host(), saved, tx);
@@ -287,7 +291,7 @@ mod tests {
         let shared = host(d.path(), &[("shared", &[])]);
         let (a, b) = (entry("a", &[&shared]), entry("b", &[&shared]));
         let (ca, cb) = (local_client(&a, "caller"), local_client(&b, "caller"));
-        let add = PropertyAddArgs { name: "organism".into(), description: "source organism".into(), values: Some(vec!["Human".into()]) };
+        let add = PropertyAddArgs { name: "organism".into(), description: "source organism".into(), values: Some(vec!["Human".into()]), consumable: false };
         // `a` shares only with providers that have registered there.
         loop {
             ca.ask(Msg::PropertyAdd(add.clone())).await.unwrap();

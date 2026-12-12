@@ -1,25 +1,16 @@
 # outsource: Discussion stack
 
-**Goal.** Tune the outsource compute market (formerly baitan) so agents doing compute-heavy work (metasmith sessions on altair) actually use it, and rename it.
+**Goal.** Tune the outsource compute market so agents doing heavy compute use it. Widened 2026-12-10 to general tuning (Tony: "can this session go to general tuning for outsourcing?"), starting from direct sockeye access for home nodes with a gate on which jobs may go there.
 
 **Decisions.** `docs/outsource/DECISIONS.md`. **Prior design.** awm `feat/dex-poc`, `docs/dex-poc/DECISIONS.md`.
 
 ## Current
 
-Executing plan /home/tony/.claude/plans/abstract-munching-magpie-of-b55cc06f-c89c-4147-bf15-d0c8c81ebce5.md (T1–T17; the todo list tracks progress). T1–T14 done. Next: T15 Simplify (outsource-slurm, proto, CLI, provider and market changes; nf-outsource), T16 docs, T17 debrief.
-
-Releases: 5.1 98c26809, 5.2 7d4ed8ad, 5.3 8fa50dde, 5.4 64f6f4ec (feat/outsource 1fa95564). Live on mizar, alcor, altair, shogun; capella and lyra asleep, take it at next refresh.
-
-T14 (2026-11-23) fixed: folder identity hashes the tree listing, a dirty repo's id includes its dirt (warnings field gone); `resources` fields default; one apptainer pull per image under flock, on the provider host (cluster login node) before the job, with APPTAINER_TMPDIR/CACHEDIR under the provider root; one stage per material (flock + rename); Slurm tasks write `<workdir>/log`, so breaks carry a tail; instance size counts produces only; a directed round waits up to 300 s for its provider, late bids log as late; the attach/connect bridge exits when either side closes (the "first big offer drops every link" bug: a remote plugin restart left a bridge on a dead socket until the next write).
-
-Reruns on 5.4: T11 12 shards from altair, no `to`, all 5 providers bid on time (trillium waste 0.99), altair won all on time (42 s vs ~1050 s HPC), junit for every shard, same 9 environmental failures, wall 7 min 18 s. T12 unhinted spread by itself: altair 14, nibi 3, fir 3, 1 min 2 s. T12 hinted over five providers: 4 each on altair, fir, nibi, sockeye, trillium, ~1 min. Kits: altair ~/.cache/outsource-t11 (round4.sh), ~/.cache/outsource-t12 (run.sh, spread5.config).
-
-Still open from the tests (stacked below as `t14-left`): picker vs waste (Tony); offers from mizar never reach an HPC (no relay through altair); nibi settles with no run stats; nf-outsource duplicates the client compile and has no time field; the ship trailer must sit in the last paragraph; a slot that dies after `sbatch` can double-submit (accepted).
+Handoff of every decided topic to awm/mcp-tool-curation: `docs/outsource/curation-handoff.md`.
 
 ## Waiting on the user
 
-- `picker-waste` (paged 2026-11-23): robust-z lets trillium's small time lead beat its waste penalty. (a) ratio/log time scoring, recommended; (b) waste weight ~2; (c) decline waste > 0.9 unless directed.
-- `deneb-entry` (paged 2026-11-23): deneb carries board/relay/genai drift from other scopes, and a provider there breaks fleet R79 (public box calls out to nothing; tree test pins its plugin set). Options: drop, do anyway (amend R79 + test), defer. Recommended drop or defer.
+- `deneb-entry` (paged 2026-11-23): deneb carries other scopes' drift, and a provider there breaks fleet R79. Drop, do anyway, or defer; recommended drop or defer. Note: `gate` lists deneb at clearance 0.
 
 ## Preferences
 
@@ -29,10 +20,11 @@ Still open from the tests (stacked below as `t14-left`): picker vs waste (Tony);
 - 2026-11-22: Offer = materials (paths, some folders) + method (a bash command) + metrics to bid against.
 - dex-poc, carried: no persistent outsource process on HPC; fix broken ssh rather than work around it.
 - 2026-11-22: Keep `prep` and `import`: "they cover real steps in the user story". After the solver build and the v26 test-trim run, debrief; Tony reviews the lift in the next session.
+- 2026-12-10: Walk designs as a dfs interview before building; one topic at a time, review every finding.
 
 ## Stack
 
-- `t14-left`: mizar→HPC relay (altair does not pass mizar's pushes on to its clusters); nibi run stats; nf-outsource shared compile (entry accepts the transform shape, or a shared crate) and a time field.
+- `t14-left`: nibi run stats; nf-outsource shared compile (entry accepts the transform shape, or a shared crate) and a time field.
 - `deploy`: "I just meant to now apply these changes and try it for real". Shipped release dbec46b1 (2026-11-22); nodes migrated to ~/.outsource; capella refreshed by the rollout but not migrated (still ~/.baitan); lyra asleep. Live check passed. First real job (solver build, rust-musl .env, no `to`) got NoBids: only altair has apptainer and it declines "no source for input": providers pull, and no node can reach mizar. Tony chose push-along-edges (b) over authorizing keys. Release 2 = dex-poc merge + push + provider-fit, then rerun the solver build. Leftover: refresh-pins.sh exited 0 on a cargo --locked failure; market gives up redialing a link whose binary is missing during rollout; e2e `far` needs ssh in the build container.
   Release 2 d45d926d (dex-poc merge e2aba1b1, push 7c56bf47, fit 04445929). Real job 1 SETTLED 2026-11-22 20:59: altair won (49 s bid vs capella 169 s; 4 nodes declined on cpus), wall 60 s, cpu 81 s, rss 412 MB, binary back on mizar. First attempt broke: protocol built inside the staged repo (skill now says outputs go in the work dir, ee1c3d94). altair now hosts fir + sockeye ([[cluster]], routes); nibi/trillium need a Duo master. mizar has no cluster masters. Instance size reported 107 MB for one 1.3 MB file (whole target dir?).
   - `topology`: release 4 dfa5a2b9 live (DECISIONS `topology`). Verified 2026-11-23: mizar offer (cpus 8) → altair; altair-entry offer `to: fir` ran on fir node fc30554 and returned. Cloud: feat/outsource merged to cloud dev a8455a5, pushed github; NOT applied and cloud `release` not promoted. Check-mode showed mizar = reorder only; alcor would lose a hand-added `[telemetry] watch` line (not in inventory: fold it in before applying); deneb carries other scopes' unapplied board/relay drift and gets no outsource (station package). altair is outside site.yml (arbutus.yml `--tags altair` is guarded), hand-enabled stays. capella: entry on next awm_config apply when awake, never woken. lyra asleep. Log noise: entries redial capella/deneb/lyra every 60 s.
@@ -54,6 +46,19 @@ None.
 
 ## Closed
 
+- `omit`: property filter on the offer verb (DECISIONS).
+- `verify`: curation's all-plugin rebuild at clearance 1, plus three checks (DECISIONS).
+- `egress-proxy`: `network = ["*"]`, decided in mcp-tool-curation 87c9079b (DECISIONS).
+- `usage-review` — findings routed to topics; fix log spam; prune finished promises after 7 days.
+- `scu` — est = one mizar core's time (default 40m, duration strings); cpus range with a grant; provider speed benchmarked once at setup; callers never measure.
+- `caller` — promises record the awm caller (session, project, scope).
+- `legs-accuracy` — stage/exec/return legs, time = their sum; per-axis bias and spread against measurements, persisted; presets unchanged.
+- `fanout` — providers register fixed facts (clearance, caps, apptainer); the market filters before sending.
+- `scoring` (settles `picker-waste`) — log2 / log2-odds axes; offer weights or presets (balanced default, fast, safe, frugal); persisted reliability.
+- `retry-reliability` — any reported exit is the result; only a provider that goes down mid-job is re-posted; reliability = reported ÷ handed over.
+- `lyra-skew` — capella lacked scipy and the re-round excluded it; fixed by `retry-reliability`.
+- `gate` — integer offer `clearance`: 0 home, 1 altair and sockeye, 2 DRAC; shogun drops its provider.
+- `path` (replaces the `t14-left` relay item) — a cluster provider registers an ingress; holders push through its node's ssh master.
 - `slurm-vanilla` (from dex-poc `arrays`): 10 s gate, one call does all due, waste axis soft limit.
 
 - `capella-provider`: opportunistic provider when awake.

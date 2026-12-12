@@ -5,9 +5,9 @@ mod picker;
 mod tests;
 
 use outsource_proto::{
-    fold_type, raise, raise_msg, AwardArgs, BidArgs, DnuArgs, DisposeArgs, Envelope, Fact, Id, ImportArgs, Msg, OfferArgs, OfferSet, Outcome,
+    fold_type, raise, raise_msg, AwardArgs, BidArgs, DnuArgs, DisposeArgs, Envelope, Fact, Facts, Id, ImportArgs, Ingress, Msg, OfferArgs, OfferSet, Outcome,
     Phase, PromiseId, PromiseRef, PromiseStatus, PropSet, PropertyAddArgs, ProviderId, ReviewArgs, SettleArgs, StartedArgs,
-    Step, TransferArgs, VocabArgs, TIME_AXIS,
+    Step, TransferArgs, TIME_AXIS,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -55,6 +55,20 @@ struct Prov {
     versions: [u32; 2],
     props: PropSet,
     routes: Vec<ProviderId>,
+    facts: Facts,
+    ingress: Option<Ingress>,
+}
+
+impl Prov {
+    /// Whether a provider with these `routes` can push to this one: directly, or to the node
+    /// that fronts it.
+    fn reached_by(&self, pid: &str, routes: &[ProviderId]) -> bool {
+        routes.iter().any(|r| r == pid || self.ingress.as_ref().is_some_and(|i| *r == i.node))
+    }
+}
+
+fn holds(props: &PropSet, wanted: &PropSet) -> bool {
+    wanted.iter().all(|(k, v)| props.get(k) == Some(v))
 }
 
 struct Watch {
@@ -73,6 +87,8 @@ struct Promise {
     bids: BTreeMap<ProviderId, Option<Values>>,
     /// Each provider that broke this promise, with its reason, in order.
     broken_by: Vec<(ProviderId, String)>,
+    /// Each provider the last round left out by its facts or versions, with the reason.
+    left_out: Vec<String>,
     award: Option<AwardInfo>,
 }
 
@@ -219,7 +235,11 @@ impl Market {
         }
         let msg = match env.msg() {
             Ok(m) => m,
-            Err(r) => return self.lock().send(link, env.refusal_reply(&r)),
+            Err(r) => {
+                let mut g = self.lock();
+                let r = if g.register_foreign(link, &env) { outsource_proto::Refusal::UnsupportedVersion } else { r };
+                return g.send(link, env.refusal_reply(&r));
+            }
         };
         let reply = match &msg {
             Msg::Status(r) => Some(self.status(r).await),
@@ -379,7 +399,9 @@ impl Inner {
     }
 
     fn vocab_envelope(&self) -> Envelope {
-        Envelope::new(&self.name, "providers", &Msg::Vocab(VocabArgs { properties: self.vocab.keys().clone() }))
+        let mut env = Envelope::new(&self.name, "providers", &Msg::Vocab(self.vocab.args()));
+        env.v = outsource_proto::HELLO_V;
+        env
     }
 
     fn share_vocab(&self) {
@@ -431,11 +453,12 @@ impl Inner {
     fn handle(&mut self, link: LinkId, env: &Envelope, msg: Msg) -> Option<Msg> {
         Some(match msg {
             Msg::Register(a) => {
-                self.providers.insert(a.provider, Prov { link: Some(link), versions: a.versions, props: a.props, routes: a.routes });
+                let prov = Prov { link: Some(link), versions: a.versions, props: a.props, routes: a.routes, facts: a.facts, ingress: a.ingress };
+                self.providers.insert(a.provider, prov);
                 ok()
             }
             Msg::Offer(a) => self.offer(env.v, a),
-            Msg::PropertyAdd(PropertyAddArgs { name, description, values }) => match self.vocab.add(&name, &description, values.as_deref()) {
+            Msg::PropertyAdd(PropertyAddArgs { name, description, values, consumable }) => match self.vocab.add(&name, &description, values.as_deref(), consumable) {
                 Ok(()) => {
                     self.share_vocab();
                     ok()
@@ -443,7 +466,7 @@ impl Inner {
                 Err(e) => raise_msg(raise::BAD_ARGS, e),
             },
             Msg::Vocab(a) => {
-                if self.vocab.merge(&a.properties).unwrap_or(true) {
+                if self.vocab.merge(&a).unwrap_or(true) {
                     self.share_vocab();
                 }
                 return None;
@@ -472,6 +495,23 @@ impl Inner {
         })
     }
 
+    /// A register this build cannot read, from a party on another contract, still records its
+    /// id and versions, so rounds name it as left out instead of never seeing it.
+    fn register_foreign(&mut self, link: LinkId, env: &Envelope) -> bool {
+        #[derive(serde::Deserialize)]
+        struct Minimal {
+            provider: ProviderId,
+            versions: [u32; 2],
+        }
+        if env.selector != "register" || env.supported() {
+            return false;
+        }
+        let Ok(Minimal { provider, versions }) = serde_json::from_value(env.args.clone()) else { return false };
+        let prov = Prov { link: Some(link), versions, props: PropSet::new(), routes: vec![], facts: Facts::default(), ingress: None };
+        self.providers.insert(provider, prov);
+        true
+    }
+
     fn emit(&self, id: &str, life: Option<Value>) {
         let status = PromiseStatus { promise: id.into(), phase: self.promises[id].phase.clone(), life };
         for w in self.watchers.iter().filter(|w| w.promises.is_empty() || w.promises.iter().any(|p| p == id)) {
@@ -488,10 +528,17 @@ impl Inner {
         self.set_phase(id, Phase::Failed { name: name.into(), message: message.into() });
     }
 
-    /// Fails with `NoBids`, naming each award that broke before.
+    /// Fails with `NoBids`, naming each provider the round left out and each award that broke before.
     fn no_bids(&mut self, id: &str, why: &str) {
-        let earlier: Vec<String> = self.promises[id].broken_by.iter().map(|(p, m)| format!("{p} broke: {m}")).collect();
-        let message = if earlier.is_empty() { why.to_string() } else { format!("{why}; earlier: {}", earlier.join("; ")) };
+        let p = &self.promises[id];
+        let earlier: Vec<String> = p.broken_by.iter().map(|(p, m)| format!("{p} broke: {m}")).collect();
+        let mut message = why.to_string();
+        if !p.left_out.is_empty() {
+            message += &format!(" ({})", p.left_out.join("; "));
+        }
+        if !earlier.is_empty() {
+            message += &format!("; earlier: {}", earlier.join("; "));
+        }
         self.fail(id, raise::NO_BIDS, &message);
     }
 
@@ -503,6 +550,9 @@ impl Inner {
             return raise_msg(raise::BAD_ARGS, "offer has no steps");
         }
         if let Some(e) = a.set.steps.iter().flat_map(types_of).find_map(|ty| self.vocab.check(&ty).err()) {
+            return raise_msg(raise::BAD_ARGS, e);
+        }
+        if let Err(e) = self.vocab.check_resources(&a.set.resources) {
             return raise_msg(raise::BAD_ARGS, e);
         }
         let id = outsource_proto::new_id();
@@ -525,6 +575,7 @@ impl Inner {
                 eligible: BTreeSet::new(),
                 bids: BTreeMap::new(),
                 broken_by: vec![],
+                left_out: vec![],
                 award: None,
             },
         );
@@ -539,26 +590,33 @@ impl Inner {
         p.bids.clear();
         let (v, round) = (p.v, p.round);
         let window = window_ms(&p.set);
-        let eligible: BTreeSet<ProviderId> = self
-            .providers
-            .iter()
-            .filter(|(pid, pr)| {
-                let p = &self.promises[id];
-                pr.link.is_some()
-                    && pr.versions[0] <= v
-                    && v <= pr.versions[1]
-                    && !p.broken_by.iter().any(|(b, _)| b == *pid)
-                    && p.set.to.as_ref().is_none_or(|to| to == *pid)
-                    && p.set.place.as_ref().is_none_or(|pl| pl.iter().all(|(k, val)| pr.props.get(k) == Some(val)))
-            })
-            .map(|(pid, _)| pid.clone())
-            .collect();
+        let p = &self.promises[id];
+        // Providers the caller's filters keep, then those that speak the offer's version and whose
+        // facts let them bid; the rest are left out with the reason they would have declined.
+        let (mut eligible, mut left_out) = (BTreeSet::new(), vec![]);
+        for (pid, pr) in &self.providers {
+            let wanted = pr.link.is_some()
+                && !p.broken_by.iter().any(|(b, _)| b == pid)
+                && p.set.to.as_ref().is_none_or(|to| to == pid)
+                && p.set.place.as_ref().is_none_or(|pl| holds(&pr.props, pl))
+                && !p.set.omit.iter().any(|o| holds(&pr.props, o));
+            let [lo, hi] = pr.versions;
+            let admits = if (lo..=hi).contains(&v) { pr.facts.admits(&p.set) } else { Err(format!("speaks v{lo}..v{hi}, the offer is v{v}")) };
+            match admits {
+                _ if !wanted => {}
+                Ok(()) => {
+                    eligible.insert(pid.clone());
+                }
+                Err(why) => left_out.push(format!("{pid}: {why}")),
+            }
+        }
+        self.promises.get_mut(id).unwrap().left_out = left_out;
         if eligible.is_empty() {
             return self.no_bids(id, "no eligible provider");
         }
         let set = self.promises[id].set.clone();
         for pid in &eligible {
-            let inbound = self.providers.iter().filter(|(_, pr)| pr.routes.contains(pid)).map(|(q, _)| q.clone()).collect();
+            let inbound = self.providers.iter().filter(|(q, pr)| *q != pid && self.providers[pid].reached_by(pid, &pr.routes)).map(|(q, _)| q.clone()).collect();
             self.to_provider(pid, Some(v), &Msg::Offer(OfferArgs { set: set.clone(), promise: Some(id.into()), inbound }));
         }
         self.promises.get_mut(id).unwrap().eligible = eligible;

@@ -3,7 +3,7 @@
 use crate::provider::Provider;
 use outsource_carrier::{Link, Listener};
 use outsource_proto::vocab::Vocab;
-use outsource_proto::{Envelope, Msg, VocabArgs};
+use outsource_proto::{Envelope, Msg, VocabArgs, HELLO_V};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
@@ -81,17 +81,19 @@ impl Hosted {
 
     /// Joins an entry's vocabulary in. A change goes to every entry; a new entry gets the result.
     fn merge(&self, from: &str, a: &VocabArgs, first: bool) {
-        let (changed, properties) = {
+        let (changed, args) = {
             let mut v = self.vocab.lock().unwrap();
-            let changed = v.merge(&a.properties).unwrap_or_else(|e| {
+            let changed = v.merge(a).unwrap_or_else(|e| {
                 tracing::warn!("{e}");
                 true
             });
-            (changed, v.keys().clone())
+            (changed, v.args())
         };
-        let msg = Msg::Vocab(VocabArgs { properties });
+        let msg = Msg::Vocab(args);
         for (name, tx) in self.entries.lock().unwrap().iter().filter(|(name, _)| changed || (first && name.as_str() == from)) {
-            let _ = tx.send(Envelope::new(FROM, name, &msg));
+            let mut env = Envelope::new(FROM, name, &msg);
+            env.v = HELLO_V;
+            let _ = tx.send(env);
         }
     }
 }

@@ -8,13 +8,18 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub mod vocab;
 
-/// The contract versions this build speaks, inclusive.
-pub const SUPPORTED: [u32; 2] = [1, 1];
+/// The contract versions this build speaks, inclusive. v2: provider facts and ingress, consumable
+/// resources, clearance, internet and omit.
+pub const SUPPORTED: [u32; 2] = [2, 2];
 pub const V: u32 = SUPPORTED[1];
+/// The handshake (`vocab`, `register`) is how parties learn each other's versions, so every build
+/// reads it at any version, and a `vocab` goes out at the first one, which every build reads.
+pub const HELLO_V: u32 = 1;
+const HANDSHAKE: [&str; 2] = ["vocab", "register"];
 
 pub type PropSet = BTreeMap<String, String>;
 pub type Id = String;
@@ -136,6 +141,9 @@ pub struct PropertyAddArgs {
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub values: Option<Vec<String>>,
+    /// The key names a consumable that offers count in `resources`, not a type property.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub consumable: bool,
 }
 
 /// Reads the property vocabulary: each key with its description and allowed values, if listed.
@@ -148,6 +156,9 @@ pub struct PropertiesArgs {}
 #[serde(deny_unknown_fields)]
 pub struct VocabArgs {
     pub properties: vocab::Properties,
+    /// The keys marked consumable at run time; the seeded ones are known to every build.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub consumables: BTreeSet<String>,
 }
 
 /// A type's values are case-folded before its id is taken; keys are exact.
@@ -171,7 +182,8 @@ pub struct WatchArgs {
 }
 
 /// `props` describe the provider. An offer's place type must be a subset of them. `routes` names
-/// the providers its rsync reaches.
+/// the providers its rsync reaches. `facts` let the market leave the provider out of a round it
+/// can only decline.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegisterArgs {
@@ -181,11 +193,61 @@ pub struct RegisterArgs {
     pub props: PropSet,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routes: Vec<ProviderId>,
+    #[serde(default)]
+    pub facts: Facts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingress: Option<Ingress>,
+}
+
+/// What a provider can never take, whatever the job. `consumables` holds the most of each that
+/// one job may ask for; an undeclared one is none, but an undeclared base one has no limit.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Facts {
+    pub clearance: u32,
+    pub consumables: BTreeMap<String, u64>,
+    pub apptainer: bool,
+    pub internet: bool,
+}
+
+impl Facts {
+    /// Why a provider with these facts must decline `set`, if it must.
+    pub fn admits(&self, set: &OfferSet) -> Result<(), String> {
+        if set.clearance < self.clearance {
+            return Err(format!("needs clearance {}", self.clearance));
+        }
+        if set.steps.iter().any(|s| !s.is_move()) {
+            for (name, want) in set.resources.asked() {
+                match self.consumables.get(name) {
+                    Some(have) if *have < want => return Err(format!("needs {want} {name}, has {have}")),
+                    None if !BASE.iter().any(|b| b.0 == name) => return Err(format!("has no {name}")),
+                    _ => {}
+                }
+            }
+            if set.internet && !self.internet {
+                return Err("no internet".into());
+            }
+        }
+        if !self.apptainer && set.steps.iter().any(|s| s.spec.get("env").is_some()) {
+            return Err("no apptainer".into());
+        }
+        Ok(())
+    }
+}
+
+/// How a holder that cannot reach a cluster provider reaches it anyway: through the ssh of the
+/// provider `node` that fronts it, to its ssh host `ssh`, with no write on `node`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ingress {
+    pub node: ProviderId,
+    pub ssh: String,
 }
 
 /// Copies `src` on provider `from` into the directory `dest` on provider `to`: under its base name,
 /// or, with `files`, each listed relative path under `src` to the same path under `dest`. One end
-/// asks the market, which asks the other end to run rsync over its own route to the asker.
+/// asks the market, which asks the other end to run rsync over its own route to the asker, or,
+/// with no such route, through the asker's `via`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TransferArgs {
@@ -195,6 +257,8 @@ pub struct TransferArgs {
     pub dest: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<Ingress>,
 }
 
 /// `values` is `None` for a decline. A hit bids `Done`; an in-flight duplicate bids `InFlight`
@@ -384,8 +448,8 @@ pub fn props<'a>(kv: impl IntoIterator<Item = (&'a str, &'a str)>) -> PropSet {
 
 /// One unit of work: a chain of steps sharing the place variable L, bound to the one provider
 /// that wins the whole set. `start` lists `(input, at, place)` facts, several per input allowed.
-/// `place` narrows providers to those whose registered props hold it. `to` runs the bid round
-/// with that one provider alone.
+/// `place` narrows providers to those whose registered props hold it, and `omit` leaves out any
+/// whose props hold one of its sets. `to` runs the bid round with that one provider alone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OfferSet {
@@ -394,6 +458,8 @@ pub struct OfferSet {
     pub start: Vec<Fact>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<PropSet>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omit: Vec<PropSet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<ProviderId>,
     #[serde(default = "default_axes")]
@@ -406,6 +472,12 @@ pub struct OfferSet {
     pub window_ms: u64,
     #[serde(default)]
     pub resources: Resources,
+    /// The most-shared provider class the job may use; levels in the offer verb's schema.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub clearance: u32,
+    /// The job itself needs the internet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub internet: bool,
     /// The requester's estimate of input size in bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
@@ -462,16 +534,40 @@ pub struct Axis {
     pub higher_better: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct Resources {
-    pub cpus: u32,
-    pub mem_mb: u64,
-}
+/// What a job uses up while it runs: counts of named consumables, each a key of the shared
+/// vocabulary marked `consumable` (`cpus`, `mem_mb`, `gpu`, ...). A name left out asks for none,
+/// except the two every host has: `cpus` 1 and `mem_mb` 2048.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Resources(pub BTreeMap<String, u64>);
 
-impl Default for Resources {
-    fn default() -> Self {
-        Resources { cpus: 1, mem_mb: 2048 }
+pub const CPUS: &str = "cpus";
+pub const MEM_MB: &str = "mem_mb";
+/// Consumables every host has: a provider that declares no count of one has no limit on it.
+const BASE: [(&str, u64); 2] = [(CPUS, 1), (MEM_MB, 2048)];
+
+impl Resources {
+    pub fn of<'a>(counts: impl IntoIterator<Item = (&'a str, u64)>) -> Resources {
+        Resources(counts.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+    }
+
+    pub fn get(&self, name: &str) -> u64 {
+        let base = BASE.iter().find(|(b, _)| *b == name).map_or(0, |b| b.1);
+        self.0.get(name).copied().unwrap_or(base)
+    }
+
+    pub fn cpus(&self) -> u32 {
+        self.get(CPUS).try_into().unwrap_or(u32::MAX)
+    }
+
+    pub fn mem_mb(&self) -> u64 {
+        self.get(MEM_MB)
+    }
+
+    /// Every name with a nonzero count, the base ones included.
+    pub fn asked(&self) -> impl Iterator<Item = (&str, u64)> {
+        let names: BTreeSet<&str> = self.0.keys().map(String::as_str).chain(BASE.iter().map(|b| b.0)).collect();
+        names.into_iter().map(|n| (n, self.get(n))).filter(|(_, c)| *c > 0)
     }
 }
 
@@ -493,6 +589,9 @@ fn default_window() -> u64 {
 }
 fn one() -> f64 {
     1.0
+}
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 fn h(bytes: &[u8]) -> Id {
@@ -544,7 +643,7 @@ impl Envelope {
     }
 
     pub fn msg(&self) -> Result<Msg, Refusal> {
-        if self.v < SUPPORTED[0] || self.v > SUPPORTED[1] {
+        if !self.supported() && !HANDSHAKE.contains(&self.selector.as_str()) {
             return Err(Refusal::UnsupportedVersion);
         }
         if !SELECTORS.contains(&self.selector.as_str()) {
@@ -552,6 +651,10 @@ impl Envelope {
         }
         let tagged = serde_json::json!({ "selector": self.selector, "args": self.args });
         serde_json::from_value(tagged).map_err(|e| Refusal::BadArgs(e.to_string()))
+    }
+
+    pub fn supported(&self) -> bool {
+        (SUPPORTED[0]..=SUPPORTED[1]).contains(&self.v)
     }
 
     /// A reply carries the `v` of the message it answers.
@@ -617,17 +720,17 @@ An entry with a `type` and no `path` names material that already sits at a provi
 A `.env` file in `requires` (YAML with `container: docker://...`) is the environment: the protocol runs inside it with apptainer; at most one. \
 Pass each git repo as its own `requires` path. A result is reused when the protocol and every material are unchanged (a file by mtime, any other folder by a hash of every file's name, size and mtime beneath it, a repo by HEAD commit plus a hash of its uncommitted files); \
 Example: \
-{\"requires\":[\"/data/iphop.env\",\"/data/counts.tsv\",{\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"},\"name\":\"uniref50\"}],\"produces\":[\"out/fit.rds\"],\"protocol\":\"mkdir out && Rscript fit.R counts.tsv uniref50 out/fit.rds\",\"to\":\"sockeye\",\"resources\":{\"cpus\":8,\"mem_mb\":32000}}. \
-A remote download is the same verb with a typed output: {\"requires\":[],\"produces\":[{\"path\":\"uniref50.dmnd\",\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"}}],\"protocol\":\"wget -q https://example.org/uniref50.fa.gz && diamond makedb --in uniref50.fa.gz -d uniref50\",\"to\":\"sockeye\"}";
+{\"requires\":[\"/data/iphop.env\",\"/data/counts.tsv\",{\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"},\"name\":\"uniref50\"}],\"produces\":[\"out/fit.rds\"],\"protocol\":\"mkdir out && Rscript fit.R counts.tsv uniref50 out/fit.rds\",\"to\":\"sockeye\",\"resources\":{\"cpus\":8,\"mem_mb\":32000},\"clearance\":1}. \
+A remote download is the same verb with a typed output: {\"requires\":[],\"produces\":[{\"path\":\"uniref50.dmnd\",\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"}}],\"protocol\":\"wget -q https://example.org/uniref50.fa.gz && diamond makedb --in uniref50.fa.gz -d uniref50\",\"to\":\"sockeye\",\"clearance\":1,\"internet\":true}";
 
-const OFFER_SCHEMA: &str = r#"{"type":"object","properties":{"requires":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}},"name":{"type":"string"}},"additionalProperties":false}]},"description":"Inputs: a path on the caller's node (file or folder, lands in the work dir under its base name), or {path?, type?, name?}. One may be a .env file."},"produces":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}}},"required":["path","type"],"additionalProperties":false}]},"description":"Paths relative to the work dir to copy back (a folder brings its files), or {path, type} to keep at the provider under that type."},"protocol":{"type":"string","description":"One bash command, run in the work dir."},"to":{"type":"string","description":"Provider id: only it is asked to bid."},"metrics":{"type":"array","items":{"type":"string"},"description":"Axes bids are scored on; default time (weight 1) and waste (weight 0.5)."},"resources":{"type":"object","description":"{cpus, mem_mb} the job needs; default {cpus:1, mem_mb:2048}."},"dest":{"type":"string","description":"Directory the produces are copied into; default the caller's cwd."}},"required":["requires","produces","protocol"],"additionalProperties":false}"#;
+const OFFER_SCHEMA: &str = r#"{"type":"object","properties":{"requires":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}},"name":{"type":"string"}},"additionalProperties":false}]},"description":"Inputs: a path on the caller's node (file or folder, lands in the work dir under its base name), or {path?, type?, name?}. One may be a .env file."},"produces":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}}},"required":["path","type"],"additionalProperties":false}]},"description":"Paths relative to the work dir to copy back (a folder brings its files), or {path, type} to keep at the provider under that type."},"protocol":{"type":"string","description":"One bash command, run in the work dir."},"to":{"type":"string","description":"Provider id: only it is asked to bid."},"metrics":{"type":"array","items":{"type":"string"},"description":"Axes bids are scored on; default time (weight 1) and waste (weight 0.5)."},"resources":{"type":"object","additionalProperties":{"type":"integer"},"description":"Counts of consumables the job uses, each a consumable key of `properties` (cpus, mem_mb, gpu, ...); default {cpus:1, mem_mb:2048}. A provider with too few of one is left out."},"clearance":{"type":"integer","description":"0 (default) any job, on Tony's own machines only; 1 research, including chasing ideas, may also use general research accelerators (altair, sockeye); 2 the lab's academic research, may also use DRAC HPCs (fir, nibi, trillium)."},"internet":{"type":"boolean","description":"The protocol itself downloads; image pulls need no flag. Default false."},"place":{"type":"object","additionalProperties":{"type":"string"},"description":"Provider properties a provider must have."},"omit":{"type":"array","items":{"type":"object","additionalProperties":{"type":"string"}},"description":"Property sets; a provider that has every property of any one is left out, e.g. [{\"name\":\"fir\"}]."},"dest":{"type":"string","description":"Directory the produces are copied into; default the caller's cwd."}},"required":["requires","produces","protocol"],"additionalProperties":false}"#;
 
 const PREP_SUMMARY: &str = "Stage materials at one provider ahead of the jobs that need them: the data-transfer form of a directed offer, with no protocol. \
 The provider fetches each material it lacks (rsync) and pulls a `.env` image into its cache; material it holds, or has in flight, costs nothing. Returns a promise id like `offer`. \
 `requires` takes the same entries as `offer`. Example: \
-{\"to\":\"sockeye\",\"requires\":[\"/data/iphop.env\",\"/data/counts.tsv\",{\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"}}]}";
+{\"to\":\"sockeye\",\"clearance\":1,\"requires\":[\"/data/iphop.env\",\"/data/counts.tsv\",{\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"}}]}";
 
-const PREP_SCHEMA: &str = r#"{"type":"object","properties":{"requires":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}},"name":{"type":"string"}},"additionalProperties":false}]},"description":"Materials to stage, as in `offer`."},"to":{"type":"string","description":"Provider id that stages them."}},"required":["requires","to"],"additionalProperties":false}"#;
+const PREP_SCHEMA: &str = r#"{"type":"object","properties":{"requires":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}},"name":{"type":"string"}},"additionalProperties":false}]},"description":"Materials to stage, as in `offer`."},"to":{"type":"string","description":"Provider id that stages them."},"clearance":{"type":"integer","description":"As in `offer`; a provider above it is refused."}},"required":["requires","to"],"additionalProperties":false}"#;
 
 const IMPORT_SUMMARY: &str = "Register material that already sits at a provider; it checks, where `prep` moves. Goes straight to that provider with no bid round. \
 Each path (absolute, on the provider) must exist, else the call fails. A material with a `type` is held under that property set (keys and values are checked against `properties`), so later offers can require it by type; one without is held under its stat or commit identity. \
@@ -640,7 +743,7 @@ const PROPERTY_ADD_SUMMARY: &str = "Add a key to the market's property vocabular
 Check `properties` first: reuse a key before adding a near twin. `values` is the allowed list (omit it to accept any value); naming values on an existing key adds them to its list. Values are lower-cased. Example: \
 {\"name\":\"organism\",\"description\":\"source organism of a reference set\",\"values\":[\"human\",\"mouse\"]}";
 
-const PROPERTY_ADD_SCHEMA: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The property key."},"description":{"type":"string","description":"What the key means, so the next agent reuses it."},"values":{"type":"array","items":{"type":"string"},"description":"Allowed values; omit to accept any."}},"required":["name","description"],"additionalProperties":false}"#;
+const PROPERTY_ADD_SCHEMA: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The property key."},"description":{"type":"string","description":"What the key means, so the next agent reuses it."},"values":{"type":"array","items":{"type":"string"},"description":"Allowed values; omit to accept any."},"consumable":{"type":"boolean","description":"A consumable that offers count in resources (e.g. gpu), not a type property."}},"required":["name","description"],"additionalProperties":false}"#;
 
 const PROPERTIES_SUMMARY: &str = "List the property vocabulary for typed materials and outputs: each key with its description and, when it has one, its allowed values. Read it before typing a material. Example reply: \
 {\"properties\":{\"db\":{\"description\":\"reference database name\"},\"format\":{\"description\":\"file format\",\"values\":[\"fasta\",\"tsv\"]}}}";

@@ -78,7 +78,7 @@ impl Rig {
     }
     fn job(&self, name: &str, cpus: u32, mem_mb: u64, script: &str) -> JobSpec {
         let workdir = self.dir.path().join("work").join(name);
-        JobSpec { promise: name.into(), workdir, script: script.into(), res: Resources { cpus, mem_mb }, est_s: None }
+        JobSpec { promise: name.into(), workdir, script: script.into(), res: Resources::of([("cpus", cpus as u64), ("mem_mb", mem_mb)]), est_s: None }
     }
     async fn done(&mut self) -> Done {
         self.rx.recv().await.unwrap()
@@ -212,9 +212,9 @@ async fn whole_node_bids_waste_the_idle_cores() {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         SlurmBackend::new(cfg, Host::default(), r.dir.path().join("w.json"), tx)
     };
-    let res = Resources { cpus: 48, mem_mb: 1024 };
+    let res = Resources::of([("cpus", 48), ("mem_mb", 1024)]);
     assert_eq!(whole(Some(192)).waste(&res), 0.75);
-    assert_eq!(whole(Some(192)).waste(&Resources { cpus: 192, mem_mb: 1 }), 0.0);
+    assert_eq!(whole(Some(192)).waste(&Resources::of([("cpus", 192), ("mem_mb", 1)])), 0.0);
     assert_eq!(whole(None).waste(&res), 0.0);
     assert_eq!(r.be.waste(&res), 0.0);
 }
@@ -242,7 +242,7 @@ async fn every_job_reports_its_exit_code() {
 #[tokio::test(start_paused = true)]
 async fn eta_rises_with_worse_fair_share_and_includes_batching_wait() {
     let r = rig();
-    let res = Resources { cpus: 1, mem_mb: 1024 };
+    let res = Resources::of([("cpus", 1), ("mem_mb", 1024)]);
     let share = |r: &Rig, v: &str| std::fs::write(r.dir.path().join("share.txt"), v).unwrap();
 
     // Batching wait: the hold, before any share is known.
@@ -462,13 +462,13 @@ async fn mock_submissions() {
         for g in 0..3 {
             let w = format!("/scratch/outsource/{name}/work/prodigal-g{}", c * 3 + g);
             let script = format!("prodigal -i genome_{}.fna -a proteins.faa\n", c * 3 + g);
-            be.launch(JobSpec { promise: format!("prodigal-{c}-{g}"), workdir: w.into(), script, res: Resources { cpus: 2, mem_mb: 4096 }, est_s: Some(600.0) })
+            be.launch(JobSpec { promise: format!("prodigal-{c}-{g}"), workdir: w.into(), script, res: Resources::of([("cpus", 2), ("mem_mb", 4096)]), est_s: Some(600.0) })
                 .await
                 .unwrap();
         }
         let w = format!("/scratch/outsource/{name}/work/diamond-{c}");
         let script = "diamond blastp -d uniref50.dmnd -q proteins.faa -o hits.tsv --threads 16\n".to_string();
-        be.launch(JobSpec { promise: format!("diamond-{c}"), workdir: w.into(), script, res: Resources { cpus: 16, mem_mb: 65536 }, est_s: Some(5400.0) })
+        be.launch(JobSpec { promise: format!("diamond-{c}"), workdir: w.into(), script, res: Resources::of([("cpus", 16), ("mem_mb", 65536)]), est_s: Some(5400.0) })
             .await
             .unwrap();
     }

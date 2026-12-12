@@ -1,7 +1,7 @@
 //! Provider settings: identity, capacity, routes to other providers and pricing defaults.
 
 use crate::host::Host;
-use outsource_proto::{PropSet, ProviderId};
+use outsource_proto::{Ingress, PropSet, ProviderId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -27,6 +27,13 @@ pub struct ProviderConfig {
     /// host's, or no limit when `ssh` names another host.
     pub cpus: Option<u32>,
     pub mem_mb: Option<u64>,
+    /// How many of each consumable one job may have here, e.g. `gpu = 1`, over `cpus` and
+    /// `mem_mb`; an offer that asks for one this provider does not list is declined.
+    pub consumables: BTreeMap<String, u64>,
+    /// The lowest offer clearance this provider takes (levels in the offer verb's schema).
+    pub clearance: u32,
+    /// Whether a job here reaches the internet. Absent means yes on this host, no over `ssh`.
+    pub internet: Option<bool>,
     pub placement_only: bool,
     /// Provider id to `[user@]host` for rsync over ssh. Empty or `local` means the same filesystem.
     pub routes: BTreeMap<ProviderId, String>,
@@ -42,6 +49,9 @@ pub struct ProviderConfig {
     pub apptainer: Option<PathBuf>,
     /// Seconds a bid adds for pulling an environment that is not cached.
     pub env_pull_secs: f64,
+    /// Set by the process that fronts this cluster over `ssh`, never read from the file.
+    #[serde(skip)]
+    pub ingress: Option<Ingress>,
 }
 
 impl Default for ProviderConfig {
@@ -56,6 +66,9 @@ impl Default for ProviderConfig {
             slots: 4,
             cpus: None,
             mem_mb: None,
+            consumables: BTreeMap::new(),
+            clearance: 0,
+            internet: None,
             placement_only: false,
             routes: BTreeMap::new(),
             bandwidth: 100e6,
@@ -64,6 +77,7 @@ impl Default for ProviderConfig {
             cargo: None,
             apptainer: None,
             env_pull_secs: 120.0,
+            ingress: None,
         }
     }
 }

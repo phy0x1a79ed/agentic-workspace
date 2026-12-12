@@ -14,5 +14,5 @@ tier = "on"
 
 [needs]
 secrets = []
-network = []
+network = ["*"]
 platform = ["linux"]
