@@ -1,6 +1,7 @@
 use super::*;
-use outsource_proto::{Axis, Hit, ImportItem, PropertiesArgs, RegisterArgs, RunStats, WatchArgs, SUPPORTED};
+use outsource_proto::{Hit, ImportItem, PropertiesArgs, RegisterArgs, RunStats, WatchArgs, SUPPORTED};
 use std::collections::VecDeque;
+use tokio::time::Instant;
 use tokio::sync::mpsc::unbounded_channel;
 
 struct Peer {
@@ -135,7 +136,7 @@ impl Peer {
     }
 
     async fn offer(&mut self, set: OfferSet) -> PromiseId {
-        match self.ask(Msg::Offer(OfferArgs { set, promise: None, inbound: vec![] })).await {
+        match self.ask(Msg::Offer(OfferArgs { set, promise: None, inbound: vec![], caller: None })).await {
             Msg::Return(v) => v["promise"].as_str().unwrap().into(),
             m => panic!("{m:?}"),
         }
@@ -163,16 +164,17 @@ fn vals(kv: &[(&str, f64)]) -> Values {
     kv.iter().map(|(k, v)| (k.to_string(), *v)).collect()
 }
 
+/// A bid of `x` seconds, all in the exec leg.
 fn t(x: f64) -> Values {
-    vals(&[("time", x)])
+    vals(&[("exec", x)])
 }
 
 fn run_stats() -> RunStats {
-    RunStats { max_rss_kb: Some(2048), cpu_s: Some(1.5), wall_s: Some(2.0) }
+    RunStats { max_rss_kb: Some(2048), cpu_s: Some(1.5), wall_s: Some(2.0), ..Default::default() }
 }
 
 fn kept(id: &str, provider: &str, size: u64) -> Outcome {
-    Outcome::Kept { facts: vec![Fact::at(id, provider)], sizes: [(id.to_string(), size)].into(), listing: BTreeMap::new(), stats: Some(run_stats()) }
+    Outcome::Kept { facts: vec![Fact::at(id, provider)], sizes: [(id.to_string(), size)].into(), listing: BTreeMap::new(), stats: Some(run_stats()), error: None }
 }
 
 fn failed_name(ps: &PromiseStatus) -> &str {
@@ -247,38 +249,47 @@ async fn a2_version_ranges_and_place_gate_offers() {
     }
 }
 
-#[tokio::test]
-async fn a9_pickers() {
-    let axes: Vec<Axis> = serde_json::from_value(json!([
-        {"name": "time", "weight": 0.2},
-        {"name": "quality", "weight": 1.0, "higher_better": true}
-    ]))
-    .unwrap();
-    let cached = vals(&[("time", 0.0), ("quality", 0.5)]);
-    let better = vals(&[("time", 30.0), ("quality", 0.95)]);
-    let third = vals(&[("time", 30.0), ("quality", 0.9)]);
-    assert_eq!(picker::pick("robust-z", &axes, &[cached.clone(), better.clone()]), 1);
-    assert_eq!(picker::pick("robust-z", &axes, &[cached.clone(), better.clone(), third.clone()]), 1);
-    assert_eq!(picker::pick("ratio", &axes, &[cached, better, third]), 1);
+/// Costs on log₂ units: one doubling of time is worth one weight; reliability and utilization
+/// are log₂ odds; an offer's weights or preset decide which counts.
+#[test]
+fn scoring_on_doublings() {
+    let view = |time, reliability, utilization| score::View { time, spread: 0.0, reliability, utilization };
+    let balanced = vals(&[("time", 1.0), ("reliability", 1.0), ("utilization", 0.5)]);
+    let fast = vals(&[("time", 1.0)]);
+    let (quick_whole_node, slow_exact) = (view(10.0, 0.95, 2.0 / 192.0), view(40.0, 0.95, 1.0));
+    let costs = |w: &Values| [score::cost(w, &quick_whole_node), score::cost(w, &slow_exact)];
+    assert_eq!(score::pick(&costs(&fast)), 0, "time alone takes the quick bid");
+    assert_eq!(score::pick(&costs(&balanced)), 1, "utilization keeps a 2-core job off a whole node");
+    assert!((score::cost(&fast, &view(20.0, 0.5, 1.0)) - score::cost(&fast, &view(10.0, 0.5, 1.0)) - 1.0).abs() < 1e-9);
+    assert_eq!(score::pick(&[3.0, 1.0, 1.0]), 1, "the first lowest wins a tie");
 
-    // The default axes add `waste`; a column of zeros is neutral in both pickers.
-    let default: Vec<Axis> = serde_json::from_value(json!([{"name": "time", "weight": 1.0}, {"name": "waste", "weight": 0.5}])).unwrap();
-    let tw = |time, waste| vals(&[("time", time), ("waste", waste)]);
-    for picker_name in ["robust-z", "ratio"] {
-        assert_eq!(picker::pick(picker_name, &default, &[tw(12.0, 0.0), tw(10.0, 0.0), tw(50.0, 0.0)]), 1);
-        assert_eq!(picker::pick(picker_name, &default, &[tw(10.0, 0.75), tw(11.0, 0.0), tw(50.0, 0.0)]), 1);
+    // Reliability starts at the 19-in-20 prior and moves with each handover; bias corrects bids.
+    let mut l = score::Ledger::default();
+    assert!((l.reliability("p") - 0.95).abs() < 1e-9);
+    l.count("p", false);
+    assert!((l.reliability("p") - 19.0 / 21.0).abs() < 1e-9);
+    for _ in 0..3 {
+        l.learn(score::err_key("p", "exec", Some("c")), 40.0, 10.0);
     }
+    let (corrected, spread) = l.correct("p/exec/c", 10.0);
+    assert!((corrected - 10.0 * 1.5f64.exp2()).abs() < 1e-9 && spread > 0.0, "{corrected} {spread}");
+    assert_eq!(l.correct("p/exec/other", 10.0), (10.0, 0.0));
+}
 
-    let time_only = &axes[..1];
-    assert_eq!(picker::pick("robust-z", time_only, &[t(12.0), t(10.0), t(50.0)]), 1);
-    assert_eq!(picker::pick("robust-z", time_only, &[t(7.0)]), 0);
-
+#[tokio::test]
+async fn scoring_names_a_known_preset_or_valid_weights() {
     let m = Market::new("market");
     let mut c = Peer::new(&m, "c");
-    match c.ask(Msg::Offer(OfferArgs { set: set(json!({"picker": "vibes"})), promise: None, inbound: vec![] })).await {
-        Msg::Raise(r) => assert_eq!(r.name, raise::BAD_ARGS),
-        m => panic!("{m:?}"),
+    for bad in [json!({"scoring": "vibes"}), json!({"scoring": {"cost": 1}}), json!({"est_s": 0.0}), json!({"resources": {"cpus": {"min": 4, "max": 2}}})] {
+        match c.ask(Msg::Offer(OfferArgs { set: set(bad.clone()), promise: None, inbound: vec![], caller: None })).await {
+            Msg::Raise(r) => assert_eq!(r.name, raise::BAD_ARGS, "{bad}"),
+            m => panic!("{bad}: {m:?}"),
+        }
     }
+    let add = |name: &str| Msg::PresetAdd(PresetAddArgs { name: name.into(), description: "d".into(), weights: [("reliability".into(), 4.0)].into() });
+    assert!(matches!(c.ask(add("safe")).await, Msg::Raise(_)), "a seeded preset stays");
+    assert_eq!(c.ask(add("overnight")).await, ok());
+    assert!(matches!(c.ask(Msg::Offer(OfferArgs { set: set(json!({"scoring": "overnight"})), promise: None, inbound: vec![], caller: None })).await, Msg::Return(_)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -304,7 +315,7 @@ async fn a7_a8_a10_a12_round_lifecycle() {
     p1.started(&id).await;
     assert_eq!(c.event().await.phase, Phase::Started { provider: "p1".into() });
 
-    let life = PromiseStatus { promise: id.clone(), phase: Phase::Started { provider: "p1".into() }, life: Some(json!("running")) };
+    let life = PromiseStatus { promise: id.clone(), phase: Phase::Started { provider: "p1".into() }, life: Some(json!("running")), caller: None };
     let (st, ()) = tokio::join!(c.status(&id), async {
         let e = p1.next_env().await;
         assert!(matches!(e.msg().unwrap(), Msg::Status(_)));
@@ -319,6 +330,7 @@ async fn a7_a8_a10_a12_round_lifecycle() {
         sizes: [("out".to_string(), 1234)].into(),
         listing: BTreeMap::new(),
         stats: Some(run_stats()),
+        error: None,
     };
     assert_eq!(c.event().await.phase, want);
     assert_eq!(c.status(&id).await.phase, want);
@@ -388,7 +400,7 @@ async fn fanout_prefilters_by_facts_and_property_filters() {
     let id = c.offer(set(json!({"clearance": 1, "resources": {"gpu": 2}}))).await;
     assert_eq!(sockeye.expect_offer().await, id);
     assert!(home.none_pending() && altair.none_pending());
-    let refused = c.ask(Msg::Offer(OfferArgs { set: set(json!({"resources": {"gpus": 1}})), promise: None, inbound: vec![] })).await;
+    let refused = c.ask(Msg::Offer(OfferArgs { set: set(json!({"resources": {"gpus": 1}})), promise: None, inbound: vec![], caller: None })).await;
     assert!(matches!(&refused, Msg::Raise(r) if r.name == raise::BAD_ARGS && r.message.contains("\"gpu\"")), "{refused:?}");
 
     // `place` keeps only providers with its props; `omit` drops any matching one of its sets.
@@ -506,11 +518,13 @@ async fn spawn_mock(m: &Market, id: &'static str, bid: f64, run: u64, breaks: fn
     });
 }
 
+/// A provider that drops jobs after handover is asked again in the fresh round, never twice at
+/// once, and loses awards as its reliability falls.
 #[tokio::test(start_paused = true)]
 async fn a13_flaky_provider_loses_awards_without_duplicates() {
     let m = Market::new("market");
     let sh = Arc::new(Mutex::new(Shared::default()));
-    spawn_mock(&m, "a-flaky", 10.0, 10, |n| n % 4 != 0, sh.clone()).await;
+    spawn_mock(&m, "a-flaky", 8.0, 10, |n| n % 4 != 0, sh.clone()).await;
     spawn_mock(&m, "b-reliable", 20.0, 20, |_| false, sh.clone()).await;
     let mut c = Peer::new(&m, "c");
     c.watch_all().await;
@@ -533,8 +547,7 @@ async fn a13_flaky_provider_loses_awards_without_duplicates() {
     let s = sh.lock().unwrap();
     assert_eq!(s.max_live, 1, "one live award per promise");
     let providers_of = |id: &str| s.awards.iter().filter(|a| a.0 == id).map(|a| a.1.clone()).collect::<Vec<_>>();
-    assert_eq!(providers_of(&ids[0]), ["a-flaky", "b-reliable"], "one fresh round without the flaky provider");
-    assert!(ids.iter().all(|id| providers_of(id).len() <= 2));
+    assert_eq!(providers_of(&ids[0])[..2], ["a-flaky", "a-flaky"], "the provider that dropped it may bid again");
     assert!(winners[10..].iter().all(|w| w == "b-reliable"), "{winners:?}");
 }
 
@@ -582,10 +595,26 @@ async fn a14_a15_a16_caller_verbs() {
     });
     assert_eq!(r, ok());
 
+    // Staging failed, so the job never ran: that provider is left out of this promise's rounds.
     let id = award_to(&mut p, &mut c, 1.0).await;
     p.settle(&id, Outcome::Broken { message: "boom".into() }).await;
     let st = c.status(&id).await;
-    assert_eq!(st.phase, Phase::Failed { name: raise::NO_BIDS.into(), message: "no eligible provider; earlier: p broke: boom".into() });
+    assert_eq!(st.phase, Phase::Failed { name: raise::NO_BIDS.into(), message: "no eligible provider; earlier: p could not stage: boom".into() });
+
+    // A job that ran and failed is the result: it settles with its error, with no second round.
+    let id = award_to(&mut p, &mut c, 1.0).await;
+    p.started(&id).await;
+    let failed = Outcome::Kept { facts: vec![], sizes: BTreeMap::new(), listing: BTreeMap::new(), stats: None, error: Some("task exited 1: no scipy".into()) };
+    p.settle(&id, failed).await;
+    assert!(matches!(&c.status(&id).await.phase, Phase::Settled { error: Some(e), .. } if e.contains("exited 1")));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(p.none_pending(), "no second round");
+
+    // A job dropped after handover goes to a fresh round that asks the same provider again.
+    let id = award_to(&mut p, &mut c, 1.0).await;
+    p.started(&id).await;
+    p.settle(&id, Outcome::Broken { message: "node lost".into() }).await;
+    assert_eq!(p.expect_offer().await, id);
 }
 
 #[tokio::test(start_paused = true)]
@@ -609,8 +638,8 @@ async fn a20_dropped_link_and_reregister() {
         let e = p2.next_env().await;
         let Msg::Status(r) = e.msg().unwrap() else { panic!("expected status ask") };
         let answer = if r.promise == ida {
-            let phase = Phase::Settled { provider: "p".into(), facts: vec![Fact::at("o", "p")], sizes: [("o".to_string(), 7)].into(), listing: BTreeMap::new(), stats: None };
-            Msg::Return(serde_json::to_value(PromiseStatus { promise: ida.clone(), phase, life: None }).unwrap())
+            let phase = Phase::Settled { provider: "p".into(), facts: vec![Fact::at("o", "p")], sizes: [("o".to_string(), 7)].into(), listing: BTreeMap::new(), stats: None, error: None };
+            Msg::Return(serde_json::to_value(PromiseStatus { promise: ida.clone(), phase, life: None, caller: None }).unwrap())
         } else {
             raise_msg(raise::UNKNOWN_PROMISE, "gone")
         };
@@ -640,7 +669,7 @@ async fn holder_records_fill_start_and_import_goes_straight_to_its_provider() {
     let held = Fact::at_path("T", "p", "/db/T");
     let id = award_to(&mut p, &mut c, 1.0).await;
     p.started(&id).await;
-    p.settle(&id, Outcome::Kept { facts: vec![held.clone()], sizes: BTreeMap::new(), listing: BTreeMap::new(), stats: None }).await;
+    p.settle(&id, Outcome::Kept { facts: vec![held.clone()], sizes: BTreeMap::new(), listing: BTreeMap::new(), stats: None, error: None }).await;
     c.offer(by_input("T")).await;
     assert_eq!(start_of(p.next().await), [held]);
 
@@ -690,7 +719,7 @@ async fn vocabulary_guards_every_typed_material_and_output() {
     let typed = |stage: Value, outs: Value| {
         set(json!({"steps": [{"op": "task", "props": {"contract": "c"}, "spec": {"stage": {"m": {"id": "I", "type": stage}}, "typed": [{"path": "o", "type": outs}]}}]}))
     };
-    let try_offer = |s: OfferSet| Msg::Offer(OfferArgs { set: s, promise: None, inbound: vec![] });
+    let try_offer = |s: OfferSet| Msg::Offer(OfferArgs { set: s, promise: None, inbound: vec![], caller: None });
     let ok_set = || typed(json!({"db": "uniref50", "organism": "rat"}), json!({"format": "fasta"}));
     assert!(raised(c.ask(try_offer(typed(json!({"dbb": "nr"}), json!({"db": "nr"})))).await).contains("\"db\""));
     assert!(raised(c.ask(try_offer(typed(json!({"db": "nr"}), json!({"organism": "humn"})))).await).contains("\"human\""));
@@ -718,4 +747,71 @@ async fn vocabulary_guards_every_typed_material_and_output() {
         p.reply(&e, Msg::Return(json!({"ids": [], "facts": []}))).await;
     });
     assert!(matches!(r, Msg::Return(_)));
+}
+
+/// Undirected rounds open one at a time, so the second offer reaches a provider only after the
+/// first is awarded; a directed round does not wait in line.
+#[tokio::test(start_paused = true)]
+async fn rounds_close_one_at_a_time() {
+    let m = Market::new("market");
+    let (mut c, mut p) = (Peer::new(&m, "c"), Peer::new(&m, "p"));
+    p.reg(SUPPORTED, &[]).await;
+    let (a, b) = (c.offer(set(json!({}))).await, c.offer(set(json!({}))).await);
+    assert_eq!(p.expect_offer().await, a);
+    assert!(p.none_pending(), "b waits for a's round");
+    let directed = c.offer(set(json!({"to": "p"}))).await;
+    assert_eq!(p.expect_offer().await, directed);
+    p.bid(&a, Some(t(5.0))).await;
+    assert_eq!(p.expect_award().await, a);
+    assert_eq!(p.expect_offer().await, b);
+}
+
+/// A provider with one GPU takes one GPU job at a time: the next waits, unfailed, and gets its
+/// round when the first one settles. The record keeps who posted each promise.
+#[tokio::test(start_paused = true)]
+async fn a_scarce_consumable_holds_the_next_job_until_an_award_ends() {
+    let m = Market::new("market");
+    let (mut c, mut g) = (Peer::new(&m, "c"), Peer::new(&m, "g"));
+    g.reg_as(Facts { consumables: [("gpu".to_string(), 1)].into(), ..Facts::default() }, &[], None).await;
+    let caller = Caller { node: "mizar".into(), session: Some("s1".into()), project: Some("awm".into()), scope: Some("outsource".into()) };
+    let gpu_job = || Msg::Offer(OfferArgs { set: set(json!({"resources": {"gpu": 1}})), promise: None, inbound: vec![], caller: Some(caller.clone()) });
+    let promise_of = |m: Msg| match m {
+        Msg::Return(v) => v["promise"].as_str().unwrap().to_string(),
+        m => panic!("{m:?}"),
+    };
+    let first = promise_of(c.ask(gpu_job()).await);
+    assert_eq!(g.expect_offer().await, first);
+    g.bid(&first, Some(t(5.0))).await;
+    assert_eq!(g.expect_award().await, first);
+    let second = promise_of(c.ask(gpu_job()).await);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let st = c.status(&second).await;
+    assert!(matches!(st.phase, Phase::Open), "{st:?}");
+    assert_eq!(st.caller.as_ref(), Some(&caller));
+    assert!(g.none_pending());
+    g.started(&first).await;
+    g.settle(&first, kept("o", "g", 1)).await;
+    assert_eq!(g.expect_offer().await, second);
+}
+
+/// Reliability and bias survive a restart of the entry.
+#[tokio::test(start_paused = true)]
+async fn the_track_record_survives_a_restart() {
+    let dir = std::env::temp_dir().join(format!("ledger-{}", outsource_proto::new_id()));
+    let file = dir.join("market.json");
+    let m = Market::new("market");
+    m.keep(file.clone()).unwrap();
+    let (mut c, mut p) = (Peer::new(&m, "c"), Peer::new(&m, "p"));
+    p.reg(SUPPORTED, &[]).await;
+    let id = award_to(&mut p, &mut c, 10.0).await;
+    p.started(&id).await;
+    let stats = RunStats { exec_s: Some(40.0), stage_s: Some(1.0), ..Default::default() };
+    p.settle(&id, Outcome::Kept { facts: vec![], sizes: BTreeMap::new(), listing: BTreeMap::new(), stats: Some(stats), error: None }).await;
+    let again = Market::new("market");
+    again.keep(file).unwrap();
+    let g = again.lock();
+    assert_eq!(g.ledger.reliability.get("p").map(|t| (t.handed, t.reported)), Some((1, 1)));
+    assert!(g.ledger.correct("p/exec/c", 10.0).0 > 10.0, "exec learned it runs long");
+    drop(g);
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -3,7 +3,7 @@
 //! `prep` compiles the same materials into one `prep` step. A material's id comes from its type
 //! when it has one, else from its stat or git commit; content is never read.
 
-use outsource_proto::{fold_type, instance_id, props, slot_id, Axis, Fact, OfferSet, PropSet, Resources, Step, TIME_AXIS};
+use outsource_proto::{fold_type, instance_id, parse_duration, props, slot_id, Fact, OfferSet, PropSet, Resources, Scoring, Step};
 use outsource_provider::{identify, q, Host};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -51,7 +51,9 @@ pub struct Transform {
     #[serde(default)]
     pub to: Option<String>,
     #[serde(default)]
-    pub metrics: Option<Vec<String>>,
+    pub est: Option<Value>,
+    #[serde(default)]
+    pub scoring: Option<Scoring>,
     #[serde(default)]
     pub resources: Option<Resources>,
     #[serde(default)]
@@ -126,7 +128,17 @@ impl Materials {
         let mut envs = all.iter().filter(|m| m.name.ends_with(".env") && m.file);
         let env = match (envs.next(), envs.next()) {
             (Some(_), Some(_)) => return Err("requires holds more than one .env file".into()),
-            (Some(m), None) => Some(json!({"stage": m.name, "container": container_of(m.path.as_deref().expect("a file"), site).await?})),
+            (Some(m), None) => {
+                let container = container_of(m.path.as_deref().expect("a file"), site).await?;
+                // A container that is not a URI names an image among the materials, staged like any other.
+                if container.contains("://") {
+                    Some(json!({"stage": m.name, "container": container}))
+                } else if all.iter().any(|o| o.name == container && o.file) {
+                    Some(json!({"stage": m.name, "image": container}))
+                } else {
+                    return Err(format!("{}: container {container:?} is neither a URI nor a file among the requires", m.name));
+                }
+            }
             _ => None,
         };
         Ok(Materials { all, env })
@@ -229,9 +241,14 @@ pub async fn compile(args: Value, site: &Site) -> Result<OfferSet, String> {
     }
     steps.insert(0, task);
 
-    let axes = t.metrics.unwrap_or_else(|| vec![TIME_AXIS.into()]);
     let mut set = new_set(steps, &mats, site, t.to);
-    set.axes = axes.into_iter().map(|name| Axis { name, weight: 1.0, higher_better: false }).collect();
+    set.est_s = match &t.est {
+        None => set.est_s,
+        Some(Value::Number(n)) => n.as_f64().filter(|n| *n > 0.0).ok_or("est must be a positive number of seconds")?,
+        Some(Value::String(d)) => parse_duration(d)?,
+        Some(other) => return Err(format!("est {other}: give seconds or a duration such as 40m")),
+    };
+    set.scoring = t.scoring.unwrap_or_default();
     set.resources = t.resources.unwrap_or_default();
     (set.clearance, set.internet, set.place, set.omit) = (t.clearance, t.internet, t.place, t.omit);
     Ok(set)
@@ -341,6 +358,14 @@ mod tests {
         assert_eq!((c.clearance, c.internet, c.resources.cpus(), c.resources.get("gpu")), (1, true, 1, 1));
         assert_eq!(c.place, Some(props([("arch", "x86_64")])));
         assert_eq!(c.omit, [props([("name", "fir")]), props([("name", "nibi")])]);
+        assert_eq!((c.est_s, &c.scoring), (outsource_proto::DEFAULT_EST_S, &Scoring::Preset("balanced".into())));
+        let args = json!({"requires": [], "produces": [], "protocol": "true", "est": "1.5h", "scoring": {"time": 1, "reliability": 3},
+            "resources": {"cpus": {"min": 2, "max": 8}}});
+        let c = compile(args, &site(d.path())).await.unwrap();
+        assert_eq!((c.est_s, c.resources.count("cpus")), (5400.0, outsource_proto::Count::Range { min: 2, max: 8 }));
+        assert_eq!(c.scoring, Scoring::Weights([("time".into(), 1.0), ("reliability".into(), 3.0)].into()));
+        let bad = compile(json!({"requires": [], "produces": [], "protocol": "true", "est": "3w"}), &site(d.path())).await;
+        assert!(bad.unwrap_err().contains("unknown unit"));
     }
 
     #[tokio::test]
@@ -370,6 +395,11 @@ mod tests {
             compile(job(&["iphop.env", "b.env"], "x"), &site(&d)).await.unwrap_err()
         };
         assert!(two.contains("more than one .env"), "{two}");
+        std::fs::write(d.join("rust.sif"), "image").unwrap();
+        std::fs::write(d.join("staged.env"), "container: rust.sif\n").unwrap();
+        let staged = compile(job(&["staged.env", "rust.sif"], "x"), &site(&d)).await.unwrap();
+        assert_eq!(staged.steps[0].spec["env"], json!({"stage": "staged.env", "image": "rust.sif"}));
+        assert!(compile(job(&["staged.env"], "x"), &site(&d)).await.unwrap_err().contains("neither a URI"));
         std::fs::write(d.join("conda.env"), "conda: only\n").unwrap();
         assert!(compile(job(&["conda.env"], "x"), &site(&d)).await.unwrap_err().contains("only containers"));
         assert!(compile(json!({"requires": [], "produces": ["/abs"], "protocol": "x"}), &site(&d)).await.is_err());

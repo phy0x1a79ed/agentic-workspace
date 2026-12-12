@@ -12,8 +12,8 @@ name = "outsource"
 major = 1
 level = "public"
 verbs = [
-    "cancel", "dispose", "import", "offer", "prep", "properties", "property_add", "providers",
-    "review", "status",
+    "cancel", "dispose", "import", "offer", "prep", "preset_add", "properties", "property_add",
+    "providers", "review", "status",
 ]
 
 [needs]
