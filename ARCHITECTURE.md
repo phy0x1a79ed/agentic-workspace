@@ -163,11 +163,12 @@ A cancel travels one hop at a time. When the gateway drops a call, it sends `{ki
 
 ## Verb gating
 
-`Gateway::dispatch` (`gateway.rs`) applies three gates, in this order, to every call:
+`Gateway::dispatch` (`gateway.rs`) applies two gates, in this order, to every call:
 
 1. **Mode.** A session that cch started carries a mode, and `modes.rs` lists what each mode may call. The one restricted mode is `unknown`: it may run `reflection compact` and `whoami`, name no other node and open no stream. Every other mode, `worker` included, is unrestricted.
 2. **Level.** `awm_trust::call_refusal` (`core/crates/awm-trust/src/trust.rs`) holds a cooperative or untrusted caller to its list (`docs/redux/channels.md` R125). A trusted caller passes.
-3. **Private marks.** `privacy.rs` refuses a call from another node that names a project, scope or path this node marks private (`FEDERATION.md` § *Private projects*). It filters emits and session init frames the same way.
+
+A third gate runs in the callee's SDK, since a call from another node never passes the callee's gateway. **Private marks**: `awm_trust::privacy` and `awm.config.privacy` refuse an edge-lane call that names a project, scope or path this node marks private (`FEDERATION.md` § *Private projects*). They filter emits and session init frames the same way.
 
 The native writes (`reload`, `install`, `uninstall`, the service lifecycle and `config_set`) also need a trusted caller on this node.
 
@@ -357,7 +358,7 @@ Paths are under `core/crates/`.
 - **Plugin control plane** — `awm-gateway/src/hub.rs`: register, ready and the tool rule, calls and cancels.
 - **Loader and config** — `awm-gateway/src/loader.rs`, `config.rs`. Installs in `install.rs`.
 - **Supervisor** — `awm-gateway/src/supervisor.rs`.
-- **Callers and gates** — `awm-gateway/src/caller.rs`, `modes.rs`, `privacy.rs`, `isolated.rs`, `egress.rs`. Levels in `awm-trust/src/trust.rs`.
+- **Callers and gates** — `awm-gateway/src/caller.rs`, `modes.rs`, `isolated.rs`, `egress.rs`. Levels in `awm-trust/src/trust.rs`, marks in `awm-trust/src/privacy.rs`.
 - **Edges** — `awm-trust/src/edges.rs` reads the edge list, `awm-gateway/src/peer.rs` keeps the links and tunnels, `catalogue.rs` and `faces.rs` hold what the peers serve, `awm-edge` carries it, and `awm-cli/src/edge.rs` serves `awm edge-serve`.
 - **CLI and MCP** — `awm-cli/src/lib.rs`, `deploy.rs`, `bootstrap.rs`. `awm-mcp/src/lib.rs`.
 - **Wire and manifest types** — `awm-proto`.
