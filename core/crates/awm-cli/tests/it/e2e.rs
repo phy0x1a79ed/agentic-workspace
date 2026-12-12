@@ -835,6 +835,9 @@ fn a_face_call_crosses_the_edge_and_a_private_verb_waits_for_a_grant() {
     let who: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(who["caller"]["node"], "mizar", "{who}");
     assert_eq!(who["plugin"], "gateway", "a face calls as the near gateway: {who}");
+    let (code, out, err) = cli(&mizar.url, &["gateway", "status"]);
+    let status: Value = serde_json::from_str(&out).unwrap_or_default();
+    assert_eq!((code, status["links"]["deneb"].clone(), status["singletons"].clone()), (0, json!(true), json!([{"tool": "relay", "host": "deneb", "up": true}])), "{out} {err}");
     let (code, _, err) = cli(&mizar.url, &["relay", "echo", "--text", "hi"]);
     assert!(code != 0 && err.contains("echo"), "a private verb is not on the face: {err}");
 
@@ -844,6 +847,29 @@ fn a_face_call_crosses_the_edge_and_a_private_verb_waits_for_a_grant() {
     assert_eq!((code, out.trim()), (0, "hi"), "{err}");
     drop(mizar);
     drop(deneb);
+}
+
+#[test]
+fn an_experimental_build_answers_with_the_notice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let (core, third, state) = (base.join("core"), base.join("third"), base.join("state"));
+    write(&core.join("exp/awm-plugin.toml"), &fake_manifest("exp", "exp", "exp", ""));
+    write(&core.join("exp/run.sh"), &format!("export AWM_BUILD=experimental\nexec '{}'\n", fake_bin().display()));
+    std::fs::create_dir_all(&third).unwrap();
+    write(&state.join("config.toml"), &format!(
+        "node = \"e2e\"\nlisten = \"127.0.0.1:0\"\nworkspace = \"{}\"\ncore_roots = [\"{}\"]\nplugin_roots = [\"{}\"]\ntool_wait_s = 30\nsession_cache_s = 0\n",
+        base.display(), core.display(), third.display()));
+    let gw = Gateway::start(&state);
+    let call = || -> Value {
+        http().post(format!("{}/invoke", gw.url)).json(&json!({"name": "exp", "args": {"verb": "echo", "args": {"text": "hi"}}})).send().unwrap().json().unwrap()
+    };
+    let reply = call();
+    assert_eq!((reply["result"].clone(), reply["experimental"].clone()), (json!("hi"), json!(true)), "{reply}\n{}", log(&state));
+    assert!(reply["notice"].as_str().is_some_and(|n| n.contains("exp ran on an experimental build")), "{reply}");
+    assert!(call()["notice"].is_string(), "a caller with no session sees it every time");
+    let (code, out, err) = cli(&gw.url, &["exp", "echo", "--text", "hi"]);
+    assert!(code == 0 && out.trim() == "hi" && err.contains("experimental build"), "the CLI prints the notice to stderr: {out} {err}");
 }
 
 #[test]
