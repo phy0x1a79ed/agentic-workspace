@@ -297,7 +297,7 @@ pub fn parse_tool_call(words: &[String]) -> anyhow::Result<Value> {
         _ => ("describe", rest),
     };
     let mut args = Map::new();
-    let mut peer = None;
+    let (mut peer, mut stable) = (None, false);
     let mut i = 0;
     while i < flags.len() {
         let Some(flag) = flags[i].strip_prefix("--") else {
@@ -317,6 +317,7 @@ pub fn parse_tool_call(words: &[String]) -> anyhow::Result<Value> {
         };
         match key.as_str() {
             "peer" => peer = Some(value),
+            "stable" => stable = value != "false",
             "json" => {
                 let Value::Object(m) = serde_json::from_str(&value)? else { anyhow::bail!("--json takes an object") };
                 args.extend(m);
@@ -332,7 +333,7 @@ pub fn parse_tool_call(words: &[String]) -> anyhow::Result<Value> {
     if let Some(p) = peer {
         envelope["peer"] = json!(p);
     }
-    Ok(json!({"name": tool, "args": envelope}))
+    Ok(json!({"name": tool, "args": envelope, "stable": stable}))
 }
 
 async fn run_tool(words: &[String]) -> anyhow::Result<i32> {
@@ -361,6 +362,9 @@ async fn invoke_and_print(body: &Value) -> anyhow::Result<i32> {
         .map_err(|e| anyhow::anyhow!("awm gateway unreachable at {url}: {e}"))?;
     let status = resp.status();
     let body: Value = resp.json().await.unwrap_or(Value::Null);
+    if let Some(notice) = body.get("notice").and_then(Value::as_str) {
+        eprintln!("awm: {notice}");
+    }
     if status.is_success() {
         println!("{}", body.get("result").and_then(Value::as_str).unwrap_or_default());
         Ok(0)
@@ -402,6 +406,9 @@ mod tests {
         assert_eq!(b["args"]["args"]["dry_run"], true);
         assert_eq!(b["args"]["args"]["project"], "awm");
         assert_eq!(b["args"]["peer"], "alcor");
+        assert_eq!(b["stable"], false);
+        let b = parse_tool_call(&w("journal post --stable --limit 5")).unwrap();
+        assert_eq!((b["stable"].clone(), b["args"]["args"].get("stable")), (json!(true), None), "--stable rides beside the call, not in its args");
         let b = parse_tool_call(&w("journal")).unwrap();
         assert_eq!(b["args"]["verb"], "describe");
         let b = parse_tool_call(&["x".into(), "v".into(), "--json".into(), r#"{"a":[1]}"#.into(), "--b=c".into()]).unwrap();

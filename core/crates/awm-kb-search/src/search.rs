@@ -184,7 +184,7 @@ impl Search {
 
     fn defaults(&self) -> Vec<(String, Value)> {
         let mut out: Vec<(String, Value)> = self.sources.values().filter_map(|s| Some((s.name().to_string(), s.default()?))).collect();
-        out.sort();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
         out
     }
 

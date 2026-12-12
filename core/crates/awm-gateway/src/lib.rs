@@ -16,6 +16,7 @@ pub mod loopback;
 pub mod modes;
 pub mod mount;
 pub mod native;
+pub mod notice;
 pub mod peer;
 pub mod pick;
 pub mod privacy;
