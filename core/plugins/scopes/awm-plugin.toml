@@ -1,6 +1,7 @@
 [plugin]
 name = "scopes"
 version = "0.2.0"
+exclusive = true
 
 [[service]]
 name = "scopes"

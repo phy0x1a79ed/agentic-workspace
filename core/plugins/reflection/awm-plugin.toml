@@ -1,6 +1,7 @@
 [plugin]
 name = "reflection"
 version = "0.3.0"
+exclusive = true
 
 [[service]]
 name = "reflection"
