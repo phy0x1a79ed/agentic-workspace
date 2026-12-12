@@ -12,9 +12,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub mod vocab;
 
-/// The contract versions this build speaks, inclusive.
-pub const SUPPORTED: [u32; 2] = [1, 1];
+/// The contract versions this build speaks, inclusive. v2: provider facts and ingress, consumable
+/// resources, clearance, internet and omit.
+pub const SUPPORTED: [u32; 2] = [2, 2];
 pub const V: u32 = SUPPORTED[1];
+/// The handshake (`vocab`, `register`) is how parties learn each other's versions, so every build
+/// reads it at any version, and a `vocab` goes out at the first one, which every build reads.
+pub const HELLO_V: u32 = 1;
+const HANDSHAKE: [&str; 2] = ["vocab", "register"];
 
 pub type PropSet = BTreeMap<String, String>;
 pub type Id = String;
@@ -151,6 +156,9 @@ pub struct PropertiesArgs {}
 #[serde(deny_unknown_fields)]
 pub struct VocabArgs {
     pub properties: vocab::Properties,
+    /// The keys marked consumable at run time; the seeded ones are known to every build.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub consumables: BTreeSet<String>,
 }
 
 /// A type's values are case-folded before its id is taken; keys are exact.
@@ -205,10 +213,10 @@ pub struct Facts {
 impl Facts {
     /// Why a provider with these facts must decline `set`, if it must.
     pub fn admits(&self, set: &OfferSet) -> Result<(), String> {
+        if set.clearance < self.clearance {
+            return Err(format!("needs clearance {}", self.clearance));
+        }
         if set.steps.iter().any(|s| !s.is_move()) {
-            if set.clearance < self.clearance {
-                return Err(format!("needs clearance {}", self.clearance));
-            }
             for (name, want) in set.resources.asked() {
                 match self.consumables.get(name) {
                     Some(have) if *have < want => return Err(format!("needs {want} {name}, has {have}")),
@@ -635,7 +643,7 @@ impl Envelope {
     }
 
     pub fn msg(&self) -> Result<Msg, Refusal> {
-        if self.v < SUPPORTED[0] || self.v > SUPPORTED[1] {
+        if !self.supported() && !HANDSHAKE.contains(&self.selector.as_str()) {
             return Err(Refusal::UnsupportedVersion);
         }
         if !SELECTORS.contains(&self.selector.as_str()) {
@@ -643,6 +651,10 @@ impl Envelope {
         }
         let tagged = serde_json::json!({ "selector": self.selector, "args": self.args });
         serde_json::from_value(tagged).map_err(|e| Refusal::BadArgs(e.to_string()))
+    }
+
+    pub fn supported(&self) -> bool {
+        (SUPPORTED[0]..=SUPPORTED[1]).contains(&self.v)
     }
 
     /// A reply carries the `v` of the message it answers.
@@ -709,16 +721,16 @@ A `.env` file in `requires` (YAML with `container: docker://...`) is the environ
 Pass each git repo as its own `requires` path. A result is reused when the protocol and every material are unchanged (a file by mtime, any other folder by a hash of every file's name, size and mtime beneath it, a repo by HEAD commit plus a hash of its uncommitted files); \
 Example: \
 {\"requires\":[\"/data/iphop.env\",\"/data/counts.tsv\",{\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"},\"name\":\"uniref50\"}],\"produces\":[\"out/fit.rds\"],\"protocol\":\"mkdir out && Rscript fit.R counts.tsv uniref50 out/fit.rds\",\"to\":\"sockeye\",\"resources\":{\"cpus\":8,\"mem_mb\":32000},\"clearance\":1}. \
-A remote download is the same verb with a typed output: {\"requires\":[],\"produces\":[{\"path\":\"uniref50.dmnd\",\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"}}],\"protocol\":\"wget -q https://example.org/uniref50.fa.gz && diamond makedb --in uniref50.fa.gz -d uniref50\",\"to\":\"sockeye\"}";
+A remote download is the same verb with a typed output: {\"requires\":[],\"produces\":[{\"path\":\"uniref50.dmnd\",\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"}}],\"protocol\":\"wget -q https://example.org/uniref50.fa.gz && diamond makedb --in uniref50.fa.gz -d uniref50\",\"to\":\"sockeye\",\"clearance\":1,\"internet\":true}";
 
 const OFFER_SCHEMA: &str = r#"{"type":"object","properties":{"requires":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}},"name":{"type":"string"}},"additionalProperties":false}]},"description":"Inputs: a path on the caller's node (file or folder, lands in the work dir under its base name), or {path?, type?, name?}. One may be a .env file."},"produces":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}}},"required":["path","type"],"additionalProperties":false}]},"description":"Paths relative to the work dir to copy back (a folder brings its files), or {path, type} to keep at the provider under that type."},"protocol":{"type":"string","description":"One bash command, run in the work dir."},"to":{"type":"string","description":"Provider id: only it is asked to bid."},"metrics":{"type":"array","items":{"type":"string"},"description":"Axes bids are scored on; default time (weight 1) and waste (weight 0.5)."},"resources":{"type":"object","additionalProperties":{"type":"integer"},"description":"Counts of consumables the job uses, each a consumable key of `properties` (cpus, mem_mb, gpu, ...); default {cpus:1, mem_mb:2048}. A provider with too few of one is left out."},"clearance":{"type":"integer","description":"0 (default) any job, on Tony's own machines only; 1 research, including chasing ideas, may also use general research accelerators (altair, sockeye); 2 the lab's academic research, may also use DRAC HPCs (fir, nibi, trillium)."},"internet":{"type":"boolean","description":"The protocol itself downloads; image pulls need no flag. Default false."},"place":{"type":"object","additionalProperties":{"type":"string"},"description":"Provider properties a provider must have."},"omit":{"type":"array","items":{"type":"object","additionalProperties":{"type":"string"}},"description":"Property sets; a provider that has every property of any one is left out, e.g. [{\"name\":\"fir\"}]."},"dest":{"type":"string","description":"Directory the produces are copied into; default the caller's cwd."}},"required":["requires","produces","protocol"],"additionalProperties":false}"#;
 
 const PREP_SUMMARY: &str = "Stage materials at one provider ahead of the jobs that need them: the data-transfer form of a directed offer, with no protocol. \
 The provider fetches each material it lacks (rsync) and pulls a `.env` image into its cache; material it holds, or has in flight, costs nothing. Returns a promise id like `offer`. \
 `requires` takes the same entries as `offer`. Example: \
-{\"to\":\"sockeye\",\"requires\":[\"/data/iphop.env\",\"/data/counts.tsv\",{\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"}}]}";
+{\"to\":\"sockeye\",\"clearance\":1,\"requires\":[\"/data/iphop.env\",\"/data/counts.tsv\",{\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"}}]}";
 
-const PREP_SCHEMA: &str = r#"{"type":"object","properties":{"requires":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}},"name":{"type":"string"}},"additionalProperties":false}]},"description":"Materials to stage, as in `offer`."},"to":{"type":"string","description":"Provider id that stages them."}},"required":["requires","to"],"additionalProperties":false}"#;
+const PREP_SCHEMA: &str = r#"{"type":"object","properties":{"requires":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}},"name":{"type":"string"}},"additionalProperties":false}]},"description":"Materials to stage, as in `offer`."},"to":{"type":"string","description":"Provider id that stages them."},"clearance":{"type":"integer","description":"As in `offer`; a provider above it is refused."}},"required":["requires","to"],"additionalProperties":false}"#;
 
 const IMPORT_SUMMARY: &str = "Register material that already sits at a provider; it checks, where `prep` moves. Goes straight to that provider with no bid round. \
 Each path (absolute, on the provider) must exist, else the call fails. A material with a `type` is held under that property set (keys and values are checked against `properties`), so later offers can require it by type; one without is held under its stat or commit identity. \

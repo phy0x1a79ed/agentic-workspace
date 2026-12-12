@@ -1,11 +1,13 @@
-//! The property vocabulary that every entry and provider shares, merged by union. Its
-//! `consumable` keys name what an offer's `resources` count instead of what a type describes.
+//! The property vocabulary that every entry and provider shares, merged by union. Its consumable
+//! keys name what an offer's `resources` count instead of what a type describes: the seeded ones
+//! live in code, the ones added at run time in a file of their own beside the vocabulary, so the
+//! vocabulary file keeps the shape every build reads.
 
-use crate::{PropSet, Resources};
+use crate::{PropSet, Resources, VocabArgs};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,9 +19,6 @@ pub struct Property {
     /// Unix milliseconds of the description's last change; the newer description wins a merge.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub updated: u64,
-    /// Counted in `resources`, never a type key. Once set it stays.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub consumable: bool,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -31,6 +30,8 @@ pub type Properties = BTreeMap<String, Property>;
 #[derive(Debug, Default)]
 pub struct Vocab {
     keys: Properties,
+    /// Keys marked consumable at run time. A mark stays for good.
+    marked: BTreeSet<String>,
     file: Option<PathBuf>,
 }
 
@@ -53,40 +54,49 @@ const SUGGEST: usize = 3;
 
 impl Vocab {
     pub fn seeded() -> Vocab {
-        let entry = |(k, d): &(&str, &str), consumable| (k.to_string(), Property { description: d.to_string(), values: None, updated: 0, consumable });
-        let keys = SEED.iter().map(|e| entry(e, false)).chain(CONSUMABLES.iter().map(|e| entry(e, true))).collect();
-        Vocab { keys, file: None }
+        let keys = SEED.iter().chain(&CONSUMABLES).map(|(k, d)| (k.to_string(), Property { description: d.to_string(), values: None, updated: 0 })).collect();
+        Vocab { keys, marked: BTreeSet::new(), file: None }
     }
 
-    /// Loads `file` over the seed (its keys win) and saves every later change there.
+    /// Loads `file`, and the consumable marks beside it, over the seed (its keys win), and saves
+    /// every later change there.
     pub fn keep(&mut self, file: PathBuf) -> std::io::Result<()> {
-        match std::fs::read(&file) {
-            Ok(bytes) => self.keys.extend(serde_json::from_slice::<Properties>(&bytes)?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+        if let Some(keys) = read_json::<Properties>(&file)? {
+            self.keys.extend(keys);
         }
+        self.marked.extend(read_json::<BTreeSet<String>>(&marks_file(&file))?.unwrap_or_default());
         self.file = Some(file);
         Ok(())
     }
 
     pub fn list(&self) -> Value {
-        json!({ "properties": self.keys })
+        let consumables: Vec<&String> = self.keys.keys().filter(|k| self.is_consumable(k)).collect();
+        json!({ "properties": self.keys, "consumables": consumables })
+    }
+
+    /// The whole vocabulary as one entry or provider sends it to another.
+    pub fn args(&self) -> VocabArgs {
+        VocabArgs { properties: self.keys.clone(), consumables: self.marked.clone() }
     }
 
     pub fn keys(&self) -> &Properties {
         &self.keys
     }
 
-    /// Joins `other` in: keys and values by union, a list closes an open key, the newer
-    /// description wins. Returns whether anything changed.
-    pub fn merge(&mut self, other: &Properties) -> Result<bool, String> {
-        let before = self.keys.clone();
-        for (k, theirs) in other {
+    pub fn is_consumable(&self, key: &str) -> bool {
+        CONSUMABLES.iter().any(|c| c.0 == key) || self.marked.contains(key)
+    }
+
+    /// Joins `other` in: keys, values and consumable marks by union, a list closes an open key,
+    /// the newer description wins. Returns whether anything changed.
+    pub fn merge(&mut self, other: &VocabArgs) -> Result<bool, String> {
+        let before = (self.keys.clone(), self.marked.clone());
+        self.marked.extend(other.consumables.iter().filter(|k| !CONSUMABLES.iter().any(|c| c.0 == k.as_str())).cloned());
+        for (k, theirs) in &other.properties {
             let Some(mine) = self.keys.get_mut(k) else {
                 self.keys.insert(k.clone(), theirs.clone());
                 continue;
             };
-            mine.consumable |= theirs.consumable;
             if (theirs.updated, &theirs.description) > (mine.updated, &mine.description) {
                 mine.description = theirs.description.clone();
                 mine.updated = theirs.updated;
@@ -97,7 +107,7 @@ impl Vocab {
                 list.sort();
             }
         }
-        if self.keys == before {
+        if (&self.keys, &self.marked) == (&before.0, &before.1) {
             return Ok(false);
         }
         self.save().map(|()| true)
@@ -110,8 +120,10 @@ impl Vocab {
         if name.is_empty() || name.contains(char::is_whitespace) {
             return Err(format!("property name {name:?} must be one word"));
         }
-        let prop = self.keys.entry(name.to_string()).or_insert_with(|| Property { description: String::new(), values: None, updated: 0, consumable });
-        prop.consumable |= consumable;
+        if consumable && !self.is_consumable(name) {
+            self.marked.insert(name.to_string());
+        }
+        let prop = self.keys.entry(name.to_string()).or_insert_with(|| Property { description: String::new(), values: None, updated: 0 });
         prop.description = description.to_string();
         prop.updated = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         if let Some(vs) = values {
@@ -128,21 +140,25 @@ impl Vocab {
 
     fn save(&self) -> Result<(), String> {
         let Some(file) = &self.file else { return Ok(()) };
-        let tmp = file.with_extension("tmp");
-        let write = || -> std::io::Result<()> {
-            if let Some(dir) = file.parent() {
+        let write = |path: &Path, bytes: Vec<u8>| -> std::io::Result<()> {
+            if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            std::fs::write(&tmp, serde_json::to_vec_pretty(&self.keys)?)?;
-            std::fs::rename(&tmp, file)
+            let tmp = path.with_extension("tmp");
+            std::fs::write(&tmp, bytes)?;
+            std::fs::rename(&tmp, path)
         };
-        write().map_err(|e| format!("vocabulary saved in memory only: {}: {e}", file.display()))
+        let both = || -> std::io::Result<()> {
+            write(file, serde_json::to_vec_pretty(&self.keys)?)?;
+            write(&marks_file(file), serde_json::to_vec_pretty(&self.marked)?)
+        };
+        both().map_err(|e| format!("vocabulary saved in memory only: {}: {e}", file.display()))
     }
 
     /// Accepts a type whose keys are known and whose values are lowercase and in their key's list.
     pub fn check(&self, ty: &PropSet) -> Result<(), String> {
         for (k, v) in ty {
-            let Some(prop) = self.keys.get(k).filter(|p| !p.consumable) else {
+            let Some(prop) = self.keys.get(k).filter(|_| !self.is_consumable(k)) else {
                 return Err(format!("unknown property {k:?}; closest known: {}; see `properties`, add with `property_add`", self.closest(k, self.names(false))));
             };
             if *v != v.to_lowercase() {
@@ -157,7 +173,7 @@ impl Vocab {
 
     /// Accepts resources that count only consumable keys.
     pub fn check_resources(&self, res: &Resources) -> Result<(), String> {
-        match res.0.keys().find(|k| !self.keys.get(*k).is_some_and(|p| p.consumable)) {
+        match res.0.keys().find(|k| !(self.keys.contains_key(*k) && self.is_consumable(k))) {
             Some(k) => Err(format!(
                 "unknown consumable {k:?}; closest known: {}; see `properties`, add with `property_add` and consumable true",
                 self.closest(k, self.names(true))
@@ -167,7 +183,7 @@ impl Vocab {
     }
 
     fn names(&self, consumable: bool) -> impl Iterator<Item = &String> {
-        self.keys.iter().filter(move |(_, p)| p.consumable == consumable).map(|(k, _)| k)
+        self.keys.keys().filter(move |k| self.is_consumable(k) == consumable)
     }
 
     fn closest<'a>(&self, word: &str, names: impl Iterator<Item = &'a String>) -> String {
@@ -188,4 +204,17 @@ fn edit_distance(a: &str, b: &str) -> usize {
         }
     }
     row[b.len()]
+}
+
+/// `consumables.json` beside the vocabulary file.
+fn marks_file(vocab: &Path) -> PathBuf {
+    vocab.with_file_name("consumables.json")
+}
+
+fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> std::io::Result<Option<T>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }

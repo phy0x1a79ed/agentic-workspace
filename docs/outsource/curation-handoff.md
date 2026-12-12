@@ -5,7 +5,7 @@ The awm/outsource walk closed these topics and built none of them. Each is a sec
 | topic | one line |
 |---|---|
 | `path` | A cluster provider registers an ingress (its host node and ssh alias). A holder streams to it through that node's ssh master, with no disk write on the host node. This is how mizar inputs reach sockeye, fir, nibi and trillium. |
-| `gate` | Integer `resources.clearance` on the offer, default 0, and `clearance` on each provider. 0 = home nodes, 1 = altair and sockeye, 2 = DRAC. shogun stops hosting a provider. |
+| `gate` | Integer `clearance` on the offer, default 0, and `clearance` on each provider. 0 = home nodes, 1 = altair and sockeye, 2 = DRAC. shogun stops hosting a provider. |
 | `retry-reliability` | No retry on a job that ran: any report back, even a failure, is the result. Reliability = reported back ÷ handed over. |
 | `scoring` | Raw axes on log₂ units. The offer gives weights or a preset (`balanced` default, `fast`, `safe`, `frugal`). Reliability is persisted. |
 | `fanout` | Providers report fixed facts on register. The market skips providers that cannot qualify. The gate lives here, and `to` cannot bypass it. |

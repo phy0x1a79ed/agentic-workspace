@@ -71,6 +71,8 @@ pub struct Transform {
 pub struct Prep {
     pub requires: Vec<Req>,
     pub to: String,
+    #[serde(default)]
+    pub clearance: u32,
 }
 
 /// Where the caller stands: its node's provider id (the `origin` of every material) and the
@@ -251,7 +253,9 @@ pub async fn compile_prep(args: Value, site: &Site) -> Result<OfferSet, String> 
         spec,
         to: None,
     };
-    Ok(new_set(vec![step], &mats, site, Some(p.to)))
+    let mut set = new_set(vec![step], &mats, site, Some(p.to));
+    set.clearance = p.clearance;
+    Ok(set)
 }
 
 async fn container_of(env: &Path, site: &Site) -> Result<String, String> {

@@ -75,7 +75,8 @@ fn every_msg_round_trips() {
         Msg::PropertyAdd(PropertyAddArgs { name: "db".into(), description: "database".into(), values: Some(vec!["nr".into()]), consumable: false }),
         Msg::Properties(PropertiesArgs {}),
         Msg::Vocab(VocabArgs {
-            properties: [("db".into(), vocab::Property { description: "database".into(), values: Some(vec!["nr".into()]), updated: 7, consumable: false })].into(),
+            properties: [("db".into(), vocab::Property { description: "database".into(), values: Some(vec!["nr".into()]), updated: 7 })].into(),
+            consumables: ["fpga".to_string()].into(),
         }),
         Msg::Settle(SettleArgs { promise: "p1".into(), provider: "capella".into(), outcome: Outcome::Broken { message: "exit 1".into() } }),
         Msg::Award(AwardArgs { promise: "p1".into(), set }),
@@ -160,7 +161,9 @@ fn facts_admit_table() {
         set.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         serde_json::from_value(set).unwrap()
     };
-    let prep = |spec: Value| -> OfferSet { serde_json::from_value(json!({"steps": [{"op": "prep", "spec": spec}]})).unwrap() };
+    let prep = |clearance: u32, spec: Value| -> OfferSet {
+        serde_json::from_value(json!({"steps": [{"op": "prep", "spec": spec}], "clearance": clearance})).unwrap()
+    };
     let env = json!({"env": {"stage": "e"}});
     let cases: &[(OfferSet, Result<(), &str>)] = &[
         (task(json!({"clearance": 1}), json!({})), Ok(())),
@@ -171,9 +174,10 @@ fn facts_admit_table() {
         (task(json!({"clearance": 1, "resources": {"gpu": 1}}), json!({})), Err("has no gpu")),
         (task(json!({"clearance": 1, "internet": true}), json!({})), Err("no internet")),
         (task(json!({"clearance": 1}), env.clone()), Err("no apptainer")),
-        // Staging data is not compute: no clearance gate, but its environment still needs apptainer.
-        (prep(json!({})), Ok(())),
-        (prep(env), Err("no apptainer")),
+        // Staging data passes the same clearance gate, and its environment still needs apptainer.
+        (prep(0, json!({})), Err("needs clearance 1")),
+        (prep(1, json!({})), Ok(())),
+        (prep(1, env), Err("no apptainer")),
     ];
     for (set, want) in cases {
         assert_eq!(facts.admits(set), want.map_err(String::from), "{:?}", set.resources);
@@ -227,7 +231,6 @@ fn vocab_merges_by_union_closing_open_keys_and_keeping_the_newer_description() {
         description: d.into(),
         values: values.map(|v| v.iter().map(|s| s.to_string()).collect()),
         updated,
-        consumable: false,
     };
     let mut v = vocab::Vocab::seeded();
     v.add("organism", "old", None, false).unwrap();
@@ -239,11 +242,50 @@ fn vocab_merges_by_union_closing_open_keys_and_keeping_the_newer_description() {
         ("lab".to_string(), prop("the lab", None, 1)),
     ]
     .into();
+    let theirs = VocabArgs { properties: theirs, consumables: ["lab".to_string()].into() };
     assert!(v.merge(&theirs).unwrap());
     assert!(!v.merge(&theirs).unwrap(), "a merge is idempotent");
+    assert!(v.is_consumable("lab") && v.is_consumable("gpu") && !v.is_consumable("db"));
     let k = v.keys();
     assert_eq!((k["organism"].description.as_str(), k["organism"].values.as_deref()), ("new", Some(&["mouse".to_string()][..])));
     assert_eq!(k["site"].description, "mine");
     assert_eq!(k["db"].values.as_deref(), Some(&["nr".to_string()][..]), "a list closes an open key");
     assert_eq!(k["lab"].description, "the lab");
+}
+
+/// The vocabulary file keeps the one shape every build reads: consumable marks go to a file of
+/// their own, the seeded ones are never stored, and a stored key cannot unmark a seeded one.
+#[test]
+fn stored_vocabulary_stays_readable_by_every_build() {
+    let dir = std::env::temp_dir().join(format!("vocab-{}", new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("vocab.json");
+    std::fs::write(&file, r#"{"cpus":{"description":"stored before cpus was consumable"}}"#).unwrap();
+    let mut v = vocab::Vocab::seeded();
+    v.keep(file.clone()).unwrap();
+    assert!(v.is_consumable("cpus"));
+    v.add("fpga", "FPGA boards", None, true).unwrap();
+    // The stored file parses as plain properties; the marks file holds only the added mark.
+    let stored: vocab::Properties = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(stored.contains_key("fpga") && stored.contains_key("gpu"));
+    let marks: Vec<String> = serde_json::from_slice(&std::fs::read(dir.join("consumables.json")).unwrap()).unwrap();
+    assert_eq!(marks, ["fpga"]);
+    let mut again = vocab::Vocab::seeded();
+    again.keep(file).unwrap();
+    assert!(again.is_consumable("fpga") && again.is_consumable("cpus"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The handshake reads at any version, so a party on another contract registers and is left out
+/// by its range instead of refused; every other selector outside the range is refused.
+#[test]
+fn handshake_reads_at_any_version() {
+    let old_register = json!({"v": 1, "id": "x", "from": "capella", "to": "market", "selector": "register",
+        "args": {"provider": "capella", "versions": [1, 1], "props": {"name": "capella"}}});
+    let env = Envelope::decode(&old_register.to_string()).unwrap();
+    assert!(!env.supported());
+    assert!(matches!(env.msg(), Ok(Msg::Register(RegisterArgs { versions: [1, 1], .. }))));
+    let mut old_offer = Envelope::new("c", "m", &Msg::Offer(OfferArgs { set: build_set(), promise: None, inbound: vec![] }));
+    old_offer.v = 1;
+    assert_eq!(old_offer.msg().unwrap_err(), Refusal::UnsupportedVersion);
 }

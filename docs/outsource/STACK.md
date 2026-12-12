@@ -57,7 +57,7 @@ None.
 - `scoring` (settles `picker-waste`) — log2 / log2-odds axes; offer weights or presets (balanced default, fast, safe, frugal); persisted reliability.
 - `retry-reliability` — any reported exit is the result; only a provider that goes down mid-job is re-posted; reliability = reported ÷ handed over.
 - `lyra-skew` — capella lacked scipy and the re-round excluded it; fixed by `retry-reliability`.
-- `gate` — integer `resources.clearance`: 0 home, 1 altair and sockeye, 2 DRAC; shogun drops its provider.
+- `gate` — integer offer `clearance`: 0 home, 1 altair and sockeye, 2 DRAC; shogun drops its provider.
 - `path` (replaces the `t14-left` relay item) — a cluster provider registers an ingress; holders push through its node's ssh master.
 - `slurm-vanilla` (from dex-poc `arrays`): 10 s gate, one call does all due, waste axis soft limit.
 

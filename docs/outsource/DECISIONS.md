@@ -213,7 +213,7 @@ Child of `node-prep`, which closes with it.
 
 **Tony.** "offers have criteria, we just add an axis there that can disqualify fir, sockeye, nibi, etc. kind of like GPU or other resource requirements"; "academic resource use clearance with my machines at 0 and just integer values going up"; "let's combine 2 and 3. hard to separate."; "lets remove shogun from the list of providers".
 
-**Design.** An offer carries `resources.clearance`, an integer, default 0. A provider's config carries `clearance = N`, default 0. A provider declines an offer whose clearance is below its own ("needs clearance N"). A directed `to` does not bypass it. Levels:
+**Design.** An offer carries `clearance`, an integer, default 0, at its top level beside `resources` (which counts consumables, mcp-tool-curation `config-driven-submission`). It gates `prep` as well as jobs. A provider's config carries `clearance = N`, default 0. A provider declines an offer whose clearance is below its own ("needs clearance N"). A directed `to` does not bypass it. Levels:
 
 | level | providers | description |
 |---|---|---|

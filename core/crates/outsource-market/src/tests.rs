@@ -1,5 +1,5 @@
 use super::*;
-use outsource_proto::{Axis, Hit, ImportItem, PropertiesArgs, RegisterArgs, RunStats, WatchArgs};
+use outsource_proto::{Axis, Hit, ImportItem, PropertiesArgs, RegisterArgs, RunStats, WatchArgs, SUPPORTED};
 use std::collections::VecDeque;
 use tokio::sync::mpsc::unbounded_channel;
 
@@ -54,7 +54,7 @@ impl Peer {
     async fn reg_as(&mut self, facts: Facts, routes: &[&str], ingress: Option<&str>) {
         let args = RegisterArgs {
             provider: self.id.clone(),
-            versions: [1, 1],
+            versions: SUPPORTED,
             props: outsource_proto::props([("name", self.id.as_str())]),
             routes: routes.iter().map(|r| r.to_string()).collect(),
             facts,
@@ -194,9 +194,9 @@ async fn award_to(p: &mut Peer, c: &mut Peer, time: f64) -> PromiseId {
 async fn a2_version_ranges_and_place_gate_offers() {
     let m = Market::new("market");
     let (mut c, mut a, mut b, mut far) = (Peer::new(&m, "c"), Peer::new(&m, "a"), Peer::new(&m, "b"), Peer::new(&m, "far"));
-    a.reg([1, 1], &[]).await;
-    b.reg([2, 3], &[]).await;
-    far.reg([1, 1], &[("site", "x")]).await;
+    a.reg(SUPPORTED, &[]).await;
+    b.reg([SUPPORTED[1] + 1, SUPPORTED[1] + 2], &[]).await;
+    far.reg(SUPPORTED, &[("site", "x")]).await;
 
     let id = c.offer(set(json!({}))).await;
     assert_eq!(a.expect_offer().await, id);
@@ -204,7 +204,27 @@ async fn a2_version_ranges_and_place_gate_offers() {
     assert!(b.none_pending());
     a.bid(&id, None).await;
     far.bid(&id, None).await;
-    assert_eq!(failed_name(&c.status(&id).await), raise::NO_BIDS);
+    let st = c.status(&id).await;
+    let (b_lo, b_hi, v) = (SUPPORTED[1] + 1, SUPPORTED[1] + 2, outsource_proto::V);
+    assert_eq!((failed_name(&st), failed_message(&st)), (raise::NO_BIDS, format!("no bids (b: speaks v{b_lo}..v{b_hi}, the offer is v{v})").as_str()));
+
+    // A register from a later contract this build cannot read still names its party as left out.
+    let mut later = Envelope::new("next", "market", &Msg::Register(RegisterArgs {
+        provider: "next".into(),
+        versions: [9, 9],
+        props: Default::default(),
+        routes: vec![],
+        facts: Facts::default(),
+        ingress: None,
+    }));
+    later.v = 9;
+    later.args["a_later_field"] = json!(true);
+    match c.ask_env(later).await {
+        Msg::Raise(r) => assert_eq!(r.name, raise::UNSUPPORTED_VERSION),
+        m => panic!("{m:?}"),
+    }
+    let id = c.offer(set(json!({"to": "next"}))).await;
+    assert_eq!(failed_message(&c.status(&id).await), format!("no eligible provider (next: speaks v9..v9, the offer is v{v})"));
 
     // A directed offer asks only its provider, and an unknown provider means no bids.
     let id = c.offer(set(json!({"to": "far"}))).await;
@@ -265,8 +285,8 @@ async fn a9_pickers() {
 async fn a7_a8_a10_a12_round_lifecycle() {
     let m = Market::new("market");
     let (mut c, mut p1, mut p2) = (Peer::new(&m, "c"), Peer::new(&m, "p1"), Peer::new(&m, "p2"));
-    p1.reg([1, 1], &[]).await;
-    p2.reg([1, 1], &[]).await;
+    p1.reg(SUPPORTED, &[]).await;
+    p2.reg(SUPPORTED, &[]).await;
     c.watch_all().await;
 
     let t0 = Instant::now();
@@ -383,8 +403,8 @@ async fn fanout_prefilters_by_facts_and_property_filters() {
 async fn a10_window_and_no_bids() {
     let m = Market::new("market");
     let (mut c, mut p1, mut p2) = (Peer::new(&m, "c"), Peer::new(&m, "p1"), Peer::new(&m, "p2"));
-    p1.reg([1, 1], &[]).await;
-    p2.reg([1, 1], &[]).await;
+    p1.reg(SUPPORTED, &[]).await;
+    p2.reg(SUPPORTED, &[]).await;
 
     let t0 = Instant::now();
     let id = c.offer(set(json!({"window_ms": 500}))).await;
@@ -412,8 +432,8 @@ async fn a10_window_and_no_bids() {
 async fn a10b_directed_round_waits_for_its_provider() {
     let m = Market::new("market");
     let (mut c, mut slow, mut other) = (Peer::new(&m, "c"), Peer::new(&m, "slow"), Peer::new(&m, "other"));
-    slow.reg([1, 1], &[]).await;
-    other.reg([1, 1], &[]).await;
+    slow.reg(SUPPORTED, &[]).await;
+    other.reg(SUPPORTED, &[]).await;
 
     // A bid after the normal window still wins a directed round.
     let id = c.offer(set(json!({"to": "slow", "window_ms": 500}))).await;
@@ -453,7 +473,7 @@ struct Shared {
 
 async fn spawn_mock(m: &Market, id: &'static str, bid: f64, run: u64, breaks: fn(u32) -> bool, sh: Arc<Mutex<Shared>>) {
     let mut p = Peer::new(m, id);
-    p.reg([1, 1], &[]).await;
+    p.reg(SUPPORTED, &[]).await;
     tokio::spawn(async move {
         let mut n = 0;
         while let Some(e) = p.rx.recv().await {
@@ -522,7 +542,7 @@ async fn a13_flaky_provider_loses_awards_without_duplicates() {
 async fn a14_a15_a16_caller_verbs() {
     let m = Market::new("market");
     let (mut c, mut p) = (Peer::new(&m, "c"), Peer::new(&m, "p"));
-    p.reg([1, 1], &[]).await;
+    p.reg(SUPPORTED, &[]).await;
 
     let id = c.offer(set(json!({}))).await;
     p.expect_offer().await;
@@ -572,7 +592,7 @@ async fn a14_a15_a16_caller_verbs() {
 async fn a20_dropped_link_and_reregister() {
     let m = Market::new("market");
     let (mut c, mut p) = (Peer::new(&m, "c"), Peer::new(&m, "p"));
-    p.reg([1, 1], &[]).await;
+    p.reg(SUPPORTED, &[]).await;
     let (ida, idb) = (award_to(&mut p, &mut c, 1.0).await, award_to(&mut p, &mut c, 1.0).await);
     p.started(&ida).await;
     c.watch_all().await;
@@ -584,7 +604,7 @@ async fn a20_dropped_link_and_reregister() {
     assert_eq!(failed_name(&c.status(&idn).await), raise::NO_BIDS);
 
     let mut p2 = Peer::new(&m, "p");
-    p2.reg([1, 1], &[]).await;
+    p2.reg(SUPPORTED, &[]).await;
     for _ in 0..2 {
         let e = p2.next_env().await;
         let Msg::Status(r) = e.msg().unwrap() else { panic!("expected status ask") };
@@ -609,7 +629,7 @@ async fn a20_dropped_link_and_reregister() {
 async fn holder_records_fill_start_and_import_goes_straight_to_its_provider() {
     let m = Market::new("market");
     let (mut c, mut p) = (Peer::new(&m, "c"), Peer::new(&m, "p"));
-    p.reg([1, 1], &[]).await;
+    p.reg(SUPPORTED, &[]).await;
     let by_input = |id: &str| set(json!({"steps": [{"op": "task", "props": {"contract": "c"}, "inputs": [id]}]}));
     let start_of = |msg: Msg| match msg {
         Msg::Offer(a) => a.set.start,
@@ -666,7 +686,7 @@ async fn vocabulary_guards_every_typed_material_and_output() {
     assert!(raised(c.ask(add("two words", None)).await).contains("one word"));
 
     // An offer is checked in its staged materials and its typed outputs alike.
-    p.reg([1, 1], &[]).await;
+    p.reg(SUPPORTED, &[]).await;
     let typed = |stage: Value, outs: Value| {
         set(json!({"steps": [{"op": "task", "props": {"contract": "c"}, "spec": {"stage": {"m": {"id": "I", "type": stage}}, "typed": [{"path": "o", "type": outs}]}}]}))
     };

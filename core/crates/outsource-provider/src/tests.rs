@@ -21,7 +21,7 @@ impl Mkt {
         let (p_tx, rx) = unbounded_channel();
         let serving = tokio::spawn(Hosted::new(providers, vocab::Vocab::seeded()).serve(Link { tx: p_tx, rx: p_rx }));
         let m = Mkt { tx, rx, serving };
-        m.send("providers", Msg::Vocab(VocabArgs { properties: Default::default() }));
+        m.send("providers", Msg::Vocab(VocabArgs { properties: Default::default(), consumables: Default::default() }));
         m
     }
 
