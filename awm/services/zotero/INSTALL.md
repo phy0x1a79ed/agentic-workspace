@@ -376,7 +376,7 @@ Environment, read at start:
 ## Verify
 
 ```
-awm services list | grep zotero
+awm gateway services | grep zotero
 awm zotero status
 awm zotero apply --dry-run
 ```

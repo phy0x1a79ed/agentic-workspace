@@ -10,9 +10,20 @@ name = "telemetry"
 [[tool]]
 name = "telemetry"
 major = 1
-tier = "off"
+level = "private"
+verbs = ["metrics", "metrics_sync", "nodes", "report", "seats", "services"]
 
 [needs]
 secrets = []
 network = []
 platform = ["linux"]
+
+[[calls]]
+tool = "trilium"
+verbs = ["ops_render"]
+soft = true
+
+[[calls]]
+tool = "social"
+verbs = ["accounts", "seats", "send"]
+soft = true

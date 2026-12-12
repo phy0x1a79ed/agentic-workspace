@@ -34,7 +34,7 @@ const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What guide asks the gateway. Tests stand in for it.
 pub trait GuideHub: Send + Sync {
-    /// `awm plugins`: the loader's snapshot of loaded, skipped and refused plugins.
+    /// `gateway plugins`: the loader's snapshot of loaded, skipped and refused plugins.
     fn plugins(&self) -> BoxFuture<'_, Result<Value, String>>;
     /// `<tool> describe`: every verb of a tool, with its params.
     fn describe<'a>(&'a self, tool: &'a str) -> BoxFuture<'a, Result<Value, String>>;
@@ -47,7 +47,7 @@ impl GuideHub for HubGuide {
     fn plugins(&self) -> BoxFuture<'_, Result<Value, String>> {
         Box::pin(async move {
             let opts = awm_plugin_sdk::CallOpts { timeout: DESCRIBE_TIMEOUT, ..Default::default() };
-            self.0.call_with("awm", "plugins", json!({}), &opts).await.map_err(|e| e.to_string())
+            self.0.call_with("gateway", "plugins", json!({}), &opts).await.map_err(|e| e.to_string())
         })
     }
 

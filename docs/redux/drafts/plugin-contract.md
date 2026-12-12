@@ -4,7 +4,7 @@
 
 This file is the contract between a plugin and the Rust gateway of the redux (`install.md` R112, R115 to R117, R132). It holds the manifest format, the wire protocol a service speaks, the call interface a plugin uses to reach another plugin, and the usage event. The plugin-redux scope owns it. Other lanes build against it.
 
-Status: draft v1.14. Build against it. The git log of this file holds what each version changed.
+Status: draft v1.15. Build against it. The git log of this file holds what each version changed.
 
 ## Plugin folder
 
@@ -20,13 +20,14 @@ A tool name on the reserved list of the gateway config belongs only to a plugin 
 
 ## Manifest
 
-Example, for a plugin that serves one MCP tool, one hidden tool and one page:
+Example, for a plugin that serves one tool, one backend tool and one page (DECISIONS § partition/interfaces):
 
 > ```
 > [plugin]
 > name = "journal"
 > version = "1.4.0"
 > refresh = "./refresh.sh" # optional R33 hook, run in the plugin folder
+> exclusive = false        # optional. true: only one build runs at a time
 >
 > [[service]]
 > name = "journal"
@@ -38,13 +39,26 @@ Example, for a plugin that serves one MCP tool, one hidden tool and one page:
 > name = "journal"         # unique across the fleet, the tool's permanent id
 > major = 1
 > service = "journal"
-> tier = "on"              # on: on the MCP surface. off: gateway and CLI only
+> level = "public"         # optional. Who may call its service verbs: local (default), public, private
+> verbs = ["post", "fetch", "inbox"]   # the service interface. Each is also a user verb
+>
+> [tool.verb.post]         # optional. One verb's exceptions to its tool
+> files = ["file"]         # arguments that name a file on the caller's node
+> rename = "send"          # the user verb's name
+> hide = ["raw"]           # arguments the user verb does not offer
+> fix = { notify = true }  # arguments the user verb fixes
+> context = { author = "session" }   # arguments filled from the caller: session, scope, node, trust
+> callers = ["trusted"]    # the trust levels that may call the user verb
+>
+> [tool.verb.inbox]
+> level = "local"
 >
 > [[tool]]
 > name = "journal-admin"
 > major = 1
 > service = "journal"
-> tier = "off"
+> user = false             # a backend: no user verbs, so no tool on MCP, the CLI or HTTP
+> verbs = ["reindex"]
 >
 > [[page]]
 > name = "feed"
@@ -57,28 +71,35 @@ Example, for a plugin that serves one MCP tool, one hidden tool and one page:
 > platform = ["linux"]     # optional. Empty is any
 > gpu = false              # optional. Recorded, not enforced yet
 >
-> [[needs.tool]]
-> name = "precedence"      # a tool this plugin cannot work without
-> major = 2
+> [[calls]]
+> tool = "precedence"      # or contract = "harness@1"
+> major = 2                # tool only. Default 1
+> verbs = ["lookup"]
+>
+> [[calls]]
+> tool = "operations"
+> verbs = ["request_human"]
+> soft = true              # the plugin degrades without it, so it never refuses the install
 > ```
 
 Rules the loader enforces:
 
 1. A tool name is letters, digits and hyphens. It holds no dot and no underscore. Use `harness-cc`, never `harness.cc`.
 2. A tool name is unique across the fleet and is the tool's permanent id (R117 item 2). A name that two plugins claim refuses the second plugin and names the owner (R116 item 5). A fork settles a clash by renaming the tool in its own manifest. The install config renames nothing.
-3. A need is a hard dependency (R117 item 8). A `needs.tool` name that no plugin serves, on this node or a peer, refuses the plugin. The refusal names the tool. A `needs.contract` with no provider refuses the plugin the same way (§ Contracts). A need has no `optional` key and no `verbs` key. The loader ignores either key on an older manifest and warns once for the plugin.
-4. A `needs.tool` major that differs from the owner's major refuses the plugin.
-5. Refusals cascade: a plugin that needs a refused plugin's tool is refused too.
-6. `tier = "off"` keeps a tool off the MCP surface. Plugins and the CLI still call it through the gateway.
+3. A `[[calls]]` table that is not `soft` is a hard dependency (R117 item 8). A called tool that no plugin serves, on this node or a peer or behind a door, refuses the plugin. The refusal names the tool. A called contract with no provider refuses the plugin the same way (§ Contracts).
+4. A called tool's major that differs from the owner's major refuses the plugin.
+5. Refusals cascade: a plugin that calls a refused plugin's tool is refused too.
+6. A tool lists every verb its services publish in `verbs`. A `[tool.verb.<name>]` table names a listed verb. A user verb's name is unique in its tool and is no other service verb's name. A verb that is not a user verb derives nothing.
 7. Each `[[tool]]` names the services of the same plugin that serve it: `service = "<name>"`, or `services = ["board", "reporting"]` when several share it. A plugin with one service may omit both. A service publishes each function of its `ready` manifest as `<tool>_<verb>`, as today. Two services that publish one verb of a tool refuse the later one at `ready`.
 8. A plugin whose `needs.platform` excludes this node's operating system is refused.
 9. A `page.dir` or `service.path` that leaves the plugin folder refuses the plugin. A page whose bundle is not built yet is not served, and the loader warns. The rest of the plugin loads. The gateway serves a page at `/p/<plugin>/<page>/`. `awm/scripts/build.sh` builds every `pages/<name>/` folder of every plugin.
 10. A service gets only the secrets its plugin's `needs.secrets` lists (§ Service wire protocol, step 1).
 11. Each `needs.network` entry must parse (§ Network). A bad entry refuses the plugin.
+12. The loader ignores the retired keys `tier`, `[[needs.tool]]` and `[[needs.contract]]`, and warns once for the plugin, so a plugin that predates `[[calls]]` still loads. A call to the gateway's own tools, `gateway` and `tools`, is declared `soft`: no manifest serves them, so the loader checks no callee for it.
 
 ### Calls
 
-A plugin may call any tool (R116 item 3). The needs are its dependencies, never a list of what it may call.
+Each plugin lists the verbs of other plugins it calls in `[[calls]]`: its edges in the call graph (DECISIONS § partition/call-graph). The gateway checks no call against the list yet. Each callee's allowed-caller list will (mesh-sdk T12).
 
 1. The gateway knows the calling plugin from the service token (§ Service wire protocol, step 2), or from the `Referer` of a page under `/p/<plugin>/<page>/`. A token that no spawn got gets 401.
 2. The tool tier, the mode gate and the grants decide a call. The caller stamp tells the called plugin who called.
@@ -104,14 +125,14 @@ An interface that several plugins serve is a contract (`install.md` R117 item 4)
 
 1. A contract has a unique name and a major version, written `<name>@<major>`, such as `harness@1`. The name follows the tool name rule.
 2. Each provider keeps its own tool name. It names the contracts it implements on its `[[tool]]`: `implements = ["harness@1"]`.
-3. A dependent names the contract, never a provider: `[[needs.contract]] name, major`.
+3. A dependent names the contract, never a provider: `[[calls]] contract = "<name>@<major>"`, with the verbs it calls. A call on a contract is a call on every provider of it.
 4. The contract resolves to every provider in the live table, zero or more. A contract name never clashes, because many providers are its purpose.
 5. `GET /hub/contract/<name>@<major>` lists the providers now, as `[{name, major, plugin, peer}, ...]`.
-6. A contract need is a hard dependency (R117 item 8). A contract with no provider at its major, on this node or a peer, refuses the plugin, and the refusal names `<name>@<major>`. A plugin that works without the contract declares no need. It waits with `gatewayclient.until_provided` or degrades when a call fails.
+6. A contract call is a hard dependency (R117 item 8). A contract with no provider at its major, on this node or a peer, refuses the plugin, and the refusal names `<name>@<major>`. A plugin that works without the contract marks the call `soft`. It waits with `gatewayclient.until_provided` or degrades when a call fails.
 
-**CAUTION** A contract's providers come from the local plugins and the peer tables. A singleton behind its host's door is in neither. A contract need on a door singleton therefore refuses the plugin. Need a door singleton as a `[[needs.tool]]`.
+**CAUTION** A contract's providers come from the local plugins and the peer tables. A singleton behind its host's door is in neither. A contract call on a door singleton therefore refuses the plugin. Call a door singleton by its tool name.
 
-Example: cch serves `harness-cc` and dsh serves `harness-ds`. Each implements the `harness` contract at major 1. reflection needs that contract and dispatches on the platform code of the session.
+Example: cch serves `harness-cc` and dsh serves `harness-ds`. Each implements the `harness` contract at major 1. reflection calls that contract and dispatches on the platform code of the session.
 
 ## Install
 
@@ -137,6 +158,7 @@ Only a trusted caller on this node may install or uninstall.
 A plugin owns its runtime (R115 item 3). awm runs no package manager for it.
 
 1. A core plugin is one static musl binary, built in mizar's container (R113) by `scripts/release-plugins.sh`. `scripts/plugins/<name>.pin` pins it the way `scripts/core.pin` pins the core. `scripts/pins.sh` holds the version formula: it covers the plugin folder, the shared crates it builds from, and the workspace build files. The deploy places the binary at `<AWM_DIR>/bin/<name>` and restarts only the plugins whose binary changed. The manifest keeps `run = "run.sh"`, and `run.sh` holds one line: `exec "$AWM_DIR/bin/<name>" "$@"`.
+   - A plugin pins one SDK release by path in its `Cargo.toml`: `awm-plugin-sdk`, `awm-proto`, `awm-trust` and any shared crate it links (`awm-harness`, `awm-chat`, `awm-cdp`) from `core/sdk/<version>/` (DECISIONS § sdk-flat). A shared crate links its own release's SDK, so a plugin never mixes two releases. The tag `sdk-v<version>` marks the commit that cut a release, and a smoke test (`test/sdk`) fails while the folder differs from it. `scripts/sdk-release.sh` cuts a release as a frozen copy, so an SDK change rebuilds only the plugins that move to its release (`scripts/sdk-bump.sh`). A Python plugin installs `core/sdk/<version>/gatewayclient` in its `install` hook and pins `awm-gatewayclient==<version>`. The core binary builds from the live crates.
    - **CAUTION** `deploy.toml` lists each plugin's pin. Add the line in the commit that adds the plugin, or the deploy batch refuses it.
    - **CAUTION** Roll back the tree and the core binary together, through `scripts/awm-deploy.sh`, which places the core that `scripts/core.pin` names for that tree. The old core binary on the new tree refuses the calls that its needs guard finds no `verbs` for.
 2. Any other plugin builds its runtime in its `install` hook, with any tool it chooses, inside its own folder or its services' state dirs. The `install` key sits on a `[[service]]` and names a file relative to that service's `path`. The hook runs in the plugin folder with `AWM_DIR`, `AWM_PLUGIN` and `AWM_NODE_NAME` set. A plugin with several hooks runs them in manifest order.

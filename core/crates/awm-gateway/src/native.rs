@@ -1,18 +1,221 @@
-//! The `awm` tool's service and config verbs: what `awm services` and the settings page use.
+//! The gateway's own tools: `gateway`, which runs the node, and `tools`, which runs each
+//! session's MCP list. The verb tables, their dispatch and the bodies of the service, config and
+//! machine verbs.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use awm_proto::Caller;
+use awm_proto::{native, CallContext, Caller, Lane, Surface};
 use serde_json::{json, Value};
 
-use crate::gateway::{ApiError, Gateway};
-use crate::hub::Status;
+use crate::gateway::{ApiError, Gateway, ReloadRequest, DESCRIBE};
+use crate::hub::{Status, Verb};
 use crate::loader::ServiceSpec;
 
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(10);
+/// The contract every machine backend implements (docs/contracts/machines.md).
+pub const MACHINES_CONTRACT: (&str, u32) = ("machines", 1);
+
+/// Where a native verb lists. Every native verb runs on every surface; this only says which
+/// lists show it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    Everywhere,
+    /// Plugin-facing or CLI-only: left off the MCP list and the MCP describe.
+    NotMcp,
+    /// A machine verb: listed only while a machines backend is reachable.
+    Machines,
+}
+
+/// One native verb: its name, summary, arguments (name, required), whether it changes the node
+/// (a trusted caller on this node only) and where it lists.
+type NativeVerb = (&'static str, &'static str, &'static [(&'static str, bool)], bool, Shown);
+
+const NAME: &[(&str, bool)] = &[("name", true)];
+const MACHINE: &[(&str, bool)] = &[("name", true), ("confirm", false)];
+
+const GATEWAY_VERBS: [NativeVerb; 22] = [
+    ("status", "The gateway's status: node, uptime, plugins and services.", &[], false, Shown::Everywhere),
+    ("plugins", "Every plugin the loader read: loaded, refused with the reason, and skipped.", &[], false, Shown::Everywhere),
+    ("services", "Every service of the loaded plugins and every one the hub knows: status, pid, enabled, tools and mount.", &[], false, Shown::Everywhere),
+    ("service_start", "Start the service `name` and clear its crash breaker.", NAME, true, Shown::Everywhere),
+    ("service_stop", "Stop the service `name` until it is started again or the gateway restarts.", NAME, true, Shown::Everywhere),
+    ("service_restart", "Restart the service `name`: its plugin's refresh hook and an operator both use it.", NAME, true, Shown::Everywhere),
+    ("enable", "Enable the service `name` in <state>/enabled.json and start it.", NAME, true, Shown::Everywhere),
+    ("disable", "Disable the service `name` in <state>/enabled.json and stop it.", NAME, true, Shown::Everywhere),
+    ("usage", "Usage per plugin and surface over the last `days` days (default 60).", &[("days", false)], false, Shown::Everywhere),
+    ("reload", "Read the plugin roots and the install config again, with no gateway restart. Starts added plugins and stops removed or disabled ones. It restarts nothing unless `restart` (a list of plugin names) names it, with `force` to bypass the crash breaker. The result lists the running plugins whose `[env]` is stale.", &[("restart", false), ("force", false)], true, Shown::Everywhere),
+    ("install", "Install or update plugins from `sources` (a list) or `source`: each a plugin folder or git:<url>@<commit>. All of them load as one change, or none does. A git change asks for Tony's passkey approval first; run it again with `approval`=<request_id> once approved.", &[("source", false), ("sources", false), ("approval", false)], true, Shown::Everywhere),
+    ("uninstall", "Remove an installed plugin by `name` and stop its services.", NAME, true, Shown::Everywhere),
+    ("machines", "Every machine each machines backend knows, up or down, with what it can do. Lists only; it wakes nothing.", &[], false, Shown::Machines),
+    ("start", "Start the machine `name` through the backend that owns it. A guarded machine refuses until you ask Tony, then takes `confirm`=true.", MACHINE, true, Shown::Machines),
+    ("stop", "Stop the machine `name` through the backend that owns it. A guarded machine refuses until you ask Tony, then takes `confirm`=true.", MACHINE, true, Shown::Machines),
+    ("create", "Create the machine `name` on `backend`, which must offer create. Any other argument goes to the backend as is.", &[("name", true), ("backend", false)], true, Shown::Machines),
+    ("destroy", "Destroy the machine `name` through the backend that owns it, where it offers destroy.", MACHINE, true, Shown::Machines),
+    ("table", "The live name table: each tool's owner plugin and node, and each contract's providers.", &[], false, Shown::NotMcp),
+    ("config_contracts", "Every service config contract a service's ready api opts into, with its live values, for the settings page.", &[], false, Shown::NotMcp),
+    ("config_set", "Save `values` to the config contract `key`, through its service's config_set.", &[("key", true), ("values", true)], true, Shown::NotMcp),
+    ("drain", "The deliberate stop: stand every service down, empty the services journal and end the gateway. A plain restart or SIGTERM leaves the services running for the next gateway to adopt.", &[], true, Shown::NotMcp),
+    ("hold_leave", "Leave hold mode, which a gateway enters when it restarts too often: spawn the services that are down and clear the start log.", &[], true, Shown::NotMcp),
+];
+
+const TOOLS_VERBS: [NativeVerb; 3] = [
+    (DESCRIBE, "Every tool on this node, loaded or not, with its verbs: each verb's first sentence and its required and optional arguments. With `name`, that tool's full parameters; `verbs` cuts them to the verbs named.", &[("name", false), ("verbs", false)], false, Shown::Everywhere),
+    (native::LOAD, "Add the tool `name` to this session's MCP list. Find it with search or describe first. The CLI calls any tool with no load.", NAME, false, Shown::Everywhere),
+    (native::UNLOAD, "Take the tool `name` off this session's MCP list until a load puts it back.", NAME, false, Shown::Everywhere),
+];
+
+pub fn is_native(tool: &str) -> bool {
+    tool == native::GATEWAY || tool == native::TOOLS
+}
+
+/// Whether the native `tool` answers `verb`.
+pub fn serves(tool: &str, verb: &str) -> bool {
+    is_native(tool) && table(tool).iter().any(|v| v.0 == verb)
+}
+
+fn table(tool: &str) -> &'static [NativeVerb] {
+    if tool == native::TOOLS { &TOOLS_VERBS } else { &GATEWAY_VERBS }
+}
+
+/// A native verb as the catalog holds a service's: its spec carries the summary, the arguments
+/// and, for a verb the MCP list leaves out, `surfaces`.
+fn verb_of(tool: &str, (name, summary, params, _, shown): &NativeVerb) -> Verb {
+    let mut spec = json!({"description": summary, "params": params.iter().map(|(n, r)| json!({"name": n, "required": r})).collect::<Vec<_>>()});
+    if *shown == Shown::NotMcp {
+        spec["surfaces"] = json!(["cli", "http", "plugin"]);
+    }
+    Verb { tool: tool.into(), verb: name.to_string(), function: String::new(), spec }
+}
 
 impl Gateway {
+    /// The verbs of a native tool, as `tools()` lists them. The machine verbs list only while a
+    /// machines backend is reachable.
+    pub fn native_verbs(&self, tool: &str) -> Vec<(String, Verb)> {
+        // The name table, not `providers`, which reads `tools()` and so these verbs.
+        let (contract, major) = MACHINES_CONTRACT;
+        let machines = tool == native::GATEWAY && self.offers_contract(contract, major);
+        table(tool).iter().filter(|v| v.4 != Shown::Machines || machines).map(|v| (String::new(), verb_of(tool, v))).collect()
+    }
+
+    /// Run a verb of `gateway` or `tools`, other than `describe`.
+    pub async fn native(&self, tool: &str, verb: &str, args: &Value, ctx: &CallContext) -> Result<Value, ApiError> {
+        let Some(&(_, _, _, write, _)) = table(tool).iter().find(|v| v.0 == verb) else {
+            return Err(ApiError::new(404, format!("Unknown verb {verb:?} for domain {tool:?}")));
+        };
+        if write && (ctx.caller.lane != Lane::Local || ctx.caller.trust.as_deref() != Some(crate::caller::TRUSTED)) {
+            return Err(ApiError::new(403, format!("{verb} takes a trusted caller on this node")));
+        }
+        if tool == native::TOOLS {
+            return self.session_list_change(verb, args, ctx);
+        }
+        let name = || args.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string);
+        let named = || name().ok_or_else(|| ApiError::new(400, format!("{verb} needs `name`")));
+        match verb {
+            "status" => Ok(self.status()),
+            "plugins" => Ok(self.load_snapshot()),
+            "services" => Ok(self.services_view()),
+            "usage" => {
+                let days = args.get("days").and_then(Value::as_i64).unwrap_or(crate::usage::WINDOW_DAYS);
+                Ok(json!(self.usage.tally(days)))
+            }
+            "table" => Ok(self.table_view(&ctx.caller)),
+            "config_contracts" => Ok(self.config_contracts().await),
+            "config_set" => {
+                let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
+                self.config_set(key, args.get("values").cloned().unwrap_or_else(|| json!({}))).await
+            }
+            "reload" => self.reload(&ReloadRequest::from_args(args)).await,
+            "service_start" | "service_stop" | "service_restart" | "enable" | "disable" => self.service_control(verb, &named()?).await,
+            "install" => {
+                let mut sources: Vec<String> =
+                    args.get("sources").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+                sources.extend(args.get("source").and_then(Value::as_str).map(str::to_string));
+                self.install(&sources, args.get("approval").and_then(Value::as_str)).await
+            }
+            "uninstall" => self.uninstall(&named()?).await,
+            "drain" => self.drain(),
+            "hold_leave" => self.hold_leave(),
+            "machines" => Ok(self.machines().await),
+            _ => self.machine(verb, &named()?, args).await,
+        }
+    }
+
+    /// `tools load` and `tools unload`: check the change the session's MCP proxy then makes to the
+    /// list it holds. Only that proxy holds a list.
+    fn session_list_change(&self, verb: &str, args: &Value, ctx: &CallContext) -> Result<Value, ApiError> {
+        let name = args.get("name").and_then(Value::as_str).filter(|n| !n.is_empty());
+        let Some(name) = name else { return Err(ApiError::new(400, format!("tools {verb} needs `name`"))) };
+        if ctx.surface != Surface::Mcp {
+            return Err(ApiError::new(400, format!("tools {verb}: only an MCP session holds a tool list; the CLI and HTTP call any tool with no load")));
+        }
+        if is_native(name) {
+            return Err(ApiError::new(400, format!("{} and {} stay on every session's list", native::GATEWAY, native::TOOLS)));
+        }
+        if !self.listable().contains(name) {
+            return Err(ApiError::new(404, format!("tools {verb}: no tool {name:?} on {}; search finds the tools there are", self.node)));
+        }
+        if verb == native::LOAD {
+            if let Some(why) = self.level_refusal(name, DESCRIBE, &json!({}), ctx) {
+                return Err(ApiError::new(403, why));
+            }
+        }
+        Ok(json!({"tool": name, "listed": verb == native::LOAD}))
+    }
+
+    /// The gateway's own context for a call to a machines backend: a plugin call, trusted.
+    fn own_ctx(&self) -> CallContext {
+        CallContext { plugin: Some(native::GATEWAY.into()), ..CallContext::local(self.node.clone(), Surface::Plugin) }
+    }
+
+    async fn backend_call(&self, backend: &str, verb: &str, args: Value) -> Result<Value, ApiError> {
+        // Boxed: a machine verb is itself a native verb, so this call recurses into invoke.
+        let text = Box::pin(self.invoke(backend, json!({"verb": verb, "args": args}), &self.own_ctx())).await?;
+        Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    }
+
+    /// Each machines backend's list, merged, each row named with its backend. A backend that
+    /// does not answer is named in `unreachable`.
+    async fn machines(&self) -> Value {
+        let (contract, major) = MACHINES_CONTRACT;
+        let (mut rows, mut unreachable) = (Vec::new(), Vec::new());
+        for backend in self.providers(contract, major) {
+            match self.backend_call(&backend.name, "list", json!({})).await {
+                Ok(list) => rows.extend(list.get("machines").and_then(Value::as_array).into_iter().flatten().map(|row| {
+                    let mut row = row.clone();
+                    row["backend"] = json!(backend.name);
+                    row
+                })),
+                Err(e) => unreachable.push(json!({"backend": backend.name, "error": e.detail})),
+            }
+        }
+        json!({"machines": rows, "unreachable": unreachable})
+    }
+
+    /// `start`, `stop`, `create` or `destroy` one machine, on the backend that owns it. The
+    /// backend holds the guard; `confirm` passes through as the caller sent it.
+    async fn machine(&self, verb: &str, name: &str, args: &Value) -> Result<Value, ApiError> {
+        let mut forward = args.clone();
+        let named = forward.as_object_mut().and_then(|a| a.remove("backend")).and_then(|b| b.as_str().map(str::to_string));
+        let backend = match (verb, named) {
+            ("create", Some(b)) => b,
+            ("create", None) => return Err(ApiError::new(400, "create needs `backend`: the machines backend to create on")),
+            _ => {
+                let list = self.machines().await;
+                let owner = list["machines"].as_array().into_iter().flatten().find(|m| m["name"] == name).and_then(|m| m["backend"].as_str().map(str::to_string));
+                match owner {
+                    Some(b) => b,
+                    None => return Err(ApiError::new(404, format!("no machines backend lists {name:?}: {}", list["unreachable"]))),
+                }
+            }
+        };
+        let (contract, major) = MACHINES_CONTRACT;
+        if !self.providers(contract, major).iter().any(|o| o.name == backend) {
+            return Err(ApiError::new(404, format!("{backend:?} is no {contract}@{major} backend on {}", self.node)));
+        }
+        self.backend_call(&backend, verb, forward).await
+    }
+
     fn spec_of(&self, name: &str) -> Option<ServiceSpec> {
         self.read_load().plugins.iter().flat_map(|p| p.services.iter()).find(|s| s.name == name).cloned()
     }
@@ -72,7 +275,7 @@ impl Gateway {
         Ok(json!({"hold": false, "was_held": was}))
     }
 
-    /// `start`, `stop`, `restart`, `enable` or `disable` one service.
+    /// `service_start`, `service_stop`, `service_restart`, `enable` or `disable` one service.
     pub async fn service_control(&self, verb: &str, name: &str) -> Result<Value, ApiError> {
         let Some(gw) = self.weak().upgrade() else { return Err(ApiError::new(503, "the gateway is stopping")) };
         let Some(spec) = self.spec_of(name) else { return Err(ApiError::new(404, format!("no service {name:?} on this node"))) };
@@ -87,17 +290,17 @@ impl Gateway {
                 map.insert(name.to_string(), verb == "enable");
                 let text = serde_json::to_string_pretty(&map).map_err(|e| ApiError::new(500, e.to_string()))?;
                 std::fs::write(&path, text).map_err(|e| ApiError::new(500, format!("{}: {e}", path.display())))?;
-                let reload = self.reload(&crate::gateway::ReloadRequest::default()).await?;
+                let reload = self.reload(&ReloadRequest::default()).await?;
                 Ok(json!({"service": name, "enabled": verb == "enable", "reload": reload}))
             }
-            "start" => {
+            "service_start" => {
                 if !spec.enabled {
                     return Err(ApiError::new(409, format!("service {name:?} is disabled; enable it")));
                 }
                 crate::supervisor::force_start(&gw, spec);
                 Ok(json!({"service": name, "started": true}))
             }
-            "stop" => {
+            "service_stop" => {
                 crate::supervisor::stop(&gw, &[name.to_string()]).await;
                 Ok(json!({"service": name, "stopped": true}))
             }
@@ -147,7 +350,7 @@ impl Gateway {
     }
 
     async fn config_call(&self, service: &str, function: &str, args: Value) -> Result<Value, ApiError> {
-        let caller = Caller { node: self.node.clone(), lane: awm_proto::Lane::Service, trust: Some(crate::caller::TRUSTED.into()), ..Default::default() };
+        let caller = Caller { node: self.node.clone(), lane: Lane::Service, trust: Some(crate::caller::TRUSTED.into()), ..Default::default() };
         let v = self.hub.call(service, function, args, None, None, &caller, CONFIG_TIMEOUT).await?;
         Ok(match v {
             Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),

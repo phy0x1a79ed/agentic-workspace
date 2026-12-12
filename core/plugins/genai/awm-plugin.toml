@@ -13,7 +13,29 @@ run = "run.sh"
 name = "genai"
 major = 1
 service = "genai"
-tier = "on"
+level = "private"
+verbs = [
+    "cancel", "generate", "job", "jobs", "result", "status", "style_add", "style_get",
+    "styles",
+]
+
+[tool.verb.generate]
+files = ["file", "files"]
+
+[tool.verb.style_add]
+files = ["file", "files"]
 
 [needs]
 platform = ["linux"]
+
+[[calls]]
+tool = "channel"
+verbs = ["attach"]
+soft = true
+
+[[calls]]
+tool = "trilium"
+verbs = [
+    "attachment_get", "attachment_put", "attr_set", "note_create", "note_get", "note_search",
+]
+soft = true

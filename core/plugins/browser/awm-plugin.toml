@@ -14,7 +14,17 @@ run = "run.sh"
 name = "browser"
 major = 1
 service = "browser"
-tier = "on"
+level = "private"
+verbs = [
+    "cdp", "click", "key", "navigate", "pick_login", "screenshot", "seat_close", "seat_open",
+    "seats", "service_cdp", "service_close", "service_cookies", "sessions_live", "signin",
+    "snapshot", "tab_activate", "tab_close", "tab_list", "tab_open", "type", "viewer",
+]
 
 [needs]
 network = ["*"]
+
+[[calls]]
+tool = "operations"
+verbs = ["approval_get", "approval_request", "keys"]
+soft = true

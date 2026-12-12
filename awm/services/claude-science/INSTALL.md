@@ -413,7 +413,7 @@ Five things that bite:
 
 ```bash
 # the service, from this node
-awm services list | grep claude-science          # enabled, running, ready
+awm gateway services | grep claude-science          # enabled, running, ready
 awm science status                        # daemon + install + fronts + bridge +
                                           #   active conversations + last output sync;
                                           #   skip_approvals proves the flag took
@@ -464,7 +464,7 @@ Claude render an HTML preview (proves the `:12202` front).
 - **A stopped daemon comes back on the next request.** A browser hit through
   a front or a verb that needs the daemon starts it. To hold it down — for a
   data-dir merge, say — stop the *service* first
-  (`awm services stop claude-science`), which leaves the adopted daemon
+  (`awm gateway service-stop --name claude-science`), which leaves the adopted daemon
   running, then stop the daemon.
 - **The binary self-updates by default.** `status` reports the running version;
   `--no-auto-update` is a knob, not our default, and `update --to <version>`

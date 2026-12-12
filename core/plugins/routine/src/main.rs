@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use awm_plugin_routine::rollout::{self, RolloutArgs};
+use awm_rollout::RolloutArgs;
 use awm_plugin_routine::events::Events;
 use awm_plugin_routine::outbound::GatewayOutbound;
 use awm_plugin_routine::runner::Runner;
@@ -39,7 +39,7 @@ async fn main() -> anyhow::Result<()> {
     let awm_dir = awm_plugin_sdk::config::awm_dir();
     match Cli::parse().cmd {
         Some(Cmd::State { cmd }) => std::process::exit(awm_statecheck::cli::run(&cmd, "routine", &snapshot::decl(&awm_dir)?)?),
-        Some(Cmd::Rollout(args)) => std::process::exit(tokio::task::spawn_blocking(move || rollout::main(args)).await?),
+        Some(Cmd::Rollout(args)) => std::process::exit(tokio::task::spawn_blocking(move || awm_rollout::main(args)).await?),
         Some(Cmd::Serve) | None => serve().await,
     }
 }

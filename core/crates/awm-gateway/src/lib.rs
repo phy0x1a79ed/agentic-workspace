@@ -17,6 +17,7 @@ pub mod modes;
 pub mod mount;
 pub mod native;
 pub mod peer;
+pub mod pick;
 pub mod privacy;
 pub mod server;
 pub mod streams;

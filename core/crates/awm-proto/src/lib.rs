@@ -2,11 +2,12 @@
 
 pub mod ids;
 pub mod manifest;
+pub mod native;
 pub mod network;
 pub mod usage;
 pub mod wire;
 
-pub use manifest::{Manifest, Tier, MANIFEST_FILE};
+pub use manifest::{Manifest, MANIFEST_FILE};
 pub use network::NetworkEntry;
 pub use usage::{Surface, UsageEvent};
 pub use wire::{CallContext, Caller, Lane, WsMsg, CONTROL_WS_BYTES};

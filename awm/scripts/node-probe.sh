@@ -31,7 +31,7 @@ python3 -S -c "
 import json, sys
 for k, v in sorted(json.load(open(sys.argv[1])).items()):
     print(f'enabled:{k}={str(v).lower()}')" "$STATE/enabled.json" 2>/dev/null
-awm services list 2>/dev/null | python3 -S -c "
+awm gateway services 2>/dev/null | python3 -S -c "
 import json, sys
 try:
     rows = json.load(sys.stdin)

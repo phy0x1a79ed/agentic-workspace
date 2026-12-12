@@ -13,7 +13,7 @@ Keep what the code cannot show: why a shape was chosen, which two things must ag
 awm is one Rust binary, `awm`, plus a set of out-of-process **plugins**. The binary is the only gateway. It serves the CLI, HTTP and MCP, loads and supervises the plugins, and owns no tables. Feature surfaces appear as plugins register.
 
 - **Core** — `core/crates/`, built into `~/.local/bin/awm`. `awm-gateway` is the gateway, `awm-cli` the command tree, `awm-mcp` the stdio MCP server, `awm-edge` the ssh transport between nodes, `awm-trust` the edge list, trust levels and the service door, and `awm-proto` the manifest and wire types.
-- **Plugins** — each folder under `core/plugins/`, `awm/services/` and `awm/plugins/` with an `awm-plugin.toml`. A plugin under `core/plugins/` is a static Rust binary that the deploy places at `<AWM_DIR>/bin/<name>`. `awm services list` reports the live set. Each folder's `INSTALL.md` is its contract.
+- **Plugins** — each folder under `core/plugins/`, `awm/services/` and `awm/plugins/` with an `awm-plugin.toml`. A plugin under `core/plugins/` is a static Rust binary that the deploy places at `<AWM_DIR>/bin/<name>`. `awm gateway services` reports the live set. Each folder's `INSTALL.md` is its contract.
 - **Shared Python components** — `awm/service_components/`: `awm.config`, `awm.persistence`, `awm.gatewayclient`, `awm.trustpolicy`, `awm.usage` and `grantlib`. They are libraries, not plugins. A plugin imports a library, never another plugin's code.
 - **Frontend source** — `awm/ui_components/` and each plugin's `pages/`. See § *Frontend*.
 
@@ -37,7 +37,7 @@ A plugin keeps its state in SQLite, so the gateway's respawn brings it back whol
 
 **CAUTION** A keeper must read `daemon_down` and `daemon.state` as "wait", never as "the session is gone". Stopping a pinned job runs `claude rm` and loses its conversation. That reading is what destroyed a seat on 2026-10-20.
 
-The gateway's crash-loop breaker persists in `<AWM_DIR>/services.json`, because a gateway restart must not reset a crash-looping plugin's budget. `awm services start` is the operator's way back. A keeper's breaker persists in its plugin's DB for the same reason.
+The gateway's crash-loop breaker persists in `<AWM_DIR>/services.json`, because a gateway restart must not reset a crash-looping plugin's budget. `awm gateway service-start` is the operator's way back. A keeper's breaker persists in its plugin's DB for the same reason.
 
 ### The journal is the channel
 
@@ -76,7 +76,7 @@ The control plane binds loopback only. A plugin proves itself with its service t
 
 ### The manifest
 
-Each plugin folder declares itself in `awm-plugin.toml`: its services, the tools it publishes by unique name with major and tier, its pages, and what it needs (secrets, network, platform, the tools and contracts it calls). The plugin contract defines the format (`docs/redux/drafts/plugin-contract.md`). A manifest names no host. The install config places plugins on nodes.
+Each plugin folder declares itself in `awm-plugin.toml`: its services, the tools it publishes by unique name with major and each tool's verbs, its pages, what it needs (secrets, network, platform), and the verbs of other tools and contracts it calls. The plugin contract defines the format (`docs/redux/drafts/plugin-contract.md`). A manifest names no host. The install config places plugins on nodes.
 
 The loader (`loader.rs`) scans the core roots first, then the plugin roots, then `<AWM_DIR>/installed/`. The core roots default to the tree's `core/plugins`, `awm/services` and `awm/plugins` under the workspace (`config.rs` `TREE_ROOTS`), so a node's `config.toml` names only the roots outside the tree. The first root that holds a name wins, and a later folder of that name is reported as shadowed. It refuses a plugin for bad TOML or an unknown key, a path outside its folder, a missing `run.sh`, a wrong platform, a tool another plugin serves, a reserved name outside a core root, or a need nothing satisfies. A refusal cascades to every plugin that needs the refused one. `awm plugins` lists what loaded, what was refused and why.
 
@@ -137,11 +137,15 @@ A manifest function may carry these keys:
 
 ### The MCP view
 
-`GET /tools` lists one entry per verb. `GET /tools?view=domains` folds the same catalog into one `{verb, args, peer}` tool per published tool, which `awm mcp` lists. Every MCP client therefore carries the small surface, while the CLI and HTTP reach every verb. A tool with `tier = "off"` leaves the folded view and stays in the flat one.
+`GET /tools` lists one entry per verb, for the CLI. `GET /tools?view=session` folds the catalog into one `{verb, args, peer}` tool per tool on one session's list, which `awm mcp` lists. The proxy passes the loads it holds in `load` and `hide`. Every MCP client therefore carries a short surface, while the CLI and HTTP reach every verb.
 
-- **describe.** `describe` is reserved on every tool and answered from the catalog with no service round trip. `awm(verb="describe")` returns every tool with its verbs, each verb's first sentence, and its `required` and `optional` arguments. The MCP description lists the same arguments, with `?` on an optional one. `describe` on a tool lists its verbs and params, and takes `verbs` as a filter.
+- **A session's list.** It holds `gateway`, `tools`, the node's pick, and the tools the session loaded, less the picked tools it unloaded. Only the session's MCP proxy holds the loads, so they end with it: a resumed session and a seat start from the pick again. The gateway checks a load and stores nothing. After a load the proxy sends `list_changed` and holds the answer until the client lists again, since Claude Code refuses an unlisted tool before the call reaches awm.
+- **The pick.** `pick.rs` makes it at each local 03:00 from the 31-day usage log, so the list changes while agents are least likely to be at work, and `<AWM_DIR>/pick.json` keeps it across a restart (DECISIONS § surface-model/threshold). Only a call a session made counts: the gateway marks each usage line with the caller's session. `awm pick` prints today's ranking and pick, and changes nothing.
+- **describe.** `describe` is reserved on every tool and answered from the catalog with no service round trip. `tools(verb="describe")` returns every tool with its verbs, each verb's first sentence, and its `required` and `optional` arguments. With `name` it gives one tool's params, listed or not. The MCP description lists the same arguments, with `?` on an optional one. `describe` on a tool lists its verbs and params, and takes `verbs` as a filter.
 - **Strict arguments.** The gateway refuses an argument the verb's `params` do not declare, with 400 and the verb's schema. Names that start with an underscore belong to the gateway.
 - **The `peer` key.** Its enum lists `local` and the nodes across this node's edges, and its description names this node as the default. A call with no `peer` to a tool no local plugin serves runs where `/hub/table` says it lives.
+
+**CAUTION** `GET /tools?view=domains` lists every tool for an MCP proxy older than the pick. Wave C of the tool curation deletes it.
 
 **CAUTION** Tool schemas freeze when a session starts, so the `peer` enum is as of launch. The enum is discovery, not enforcement: dispatch checks against the live table.
 
@@ -192,9 +196,14 @@ Each plugin gets its own loopback proxy port, and the gateway points the plugin'
 
 **CAUTION** The proxy holds only a client that honours the proxy variables. A client that opens its own sockets reaches the network unchecked.
 
-## The native tool
+## The native tools
 
-The gateway serves the `awm` tool itself: `status`, `plugins`, `services`, the service lifecycle, `reload`, `install`, `uninstall`, `usage`, `table` and the config verbs. `native.rs` and `NATIVE_VERBS` in `gateway.rs` hold them. The CLI's core commands are thin calls to the same verbs. Run `awm --help` for the command tree.
+The gateway serves two tools itself, and `native.rs` holds their verb tables. `gateway` runs the node: status, plugins, services and their lifecycle, reload, install, usage and the machine verbs. `tools` runs the calling session's list: describe, load and unload. A verb the table marks for plugins or the CLI stays off the MCP list. Run `awm gateway --help` and `awm --help` for the command tree.
+
+- **Machines.** `machines`, `start`, `stop`, `create` and `destroy` route to the plugin that implements `machines@1` and lists the machine (`docs/contracts/machines.md`). The backend holds the guard, and the gateway passes `confirm` through. The verbs list only while a backend is reachable.
+- **Rollout.** `awm rollout` runs the `awm-rollout` crate, which `scripts/rollout.sh` calls. `routine rollout` runs the same crate until routine goes.
+
+**CAUTION** The gateway's emit topics stay `awm/plugins`, `awm/services` and `awm/usage`: they name the platform, not a tool. telemetry, kb's guide and auth subscribe to them by that name.
 
 ## Usage per plugin
 
@@ -230,22 +239,20 @@ The `genai` plugin (`core/plugins/genai`) makes media in named styles over provi
 - **Styles live in Trilium.** A style is a note under the `#genaiStyles` folder. Its labels name the provider and size, its body is the style text, and its image attachments are the references. genai reads the note at job time, so Tony's edits in Trilium apply to the next job with no deploy.
 - **The Muse room is channel's, and genai attaches to it.** `channel` keeps genai's persistent room across restarts of either side (`docs/redux/channels.md` R72.5), so Muse gets the link once. genai calls `channel attach` once per connection, then holds a websocket straight to `channel` on loopback. Room traffic never crosses the gateway. While the socket is down, jobs stay queued and Muse's replies wait at `channel`. A job a restart left running takes its reply when genai attaches again. The first `attach` opens the room, and genai logs its link for an agent to paste into Muse's "awm genai link" side chat.
 - **Muse's replies are data.** genai reads only the job id, the status and the saved file from an inbox entry. The inbox holds JSON entries apart from the transcript, because Muse's free text could forge a transcript header.
-- **Placement.** genai is a singleton. The fleet's `edges.yml` names its host and its callers, and no other node may call it. It runs sandboxed as its own user, so it moves files to and from `channel` as bytes, never as paths. Leave its tool tier `on`.
-
-**CAUTION** A tool tier of `off` hides the tool from every MCP tool list. Use it to hide a tool, never to place one.
+- **Placement.** genai is a singleton. The fleet's `edges.yml` names its host and its callers, and no other node may call it. It runs sandboxed as its own user, so it moves files to and from `channel` as bytes, never as paths.
 
 ## Service lifecycle
 
 `supervisor.rs` starts every enabled service once the gateway binds, and holds it up. `survival.rs` holds what lets a service outlive the gateway.
 
-A gateway restart is not a stop. `awm.service` sets `KillMode=process`, SIGTERM ends only the gateway, and the services keep running. `awm stop` is the one deliberate stop. It calls the `drain` verb, which stands every service down, empties the journal and ends the gateway. A plain `systemctl stop awm` therefore leaves the services running too, and each exits on its own after the adapter's deadline.
+A gateway restart is not a stop. `awm.service` sets `KillMode=process`, SIGTERM ends only the gateway, and the services keep running. `awm gateway drain` is the one deliberate stop. It calls the `drain` verb, which stands every service down, empties the journal and ends the gateway. A plain `systemctl stop awm` therefore leaves the services running too, and each exits on its own after the adapter's deadline.
 
 - **The journal.** `<AWM_DIR>/services.json` holds, per service, its pid, process group, process start time (`/proc/<pid>/stat` field 22, which guards against pid reuse), service id and breaker state. The supervisor writes it on spawn and on register. A deliberate stop removes the entry before it signals anything. Teardown writes use update-if-exists, so a loop that reports its exit late cannot bring a removed entry back.
 - **Adoption.** Before it spawns anything, the gateway matches each journaled pid and start time against `/proc`. A live match becomes a hub record with no lease and keeps its token file. The service's own register, with the correct token, takes the record over. A 409 answers only while a live control socket holds the name. An adopted pid cannot be waited on, so the supervisor polls `/proc`. An adopted process keeps the `HTTPS_PROXY` it was spawned with, so the journal records its egress port. The new gateway binds that same port, or stands the process down and respawns it. A service with no live journal entry spawns fresh. A journaled pid is never spawned a second time.
 - **Silence.** An adopted service off its control socket past `adopt_window_s` gets its process group SIGTERM, then SIGKILL, and the supervisor waits until the group is gone. Only then does it respawn. Any respawn clears the old group first, so a leftover child cannot double.
 - **Respawn.** A service that exits restarts after a backoff that starts at 1 s and doubles up to 30 s. A spawned service off its control socket past `reconnect_window_s` gets SIGTERM, then restarts.
-- **The breaker.** Five exits inside 60 s trip the service. It stays down, shown as `failed` and `tripped` in `awm services list`, and the trip survives a gateway restart. A stop that names the service, `awm services start` and `awm services restart` clear it. Each is a deliberate act.
-- **Hold mode.** The gateway logs each start in `<AWM_DIR>/gateway-starts.log`. The fourth start inside 10 minutes comes up in hold mode: it adopts live services and spawns none, and it posts a blocked card through `operations request_human` once that tool is up. `awm hold` shows the flag and `awm hold leave` ends it, clears the log and starts the services that are down. `StartLimitBurst` on the unit is the outer backstop. `awm stop` clears the log.
+- **The breaker.** Five exits inside 60 s trip the service. It stays down, shown as `failed` and `tripped` in `awm gateway services`, and the trip survives a gateway restart. A stop that names the service, `awm gateway service-start` and `service-restart` clear it. Each is a deliberate act.
+- **Hold mode.** The gateway logs each start in `<AWM_DIR>/gateway-starts.log`. The fourth start inside 10 minutes comes up in hold mode: it adopts live services and spawns none, and it posts a blocked card through `operations request_human` once that tool is up. `awm gateway status` shows the flag and `awm gateway hold-leave` ends it, clears the log and starts the services that are down. `StartLimitBurst` on the unit is the outer backstop. `awm gateway drain` clears the log.
 - **One gateway per state dir.** `<AWM_DIR>/gateway.lock` is an exclusive lock opened close-on-exec, so a service never inherits it. A second gateway on the same dir refuses to start.
 - **Duplicates.** A register under a name whose instance is live gets 409. A second socket on a held control channel closes with 4409, and an unknown id with 4404.
 - **Teardown.** On `drain` the gateway sends `{"kind":"shutdown"}` on every control socket, waits 8 s, sends SIGTERM to each service's process group, waits 2 s, then sends SIGKILL.
@@ -270,7 +277,7 @@ A Python service registers and sends `ready` before `on_start` runs, then finish
 
 - **Use `gatewayclient.SupervisedSubscription` for every emit subscription.** When an emitter restarts, its subscribers' streams can stay open on a connection whose keepalives still pass, because they only prove the gateway is alive. Three services once shipped the same naive loop and went deaf together. The helper reconnects, bounds staleness with a jittered idle deadline and reports `healthy`. Show `healthy` in the service's `status`.
 - **Use `gatewayclient.spawn_supervised` for every long-lived background task.** A bare `asyncio.create_task` whose handle nobody reads leaves the service looking healthy with that capability gone if the task raised on its first line. The wrapper logs at ERROR and respawns. It treats a return as a defect, so a supervised loop must never exit. Check the shutdown flag and skip the tick.
-- **A child that must outlive a drain or a reboot needs its own cgroup.** `KillMode=process` spares a restart, but `awm stop`'s process-group kill does not spare a child in the service's group, and every descendant inherits the cgroup however it forks or `setsid`s. Place a survivor outside the `awm` unit with `systemd-run --user` in a transient unit, as `claude-science` does. The inverse trap is the Claude daemon: a background session inherits the cgroup and environment of whichever process first started the node's `claude daemon`. `cch` refuses to start a session unless its keep unit's daemon runs. Either failure is invisible in dev: the process is simply gone after the next drain.
+- **A child that must outlive a drain or a reboot needs its own cgroup.** `KillMode=process` spares a restart, but `awm gateway drain`'s process-group kill does not spare a child in the service's group, and every descendant inherits the cgroup however it forks or `setsid`s. Place a survivor outside the `awm` unit with `systemd-run --user` in a transient unit, as `claude-science` does. The inverse trap is the Claude daemon: a background session inherits the cgroup and environment of whichever process first started the node's `claude daemon`. `cch` refuses to start a session unless its keep unit's daemon runs. Either failure is invisible in dev: the process is simply gone after the next drain.
 - **One gateway per port.** Sandboxes run in parallel on distinct ports.
 
 ## Dev sandboxes

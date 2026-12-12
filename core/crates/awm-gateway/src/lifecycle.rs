@@ -10,7 +10,8 @@ use serde::Serialize;
 use crate::loader::{stamp, LoadResult};
 
 /// The service name a subscriber opens the gateway's own topics under: `/hub/emit/awm/<topic>`.
-pub const SERVICE: &str = crate::gateway::NATIVE_TOOL;
+/// It names the platform, not a tool: telemetry and kb's guide subscribe to it.
+pub const SERVICE: &str = "awm";
 pub const TOPIC: &str = "plugins";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -132,6 +133,8 @@ mod tests {
             tools: vec![],
             pages: vec![],
             needs: Needs::default(),
+            calls: vec![],
+            exclusive: false,
             install: vec![],
         }
     }

@@ -185,15 +185,22 @@ fn every_verb_folds_into_the_reflection_tool() {
     }
 }
 
-/// D1: a per-verb needs guard refused `scope claims`. The manifest declares one need, the harness
-/// contract, and no tool list for a guard to read.
+/// D1: a per-verb needs guard refused `scope claims`. Only the harness contract gates the
+/// manifest's install; every other call is soft.
 #[test]
-fn the_manifest_needs_only_the_harness_contract() {
+fn only_the_harness_contract_gates_install() {
     let toml = std::fs::read_to_string(plugin_dir().join("awm-plugin.toml")).unwrap();
+    let doc: toml::Table = toml.parse().unwrap();
+    let gating: Vec<&str> = doc["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c.get("soft").and_then(|s| s.as_bool()) != Some(true))
+        .map(|c| c.get("contract").or(c.get("tool")).and_then(|n| n.as_str()).unwrap())
+        .collect();
+    assert_eq!(gating, ["harness@1"], "{toml}");
     let lines: Vec<&str> = toml.lines().map(str::trim).filter(|l| !l.starts_with('#') && !l.is_empty()).collect();
-    assert_eq!(toml.matches("[[needs.contract]]").count(), 1, "{toml}");
-    assert!(lines.contains(&r#"name = "harness""#) && lines.contains(&"major = 1"), "{toml}");
-    for gone in ["[[needs.tool]]", "tools =", "path =", "run ="] {
+    for gone in ["[[needs.", "tools =", "path =", "run ="] {
         assert!(!lines.iter().any(|l| l.starts_with(gone)), "{gone} in {toml}");
     }
     let tool = toml.split("[[tool]]").nth(1).unwrap();

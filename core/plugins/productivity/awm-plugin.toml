@@ -15,8 +15,33 @@ run = "run.sh"
 name = "productivity"
 major = 1
 service = "productivity"
-tier = "on"
+level = "private"
+verbs = [
+    "accounts", "bucket_cp", "bucket_get", "bucket_ls", "bucket_mkdir", "bucket_mv",
+    "bucket_put", "bucket_rm", "bucket_search", "bucket_stat", "buckets", "channels",
+    "chat_download", "chat_read", "chat_stage", "download_attachments", "draft", "fetch",
+    "search",
+]
+
+[tool.verb.bucket_put]
+files = ["file", "files"]
+
+[tool.verb.chat_stage]
+files = ["file", "files"]
+
+[tool.verb.draft]
+files = ["file", "files"]
 
 [needs]
 network = ["slack.com", "*.slack.com", "*.slack-edge.com", "imap.gmail.com:993", "www.googleapis.com", "oauth2.googleapis.com", "*.sharepoint.com"]
 platform = ["linux"]
+
+[[calls]]
+tool = "browser"
+verbs = ["service_cdp", "service_close", "service_cookies"]
+soft = true
+
+[[calls]]
+tool = "operations"
+verbs = ["approval_get", "approval_request", "keys"]
+soft = true

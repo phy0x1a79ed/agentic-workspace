@@ -1,5 +1,6 @@
 //! The gateway's HTTP surface on loopback.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use awm_proto::{CallContext, Caller, Lane, Surface, UsageEvent};
@@ -128,7 +129,7 @@ pub async fn serve(gw: Arc<Gateway>) -> anyhow::Result<()> {
     tracing::info!("gateway on {url}, node {}", gw.node);
     if hold {
         tracing::error!(
-            "HOLD MODE: {starts} gateway starts within {}s (budget {}); adopting live services, spawning none. `awm hold leave` ends it",
+            "HOLD MODE: {starts} gateway starts within {}s (budget {}); adopting live services, spawning none. `awm gateway hold-leave` ends it",
             crate::survival::START_WINDOW_S,
             crate::survival::START_BUDGET
         );
@@ -159,7 +160,7 @@ async fn shutdown_signal(gw: Arc<Gateway>) {
 /// reach it, so the loud log above stands as the report.
 async fn report_hold(gw: Arc<Gateway>, starts: usize) {
     let reason = format!(
-        "The awm gateway on {} restarted {starts} times within {} minutes and came up in hold mode: it adopted the live services and spawned none. Find why it restarts, then run `awm hold leave`.",
+        "The awm gateway on {} restarted {starts} times within {} minutes and came up in hold mode: it adopted the live services and spawned none. Find why it restarts, then run `awm gateway hold-leave`.",
         gw.node,
         crate::survival::START_WINDOW_S / 60
     );
@@ -276,10 +277,24 @@ async fn status(State(gw): Gw) -> Json<Value> {
 #[derive(Deserialize)]
 struct ToolsQuery {
     view: Option<String>,
+    /// For `view=session`: the tools the session loaded, and the picked tools it unloaded, each comma-separated.
+    #[serde(default)]
+    load: String,
+    #[serde(default)]
+    hide: String,
 }
 
+/// `view=session` is a session's MCP list, from the loads its proxy holds;
+/// `view=domains` is every tool, for an older MCP proxy; no view is the CLI's flat list.
 async fn tools(State(gw): Gw, Query(q): Query<ToolsQuery>) -> Json<Value> {
-    let tools = if q.view.as_deref() == Some("domains") { gw.domain_tools() } else { gw.flat_tools() };
+    let tools = match q.view.as_deref() {
+        Some("session") => {
+            let names = |s: &str| s.split(',').filter(|n| !n.is_empty()).map(str::to_string).collect::<BTreeSet<String>>();
+            gw.session_list(&names(&q.load), &names(&q.hide))
+        }
+        Some("domains") => gw.domain_tools(),
+        _ => gw.flat_tools(),
+    };
     Json(json!({"tools": tools}))
 }
 
@@ -636,7 +651,7 @@ async fn mcp_message(gw: &Gateway, holder: &crate::isolated::Holder, msg: &Value
             "serverInfo": {"name": "awm", "version": env!("CARGO_PKG_VERSION")},
         }),
         "ping" => json!({}),
-        "tools/list" => json!({"tools": gw.domain_tools_for(Some(holder))}),
+        "tools/list" => json!({"tools": gw.domain_tools_for(holder)}),
         "tools/call" => {
             let params = msg.get("params").cloned().unwrap_or(Value::Null);
             let tool = params.get("name").and_then(Value::as_str).unwrap_or("");

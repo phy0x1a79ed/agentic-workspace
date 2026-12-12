@@ -91,7 +91,7 @@ docker exec -d "$run-node" sh -c 'exec awm gateway serve --state /state 2>/state
 wait_up node
 
 step "the new node sees the fleet's tools by name"
-table="$(awm_in node awm table)"
+table="$(awm_in node gateway table)"
 for t in 2fa social; do
     echo "$table" | grep -q "\"name\": \"$t\"" || fail "the node's table lacks $t: $table"
 done
@@ -112,10 +112,10 @@ docker exec "$run-node" grep -q 'name = "hello"' /state/installed.toml || fail "
 
 step "the peer hears the new node's table change"
 for _ in $(seq 300); do
-    awm_in peer awm table | grep -q '"name": "hello"' && break
+    awm_in peer gateway table | grep -q '"name": "hello"' && break
     sleep 0.1
 done
-awm_in peer awm table | grep -q '"name": "hello"' || fail "the peer never learned hello"
+awm_in peer gateway table | grep -q '"name": "hello"' || fail "the peer never learned hello"
 out="$(awm_in peer hello echo --text "from the peer")" || fail "hello from the peer: $out"
 echo "$out" | grep -q "from the peer" || fail "hello from the peer answered $out"
 
@@ -148,9 +148,9 @@ awm_in node uninstall cch >/dev/null || fail "uninstall the stub harness"
 step "uninstall runs hot on both nodes"
 awm_in node uninstall hello >/dev/null || fail "uninstall hello"
 for _ in $(seq 300); do
-    awm_in peer awm table | grep -q '"name": "hello"' || break
+    awm_in peer gateway table | grep -q '"name": "hello"' || break
     sleep 0.1
 done
-! awm_in peer awm table | grep -q '"name": "hello"' || fail "the peer still lists hello"
+! awm_in peer gateway table | grep -q '"name": "hello"' || fail "the peer still lists hello"
 
 printf '\nPASS: the install test\n'

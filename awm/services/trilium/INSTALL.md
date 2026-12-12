@@ -816,7 +816,7 @@ address resolves nowhere off the mesh.
 ## Verify
 
 ```
-awm services list | grep trilium
+awm gateway services | grep trilium
 awm trilium status
 awm trilium snapshots
 ```

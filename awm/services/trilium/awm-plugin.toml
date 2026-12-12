@@ -9,7 +9,14 @@ install = "install.sh"
 [[tool]]
 name = "trilium"
 major = 1
-tier = "on"
+level = "private"
+verbs = [
+    "attachment_get", "attachment_put", "attr_delete", "attr_set", "attrs_get", "board_apply",
+    "board_install", "export", "init", "logs", "note_children", "note_clone", "note_create",
+    "note_delete", "note_get", "note_move", "note_place", "note_search", "note_update",
+    "note_upsert", "ops_render", "restart", "restore", "slice_expose", "slice_list",
+    "slice_resolve", "slice_revoke", "snapshot", "snapshots", "start", "status", "stop", "url",
+]
 
 [[page]]
 name = "trilium"
@@ -19,3 +26,8 @@ dir = "pages/trilium/dist"
 secrets = []
 network = ["tcp:22 the sync hub and the backup host"]
 platform = ["linux"]
+
+[[calls]]
+tool = "operations"
+verbs = ["approval_request"]
+soft = true

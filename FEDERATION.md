@@ -57,7 +57,7 @@ A singleton service fronts one external resource for the fleet, such as the 2FA 
 - On every other node the gateway reserves the tool name, so no local plugin can serve it.
 - **CAUTION** A node whose `config.toml` loads every plugin (`plugins = ["*"]`) runs a new singleton's plugin itself until its `edges.yml` names the host. Then its gateway refuses the plugin, and the deploy's checks fail on the refusal. Add the singleton to that node's `exclude` when the singleton lands.
 - A caller's gateway sends each call to the host's door, never over an edge. One call is one `ssh -l <user> -p <port> <address> port`, the request JSON on stdin so a file can ride in it, with the node's service key `~/.ssh/id_ed25519_awm_service`. `<user>` is the door's `user` in `edges.yml`, the account the host's door admits. The address is the host's address on the door's network in `edges.yml`, and an `internet` door uses the `public` address. A `peer` other than the host is refused.
-- `/hub/table` gives no singleton to another node, and a peer's table loses any singleton it lists. `awm table` shows each singleton this node reaches as a `door` row.
+- `/hub/table` gives no singleton to another node, and a peer's table loses any singleton it lists. `awm gateway table` shows each singleton this node reaches as a `door` row.
 - A plugin's need for a singleton this node reaches through a door holds from `edges.yml` alone. So a door that is down at boot refuses no plugin. A call while it is down fails with the door's address and ssh's error.
 - The door carries no reflection, no shell and no stream (R98, R104 item 4). An emit stream or a direct session on a singleton still crosses an edge.
 - A door call carries the calling session's R9 id, level, scope, job and name. The host takes them as the calling node's word, as it does across an edge. Its gate checks the level. A service reads the session as `_caller_session`: `{session_id, node, job, name}`, where `node` is the node the door verified. A node's own service calls with no session, as trusted.
@@ -72,7 +72,7 @@ A singleton service fronts one external resource for the fleet, such as the 2FA 
 The callers list fails closed. A node it leaves out gets the answer an unknown tool gets, at every point where a call can enter:
 
 1. `awm port` serves a key only the singletons that admit the key's holder.
-2. The gateway refuses the call, and leaves the tool out of its `/hub/table`, `awm table` and `describe` answers to that node.
+2. The gateway refuses the call, and leaves the tool out of its `/hub/table`, `awm gateway table` and `describe` answers to that node.
 3. A direct session or an emit stream on the singleton's service is refused.
 4. A node that relays a call checks it against the node it started from, before it relays it through its own door. The door request carries that node as `origin`, the host's gateway sees it as `caller.origin`, and the host checks it too. So mizar carries no call for a node the list leaves out.
 

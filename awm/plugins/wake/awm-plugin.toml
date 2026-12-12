@@ -14,18 +14,26 @@ install = "install.sh"
 name = "wake"
 major = 1
 service = "wake"
-tier = "on"
+level = "public"
+verbs = [
+    "boot", "handover", "nodes", "standby_release", "standby_status", "standby_take", "status",
+    "wake",
+]
 
 [needs]
 secrets = []
 network = ["udp:9 broadcast", "tcp:22 lan"]
 
-[[needs.tool]]
-name = "reflection"
-major = 1
+[[calls]]
+tool = "reflection"
+verbs = ["message", "start_other"]
 
-# A harness plugin serves revive_pinned (harness-contract.md).
-[[needs.contract]]
-name = "harness"
-major = 1
+# A harness plugin serves revive_report (harness-contract.md).
+[[calls]]
+contract = "harness@1"
+verbs = ["revive_report"]
 
+[[calls]]
+tool = "wake"
+verbs = ["standby_release", "standby_take"]
+soft = true

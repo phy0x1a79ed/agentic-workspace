@@ -14,9 +14,19 @@ run = "run.sh"
 name = "browser-desktop"
 major = 1
 service = "browser-desktop"
-tier = "off"
 implements = ["browser-desktop@1"]
+level = "public"
+verbs = [
+    "cdp", "click", "config_get", "config_set", "desktop_tabs", "download", "key", "navigate",
+    "screenshot", "seat_close", "seat_open", "seats", "sessions_live", "snapshot",
+    "tab_activate", "tab_close", "tab_list", "tab_open", "type",
+]
 
 [needs]
 network = []
 platform = ["linux"]
+
+[[calls]]
+tool = "operations"
+verbs = ["approval_get", "approval_request", "keys"]
+soft = true

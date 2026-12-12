@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
-use awm_proto::{CallContext, Caller, Lane, Surface, Tier, UsageEvent};
+use awm_proto::{native, CallContext, Caller, Lane, Surface, UsageEvent};
 use awm_trust::edges::EdgeList;
 use serde_json::{json, Value};
 
@@ -14,31 +14,13 @@ use crate::config::Config;
 use crate::hub::{CallError, Hub, Verb};
 use crate::isolated::{Holder, TokenCache};
 use crate::loader::{self, LoadResult, Owner, RemoteTool};
+use crate::native::is_native;
+use crate::pick::Pick;
 use crate::peer::{HttpPeers, PeerError, PeerTransport};
 use crate::supervisor::Supervisor;
 use crate::usage::UsageStore;
 
 pub const DESCRIBE: &str = "describe";
-pub const NATIVE_TOOL: &str = "awm";
-const NATIVE_VERBS: [(&str, &str); 17] = [
-    ("status", "The gateway's status: node, uptime, plugins and services."),
-    ("plugins", "Every plugin the loader read: loaded, refused with the reason, and skipped."),
-    ("services", "Every service of the loaded plugins and every one the hub knows: status, pid, enabled, tools and mount."),
-    ("start", "Start the service `name` (a trusted caller on this node)."),
-    ("stop", "Stop the service `name` until it is started again or the gateway restarts."),
-    ("restart", "Restart the service `name`: its plugin's refresh hook (routines.md R33) and an operator both use it."),
-    ("enable", "Enable the service `name` in <state>/enabled.json and start it."),
-    ("disable", "Disable the service `name` in <state>/enabled.json and stop it."),
-    ("config_contracts", "Every service config contract a service's ready api opts into, with its live values, for the settings page."),
-    ("config_set", "Save `values` to the config contract `key`, through its service's config_set."),
-    ("usage", "Usage per plugin and surface over the last `days` days (default 60)."),
-    ("table", "The live name table: each tool's owner plugin and node, and each contract's providers."),
-    ("reload", "Read the plugin roots and the install config again, with no gateway restart. Starts added plugins and stops removed or disabled ones. It restarts nothing unless `restart` (a list of plugin names) names it, with `force` to bypass the crash breaker. The result lists the running plugins whose `[env]` is stale."),
-    ("install", "Install or update plugins from `sources` (a list) or `source`: each a plugin folder or git:<url>@<commit>. All of them load as one change, or none does. A git change asks for Tony's passkey approval first; run it again with `approval`=<request_id> once approved."),
-    ("uninstall", "Remove an installed plugin by `name` and stop its services."),
-    ("drain", "The deliberate stop (`awm stop`): stand every service down, empty the services journal and end the gateway. A plain restart or SIGTERM leaves the services running for the next gateway to adopt."),
-    ("hold_leave", "Leave hold mode, which a gateway enters when it restarts too often: spawn the services that are down and clear the start log."),
-];
 const DEFAULT_CALL_TIMEOUT_S: f64 = 120.0;
 /// Where the workspace keeps each core plugin's pin (plugin-contract § Runtime).
 const PLUGIN_PINS: &str = "scripts/plugins";
@@ -49,10 +31,8 @@ const DESKTOP: (&str, &str, u32) = ("browser", "browser-desktop", 1);
 /// Verbs that drive the calling session's own process. Sent to a peer, one would find no
 /// calling session there, so the call is refused before it leaves the node. A singleton's verb
 /// that acts on the session goes through the door, which carries the session's identity.
-const SESSION_BOUND: [(&str, &[&str]); 1] = [("reflection", &["message_self", "compact", "mode", "whoami"])];
-/// Native verbs that change this node, so only a trusted caller here may run them.
-const NATIVE_WRITES: [&str; 11] =
-    ["reload", "install", "uninstall", "start", "stop", "restart", "enable", "disable", "config_set", "drain", "hold_leave"];
+const SESSION_BOUND: [(&str, &[&str]); 2] =
+    [("reflection", &["message_self", "compact", "mode", "whoami"]), (native::TOOLS, &[native::LOAD, native::UNLOAD])];
 /// How long a singleton's verb list, read through its host's door, stands before it is read
 /// again, and how soon a failed read is tried again.
 const DOOR_VERBS_TTL: Duration = Duration::from_secs(600);
@@ -102,6 +82,8 @@ pub struct Gateway {
     pub marks: crate::privacy::Marks,
     /// The node's edge list, whose singletons each name their callers (fleet.md R98 item 3).
     pub edges: RwLock<EdgeList>,
+    /// The node's pick, made daily from the usage log.
+    pub pick: RwLock<Pick>,
     me: Weak<Gateway>,
 }
 
@@ -188,7 +170,6 @@ impl From<PeerError> for ApiError {
 pub struct ToolEntry {
     pub name: String,
     pub plugin: String,
-    pub tier: Tier,
     /// Ready verbs, with the service that answers each. Empty while the services start.
     pub verbs: Vec<(String, Verb)>,
 }
@@ -245,9 +226,11 @@ impl Gateway {
             egress: Default::default(),
             topics: Default::default(),
             stream_sessions: Default::default(),
+            pick: RwLock::new(Pick::default()),
             me: me.clone(),
         });
         gw.refresh_peers();
+        gw.repick_daily();
         Ok(gw)
     }
 
@@ -415,6 +398,11 @@ impl Gateway {
         loader::owner(&self.name_table(), name).cloned()
     }
 
+    /// Whether any plugin here or on a peer declares `contract` at `major`, enabled or not.
+    pub fn offers_contract(&self, contract: &str, major: u32) -> bool {
+        !loader::providers(&self.name_table(), contract, major).is_empty()
+    }
+
     /// Every provider of a contract at a major right now (R117 item 4).
     pub fn providers(&self, contract: &str, major: u32) -> Vec<Owner> {
         let enabled = self.tools();
@@ -423,7 +411,7 @@ impl Gateway {
         owners
     }
 
-    /// The live table as `awm table` shows it to `caller`.
+    /// The live table as `awm gateway table` shows it to `caller`.
     pub fn table_view(&self, caller: &Caller) -> Value {
         let mut index = self.name_table();
         index.retain(|p| !self.singleton_refuses(&p.owner.name, caller));
@@ -668,11 +656,11 @@ impl Gateway {
         use crate::install::{check_grant, commits_of, grant_key, request_payload, APPROVER_TOOL};
         let cfg = self.cfg();
         let key = grant_key(&cfg.secrets_path(&self.state), &cfg.env).map_err(|e| ApiError::new(403, e))?;
-        let ctx = CallContext { plugin: Some(NATIVE_TOOL.into()), ..CallContext::local(self.node.clone(), Surface::Plugin) };
+        let ctx = CallContext { plugin: Some(native::GATEWAY.into()), ..CallContext::local(self.node.clone(), Surface::Plugin) };
         let call = |verb: &'static str, args: Value| {
             let ctx = &ctx;
             async move {
-                // Boxed: install is itself a verb of the native tool, so this call recurses.
+                // Boxed: install is itself a verb of the gateway tool, so this call recurses.
                 let text = Box::pin(self.invoke(APPROVER_TOOL, json!({"verb": verb, "args": args}), ctx)).await.map_err(|e| {
                     ApiError::new(e.status, format!("{APPROVER_TOOL} {verb}: {}", e.detail.as_str().map_or_else(|| e.detail.to_string(), str::to_string)))
                 })?;
@@ -877,32 +865,28 @@ impl Gateway {
     }
 
     /// Every public tool: declared by a loaded plugin, or published by a service the loader
-    /// does not know, plus the native `awm` tool.
+    /// does not know, plus the native `gateway` and `tools`.
     pub fn tools(&self) -> BTreeMap<String, ToolEntry> {
         let mut out: BTreeMap<String, ToolEntry> = BTreeMap::new();
-        out.insert(
-            NATIVE_TOOL.into(),
-            ToolEntry { name: NATIVE_TOOL.into(), plugin: NATIVE_TOOL.into(), tier: Tier::On, verbs: vec![] },
-        );
+        for tool in [native::GATEWAY, native::TOOLS] {
+            out.insert(tool.into(), ToolEntry { name: tool.into(), plugin: tool.into(), verbs: self.native_verbs(tool) });
+        }
         for p in &self.read_load().plugins {
             let enabled: Vec<&str> = p.services.iter().filter(|s| s.enabled).map(|s| s.name.as_str()).collect();
             for t in &p.tools {
                 if !t.services.iter().any(|s| enabled.contains(&s.as_str())) {
                     continue;
                 }
-                out.entry(t.name.clone()).or_insert_with(|| ToolEntry {
-                    name: t.name.clone(),
-                    plugin: t.plugin.clone(),
-                    tier: t.tier,
-                    verbs: vec![],
-                });
+                out.entry(t.name.clone()).or_insert_with(|| ToolEntry { name: t.name.clone(), plugin: t.plugin.clone(), verbs: vec![] });
             }
         }
         for (service, verb) in self.hub.verbs() {
+            if is_native(&verb.tool) {
+                continue;
+            }
             let entry = out.entry(verb.tool.clone()).or_insert_with(|| ToolEntry {
                 name: verb.tool.clone(),
                 plugin: self.hub.plugin_of(&service).unwrap_or_else(|| service.clone()),
-                tier: Tier::On,
                 verbs: vec![],
             });
             entry.verbs.push((service, verb));
@@ -923,28 +907,44 @@ impl Gateway {
     /// leaves out `mcp`, such as a hook's, is left out. The CLI and HTTP keep every verb.
     fn verb_names(&self, entry: &ToolEntry, mcp: bool) -> Vec<VerbLine> {
         let listed = entry.verbs.iter().filter(|(_, vb)| !mcp || on_mcp(&vb.spec));
-        let own = listed.map(|(_, vb)| (vb.verb.clone(), summary(&vb.spec), args(&vb.spec)));
-        if entry.name == NATIVE_TOOL {
-            let mut v: Vec<_> = NATIVE_VERBS.iter().map(|(n, d)| (n.to_string(), d.to_string(), vec![])).collect();
-            v.extend(own);
-            return v;
-        }
-        own.collect()
+        listed.map(|(_, vb)| (vb.verb.clone(), summary(&vb.spec), args(&vb.spec))).collect()
     }
 
-    /// `GET /tools?view=domains`: one `{verb, args, peer}` tool per public tool on the MCP surface.
+    /// The tools a session may list or load here: every local tool and every singleton another
+    /// host's door serves this node, less `gateway` and `tools`.
+    pub fn listable(&self) -> BTreeSet<String> {
+        let mut out: BTreeSet<String> = self.tools().into_keys().filter(|t| !is_native(t)).collect();
+        let edges = self.edges.read().unwrap_or_else(|p| p.into_inner());
+        out.extend(edges.door_singletons(&self.node).iter().map(|s| s.tool.clone()));
+        out
+    }
+
+    /// A session's MCP list: `gateway`, `tools` and the node's pick, less the picked tools the
+    /// session unloaded, plus the tools it loaded.
+    pub fn session_list(&self, load: &BTreeSet<String>, hide: &BTreeSet<String>) -> Vec<Value> {
+        let pick = self.pick.read().unwrap_or_else(|p| p.into_inner()).tools.clone();
+        self.domain_list(None, |t| is_native(t) || (pick.iter().any(|p| p == t) && !hide.contains(t)) || load.contains(t))
+    }
+
+    /// `GET /tools?view=domains`: every tool, for an MCP proxy older than the pick, which lists
+    /// every tool it is given. Wave C deletes it once no such proxy runs.
     pub fn domain_tools(&self) -> Vec<Value> {
-        self.domain_tools_for(None)
+        self.domain_list(None, |_| true)
     }
 
-    /// The domain tools, cut to a holder's whitelist when one is given. A holder sees no peers.
-    /// A singleton another host serves lists with the verbs its door last described.
-    pub fn domain_tools_for(&self, holder: Option<&Holder>) -> Vec<Value> {
+    /// An isolated session's list: its whitelist, with no peers.
+    pub fn domain_tools_for(&self, holder: &Holder) -> Vec<Value> {
+        self.domain_list(Some(holder), |t| holder.may_use(t))
+    }
+
+    /// One `{verb, args, peer}` tool per tool `keep` passes, cut to a holder's verbs when one is
+    /// given. A singleton another host serves lists with the verbs its door last described.
+    fn domain_list(&self, holder: Option<&Holder>, keep: impl Fn(&str) -> bool) -> Vec<Value> {
         let peers = if holder.is_some() { vec!["local".to_string()] } else { self.peer_names() };
         let tools = self.tools();
         let mut out: Vec<Value> = tools
             .values()
-            .filter(|e| e.tier == Tier::On && holder.is_none_or(|h| h.may_use(&e.name)))
+            .filter(|e| keep(&e.name))
             .map(|e| {
                 let mut verbs = self.verb_names(e, true);
                 if let Some(h) = holder {
@@ -955,6 +955,10 @@ impl Gateway {
                 } else {
                     "Runs on this node only.".to_string()
                 };
+                // `tools` acts on the calling session, which runs here.
+                if e.name == native::TOOLS {
+                    return domain_tool(&e.name, Some(verbs), "Acts on this session's own list.", None);
+                }
                 let peer = json!({"type": "string", "enum": peers,
                                   "description": format!("Optional. Default: local (this node, {}). Valid: {}.", self.node, peers.join(", "))});
                 domain_tool(&e.name, Some(verbs), &runs, Some(peer))
@@ -965,7 +969,7 @@ impl Gateway {
             edges.door_singletons(&self.node).iter().map(|s| (s.tool.clone(), s.host.clone())).collect()
         };
         for (tool, host) in doors {
-            if tools.contains_key(&tool) || holder.is_some_and(|h| !h.may_use(&tool)) {
+            if tools.contains_key(&tool) || !keep(&tool) {
                 continue;
             }
             let mut verbs = self.door_verbs_of(&tool);
@@ -1013,7 +1017,7 @@ impl Gateway {
         }
     }
 
-    /// `GET /tools`: one tool per verb, named `<tool>_<verb>`, for the CLI. Includes tier-off tools.
+    /// `GET /tools`: one tool per verb, named `<tool>_<verb>`, for the CLI.
     pub fn flat_tools(&self) -> Vec<Value> {
         let mut out = Vec::new();
         for e in self.tools().values() {
@@ -1023,7 +1027,6 @@ impl Gateway {
                     "name": format!("{}_{verb}", e.name),
                     "description": desc,
                     "inputSchema": input_schema(&spec),
-                    "tier": if e.tier == Tier::On { "on" } else { "off" },
                 }));
             }
         }
@@ -1064,13 +1067,15 @@ impl Gateway {
         json!({"tool": entry.name, "plugin": entry.plugin, "verbs": verbs})
     }
 
+    /// `tools describe`: every tool on this node, each marked when the node's pick lists it.
     fn overview(&self, mcp: bool, caller: &Caller) -> Value {
+        let pick = self.pick.read().unwrap_or_else(|p| p.into_inner()).tools.clone();
         let tools: Vec<Value> = self
             .tools()
             .values()
             .filter(|e| !self.singleton_refuses(&e.name, caller))
             .map(|e| {
-                json!({"tool": e.name, "plugin": e.plugin, "tier": if e.tier == Tier::On {"on"} else {"off"},
+                json!({"tool": e.name, "plugin": e.plugin, "picked": is_native(&e.name) || pick.contains(&e.name),
                        "verbs": self.verb_names(e, mcp).into_iter().map(|(v, s, a)| {
                            let pick = |want| a.iter().filter(|(_, r)| *r == want).map(|(n, _)| n).collect::<Vec<_>>();
                            json!({"verb": v, "summary": one_line(&s), "required": pick(true), "optional": pick(false)})
@@ -1078,55 +1083,7 @@ impl Gateway {
             })
             .collect();
         json!({"node": self.node, "tools": tools,
-               "how": "Call <tool>(verb=\"describe\") for a tool's params; add peer=<node> to run a verb on another node."})
-    }
-
-    async fn native(&self, verb: &str, args: &Value, ctx: &CallContext) -> Result<Value, ApiError> {
-        match verb {
-            "table" => Ok(self.table_view(&ctx.caller)),
-            _ if NATIVE_WRITES.contains(&verb) => {
-                let trusted = ctx.caller.trust.as_deref() == Some(crate::caller::TRUSTED);
-                if ctx.caller.lane != Lane::Local || !trusted {
-                    return Err(ApiError::new(403, format!("{verb} takes a trusted caller on this node")));
-                }
-                let name = || args.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string);
-                match verb {
-                    "reload" => self.reload(&ReloadRequest::from_args(args)).await,
-                    "start" | "stop" | "restart" | "enable" | "disable" => {
-                        let Some(name) = name() else { return Err(ApiError::new(400, format!("{verb} needs `name`"))) };
-                        self.service_control(verb, &name).await
-                    }
-                    "drain" => self.drain(),
-                    "hold_leave" => self.hold_leave(),
-                    "config_set" => {
-                        let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
-                        self.config_set(key, args.get("values").cloned().unwrap_or_else(|| json!({}))).await
-                    }
-                    "install" => {
-                        let mut sources: Vec<String> = args
-                            .get("sources")
-                            .and_then(Value::as_array)
-                            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                            .unwrap_or_default();
-                        sources.extend(args.get("source").and_then(Value::as_str).map(str::to_string));
-                        self.install(&sources, args.get("approval").and_then(Value::as_str)).await
-                    }
-                    _ => {
-                        let name = args.get("name").and_then(Value::as_str).unwrap_or_default();
-                        self.uninstall(name).await
-                    }
-                }
-            }
-            "status" => Ok(self.status()),
-            "plugins" => Ok(self.load_snapshot()),
-            "services" => Ok(self.services_view()),
-            "config_contracts" => Ok(self.config_contracts().await),
-            "usage" => {
-                let days = args.get("days").and_then(Value::as_i64).unwrap_or(crate::usage::WINDOW_DAYS);
-                Ok(json!(self.usage.tally(days)))
-            }
-            _ => Err(ApiError::new(404, format!("Unknown verb {verb:?} for domain {NATIVE_TOOL:?}"))),
-        }
+               "how": "A picked tool lists with every session. tools(verb=\"load\", args={name:<tool>}) lists any other tool in this session; tools(verb=\"describe\", args={name:<tool>}) gives a tool's params, loaded or not. Add peer=<node> to run a verb on another node."})
     }
 
     /// `<workspace>/projects`. The workspace defaults to the parent of the state dir, `<workspace>/.awm`.
@@ -1280,12 +1237,45 @@ impl Gateway {
     }
 
     /// Why the caller's stamped level may not make this call (channels.md R125).
-    fn level_refusal(&self, tool: &str, verb: &str, args: &Value, ctx: &CallContext) -> Option<String> {
+    pub(crate) fn level_refusal(&self, tool: &str, verb: &str, args: &Value, ctx: &CallContext) -> Option<String> {
         let level = awm_trust::stamped_level(ctx.caller.trust.as_deref(), ctx.caller.lane != Lane::Edge);
         let (contract, major) = crate::isolated::HARNESS_CONTRACT;
         let harness = self.providers(contract, major).iter().any(|o| o.name == tool);
         let names_other = awm_trust::Call::names_other(args);
         awm_trust::call_refusal(level, &awm_trust::Call { tool, verb, harness, names_other })
+    }
+
+    /// Make today's pick now unless the stored one is today's, then again at each local 03:00.
+    /// Each MCP proxy sees the change on its next poll and tells its client.
+    fn repick_daily(self: &Arc<Self>) {
+        self.repick();
+        let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+        let gw = Arc::downgrade(self);
+        rt.spawn(async move {
+            loop {
+                let now = chrono::Local::now();
+                let wait = crate::pick::next_turnover(now).and_then(|t| (t - now).to_std().ok()).unwrap_or(Duration::from_secs(3600));
+                tokio::time::sleep(wait).await;
+                let Some(g) = gw.upgrade() else { return };
+                g.repick();
+            }
+        });
+    }
+
+    fn repick(&self) {
+        let today = crate::pick::pick_day(chrono::Local::now()).to_string();
+        let pick = match Pick::load(&self.state).filter(|p| p.day == today) {
+            Some(p) => p,
+            None => {
+                let (_, p) = crate::pick::today(&self.state, &self.listable());
+                if let Err(e) = p.save(&self.state) {
+                    tracing::warn!("pick not saved: {e}");
+                }
+                tracing::info!("pick for {today}: {:?}", p.tools);
+                p
+            }
+        };
+        *self.pick.write().unwrap_or_else(|p| p.into_inner()) = pick;
     }
 
     /// Append `ev` to the usage log and publish it, as written, on `awm/usage`.
@@ -1309,6 +1299,8 @@ impl Gateway {
         ev.name = ctx.plugin.clone();
         ev.ok = Some(ok);
         ev.ms = Some(started.elapsed().as_millis() as u64);
+        // The mark the pick counts by: a call a session on this node made.
+        ev.session = ctx.caller.session.clone().filter(|_| ctx.caller.lane == Lane::Local);
         self.record_usage(ev);
     }
 
@@ -1318,7 +1310,7 @@ impl Gateway {
         if let Some(h) = self.tokens.get(token) {
             return Ok(Some(h));
         }
-        let ctx = CallContext { plugin: Some(NATIVE_TOOL.into()), ..CallContext::local(self.node.clone(), Surface::Plugin) };
+        let ctx = CallContext { plugin: Some(native::GATEWAY.into()), ..CallContext::local(self.node.clone(), Surface::Plugin) };
         let (contract, major) = crate::isolated::HARNESS_CONTRACT;
         let harness: Vec<String> = self.providers(contract, major).into_iter().map(|o| o.name).collect();
         let local: Vec<&String> = harness.iter().filter(|h| self.owner(h).is_some_and(|o| o.peer.is_none())).collect();
@@ -1419,25 +1411,33 @@ impl Gateway {
     ) -> Result<String, ApiError> {
         let Some(entry) = tools.get(tool) else { return Err(ApiError::not_installed(tool)) };
         if verb == DESCRIBE {
-            let entry = if entry.verbs.is_empty() && tool != NATIVE_TOOL {
+            if tool == native::TOOLS {
+                if let Some(name) = inner.get("name").and_then(Value::as_str).filter(|n| !n.is_empty() && !is_native(n)) {
+                    // One tool's schema, loaded or not, as its own describe gives it. Boxed: it recurses.
+                    let filter = inner.get("verbs").map_or_else(|| json!({}), |v| json!({"verbs": v}));
+                    return Box::pin(self.invoke(name, json!({"verb": DESCRIBE, "args": filter}), ctx)).await;
+                }
+            }
+            let entry = if entry.verbs.is_empty() {
                 // A caller asking for the schema of a starting tool waits for it like a call would.
                 let _ = self.wait_for_verb(tool, "\u{0}").await;
                 self.tools().get(tool).cloned().unwrap_or_else(|| entry.clone())
             } else {
                 entry.clone()
             };
-            let mut answer = if tool == NATIVE_TOOL && inner.get("verbs").is_none() {
-                self.overview(ctx.surface == Surface::Mcp, &ctx.caller)
-            } else {
-                self.describe(&entry, inner.get("verbs"), ctx.surface == Surface::Mcp)
+            let named = inner.get("name").and_then(Value::as_str).filter(|_| tool == native::TOOLS).and_then(|n| tools.get(n));
+            let mut answer = match named {
+                Some(native) => self.describe(native, inner.get("verbs"), ctx.surface == Surface::Mcp),
+                None if tool == native::TOOLS && inner.get("verbs").is_none() => self.overview(ctx.surface == Surface::Mcp, &ctx.caller),
+                None => self.describe(&entry, inner.get("verbs"), ctx.surface == Surface::Mcp),
             };
             if offers_desktop(tool, ctx) {
                 describe_desktop(&mut answer, inner.get("verbs"));
             }
             return Ok(render(&answer));
         }
-        if tool == NATIVE_TOOL && NATIVE_VERBS.iter().any(|(v, _)| *v == verb) {
-            return self.native(verb, &inner, ctx).await.map(|v| render(&v));
+        if is_native(tool) {
+            return self.native(tool, verb, &inner, ctx).await.map(|v| render(&v));
         }
         if self.marks.refuses(ctx, &inner) {
             tracing::info!("private gate: refused {tool}.{verb} to {}", ctx.caller.node);
@@ -1482,7 +1482,9 @@ fn domain_tool(name: &str, verbs: Option<Vec<VerbLine>>, runs: &str, peer: Optio
                           "description": "The operation to run. verb='describe' (optionally args={verbs:[<name>, ...]}) returns parameter schemas."});
     if let Some(verbs) = &verbs {
         let mut names: Vec<&str> = verbs.iter().map(|(v, _, _)| v.as_str()).collect();
-        names.push(DESCRIBE);
+        if !names.contains(&DESCRIBE) {
+            names.push(DESCRIBE);
+        }
         verb["enum"] = json!(names);
     }
     let mut properties = json!({

@@ -11,8 +11,9 @@ name = "routine"
 path = "src/main.rs"
 
 [dependencies]
-awm-plugin-sdk.workspace = true
+awm-plugin-sdk = { path = "../../sdk/0.2.0/awm-plugin-sdk" }
 awm-statecheck = { path = "../../crates/awm-statecheck" }
+awm-rollout.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 chrono.workspace = true
@@ -27,7 +28,7 @@ tracing.workspace = true
 uuid.workspace = true
 # The same rusqlite as awm-statecheck, so the workspace links one SQLite.
 rusqlite = { version = "0.41", features = ["bundled"] }
-sha2 = "0.10"
 
 [dev-dependencies]
+sha2 = "0.10"
 tempfile.workspace = true

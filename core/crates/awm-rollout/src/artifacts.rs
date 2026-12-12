@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 
 use super::deployconf;
 use super::sh::{self, Ran};
-use crate::timers::quote;
+use crate::quote;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Artifact {
@@ -47,7 +47,7 @@ fn parse_pin(text: &str, pin: &str) -> Result<Artifact, String> {
 }
 
 pub fn show(bare: &Path, spec: &str) -> Option<String> {
-    crate::runner::git(bare, &["show", spec])
+    crate::git(bare, &["show", spec])
 }
 
 /// The artifacts `rev` pins, read from the commit rather than a checkout, each checked

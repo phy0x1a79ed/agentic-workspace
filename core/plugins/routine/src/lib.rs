@@ -1,11 +1,10 @@
 //! The routine plugin: routines a project defines in its repo, installed per node, fired by
 //! a systemd user timer, a call or an event, watched to a verdict, and handed to a fixing agent when
-//! they fail. Node rollout, `routine rollout`, ships in the same binary.
+//! they fail. `routine rollout` runs node rollout from the awm-rollout crate until routine goes.
 
 pub mod definitions;
 pub mod escalate;
 pub mod events;
-pub mod rollout;
 pub mod outbound;
 pub mod proc;
 pub mod runner;

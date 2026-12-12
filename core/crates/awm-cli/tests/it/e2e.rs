@@ -1,5 +1,5 @@
 //! The gateway end to end: `awm gateway serve` in a temp dir loads a fake plugin, a third-party
-//! plugin that needs it. Calls go in through `awm mcp` and the `awm <tool> <verb>` CLI.
+//! plugin that calls it. Calls go in through `awm mcp` and the `awm <tool> <verb>` CLI.
 
 use std::sync::Arc;
 use std::io::{BufRead, BufReader, Write};
@@ -33,6 +33,14 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
+/// Every verb the fake plugin publishes.
+const FAKE_VERBS: &str = r#"["echo", "add", "whoami", "run_job", "call_needed", "caller_of_token", "scoped", "env", "session_of", "approval_request", "approval_get", "emit", "heard", "list", "start", "stop"]"#;
+
+/// The manifest of a one-service plugin that runs the fake under `tool`, with `extra` after it.
+fn fake_manifest(plugin: &str, service: &str, tool: &str, extra: &str) -> String {
+    format!("[plugin]\nname = \"{plugin}\"\n\n[[service]]\nname = \"{service}\"\n\n[[tool]]\nname = \"{tool}\"\nverbs = {FAKE_VERBS}\n{extra}")
+}
+
 struct Node {
     _tmp: tempfile::TempDir,
     state: PathBuf,
@@ -48,16 +56,7 @@ fn lay_out() -> Node {
 
     write(
         &core.join("fake/awm-plugin.toml"),
-        r#"[plugin]
-name = "fake"
-
-[[service]]
-name = "fake"
-
-[[tool]]
-name = "fake"
-service = "fake"
-
+        &fake_manifest("fake", "fake", "fake", r#"
 [[page]]
 name = "ui"
 dir = "ui"
@@ -65,17 +64,17 @@ dir = "ui"
 [needs]
 secrets = ["FAKE_SECRET"]
 network = ["egress-ok.invalid"]
-"#,
+"#),
     );
     write(&core.join("fake/run.sh"), &format!("export FAKE_MOUNT=1\nexec '{}'\n", fake.display()));
     // reflection is the fake too: it answers session_of from sessions.json.
-    write(&core.join("reflection/awm-plugin.toml"), "[plugin]\nname = \"reflection\"\n\n[[service]]\nname = \"reflection\"\n\n[[tool]]\nname = \"reflection\"\n");
+    write(&core.join("reflection/awm-plugin.toml"), &fake_manifest("reflection", "reflection", "reflection", ""));
     write(
         &core.join("reflection/run.sh"),
         &format!("export FAKE_TOOL=reflection FAKE_SESSIONS_FILE='{}'\nexec '{}'\n", state.join("sessions.json").display(), fake.display()),
     );
     // operations is the fake too: it records approval requests in approval.json.
-    write(&core.join("operations/awm-plugin.toml"), "[plugin]\nname = \"operations\"\n\n[[service]]\nname = \"operations\"\n\n[[tool]]\nname = \"operations\"\n");
+    write(&core.join("operations/awm-plugin.toml"), &fake_manifest("operations", "operations", "operations", ""));
     write(
         &core.join("operations/run.sh"),
         &format!("export FAKE_TOOL=operations FAKE_APPROVAL_FILE='{}'\nexec '{}'\n", state.join("approval.json").display(), fake.display()),
@@ -84,20 +83,7 @@ network = ["egress-ok.invalid"]
 
     write(
         &third.join("caller/awm-plugin.toml"),
-        r#"[plugin]
-name = "caller"
-
-[[service]]
-name = "caller"
-
-[[tool]]
-name = "caller"
-service = "caller"
-
-[[needs.tool]]
-name = "fake"
-major = 1
-"#,
+        &fake_manifest("caller", "caller", "caller", "\n[[calls]]\ntool = \"fake\"\nverbs = [\"echo\", \"whoami\"]\n"),
     );
     write(&third.join("caller/run.sh"), &format!("exec '{}'\n", fake.display()));
 
@@ -189,6 +175,8 @@ struct Mcp {
     child: Child,
     lines: std::io::Lines<BufReader<std::process::ChildStdout>>,
     next: i64,
+    /// The notifications that arrived before the last reply, in order.
+    notes: Vec<Value>,
 }
 
 impl Mcp {
@@ -201,7 +189,7 @@ impl Mcp {
             .spawn()
             .unwrap();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        Mcp { child, lines, next: 1 }
+        Mcp { child, lines, next: 1, notes: vec![] }
     }
 
     fn request(&mut self, method: &str, params: Value) -> Value {
@@ -210,10 +198,17 @@ impl Mcp {
         let stdin = self.child.stdin.as_mut().unwrap();
         writeln!(stdin, "{}", json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).unwrap();
         stdin.flush().unwrap();
-        let line = self.lines.next().expect("awm mcp closed stdout").unwrap();
-        let reply: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(reply["id"], id);
-        reply
+        self.notes.clear();
+        loop {
+            let line = self.lines.next().expect("awm mcp closed stdout").unwrap();
+            let msg: Value = serde_json::from_str(&line).unwrap();
+            if msg.get("id").is_none() {
+                self.notes.push(msg);
+                continue;
+            }
+            assert_eq!(msg["id"], id);
+            return msg;
+        }
     }
 
     /// `tools/call` one domain tool: (text, isError).
@@ -298,12 +293,44 @@ fn gateway_end_to_end() {
     let (text, err) = mcp.call("fake", json!({"verb": "echo", "args": {"text": "over mcp"}}));
     assert_eq!((text.as_str(), err), ("over mcp", false), "{}", fail("mcp echo"));
 
-    let list = mcp.request("tools/list", json!({}));
-    let tools = list["result"]["tools"].as_array().cloned().unwrap_or_default();
-    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-    for want in ["awm", "fake", "caller"] {
-        assert!(names.contains(&want), "tools/list lacks {want}: {names:?}");
-    }
+    // A node with no usage picks nothing: a session lists gateway and tools, and loads the rest.
+    let listed = |mcp: &mut Mcp| -> Vec<Value> { mcp.request("tools/list", json!({}))["result"]["tools"].as_array().cloned().unwrap_or_default() };
+    let names = |tools: &[Value]| -> Vec<String> { tools.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect() };
+    assert_eq!(names(&listed(&mut mcp)), ["gateway", "tools"]);
+    let (code, out, errout) = cli(&url, &["tools", "load", "--name", "fake"]);
+    assert!(code != 0 && format!("{out}{errout}").contains("only an MCP session"), "a load from the CLI: {out}{errout}");
+    let (text, err) = mcp.call("tools", json!({"verb": "load", "args": {"name": "nosuch"}}));
+    assert!(err && text.contains("nosuch"), "an unknown load names the tool: {text}");
+    let (text, err) = mcp.call("tools", json!({"verb": "load", "args": {"name": "fake"}}));
+    assert!(!err, "{}", fail(&format!("tools load: {text}")));
+    assert_eq!(mcp.notes, [json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})], "the list changes before the load answers");
+    let (text, err) = mcp.call("tools", json!({"verb": "load", "args": {"name": "caller"}}));
+    assert!(!err, "{text}");
+    let tools = listed(&mut mcp);
+    assert_eq!(names(&tools), ["caller", "fake", "gateway", "tools"]);
+    // A second proxy of the same session, as after a resume, starts from the pick: only a proxy holds its loads.
+    let mut other = Mcp::start(&url);
+    other.request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}}));
+    assert_eq!(names(&listed(&mut other)), ["gateway", "tools"], "a load reaches no other proxy");
+    drop(other);
+    let (text, err) = mcp.call("tools", json!({"verb": "unload", "args": {"name": "caller"}}));
+    assert!(!err && mcp.notes.len() == 1, "{text}");
+    assert_eq!(names(&listed(&mut mcp)), ["fake", "gateway", "tools"]);
+    let (text, err) = mcp.call("tools", json!({"verb": "describe", "args": {"name": "caller"}}));
+    assert!(!err && text.contains("\"tool\": \"caller\"") && text.contains("echo"), "an unloaded tool's describe: {text}");
+    let (text, err) = mcp.call("tools", json!({"verb": "describe"}));
+    let overview: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    assert!(!err && overview["tools"].as_array().unwrap().iter().any(|t| t["tool"] == "caller" && t["picked"] == false), "{text}");
+    let (text, err) = mcp.call("awm", json!({"verb": "status"}));
+    assert!(err && text.contains("404"), "the old native name is gone: {text}");
+    let (text, err) = mcp.call("gateway", json!({"verb": "status"}));
+    assert!(!err && text.contains("\"node\": \"e2e\""), "{text}");
+    let gateway = tools.iter().find(|t| t["name"] == "gateway").unwrap();
+    let gateway_verbs = gateway["inputSchema"]["properties"]["verb"]["enum"].as_array().unwrap();
+    assert!(gateway_verbs.contains(&json!("service_restart")) && !gateway_verbs.contains(&json!("drain")) && !gateway_verbs.contains(&json!("machines")), "{gateway_verbs:?}");
+    let tools_tool = tools.iter().find(|t| t["name"] == "tools").unwrap();
+    assert!(tools_tool["inputSchema"]["properties"].get("peer").is_none(), "tools acts on this session only: {tools_tool}");
+    write(&node.state.join("sessions.json"), "{}");
     let fake = tools.iter().find(|t| t["name"] == "fake").unwrap();
     let verbs = &fake["inputSchema"]["properties"]["verb"]["enum"];
     for want in ["echo", "add", "whoami", "describe"] {
@@ -333,6 +360,12 @@ fn gateway_end_to_end() {
     assert_eq!(who["caller"]["lane"], "local");
     let (code, _, errout) = cli(&url, &["fake", "echo", "--text", "x", "--bogus", "1"]);
     assert!(code == 1 && errout.contains("bogus"), "{errout}");
+    let (code, out, errout) = cli(&url, &["gateway", "status"]);
+    assert!(code == 0 && out.contains("\"node\": \"e2e\""), "awm gateway status: {out} {errout}");
+    let (code, _, errout) = cli(&url, &["awm", "status"]);
+    assert!(code == 1 && errout.contains("awm not installed"), "awm awm status: {errout}");
+    let flat: Value = http().post(format!("{url}/invoke")).json(&json!({"name": "gateway_status", "args": {}})).send().unwrap().json().unwrap();
+    assert!(flat["result"].as_str().unwrap_or_default().contains("e2e"), "HTTP gateway_status: {flat}");
 
     // A caller frame is honoured only with the edge token.
     let forged = json!({"node": "elsewhere", "lane": "edge", "session": "s1", "trust": "high"}).to_string();
@@ -415,7 +448,7 @@ fn gateway_end_to_end() {
     let reply = as_session(json!({"verb": "whoami"}));
     assert!(reply["result"].is_null() && reply.to_string().contains("may not call fake.whoami"), "a failed lookup must be gated: {reply}");
     let reply: Value = http().post(format!("{url}/invoke")).header("X-Awm-Session-Pid", "4242")
-        .json(&json!({"name": "awm", "args": {"verb": "reload"}})).send().unwrap().json().unwrap();
+        .json(&json!({"name": "gateway", "args": {"verb": "reload"}})).send().unwrap().json().unwrap();
     assert!(reply["result"].is_null(), "an untrusted caller reloaded the gateway: {reply}");
     write(&node.state.join("sessions.json"), &at(4242, json!({"ok": true, "known": true, "session_id": r9, "trust": "trusted", "cwd": "/"})));
     let reply = as_session(json!({"verb": "whoami"}));
@@ -469,7 +502,7 @@ fn gateway_end_to_end() {
         .send()
         .unwrap();
     assert_eq!(forged.status().as_u16(), 401, "a wrong service token passed");
-    // A plugin may call any verb of any tool: its needs list no verbs (R116 item 3).
+    // The gateway checks no verb against `calls`: that is the callee's caller list (mesh-sdk T12).
     let (code, out, errout) = cli(&url, &["caller", "call_needed", "--verb", "add", "--args", r#"{"a":1,"b":2}"#]);
     assert!(code == 0 && out.contains(r#""result": "3"#), "a plugin's call to an unlisted verb: {out} {errout}");
     // A page is known by the path it was served from, and calls any tool too.
@@ -548,14 +581,14 @@ fn gateway_end_to_end() {
     assert_eq!(session.next(), Some(awm_proto::WsMsg::Binary(vec![7, 0, 255])));
     assert!(Stream::open(&format!("{url}/hub/session/fake/nope")).is_err(), "an undeclared session kind is refused");
 
-    // The service verbs of the `awm` tool, and their CLI.
-    let (code, out, _) = cli(&url, &["services"]);
+    // The service verbs of the `gateway` tool, and their CLI.
+    let (code, out, _) = cli(&url, &["gateway", "services"]);
     assert_eq!(code, 0);
     let rows: Value = serde_json::from_str(&out).unwrap();
     let fake_row = rows.as_array().unwrap().iter().find(|r| r["name"] == "fake").cloned().unwrap();
     assert_eq!((fake_row["status"].clone(), fake_row["enabled"].clone()), (json!("ready"), json!(true)), "{fake_row}");
     assert!(fake_row["mount"].as_str().unwrap().starts_with("http://127.0.0.1:"));
-    let (code, out, err) = cli(&url, &["services", "restart", "caller"]);
+    let (code, out, err) = cli(&url, &["gateway", "service-restart", "--name", "caller"]);
     assert_eq!(code, 0, "{out}{err}");
     let (code, out, _) = cli(&url, &["caller", "echo", "--text", "back after restart"]);
     assert_eq!((code, out.trim()), (0, "back after restart"));
@@ -594,7 +627,7 @@ fn gateway_end_to_end() {
     // A plugin change runs hot (R144): install, rename, remove, with no gateway restart.
     // The plugins the change does not touch keep their processes.
     let fake_pid = |url: &str| -> i64 {
-        let (_, out, _) = cli(url, &["awm", "services"]);
+        let (_, out, _) = cli(url, &["gateway", "services"]);
         let list: Value = serde_json::from_str(&out).unwrap();
         list.as_array().unwrap().iter().find(|s| s["name"] == "fake").and_then(|s| s["pid"].as_i64()).unwrap()
     };
@@ -605,16 +638,16 @@ fn gateway_end_to_end() {
         serde_json::from_str(&out).unwrap()
     };
     let hot = node.third.join("hot");
-    write(&hot.join("awm-plugin.toml"), "[plugin]\nname = \"hot\"\n\n[[service]]\nname = \"hot\"\n\n[[tool]]\nname = \"hot\"\n");
+    write(&hot.join("awm-plugin.toml"), &fake_manifest("hot", "hot", "hot", ""));
     write(&hot.join("run.sh"), &format!("export FAKE_TOOL=hot\nexec '{}'\n", fake_bin().display()));
     let r = reload();
     assert_eq!(r["added"], json!(["hot"]), "{r}");
     let (code, out, errout) = cli(&url, &["hot", "echo", "--text", "installed hot"]);
     assert!(code == 0 && out.contains("installed hot"), "{}", fail(&format!("hot echo: {out} {errout}")));
-    write(&hot.join("awm-plugin.toml"), "[plugin]\nname = \"hot\"\n\n[[service]]\nname = \"hot\"\n\n[[tool]]\nname = \"hot-two\"\n");
+    write(&hot.join("awm-plugin.toml"), &fake_manifest("hot", "hot", "hot-two", ""));
     write(&hot.join("run.sh"), &format!("export FAKE_TOOL=hot-two\nexec '{}'\n", fake_bin().display()));
     let hot_pid = |url: &str| -> i64 {
-        let (_, out, _) = cli(url, &["awm", "services"]);
+        let (_, out, _) = cli(url, &["gateway", "services"]);
         let list: Value = serde_json::from_str(&out).unwrap();
         list.as_array().unwrap().iter().find(|s| s["name"] == "hot").and_then(|s| s["pid"].as_i64()).unwrap()
     };
@@ -642,7 +675,7 @@ fn gateway_end_to_end() {
     // A refused plugin rolls the whole change back.
     let src = node.state.parent().unwrap().join("src");
     let plugin_at = |dir: &Path, name: &str, tool: &str, needs: &str| {
-        write(&dir.join("awm-plugin.toml"), &format!("[plugin]\nname = \"{name}\"\n\n[[service]]\nname = \"{name}\"\n\n[[tool]]\nname = \"{tool}\"\n{needs}"));
+        write(&dir.join("awm-plugin.toml"), &fake_manifest(name, name, tool, needs));
         write(&dir.join("run.sh"), &format!("export FAKE_TOOL={tool}\nexec '{}'\n", fake_bin().display()));
     };
     plugin_at(&src.join("inst"), "inst", "inst", "");
@@ -662,7 +695,7 @@ fn gateway_end_to_end() {
     plugin_at(&src.join("fake"), "fake", "fake-again", "");
     let (code, out, _) = cli(&url, &["install", src.join("fake").to_str().unwrap()]);
     assert!(code != 0 && out.contains("already loaded"), "a core plugin's name must not install: {out}");
-    plugin_at(&src.join("inst"), "inst", "inst-three", "\n[[needs.tool]]\nname = \"nobody\"\n");
+    plugin_at(&src.join("inst"), "inst", "inst-three", "\n[[calls]]\ntool = \"nobody\"\nverbs = [\"get\"]\n");
     let (code, out, _) = cli(&url, &["install", src.join("inst").to_str().unwrap()]);
     assert!(code != 0 && out.contains("nobody"), "{out}");
     let (code, out, _) = cli(&url, &["inst-two", "echo", "--text", "still here"]);
@@ -755,7 +788,7 @@ fn edge_node(base: &Path, name: &str, tools: &[&str], edges: &str) -> PathBuf {
     std::fs::create_dir_all(&core).unwrap();
     for tool in tools {
         write(&core.join(tool).join("awm-plugin.toml"),
-              &format!("[plugin]\nname = \"{tool}\"\n\n[[service]]\nname = \"{tool}\"\n\n[[tool]]\nname = \"{tool}\"\n"));
+              &fake_manifest(tool, tool, tool, ""));
         write(&core.join(tool).join("run.sh"), &format!("export FAKE_TOOL={tool}\nexec '{}'\n", fake_bin().display()));
     }
     write(&state.join("edges.yml"), edges);
@@ -875,7 +908,7 @@ fn a_singleton_admits_only_its_callers() {
     };
     assert!(table(from("outsider")).contains(&"open".to_string()) && !table(from("outsider")).contains(&"vault".to_string()));
     assert!(!table(from("ally")).contains(&"vault".to_string()));
-    let (status, body) = call(&host.url, &headers(&host_state, from("outsider")), "awm", "describe", None);
+    let (status, body) = call(&host.url, &headers(&host_state, from("outsider")), "tools", "describe", None);
     assert_eq!(status, 200, "{body} {}", fail());
     let overview: Value = serde_json::from_str(body["result"].as_str().unwrap()).unwrap();
     let listed: Vec<&str> = overview["tools"].as_array().unwrap().iter().filter_map(|t| t["tool"].as_str()).collect();
@@ -993,7 +1026,7 @@ fn fake_door(base: &Path, from: &str, host: &str, host_state: &Path, host_url: &
 fn ops_plugin(state: &Path) {
     let core = state.parent().unwrap().join("core/ops");
     write(&core.join("awm-plugin.toml"),
-          "[plugin]\nname = \"ops\"\n\n[[service]]\nname = \"ops\"\n\n[[tool]]\nname = \"ops\"\n\n[[needs.tool]]\nname = \"trilium\"\n");
+          &fake_manifest("ops", "ops", "ops", "\n[[calls]]\ntool = \"trilium\"\nverbs = [\"note_get\"]\n"));
     write(&core.join("run.sh"), &format!("export FAKE_TOOL=ops\nexec '{}'\n", fake_bin().display()));
 }
 
@@ -1023,10 +1056,10 @@ fn a_caller_reaches_a_peers_singleton_through_its_door() {
     };
     let result = |body: &Value| -> Value { serde_json::from_str(body["result"].as_str().unwrap_or("null")).unwrap_or(Value::Null) };
     let table = |url: &str| -> Vec<Value> {
-        let (_, body) = invoke(url, &[], "awm", "table", None);
+        let (_, body) = invoke(url, &[], "gateway", "table", None);
         result(&body)["tools"].as_array().cloned().unwrap_or_default()
     };
-    let plugins = |url: &str| -> Value { result(&invoke(url, &[], "awm", "plugins", None).1) };
+    let plugins = |url: &str| -> Value { result(&invoke(url, &[], "gateway", "plugins", None).1) };
 
     // alcor boots with deneb's door down, and operations still loads.
     let alcor_state = edge_node(base, "alcor", &[], edges);
@@ -1138,13 +1171,13 @@ fn a_door_call_carries_the_calling_session() {
     let alcor_state = edge_node(base, "alcor", &[], edges);
     let core = base.join("alcor/core");
     let fake = fake_bin();
-    write(&core.join("reflection/awm-plugin.toml"), "[plugin]\nname = \"reflection\"\n\n[[service]]\nname = \"reflection\"\n\n[[tool]]\nname = \"reflection\"\n");
+    write(&core.join("reflection/awm-plugin.toml"), &fake_manifest("reflection", "reflection", "reflection", ""));
     write(&core.join("reflection/run.sh"),
           &format!("export FAKE_TOOL=reflection FAKE_SESSIONS_FILE='{}'\nexec '{}'\n", alcor_state.join("sessions.json").display(), fake.display()));
     let tokens = json!({"good": {"session_id": SESSION, "name": "iso", "project": "awm", "scope": "iso",
         "trust": "untrusted", "tools": {"hall": ["whoami"]}}});
     write(&core.join("cch/awm-plugin.toml"),
-          "[plugin]\nname = \"cch\"\n\n[[service]]\nname = \"cch\"\n\n[[tool]]\nname = \"harness-cc\"\nservice = \"cch\"\nimplements = [\"harness@1\"]\n");
+          &fake_manifest("cch", "cch", "harness-cc", "service = \"cch\"\nimplements = [\"harness@1\"]\n"));
     write(&core.join("cch/run.sh"), &format!("export FAKE_TOOL=harness-cc FAKE_TOKENS='{tokens}'\nexec '{}'\n", fake.display()));
     let cfg = std::fs::read_to_string(alcor_state.join("config.toml")).unwrap();
     write(&alcor_state.join("config.toml"), &format!("{cfg}isolated_listen = \"127.0.0.1:0\"\n"));
@@ -1245,7 +1278,7 @@ fn lay_out_isolated() -> Node {
     for (name, tool) in [("fake", "fake"), ("cch", "harness-cc")] {
         write(
             &core.join(format!("{name}/awm-plugin.toml")),
-            &format!("[plugin]\nname = \"{name}\"\n\n[[service]]\nname = \"{name}\"\n\n[[tool]]\nname = \"{tool}\"\nservice = \"{name}\"\n{}", if name == "cch" { "implements = [\"harness@1\"]\n" } else { "" }),
+            &fake_manifest(name, name, tool, if name == "cch" { "implements = [\"harness@1\"]\n" } else { "" }),
         );
     }
     write(&core.join("fake/run.sh"), &format!("exec '{}'\n", fake.display()));
@@ -1351,7 +1384,7 @@ fn isolated_door_end_to_end() {
     for (tool, args, why) in [
         ("fake", json!({"verb": "add", "args": {"a": 1, "b": 2}}), "whitelist"),
         ("harness-cc", json!({"verb": "caller_of_token", "args": {"token": "good"}}), "whitelist"),
-        ("awm", json!({"verb": "status"}), "whitelist"),
+        ("gateway", json!({"verb": "status"}), "whitelist"),
         ("fake", json!({"verb": "echo", "args": {"text": "x"}, "peer": "elsewhere"}), "this node only"),
     ] {
         let (text, err) = door_call(&door, tool, args.clone());
@@ -1381,12 +1414,46 @@ fn isolated_door_end_to_end() {
 /// A plugin subscribed to the gateway's own `awm/plugins` topic hears each change a reload
 /// makes: one event per plugin, with its install stamp and the root it loaded from.
 #[test]
+fn a_machine_verb_routes_to_its_backend_and_passes_confirm() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let (core, third, state) = (base.join("core"), base.join("third"), base.join("state"));
+    let machines = json!([{"name": "capella", "state": "down", "guard": true}, {"name": "vm1", "state": "up", "guard": false}]);
+    write(&core.join("rack/awm-plugin.toml"), &fake_manifest("rack", "rack", "rack", "implements = [\"machines@1\"]\n"));
+    write(&core.join("rack/run.sh"), &format!("export FAKE_MACHINES='{machines}'\nexec '{}'\n", fake_bin().display()));
+    std::fs::create_dir_all(&third).unwrap();
+    write(&state.join("config.toml"), &format!(
+        "node = \"e2e\"\nlisten = \"127.0.0.1:0\"\nworkspace = \"{}\"\ncore_roots = [\"{}\"]\nplugin_roots = [\"{}\"]\ntool_wait_s = 30\nsession_cache_s = 0\n",
+        base.display(), core.display(), third.display()));
+    let gw = Gateway::start(&state);
+    let url = gw.url.clone();
+    let gateway = |words: &[&str]| -> (i32, String, String) { cli(&url, &[&["gateway"], words].concat()) };
+
+    let (code, out, errout) = gateway(&["machines"]);
+    assert_eq!(code, 0, "{out} {errout}\n{}", log(&state));
+    let listed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(listed["machines"].as_array().unwrap().iter().map(|m| (m["name"].clone(), m["backend"].clone())).collect::<Vec<_>>(),
+               [(json!("capella"), json!("rack")), (json!("vm1"), json!("rack"))]);
+    let (code, _, errout) = gateway(&["start", "--name", "capella"]);
+    assert!(code == 1 && errout.contains("ask Tony"), "the backend's guard refuses: {errout}");
+    let (code, out, errout) = gateway(&["start", "--name", "capella", "--confirm", "true"]);
+    assert!(code == 0 && out.contains("\"state\": \"up\""), "confirm passes through: {out} {errout}");
+    let (code, out, _) = gateway(&["stop", "--name", "vm1"]);
+    assert!(code == 0 && out.contains("down"), "{out}");
+    let (code, _, errout) = gateway(&["start", "--name", "lyra"]);
+    assert!(code == 1 && errout.contains("no machines backend lists \"lyra\""), "{errout}");
+    let domains: Value = http().get(format!("{url}/tools?view=session")).send().unwrap().json().unwrap();
+    let gw_tool = domains["tools"].as_array().unwrap().iter().find(|t| t["name"] == "gateway").cloned().unwrap();
+    assert!(gw_tool["inputSchema"]["properties"]["verb"]["enum"].as_array().unwrap().contains(&json!("machines")), "{gw_tool}");
+}
+
+#[test]
 fn a_plugin_hears_the_plugin_lifecycle() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path();
     let (core, third, state) = (base.join("core"), base.join("third"), base.join("state"));
     let fake = fake_bin();
-    write(&core.join("listener/awm-plugin.toml"), "[plugin]\nname = \"listener\"\n\n[[service]]\nname = \"listener\"\n\n[[tool]]\nname = \"listener\"\n");
+    write(&core.join("listener/awm-plugin.toml"), &fake_manifest("listener", "listener", "listener", ""));
     write(&core.join("listener/run.sh"), &format!("export FAKE_TOOL=listener FAKE_SUBSCRIBE=awm/plugins\nexec '{}'\n", fake.display()));
     std::fs::create_dir_all(&third).unwrap();
     write(&state.join("config.toml"), &format!(
@@ -1423,7 +1490,7 @@ fn a_plugin_hears_the_plugin_lifecycle() {
     assert_eq!(heard()["payloads"], json!([]), "a first boot reports nothing");
 
     let hot = third.join("hot");
-    write(&hot.join("awm-plugin.toml"), "[plugin]\nname = \"hot\"\n\n[[service]]\nname = \"hot\"\n\n[[tool]]\nname = \"hot\"\n");
+    write(&hot.join("awm-plugin.toml"), &fake_manifest("hot", "hot", "hot", ""));
     write(&hot.join("run.sh"), &format!("export FAKE_TOOL=hot\nexec '{}'\n", fake.display()));
     reload();
     let installed = nth(0);
@@ -1456,7 +1523,7 @@ fn a_plugin_hears_service_and_usage_events() {
     let (core, third, state) = (base.join("core"), base.join("third"), base.join("state"));
     let fake = fake_bin();
     for (name, topic) in [("svclisten", "awm/services"), ("uselisten", "awm/usage")] {
-        write(&core.join(format!("{name}/awm-plugin.toml")), &format!("[plugin]\nname = \"{name}\"\n\n[[service]]\nname = \"{name}\"\n\n[[tool]]\nname = \"{name}\"\n"));
+        write(&core.join(format!("{name}/awm-plugin.toml")), &fake_manifest(name, name, name, ""));
         write(&core.join(format!("{name}/run.sh")), &format!("export FAKE_TOOL={name} FAKE_SUBSCRIBE={topic}\nexec '{}'\n", fake.display()));
     }
     std::fs::create_dir_all(&third).unwrap();
@@ -1486,7 +1553,7 @@ fn a_plugin_hears_service_and_usage_events() {
     until("the subscription", "uselisten", &|_| true);
 
     let hot = third.join("hot");
-    write(&hot.join("awm-plugin.toml"), "[plugin]\nname = \"hotp\"\n\n[[service]]\nname = \"hot\"\n\n[[tool]]\nname = \"hot\"\n");
+    write(&hot.join("awm-plugin.toml"), &fake_manifest("hotp", "hot", "hot", ""));
     write(&hot.join("run.sh"), &format!("export FAKE_TOOL=hot\nexec '{}'\n", fake.display()));
     let (code, out, errout) = cli(&url, &["reload"]);
     assert_eq!(code, 0, "awm reload: {out} {errout}");

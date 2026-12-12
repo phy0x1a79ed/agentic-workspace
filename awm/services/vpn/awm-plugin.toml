@@ -9,18 +9,17 @@ install = "install.sh"
 [[tool]]
 name = "vpn"
 major = 1
-tier = "off"
+verbs = ["down", "status", "up"]
 
 [needs]
 secrets = []
 network = ["api.ipify.org", "tcp:443 the VPN server, from openconnect in its container"]
 platform = ["linux"]
 
-[[needs.tool]]
-name = "2fa"
-major = 1
+[[calls]]
+tool = "2fa"
+verbs = ["burst"]
 
-[[needs.tool]]
-name = "social"
-major = 1
-
+[[calls]]
+tool = "social"
+verbs = ["send"]
