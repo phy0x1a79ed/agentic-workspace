@@ -260,8 +260,8 @@ mod tests {
 
     #[test]
     fn a_service_edge_logs_in_with_the_service_key_only() {
-        let door = Edge { port: Some(2201), user: Some("awm".into()), ..edge(EdgeKey::Service) };
-        let cmd = SshCommand::ssh("alcor", "altair", &door, false);
+        let service = Edge { port: Some(2201), user: Some("awm".into()), ..edge(EdgeKey::Service) };
+        let cmd = SshCommand::ssh("alcor", "altair", &service, false);
         let at = cmd.args.iter().position(|a| a == "-i").expect("-i");
         assert!(cmd.args[at + 1].ends_with(SERVICE_KEY));
         let port = cmd.args.iter().position(|a| a == "-p").expect("-p");

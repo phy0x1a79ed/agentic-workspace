@@ -95,9 +95,8 @@ impl Gateway {
                 let peers = self.catalogue.peers();
                 let entry = peers.get(node).and_then(|c| c.entries.iter().find(|e| e.service == service));
                 let Some(entry) = entry else { return Err(ApiError::new(404, format!("Unknown service {service:?} on {node}"))) };
-                let build = entry.dial_build(ctx.stable).or_else(|| entry.builds.first()).map(|b| b.build).unwrap_or_default();
-                let wake = matches!(ctx.surface, awm_proto::Surface::Mcp | awm_proto::Surface::Cli);
-                At::Edge(self.catalogue.paths.edge(node), awm_proto::mesh::socket_name(service, build), wake)
+                let (edge, socket, wake) = self.edge_target(node, entry, ctx);
+                At::Edge(edge, socket, wake)
             }
             None => {
                 if !self.knows_service(service) {
@@ -105,7 +104,8 @@ impl Gateway {
                 }
                 let stable = awm_proto::mesh::instance(service, awm_proto::mesh::Build::Stable);
                 let experimental = awm_proto::mesh::instance(service, awm_proto::mesh::Build::Experimental);
-                let Some(socket) = self.hub.socket_of(&experimental).or_else(|| self.hub.socket_of(&stable)) else { return Err(ApiError::new(503, format!("service {service:?} is not up"))) };
+                let (first, then) = if ctx.stable { (stable, experimental) } else { (experimental, stable) };
+                let Some(socket) = self.hub.socket_of(&first).or_else(|| self.hub.socket_of(&then)) else { return Err(ApiError::new(503, format!("service {service:?} is not up"))) };
                 At::Local(std::path::PathBuf::from(socket))
             }
         };

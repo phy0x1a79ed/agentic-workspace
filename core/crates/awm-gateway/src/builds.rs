@@ -46,6 +46,13 @@ impl Default for PluginBuilds {
 }
 
 impl PluginBuilds {
+    /// Make `stable` the stable build and start the trial count again.
+    fn set_stable(&mut self, stable: Ref) {
+        self.stable = stable;
+        self.uses.clear();
+        self.answered.clear();
+    }
+
     fn due(&self) -> bool {
         self.experimental.is_some()
             && self.ok
@@ -71,6 +78,15 @@ impl Builds {
         self.all.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// The kept copy of `from` as `version`: copied once, then reused.
+    fn snapshot(&self, plugin: &str, version: &str, from: &Path) -> std::io::Result<Ref> {
+        let dir = self.snapshots.join(plugin).join(version);
+        if !dir.exists() {
+            crate::install::copy_tree(from, &dir)?;
+        }
+        Ok(Ref { version: version.to_string(), dir })
+    }
+
     fn save(&self, all: &BTreeMap<String, PluginBuilds>) {
         if let Err(e) = write_json(&self.path, all) {
             tracing::error!("{}: {e}", self.path.display());
@@ -86,15 +102,12 @@ impl Builds {
     pub fn keep_stable(&self, plugin: &str, live: &Path, version: &str, next: &Path) -> std::io::Result<()> {
         let mut all = self.lock();
         let entry = all.entry(plugin.to_string()).or_default();
-        if entry.experimental.is_none() || tools_of(&entry.stable.dir) != tools_of(next) {
-            let dir = self.snapshots.join(plugin).join(version);
-            if !dir.exists() {
-                crate::install::copy_tree(live, &dir)?;
-            }
-            entry.stable = Ref { version: version.to_string(), dir };
-        }
-        entry.uses.clear();
-        entry.answered.clear();
+        let stable = if entry.experimental.is_none() || tools_of(&entry.stable.dir) != tools_of(next) {
+            self.snapshot(plugin, version, live)?
+        } else {
+            entry.stable.clone()
+        };
+        entry.set_stable(stable);
         entry.active = Build::Experimental;
         self.save(&all);
         Ok(())
@@ -138,13 +151,7 @@ impl Builds {
         let mut all = self.lock();
         let Some(entry) = all.get_mut(plugin) else { return Ok(()) };
         let Some(next) = entry.experimental.take() else { return Ok(()) };
-        let dir = self.snapshots.join(plugin).join(&next.version);
-        if !dir.exists() {
-            crate::install::copy_tree(&next.dir, &dir)?;
-        }
-        entry.stable = Ref { version: next.version, dir };
-        entry.uses.clear();
-        entry.answered.clear();
+        entry.set_stable(self.snapshot(plugin, &next.version, &next.dir)?);
         entry.active = Build::Stable;
         self.save(&all);
         Ok(())
@@ -153,19 +160,13 @@ impl Builds {
     /// `gateway swap`: make a kept `version` the stable build. The live folder stays the
     /// experimental one when it differs.
     pub fn swap(&self, plugin: &str, version: &str, live: &Path, live_version: &str) -> Result<(), String> {
-        let dir = self.snapshots.join(plugin).join(version);
-        if !dir.is_dir() && version != live_version {
+        if !self.snapshots.join(plugin).join(version).is_dir() && version != live_version {
             return Err(format!("no kept version {version:?} of {plugin}"));
         }
         let mut all = self.lock();
         let entry = all.entry(plugin.to_string()).or_default();
-        if !dir.is_dir() {
-            crate::install::copy_tree(live, &dir).map_err(|e| e.to_string())?;
-        }
-        entry.stable = Ref { version: version.to_string(), dir };
+        entry.set_stable(self.snapshot(plugin, version, live).map_err(|e| e.to_string())?);
         entry.experimental = (version != live_version).then(|| Ref { version: live_version.to_string(), dir: live.to_path_buf() });
-        entry.uses.clear();
-        entry.answered.clear();
         self.save(&all);
         Ok(())
     }

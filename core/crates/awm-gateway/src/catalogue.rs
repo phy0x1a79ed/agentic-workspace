@@ -68,18 +68,20 @@ impl Policy {
     }
 
     pub fn save(&self, paths: &Paths) -> std::io::Result<()> {
-        let tmp = paths.policy().with_extension("tmp");
-        std::fs::write(&tmp, toml::to_string_pretty(self).map_err(std::io::Error::other)?)?;
-        std::fs::rename(tmp, paths.policy())
+        crate::survival::write_atomic(&paths.policy(), &toml::to_string_pretty(self).map_err(std::io::Error::other)?)
     }
 
     pub fn level(&self, tool: &str, verb: &str, manifest: Level) -> Level {
         self.level.get(&format!("{tool}.{verb}")).copied().unwrap_or(manifest)
     }
 
-    fn granted(&self, tool: &str, verb: &str, node: &str, plugin: &str) -> bool {
+    /// Whether a grant names `verb` for `node`, and for `plugin` when one is given.
+    fn granted(&self, tool: &str, verb: &str, node: &str, plugin: Option<&str>) -> bool {
         self.grant.iter().any(|g| {
-            g.tool == tool && g.node == node && g.plugin.as_deref().is_none_or(|p| p == plugin) && (g.verbs.is_empty() || g.verbs.iter().any(|v| v == verb))
+            g.tool == tool
+                && g.node == node
+                && plugin.is_none_or(|p| g.plugin.as_deref().is_none_or(|q| q == p))
+                && (g.verbs.is_empty() || g.verbs.iter().any(|v| v == verb))
         })
     }
 
@@ -88,7 +90,7 @@ impl Policy {
         match level {
             Level::Local => false,
             Level::Public => true,
-            Level::Private => self.granted(tool, verb, node, plugin),
+            Level::Private => self.granted(tool, verb, node, Some(plugin)),
         }
     }
 }
@@ -348,13 +350,11 @@ impl Catalogue {
         for e in &mut cut.entries {
             e.builds.iter_mut().for_each(|b| b.socket = None);
             let tool = e.tool.clone();
+            // A verb any plugin on `near` may call is in its cut.
             e.verbs.retain(|v| match v.level {
                 Level::Local => false,
                 Level::Public => true,
-                Level::Private => {
-                    let verb = v.of.as_deref().unwrap_or(&v.name);
-                    inner.policy.grant.iter().any(|g| g.tool == tool && g.node == near && (g.verbs.is_empty() || g.verbs.iter().any(|x| x == verb)))
-                }
+                Level::Private => inner.policy.granted(&tool, v.of.as_deref().unwrap_or(&v.name), near, None),
             });
         }
         cut.entries.retain(|e| !e.verbs.is_empty());

@@ -62,10 +62,6 @@ pub struct Gateway {
     pub egress: crate::egress::Egress,
     /// Emit subscribers by service and topic.
     pub topics: crate::streams::Topics,
-    /// The private marks a call from another node may not reach.
-    pub marks: crate::privacy::Marks,
-    /// The node's edge list.
-    pub edges: RwLock<EdgeList>,
     /// The node's pick, made daily from the usage log.
     pub pick: RwLock<Pick>,
     me: Weak<Gateway>,
@@ -158,7 +154,6 @@ impl Gateway {
         std::fs::create_dir_all(crate::install::installed_root(&state))?;
         let node = cfg.node_name();
         let edges = EdgeList::load(&cfg.edges_path(&state))?;
-        let workspace = cfg.workspace_dir(&state);
         let catalogue = Arc::new(crate::catalogue::Catalogue::open(&node, awm_proto::mesh::Paths::new(&state))?);
         catalogue.set_node_keys(edges.node_keys());
         catalogue.retain_peers(&edge_opener.peers());
@@ -170,11 +165,8 @@ impl Gateway {
         for w in &load.warnings {
             tracing::warn!("{w}");
         }
-        let marks = crate::privacy::Marks::new(&state, &workspace);
         let supervisor = Supervisor::new(&state);
         let gw = Arc::new_cyclic(|me| Self {
-            marks,
-            edges: RwLock::new(edges),
             usage: UsageStore::new(state.join("usage")),
             state,
             cfg: RwLock::new(Arc::new(cfg)),
@@ -265,6 +257,7 @@ impl Gateway {
     }
 
     pub fn plugin_of_service(&self, service: &str) -> String {
+        let service = awm_proto::mesh::instance_parts(service).0;
         self.read_load()
             .plugins
             .iter()
@@ -636,7 +629,6 @@ impl Gateway {
         if scope == Scope::Everything {
             let edges = EdgeList::load(&cfg.edges_path(&self.state)).map_err(|e| ApiError::new(400, format!("{e:#}")))?;
             self.catalogue.set_node_keys(edges.node_keys());
-            *self.edges.write().unwrap_or_else(|p| p.into_inner()) = edges;
             self.catalogue.reload_policy().map_err(|e| ApiError::new(400, format!("policy.toml: {e:#}")))?;
         }
         // A restart names a plugin to try again, its failed install hook included.
@@ -759,8 +751,6 @@ impl Gateway {
             .collect()
     }
 
-    /// Every public tool: declared by a loaded plugin, or published by a service the loader
-    /// does not know, plus the native `gateway` and `tools`.
     /// Every tool an agent may call here, by its user verbs: each local tool's, derived by its
     /// manifest, and each face's, from its host's catalogue.
     pub fn tools(&self) -> BTreeMap<String, ToolEntry> {
@@ -810,8 +800,10 @@ impl Gateway {
                 out.entry(t.name.clone()).or_insert_with(|| ToolEntry { name: t.name.clone(), plugin: t.plugin.clone(), verbs: vec![] });
             }
         }
-        for (service, verb) in self.hub.verbs() {
-            if is_native(&verb.tool) {
+        for (instance, verb) in self.hub.verbs() {
+            // Both builds of a service publish the same verbs: `dial` picks the build.
+            let service = awm_proto::mesh::instance_parts(&instance).0.to_string();
+            if is_native(&verb.tool) || out.get(&verb.tool).is_some_and(|e| e.verbs.iter().any(|(s, v)| *s == service && v.verb == verb.verb)) {
                 continue;
             }
             let entry = out.entry(verb.tool.clone()).or_insert_with(|| ToolEntry {
@@ -1255,10 +1247,6 @@ impl Gateway {
         if is_native(tool) {
             return self.native(tool, verb, &inner, ctx).await.map(|v| render(&v));
         }
-        if self.marks.refuses(ctx, &inner) {
-            tracing::info!("private gate: refused {tool}.{verb} to {}", ctx.caller.node);
-            return Err(ApiError::not_installed(tool));
-        }
         let (service, found) = self.wait_for_verb(tool, verb, user).await?;
         check_arguments(tool, verb, &found.spec, &inner)?;
         if let Some(host) = service.strip_prefix(crate::faces::FACE_PREFIX) {
@@ -1333,6 +1321,14 @@ impl Gateway {
 
     /// Run a user verb of `tool` on `node`, which serves it: the gateway dials the host's socket
     /// through the edge, as plugin `gateway` (mesh-wire § Faces).
+    /// The edge socket, the build's socket name and the wake flag for a call to `entry` on `node`.
+    /// Only an agent's MCP or CLI call wakes a sleeping node.
+    pub(crate) fn edge_target(&self, node: &str, entry: &awm_proto::mesh::Entry, ctx: &CallContext) -> (PathBuf, String, bool) {
+        let build = entry.dial_build(ctx.stable).or_else(|| entry.builds.first()).map(|b| b.build).unwrap_or_default();
+        let wake = matches!(ctx.surface, Surface::Mcp | Surface::Cli);
+        (self.catalogue.paths.edge(node), awm_proto::mesh::socket_name(&entry.service, build), wake)
+    }
+
     pub async fn remote_call(&self, node: &str, tool: &str, verb: &str, mut args: Value, ctx: &CallContext) -> Result<String, ApiError> {
         let peers = self.catalogue.peers();
         let entry = peers.get(node).and_then(|c| c.entry(tool)).ok_or_else(|| ApiError::not_installed(tool))?;
@@ -1340,12 +1336,10 @@ impl Gateway {
             return Err(ApiError::new(404, format!("Unknown verb {verb:?} for domain {tool:?}")));
         };
         crate::files::upload(&mut args, &found.files).map_err(|e| ApiError::new(400, e))?;
-        let build = entry.dial_build(ctx.stable).or_else(|| entry.builds.first()).map(|b| b.build).unwrap_or_default();
-        let edge = self.catalogue.paths.edge(node);
-        let wake = matches!(ctx.surface, Surface::Mcp | Surface::Cli);
-        let target = crate::meshcall::Target::Edge { edge: &edge, socket: awm_proto::mesh::socket_name(&entry.service, build), wake };
+        let (edge, socket, wake) = self.edge_target(node, entry, ctx);
+        let target = crate::meshcall::Target::Edge { edge: &edge, socket, wake };
         let mut body = CallBody { face: awm_proto::mesh::Face::User, ..call_body(tool, verb, args, &ctx.caller, ctx.stable) };
-        let minted = entry.verb(verb).is_some_and(|v| v.identity).then(|| self.identities.mint(&self.node, GATEWAY_PLUGIN, ctx));
+        let minted = found.identity.then(|| self.identities.mint(&self.node, GATEWAY_PLUGIN, ctx));
         if let Some(m) = &minted {
             let chain = self.identities.link(&self.catalogue.key, &self.node, &m.token, vec![], GATEWAY_PLUGIN, &entry.plugin, node);
             body.chain = chain.map_err(|e| ApiError::new(500, e.to_string()))?;

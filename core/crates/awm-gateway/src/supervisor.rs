@@ -194,7 +194,7 @@ fn start_inner(gw: &Arc<Gateway>, spec: ServiceSpec, adopted: Option<Adopted>, f
     if !spec.enabled {
         return;
     }
-    if gw.cfg().external(&spec.instance()).is_some() {
+    if gw.cfg().external(&spec.name).is_some() {
         install_external(gw, &spec.plugin, false);
         return;
     }

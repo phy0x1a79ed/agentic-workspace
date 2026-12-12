@@ -187,18 +187,6 @@ impl EdgeList {
     pub fn node_keys(&self) -> std::collections::BTreeMap<String, String> {
         self.nodes.iter().filter_map(|(n, node)| node.key.clone().map(|k| (n.clone(), k))).collect()
     }
-
-    /// The address a login to `dst` over `network` dials. An `internet` edge dials the node's
-    /// `public` address.
-    pub fn address(&self, dst: &str, network: Network) -> Option<String> {
-        let key = match network {
-            Network::Lan => "lan",
-            Network::Tailscale => "tailscale",
-            Network::Zerotier => "zerotier",
-            Network::Internet => "public",
-        };
-        self.nodes.get(dst)?.addresses.get(key)?.clone()
-    }
 }
 
 #[cfg(test)]
@@ -278,7 +266,6 @@ edges:
         assert_eq!(e.network("mizar", "alcor"), Some(Network::Lan));
         let edge = e.edge("altair", "alcor").unwrap();
         assert_eq!((edge.port, edge.user.as_deref()), (Some(2201), Some("awm")));
-        assert_eq!(e.address("alcor", Network::Tailscale).as_deref(), Some("100.1.1.1"));
         assert_eq!(e.node_keys(), [("alcor".to_string(), "abc".to_string())].into());
         let bad = "nodes: {a: {role: homebase}, b: {role: work}}\nedges: {a: {b: ";
         assert!(EdgeList::parse(&format!("{bad}{{network: lan, key: admin}}}}}}\n")).is_err(), "no admin edge");

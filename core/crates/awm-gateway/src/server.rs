@@ -56,7 +56,7 @@ pub fn router(gw: Arc<Gateway>) -> Router {
         .route("/p/{plugin}/{page}", get(page_root))
         .route("/p/{plugin}/{page}/", get(page_root))
         .route("/p/{plugin}/{page}/{*path}", get(page_file))
-        // A call can carry a file inline (`files.rs`), and a door host receives it here.
+        // A call can carry a file inline (`files.rs`).
         .layer(DefaultBodyLimit::max(crate::files::MAX_REQUEST_BYTES))
         .layer(axum::middleware::from_fn_with_state(gw.clone(), admit))
         .with_state(gw)
@@ -455,14 +455,19 @@ async fn control_socket(gw: Arc<Gateway>, id: String, socket: WebSocket) {
 }
 
 /// `GET /hub/emit/<service>/<topic>` and `GET /hub/session/<service>/<kind>` (`streams.rs`).
-async fn stream(State(gw): Gw, h: HeaderMap, uri: axum::http::Uri, ws: WebSocketUpgrade) -> Result<Response, ApiError> {
+#[derive(Deserialize)]
+struct StreamQuery {
+    /// Open the stream on this peer's socket.
+    node: Option<String>,
+}
+
+async fn stream(State(gw): Gw, h: HeaderMap, uri: axum::http::Uri, Query(q): Query<StreamQuery>, ws: WebSocketUpgrade) -> Result<Response, ApiError> {
     refuse_token(&h)?;
     let ctx = context(&gw, &h, Surface::Http).await?;
     if crate::modes::is_restricted(ctx.mode.as_deref()) {
         return Err(ApiError::new(403, format!("mode {:?} may not open a stream", ctx.mode.as_deref().unwrap_or_default())));
     }
-    let node = uri.query().into_iter().flat_map(|q| q.split('&')).find_map(|kv| kv.strip_prefix("node="));
-    let pipe = gw.open_stream(uri.path(), node, &ctx)?;
+    let pipe = gw.open_stream(uri.path(), q.node.as_deref(), &ctx)?;
     Ok(sized(ws).on_upgrade(move |socket| crate::streams::relay(socket, pipe)))
 }
 

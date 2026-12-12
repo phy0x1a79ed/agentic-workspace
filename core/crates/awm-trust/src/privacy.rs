@@ -1,4 +1,5 @@
-//! Private marks: what a call from another node may not reach (`config/privacy.py`).
+//! Private marks: what a call from another node may not reach (`config/privacy.py`). The callee's
+//! SDK asks them of every call, emit and session that arrives on the edge lane.
 //!
 //! The scopes service writes `<AWM_DIR>/marks/private.json` as `{"version": 1, "marks":
 //! [{project, scope?, path}]}`, and `<AWM_DIR>/private.json` on a node not yet moved. A call from a peer never names a marked project, scope or path, and an
@@ -10,7 +11,6 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-use awm_proto::{CallContext, Lane};
 use serde_json::Value;
 
 pub const FILENAME: &str = "private.json";
@@ -38,12 +38,6 @@ pub struct Marks {
     state: PathBuf,
     workspace: PathBuf,
     cache: Mutex<Option<(Stamp, Loaded)>>,
-}
-
-/// Whether a call comes from another node: the edge lane, or a `peer` / `peer:<node>` stamp.
-pub fn from_peer(ctx: &CallContext) -> bool {
-    ctx.caller.lane == Lane::Edge
-        || ctx.as_.as_deref().map(|a| a.trim().to_lowercase()).is_some_and(|a| a == "peer" || a.starts_with("peer:"))
 }
 
 impl Marks {
@@ -147,9 +141,9 @@ impl Marks {
         marks.iter().flat_map(|m| &m.roots).any(|root| forms.iter().any(|f| f.starts_with(root)))
     }
 
-    /// Whether a peer call with `args` names something a mark covers.
-    pub fn refuses(&self, ctx: &CallContext, args: &Value) -> bool {
-        if !from_peer(ctx) || !args.is_object() {
+    /// Whether a call from another node with `args` names something a mark covers.
+    pub fn refuses(&self, args: &Value) -> bool {
+        if !args.is_object() {
             return false;
         }
         let Some(marks) = self.load() else { return true };
@@ -246,14 +240,7 @@ fn normalise(p: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use awm_proto::Surface;
     use serde_json::json;
-
-    fn peer() -> CallContext {
-        let mut c = CallContext::local("mizar", Surface::Http);
-        c.caller.lane = Lane::Edge;
-        c
-    }
 
     #[test]
     fn a_peer_never_reaches_a_marked_project_scope_or_path() {
@@ -261,7 +248,7 @@ mod tests {
         let ws = t.path().join("ws");
         std::fs::create_dir_all(ws.join("projects/secret/main")).unwrap();
         let marks = Marks::new(t.path(), &ws);
-        assert!(!marks.refuses(&peer(), &json!({"project": "secret"})), "no marks file hides nothing");
+        assert!(!marks.refuses(&json!({"project": "secret"})), "no marks file hides nothing");
         let path = ws.join("projects/secret");
         std::fs::write(
             t.path().join(FILENAME),
@@ -269,41 +256,36 @@ mod tests {
                                            {"project": "lab", "scope": "a", "path": ws.join("projects/lab/a")}]}).to_string(),
         )
         .unwrap();
-        let p = peer();
-        assert!(marks.refuses(&p, &json!({"project": "secret", "scope": "main"})));
-        assert!(marks.refuses(&p, &json!({"project": "task:secret"})));
-        assert!(marks.refuses(&p, &json!({"scope": "project:secret"})));
-        assert!(marks.refuses(&p, &json!({"project": "lab", "scope": "a/b"})));
-        assert!(!marks.refuses(&p, &json!({"project": "lab", "scope": "b"})));
-        assert!(marks.refuses(&p, &json!({"cwd": format!("{}/main/x", path.display())})));
-        assert!(marks.refuses(&p, &json!({"deep": {"list": ["projects/secret/main"]}})));
-        assert!(marks.refuses(&p, &json!({"projects": ["open", "secret"]})));
-        assert!(!marks.refuses(&p, &json!({"project": "open", "body": "projects are fun"})));
-        assert!(!marks.refuses(&CallContext::local("mizar", Surface::Http), &json!({"project": "secret"})), "a local caller sees all");
-        let mut stamped = CallContext::local("mizar", Surface::Http);
-        stamped.as_ = Some("peer:alcor".into());
-        assert!(marks.refuses(&stamped, &json!({"project": "secret"})));
+        assert!(marks.refuses(&json!({"project": "secret", "scope": "main"})));
+        assert!(marks.refuses(&json!({"project": "task:secret"})));
+        assert!(marks.refuses(&json!({"scope": "project:secret"})));
+        assert!(marks.refuses(&json!({"project": "lab", "scope": "a/b"})));
+        assert!(!marks.refuses(&json!({"project": "lab", "scope": "b"})));
+        assert!(marks.refuses(&json!({"cwd": format!("{}/main/x", path.display())})));
+        assert!(marks.refuses(&json!({"deep": {"list": ["projects/secret/main"]}})));
+        assert!(marks.refuses(&json!({"projects": ["open", "secret"]})));
+        assert!(!marks.refuses(&json!({"project": "open", "body": "projects are fun"})));
 
         assert!(marks.emit_hidden(&json!({"project": "x", "post": {"project": "secret"}})));
         assert!(!marks.emit_hidden(&json!({"project": "open", "post": {"body": "hi"}})));
 
         std::fs::write(t.path().join(FILENAME), "not json").unwrap();
-        assert!(marks.refuses(&p, &json!({"project": "open"})), "a broken file fails closed");
+        assert!(marks.refuses(&json!({"project": "open"})), "a broken file fails closed");
         assert!(marks.emit_hidden(&json!({"any": 1})));
 
         std::fs::remove_file(t.path().join(FILENAME)).unwrap();
         std::fs::create_dir(t.path().join(DIRNAME)).unwrap();
-        assert!(!marks.refuses(&p, &json!({"project": "secret"})), "an empty marks dir hides nothing");
+        assert!(!marks.refuses(&json!({"project": "secret"})), "an empty marks dir hides nothing");
         std::fs::write(
             t.path().join(DIRNAME).join(FILENAME),
             json!({"version": 1, "marks": [{"project": "secret", "scope": null, "path": path}]}).to_string(),
         )
         .unwrap();
         std::os::unix::fs::symlink("marks/private.json", t.path().join(FILENAME)).unwrap();
-        assert!(marks.refuses(&p, &json!({"project": "secret"})), "the marks dir is read first");
-        assert!(!marks.refuses(&p, &json!({"project": "open"})));
+        assert!(marks.refuses(&json!({"project": "secret"})), "the marks dir is read first");
+        assert!(!marks.refuses(&json!({"project": "open"})));
         std::fs::remove_file(t.path().join(DIRNAME).join(FILENAME)).unwrap();
         std::fs::remove_dir(t.path().join(DIRNAME)).unwrap();
-        assert!(marks.refuses(&p, &json!({"project": "open"})), "a dangling link fails closed");
+        assert!(marks.refuses(&json!({"project": "open"})), "a dangling link fails closed");
     }
 }

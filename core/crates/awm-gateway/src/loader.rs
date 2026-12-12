@@ -97,7 +97,7 @@ pub struct Owner {
     pub peer: Option<String>,
 }
 
-/// A tool another node serves, as its `/hub/table` reports it.
+/// A tool another node serves, as its catalogue lists it.
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct RemoteTool {
     pub name: String,
