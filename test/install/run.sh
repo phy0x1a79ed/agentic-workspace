@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The install test (install.md R118): a bare container installs awm, then joins a fake
-# fleet as a new node. It also reloads a changed plugin hot (R144) and calls through the
-# isolated door (fleet.md R109 item 7). Run it only when asked; it is never part of the fast smoke.
+# fleet as a new node over an edge. It also reloads a changed plugin hot (R144) and calls through
+# the isolated door (fleet.md R109 item 7). socat on TCP port 7900 stands in for ssh. Run it only when asked; it is never part of the fast smoke.
 #
 # It builds nothing. It takes the static awm binary at $AWM_TEST_BIN and the images that
 # build-images.sh made (or that the registry holds). It touches no real login or node.
@@ -47,55 +47,67 @@ wait_up() {
     fail "the $1 gateway did not come up"
 }
 
-mkdir -p "$work/peer" "$work/node" "$work/ca" "$work/src"
+mkdir -p "$work/peer" "$work/node" "$work/src"
 docker network create "$run" >/dev/null
 
-step "a throwaway certificate authority"
-docker run --rm "${user[@]}" -v "$work/ca:/ca" "$node_img" sh -ec '
-    openssl req -x509 -newkey ed25519 -nodes -days 1 -subj "/CN=awm-install-test-ca" -keyout /ca/ca.key -out /ca/ca.pem 2>/dev/null
-    for n in fake-peer new-node; do
-        openssl req -newkey ed25519 -nodes -subj "/CN=$n" -keyout /ca/$n.key -out /ca/$n.csr 2>/dev/null
-        openssl x509 -req -in /ca/$n.csr -CA /ca/ca.pem -CAkey /ca/ca.key -CAcreateserial -days 1 -out /ca/$n.pem 2>/dev/null
-        openssl verify -CAfile /ca/ca.pem /ca/$n.pem
-    done'
+# Both nodes hold the same edge list: an edge each way, over the test network.
+cat > "$work/edges.yml" <<EOF
+nodes:
+  fake-peer: {role: station, managed: true}
+  new-node: {role: station, managed: true}
+edges:
+  fake-peer: {new-node: lan}
+  new-node: {fake-peer: lan}
+EOF
+# ssh's stand-in: the node name is the argument before the remote command.
+cat > "$work/src/edge-ssh" <<'SH'
+#!/bin/bash
+for a; do case "$a" in PATH=*) break ;; esac; host="$a"; done
+exec socat - TCP:"$host":7900
+SH
+chmod +x "$work/src/edge-ssh"
+# Each node serves its edge on 7900, for the one node the edge list lets in.
+edge_serve() { echo "socat TCP-LISTEN:7900,fork,reuseaddr EXEC:'awm edge-serve --from $1' &"; }
+edge_env=(-e AWM_DIR=/state -e AWM_GATEWAY_URL=http://127.0.0.1:7819 -e AWM_EDGE_SSH=/src/edge-ssh)
 
 step "the fake peer serves stub 2fa and social"
 cat > "$work/peer/config.toml" <<EOF
 node = "fake-peer"
 listen = "0.0.0.0:7819"
 core_roots = ["/opt/awm-test/plugins/peer"]
-[[peer]]
-name = "new-node"
-url = "http://new-node:7819"
 EOF
-docker run -d --name "$run-peer" "${user[@]}" --network "$run" --network-alias fake-peer \
-    -v "$bin:/usr/local/bin/awm:ro" -v "$work/peer:/state" "$stub_img" \
-    sh -c 'exec awm gateway serve --state /state 2>/state/gateway.log' >/dev/null
+cp "$work/edges.yml" "$work/peer/edges.yml"
+# 2fa's verbs are private: the host grants them to the new node.
+printf '[[grant]]\ntool = "2fa"\nnode = "new-node"\n' > "$work/peer/policy.toml"
+docker run -d --name "$run-peer" "${user[@]}" "${edge_env[@]}" -e AWM_NODE_NAME=fake-peer --network "$run" --network-alias fake-peer \
+    -v "$bin:/usr/local/bin/awm:ro" -v "$work/peer:/state" -v "$work/src:/src:ro" "$stub_img" \
+    sh -c "$(edge_serve new-node) exec awm gateway serve --state /state 2>/state/gateway.log" >/dev/null
 wait_up peer
 
 step "a bare container installs awm"
-docker run -d --name "$run-node" "${user[@]}" --network "$run" --network-alias new-node \
+docker run -d --name "$run-node" "${user[@]}" "${edge_env[@]}" -e AWM_NODE_NAME=new-node --network "$run" --network-alias new-node \
     -v "$bin:/usr/local/bin/awm:ro" -v "$work/node:/state" -v "$work/src:/src:ro" "$node_img" sleep infinity >/dev/null
 docker exec "$run-node" sh -c 'command -v awm >/dev/null && ! ls /opt/awm-test 2>/dev/null' || fail "the node is not bare"
 cat > "$work/node.toml" <<EOF
 node = "new-node"
 listen = "0.0.0.0:7819"
 isolated_listen = "127.0.0.1:7829"
-[[peer]]
-name = "fake-peer"
-url = "http://fake-peer:7819"
 EOF
 docker cp "$work/node.toml" "$run-node:/tmp/install-config.toml"
 docker exec "$run-node" awm bootstrap --state /state --config /tmp/install-config.toml
-docker exec -d "$run-node" sh -c 'exec awm gateway serve --state /state 2>/state/gateway.log'
+cp "$work/edges.yml" "$work/node/edges.yml"
+docker exec -d "$run-node" sh -c "$(edge_serve fake-peer) exec awm gateway serve --state /state 2>/state/gateway.log"
 wait_up node
 
-step "the new node sees the fleet's tools by name"
+step "the new node sees the fleet's tools over its edge"
+for _ in $(seq 300); do
+    awm_in node gateway table | grep -q '"name": "social"' && break
+    sleep 0.1
+done
 table="$(awm_in node gateway table)"
 for t in 2fa social; do
     echo "$table" | grep -q "\"name\": \"$t\"" || fail "the node's table lacks $t: $table"
 done
-echo "$table" | grep -q '"peer": "fake-peer"' || fail "the node's table names no peer: $table"
 out="$(awm_in node 2fa echo --text "via the fleet")" || fail "2fa from the new node: $out"
 echo "$out" | grep -q "via the fleet" || fail "2fa answered $out"
 
@@ -110,7 +122,7 @@ out="$(awm_in node hello call_needed --verb echo --args '{"text":"hello needs 2f
 echo "$out" | grep -q "hello needs 2fa" || fail "hello's call to 2fa answered $out"
 docker exec "$run-node" grep -q 'name = "hello"' /state/installed.toml || fail "no pin for hello"
 
-step "the peer hears the new node's table change"
+step "the peer hears the new node's catalogue change"
 for _ in $(seq 300); do
     awm_in peer gateway table | grep -q '"name": "hello"' && break
     sleep 0.1
