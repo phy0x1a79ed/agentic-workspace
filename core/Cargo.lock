@@ -589,8 +589,10 @@ dependencies = [
  "awm-gateway",
  "awm-mcp",
  "awm-proto",
+ "awm-rollout",
  "awm-trust",
  "base64 0.22.1",
+ "chrono",
  "clap",
  "ed25519-dalek",
  "libc",
@@ -841,6 +843,7 @@ name = "awm-mcp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "awm-proto",
  "libc",
  "reqwest",
  "serde_json",
@@ -1269,6 +1272,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "awm-plugin-sdk",
+ "awm-rollout",
  "awm-statecheck",
  "chrono",
  "clap",
@@ -1423,6 +1427,19 @@ dependencies = [
  "regex",
  "serde_json",
  "unicode-normalization",
+]
+
+[[package]]
+name = "awm-rollout"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "clap",
+ "libc",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]
