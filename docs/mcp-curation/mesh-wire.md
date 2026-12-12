@@ -141,7 +141,8 @@ Only an installed plugin has two builds. A core plugin runs one build, stable. `
 3. The supervisor runs both builds of a plugin that is not `exclusive`, under the instance keys `<service>` and `<service>.experimental`, each on its own socket. An exclusive plugin runs only the build `active` names.
 4. A call goes to the experimental build when it is up. A call that says `stable` goes to the stable build when one is up.
 5. Promotion: after 20 successful calls to the experimental build, covering every verb the stable build answered, the experimental build becomes stable and the plugin restarts. A success is an answer with no transport error. `ok:false` holds promotion. The cutover sets it until its live checks pass.
-6. `gateway swap {name, version}` makes a kept version stable. `gateway stable {name}` runs an exclusive plugin's stable build for every caller. Both are trusted writes that restart the plugin.
+6. The two builds of a plugin that is not `exclusive` share its stored state. A schema change stays readable by the stable build until that build leaves `builds.json`. A plugin whose migration rewrites its store in place is `exclusive`.
+7. `gateway swap {name, version}` makes a kept version stable. `gateway stable {name}` runs an exclusive plugin's stable build for every caller. Both are trusted writes that restart the plugin.
 
 ## The gateway's socket
 
