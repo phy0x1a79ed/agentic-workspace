@@ -119,7 +119,7 @@ impl Gateway {
                 let days = args.get("days").and_then(Value::as_i64).unwrap_or(crate::usage::WINDOW_DAYS);
                 Ok(json!(self.usage.tally(days)))
             }
-            "table" => Ok(self.table_view(&ctx.caller)),
+            "table" => Ok(self.table_view()),
             "config_contracts" => Ok(self.config_contracts().await),
             "config_set" => {
                 let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
@@ -351,7 +351,8 @@ impl Gateway {
 
     async fn config_call(&self, service: &str, function: &str, args: Value) -> Result<Value, ApiError> {
         let caller = Caller { node: self.node.clone(), lane: Lane::Service, trust: Some(crate::caller::TRUSTED.into()), ..Default::default() };
-        let v = self.hub.call(service, function, args, None, None, &caller, CONFIG_TIMEOUT).await?;
+        let body = awm_proto::mesh::CallBody { function: Some(function.into()), args, caller: Some(caller), ..Default::default() };
+        let (v, _) = self.dial(service, &body, CONFIG_TIMEOUT).await?;
         Ok(match v {
             Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
             other => other,

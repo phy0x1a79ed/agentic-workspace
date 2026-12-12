@@ -1,9 +1,10 @@
 //! The awm gateway (install.md R112): loads plugins, runs their services, and routes every call.
 
 pub mod caller;
+pub mod catalogue;
 pub mod config;
-pub mod door;
 pub mod egress;
+pub mod faces;
 pub mod files;
 pub mod hooks;
 pub mod gateway;
@@ -13,6 +14,7 @@ pub mod isolated;
 pub mod lifecycle;
 pub mod loader;
 pub mod loopback;
+pub mod meshcall;
 pub mod modes;
 pub mod mount;
 pub mod native;

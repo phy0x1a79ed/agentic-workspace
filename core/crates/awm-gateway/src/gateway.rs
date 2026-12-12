@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
+use awm_proto::mesh::CallBody;
 use awm_proto::{native, CallContext, Caller, Lane, Surface, UsageEvent};
 use awm_trust::edges::EdgeList;
 use serde_json::{json, Value};
@@ -16,7 +17,7 @@ use crate::isolated::{Holder, TokenCache};
 use crate::loader::{self, LoadResult, Owner, RemoteTool};
 use crate::native::is_native;
 use crate::pick::Pick;
-use crate::peer::{HttpPeers, PeerError, PeerTransport};
+use crate::peer::{EdgeOpener, NoEdges};
 use crate::supervisor::Supervisor;
 use crate::usage::UsageStore;
 
@@ -38,14 +39,15 @@ pub struct Gateway {
     pub load: RwLock<LoadResult>,
     pub hub: Hub,
     pub usage: UsageStore,
-    pub peers: Arc<dyn PeerTransport>,
+    /// Opens streams on the peers this node dials (`peer.rs`).
+    pub edge_opener: Arc<dyn EdgeOpener>,
     pub url: OnceLock<String>,
     pub stopping: AtomicBool,
     pub started: Instant,
     pub supervisor: Supervisor,
     pub tokens: TokenCache,
-    /// The tools each peer serves, refreshed when a peer says its table changed.
-    pub peer_tools: RwLock<BTreeMap<String, Vec<RemoteTool>>>,
+    /// What each node serves and who may call each local service (`catalogue.rs`).
+    pub catalogue: Arc<crate::catalogue::Catalogue>,
     reloading: tokio::sync::Mutex<()>,
     /// reflection's `session_of` answers by pid, with when they were fetched.
     sessions: std::sync::Mutex<HashMap<u32, (Instant, Value)>>,
@@ -56,11 +58,9 @@ pub struct Gateway {
     pub egress: crate::egress::Egress,
     /// Emit subscribers by service and topic.
     pub topics: crate::streams::Topics,
-    /// Direct sessions waiting for their service's answer or bridge.
-    pub stream_sessions: crate::streams::Sessions,
     /// The private marks a call from another node may not reach.
     pub marks: crate::privacy::Marks,
-    /// The node's edge list, whose singletons each name their callers (fleet.md R98 item 3).
+    /// The node's edge list.
     pub edges: RwLock<EdgeList>,
     /// The node's pick, made daily from the usage log.
     pub pick: RwLock<Pick>,
@@ -118,28 +118,13 @@ impl ApiError {
 impl From<CallError> for ApiError {
     fn from(e: CallError) -> Self {
         match &e {
+            CallError::Refused { status, error } => ApiError::new(*status, error.clone()),
             CallError::NotUp(_) => ApiError::new(503, e.to_string()),
             CallError::Timeout { .. } => ApiError::new(504, e.to_string()),
             CallError::Closed(_) => ApiError::new(502, e.to_string()),
             CallError::Remote { error, error_class } => ApiError {
                 status: 500,
                 detail: json!({"error": error, "error_class": error_class}),
-            },
-        }
-    }
-}
-
-impl From<PeerError> for ApiError {
-    fn from(e: PeerError) -> Self {
-        match e {
-            PeerError::Unknown(_) => ApiError::new(400, e.to_string()),
-            PeerError::Unreachable { .. } => ApiError::new(502, e.to_string()),
-            PeerError::Refused { status, body, .. } => ApiError {
-                status,
-                detail: serde_json::from_str::<Value>(&body)
-                    .ok()
-                    .and_then(|v| v.get("detail").cloned())
-                    .unwrap_or(Value::String(body)),
             },
         }
     }
@@ -158,22 +143,22 @@ impl Gateway {
     /// Read the install config and load the plugins.
     pub async fn open(state: &Path) -> anyhow::Result<Arc<Self>> {
         let cfg = Config::load(state)?;
-        let urls = cfg.peer.iter().map(|p| (p.name.clone(), p.url.clone())).collect();
-        Self::open_with(state, cfg, Arc::new(HttpPeers::new(urls))).await
+        Self::open_with(state, cfg, Arc::new(NoEdges)).await
     }
 
-    /// Load the plugins against the cached peer tables and return at once. Each peer's table
-    /// is then asked for in the background ([`Gateway::refresh_peers`]), so a peer that does
-    /// not answer never holds up the listener.
-    pub async fn open_with(state: &Path, cfg: Config, peers: Arc<dyn PeerTransport>) -> anyhow::Result<Arc<Self>> {
+    /// Load the plugins against the last catalogue each peer sent and return at once. The edges
+    /// then come up in the background, so a peer that does not answer never holds up the listener.
+    pub async fn open_with(state: &Path, cfg: Config, edge_opener: Arc<dyn EdgeOpener>) -> anyhow::Result<Arc<Self>> {
         std::fs::create_dir_all(state)?;
         let state = state.canonicalize()?;
         std::fs::create_dir_all(crate::install::installed_root(&state))?;
         let node = cfg.node_name();
         let edges = EdgeList::load(&cfg.edges_path(&state))?;
         let workspace = cfg.workspace_dir(&state);
-        let peer_tools = cached_peer_tools(&state, &peers.peers());
-        let load = load_plugins(&state, &cfg, &peer_tools, &edges, &node, &BTreeMap::new());
+        let catalogue = Arc::new(crate::catalogue::Catalogue::open(&node, awm_proto::mesh::Paths::new(&state))?);
+        catalogue.set_node_keys(edges.node_keys());
+        catalogue.retain_peers(&edge_opener.peers());
+        let load = load_plugins(&state, &cfg, &catalogue.peers(), &BTreeMap::new());
         for r in &load.refused {
             tracing::error!("plugin {} refused: {}", r.plugin, r.reason);
         }
@@ -191,24 +176,24 @@ impl Gateway {
             node,
             load: RwLock::new(load),
             hub: Hub::default(),
-            peers,
+            edge_opener,
             url: OnceLock::new(),
             stopping: AtomicBool::new(false),
             started: Instant::now(),
             supervisor,
             tokens: TokenCache::default(),
-            peer_tools: RwLock::new(peer_tools),
+            catalogue,
             reloading: tokio::sync::Mutex::new(()),
             sessions: std::sync::Mutex::new(HashMap::new()),
             installing: tokio::sync::Mutex::new(()),
             hooks: Default::default(),
             egress: Default::default(),
             topics: Default::default(),
-            stream_sessions: Default::default(),
             pick: RwLock::new(Pick::default()),
             me: me.clone(),
         });
-        gw.refresh_peers();
+        gw.refresh_catalogue();
+        gw.start_edges();
         gw.repick_daily();
         Ok(gw)
     }
@@ -306,23 +291,13 @@ impl Gateway {
         serde_json::to_value(&*self.read_load()).unwrap_or(Value::Null)
     }
 
-    /// Whether the singleton list keeps `tool` from `caller`: a call from another node, or
-    /// relayed for one, that the tool's callers leave out (fleet.md R98 item 3).
-    pub fn singleton_refuses(&self, tool: &str, caller: &Caller) -> bool {
-        let edges = self.edges.read().unwrap_or_else(|p| p.into_inner());
-        caller.nodes_behind(&self.node).any(|n| !edges.may_call(n, tool))
-    }
-
-    /// The tools this node's plugins serve, as `/hub/table` gives them to `caller`. Another
-    /// node reaches a singleton only through its door, so no singleton goes to one.
-    pub fn local_table(&self, caller: &Caller) -> Vec<RemoteTool> {
-        let edges = self.edges.read().unwrap_or_else(|p| p.into_inner());
-        let other_node = caller.nodes_behind(&self.node).next().is_some();
+    /// The tools this node's plugins serve, as `/hub/table` gives them.
+    pub fn local_table(&self) -> Vec<RemoteTool> {
         self.read_load()
             .plugins
             .iter()
+            .filter(|p| p.face.is_none())
             .flat_map(|p| p.tools.iter())
-            .filter(|t| !(other_node && edges.singleton(&t.name).is_some()))
             .map(|t| RemoteTool {
                 name: t.name.clone(),
                 major: t.major,
@@ -333,9 +308,8 @@ impl Gateway {
     }
 
     fn name_table(&self) -> Vec<loader::Provider> {
-        let peers = self.peer_tools.read().unwrap_or_else(|p| p.into_inner());
-        let edges = self.edges.read().unwrap_or_else(|p| p.into_inner());
-        loader::table(&self.read_load().plugins, &edge_tools(&peers, &edges))
+        let local: Vec<loader::Plugin> = self.read_load().plugins.iter().filter(|p| p.face.is_none()).cloned().collect();
+        loader::table(&local, &self.catalogue.peer_tools())
     }
 
     /// The provider and node a desktop call runs on: the desktop that `desktop` names, or that
@@ -363,16 +337,15 @@ impl Gateway {
 
     /// Every provider of a contract at a major right now (R117 item 4).
     pub fn providers(&self, contract: &str, major: u32) -> Vec<Owner> {
-        let enabled = self.tools();
+        let enabled = self.service_tools();
         let mut owners = loader::providers(&self.name_table(), contract, major);
         owners.retain(|o| o.peer.is_some() || enabled.contains_key(&o.name));
         owners
     }
 
-    /// The live table as `awm gateway table` shows it to `caller`.
-    pub fn table_view(&self, caller: &Caller) -> Value {
-        let mut index = self.name_table();
-        index.retain(|p| !self.singleton_refuses(&p.owner.name, caller));
+    /// The live table as `awm gateway table` shows it.
+    pub fn table_view(&self) -> Value {
+        let index = self.name_table();
         let mut contracts: BTreeMap<String, Vec<Value>> = BTreeMap::new();
         for p in &index {
             for (c, m) in &p.implements {
@@ -381,51 +354,6 @@ impl Gateway {
         }
         let tools: Vec<Value> = index.iter().map(|p| json!(p.owner)).collect();
         json!({"tools": tools, "contracts": contracts})
-    }
-
-    /// Ask every peer for its table, each in its own task, and reload when one changed. A
-    /// peer that does not answer delays no other peer.
-    pub fn refresh_peers(self: &Arc<Self>) {
-        for peer in self.peers.peers() {
-            let gw = self.clone();
-            tokio::spawn(async move {
-                let before = gw.cached_table_of(&peer);
-                if !gw.refresh_peer(&peer).await || gw.cached_table_of(&peer) == before {
-                    return;
-                }
-                if let Err(e) = gw.reload_needs().await {
-                    tracing::warn!("peer {peer}: needs after its table: {}", e.detail);
-                }
-            });
-        }
-    }
-
-    fn cached_table_of(&self, peer: &str) -> Option<Value> {
-        self.peer_tools.read().unwrap_or_else(|p| p.into_inner()).get(peer).map(|t| json!(t))
-    }
-
-    /// Ask one peer for its table again, after it said the table changed.
-    pub async fn refresh_peer(&self, peer: &str) -> bool {
-        if !self.peers.peers().iter().any(|p| p == peer) {
-            return false;
-        }
-        match self.peers.tools(peer).await.map(serde_json::from_value::<Vec<RemoteTool>>) {
-            Ok(Ok(tools)) => {
-                let mut known = self.peer_tools.write().unwrap_or_else(|p| p.into_inner());
-                known.insert(peer.to_string(), tools);
-                // Written under the lock, so concurrent refreshes cannot land an older map last.
-                save_peer_cache(&self.state, &known);
-                true
-            }
-            Ok(Err(e)) => {
-                tracing::warn!("peer {peer}: bad tool list: {e}");
-                false
-            }
-            Err(e) => {
-                tracing::warn!("peer {peer}: tool list: {e}");
-                false
-            }
-        }
     }
 
     /// Who owns `pid`: reflection's `session_of` answer, or `None` when reflection stays down or
@@ -445,7 +373,8 @@ impl Gateway {
             let notified = self.hub.changed.notified();
             let tried = match self.lookup_target() {
                 Some((service, verb)) => {
-                    self.hub.call(&service, &verb.function, json!({"pid": pid}), None, None, &caller, Duration::from_secs(5)).await.ok()
+                    let body = call_body(&verb.tool, &verb.verb, json!({"pid": pid}), &caller, false);
+                    self.dial(&service, &body, Duration::from_secs(5)).await.ok().map(|(v, _)| v)
                 }
                 None => None,
             };
@@ -470,7 +399,7 @@ impl Gateway {
 
     /// The service and verb that answer `session_of`, once reflection is registered and ready.
     fn lookup_target(&self) -> Option<(String, Verb)> {
-        let tools = self.tools();
+        let tools = self.service_tools();
         let entry = tools.get(crate::caller::LOOKUP_TOOL)?;
         entry.verbs.iter().find(|(_, v)| v.verb == crate::caller::LOOKUP_VERB).map(|(s, v)| (s.clone(), v.clone()))
     }
@@ -663,8 +592,8 @@ impl Gateway {
         self.apply_load(request, Scope::Everything).await
     }
 
-    /// A peer's table changed: start the plugins whose `needs` now resolve and stop those whose
-    /// `needs` no longer do. It reads no config, restarts nothing and tells no peer.
+    /// A peer's catalogue changed: start the plugins whose calls now resolve and stop those whose
+    /// calls no longer do, and regenerate the faces. It reads no config and restarts nothing.
     pub async fn reload_needs(&self) -> Result<Value, ApiError> {
         self.apply_load(&ReloadRequest::default(), Scope::Needs).await
     }
@@ -690,9 +619,8 @@ impl Gateway {
         }
         // A restart names a plugin to try again, its failed install hook included.
         self.hooks.forget(&request.restart);
-        let peers = self.peer_tools.read().unwrap_or_else(|p| p.into_inner()).clone();
         let failed = self.hooks.failed();
-        let mut new = load_plugins(&self.state, &cfg, &peers, &self.edges.read().unwrap_or_else(|p| p.into_inner()), &self.node, &failed);
+        let mut new = load_plugins(&self.state, &cfg, &self.catalogue.peers(), &failed);
         let (old, was_refused, old_stamps): (BTreeMap<String, loader::Plugin>, BTreeSet<String>, BTreeMap<String, String>) = {
             let before = self.read_load();
             (
@@ -703,10 +631,11 @@ impl Gateway {
         };
 
         if scope == Scope::Needs {
-            // Only a refusal can come from `needs`. Every other difference on disk waits for a reload.
+            // Only a refusal or a face can come from the peers. Every other difference on disk
+            // waits for a reload.
             let now_refused: BTreeSet<&str> = new.refused.iter().map(|r| r.plugin.as_str()).collect();
-            new.plugins.retain(|p| old.contains_key(&p.name) || was_refused.contains(&p.name));
-            for (name, o) in &old {
+            new.plugins.retain(|p| p.face.is_some() || old.contains_key(&p.name) || was_refused.contains(&p.name));
+            for (name, o) in old.iter().filter(|(_, o)| o.face.is_none()) {
                 if !new.plugins.iter().any(|p| &p.name == name) && !now_refused.contains(name.as_str()) {
                     new.plugins.push(o.clone());
                     if let Some(v) = old_stamps.get(name) {
@@ -784,22 +713,13 @@ impl Gateway {
         for change in &changes {
             tracing::info!("plugin {} {:?} ({})", change.plugin, change.event, change.version);
             let payload = serde_json::to_value(change).unwrap_or(Value::Null);
-            self.topics.publish(self, crate::lifecycle::SERVICE, crate::lifecycle::TOPIC, &payload);
+            self.topics.publish(crate::lifecycle::SERVICE, crate::lifecycle::TOPIC, &payload);
         }
         let stale_env = self.stale_env(&cfg.env);
-        let tell_peers = scope == Scope::Everything && !(added.is_empty() && removed.is_empty() && restarted.is_empty() && stopping.is_empty());
-        if tell_peers {
+        if !(added.is_empty() && removed.is_empty() && restarted.is_empty() && stopping.is_empty()) {
             tracing::info!("reload: added {added:?}, removed {removed:?}, restarted {restarted:?}");
-            let peers = self.peers.clone();
-            let node = self.node.clone();
-            tokio::spawn(async move {
-                for peer in peers.peers() {
-                    if let Err(e) = peers.table_changed(&peer, &node).await {
-                        tracing::warn!("peer {peer}: table change not delivered: {e}");
-                    }
-                }
-            });
         }
+        self.refresh_catalogue();
         Ok(json!({
             "added": added, "removed": removed, "restarted": restarted, "unknown": unknown, "refused": refused,
             "stopped": stopping, "started": starting.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
@@ -820,7 +740,41 @@ impl Gateway {
 
     /// Every public tool: declared by a loaded plugin, or published by a service the loader
     /// does not know, plus the native `gateway` and `tools`.
+    /// Every tool an agent may call here, by its user verbs: each local tool's, derived by its
+    /// manifest, and each face's, from its host's catalogue.
     pub fn tools(&self) -> BTreeMap<String, ToolEntry> {
+        let load = self.read_load();
+        let peers = self.catalogue.peers();
+        let mut out = self.service_tools();
+        for e in out.values_mut() {
+            let decl = load.plugins.iter().flat_map(|p| &p.tools).find(|t| t.name == e.name).map(|t| &t.decl);
+            e.verbs = crate::faces::user_verbs(decl, &e.verbs);
+            if decl.is_some_and(|d| d.node) {
+                let nodes = self.catalogue_nodes_with(&e.name);
+                for (_, v) in &mut e.verbs {
+                    if let Some(params) = v.spec.get_mut("params").and_then(Value::as_array_mut) {
+                        params.push(json!({"name": "node", "type": "string", "required": false, "enum": nodes,
+                                           "description": format!("The node to run on. Default: this node, {}.", self.node)}));
+                    }
+                }
+            }
+        }
+        for p in load.plugins.iter().filter(|p| p.face.is_some()) {
+            for t in &p.tools {
+                out.insert(t.name.clone(), ToolEntry { name: t.name.clone(), plugin: p.name.clone(), verbs: crate::faces::face_verbs(&peers, &t.name) });
+            }
+        }
+        out
+    }
+
+    /// The nodes whose catalogue holds `tool`, this node first.
+    pub fn catalogue_nodes_with(&self, tool: &str) -> Vec<String> {
+        let files = awm_proto::mesh::Catalogue { node: self.node.clone(), nodes: self.catalogue.snapshot() };
+        files.nodes_with(tool)
+    }
+
+    /// The tools of the local plugins by their service verbs, for the gateway's own calls.
+    pub fn service_tools(&self) -> BTreeMap<String, ToolEntry> {
         let mut out: BTreeMap<String, ToolEntry> = BTreeMap::new();
         for tool in [native::GATEWAY, native::TOOLS] {
             out.insert(tool.into(), ToolEntry { name: tool.into(), plugin: tool.into(), verbs: self.native_verbs(tool) });
@@ -952,12 +906,11 @@ impl Gateway {
     }
 
     /// `tools describe`: every tool on this node, each marked when the node's pick lists it.
-    fn overview(&self, mcp: bool, caller: &Caller) -> Value {
+    fn overview(&self, mcp: bool) -> Value {
         let pick = self.pick.read().unwrap_or_else(|p| p.into_inner()).tools.clone();
         let tools: Vec<Value> = self
             .tools()
             .values()
-            .filter(|e| !self.singleton_refuses(&e.name, caller))
             .map(|e| {
                 json!({"tool": e.name, "plugin": e.plugin, "picked": is_native(&e.name) || pick.contains(&e.name),
                        "verbs": self.verb_names(e, mcp).into_iter().map(|(v, s, a)| {
@@ -993,11 +946,12 @@ impl Gateway {
     }
 
     /// Wait for `tool`'s `verb` to be served, up to the configured wait (R117 item 7).
-    async fn wait_for_verb(&self, tool: &str, verb: &str) -> Result<(String, Verb), ApiError> {
+    async fn wait_for_verb(&self, tool: &str, verb: &str, user: bool) -> Result<(String, Verb), ApiError> {
+        let view = || if user { self.tools() } else { self.service_tools() };
         let deadline = Instant::now() + Duration::from_secs_f64(self.cfg().tool_wait_s);
         loop {
             let notified = self.hub.changed.notified();
-            let tools = self.tools();
+            let tools = view();
             let Some(entry) = tools.get(tool) else {
                 return Err(ApiError::not_installed(tool));
             };
@@ -1006,7 +960,7 @@ impl Gateway {
             }
             if self.tool_settled(tool) {
                 // The service may have turned ready since the snapshot above.
-                if let Some(found) = self.tools().get(tool).and_then(|e| e.verbs.iter().find(|(_, v)| v.verb == verb).cloned()) {
+                if let Some(found) = view().get(tool).and_then(|e| e.verbs.iter().find(|(_, v)| v.verb == verb).cloned()) {
                     return Ok(found);
                 }
                 return Err(ApiError::new(404, format!("Unknown verb {verb:?} for domain {tool:?}")));
@@ -1036,7 +990,7 @@ impl Gateway {
 
     /// `POST /invoke`. `name` is a tool with a `{verb, args}` envelope, or a flat `<tool>_<verb>`.
     pub async fn invoke(&self, name: &str, args: Value, ctx: &CallContext) -> Result<String, ApiError> {
-        let tools = self.tools();
+        let tools = if ctx.surface == Surface::Plugin { self.service_tools() } else { self.tools() };
         let (tool, verb, inner) = if tools.contains_key(name) || !name.contains('_') {
             let verb = args.get("verb").and_then(Value::as_str).map(str::to_string);
             let Some(verb) = verb else { return Err(ApiError::new(400, format!("{name}: missing 'verb'"))) };
@@ -1060,11 +1014,6 @@ impl Gateway {
             }
             None => (tool, inner, None),
         };
-        // Checked before the call is relayed, so a node carries no call its origin may not make.
-        if self.singleton_refuses(&tool, &ctx.caller) {
-            tracing::info!("singleton gate: refused {tool}.{verb} to {:?}", ctx.caller.nodes_behind(&self.node).collect::<Vec<_>>());
-            return Err(ApiError::not_installed(&tool));
-        }
         // A tool no local plugin serves runs where the name table says it lives (R117 item 3).
         let peer = peer.or_else(|| if tools.contains_key(&tool) { None } else { self.owner(&tool).and_then(|o| o.peer) });
         // A restricted session may not run a verb on another node, named or by the table.
@@ -1082,10 +1031,7 @@ impl Gateway {
         // A routed call names no local plugin, so its tool stands in.
         let plugin = if routed.is_some() { Some(tool.clone()) } else { tools.get(&tool).map(|e| e.plugin.clone()) };
         let result = match routed {
-            Some(peer) => {
-                let envelope = json!({"verb": verb, "args": strip_stamps(&inner)});
-                self.peers.invoke(&peer, &tool, envelope, ctx).await.map_err(ApiError::from)
-            }
+            Some(peer) => self.remote_call(&peer, &tool, &verb, strip_stamps(&inner), ctx).await,
             None => self.invoke_local(&tool, &verb, inner, ctx, &tools).await,
         };
         self.record_call(plugin, &tool, &verb, ctx, result.is_ok(), started);
@@ -1138,13 +1084,13 @@ impl Gateway {
     pub fn record_usage(&self, ev: UsageEvent) {
         let written = self.usage.record(ev);
         let payload = serde_json::to_value(&written).unwrap_or(Value::Null);
-        self.topics.publish(self, crate::telemetry::SERVICE, crate::telemetry::USAGE_TOPIC, &payload);
+        self.topics.publish(crate::telemetry::SERVICE, crate::telemetry::USAGE_TOPIC, &payload);
     }
 
     /// Publish a service's register or disconnect on `awm/services`.
     pub fn publish_service_event(&self, service: &str, plugin: &str, pid: Option<i64>, event: crate::telemetry::ServiceEvent) {
         let payload = crate::telemetry::service_payload(service, plugin, pid, event);
-        self.topics.publish(self, crate::telemetry::SERVICE, crate::telemetry::SERVICES_TOPIC, &payload);
+        self.topics.publish(crate::telemetry::SERVICE, crate::telemetry::SERVICES_TOPIC, &payload);
     }
 
     fn record_call(&self, plugin: Option<String>, tool: &str, verb: &str, ctx: &CallContext, ok: bool, started: Instant) {
@@ -1213,6 +1159,7 @@ impl Gateway {
             plugin: None,
             mode: None,
             pid: None,
+            stable: false,
         };
         if verb == DESCRIBE {
             let allowed: Vec<String> = holder.tools.get(tool).into_iter().flatten().filter(|v| holder.may(tool, v)).cloned().collect();
@@ -1227,13 +1174,13 @@ impl Gateway {
         }
         let started = Instant::now();
         let result = async {
-            let (service, found) = self.wait_for_verb(tool, verb).await?;
+            let (service, found) = self.wait_for_verb(tool, verb, true).await?;
             crate::isolated::pin(holder, &found.spec, &mut inner).map_err(refuse)?;
             let declared = strip_stamps(&inner);
             check_arguments(tool, verb, &found.spec, &declared)?;
             let timeout = found.spec.get("timeout").and_then(Value::as_f64).unwrap_or(DEFAULT_CALL_TIMEOUT_S);
-            let value =
-                self.hub.call(&service, &found.function, inner, None, ctx.plugin.as_deref(), &ctx.caller, Duration::from_secs_f64(timeout)).await?;
+            let body = CallBody { face: awm_proto::mesh::Face::User, ..call_body(tool, verb, inner, &ctx.caller, false) };
+            let (value, _) = self.dial(&service, &body, Duration::from_secs_f64(timeout)).await?;
             Ok::<_, ApiError>(render(&value))
         }
         .await;
@@ -1249,6 +1196,7 @@ impl Gateway {
         ctx: &CallContext,
         tools: &BTreeMap<String, ToolEntry>,
     ) -> Result<String, ApiError> {
+        let user = ctx.surface != Surface::Plugin;
         let Some(entry) = tools.get(tool) else { return Err(ApiError::not_installed(tool)) };
         if verb == DESCRIBE {
             if tool == native::TOOLS {
@@ -1260,15 +1208,15 @@ impl Gateway {
             }
             let entry = if entry.verbs.is_empty() {
                 // A caller asking for the schema of a starting tool waits for it like a call would.
-                let _ = self.wait_for_verb(tool, "\u{0}").await;
-                self.tools().get(tool).cloned().unwrap_or_else(|| entry.clone())
+                let _ = self.wait_for_verb(tool, "\u{0}", user).await;
+                (if user { self.tools() } else { self.service_tools() }).get(tool).cloned().unwrap_or_else(|| entry.clone())
             } else {
                 entry.clone()
             };
             let named = inner.get("name").and_then(Value::as_str).filter(|_| tool == native::TOOLS).and_then(|n| tools.get(n));
             let mut answer = match named {
                 Some(native) => self.describe(native, inner.get("verbs"), ctx.surface == Surface::Mcp),
-                None if tool == native::TOOLS && inner.get("verbs").is_none() => self.overview(ctx.surface == Surface::Mcp, &ctx.caller),
+                None if tool == native::TOOLS && inner.get("verbs").is_none() => self.overview(ctx.surface == Surface::Mcp),
                 None => self.describe(&entry, inner.get("verbs"), ctx.surface == Surface::Mcp),
             };
             if offers_desktop(tool, ctx) {
@@ -1283,17 +1231,119 @@ impl Gateway {
             tracing::info!("private gate: refused {tool}.{verb} to {}", ctx.caller.node);
             return Err(ApiError::not_installed(tool));
         }
-        let (service, found) = self.wait_for_verb(tool, verb).await?;
+        let (service, found) = self.wait_for_verb(tool, verb, user).await?;
         check_arguments(tool, verb, &found.spec, &inner)?;
+        if let Some(host) = service.strip_prefix(crate::faces::FACE_PREFIX) {
+            let host = inner.get("node").and_then(Value::as_str).unwrap_or(host).to_string();
+            let mut inner = inner;
+            inner.as_object_mut().map(|a| a.remove("node"));
+            return self.remote_call(&host, tool, verb, inner, ctx).await;
+        }
         let mut inner = inner;
         crate::caller::stamp(&mut inner, &ctx.caller, ctx.pid, &self.node);
         let timeout = found.spec.get("timeout").and_then(Value::as_f64).unwrap_or(DEFAULT_CALL_TIMEOUT_S);
-        let value = self
-            .hub
-            .call(&service, &found.function, inner, ctx.as_.as_deref(), ctx.plugin.as_deref(), &ctx.caller, Duration::from_secs_f64(timeout))
-            .await?;
+        let mut body = call_body(tool, verb, inner, &ctx.caller, ctx.stable);
+        if user {
+            body.face = awm_proto::mesh::Face::User;
+        }
+        let (value, experimental) = self.dial(&service, &body, Duration::from_secs_f64(timeout)).await?;
+        if experimental {
+            EXPERIMENTAL.try_with(|e| e.set(true)).ok();
+        }
         Ok(render(&value))
     }
+
+    /// Call a local service over its socket. Returns the result and the chain's experimental bit.
+    pub async fn dial(&self, service: &str, body: &CallBody, timeout: Duration) -> Result<(Value, bool), CallError> {
+        let socket = self.hub.socket_of(service).ok_or_else(|| CallError::NotUp(service.into()))?;
+        let target = crate::meshcall::Target::Local(Path::new(&socket));
+        let reply = crate::meshcall::call(&target, &self.catalogue.key, &self.node, service, body, timeout).await.map_err(|e| match e {
+            crate::meshcall::DialError::Timeout(secs) => CallError::Timeout { service: service.into(), function: body.verb.clone(), secs },
+            crate::meshcall::DialError::Closed => CallError::Closed(service.into()),
+            _ => CallError::NotUp(service.into()),
+        })?;
+        match reply {
+            r if r.ok => Ok((r.result, r.experimental)),
+            r => Err(match r.status {
+                Some(status) if status != 500 => CallError::Refused { status, error: r.error.unwrap_or_default() },
+                _ => CallError::Remote { error: r.error.unwrap_or_else(|| "call failed".into()), error_class: r.error_class },
+            }),
+        }
+    }
+
+    /// Rebuild this node's catalogue from the loaded plugins and their registered services.
+    pub fn refresh_catalogue(&self) {
+        let sdk_of = |service: &str| {
+            let sdk = self.hub.services().into_iter().find(|s| s.name == service).map(|s| s.sdk).unwrap_or_default();
+            (sdk, self.hub.api_of(service))
+        };
+        self.catalogue.refresh(&self.read_load().plugins, &self.hub.services(), &self.hub.verbs(), &sdk_of);
+    }
+
+    /// Run a user verb of `tool` on `node`, which serves it: the gateway dials the host's socket
+    /// through the edge, as plugin `gateway` (mesh-wire § Faces).
+    pub async fn remote_call(&self, node: &str, tool: &str, verb: &str, args: Value, ctx: &CallContext) -> Result<String, ApiError> {
+        let peers = self.catalogue.peers();
+        let entry = peers.get(node).and_then(|c| c.entry(tool)).ok_or_else(|| ApiError::not_installed(tool))?;
+        if entry.verb(verb).is_none_or(|v| !v.user) {
+            return Err(ApiError::new(404, format!("Unknown verb {verb:?} for domain {tool:?}")));
+        }
+        let build = entry.dial_build(ctx.stable).or_else(|| entry.builds.first()).map(|b| b.build).unwrap_or_default();
+        let edge = self.catalogue.paths.edge(node);
+        let wake = matches!(ctx.surface, Surface::Mcp | Surface::Cli);
+        let target = crate::meshcall::Target::Edge { edge: &edge, socket: awm_proto::mesh::socket_name(&entry.service, build), wake };
+        let body = CallBody { face: awm_proto::mesh::Face::User, ..call_body(tool, verb, args, &ctx.caller, ctx.stable) };
+        let timeout = Duration::from_secs_f64(DEFAULT_CALL_TIMEOUT_S);
+        let reply = crate::meshcall::call(&target, &self.catalogue.key, &self.node, &entry.service, &body, timeout)
+            .await
+            .map_err(|e| ApiError::new(502, format!("{tool} on {node}: {e}")))?;
+        if reply.experimental {
+            EXPERIMENTAL.try_with(|e| e.set(true)).ok();
+        }
+        if reply.ok {
+            return Ok(render(&reply.result));
+        }
+        Err(match reply.status {
+            Some(status) if status != 500 => ApiError::new(status, reply.error.unwrap_or_default()),
+            _ => ApiError { status: 500, detail: json!({"error": reply.error, "error_class": reply.error_class}) },
+        })
+    }
+
+    /// A peer's catalogue changed what it serves: reload the faces and the calls that need them.
+    pub fn reload_faces(self: &Arc<Self>) {
+        let gw = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = gw.reload_needs().await {
+                tracing::warn!("faces after a peer's catalogue: {}", e.detail);
+            }
+        });
+    }
+
+    /// `POST /invoke` with the chain's experimental bit: true when any build the call reached
+    /// was experimental.
+    pub async fn invoke_marked(&self, name: &str, args: Value, ctx: &CallContext) -> Result<Invoked, ApiError> {
+        let mark = std::cell::Cell::new(false);
+        let text = EXPERIMENTAL.scope(mark, async { (self.invoke(name, args, ctx).await, EXPERIMENTAL.with(|e| e.get())) }).await;
+        let (text, experimental) = text;
+        Ok(Invoked { text: text?, experimental })
+    }
+}
+
+tokio::task_local! {
+    /// Set when a call reached an experimental build, for [`Gateway::invoke_marked`].
+    static EXPERIMENTAL: std::cell::Cell<bool>;
+}
+
+/// An `/invoke` answer: the rendered result and the chain's experimental bit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invoked {
+    pub text: String,
+    pub experimental: bool,
+}
+
+/// A call body as the gateway sends it, with the agent behind it.
+fn call_body(tool: &str, verb: &str, args: Value, caller: &Caller, stable: bool) -> CallBody {
+    CallBody { tool: tool.into(), verb: verb.into(), args, stable, caller: Some(caller.clone()), ..CallBody::default() }
 }
 
 /// A result as `/invoke` returns it: a string verbatim, anything else as indented JSON.
@@ -1482,40 +1532,13 @@ fn check_arguments(tool: &str, verb: &str, spec: &Value, args: &Value) -> Result
     })
 }
 
-const PEER_CACHE: &str = "peer-tools.json";
-
-/// The last tables the current peers gave, from `peer-tools.json`.
-fn cached_peer_tools(state: &Path, peers: &[String]) -> BTreeMap<String, Vec<RemoteTool>> {
-    let mut known: BTreeMap<String, Vec<RemoteTool>> =
-        std::fs::read_to_string(state.join(PEER_CACHE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    known.retain(|p, _| peers.contains(p));
-    known
-}
-
-fn save_peer_cache(state: &Path, known: &BTreeMap<String, Vec<RemoteTool>>) {
-    let Ok(text) = serde_json::to_string_pretty(known) else { return };
-    let tmp = state.join(format!("{PEER_CACHE}.tmp"));
-    if std::fs::write(&tmp, text).is_ok() {
-        let _ = std::fs::rename(&tmp, state.join(PEER_CACHE));
-    }
-}
-
-/// The peers' tables less every singleton: no edge carries a singleton (fleet.md R89).
-fn edge_tools(peers: &BTreeMap<String, Vec<RemoteTool>>, edges: &EdgeList) -> BTreeMap<String, Vec<RemoteTool>> {
-    peers
-        .iter()
-        .map(|(peer, tools)| (peer.clone(), tools.iter().filter(|t| edges.singleton(&t.name).is_none()).cloned().collect()))
-        .collect()
-}
-
 fn load_plugins(
     state: &Path,
     cfg: &Config,
-    peer_tools: &BTreeMap<String, Vec<RemoteTool>>,
-    edges: &EdgeList,
-    node: &str,
+    peers: &BTreeMap<String, awm_proto::mesh::NodeCatalogue>,
     failed_installs: &BTreeMap<String, (String, String)>,
 ) -> LoadResult {
+    let peer_tools = &crate::faces::peer_tools(peers);
     let enabled: HashMap<String, bool> = std::fs::read_to_string(state.join("enabled.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -1526,10 +1549,6 @@ fn load_plugins(
     let core_roots = cfg.core_root_dirs(state);
     let mut plugin_roots = cfg.plugin_roots.clone();
     plugin_roots.push(crate::install::installed_root(state));
-    let peer_tools = &edge_tools(peer_tools, edges);
-    let doors: Vec<String> = edges.door_singletons(node).iter().map(|s| s.tool.clone()).collect();
-    let elsewhere: BTreeMap<String, String> =
-        edges.singletons.iter().filter(|s| s.host != node).map(|s| (s.tool.clone(), s.host.clone())).collect();
     let mut load = loader::load(&loader::LoadInput {
         wants: &wants,
         wants_service: &wants_service,
@@ -1539,11 +1558,10 @@ fn load_plugins(
         reserved: &reserved,
         enabled: &enabled,
         peer_tools,
-        doors: &doors,
-        elsewhere: &elsewhere,
         failed_installs,
     });
     crate::lifecycle::stamp_all(&mut load, &core_roots, &cfg.workspace_dir(state).join(PLUGIN_PINS));
+    crate::faces::add(&mut load, peers, &awm_proto::mesh::Paths::new(state).faces());
     load
 }
 

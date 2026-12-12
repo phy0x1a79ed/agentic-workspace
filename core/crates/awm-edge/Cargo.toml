@@ -1,6 +1,6 @@
 [package]
 name = "awm-edge"
-description = "Cross-node calls over the ssh edge: one warm stdio channel per peer (fleet.md R92, R93)."
+description = "The ssh edge between two gateways: one warm stdio channel per peer carrying streams (mesh-wire § The edge)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

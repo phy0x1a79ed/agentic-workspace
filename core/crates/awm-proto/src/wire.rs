@@ -67,6 +67,8 @@ pub struct CallContext {
     pub mode: Option<String>,
     /// The pid of the calling session on this node, which a service reads as `_caller_pid`.
     pub pid: Option<u32>,
+    /// Dial only stable builds, along the whole chain (sdk-cutover).
+    pub stable: bool,
 }
 
 impl CallContext {
@@ -78,6 +80,7 @@ impl CallContext {
             plugin: None,
             mode: None,
             pid: None,
+            stable: false,
         }
     }
 }
