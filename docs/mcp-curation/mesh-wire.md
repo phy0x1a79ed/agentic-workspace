@@ -46,8 +46,8 @@ One connection carries one exchange. Every message is one line of JSON. A line i
 
 The body and the answer per `op`:
 
-- `call`: body `{tool, verb, args, face?, stable?, token?, chain?, caller?, fn?}`. `fn` names a published function in place of `tool` and `verb`, such as the config contract's `config_get`. Only the gateway sends `fn` or `caller`. `face` is `user` for a user verb and absent for a service verb. The answer is `{ok:true, result, experimental?}` or `{ok:false, error, error_class?, status?, experimental?}`. Closing the connection cancels the call.
-- `emit`: body `{topic}`. The answer is `{ok:true}`, then one line per payload, until either side closes.
+- `call`: body `{tool, verb, args, face?, stable?, token?, chain?, caller?, fn?}`. `fn` names a published function in place of `tool` and `verb`, such as the config contract's `config_get`. Only the gateway sends `fn` or `caller`. `face` is `user` for a user verb and absent for a service verb. The answer is `{ok:true, result, experimental?}` or `{ok:false, error, error_class?, status?, experimental?}`. Closing the connection cancels the call, so a caller keeps its write side open until the answer: the callee reads end-of-stream as a close.
+- `emit`: body `{topic}`. The answer is `{ok:true}`, then one line per payload, until either side closes. Each build emits only on its own socket, so a subscriber opens an emit to every build that is up, and resubscribes when any of them closes. A subscriber too slow to keep up is dropped.
 - `session`: body `{kind, init, token?, chain?}`. The answer is `{ok:true}` or `{ok:false, error}`. Then each side sends `WsMsg` lines, `{text}`, `{b64}` or `{close}`, until either side closes.
 
 The callee's SDK sets the caller arguments a handler reads:
@@ -78,6 +78,7 @@ A `CallerList` is `{service, callers:[{node, plugin, key, verbs, user, emits, se
 1. Every local plugin whose `[[calls]]` names this service's tool, or a contract it implements, with the verbs, `emits` and `sessions` it names. A soft call counts.
 2. Every peer plugin whose node's catalogue entry declares such a call, when the verb is `public`, or `private` and granted to that node or plugin in `policy.toml`.
 3. The gateway itself, with `*` for every list: it admits agents, serves faces and relays `awm listen`.
+4. For a tool that declares `node = true`, the same plugin on each peer that holds the tool, since its SDK relays a call that names another node (§ Faces item 3). It gets the verbs, as `verbs` and `user`, that item 2's levels give its node.
 
 The list carries data and the check is fixed, so a plugin on an older SDK enforces the current rules.
 
@@ -115,18 +116,18 @@ The SDK reads `catalogue.json` before each dial, cached by its mtime. An unknown
 
 ## The edge
 
-An edge is `ssh <node> awm edge-serve`, as today, kept open by the near gateway. It carries newline JSON frames by id.
+An edge is `ssh <node> awm edge-serve`, as today, kept open by the near gateway. It carries newline JSON frames by id: `_ws {path}` opens a stream, `_ws_send` carries one `WsMsg` into it, and `_ws_close` ends it. The far side answers with `more` frames, one `WsMsg` each, and a last frame without `more`.
 
-1. `{"id", "name":"_catalogue"}` opens the far catalogue stream. Each reply line with `more` carries one cut `NodeCatalogue`.
-2. `{"id", "name":"_tunnel", "args":{"socket":"<service>.<build>.sock"}}` opens a line tunnel to that socket on the far node. Each line either side writes travels as `{"id","line"}`. Either side ends it with `_ws_close`.
+1. Path `/hub/edge` opens the catalogue link. The far `edge-serve` relays it to its gateway's `/hub/edge/<near>`, with the edge token. The far gateway sends the near node's cut `NodeCatalogue` on open and on each change. The near gateway sends its `PeerCallers` on open and on each change.
+2. Path `/mesh/tunnel/<service>.<build>.sock` opens a line tunnel to that socket on the far node. Each line travels as one text `WsMsg`. The far `edge-serve` finds the socket in its own `catalogue.json` and opens it only for a service with a verb above `local`. The callee's caller list admits or refuses the hello.
 
-`<run>/edge/<node>.sock` takes the near end. A client connects, sends `{"tunnel":"<service>.<build>.sock"}` as its first line, then speaks the socket protocol through it. The near gateway relays the lines and logs nothing per call. The far `edge-serve` dials the socket from its own catalogue, and relays only to a socket of a tool whose cut catalogue the near node holds.
+`<run>/edge/<node>.sock` takes the near end. A client connects, sends `{"tunnel":"<service>.<build>.sock", "wake"?: true}` as its first line, then speaks the socket protocol through it. The near gateway relays the lines and logs nothing per call. The catalogue link never wakes a sleeping node. A tunnel wakes it only when its first line says `wake`, which the gateway sends for an MCP or CLI call.
 
 edges.yml keeps the nodes, each node's public `key`, and the edges. An edge is `{network, key: user|service, port?, user?}`. A service edge's forced command is `awm edge-serve --from <node> --level service`, and a user edge runs the same command with the client's own arguments. The `tools` allowlist, `singleton_doors` and `singletons` are gone.
 
 ## Faces and the node argument
 
-1. A tool served on no local plugin, whose catalogue on one or more peers lists user verbs, gets a generated face: an ordinary local plugin under `<AWM_DIR>/faces/<plugin>/`, root `faces`, with `face` set in its manifest. It has no process. The gateway serves its tool by dialing the host. It regenerates the face when the entry's `manifest_hash` changes, and deletes it when no peer lists the tool.
+1. A tool served on no local plugin, whose catalogue on one or more peers lists user verbs, gets a face: a plugin the gateway adds to its load, with `face` set to its hosts. It has no folder and no process. The gateway serves its tool by dialing the host as plugin `gateway`. The face follows each catalogue change and goes when no peer lists the tool.
 2. A face of a tool on several peers takes a required `node` argument. A face of a tool on one peer calls that peer.
 3. A verb of a tool that declares `node = true` takes an optional `node` argument, listing the nodes whose catalogue holds the tool. The callee's SDK relays a call that names another node to the same tool there, with the call's token chain, and returns its answer.
 4. A plugin fans out with `nodes_with(tool)` and one call per node. It merges the answers itself.
@@ -162,4 +163,4 @@ The token and its chain are `identity.md`'s. On the wire:
 
 ## File arguments
 
-A verb marks a file argument with `files = [...]` in its manifest. The caller's SDK reads each named path on its own node and sends `{"$file": {name, b64}}` in its place, up to 24 MiB. The callee's SDK writes the bytes to a temporary file and passes its path to the handler. A reply never carries file bytes this way. The gateway's reply path for pieced transfers stays as it is.
+A verb marks a file argument with `files = [...]` in its manifest. The caller's SDK reads each named path on its own node and sends `{"$file": {name, b64}}` in its place, up to 24 MiB. `name` is the file's base name, and `b64` is standard base64 with padding. The callee's SDK writes the bytes to a temporary file and passes its path to the handler. A reply never carries file bytes this way. The gateway's reply path for pieced transfers stays as it is.
