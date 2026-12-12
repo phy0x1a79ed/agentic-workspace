@@ -129,7 +129,7 @@ pub async fn serve(gw: Arc<Gateway>) -> anyhow::Result<()> {
     tracing::info!("gateway on {url}, node {}", gw.node);
     if hold {
         tracing::error!(
-            "HOLD MODE: {starts} gateway starts within {}s (budget {}); adopting live services, spawning none. `awm hold leave` ends it",
+            "HOLD MODE: {starts} gateway starts within {}s (budget {}); adopting live services, spawning none. `awm gateway hold-leave` ends it",
             crate::survival::START_WINDOW_S,
             crate::survival::START_BUDGET
         );
@@ -160,7 +160,7 @@ async fn shutdown_signal(gw: Arc<Gateway>) {
 /// reach it, so the loud log above stands as the report.
 async fn report_hold(gw: Arc<Gateway>, starts: usize) {
     let reason = format!(
-        "The awm gateway on {} restarted {starts} times within {} minutes and came up in hold mode: it adopted the live services and spawned none. Find why it restarts, then run `awm hold leave`.",
+        "The awm gateway on {} restarted {starts} times within {} minutes and came up in hold mode: it adopted the live services and spawned none. Find why it restarts, then run `awm gateway hold-leave`.",
         gw.node,
         crate::survival::START_WINDOW_S / 60
     );

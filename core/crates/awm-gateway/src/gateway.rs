@@ -204,7 +204,7 @@ impl Gateway {
         }
         let marks = crate::privacy::Marks::new(&state, &workspace);
         let supervisor = Supervisor::new(&state);
-        let state_dir = state.clone();
+        let session_tools = crate::session_tools::SessionTools::open(&state);
         let gw = Arc::new_cyclic(|me| Self {
             marks,
             edges: RwLock::new(edges),
@@ -230,7 +230,7 @@ impl Gateway {
             topics: Default::default(),
             stream_sessions: Default::default(),
             pick: RwLock::new(Pick::default()),
-            session_tools: crate::session_tools::SessionTools::open(&state_dir),
+            session_tools,
             me: me.clone(),
         });
         gw.refresh_peers();

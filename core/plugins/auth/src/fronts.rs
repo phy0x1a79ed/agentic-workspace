@@ -179,7 +179,7 @@ pub struct Fronts {
     open: Mutex<BTreeMap<Key, Open>>,
 }
 
-/// The fronts of every enabled service in an `awm services` table.
+/// The fronts of every enabled service in a `gateway services` table.
 pub fn declared(services: &Value) -> BTreeMap<Key, FrontDecl> {
     let rows = services.as_array().map(Vec::as_slice).unwrap_or_default();
     rows.iter()
