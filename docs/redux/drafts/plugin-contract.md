@@ -47,7 +47,7 @@ Example, for a plugin that serves one tool, one backend tool and one page (DECIS
 > rename = "send"          # the user verb's name
 > hide = ["raw"]           # arguments the user verb does not offer
 > fix = { notify = true }  # arguments the user verb fixes
-> context = { author = "session" }   # arguments filled from the caller: session, scope, node, trust, pid
+> context = { author = "session" }   # arguments filled from the caller: session, scope, node, trust
 > callers = ["trusted"]    # the trust levels that may call the user verb
 >
 > [tool.verb.inbox]
@@ -95,7 +95,7 @@ Rules the loader enforces:
 9. A `page.dir` or `service.path` that leaves the plugin folder refuses the plugin. A page whose bundle is not built yet is not served, and the loader warns. The rest of the plugin loads. The gateway serves a page at `/p/<plugin>/<page>/`. `awm/scripts/build.sh` builds every `pages/<name>/` folder of every plugin.
 10. A service gets only the secrets its plugin's `needs.secrets` lists (§ Service wire protocol, step 1).
 11. Each `needs.network` entry must parse (§ Network). A bad entry refuses the plugin.
-12. The loader ignores the retired keys `tier`, `[[needs.tool]]` and `[[needs.contract]]`, and warns once for the plugin, so a plugin that predates `[[calls]]` still loads. Calls to the gateway's own tools are not declared.
+12. The loader ignores the retired keys `tier`, `[[needs.tool]]` and `[[needs.contract]]`, and warns once for the plugin, so a plugin that predates `[[calls]]` still loads. A call to the gateway's own tools, `gateway` and `tools`, is declared `soft`: no manifest serves them, so the loader checks no callee for it.
 
 ### Calls
 
@@ -158,7 +158,7 @@ Only a trusted caller on this node may install or uninstall.
 A plugin owns its runtime (R115 item 3). awm runs no package manager for it.
 
 1. A core plugin is one static musl binary, built in mizar's container (R113) by `scripts/release-plugins.sh`. `scripts/plugins/<name>.pin` pins it the way `scripts/core.pin` pins the core. `scripts/pins.sh` holds the version formula: it covers the plugin folder, the shared crates it builds from, and the workspace build files. The deploy places the binary at `<AWM_DIR>/bin/<name>` and restarts only the plugins whose binary changed. The manifest keeps `run = "run.sh"`, and `run.sh` holds one line: `exec "$AWM_DIR/bin/<name>" "$@"`.
-   - A plugin pins one SDK release by path in its `Cargo.toml`: `awm-plugin-sdk`, `awm-proto` and `awm-trust` from `core/sdk/<version>/` (DECISIONS § sdk-flat). `scripts/sdk-release.sh` cuts a release as a frozen copy, so an SDK change rebuilds only the plugins that move to its release (`scripts/sdk-bump.sh`). A Python plugin installs `core/sdk/<version>/gatewayclient` in its `install` hook and pins `awm-gatewayclient==<version>`. The core binary builds from the live crates.
+   - A plugin pins one SDK release by path in its `Cargo.toml`: `awm-plugin-sdk`, `awm-proto`, `awm-trust` and any shared crate it links (`awm-harness`, `awm-chat`, `awm-cdp`) from `core/sdk/<version>/` (DECISIONS § sdk-flat). A shared crate links its own release's SDK, so a plugin never mixes two releases. The tag `sdk-v<version>` marks the commit that cut a release, and a smoke test (`test/sdk`) fails while the folder differs from it. `scripts/sdk-release.sh` cuts a release as a frozen copy, so an SDK change rebuilds only the plugins that move to its release (`scripts/sdk-bump.sh`). A Python plugin installs `core/sdk/<version>/gatewayclient` in its `install` hook and pins `awm-gatewayclient==<version>`. The core binary builds from the live crates.
    - **CAUTION** `deploy.toml` lists each plugin's pin. Add the line in the commit that adds the plugin, or the deploy batch refuses it.
    - **CAUTION** Roll back the tree and the core binary together, through `scripts/awm-deploy.sh`, which places the core that `scripts/core.pin` names for that tree. The old core binary on the new tree refuses the calls that its needs guard finds no `verbs` for.
 2. Any other plugin builds its runtime in its `install` hook, with any tool it chooses, inside its own folder or its services' state dirs. The `install` key sits on a `[[service]]` and names a file relative to that service's `path`. The hook runs in the plugin folder with `AWM_DIR`, `AWM_PLUGIN` and `AWM_NODE_NAME` set. A plugin with several hooks runs them in manifest order.

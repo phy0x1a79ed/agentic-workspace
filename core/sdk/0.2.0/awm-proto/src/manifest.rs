@@ -162,7 +162,6 @@ pub enum ContextArg {
     Scope,
     Node,
     Trust,
-    Pid,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -404,6 +403,10 @@ impl Manifest {
         }
         keys
     }
+
+    pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(text)
+    }
 }
 
 /// Parse `"<contract>@<major>"`.
@@ -411,12 +414,6 @@ pub fn parse_implements(raw: &str) -> Option<(String, u32)> {
     let (name, m) = raw.split_once('@')?;
     let name = name.trim();
     crate::valid_tool_name(name).then(|| Some((name.to_string(), m.trim().parse().ok()?)))?
-}
-
-impl Manifest {
-    pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
-        toml::from_str(text)
-    }
 }
 
 #[cfg(test)]
@@ -556,7 +553,7 @@ soft = true
             "[plugin]\nname='x'\ntrust='own'\n",
             "[plugin]\nname='x'\n[[tool]]\nname='x'\nverbs=['a']\n[tool.verb.a]\nbogus=1\n",
             "[plugin]\nname='x'\n[[tool]]\nname='x'\nlevel='everyone'\n",
-            "[plugin]\nname='x'\n[[tool]]\nname='x'\nverbs=['a']\n[tool.verb.a]\ncontext={s='mood'}\n",
+            "[plugin]\nname='x'\n[[tool]]\nname='x'\nverbs=['a']\n[tool.verb.a]\ncontext={s='pid'}\n",
             "[plugin]\nname='x'\n[[calls]]\ntool='y'\nverbs=['a']\noptional=true\n",
         ] {
             assert!(Manifest::parse(text).is_err(), "{text}");

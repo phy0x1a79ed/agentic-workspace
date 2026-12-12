@@ -18,7 +18,7 @@ test = false
 
 [dependencies]
 awm-plugin-sdk = { path = "../../sdk/0.2.0/awm-plugin-sdk" }
-awm-harness.workspace = true
+awm-harness = { path = "../../sdk/0.2.0/awm-harness", default-features = false }
 awm-pycompat.workspace = true
 awm-trust = { path = "../../sdk/0.2.0/awm-trust" }
 chrono.workspace = true

@@ -45,14 +45,12 @@ Fix a fault that appears only when features combine on `release-candidate`. Reve
 
 The train ships a new SDK release when `release-candidate` holds a `core/sdk/<version>/` folder that `release` lacks. Skip this step on any other train. Bump every lagging plugin on the same train (sdk-flat).
 
-1. Run `scripts/sdk-bump.sh <version>`. It moves every plugin and shared crate to the new release and prints each file it changed.
-2. Build every bumped plugin and run its tests. Send the all-plugin rebuild through outsource.
-3. Restore the files of each plugin that fails, so it keeps its old pin. Name it in your report to the user.
-4. Rerun the release build steps of step 3, and commit what they change.
-5. Run `scripts/sdk-active.sh --prune`, and commit. It deletes each release no plugin pins any more.
-6. Tag the `release-candidate` head `sdk-v<version>`.
-
-**CAUTION** A shared crate and every plugin that links it move together. A plugin left on an older release than its shared crate fails to build.
+1. Check that the tag `sdk-v<version>` exists and points at the commit that added the folder. The release's author tags it on committing the release, before the train (`scripts/sdk-release.sh`). The smoke tests of § 3 fail while the folder differs from its tag. Never move the tag to make them pass: a release is never rewritten.
+2. Run `scripts/sdk-bump.sh <version>`. It moves every plugin to the new release and prints each file it changed.
+3. Build every bumped plugin and run its tests. Send the all-plugin rebuild through outsource.
+4. Restore the files of each plugin that fails, so it keeps its old pin. Name it in your report to the user. A release freezes the shared crates with the SDK, so each plugin moves alone.
+5. Rerun the release build steps of § 3, and commit what they change.
+6. Run `scripts/sdk-active.sh --prune`, and commit. It deletes each release no plugin pins any more.
 
 ### 5. Promote `release-candidate` to `release`
 

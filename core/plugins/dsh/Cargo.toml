@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 awm-plugin-sdk = { path = "../../sdk/0.2.0/awm-plugin-sdk" }
-awm-harness.workspace = true
+awm-harness = { path = "../../sdk/0.2.0/awm-harness", default-features = false }
 anyhow.workspace = true
 awm-statecheck = { path = "../../crates/awm-statecheck" }
 clap.workspace = true

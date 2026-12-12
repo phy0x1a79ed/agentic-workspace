@@ -831,8 +831,10 @@ mod tests {
             }
             for c in &m.calls {
                 let callee = c.callee().unwrap_or_else(|e| panic!("{name}: {e}"));
+                // The gateway serves its own tools, so no manifest declares them and no call to one gates a load.
                 if let Callee::Tool { name: tool, .. } = &callee {
                     if crate::native::is_native(tool) {
+                        assert!(c.soft, "{name}: a call to the gateway's own {tool:?} is soft");
                         for v in &c.verbs {
                             assert!(crate::native::serves(tool, v), "{name}: calls {tool} verb {v:?}, which the gateway does not serve");
                         }

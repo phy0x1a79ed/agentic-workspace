@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 awm-plugin-sdk = { path = "../../sdk/0.2.0/awm-plugin-sdk" }
-awm-chat = { path = "../../crates/awm-chat" }
+awm-chat = { path = "../../sdk/0.2.0/awm-chat" }
 awm-statecheck = { path = "../../crates/awm-statecheck" }
 awm-trust = { path = "../../sdk/0.2.0/awm-trust" }
 anyhow.workspace = true

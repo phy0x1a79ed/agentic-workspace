@@ -13,7 +13,7 @@ cd "$root"
 [ $# -gt 0 ] || set -- core/crates core/plugins awm/services awm/plugins
 git ls-files -- "$@" | grep -E '(^|/)(Cargo\.toml|install\.sh|pyproject\.toml)$' | while read -r f; do
     sed -E -i.bak \
-        -e "s#(sdk/)[0-9]+\.[0-9]+\.[0-9]+/(awm-plugin-sdk|awm-proto|awm-trust|gatewayclient)#\1$version/\2#g" \
+        -e "s#(sdk/)[0-9]+\.[0-9]+\.[0-9]+/(awm-[a-z-]+|gatewayclient)#\1$version/\2#g" \
         -e "s#awm-gatewayclient==[0-9]+\.[0-9]+\.[0-9]+#awm-gatewayclient==$version#g" "$f"
     if cmp -s "$f" "$f.bak"; then rm "$f.bak"; else rm "$f.bak"; echo "$f"; fi
 done

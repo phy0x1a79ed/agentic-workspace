@@ -554,8 +554,23 @@ name = "awm-cdp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-plugin-sdk 0.2.0",
+ "awm-plugin-sdk 0.1.0",
  "axum",
+ "futures-util",
+ "reqwest",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.26.2",
+ "tracing",
+]
+
+[[package]]
+name = "awm-cdp"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "awm-plugin-sdk 0.2.0",
  "futures-util",
  "reqwest",
  "serde_json",
@@ -569,8 +584,22 @@ dependencies = [
 name = "awm-chat"
 version = "0.1.0"
 dependencies = [
- "awm-plugin-sdk 0.2.0",
+ "awm-plugin-sdk 0.1.0",
  "axum",
+ "base64 0.22.1",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "tracing",
+]
+
+[[package]]
+name = "awm-chat"
+version = "0.2.0"
+dependencies = [
+ "awm-plugin-sdk 0.2.0",
  "base64 0.22.1",
  "reqwest",
  "serde",
@@ -697,13 +726,28 @@ dependencies = [
 name = "awm-harness"
 version = "0.1.0"
 dependencies = [
- "awm-plugin-sdk 0.2.0",
+ "awm-plugin-sdk 0.1.0",
  "chrono",
  "libc",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "awm-harness"
+version = "0.2.0"
+dependencies = [
+ "awm-plugin-sdk 0.2.0",
+ "chrono",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -903,7 +947,7 @@ name = "awm-plugin-browser"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-cdp",
+ "awm-cdp 0.2.0",
  "awm-plugin-sdk 0.2.0",
  "awm-statecheck",
  "awm-trust 0.2.0",
@@ -922,7 +966,7 @@ name = "awm-plugin-browser-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-cdp",
+ "awm-cdp 0.2.0",
  "awm-plugin-sdk 0.2.0",
  "awm-trust 0.2.0",
  "base64 0.22.1",
@@ -940,7 +984,7 @@ name = "awm-plugin-cch"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-harness",
+ "awm-harness 0.2.0",
  "awm-plugin-sdk 0.2.0",
  "awm-statecheck",
  "chrono",
@@ -1005,7 +1049,7 @@ name = "awm-plugin-dsh"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-harness",
+ "awm-harness 0.2.0",
  "awm-plugin-sdk 0.2.0",
  "awm-statecheck",
  "axum",
@@ -1073,7 +1117,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "awm-chat",
+ "awm-chat 0.2.0",
  "awm-plugin-sdk 0.2.0",
  "awm-store",
  "base64 0.22.1",
@@ -1198,7 +1242,7 @@ dependencies = [
  "anyhow",
  "async-imap",
  "async-trait",
- "awm-chat",
+ "awm-chat 0.2.0",
  "awm-plugin-sdk 0.2.0",
  "awm-trust 0.2.0",
  "axum",
@@ -1229,7 +1273,7 @@ name = "awm-plugin-reflection"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-harness",
+ "awm-harness 0.2.0",
  "awm-plugin-sdk 0.2.0",
  "awm-pycompat",
  "awm-statecheck",
@@ -1253,7 +1297,7 @@ name = "awm-plugin-rlm-browser"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-cdp",
+ "awm-cdp 0.2.0",
  "awm-plugin-sdk 0.2.0",
  "awm-statecheck",
  "awm-store",
@@ -1378,7 +1422,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "awm-chat",
+ "awm-chat 0.2.0",
  "awm-plugin-sdk 0.2.0",
  "awm-statecheck",
  "awm-trust 0.2.0",
