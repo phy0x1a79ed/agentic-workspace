@@ -90,6 +90,13 @@ async fn test_a_call_from_a_peer_does_not_fan_out_again() {
     assert!(fx.gw().peer_calls().is_empty(), "fanned out");
 }
 
+#[tokio::test]
+async fn test_a_peer_inside_to_says_where_it_goes() {
+    let fx = Fx::new();
+    let out = fx.run("message", json!({"to": {"id": other(), "peer": "altair"}, "text": "hi"})).await;
+    assert!(reason(&out).contains("peer goes beside verb, not inside to"), "{out}");
+}
+
 /// Only a session a harness recorded, by hand with no level, reads trusted (R103 item 2).
 #[tokio::test]
 async fn test_a_session_no_harness_knows_reads_untrusted() {
@@ -104,12 +111,12 @@ async fn test_a_session_no_harness_knows_reads_untrusted() {
 async fn test_start_other_passes_the_spec_through_and_records_trust() {
     let fx = Fx::new();
     let out = fx
-        .run("start_other", json!({"_caller_pid": ME, "project": "awm", "scope": "x", "task_id": "t9", "role": "worker",
+        .run("start_other", json!({"_caller_pid": ME, "project": "awm", "scope": "x",
                                     "trust": "cooperative", "name": "ana"}))
         .await;
     let starts = fx.cc().calls_of("start");
     assert_eq!(starts.len(), 1);
-    assert!(starts[0]["task_id"] == "t9" && starts[0]["pid"] == ME, "{}", starts[0]);
+    assert!(starts[0]["name"] == "ana" && starts[0]["pid"] == ME, "{}", starts[0]);
     assert_eq!(out["trust"], "cooperative", "{out}");
     assert_eq!(fx.app.level_of(Some(&new_id()), false).await, "cooperative");
     assert!(fx.trust_file().await[new_id()]["origin"].as_str().unwrap().starts_with("session:"));
@@ -139,7 +146,7 @@ async fn test_a_start_above_the_callers_trust_is_refused() {
     let fx = Fx::new();
     fx.app.record_trust(&my_id(), "cooperative", "test").await;
     let out = fx.run("start_other", json!({"_caller_pid": ME, "project": "awm", "scope": "x", "trust": "trusted"})).await;
-    assert!(refused(&out) && error(&out).contains("grant"), "{out}");
+    assert!(refused(&out) && error(&out).contains("cannot start a trusted session"), "{out}");
     assert!(!fx.cc().verbs().contains(&"start".to_string()));
 }
 

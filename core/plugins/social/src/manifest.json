@@ -323,7 +323,7 @@
     {
       "name": "seat_act",
       "tool": "social_seat_act",
-      "description": "A seat host's seats plugin reacts to a message (`action` react) or downloads its attachments (`action` download) in a chat its node answers. Not for sessions.",
+      "description": "A seat host's seats plugin reacts to a message (`action` react), downloads its attachments (`action` download) or takes back its own message (`action` delete, with `reason`) in a chat its node answers. Not for sessions.",
       "surfaces": [
         "cli",
         "http"
@@ -363,6 +363,11 @@
         {
           "name": "idx",
           "type": "number",
+          "required": false
+        },
+        {
+          "name": "reason",
+          "type": "string",
           "required": false
         }
       ]

@@ -20,7 +20,6 @@ use crate::control::{ControlError, Target};
 use crate::isolated::{Record, StartRequest};
 use crate::lane::LaneError;
 use crate::lifecycle;
-use crate::paths::Paths;
 use crate::resume::{r9, PLATFORM};
 use crate::sender::{SendError, SendRequest};
 use crate::target::ResolveError;
@@ -36,7 +35,7 @@ pub const DESCRIPTION: &str = "The Claude Code harness: finds, starts, stops, re
 pub const CONTRACT_VERBS: [&str; 12] =
     ["platform", "resolve", "find", "status", "list", "send", "interrupt", "start", "stop", "resume", "set", "compact"];
 /// The optional verbs `platform` lists as capabilities: every verb outside the contract.
-pub const OPTIONAL_VERBS: [&str; 18] = [
+pub const OPTIONAL_VERBS: [&str; 19] = [
     "mode",
     "remote_control",
     "mcp",
@@ -47,6 +46,7 @@ pub const OPTIONAL_VERBS: [&str; 18] = [
     "pending",
     "probe",
     "live_session_ids",
+    "private",
     "caller_of_token",
     "pool_claim",
     "pool_seed",
@@ -96,8 +96,6 @@ fn start_params() -> Value {
         opt("project", "string", "The project the scope belongs to. Without a scope it is only a hint in the brief."),
         opt("scope", "string", "The scope whose worktree is the session's directory. Omit it to start in the lobby."),
         opt("suggest", "boolean", "Treat project and scope as a suggested route, as for a follow-up session (sessions.md R18): start in the lobby and let the session choose."),
-        opt("task_id", "string", "The task the session joins (sessions.md R57 step 3). Pass your own from reflection whoami when you start a session for your task."),
-        opt("role", "string", "main or worker on the task. Defaults to worker when a session calls, else main."),
         opt("prompt", "string", "The first task. Without one the session starts empty."),
         opt("system_prompt", "string", "Text appended to the system prompt (claude --append-system-prompt). Unlike the prompt, a compaction never rewrites it."),
         opt("autocompact", "integer", "The auto-compact window in tokens, 100000 to 1000000. Claude Code compacts about 33k below it. Omitted means the model's own window."),
@@ -237,6 +235,13 @@ pub fn specs() -> Vec<Spec> {
             "The Claude session UUIDs a running Claude Code process holds. Refuses when a record cannot be read, so \
              a caller never acts on a shorter list than the truth.",
             json!([]),
+            Some(30),
+        ),
+        spec(
+            "private",
+            "Whether a private mark covers the session: its folder, its project or any folder its transcript ran in. \
+             A session this node cannot place counts as private, so a caller never leaks one it cannot see.",
+            json!([req("session_id", "string", "")]),
             Some(30),
         ),
         spec(
@@ -579,42 +584,6 @@ pub fn write_revive_record(record: &std::path::Path, boot: &str, report: &Value)
 
 // --- list ----------------------------------------------------------------------
 
-/// Whether the transcripts of the session `session_id` ever ran with their cwd under a private
-/// mark. Reads files.
-fn entered_mark(home: &ClaudeHome, session_id: Option<&str>) -> bool {
-    let Some(job) = session_id.and_then(|s| SessionId::parse(s).ok()).and_then(|id| id.job_dir().map(str::to_string)) else {
-        return false;
-    };
-    let state = records::read_json(&home.job_state(&job));
-    let Some(scanned) = opt_text(state.get("linkScanPath")) else { return false };
-    let scanned = std::path::PathBuf::from(scanned);
-    let folder = scanned.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-    let mut transcripts = vec![scanned];
-    for key in ["sessionId", "resumeSessionId"] {
-        if let Some(sid) = opt_text(state.get(key)) {
-            transcripts.push(folder.join(format!("{sid}.jsonl")));
-        }
-    }
-    transcripts.iter().any(|t| privacy::transcript_entered(t))
-}
-
-/// Each job row with the `task_id` its lineage record names, when it names one. Reads files.
-fn with_tasks(paths: &Paths, rows: Vec<Value>) -> Vec<Value> {
-    rows.into_iter()
-        .map(|mut row| {
-            let task = row
-                .get("session_id")
-                .and_then(Value::as_str)
-                .and_then(|id| lifecycle::read_lineage(paths, id))
-                .and_then(|rec| opt_text(rec.get("task_id")));
-            if let (Some(task), Some(map)) = (task, row.as_object_mut()) {
-                map.insert("task_id".into(), json!(task));
-            }
-            row
-        })
-        .collect()
-}
-
 /// The pool summary as a peer may see it: only its visible sessions, and only those warm.
 fn pool_for_peer(mut held: Value, as_: Option<&str>) -> Value {
     let sessions = held.get_mut("sessions").map(Value::take).and_then(|v| match v {
@@ -676,6 +645,7 @@ impl<B: Backend> App<B> {
             "pending" => Ok(self.pending().await),
             "probe" => Ok(self.probe(args, as_).await),
             "live_session_ids" => Ok(self.live_session_ids().await),
+            "private" => Ok(self.private(args).await),
             "caller_of_token" => {
                 Ok(self.backend.isolated().caller_answer(args.get("token").unwrap_or(&Value::Null)).await)
             }
@@ -695,19 +665,31 @@ impl<B: Backend> App<B> {
         Ok(self.backend.control(op, job, pid_arg(args)).await?)
     }
 
-    /// Switch Remote Control, and record the switch on the job's lineage record once it took or
-    /// queued, so a resume or a relaunch comes back the same way.
+    /// Switch Remote Control, and record the switch on the job's lineage record, so a resume or a
+    /// relaunch comes back the same way. The record is written first: turning off drops the bridge,
+    /// and the dropped-bridge watcher puts back whatever the record says at that moment.
     async fn remote_control(&self, args: &Value) -> Result<Value, Failure> {
         let (on, name) = (flag(args, "on", false), opt_text(args.get("name")));
-        let out = self.control(args, Op::RemoteControl { on, name: name.clone() }).await?;
-        if let (true, Some(id)) = (truthy(out.get("ok")), opt_text(out.get("session_id"))) {
-            let paths = self.backend.paths().clone();
-            let recorded = blocking(move || lifecycle::record_remote_control(&paths, &id, on, name.as_deref())).await;
-            if let Err(e) = recorded {
-                tracing::warn!("cch: could not record the Remote Control switch: {e}");
-            }
+        let target = self.control(args, Op::Link).await?;
+        let Some(id) = opt_text(target.get("session_id")) else {
+            return self.control(args, Op::RemoteControl { on, name }).await;
+        };
+        let (paths, sid) = (self.backend.paths().clone(), id.clone());
+        let had = blocking(move || lifecycle::read_lineage(&paths, &sid)).await;
+        let had = had.and_then(|rec| rec.get("remote_control").cloned()).unwrap_or_default();
+        self.record_switch(&id, on, name.clone()).await;
+        let out = self.control(args, Op::RemoteControl { on, name }).await;
+        if !out.as_ref().is_ok_and(|out| truthy(out.get("ok"))) {
+            self.record_switch(&id, truthy(Some(&had)), opt_text(Some(&had))).await;
         }
-        Ok(out)
+        out
+    }
+
+    async fn record_switch(&self, id: &str, on: bool, name: Option<String>) {
+        let (paths, id) = (self.backend.paths().clone(), id.to_string());
+        if let Err(e) = blocking(move || lifecycle::record_remote_control(&paths, &id, on, name.as_deref())).await {
+            tracing::warn!("cch: could not record the Remote Control switch: {e}");
+        }
     }
 
     /// The isolated session that `session_id` or `ref` names, if any.
@@ -866,7 +848,6 @@ impl<B: Backend> App<B> {
             prompt: spec.prompt.clone().unwrap_or_default(),
             model: Some(spec.model.clone()),
             effort: Some(spec.effort.clone()),
-            task_id: spec.task_id.clone(),
         };
         let node = self.backend.node_name();
         let resolve = |project, scope| self.backend.resolve_worktree(project, scope);
@@ -1097,17 +1078,14 @@ impl<B: Backend> App<B> {
             return json!({"ok": false, "reason": reason});
         }
         let (project, scope) = (opt_text(args.get("project")), opt_text(args.get("scope")));
-        let rows = self.backend.collect(project.clone(), scope.clone()).await;
-        let paths = self.backend.paths().clone();
-        let mut rows = blocking(move || with_tasks(&paths, rows)).await;
+        let mut rows = self.backend.collect(project.clone(), scope.clone()).await;
         let held = self.backend.pool(PoolOp::Status).await.unwrap_or_else(|e| json!({"error": e}));
         let iso = self.backend.isolated().list_rows(project.as_deref(), scope.as_deref(), flag(args, "include_stopped", false)).await;
         let (peer, stamp) = (privacy::from_peer(as_), as_.map(str::to_string));
-        let home = self.backend.home().clone();
         let (sessions, held) = blocking(move || {
             let held = if peer { pool_for_peer(held, stamp.as_deref()) } else { held };
             if peer {
-                rows.retain(|r| !entered_mark(&home, r.get("session_id").and_then(Value::as_str)));
+                rows.retain(|r| r.get("private") != Some(&json!(true)));
             }
             rows.extend(iso);
             let mut sessions = privacy::visible_rows(rows, stamp.as_deref());
@@ -1134,6 +1112,32 @@ impl<B: Backend> App<B> {
         let here = self.backend.node_name();
         let local = || async { Ok(self.list(&json!({}), None).await) };
         probe(&node, &here, local, |call| self.backend.call_peer(call)).await
+    }
+
+    async fn private(&self, args: &Value) -> Value {
+        let Some(id) = opt_text(args.get("session_id")).and_then(|s| SessionId::parse(&s).ok()) else {
+            return json!({"ok": false, "reason": "private needs a canonical session_id"});
+        };
+        let canonical = json!(id.canonical());
+        let named = |r: &&Value| r.get("session_id") == Some(&canonical);
+        let rows = self.backend.collect(None, None).await;
+        if let Some(row) = rows.iter().find(named) {
+            return json!({"ok": true, "private": row.get("private") == Some(&json!(true))});
+        }
+        let iso = self.backend.isolated().list_rows(None, None, true).await;
+        if let Some(row) = iso.iter().find(named) {
+            return json!({"ok": true, "private": privacy::visible_rows(vec![row.clone()], Some("peer")).is_empty()});
+        }
+        let paths = self.backend.paths().clone();
+        let private = blocking(move || {
+            let found: Vec<_> = lifecycle::session_transcripts(&paths, id.job_dir(), Some(&id.harness_native()))
+                .into_iter()
+                .filter(|t| t.is_file())
+                .collect();
+            found.is_empty() || found.iter().any(|t| privacy::transcript_entered(t))
+        })
+        .await;
+        json!({"ok": true, "private": private})
     }
 
     async fn live_session_ids(&self) -> Value {
@@ -1469,6 +1473,30 @@ mod tests {
         Fake::write(&fake.paths.home.job_state(job), json!({"sessionId": format!("{job}-0000-4000-8000-000000000000")}));
     }
 
+    /// The dropped-bridge watcher reads the record while the switch is under way, so an off is on
+    /// record before `/rc` runs, and a refused one leaves the old label.
+    #[tokio::test]
+    async fn a_remote_control_off_is_on_record_before_the_bridge_drops() {
+        for (ok, after) in [(true, Value::Null), (false, json!("seat-x"))] {
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let b = rig(|mut f| {
+                lineage(&f, JOB, json!({"mode": "worker", "remote_control": "seat-x"}));
+                let (paths, seen) = (f.paths.clone(), seen.clone());
+                f.answer = Box::new(move |op| {
+                    if matches!(op, Op::RemoteControl { .. }) {
+                        *seen.lock().unwrap() = Some(lifecycle::read_lineage(&paths, JOB_SID).unwrap()["remote_control"].clone());
+                        return json!({"ok": ok, "session_id": JOB_SID});
+                    }
+                    json!({"ok": true, "session_id": JOB_SID})
+                });
+                f
+            });
+            run(&b.app, "remote_control", json!({"on": false, "session_id": JOB_SID})).await;
+            assert_eq!(*seen.lock().unwrap(), Some(Value::Null), "ok={ok}");
+            assert_eq!(lifecycle::read_lineage(&b.app.backend.paths, JOB_SID).unwrap()["remote_control"], after, "ok={ok}");
+        }
+    }
+
     // --- tests/test_cch_hub.py ---
 
     #[tokio::test]
@@ -1554,19 +1582,15 @@ mod tests {
     // tests/test_lifecycle.py
 
     #[tokio::test]
-    async fn list_rows_carry_the_task_of_their_lineage_record_and_the_isolated_rows() {
+    async fn list_rows_carry_the_isolated_rows() {
         let b = rig(|f| Fake {
             rows: vec![json!({"session_id": JOB_SID, "transcript": "/t/a.jsonl"}), json!({"session_id": sid_of("bbbb2222")}), json!({"session_id": null})],
             ..f
         });
-        lineage(&b.app.backend, JOB, json!({"session_id": JOB_SID, "mode": "worker", "task_id": "AbCd-_12"}));
-        lineage(&b.app.backend, "bbbb2222", json!({"session_id": sid_of("bbbb2222"), "mode": "worker"}));
         b.app.backend.isolated_session(json!({"claude_session_id": ISO_SID, "name": "boxed", "project": "p", "scope": "s"}), true);
         let out = run(&b.app, "list", json!({})).await;
         let rows = out["sessions"].as_array().unwrap();
-        assert_eq!(rows[0]["task_id"], "AbCd-_12");
         assert_eq!(rows[0]["transcript"], "/t/a.jsonl", "a local caller sees the transcript");
-        assert!(rows[1].get("task_id").is_none() && rows[2].get("task_id").is_none());
         assert_eq!((&rows[3]["kind"], &rows[3]["name"], &rows[3]["live"]), (&json!("isolated"), &json!("boxed"), &json!(true)));
     }
 

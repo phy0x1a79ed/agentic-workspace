@@ -22,7 +22,7 @@ pub const UNKNOWN_MODE: &str = "unknown";
 /// The level an isolated session starts at when the caller names none (fleet.md R109).
 pub const ISOLATED_TRUST: &str = "untrusted";
 /// `harness_event` kinds that report a session's lifecycle.
-pub const LIFECYCLE: [&str; 5] = ["started", "stopped", "remote_control", "renamed", "state"];
+pub const LIFECYCLE: [&str; 6] = ["started", "stopped", "remote_control", "renamed", "state", "private"];
 /// The emit topic of the session lifecycle, `reflection/sessions`.
 pub const SESSIONS_TOPIC: &str = "sessions";
 /// The keys every `list_other` row carries, null when its provider gave none.
@@ -212,10 +212,9 @@ impl<G: Gateway> App<G> {
     async fn whoami(&self, frame: &Frame) -> Result<Value, Failure> {
         let (p, who) = self.resolve_caller(frame).await?;
         let sid = text(&who, "session_id").unwrap_or_default().to_string();
-        let task = if sid.is_empty() { Value::Null } else { self.task_of(&sid).await };
         let session = text(&who, "name").map_or_else(|| json!(sid), |n| json!(n));
         let extra = json!({"ok": true, "harness": p.tool, "platform": p.code, "trust": self.level(&who).await,
-                           "task_id": task, "session": session});
+                           "session": session});
         Ok(merged(&who, &extra))
     }
 
@@ -724,7 +723,7 @@ impl<G: Gateway> App<G> {
         let ts = chrono::DateTime::from_timestamp_millis(self.node.now_ms()).map(|t| t.to_rfc3339());
         let mut out = json!({"event": field("kind"), "session_id": field("session_id"), "name": field("name"),
                              "node": self.node.name(), "project": project, "scope": scope, "kind": field("session_kind"), "ts": ts});
-        for key in ["task_id", "rc_url", "state", "needs", "retired", "pool"] {
+        for key in ["rc_url", "state", "needs", "retired", "pool", "private"] {
             if let Some(v) = event.get(key).filter(|v| truthy(Some(v))) {
                 out[key] = v.clone();
             }
@@ -759,9 +758,18 @@ impl<G: Gateway> App<G> {
             .flat_map(|r| [text(r, "session_id"), text(r, "name")])
             .flatten()
             .collect();
-        if let Err(e) = self.gw.call(Call::new("browser", "sessions_live", json!({"live": live}), TIMEOUT)).await {
-            tracing::debug!("reflection: the browser did not take this node's live sessions: {e}");
-        }
+        let args = json!({"live": live});
+        let desktops = self.gw.contract_rows("browser-desktop", 1).await.unwrap_or_default();
+        let targets = std::iter::once(("browser".to_string(), None)).chain(desktops.iter().filter_map(|r| Some((text(r, "name")?.to_string(), text(r, "peer").map(str::to_string)))));
+        let reports = targets.map(|(tool, peer)| {
+            let call = Call::new(&tool, "sessions_live", args.clone(), TIMEOUT).peer(peer.as_deref());
+            async move {
+                if let Err(e) = self.gw.call(call).await {
+                    tracing::debug!("reflection: {tool} on {peer:?} did not take this node's live sessions: {e}");
+                }
+            }
+        });
+        futures_util::future::join_all(reports).await;
     }
 
     /// A session cleared itself: its new id takes the old one as its parent (sessions.md R13).

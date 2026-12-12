@@ -3,7 +3,8 @@
 //! `productivity` serves the plugin on alcor. `productivity gdrive-auth` mints a Google Drive
 //! refresh token. Slack, Teams and Discord chats go through alcor's shared browser. Every verb
 //! runs [`admit`] first: sessions on the nodes in `callers` are served, and a trusted session
-//! elsewhere once Tony approves it, with [`NOTICE`] on each reply. A seat never is.
+//! elsewhere once Tony approves it, with [`NOTICE`] on each reply. A seat or a cooperative
+//! session reaches only the buckets marked `cooperative`, to read and add, never to overwrite.
 
 mod buckets;
 mod chat;
@@ -20,7 +21,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use awm_chat::{permission, unsupported, Channel, Downloaded, Identity, Inbound, Result};
 use awm_plugin_sdk::{Call, Service, VerbError};
-use awm_trust::session_grant::{Approval, Approver, Kind, SessionGrants};
+use awm_trust::session_grant::{self, Approval, Approver, SessionGrants};
+use awm_trust::Level;
 use serde_json::{json, Value};
 
 use verbs::Productivity;
@@ -49,27 +51,35 @@ pub use awm_plugin_sdk::privacy::CONFIDENTIAL as NOTICE;
 
 /// Tony's mail, chats and drives for one trusted session on a node outside `callers`.
 pub fn session_grants(approver: Arc<dyn Approver>, store: Option<PathBuf>) -> SessionGrants {
-    SessionGrants::load(Kind { kind: "productivity_session", minutes: 24 * 60, what: "your mail, chats and drives (productivity), confidential to that session" }, approver, store)
+    SessionGrants::load(session_grant::Gate { gate: "productivity_session", minutes: 24 * 60, what: "your mail, chats and drives (productivity), confidential to that session" }, approver, store)
 }
 
 pub enum Gate {
     Caller,
     Granted,
+    /// A seat or a cooperative session, held to [`Productivity::cooperative_refusal`].
+    Cooperative,
     Pending(Value),
 }
 
-/// Admit a call from a node in `callers`, or from a trusted session Tony approved, never from a seat.
+/// Admit a call from a node in `callers`, or from a trusted session Tony approved. A seat or a
+/// cooperative session from any node at the door is [`Gate::Cooperative`]; untrusted is refused.
 ///
 /// The node comes from the door's key and cannot be forged. A relayed call's hop must be in
-/// `callers`. A seat's name and scope, and the session id, are the calling node's word.
+/// `callers`. A seat's name and scope, the trust level and the session id are the calling
+/// node's word.
 pub async fn admit(callers: &[String], grants: &SessionGrants, call: &Call) -> std::result::Result<Gate, VerbError> {
     let c = &call.caller;
     let claim = call.caller_claim();
     let claimed = |k: &str| claim.and_then(|v| v.get(k)).and_then(Value::as_str).filter(|s| !s.is_empty());
     let names = [c.name.as_deref(), claimed("name")];
     let scopes = [c.scope.as_deref(), call.caller_scope()];
-    if names.iter().flatten().any(|n| n.starts_with("seat:")) || scopes.iter().flatten().any(|s| s.starts_with("seats/")) {
-        return Err(permission("a seat cannot reach Tony's own accounts"));
+    let seat = names.iter().flatten().any(|n| n.starts_with("seat:")) || scopes.iter().flatten().any(|s| s.starts_with("seats/"));
+    match call.caller_trust().map(|_| call.level()) {
+        Some(Level::Untrusted) => return Err(permission("an untrusted session cannot reach Tony's own accounts")),
+        Some(Level::Cooperative) => return Ok(Gate::Cooperative),
+        _ if seat => return Ok(Gate::Cooperative),
+        _ => {}
     }
     let listed = |n: &str| callers.iter().any(|x| x == n);
     let refuse = |node: &str, more: &str| permission(format!("productivity serves sessions on {} only; a call from {node:?} is refused{more}", callers.join(", ")));
@@ -103,13 +113,17 @@ async fn dispatch(app: Arc<Productivity>, grants: Arc<SessionGrants>, name: &str
     let granted = match admit(&app.callers, &grants, &call).await? {
         Gate::Caller => false,
         Gate::Granted => true,
+        Gate::Cooperative => {
+            app.cooperative_refusal(name, &call.args).await?;
+            return route(app, name, call, true).await;
+        }
         Gate::Pending(v) => return Ok(v),
     };
-    let out = route(app, name, call).await?;
+    let out = route(app, name, call, false).await?;
     Ok(if granted { confidential(out) } else { out })
 }
 
-async fn route(app: Arc<Productivity>, name: &str, call: Call) -> std::result::Result<Value, VerbError> {
+async fn route(app: Arc<Productivity>, name: &str, call: Call, cooperative: bool) -> std::result::Result<Value, VerbError> {
     match name {
         "accounts" => app.accounts().await,
         "channels" => app.channels(call).await,
@@ -120,7 +134,7 @@ async fn route(app: Arc<Productivity>, name: &str, call: Call) -> std::result::R
         "chat_read" => app.chat_read(call).await,
         "chat_download" => app.chat_download(call).await,
         "chat_stage" => app.chat_stage(call).await,
-        "buckets" => app.buckets_verb().await,
+        "buckets" => app.buckets_verb(cooperative).await,
         "bucket_ls" => app.bucket_ls(call).await,
         "bucket_stat" => app.bucket_stat(call).await,
         "bucket_mkdir" => app.bucket_mkdir(call).await,

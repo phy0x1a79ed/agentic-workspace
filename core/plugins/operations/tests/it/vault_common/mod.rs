@@ -113,11 +113,20 @@ impl Env {
     }
 
     pub fn enrol_with(&self, token: &str, name: &str) -> (String, SoftAuthenticator) {
-        let mut pk = SoftAuthenticator::new(ORIGIN, RP_ID);
+        self.enrol_key(token, name, SoftAuthenticator::new(ORIGIN, RP_ID))
+    }
+
+    pub fn enrol_key(&self, token: &str, name: &str, mut pk: SoftAuthenticator) -> (String, SoftAuthenticator) {
         let begin = self.ap.enrol_begin(token, name).unwrap();
         let credential = pk.register(&begin["options"]);
         let out = self.ap.enrol_finish(token, begin["reg_id"].as_str().unwrap(), &credential, name, None).unwrap();
         (out["device"].as_str().unwrap().to_string(), pk)
+    }
+
+    /// A second approver on this env's approver.db and keys, as a restart opens it.
+    pub fn reopen(&self) -> Approver {
+        let keys = Keys::load(&self.dir.path().join("keys")).unwrap();
+        Approver::open(&self.dir.path().join("approver.db"), keys, config(5), self.store.clone(), self.tools.clone(), false, self.clock.as_fn()).unwrap()
     }
 
     /// The passkey's assertion for one request's approval.
@@ -125,9 +134,9 @@ impl Env {
         pk.assert(&self.ap.approve_options(request_id).unwrap())
     }
 
-    /// A request with no payload rules: `vault_hold` on a node.
+    /// A window on a node whose payload names only its gate.
     pub async fn hold(&self, session: Option<&str>) -> Value {
-        self.ap.approval_request("vault_hold", Some("deneb"), "checks tripped", 30, json!({}), session, None).await.unwrap()
+        self.ap.approval_request("window", Some("deneb"), "checks tripped", 30, json!({"gate": "vault_check"}), session, None).await.unwrap()
     }
 }
 

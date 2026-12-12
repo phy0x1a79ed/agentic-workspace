@@ -43,4 +43,6 @@ On alcor `HOME` is `/var/lib/awm/operations` and `AWM_APPROVER_DIR` is `/var/lib
 2. Run `operations downgrade-sections`. It renames `history` back to `done` and `stale` to `working`, which Python reads.
 3. Revert the port and deploy.
 
+**CAUTION** The approver adds the `synced` column to `credentials` when it opens. A binary from before that column still signs in, but its enrolment fails, because it inserts credentials by position. Enrol on the current binary.
+
 **WARNING** Keep the live `queue.db`, `approver.db` and `relay.db`. Restore one from `.pre-rust/` only when `state check` proves damage. A restored `relay.db` replays orders, and for `approver.db` re-enrol through `enrol-link` instead.

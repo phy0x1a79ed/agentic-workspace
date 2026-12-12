@@ -382,26 +382,30 @@ impl Live {
     }
 }
 
-/// Put each relaunched job's Remote Control back to its last recorded switch, at most once per
-/// relaunch. Claude Code relaunches a job with the flags it was created with, so a switch made
-/// since would otherwise be lost. The compare runs on each bridge change within [`RC_WINDOW`],
-/// and once at [`RC_SETTLE`] for a bridge that never changes. A bridge change that matches the
-/// switch, or one put back, ends the relaunch, so a later `/rc` is left alone. A bridge the server
-/// dropped is put back at once, one try per drop: a deliberate off clears both records and never
-/// reads as a drop.
+/// Put each relaunched job's Remote Control back to its last recorded switch, once per relaunch.
+/// Claude Code relaunches a job with the flags it was created with, so a switch made since would
+/// otherwise be lost. The compare runs on each bridge change within [`RC_WINDOW`], and once at
+/// [`RC_SETTLE`] for a bridge that never changes. A bridge change that matches the switch, or one
+/// put back, ends the relaunch, so a later `/rc` is left alone. A session still booting refuses
+/// the switch, so a refused try is made again after [`RC_SETTLE`] until the window closes. A
+/// dropped bridge is put back at once, one try per drop. A deliberate off can read as a drop for a
+/// moment, so the switch must be on record before the bridge goes.
 async fn restore_after_relaunch(fx: control::Live<Watch>, paths: Arc<Paths>, mut events: tokio::sync::mpsc::UnboundedReceiver<session_events::Rc>) {
     let mut open: std::collections::HashMap<String, tokio::time::Instant> = Default::default();
     let (settle, mut settled) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let look_again = |job: String| {
+        let settle = settle.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(RC_SETTLE).await;
+            let _ = settle.send(job);
+        });
+    };
     loop {
         let (job, bridged) = tokio::select! {
             Some(event) = events.recv() => match event {
                 session_events::Rc::Relaunched(job) => {
                     open.insert(job.clone(), tokio::time::Instant::now() + RC_WINDOW);
-                    let settle = settle.clone();
-                    tokio::spawn(async move {
-                        tokio::time::sleep(RC_SETTLE).await;
-                        let _ = settle.send(job);
-                    });
+                    look_again(job);
                     continue;
                 }
                 session_events::Rc::Bridge(job) => (job, true),
@@ -418,15 +422,17 @@ async fn restore_after_relaunch(fx: control::Live<Watch>, paths: Arc<Paths>, mut
         if !open.contains_key(&job) {
             continue;
         }
-        if restore_switch(&fx, &paths, &job, "relaunched").await || bridged {
-            open.remove(&job);
+        match restore_switch(&fx, &paths, &job, "relaunched").await {
+            Some(false) => look_again(job),
+            None if !bridged => {}
+            _ => drop(open.remove(&job)),
         }
     }
 }
 
-/// Compare `job`'s bridge with its recorded switch and put the switch back if they differ. True
-/// when it tried.
-async fn restore_switch(fx: &control::Live<Watch>, paths: &Arc<Paths>, job: &str, cause: &str) -> bool {
+/// Compare `job`'s bridge with its recorded switch and put the switch back if they differ. None
+/// when there was nothing to put back, else whether the session took it.
+async fn restore_switch(fx: &control::Live<Watch>, paths: &Arc<Paths>, job: &str, cause: &str) -> Option<bool> {
     let (paths, j) = (paths.clone(), job.to_string());
     let recorded = tokio::task::spawn_blocking(move || {
         let id = lifecycle::session_of_job(&paths, &j)?;
@@ -435,15 +441,16 @@ async fn restore_switch(fx: &control::Live<Watch>, paths: &Arc<Paths>, job: &str
     .await
     .ok()
     .flatten();
-    let Some((id, want)) = recorded.and_then(|(id, rec)| Some((id, rec.get("remote_control").cloned()?))) else { return false };
+    let (id, want) = recorded.and_then(|(id, rec)| Some((id, rec.get("remote_control").cloned()?)))?;
     let on = want.as_bool().unwrap_or_else(|| want.as_str().is_some_and(|s| !s.is_empty()));
-    let Some(out) = control::restore_remote_control(fx, job, &id, on, want.as_str()).await else { return false };
+    let out = control::restore_remote_control(fx, job, &id, on, want.as_str()).await?;
     let shown = if on { "on" } else { "off" };
+    let took = out.as_ref().is_ok_and(|out| out.get("ok").and_then(serde_json::Value::as_bool) == Some(true));
     match out {
         Ok(out) => tracing::info!("cch: {cause} {job}: Remote Control put back {shown}: {out}"),
         Err(e) => tracing::warn!("cch: {cause} {job}: Remote Control could not be put back {shown}: {e}"),
     }
-    true
+    Some(took)
 }
 
 async fn keep_daemon_running(keeper: Arc<Keeper>) -> anyhow::Result<()> {

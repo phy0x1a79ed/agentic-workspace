@@ -16,6 +16,7 @@ use awm_harness::claude::records::{read_json, read_json_strict, Object};
 use awm_harness::claude::roster::{self, Job, JobId};
 use awm_harness::claude::{kept, pins, trust};
 use awm_plugin_sdk::config::{self, EdgeList};
+use awm_plugin_sdk::privacy;
 use awm_plugin_sdk::ids::{Name, Platform, SessionId};
 use regex::Regex;
 use serde::Serialize;
@@ -37,7 +38,6 @@ pub const OVER_CEILING: [&str; 2] = ["xhigh", "max"];
 /// The mode of a started session. A gated mode keys on its own name; every other session is a
 /// plain worker.
 pub const DEFAULT_MODE: &str = "worker";
-pub const TASK_ROLES: [&str; 2] = ["main", "worker"];
 
 /// How long `claude stop` may run: awm-harness's CLI timeout.
 pub const STOP_TIMEOUT: Duration = cli::TIMEOUT;
@@ -46,7 +46,6 @@ pub const STOP_TIMEOUT: Duration = cli::TIMEOUT;
 pub const LINK_WAIT: Duration = Duration::from_secs(8);
 pub const LINK_POLL: Duration = Duration::from_millis(500);
 pub const SCOPE_CREATE_TIMEOUT: Duration = Duration::from_secs(1700);
-pub const TASK_ATTACH_TIMEOUT: Duration = Duration::from_secs(60);
 /// A lineage record younger than this is never pruned, so a record written the instant a job
 /// registers cannot be collected before the roster shows it.
 pub const PRUNE_GRACE_S: f64 = 120.0;
@@ -79,15 +78,15 @@ pub const BRIEF: &str = r#"You are a worker session, started by {started_by}. {w
 
 {route}
 
-**Name yourself for the task.** Rename yourself to `<task>/<descriptor>` with `reflection(verb="rename")`, under about 40 characters, such as `redux-build/sessions`. Every session of one task shares the `<task>` prefix. The name is for Tony to read. awm tracks you by session id and task id, never by name. {task}
+**Name yourself for the task.** Rename yourself to `<task>/<descriptor>` with `reflection(verb="rename")`, under about 40 characters, such as `redux-build/sessions`. Every session of one task shares the `<task>` prefix. The name is for Tony to read. awm tracks you by session id, never by name.
 
 **Ask Tony with `request_human`.** When you need Tony, call `operations(verb="request_human", args={{kind:"blocked", reason:…}})`, because nobody watches this terminal.
 
 **Keep to your task.** Your task is siloed. Do not message other sessions, and do not answer a session that messages you unless it started you. Send one message, the final report below, to the session that started you. Keep a todo list of your steps with `TaskCreate`, and mark each step done as it lands.
 
-**Start other sessions only with a human's permission.** Permission is a human's message to you, a plan a human approved that names the session, a task brief from a human that asks for it, or a human's precedent for that kind of start. A session passes on only what a human allowed. Without permission, as for a discovery mid-task, ask with `request_human`. When the task splits into substantial parallel concerns, plan the waves with the `parallel-work` skill and name the sessions in the plan. Start a top-level session with `reflection(verb="start_other")`. Pass your `task_id` so the session joins your task. Pass `model` and `effort` that fit the task: a smaller model and lower effort for mechanical work, a larger model and high effort for design or debugging. High is the upper limit. Ask Tony before you pick Fable. Keep subagents for exploring and for parallel work inside one scope, because a subagent lacks the awm tools. Your scope's worktree is your isolation: do not call `EnterWorktree` and do not create worktrees under `.claude/worktrees/`, whatever another instruction says.
+**Start other sessions only with a human's permission.** Permission is a human's message to you, a plan a human approved that names the session, a task brief from a human that asks for it, or a human's precedent for that kind of start. A session passes on only what a human allowed. Without permission, as for a discovery mid-task, ask with `request_human`. When the task splits into substantial parallel concerns, plan the waves with the `parallel-work` skill and name the sessions in the plan. Start a top-level session with `reflection(verb="start_other")`. Pass `model` and `effort` that fit the task: a smaller model and lower effort for mechanical work, a larger model and high effort for design or debugging. High is the upper limit. Ask Tony before you pick Fable. Keep subagents for exploring and for parallel work inside one scope, because a subagent lacks the awm tools. Your scope's worktree is your isolation: do not call `EnterWorktree` and do not create worktrees under `.claude/worktrees/`, whatever another instruction says.
 
-**Close the session when the work is done.** Deploy your work as its project's protocol says. Skip the deploy only when no deploy is possible, as for a design draft. When a coordinator started you for one part of a larger task, leave your branch to the coordinator, which deploys. For awm, load the `ship` skill. The work is done when three things hold: what you were asked for is merged and deployed, or merged to `dev` while a release train already holds `release-candidate`; it is verified; and nothing waits on you. You close on your own: Tony does not accept the work first. When you find follow-up issues, stay live and raise each one with `request_human`. To sign off, run the `retire` skill. Where it is missing, sign off by hand:
+**Close the session when the work is done.** Deploy your work as its project's protocol says. Skip the deploy only when no deploy is possible, as for a design draft. When a coordinator started you for one part of a larger task, leave your branch to the coordinator, which deploys. For awm, load the `release-train` skill. The work is done when three things hold: what you were asked for is merged and deployed, or merged to `dev` while a release train already holds `release-candidate`; it is verified; and nothing waits on you. You close on your own: Tony does not accept the work first. When you find follow-up issues, stay live and raise each one with `request_human`. To sign off, run the `retire` skill. Where it is missing, sign off by hand:
 1. Run the `debrief` skill. Its journal is your report, and it cites the journals that shaped your work (`journal(verb="reads")` lists the candidates).
 2. Report what you did {report_to}.
 3. Close with `reflection(verb="stop", args={{confirm:true}})`. It stops your own session, so it takes no `to`."#;
@@ -108,15 +107,13 @@ pub const HINT_SUGGEST: &str =
     "Your starter suggests {project}/{scope}. Take it when the work fits there. Choose another scope when it does not. ";
 pub const HINT_PROJECT: &str = "Your starter suggests the project {project}. ";
 
-pub const TASK_JOINED: &str = "You joined task `{task_id}` as its {role}.";
-
 pub const REPORT_TO_PARENT: &str = r#"to the session that started you: `SendMessage` it when `ListAgents` lists it, else `reflection(verb="message", args={{to:{{id:"{target}"}}, text:…}})`"#;
 pub const REPORT_TO_PROMPT: &str =
     "where your first prompt asks. When it names no place, your debrief journal is the report";
 
 /// The lobby's CLAUDE.md. It loads the workspace orientation, which a folder outside the
 /// workspace does not inherit.
-pub const LOBBY_CLAUDE_MD: &str = "# Lobby\n\nThis folder is the lobby: no project, no scope, no git. Route yourself as your brief says, then move with `reflection cd`.\n\nWith no brief, Tony is driving. On his first message, rename this session to fit the work with `reflection rename`, then find or create its scope with `scope search` or `scope create` and move there with `reflection cd`. Questions and logistics that change no files need no scope.\n\n@{agents}\n";
+pub const LOBBY_CLAUDE_MD: &str = "# Lobby\n\nThis folder is the lobby: no project, no scope, no git. Route yourself as your brief says, then move with `reflection cd`.\n\nWith no brief, Tony is driving. Rename this session with `reflection rename` as soon as you know what he wants, even for a question. Before the first file change, find or create the scope with `scope search` or `scope create`, move there with `reflection cd`, and end your turn. A shell `cd` does not move the session. If the work was unclear at first, or a question turns into work, do this then.\n\n@{agents}\n";
 
 const MODEL_EFFORT_REQUIRED: &str = "model and effort are required, with no default. Pick both to fit the task: a smaller model and lower effort for mechanical work, a larger model and high effort for design or debugging. Fable needs Tony's consent first.";
 
@@ -126,8 +123,6 @@ static PATH_PART: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A
 static TOOL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9_*.-]{0,127}(\([^,()\n]{1,200}\))?$").unwrap());
 static MODEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._\[\]:-]*$").unwrap());
-/// A task id (sessions.md R58): the first 8 characters of a urlsafe base64 UUID.
-static TASK_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]{8}$").unwrap());
 static SESSION_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9A-Za-z-]+$").unwrap());
 
 // --- refusals ----------------------------------------------------------------
@@ -501,8 +496,6 @@ pub struct Spec {
     /// No scope, or one only suggested: the session starts in the lobby.
     pub lobby: bool,
     pub suggest: bool,
-    pub task_id: Option<String>,
-    pub role: Option<String>,
     pub prompt: Option<String>,
     pub system_prompt: Option<String>,
     pub autocompact: Option<i64>,
@@ -563,19 +556,6 @@ pub fn parse(args: &Value) -> Result<Spec, Refused> {
     }
     let suggest = flag(given("suggest"), "suggest", false)?;
     let lobby = scope.is_none() || suggest;
-    let task_id = match set("task_id") {
-        None => None,
-        Some(Value::String(t)) if py_match(&TASK_ID, t) => Some(t.clone()),
-        Some(_) => return refuse("task_id must be a task id, as reflection whoami reports it"),
-    };
-    let role = match set("role") {
-        None => None,
-        Some(Value::String(r)) if TASK_ROLES.contains(&r.as_str()) => Some(r.clone()),
-        Some(_) => return Err(Refused::new(format!("role must be one of {}", TASK_ROLES.join(", ")))),
-    };
-    if role.is_some() && task_id.is_none() {
-        return refuse("role needs a task_id");
-    }
     let name = match set("name") {
         Some(Value::String(n)) => n.clone(),
         Some(_) => return refuse("name must be a string"),
@@ -637,8 +617,6 @@ pub fn parse(args: &Value) -> Result<Spec, Refused> {
         name,
         lobby,
         suggest,
-        task_id,
-        role,
         prompt,
         system_prompt,
         autocompact,
@@ -738,6 +716,10 @@ fn remote_control(value: Option<&Value>, name: &str) -> Result<Option<String>, R
     }
 }
 
+/// Settings for a session nobody watches. A safeguards flag otherwise parks the session on a
+/// dialog that asks whether to switch models, and a seat's start times out behind it.
+pub const UNATTENDED_SETTINGS: &str = r#"{"switchModelsOnFlag":true}"#;
+
 /// The claude flags for a start, every valued flag in its `=` form.
 ///
 /// The `=` form keeps a value that starts with `-` from being read as a flag, and it is what
@@ -754,9 +736,12 @@ pub fn build_flags(paths: &Paths, spec: &Spec) -> Vec<String> {
     };
     if spec.restricted {
         flags.push("--restricted".into());
-        if paths.restricted_settings.exists() {
-            flags.push(format!("--settings={}", paths.restricted_settings.display()));
-        }
+    }
+    // The restricted settings file carries the unattended settings too: the CLI takes one `--settings`.
+    if spec.restricted && paths.restricted_settings.exists() {
+        flags.push(format!("--settings={}", paths.restricted_settings.display()));
+    } else {
+        flags.push(format!("--settings={UNATTENDED_SETTINGS}"));
     }
     if !spec.tools.is_empty() {
         flags.push(format!("--tools={}", spec.tools.join(",")));
@@ -867,14 +852,7 @@ pub fn brief_text(spec: &Spec, caller_rec: Option<&Object>) -> String {
             fill(ROUTE_SCOPE, &[("project", project), ("scope", scope), ("move", &mv)]),
         )
     };
-    let task = match &spec.task_id {
-        Some(task_id) => fill(TASK_JOINED, &[("task_id", task_id), ("role", spec.role.as_deref().unwrap_or("worker"))]),
-        None => String::new(),
-    };
-    fill(
-        BRIEF,
-        &[("started_by", &started_by), ("where", &where_), ("route", &route), ("task", &task), ("report_to", &report_to)],
-    )
+    fill(BRIEF, &[("started_by", &started_by), ("where", &where_), ("route", &route), ("report_to", &report_to)])
 }
 
 // --- start ---------------------------------------------------------------------
@@ -927,10 +905,6 @@ async fn start_inner<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Res
     let caller_rec = blocking(fx, move |fx| caller_record(fx, &pid)).await;
     let parent = session_ref(caller_rec.as_ref());
     let caller = caller_name(as_);
-    if spec.task_id.is_some() && spec.role.is_none() {
-        // A board or service start opens the task's work; a session's start helps with it.
-        spec.role = Some(if parent.is_some() { "worker" } else { "main" }.into());
-    }
     if spec.brief {
         spec.brief_text = Some(brief_text(&spec, caller_rec.as_ref()));
         spec.prompt = task_prompt(&spec, caller_rec.as_ref());
@@ -972,10 +946,6 @@ async fn start_inner<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Res
         if spec.scope.is_some() || spec.project.is_some() {
             record.insert("suggested".into(), json!({"project": spec.project, "scope": spec.scope}));
         }
-    }
-    if let Some(task_id) = &spec.task_id {
-        record.insert("task_id".into(), json!(task_id));
-        record.insert("task_role".into(), json!(spec.role));
     }
     if let Some(tags) = &spec.tags {
         record.insert("tags".into(), json!(tags));
@@ -1028,10 +998,6 @@ async fn start_inner<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Res
     drop(guard);
 
     let session_id = Some(id);
-    let task_warning = match &spec.task_id {
-        Some(_) => attach_task(fx, &spec, session_id.as_deref()).await,
-        None => None,
-    };
     let pinned = spec.pin && pin(fx, &session.short).await;
     tracing::info!(
         "cx: started {} as {} in {} (mode {}{})",
@@ -1051,36 +1017,10 @@ async fn start_inner<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Res
     if let Some(suggested) = record.get("suggested") {
         out["suggested"] = suggested.clone();
     }
-    if let Some(task_id) = &spec.task_id {
-        out["task_id"] = json!(task_id);
-        out["role"] = json!(spec.role);
-    }
-    let warnings: Vec<String> = [tag_warning, task_warning].into_iter().flatten().collect();
-    if !warnings.is_empty() {
-        out["warning"] = json!(warnings.join("; "));
+    if let Some(w) = tag_warning {
+        out["warning"] = json!(w);
     }
     Ok(out)
-}
-
-/// Put the new session on its task's card (sessions.md R57 step 3). A failure is a warning, never
-/// a reason to stop a session that already runs.
-async fn attach_task<E: Effects>(fx: &E, spec: &Spec, session_id: Option<&str>) -> Option<String> {
-    let task_id = spec.task_id.as_deref().unwrap_or_default();
-    let Some(session_id) = session_id else {
-        return Some(format!("the session started, but its session id is unknown, so it is not on task {task_id}"));
-    };
-    let args = json!({"task_id": task_id, "session_id": session_id, "role": spec.role, "name": spec.name});
-    match fx.gateway().call(Call::new("operations", "task_attach", args).timeout(TASK_ATTACH_TIMEOUT)).await {
-        Err(e) => {
-            tracing::warn!("cx: could not attach {session_id} to task {task_id}: {e}");
-            Some(format!("the session started, but was not put on task {task_id}: {e}"))
-        }
-        Ok(out) if out.get("ok") == Some(&Value::Bool(false)) => {
-            let why = ["reason", "error"].iter().find_map(|k| out.get(*k).filter(|v| truthy(Some(v)))).map_or("None".into(), py_str);
-            Some(format!("the session started, but task {task_id} refused it: {why}"))
-        }
-        Ok(_) => None,
-    }
 }
 
 /// Set the scope's tags; a failure is a warning, never a reason not to start.
@@ -1218,11 +1158,15 @@ async fn is_dir(path: &Path) -> bool {
     tokio::fs::metadata(path).await.is_ok_and(|m| m.is_dir())
 }
 
-/// Whether a live job, a start in flight or an interactive session already holds `name`.
+/// Whether a live job or an interactive session already holds `name`. Called under the start
+/// lock, so a pending record of `name` is left by a start that already failed: it is dropped,
+/// so the retry is not refused, and a job that appears late becomes an orphan.
 pub fn name_taken<E: Effects>(fx: &E, name: &str) -> bool {
+    for (token, _) in lineage::pending_records(fx.paths()).iter().filter(|(_, p)| p.name.as_deref() == Some(name)) {
+        drop_pending(fx.paths(), token);
+    }
     let sessions = Sessions::new(fx.paths(), fx.procs());
     sessions.load().iter().any(|s| s.has_record && s.name == name && sessions.is_alive(s))
-        || lineage::pending_records(fx.paths()).iter().any(|(_, p)| p.name.as_deref() == Some(name))
         || interactive_records(fx).iter().any(|rec| text(rec.get("name")) == Some(name))
 }
 
@@ -1974,6 +1918,7 @@ fn job_row<E: Effects>(fx: &E, sessions: &Sessions, s: &Session, rec: Option<&Ob
         "session_id": s.canonical(),
         "alive": alive,
         "transcript": transcript_of(paths, s.session_id.as_deref()),
+        "private": private_session(paths, s.cwd.as_deref(), Some(&s.short), s.session_id.as_deref()),
     });
     let Value::Object(row) = row else { unreachable!("a json! object") };
     row
@@ -2004,6 +1949,7 @@ fn interactive_row<E: Effects>(fx: &E, rec: &Object, panes: &BTreeMap<u32, Strin
         "session_id": session_id.and_then(ledger::key),
         "alive": true,
         "transcript": transcript_of(paths, session_id),
+        "private": private_session(paths, text(rec.get("cwd")), None, session_id),
     });
     let Value::Object(row) = row else { unreachable!("a json! object") };
     row
@@ -2018,7 +1964,41 @@ pub fn project_scope(paths: &Paths, cwd: Option<&str>) -> (Option<String>, Optio
     }
 }
 
-/// Live interactive Claude Code sessions, from their per-process records.
+/// Whether a private mark covers the session: its cwd, its project or scope, or any directory a
+/// transcript of it ran in. `job` names a background job, whose earlier transcripts its state
+/// links. A marks file that does not read covers every session. Reads files.
+pub fn private_session(paths: &Paths, cwd: Option<&str>, job: Option<&str>, session_uuid: Option<&str>) -> bool {
+    if cwd.is_some_and(privacy::hidden_path) {
+        return true;
+    }
+    if let (Some(project), scope) = project_scope(paths, cwd) {
+        if privacy::hidden(&project, scope.as_deref()) {
+            return true;
+        }
+    }
+    session_transcripts(paths, job, session_uuid).iter().any(|t| privacy::transcript_entered(t))
+}
+
+/// The transcripts of a session: its own, and for a background job those its state links.
+pub fn session_transcripts(paths: &Paths, job: Option<&str>, session_uuid: Option<&str>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = session_uuid.and_then(|sid| find_transcript(paths, sid)).into_iter().collect();
+    let state = job.map(|j| read_json(&paths.home.job_state(j))).unwrap_or_default();
+    if let Some(scanned) = text(state.get("linkScanPath")).map(PathBuf::from) {
+        let folder = scanned.parent().map(Path::to_path_buf).unwrap_or_default();
+        for key in ["sessionId", "resumeSessionId"] {
+            if let Some(sid) = text(state.get(key)) {
+                out.push(folder.join(format!("{sid}.jsonl")));
+            }
+        }
+        out.push(scanned);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Live interactive Claude Code sessions, from their per-process records. A terminal that parked
+/// its conversation into a background job is not one: the job lists that conversation.
 fn interactive_records<E: Effects>(fx: &E) -> Vec<Object> {
     let Ok(dir) = std::fs::read_dir(fx.paths().home.sessions()) else { return Vec::new() };
     let mut files: Vec<PathBuf> = dir.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
@@ -2029,6 +2009,7 @@ fn interactive_records<E: Effects>(fx: &E) -> Vec<Object> {
         .filter(|rec| {
             let pid = rec.get("pid").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok());
             text(rec.get("kind")) != Some("bg")
+                && text(rec.get("parkedJobId")).is_none()
                 && pid.and_then(|p| fx.procs().start(p)).is_some_and(|live| live == rec.get("procStart").map(py_str).unwrap_or_else(|| "None".into()))
         })
         .collect()
@@ -2796,6 +2777,18 @@ mod tests {
         assert_eq!(w.mode_of(CHILD_PID.into()).as_deref(), Some("representative"));
     }
 
+    #[tokio::test]
+    async fn test_a_retry_after_a_failed_launch_is_not_refused_by_its_pending_record() {
+        let w = Fx::new();
+        w.fail_launch(true);
+        start_fit(&w, on(json!({}))).await;
+        assert_eq!(w.pendings().len(), 1);
+        *w.launcher.lock().unwrap() = None;
+        let out = start_fit(&w, on(json!({}))).await;
+        assert!(out["session_id"].is_string(), "{out}");
+        assert!(w.pendings().is_empty());
+    }
+
     // --- stop --------------------------------------------------------------------
 
     #[tokio::test]
@@ -2843,6 +2836,14 @@ mod tests {
         let flags = w.flags(0);
         assert!(flags.contains(&format!("--settings={}", w.paths.restricted_settings.display())));
         assert!(!flags.contains(&"--allow-dangerously-skip-permissions".into()), "the CLI refuses bypass under --restricted");
+    }
+
+    #[tokio::test]
+    async fn test_a_start_switches_models_on_a_safeguards_flag_instead_of_asking() {
+        let w = Fx::new();
+        start_fit(&w, on(json!({}))).await;
+        let settings: Vec<_> = w.flags(0).into_iter().filter(|f| f.starts_with("--settings=")).collect();
+        assert_eq!(settings, [format!("--settings={UNATTENDED_SETTINGS}")]);
     }
 
     #[tokio::test]
@@ -2942,6 +2943,10 @@ mod tests {
         assert!(tmux["name"] == json!("dev") && tmux["scope"] == json!("demo"));
         let order: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(order, [ledger::key(uuid).unwrap(), "main".into(), chosen_id(&w)], "oldest first");
+
+        w.edit_json(&w.paths.home.session_record(ME), |r| r["parkedJobId"] = json!("66a3cc58"));
+        let rows = by_key(&collect(&w, None, None).await);
+        assert!(!rows.iter().any(|(k, _)| k == "main"), "a terminal that parked its conversation is no session");
     }
 
     // --- pins --------------------------------------------------------------------

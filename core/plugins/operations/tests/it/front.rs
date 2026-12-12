@@ -1,21 +1,16 @@
-//! The session verbs (queue.md R145): request_human, the urgent DM, Tony's prompt, the hooks,
-//! approvals, Arbutus, and the service's caller gates. Ported from test_front.py
-//! and test_plugin_callers.py with the approved revision: card_url for panel_url, approvals
-//! on the requester's own card, ops_notes on session rows.
+//! The session verbs (queue.md R145): request_human, the urgent DM, the hooks, approvals,
+//! Arbutus, and the service's caller gates. Every card here is a session's own.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use awm_plugin_operations::arbutus::Approvals;
-use awm_plugin_operations::front::{Front, Reach, Stamp};
+use awm_plugin_operations::front::{Front, Stamp};
 use awm_plugin_operations::home::LocalClient;
 use awm_plugin_operations::relay::Relay;
 use awm_plugin_operations::service::{self, Ops};
-use awm_plugin_operations::store::Open;
+use awm_plugin_operations::store::LiveSession;
 use crate::common::{s, Env, FakeArbutus, FakeOutside, TestClock, A, B, ORIGIN};
 use serde_json::{json, Map, Value};
-
-const CARD_URL: &str = "https://board.example.test/card/{task_id}";
 
 struct H {
     env: Env,
@@ -24,22 +19,20 @@ struct H {
     clock: TestClock,
 }
 
-fn harness_with(arbutus: impl FnOnce(&Env) -> Option<Arc<Approvals>>, card_url: Option<&str>) -> H {
+fn harness_with(arbutus: impl FnOnce(&Env) -> Option<Arc<Approvals>>) -> H {
     let env = Env::new();
     let arbutus = arbutus(&env);
     let relay = Arc::new(Relay::open("mizar", &env.path("r.db"), Arc::new(LocalClient { home: env.home.clone() })).unwrap());
     let out = FakeOutside::new();
     let clock = TestClock::at(1000.0);
     let front = Arc::new(Front {
-        relay, node: "mizar".into(), outside: out.clone(), arbutus, card_url: card_url.map(str::to_string),
-        approver_origin: ORIGIN.into(), remind_s: 60.0, clock: clock.clock(),
-        link_wait: std::time::Duration::ZERO, asking: Default::default(), roster_moved: Default::default(),
+        relay, node: "mizar".into(), outside: out.clone(), arbutus, approver_origin: ORIGIN.into(), remind_s: 60.0, clock: clock.clock(),
     });
     H { env, front, out, clock }
 }
 
 fn harness() -> H {
-    harness_with(|_| None, Some(CARD_URL))
+    harness_with(|_| None)
 }
 
 fn pid(p: u32) -> Stamp {
@@ -60,8 +53,8 @@ impl H {
         self.front.call(verb, &args, &st).await
     }
 
-    fn card(&self, t: &Value) -> Value {
-        self.env.store.task_get(&s(t)).unwrap()
+    fn card(&self, id: &str) -> Value {
+        self.env.store.card_get(id).unwrap()
     }
 
     fn ops(&self) -> Ops {
@@ -74,131 +67,104 @@ fn ok(v: &Value) -> bool {
 }
 
 #[tokio::test]
-async fn a_block_moves_the_card_and_urgent_sends_a_dm() {
+async fn request_human_puts_the_sessions_own_card_in_needs_you_and_urgent_sends_a_dm() {
     let h = harness();
-    h.call("task_open", pid(11), json!({"title": "vpn", "name": "fix-tunnel"})).await;
     let out = h.call("request_human", pid(11), json!({"kind": "blocked", "reason": "needs the VPN key", "urgent": true})).await;
     assert!(ok(&out), "{out}");
-    assert_eq!((s(&out["section"]), s(&out["status"])), ("needs_you".into(), "blocked".into()));
+    assert_eq!((s(&out["card_id"]), s(&out["section"]), s(&out["status"])), (A.into(), "needs_you".into(), "blocked".into()));
     assert_eq!(out["notified"], true);
     let dm = &h.out.dms()[0];
     assert!(dm.contains("needs the VPN key") && dm.contains("fix-tunnel") && dm.contains("aaaaaaaa"), "{dm}");
-    let tid = s(&out["task_id"]);
-    assert!(out.get("card_url").is_none(), "the session is not shown the board");
-    let got = h.call("task_get", none(), json!({"task_id": tid})).await;
-    assert_eq!(got["card_url"], json!(format!("https://board.example.test/card/{tid}")));
-    assert_eq!(got["task"]["task_id"], json!(tid));
-    let card = h.card(&out["task_id"]);
-    assert_eq!(card["meta"]["reason"], "needs the VPN key");
-    assert_eq!(s(&card["sessions"][0]["session_id"]), A);
+    assert_eq!(h.card(A)["reason"], "needs the VPN key");
     let out = h.call("request_human", pid(11), json!({"kind": "review", "summary": "look at the diff"})).await;
-    assert_eq!(out["status"], "review");
-    assert_eq!(h.out.dms().len(), 1);
-}
-
-#[tokio::test]
-async fn no_card_means_a_dm_with_the_session_link_and_no_new_card() {
-    let h = harness();
-    let out = h.call("request_human", pid(11), json!({"kind": "blocked", "reason": "needs the VPN key"})).await;
-    assert_eq!((out["ok"].clone(), out["notified"].clone()), (json!(true), json!(true)), "{out}");
-    assert!(out.get("task_id").is_none(), "{out}");
-    let dm = &h.out.asks()[0];
-    assert!(dm.contains("fix-tunnel") && dm.contains("needs the VPN key") && dm.contains(&format!("https://claude.ai/code/mizar-{A}")), "{dm}");
-    assert_eq!(h.call("task_for_session", pid(11), json!({})).await["task_id"], Value::Null);
-
-    h.out.reach.lock().unwrap().insert(B.into(), Reach::Unavailable);
-    h.call("request_human", pid(22), json!({"kind": "review", "summary": "look"})).await;
-    assert!(h.out.asks()[1].contains("`claude attach bbbbbbbb` on mizar"), "a session with no link says how to attach");
-
-    let d = format!("cc{}", "d".repeat(32));
-    h.call("request_human", door(&d, "lyra"), json!({"reason": "from afar"})).await;
-    assert!(h.out.asks()[2].contains("on **lyra**"), "{:?}", h.out.asks());
+    assert_eq!((out["status"].clone(), h.card(A)["reason"].clone()), (json!("review"), json!("look at the diff")));
+    assert_eq!(h.out.dms().len(), 1, "only an urgent block DMs");
 
     let service = h.call("request_human", none(), json!({"kind": "blocked", "reason": "a seat has no scope"})).await;
     assert_eq!(service["notified"], true);
-    assert!(h.out.asks()[3].starts_with("**A service**"));
-    assert_eq!(h.out.reaches.lock().unwrap().len(), 3, "no session, no /rc");
-
-    *h.out.ask_fails.lock().unwrap() = true;
-    let failed = h.call("request_human", pid(11), json!({"reason": "again"})).await;
+    assert!(h.out.dms()[1].starts_with("**A service**"));
+    *h.out.dm_fails.lock().unwrap() = true;
+    let failed = h.call("request_human", none(), json!({"reason": "again"})).await;
     assert!(!ok(&failed) && s(&failed["error"]).contains("did not go out"), "{failed}");
+    assert!(!ok(&h.call("request_human", pid(11), json!({"kind": "blocked"})).await), "a block needs its reason");
 }
 
 #[tokio::test]
-async fn a_queued_remote_control_sends_its_link_once_it_connects() {
+async fn a_session_through_the_door_acts_on_its_own_card() {
     let h = harness();
-    h.out.reach.lock().unwrap().insert(A.into(), Reach::Connecting);
-    let set_roster = |link: Option<&str>| {
-        let sessions = HashMap::from([(A.to_string(), link.map(str::to_string))]);
-        h.out.roster.lock().unwrap().insert("mizar".into(), sessions);
-    };
-
-    let first = h.call("request_human", pid(11), json!({"reason": "one"})).await;
-    assert_eq!(first["link"], Value::Null);
-    assert!(s(&first["note"]).contains("end your turn"), "{first}");
-    assert!(h.out.asks()[0].contains("link follows") && h.out.asks()[0].contains("claude attach aaaaaaaa"), "{:?}", h.out.asks());
-    h.call("request_human", pid(11), json!({"reason": "two"})).await;
-    assert_eq!(h.out.reaches.lock().unwrap().len(), 1, "a second call in the turn types no second /rc");
-
-    assert_eq!(h.front.links_due().await, 0, "no roster answer keeps the mark");
-    set_roster(None);
-    assert_eq!(h.front.links_due().await, 0, "still connecting");
-    set_roster(Some("https://claude.ai/code/session_a"));
-    *h.out.ask_fails.lock().unwrap() = true;
-    assert_eq!(h.front.links_due().await, 0, "a failed DM keeps the mark");
-    *h.out.ask_fails.lock().unwrap() = false;
-    assert_eq!(h.front.links_due().await, 1);
-    assert!(h.out.asks().last().unwrap().contains("https://claude.ai/code/session_a"));
-    assert_eq!(h.front.links_due().await, 0, "the link goes out once");
+    let d = format!("cc{}", "d".repeat(32));
+    let out = h.call("request_human", door(&d, "lyra"), json!({"kind": "blocked", "reason": "needs a key", "urgent": true})).await;
+    assert!(ok(&out) && out["status"] == "blocked", "{out}");
+    assert_eq!((s(&h.card(&d)["card_id"]), s(&h.card(&d)["node"])), (d.clone(), "lyra".into()));
+    let dm = &h.out.dms()[0];
+    assert!(dm.contains("on **lyra**") && dm.contains("dddddddd` on lyra"), "{dm}");
+    let plan = h.call("hook_plan_approved", door(&d, "lyra"), json!({"plan_text": "# Next"})).await;
+    assert_eq!(plan["card_id"], json!(d));
+    let new = format!("cc{}", "e".repeat(32));
+    let cleared = h.call("hook_session_clear", door(&new, "lyra"), json!({"parent": d})).await;
+    assert_eq!(cleared["card_id"], json!(d));
+    assert_eq!(s(&h.card(&new)["session_id"]), new);
 }
 
 #[tokio::test]
-async fn a_link_that_connects_during_the_call_goes_in_the_one_dm() {
+async fn a_plan_and_todos_land_on_the_sessions_card_seats_included() {
     let h = harness();
-    h.out.reach.lock().unwrap().insert(A.into(), Reach::Connecting);
-    h.out.roster.lock().unwrap().insert("mizar".into(), HashMap::from([(A.to_string(), Some("https://claude.ai/code/session_a".to_string()))]));
-    let out = h.call("request_human", pid(11), json!({"reason": "one"})).await;
-    assert_eq!(out["link"], "https://claude.ai/code/session_a");
-    assert_eq!(h.out.asks().len(), 1);
-    assert!(h.out.asks()[0].ends_with("https://claude.ai/code/session_a"), "{:?}", h.out.asks());
-    assert_eq!(h.front.links_due().await, 0);
+    let out = h.call("hook_plan_approved", pid(11), json!({"session_id": A, "plan_text": "# Fix the tunnel\n\nsteps"})).await;
+    assert!(ok(&out) && out["card_id"] == A, "{out}");
+    let card = h.card(A);
+    assert_eq!(s(&card["title"]), "Fix the tunnel", "an unnamed session's card takes the plan's heading");
+    assert!(s(&card["plan"]).starts_with("# Fix the tunnel"));
+    let items = json!([{"id": "1", "subject": "port hooks", "status": "in_progress"}]);
+    assert!(ok(&h.call("hook_todos", pid(11), json!({"session_id": A, "items": items})).await));
+    assert_eq!(h.card(A)["todos"], items);
+    assert!(!ok(&h.call("hook_todos", pid(11), json!({"session_id": A, "items": "x"})).await));
 }
 
 #[tokio::test]
-async fn a_session_that_goes_while_connecting_is_forgotten() {
+async fn a_clear_keeps_the_session_on_its_card() {
     let h = harness();
-    h.out.reach.lock().unwrap().insert(A.into(), Reach::Connecting);
-    h.call("request_human", pid(11), json!({"reason": "one"})).await;
-    h.out.roster.lock().unwrap().insert("mizar".into(), HashMap::new());
-    assert_eq!(h.front.links_due().await, 0);
-    let asked = h.out.asks().len();
-    h.out.roster.lock().unwrap().insert("mizar".into(), HashMap::from([(A.to_string(), Some("https://claude.ai/code/x".to_string()))]));
-    assert_eq!((h.front.links_due().await, h.out.asks().len()), (0, asked));
+    h.call("hook_plan_approved", pid(11), json!({"plan_text": "# Before the clear"})).await;
+    let new = format!("cc{}", "c".repeat(32));
+    h.out.pids.lock().unwrap().insert(33, json!({"ok": true, "session_id": new, "name": "fix-tunnel"}));
+    let out = h.call("hook_session_clear", pid(33), json!({"parent": A})).await;
+    assert_eq!(out["card_id"], json!(A));
+    let plan = h.call("hook_plan_approved", pid(33), json!({"plan_text": "# Next"})).await;
+    assert_eq!(plan["card_id"], json!(A), "the next plan lands on the same card");
+    assert_eq!(h.card(A)["plan"], "# Next");
+    assert_eq!(h.call("hook_session_clear", pid(33), json!({"parent": new})).await["card_id"], Value::Null, "the same id is no clear");
 }
 
 #[tokio::test]
-async fn join_tells_the_main_session() {
+async fn an_urgent_block_reminds_tony_once() {
     let h = harness();
-    let t = h.call("task_open", pid(11), json!({"title": "main work", "name": "fix-tunnel"})).await["task_id"].clone();
-    let out = h.call("task_join", pid(22), json!({"task_id": t})).await;
-    assert_eq!((s(&out["main_session_id"]), out["main_notified"].clone()), (A.into(), json!(true)));
-    let told = &h.out.told()[0];
-    assert_eq!((told.0.as_deref(), told.1.as_str()), (Some("mizar"), A));
-    assert!(told.2.contains(B));
-    let joined = h.card(&t)["sessions"].as_array().unwrap().iter().find(|x| x["session_id"] == B).cloned().unwrap();
-    assert_eq!(s(&joined["role"]), "joined");
+    h.call("request_human", pid(11), json!({"kind": "blocked", "reason": "key expired", "urgent": true})).await;
+    assert_eq!(h.front.remind_due().await, 0);
+    h.clock.advance(61.0);
+    assert_eq!(h.front.remind_due().await, 1);
+    let last = h.out.dms().last().cloned().unwrap();
+    assert!(last.starts_with("Still waiting:") && last.contains("key expired"), "{last}");
+    h.clock.advance(3600.0);
+    assert_eq!(h.front.remind_due().await, 0);
+    assert_eq!(h.out.dms().len(), 2);
+    h.call("request_human", pid(11), json!({"kind": "blocked", "reason": "again", "urgent": true})).await;
+    let live = |state: &str| [("mizar".to_string(), vec![LiveSession { session_id: A.into(), state: Some(state.into()), ..LiveSession::default() }])].into();
+    h.env.store.reconcile(&live("done")).unwrap();
+    h.env.store.reconcile(&live("working")).unwrap();
+    h.clock.advance(61.0);
+    assert_eq!(h.front.remind_due().await, 0, "Tony answered: the session works again");
+    assert_eq!(h.card(A)["section"], "working");
 }
 
 #[tokio::test]
 async fn only_the_requesting_session_cancels() {
     let h = harness();
-    let r = h.call("approval_request", pid(11), json!({"kind": "vault_hold", "reason": "r", "session_id": B})).await;
+    let r = h.call("approval_request", pid(11), json!({"type": "ask", "reason": "r", "session_id": B})).await;
     assert!(ok(&r), "{r}");
     let rid = s(&r["request_id"]);
     assert_eq!(r["modal_url"], json!(format!("{ORIGIN}/modal/approve/{rid}")));
     assert_eq!(h.env.ap.approval_get(&rid).unwrap()["requester_session"], A, "a named session is ignored");
     let browser = Stamp { plugin: Some("browser".into()), ..none() };
-    let filed = h.call("approval_request", browser, json!({"kind": "vault_hold", "reason": "r", "session_id": B})).await;
+    let filed = h.call("approval_request", browser, json!({"type": "ask", "reason": "r", "session_id": B})).await;
     let theirs = s(&filed["request_id"]);
     assert_eq!(h.env.ap.approval_get(&theirs).unwrap()["requester_session"], B, "a plugin files for the session it names");
     assert!(ok(&h.call("approval_cancel", pid(22), json!({"request_id": theirs})).await));
@@ -220,10 +186,10 @@ async fn arbutus_approval_posts_the_callers_shogun_request() {
         let io = FakeArbutus::new(e.ap.clone());
         fake = Some(io.clone());
         Some(Arc::new(Approvals::with_dir(io, dir.path().to_path_buf())))
-    }, Some(CARD_URL));
+    });
     let io = fake.unwrap();
-    let req = h.call("approval_request", pid(11), json!({"kind": "admin_ssh", "reason": "grow altair", "minutes": 60,
-                                                          "payload": {"pubkey": crate::common::ssh_pubkey(), "nodes": ["shogun"]}})).await;
+    let req = h.call("approval_request", pid(11), json!({"type": "credential", "reason": "grow altair", "minutes": 60,
+                                                          "payload": {"mint": "ssh_cert", "pubkey": crate::common::ssh_pubkey(), "nodes": ["shogun"]}})).await;
     let rid = s(&req["request_id"]);
     let out = h.call("request_human", pid(11), json!({"kind": "approval", "request_id": rid})).await;
     assert!(ok(&out), "{out}");
@@ -231,105 +197,6 @@ async fn arbutus_approval_posts_the_callers_shogun_request() {
     let rec: Value = serde_json::from_str(&std::fs::read_to_string(dir.path().join(format!("{rid}.json"))).unwrap()).unwrap();
     assert_eq!((s(&rec["agent"]), s(&rec["session"]), s(&rec["node"])), ("fix-tunnel".into(), A.into(), "mizar".into()));
     assert!(!ok(&h.call("request_human", pid(22), json!({"kind": "approval", "request_id": rid})).await), "another session's request");
-}
-
-#[tokio::test]
-async fn a_session_through_the_door_acts_on_its_own_card() {
-    let h = harness();
-    let d = format!("cc{}", "d".repeat(32));
-    h.call("task_open", door(&d, "lyra"), json!({"title": "key", "name": "remote-work"})).await;
-    let out = h.call("request_human", door(&d, "lyra"), json!({"kind": "blocked", "reason": "needs a key", "urgent": true})).await;
-    assert!(ok(&out) && out["status"] == "blocked", "{out}");
-    let card = h.card(&out["task_id"]);
-    let ses = &card["sessions"][0];
-    assert_eq!((s(&ses["session_id"]), s(&ses["node"])), (d.clone(), "lyra".into()));
-    let dm = &h.out.dms()[0];
-    assert!(dm.contains("on **lyra**") && dm.contains("dddddddd` on lyra"), "{dm}");
-    let plan = h.call("hook_plan_approved", door(&d, "lyra"), json!({"plan_text": "# Next"})).await;
-    assert_eq!((plan["task_id"].clone(), plan["opened"].clone()), (out["task_id"].clone(), json!(false)));
-    let new = format!("cc{}", "e".repeat(32));
-    let cleared = h.call("hook_session_clear", door(&new, "lyra"), json!({"parent": d})).await;
-    assert_eq!((s(&cleared["ended"]), cleared["task_id"].clone()), (d, out["task_id"].clone()));
-}
-
-#[tokio::test]
-async fn an_approved_plan_opens_a_card_titled_by_its_heading_but_not_for_a_seat() {
-    let h = harness();
-    let out = h.call("hook_plan_approved", pid(11), json!({"session_id": A, "plan_text": "# Fix the tunnel\n\nsteps"})).await;
-    assert_eq!(out["opened"], json!(true), "{out}");
-    assert!(out.get("notice").is_none(), "the session is told nothing");
-    let card = h.card(&out["task_id"]);
-    assert_eq!((s(&card["title"]), s(&card["section"])), ("Fix the tunnel".into(), "working".into()));
-    assert!(s(&card["meta"]["plan"]).starts_with("# Fix the tunnel"));
-    let again = h.call("hook_plan_approved", pid(11), json!({"session_id": A, "plan_text": "# Fix the tunnel v2"})).await;
-    assert_eq!((again["task_id"].clone(), again["opened"].clone()), (out["task_id"].clone(), json!(false)));
-    assert_eq!(h.card(&out["task_id"])["meta"]["plan"], "# Fix the tunnel v2");
-    let seated = format!("cc{}", "4".repeat(32));
-    h.out.pids.lock().unwrap().insert(44, json!({"ok": true, "session_id": seated, "name": "ryan"}));
-    h.out.seated.lock().unwrap().push(seated);
-    let seat = h.call("hook_plan_approved", pid(44), json!({"plan_text": "# Seat work"})).await;
-    assert_eq!((seat["tracked"].clone(), seat.get("task_id")), (json!(false), None), "a seat gets no card");
-}
-
-#[tokio::test]
-async fn a_clear_keeps_the_session_on_its_card() {
-    let h = harness();
-    let t = h.call("track_task", pid(11), json!({"title": "before the clear"})).await["task_id"].clone();
-    let new = format!("cc{}", "c".repeat(32));
-    h.out.pids.lock().unwrap().insert(33, json!({"ok": true, "session_id": new, "name": "fix-tunnel"}));
-    let out = h.call("hook_session_clear", pid(33), json!({"parent": A})).await;
-    assert_eq!((s(&out["ended"]), out["task_id"].clone()), (A.into(), t.clone()));
-    let rows: HashMap<String, (bool, String)> = h.env.store.task_sessions(&s(&t)).unwrap().iter()
-        .map(|x| (s(&x["session_id"]), (x["active"].as_bool().unwrap(), s(&x["role"])))).collect();
-    assert_eq!(rows, HashMap::from([(A.to_string(), (false, "main".into())), (new.clone(), (true, "main".into()))]));
-    assert_eq!(h.card(&t)["section"], "working");
-    let plan = h.call("hook_plan_approved", pid(33), json!({"session_id": new, "plan_text": "# Next"})).await;
-    assert_eq!((plan["opened"].clone(), plan["task_id"].clone()), (json!(false), t), "the next plan lands on the same card");
-}
-
-#[tokio::test]
-async fn todos_show_on_the_card_and_need_one() {
-    let h = harness();
-    let items = json!([{"id": "1", "subject": "port hooks", "status": "in_progress"}]);
-    assert_eq!(h.call("hook_todos", pid(11), json!({"session_id": A, "items": items})).await["tracked"], false);
-    let t = h.call("track_task", pid(11), json!({"title": "cutover"})).await["task_id"].clone();
-    assert_eq!(h.call("hook_todos", pid(11), json!({"session_id": A, "items": items})).await["tracked"], true);
-    assert_eq!(h.card(&t)["meta"]["todos"], items);
-    assert!(!ok(&h.call("hook_todos", pid(11), json!({"session_id": A, "items": "x"})).await));
-}
-
-#[tokio::test]
-async fn claim_moves_a_needs_you_card_to_working() {
-    let h = harness();
-    let o = Open { kind: Some("note".into()), section: Some("needs_you".into()), ..Open::default() };
-    let t = s(&h.env.store.task_open("idea", o, None).unwrap()["task_id"]);
-    assert!(!ok(&h.call("claim_task", pid(11), json!({})).await));
-    let out = h.call("claim_task", pid(11), json!({"task_id": t})).await;
-    assert!(ok(&out) && out["section"] == "working", "{out}");
-    let card = h.env.store.task_get(&t).unwrap();
-    assert_eq!((s(&card["kind"]), s(&card["sessions"][0]["role"])), ("task".into(), "main".into()));
-    h.env.store.task_report(&t, Some(A), "done", None, None).unwrap();
-    assert!(!ok(&h.call("claim_task", pid(22), json!({"task_id": t})).await), "History is not claimable");
-}
-
-#[tokio::test]
-async fn an_urgent_block_reminds_tony_once() {
-    let h = harness();
-    h.call("task_open", pid(11), json!({"title": "key", "name": "fix-tunnel"})).await;
-    let out = h.call("request_human", pid(11), json!({"kind": "blocked", "reason": "key expired", "urgent": true})).await;
-    assert_eq!(h.front.remind_due().await, 0);
-    h.clock.advance(61.0);
-    assert_eq!(h.front.remind_due().await, 1);
-    let last = h.out.dms().last().cloned().unwrap();
-    assert!(last.starts_with("Still waiting:") && last.contains("key expired"), "{last}");
-    h.clock.advance(3600.0);
-    assert_eq!(h.front.remind_due().await, 0);
-    assert_eq!(h.out.dms().len(), 2);
-    h.call("request_human", pid(11), json!({"kind": "blocked", "reason": "again", "urgent": true})).await;
-    h.env.store.session_state(A, "working", None).unwrap();
-    h.clock.advance(61.0);
-    assert_eq!(h.front.remind_due().await, 0);
-    assert_eq!(h.card(&out["task_id"])["section"], "working");
 }
 
 #[tokio::test]
@@ -355,25 +222,13 @@ async fn a_plugin_caller_is_refused_the_operator_verbs() {
 }
 
 #[tokio::test]
-async fn a_session_attached_by_another_nodes_service_is_recorded_on_that_node() {
-    let h = harness();
-    let ops = h.ops();
-    let t = h.env.store.agent_card("mizar", None).unwrap()["task_id"].clone();
-    let st = Stamp { peer: Some("mizar".into()), ..none() };
-    let sid = "cc08a5906268d5471f84530c72522d4d3b";
-    assert!(ok(&ops.handle("task_attach", json!({"task_id": t, "session_id": sid, "role": "main"}), st, Some("peer:mizar"), None).await));
-    let got = h.env.store.task_get(t.as_str().unwrap()).unwrap();
-    assert_eq!(got["sessions"][0]["node"], "mizar");
-}
-
-#[tokio::test]
 async fn the_operator_still_calls_them() {
     let h = harness();
     let ops = h.ops();
     assert_eq!(ops.handle("devices", json!({}), none(), None, None).await, json!([]));
     assert_eq!(ops.handle("device_revoke", json!({"device_id": "d1"}), none(), None, None).await["revoked"], false);
     assert_eq!(ops.handle("order_pull", json!({"node": "mizar"}), none(), None, None).await, json!([]));
-    let order = h.env.ap.issue_order("agent", "mizar", json!({"task_id": "ABEiM0RV"})).unwrap();
+    let order = h.env.ap.issue_order("agent", "mizar", json!({})).unwrap();
     let done = ops.handle("order_done", json!({"order_id": order["order"]["order_id"], "ok": true}), none(), None, None).await;
     assert_eq!(done["recorded"], true);
     assert!(!ok(&ops.handle("devices", json!({}), pid(11), None, None).await), "a session is no operator");
@@ -383,9 +238,8 @@ async fn the_operator_still_calls_them() {
 async fn the_vault_verbs_refuse_a_session_or_an_as() {
     let h = harness();
     let ops = h.ops();
-    for verb in service::NO_SESSION {
+    for (verb, plugin) in service::NO_SESSION.map(|v| (v, Some("trilium"))).into_iter().chain(service::NO_PLUGIN.map(|v| (v, None))) {
         let want = json!({"ok": false, "error": format!("{verb} takes this node's own services only")});
-        let plugin = (verb != "devices").then_some("trilium");
         assert_eq!(ops.handle(verb, json!({}), pid(11), None, plugin).await, want);
         let st = Stamp { session_id: Some(B.into()), ..Stamp::default() };
         assert_eq!(ops.handle(verb, json!({}), st, None, plugin).await, want);
@@ -419,3 +273,4 @@ async fn the_home_verbs_answer_only_on_the_home_node() {
     let want = json!({"ok": false, "error": "this verb lives on the home node (alcor)"});
     assert_eq!(ops.handle("devices", json!({}), none(), None, None).await, want);
 }
+

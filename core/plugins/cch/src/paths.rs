@@ -85,6 +85,8 @@ pub struct KeepKnobs {
     pub memory_high: Option<String>,
     /// `AWM_KEEP_MEMORY_MAX`, the unit's `MemoryMax`.
     pub memory_max: Option<String>,
+    /// `AWM_KEEP_MEMORY_SWAP_MAX`, the unit's `MemorySwapMax`.
+    pub memory_swap_max: Option<String>,
     /// `AWM_SESSION_PATH`: a colon list of directories the sessions' `PATH` gains ahead of the
     /// system ones. None means the keeper takes them from the running daemon unit's `PATH`.
     pub session_path: Option<Vec<String>>,
@@ -169,6 +171,7 @@ impl Paths {
     pub fn from_vars(home: ClaudeHome, awm_dir: PathBuf, lookup: impl Fn(&str) -> Option<String>) -> Self {
         let var = |name: &str| lookup(name).filter(|v| !v.is_empty());
         let path = |name: &str| var(name).map(PathBuf::from);
+        let nonempty = |name: &str| var(name).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         let home = match path("AWM_CX_TRUST_FILE") {
             Some(trust) => ClaudeHome::at(home.root, trust),
             None => home,
@@ -198,8 +201,9 @@ impl Paths {
                 claude_bin: path("AWM_KEEP_CLAUDE").unwrap_or_else(default_claude_bin),
                 unit: var("AWM_KEEP_UNIT").unwrap_or_else(|| "awm-claude-daemon".into()),
                 memory_low: seconds(var("AWM_KEEP_MEMORY_LOW"), 0.12),
-                memory_high: var("AWM_KEEP_MEMORY_HIGH").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
-                memory_max: var("AWM_KEEP_MEMORY_MAX").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
+                memory_high: nonempty("AWM_KEEP_MEMORY_HIGH"),
+                memory_max: nonempty("AWM_KEEP_MEMORY_MAX"),
+                memory_swap_max: nonempty("AWM_KEEP_MEMORY_SWAP_MAX"),
                 session_path: var("AWM_SESSION_PATH").map(|v| crate::keeper::path_dirs(&v)),
                 passed_env: ["AWM_WORKSPACE", "CLAUDE_CONFIG_DIR"]
                     .into_iter()
@@ -254,6 +258,7 @@ impl Paths {
                 memory_low: 0.12,
                 memory_high: None,
                 memory_max: None,
+                memory_swap_max: None,
                 session_path: None,
                 passed_env: Vec::new(),
             },

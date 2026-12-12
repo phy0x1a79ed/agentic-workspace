@@ -12,7 +12,11 @@ function el0(tag, id, text) { const e = document.createElement(tag); e.id = id; 
 
 const SWARM_BOARD_ID = "awmSwarmBoard";
 const SWARM_ROSTER_ID = "awmSwarmRoster";
+// The package: one label per live card, its name card_<hex of the card id>, its value the card as JSON.
+const SWARM_STATE_ID = "awmSwarmState";
 const TASKS_ID = "awmSwarmTasks";
+// The Control panel's grouping. Fleet status writes it to open one node's sessions.
+const VIEW_KEY = "awm-board-view";
 
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
@@ -26,6 +30,38 @@ function el(tag, attrs = {}, ...kids) {
 
 // Display text for a value that may be absent: never the word null.
 const show = (v) => (v === null || v === undefined ? "" : String(v));
+const URL_RE = /https?:\/\/[^\s<>"']+/g;
+const urlsIn = (text) => (show(text).match(URL_RE) || []).map((u) => u.replace(/[).,;:!?\]]+$/, ""));
+const isAgentBrowser = (u) => u.includes("/viewer/vnc.html");
+const openLabel = (u) => (isAgentBrowser(u) ? "Open agent browser ↗" : "Open ↗");
+const openLink = (u) => el("a", { class: "awm-btn awm-sm", href: u, target: "_blank", rel: "noopener" }, openLabel(u));
+
+// Text with each http(s) link followed by Open and Copy buttons.
+function rich(text) {
+  const s = show(text), out = [];
+  let at = 0;
+  for (const m of s.matchAll(URL_RE)) {
+    const u = m[0].replace(/[).,;:!?\]]+$/, "");
+    out.push(s.slice(at, m.index), u, " ", openLink(u), " ",
+      el("button", { class: "awm-btn awm-sm", type: "button", onclick: () => copy(u, "Copied link") }, "Copy"));
+    at = m.index + u.length;
+  }
+  out.push(s.slice(at));
+  return out;
+}
+const empty = (text) => el("div", { class: "awm-empty" }, text);
+
+// How long ago an epoch-seconds stamp was, shortest unit first.
+function ago(ts, never = "") {
+  const v = Number(ts);
+  if (!v) return never;
+  const s = Math.max(0, Math.round(Date.now() / 1000 - v));
+  return s < 90 ? `${s}s` : s < 5400 ? `${Math.round(s / 60)}m` : s < 129600 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
+}
+
+// Per-browser settings: a JSON value, or the fallback when storage is absent or blocked.
+const remembered = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch (e) { return fallback; } };
+const remember = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* none */ } };
 
 async function swarmOrigin() {
   const board = await api.getNote(SWARM_BOARD_ID);
@@ -69,12 +105,14 @@ function overlay(title, src, origin, onMessage, onClose) {
   document.body.append(shade);
 }
 
+// One sign-in per document: every page script bundles its own copy of lib.js,
+// so the pending frame lives on window for all of them to share.
 function signIn(origin) {
-  return new Promise((resolve) => {
+  return window.__awmSignIn ||= new Promise((resolve) => {
     let ok = false;
     overlay("Sign in", `${origin}/signin?frame=1`, origin,
             (m) => { if (m.type === "awm-signed-in") { ok = true; return true; } return false; },
-            () => resolve(ok));
+            () => { window.__awmSignIn = null; resolve(ok); });
   });
 }
 
@@ -128,6 +166,10 @@ async function swarmCall(origin, path, body, method = "POST") {
   throw new SwarmError("Not signed in.");
 }
 
+async function copy(text, done) {
+  try { await navigator.clipboard.writeText(text); toast(done); } catch (e) { toast("The browser refused the copy.", true); }
+}
+
 function toast(text, bad = false) {
   const t = el("div", { class: "awm-toast" + (bad ? " bad" : "") }, text);
   document.body.append(t);
@@ -159,9 +201,15 @@ function entitiesChanged(box, relevant, handler) {
   ctx.registerHandler("entitiesReloaded", listener);
 }
 
-const CARD_LABELS = ["section", "status", "peer", "taskId", "pendingApprovals", "historyAt", "updatedAt",
-                     "queueChangedAt"];
-const COLUMN_IDS = ["awmSwarmColNeedsYou", "awmSwarmColWorking", "awmSwarmColHistory"];
-const cardsChanged = (lr) => lr.getBranchRows().some((r) => COLUMN_IDS.includes(r.parentNoteId))
-  || lr.getAttributeRows().some((r) => CARD_LABELS.includes(r.name));
+const packageChanged = (lr) => lr.getAttributeRows().some((r) => r.noteId === SWARM_STATE_ID);
+const pushed = (lr) => lr.getAttributeRows().some((r) => r.noteId === SWARM_BOARD_ID && r.name === "queueChangedAt");
 const rosterChanged = (lr) => lr.isNoteContentReloaded(SWARM_ROSTER_ID) || lr.isNoteReloaded(SWARM_ROSTER_ID);
+
+// The package's live cards: card id -> its label value. parseCard reads one value, null if unreadable.
+const packageOf = (note) => new Map((note ? note.getOwnedLabels() : []).filter((a) => a.name.startsWith("card_"))
+  .map((a) => [unhex(a.name.slice(5)), a.value]));
+const parseCard = (id, v) => { try { return { ...JSON.parse(v), id }; } catch (e) { return null; } };
+
+// A card id as the writer spells it in note ids and label names.
+const hex = (id) => [...new TextEncoder().encode(id)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const unhex = (h) => new TextDecoder().decode(Uint8Array.from(h.match(/../g) || [], (b) => parseInt(b, 16)));

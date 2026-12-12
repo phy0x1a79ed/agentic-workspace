@@ -1,6 +1,6 @@
 //! Node rollout: make each node of the fleet run a release commit.
 //!
-//! The `ship` skill moves `release` and then runs this. A failed node does not stop the others:
+//! The `release-train` skill moves `release` and then runs this. A failed node does not stop the others:
 //! the run reports every failure and exits non-zero. Rerunning is the recovery, because
 //! `node-refresh.sh` skips a node that already took the commit and retries one that failed.
 

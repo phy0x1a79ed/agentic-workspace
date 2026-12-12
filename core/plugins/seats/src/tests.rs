@@ -41,6 +41,8 @@ struct W {
     hands: Vec<(String, String)>,
     live_reports: Vec<Value>,
     seat_reports: Vec<Value>,
+    /// Each `rename` call: session, name.
+    renames: Vec<(String, String)>,
     /// Each `remote_control` call: session, on, name.
     switched: Vec<(String, bool, String)>,
     switch_fails: bool,
@@ -55,6 +57,8 @@ struct W {
     /// The model and effort of each `resume` call.
     resumed_on: Vec<(String, String)>,
     resume_refused: bool,
+    /// The CLI prompt each stuck session waits on.
+    stuck: HashMap<String, String>,
 }
 
 impl W {
@@ -162,11 +166,16 @@ impl World for Fake {
             link: if w.rc.contains(j) { format!("https://claude.ai/code/{j}") } else { String::new() },
             busy: w.busy.contains(j),
             active_at: w.active.get(j).copied().unwrap_or(0.0),
+            stuck: w.stuck.get(j).cloned().unwrap_or_default(),
         };
         (!w.cannot_tell).then(|| w.up.iter().map(|j| (j.clone(), agent(j))).collect())
     }
     async fn scope_ready(&self, _p: &str, _s: &str) -> Option<bool> {
         Some(!self.w().scope_missing)
+    }
+    async fn rename(&self, session: &str, name: &str) -> Result<(), String> {
+        self.w().renames.push((session.into(), name.into()));
+        Ok(())
     }
     async fn remote_control(&self, session: &str, on: bool, name: &str) -> Result<(), String> {
         let mut w = self.w();
@@ -256,7 +265,7 @@ impl T {
 
     fn dm(&mut self, text: &str) -> Incoming {
         self.n += 1;
-        Incoming { id: self.n, seat: decl(), message_id: format!("{}.0", self.n), line: format!("[slack/DM/tester, cooperative] {text}"), ..Default::default() }
+        Incoming { id: self.n, seat: decl(), message_id: format!("{}.0", self.n), line: format!("[slack/DM/tester, cooperative] {text}"), text: text.into(), ..Default::default() }
     }
 
     async fn send(&mut self, text: &str) {
@@ -296,7 +305,8 @@ async fn a_message_to_an_empty_seat_reacts_queues_and_starts_one_agent() {
     let spec = t.world.w().specs[0].clone();
     assert_eq!((spec["project"].as_str(), spec["trust"].as_str(), spec["name"].as_str()), (Some("agentic-commons"), Some("cooperative"), Some("seat:slack/dm/tester")));
     let prompt = spec["prompt"].as_str().unwrap();
-    assert!(prompt.contains("[slack/DM/tester, cooperative] first") && prompt.contains("/docs/briefs/slack-slack.md") && prompt.contains("`seats send text=<text>`"));
+    assert!(prompt.contains("[slack/DM/tester, cooperative] first") && prompt.contains("`seats send text=<text>`"));
+    assert!(prompt.contains("Read /docs/seat-sop.md.") && !prompt.contains("briefs/"), "a brief missing on this node is not named");
     assert!(prompt.contains("agentic-commons/seats/tester") && prompt.contains("`journal`, `seat` and `user:tester`") && !prompt.contains("paused"), "{prompt}");
     assert_eq!(t.queued().await, 1, "briefed is not delivered");
     t.send("second").await;
@@ -410,6 +420,10 @@ async fn a_start_that_never_comes_up_requeues_and_trips_the_breaker() {
     }
     assert!(t.seat().await.breaker.held(t.world.now()));
     assert!(t.world.w().said.iter().any(|(c, x)| c == "NOTICE" && x.contains("could not start an agent 4 times") && x.contains("seats reset")));
+    let told: Vec<String> = t.world.w().said.iter().filter(|(c, _)| c == "D0TEST").map(|(_, x)| x.clone()).collect();
+    assert_eq!(told.len(), 2, "the chat hears the first failure and the trip: {told:?}");
+    assert!(told.iter().all(|x| x.starts_with("[seat] ") && x.contains("did not come up") && x.contains("!reset")), "{told:?}");
+    assert_eq!(t.world.w().stopped, ["job-1", "job-2", "job-3", "job-4"], "an agent that never came up is stopped, so it frees the scope");
     t.world.advance(3600.0);
     t.tick().await;
     assert_eq!(t.seat().await.state, State::Empty, "held");
@@ -435,7 +449,7 @@ async fn a_gone_push_returns_its_lines_and_starts_the_next_agent_with_them() {
 }
 
 #[tokio::test]
-async fn an_agent_that_vanished_gives_way_with_a_notice_unless_the_seat_only_adopted_it() {
+async fn an_agent_that_vanished_comes_back_to_its_seat_or_gives_way_to_the_next_start() {
     let mut t = T::new(false);
     t.send("task").await;
     let spec = t.world.w().specs[0].clone();
@@ -447,9 +461,26 @@ async fn an_agent_that_vanished_gives_way_with_a_notice_unless_the_seat_only_ado
     assert_eq!(t.seat().await.state, State::Empty);
     assert_eq!(t.world.w().specs.len(), 1, "nothing waits, so nothing starts");
     assert!(t.world.w().said.iter().any(|(c, x)| c == "NOTICE" && x.contains("job-1@altair) ended")));
-    t.send("back").await;
+    t.world.w().up.insert("job-1".into());
     t.tick().await;
-    assert_eq!(t.world.w().specs[1]["replaces"], "job-1", "an agent a reboot brought back gives way");
+    let s = t.seat().await;
+    assert_eq!((s.state, s.session_id.as_str(), s.adopted), (State::Occupied, "job-1", false), "a reboot brought it back, so the seat takes it back");
+    assert_eq!(t.world.w().specs.len(), 1, "taking an agent back starts nothing");
+
+    t.world.w().up.remove("job-1");
+    t.tick().await;
+    t.world.w().up.insert("job-1".into());
+    t.send("hello again").await;
+    assert_eq!((t.seat().await.session_id.as_str(), t.world.w().specs.len()), ("job-1", 1), "a message alone finds it back");
+    assert_eq!(t.world.got("job-1"), ["task", "hello again"]);
+
+    t.world.w().up.remove("job-1");
+    t.tick().await;
+    t.send("back").await;
+    assert_eq!(t.world.w().specs[1]["replaces"], "job-1", "an agent a reboot may bring back gives way to the new start");
+    t.world.w().up.insert("job-1".into());
+    t.tick().await;
+    assert_eq!(t.seat().await.session_id, "job-2", "the new start owns the seat");
 
     t.world.w().up.insert("hand-started".into());
     t.seats.adopt(&decl(), "hand-started").await;
@@ -457,8 +488,15 @@ async fn an_agent_that_vanished_gives_way_with_a_notice_unless_the_seat_only_ado
     t.world.w().up.remove("hand-started");
     t.tick().await;
     assert_eq!(t.world.w().said.len(), notices, "an adopted session ending is its starter's business");
-    t.send("again").await;
+    t.world.w().up.insert("hand-started".into());
     t.tick().await;
+    let s = t.seat().await;
+    assert_eq!((s.state, s.session_id.as_str(), s.adopted), (State::Occupied, "hand-started", true), "an adopted agent comes back adopted");
+
+    t.seats.released("opal", "D0TEST", "hand-started").await;
+    t.tick().await;
+    assert_eq!(t.seat().await.state, State::Empty, "a hand release is never taken back");
+    t.send("again").await;
     assert!(t.world.w().specs[2].get("replaces").is_none(), "a session the seat only adopted is never stopped");
 }
 
@@ -491,7 +529,7 @@ async fn an_idle_agent_stops_after_4_hours_and_the_next_message_resumes_its_conv
     t.world.w().stop_fails = false;
     t.tick().await;
     let s = t.seat().await;
-    assert_eq!((s.state, s.previous.session_id.as_str(), s.previous.stopped), (State::Empty, "job-1", true));
+    assert_eq!((s.state, s.previous.session_id.as_str(), s.previous.stopped, s.previous.vanished), (State::Empty, "job-1", true, false), "an idle stop is never taken back");
     assert_eq!(t.world.w().stopped, ["job-1"]);
     assert!(!t.world.noticed(), "an idle stop is no news");
 
@@ -964,4 +1002,123 @@ async fn a_decl_row_renames_the_seat_and_a_roster_that_lacks_it_forgets_it() {
     push(json!({"kind": "roster", "seats": []}));
     l.link.pull_once(&l.t.seats).await.unwrap();
     assert!(l.t.store.get("opal", "D0TEST").await.is_none());
+}
+
+fn room_decl() -> Decl {
+    Decl {
+        account: store::ROOM.into(),
+        channel_id: "cyanoverse:engcyc-visualizer".into(),
+        kind: "room".into(),
+        platform: "room".into(),
+        node: "altair".into(),
+        scope: "engcyc-visualizer".into(),
+        project: "cyanoverse".into(),
+        level: "trusted".into(),
+        name: "seat:room/cyanoverse/engcyc-visualizer".into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_room_seat_starts_in_its_own_project_and_tells_social_only_its_state() {
+    let t = T::new(false);
+    let seat = t.seats.upsert(&room_decl()).await;
+    let line = crate::room::line("engcyc-visualizer", &json!({"seq": 7, "who": "scopeview", "text": "why two MAGs?", "file": null}));
+    assert_eq!(line, "[room/engcyc-visualizer/scopeview, untrusted, msg 7] why two MAGs?");
+    assert!(t.seats.take_line(&seat.key(), &line).await);
+    t.settle().await;
+    let spec = t.world.w().specs[0].clone();
+    assert_eq!((spec["project"].as_str(), spec["scope"].as_str(), spec["remote_control"].as_bool()), (Some("cyanoverse"), Some("engcyc-visualizer"), Some(false)));
+    let prompt = spec["prompt"].as_str().unwrap();
+    assert!(prompt.contains("room seat") && prompt.contains("cyanoverse/engcyc-visualizer") && prompt.contains(&line), "{prompt}");
+    t.tick().await;
+    let w = t.world.w();
+    assert_eq!(w.got["job-1"], ["why two MAGs?"]);
+    assert!(w.reacts.is_empty() && w.mounted.is_empty() && w.latest.is_empty(), "no 👀, mount or line row: social holds no such chat");
+    assert!(!w.seat_reports.is_empty(), "but its state goes up, for the panel");
+    drop(w);
+    t.seats.keep(HashSet::new()).await;
+    assert!(t.store.get(store::ROOM, "cyanoverse:engcyc-visualizer").await.is_some(), "social's roster never lists a room seat, so it never forgets one");
+    assert!(!t.seats.take_line(&("room".into(), "gone".into()), &line).await, "a line for no seat is refused");
+}
+
+#[tokio::test]
+async fn an_agent_that_renamed_itself_is_renamed_back_once_per_name() {
+    let mut t = T::new(false);
+    t.send("task").await;
+    t.world.w().names.insert("job-1".into(), decl().name);
+    t.tick().await;
+    assert!(t.world.w().renames.is_empty(), "the seat's own name stays");
+    t.world.w().names.insert("job-1".into(), "mining rescrape".into());
+    t.tick().await;
+    t.tick().await;
+    assert_eq!(t.world.w().renames, [("job-1".to_string(), decl().name)], "renamed back once while the rename waits");
+    t.world.w().names.insert("job-1".into(), "another".into());
+    t.tick().await;
+    assert_eq!(t.world.w().renames.len(), 2, "a new name is renamed back again");
+}
+
+#[tokio::test]
+async fn a_stuck_agent_is_told_to_its_chat_once_and_stopped_when_it_refuses_a_line() {
+    let mut t = T::new(false);
+    t.send("question").await;
+    t.world.w().stuck.insert("job-1".into(), "choose: retry on fallback model or edit prompt".into());
+    t.tick().await;
+    t.tick().await;
+    let told: Vec<String> = t.world.w().said.iter().filter(|(c, x)| c == "D0TEST" && x.contains("stuck")).map(|(_, x)| x.clone()).collect();
+    assert_eq!(told.len(), 1, "told once per agent: {told:?}");
+    assert!(told[0].contains("retry on fallback model") && told[0].contains("!reset"));
+
+    for _ in 0..40 {
+        t.world.w().pushes.push_back(Outcome::Retry(json!({"ok": false, "reason": "it waits on a prompt", "kind": "modal"}).to_string()));
+    }
+    t.send("hello?").await;
+    assert_eq!(t.world.w().stopped, ["job-1"], "the seat stops the agent it gives up on, so its scope is free");
+    assert!(t.world.w().said.iter().any(|(c, x)| c == "D0TEST" && x.contains("stopped taking messages (it waits on a prompt), so a new one starts")));
+}
+
+#[tokio::test]
+async fn reset_from_the_chat_stops_the_agent_and_starts_afresh_on_the_unanswered_lines() {
+    let mut t = T::new(false);
+    t.send("question").await;
+    t.world.w().pushes.push_back(Outcome::Gone);
+    t.world.w().down_on_start = true;
+    t.send("hello?").await;
+    t.world.w().down_on_start = false;
+    let s = t.seat().await;
+    assert_eq!((s.state, s.previous.session_id.as_str()), (State::Starting, "job-1"));
+
+    t.send(" !RESET ").await;
+    let s = t.seat().await;
+    assert_eq!((s.state, s.session_id.as_str()), (State::Occupied, "job-3"));
+    assert!(t.world.w().stopped.contains(&"job-2".to_string()), "the agent that never came up is stopped");
+    assert!(t.world.w().specs[2].get("replaces").is_none() && !t.world.w().specs[2]["prompt"].as_str().unwrap().contains("job-1"), "a fresh conversation");
+    assert_eq!(t.world.got("job-3"), ["hello?"], "the unanswered line goes on, and the command is no line");
+    assert!(t.world.w().said.iter().any(|(c, x)| c == "D0TEST" && x.contains("Starting over") && x.contains("unanswered messages go")));
+}
+
+#[tokio::test]
+async fn an_agent_line_resumes_an_idle_seat_like_a_chat_message_and_keeps_the_chat_thread() {
+    let mut t = T::new(false);
+    t.send("task").await;
+    let sent = t.world.now();
+    t.world.w().active.insert("job-1".into(), sent);
+    t.world.advance(IDLE_S + 1.0);
+    t.tick().await;
+    assert_eq!(t.seat().await.state, State::Empty, "idle-stopped");
+
+    let key = t.seat().await.key();
+    assert!(t.seats.take_line(&key, "[agent/dfs@mizar, trusted, session s1] post the final reply").await);
+    t.settle().await;
+    assert_eq!(t.world.w().resumed.len(), 1, "the seat resumes its agent, as a chat message would");
+    let s = t.seat().await;
+    assert_eq!((s.state, s.session_id.as_str()), (State::Occupied, "job-2"));
+    assert_eq!(t.world.got("job-2"), ["post the final reply"]);
+    assert!(t.world.w().reacts.len() == 1, "no 👀: the line names no chat message");
+    assert_eq!(t.store.line("job-2").await.unwrap().message_id, "1.0", "seats send still answers the chat's latest message");
+
+    assert!(t.seats.take_line(&key, "[agent/dfs@mizar, trusted, session s1] and thanks").await);
+    t.settle().await;
+    assert_eq!(t.world.got("job-2"), ["post the final reply", "and thanks"], "a live agent gets it pushed");
+    assert_eq!(t.store.line("job-2").await.unwrap().message_id, "1.0");
 }

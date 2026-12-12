@@ -1270,8 +1270,7 @@ pub async fn remote_control<E: Effects>(
 }
 
 /// Put the Remote Control of `job`, which holds session `session_id`, back the way it was last
-/// switched, after a relaunch brought it up the other way. None when it already matches. One try:
-/// a refusal is logged by the caller, never retried, so a human's own `/rc` later is not fought.
+/// switched, after a relaunch brought it up the other way. None when it already matches.
 pub async fn restore_remote_control<E: Effects>(
     fx: &E,
     job: &str,

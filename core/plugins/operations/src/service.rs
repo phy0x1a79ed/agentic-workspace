@@ -1,8 +1,7 @@
 //! The operations service: its verbs and their caller gates, and on alcor the store, the
-//! approver's vault API, the singleton door, the board feed's emit, the Stale feed from
-//! telemetry and the `agent` order executor.
+//! approver's vault API, the singleton door, the board feed's emit and the roster feed from
+//! telemetry.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,12 +11,12 @@ use serde_json::{json, Value};
 use crate::api::{self, TOOL};
 use crate::approver::{Approver, Config, Tools};
 use crate::arbutus::{self, Approvals, ArbutusIo};
-use crate::front::{Front, Outside, Reach, Stamp};
+use crate::front::{Front, Outside, Stamp};
 use crate::home::{Home, LocalClient};
 use crate::keys::Keys;
 use crate::relay::{async_trait_free::BoxFut, Relay, StoreClient};
 use crate::settings::Settings;
-use crate::store::{LiveSession, Store};
+use crate::store::{LiveSession, Roster, Store};
 
 /// Python's truthiness for a JSON flag.
 pub fn truthy(v: &Value) -> bool {
@@ -33,20 +32,16 @@ pub fn truthy(v: &Value) -> bool {
 
 /// Verbs no plugin may call: the approver's devices and the orders. Any plugin may call any
 /// tool, so these name the callers they admit: operator calls only.
-pub const NO_PLUGIN: [&str; 2] = ["devices", "device_revoke"];
+pub const NO_PLUGIN: [&str; 3] = ["devices", "device_revoke", "enrol_approve"];
 /// The order verbs: each node's reflection, or an operator.
 pub const ORDER_VERBS: [&str; 2] = ["order_pull", "order_done"];
-/// The verbs no session may call.
-pub const NO_SESSION: [&str; 2] = ["ops_post", "devices"];
+/// The verbs no session may call, besides the operator verbs in `NO_PLUGIN`.
+pub const NO_SESSION: [&str; 1] = ["ops_post"];
 // -- the gateway sides of the front, Arbutus and the approver ------------------------------
 
 pub struct HubOutside {
     pub hub: Hub,
-    pub node: String,
 }
-
-/// Tony's Discord DM with the bot, for a question that needs his answer.
-const TONY_DM: (&str, &str) = ("discord-bot", "1469466265897668729");
 
 fn failed(out: &Value) -> bool {
     out.get("ok") == Some(&json!(false))
@@ -70,78 +65,17 @@ impl Outside for HubOutside {
         Box::pin(awm_plugin_sdk::sessions::session_of(&self.hub, pid))
     }
 
-    fn holds_seat<'a>(&'a self, session: &'a str) -> BoxFut<'a, bool> {
-        Box::pin(async move {
-            let opts = CallOpts { timeout: Duration::from_secs(10), ..CallOpts::default() };
-            match self.hub.call_with("seats", "list", json!({}), &opts).await {
-                Ok(out) => out["seats"].as_array().is_some_and(|rows| rows.iter().any(|r| r["session_id"].as_str() == Some(session))),
-                Err(e) => {
-                    tracing::warn!("operations: could not ask seats about {session}: {e}");
-                    false
-                }
-            }
-        })
-    }
-
-    fn tell<'a>(&'a self, peer: Option<&'a str>, session: &'a str, text: &'a str) -> BoxFut<'a, bool> {
-        Box::pin(async move {
-            let peer = peer.filter(|p| *p != self.node).map(str::to_string);
-            let opts = CallOpts { peer, timeout: Duration::from_secs(30), ..CallOpts::default() };
-            match self.hub.call_with("reflection", "message", json!({"to": {"id": session}, "text": text}), &opts).await {
-                Ok(out) => !failed(&out),
-                Err(e) => {
-                    tracing::warn!("operations: could not tell {session}: {e}");
-                    false
-                }
-            }
-        })
-    }
-
     fn dm<'a>(&'a self, text: &'a str) -> BoxFut<'a, bool> {
         Box::pin(async move {
             let (account, channel) = awm_plugin_sdk::config::operator_dm();
             self.send(&account, &channel, text).await
         })
     }
-
-    fn dm_tony<'a>(&'a self, text: &'a str) -> BoxFut<'a, bool> {
-        Box::pin(self.send(TONY_DM.0, TONY_DM.1, text))
-    }
-
-    fn reach<'a>(&'a self, node: &'a str, session: &'a str) -> BoxFut<'a, Reach> {
-        Box::pin(async move {
-            let peer = Some(node).filter(|n| *n != self.node).map(str::to_string);
-            let opts = CallOpts { peer, timeout: Duration::from_secs(30), ..CallOpts::default() };
-            match self.hub.call_with("reflection", "remote_control", json!({"on": true, "to": {"id": session}}), &opts).await {
-                Ok(out) if out["ok"] == json!(true) => match out["link"].as_str() {
-                    Some(url) => Reach::Link(url.to_string()),
-                    None if out["applies"] == json!("turn_end") => Reach::Connecting,
-                    None => Reach::Unavailable,
-                },
-                Ok(out) => {
-                    tracing::warn!("operations: Remote Control refused for {session} on {node}: {out}");
-                    Reach::Unavailable
-                }
-                Err(e) => {
-                    tracing::warn!("operations: could not turn on Remote Control for {session} on {node}: {e}");
-                    Reach::Unavailable
-                }
-            }
-        })
-    }
-
-    fn links<'a>(&'a self, node: &'a str) -> BoxFut<'a, Option<HashMap<String, Option<String>>>> {
-        Box::pin(async move {
-            let opts = CallOpts { timeout: Duration::from_secs(10), ..CallOpts::default() };
-            let out = self.hub.call_with("telemetry", "nodes", json!({"node": node}), &opts).await.ok()?;
-            let sessions = out["nodes"].as_array()?.first()?["sessions"].as_array()?;
-            Some(sessions.iter().filter_map(|s| Some((s["session_id"].as_str()?.to_string(), s["link"].as_str().map(str::to_string)))).collect())
-        })
-    }
 }
 
 pub struct HubArbutus {
     pub hub: Hub,
+    pub node: String,
     pub approver: Arc<Approver>,
 }
 
@@ -172,8 +106,16 @@ impl ArbutusIo for HubArbutus {
         Box::pin(async move { self.approver.decide_by_admin(request_id, admin, approve).await.map_err(|e| e.message) })
     }
 
-    fn tell<'a>(&'a self, session: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>> {
-        Box::pin(async move { awm_plugin_sdk::sessions::tell(&self.hub, session, line).await.map(|_| ()).map_err(|e| e.to_string()) })
+    fn tell<'a>(&'a self, node: &'a str, session: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>> {
+        Box::pin(async move {
+            let peer = Some(node).filter(|n| !n.is_empty() && *n != self.node).map(str::to_string);
+            let opts = CallOpts { peer, timeout: Duration::from_secs(30), ..CallOpts::default() };
+            let out = self.hub.call_with("reflection", "message", json!({"to": {"id": session}, "text": line}), &opts).await.map_err(|e| e.to_string())?;
+            if failed(&out) {
+                return Err(format!("{node} did not take the line: {}", out.get("error").cloned().unwrap_or(out.clone())));
+            }
+            Ok(())
+        })
     }
 }
 
@@ -224,7 +166,7 @@ impl Ops {
         if ORDER_VERBS.contains(&verb) && plugin.is_some_and(|p| p != "reflection") {
             return refusal(format!("{verb} is not open to plugin {:?}", plugin.unwrap_or_default()));
         }
-        if NO_SESSION.contains(&verb) && (st.is_session() || as_.is_some()) {
+        if (NO_SESSION.contains(&verb) || NO_PLUGIN.contains(&verb)) && (st.is_session() || as_.is_some()) {
             return refusal(format!("{verb} takes this node's own services only"));
         }
         let home = || self.home.clone().ok_or_else(|| refusal("this verb lives on the home node (alcor)"));
@@ -245,15 +187,13 @@ impl Ops {
                     Err(e) => refusal(e.to_string()),
                 }
             }
-            "devices" | "device_revoke" => {
+            "devices" | "device_revoke" | "enrol_approve" => {
                 let h = match home() { Ok(h) => h, Err(e) => return e };
-                if as_.is_some() || st.is_session() {
-                    return refusal("an operator verb: run operations on alcor");
-                }
-                let out = if verb == "devices" {
-                    h.approver.devices()
-                } else {
-                    h.approver.device_revoke(args.get("device_id").and_then(Value::as_str).unwrap_or_default())
+                let arg = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default();
+                let out = match verb {
+                    "devices" => h.approver.devices(),
+                    "device_revoke" => h.approver.device_revoke(arg("device_id")),
+                    _ => h.approver.enrol_approve(arg("code")).await,
                 };
                 out.unwrap_or_else(|e| e.as_json())
             }
@@ -291,103 +231,57 @@ fn text(v: &Value) -> Option<String> {
 }
 
 /// The roster's live sessions per node, from `telemetry nodes` (CONTRACT.md d5c3a3f2).
-pub fn roster_of(nodes: &Value) -> HashMap<String, Vec<LiveSession>> {
+pub fn roster_of(nodes: &Value) -> Roster {
     nodes["nodes"].as_array().cloned().unwrap_or_default().iter().filter_map(|n| {
         let node = n["node"].as_str()?.to_string();
-        let live = n["sessions"].as_array().cloned().unwrap_or_default().iter().map(|s| LiveSession {
-            session_id: text(&s["session_id"]),
+        let live = n["sessions"].as_array().cloned().unwrap_or_default().iter().filter_map(|s| Some(LiveSession {
+            session_id: crate::front::norm(s["session_id"].as_str().filter(|x| !x.is_empty())?),
             name: text(&s["name"]), link: text(&s["link"]), project: text(&s["project"]), scope: text(&s["scope"]),
-            state: text(&s["state"]), needs: text(&s["needs"]),
-        }).collect();
+            state: text(&s["state"]), needs: text(&s["needs"]), private: s["private"] == json!(true),
+        })).collect();
         Some((node, live))
     }).collect()
 }
 
-/// One `telemetry/sessions` event: a session that went live, went, took a new name or
-/// changed state.
-pub fn on_session_event(store: &Store, e: &Value) -> anyhow::Result<Vec<String>> {
-    let Some(sid) = e["session_id"].as_str().filter(|s| !s.is_empty()) else { return Ok(vec![]) };
-    let mut moved = match e["event"].as_str() {
-        Some("gone") => return Ok(store.session_gone(sid, e["retired"] == json!(true))?),
-        Some("live") => store.session_live(sid)?,
-        Some("renamed") => return Ok(store.session_renamed(sid, e["name"].as_str().unwrap_or_default())?),
-        Some("state") => vec![],
-        _ => return Ok(vec![]),
-    };
-    if let Some(state) = e["state"].as_str() {
-        moved.extend(store.session_state(sid, state, e["needs"].as_str())?);
-    }
-    Ok(moved)
-}
-
-/// Follow telemetry's session feed, reconciling with its roster at each (re)connect.
-pub fn follow_sessions(hub: Hub, store: Arc<Store>) -> SupervisedSubscription {
-    let opts = SubscriptionOpts { idle_timeout: Duration::from_secs(3600), ..SubscriptionOpts::default() };
-    let (h1, s1) = (hub.clone(), store.clone());
-    SupervisedSubscription::spawn(
-        "operations/telemetry.sessions",
-        opts,
-        move || {
-            let (hub, store) = (h1.clone(), s1.clone());
-            async move {
-                let sub = hub.subscribe("telemetry", "sessions", None, None).await?;
-                match hub.call("telemetry", "nodes", json!({}), None).await {
-                    Ok(nodes) => {
-                        let roster = roster_of(&nodes);
-                        match blocking(move || store.reconcile(&roster)).await {
-                            Ok(out) => tracing::info!("operations: reconciled with telemetry: {out}"),
-                            Err(e) => tracing::warn!("operations: reconcile failed: {e}"),
-                        }
-                    }
-                    Err(e) => tracing::warn!("operations: telemetry nodes: {e}"),
-                }
-                Ok(sub)
-            }
-        },
-        move |event: Value| {
-            let store = store.clone();
-            async move {
-                blocking(move || on_session_event(&store, &event)).await?;
-                Ok(())
-            }
-        },
-    )
-}
-
-async fn join_session_details(hub: &Hub, store: Arc<Store>) {
+/// Fold the roster into the cards. Every session reaches operations this way, private ones
+/// included: telemetry streams no event for those. An ended session's pending asks are cancelled.
+async fn fold_roster(hub: &Hub, ap: Arc<Approver>) {
     match hub.call("telemetry", "nodes", json!({}), None).await {
         Ok(nodes) => {
             let roster = roster_of(&nodes);
-            if let Err(e) = blocking(move || store.session_details(&roster)).await {
-                tracing::warn!("operations: session details: {e}");
+            let store = ap.store.clone();
+            match blocking(move || store.reconcile(&roster)).await {
+                Ok(out) => {
+                    let ended: Vec<String> = serde_json::from_value(out["ended"].clone()).unwrap_or_default();
+                    ap.end_asks_of(&ended).await;
+                }
+                Err(e) => tracing::warn!("operations: roster fold: {e}"),
             }
         }
         Err(e) => tracing::warn!("operations: telemetry nodes: {e}"),
     }
 }
 
-/// Send each link still owed at every (re)connect and whenever a session changes in the roster.
-pub fn follow_links(hub: Hub, front: Arc<Front>, store: Arc<Store>) -> SupervisedSubscription {
+/// Fold the roster at every (re)connect and whenever its sessions change.
+pub fn follow_roster(hub: Hub, ap: Arc<Approver>) -> SupervisedSubscription {
     let opts = SubscriptionOpts { idle_timeout: Duration::from_secs(3600), ..SubscriptionOpts::default() };
-    let (f1, s1, h1) = (front.clone(), store.clone(), hub.clone());
+    let (a1, h1) = (ap.clone(), hub.clone());
     SupervisedSubscription::spawn(
         "operations/telemetry.roster",
         opts,
         move || {
-            let (hub, front, s1) = (hub.clone(), f1.clone(), s1.clone());
+            let (hub, ap) = (hub.clone(), a1.clone());
             async move {
                 let sub = hub.subscribe("telemetry", "roster", None, None).await?;
-                front.links_due().await;
-                join_session_details(&hub, s1).await;
+                fold_roster(&hub, ap).await;
                 Ok(sub)
             }
         },
         move |event: Value| {
-            let (front, store, h2) = (front.clone(), store.clone(), h1.clone());
+            let (ap, hub) = (ap.clone(), h1.clone());
             async move {
                 if event["changed"].as_array().is_some_and(|c| c.contains(&json!("sessions"))) {
-                    front.links_due().await;
-                    join_session_details(&h2, store).await;
+                    fold_roster(&hub, ap).await;
                 }
                 Ok(())
             }
@@ -435,17 +329,16 @@ pub async fn serve() -> anyhow::Result<()> {
     };
     let relay = Arc::new(Relay::open(&node, &s.relay_db, client)?);
     let arb = home.as_ref().filter(|_| arbutus::approval_channel().is_some())
-        .map(|h| Arc::new(Approvals::new(Arc::new(HubArbutus { hub: hub.clone(), approver: h.approver.clone() }))));
-    let outside: Arc<dyn Outside> = Arc::new(HubOutside { hub: hub.clone(), node: node.clone() });
+        .map(|h| Arc::new(Approvals::new(Arc::new(HubArbutus { hub: hub.clone(), node: node.clone(), approver: h.approver.clone() }))));
+    let outside: Arc<dyn Outside> = Arc::new(HubOutside { hub: hub.clone() });
     let front = Arc::new(Front {
-        relay: relay.clone(), node: node.clone(), outside, arbutus: arb.clone(), card_url: s.card_url.clone(),
+        relay: relay.clone(), node: node.clone(), outside, arbutus: arb.clone(),
         approver_origin: s.origin.clone(), remind_s: s.remind_s, clock: Arc::new(crate::now),
-        link_wait: Duration::from_secs(15), asking: Default::default(), roster_moved: Default::default(),
     });
     let ops = Arc::new(Ops { front: front.clone(), home: home.clone() });
     let service = register(service, ops);
 
-    let (h2, r2, f2, f3) = (hub.clone(), relay.clone(), front.clone(), front.clone());
+    let (h2, r2, f2) = (hub.clone(), relay.clone(), front.clone());
     let started = async move {
         let r = r2.clone();
         tokio::spawn(async move {
@@ -474,8 +367,7 @@ pub async fn serve() -> anyhow::Result<()> {
             );
         }
         if let (Some(h), Some(ap)) = (home, approver_handle) {
-            follow_sessions(h2.clone(), h.store.clone());
-            follow_links(h2.clone(), f3, h.store.clone());
+            follow_roster(h2.clone(), ap.clone());
             let vault = Arc::new(crate::vault_push::HubVault { hub: h2.clone() });
             tokio::spawn(crate::vault_push::Pusher::attach(h.store.clone(), vault).run());
             tokio::spawn(sweep_loop(ap.clone()));

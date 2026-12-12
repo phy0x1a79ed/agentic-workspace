@@ -106,6 +106,15 @@ pub async fn ensure(gw: &Gateway, plugin: &str) -> Result<bool, String> {
     std::fs::create_dir_all(plugin_state(&gw.state, plugin)).map_err(|e| e.to_string())?;
     crate::survival::write_atomic(&path, &after).map_err(|e| format!("{}: {e}", path.display()))?;
     tracing::info!("plugin {plugin}: installed");
+    // The loader resolved the pages before the hooks ran, and a hook may build or rebuild one.
+    match crate::loader::pages_now(&p) {
+        Ok(pages) => {
+            if let Some(q) = gw.load.write().unwrap_or_else(|p| p.into_inner()).plugins.iter_mut().find(|q| q.name == plugin) {
+                q.pages = pages;
+            }
+        }
+        Err(e) => tracing::warn!("plugin {plugin}: pages not resolved after install: {e}"),
+    }
     Ok(true)
 }
 

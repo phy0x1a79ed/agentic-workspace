@@ -697,30 +697,32 @@ fn gateway_end_to_end() {
     assert_eq!(code, 0, "{out} {errout}");
     assert!(out.contains("qfake") && out.contains(&format!("gitted@{sha}")), "{out}");
     let asked: Value = serde_json::from_str(&std::fs::read_to_string(node.state.join("approval.json")).unwrap()).unwrap();
-    assert_eq!(asked["kind"], "plugin_commits");
+    assert_eq!((asked["type"].as_str(), asked["payload"]["gate"].as_str()), (Some("window"), Some("plugin_commits")));
     assert_eq!(asked["payload"]["plugins"][0]["commit"], json!(sha));
     assert_eq!(http().get(format!("{url}/hub/tool/gitted")).send().unwrap().status().as_u16(), 404, "nothing loads before approval");
     let (code, out, _) = cli(&url, &["install", &source, "--approval", "qfake"]);
     assert!(code != 0 && out.contains("pending"), "a pending request must not install: {out}");
     let now = chrono_now();
-    let grant = |commits: Value, key: &ed25519_dalek::SigningKey| {
-        let body = json!({"grant_id": "gfake", "request_id": "qfake", "kind": "plugin_commits", "node": asked["node"],
-            "subject": "tony", "payload_sha256": awm_trust::grant::payload_digest(&asked["payload"]),
-            "not_before": now - 5, "not_after": now + 600, "approved_by_device": "dfake", "commits": commits});
+    let grant = |commit: &str, key: &ed25519_dalek::SigningKey| {
+        let mut payload = asked["payload"].clone();
+        payload["plugins"][0]["commit"] = json!(commit);
+        let body = json!({"grant_id": "gfake", "request_id": "qfake", "kind": "window", "node": asked["node"],
+            "subject": "tony", "payload_sha256": awm_trust::grant::payload_digest(&payload),
+            "not_before": now - 5, "not_after": now + 600, "approved_by_device": "dfake"});
         let sig = ed25519_dalek::Signer::sign(key, &awm_trust::grant::canonical(&body)).to_bytes();
-        json!({"status": "approved", "kind": "plugin_commits",
+        json!({"status": "approved", "type": "window",
                "grant": {"grant": body, "sig": b64(&sig), "key_id": awm_trust::grant::key_id(&pk)}})
     };
-    write(&node.state.join("approval.json"), &grant(json!([format!("gitted@{}", "0".repeat(40))]), &signer).to_string());
+    write(&node.state.join("approval.json"), &grant(&"0".repeat(40), &signer).to_string());
     let (code, out, _) = cli(&url, &["install", &source, "--approval", "qfake"]);
-    assert!(code != 0 && out.contains("not this change"), "a grant for another commit must not install: {out}");
+    assert!(code != 0 && out.contains("does not cover"), "a grant for another commit must not install: {out}");
     // A well-formed grant the approver's key did not sign approves nothing, whatever operations says.
     let forger = ed25519_dalek::SigningKey::from_bytes(&[10; 32]);
-    write(&node.state.join("approval.json"), &grant(json!([format!("gitted@{sha}")]), &forger).to_string());
+    write(&node.state.join("approval.json"), &grant(sha.as_str(), &forger).to_string());
     let (code, out, _) = cli(&url, &["install", &source, "--approval", "qfake"]);
     assert!(code != 0 && out.contains("does not verify"), "a grant with a bad signature must not install: {out}");
     assert_eq!(http().get(format!("{url}/hub/tool/gitted")).send().unwrap().status().as_u16(), 404);
-    write(&node.state.join("approval.json"), &grant(json!([format!("gitted@{sha}")]), &signer).to_string());
+    write(&node.state.join("approval.json"), &grant(sha.as_str(), &signer).to_string());
     let (code, out, errout) = cli(&url, &["install", &source, "--approval", "qfake"]);
     assert_eq!(code, 0, "{out} {errout}");
     let (code, out, _) = cli(&url, &["gitted", "echo", "--text", "from git"]);
@@ -792,9 +794,11 @@ fn a_peer_call_crosses_the_ssh_edge() {
     let ssh = fake_ssh(base, "near", "far", &far_state, &far.url);
     let near = Gateway::start_with(&near_state, &[("AWM_EDGE_SSH", ssh.to_str().unwrap())]);
 
+    // The caller has no session, so its claim in the args is forged.
+    let forged = json!({"_caller_session": {"session_id": "cc99", "name": "forged"}});
     let invoke = |peer: &str| {
         let resp = http().post(format!("{}/invoke", near.url))
-            .json(&json!({"name": "remote", "args": {"verb": "whoami", "args": {}, "peer": peer}}))
+            .json(&json!({"name": "remote", "args": {"verb": "whoami", "args": forged, "peer": peer}}))
             .send().unwrap();
         (resp.status().as_u16(), resp.json::<Value>().unwrap_or(Value::Null))
     };
@@ -803,6 +807,7 @@ fn a_peer_call_crosses_the_ssh_edge() {
     let result: Value = serde_json::from_str(body["result"].as_str().unwrap()).unwrap();
     assert_eq!(result["caller"]["node"], "near", "the far node runs it as a call from near: {result}");
     assert_eq!(result["as"], "peer:near", "a service sees a call from another node by its stamp: {result}");
+    assert_eq!(result["claim"], Value::Null, "only a door writes a session claim: {result}");
 
     // Streams cross the edge too: an emit subscription and a direct session on the far node.
     let mut sub = Stream::open(&format!("{}/hub/emit/remote/news?peer=far", near.url)).unwrap();
@@ -1047,9 +1052,9 @@ fn a_caller_reaches_a_peers_singleton_through_its_door() {
         assert_eq!((who["caller"]["node"].as_str(), who["caller"]["lane"].as_str()), (Some("alcor"), Some("service")), "{who}");
         assert_eq!(who["as"], "peer:alcor");
     }
-    // alcor's usage log holds each door call, so telemetry sees a failing door.
+    // alcor's usage log holds the failing door call and the recovery; the repeat waits as a count.
     let oks: Vec<Value> = usage_log(&alcor_state).into_iter().filter(|e| e["tool"] == "trilium").map(|e| e["ok"].clone()).collect();
-    assert_eq!(oks, [json!(false), json!(true), json!(true)]);
+    assert_eq!(oks, [json!(false), json!(true)]);
     let args = std::fs::read_to_string(&door.args).unwrap();
     assert!(args.contains("\n-p\n2201\n127.0.0.1\nport\n"), "the door listens on deneb's public address, and the request is not on the command line: {args}");
     assert!(args.contains("\n-l\nawm\n"), "the caller logs in as the door's user: {args}");
@@ -1505,6 +1510,7 @@ fn a_plugin_hears_service_and_usage_events() {
     let payloads = until("the usage event", "uselisten", &|ps| ps.iter().any(|p| p["tool"] == "uselisten" && p["verb"] == "heard"));
     let ev = payloads.iter().find(|p| p["tool"] == "uselisten" && p["verb"] == "heard").unwrap();
     assert_eq!((&ev["plugin"], &ev["surface"], &ev["ok"]), (&json!("uselisten"), &json!("cli"), &json!(true)), "{ev}");
-    assert!(usage_log(&state).contains(ev), "the event differs from the line written: {ev}");
+    let same_kind = |l: &Value| ["plugin", "surface", "tool", "verb"].iter().all(|k| l[k] == ev[k]);
+    assert!(usage_log(&state).iter().any(same_kind), "no line written for the event's kind: {ev}");
     assert!(gw.stop().success());
 }

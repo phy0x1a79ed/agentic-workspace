@@ -204,6 +204,15 @@ fn prep_of(kv: &[(&str, &str)], start: Vec<Fact>) -> (OfferSet, Id) {
 }
 
 #[tokio::test]
+async fn the_summary_shows_a_providers_capacity_and_its_running_jobs() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = cfg(d.path(), "p1");
+    (c.cpus, c.mem_mb, c.ssh) = (Some(8), Some(16_000), Some("user@far".into()));
+    let hosted = Hosted::new(vec![Provider::local(c)], Default::default());
+    assert_eq!(hosted.summary(), vec![json!({"id": "p1", "ssh": "user@far", "slots": 1, "cpus": 8, "mem_mb": 16_000, "running": 0})]);
+}
+
+#[tokio::test]
 async fn a3_inputs_priced_from_the_nearest_place() {
     let d = tempfile::tempdir().unwrap();
     let p1 = Provider::local(cfg(d.path(), "p1"));

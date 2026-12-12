@@ -22,22 +22,21 @@ def world(monkeypatch):
     return fake, fence, Writer(fence)
 
 
-def folder_of(fake, task_id):
-    return fake.notes[ids.card_note_id(task_id)]["parents"]
+def folder_of(fake, card_id):
+    return fake.notes[ids.card_note_id(card_id)]["parents"]
 
 
 # -- sections -------------------------------------------------------------------------------------------
 
-def test_the_board_has_three_columns(world):
+def test_the_board_has_four_sections(world):
     fake, fence, *_ = world
     titles = [fake.notes[c]["title"] for c in fake.notes[ids.TASKS_ID]["children"]]
-    assert titles == ["Needs you", "Working", "History"]
+    assert titles == ["Needs you", "Working", "Idle", "Ended", "live cards"]
 
 
 @pytest.mark.parametrize("section,column", [
     ("needs_you", "awmSwarmColNeedsYou"), ("working", "awmSwarmColWorking"),
-    ("stale", "awmSwarmColHistory"), ("history", "awmSwarmColHistory"),
-    ("done", "awmSwarmColHistory"), ("proposed", "awmSwarmColHistory")])
+    ("idle", "awmSwarmColIdle"), ("ended", "awmSwarmColEnded"), ("history", "awmSwarmColIdle")])
 def test_a_card_sits_in_its_sections_folder(world, section, column):
     fake, fence, w = world
     w.upsert(card("a", section))
@@ -48,64 +47,59 @@ def test_a_card_sits_in_its_sections_folder(world, section, column):
 def test_a_card_moves_when_its_section_changes_and_keeps_its_note_id(world):
     fake, fence, w = world
     w.upsert(card("a", "working"))
-    w.upsert(card("a", "stale"))
-    w.upsert(card("a", "history", done_at=3000))
-    assert folder_of(fake, "a") == ["awmSwarmColHistory"]
-    labels = fake.labels(ids.card_note_id("a"))
-    assert labels["historyAt"] == "3000" and "doneAt" not in labels
+    w.upsert(card("a", "ended", ended_at=3000))
+    assert folder_of(fake, "a") == ["awmSwarmColEnded"]
+    assert fake.labels(ids.card_note_id("a"))["endedAt"] == "3000"
 
 
-def test_chips_come_from_status_and_node_labels(world):
+def test_labels_carry_the_session_its_node_and_privacy(world):
     fake, fence, w = world
-    w.upsert(card("a", "needs_you", status="blocked", peer="alcor"))
+    w.upsert(card("a", "needs_you", status="blocked", node="alcor", private=True, session_id="ccN"))
     labels = fake.labels(ids.card_note_id("a"))
-    assert (labels["status"], labels["peer"]) == ("blocked", "alcor")
+    assert (labels["node"], labels["private"], labels["sessionId"], labels["cardId"]) == ("alcor", "", "ccN", "a")
+    w.upsert(card("a", "working"))
+    assert "private" not in fake.labels(ids.card_note_id("a")), "a session that leaves private loses the label"
+
+
+def test_a_card_with_no_name_takes_its_scope_then_its_id(world):
+    fake, fence, w = world
+    w.upsert(card("a", title="", name=None))
+    w.upsert(card("b", title="", name=None, scope=None))
+    assert (fake.notes[ids.card_note_id("a")]["title"], fake.notes[ids.card_note_id("b")]["title"]) == ("dev", "b")
 
 
 # -- no null anywhere ---------------------------------------------------------------------------------------
 
 def test_no_card_body_or_label_says_null(world):
     fake, fence, w = world
-    w.upsert(card("a", "working", status=None, peer=None, meta={"reason": None, "todos": None},
-                  sessions=[{"session_id": "s1", "name": None, "role": None, "active": False}]))
+    w.upsert(card("a", "working", status=None, node=None, reason=None, todos=None, project=None, scope=None))
     nid = ids.card_note_id("a")
     body = fake.notes[nid]["content"]
     assert "null" not in body.lower() and "none" not in body.lower()
     assert not [v for v in fake.labels(nid).values() if v in ("None", "null")]
 
 
-def test_a_proposed_note_keeps_its_text_and_a_null_body_is_rebuilt(world):
-    fake, fence, w = world
-    w.upsert(card("n", "history", kind="note", body="Tony's own words"))
-    nid = ids.card_note_id("n")
-    assert fake.notes[nid]["content"] == "Tony's own words"
-    w.upsert(card("n", "history", kind="note", body="ignored on update"))
-    assert fake.notes[nid]["content"] == "Tony's own words"
-    fake.notes[nid]["content"] = "null"
-    w.upsert(card("n", "history", kind="note", body=None))
-    assert "null" not in fake.notes[nid]["content"]
-
-
 # -- the record the panel reads --------------------------------------------------------------------------------
 
-def test_the_record_carries_sessions_with_claude_links_and_approvals_pending_first(world):
+def test_the_record_carries_the_session_link_asks_and_approvals_pending_first(world):
     fake, fence, w = world
-    w.upsert(card("a", "needs_you", sessions=[
-        {"session_id": "s1", "name": "worker", "role": "main", "active": True, "node": "mizar",
-         "rc_url": "https://claude.ai/code/session_x"}],
-        approvals=[{"request_id": "r1", "state": "approved", "summary": "old", "requested_at": 1},
-                   {"request_id": "r2", "state": "pending", "summary": "now", "requested_at": 2},
-                   {"request_id": "r3", "state": "rejected", "summary": "mid", "requested_at": 3}]))
+    asks = [{"at": 1, "text": "sign in: https://x.test/viewer/vnc.html", "ended_at": 2, "ended_how": "superseded"},
+            {"at": 2, "text": "look", "ended_at": None, "ended_how": None}]
+    w.upsert(card("a", "needs_you", status="review", reason="look", rc_url="https://claude.ai/code/session_x",
+                  todos=[{"id": "1", "subject": "s", "status": "pending"}], asks=asks,
+                  approvals=[{"request_id": "r1", "state": "approved", "summary": "old", "requested_at": 1},
+                             {"request_id": "r2", "state": "pending", "summary": "now", "requested_at": 2},
+                             {"request_id": "r3", "state": "rejected", "summary": "mid", "requested_at": 3}]))
     rec = json.loads(fake.notes[ids.record_note_id("a")]["content"])
-    assert rec["sessions"][0]["rc_url"].startswith("https://claude.ai/")
+    assert (rec["rc_url"], rec["reason"], rec["section"]) == ("https://claude.ai/code/session_x", "look", "needs_you")
     assert [a["request_id"] for a in rec["approvals"]] == ["r2", "r3", "r1"]
-    assert fake.labels(ids.card_note_id("a"))["pendingApprovals"] == "1"
+    assert rec["asks"] == asks
 
 
 def test_a_folded_card_loses_its_note(world):
     fake, fence, w = world
     w.upsert(card("a"))
-    w.upsert(card("a", folded_into="b"))
+    w.upsert({"card_id": "a", "deleted": True})
     assert ids.card_note_id("a") not in fake.notes
 
 
@@ -135,10 +129,10 @@ def test_a_card_from_a_note_holds_a_clone_and_the_source_holds_a_marker(source):
     assert len(fake.notes) == before
 
 
-def test_the_marker_goes_when_the_task_ends_and_the_source_survives(source):
+def test_the_marker_goes_when_the_session_ends_and_the_source_survives(source):
     fake, fence, w = source
     w.upsert(card("a", "working", source_note="srcNote"))
-    w.upsert(card("a", "history", source_note="srcNote", done_at=5))
+    w.upsert(card("a", "ended", source_note="srcNote", ended_at=5))
     assert ids.marker_note_id("a") not in fake.notes
     assert "srcNote" in fake.notes and fake.notes["srcNote"]["content"] == "body"
     assert fence.note("srcNote")["parentNoteIds"].count("root") == 1
@@ -220,10 +214,8 @@ def test_only_a_labelled_marker_is_deleted(world):
 def test_a_page_applies_from_its_base_and_moves_the_mark(world):
     fake, fence, w = world
     assert w.apply(None, [], None) == {"mark": 0, "applied": 0}
-    assert w.apply(0, [card("a", "stale"), card("b", "needs_you")], 3) == {"mark": 3, "applied": 2}
-    assert folder_of(fake, "a") == ["awmSwarmColHistory"]
-    labels = fake.labels(ids.card_note_id("a"))
-    assert labels["status"] == "stale" and labels["historyAt"]
+    assert w.apply(0, [card("a", "ended", ended_at=9), card("b", "needs_you")], 3) == {"mark": 3, "applied": 2}
+    assert folder_of(fake, "a") == ["awmSwarmColEnded"]
     assert w.mark() == 3
 
 
@@ -237,7 +229,7 @@ def test_a_page_that_does_not_follow_the_vaults_mark_changes_nothing(world):
 
 def test_a_replay_changes_nothing_in_the_vault(world):
     fake, fence, w = world
-    c = card("a", "working", sessions=[{"session_id": "s", "name": "n", "active": True}])
+    c = card("a", "working", todos=[{"id": "1", "subject": "s", "status": "pending"}])
     w.apply(0, [c], 1)
     fake.calls.clear()
     w.upsert(c)
@@ -247,19 +239,56 @@ def test_a_replay_changes_nothing_in_the_vault(world):
 
 def test_one_bad_card_does_not_stop_the_rest(world):
     fake, fence, w = world
-    bad_then_good = [{"section": "working"}, {"task_id": "b", "section": "working"}, card("a")]
+    bad_then_good = [{"section": "working"}, {"card_id": "b", "section": "working"}, card("a")]
     assert w.apply(0, bad_then_good, 3) == {"mark": 3, "applied": 2}
     assert ids.card_note_id("b") in fake.notes
 
 
-def test_install_folds_the_stale_column_and_nests_tasks(world):
+# -- the package the panels read -------------------------------------------------------------------------------------
+
+def package(fake):
+    return {k: json.loads(v) for k, v in fake.labels(ids.STATE_ID).items() if k.startswith("card_")}
+
+
+def test_the_package_holds_each_live_cards_display_state(world):
     fake, fence, w = world
-    fence.create(ids.TASKS_ID, "Stale", "book", note_id=ids.LEGACY_STALE_ID)
-    nid = fence.create(ids.LEGACY_STALE_ID, "old", "text", note_id="swcold", labels={"updatedAt": "5000", "section": "stale"})
-    for _ in range(2):
-        install.install(fence)
-    assert fake.notes[nid]["parents"] == [ids.COLUMN_IDS["history"]]
-    labels = fake.labels(nid)
-    assert (labels["section"], labels["status"], labels["historyAt"]) == ("history", "stale", "5000")
-    assert ids.LEGACY_STALE_ID not in fake.notes
+    w.apply(0, [card("a", "needs_you", reason="look", private=True, approvals=[{"state": "pending"}],
+                     asks=[{"at": 1500.5, "text": "look"}]),
+                card("b", "working", status="busy", todos=[{"subject": "build", "status": "in_progress"}])], 1)
+    assert package(fake) == {
+        ids.state_label("a"): {"title": "Card a", "section": "needs_you", "node": "mizar", "session": "a",
+                               "where": "awm/dev", "line": "look", "created": 1000, "active": 1500, "approvals": 1, "private": True},
+        ids.state_label("b"): {"title": "Card b", "section": "working", "node": "mizar", "session": "b",
+                               "where": "awm/dev", "line": "build", "created": 1000, "active": 1000}}
+
+
+def test_a_card_leaves_the_package_when_it_ends_or_folds_and_moves_with_its_section(world):
+    fake, fence, w = world
+    w.apply(0, [card("a", "working"), card("b", "working"), card("c", "idle")], 1)
+    w.apply(1, [card("a", "ended", ended_at=9), {"card_id": "b", "deleted": True}, card("c", "needs_you")], 2)
+    assert list(package(fake)) == [ids.state_label("c")]
+    assert package(fake)[ids.state_label("c")]["section"] == "needs_you"
+
+
+def test_a_replayed_page_writes_nothing_to_the_package(world):
+    fake, fence, w = world
+    cards = [card("a"), card("b")]
+    w.apply(0, cards, 1)
+    fake.calls.clear()
+    w.apply(1, cards, 1)
+    assert [c for c in fake.calls if c[0] in ("POST", "PATCH", "DELETE") and "attributes" in c[1]] == []
+
+
+def test_install_resets_the_mark_of_an_empty_board_and_nests_tasks(world):
+    fake, fence, w = world
+    w.set_mark(7)
+    install.install(fence)
+    assert w.mark() == 0, "an empty board asks alcor for every card again"
     assert fake.notes[ids.TASKS_ID]["parents"] == [ids.ROOT_ID]
+    w.apply(0, [card("a", "working")], 9)
+    install.install(fence)
+    assert w.mark() == 9, "a board with cards keeps its mark"
+    for aid in [k for k, a in fake.attributes.items() if a["noteId"] == ids.STATE_ID and a["name"].startswith("card_")]:
+        fence.c.delete_attribute(aid)
+    install.install(fence)
+    assert w.mark() == 0, "an empty package asks alcor for every card again"

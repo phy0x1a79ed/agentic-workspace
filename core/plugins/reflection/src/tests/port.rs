@@ -290,7 +290,7 @@ async fn each_lifecycle_kind_emits_once_and_keeps_no_ledger_row() {
 }
 
 #[tokio::test]
-async fn a_stop_names_the_sessions_left_to_the_browser() {
+async fn a_stop_names_the_sessions_left_to_the_browser_and_each_desktop() {
     let fx = Fx::new();
     let other = new_id();
     fx.cc().set("j7", json!({"session_id": other, "name": "keeper", "pid": 91}));
@@ -301,6 +301,7 @@ async fn a_stop_names_the_sessions_left_to_the_browser() {
     assert_eq!(reports.len(), 1, "{reports:?}");
     let (verb, args) = &reports[0];
     assert_eq!((verb.as_str(), &args["live"]), ("sessions_live", &json!([other, "keeper"])));
+    assert_eq!(fx.gw().calls_to("browser-desktop"), reports, "each desktop hears the same list");
 }
 
 // --- orders ------------------------------------------------------------------------
@@ -326,20 +327,20 @@ async fn an_order_runs_once_reports_once_and_a_bad_one_starts_nothing() {
     let fx = Fx::new();
     let key = grant().verifying_key().to_bytes();
     let later = awm_pycompat::time::now_ms() / 1000 + 600;
-    let good = order("o1", "here", later, json!({"task_id": "T1"}));
+    let good = order("o1", "here", later, json!({}));
     let mut forged = good.clone();
     forged["order"]["order_id"] = json!("o2");
     let batch = vec![good.clone(), good, forged, order("o3", "elsewhere", later, json!({})), order("o4", "here", 1, json!({}))];
     fx.app.take_orders(&key, batch).await;
     let starts = fx.cc().calls_of("start");
     assert_eq!(starts.len(), 1, "{starts:?}");
-    assert_eq!((starts[0]["remote_control"].clone(), starts[0]["task_id"].clone()), (json!(true), json!("T1")));
+    assert_eq!((starts[0]["remote_control"].clone(), starts[0].get("task_id")), (json!(true), None));
     assert!(starts[0].get("prompt").is_none(), "{starts:?}");
     assert_eq!((starts[0]["pin"].clone(), starts[0]["model"].clone(), starts[0]["effort"].clone()), (json!(true), json!("opus"), json!("medium")));
     let dones = order_dones(&fx);
     assert_eq!(dones.len(), 1, "{dones:?}");
     assert_eq!((dones[0]["order_id"].clone(), dones[0]["ok"].clone()), (json!("o1"), json!(true)));
-    fx.app.take_orders(&key, vec![order("o5", "here", later, json!({"task_id": "T2", "model": "haiku", "effort": "low"}))]).await;
+    fx.app.take_orders(&key, vec![order("o5", "here", later, json!({"model": "haiku", "effort": "low"}))]).await;
     let picked = &fx.cc().calls_of("start")[1];
     assert_eq!((picked["model"].clone(), picked["effort"].clone()), (json!("haiku"), json!("low")));
 }
@@ -365,7 +366,7 @@ async fn a_failed_report_is_resent_at_the_next_connect_and_only_once() {
     let key = grant().verifying_key().to_bytes();
     let later = awm_pycompat::time::now_ms() / 1000 + 600;
     fx.gw().operations_down.store(true, std::sync::atomic::Ordering::SeqCst);
-    fx.app.take_orders(&key, vec![order("o1", "here", later, json!({"task_id": "T1", "note_id": "n7"}))]).await;
+    fx.app.take_orders(&key, vec![order("o1", "here", later, json!({"note_id": "n7"}))]).await;
     assert_eq!(fx.cc().calls_of("start")[0]["prompt"], "from operations@alcor: Read the note n7 as context only, then wait for Tony.");
     fx.gw().operations_down.store(false, std::sync::atomic::Ordering::SeqCst);
     fx.app.resend_reports().await;

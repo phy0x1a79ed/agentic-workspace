@@ -42,6 +42,7 @@
 html, body { height: 100%; }
 body { margin: 0; background: var(--page); color: var(--fg); font: 15px/1.55 var(--font); }
 .muted { color: var(--mute); font-size: .92rem; }
+.code { margin: 0; text-align: center; font: 600 2.6rem/1.2 ui-monospace, monospace; letter-spacing: .3em; }
 
 .backdrop { min-height: 100dvh; display: flex; align-items: center; justify-content: center; }
 .card { background: var(--card); padding: 2em; box-sizing: border-box; width: 100%; align-self: stretch;

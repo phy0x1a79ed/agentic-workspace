@@ -1,7 +1,7 @@
 """The board writer's only door into the vault (fleet.md R106 item 2, queue.md R66).
 
 Reads go anywhere. A write must land inside the writer's roots (``AWM_TRILIUM_WRITER_ROOTS``,
-default tasks, Ops and the board page), with two exceptions that the per-note bot button needs:
+default tasks, Ops, the Control panel and Fleet status), with two exceptions that the per-note bot button needs:
 a labelled marker note under any source note, and a clone of a source note under a card.
 Removing a clone removes its branch and never the note.
 """
@@ -80,9 +80,9 @@ class Fence:
             frontier.extend((self.note(n) or {}).get("parentNoteIds") or [])
         return False
 
-    def _require(self, verb: str, *note_ids: str) -> None:
+    def _require(self, verb: str, *note_ids: str, parents: list[str] | None = None) -> None:
         for n in note_ids:
-            if not self.inside(n):
+            if not self.inside(n, parents):
                 raise Refused(f"{verb} on {n} refused: the board writer acts only under "
                               f"{', '.join(sorted(self.roots))}")
 
@@ -105,8 +105,8 @@ class Fence:
                content: str | None = None, mime: str | None = None,
                labels: dict[str, str | None] | None = None) -> bool:
         """Change what differs. Returns whether anything did, so a replay writes no revision."""
-        self._require("update", note_id)
         note = self.c.note(note_id)
+        self._require("update", note_id, parents=note.get("parentNoteIds") or [])
         changed = False
         fields = {k: v for k, v in (("title", title), ("type", type_), ("mime", mime))
                   if v is not None and note.get(k) != v}
@@ -124,18 +124,14 @@ class Fence:
             return False
         want = {k: v for k, v in labels.items() if v is not None}
         done = self.c.set_attributes(note_id=note_id, values=want, attributes=attrs)
-        gone = [k for k, v in labels.items() if v is None]
-        for name in gone:
-            done += [name] * self.c.clear_attribute(note_id=note_id, name=name)
+        gone = {k for k, v in labels.items() if v is None}
+        if gone:
+            done += self.c.clear_attributes(note_id=note_id, names=gone, attributes=attrs)
         return bool(done)
 
     def relation(self, note_id: str, name: str, target: str) -> None:
         self._require("relation", note_id)
         self.c.set_attribute(note_id=note_id, name=name, value=target, type="relation")
-
-    def unrelate(self, note_id: str, name: str) -> None:
-        self._require("relation", note_id)
-        self.c.clear_attribute(note_id=note_id, name=name, type="relation")
 
     def move(self, note_id: str, parent: str) -> None:
         """Put the note under this parent and nowhere else. A root stays put."""
@@ -144,10 +140,10 @@ class Fence:
         self._require("move", note_id, parent)
         self.c.move_note(note_id, parent)
 
-    def nest_root(self, note_id: str, parent: str) -> None:
-        """Put one root under another. Nothing else moves a root."""
-        if note_id not in self.roots or parent not in self.roots:
-            raise Refused(f"nest_root of {note_id} under {parent} refused: both must be roots")
+    def place_root(self, note_id: str, parent: str) -> None:
+        """Put a root under this parent and nowhere else. Nothing else moves a root."""
+        if note_id not in self.roots:
+            raise Refused(f"place_root of {note_id} refused: it is not a writer root")
         if (self.note(note_id) or {}).get("parentNoteIds") != [parent]:
             self.c.move_note(note_id, parent)
 

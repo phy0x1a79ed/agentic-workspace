@@ -86,7 +86,7 @@
     {
      "name": "to",
      "type": "object",
-     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. Add peer for a session on another node. Omit to act on your own session."
+     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. For a session on another node, pass peer beside verb, not inside to. Omit to act on your own session."
     }
    ]
   },
@@ -105,7 +105,7 @@
     {
      "name": "to",
      "type": "object",
-     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. Add peer for a session on another node. Omit to act on your own session."
+     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. For a session on another node, pass peer beside verb, not inside to. Omit to act on your own session."
     }
    ]
   },
@@ -124,7 +124,7 @@
     {
      "name": "to",
      "type": "object",
-     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. Add peer for a session on another node. Omit to act on your own session."
+     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. For a session on another node, pass peer beside verb, not inside to. Omit to act on your own session."
     }
    ]
   },
@@ -143,7 +143,7 @@
     {
      "name": "to",
      "type": "object",
-     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. Add peer for a session on another node. Omit to act on your own session."
+     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. For a session on another node, pass peer beside verb, not inside to. Omit to act on your own session."
     }
    ]
   },
@@ -162,7 +162,7 @@
     {
      "name": "to",
      "type": "object",
-     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. Add peer for a session on another node. Omit to act on your own session."
+     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. For a session on another node, pass peer beside verb, not inside to. Omit to act on your own session."
     }
    ]
   },
@@ -187,7 +187,7 @@
     {
      "name": "to",
      "type": "object",
-     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. Add peer for a session on another node. Omit to act on your own session."
+     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. For a session on another node, pass peer beside verb, not inside to. Omit to act on your own session."
     }
    ]
   },
@@ -200,7 +200,7 @@
     {
      "name": "to",
      "type": "object",
-     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. Add peer for a session on another node. Omit to act on your own session."
+     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. For a session on another node, pass peer beside verb, not inside to. Omit to act on your own session."
     }
    ]
   },
@@ -213,7 +213,7 @@
     {
      "name": "to",
      "type": "object",
-     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. Add peer for a session on another node. Omit to act on your own session."
+     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. For a session on another node, pass peer beside verb, not inside to. Omit to act on your own session."
     },
     {
      "name": "confirm",
@@ -231,7 +231,7 @@
     {
      "name": "to",
      "type": "object",
-     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. Add peer for a session on another node. Omit to act on your own session."
+     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. For a session on another node, pass peer beside verb, not inside to. Omit to act on your own session."
     }
    ]
   },
@@ -245,7 +245,7 @@
      "name": "to",
      "type": "object",
      "required": true,
-     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. Add peer for a session on another node."
+     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. For a session on another node, pass peer beside verb, not inside to."
     },
     {
      "name": "text",
@@ -389,16 +389,6 @@
      "description": "Tags to set on the scope (scope tag), such as ['lab', '<person>'] for work a lab member asked for. A tagging failure is returned as a warning and does not stop the start."
     },
     {
-     "name": "task_id",
-     "type": "string",
-     "description": "The board task the session works on (sessions.md)."
-    },
-    {
-     "name": "role",
-     "type": "string",
-     "description": "main or worker; the default is worker when a session starts it, else main. Needs task_id: role without task_id is refused."
-    },
-    {
      "name": "trust",
      "type": "string",
      "description": "The new session's trust level. Never above the caller's."
@@ -465,7 +455,7 @@
      "name": "to",
      "type": "object",
      "required": true,
-     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. Add peer for a session on another node."
+     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. For a session on another node, pass peer beside verb, not inside to."
     }
    ],
    "timeout": 30
@@ -479,7 +469,7 @@
      "name": "to",
      "type": "object",
      "required": true,
-     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. Add peer for a session on another node."
+     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. For a session on another node, pass peer beside verb, not inside to."
     },
     {
      "name": "prompt",
@@ -512,7 +502,7 @@
      "name": "to",
      "type": "object",
      "required": true,
-     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. Add peer for a session on another node."
+     "description": "The session: {id: <canonical session id>} or {name: <whole session name, any case>}. A name two sessions answer to is refused with their ids. For a session on another node, pass peer beside verb, not inside to."
     }
    ],
    "timeout": 30
@@ -520,7 +510,7 @@
   {
    "name": "harness_event",
    "tool": "reflection_harness_event",
-   "description": "A harness plugin reports how a command with a follow-up ended, done or lost, or that a session cleared itself, clear (harness-contract.md § Events). A provider also reports a session's lifecycle: started, stopped, remote_control, renamed or state.",
+   "description": "A harness plugin reports how a command with a follow-up ended, done or lost, or that a session cleared itself, clear (harness-contract.md § Events). A provider also reports a session's lifecycle: started, stopped, remote_control, renamed, state or private.",
    "params": [
     {
      "name": "session_id",
@@ -531,7 +521,7 @@
      "name": "kind",
      "type": "string",
      "required": true,
-     "description": "done, lost, clear, or a lifecycle kind: started, stopped, remote_control, renamed, state"
+     "description": "done, lost, clear, or a lifecycle kind: started, stopped, remote_control, renamed, state, private"
     },
     {
      "name": "parent",
@@ -588,11 +578,6 @@
      "description": "The session's row kind, with a lifecycle kind."
     },
     {
-     "name": "task_id",
-     "type": "string",
-     "description": "The operations task, when the session has one."
-    },
-    {
      "name": "rc_url",
      "type": "string",
      "description": "The Remote Control link, while it is on."
@@ -611,6 +596,11 @@
      "name": "retired",
      "type": "boolean",
      "description": "With stopped: the stop was a retire, not a crash."
+    },
+    {
+     "name": "private",
+     "type": "boolean",
+     "description": "A private mark covers the session. Kind private reports the moment it became so."
     }
    ],
    "surfaces": [

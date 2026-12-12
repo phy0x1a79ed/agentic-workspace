@@ -110,11 +110,11 @@ fn load_refuses_each_missing_or_broken_file() {
 #[test]
 fn envelope_verifies_with_the_grant_key() {
     let (_tmp, _dir, k) = fresh();
-    let body = json!({"grant_id": "g1", "kind": "trust_raise", "node": "home", "not_before": 100, "not_after": 200});
+    let body = json!({"grant_id": "g1", "kind": "window", "node": "home", "not_before": 100, "not_after": 200});
     let env = k.envelope("grant", body.clone());
     let pk = load_public_key(&k.grant_pub_b64u()).unwrap();
     assert_eq!(pk, k.grant_signing_key().verifying_key().to_bytes());
-    assert_eq!(verify_grant(&env, &pk, &Expect { kind: Some("trust_raise"), ..Default::default() }, 150).unwrap(), body);
+    assert_eq!(verify_grant(&env, &pk, &Expect { kind: Some("window"), ..Default::default() }, 150).unwrap(), body);
     let mut forged = env.clone();
     forged["grant"]["node"] = json!("other");
     assert!(verify_grant(&forged, &pk, &Expect::default(), 150).is_err());

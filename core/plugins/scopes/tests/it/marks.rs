@@ -2,6 +2,7 @@
 //! and peer callers.
 
 use crate::common;
+use awm_plugin_scopes::db;
 
 use awm_plugin_sdk::privacy;
 use serde_json::{json, Value};
@@ -63,7 +64,7 @@ fn a_mark_whose_slug_covers_another_is_refused() {
     assert!(!r.awm_dir.join("marks/private.json").exists());
 
     let sibling = format!("{}-b", wts[0].display());
-    r.call("ensure", json!({"project": "proj-a", "scope": "scope-1-b", "worktree": sibling, "status": "active"}), None).unwrap();
+    r.op.write(|c| db::ensure_agent(c, "proj-a", "scope-1-b", &db::NewAgent { worktree: &sibling, status: "active", ..db::NewAgent::default() })).unwrap();
     assert!(private(&r, json!({"project": "proj-a", "scope": "scope-1", "private": true})).unwrap_err().message.contains("scope-1-b"));
 }
 

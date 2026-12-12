@@ -1,4 +1,4 @@
-# operations (queue.md R145): the task queue, the approver and request_human under one tool.
+# operations (queue.md R145): the session cards, the approver and request_human under one tool.
 # It runs on alcor only, as the singleton edges.yml names. The one service serves the store,
 # the approver's vault API on auth.tony-xy-liu.com and the singleton door's socket.
 [plugin]

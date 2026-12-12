@@ -19,9 +19,8 @@ pub const SESSION_KEY: &str = "_caller_session_id";
 /// The calling session's pid on this node: reflection, operations and cch find the session
 /// by it (contract § Caller arguments).
 pub const PID_KEY: &str = "_caller_pid";
-/// A session claim from another node. A borrower's `{kind, name, session_id}` survives an edge
-/// call, and a door call carries `{session_id, node, name?}`: the calling session as the calling
-/// gateway stamped it, on the node the door verified.
+/// The calling session of a door call, `{session_id, node, name?, kind?}`, on the node the door
+/// verified. Only `stamp` writes it: a copy in a call's arguments is dropped on every lane.
 pub const CLAIM_KEY: &str = "_caller_session";
 /// The calling plugin, as a Python service's adapter sets it from the call frame. The gateway
 /// drops any copy in the args, since only the frame's `plugin` names the caller.
@@ -128,18 +127,11 @@ pub fn fill(caller: &mut Caller, lookup: &Lookup, projects: &Path) -> Option<Str
 }
 
 /// Write the caller's trust and scope into a call's arguments, for services that predate the
-/// `caller` frame. Any value the caller sent is dropped first. A door call, which comes on the
+/// `caller` frame. Every `_caller_*` key the caller sent is dropped first. A door call, which comes on the
 /// service lane from another node, also gets the calling session as its claim.
 pub fn stamp(args: &mut Value, caller: &Caller, pid: Option<u32>, here: &str) {
     let Some(map) = args.as_object_mut() else { return };
-    map.remove(TRUST_KEY);
-    map.remove(SCOPE_KEY);
-    map.remove(SESSION_KEY);
-    map.remove(PID_KEY);
-    map.remove(PLUGIN_KEY);
-    if caller.lane != awm_proto::Lane::Edge {
-        map.remove(CLAIM_KEY);
-    }
+    map.retain(|k, _| !k.starts_with("_caller"));
     let door = caller.lane == awm_proto::Lane::Service && caller.node != here;
     if let Some(session) = caller.session.as_ref().filter(|_| door) {
         let node = caller.origin.as_deref().unwrap_or(&caller.node);
@@ -285,7 +277,7 @@ mod tests {
         let edge = Caller { lane: awm_proto::Lane::Edge, ..Caller::default() };
         let mut args = json!({"_caller_session": {"name": "x"}});
         stamp(&mut args, &edge, Some(42), "");
-        assert_eq!(args, json!({"_caller_session": {"name": "x"}}), "a claim survives on an edge call, a pid never crosses");
+        assert_eq!(args, json!({}), "an edge call carries neither a claim nor a pid");
     }
 
     #[test]

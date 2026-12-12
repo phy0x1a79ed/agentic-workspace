@@ -40,8 +40,6 @@ enum Cmd {
         #[arg(long)]
         migrate: bool,
     },
-    /// Rename the sections back to Python's (history to done, stale to working), for a rollback.
-    DowngradeSections,
     /// The pre-redux state check.
     State {
         #[command(subcommand)]
@@ -174,11 +172,6 @@ async fn main() -> anyhow::Result<()> {
         Some(Cmd::EnrolLink { minutes }) => std::process::exit(control(json!({"cmd": "enrol_link", "minutes": minutes}))),
         Some(Cmd::Devices) => std::process::exit(control(json!({"cmd": "devices"}))),
         Some(Cmd::CheckState { copy, migrate }) => std::process::exit(check_state(copy, migrate)?),
-        Some(Cmd::DowngradeSections) => {
-            let s = Settings::from_env()?;
-            println!("{}", Store::open(&s.queue_db, false)?.downgrade_sections()?);
-            Ok(())
-        }
         Some(Cmd::State { cmd }) => std::process::exit(awm_statecheck::cli::run(&cmd, "operations", &snapshot::decl(&awm_dir)?)?),
         Some(Cmd::Serve) | None => awm_plugin_operations::service::serve().await,
     }

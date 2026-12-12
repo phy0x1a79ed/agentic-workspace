@@ -13,7 +13,6 @@ use crate::gateway::{Call, Gateway};
 
 pub const SCOPE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const BRIEF_TIMEOUT: Duration = Duration::from_secs(5);
-pub const TASK_TIMEOUT: Duration = Duration::from_secs(5);
 pub const PARENT_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl<G: Gateway> App<G> {
@@ -82,15 +81,6 @@ impl<G: Gateway> App<G> {
                 tracing::info!("reflection: parent link {parent} -> {session_id} ({how}) not recorded: {e}");
                 false
             }
-        }
-    }
-
-    /// The board task of a session, from operations. A missing operations is no task.
-    pub async fn task_of(&self, session_id: &str) -> Value {
-        let args = json!({"session_id": session_id});
-        match self.gw.call(Call::new("operations", "task_for_session", args, TASK_TIMEOUT)).await {
-            Ok(out) => out.get("task_id").cloned().unwrap_or(Value::Null),
-            Err(_) => Value::Null,
         }
     }
 }

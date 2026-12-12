@@ -12,6 +12,9 @@ pub const USAGE_WINDOW_DAYS: i64 = 7;
 
 /// A watched node silent this long is down. Its node part beats every minute.
 pub const SILENT_FOR: Duration = Duration::minutes(3);
+/// The roster's host is cut off when no other node has reported this recently. Nodes beat every
+/// minute, so a live fleet always has a report this fresh.
+pub const LINK_FRESH: Duration = Duration::seconds(90);
 /// How long a node that came back has to send the beat that says whether it rebooted.
 pub const SETTLE_FOR: Duration = Duration::seconds(90);
 /// How long a rebooted node has to report its harness's revive.
@@ -42,8 +45,6 @@ pub struct Session {
     pub scope: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task_id: Option<String>,
     /// The session's claude.ai link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
@@ -63,6 +64,9 @@ pub struct Session {
     /// The warm pool's ledger stage: `spare`, `claimed` or `kept`. None for a session the pool did not make.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<String>,
+    /// A private mark covers it (contract § Peer calls item 6): only the Trilium view shows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 /// One service of a node's gateway.
@@ -99,6 +103,22 @@ pub struct ToolRow {
     pub host: Option<String>,
 }
 
+/// One outsource provider a node hosts, as `outsource providers` lists it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProviderRow {
+    pub id: String,
+    /// The ssh destination its jobs run on, when not the node itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<String>,
+    pub slots: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_mb: Option<u64>,
+    #[serde(default)]
+    pub running: u32,
+}
+
 /// One fact a node part forwards. A report carries a batch of them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -128,6 +148,11 @@ pub enum Item {
     Tools { services: Vec<ServiceRow>, tools: Vec<ToolRow>, #[serde(default)] plugins: Vec<PluginRow> },
     /// The node's minute beat: its boot, and its harness's revive report once this boot has one.
     Boot(Boot),
+    /// The node's outsource providers, read on each beat.
+    Providers { rows: Vec<ProviderRow> },
+    /// A fact from a newer node that this roster does not know. It changes nothing.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -209,6 +234,8 @@ pub struct NodeState {
     #[serde(default)]
     pub plugins: Vec<PluginRow>,
     #[serde(default)]
+    pub providers: Vec<ProviderRow>,
+    #[serde(default)]
     pub boot: Option<Boot>,
     /// When the watch told the operator the node went silent.
     #[serde(default)]
@@ -222,8 +249,6 @@ pub struct NodeState {
 pub struct SessionEvent {
     pub event: &'static str,
     pub session_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub task_id: Option<String>,
     pub node: String,
     pub ts: Ts,
     /// The new name, on a `renamed` event.
@@ -236,6 +261,9 @@ pub struct SessionEvent {
     /// On `gone`: the session was retired, not lost.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub retired: bool,
+    /// The session is private, so the event stays off the stream.
+    #[serde(skip)]
+    pub private: bool,
 }
 
 /// What one report changed.
@@ -256,6 +284,11 @@ pub struct Roster {
     pub nodes: BTreeMap<String, NodeState>,
     #[serde(default)]
     pub seats: BTreeMap<String, Value>,
+    /// Silence counts from no earlier than this: the watch's start, then each return from a cut-off.
+    #[serde(skip)]
+    pub link_back: Option<Ts>,
+    #[serde(skip)]
+    pub cut_off: bool,
 }
 
 fn newest(a: Option<Ts>, b: Option<Ts>) -> Option<Ts> {
@@ -286,7 +319,8 @@ impl Roster {
         }
         let cutoff = now - Duration::days(USAGE_WINDOW_DAYS);
         let before = state.starts.len();
-        state.starts.retain(|_, t| *t >= cutoff);
+        let sessions = &state.sessions;
+        state.starts.retain(|id, t| *t >= cutoff && !sessions.get(id).is_some_and(|s| s.private));
         if state.starts.len() != before {
             out.changed.insert("nodes");
         }
@@ -321,35 +355,50 @@ impl Roster {
         out
     }
 
-    /// One tick of the down/up watch over the `watched` nodes: the messages the operator is owed
-    /// now. Silence before `since`, when this roster started, does not count.
-    pub fn watch(&mut self, watched: &[String], now: Ts, since: Ts) -> Vec<String> {
+    /// One tick of the down/up watch: marks every node's silence, and returns the messages the
+    /// operator is owed now about the `watched` ones. Silence before `since`, when this roster
+    /// started, does not count, and nor does silence while `host` itself is cut off.
+    pub fn watch(&mut self, host: &str, watched: &[String], now: Ts) -> Vec<String> {
+        let mut others = self.nodes.iter().filter(|(name, _)| *name != host).filter_map(|(_, n)| n.last_seen).peekable();
+        let cut_off = others.peek().is_some() && others.all(|t| now - t >= LINK_FRESH);
+        if cut_off {
+            self.cut_off = true;
+            return vec![];
+        }
+        if std::mem::take(&mut self.cut_off) {
+            self.link_back = Some(now);
+        }
+        let mut changed = false;
         let mut said = vec![];
         for (name, n) in self.nodes.iter_mut() {
-            if !watched.contains(name) {
-                n.back = None;
-                continue;
-            }
-            let quiet = n.last_seen.map(|t| t.max(since));
+            let tell = watched.contains(name);
+            let quiet = n.last_seen.max(self.link_back);
             if n.down.is_none() && quiet.is_some_and(|t| now - t >= SILENT_FOR) {
                 n.down = Some(now);
                 n.back = None;
-                said.push(format!("{name} has not reported since {}.", clock(n.last_seen)));
+                changed = true;
+                if tell {
+                    said.push(format!("{name} has not reported since {}.", clock(n.last_seen)));
+                }
             }
             let Some(back) = n.back.as_ref().filter(|b| now - b.at >= SETTLE_FOR) else { continue };
             let revive = n.boot.as_ref().and_then(|b| b.revive.as_ref());
-            let text = match (back.rebooted, revive) {
-                (false, _) => format!("{name} is back, with no reboot. It was silent from {}.", clock(back.silent_from)),
-                (true, Some(report)) => format!("{} {}", rebooted(name, n, back), revive_text(report, &n.sessions)),
-                (true, None) if now - back.at >= REVIVE_WAIT => {
-                    format!("{} Its harness reported no revive within {} min: check cch.log there.", rebooted(name, n, back), REVIVE_WAIT.num_minutes())
-                }
-                (true, None) => continue,
+            let text = match (tell, back.rebooted, revive) {
+                (false, ..) => None,
+                (true, false, _) => Some(format!("{name} is back, with no reboot. It was silent from {}.", clock(back.silent_from))),
+                (true, true, Some(report)) => Some(format!("{} {}", rebooted(name, n, back), revive_text(report, &n.sessions))),
+                (true, true, None) if now - back.at >= REVIVE_WAIT => Some(format!(
+                    "{} Its harness reported no revive within {} min: check cch.log there.",
+                    rebooted(name, n, back),
+                    REVIVE_WAIT.num_minutes()
+                )),
+                (true, true, None) => continue,
             };
             n.back = None;
-            said.push(text);
+            said.extend(text);
+            changed = true;
         }
-        if !said.is_empty() {
+        if changed {
             self.rev += 1;
         }
         said
@@ -361,8 +410,8 @@ impl Roster {
     }
 
     /// `telemetry nodes`: each node with its role, last seen, sessions, 7-day count and the
-    /// services it can use.
-    pub fn nodes_view(&self, only: Option<&str>, now: Ts) -> Value {
+    /// services it can use. Private sessions show only when `private` is set.
+    pub fn nodes_view(&self, only: Option<&str>, private: bool, now: Ts) -> Value {
         let rows: Vec<Value> = self
             .nodes
             .iter()
@@ -374,11 +423,12 @@ impl Roster {
                     "portal": n.portal,
                     "last_seen": n.last_seen,
                     "sessions_7d": self.sessions_in_window(name, now),
-                    "sessions": n.sessions.values().filter(|s| s.pool.as_deref() != Some("spare")).collect::<Vec<_>>(),
+                    "sessions": n.sessions.values().filter(|s| s.pool.as_deref() != Some("spare") && (private || !s.private)).collect::<Vec<_>>(),
                     "services": n.services.iter().map(|(s, st)| json!({
                         "service": s, "plugin": st.plugin, "tools": st.tools, "up": st.up, "since": st.since, "enabled": st.enabled,
                     })).collect::<Vec<_>>(),
                     "plugins": n.plugins,
+                    "providers": n.providers,
                     "down": n.down,
                     "uses": n.tools.iter().map(|(t, u)| json!({
                         "tool": t, "host": u.host, "listed": u.listed, "reach": u.reach(),
@@ -426,9 +476,10 @@ impl Roster {
 /// One seat in one shape, keyed by its id `<account>/<channel>`. Social reports a seat two ways:
 /// a `social seats` row `{id, name, kind, holder, seat: {state, node, remote_control, session_id,
 /// rc_url, ..} | null}` (tagged with its `account`), and a `social/seats` event
-/// `{seat: "<account>/<channel>", label, state, node, remote_control, session_id?, rc_url?, rc_live?,
-/// model, effort, refresh, refresh_live?, ts}`, where `rc_live` answers a Remote Control flip:
-/// `applied`, `none` or `failed: <why>`, and `refresh_live` a Refresh: `pending` or `kept`.
+/// `{seat: "<account>/<channel>", label, state, node, level, scope, remote_control, session_id?, rc_url?, rc_live?,
+/// model, effort, refresh, refresh_live?, held, paused, hold_until, ts}`, where `rc_live` answers a Remote Control flip:
+/// `applied`, `none` or `failed: <why>`, and `refresh_live` a Refresh: `pending` or `kept`. `held` is
+/// `outside:<sender>` or `scope`, and `hold_until` when the start breaker lets the seat start again.
 /// A channel that social.toml does not declare a seat (`seat: null`) has no row.
 fn seat_row(row: &Value) -> Option<(String, Value)> {
     let m = row.as_object()?;
@@ -447,8 +498,12 @@ fn seat_row(row: &Value) -> Option<(String, Value)> {
         "remote_control": src.get("remote_control").and_then(Value::as_bool).unwrap_or(false),
         "node": text(src, "node").unwrap_or_default(),
         "refresh": src.get("refresh").and_then(Value::as_bool).unwrap_or(false),
+        "paused": src.get("paused").and_then(Value::as_bool).unwrap_or(false),
     });
-    for k in ["session_id", "rc_url", "rc_live", "model", "effort", "refresh_live"] {
+    if let Some(until) = src.get("hold_until").or_else(|| src.get("breaker").and_then(|b| b.get("hold_until"))).and_then(Value::as_f64) {
+        out["hold_until"] = json!(until);
+    }
+    for k in ["session_id", "rc_url", "rc_live", "model", "effort", "refresh_live", "level", "scope", "held"] {
         if let Some(v) = text(src, k) {
             out[k] = json!(v);
         }
@@ -470,7 +525,7 @@ fn rebooted(name: &str, n: &NodeState, back: &Back) -> String {
 
 /// The harness's revive report (`revived`, `live` and `failed`), with each session by its name.
 fn revive_text(report: &Value, sessions: &BTreeMap<String, Session>) -> String {
-    let name = |id: &str| sessions.get(id).and_then(|s| s.name.clone()).unwrap_or_else(|| id.chars().take(8).collect());
+    let name = |id: &str| sessions.get(id).filter(|s| !s.private).and_then(|s| s.name.clone()).unwrap_or_else(|| id.chars().take(8).collect());
     let ids = |k: &str| report.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
     let revived: Vec<String> = ids("revived").iter().filter_map(Value::as_str).map(name).collect();
     let mut text = format!("It revived {} pinned sessions", revived.len());
@@ -509,13 +564,13 @@ fn live(node: &str, s: &Session, ts: Ts) -> SessionEvent {
     SessionEvent {
         event: "live",
         session_id: s.session_id.clone(),
-        task_id: s.task_id.clone(),
         node: node.into(),
         ts,
         name: None,
         state: s.state.clone(),
         needs: s.needs.clone(),
         retired: false,
+        private: s.private,
     }
 }
 
@@ -590,7 +645,9 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
                     Some(old) => state_change(node, old, s, now, out),
                     None => {
                         out.sessions.push(live(node, s, now));
-                        state.starts.entry(id.clone()).or_insert(s.started.unwrap_or(now));
+                        if !s.private {
+                            state.starts.entry(id.clone()).or_insert(s.started.unwrap_or(now));
+                        }
                     }
                 }
             }
@@ -610,7 +667,7 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
                         out.changed.insert("sessions");
                     }
                 }
-                "started" | "remote_control" | "renamed" | "state" => {
+                "started" | "remote_control" | "renamed" | "state" | "private" => {
                     let old = state.sessions.get(&session.session_id).cloned();
                     if let Some(old) = &old {
                         // An update event names only what changed; the rest stays as it was.
@@ -618,9 +675,11 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
                         session.project = session.project.or_else(|| old.project.clone());
                         session.scope = session.scope.or_else(|| old.scope.clone());
                         session.kind = session.kind.or_else(|| old.kind.clone());
-                        session.task_id = session.task_id.or_else(|| old.task_id.clone());
                         session.pool = session.pool.or_else(|| old.pool.clone());
                         session.started = session.started.or(old.started);
+                        if event != "private" {
+                            session.private |= old.private;
+                        }
                         if session.state.is_none() {
                             (session.state, session.needs) = (old.state.clone(), old.needs.clone());
                         }
@@ -635,7 +694,9 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
                     } else {
                         session.started = session.started.or(Some(ts));
                         out.sessions.push(live(node, &session, ts));
-                        state.starts.entry(session.session_id.clone()).or_insert(session.started.unwrap_or(ts));
+                        if !session.private {
+                            state.starts.entry(session.session_id.clone()).or_insert(session.started.unwrap_or(ts));
+                        }
                     }
                     if old.as_ref() != Some(&session) {
                         state.sessions.insert(session.session_id.clone(), session);
@@ -669,6 +730,13 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
             set_tools(state, tools, now, out);
         }
         Item::Boot(boot) => set_boot(state, boot, silent_from, now, out),
+        Item::Unknown => {}
+        Item::Providers { rows } => {
+            if rows != state.providers {
+                state.providers = rows;
+                out.changed.insert("nodes");
+            }
+        }
     }
 }
 
@@ -701,7 +769,7 @@ mod tests {
         let now = t("2026-01-01T00:00:00Z");
         let pooled = |id: &str, pool: &str| Session { session_id: id.into(), pool: Some(pool.into()), ..Session::default() };
         r.apply("n", vec![hello(vec![pooled("w", "spare"), pooled("c", "claimed")])], now);
-        let v = r.nodes_view(None, now);
+        let v = r.nodes_view(None, false, now);
         assert_eq!(v["nodes"][0]["sessions"].as_array().unwrap().iter().map(|s| s["session_id"].as_str().unwrap()).collect::<Vec<_>>(), ["c"]);
         assert_eq!(v["nodes"][0]["services"][0]["enabled"], true);
     }
@@ -714,9 +782,9 @@ mod tests {
         assert_eq!(a.sessions.iter().map(|e| (e.event, e.session_id.as_str())).collect::<Vec<_>>(), [("live", "a1")]);
         assert!(a.changed.contains("nodes") && a.changed.contains("sessions"));
 
-        let started = Item::Session { event: "started".into(), session: Session { task_id: Some("CW".into()), ..sess("b2") }, ts: Some(now) };
+        let started = Item::Session { event: "started".into(), session: sess("b2"), ts: Some(now) };
         let a = r.apply("mizar", vec![started], now);
-        assert_eq!((a.sessions[0].event, a.sessions[0].task_id.as_deref()), ("live", Some("CW")));
+        assert_eq!((a.sessions[0].event, a.sessions[0].session_id.as_str()), ("live", "b2"));
         assert_eq!(r.nodes["mizar"].sessions.len(), 2);
 
         let stopped = Item::Session { event: "stopped".into(), session: Session { session_id: "a1".into(), ..Session::default() }, ts: Some(now) };
@@ -769,6 +837,30 @@ mod tests {
         let mut got: Vec<_> = a.sessions.iter().map(|e| (e.event, e.session_id.as_str())).collect();
         got.sort();
         assert_eq!(got, [("gone", "a1"), ("live", "a3")]);
+
+        let quiet = r.apply("mizar", vec![hello(vec![sess("a2"), sess("a3")])], now);
+        assert!(quiet.changed.is_empty() && quiet.sessions.is_empty(), "a hello that changes nothing says nothing");
+    }
+
+    #[test]
+    fn a_private_session_shows_only_in_the_private_view() {
+        let mut r = Roster::default();
+        let now = t("2026-11-07T10:00:00Z");
+        let hushed = |id: &str| Session { private: true, ..sess(id) };
+        let a = r.apply("mizar", vec![hello(vec![sess("a1"), hushed("p1")])], now);
+        assert!(a.sessions.iter().all(|e| e.private == (e.session_id == "p1")), "each event carries its session's flag");
+        let ids = |r: &Roster, private: bool| -> Vec<String> {
+            let v = r.nodes_view(None, private, now);
+            v["nodes"][0]["sessions"].as_array().unwrap().iter().map(|s| s["session_id"].as_str().unwrap().to_string()).collect()
+        };
+        assert_eq!(ids(&r, false), ["a1"]);
+        assert_eq!(ids(&r, true), ["a1", "p1"]);
+        assert_eq!(r.sessions_in_window("mizar", now), 1, "a private session does not count");
+
+        let turned = Item::Session { event: "renamed".into(), session: hushed("a1"), ts: Some(now) };
+        r.apply("mizar", vec![turned], now);
+        assert!(ids(&r, false).is_empty());
+        assert_eq!(r.sessions_in_window("mizar", now), 0, "a session that turns private leaves the count");
     }
 
     #[test]
@@ -784,7 +876,7 @@ mod tests {
         assert_eq!(r.sessions_in_window("mizar", day8), 1);
         r.apply("mizar", vec![Item::Usage { tool: "journal".into(), last_used: Some(day8), last_ok: None }], day8);
         assert_eq!(r.nodes["mizar"].starts.keys().collect::<Vec<_>>(), ["mid"], "a report prunes the window");
-        assert_eq!(r.nodes_view(None, day8)["nodes"][0]["sessions_7d"], 1);
+        assert_eq!(r.nodes_view(None, false, day8)["nodes"][0]["sessions_7d"], 1);
     }
 
     #[test]
@@ -805,7 +897,7 @@ mod tests {
         assert_eq!(row["last_used"], json!(later));
         assert_eq!(v["services"][1]["health"], "unknown", "alcor runs no service with the 2fa tool");
         assert_eq!(v["services"][2]["health"], "unknown", "deneb never reported");
-        let reach = |r: &Roster, at, i: usize| r.nodes_view(Some("mizar"), at)["nodes"][0]["uses"][i]["reach"].clone();
+        let reach = |r: &Roster, at, i: usize| r.nodes_view(Some("mizar"), false, at)["nodes"][0]["uses"][i]["reach"].clone();
         assert_eq!(reach(&r, later, 0), "untried", "mizar never called journal");
         assert_eq!(reach(&r, later, 1), "failing", "mizar's newest call failed");
         let fixed = t("2026-11-07T10:10:00Z");
@@ -828,18 +920,20 @@ mod tests {
         assert!(r.set_seats(&[empty]).changed.is_empty());
         r.seat_event(&json!({"seat": "slack/C042", "label": "alice", "state": "occupied", "remote_control": true, "node": "alcor",
                              "session_id": "cc1", "rc_url": "https://claude.ai/code/s", "rc_live": "failed: busy", "ts": "2026-11-07T10:00:00Z",
-                             "model": "sonnet", "effort": "low", "refresh": true, "refresh_live": "pending"}));
+                             "model": "sonnet", "effort": "low", "refresh": true, "refresh_live": "pending",
+                             "held": "outside:bob", "paused": true, "hold_until": 1800000000.0}));
         let v = r.seats_view();
         assert_eq!((v["seats"].as_array().unwrap().len(), v["seats"][0]["state"].as_str()), (1, Some("occupied")), "keyed on the seat id, not the label");
         assert_eq!(v["seats"][0]["rc_live"], json!("failed: busy"), "the answer to a Remote Control flip reaches Ops");
         let row = &v["seats"][0];
         assert_eq!((&row["model"], &row["effort"], &row["refresh"], &row["refresh_live"]), (&json!("sonnet"), &json!("low"), &json!(true), &json!("pending")), "and the pick and a Refresh's answer");
+        assert_eq!((&row["held"], &row["paused"], &row["hold_until"]), (&json!("outside:bob"), &json!(true), &json!(1800000000.0)), "and what holds the seat");
         assert!(r.seat_event(&json!({"state": "x", "name": "alice"})).changed.is_empty(), "a row with no seat id is ignored");
 
         // Real-shaped `social seats` rows (account tagged by the catch-up) land on the same key and shape as events.
         let mut r = Roster::default();
         let held = json!({"id": "C042", "name": "alice", "kind": "channel", "holder": null, "account": "slack-bot",
-            "seat": {"state": "occupied", "session_id": "cc1", "node": "alcor", "level": "trusted", "scope": null, "adopted": false, "queued": 0,
+            "seat": {"state": "occupied", "session_id": "cc1", "node": "alcor", "level": "trusted", "scope": "seats/alice", "adopted": false, "queued": 0,
                      "held": null, "breaker": null, "id": "slack-bot/C042", "remote_control": true, "rc_url": "https://claude.ai/code/s",
                      "model": "opus", "effort": "high", "refresh": false}});
         let free = json!({"id": "C043", "name": "bob", "kind": "channel", "holder": null, "seat": null, "account": "slack-bot"});
@@ -847,8 +941,10 @@ mod tests {
         let v = r.seats_view();
         assert_eq!(v["seats"].as_array().unwrap().len(), 1, "a channel with no declared seat has no row");
         assert_eq!(v["seats"][0], json!({"seat": "slack-bot/C042", "label": "alice", "state": "occupied", "remote_control": true, "node": "alcor",
-                                         "session_id": "cc1", "rc_url": "https://claude.ai/code/s", "model": "opus", "effort": "high", "refresh": false}));
+                                         "session_id": "cc1", "rc_url": "https://claude.ai/code/s", "model": "opus", "effort": "high", "refresh": false,
+                                         "level": "trusted", "scope": "seats/alice", "paused": false}));
         let ev = json!({"seat": "slack-bot/C042", "label": "alice", "state": "occupied", "remote_control": true, "node": "alcor",
+                        "level": "trusted", "scope": "seats/alice",
                         "session_id": "cc1", "rc_url": "https://claude.ai/code/s", "model": "opus", "effort": "high", "refresh": false});
         assert!(r.seat_event(&ev).changed.is_empty(), "the live event parses to the row the catch-up made");
     }
@@ -859,29 +955,37 @@ mod tests {
         let mut r = Roster::default();
         let start = t("2026-11-17T20:00:00Z");
         let at = |m: i64| start + Duration::minutes(m);
+        r.link_back = Some(at(9));
         let boot = |id: &str, revive: Option<Value>| Item::Boot(Boot { id: id.into(), at: start, revive });
-        let watched = ["altair".to_string()];
+        let watched = ["altair".to_string(), "mizar".to_string()];
         r.apply("altair", vec![hello(vec![sess("a1")]), boot("b1", None)], at(0));
+        r.apply("capella", vec![hello(vec![])], at(0));
         r.apply("lyra", vec![hello(vec![])], at(0));
-        assert!(r.watch(&watched, at(10), at(9)).is_empty(), "silence before the roster started does not count");
+        // lyra beats on every tick, so alcor's own link is up unless a row says otherwise.
+        let tick = |r: &mut Roster, m: i64| {
+            r.apply("lyra", vec![], at(m));
+            r.watch("alcor", &watched, at(m))
+        };
+        assert!(tick(&mut r, 10).is_empty(), "silence before the roster started does not count");
 
-        let down = r.watch(&watched, at(13), at(9));
+        let down = tick(&mut r, 13);
         assert_eq!(down.len(), 1, "only the watched node, and once: {down:?}");
         assert!(down[0].starts_with("altair has not reported since"));
-        assert!(r.watch(&watched, at(20), at(9)).is_empty());
+        assert!(r.nodes["capella"].down.is_some(), "an unwatched node is marked, with no message");
+        assert!(tick(&mut r, 20).is_empty());
 
         // A link that drops and returns, with no reboot.
         r.apply("altair", vec![boot("b1", None)], at(21));
-        assert!(r.watch(&watched, at(21), at(9)).is_empty(), "the back waits for a beat");
-        let back = r.watch(&watched, at(23), at(9));
+        assert!(tick(&mut r, 21).is_empty(), "the back waits for a beat");
+        let back = tick(&mut r, 23);
         assert!(back.len() == 1 && back[0].contains("is back, with no reboot"), "{back:?}");
 
         // A reboot too quick for a down: the new boot id says it, and the revive report waits.
         r.apply("altair", vec![boot("b2", None)], at(30));
-        assert!(r.watch(&watched, at(32), at(9)).is_empty(), "the rebooted node has not reported its revive yet");
+        assert!(tick(&mut r, 32).is_empty(), "the rebooted node has not reported its revive yet");
         let report = json!({"ok": false, "revived": ["a1"], "live": [], "failed": [{"session_id": "zz999999x", "error": "no transcript"}]});
         r.apply("altair", vec![boot("b2", Some(report))], at(33));
-        let back = r.watch(&watched, at(33), at(9));
+        let back = tick(&mut r, 33);
         assert_eq!(back.len(), 1);
         assert!(back[0].contains("rebooted at") && back[0].contains("revived 1 pinned sessions: a1-name"), "{back:?}");
         assert!(back[0].contains("1 failed: zz999999 (no transcript)"), "{back:?}");
@@ -889,9 +993,22 @@ mod tests {
         // A reboot whose harness never reports its revive.
         r.apply("altair", vec![boot("b3", None)], at(40));
         r.apply("altair", vec![boot("b3", None)], at(49));
-        assert!(r.watch(&watched, at(50), at(9)).is_empty());
+        assert!(tick(&mut r, 50).is_empty());
         r.apply("altair", vec![boot("b3", None)], at(55));
-        let back = r.watch(&watched, at(55), at(9));
+        let back = tick(&mut r, 55);
         assert!(back.len() == 1 && back[0].contains("reported no revive"), "{back:?}");
+
+        // alcor's own link drops: every other node falls silent at once, and nobody is down.
+        r.apply("mizar", vec![hello(vec![])], at(56));
+        assert!(tick(&mut r, 56).is_empty());
+        assert!(r.watch("alcor", &watched, at(60)).is_empty());
+        assert!(r.watch("alcor", &watched, at(70)).is_empty(), "a cut-off host says nothing");
+        assert!(r.nodes["altair"].down.is_none() && r.nodes["mizar"].down.is_none());
+        // The link returns. altair reports and owes no back; mizar is held a full SILENT_FOR from the return.
+        assert!(tick(&mut r, 71).is_empty());
+        r.apply("altair", vec![boot("b3", None)], at(72));
+        assert!(tick(&mut r, 73).is_empty());
+        let down = tick(&mut r, 74);
+        assert!(down.len() == 1 && down[0].starts_with("mizar has not reported"), "{down:?}");
     }
 }

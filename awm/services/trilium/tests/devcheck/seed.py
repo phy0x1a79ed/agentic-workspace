@@ -1,8 +1,9 @@
-"""Seed the dev vault: pages, layout migration, synthetic cards, a roster. Env awm, AWM_VAULT_PORT=37750."""
+"""Seed the dev vault: pages, session cards, a roster. Env awm, AWM_VAULT_PORT=37750."""
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -16,49 +17,75 @@ from awm.trilium.board.fence import Fence  # noqa: E402
 
 now = time.time()
 fence = Fence()
+svc = lambda name, up=True, enabled=True, plugin=None: {"service": name, "plugin": plugin or name, "up": up, "enabled": enabled}
+plugins = lambda *names: [{"name": n, "version": "1.0.0", "core": n in ("auth", "reflection")} for n in names]
 nodes = [
-    {"node": "mizar", "role": "compute", "last_seen": now - 30, "sessions_7d": 41,
-     "sessions": [{"session_id": "ccdaf676e8000040008000000000000000", "name": "plugin-redux/trilium-vault", "link": "https://claude.ai/code/session_aaa",
-                   "scope": "awm/trilium-vault", "remote_control": True}],
-     "uses": [{"tool": "journal", "host": "alcor", "listed": True, "last_checked": now - 5, "last_used": now - 100}]},
-    {"node": "lyra", "role": "compute", "last_seen": now - 4000, "sessions_7d": 3,
-     "sessions": [{"session_id": "cc9f000000000040008000000000000000", "name": "lab notes", "scope": "lab/x"}], "uses": []},
-    {"node": "altair", "role": "compute", "last_seen": now - 90, "sessions_7d": 9, "sessions": []},
-    {"node": "capella", "role": "station", "last_seen": now - 9000, "sessions_7d": 0, "sessions": []},
-    {"node": "deneb", "role": "front", "last_seen": now - 2, "sessions_7d": 0, "sessions": []},
+    {"node": "mizar", "role": "homebase", "last_seen": now - 30, "sessions_7d": 41,
+     "services": [svc("auth"), svc("reflection"), svc("telemetry-node"), svc("scopeview", up=False)],
+     "plugins": plugins("auth", "reflection", "telemetry-node", "scopeview", "dashboard"),
+     "providers": [{"id": "mizar", "slots": 4, "cpus": 16, "mem_mb": 64000, "running": 1}]},
+    {"node": "altair", "role": "work", "last_seen": now - 90, "sessions_7d": 9,
+     "services": [svc("auth"), svc("reflection"), svc("telemetry-node"), svc("dsh", up=False, enabled=False)],
+     "plugins": plugins("auth", "reflection", "telemetry-node", "dsh"),
+     "providers": [{"id": "altair", "slots": 8, "cpus": 64, "mem_mb": 256000, "running": 0},
+                   {"id": "sockeye", "ssh": "sockeye.arc.ubc.ca", "slots": 20, "running": 3}]},
+    {"node": "lyra", "role": "laptop", "last_seen": now - 4000, "down": now - 3800, "sessions_7d": 3,
+     "services": [svc("auth"), svc("reflection")], "plugins": plugins("auth", "reflection")},
+    {"node": "alcor", "role": "standby", "last_seen": now - 5, "sessions_7d": 0,
+     "services": [svc("auth"), svc("operations"), svc("telemetry")], "plugins": plugins("auth", "operations", "telemetry")},
+    {"node": "deneb", "role": "front", "last_seen": now - 2, "sessions_7d": 0, "services": [svc("trilium")], "plugins": plugins("trilium")},
 ]
-services = [{"tool": "journal", "service": "journal", "host": "alcor", "health": "up", "last_response": now - 3, "last_used": now - 60},
-                  {"tool": "trilium", "service": "trilium", "host": "deneb", "health": "down", "last_response": now - 7200, "last_used": now - 7000}]
+edges = {"edges": [{"from": "mizar", "to": "altair", "network": "tailscale", "key": "user", "tools": []},
+                   {"from": "altair", "to": "mizar", "network": "tailscale", "key": "user", "tools": []},
+                   {"from": "mizar", "to": "alcor", "network": "tailscale", "key": "user", "tools": []},
+                   {"from": "alcor", "to": "deneb", "network": "lan", "key": "service", "tools": ["trilium"]},
+                   {"from": "lyra", "to": "alcor", "network": "zerotier", "key": "service", "tools": ["operations", "telemetry"]}],
+         "singletons": [{"tool": "operations", "host": "alcor", "callers": ["mizar", "altair", "lyra"]},
+                        {"tool": "telemetry", "host": "alcor", "callers": ["mizar", "altair", "lyra", "deneb"]},
+                        {"tool": "trilium", "host": "deneb", "callers": ["alcor"]}]}
+services = [{"tool": "operations", "service": "operations", "host": "alcor", "health": "up"},
+            {"tool": "telemetry", "service": "telemetry", "host": "alcor", "health": "up"},
+            {"tool": "trilium", "service": "trilium", "host": "deneb", "health": "down"}]
 seats = [{"seat": "acct/111", "name": "seat:discord/lab/steward", "state": "occupied", "remote_control": True,
-                "model": "opus", "effort": "high", "refresh": False, "rc_url": "https://claude.ai/code/session_seat", "node": "mizar"},
-               {"seat": "acct/222", "name": "seat:slack/lab/triage", "state": "empty", "remote_control": False,
-                "model": "sonnet", "effort": "medium", "refresh": False}]
-notices = [{"kind": "scope-hygiene", "node": "mizar", "title": "Scope hygiene", "body": "2 removed", "ts": now}]
+          "model": "opus", "effort": "high", "refresh": False, "rc_url": "https://claude.ai/code/session_seat",
+          "node": "altair", "session_id": "seat-session"},
+         {"seat": "acct/222", "name": "seat:slack/lab/idle", "state": "empty", "remote_control": False,
+          "model": "opus", "effort": "medium", "refresh": False, "node": "altair"},
+         {"seat": "acct/333", "name": "seat:slack/lab/held", "state": "empty", "remote_control": False,
+          "model": "opus", "effort": "medium", "refresh": False, "node": "altair", "held": "outside:mallory"}]
 
-cards = []
-
-# One ordinary note to start a task from: the first child of Tony's book that is not ours.
+# One ordinary note to start an agent from: the first grandchild of the AWM book outside the board.
 c = fence.c
-source = c.note(c.note("qUFGgLTobIn8")["childNoteIds"][0])
+book = next(k for k in c.note(ids.BOOK_ID)["childNoteIds"] if not k.startswith("awm"))
+source = c.note(c.note(book)["childNoteIds"][0])
 print("source note:", source["noteId"], "|", source["title"])
+shots = Path(os.environ.get("SHOTS", "/tmp/awm-shots"))
+shots.mkdir(parents=True, exist_ok=True)
+(shots / "seed.json").write_text(json.dumps({"book": book, "source": source["noteId"], "title": source["title"]}))
 
-cards.append(card("stub-needs", "needs_you", status="blocked", meta={"reason": "needs a decision"},
-                sessions=[{"session_id": "s1", "name": "worker a", "role": "main", "active": True, "node": "mizar",
-                           "rc_url": "https://claude.ai/code/session_aaa", "started": now - 600}],
-                approvals=[{"request_id": "req-1", "state": "pending", "summary": "ssh to fir\nfor 10 min", "requested_at": now - 60},
-                           {"request_id": "req-0", "state": "approved", "summary": "earlier thing", "requested_at": now - 900, "decided_at": now - 800}],
-                source_note=source["noteId"], updated=now))
-cards.append(card("stub-work", "working", peer="lyra", meta={"todos": [{"subject": "do it", "status": "completed"}, {"subject": "check", "status": "pending"}]},
-                sessions=[{"session_id": "s2", "name": "worker b", "role": "main", "active": True, "node": "lyra", "rc_url": "", "started": now - 90}], updated=now - 5))
-cards.append(card("stub-stale", "stale", status="planned", peer="altair", sessions=[
-    {"session_id": "s3", "name": "dead", "role": "main", "active": False, "node": "altair", "rc_url": "https://claude.ai/code/session_dead", "started": now - 99999}], updated=now - 9999))
+cards = [
+    card("stub-needs", "needs_you", node="mizar", title="board redesign", reason="Which layout do you want?",
+         rc_url="https://claude.ai/code/session_aaa", created=now - 3 * 86400, updated=now,
+         approvals=[{"request_id": "req-1", "state": "pending", "summary": "ssh to fir\nfor 10 min", "requested_at": now - 60},
+                    {"request_id": "req-0", "state": "approved", "summary": "earlier thing", "requested_at": now - 900, "decided_at": now - 800}],
+         todos=[{"subject": "survey", "status": "completed"}, {"subject": "draft", "status": "in_progress"}, {"subject": "ship", "status": "pending"}],
+         source_note=source["noteId"]),
+    card("stub-work", "working", node="altair", title="install loop", status="pass 3 of 5", created=now - 7200, updated=now - 5),
+    card("stub-private", "working", node="mizar", title="private thing", private=True, created=now - 600, updated=now - 50),
+    card("seat-session", "idle", node="altair", title="steward seat", project="seats", scope="steward", created=now - 6 * 86400, updated=now - 500),
+]
 for i in range(70):
-    cards.append(card(f"stub-hist-{i:02d}", "history", peer="mizar", done_at=int(now) - 10000 - i * 60, updated=now - 20000 - i, meta={}))
+    cards.append(card(f"stub-ended-{i:02d}", "ended", node="mizar", title=f"ended {i:02d}",
+                      ended_at=now - 10000 - i * 60, updated=now - 20000 - i))
+
+# The snapshot carries the live board's cards. Only the synthetic ones stay, so the checks count them alone.
+for _, folder, _ in ids.COLUMNS:
+    for kid in fence.children(folder):
+        fence.delete(kid["noteId"])
 
 board = service.Board(fence)
 base = board.apply({})["mark"]
 print("applied:", board.apply({"base": base, "cards": cards, "mark": base + len(cards)}))
-board.render({"nodes": nodes, "services": services, "seats": seats, "notices": notices})
-roster = board.ops._stored()
-print("agent_nodes:", roster["agent_nodes"])
+board.render({"nodes": nodes, "services": services, "seats": seats, "edges": edges, "notices": []})
+print("agent_nodes:", board.ops._stored()["agent_nodes"])
 print("origin:", [a["value"] for a in fence.note(ids.ROOT_ID)["attributes"] if a["name"] == "alcorOrigin"])

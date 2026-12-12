@@ -58,8 +58,7 @@ impl MarketConfig {
 
 /// Runs this node's service: its providers on the provider socket, and its entry, which reaches
 /// them in process and every other node's providers through `links`, and listens for callers.
-pub async fn serve(market: Market, socket: PathBuf, links: Vec<String>) -> anyhow::Result<()> {
-    let hosted = providers().await?;
+pub async fn serve(market: Market, hosted: Hosted, socket: PathBuf, links: Vec<String>) -> anyhow::Result<()> {
     let plistener = unix_listen(provider_socket())?;
     tokio::spawn(hosted.clone().listen(plistener));
     let Link { tx, rx } = hosted.join();
@@ -124,7 +123,7 @@ struct Cluster {
 }
 
 /// This node's providers from `~/.outsource/provider.toml`, sharing the vocabulary kept in `~/.outsource/vocab.json`.
-async fn providers() -> anyhow::Result<Hosted> {
+pub async fn providers() -> anyhow::Result<Hosted> {
     let file: ProviderFile = read_toml(&outsource_dir().join("provider.toml"))?;
     let mut cfg = file.provider;
     if cfg.id.is_empty() {

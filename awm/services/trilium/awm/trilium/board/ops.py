@@ -47,25 +47,33 @@ def _epoch(v: Any) -> float | None:
 
 
 def _node(row: dict[str, Any], portals: dict[str, str]) -> dict[str, Any]:
-    """One ``telemetry nodes`` row, as the pages read it. ``enabled`` is None from an older node."""
+    """One ``telemetry nodes`` row, as the pages read it. Its sessions are cards, so the row leaves
+    them out. ``enabled`` is None from an older node."""
     name = text(row.get("node") or row.get("name"))
     portal = text(row.get("portal"))
     if not portal:
         host = next((h for h, n in portals.items() if n == name), "")
         portal = f"https://{host}/" if host else ""
-    sessions = [{"session_id": text(s.get("session_id")), "name": text(s.get("name")), "rc_url": text(s.get("link") or s.get("rc_url")),
-                 "scope": text(s.get("scope")), "project": text(s.get("project")),
-                 "task_id": text(s.get("task_id")), "kind": text(s.get("kind")),
-                 "remote_control": bool(s.get("remote_control"))}
-                for s in row.get("sessions") or [] if isinstance(s, dict)]
     return {"name": name, "role": text(row.get("role")), "portal": portal,
-            "last_seen": _epoch(row.get("last_seen")), "sessions": sessions,
+            "last_seen": _epoch(row.get("last_seen")), "down": bool(row.get("down")),
             "sessions_7d": int(row.get("sessions_7d") or 0),
             "services": [{"service": text(u.get("service")), "plugin": text(u.get("plugin")),
                           "up": bool(u.get("up")), "enabled": u.get("enabled"), "tools": u.get("tools") or []}
                          for u in row.get("services") or [] if isinstance(u, dict)],
             "plugins": [{"name": text(p.get("name")), "version": text(p.get("version")), "core": bool(p.get("core"))}
-                        for p in row.get("plugins") or [] if isinstance(p, dict)]}
+                        for p in row.get("plugins") or [] if isinstance(p, dict)],
+            "providers": [{"id": text(p.get("id")), "ssh": text(p.get("ssh")), "slots": int(p.get("slots") or 0),
+                           "cpus": p.get("cpus"), "mem_mb": p.get("mem_mb"), "running": int(p.get("running") or 0)}
+                          for p in row.get("providers") or [] if isinstance(p, dict)]}
+
+
+def _edges(edges: dict[str, Any]) -> dict[str, Any]:
+    """The edge list as Fleet status's permissions table reads it."""
+    return {"edges": [{"from": text(e.get("from")), "to": text(e.get("to")), "network": text(e.get("network")),
+                       "key": text(e.get("key")), "tools": e.get("tools") or []}
+                      for e in edges.get("edges") or [] if isinstance(e, dict)],
+            "singletons": [{"tool": text(s.get("tool")), "host": text(s.get("host")), "callers": s.get("callers") or []}
+                           for s in edges.get("singletons") or [] if isinstance(s, dict)]}
 
 
 def agent_nodes(nodes: list[dict[str, Any]]) -> list[str]:
@@ -77,10 +85,11 @@ def agent_nodes(nodes: list[dict[str, Any]]) -> list[str]:
 
 
 def build_roster(nodes: list[dict], services: list[dict], seats: list[dict],
-                 notices: list[dict], portals: dict[str, str]) -> dict[str, Any]:
+                 notices: list[dict], portals: dict[str, str], edges: dict[str, Any] | None = None) -> dict[str, Any]:
     cards = [_node(n, portals) for n in nodes]
     return {
         "nodes": sorted(cards, key=lambda n: n["name"]),
+        "edges": _edges(edges or {}),
         "agent_nodes": agent_nodes(cards),
         "services": [{"service": text(s.get("tool") or s.get("service")), "host": text(s.get("host")),
                       "health": text(s.get("health")) or "unknown"}
@@ -90,6 +99,10 @@ def build_roster(nodes: list[dict], services: list[dict], seats: list[dict],
                    "state": text(s.get("state")),
                    "remote_control": bool(s.get("remote_control")),
                    "rc_url": text(s.get("rc_url")), "node": text(s.get("node")),
+                   "level": text(s.get("level")), "scope": text(s.get("scope")),
+                   "held": text(s.get("held")), "paused": bool(s.get("paused")),
+                   "hold_until": float(s.get("hold_until") or 0),
+                   "session_id": text(s.get("session_id")),
                    "rc_live": text(s.get("rc_live")), "ts": text(s.get("ts")),
                    "model": text(s.get("model")), "effort": text(s.get("effort")),
                    "refresh": bool(s.get("refresh")), "refresh_live": text(s.get("refresh_live"))}
@@ -151,8 +164,9 @@ class OpsRenderer:
         stored = self._stored()
         notices = _rows(args, "notices") if "notices" in args else stored.get("notices", [])
         if "nodes" in args or not stored:
+            edges = args.get("edges") if isinstance(args.get("edges"), dict) else {}
             roster = build_roster(_rows(args, "nodes"), _rows(args, "services"), _rows(args, "seats"),
-                                  notices, self.portals)
+                                  notices, self.portals, edges)
         else:
             roster = {**stored, "notices": build_roster([], [], [], notices, {})["notices"]}
         if stored and clocks_only(stored, roster):

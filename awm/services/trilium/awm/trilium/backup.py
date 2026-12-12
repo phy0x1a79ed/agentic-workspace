@@ -212,7 +212,7 @@ def _ssh_fetch(host: str, path: str) -> Callable[[Path], None]:
 def _file_hold(host: str) -> Callable[[list[str]], None]:
     def hold(reasons: list[str]) -> None:
         from awm.trustpolicy.requests import file_request
-        file_request("vault_hold", node=host,
+        file_request("ask", node=host,
                      reason="Tonight's vault copy tripped a check: " + "; ".join(reasons))
     return hold
 

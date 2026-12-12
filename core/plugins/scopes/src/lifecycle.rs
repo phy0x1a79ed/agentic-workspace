@@ -709,8 +709,8 @@ impl Op {
                 [project, scope],
                 |r| r.get(0),
             )?;
-            if db::agent_id(c, project, scope, true)?.is_some() {
-                return Err(Fail::exists(format!("Scope '{scope}' already has an active session in project '{project}'")));
+            if let Some(rec) = db::agent_record(c, project, scope, true)? {
+                return Err(Fail::exists(format!("Scope '{scope}' already exists in project '{project}' (status {}, worktree {})", rec.status, self.resolve_worktree(project, scope, Some(&rec.worktree)).display())));
             }
             Ok(prior + 1)
         })?;

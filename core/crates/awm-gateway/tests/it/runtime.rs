@@ -156,12 +156,17 @@ async fn an_absent_tool_fails_at_once_and_a_starting_one_waits() {
 }
 
 /// The hook runs before the first start with its variables set, not again on an unchanged
-/// stamp, and again once the folder changes. A plugin with no `install` key runs none.
+/// stamp, and again once the folder changes. A page the hook builds is served. A plugin with no
+/// `install` key runs none.
 #[tokio::test]
 async fn the_install_hook_runs_when_the_stamp_moves() {
     let node = Node::new();
-    let dir = node.plugin("inst", "install = 'install.sh'\n", "");
-    std::fs::write(dir.join("install.sh"), "echo \"$AWM_PLUGIN $AWM_NODE_NAME $PWD\" >> \"$AWM_DIR/hook.log\"\n").unwrap();
+    let dir = node.plugin("inst", "install = 'install.sh'\n", "[[page]]\nname = 'inst'\ndir = 'www'\n");
+    std::fs::write(
+        dir.join("install.sh"),
+        "echo \"$AWM_PLUGIN $AWM_NODE_NAME $PWD\" >> \"$AWM_DIR/hook.log\"\nrm -rf www\nmkdir www\necho hi > www/index.html\n",
+    )
+    .unwrap();
     let plain = node.plugin("plain", "", "");
     std::fs::write(plain.join("install.sh"), "touch \"$AWM_DIR/plain-ran\"\n").unwrap();
     let gw = node.open(no_peers()).await;
@@ -173,6 +178,7 @@ async fn the_install_hook_runs_when_the_stamp_moves() {
     let line = std::fs::read_to_string(node.state.join("hook.log")).unwrap();
     assert_eq!(line.trim(), format!("inst here {}", dir.canonicalize().unwrap().display()));
     assert!(awm_gateway::hooks::stamp_path(&gw.state, "inst").is_file());
+    assert!(gw.page_dir("inst", "inst").is_some(), "the page the hook built is served");
 
     let first = pid_of(&gw, "inst");
     node.release_all();
@@ -319,6 +325,44 @@ async fn stale_env_judges_spawned_and_adopted_plugins() {
     assert_eq!(report["stale_env"], json!(["idle"]), "an adopted process carries its spawn env: {report}");
     node.release_all();
     awm_gateway::supervisor::stop_all(&next).await;
+}
+
+/// An adopted process keeps the egress proxy it was spawned with: the next gateway serves the
+/// journaled port, or respawns the process when it cannot.
+#[tokio::test]
+async fn adoption_keeps_the_egress_port() {
+    let proxy_of = |pid: i32| -> u16 {
+        let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
+        let line = env.split(|b| *b == 0).find(|kv| kv.starts_with(b"HTTPS_PROXY=http://127.0.0.1:")).expect("HTTPS_PROXY in the spawn env");
+        std::str::from_utf8(&line[b"HTTPS_PROXY=http://127.0.0.1:".len()..]).unwrap().parse().unwrap()
+    };
+    let node = Node::new();
+    node.plugin("idle", "", "");
+    let gw = node.open(no_peers()).await;
+    awm_gateway::supervisor::start_all(&gw, false).await;
+    let pid = until("the spawn", || pid_of(&gw, "idle")).await;
+    let proxy = proxy_of(pid);
+    let addr = ("127.0.0.1", proxy);
+
+    awm_gateway::supervisor::leave_running(&gw);
+    until("the old proxy closed", || std::net::TcpListener::bind(addr).ok().map(drop)).await;
+    let next = node.open(no_peers()).await;
+    awm_gateway::supervisor::start_all(&next, false).await;
+    assert_eq!(pid_of(&next, "idle"), Some(pid), "the live process is adopted");
+    assert_eq!(next.egress.port_of("idle"), Some(proxy), "the adopting gateway serves the spawn's port");
+    assert!(std::net::TcpStream::connect(addr).is_ok(), "the adopted process's proxy answers");
+
+    // The port is taken while no gateway runs: the next gateway respawns rather than adopt a
+    // process whose proxy it cannot serve.
+    awm_gateway::supervisor::leave_running(&next);
+    let squatter = until("the port free to squat", || std::net::TcpListener::bind(addr).ok()).await;
+    let last = node.open(no_peers()).await;
+    awm_gateway::supervisor::start_all(&last, false).await;
+    let respawned = until("the respawn", || pid_of(&last, "idle").filter(|p| *p != pid)).await;
+    assert_ne!(proxy_of(respawned), proxy, "the respawn gets a port this gateway serves");
+    drop(squatter);
+    node.release_all();
+    awm_gateway::supervisor::stop_all(&last).await;
 }
 
 /// A peer's notice starts the plugins whose needs now resolve and stops those whose needs broke.

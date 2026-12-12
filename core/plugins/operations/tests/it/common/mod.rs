@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use awm_plugin_operations::approver::{Approver, Config, Tools};
 use awm_plugin_operations::arbutus::ArbutusIo;
-use awm_plugin_operations::front::{Outside, Reach};
+use awm_plugin_operations::front::Outside;
 use awm_plugin_operations::home::Home;
 use awm_plugin_operations::keys::Keys;
 use awm_plugin_operations::relay::async_trait_free::BoxFut;
@@ -154,17 +154,11 @@ impl StoreClient for Flaky {
     }
 }
 
-/// The front's ways out: a pid table, and every line told and DM sent.
+/// The front's ways out: a pid table, and every DM sent.
 pub struct FakeOutside {
     pub pids: Mutex<HashMap<u32, Value>>,
-    pub told: Mutex<Vec<(Option<String>, String, String)>>,
     pub dms: Mutex<Vec<String>>,
-    pub asks: Mutex<Vec<String>>,
-    pub ask_fails: Mutex<bool>,
-    pub reach: Mutex<HashMap<String, Reach>>,
-    pub reaches: Mutex<Vec<String>>,
-    pub roster: Mutex<HashMap<String, HashMap<String, Option<String>>>>,
-    pub seated: Mutex<Vec<String>>,
+    pub dm_fails: Mutex<bool>,
 }
 
 impl FakeOutside {
@@ -174,19 +168,11 @@ impl FakeOutside {
             (11, json!({"ok": true, "session_id": A, "name": "fix-tunnel"})),
             (22, json!({"ok": true, "session_id": B, "name": "other"})),
         ]);
-        Arc::new(FakeOutside { pids: Mutex::new(pids), told: Mutex::new(vec![]), dms: Mutex::new(vec![]), asks: Mutex::new(vec![]), ask_fails: Mutex::new(false), reach: Mutex::default(), reaches: Mutex::default(), roster: Mutex::default(), seated: Mutex::default() })
+        Arc::new(FakeOutside { pids: Mutex::new(pids), dms: Mutex::new(vec![]), dm_fails: Mutex::new(false) })
     }
 
     pub fn dms(&self) -> Vec<String> {
         self.dms.lock().unwrap().clone()
-    }
-
-    pub fn asks(&self) -> Vec<String> {
-        self.asks.lock().unwrap().clone()
-    }
-
-    pub fn told(&self) -> Vec<(Option<String>, String, String)> {
-        self.told.lock().unwrap().clone()
     }
 }
 
@@ -196,40 +182,11 @@ impl Outside for FakeOutside {
         Box::pin(async move { rec })
     }
 
-    fn holds_seat<'a>(&'a self, session: &'a str) -> BoxFut<'a, bool> {
-        Box::pin(async move { self.seated.lock().unwrap().iter().any(|s| s == session) })
-    }
-
-    fn tell<'a>(&'a self, peer: Option<&'a str>, session: &'a str, text: &'a str) -> BoxFut<'a, bool> {
-        Box::pin(async move {
-            self.told.lock().unwrap().push((peer.map(str::to_string), session.to_string(), text.to_string()));
-            true
-        })
-    }
-
     fn dm<'a>(&'a self, text: &'a str) -> BoxFut<'a, bool> {
         Box::pin(async move {
             self.dms.lock().unwrap().push(text.to_string());
-            true
+            !*self.dm_fails.lock().unwrap()
         })
-    }
-
-    fn dm_tony<'a>(&'a self, text: &'a str) -> BoxFut<'a, bool> {
-        Box::pin(async move {
-            self.asks.lock().unwrap().push(text.to_string());
-            !*self.ask_fails.lock().unwrap()
-        })
-    }
-
-    fn reach<'a>(&'a self, node: &'a str, session: &'a str) -> BoxFut<'a, Reach> {
-        Box::pin(async move {
-            self.reaches.lock().unwrap().push(format!("{node}/{session}"));
-            self.reach.lock().unwrap().get(session).cloned().unwrap_or(Reach::Link(format!("https://claude.ai/code/{node}-{session}")))
-        })
-    }
-
-    fn links<'a>(&'a self, node: &'a str) -> BoxFut<'a, Option<HashMap<String, Option<String>>>> {
-        Box::pin(async move { self.roster.lock().unwrap().get(node).cloned() })
     }
 }
 
@@ -239,7 +196,7 @@ pub struct FakeArbutus {
     pub ap: Arc<Approver>,
     pub posts: Mutex<Vec<(String, String, String, String)>>,
     pub quiet: Mutex<Vec<bool>>,
-    pub lines: Mutex<Vec<(String, String)>>,
+    pub lines: Mutex<Vec<(String, String, String)>>,
 }
 
 impl FakeArbutus {
@@ -251,7 +208,7 @@ impl FakeArbutus {
         self.posts.lock().unwrap().clone()
     }
 
-    pub fn lines(&self) -> Vec<(String, String)> {
+    pub fn lines(&self) -> Vec<(String, String, String)> {
         self.lines.lock().unwrap().clone()
     }
 }
@@ -273,9 +230,9 @@ impl ArbutusIo for FakeArbutus {
         Box::pin(async move { self.ap.decide_by_admin(request_id, admin, approve).await.map_err(|e| e.message) })
     }
 
-    fn tell<'a>(&'a self, session: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>> {
+    fn tell<'a>(&'a self, node: &'a str, session: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>> {
         Box::pin(async move {
-            self.lines.lock().unwrap().push((session.into(), line.into()));
+            self.lines.lock().unwrap().push((node.into(), session.into(), line.into()));
             Ok(())
         })
     }
@@ -285,12 +242,6 @@ impl ArbutusIo for FakeArbutus {
 pub fn ssh_pubkey() -> String {
     let k = ssh_key::PrivateKey::random(&mut rand::rngs::OsRng, ssh_key::Algorithm::Ed25519).unwrap();
     format!("{} user@laptop", k.public_key().to_openssh().unwrap())
-}
-
-/// The number of rows in one table of the store's database, read on a second connection.
-pub fn count(store: &Store, table: &str) -> i64 {
-    let db = rusqlite::Connection::open(store.path()).unwrap();
-    db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
 }
 
 pub fn s(v: &Value) -> String {

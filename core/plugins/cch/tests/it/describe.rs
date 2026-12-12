@@ -28,13 +28,10 @@ fn differences() -> Vec<String> {
     let base_verbs = base["verbs"].as_array().unwrap();
     let ours = specs();
     let mut diffs = vec![];
-    let mut names: Vec<&str> = ours.iter().map(|s| s.verb).collect();
-    let mut base_names: Vec<&str> = base_verbs.iter().map(|v| v["verb"].as_str().unwrap()).collect();
-    names.sort_unstable();
-    base_names.sort_unstable();
-    if names != base_names {
-        diffs.push(format!("*: verbs {names:?}, baseline {base_names:?}"));
-    }
+    let names: Vec<&str> = ours.iter().map(|s| s.verb).collect();
+    let base_names: Vec<&str> = base_verbs.iter().map(|v| v["verb"].as_str().unwrap()).collect();
+    diffs.extend(names.iter().filter(|n| !base_names.contains(n)).map(|n| format!("{n}: new verb")));
+    diffs.extend(base_names.iter().filter(|n| !names.contains(n)).map(|n| format!("{n}: dropped")));
     for spec in &ours {
         let Some(b) = base_verbs.iter().find(|v| v["verb"] == spec.verb) else { continue };
         if b["description"] != spec.description {
@@ -60,12 +57,15 @@ fn differences() -> Vec<String> {
     diffs
 }
 
-/// The listed changes against the baseline. `start` drops its duplicate `task_id`, `role` and
-/// `suggest`. `stop` also types /exit into a terminal session. `resume` gains `model` and `effort`. The rows of `list` gain `session_id`, `parent`, `alive`, `transcript` and `task_id`,
+/// The listed changes against the baseline. `start` drops both copies of `task_id` and `role`,
+/// which cards no longer take, and its duplicate `suggest`. `private` is new. `stop` also types /exit into a terminal session. `resume` gains `model` and `effort`. The rows of `list` gain `session_id`, `parent`, `alive`, `transcript` and `task_id`,
 /// which the describe does not show: `verbs.rs` tests them.
 #[test]
 fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
     let want = [
+        "private: new verb",
+        "start: drops param task_id",
+        "start: drops param role",
         "start: drops param task_id",
         "start: drops param role",
         "start: drops param suggest",
@@ -78,7 +78,7 @@ fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
 
 #[test]
 fn the_timeouts_match_the_python_manifest() {
-    let want: [(&str, Option<u64>); 30] = [
+    let want: [(&str, Option<u64>); 31] = [
         ("platform", None),
         ("resolve", Some(30)),
         ("find", Some(30)),
@@ -101,6 +101,7 @@ fn the_timeouts_match_the_python_manifest() {
         ("pending", None),
         ("probe", Some(30)),
         ("live_session_ids", Some(30)),
+        ("private", Some(30)),
         ("caller_of_token", Some(10)),
         ("pool_claim", Some(9)),
         ("pool_seed", Some(60)),

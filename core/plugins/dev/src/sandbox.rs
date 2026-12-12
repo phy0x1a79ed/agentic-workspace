@@ -75,7 +75,7 @@ pub async fn seed(gw: &Gateway, out: &mut impl std::io::Write) -> Result<(), Str
         let args = json!({"project": project, "scope": scope, "context": context, "new_project": true});
         let (code, body) = gw.invoke("scope_create", args).await.map_err(|e| format!("[seed] {label}: {e}"))?;
         let blob = body.to_string();
-        let already = blob.contains("already exists") || blob.contains("already has an active session");
+        let already = blob.contains("already exists");
         if code == 200 {
             let _ = writeln!(out, "[seed] created {label}");
         } else if code == 409 || already {

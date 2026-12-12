@@ -291,7 +291,10 @@ impl FakeGateway {
 }
 
 impl Gateway for FakeGateway {
-    async fn contract_rows(&self) -> Result<Vec<Value>, String> {
+    async fn contract_rows(&self, contract: &str, _major: u32) -> Result<Vec<Value>, String> {
+        if contract == "browser-desktop" {
+            return Ok(vec![json!({"name": "browser-desktop", "major": 1, "peer": "lyra"})]);
+        }
         self.table_reads.fetch_add(1, Ordering::SeqCst);
         lock(&self.rows).clone().unwrap_or_else(|| Ok(vec![json!({"name": "harness-cc", "major": 1}), json!({"name": "harness-ds", "major": 1})]))
     }
@@ -336,7 +339,7 @@ impl Gateway for FakeGateway {
                 _ => json!({}),
             }),
             "operations" if self.operations_down.load(Ordering::SeqCst) => Err(CallError::Down("operations is down".into())),
-            "operations" => Ok(json!({"task_id": "task-9"})),
+            "operations" => Ok(json!({})),
             "reflection" => Err(CallError::Down("no route".into())),
             _ => Err(CallError::Refused(format!("{}: not installed", call.tool))),
         }

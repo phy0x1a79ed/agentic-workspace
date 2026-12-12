@@ -22,6 +22,10 @@ impl Hosted {
         Hosted { providers: Arc::new(providers), entries: Arc::default(), vocab: Arc::new(Mutex::new(vocab)) }
     }
 
+    pub fn summary(&self) -> Vec<serde_json::Value> {
+        self.providers.iter().map(Provider::summary).collect()
+    }
+
     pub async fn listen(self, listener: Listener) -> std::io::Result<()> {
         loop {
             let link = listener.accept().await?;

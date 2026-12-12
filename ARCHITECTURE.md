@@ -2,7 +2,7 @@
 
 ## Purpose & Contents
 
-This file is the reference for agents that change awm itself. It covers the core binary and its gateway, plugins and the service contract, the catalog that renders plugins onto MCP, HTTP and the CLI, the timeout ladder, the verb gates, the isolated door, egress, usage per plugin, kept Claude Code sessions, the journal, the search archive, genai, the service lifecycle, dev sandboxes, the data-layer internals, the frontend, federation pitfalls, a file map, and how to run tests.
+This file is the reference for agents that change awm itself. It covers the core binary and its gateway, plugins and the service contract, the catalog that renders plugins onto MCP, HTTP and the CLI, the timeout ladder, the verb gates, approval types, the isolated door, egress, usage per plugin, kept Claude Code sessions, the journal, the search archive, genai, the service lifecycle, dev sandboxes, the data-layer internals, the frontend, federation pitfalls, a file map, and how to run tests.
 
 Agent orientation goes in `AGENTS.md`. Workspace procedures go in `PROTOCOLS.md`. Human install and service authoring go in `README.md`. Cross-node design goes in `FEDERATION.md`.
 
@@ -102,7 +102,15 @@ The owning repo provides the rest of the contract. A Python plugin ships an `ins
 
 ### Installed plugins
 
-`awm install <source>…` installs or updates plugins as one change. A source is a folder or `git:<url>@<40-hex commit>`. A git source needs a passkey grant: an `operations approval_request` of kind `plugin_commits`, which the gateway checks against `AWM_APPROVER_GRANT_PUBKEY`. The plugins land in `<AWM_DIR>/installed/<name>`, pinned in `installed.toml`. When the reload refuses any of them, the whole change rolls back. `awm reload` applies a changed tree with no gateway restart and restarts only the plugins the caller names, and `install` names the plugins it replaced. `awm deploy --reload-restart <names>` hands its names to `awm reload --restart`. When the unit restarts too, the names restart after the new gateway answers.
+`awm install <source>…` installs or updates plugins as one change. A source is a folder or `git:<url>@<40-hex commit>`. A git source needs a passkey grant: an `operations approval_request` of type `window` whose payload names the gate `plugin_commits` and every commit, which the gateway checks against `AWM_APPROVER_GRANT_PUBKEY`. The plugins land in `<AWM_DIR>/installed/<name>`, pinned in `installed.toml`. When the reload refuses any of them, the whole change rolls back. `awm reload` applies a changed tree with no gateway restart and restarts only the plugins the caller names, and `install` names the plugins it replaced. `awm deploy --reload-restart <names>` hands its names to `awm reload --restart`. When the unit restarts too, the names restart after the new gateway answers.
+
+### Build closures
+
+A core plugin's pin covers its folder, the local crates it builds from, and its own entries in `core/Cargo.lock` (`scripts/pins.sh`, `plugin_version`). A release rebuilds only the plugins whose closure changed.
+
+- **CAUTION** `awm-plugin-sdk`, `awm-proto` and `awm-trust` are in every plugin's closure. One line changed in any of them rebuilds every plugin. `kb` alone links for over 10 minutes.
+- Treat a feature that needs a change in one of these three crates as an architectural fault. Put the rule in the feature's own plugin or crate.
+- Before you merge to `dev`, run `scripts/release-plugins.sh --dry-run` with `AWM_DIR` set. A stale pin outside your feature's plugins names a shared crate that your change must leave.
 
 ### The service contract
 
@@ -164,6 +172,16 @@ The gateway finds the caller through a pid: `X-Awm-Session-Pid` from `awm mcp`, 
 
 Two gates sit outside the gateway. `awm edge-serve` admits a call only along an edge, and `awm port` runs only the tools of this host's singleton door (`FEDERATION.md`).
 
+### Approval types
+
+An `operations approval_request` has one of three types, named for what approving does (`docs/board-asks/DECISIONS.md` § approval-fulfils). The task lives in the reason and the payload, so a new task never adds a type.
+
+- **ask** grants nothing and takes no passkey. It becomes the requester's card ask, and Tony does the task himself, often through a link in the reason. The requester ends it with `approval_cancel`, and a newer ask, the session ending or the 24 h expiry ends it too.
+- **window** signs a time-limited grant. The payload's `gate` names what it opens.
+- **credential** mints a credential and returns it to the requester. The payload's `mint` names what to mint.
+
+**CAUTION** A gate checks type `window`, the node, the subject and the exact payload it expects, never a task name. The payload a gate files and the payload it expects must agree field for field. When they drift, every check fails and the session asks Tony again on each call, with no error. `awm_trust::session_grant` builds both from one `Gate`, so use it for a per-session gate.
+
 ## The isolated door
 
 A session in a container (`docs/redux/fleet.md` R109) reaches the gateway only through `/mcp` with `X-Awm-Caller-Token`, on `isolated_listen` or the main port. `isolated.rs` asks each local `harness@1` provider which session holds the token, and that session's whitelist bounds both `tools/list` and `tools/call`. A hard ceiling sits over every whitelist: no `ssh`, no harness tool, only reflection's own-session verbs, and no call to another node. The door pins `project`, `scope` and `to_scope` to the session's own. The token works at that door and nowhere else.
@@ -223,7 +241,7 @@ The `genai` plugin (`core/plugins/genai`) makes media in named styles over provi
 A gateway restart is not a stop. `awm.service` sets `KillMode=process`, SIGTERM ends only the gateway, and the services keep running. `awm stop` is the one deliberate stop. It calls the `drain` verb, which stands every service down, empties the journal and ends the gateway. A plain `systemctl stop awm` therefore leaves the services running too, and each exits on its own after the adapter's deadline.
 
 - **The journal.** `<AWM_DIR>/services.json` holds, per service, its pid, process group, process start time (`/proc/<pid>/stat` field 22, which guards against pid reuse), service id and breaker state. The supervisor writes it on spawn and on register. A deliberate stop removes the entry before it signals anything. Teardown writes use update-if-exists, so a loop that reports its exit late cannot bring a removed entry back.
-- **Adoption.** Before it spawns anything, the gateway matches each journaled pid and start time against `/proc`. A live match becomes a hub record with no lease and keeps its token file. The service's own register, with the correct token, takes the record over. A 409 answers only while a live control socket holds the name. An adopted pid cannot be waited on, so the supervisor polls `/proc`. A service with no live journal entry spawns fresh. A journaled pid is never spawned a second time.
+- **Adoption.** Before it spawns anything, the gateway matches each journaled pid and start time against `/proc`. A live match becomes a hub record with no lease and keeps its token file. The service's own register, with the correct token, takes the record over. A 409 answers only while a live control socket holds the name. An adopted pid cannot be waited on, so the supervisor polls `/proc`. An adopted process keeps the `HTTPS_PROXY` it was spawned with, so the journal records its egress port. The new gateway binds that same port, or stands the process down and respawns it. A service with no live journal entry spawns fresh. A journaled pid is never spawned a second time.
 - **Silence.** An adopted service off its control socket past `adopt_window_s` gets its process group SIGTERM, then SIGKILL, and the supervisor waits until the group is gone. Only then does it respawn. Any respawn clears the old group first, so a leftover child cannot double.
 - **Respawn.** A service that exits restarts after a backoff that starts at 1 s and doubles up to 30 s. A spawned service off its control socket past `reconnect_window_s` gets SIGTERM, then restarts.
 - **The breaker.** Five exits inside 60 s trip the service. It stays down, shown as `failed` and `tripped` in `awm services list`, and the trip survives a gateway restart. A stop that names the service, `awm services start` and `awm services restart` clear it. Each is a deliberate act.
@@ -307,7 +325,7 @@ Resolution is one rule in two places, and they must agree:
 
 ### Serve contract
 
-The gateway serves a page's built `dist/` (the `[[page]]` `dir`, default `pages/<name>/dist`) at `/p/<plugin>/<page>/`. A path with no extension falls back to `index.html`. A page with no built bundle is reported and not served. Nothing in the serve path reads frontend source or config. `awm/scripts/build.sh` builds every page, and `awm deploy` runs it.
+The gateway serves a page's built `dist/` (the `[[page]]` `dir`, default `pages/<name>/dist`) at `/p/<plugin>/<page>/`. A path with no extension falls back to `index.html`. A page with no built bundle is reported and not served. A plugin's install hook may build its pages: the gateway resolves the plugin's pages again after the hook succeeds. Nothing in the serve path reads frontend source or config. `awm/scripts/build.sh` builds every page, and `awm deploy` runs it.
 
 A page reaches the gateway through `@awm/client`: `tool(name).call(verb, args)` posts to `/invoke`, and `openSession` opens `/hub/session/<service>/<kind>`. The needs gate knows the page's plugin by its `Referer`, so a page calls only what its plugin's manifest lists.
 

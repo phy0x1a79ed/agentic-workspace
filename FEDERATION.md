@@ -33,7 +33,7 @@ A cross-node call is an ordinary awm request carried inside plain ssh to the oth
 3. On the other node, `awm edge-serve` takes the calling node from `AWM_EDGE_FROM`, or from a service key's forced `--from`. It refuses a node that holds no edge to it. It hands each call to the loopback gateway with the calling node in `X-Awm-Caller`. The gateway honours that header only beside the edge token in `<AWM_DIR>/edge.token`.
 4. The service sees the caller stamped `peer:<node>`.
 
-A dropped link fails the calls in flight, and the next call reopens it. A sleeping node fails like any unreachable node, and callers treat that as normal (R93). Only a call that names `peer=<node>` may wake a sleeper. The edge client gives that channel's ssh child `AWM_EDGE_WAKE=1` and every other child `AWM_EDGE_WAKE=0` with a short connect timeout. ssh hands the variable to the sleeper's `Match exec` wake hook, such as shogun's `shogun-up` from the cloud project. **CAUTION** The hook and `core/crates/awm-edge/src/client.rs` (`WAKE_VAR`, `WAKE_GRACE`) must agree on the name and on how long a wake takes. A mismatch makes every sweep wake the sleeper, or makes a woken call time out. A call to a node with no edge fails with `no edge from <here> to <node>`. It never runs locally.
+A dropped link fails the calls in flight, and the next call reopens it. A sleeping node fails like any unreachable node, and callers treat that as normal (R93). Only a call that names `peer=<node>` may wake a sleeper. The edge client gives that channel's ssh child `AWM_EDGE_WAKE=1` and every other child `AWM_EDGE_WAKE=0` with a short connect timeout. ssh hands the variable to the sleeper's `Match exec` wake hook. **CAUTION** The hook and `core/crates/awm-edge/src/client.rs` (`WAKE_VAR`, `WAKE_GRACE`) must agree on the name and on how long a wake takes. A mismatch makes every sweep wake the sleeper, or makes a woken call time out. A call to a node with no edge fails with `no edge from <here> to <node>`. It never runs locally.
 
 The `table_changed` frame tells the nodes across each edge that this node's tool table changed, so their `peer` enums follow.
 
@@ -55,14 +55,17 @@ A singleton service fronts one external resource for the fleet, such as the 2FA 
 - The edge list's `singletons` names each singleton tool, its host and its `callers`. Its `singleton_doors` gives each host's door port and network.
 - `callers` lists the nodes that may call the singleton besides its host, as directed edges into it (R98 item 3). A planned caller counts once it exists.
 - On every other node the gateway reserves the tool name, so no local plugin can serve it.
+- **CAUTION** A node whose `config.toml` loads every plugin (`plugins = ["*"]`) runs a new singleton's plugin itself until its `edges.yml` names the host. Then its gateway refuses the plugin, and the deploy's checks fail on the refusal. Add the singleton to that node's `exclude` when the singleton lands.
 - A caller's gateway sends each call to the host's door, never over an edge. One call is one `ssh -l <user> -p <port> <address> port`, the request JSON on stdin so a file can ride in it, with the node's service key `~/.ssh/id_ed25519_awm_service`. `<user>` is the door's `user` in `edges.yml`, the account the host's door admits. The address is the host's address on the door's network in `edges.yml`, and an `internet` door uses the `public` address. A `peer` other than the host is refused.
 - `/hub/table` gives no singleton to another node, and a peer's table loses any singleton it lists. `awm table` shows each singleton this node reaches as a `door` row.
 - A plugin's need for a singleton this node reaches through a door holds from `edges.yml` alone. So a door that is down at boot refuses no plugin. A call while it is down fails with the door's address and ssh's error.
 - The door carries no reflection, no shell and no stream (R98, R104 item 4). An emit stream or a direct session on a singleton still crosses an edge.
 - A door call carries the calling session's R9 id, level, scope, job and name. The host takes them as the calling node's word, as it does across an edge. Its gate checks the level. A service reads the session as `_caller_session`: `{session_id, node, job, name}`, where `node` is the node the door verified. A node's own service calls with no session, as trusted.
 - A singleton's verb that acts on the calling session, such as `operations request_human` or a plan hook, goes through the door like any other. Only reflection's own-session verbs refuse a `peer`.
-- **CAUTION** The far node takes a `_caller_session` in a call's args as the calling node's word. So a gateway strips every `_caller_*` key from a session's own args before it relays them to another node.
+- **CAUTION** A service trusts `_caller_session` as the calling session, so only the door writes it. A gateway drops every `_caller_*` key from a call's args on every lane, and from every call it relays to another node.
 - A session's MCP list shows each singleton this node reaches, with the verbs its host's door last described.
+- **CAUTION** A `browser` call that names a desktop never goes through the door. Its `desktop=<node>`, or a seat id `<node>:<id>`, sends it from the caller's gateway to that node's `browser-desktop@1` provider, over an edge or locally. A node with no edge to the desktop gets a refusal. `DESKTOP` in `gateway.rs` holds the route.
+- The caller's gateway adds the desktop verbs to `browser describe` for a session above untrusted. A describe through the door never carries them, because it feeds every caller's MCP list.
 - An isolated session reaches a singleton on its whitelist through the door, as itself (`channels.md` R111).
 - The host sees the caller stamped `peer:<node>`.
 
@@ -158,7 +161,7 @@ For a host with a 2FA device, a connect first takes that host's slot from the ar
 
 ## Deploy
 
-mizar holds the canonical repo of awm. Sessions take work live with the `ship` skill, which holds the protocol and names these commands:
+mizar holds the canonical repo of awm. Sessions take work live with the `release-train` skill, which holds the protocol and names these commands:
 
 - Pins: `scripts/refresh-pins.sh`. In a worktree, set `AWM_DIR` to the canonical `<workspace>/.awm`, or the pins build into a store no node reads.
 - Smoke tests: `scripts/run-tests.sh --smoke --changed release`.

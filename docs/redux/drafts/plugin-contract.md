@@ -202,7 +202,7 @@ The gateway also writes the caller's trust and scope into the args of every call
 - `_caller_trust` is the calling session's level, from reflection's `session_of` answer.
 - `_caller_scope` is `<project>/<scope>` of that answer's `cwd`, as `awm.config.scope_of` reads it. It is absent outside a project.
 - `_caller_pid` is the pid of the calling session on this node: the pid the gateway's walk ended on. Only a local call from a session carries it. The gateway replaces any `_caller_pid` a caller sends.
-- `_caller_session` keeps its meaning: the `{kind, job, name}` claim of a session on another node. It survives only on an edge call.
+- `_caller_session` is the `{session_id, node, name?, kind?}` of a door call's session on another node. Only the door writes it. The gateway drops a copy a caller sends, on every lane.
 - `_caller_session_id` is the R9 id of an isolated session. Only the isolated door writes it (§ Isolated sessions). The gateway drops it from every other call.
 - `_caller_plugin` is the calling plugin. `awm.gatewayclient`'s adapter sets it from the call frame's `plugin` (§ Service wire protocol, step 4), and the gateway and the adapter both drop a copy a caller sends. A call from an agent or the CLI carries none. A verb that hands out a secret admits plugins by this key: auth gives `edge_material` only to httpsfront, dsh and claude-science, and refuses its device verbs to every plugin.
 
@@ -282,6 +282,9 @@ A call to another node goes to the local gateway with `peer` (`fleet.md` R86, R9
 4. A verb that acts on the calling session itself, such as `reflection compact` or `operations hook_plan`, is refused with a `peer`: the far node has no calling session.
 5. A file path in a peer call is a path on the far node. No call carries file bytes across nodes.
 6. A call or stream from another node never names a project, scope or path this node marks private (`<AWM_DIR>/private.json`, `awm.config.privacy`). It is answered as an unknown tool, and an emitted payload a mark covers never reaches a peer.
+   - A session is private when its cwd is under a mark, when its project or scope is marked, or when its transcript ever entered a marked path. cch decides this once per session, and the answer stays true. Every reader takes it from cch (the `private` flag on a list row or session event, or the `private` verb).
+   - A private session reaches the alcor roster flagged. Only operations and the vault push read it, to draw the Control panel in Trilium. Every other read and stream of the roster leaves it out, with no event and no count.
+   - A card write for a private session reaches the board, which shows the card only behind its reveal (`queue.md` R61 item 3).
 
 A call to a tool that the table holds but that is not up yet waits up to 10 s, then fails with 503 and names the tool (R117 item 7). A tool the table does not hold fails at once with `not installed` (§ Calls).
 
@@ -310,7 +313,7 @@ The gateway emits each change in the loaded plugin set on its own topic, `awm/pl
 The gateway emits two more topics of its own, `awm/services` and `awm/usage`.
 
 1. `awm/services`: `{service, plugin, event, pid, ts}` at each service register (`event` is `up`) and each disconnect of its control socket (`down`). `ts` is RFC 3339 UTC.
-2. `awm/usage`: each usage event, as the gateway appends it to `<AWM_DIR>/usage/`. The payload is the same JSON object as the file line (§ Usage event). A call that arrives through a singleton's door runs on the host as a service-lane call, so its event carries the called `tool`.
+2. `awm/usage`: every usage event, including the repeats the file collapses. The payload is the event object of § Usage event, without `n`. A call that arrives through a singleton's door runs on the host as a service-lane call, so its event carries the called `tool`.
 3. Boot emits nothing. A subscriber reads `GET /hub/table` when it connects, then applies the events.
 4. Both topics stay on this node. A stream request from a peer for either is answered as an unknown stream, and no peer receives their payloads (§ Peer calls, item 6).
 
@@ -328,7 +331,7 @@ The gateway measures each plugin by the surface it is used through (R132). One e
 >  "ok":true, "ms":12}
 > ```
 
-`surface` is one of `mcp`, `cli`, `http`, `plugin`, `page`, `code` and `background`. `tool` and `verb` are set for a call. `name` is the page name for `page` and the job name for `background`. `ok` and `ms` are optional.
+`surface` is one of `mcp`, `cli`, `http`, `plugin`, `page`, `code` and `background`. `tool` and `verb` are set for a call. `name` is the page name for `page` and the job name for `background`. `ok` and `ms` are optional. `n` appears only in the file, as below.
 
 Who records each surface:
 
@@ -342,4 +345,13 @@ Who records each surface:
 
 The Python helpers are `awm.usage.record_background(job, ok, ms)` and `awm.usage.record_code(plugin, name)`, in `awm/service_components/usage` (redux-plugins lane).
 
-The gateway fills `v`, `ts` and, for a control-WS frame, `plugin`. It appends each event to `<AWM_DIR>/usage/<YYYY-MM-DD>.jsonl` and keeps a 60-day tally per plugin and surface. `GET /usage` and `awm usage` read the tally.
+The gateway fills `v`, `ts` and, for a control-WS frame, `plugin`. It writes events to `<AWM_DIR>/usage/<YYYY-MM-DD>.jsonl` and keeps a 60-day tally per plugin and surface. `GET /usage` and `awm usage` read the tally.
+
+The file records what happens, not each repeat. A kind is the tuple (`plugin`, `surface`, `tool`, `verb`, `name`).
+
+1. The first event of a kind, every failure (`ok:false`) and the first success after a failure write a line at once.
+2. An identical successful repeat writes nothing. The gateway counts it in memory.
+3. The kind's next line carries the count as `n`: the events the line stands for, itself included. That line comes at the next failure, or with the first repeat an hour or more after the kind's last line, or at a graceful gateway stop.
+4. A reader of the file sums `n`, with a missing `n` counting as 1.
+
+**CAUTION** A killed gateway loses up to an hour of repeat counts per kind. It never loses a first event or a failure. Polling services make most of the calls, so a line per call wrote megabytes a day to a network disk.

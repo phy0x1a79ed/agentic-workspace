@@ -173,13 +173,6 @@ fn ok(v: Result<Value, ApproverError>) -> Response {
     }
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    match tokio::task::spawn_blocking(f).await {
-        Ok(v) => v,
-        Err(e) => std::panic::resume_unwind(e.into_panic()),
-    }
-}
-
 // -- pages -------------------------------------------------------------------------------
 
 #[derive(serde::Deserialize, Default)]
@@ -387,18 +380,6 @@ async fn agent(State(v): S, method: Method, h: HeaderMap, Json(b): Json<Value>) 
     ok(v.approver.agent(sv(&b, "node"), pick("model"), pick("effort"), note).await)
 }
 
-async fn card_action(State(v): S, method: Method, h: HeaderMap, Path((task_id, action)): Path<(String, String)>) -> Response {
-    if let Err(r) = everyday(&v, &method, &h, &action) {
-        return r;
-    }
-    let store = v.approver.store.clone();
-    let out = match action.as_str() {
-        "close" => blocking(move || store.card_close(&task_id)).await,
-        _ => return deny("unknown_action", "a card closes"),
-    };
-    ok(out.map_err(ApproverError::from))
-}
-
 async fn seat_rc(State(v): S, method: Method, h: HeaderMap, Json(b): Json<Value>) -> Response {
     if let Err(r) = everyday(&v, &method, &h, "seat_remote_control") {
         return r;
@@ -482,6 +463,31 @@ async fn twofa_burst(State(v): S, method: Method, h: HeaderMap, Json(b): Json<Va
     ok(v.approver.burst(sv(&b, "nonce"), count, sv(&b, "device"), b.get("assertion").unwrap_or(&Value::Null)).await)
 }
 
+#[derive(serde::Deserialize)]
+struct MetricsQ {
+    node: Option<String>,
+    after: Option<f64>,
+}
+
+/// Machine figures for the Fleet status page. With a node, the call holds until that node sends a
+/// sample, so the page asks again as soon as it has an answer, and asks nothing while hidden.
+/// Without one, it answers at once with every node's held samples, for the page's first draw.
+async fn metrics(State(v): S, method: Method, h: HeaderMap, Query(q): Query<MetricsQ>) -> Response {
+    if let Err(r) = v.device(&method, &h) {
+        return r;
+    }
+    let Some(hub) = v.hub.as_ref() else { return deny("failed", "no gateway") };
+    let opts = awm_plugin_sdk::CallOpts { timeout: std::time::Duration::from_secs(30), ..Default::default() };
+    let args = match q.node {
+        Some(node) => json!({"node": node, "after": q.after.unwrap_or(0.0), "wait_s": 20}),
+        None => json!({}),
+    };
+    match hub.call_with("telemetry", "metrics", args, &opts).await {
+        Ok(out) => Json(out).into_response(),
+        Err(e) => deny("failed", &e.to_string()),
+    }
+}
+
 async fn devices(State(v): S, method: Method, h: HeaderMap) -> Response {
     if let Err(r) = v.device(&method, &h) {
         return r;
@@ -537,7 +543,6 @@ pub fn router(v: Arc<Vault>) -> Router {
         .route("/api/signout", post(signout))
         .route("/api/agent", post(agent))
         .route("/api/session/retire", post(retire))
-        .route("/api/card/{task_id}/{action}", post(card_action))
         .route("/api/seat/remote_control", post(seat_rc))
         .route("/api/seat/refresh", post(seat_refresh))
         .route("/api/service/toggle", post(service_toggle))
@@ -549,6 +554,7 @@ pub fn router(v: Arc<Vault>) -> Router {
         .route("/api/twofa/options", post(twofa_options))
         .route("/api/twofa/burst", post(twofa_burst))
         .route("/api/devices", get(devices))
+        .route("/api/metrics", get(metrics))
         .route("/api/device/{device_id}/revoke/options", post(revoke_options))
         .route("/api/device/{device_id}/revoke", post(revoke))
         .fallback(not_found)

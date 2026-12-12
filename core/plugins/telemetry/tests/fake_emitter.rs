@@ -9,6 +9,7 @@ use awm_plugin_sdk::axum::extract::ws::{Message, WebSocketUpgrade};
 use awm_plugin_sdk::axum::extract::{Path, State};
 use awm_plugin_sdk::axum::routing::get;
 use awm_plugin_sdk::axum::Router;
+use awm_plugin_sdk::config::EdgeList;
 use awm_plugin_sdk::{Caller, Env, Hub, Service, TestService};
 use awm_plugin_telemetry::alcor::{self, RosterPart};
 use awm_plugin_telemetry::node::{self, Forward, Probe};
@@ -126,13 +127,15 @@ fn topics(frames: &[Value]) -> Vec<(String, String)> {
 #[tokio::test]
 async fn a_session_start_and_stop_reach_the_roster_within_seconds() {
     let tmp = tempfile::tempdir().unwrap();
-    let part = RosterPart::load(tmp.path().join("state"), Some("tony".into()), Arc::new(|| vec![("social".into(), "alcor".into())])).unwrap();
+    let part = RosterPart::load(tmp.path().join("state"), Some("tony".into()), Arc::new(|| {
+        EdgeList::parse("nodes: {alcor: {role: homebase}}\nsingleton_doors: {alcor: {port: 2201, network: tailscale}}\nsingletons: [{tool: social, host: alcor, callers: []}]\n").unwrap()
+    })).unwrap();
     let roster: Roster = Arc::new(tokio::sync::Mutex::new(alcor::service(Service::new(env(tmp.path())), part).into_test().await.unwrap()));
 
     let fake = FakeEmitter::default();
     let base = fake.clone().serve().await;
     let hub = Hub::new(&base, None);
-    let _part = node::start(hub, "mizar".into(), "tony".into(), Arc::new(FakeProbe), forward_to(roster.clone()), Arc::new(|p: &str, _: Option<&str>| p == "secret"));
+    let _part = node::start(hub, "mizar".into(), "tony".into(), Arc::new(FakeProbe), forward_to(roster.clone()));
 
     // Each subscription's first connect sends the hello read at connect.
     let (v, _) = until(&roster, "hello", |v| ids(v) == ["boot"]).await;
@@ -149,11 +152,11 @@ async fn a_session_start_and_stop_reach_the_roster_within_seconds() {
     roster.lock().await.frames();
 
     fake.emit("reflection", "sessions", json!({"event": "started", "session_id": "w1", "name": "worker", "node": "mizar",
-        "project": "awm", "scope": "lobby", "kind": "worker", "task_id": "CWPY", "rc_url": "https://claude.ai/code/s-w1", "ts": chrono::Utc::now().to_rfc3339()}));
+        "project": "awm", "scope": "lobby", "kind": "worker", "rc_url": "https://claude.ai/code/s-w1", "ts": chrono::Utc::now().to_rfc3339()}));
     let (v, took) = until(&roster, "start", |v| ids(v) == ["boot", "w1"]).await;
     assert!(took < Duration::from_secs(2), "start took {took:?}");
     let w1 = v["nodes"][0]["sessions"].as_array().unwrap().iter().find(|s| s["session_id"] == "w1").unwrap().clone();
-    assert_eq!((w1["link"].as_str(), w1["task_id"].as_str()), (Some("https://claude.ai/code/s-w1"), Some("CWPY")));
+    assert_eq!(w1["link"].as_str(), Some("https://claude.ai/code/s-w1"));
     assert_eq!(v["nodes"][0]["sessions_7d"], 2);
     let frames = roster.lock().await.frames();
     assert_eq!(topics(&frames), [("sessions".into(), "live".into()), ("roster".into(), "".into())]);
@@ -166,13 +169,16 @@ async fn a_session_start_and_stop_reach_the_roster_within_seconds() {
     let frames = roster.lock().await.frames();
     assert_eq!(topics(&frames), [("sessions".into(), "gone".into()), ("roster".into(), "".into())]);
 
-    // A session in a private project reaches the roster as its session id alone.
-    fake.emit("reflection", "sessions", json!({"event": "started", "session_id": "p1", "name": "hush", "node": "mizar", "project": "secret",
-        "rc_url": "https://claude.ai/code/p1", "task_id": "T"}));
-    let (v, _) = until(&roster, "private start", |v| ids(v) == ["boot", "p1"]).await;
-    let p1 = v["nodes"][0]["sessions"].as_array().unwrap().iter().find(|s| s["session_id"] == "p1").unwrap().clone();
-    assert!(p1.get("name").is_none() && p1.get("project").is_none() && p1.get("link").is_none() && p1.get("task_id").is_none(), "{p1}");
+    // A session that turns private leaves every reader but the board: no event, no count.
+    fake.emit("reflection", "sessions", json!({"event": "started", "session_id": "p1", "name": "hush", "node": "mizar", "project": "awm",
+        "rc_url": "https://claude.ai/code/p1"}));
+    until(&roster, "start", |v| ids(v) == ["boot", "p1"]).await;
     roster.lock().await.frames();
+    fake.emit("reflection", "sessions", json!({"event": "private", "session_id": "p1", "name": "hush", "node": "mizar", "private": true}));
+    let (v, _) = until(&roster, "private", |v| ids(v) == ["boot"]).await;
+    assert_eq!(v["nodes"][0]["sessions_7d"], 2, "the private session no longer counts for the week");
+    let frames = roster.lock().await.frames();
+    assert_eq!(topics(&frames), [("roster".into(), "".into())]);
 
     // A service going down, and a use of a singleton from mizar.
     fake.emit("awm", "services", json!({"service": "journal", "plugin": "journal", "event": "down", "pid": 7, "ts": "2026-11-07T10:02:00Z"}));

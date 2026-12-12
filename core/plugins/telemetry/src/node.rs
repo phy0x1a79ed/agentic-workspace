@@ -7,16 +7,19 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use awm_plugin_sdk::supervise::SubscriptionOpts;
-use awm_plugin_sdk::{config, privacy, procfs, Hub, SupervisedSubscription};
+use awm_plugin_sdk::{config, procfs, Hub, SupervisedSubscription};
 use chrono::Utc;
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-use crate::roster::{parse_ts, Boot, Item, PluginRow, ServiceRow, Session, ToolRow, Ts};
+use crate::roster::{parse_ts, Boot, Item, PluginRow, ProviderRow, ServiceRow, Session, ToolRow, Ts};
 
 /// The node part reports at least this often, so the roster can tell a silent node.
 pub const BEAT: Duration = Duration::from_secs(60);
+/// Every this many beats the node part sends its whole state, so a session whose stop event was
+/// lost leaves the roster within that period. No event reports a lost event.
+pub const RESYNC_BEATS: u32 = 5;
 
 /// The plugins whose own calls the node part does not forward, so a report never reports itself.
 const OWN_PLUGINS: [&str; 2] = ["telemetry", "telemetry-node"];
@@ -95,7 +98,6 @@ pub fn session_of(v: &Value) -> Option<Session> {
         project: s("project"),
         scope: s("scope"),
         kind: s("kind").or_else(|| s("mode")),
-        task_id: s("task_id"),
         remote_control: v.get("remote_control").and_then(Value::as_bool).unwrap_or(link.is_some()),
         link,
         started: parse_ts(v.get("started_at")).or_else(|| parse_ts(v.get("started"))),
@@ -103,39 +105,8 @@ pub fn session_of(v: &Value) -> Option<Session> {
         state,
         retired: v.get("retired").and_then(Value::as_bool).unwrap_or(false),
         pool: s("pool"),
+        private: v.get("private").and_then(Value::as_bool).unwrap_or(false),
     })
-}
-
-/// A session in a project or scope this node marks private leaves the node as its session id alone
-/// (contract § Peer calls item 6), so it still counts but says nothing.
-pub fn redact(s: Session) -> Session {
-    redact_with(s, privacy::hidden)
-}
-
-pub fn redact_with(s: Session, hidden: impl Fn(&str, Option<&str>) -> bool) -> Session {
-    match &s.project {
-        Some(p) if hidden(p, s.scope.as_deref()) => Session { session_id: s.session_id, kind: s.kind, started: s.started, ..Session::default() },
-        _ => s,
-    }
-}
-
-/// Whether this node marks a project, or a scope of it, private.
-pub type Hidden = Arc<dyn Fn(&str, Option<&str>) -> bool + Send + Sync>;
-
-/// The node's own marks (`privacy::hidden`).
-pub fn marks() -> Hidden {
-    Arc::new(privacy::hidden)
-}
-
-/// [`message`], with each session redacted by `hidden`.
-pub fn message_redacted(service: &str, topic: &str, payload: &Value, here: &str, hidden: &Hidden) -> Option<Msg> {
-    match message(service, topic, payload, here)? {
-        Msg::Item(item) => match *item {
-            Item::Session { event, session, ts } => Some(Msg::Item(Box::new(Item::Session { event, session: redact_with(session, |p, s| hidden(p, s)), ts }))),
-            other => Some(Msg::Item(Box::new(other))),
-        },
-        m => Some(m),
-    }
 }
 
 /// Send every message to the roster, batching what queued while a report was in flight.
@@ -207,14 +178,14 @@ pub struct NodePart {
 }
 
 /// Start the sender and a subscription per topic. Each handler only queues.
-pub fn start(hub: Hub, node: String, swarm: String, probe: Arc<dyn Probe>, forward: Forward, hidden: Hidden) -> NodePart {
+pub fn start(hub: Hub, node: String, swarm: String, probe: Arc<dyn Probe>, forward: Forward) -> NodePart {
     let (tx, rx) = mpsc::unbounded_channel();
     tokio::spawn(send_loop(rx, tx.clone(), node.clone(), swarm, probe, forward));
     let subscriptions = TOPICS
         .iter()
         .map(|&(service, topic)| {
             let cell: Arc<OnceLock<SupervisedSubscription>> = Arc::default();
-            let (hub, seen, tx_c, tx_h, here, hidden) = (hub.clone(), cell.clone(), tx.clone(), tx.clone(), node.clone(), hidden.clone());
+            let (hub, seen, tx_c, tx_h, here) = (hub.clone(), cell.clone(), tx.clone(), tx.clone(), node.clone());
             let sub = SupervisedSubscription::spawn(
                 &format!("{service}/{topic}"),
                 SubscriptionOpts::default(),
@@ -229,9 +200,9 @@ pub fn start(hub: Hub, node: String, swarm: String, probe: Arc<dyn Probe>, forwa
                     }
                 },
                 move |payload: Value| {
-                    let (tx, here, hidden) = (tx_h.clone(), here.clone(), hidden.clone());
+                    let (tx, here) = (tx_h.clone(), here.clone());
                     async move {
-                        if let Some(m) = message_redacted(service, topic, &payload, &here, &hidden) {
+                        if let Some(m) = message(service, topic, &payload, &here) {
                             let _ = tx.send(m);
                         }
                         Ok(())
@@ -324,16 +295,19 @@ pub fn this_boot() -> anyhow::Result<(String, Ts)> {
 }
 
 impl GatewayProbe {
-    /// Send the node's boot to the roster every [`BEAT`], with the harness's revive report once
-    /// it says the report is this boot's.
+    /// Send the node's boot and its outsource providers to the roster every [`BEAT`], with the
+    /// harness's revive report once it says the report is this boot's, and the whole state every [`RESYNC_BEATS`].
     pub async fn beat(self: Arc<Self>, tx: mpsc::UnboundedSender<Msg>) {
         let (id, at) = match this_boot() {
             Ok(b) => b,
             Err(e) => return tracing::error!("no beat, the roster will call this node down: {e:#}"),
         };
         let mut every = tokio::time::interval(BEAT);
-        loop {
+        for beat in 1u32.. {
             every.tick().await;
+            if beat % RESYNC_BEATS == 0 && tx.send(Msg::Resync).is_err() {
+                return;
+            }
             let revive = match self.hub.call("harness-cc", "revive_report", json!({}), None).await {
                 Ok(v) if v["this_boot"] == true => Some(v["report"].clone()),
                 Ok(_) => None,
@@ -345,6 +319,15 @@ impl GatewayProbe {
             if tx.send(Msg::Item(Box::new(Item::Boot(Boot { id: id.clone(), at, revive })))).is_err() {
                 return;
             }
+            // The gateway routes a node's call to another node's outsource when it has none. That
+            // answer names the other node, and this node hosts no providers.
+            if let Ok(v) = self.hub.call("outsource", "providers", json!({}), None).await {
+                let mine = v["node"].as_str().map(config::label) == Some(self.node.clone());
+                let rows: Vec<ProviderRow> = if mine { serde_json::from_value(v["providers"].clone()).unwrap_or_default() } else { vec![] };
+                if tx.send(Msg::Item(Box::new(Item::Providers { rows }))).is_err() {
+                    return;
+                }
+            }
         }
     }
 }
@@ -354,6 +337,10 @@ impl Probe for GatewayProbe {
         Box::pin(async move {
             let (services, tools, plugins) = self.read_tools().await?;
             let listed = self.hub.call("reflection", "list_other", json!({}), None).await?;
+            // A harness that did not answer lists none of its sessions: a hello would end them all.
+            if let Some(errors) = listed.get("errors").filter(|e| e.as_array().is_some_and(|a| !a.is_empty())) {
+                anyhow::bail!("list_other is partial: {errors}");
+            }
             let sessions = listed
                 .get("sessions")
                 .and_then(Value::as_array)
@@ -361,7 +348,6 @@ impl Probe for GatewayProbe {
                 .flatten()
                 .filter(|r| r.get("node").and_then(Value::as_str).is_none_or(|n| config::label(n) == self.node))
                 .filter_map(session_of)
-                .map(redact)
                 .collect();
             let role = config::edges().ok().and_then(|e| e.nodes.get(&self.node).map(|n| n.role.clone()));
             Ok(Item::Hello { role, portal: config::edge_url(), sessions, services, tools, plugins })
@@ -383,7 +369,7 @@ mod tests {
     #[test]
     fn payloads_map_to_messages() {
         let ev = json!({"event": "started", "session_id": "s1", "name": "x", "node": "mizar", "project": "awm",
-                        "scope": "lobby", "kind": "worker", "task_id": "CW", "rc_url": "https://claude.ai/code/s1", "ts": "2026-11-07T10:00:00Z"});
+                        "scope": "lobby", "kind": "worker", "rc_url": "https://claude.ai/code/s1", "ts": "2026-11-07T10:00:00Z"});
         let Some(Msg::Item(item)) = message("reflection", "sessions", &ev, "mizar") else { panic!() };
         let Item::Session { event, session, ts } = *item else { panic!() };
         assert_eq!((event.as_str(), Some(session.session_id.as_str()), session.link.as_deref()), ("started", Some("s1"), Some("https://claude.ai/code/s1")));
@@ -401,11 +387,11 @@ mod tests {
     }
 
     #[test]
-    fn a_private_session_leaves_as_its_id_alone() {
-        let s = Session { session_id: "j".into(), name: Some("n".into()), project: Some("secret".into()), link: Some("l".into()), ..Session::default() };
-        let r = redact_with(s.clone(), |p, _| p == "secret");
-        assert_eq!(r, Session { session_id: "j".into(), ..Session::default() });
-        assert_eq!(redact_with(s.clone(), |_, _| false), s);
+    fn a_private_session_leaves_flagged() {
+        let ev = json!({"event": "renamed", "session_id": "s1", "name": "secret", "node": "m", "private": true});
+        let Some(Msg::Item(item)) = message("reflection", "sessions", &ev, "m") else { panic!() };
+        let Item::Session { session, .. } = *item else { panic!() };
+        assert!(session.private && session.name.as_deref() == Some("secret"));
     }
 
 }

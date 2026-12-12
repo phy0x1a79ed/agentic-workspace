@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from awm.trilium import hub_adapter
 from awm.trilium.board import ids, install, ops, service
 from awm.trilium.board.ops import OpsRenderer
 
@@ -20,6 +21,7 @@ NODES = [
      "sessions": [{"session_id": "cc00000000000040008000000000ab12", "name": "plugin-redux/port-trilium", "link": "https://claude.ai/code/s1",
                    "scope": "awm/x", "remote_control": True}],
      "services": [{"service": "trilium", "up": True}],
+     "providers": [{"id": "mizar", "slots": 4, "cpus": 16, "mem_mb": 64000, "running": 1}],
      "uses": [{"tool": "journal", "host": "alcor", "listed": True, "last_checked": 5, "last_used": 4},
               {"tool": "zotero", "host": "deneb", "listed": False}]},
     {"node": "capella", "role": "station", "sessions_7d": 0, "sessions": []},
@@ -34,9 +36,18 @@ PUSH = {
     "services": [{"tool": "journal", "host": "alcor", "service": "journal", "health": "up"}],
     "seats": [{"seat": "acct/123", "name": "seat:discord/lab/steward", "state": "empty",
                "remote_control": False, "model": "sonnet", "effort": "low", "refresh": True}],
+    "edges": {"edges": [{"from": "mizar", "to": "alcor", "network": "tailscale", "key": "service", "tools": ["journal"]}],
+              "singletons": [{"tool": "social", "host": "alcor", "callers": ["mizar"]}]},
     "notices": [{"kind": "scope-hygiene", "node": "mizar", "title": "Scope hygiene",
                  "body": "2 removed", "ts": 1}],
 }
+
+
+def test_ops_render_declares_every_key_a_push_carries():
+    """The hub refuses an undeclared argument, so a key alcor adds to its push
+    and this declaration misses freezes the vault roster."""
+    verb = next(f for f in hub_adapter.API_MANIFEST["functions"] if f["name"] == "ops_render")
+    assert set(PUSH) <= {p["name"] for p in verb["params"]}
 
 
 @pytest.fixture
@@ -58,13 +69,13 @@ def test_render_writes_one_roster_note_that_the_pages_read(world):
     assert roster["agent_nodes"] == ["altair", "lyra", "mizar"]
     mizar = next(n for n in roster["nodes"] if n["name"] == "mizar")
     assert mizar["portal"] == "https://mizar.test/" and mizar["sessions_7d"] == 12
-    assert mizar["sessions"][0]["rc_url"] == "https://claude.ai/code/s1"
-    assert mizar["sessions"][0]["session_id"] == "cc00000000000040008000000000ab12"  # the Retire button names it
+    assert "sessions" not in mizar, "sessions are cards, not roster rows"
+    assert mizar["providers"] == [{"id": "mizar", "ssh": "", "slots": 4, "cpus": 16, "mem_mb": 64000, "running": 1}]
+    assert roster["edges"] == PUSH["edges"]
     assert roster["services"][0]["health"] == "up" and roster["services"][0]["service"] == "journal"
     assert [(u["service"], u["enabled"]) for u in mizar["services"]] == [("trilium", None)]  # an older node sends no enabled
-    assert mizar["sessions"][0]["remote_control"] is True
     assert roster["seats"] == [{"seat": "acct/123", "label": "seat:discord/lab/steward",
-                                "state": "empty", "remote_control": False, "rc_url": "", "node": "",
+                                "state": "empty", "remote_control": False, "rc_url": "", "node": "", "level": "", "scope": "", "held": "", "paused": False, "hold_until": 0.0, "session_id": "",
                                 "rc_live": "", "ts": "", "model": "sonnet", "effort": "low",
                                 "refresh": True, "refresh_live": ""}]
 
@@ -121,6 +132,8 @@ def test_install_makes_the_pages_idempotently(world):
     rel = {(a["noteId"], a["name"]): a["value"] for a in fake.attributes.values()
            if a["type"] == "relation"}
     assert rel[(ids.ROOT_ID, "renderNote")] == ids.PAGE_ID
+    assert rel[(ids.FLEET_ID, "renderNote")] == ids.FLEET_PAGE_ID
+    assert fake.notes[ids.FLEET_ID]["type"] == "render" and fake.notes[ids.FLEET_ID]["parents"] == [ids.BOOK_ID]
     assert (ids.OPS_ID, "renderNote") not in rel
     assert fake.notes[ids.ROOT_ID]["type"] == "render" and fake.notes[ids.ROOT_ID]["title"] == "Control panel"
     assert fake.notes[ids.OPS_ID]["type"] == "book" and fake.notes[ids.OPS_ID]["parents"] == [ids.ROOT_ID]
@@ -128,27 +141,16 @@ def test_install_makes_the_pages_idempotently(world):
     bot = ids.BOT_SCRIPT_ID
     assert fake.labels(bot)["run"] == "frontendStartup"
     assert fake.notes[bot]["mime"] == "application/javascript;env=frontend"
+    fence.c.move_note(ids.FLEET_ID, ids.ROOT_ID)
+    install.install(fence)
+    assert fake.notes[ids.FLEET_ID]["parents"] == [ids.BOOK_ID], "an older install's Fleet status moves up"
     assert "approverOrigin" not in fake.labels(ids.ROOT_ID)
     assert "/*COMMON*/" not in fake.notes[ids.PAGE_ID]["content"]
-    for js in (ids.SCRIPT_ID, bot):
+    for js in (ids.SCRIPT_ID, ids.FLEET_SCRIPT_ID, bot):
         assert "function swarmCall" in fake.notes[js]["content"]
-
-
-def test_install_folds_the_ops_page_into_the_control_panels_data_folder(world):
-    fake, fence = world
-    fence.update(ids.OPS_ID, title="Ops", type_="render", labels={"swarmOps": ""})
-    fence.c.move_note(ids.OPS_ID, ids.BOOK_ID)
-    fence.create(ids.OPS_ID, "ops page", "code", note_id=ids.LEGACY_OPS_PAGE_ID, mime="text/html")
-    fence.create(ids.LEGACY_OPS_PAGE_ID, "ops.js", "code", note_id=ids.LEGACY_OPS_SCRIPT_ID)
-    fence.relation(ids.OPS_ID, "renderNote", ids.LEGACY_OPS_PAGE_ID)
-    OpsRenderer(fence, {}).render(PUSH)
-    install.install(fence)
-    ops_note = fake.notes[ids.OPS_ID]
-    assert (ops_note["type"], ops_note["title"], ops_note["parents"]) == ("book", "Ops data", [ids.ROOT_ID])
-    assert "swarmOps" not in fake.labels(ids.OPS_ID)
-    assert not any(a["noteId"] == ids.OPS_ID and a["type"] == "relation" for a in fake.attributes.values())
-    assert ids.LEGACY_OPS_PAGE_ID not in fake.notes and ids.LEGACY_OPS_SCRIPT_ID not in fake.notes
-    assert fake.notes[ids.ROSTER_ID]["parents"] == [ids.OPS_ID]
+    shell = ids.SHELL_SCRIPT_ID
+    assert fake.labels(shell)["run"] == "frontendStartup"
+    assert "function swarmCall" not in fake.notes[shell]["content"], "the shell script stands alone"
 
 
 # -- the pages carry what the decisions require ----------------------------------------------------------------------------
@@ -161,26 +163,33 @@ def js(name):
 
 
 def test_no_vault_page_embeds_a_frame_from_alcor_except_sign_in_and_the_modals():
-    board = js("board.html") + js("board.js") + js("bot.js")
-    urls = set(re.findall(r"origin\}(/[a-z/]+)", js("lib.js") + board))
+    board = js("board.html") + js("board.js") + js("bot.js") + js("fleet.html") + js("fleet.js") + js("shell.js")
     frames = re.findall(r"\$\{origin\}(/(?:signin|modal)[^`\"']*)", js("lib.js"))
     assert all(f.startswith(("/signin?frame=1", "/modal/")) for f in frames) and frames
     assert "/panel" not in board and "approverOrigin" not in board
     assert "<iframe" not in board
-    assert urls >= {"/api/agent", "/api/card/", "/api/seat/", "/api/request/"} or True
 
 
 def test_every_press_is_a_credentialed_fetch_to_the_contract_routes():
     lib, board, bot = js("lib.js"), js("board.js"), js("bot.js")
     assert 'credentials: "include"' in lib
     assert "/api/agent" in board and "/api/agent" in bot
-    assert "/api/card/" in board and "/api/seat/remote_control" in board and "/api/service/toggle" in board and "/api/request/" in board
+    assert "/api/session/retire" in board and "/api/seat/remote_control" in board and "/api/seat/refresh" in board
+    assert "/api/request/" in board
     assert "note_id" in bot
+    fleet = js("fleet.js")
+    assert "/api/metrics?node=" in fleet and "/api/service/toggle" in fleet
 
 
 def test_the_new_code_has_no_timers_and_no_polling():
+    """The two timers, both on the Control panel: revealed private cards hide after a minute with no
+    activity, and an armed Retire disarms after its window."""
     for path in [*ASSETS.iterdir(), *Path(service.__file__).parent.glob("*.py")]:
         text = path.read_text()
+        if path.name == "board.js":
+            assert text.count("setTimeout(") == 2 and "setTimeout(hidePrivate, PRIVATE_IDLE_MS)" in text
+            assert "setTimeout(draw, ARM_MS - age)" in text
+            text = text.replace("setTimeout(", "")
         for banned in ("setInterval", "setTimeout", "requestAnimationFrame", "asyncio.sleep",
                        "time.sleep", "threading.Timer"):
             assert banned not in text, f"{banned} in {path.name}"

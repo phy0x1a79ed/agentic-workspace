@@ -1,12 +1,16 @@
-"""The board writer: mirror operations' cards into the vault (queue.md R61, R63 item 3, R66).
+"""The board writer: mirror operations' session cards into the vault (queue.md R61, R63 item 3, R66).
 
 It runs inside the trilium service on the node that holds the vault. operations pushes each page
 of changed cards with the mark the page follows, and the writer upserts one note per card. A
 card sits in the folder of its section under ``tasks`` and moves when the section changes. The
-board is write-only from here: the writer never reads a card's section or tags back.
+board is write-only from here: the writer never reads a card's section back.
+
+Each live card also has one label on the package note (``ids.STATE_ID``) holding what the panels
+draw. Trilium sends a changed label to every open page over its websocket, so the panels load the
+package once and patch it from those rows. A page's labels go in one write after its cards.
 
 A card started from a note (``source_note``) gets a clone of that note under it and a marker
-note under the source that links back; the marker goes when the task ends (fleet.md R106 item 2).
+note under the source that links back; the marker goes when the session ends (fleet.md R106 item 2).
 """
 
 from __future__ import annotations
@@ -44,88 +48,56 @@ class Writer:
 
     # -- one card -------------------------------------------------------------------
 
-    def upsert(self, card: dict[str, Any]) -> None:
-        tid = card["task_id"]
-        nid = ids.card_note_id(tid)
-        if card.get("folded_into"):
-            self._forget(tid, nid)
-            return
+    def upsert(self, card: dict[str, Any]) -> str | None:
+        """Write the card's notes. Returns its package label value, None when it is not live."""
+        cid = card["card_id"]
+        nid = ids.card_note_id(cid)
+        if card.get("deleted"):
+            self._forget(cid, nid)
+            return None
         section = render.section_of(card)
         column = ids.COLUMN_IDS[section]
         labels = render.card_labels(card)
+        title = render.title_of(card)
         note = self.fence.note(nid)
-        title = render.text(card.get("title")) or tid
         if note is None:
-            self.fence.create(column, title, "text", self._initial_body(card), note_id=nid,
-                              labels=labels)
+            self.fence.create(column, title, "text", render.card_body(card), note_id=nid, labels=labels)
         else:
-            self.fence.update(nid, title=title, content=self._body(card, nid), labels=labels)
+            self.fence.update(nid, title=title, content=render.card_body(card), labels=labels)
             if note.get("parentNoteIds") != [column]:
                 self.fence.move(nid, column)
-        self._record(card, nid)
-        self._messages(card, nid)
-        self._source(card, nid, ended=section == "history" and card.get("section") != "stale")
-
-    @staticmethod
-    def _initial_body(card: dict[str, Any]) -> str:
-        body = card.get("body")
-        if card.get("kind") == "note" and body and render.text(body).strip() not in ("null", "None"):
-            return render.text(body)
-        return render.card_body(card)
-
-    def _body(self, card: dict[str, Any], nid: str) -> str | None:
-        """The body to write, or None to leave Tony's own text alone."""
-        if card.get("kind") != "note":
-            return render.card_body(card)
-        if render.text(self.fence.content(nid)).strip() in ("", "null", "None"):
-            return self._initial_body(card)
-        return None
-
-    def _record(self, card: dict[str, Any], nid: str) -> None:
-        rid = ids.record_note_id(card["task_id"])
+        rid = ids.record_note_id(cid)
         record = render.card_record(card)
         if self.fence.note(rid) is None:
             self.fence.create(nid, "record", "code", record, note_id=rid, mime="application/json")
         else:
             self.fence.update(rid, content=record)
-
-    def _messages(self, card: dict[str, Any], nid: str) -> None:
-        """The card's messages as one Markdown child, when the feed carries them."""
-        messages = card.get("messages") or []
-        if not messages:
-            return
-        text = "\n\n".join(
-            f"**{render.text(m.get('author')) or 'unknown'}** on {render.text(m.get('node')) or '?'}, "
-            f"{render.iso(m.get('ts'))} (#{render.text(m.get('seq'))})\n\n{render.text(m.get('body'))}"
-            for m in messages)
-        mid = ids.messages_note_id(card["task_id"])
-        if self.fence.note(mid) is None:
-            self.fence.create(nid, "messages", "code", text, note_id=mid, mime=ids.MARKDOWN)
-        else:
-            self.fence.update(mid, content=text)
+        self._source(card, nid, ended=section == "ended")
+        return None if section == "ended" else render.card_state(card)
 
     def _source(self, card: dict[str, Any], nid: str, *, ended: bool) -> None:
         src = card.get("source_note")
         if not src:
             return
-        tid = card["task_id"]
+        cid = card["card_id"]
         try:
             if ended:
-                self.fence.drop_marker(tid)
+                self.fence.drop_marker(cid)
                 return
             if self.fence.clone_under(src, nid):
-                self.fence.add_marker(src, tid, render.marker_title(card),
+                self.fence.add_marker(src, cid, render.marker_title(card),
                                       render.marker_html(card), relation_to=nid)
         except Refused:
-            log.exception("task %s: the source note %s was not linked", tid, src)
+            log.exception("card %s: the source note %s was not linked", cid, src)
 
-    def _forget(self, tid: str, nid: str) -> None:
-        """A card folded into another by task_join: its note, its marker and its clone go."""
+    def _forget(self, cid: str, nid: str) -> None:
+        """A card that folded into its session's earlier card after a /clear: its note, its
+        marker and its clone go."""
         self.fence.delete(nid)
         try:
-            self.fence.drop_marker(tid)
+            self.fence.drop_marker(cid)
         except Refused:
-            log.exception("task %s: marker not removed", tid)
+            log.exception("card %s: marker not removed", cid)
 
     # -- the push --------------------------------------------------------------------
 
@@ -136,12 +108,15 @@ class Writer:
         if base is None or int(base) != current:
             return {"mark": current, "applied": 0}
         applied = 0
+        state: dict[str, str | None] = {}
         for card in cards:
             try:
-                self.upsert(card)
+                state[ids.state_label(card["card_id"])] = self.upsert(card)
                 applied += 1
             except Exception:  # noqa: BLE001 - one card never stops the rest
-                log.exception("card %s was not written", card.get("task_id"))
+                log.exception("card %s was not written", card.get("card_id"))
+        if state:
+            self.fence.update(ids.STATE_ID, labels=state)
         target = int(mark if mark is not None else current)
         if target > current:
             self.set_mark(target)

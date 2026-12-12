@@ -151,8 +151,8 @@ be the enforcement: a mesh node's edge runs no profile and never consults it.
 
 The Control panel's writer runs inside this service and writes over loopback through `board/fence.py`.
 The fence refuses any write outside the roots `AWM_TRILIUM_WRITER_ROOTS` names (default
-`awmSwarmTasks,awmSwarmOps,awmSwarmBoard`: tasks, Ops data and the Control panel). It never moves
-or deletes a root. It has two acts outside the roots, for the per-note bot button
+`awmSwarmTasks,awmSwarmOps,awmSwarmBoard,awmSwarmFleet`: tasks, Ops data, the Control panel and
+Fleet status). It never deletes a root, and moves one only back under its install parent. It has two acts outside the roots, for the per-note bot button
 (`fleet.md` R106 item 2): its own labelled marker note under any note, and a clone of a
 source note under a card. Removing a clone removes the branch and never the note.
 `tests/test_board.py` pins the refusals.
@@ -569,15 +569,39 @@ person adds there is sealed with its HTML as the message body.
 
 ### The Control panel
 
-The Control panel, its Ops data folder and the per-note bot button are notes that this
-service writes (`queue.md` R61-R66, `fleet.md` R147). `awm/trilium/board/` holds the code.
-The pages are code notes that the vault runs, and `awm trilium board_install` rewrites them.
+The Control panel, Fleet status beneath it, the Ops data folder, the per-note bot button and
+the shell script are notes that this service writes (`queue.md` R61-R66, `fleet.md` R147).
+`awm/trilium/board/` holds the code. The pages are code notes that the vault runs. The writer
+installs them at each start, and `awm trilium board_install` rewrites them by hand.
+
+The shell script is a `#run=frontendStartup` note, so it changes Trilium's desktop shell with
+no rebuild of the fork: an open note focuses its tab, the launcher folds behind one button, and
+the note tree slides in from the left edge unless pinned. It wraps `NoteContext.setNote`, which
+every way of opening a note calls. A Trilium upgrade that renames that method silently turns the
+tab focus off, and the rest of the shell stays.
 
 1. Set `AWM_TRILIUM_ALCOR_ORIGIN` to alcor's public address, which the pages call.
 2. Set `AWM_TRILIUM_PORTALS` (`host=node,...`) for nodes whose roster row names no portal.
 
 CAUTION: the pages put their overlays and toasts on the document, outside the render
 note's container. The scripts therefore inject the shared stylesheet into the document head.
+
+The pages draw live cards from one package note, `awmSwarmState` under tasks. It holds one
+label per live card, named `card_<hex of the card id>`, whose value is the card's display state
+as compact JSON. A page reads the package in one request. Trilium's websocket then carries
+every changed label row, value included, to each open page, so a push costs an open page no
+request. The package is labels and not a note body for that reason: a body change reaches the
+page only as a notice, and the page must fetch the body again. A drawer reads its card's record
+note only when it opens. Ended cards stay out of the package and page in by search.
+
+CAUTION: the writer updates a card's note, record and package label in the same push. A page
+that reads a card from its note instead of the package sees fewer fields, because card notes
+carry only what the Ended search and the section folders need.
+
+CAUTION: the `boardMark` label on `tasks` says which of alcor's card changes the vault holds,
+and alcor sends only changes after it. A vault that loses its cards while the mark stays, such
+as a restore or a hand delete, shows an empty board. Install resets the mark when the package
+holds no card label, so a writer restart refills the package and the card notes.
 
 `tests/devcheck/` drives the pages on the fork's dev server against a stub of alcor.
 

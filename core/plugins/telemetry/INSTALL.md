@@ -16,6 +16,10 @@ This file covers how to place and enable the two telemetry plugins (`fleet.md` R
 
 **CAUTION** A node missing from the `callers` list cannot report. Its reports fail with `telemetry not installed`, and the node part logs a warning per failed report.
 
+## WSL nodes
+
+A WSL node reads its CPU and non-NVIDIA GPU temperatures from the Windows host, through LibreHardwareMonitor. Run `install-windows-sensors.ps1` once on the host from an elevated `powershell.exe`. Without it, the node reports no such temperatures.
+
 ## Opt-in
 
 Name the swarm in each node's install config:

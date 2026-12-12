@@ -39,7 +39,11 @@ class HolderError(ValueError):
 
 
 def claim(pid: int) -> dict | None:
-    """What a borrower forwards as ``_caller_session``: the local session ``pid``, or None."""
+    """The local session ``pid`` in the shape of a ``_caller_session`` claim, or None.
+
+    A gateway drops any claim in a call's arguments, so this cannot speak for a
+    session on another node.
+    """
     from awm.gatewayclient import sessions
 
     rec = sessions.session_of(pid)

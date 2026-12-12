@@ -1,4 +1,4 @@
-//! Admin approvals in Slack (users.md R123): a session's admin_ssh request for shogun, posted
+//! Admin approvals in Slack (users.md R123): a session's admin ssh credential request for shogun, posted
 //! to Slack and decided on the approver by an admin's reply in its thread. The channel and the
 //! admins come from process-wide env vars, so every test holds one lock and sets the same
 //! synthetic values.
@@ -40,8 +40,8 @@ impl H {
     }
 
     async fn request(&self, nodes: Value) -> String {
-        let payload = json!({"pubkey": ssh_pubkey(), "nodes": nodes});
-        let r = self.env.ap.approval_request("admin_ssh", None, "Grow altair's root", 60, payload, Some(SESSION), None).await.unwrap();
+        let payload = json!({"mint": "ssh_cert", "pubkey": ssh_pubkey(), "nodes": nodes});
+        let r = self.env.ap.approval_request("credential", None, "Grow altair's root", 60, payload, Some(SESSION), None).await.unwrap();
         s(&r["request_id"])
     }
 
@@ -98,8 +98,8 @@ async fn ryan_approve_mints_the_shogun_certificate() {
     assert_eq!(s(&h.record(&rid)["decided_by"]), "ryan");
     let last = h.io.posts().last().cloned().unwrap();
     assert!(last.3 == "100.1" && last.2.contains("Approved by ryan"), "{last:?}");
-    let (job, line) = h.io.lines()[0].clone();
-    assert!(job == SESSION && line.contains("approval_get"), "{line}");
+    let (node, job, line) = h.io.lines()[0].clone();
+    assert!(node == "shogun" && job == SESSION && line.contains("approval_get"), "{node} {line}");
 }
 
 #[tokio::test]
@@ -109,7 +109,7 @@ async fn deny_denies_on_the_approver() {
     h.reply("deny", TONY).await;
     assert_eq!(h.status(&rid), "denied");
     assert_eq!(s(&h.record(&rid)["state"]), "denied");
-    assert!(h.io.lines()[0].1.contains("Nothing was granted"));
+    assert!(h.io.lines()[0].2.contains("Nothing was granted"));
 }
 
 #[tokio::test]

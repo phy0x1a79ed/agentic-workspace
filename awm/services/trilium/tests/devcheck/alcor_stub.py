@@ -3,13 +3,37 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 ORIGIN = "http://127.0.0.1:37750"
 CALLS: list[dict] = []
+#: While set, the signin frame waits for a press on #go, as a person with a passkey would.
+HOLD = False
 COOKIE = "awm_device=ok"
+GiB = 1 << 30
+#: The machines the metrics route reports: disks and GPUs differ, so the node cards line up blanks.
+MACHINES = {
+    "mizar": {"disks": [("/", 1800 * GiB, 612 * GiB)], "gpus": []},
+    "altair": {"disks": [("/", 1000 * GiB, 420 * GiB), ("/data", 3600 * GiB, 3300 * GiB)],
+               "gpus": [("RTX 3060 Ti", 8 * GiB)], "ssh": {"fir": {"host": "fir", "user": "tony", "port": 22, "status": "connected"},
+                                                          "nibi": {"host": "nibi", "user": "tony", "port": 22, "status": "connecting"}}},
+}
+
+
+def sample(node: str, t: float) -> dict:
+    m = MACHINES[node]
+    w = lambda k, lo, hi: lo + (hi - lo) * (0.5 + 0.5 * math.sin(t / 7 + k))
+    return {"ts": round(t, 1), "cpu": round(w(1, 5, 80), 1), "cpu_temp": round(w(2, 40, 70), 1),
+            "mem": {"used": w(3, 10, 40) * GiB, "total": 64 * GiB},
+            "disks": [{"mount": mt, "total": tot, "used": used, "read": w(4 + i, 0, 5e7), "write": w(5 + i, 0, 2e7)}
+                      for i, (mt, tot, used) in enumerate(m["disks"])],
+            "net": {"iface": "eth0", "ip": "100.64.0.2", "down": w(6, 0, 3e6), "up": w(7, 0, 1e6)},
+            "gpus": [{"name": n, "util": w(8 + i, 0, 100), "mem_used": w(9, 0.1, 0.9) * vram, "mem_total": vram, "temp": w(10, 35, 75)}
+                     for i, (n, vram) in enumerate(m["gpus"])]}
 
 
 class H(BaseHTTPRequestHandler):
@@ -37,14 +61,57 @@ class H(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self._send(204, "")
 
+    def do_PUT(self):
+        global HOLD
+        if urlparse(self.path).path == "/_hold":
+            HOLD = True
+            return self._send(204, "")
+        self._send(404, "{}")
+
+    def do_DELETE(self):
+        global HOLD
+        path = urlparse(self.path).path
+        if path == "/_calls":
+            CALLS.clear()
+            return self._send(204, "")
+        if path == "/_hold":
+            HOLD = False
+            return self._send(204, "")
+        self._send(404, "{}")
+
     def do_GET(self):
         u = urlparse(self.path)
         if u.path == "/_calls":
             return self._send(200, json.dumps(CALLS))
+        if u.path.startswith("/api/"):
+            if COOKIE not in (self.headers.get("Cookie") or ""):
+                return self._send(401, json.dumps({"error": "sign in"}))
+            CALLS.append({"path": self.path, "origin": self.headers.get("Origin")})
+            if u.path == "/api/session":
+                return self._send(200, json.dumps({"ok": True}))
+            if u.path == "/api/metrics":
+                q = parse_qs(u.query)
+                if "node" not in q:
+                    now = time.time()
+                    return self._send(200, json.dumps({"nodes": {n: {"samples": [sample(n, now - 120 + i) for i in range(121)], "ssh": m.get("ssh")}
+                                                                 for n, m in MACHINES.items()}}))
+                node = q["node"][0]
+                if node not in MACHINES:
+                    return self._send(502, json.dumps({"error": f"{node} did not answer"}))
+                after = float(q.get("after", ["0"])[0])
+                now = time.time()
+                if after:
+                    time.sleep(max(0.0, after + 2 - now))
+                    now = time.time()
+                start = max(after + 1, now - 120) if after else now - 120
+                ts = [start + i for i in range(int(now - start) + 1)]
+                return self._send(200, json.dumps({"node": node, "samples": [sample(node, t) for t in ts],
+                                                   "ssh": MACHINES[node].get("ssh")}))
         if u.path == "/signin":
-            page = (f"<script>document.cookie='{COOKIE}; path=/; SameSite=Lax';"
-                    f"parent.postMessage({{type:'awm-signed-in'}}, '{ORIGIN}');</script>signed in")
-            return self._send(200, page, "text/html", [("Set-Cookie", f"{COOKIE}; Path=/; SameSite=Lax")])
+            page = (f"<script>function go() {{ document.cookie='{COOKIE}; path=/; SameSite=Lax';"
+                    f"parent.postMessage({{type:'awm-signed-in'}}, '{ORIGIN}'); }}</script>"
+                    f"<button id=go onclick=go()>Sign in</button>" + ("" if HOLD else "<script>go()</script>"))
+            return self._send(200, page, "text/html")
         if u.path.startswith("/modal/approve/"):
             rid = u.path.rsplit("/", 1)[1]
             CALLS.append({"path": u.path, "modal": True})

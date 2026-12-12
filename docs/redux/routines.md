@@ -36,7 +36,7 @@ This doc holds awm's registered routines: what a routine is, what triggers it, a
 - **R20.** An implementation session tests its feature in isolation, then merges it to `dev`. Tony: "implemenation sessions (standard sessions) should prepare for deploy and submit to teh service using some for of contract. essentially a pull request. A deterministic system reviews and spawns an integration agent if needed."
 - **R21.** A release train takes whatever `dev` holds when it leaves, and runs the shared checks once per train, not once per feature. A train has no size cap. Tony: "I want to prevent running abunch of the same checks like the test suite consecuteively each time for each merge" and "Lets have no cap."
 - **R23.** A train has an owner: the first session to create the `release-candidate` branch. The owner runs the train and fixes its integration faults. It reverts a feature that fails on its own and tells Tony. No agent is started for a failure. A session adopts a train whose owner is gone. Tony: "we need a protocol for dev feature, test feature (quick), merge into dev (staged)" and "promotion to release requires branching to release candidate (so that new changes can merge into dev), smoke testing e2e, then merge to release and ready for deploy + catchup of dev for any integration fixes" (2026-11-09).
-- **R24.** The `ship` skill is the protocol, shared by every session that takes awm work live. Only node rollout is code.
+- **R24.** The `release-train` skill is the protocol, shared by every session that takes awm work live. Only node rollout is code.
   1. A feature merges to `dev` when it finishes.
   2. `dev` stays open while a train validates `release-candidate`.
   3. The end state: the feature's changes are in `release`, and every live process built on `release` is refreshed.
@@ -46,8 +46,8 @@ This doc holds awm's registered routines: what a routine is, what triggers it, a
   - Place an update task on the agentic queue, so that an agent coordinates a restart that disrupts the least. awm no longer does: it refreshes by script (R32).
   - Hot-update only what changed, in a project that supports it. For example, single awm services.
 - **R26.** The contract of a merge to `dev`: the merge commit carries a `Restart:` trailer and a `Live-check:` trailer, and the train reads both. The feature session proves the behavior it implemented, and only that. Tony: "agents are implementing a feature and they shuold be fairly confident that it performs to spec, but while being efficient with what they test" (2026-11-06).
-- **R27.** The train rebuilds stale pins on `release-candidate`, runs the smoke checks against the last release, promotes `release-candidate` to `release`, backs `release` up to GitHub, catches `dev` up, and rolls out (R31, R32). The `ship` skill holds the steps.
-- **R29.** Only the `ship` skill writes `dev` and `release`. Instructions carry the rule, with no hook to enforce it. Tony: "lets just pick a and escalate if there are issues."
+- **R27.** The train rebuilds stale pins on `release-candidate`, runs the smoke checks against the last release, promotes `release-candidate` to `release`, backs `release` up to GitHub, catches `dev` up, and rolls out (R31, R32). The `release-train` skill holds the steps.
+- **R29.** Only the `release-train` skill writes `dev` and `release`. Instructions carry the rule, with no hook to enforce it. Tony: "lets just pick a and escalate if there are issues."
 - **R31.** The fleet route. Tony: "this all looks good to me" (2026-10-31).
   - One `deploy` service per project runs on the node that holds the project's canonical repo. awm's canonical repo moves to mizar, the homebase. GitHub keeps a backup, which each deploy updates (`install.md` R114). Tony: "Mizar is the canonical home of AWM. But we should also try to keep the remote on GitHub up to date as a backup." (2026-11-04).
   - A session on another node pushes its feature branch to the canonical repo before it calls `deploy`.
@@ -70,7 +70,8 @@ This doc holds awm's registered routines: what a routine is, what triggers it, a
 
 ## Decisions
 
-- 2026-11-09: The land queue, its tickets, leases and promoted merger are gone, replaced by a release train in the `ship` skill. A wedged batch blocked later agents and sessions routed around it. This reverses journal `e003ea63`. Tony: "ignore the parallel land system, it causes more issues than it solves."
+- 2026-11-30: The deploy skill is `release-train`, renamed from `ship`. Claude Code's built-in ship-local skill took the alias `ship` and shadowed it. Tony: "ship skill is shadowed by claude tool. lets fix -> rename?"
+- 2026-11-09: The land queue, its tickets, leases and promoted merger are gone, replaced by a release train in the `release-train` skill. A wedged batch blocked later agents and sessions routed around it. This reverses journal `e003ea63`. Tony: "ignore the parallel land system, it causes more issues than it solves."
 - 2026-11-06: Agents land their own work through the land queue, and a promoted merger supervises each batch. The deploy service, its spawned fixers and its supervised refresh sessions are retired. They started a chain of fixers on 2026-11-06, each failing at a refresh session that could not start. Decision journals 5662544f and 76d838aa.
 - 2026-11-01: R47 needs no loop guard. A fix chain stays linear and runs one fixer at a time, so a fixer that fails again starts the next fixer. Tony: "the worse that it ever gets is agent -> deploy routine -> fixer agent -> routine -> agent. a linear chain. at most 1 top level agent is running. There is no runaway effect where 1 becomes 2 becomes 4, etc"
 - 2026-10-31: Sessions submit to a merge queue rather than land under a lock. Tony: "b makes sense, but I think  functionally we will end up having both." The service still serializes its own merges and deploys.

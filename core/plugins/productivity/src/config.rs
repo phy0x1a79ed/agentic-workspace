@@ -33,6 +33,8 @@ pub struct BucketConfig {
     pub client_id: String,
     pub client_secret: String,
     pub refresh_token: String,
+    /// Open to seats and cooperative sessions (channels.md R125 item 10).
+    pub cooperative: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -118,11 +120,12 @@ fn buckets(data: &Table, cfg: &Path) -> R<Vec<BucketConfig>> {
         let label = format!("[bucket.{name}]");
         let name = name.trim().to_string();
         let root = opt_str(s, "root", cfg, &label)?.unwrap_or_default();
+        let cooperative = opt_bool(s, "cooperative", false, cfg, &label)?;
         match s.get("kind").and_then(Value::as_str).unwrap_or("") {
             "google_drive" => {}
             "onedrive" => {
                 let site = opt_str(s, "site", cfg, &label)?.unwrap_or_default();
-                out.push(BucketConfig { name, kind: "onedrive".into(), root, site, ..Default::default() });
+                out.push(BucketConfig { name, kind: "onedrive".into(), root, site, cooperative, ..Default::default() });
                 continue;
             }
             _ => return err(format!("{p}: {label}.kind must be google_drive or onedrive")),
@@ -139,6 +142,7 @@ fn buckets(data: &Table, cfg: &Path) -> R<Vec<BucketConfig>> {
             client_id,
             client_secret: secret(s, "client_secret", cfg, &format!("{label}.client_secret"), true)?.unwrap_or_default(),
             refresh_token: secret(s, "refresh_token", cfg, &format!("{label}.refresh_token"), true)?.unwrap_or_default(),
+            cooperative,
         });
     }
     Ok(out)
@@ -176,6 +180,7 @@ refresh_token = "r"
 [bucket.one]
 kind = "onedrive"
 root = "/personal/me/Documents"
+cooperative = true
 "#,
         )
         .unwrap();
@@ -183,6 +188,7 @@ root = "/personal/me/Documents"
         assert_eq!(got.callers, ["mizar", "capella", "lyra"]);
         assert_eq!(got.accounts.iter().map(|a| (a.name.as_str(), a.token.as_str())).collect::<Vec<_>>(), [("gmail", "apppw"), ("slack", "xoxc-1")]);
         assert_eq!(got.buckets.iter().map(|b| (b.kind.as_str(), b.root.as_str())).collect::<Vec<_>>(), [("google_drive", ""), ("onedrive", "/personal/me/Documents")]);
+        assert_eq!(got.buckets.iter().map(|b| b.cooperative).collect::<Vec<_>>(), [false, true]);
         assert_eq!(got.notes.len(), 1, "{:?}", got.notes);
 
         std::fs::write(&p, "[account.bot]\nplatform = \"slack\"\ntoken = \"xoxb-1\"\n").unwrap();

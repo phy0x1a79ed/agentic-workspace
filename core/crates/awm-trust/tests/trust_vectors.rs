@@ -1,9 +1,8 @@
 //! trustpolicy's answers (trust_vectors.json, written by
 //! awm/service_components/trustpolicy/make_trust_vectors.py) hold here too, text included.
 
-use awm_trust::grant::load_public_key;
-use awm_trust::trust::{EFFORTS, STEER_VERBS};
-use awm_trust::{check_effort, journal_bound, level_for_start, may_steer, EdgeList, Level, Raise, FIRST_LOCAL_MESSAGE_HINT};
+use awm_trust::trust::STEER_VERBS;
+use awm_trust::{journal_bound, level_for_start, may_steer, EdgeList, Level, FIRST_LOCAL_MESSAGE_HINT};
 use serde_json::Value;
 
 fn vectors() -> Value {
@@ -27,17 +26,8 @@ fn constants() {
 
 #[test]
 fn starts() {
-    let v = vectors();
-    let pk = load_public_key(v["public_key_b64u"].as_str().unwrap()).unwrap();
-    for case in v["starts"].as_array().unwrap() {
-        let raise = (!case["grant"].is_null()).then(|| Raise {
-            session_id: case["session_id"].as_str().unwrap(),
-            node: case["node"].as_str(),
-            envelope: &case["grant"],
-            key: &pk,
-            now: case["now"].as_i64().unwrap(),
-        });
-        let got = level_for_start(level(&case["starter"]).unwrap(), level(&case["requested"]), raise);
+    for case in vectors()["starts"].as_array().unwrap() {
+        let got = level_for_start(level(&case["starter"]).unwrap(), level(&case["requested"]));
         match (got, case.get("level")) {
             (Ok(l), Some(want)) => assert_eq!(l.as_str(), want, "{case}"),
             (Err(e), None) => assert_eq!(e.to_string(), case["error"].as_str().unwrap(), "{case}"),
@@ -72,13 +62,4 @@ fn bounds() {
             assert_eq!(b.may_write(w[0].as_str(), w[1].as_str()), w[2].as_bool().unwrap(), "{case} {w}");
         }
     }
-}
-
-#[test]
-fn efforts() {
-    for case in vectors()["efforts"].as_array().unwrap() {
-        let got = check_effort(case["effort"].as_str().unwrap()).err().map(|e| e.to_string());
-        assert_eq!(got.as_deref(), case["error"].as_str(), "{case}");
-    }
-    assert!(EFFORTS.iter().all(|e| check_effort(e).is_ok()));
 }

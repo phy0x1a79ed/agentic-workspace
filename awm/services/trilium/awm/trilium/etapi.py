@@ -310,12 +310,18 @@ class Etapi:
                         type: str = "label") -> int:
         """Remove every attribute of this name the note owns. Returns how many
         went; an inherited one is not the note's to remove and is left."""
-        gone = 0
-        for a in self.attributes(note_id):
-            if (a.get("name") == name and a.get("type") == type
+        return len(self.clear_attributes(note_id=note_id, names={name}, type=type))
+
+    def clear_attributes(self, *, note_id: str, names: set[str], type: str = "label",
+                         attributes: list[dict] | None = None) -> list[str]:
+        """Remove the note's own attributes of these names, reading the note at most once.
+        Pass `attributes` when the caller has already read the note. Returns the names removed."""
+        gone = []
+        for a in self.attributes(note_id) if attributes is None else attributes:
+            if (a.get("name") in names and a.get("type") == type
                     and a.get("noteId") == note_id):
                 self.delete_attribute(a["attributeId"])
-                gone += 1
+                gone.append(a["name"])
         return gone
 
     # -- attachments ---------------------------------------------------------

@@ -19,6 +19,9 @@ use store::{Row, Seat, Store};
 
 /// How long a forward lets the receiving seat read the source chat.
 pub const READ_S: f64 = 24.0 * 3600.0;
+
+/// The account of a room seat: a host declares it itself, so the config never names it.
+pub const ROOM: &str = "room";
 /// The longest one pull is held.
 const MAX_WAIT_S: f64 = 55.0;
 /// The most rows one pull carries.
@@ -78,6 +81,9 @@ impl Seats {
 
     /// The seat's session name, worked out from the row, so a rename reaches every old row.
     pub fn name(&self, s: &Seat) -> String {
+        if s.account == ROOM {
+            return format!("seat:room/{}/{}", s.server, s.channel_name);
+        }
         self.place_of(s).session_name()
     }
 
@@ -100,14 +106,15 @@ impl Seats {
     /// The seat this message's chat is: its row, or a new one when the config declares it.
     async fn declare(&self, m: &Inbound) -> Option<(Seat, bool)> {
         if let Some(mut s) = self.store.get(&m.account, &m.channel_id).await {
-            if !self.declares(&s, &m.sender_id) {
+            let Some(level) = self.declared_level(&s, &m.sender_id) else {
                 self.forget(&s).await;
                 self.roster(&s.node, &self.store.all().await).await;
                 return None;
-            }
-            if (!m.channel_name.is_empty() && m.channel_name != s.channel_name) || (!m.server.is_empty() && m.server != s.server) {
+            };
+            if (!m.channel_name.is_empty() && m.channel_name != s.channel_name) || (!m.server.is_empty() && m.server != s.server) || level != s.level {
                 s.channel_name = if m.channel_name.is_empty() { s.channel_name } else { m.channel_name.clone() };
                 s.server = if m.server.is_empty() { s.server } else { m.server.clone() };
+                s.level = level;
                 self.store.save(&s).await;
             }
             return Some((s, false));
@@ -132,8 +139,9 @@ impl Seats {
         Some((seat, true))
     }
 
-    fn declares(&self, s: &Seat, sender: &str) -> bool {
-        self.cfg.seat_for(&s.account, &s.channel_id, &s.kind, sender).is_some()
+    /// The level the config gives the seat today, or None when it no longer declares it.
+    fn declared_level(&self, s: &Seat, sender: &str) -> Option<String> {
+        self.cfg.seat_for(&s.account, &s.channel_id, &s.kind, sender).map(|(_, level, _)| level.as_str().to_string())
     }
 
     async fn forget(&self, s: &Seat) {
@@ -153,12 +161,17 @@ impl Seats {
     /// then each host's roster, which also clears a seat whose drop a host missed.
     pub async fn sync(&self) {
         let mut kept = vec![];
-        for s in self.store.all().await {
-            if self.declares(&s, "") {
-                self.queue(Self::row(&s, "decl", json!({}))).await;
-                kept.push(s);
-            } else {
-                self.forget(&s).await;
+        for mut s in self.store.all().await.into_iter().filter(|s| s.account != ROOM) {
+            match self.declared_level(&s, "") {
+                Some(level) => {
+                    if level != s.level {
+                        s.level = level;
+                        self.store.save(&s).await;
+                    }
+                    self.queue(Self::row(&s, "decl", json!({}))).await;
+                    kept.push(s);
+                }
+                None => self.forget(&s).await,
             }
         }
         for node in &self.hosts {
@@ -182,7 +195,7 @@ impl Seats {
             return Routed::Duplicate;
         }
         let outside = if !m.outside { String::new() } else if m.sender_name.is_empty() { m.sender_id.clone() } else { m.sender_name.clone() };
-        self.queue(Row { message_id: m.message_id.clone(), thread_id: m.thread_id.clone(), line: line::push_line(m, &seat.level), ..Self::row(&seat, "line", json!({"outside": outside, "new": new})) }).await;
+        self.queue(Row { message_id: m.message_id.clone(), thread_id: m.thread_id.clone(), line: line::push_line(m, &seat.level), ..Self::row(&seat, "line", json!({"outside": outside, "new": new, "text": m.text})) }).await;
         Routed::Seat
     }
 
@@ -214,6 +227,16 @@ impl Seats {
 
     pub async fn set_refresh(&self, seat: &Seat, model: &str, effort: &str) {
         self.queue(Self::row(seat, "refresh", json!({"model": model, "effort": effort}))).await;
+    }
+
+    /// The room seat a host reports, recorded the first time. A room seat another node holds is left alone.
+    pub async fn room(&self, node: &str, channel: &str, public: &Value) {
+        if self.store.get(ROOM, channel).await.is_some() {
+            return;
+        }
+        let text = |k: &str| public[k].as_str().unwrap_or("").to_string();
+        let seat = Seat { account: ROOM.into(), channel_id: channel.into(), channel_name: text("scope"), kind: ROOM.into(), server: text("project"), node: node.into(), scope: text("scope"), level: text("level"), state: "empty".into(), ..Default::default() };
+        self.store.save(&seat).await;
     }
 
     /// Take `node`'s ack, then answer with what waits for it, holding up to `wait_s` for a row.

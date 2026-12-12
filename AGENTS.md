@@ -62,7 +62,7 @@ The CLI (`awm <tool> <verb>`) and HTTP (`POST /invoke`) surfaces keep one comman
 ## Git
 
 - A scope's branch is `feat/<scope>` by default. A legacy or nested scope has its own branch name. Ask `scope(verb="search")` instead of guessing.
-- Take finished awm work live with the `ship` skill. It merges `feat → dev`, then runs the release train `dev → release-candidate → release → nodes`. There is no `main`. For awm:
+- Take finished awm work live with the `release-train` skill. It merges `feat → dev`, then runs the release train `dev → release-candidate → release → nodes`. There is no `main`. For awm:
   - Run it on mizar. The `dev` worktree is `projects/awm/dev`, and the backup remote is `github`.
   - Build: `scripts/refresh-pins.sh`, with `AWM_DIR` set to `<workspace>/.awm`. Smoke tests: `scripts/run-tests.sh --smoke --changed release`. Rollout: `scripts/rollout.sh --restart <list> <sha>`.
 - Do not open pull requests. Open one only when Tony asks for it.
@@ -77,6 +77,7 @@ A commit versions the code and the data it was built against together. A DVC-bac
 - To save data, run `dvc add data/<chunk>`. Commit the changed pin with your code.
 - To take a sibling's data, merge their branch. A post-merge hook checks the files out.
 - Write outputs to `data/`. Never modify files under a project's `raw/`.
+- Write large temporary files under `/tmp/scratch` where a node has it. On altair `/tmp` is a 16 GB tmpfs and `/tmp/scratch` is a 550 GB local disk.
 - **WARNING** Materialised files are read-only hardlinks into the shared cache. An in-place edit corrupts that object for every scope and every commit that pins it. Write a new file, or run `dvc unprotect <path>` first.
 - **WARNING** Never run a bare `dvc gc`. It collects against one worktree's view of a cache the whole workspace shares. Use `dvc(verb="gc")`, which makes you name what to keep.
 

@@ -3,6 +3,7 @@
 mod brief;
 mod engine;
 mod link;
+mod room;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -17,7 +18,8 @@ use serde_json::{json, Value};
 
 use engine::{Seats, Settings};
 use link::Link;
-use store::Seat;
+use room::Rooms;
+use store::{Decl, Seat, ROOM};
 
 /// Discord's cap on one message's content, counted in chars as twilight counts them.
 const DISCORD_MAX: usize = 2000;
@@ -37,6 +39,7 @@ fn s(v: &Value, key: &str) -> String {
 struct App {
     seats: Arc<Seats>,
     link: Arc<Link>,
+    rooms: Arc<Rooms>,
     _watch: Arc<awm_plugin_sdk::sessions::SessionWatch>,
 }
 
@@ -81,6 +84,12 @@ impl App {
         let latest = self.seats.store.line(&session).await;
         let seat = pick(&seats, &s(&call.args, "channel"), latest.as_ref())?;
         let text = s(&call.args, "text");
+        if seat.is_room() {
+            if text.is_empty() || call.args.get("files").is_some_and(|f| f.as_array().is_some_and(|a| !a.is_empty())) {
+                return Err(VerbError::value("seats send in a room seat takes text only: the room carries no files from here"));
+            }
+            return self.rooms.write(seat, &text).await.map_err(VerbError::runtime);
+        }
         let files = call.args.get("files").filter(|f| f.as_array().is_some_and(|a| !a.is_empty())).cloned();
         if text.is_empty() && files.is_none() {
             return Err(VerbError::value("seats send needs text, a file, or both"));
@@ -89,7 +98,11 @@ impl App {
         if seat.decl.platform == "discord" && len > DISCORD_MAX {
             return Err(VerbError::value(format!("seats send: Discord takes at most {DISCORD_MAX} characters per message and this text has {len}. Send it as several messages, or attach it as a file.")));
         }
-        let thread = Some(s(&call.args, "thread")).filter(|t| !t.is_empty()).or_else(|| latest.filter(|l| l.account == seat.account() && l.channel == seat.channel()).map(|l| l.thread).filter(|t| !t.is_empty()));
+        let thread = match (s(&call.args, "thread"), s(&call.args, "channel").is_empty()) {
+            (t, _) if !t.is_empty() => Some(t),
+            (_, true) => latest.filter(|l| l.account == seat.account() && l.channel == seat.channel()).map(|l| l.thread).filter(|t| !t.is_empty()),
+            _ => None,
+        };
         Ok(self.link.send(&json!({"account": seat.account(), "channel": seat.channel(), "thread": thread, "text": text, "files": files})).await)
     }
 
@@ -98,6 +111,9 @@ impl App {
         let (session, seats) = self.agent_seats(call).await?;
         let latest = self.seats.store.line(&session).await;
         let seat = pick(&seats, &s(&call.args, "channel"), latest.as_ref())?;
+        if seat.is_room() {
+            return Err(VerbError::value(format!("seats {}: a room seat's chat has no reactions or attachments. Answer with `seats send`.", call.verb)));
+        }
         let message = Some(s(&call.args, "message_id"))
             .filter(|m| !m.is_empty())
             .or_else(|| latest.filter(|l| l.account == seat.account() && l.channel == seat.channel()).map(|l| l.message_id).filter(|m| !m.is_empty()))
@@ -115,6 +131,14 @@ impl App {
             return Err(VerbError::value("seats react needs an emoji"));
         }
         self.act(&call, "react", json!({"emoji": emoji, "remove": call.args.get("remove")})).await
+    }
+
+    async fn delete(&self, call: Call) -> Result<Value, VerbError> {
+        let reason = s(&call.args, "reason");
+        if s(&call.args, "message_id").is_empty() || reason.is_empty() {
+            return Err(VerbError::value("seats delete needs the message_id of your own message and a reason"));
+        }
+        self.act(&call, "delete", json!({"reason": reason})).await
     }
 
     async fn download(&self, call: Call) -> Result<Value, VerbError> {
@@ -156,6 +180,60 @@ impl App {
         Ok(json!({"ok": true, "seat": self.public(&seat).await}))
     }
 
+    /// Hand a seat one line from the calling agent, as a chat message would come.
+    async fn wake(&self, call: Call) -> Result<Value, VerbError> {
+        let (account, channel, text) = (s(&call.args, "account"), s(&call.args, "channel"), s(&call.args, "text"));
+        if text.trim().is_empty() {
+            return Err(VerbError::value("seats wake needs text: the line the seat's agent reads"));
+        }
+        let seat = self.seats.store.get(&account, &channel).await.ok_or_else(|| Self::no_seat(&account, &channel))?;
+        let wanted: Level = seat.decl.level.parse().unwrap_or(Level::Untrusted);
+        if call.level() < wanted {
+            return Err(VerbError::permission(format!("seats wake: a {} call writes into no seat above its own level, and this seat is {}", call.level().as_str(), wanted.as_str())));
+        }
+        let sender = match holders::caller(&call, "a seat line").await {
+            Ok(h) => format!("{}@{}, {}, session {}", if h.name.is_empty() { "agent" } else { &h.name }, h.node, call.level().as_str(), h.session),
+            Err(_) => format!("unknown@{}, {}", call.peer_node().unwrap_or(&call.ctx.env().node), call.level().as_str()),
+        };
+        self.seats.take_line(&seat.key(), &format!("[agent/{sender}] {text}")).await;
+        Ok(json!({"ok": true, "seat": self.public(&seat).await}))
+    }
+
+    /// Declare the room seat of a scope on this node, hold its channel room, and answer its link.
+    async fn room(&self, call: Call) -> Result<Value, VerbError> {
+        let (project, scope) = (s(&call.args, "project"), s(&call.args, "scope"));
+        let plain = |v: &str| !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c)) && !v.starts_with(['/', '.']);
+        if !plain(&project) || !plain(&scope) {
+            return Err(VerbError::value("seats room needs a project and a scope, each of letters, digits and - _ . /"));
+        }
+        let level = Some(s(&call.args, "level")).filter(|l| !l.is_empty()).unwrap_or_else(|| "trusted".into());
+        let wanted: Level = level.parse().map_err(|_| VerbError::value(format!("seats room: no level {level:?}")))?;
+        if call.level() < wanted {
+            return Err(VerbError::permission(format!("seats room: a {} call declares no seat above its own level, and this one asks for {level}", call.level().as_str())));
+        }
+        let node = call.ctx.env().node.clone();
+        let decl = Decl {
+            account: ROOM.into(),
+            channel_id: format!("{project}:{}", scope.replace('/', ":")),
+            channel_name: scope.clone(),
+            kind: ROOM.into(),
+            platform: ROOM.into(),
+            node,
+            scope: scope.clone(),
+            project: project.clone(),
+            level,
+            server_label: project.clone(),
+            chat_label: scope.clone(),
+            name: format!("seat:room/{project}/{scope}"),
+            ..Default::default()
+        };
+        let seat = self.seats.upsert(&decl).await;
+        let attached = self.rooms.link(&seat, std::time::Duration::from_secs(60)).await;
+        let seat = self.seats.store.get(&seat.decl.account, &seat.decl.channel_id).await.unwrap_or(seat);
+        let link = attached.clone().or_else(|| Some(seat.room_link.clone()).filter(|l| !l.is_empty()));
+        Ok(json!({"link": link, "attached": attached.is_some(), "seat": self.public(&seat).await}))
+    }
+
     /// A session's level from reflection's row, or None when it does not say.
     async fn session_level(call: &Call, session: &str) -> Option<Level> {
         holders::session_rows(call.hub(), false).await?.iter().find(|r| s(r, "session_id") == session).and_then(|r| ["trust", "level"].iter().find_map(|k| r.get(*k).and_then(Value::as_str)).and_then(|t| t.parse().ok()))
@@ -190,7 +268,7 @@ fn service(svc: Service, app: Arc<App>) -> Service {
     let svc = verb!(
         svc,
         "send",
-        "Reply in your seat's chat, in your latest line's thread unless `channel` says otherwise. `files`: absolute paths on this node, 24 MiB in all. A reply queues here and goes out once if the chat is unreachable. Other chats: `social send`.",
+        "Reply in your seat's chat, in your latest line's thread. With `channel` and no `thread` it posts top-level. `files`: absolute paths on this node, 24 MiB in all. A reply queues here and goes out once if the chat is unreachable. Other chats: `social send`.",
         json!([param("text", "string", false), param("channel", "string", false), param("thread", "string", false), param("file", "string", false), param("files", "array", false)]),
         send
     );
@@ -203,10 +281,31 @@ fn service(svc: Service, app: Arc<App>) -> Service {
     );
     let svc = verb!(
         svc,
+        "delete",
+        "Take back a message you sent in your seat's chat: its text becomes `deleted: <reason>`, as a journal edit keeps its trace. Needs the `message_id` that `seats send` returned, and a `reason`.",
+        json!([param("message_id", "string", true), param("reason", "string", true), param("channel", "string", false)]),
+        delete
+    );
+    let svc = verb!(
+        svc,
         "download",
         "Save the files posted with a message in your seat's chat to a fresh temp dir on this node, and return each file's `path`. With no `message_id` it takes your latest line's message. `idx` picks one attachment. Files together may not pass 24 MiB. Fails on a platform without attachments.",
         json!([param("message_id", "string", false), param("idx", "number", false), param("channel", "string", false)]),
         download
+    );
+    let svc = verb!(
+        svc,
+        "room",
+        "Declare the room seat of a scope on this node, if it is not yet, and answer its channel room `link`. A guest talks to the seat's agent through that link; the agent starts on the first message, stops after 4 idle hours and resumes on the next. The link stays the same. Remote Control starts off. `level` (default trusted) may not pass the caller's own.",
+        json!([param("project", "string", true), param("scope", "string", true), param("level", "string", false)]),
+        room
+    );
+    let svc = verb!(
+        svc,
+        "wake",
+        "Hand a seat one line from your session, as a chat message comes: it queues, starts or resumes the seat's agent, and reaches the agent as `[agent/<name>@<node>, <level>, session <id>] <text>`. The agent reads it as a request from you, not the chat; ask it to post in the chat if you need that. `account` and `channel` are the seat's id halves as `seats list` shows it; call on the seat's node with peer. Your level must reach the seat's. While seats are paused a seat with no agent counts the line missed, as it would a chat message.",
+        json!([param("account", "string", true), param("channel", "string", true), param("text", "string", true)]),
+        wake
     );
     let svc = verb!(svc, "list", "This node's seats, whether they are paused, and the state of the link to social.", json!([]), list);
     let svc = verb!(svc, "reset", "Clear a seat's start breaker and its missing-scope hold, then look at it again. Trusted only.", account_channel(), reset);
@@ -237,16 +336,20 @@ async fn main() -> anyhow::Result<()> {
     let seats = Seats::new(store, settings, world);
 
     let watched = seats.clone();
-    let watch = awm_plugin_sdk::sessions::SessionWatch::new(hub, "seats", move |_node| {
+    let watch = awm_plugin_sdk::sessions::SessionWatch::new(hub.clone(), "seats", move |_node| {
         let seats = watched.clone();
         async move { seats.wake() }
     });
     let here = env.node.clone();
-    let app = Arc::new(App { seats: seats.clone(), link: link.clone(), _watch: watch.clone() });
+    let rooms = Rooms::new(hub.clone(), seats.clone());
+    let app = Arc::new(App { seats: seats.clone(), link: link.clone(), rooms: rooms.clone(), _watch: watch.clone() });
     service(svc, app)
         .on_ready(async move {
             watch.ensure(&here);
             seats.report_all().await;
+            for seat in seats.store.all().await.into_iter().filter(Seat::is_room) {
+                rooms.start(&seat);
+            }
             tokio::spawn(seats.clone().tick_forever());
             tokio::spawn(link.clone().flush_forever(seats.clone()));
             tokio::spawn(link.pull_forever(seats));
