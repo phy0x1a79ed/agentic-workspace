@@ -11,8 +11,8 @@ name = "dsh"
 path = "src/main.rs"
 
 [dependencies]
-awm-plugin-sdk = { path = "../../crates/awm-plugin-sdk" }
-awm-harness = { path = "../../crates/awm-harness", default-features = false }
+awm-plugin-sdk = { path = "../../sdk/0.3.0/awm-plugin-sdk" }
+awm-harness = { path = "../../sdk/0.3.0/awm-harness", default-features = false }
 anyhow.workspace = true
 awm-statecheck = { path = "../../crates/awm-statecheck" }
 clap.workspace = true

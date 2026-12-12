@@ -15,8 +15,8 @@ name = "cch"
 path = "src/main.rs"
 
 [dependencies]
-awm-plugin-sdk = { path = "../../crates/awm-plugin-sdk" }
-awm-harness = { path = "../../crates/awm-harness", default-features = false, features = ["claude"] }
+awm-plugin-sdk = { path = "../../sdk/0.3.0/awm-plugin-sdk" }
+awm-harness = { path = "../../sdk/0.3.0/awm-harness", default-features = false, features = ["claude"] }
 anyhow.workspace = true
 awm-statecheck = { path = "../../crates/awm-statecheck" }
 chrono.workspace = true
