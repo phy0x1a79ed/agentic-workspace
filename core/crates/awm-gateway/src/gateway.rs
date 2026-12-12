@@ -25,29 +25,11 @@ const DEFAULT_CALL_TIMEOUT_S: f64 = 120.0;
 /// Where the workspace keeps each core plugin's pin (plugin-contract § Runtime).
 const PLUGIN_PINS: &str = "scripts/plugins";
 /// The singleton whose seats may also live on a desktop, and the contract each desktop's
-/// provider implements. A call that names a desktop goes to that provider over an edge, never
-/// the door.
+/// provider implements. A call that names a desktop goes to that provider over an edge.
 const DESKTOP: (&str, &str, u32) = ("browser", "browser-desktop", 1);
-/// Verbs that drive the calling session's own process. Sent to a peer, one would find no
-/// calling session there, so the call is refused before it leaves the node. A singleton's verb
-/// that acts on the session goes through the door, which carries the session's identity.
-const SESSION_BOUND: [(&str, &[&str]); 2] =
-    [("reflection", &["message_self", "compact", "mode", "whoami"]), (native::TOOLS, &[native::LOAD, native::UNLOAD])];
-/// How long a singleton's verb list, read through its host's door, stands before it is read
-/// again, and how soon a failed read is tried again.
-const DOOR_VERBS_TTL: Duration = Duration::from_secs(600);
-const DOOR_VERBS_RETRY: Duration = Duration::from_secs(60);
 
 /// One verb as the MCP list shows it: name, summary, and each argument with whether it is required.
 type VerbLine = (String, String, Vec<(String, bool)>);
-
-/// A singleton's verbs as its host's door last described them.
-#[derive(Default)]
-struct DoorVerbs {
-    verbs: Option<Vec<VerbLine>>,
-    read: Option<(Instant, bool)>,
-    reading: bool,
-}
 
 pub struct Gateway {
     pub state: PathBuf,
@@ -67,8 +49,6 @@ pub struct Gateway {
     reloading: tokio::sync::Mutex<()>,
     /// reflection's `session_of` answers by pid, with when they were fetched.
     sessions: std::sync::Mutex<HashMap<u32, (Instant, Value)>>,
-    /// The verbs of each singleton another host serves, for the MCP list.
-    door_verbs: std::sync::Mutex<HashMap<String, DoorVerbs>>,
     installing: tokio::sync::Mutex<()>,
     /// Each plugin's install hook runs and failures (plugin-contract § Runtime).
     pub hooks: crate::hooks::Hooks,
@@ -220,7 +200,6 @@ impl Gateway {
             peer_tools: RwLock::new(peer_tools),
             reloading: tokio::sync::Mutex::new(()),
             sessions: std::sync::Mutex::new(HashMap::new()),
-            door_verbs: std::sync::Mutex::new(HashMap::new()),
             installing: tokio::sync::Mutex::new(()),
             hooks: Default::default(),
             egress: Default::default(),
@@ -359,27 +338,6 @@ impl Gateway {
         loader::table(&self.read_load().plugins, &edge_tools(&peers, &edges))
     }
 
-    /// Where `tool` runs when it is a singleton another host serves: its host's door. A node
-    /// the singleton does not name as a caller finds no such tool. A `peer` other than the host
-    /// is refused, since no edge carries a singleton call (fleet.md R89, R98).
-    fn door_route(&self, tool: &str, peer: Option<&str>) -> Result<Option<crate::door::DoorRoute>, ApiError> {
-        let edges = self.edges.read().unwrap_or_else(|p| p.into_inner());
-        let Some(s) = edges.singleton(tool).filter(|s| s.host != self.node) else { return Ok(None) };
-        if !edges.may_call(&self.node, tool) {
-            return Err(ApiError::not_installed(tool));
-        }
-        if peer.is_some_and(|p| p != "local" && p != self.node && p != s.host) {
-            return Err(ApiError::new(400, format!(
-                "{tool} is a singleton on {host}, reached only through {host}'s singleton door; call it without peer, or with peer={host:?}",
-                host = s.host)));
-        }
-        let Some((address, port)) = edges.door_address(&s.host) else {
-            return Err(ApiError::new(502, format!("{tool}: edges.yml gives {}'s singleton door no address on its network", s.host)));
-        };
-        let user = edges.door_user(&s.host);
-        Ok(Some(crate::door::DoorRoute { tool: tool.into(), host: s.host.clone(), address, port, user }))
-    }
-
     /// The provider and node a desktop call runs on: the desktop that `desktop` names, or that
     /// prefixes a seat id as `<node>:`. A desktop this node reaches no provider on is refused.
     fn desktop_route(&self, tool: &str, args: &Value) -> Result<Option<(String, String)>, ApiError> {
@@ -421,11 +379,7 @@ impl Gateway {
                 contracts.entry(format!("{c}@{m}")).or_default().push(json!(p.owner));
             }
         }
-        let mut tools: Vec<Value> = index.iter().map(|p| json!(p.owner)).collect();
-        if caller.nodes_behind(&self.node).next().is_none() {
-            let edges = self.edges.read().unwrap_or_else(|p| p.into_inner());
-            tools.extend(edges.door_singletons(&self.node).iter().map(|s| json!({"name": s.tool, "peer": s.host, "door": true})));
-        }
+        let tools: Vec<Value> = index.iter().map(|p| json!(p.owner)).collect();
         json!({"tools": tools, "contracts": contracts})
     }
 
@@ -897,12 +851,6 @@ impl Gateway {
         out
     }
 
-    fn peer_names(&self) -> Vec<String> {
-        let mut v = vec!["local".to_string()];
-        v.extend(self.peers.peers());
-        v
-    }
-
     /// Each verb with its summary and arguments. On `mcp`, a verb whose `surfaces`
     /// leaves out `mcp`, such as a hook's, is left out. The CLI and HTTP keep every verb.
     fn verb_names(&self, entry: &ToolEntry, mcp: bool) -> Vec<VerbLine> {
@@ -910,13 +858,9 @@ impl Gateway {
         listed.map(|(_, vb)| (vb.verb.clone(), summary(&vb.spec), args(&vb.spec))).collect()
     }
 
-    /// The tools a session may list or load here: every local tool and every singleton another
-    /// host's door serves this node, less `gateway` and `tools`.
+    /// The tools a session may list or load here: every local tool, less `gateway` and `tools`.
     pub fn listable(&self) -> BTreeSet<String> {
-        let mut out: BTreeSet<String> = self.tools().into_keys().filter(|t| !is_native(t)).collect();
-        let edges = self.edges.read().unwrap_or_else(|p| p.into_inner());
-        out.extend(edges.door_singletons(&self.node).iter().map(|s| s.tool.clone()));
-        out
+        self.tools().into_keys().filter(|t| !is_native(t)).collect()
     }
 
     /// A session's MCP list: `gateway`, `tools` and the node's pick, less the picked tools the
@@ -932,15 +876,13 @@ impl Gateway {
         self.domain_list(None, |_| true)
     }
 
-    /// An isolated session's list: its whitelist, with no peers.
+    /// An isolated session's list: its whitelist.
     pub fn domain_tools_for(&self, holder: &Holder) -> Vec<Value> {
         self.domain_list(Some(holder), |t| holder.may_use(t))
     }
 
-    /// One `{verb, args, peer}` tool per tool `keep` passes, cut to a holder's verbs when one is
-    /// given. A singleton another host serves lists with the verbs its door last described.
+    /// One `{verb, args}` tool per tool `keep` passes, cut to a holder's verbs when one is given.
     fn domain_list(&self, holder: Option<&Holder>, keep: impl Fn(&str) -> bool) -> Vec<Value> {
-        let peers = if holder.is_some() { vec!["local".to_string()] } else { self.peer_names() };
         let tools = self.tools();
         let mut out: Vec<Value> = tools
             .values()
@@ -950,71 +892,13 @@ impl Gateway {
                 if let Some(h) = holder {
                     verbs.retain(|(v, _, _)| h.may(&e.name, v));
                 }
-                let runs = if peers.len() > 1 {
-                    format!("Runs on this node by default; also on {} via peer=<name>.", peers[1..].join(", "))
-                } else {
-                    "Runs on this node only.".to_string()
-                };
                 // `tools` acts on the calling session, which runs here.
-                if e.name == native::TOOLS {
-                    return domain_tool(&e.name, Some(verbs), "Acts on this session's own list.", None);
-                }
-                let peer = json!({"type": "string", "enum": peers,
-                                  "description": format!("Optional. Default: local (this node, {}). Valid: {}.", self.node, peers.join(", "))});
-                domain_tool(&e.name, Some(verbs), &runs, Some(peer))
+                let runs = if e.name == native::TOOLS { "Acts on this session's own list." } else { "Runs on this node." };
+                domain_tool(&e.name, verbs, runs)
             })
             .collect();
-        let doors: Vec<(String, String)> = {
-            let edges = self.edges.read().unwrap_or_else(|p| p.into_inner());
-            edges.door_singletons(&self.node).iter().map(|s| (s.tool.clone(), s.host.clone())).collect()
-        };
-        for (tool, host) in doors {
-            if tools.contains_key(&tool) || !keep(&tool) {
-                continue;
-            }
-            let mut verbs = self.door_verbs_of(&tool);
-            if let (Some(h), Some(v)) = (holder, verbs.as_mut()) {
-                v.retain(|(name, _, _)| h.may(&tool, name));
-            }
-            let runs = format!("A singleton on {host}: every call goes through {host}'s singleton door.");
-            out.push(domain_tool(&tool, verbs, &runs, None));
-        }
         out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
         out
-    }
-
-    /// The verbs `tool`'s door last described, or None before the first answer. A stale or
-    /// missing list is read again in the background, and the MCP proxy's poll sees the change.
-    fn door_verbs_of(&self, tool: &str) -> Option<Vec<VerbLine>> {
-        let mut cache = self.door_verbs.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = cache.entry(tool.to_string()).or_default();
-        let stale = entry.read.is_none_or(|(at, ok)| at.elapsed() >= if ok { DOOR_VERBS_TTL } else { DOOR_VERBS_RETRY });
-        if stale && !entry.reading {
-            if let (Ok(rt), Some(gw)) = (tokio::runtime::Handle::try_current(), self.me.upgrade()) {
-                entry.reading = true;
-                let tool = tool.to_string();
-                rt.spawn(async move { gw.read_door_verbs(tool).await });
-            }
-        }
-        entry.verbs.clone()
-    }
-
-    async fn read_door_verbs(&self, tool: String) {
-        let read = async {
-            let route = self.door_route(&tool, None).ok().flatten()?;
-            let caller = Caller { node: self.node.clone(), lane: Lane::Service, trust: Some(crate::caller::TRUSTED.into()), ..Caller::default() };
-            let request = crate::door::request(tool.clone(), json!({"verb": DESCRIBE, "args": {}}), &caller, &self.node);
-            let text = crate::door::call(&route, &request).await.map_err(|e| tracing::warn!("{tool}: verbs not read through the door: {e}")).ok()?;
-            serde_json::from_str::<Value>(&text).ok().map(|v| described_verbs(&v))
-        }
-        .await;
-        let mut cache = self.door_verbs.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = cache.entry(tool).or_default();
-        entry.reading = false;
-        entry.read = Some((Instant::now(), read.is_some()));
-        if read.is_some() {
-            entry.verbs = read;
-        }
     }
 
     /// `GET /tools`: one tool per verb, named `<tool>_<verb>`, for the CLI.
@@ -1083,7 +967,7 @@ impl Gateway {
             })
             .collect();
         json!({"node": self.node, "tools": tools,
-               "how": "A picked tool lists with every session. tools(verb=\"load\", args={name:<tool>}) lists any other tool in this session; tools(verb=\"describe\", args={name:<tool>}) gives a tool's params, loaded or not. Add peer=<node> to run a verb on another node."})
+               "how": "A picked tool lists with every session. tools(verb=\"load\", args={name:<tool>}) lists any other tool in this session; tools(verb=\"describe\", args={name:<tool>}) gives a tool's params, loaded or not."})
     }
 
     /// `<workspace>/projects`. The workspace defaults to the parent of the state dir, `<workspace>/.awm`.
@@ -1150,22 +1034,17 @@ impl Gateway {
         })
     }
 
-    /// `POST /invoke`. `name` is a tool with a `{verb, args, peer}` envelope, or a flat `<tool>_<verb>`.
+    /// `POST /invoke`. `name` is a tool with a `{verb, args}` envelope, or a flat `<tool>_<verb>`.
     pub async fn invoke(&self, name: &str, args: Value, ctx: &CallContext) -> Result<String, ApiError> {
         let tools = self.tools();
-        let (tool, verb, inner, peer) = if tools.contains_key(name) || !name.contains('_') {
+        let (tool, verb, inner) = if tools.contains_key(name) || !name.contains('_') {
             let verb = args.get("verb").and_then(Value::as_str).map(str::to_string);
             let Some(verb) = verb else { return Err(ApiError::new(400, format!("{name}: missing 'verb'"))) };
             let inner = args.get("args").cloned().unwrap_or_else(|| json!({}));
-            let peer = match args.get("peer") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(p)) => Some(p.clone()),
-                Some(_) => return Err(ApiError::new(400, "'peer' must be a node name string")),
-            };
-            (name.to_string(), verb, inner, peer)
+            (name.to_string(), verb, inner)
         } else {
             let (t, v) = name.split_once('_').expect("checked above");
-            (t.to_string(), v.to_string(), args, None)
+            (t.to_string(), v.to_string(), args)
         };
         if !inner.is_object() {
             return Err(ApiError::new(400, "'args' must be an object"));
@@ -1179,19 +1058,15 @@ impl Gateway {
                 inner.as_object_mut().expect("checked above").remove("desktop");
                 (provider, inner, Some(at))
             }
-            None => (tool, inner, peer),
+            None => (tool, inner, None),
         };
         // Checked before the call is relayed, so a node carries no call its origin may not make.
         if self.singleton_refuses(&tool, &ctx.caller) {
             tracing::info!("singleton gate: refused {tool}.{verb} to {:?}", ctx.caller.nodes_behind(&self.node).collect::<Vec<_>>());
             return Err(ApiError::not_installed(&tool));
         }
-        let door = if tools.contains_key(&tool) { None } else { self.door_route(&tool, peer.as_deref())? };
         // A tool no local plugin serves runs where the name table says it lives (R117 item 3).
-        let peer = match &door {
-            Some(route) => Some(route.host.clone()),
-            None => peer.or_else(|| if tools.contains_key(&tool) { None } else { self.owner(&tool).and_then(|o| o.peer) }),
-        };
+        let peer = peer.or_else(|| if tools.contains_key(&tool) { None } else { self.owner(&tool).and_then(|o| o.peer) });
         // A restricted session may not run a verb on another node, named or by the table.
         let remote = peer.as_deref().filter(|p| *p != "local" && *p != self.node);
         if let Some(why) = crate::modes::refusal(ctx.mode.as_deref(), &tool, &verb, remote) {
@@ -1208,27 +1083,8 @@ impl Gateway {
         let plugin = if routed.is_some() { Some(tool.clone()) } else { tools.get(&tool).map(|e| e.plugin.clone()) };
         let result = match routed {
             Some(peer) => {
-                if SESSION_BOUND.iter().any(|(t, vs)| *t == tool && vs.contains(&verb.as_str())) {
-                    return Err(ApiError::new(400, format!(
-                        "{tool}.{verb} acts on your own session on this node, so it cannot run on peer {peer:?}; call it without peer")));
-                }
                 let envelope = json!({"verb": verb, "args": strip_stamps(&inner)});
-                match door {
-                    Some(route) => {
-                        let filter = envelope["args"].get("verbs").cloned();
-                        let request = crate::door::request(tool.clone(), envelope, &ctx.caller, &self.node);
-                        let text = crate::door::call(&route, &request).await.map_err(ApiError::from);
-                        match text {
-                            Ok(text) if verb == DESCRIBE && offers_desktop(&tool, ctx) => {
-                                let mut answer: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
-                                describe_desktop(&mut answer, filter.as_ref());
-                                Ok(render(&answer))
-                            }
-                            other => other,
-                        }
-                    }
-                    None => self.peers.invoke(&peer, &tool, envelope, ctx).await.map_err(ApiError::from),
-                }
+                self.peers.invoke(&peer, &tool, envelope, ctx).await.map_err(ApiError::from)
             }
             None => self.invoke_local(&tool, &verb, inner, ctx, &tools).await,
         };
@@ -1336,18 +1192,12 @@ impl Gateway {
         failed.map_or(Ok(None), Err)
     }
 
-    /// A call from an isolated session: its whitelist, this node only or a singleton's door,
-    /// its own scope.
+    /// A call from an isolated session: its whitelist, this node only, its own scope.
     pub async fn invoke_isolated(&self, holder: &Holder, tool: &str, envelope: &Value) -> Result<String, ApiError> {
         let refuse = |why: String| ApiError::new(403, why);
         let Some(verb) = envelope.get("verb").and_then(Value::as_str) else {
             return Err(ApiError::new(400, format!("{tool}: missing 'verb'")));
         };
-        match envelope.get("peer") {
-            None | Some(Value::Null) => {}
-            Some(Value::String(p)) if p == "local" || *p == self.node => {}
-            Some(p) => return Err(refuse(format!("an isolated session runs verbs on this node only, not on peer {p}"))),
-        }
         if !holder.may_use(tool) {
             return Err(refuse(format!("tool {tool:?} is not on this isolated session's whitelist")));
         }
@@ -1374,16 +1224,6 @@ impl Gateway {
         }
         if !holder.may(tool, verb) {
             return Err(refuse(format!("{tool}.{verb} is not on this isolated session's whitelist")));
-        }
-        if !tools.contains_key(tool) {
-            if let Some(route) = self.door_route(tool, None)? {
-                // The host never sees this node's specs, so only the scope check of `pin` applies here;
-                // the host stamps the session, its level and scope from the request.
-                crate::isolated::pin(holder, &json!({}), &mut inner).map_err(refuse)?;
-                let envelope = json!({"verb": verb, "args": strip_stamps(&inner)});
-                let request = crate::door::request(tool.to_string(), envelope, &ctx.caller, &self.node);
-                return Ok(crate::door::call(&route, &request).await?);
-            }
         }
         let started = Instant::now();
         let result = async {
@@ -1464,43 +1304,30 @@ pub fn render(v: &Value) -> String {
     }
 }
 
-/// One `{verb, args, peer}` tool of the MCP list. `verbs` is None while a door's list is unread:
-/// the verb is then left open, so a call still reaches the door.
-fn domain_tool(name: &str, verbs: Option<Vec<VerbLine>>, runs: &str, peer: Option<Value>) -> Value {
-    let mut lines: Vec<String> = verbs
+/// One `{verb, args}` tool of the MCP list.
+fn domain_tool(name: &str, verbs: Vec<VerbLine>, runs: &str) -> Value {
+    let lines: Vec<String> = verbs
         .iter()
-        .flatten()
         .map(|(v, s, args)| {
             let args: Vec<String> = args.iter().map(|(n, r)| if *r { n.clone() } else { format!("{n}?") }).collect();
             format!("- {v}({}): {}", args.join(", "), one_line(s))
         })
         .collect();
-    if lines.is_empty() {
-        lines.push("- (its verbs are not read yet; call verb='describe' for them)".into());
-    }
-    let mut verb = json!({"type": "string",
-                          "description": "The operation to run. verb='describe' (optionally args={verbs:[<name>, ...]}) returns parameter schemas."});
-    if let Some(verbs) = &verbs {
-        let mut names: Vec<&str> = verbs.iter().map(|(v, _, _)| v.as_str()).collect();
-        if !names.contains(&DESCRIBE) {
-            names.push(DESCRIBE);
-        }
-        verb["enum"] = json!(names);
-    }
-    let mut properties = json!({
-        "verb": verb,
-        "args": {"type": "object",
-                 "description": "Arguments for the chosen verb. An unknown argument is an error that returns the verb's schema."},
-    });
-    if let Some(peer) = peer {
-        properties["peer"] = peer;
+    let mut names: Vec<&str> = verbs.iter().map(|(v, _, _)| v.as_str()).collect();
+    if !names.contains(&DESCRIBE) {
+        names.push(DESCRIBE);
     }
     json!({
         "name": name,
         "description": format!(
             "The '{name}' tool. Call with {{verb, args}}; verb='describe' (optionally args={{verbs:[<name>, ...]}}) returns full parameter schemas. Verbs, with arguments (? marks optional):\n{}\n{runs}",
             lines.join("\n")),
-        "inputSchema": {"type": "object", "properties": properties, "required": ["verb"]},
+        "inputSchema": {"type": "object", "properties": {
+            "verb": {"type": "string", "enum": names,
+                     "description": "The operation to run. verb='describe' (optionally args={verbs:[<name>, ...]}) returns parameter schemas."},
+            "args": {"type": "object",
+                     "description": "Arguments for the chosen verb. An unknown argument is an error that returns the verb's schema."},
+        }, "required": ["verb"]},
     })
 }
 
@@ -1541,20 +1368,6 @@ fn describe_desktop(answer: &mut Value, filter: Option<&Value>) {
         verbs.push(json!({"verb": "download", "description": "On a desktop seat: fetch a file with Tony's cookies, as his Chrome does, and save it on this node. The answer names the path. With no url, the tab's own address, such as a PDF it shows.",
             "params": [p("seat", true, "A desktop seat."), p("tab", true, "A tab of the seat."), p("url", false, "The file's URL."), p("name", false, "The file name to save as.")]}));
     }
-}
-
-fn described_verbs(answer: &Value) -> Vec<VerbLine> {
-    answer
-        .get("verbs")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|v| on_mcp(v))
-        .filter_map(|v| {
-            let name = v.get("verb").and_then(Value::as_str)?.to_string();
-            Some((name, summary(v), args(v)))
-        })
-        .collect()
 }
 
 /// Whether a verb lists on MCP: a manifest `surfaces` list that leaves out `mcp` hides it.
@@ -1767,7 +1580,7 @@ mod tests {
         ];
         for (summary, args, want) in rows {
             let args = args.iter().map(|(n, r)| (n.to_string(), *r)).collect();
-            let tool = domain_tool("t", Some(vec![("v".into(), summary.into(), args)]), "", None);
+            let tool = domain_tool("t", vec![("v".into(), summary.into(), args)], "");
             let desc = tool["description"].as_str().unwrap();
             assert!(desc.lines().any(|l| l == want), "{want:?} not in {desc}");
         }
