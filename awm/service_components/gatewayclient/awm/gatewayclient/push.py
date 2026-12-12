@@ -10,9 +10,7 @@ import asyncio
 import logging
 from typing import Awaitable, Callable
 
-from awm import config
 from awm.gatewayclient import call
-from awm.gatewayclient.holders import row_live
 
 log = logging.getLogger("awm.gatewayclient.push")
 
@@ -23,8 +21,7 @@ Send = Callable[[str, str, str], Awaitable[str]]
 
 
 async def _reflection(node: str, verb: str, args: dict) -> object:
-    peer = None if node == config.node_name() else node
-    return await call("reflection", verb, args, peer=peer, timeout=60.0)
+    return await call("reflection", verb, args, node=node, timeout=60.0)
 
 
 async def reflect(node: str, session: str, text: str) -> str:
