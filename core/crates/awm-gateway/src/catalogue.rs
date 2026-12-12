@@ -452,7 +452,8 @@ impl Catalogue {
                     }
                     list.callers.extend(grant(&near.node, &p.plugin, &p.key, &calls, true));
                 }
-                // The near gateway serves faces: every user verb this node lets it call.
+                // The near gateway serves faces: every user verb this node lets it call, and the
+                // tool's streams with them.
                 let face: Vec<String> = e
                     .verbs
                     .iter()
@@ -460,7 +461,15 @@ impl Catalogue {
                     .map(|v| v.name.clone())
                     .collect();
                 if !face.is_empty() {
-                    list.callers.push(CallerEntry { node: near.node.clone(), plugin: GATEWAY_PLUGIN.into(), key: near.key.clone(), user: face, ..CallerEntry::default() });
+                    list.callers.push(CallerEntry {
+                        node: near.node.clone(),
+                        plugin: GATEWAY_PLUGIN.into(),
+                        key: near.key.clone(),
+                        user: face,
+                        emits: all.clone(),
+                        sessions: all.clone(),
+                        ..CallerEntry::default()
+                    });
                 }
             }
         }
@@ -536,6 +545,7 @@ mod tests {
         assert_eq!(remote.verbs, ["get"], "a peer reaches public verbs only, until granted");
         let face = entry(&lists, "journal", "far", GATEWAY_PLUGIN).unwrap();
         assert_eq!((face.user.clone(), face.verbs.is_empty()), (vec!["read".to_string()], true), "the near gateway calls user verbs");
+        assert_eq!(face.sessions, ["*"], "the near gateway opens the streams of a tool it may call");
         assert_eq!(entry(&lists, "journal", "here", GATEWAY_PLUGIN).unwrap().verbs, ["*"]);
         let relay = entry(&lists, "scopes", "far", "scopes").unwrap();
         assert_eq!(relay.verbs, ["search"], "a node tool's own plugin relays, at the levels a peer gets");

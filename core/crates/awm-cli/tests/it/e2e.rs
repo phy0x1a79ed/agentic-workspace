@@ -846,6 +846,13 @@ fn a_face_call_crosses_the_edge_and_a_private_verb_waits_for_a_grant() {
     let who: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(who["caller"]["node"], "mizar", "{who}");
     assert_eq!(who["plugin"], "gateway", "a face calls as the near gateway: {who}");
+    // A tool's direct session opens across the edge where its face's verbs reach.
+    let mut session = Stream::open(&format!("{}/hub/session/relay/echo?node=deneb", mizar.url)).unwrap();
+    session.send(awm_proto::WsMsg::Text(json!({"hello": "far"}).to_string()));
+    match session.next() {
+        Some(awm_proto::WsMsg::Text(t)) => assert_eq!(serde_json::from_str::<Value>(&t).unwrap()["init"]["hello"], "far"),
+        other => panic!("a session across the edge: {other:?}\nmizar: {}", log(&mizar_state)),
+    }
     let (code, _, err) = cli(&mizar.url, &["relay", "echo", "--text", "hi"]);
     assert!(code != 0 && err.contains("echo"), "a private verb is not on the face: {err}");
 

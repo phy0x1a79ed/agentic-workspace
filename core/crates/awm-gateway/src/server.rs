@@ -461,7 +461,8 @@ async fn stream(State(gw): Gw, h: HeaderMap, uri: axum::http::Uri, ws: WebSocket
     if crate::modes::is_restricted(ctx.mode.as_deref()) {
         return Err(ApiError::new(403, format!("mode {:?} may not open a stream", ctx.mode.as_deref().unwrap_or_default())));
     }
-    let pipe = gw.open_local(uri.path(), &ctx)?;
+    let node = uri.query().into_iter().flat_map(|q| q.split('&')).find_map(|kv| kv.strip_prefix("node="));
+    let pipe = gw.open_stream(uri.path(), node, &ctx)?;
     Ok(sized(ws).on_upgrade(move |socket| crate::streams::relay(socket, pipe)))
 }
 

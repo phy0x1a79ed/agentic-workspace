@@ -193,12 +193,30 @@ impl Hub {
         local.chain(cat.nodes.values().filter(move |n| n.node != cat.node && n.connected))
     }
 
+    /// The node a call that names none goes to: this one when it serves the tool, else the one
+    /// peer that does. A tool on several peers needs `node`.
+    fn sole_host(cat: &Catalogue, here: &str, want: &Want) -> Result<Option<String>, HubError> {
+        let Want::Verb { tool, .. } = want else { return Ok(None) };
+        if cat.nodes.get(here).is_some_and(|n| n.entry(tool).is_some()) {
+            return Ok(None);
+        }
+        let hosts: Vec<&str> =
+            cat.nodes.values().filter(|n| n.node != here && n.entry(tool).is_some()).map(|n| n.node.as_str()).collect();
+        match hosts.as_slice() {
+            [one] => Ok(Some(one.to_string())),
+            [] => Ok(None),
+            many => Err(HubError::refused(tool, 400, format!("{tool} runs on {}: name one with `node`", many.join(", ")))),
+        }
+    }
+
     fn route(&self, what: &str, node: Option<&str>, want: Want) -> Result<Route, HubError> {
         let cat = self.catalogue();
         let here = if cat.node.is_empty() { self.0.node.clone() } else { cat.node.clone() };
-        let node = match node.map(str::trim) {
-            Some(n) if !n.is_empty() && n != "local" && n != here && n != self.0.node => n.to_string(),
-            _ => here.clone(),
+        let named = node.map(str::trim).filter(|n| !n.is_empty() && *n != "local");
+        let node = match named {
+            Some(n) if n != here && n != self.0.node => n.to_string(),
+            Some(_) => here.clone(),
+            None => Self::sole_host(&cat, &here, &want)?.unwrap_or_else(|| here.clone()),
         };
         let local = node == here;
         let name = match want {

@@ -1493,7 +1493,7 @@ fn desktop_named<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
 }
 
 /// Whether `tool`'s describe offers desktop seats to this caller: a session above untrusted,
-/// asking its own gateway. A describe through a singleton door feeds every caller's MCP list,
+/// asking its own gateway. A describe that arrives from another node feeds that node's MCP list,
 /// so the host leaves the desktop lines out of it.
 fn offers_desktop(tool: &str, ctx: &CallContext) -> bool {
     tool == DESKTOP.0

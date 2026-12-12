@@ -130,7 +130,9 @@ edges.yml keeps the nodes, each node's public `key`, and the edges. An edge is `
 1. A tool served on no local plugin, whose catalogue on one or more peers lists user verbs, gets a face: a plugin the gateway adds to its load, with `face` set to its hosts. It has no folder and no process. The gateway serves its tool by dialing the host as plugin `gateway`. The face follows each catalogue change and goes when no peer lists the tool.
 2. A face of a tool on several peers takes a required `node` argument. A face of a tool on one peer calls that peer.
 3. A verb of a tool that declares `node = true` takes an optional `node` argument, listing the nodes whose catalogue holds the tool. The callee's SDK relays a call that names another node to the same tool there, with the call's token chain, and returns its answer.
-4. A plugin fans out with `nodes_with(tool)` and one call per node. It merges the answers itself.
+4. A plugin's call that names no node goes to this node when it serves the tool, else to the one peer whose catalogue holds it. A tool on several peers needs `node`.
+5. A plugin fans out with `nodes_with(tool)` and one call per node. It merges the answers itself.
+6. `GET /hub/session/...` and `/hub/emit/...` take `?node=`: the gateway opens the stream on that peer's socket. The far side admits the near gateway's streams on every tool whose user verbs it admits.
 
 ## Builds
 
