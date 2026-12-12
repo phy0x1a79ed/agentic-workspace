@@ -162,7 +162,6 @@ pub enum ContextArg {
     Scope,
     Node,
     Trust,
-    Pid,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -554,7 +553,7 @@ soft = true
             "[plugin]\nname='x'\ntrust='own'\n",
             "[plugin]\nname='x'\n[[tool]]\nname='x'\nverbs=['a']\n[tool.verb.a]\nbogus=1\n",
             "[plugin]\nname='x'\n[[tool]]\nname='x'\nlevel='everyone'\n",
-            "[plugin]\nname='x'\n[[tool]]\nname='x'\nverbs=['a']\n[tool.verb.a]\ncontext={s='mood'}\n",
+            "[plugin]\nname='x'\n[[tool]]\nname='x'\nverbs=['a']\n[tool.verb.a]\ncontext={s='pid'}\n",
             "[plugin]\nname='x'\n[[calls]]\ntool='y'\nverbs=['a']\noptional=true\n",
         ] {
             assert!(Manifest::parse(text).is_err(), "{text}");

@@ -833,6 +833,13 @@ mod tests {
             }
             for c in &m.calls {
                 let callee = c.callee().unwrap_or_else(|e| panic!("{name}: {e}"));
+                // The gateway serves its own tools, so no manifest declares them and no call to one gates a load.
+                if let Callee::Tool { name: tool, .. } = &callee {
+                    if ["gateway", "tools"].contains(&tool.as_str()) {
+                        assert!(c.soft, "{name}: a call to the gateway's own {tool:?} is soft");
+                        continue;
+                    }
+                }
                 let served: Vec<_> = match &callee {
                     Callee::Tool { name: tool, .. } => tools.get(tool.as_str()).into_iter().copied().collect(),
                     Callee::Contract { name: contract, major } => {
