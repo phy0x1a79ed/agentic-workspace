@@ -11,7 +11,7 @@ install = "install.sh"
 [[tool]]
 name = "engcyc"
 major = 1
-tier = "off"
+verbs = ["logs", "restart", "start", "status", "stop"]
 
 [needs]
 secrets = []

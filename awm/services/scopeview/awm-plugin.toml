@@ -10,7 +10,10 @@ install = "install.sh"
 [[tool]]
 name = "scopeview"
 major = 1
-tier = "on"
+verbs = [
+    "accept", "chat", "check", "graph", "history", "layout", "new", "node", "say", "scopes",
+    "trace",
+]
 
 [[page]]
 name = "scopeview"
@@ -22,7 +25,6 @@ network = ["nexus.tony-xy-liu.com"]
 platform = ["linux"]
 
 # The page's chat: the scope's room seat, declared on this node.
-[[needs.tool]]
-name = "seats"
-major = 1
+[[calls]]
+tool = "seats"
 verbs = ["room"]

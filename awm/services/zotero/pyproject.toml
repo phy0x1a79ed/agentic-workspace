@@ -9,7 +9,7 @@ requires-python = ">=3.11"
 description = "AWM zotero service: mirror the Zotero library into the shared vault as notes with their PDFs, on a timer."
 dependencies = [
     "awm-config",
-    "awm-gatewayclient",
+    "awm-gatewayclient==0.2.0",
 ]
 
 # Deliberately NOT awm-trilium. The vault belongs to that service and is

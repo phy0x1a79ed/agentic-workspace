@@ -181,9 +181,10 @@ def test_a_call_carries_the_service_token(monkeypatch, tmp_path):
     assert seen == ["tok"]
 
 
-def test_every_default_domain_is_a_need_of_the_manifest():
+def test_every_default_verb_is_a_call_of_the_manifest():
     import tomllib
     from pathlib import Path
     manifest = tomllib.loads((Path(__file__).resolve().parents[1] / "awm-plugin.toml").read_text())
-    needed = {n["name"] for n in manifest["needs"]["tool"]}
-    assert set(mcp_bridge.DEFAULT_ALLOWLIST) <= needed, set(mcp_bridge.DEFAULT_ALLOWLIST) - needed
+    called = {(c["tool"], v) for c in manifest["calls"] if "tool" in c and not c.get("soft") for v in c["verbs"]}
+    allowed = {(tool, v) for tool, verbs in mcp_bridge.DEFAULT_ALLOWLIST.items() for v in verbs}
+    assert allowed <= called, allowed - called

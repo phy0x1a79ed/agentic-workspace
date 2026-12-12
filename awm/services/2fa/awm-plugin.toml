@@ -9,14 +9,17 @@ install = "install.sh"
 [[tool]]
 name = "2fa"
 major = 1
-tier = "off"
+level = "private"
+verbs = [
+    "activate", "approve", "approve_all", "burst", "deny", "devices", "pending", "ping",
+    "reachability", "status",
+]
 
 [needs]
 secrets = ["AWM_2FA_KEY_PATH"]
 network = ["*.duosecurity.com"]
 platform = ["linux"]
 
-[[needs.tool]]
-name = "social"
-major = 1
-
+[[calls]]
+tool = "social"
+verbs = ["send"]

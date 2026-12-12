@@ -11,7 +11,11 @@ run = "run.sh"
 name = "pages"
 major = 1
 service = "pages"
-tier = "on"
+level = "private"
+verbs = ["list", "post", "remove"]
+
+[tool.verb.post]
+files = ["file", "files"]
 
 [needs]
 platform = ["linux"]

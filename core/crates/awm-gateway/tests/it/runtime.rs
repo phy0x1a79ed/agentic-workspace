@@ -269,7 +269,7 @@ async fn a_failed_install_hook_refuses_its_plugin_and_dependents() {
     let node = Node::new();
     let dir = node.plugin("broken", "install = 'install.sh'\n", "");
     std::fs::write(dir.join("install.sh"), "echo first line\necho boom >&2\nexit 3\n").unwrap();
-    let dependent = node.plugin("dependent", "", "[[needs.tool]]\nname = 'broken'\n");
+    let dependent = node.plugin("dependent", "", "[[calls]]\ntool = 'broken'\nverbs = ['get']\n");
     // It starts before the hook failure refuses it, then is stopped; exiting at once spares the grace wait.
     std::fs::write(dependent.join("run.sh"), "exit 0\n").unwrap();
     node.plugin("bystander", "", "");
@@ -370,7 +370,7 @@ async fn adoption_keeps_the_egress_port() {
 #[tokio::test]
 async fn a_peer_notice_re_resolves_needs_only() {
     let node = Node::new();
-    node.plugin("dep", "", "[[needs.tool]]\nname = 'remote'\n");
+    node.plugin("dep", "", "[[calls]]\ntool = 'remote'\nverbs = ['get']\n");
     node.plugin("steady", "", "");
     let peer = OnePeer::default();
     *peer.0.lock().unwrap() = json!([]);

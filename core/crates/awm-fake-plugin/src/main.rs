@@ -4,7 +4,7 @@
 //! It publishes, under the tool `FAKE_TOOL` (default: the service name):
 //! `echo(text)`, `add(a, b)`, `whoami()` (returns the `caller` frame the gateway stamped),
 //! `run_job(job)` (reports a background run), and `call_needed(verb, args)` (calls the first
-//! `[[needs.tool]]` of its own `awm-plugin.toml` by name through `/invoke`, with its service token). As a fake harness plugin it also answers
+//! `[[calls]]` tool of its own `awm-plugin.toml` through `/invoke`, with its service token). As a fake harness plugin it also answers
 //! `caller_of_token(token)` from the JSON map in `FAKE_TOKENS`, and `scoped(project?, scope?)`
 //! returns the args it got. `env(name)` returns one variable of its environment.
 //! As a fake reflection it answers `session_of(pid)` from the JSON map in the file at
@@ -149,17 +149,16 @@ async fn echo_session(session: Session) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Calls the first `[[needs.tool]]` and answers the gateway's reply body as it came, error or not.
+/// Calls the tool of the first `[[calls]]` and answers the gateway's reply body as it came, error or not.
 async fn call_needed(c: Call) -> Reply {
     let text = std::fs::read_to_string("awm-plugin.toml").map_err(|e| VerbError::value(format!("awm-plugin.toml: {e}")))?;
     let manifest: toml::Value = toml::from_str(&text).map_err(|e| VerbError::value(e.to_string()))?;
     let tool = manifest
-        .get("needs")
-        .and_then(|n| n.get("tool"))
+        .get("calls")
         .and_then(|t| t.get(0))
-        .and_then(|t| t.get("name"))
+        .and_then(|t| t.get("tool"))
         .and_then(|n| n.as_str())
-        .ok_or_else(|| VerbError::value("the manifest needs no tool"))?
+        .ok_or_else(|| VerbError::value("the manifest calls no tool"))?
         .to_string();
     let body = json!({"name": tool, "args": {"verb": c.args["verb"], "args": c.args.get("args").cloned().unwrap_or(json!({}))}});
     let (_, reply) = c.hub().invoke_raw(&body, &CallOpts::default()).await.map_err(|e| VerbError::value(e.to_string()))?;

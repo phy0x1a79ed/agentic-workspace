@@ -1,5 +1,5 @@
 //! The gateway end to end: `awm gateway serve` in a temp dir loads a fake plugin, a third-party
-//! plugin that needs it. Calls go in through `awm mcp` and the `awm <tool> <verb>` CLI.
+//! plugin that calls it. Calls go in through `awm mcp` and the `awm <tool> <verb>` CLI.
 
 use std::sync::Arc;
 use std::io::{BufRead, BufReader, Write};
@@ -33,6 +33,14 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
+/// Every verb the fake plugin publishes.
+const FAKE_VERBS: &str = r#"["echo", "add", "whoami", "run_job", "call_needed", "caller_of_token", "scoped", "env", "session_of", "approval_request", "approval_get", "emit", "heard", "list", "start", "stop"]"#;
+
+/// The manifest of a one-service plugin that runs the fake under `tool`, with `extra` after it.
+fn fake_manifest(plugin: &str, service: &str, tool: &str, extra: &str) -> String {
+    format!("[plugin]\nname = \"{plugin}\"\n\n[[service]]\nname = \"{service}\"\n\n[[tool]]\nname = \"{tool}\"\nverbs = {FAKE_VERBS}\n{extra}")
+}
+
 struct Node {
     _tmp: tempfile::TempDir,
     state: PathBuf,
@@ -48,16 +56,7 @@ fn lay_out() -> Node {
 
     write(
         &core.join("fake/awm-plugin.toml"),
-        r#"[plugin]
-name = "fake"
-
-[[service]]
-name = "fake"
-
-[[tool]]
-name = "fake"
-service = "fake"
-
+        &fake_manifest("fake", "fake", "fake", r#"
 [[page]]
 name = "ui"
 dir = "ui"
@@ -65,17 +64,17 @@ dir = "ui"
 [needs]
 secrets = ["FAKE_SECRET"]
 network = ["egress-ok.invalid"]
-"#,
+"#),
     );
     write(&core.join("fake/run.sh"), &format!("export FAKE_MOUNT=1\nexec '{}'\n", fake.display()));
     // reflection is the fake too: it answers session_of from sessions.json.
-    write(&core.join("reflection/awm-plugin.toml"), "[plugin]\nname = \"reflection\"\n\n[[service]]\nname = \"reflection\"\n\n[[tool]]\nname = \"reflection\"\n");
+    write(&core.join("reflection/awm-plugin.toml"), &fake_manifest("reflection", "reflection", "reflection", ""));
     write(
         &core.join("reflection/run.sh"),
         &format!("export FAKE_TOOL=reflection FAKE_SESSIONS_FILE='{}'\nexec '{}'\n", state.join("sessions.json").display(), fake.display()),
     );
     // operations is the fake too: it records approval requests in approval.json.
-    write(&core.join("operations/awm-plugin.toml"), "[plugin]\nname = \"operations\"\n\n[[service]]\nname = \"operations\"\n\n[[tool]]\nname = \"operations\"\n");
+    write(&core.join("operations/awm-plugin.toml"), &fake_manifest("operations", "operations", "operations", ""));
     write(
         &core.join("operations/run.sh"),
         &format!("export FAKE_TOOL=operations FAKE_APPROVAL_FILE='{}'\nexec '{}'\n", state.join("approval.json").display(), fake.display()),
@@ -84,20 +83,7 @@ network = ["egress-ok.invalid"]
 
     write(
         &third.join("caller/awm-plugin.toml"),
-        r#"[plugin]
-name = "caller"
-
-[[service]]
-name = "caller"
-
-[[tool]]
-name = "caller"
-service = "caller"
-
-[[needs.tool]]
-name = "fake"
-major = 1
-"#,
+        &fake_manifest("caller", "caller", "caller", "\n[[calls]]\ntool = \"fake\"\nverbs = [\"echo\", \"whoami\"]\n"),
     );
     write(&third.join("caller/run.sh"), &format!("exec '{}'\n", fake.display()));
 
@@ -516,7 +502,7 @@ fn gateway_end_to_end() {
         .send()
         .unwrap();
     assert_eq!(forged.status().as_u16(), 401, "a wrong service token passed");
-    // A plugin may call any verb of any tool: its needs list no verbs (R116 item 3).
+    // The gateway checks no verb against `calls`: that is the callee's caller list (mesh-sdk T12).
     let (code, out, errout) = cli(&url, &["caller", "call_needed", "--verb", "add", "--args", r#"{"a":1,"b":2}"#]);
     assert!(code == 0 && out.contains(r#""result": "3"#), "a plugin's call to an unlisted verb: {out} {errout}");
     // A page is known by the path it was served from, and calls any tool too.
@@ -652,13 +638,13 @@ fn gateway_end_to_end() {
         serde_json::from_str(&out).unwrap()
     };
     let hot = node.third.join("hot");
-    write(&hot.join("awm-plugin.toml"), "[plugin]\nname = \"hot\"\n\n[[service]]\nname = \"hot\"\n\n[[tool]]\nname = \"hot\"\n");
+    write(&hot.join("awm-plugin.toml"), &fake_manifest("hot", "hot", "hot", ""));
     write(&hot.join("run.sh"), &format!("export FAKE_TOOL=hot\nexec '{}'\n", fake_bin().display()));
     let r = reload();
     assert_eq!(r["added"], json!(["hot"]), "{r}");
     let (code, out, errout) = cli(&url, &["hot", "echo", "--text", "installed hot"]);
     assert!(code == 0 && out.contains("installed hot"), "{}", fail(&format!("hot echo: {out} {errout}")));
-    write(&hot.join("awm-plugin.toml"), "[plugin]\nname = \"hot\"\n\n[[service]]\nname = \"hot\"\n\n[[tool]]\nname = \"hot-two\"\n");
+    write(&hot.join("awm-plugin.toml"), &fake_manifest("hot", "hot", "hot-two", ""));
     write(&hot.join("run.sh"), &format!("export FAKE_TOOL=hot-two\nexec '{}'\n", fake_bin().display()));
     let hot_pid = |url: &str| -> i64 {
         let (_, out, _) = cli(url, &["gateway", "services"]);
@@ -689,7 +675,7 @@ fn gateway_end_to_end() {
     // A refused plugin rolls the whole change back.
     let src = node.state.parent().unwrap().join("src");
     let plugin_at = |dir: &Path, name: &str, tool: &str, needs: &str| {
-        write(&dir.join("awm-plugin.toml"), &format!("[plugin]\nname = \"{name}\"\n\n[[service]]\nname = \"{name}\"\n\n[[tool]]\nname = \"{tool}\"\n{needs}"));
+        write(&dir.join("awm-plugin.toml"), &fake_manifest(name, name, tool, needs));
         write(&dir.join("run.sh"), &format!("export FAKE_TOOL={tool}\nexec '{}'\n", fake_bin().display()));
     };
     plugin_at(&src.join("inst"), "inst", "inst", "");
@@ -709,7 +695,7 @@ fn gateway_end_to_end() {
     plugin_at(&src.join("fake"), "fake", "fake-again", "");
     let (code, out, _) = cli(&url, &["install", src.join("fake").to_str().unwrap()]);
     assert!(code != 0 && out.contains("already loaded"), "a core plugin's name must not install: {out}");
-    plugin_at(&src.join("inst"), "inst", "inst-three", "\n[[needs.tool]]\nname = \"nobody\"\n");
+    plugin_at(&src.join("inst"), "inst", "inst-three", "\n[[calls]]\ntool = \"nobody\"\nverbs = [\"get\"]\n");
     let (code, out, _) = cli(&url, &["install", src.join("inst").to_str().unwrap()]);
     assert!(code != 0 && out.contains("nobody"), "{out}");
     let (code, out, _) = cli(&url, &["inst-two", "echo", "--text", "still here"]);
@@ -802,7 +788,7 @@ fn edge_node(base: &Path, name: &str, tools: &[&str], edges: &str) -> PathBuf {
     std::fs::create_dir_all(&core).unwrap();
     for tool in tools {
         write(&core.join(tool).join("awm-plugin.toml"),
-              &format!("[plugin]\nname = \"{tool}\"\n\n[[service]]\nname = \"{tool}\"\n\n[[tool]]\nname = \"{tool}\"\n"));
+              &fake_manifest(tool, tool, tool, ""));
         write(&core.join(tool).join("run.sh"), &format!("export FAKE_TOOL={tool}\nexec '{}'\n", fake_bin().display()));
     }
     write(&state.join("edges.yml"), edges);
@@ -1040,7 +1026,7 @@ fn fake_door(base: &Path, from: &str, host: &str, host_state: &Path, host_url: &
 fn ops_plugin(state: &Path) {
     let core = state.parent().unwrap().join("core/ops");
     write(&core.join("awm-plugin.toml"),
-          "[plugin]\nname = \"ops\"\n\n[[service]]\nname = \"ops\"\n\n[[tool]]\nname = \"ops\"\n\n[[needs.tool]]\nname = \"trilium\"\n");
+          &fake_manifest("ops", "ops", "ops", "\n[[calls]]\ntool = \"trilium\"\nverbs = [\"note_get\"]\n"));
     write(&core.join("run.sh"), &format!("export FAKE_TOOL=ops\nexec '{}'\n", fake_bin().display()));
 }
 
@@ -1185,13 +1171,13 @@ fn a_door_call_carries_the_calling_session() {
     let alcor_state = edge_node(base, "alcor", &[], edges);
     let core = base.join("alcor/core");
     let fake = fake_bin();
-    write(&core.join("reflection/awm-plugin.toml"), "[plugin]\nname = \"reflection\"\n\n[[service]]\nname = \"reflection\"\n\n[[tool]]\nname = \"reflection\"\n");
+    write(&core.join("reflection/awm-plugin.toml"), &fake_manifest("reflection", "reflection", "reflection", ""));
     write(&core.join("reflection/run.sh"),
           &format!("export FAKE_TOOL=reflection FAKE_SESSIONS_FILE='{}'\nexec '{}'\n", alcor_state.join("sessions.json").display(), fake.display()));
     let tokens = json!({"good": {"session_id": SESSION, "name": "iso", "project": "awm", "scope": "iso",
         "trust": "untrusted", "tools": {"hall": ["whoami"]}}});
     write(&core.join("cch/awm-plugin.toml"),
-          "[plugin]\nname = \"cch\"\n\n[[service]]\nname = \"cch\"\n\n[[tool]]\nname = \"harness-cc\"\nservice = \"cch\"\nimplements = [\"harness@1\"]\n");
+          &fake_manifest("cch", "cch", "harness-cc", "service = \"cch\"\nimplements = [\"harness@1\"]\n"));
     write(&core.join("cch/run.sh"), &format!("export FAKE_TOOL=harness-cc FAKE_TOKENS='{tokens}'\nexec '{}'\n", fake.display()));
     let cfg = std::fs::read_to_string(alcor_state.join("config.toml")).unwrap();
     write(&alcor_state.join("config.toml"), &format!("{cfg}isolated_listen = \"127.0.0.1:0\"\n"));
@@ -1292,7 +1278,7 @@ fn lay_out_isolated() -> Node {
     for (name, tool) in [("fake", "fake"), ("cch", "harness-cc")] {
         write(
             &core.join(format!("{name}/awm-plugin.toml")),
-            &format!("[plugin]\nname = \"{name}\"\n\n[[service]]\nname = \"{name}\"\n\n[[tool]]\nname = \"{tool}\"\nservice = \"{name}\"\n{}", if name == "cch" { "implements = [\"harness@1\"]\n" } else { "" }),
+            &fake_manifest(name, name, tool, if name == "cch" { "implements = [\"harness@1\"]\n" } else { "" }),
         );
     }
     write(&core.join("fake/run.sh"), &format!("exec '{}'\n", fake.display()));
@@ -1433,7 +1419,7 @@ fn a_machine_verb_routes_to_its_backend_and_passes_confirm() {
     let base = tmp.path();
     let (core, third, state) = (base.join("core"), base.join("third"), base.join("state"));
     let machines = json!([{"name": "capella", "state": "down", "guard": true}, {"name": "vm1", "state": "up", "guard": false}]);
-    write(&core.join("rack/awm-plugin.toml"), "[plugin]\nname = \"rack\"\n\n[[service]]\nname = \"rack\"\n\n[[tool]]\nname = \"rack\"\nimplements = [\"machines@1\"]\n");
+    write(&core.join("rack/awm-plugin.toml"), &fake_manifest("rack", "rack", "rack", "implements = [\"machines@1\"]\n"));
     write(&core.join("rack/run.sh"), &format!("export FAKE_MACHINES='{machines}'\nexec '{}'\n", fake_bin().display()));
     std::fs::create_dir_all(&third).unwrap();
     write(&state.join("config.toml"), &format!(
@@ -1467,7 +1453,7 @@ fn a_plugin_hears_the_plugin_lifecycle() {
     let base = tmp.path();
     let (core, third, state) = (base.join("core"), base.join("third"), base.join("state"));
     let fake = fake_bin();
-    write(&core.join("listener/awm-plugin.toml"), "[plugin]\nname = \"listener\"\n\n[[service]]\nname = \"listener\"\n\n[[tool]]\nname = \"listener\"\n");
+    write(&core.join("listener/awm-plugin.toml"), &fake_manifest("listener", "listener", "listener", ""));
     write(&core.join("listener/run.sh"), &format!("export FAKE_TOOL=listener FAKE_SUBSCRIBE=awm/plugins\nexec '{}'\n", fake.display()));
     std::fs::create_dir_all(&third).unwrap();
     write(&state.join("config.toml"), &format!(
@@ -1504,7 +1490,7 @@ fn a_plugin_hears_the_plugin_lifecycle() {
     assert_eq!(heard()["payloads"], json!([]), "a first boot reports nothing");
 
     let hot = third.join("hot");
-    write(&hot.join("awm-plugin.toml"), "[plugin]\nname = \"hot\"\n\n[[service]]\nname = \"hot\"\n\n[[tool]]\nname = \"hot\"\n");
+    write(&hot.join("awm-plugin.toml"), &fake_manifest("hot", "hot", "hot", ""));
     write(&hot.join("run.sh"), &format!("export FAKE_TOOL=hot\nexec '{}'\n", fake.display()));
     reload();
     let installed = nth(0);
@@ -1537,7 +1523,7 @@ fn a_plugin_hears_service_and_usage_events() {
     let (core, third, state) = (base.join("core"), base.join("third"), base.join("state"));
     let fake = fake_bin();
     for (name, topic) in [("svclisten", "awm/services"), ("uselisten", "awm/usage")] {
-        write(&core.join(format!("{name}/awm-plugin.toml")), &format!("[plugin]\nname = \"{name}\"\n\n[[service]]\nname = \"{name}\"\n\n[[tool]]\nname = \"{name}\"\n"));
+        write(&core.join(format!("{name}/awm-plugin.toml")), &fake_manifest(name, name, name, ""));
         write(&core.join(format!("{name}/run.sh")), &format!("export FAKE_TOOL={name} FAKE_SUBSCRIBE={topic}\nexec '{}'\n", fake.display()));
     }
     std::fs::create_dir_all(&third).unwrap();
@@ -1567,7 +1553,7 @@ fn a_plugin_hears_service_and_usage_events() {
     until("the subscription", "uselisten", &|_| true);
 
     let hot = third.join("hot");
-    write(&hot.join("awm-plugin.toml"), "[plugin]\nname = \"hotp\"\n\n[[service]]\nname = \"hot\"\n\n[[tool]]\nname = \"hot\"\n");
+    write(&hot.join("awm-plugin.toml"), &fake_manifest("hotp", "hot", "hot", ""));
     write(&hot.join("run.sh"), &format!("export FAKE_TOOL=hot\nexec '{}'\n", fake.display()));
     let (code, out, errout) = cli(&url, &["reload"]);
     assert_eq!(code, 0, "awm reload: {out} {errout}");

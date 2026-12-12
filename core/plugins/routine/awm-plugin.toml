@@ -10,11 +10,21 @@ name = "routine"
 [[tool]]
 name = "routine"
 major = 1
-tier = "on"
+verbs = ["cancel", "install", "list", "runs", "schedule", "trigger", "uninstall", "unschedule"]
 
-# No needs. reflection (the fixer) and social (the notice) are plain calls, and a failed
-# run falls back from the fixer to the notice, then to the log.
+# Every call is soft: a failed run falls back from the fixer (reflection) to the notice
+# (social), then to the log.
 [needs]
 secrets = []
 # dvc's run-job step inherits routine's egress.
 network = ["*.globus.org"]
+
+[[calls]]
+tool = "reflection"
+verbs = ["start_other"]
+soft = true
+
+[[calls]]
+tool = "social"
+verbs = ["send"]
+soft = true

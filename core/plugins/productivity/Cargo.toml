@@ -11,8 +11,8 @@ name = "productivity"
 path = "src/main.rs"
 
 [dependencies]
-awm-plugin-sdk.workspace = true
-awm-trust.workspace = true
+awm-plugin-sdk = { path = "../../sdk/0.2.0/awm-plugin-sdk" }
+awm-trust = { path = "../../sdk/0.2.0/awm-trust" }
 awm-chat = { path = "../../crates/awm-chat" }
 anyhow.workspace = true
 async-trait.workspace = true
@@ -39,5 +39,5 @@ webpki-roots.workspace = true
 mail-parser.workspace = true
 
 [dev-dependencies]
-awm-trust = { workspace = true, features = ["testing"] }
+awm-trust = { path = "../../sdk/0.2.0/awm-trust", features = ["testing"] }
 axum.workspace = true

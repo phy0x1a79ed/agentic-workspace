@@ -2,6 +2,7 @@
 # Each seat host's `seats` plugin pulls its lines.
 [plugin]
 name = "social"
+exclusive = true
 version = "0.2.0"
 
 [[service]]
@@ -12,14 +13,32 @@ run = "run.sh"
 name = "social"
 major = 1
 service = "social"
-tier = "on"
+level = "private"
+verbs = [
+    "accounts", "channels", "download_attachments", "emit_probe", "fetch", "forward",
+    "history", "lookup", "mount", "open_dm", "operator_add", "operator_remove", "operators",
+    "react", "seat_act", "seat_pull", "seat_refresh", "seat_remote_control", "seat_report",
+    "seats", "send", "unmount",
+]
+
+[tool.verb.send]
+files = ["file", "files"]
 
 [needs]
 network = ["slack.com", "*.slack.com", "*.slack-edge.com", "discord.com", "*.discord.com", "*.discord.gg", "*.discordapp.com", "*.discordapp.net"]
 platform = ["linux"]
 
 # A hand mount off the seat hosts is told and checked through reflection.
-[[needs.tool]]
-name = "reflection"
-major = 1
-verbs = ["message", "list_other", "session_of"]
+[[calls]]
+tool = "reflection"
+verbs = ["list_other", "message", "session_of"]
+
+[[calls]]
+tool = "operations"
+verbs = ["request_human"]
+soft = true
+
+[[calls]]
+tool = "journal"
+verbs = ["tag_add"]
+soft = true

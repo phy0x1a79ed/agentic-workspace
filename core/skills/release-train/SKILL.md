@@ -14,10 +14,11 @@ This skill takes a feature from its branch to where it runs, through `dev` and a
 1. Merge your feature to `dev`.
 2. Claim the train by creating the `release-candidate` branch.
 3. Validate `release-candidate`.
-4. Promote `release-candidate` to `release`.
-5. Roll the release out.
+4. Bump the plugins that lag a new SDK release.
+5. Promote `release-candidate` to `release`.
+6. Roll the release out.
 
-Run all five steps. The one exception is a train that already left: if `release-candidate` exists, your feature waits on `dev` for the next train, and your work is done. The project's `AGENTS.md` names the machine to run on, the `dev` worktree, the backup remote and the commands for build, smoke tests and rollout.
+Run all six steps. The one exception is a train that already left: if `release-candidate` exists, your feature waits on `dev` for the next train, and your work is done. The project's `AGENTS.md` names the machine to run on, the `dev` worktree, the backup remote and the commands for build, smoke tests and rollout.
 
 ## Instructions
 
@@ -40,14 +41,27 @@ Run the project's release build steps on `release-candidate`, and commit what th
 
 Fix a fault that appears only when features combine on `release-candidate`. Revert a feature that fails on its own with `git revert -m 1 <its merge>`, and tell the user.
 
-### 4. Promote `release-candidate` to `release`
+### 4. Bump the plugins that lag a new SDK release
+
+The train ships a new SDK release when `release-candidate` holds a `core/sdk/<version>/` folder that `release` lacks. Skip this step on any other train. Bump every lagging plugin on the same train (sdk-flat).
+
+1. Run `scripts/sdk-bump.sh <version>`. It moves every plugin and shared crate to the new release and prints each file it changed.
+2. Build every bumped plugin and run its tests. Send the all-plugin rebuild through outsource.
+3. Restore the files of each plugin that fails, so it keeps its old pin. Name it in your report to the user.
+4. Rerun the release build steps of step 3, and commit what they change.
+5. Run `scripts/sdk-active.sh --prune`, and commit. It deletes each release no plugin pins any more.
+6. Tag the `release-candidate` head `sdk-v<version>`.
+
+**CAUTION** A shared crate and every plugin that links it move together. A plugin left on an older release than its shared crate fails to build.
+
+### 5. Promote `release-candidate` to `release`
 
 - a. Note the `release` sha, then fast-forward `release` to `release-candidate`.
-- b. Push `release` to its backup remote. Never force.
+- b. Push `release` and any new `sdk-v*` tag to its backup remote. Never force.
 - c. Merge `release-candidate` into `dev`, from the `dev` worktree.
 - d. Collect the `Restart:` trailers from the noted sha to `release`. Take their union. Drop `none` when anything else is named.
 - e. Free the train: remove the `release-candidate` worktree, then delete the branch from the `dev` worktree.
 
-### 5. Roll the release out
+### 6. Roll the release out
 
-Run the project's rollout on the current `release` head, with the restart list from step 4. Run each `Live-check:` trailer from the same range. When a target fails, read its log, fix the cause and rerun the rollout. Repeat until every target succeeds.
+Run the project's rollout on the current `release` head, with the restart list from step 5. Run each `Live-check:` trailer from the same range. When a target fails, read its log, fix the cause and rerun the rollout. Repeat until every target succeeds.

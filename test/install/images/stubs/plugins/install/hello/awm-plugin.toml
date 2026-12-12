@@ -8,11 +8,12 @@ name = "hello"
 [[tool]]
 name = "hello"
 major = 1
+verbs = ["echo", "add", "whoami", "run_job", "call_needed", "caller_of_token", "scoped", "env", "session_of", "approval_request", "approval_get", "emit", "heard"]
 
-[[needs.tool]]
-name = "2fa"
-major = 1
+[[calls]]
+tool = "2fa"
+verbs = ["echo"]
 
-[[needs.tool]]
-name = "social"
-major = 1
+[[calls]]
+tool = "social"
+verbs = ["echo"]

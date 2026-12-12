@@ -12,7 +12,14 @@ install = "install.sh"
 [[tool]]
 name = "factorio"
 major = 1
-tier = "off"
+verbs = [
+    "acquire", "advance", "blueprint_capture", "blueprint_stamp", "build", "craft", "exec_lua",
+    "insert", "join", "leave", "load", "mine", "move", "observe", "observe_events", "order",
+    "pause", "recipes", "rejoin", "release", "research", "reset", "respawn", "sbx", "scan",
+    "screenshot", "seats", "status", "stop", "take", "technologies", "teleport", "throw",
+    "tool", "tool_list", "tool_sync", "wait", "wait_until", "walk", "world_load", "world_new",
+    "world_save",
+]
 
 [needs]
 secrets = ["RLM_FACTORIO_ADMIN_TOKEN_FILE"]

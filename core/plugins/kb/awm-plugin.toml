@@ -12,20 +12,58 @@ run = "run.sh"
 [[tool]]
 name = "journal"
 major = 1
-tier = "on"
+level = "public"
+verbs = [
+    "ack", "addenda", "brief_edit", "brief_history", "brief_read", "brief_set", "edit",
+    "fetch", "history", "inbox", "journal_get", "journal_query", "lineage", "lineage_import",
+    "note_read", "post", "precedent_import", "reads", "render", "retag", "session_parent",
+    "tag_add", "tag_edit", "tag_list", "tag_receive",
+]
 
 [[tool]]
 name = "search"
 major = 1
 implements = ["search@1"]
-tier = "on"
+level = "public"
+verbs = ["get", "judge", "judgements", "query", "sources", "status"]
 
 [[tool]]
 name = "transcripts"
 major = 1
-tier = "off"
+level = "public"
+verbs = ["prune", "query", "restore", "runs", "search", "status", "sweep"]
 
 [needs]
 secrets = []
 network = []
 platform = ["linux"]
+
+[[calls]]
+tool = "scope"
+verbs = ["resolve"]
+soft = true
+
+[[calls]]
+tool = "reflection"
+verbs = ["list_other", "message", "start_other"]
+soft = true
+
+[[calls]]
+tool = "zotero"
+verbs = ["items"]
+soft = true
+
+[[calls]]
+tool = "harness-cc"
+verbs = ["live_session_ids"]
+soft = true
+
+[[calls]]
+tool = "journal"
+verbs = ["tag_list", "tag_receive"]
+soft = true
+
+[[calls]]
+tool = "search"
+verbs = ["get", "query", "sources"]
+soft = true

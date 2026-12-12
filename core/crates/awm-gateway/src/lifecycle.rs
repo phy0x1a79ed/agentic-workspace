@@ -133,6 +133,8 @@ mod tests {
             tools: vec![],
             pages: vec![],
             needs: Needs::default(),
+            calls: vec![],
+            exclusive: false,
             install: vec![],
         }
     }

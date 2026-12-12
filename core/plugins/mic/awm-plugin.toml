@@ -10,7 +10,7 @@ run = "run.sh"
 [[tool]]
 name = "mic"
 major = 1
-tier = "off"
+verbs = ["ensure_sink", "status"]
 
 [[page]]
 name = "mic"

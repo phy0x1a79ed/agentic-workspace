@@ -9,14 +9,13 @@ install = "install.sh"
 [[tool]]
 name = "ssh"
 major = 1
-tier = "on"
+verbs = ["connect", "disconnect", "status"]
 
 [needs]
 secrets = []
 network = ["tcp:22 the hosts of ~/.ssh/config"]
 platform = ["linux"]
 
-[[needs.tool]]
-name = "2fa"
-major = 1
-
+[[calls]]
+tool = "2fa"
+verbs = ["burst", "status"]
