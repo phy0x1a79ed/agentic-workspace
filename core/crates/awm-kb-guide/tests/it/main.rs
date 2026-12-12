@@ -122,9 +122,9 @@ async fn install_update_disable_enable_and_uninstall() {
     assert_eq!(r.found("count the zebras").await, ids(&["tool:alphatool.count"]));
     // A query that names no source asks the tool rows alone.
     let default = r.guide.default().expect("a default search asks the guide");
-    let hits = r.ask(json!({"$contains": "zebra"}), default, Veil::None).await;
-    let hit_ids: BTreeSet<String> = hits["exact"].as_array().unwrap().iter().map(|h| h["id"].as_str().unwrap().to_string()).collect();
-    assert_eq!(hit_ids, ids(&["tool:alphatool.count"]), "{hits}");
+    let found = |hits: Value| -> BTreeSet<String> { hits["exact"].as_array().unwrap().iter().map(|h| h["id"].as_str().unwrap().to_string()).collect() };
+    assert_eq!(found(r.ask(json!({"$contains": "count the zebras"}), default.clone(), Veil::None).await), ids(&["tool:alphatool.count"]));
+    assert!(found(r.ask(json!({"$contains": "zebra ledger"}), default, Veil::None).await).is_empty(), "docs rows answer only a query that names the guide");
     let tool = r.guide.get("tool:alphatool.count", &Veil::None, None).await.unwrap().unwrap();
     assert_eq!(tool["title"], "alphatool count: Count the zebras.");
     assert_eq!(tool["text"], "Count the zebras.\nSecond line.\n\nParams:\n- herd (required): Which herd.\n- max (integer)");
