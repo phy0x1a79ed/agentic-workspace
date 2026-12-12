@@ -153,7 +153,10 @@ fn stamp(mut args: Value, hello: &Hello, caller: &Caller, identity: bool) -> Val
     if !gateway {
         m.retain(|k, _| !k.starts_with(CALLER_PREFIX));
     }
-    m.insert(PLUGIN_KEY.into(), json!(hello.plugin));
+    // The gateway names a page's plugin. Any other caller is the plugin its hello names.
+    if !gateway || !m.contains_key(PLUGIN_KEY) {
+        m.insert(PLUGIN_KEY.into(), json!(hello.plugin));
+    }
     if identity || !gateway {
         for (k, v) in [(TRUST_KEY, &caller.trust), (SCOPE_KEY, &caller.scope)] {
             match v {

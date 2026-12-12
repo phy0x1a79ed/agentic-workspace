@@ -257,7 +257,7 @@ impl Hub {
         let (reader, mut writer) = stream.into_split();
         let mut out = String::new();
         if let Some(tunnel) = tunnel {
-            out += &serde_json::to_string(&Tunnel { tunnel }).unwrap_or_default();
+            out += &serde_json::to_string(&Tunnel { tunnel, wake: false }).unwrap_or_default();
             out.push('\n');
         }
         out += &serde_json::to_string(&hello).unwrap_or_default();

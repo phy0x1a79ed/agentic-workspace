@@ -160,6 +160,11 @@ impl Catalogue {
         self.read().local.clone()
     }
 
+    /// Each local plugin and its public key.
+    pub fn local_plugins(&self) -> Vec<(String, String)> {
+        self.read().plugin_calls.iter().map(|p| (p.plugin.clone(), p.key.clone())).collect()
+    }
+
     /// What each far node told this one it may call.
     pub fn peers(&self) -> BTreeMap<String, NodeCatalogue> {
         self.read().peers.clone()
@@ -234,6 +239,7 @@ impl Catalogue {
                         user: false,
                         of: None,
                         files: t.decl.verb.get(v).map(|d| d.files.clone()).unwrap_or_default(),
+                        identity: t.decl.verb.get(v).is_some_and(|d| d.identity),
                         spec: Value::Null,
                     })
                     .collect();
@@ -250,8 +256,9 @@ impl Catalogue {
                             v.spec = spec;
                         }
                         None => {
-                            let files = t.decl.verb.get(u.of).map(|d| d.files.clone()).unwrap_or_default();
-                            verbs.push(VerbEntry { name: u.name.to_string(), level, user: true, of: Some(u.of.to_string()), files, spec })
+                            let d = t.decl.verb.get(u.of);
+                            let (files, identity) = (d.map(|d| d.files.clone()).unwrap_or_default(), d.is_some_and(|d| d.identity));
+                            verbs.push(VerbEntry { name: u.name.to_string(), level, user: true, of: Some(u.of.to_string()), files, identity, spec })
                         }
                     }
                 }

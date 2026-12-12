@@ -53,7 +53,7 @@ The body and the answer per `op`:
 The callee's SDK sets the caller arguments a handler reads:
 
 1. It drops every `_caller_` argument the body carries, unless the hello is the gateway's.
-2. It sets `_caller_plugin` to the caller's plugin, and `caller` to `{node, lane, ...}`: lane `local` from the gateway, `service` from a local plugin, `edge` from another node.
+2. It sets `_caller_plugin` to the caller's plugin, or keeps the one the gateway sent for a page, and `caller` to `{node, lane, ...}`: lane `local` from the gateway, `service` from a local plugin, `edge` from another node.
 3. A plugin caller with no token reads as `trusted`, as the service lane does today. The caller list is its gate.
 4. A call with a token reads trust, scope and session from its identity (§ Tokens).
 

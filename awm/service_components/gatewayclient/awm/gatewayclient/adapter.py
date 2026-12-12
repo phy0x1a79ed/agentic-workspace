@@ -346,6 +346,8 @@ class ServiceAdapter:
         args = body.get("args") if isinstance(body.get("args"), dict) else {}
         if gateway:
             caller = {"node": here, "lane": "local", **(body.get("caller") or {})}
+            # The gateway names a page's plugin, else it is the caller itself.
+            args.setdefault(PLUGIN_KEY, hello["plugin"])
         else:
             args = {k: v for k, v in args.items() if not k.startswith("_caller_")}
             caller = {"node": hello["node"], "lane": "service" if hello["node"] == here else "edge",
