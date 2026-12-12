@@ -62,11 +62,7 @@ pub fn answer(r: Result<Value, BookError>) -> Result<Value, VerbError> {
 /// The calling session as `<node>/<session>`, and its level. A seat is keyed on both, so a
 /// caller that is no session, such as a shell on this node, gets an empty key and no seat.
 pub fn owner(call: &Call) -> (String, String) {
-    let c = &call.caller;
-    let claim = call.caller_claim();
-    let from_claim = |k: &str| claim.and_then(|v| v.get(k)).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
-    let session = c.session.clone().filter(|s| !s.is_empty()).or_else(|| from_claim("session_id")).or_else(|| from_claim("name"));
-    let key = session.map(|s| format!("{}/{s}", c.node)).unwrap_or_default();
+    let key = call.caller_session().map(|s| format!("{}/{s}", call.caller_node())).unwrap_or_default();
     (key, call.caller_trust().unwrap_or("untrusted").to_string())
 }
 

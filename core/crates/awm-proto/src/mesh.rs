@@ -18,9 +18,10 @@ pub const GATEWAY_PLUGIN: &str = "gateway";
 /// The largest file a call carries inline.
 pub const MAX_FILE_BYTES: usize = 24 << 20;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Build {
+    #[default]
     Stable,
     Experimental,
 }
@@ -161,6 +162,10 @@ pub struct CallBody {
     /// The agent behind a call the gateway admits. A callee reads it only from the gateway.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub caller: Option<crate::wire::Caller>,
+    /// A published function by its own name, in place of `tool` and `verb`: the config contract's
+    /// `config_get` and `config_set`. Only the gateway sends it.
+    #[serde(rename = "fn", skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
 }
 
 fn is_service(f: &Face) -> bool {
@@ -226,6 +231,18 @@ pub struct VerbEntry {
     /// An agent may call it: a user verb, listed by its own name.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub user: bool,
+    /// A user verb renamed from a service verb: that service verb. Absent on a service verb.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
+    /// The arguments the verb marks as files, which the caller's SDK uploads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+}
+
+impl VerbEntry {
+    pub fn is_service(&self) -> bool {
+        self.of.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

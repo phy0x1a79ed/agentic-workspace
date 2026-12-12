@@ -47,7 +47,6 @@ type Changed = Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = ()> + Send>> + 
 pub struct SessionWatch {
     hub: Hub,
     name: String,
-    here: String,
     changed: Changed,
     subs: Mutex<HashMap<String, SupervisedSubscription>>,
 }
@@ -59,7 +58,7 @@ impl SessionWatch {
         Fut: Future<Output = ()> + Send + 'static,
     {
         let changed: Changed = Arc::new(move |node| Box::pin(changed(node)));
-        Arc::new(Self { hub, name: name.into(), here: crate::config::node_name(), changed, subs: Mutex::default() })
+        Arc::new(Self { hub, name: name.into(), changed, subs: Mutex::default() })
     }
 
     /// Watch `node` too. Idempotent.
@@ -68,7 +67,6 @@ impl SessionWatch {
         if subs.contains_key(node) {
             return;
         }
-        let peer = (node != self.here).then(|| node.to_string());
         let (hub, changed, n) = (self.hub.clone(), self.changed.clone(), node.to_string());
         let (changed_h, n_h) = (changed.clone(), node.to_string());
         // A quiet topic is no reason to resubscribe, and so to re-read, on a timer.
@@ -77,10 +75,10 @@ impl SessionWatch {
             &format!("{}:sessions@{node}", self.name),
             opts,
             move || {
-                let (hub, changed, peer, n) = (hub.clone(), changed.clone(), peer.clone(), n.clone());
+                let (hub, changed, n) = (hub.clone(), changed.clone(), n.clone());
                 async move {
                     // Subscribe first, so a change while the catch-up runs waits in the socket.
-                    let stream = hub.subscribe("reflection", "sessions", peer.as_deref(), None).await?;
+                    let stream = hub.subscribe("reflection", "sessions", Some(&n)).await?;
                     changed(n).await;
                     Ok(stream)
                 }
