@@ -195,7 +195,7 @@ async def handover(cfg: WakeConfig, gw: Gateway, *, reason: str, expect_down_s: 
         raise Refused(f"{cfg.node} has no standby partner in wake.toml")
     try:
         held = await gw.call(WAKE, "standby_take", {
-            "down": cfg.node, "reason": reason, "expect_down_s": expect_down_s}, peer=partner)
+            "down": cfg.node, "reason": reason, "expect_down_s": expect_down_s}, node=partner)
     except CallError as exc:
         raise Refused(f"{partner} did not take the standby, so {cfg.node} stays up: {exc}") from exc
     if not isinstance(held, dict) or not held.get("ok"):

@@ -15,9 +15,10 @@
 //! Only a call that starts on this node from a session surface is rewritten. A call that
 //! arrives from another node carries its `b64` back to the node that asked.
 //!
-//! The same holds the other way. A verb that takes a local file (`social send file=<path>`) is
-//! read here, by the gateway of the session's node, and its `file` becomes a `files` entry with
-//! the bytes inline: the tool may run on another node, or in a unit that cannot read the path.
+//! The other way, a verb marks its file arguments with `files = [...]` in its manifest. A local
+//! call passes the path as it is. A call this gateway sends to another node carries each marked
+//! path as `{"$file": {name, b64}}`, which the callee's SDK writes back to a file
+//! (mesh-wire § File arguments).
 
 use std::collections::HashSet;
 use std::future::Future;
@@ -34,34 +35,24 @@ pub const MAX_INLINE_BYTES: u64 = 24 << 20;
 /// The largest request body `/invoke` takes: a full inline file, base64 and framing.
 pub const MAX_REQUEST_BYTES: usize = 64 << 20;
 
-/// The verbs whose `file` argument is a path on the caller's node: `(tool, verb)`.
-const FILE_VERBS: &[(&str, &str)] = &[("social", "send"), ("seats", "send"), ("productivity", "draft"), ("productivity", "chat_stage"), ("productivity", "bucket_put"), ("genai", "generate"), ("genai", "style_add"), ("pages", "post")];
-
-/// Read the local files a verb in [`FILE_VERBS`] names, `file` and each path string in `files`,
-/// and carry their bytes in `files` instead.
-/// `name` and `args` are the `/invoke` body: a tool with a `{verb, args}` envelope, or a flat `<tool>_<verb>`.
-pub fn inline_file_arg(name: &str, args: &mut Value) -> Result<(), String> {
-    let inner = match FILE_VERBS.iter().find(|(tool, verb)| name == format!("{tool}_{verb}") || (name == *tool && args["verb"] == *verb)) {
-        Some(_) if args.get("verb").is_some() => args.get_mut("args"),
-        Some(_) => Some(args),
-        None => return Ok(()),
-    };
-    let Some(Value::Object(inner)) = inner else { return Ok(()) };
-    if let Some(Value::Array(files)) = inner.get_mut("files") {
-        for f in files.iter_mut().filter(|f| f.is_string()) {
-            *f = inline(f.as_str().unwrap_or_default())?;
+/// Carry each marked argument's local file, or each path string in a marked list, as `$file`.
+pub fn upload(args: &mut Value, marked: &[String]) -> Result<(), String> {
+    let Some(args) = args.as_object_mut() else { return Ok(()) };
+    for name in marked {
+        match args.get_mut(name) {
+            Some(Value::String(path)) => *args.get_mut(name).expect("present") = inline(&path.clone())?,
+            Some(Value::Array(list)) => {
+                for f in list.iter_mut().filter(|f| f.is_string()) {
+                    *f = inline(f.as_str().unwrap_or_default())?;
+                }
+            }
+            _ => {}
         }
-    }
-    let Some(Value::String(path)) = inner.remove("file").filter(|f| f.as_str().is_some_and(|s| !s.is_empty())) else { return Ok(()) };
-    let entry = inline(&path)?;
-    match inner.entry("files").or_insert_with(|| json!([])) {
-        Value::Array(files) => files.push(entry),
-        other => *other = json!([entry]),
     }
     Ok(())
 }
 
-/// One local file as a `files` entry with its bytes inline.
+/// One local file as a `$file` argument.
 fn inline(path: &str) -> Result<Value, String> {
     let path = Path::new(path);
     if !path.is_absolute() {
@@ -75,10 +66,10 @@ fn inline(path: &str) -> Result<Value, String> {
         return Err(format!("{} is {} bytes, over the {MAX_INLINE_BYTES} a call carries", path.display(), meta.len()));
     }
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    Ok(json!({
-        "filename": path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+    Ok(json!({"$file": {
+        "name": path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
         "b64": base64::engine::general_purpose::STANDARD.encode(bytes),
-    }))
+    }}))
 }
 
 /// Rewrite `result` when it holds `files` with inline content. Any other reply comes back as it was.
@@ -223,53 +214,21 @@ mod tests {
         assert!(path.ends_with("/a_b.csv"));
     }
 
-    fn send_with(file: &Path, files: Value) -> Value {
-        json!({"verb": "send", "args": {"account": "a", "channel": "c", "file": file, "files": files}})
-    }
-
     #[test]
-    fn a_local_file_becomes_inline_bytes() {
+    fn a_marked_path_is_carried_as_a_file_and_a_bad_one_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("page.html");
         std::fs::write(&path, b"<p>hi</p>").unwrap();
-        let mut args = send_with(&path, json!([{"filename": "n.txt", "text": "t"}]));
-        inline_file_arg("social", &mut args).unwrap();
-        let inner = &args["args"];
-        assert!(inner.get("file").is_none());
-        assert_eq!(inner["files"][0]["filename"], "n.txt");
-        assert_eq!(inner["files"][1]["filename"], "page.html");
-        assert_eq!(inner["files"][1]["b64"], b64(b"<p>hi</p>"));
-        // The flat spelling carries the args at the top.
-        let mut flat = json!({"account": "a", "file": path});
-        inline_file_arg("social_send", &mut flat).unwrap();
-        assert_eq!(flat["files"][0]["filename"], "page.html");
-        // A path string in `files` is read too, in place.
-        let mut listed = json!({"verb": "send", "args": {"files": [path, {"filename": "n.txt", "text": "t"}]}});
-        inline_file_arg("seats", &mut listed).unwrap();
-        assert_eq!(listed["args"]["files"][0], json!({"filename": "page.html", "b64": b64(b"<p>hi</p>")}));
-        assert_eq!(listed["args"]["files"][1]["filename"], "n.txt");
-        let mut bad = json!({"verb": "send", "args": {"files": ["/nonexistent/f.md"]}});
-        assert!(inline_file_arg("seats", &mut bad).unwrap_err().contains("no local file"));
-    }
-
-    #[test]
-    fn other_verbs_and_missing_or_relative_files_are_left_or_refused() {
-        let mut other = json!({"verb": "fetch", "args": {"file": "/x"}});
-        inline_file_arg("social", &mut other).unwrap();
-        assert_eq!(other["args"]["file"], "/x");
-        let mut tool = json!({"verb": "send", "args": {"file": "/x"}});
-        inline_file_arg("journal", &mut tool).unwrap();
-        assert_eq!(tool["args"]["file"], "/x");
-        let mut none = json!({"verb": "send", "args": {"text": "hi"}});
-        inline_file_arg("social", &mut none).unwrap();
-        assert_eq!(none["args"], json!({"text": "hi"}));
-        let mut gone = json!({"verb": "send", "args": {"file": "/nonexistent/f.csv"}});
-        assert!(inline_file_arg("social", &mut gone).unwrap_err().contains("no local file"));
-        let mut rel = json!({"verb": "send", "args": {"file": "f.csv"}});
-        assert!(inline_file_arg("social", &mut rel).unwrap_err().contains("absolute"));
-        let dir = tempfile::tempdir().unwrap();
-        let mut folder = json!({"verb": "send", "args": {"file": dir.path()}});
-        assert!(inline_file_arg("social", &mut folder).unwrap_err().contains("not a file"));
+        let mut args = json!({"file": path, "files": [path, {"filename": "n.txt", "text": "t"}], "note": "/etc/hostname"});
+        upload(&mut args, &["file".into(), "files".into()]).unwrap();
+        let carried = json!({"$file": {"name": "page.html", "b64": b64(b"<p>hi</p>")}});
+        assert_eq!((&args["file"], &args["files"][0]), (&carried, &carried));
+        assert_eq!(args["files"][1]["filename"], "n.txt");
+        assert_eq!(args["note"], "/etc/hostname", "an unmarked argument stays a path");
+        for (bad, why) in [(json!("/nonexistent/f.csv"), "no local file"), (json!("f.csv"), "absolute"), (json!(tmp.path()), "not a file")] {
+            let mut args = json!({"file": bad});
+            assert!(upload(&mut args, &["file".into()]).unwrap_err().contains(why));
+        }
     }
 
     #[tokio::test]

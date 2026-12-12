@@ -81,8 +81,8 @@ fn failed(error: impl Into<String>) -> Value {
 }
 
 /// The private marks a caller may not see past: none for a caller on this node.
-pub fn veil_for(as_: Option<&str>) -> Veil {
-    if !privacy::from_peer(as_) {
+pub fn veil_for(remote: Option<&str>) -> Veil {
+    if remote.is_none() {
         return Veil::None;
     }
     match privacy::marks() {
@@ -91,10 +91,6 @@ pub fn veil_for(as_: Option<&str>) -> Veil {
     }
 }
 
-/// The node that relayed a call, or `None` for a call made on this node.
-pub fn relayer(as_: Option<&str>) -> Option<String> {
-    privacy::from_peer(as_).then(|| awm_plugin_sdk::config::caller_peer(as_).unwrap_or("peer").to_string())
-}
 
 fn declaration(fields: &awm_index::Fields, hit: &[String]) -> (Value, Value) {
     let mut out = Map::new();
@@ -240,11 +236,11 @@ impl Search {
 
     // -- query ------------------------------------------------------------
 
-    /// The validated request for `args`, as the caller `as_` may see it.
-    pub async fn parse(&self, args: &Value, as_: Option<&str>) -> Result<Request, Fail> {
+    /// The validated request for `args`, as a caller from node `remote` may see it.
+    pub async fn parse(&self, args: &Value, remote: Option<&str>) -> Result<Request, Fail> {
         let defaults = self.defaults();
         let serves = |k: &str| self.sources.contains_key(k);
-        let ctx = request::Context { kinds: &self.kinds, here: &self.node, defaults: &defaults, relayed: privacy::from_peer(as_), veil: veil_for(as_), serves: &serves, served: None };
+        let ctx = request::Context { kinds: &self.kinds, here: &self.node, defaults: &defaults, relayed: remote.is_some(), veil: veil_for(remote), serves: &serves, served: None };
         let req = request::parse(args, ctx.clone())?;
         if req.relayed || req.sources.iter().all(|s| serves(&s.kind)) {
             return Ok(req);
@@ -254,9 +250,9 @@ impl Search {
     }
 
     /// `{source: {exact, related?, error?}}` for each source `args` names, each answered apart.
-    pub async fn query(&self, args: &Value, as_: Option<&str>, session: Option<String>) -> Result<Value, Fail> {
-        let req = self.parse(args, as_).await?;
-        self.answer(&req, relayer(as_).as_deref(), session).await
+    pub async fn query(&self, args: &Value, remote: Option<&str>, session: Option<String>) -> Result<Value, Fail> {
+        let req = self.parse(args, remote).await?;
+        self.answer(&req, remote, session).await
     }
 
     /// The answer to a parsed request. `caller` names the node that relayed the call.
@@ -371,12 +367,12 @@ impl Search {
 
     /// `search get`: one document whole, from this node or the node the hit names. A get on
     /// this node is logged as feedback, and a relayed one is logged by the node that asked.
-    pub async fn get(&self, args: &Value, as_: Option<&str>, session: Option<String>) -> Result<Value, Fail> {
+    pub async fn get(&self, args: &Value, remote: Option<&str>, session: Option<String>) -> Result<Value, Fail> {
         let text = |k: &str| args.get(k).filter(|v| truthy(v)).map(py_str).map(|s| awm_pycompat::pystr::strip(&s).to_string()).unwrap_or_default();
         let source = args.get("source").map(py_str).ok_or_else(|| Fail::new("KeyError", "'source'"))?;
         let id = args.get("id").map(py_str).ok_or_else(|| Fail::new("KeyError", "'id'"))?;
         let node = text("node");
-        let peer = privacy::from_peer(as_);
+        let peer = remote.is_some();
         if !peer {
             let (project, scope) = match text("_caller_scope").split_once('/') {
                 Some((p, s)) => (p.to_string(), s.to_string()),
@@ -395,13 +391,13 @@ impl Search {
                 tracing::warn!("search: could not log a get: {e}");
             }
         }
-        let caller = relayer(as_);
+        let caller = remote.map(str::to_string);
         self.refuse_clashed(caller.as_deref()).await?;
         if !self.is_here(&node) && !peer {
             self.refuse_clashed(Some(&node)).await?;
             return Ok(federation::fetch(self.peers.as_ref(), &self.node, &node, &source, &id).await?);
         }
-        self.local_get(&source, &id, &veil_for(as_), if peer { None } else { session }).await
+        self.local_get(&source, &id, &veil_for(remote), if peer { None } else { session }).await
     }
 
     fn origin(&self) -> Value {
@@ -459,8 +455,8 @@ impl Search {
     }
 
     /// `search status`: each source's count and last answer, and whether ranking by meaning is on.
-    pub async fn status(&self, as_: Option<&str>) -> Value {
-        let peer = privacy::from_peer(as_);
+    pub async fn status(&self, remote: Option<&str>) -> Value {
+        let peer = remote.is_some();
         let (counts, states) = self.counts(peer).await;
         let mut answers = Map::new();
         for name in self.sources.keys() {
@@ -482,8 +478,8 @@ impl Search {
 
     /// `search sources`: every source a query can reach, with its fields, and the health
     /// `status` gives. A caller on another node sees this node's sources alone.
-    pub async fn sources(&self, as_: Option<&str>) -> Value {
-        let peer = privacy::from_peer(as_);
+    pub async fn sources(&self, remote: Option<&str>) -> Value {
+        let peer = remote.is_some();
         let (counts, _) = self.counts(peer).await;
         let mut rows = Vec::new();
         for (name, s) in &self.sources {
@@ -517,7 +513,7 @@ impl Search {
                 }
             }
         }
-        let mut out = self.status(as_).await;
+        let mut out = self.status(remote).await;
         if let Value::Object(m) = &mut out {
             m.shift_remove("sources");
             m.shift_remove("answers");
@@ -533,7 +529,7 @@ impl Search {
     // -- judgements -------------------------------------------------------
 
     /// `search judge`: record, replace or clear one verdict.
-    pub async fn judge(&self, args: &Value, as_: Option<&str>) -> Result<Value, Fail> {
+    pub async fn judge(&self, args: &Value, judge: Option<&str>) -> Result<Value, Fail> {
         let text = |k: &str| awm_pycompat::pystr::strip(&args.get(k).filter(|v| truthy(v)).map(py_str).unwrap_or_default()).to_string();
         let (query, source, doc_id) = (text("query"), text("source"), text("id"));
         let (verdict, section) = (awm_pycompat::pystr::lower(&text("verdict")), awm_pycompat::pystr::lower(&text("section")));
@@ -559,7 +555,7 @@ impl Search {
             section,
             collection: raw("set"),
             note: raw("note"),
-            judge: as_.unwrap_or("").to_string(),
+            judge: judge.unwrap_or("").to_string(),
             ts: None,
         };
         let row = self.store.write(move |tx| store::judge(tx, &v)).await?;

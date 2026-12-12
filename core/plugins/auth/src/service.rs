@@ -92,8 +92,8 @@ fn register(mut service: Service, store: Arc<AuthStore>, status: Value, fronts: 
         service = service.verb(verbs::TOOL, name, description, params, move |call: Call| {
             let store = store.clone();
             async move {
-                let (args, as_, plugin) = (call.declared_args(), call.as_.clone(), call.plugin.clone());
-                let run = move || verbs::call(&store, name, &args, Caller { as_: as_.as_deref(), plugin: plugin.as_deref() }, crate::now());
+                let (args, remote, plugin) = (call.declared_args(), call.remote(), call.caller_plugin().map(str::to_string));
+                let run = move || verbs::call(&store, name, &args, Caller { remote, plugin: plugin.as_deref() }, crate::now());
                 match tokio::task::spawn_blocking(run).await {
                     Ok(out) => out,
                     Err(e) => Err(VerbError::runtime(e.to_string())),

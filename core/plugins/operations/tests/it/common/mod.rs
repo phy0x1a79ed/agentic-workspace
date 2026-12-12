@@ -154,21 +154,15 @@ impl StoreClient for Flaky {
     }
 }
 
-/// The front's ways out: a pid table, and every DM sent.
+/// The front's ways out: every DM sent.
 pub struct FakeOutside {
-    pub pids: Mutex<HashMap<u32, Value>>,
     pub dms: Mutex<Vec<String>>,
     pub dm_fails: Mutex<bool>,
 }
 
 impl FakeOutside {
-    /// pid 11 is session A (fix-tunnel); pid 22 is session B (other).
     pub fn new() -> Arc<FakeOutside> {
-        let pids = HashMap::from([
-            (11, json!({"ok": true, "session_id": A, "name": "fix-tunnel"})),
-            (22, json!({"ok": true, "session_id": B, "name": "other"})),
-        ]);
-        Arc::new(FakeOutside { pids: Mutex::new(pids), dms: Mutex::new(vec![]), dm_fails: Mutex::new(false) })
+        Arc::new(FakeOutside { dms: Mutex::new(vec![]), dm_fails: Mutex::new(false) })
     }
 
     pub fn dms(&self) -> Vec<String> {
@@ -177,11 +171,6 @@ impl FakeOutside {
 }
 
 impl Outside for FakeOutside {
-    fn session_of(&self, pid: u32) -> BoxFut<'_, Option<Value>> {
-        let rec = self.pids.lock().unwrap().get(&pid).cloned();
-        Box::pin(async move { rec })
-    }
-
     fn dm<'a>(&'a self, text: &'a str) -> BoxFut<'a, bool> {
         Box::pin(async move {
             self.dms.lock().unwrap().push(text.to_string());

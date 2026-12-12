@@ -32,6 +32,8 @@ pub struct Plugin {
 pub struct ServiceSpec {
     pub name: String,
     pub plugin: String,
+    /// Which build this spec runs. A plugin with both builds up has one spec for each.
+    pub build: awm_proto::mesh::Build,
     /// The plugin folder, which holds the manifest.
     pub plugin_dir: PathBuf,
     pub cwd: PathBuf,
@@ -42,6 +44,13 @@ pub struct ServiceSpec {
     pub secrets: Vec<String>,
     /// The service's `[[service.front]]` tables, for auth's TLS listeners (ports/auth.md C2).
     pub front: Vec<awm_proto::manifest::FrontDecl>,
+}
+
+impl ServiceSpec {
+    /// The key the supervisor and hub keep this build under.
+    pub fn instance(&self) -> String {
+        awm_proto::mesh::instance(&self.name, self.build)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -88,7 +97,7 @@ pub struct Owner {
     pub peer: Option<String>,
 }
 
-/// A tool another node serves, as its `/hub/table` reports it.
+/// A tool another node serves, as its catalogue lists it.
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct RemoteTool {
     pub name: String,
@@ -330,6 +339,7 @@ fn build_plugin(cand: &Candidate, input: &LoadInput, warnings: &mut Vec<String>)
         services.push(ServiceSpec {
             name: s.name.clone(),
             plugin: name.clone(),
+            build: Default::default(),
             plugin_dir: cand.dir.clone(),
             cwd,
             run: s.run.clone(),

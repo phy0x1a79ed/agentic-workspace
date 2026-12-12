@@ -61,22 +61,18 @@ pub struct Rig {
 }
 
 impl Rig {
-    /// Call a verb through the service, as the gateway would, stamped `as_`.
-    pub fn call(&self, verb: &str, args: Value, as_: Option<&str>) -> Result<Value, VerbError> {
-        let caller = awm_plugin_sdk::Caller { node: "testnode".into(), ..Default::default() };
-        runtime().block_on(self.ts.call_as(verb, args, caller, as_))
+    /// Call a verb through the service, as the gateway would: from another node when `peer`
+    /// names one, as `peer:<node>` or bare `peer`.
+    pub fn call(&self, verb: &str, args: Value, peer: Option<&str>) -> Result<Value, VerbError> {
+        let node = peer.map(|p| p.strip_prefix("peer:").unwrap_or("altair")).unwrap_or("testnode");
+        let lane = if peer.is_some() { awm_plugin_sdk::Lane::Edge } else { awm_plugin_sdk::Lane::Local };
+        let caller = awm_plugin_sdk::Caller { node: node.into(), lane, ..Default::default() };
+        runtime().block_on(self.ts.call_as(verb, args, caller, None))
     }
 }
 
 pub fn env(awm_dir: &Path) -> awm_plugin_sdk::Env {
-    awm_plugin_sdk::Env {
-        hub_url: "http://127.0.0.1:1".into(),
-        service: "scopes".into(),
-        plugin: "scopes".into(),
-        node: "testnode".into(),
-        awm_dir: awm_dir.into(),
-        token_file: None,
-    }
+    awm_plugin_sdk::Env::new("http://127.0.0.1:1", "scopes", "testnode", awm_dir)
 }
 
 pub fn rig() -> Rig {
@@ -206,7 +202,7 @@ pub fn pairs(v: &Value) -> Vec<(String, String)> {
     v["scopes"].as_array().unwrap().iter().map(|s| (s["project"].as_str().unwrap().into(), s["scope"].as_str().unwrap().into())).collect()
 }
 
-pub fn search(op: &Op, status: Option<&str>, project: Option<&str>, query: Option<&str>, as_: Option<&str>) -> Value {
+pub fn search(op: &Op, status: Option<&str>, project: Option<&str>, query: Option<&str>, peer: Option<&str>) -> Value {
     let ask = awm_plugin_scopes::search::Ask {
         query: query.map(Into::into),
         status: status.map(Into::into),
@@ -215,5 +211,5 @@ pub fn search(op: &Op, status: Option<&str>, project: Option<&str>, query: Optio
         offset: 0,
         tag: None,
     };
-    op.search_scopes(&ask, as_).unwrap()
+    op.search_scopes(&ask, peer.is_some()).unwrap()
 }

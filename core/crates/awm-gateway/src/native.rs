@@ -37,7 +37,7 @@ const NAME: &[(&str, bool)] = &[("name", true)];
 const GRANT: &[(&str, bool)] = &[("tool", true), ("node", true), ("verbs", false), ("plugin", false)];
 const MACHINE: &[(&str, bool)] = &[("name", true), ("confirm", false)];
 
-const GATEWAY_VERBS: [NativeVerb; 26] = [
+const GATEWAY_VERBS: [NativeVerb; 28] = [
     ("status", "The gateway's status: node, uptime, plugins and services, each peer link, and whether each singleton this node reaches is up on its host.", &[], false, Shown::Everywhere),
     ("plugins", "Every plugin the loader read: loaded, refused with the reason, and skipped.", &[], false, Shown::Everywhere),
     ("services", "Every service of the loaded plugins and every one the hub knows: status, pid, enabled, tools and mount.", &[], false, Shown::Everywhere),
@@ -57,6 +57,8 @@ const GATEWAY_VERBS: [NativeVerb; 26] = [
     ("destroy", "Destroy the machine `name` through the backend that owns it, where it offers destroy.", MACHINE, true, Shown::Machines),
     ("nodes", "The swarm's roster, from telemetry on alcor: each node's role, last report, live sessions, services and the tools it can use. `node` cuts it to one node.", &[("node", false)], false, Shown::Everywhere),
     ("samples", "Machine samples from telemetry on alcor: `node`'s after `after` (epoch seconds), waiting up to `wait_s` for the first, or every node's held samples at once.", &[("node", false), ("after", false), ("wait_s", false)], false, Shown::Everywhere),
+    ("swap", "Make the kept `version` of the installed plugin `name` its stable build, and restart it. The installed folder stays the experimental build when it differs.", &[("name", true), ("version", true)], true, Shown::NotMcp),
+    ("stable", "Run the stable build of the exclusive plugin `name` for every caller, and restart it. Ask Tony first.", NAME, true, Shown::NotMcp),
     ("grant", "Let `node`, or one `plugin` there, call the private `verbs` of `tool` on this node: every private verb when `verbs` is absent. Writes policy.toml.", GRANT, true, Shown::NotMcp),
     ("revoke", "Take back each grant on this node that names `tool` and `node`, and `plugin` when given. Writes policy.toml.", GRANT, true, Shown::NotMcp),
     ("table", "The live name table: each tool's owner plugin and node, and each contract's providers.", &[], false, Shown::NotMcp),
@@ -128,6 +130,7 @@ impl Gateway {
             }
             "table" => Ok(self.table_view()),
             "grant" | "revoke" => self.policy_change(verb == "grant", args),
+            "swap" | "stable" => self.set_build(verb, &named()?, args.get("version").and_then(Value::as_str)).await,
             "config_contracts" => Ok(self.config_contracts().await),
             "config_set" => {
                 let key = args.get("key").and_then(Value::as_str).unwrap_or_default();

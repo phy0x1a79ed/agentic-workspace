@@ -3,6 +3,7 @@
 [plugin]
 name = "kb"
 version = "0.1.0"
+exclusive = true
 
 [[service]]
 name = "kb"
@@ -45,6 +46,7 @@ soft = true
 
 [[calls]]
 tool = "reflection"
+emits = ["sessions"]
 verbs = ["list_other", "message", "start_other"]
 soft = true
 
@@ -71,5 +73,6 @@ soft = true
 # The guide's plugin list.
 [[calls]]
 tool = "gateway"
+emits = ["awm/plugins", "awm/services"]
 verbs = ["plugins"]
 soft = true

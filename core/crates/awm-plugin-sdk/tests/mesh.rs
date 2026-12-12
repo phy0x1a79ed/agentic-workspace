@@ -39,7 +39,7 @@ fn service(env: Env) -> Service {
         })
         .verb(t, "whoami", "", json!([]), |c: Call| async move {
             let a = &c.args;
-            Ok::<_, VerbError>(json!({"caller": c.caller, "plugin": c.plugin, "identity": c.identity(), "trust": a["_caller_trust"], "scope": a["_caller_scope"],
+            Ok::<_, VerbError>(json!({"caller": c.caller, "plugin": c.plugin, "identity": c.identity, "trust": a["_caller_trust"], "scope": a["_caller_scope"],
                 "caller_plugin": a["_caller_plugin"]}))
         })
         .verb(t, "slow", "", json!([]), |c: Call| async move {
@@ -402,6 +402,19 @@ async fn a_node_call_relays_through_the_edge() {
     assert_eq!(m.client.call("beta", "where", json!({"node": FAR}), None).await.unwrap(), json!({"node": FAR}));
     assert_eq!(m.client.call("beta", "where", json!({}), Some(FAR)).await.unwrap(), json!({"node": FAR}), "a call dialed to far crosses the edge");
     assert_eq!(m.client.nodes_with("beta"), [HERE, FAR]);
+}
+
+#[tokio::test]
+async fn a_call_from_another_node_naming_a_marked_project_finds_no_tool() {
+    let m = Mesh::start().await;
+    let marks = json!({"version": 1, "marks": [{"project": "secret", "scope": null, "path": "/nowhere/projects/secret"}]});
+    for node in [&m.here, &m.far] {
+        write_json(&node.paths.awm_dir.join("private.json"), &marks).unwrap();
+    }
+    let args = json!({"text": "x", "project": "secret"});
+    let e = m.client.call("beta", "echo", args.clone(), Some(FAR)).await.unwrap_err();
+    assert_eq!(e.status(), Some(404), "{e}");
+    assert_eq!(m.client.call("beta", "echo", args, None).await.unwrap()["text"], "x", "a call on this node passes");
 }
 
 #[tokio::test]

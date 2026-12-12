@@ -193,12 +193,30 @@ impl Hub {
         local.chain(cat.nodes.values().filter(move |n| n.node != cat.node && n.connected))
     }
 
+    /// The node a call that names none goes to: this one when it serves the tool, else the one
+    /// peer that does. A tool on several peers needs `node`.
+    fn sole_host(cat: &Catalogue, here: &str, want: &Want) -> Result<Option<String>, HubError> {
+        let Want::Verb { tool, .. } = want else { return Ok(None) };
+        if cat.nodes.get(here).is_some_and(|n| n.entry(tool).is_some()) {
+            return Ok(None);
+        }
+        let hosts: Vec<&str> =
+            cat.nodes.values().filter(|n| n.node != here && n.entry(tool).is_some()).map(|n| n.node.as_str()).collect();
+        match hosts.as_slice() {
+            [one] => Ok(Some(one.to_string())),
+            [] => Ok(None),
+            many => Err(HubError::refused(tool, 400, format!("{tool} runs on {}: name one with `node`", many.join(", ")))),
+        }
+    }
+
     fn route(&self, what: &str, node: Option<&str>, want: Want) -> Result<Route, HubError> {
         let cat = self.catalogue();
         let here = if cat.node.is_empty() { self.0.node.clone() } else { cat.node.clone() };
-        let node = match node.map(str::trim) {
-            Some(n) if !n.is_empty() && n != "local" && n != here && n != self.0.node => n.to_string(),
-            _ => here.clone(),
+        let named = node.map(str::trim).filter(|n| !n.is_empty() && *n != "local");
+        let node = match named {
+            Some(n) if n != here && n != self.0.node => n.to_string(),
+            Some(_) => here.clone(),
+            None => Self::sole_host(&cat, &here, &want)?.unwrap_or_else(|| here.clone()),
         };
         let local = node == here;
         let name = match want {
@@ -445,17 +463,27 @@ impl Hub {
     }
 }
 
-/// Replace each file argument's path with its bytes (mesh-wire § File arguments).
+/// Replace each path in a file argument, or in a list of them, with its bytes (mesh-wire § File
+/// arguments). Any other value passes as it is. The files of one call share the 24 MiB.
 fn upload(what: &str, mut args: Value, files: &[String]) -> Result<Value, HubError> {
     let Some(map) = args.as_object_mut() else { return Ok(args) };
+    let mut total = 0;
     for name in files {
-        let Some(path) = map.get(name).and_then(Value::as_str).map(PathBuf::from) else { continue };
-        let bytes = std::fs::read(&path).map_err(|e| HubError::refused(what, 400, format!("{name}: {}: {e}", path.display())))?;
-        if bytes.len() > MAX_FILE_BYTES {
-            return Err(HubError::refused(what, 400, format!("{name}: {} is over {MAX_FILE_BYTES} bytes", path.display())));
+        let Some(arg) = map.get_mut(name) else { continue };
+        let slots: Vec<&mut Value> = match arg {
+            Value::Array(items) => items.iter_mut().collect(),
+            one => vec![one],
+        };
+        for slot in slots.into_iter().filter(|v| v.is_string()) {
+            let path = PathBuf::from(slot.as_str().unwrap_or_default());
+            let bytes = std::fs::read(&path).map_err(|e| HubError::refused(what, 400, format!("{name}: {}: {e}", path.display())))?;
+            total += bytes.len();
+            if total > MAX_FILE_BYTES {
+                return Err(HubError::refused(what, 400, format!("{name}: the files of this call are over {MAX_FILE_BYTES} bytes")));
+            }
+            let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
+            *slot = json!({"$file": {"name": file, "b64": base64::engine::general_purpose::STANDARD.encode(bytes)}});
         }
-        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
-        map.insert(name.clone(), json!({"$file": {"name": file, "b64": base64::engine::general_purpose::STANDARD.encode(bytes)}}));
     }
     Ok(args)
 }

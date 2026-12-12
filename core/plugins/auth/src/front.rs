@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use awm_plugin_sdk::{CallOpts, Hub};
+use awm_plugin_sdk::{CallOpts, Hub, HubError};
 use bytes::{Bytes, BytesMut};
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
@@ -402,16 +402,15 @@ impl Front {
                 return info.clone();
             }
         }
-        let call = json!({"name": "trilium", "args": {"verb": "slice_resolve", "args": {"token": token}}});
         let opts = CallOpts { timeout: Duration::from_secs(5), ..CallOpts::default() };
-        let (status, body) = match self.hub.invoke_raw(&call, &opts).await {
-            Ok(answer) => answer,
-            Err(e) => {
+        let info = match self.hub.call_with("trilium", "slice_resolve", json!({"token": token}), &opts).await {
+            Ok(result) => slice_of(&result).map(Arc::new),
+            Err(e @ HubError::Transport { .. }) => {
                 tracing::debug!("slice resolve failed: {e}");
                 return None;
             }
+            Err(_) => None,
         };
-        let info = (status == 200).then(|| slice_of(body.get("result")?)).flatten().map(Arc::new);
         let mut cache = self.slices.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         if cache.len() >= SLICE_CACHE_SWEEP {

@@ -101,7 +101,7 @@ pub async fn from_dir(dir: tempfile::TempDir, node: &str) -> Rig {
 }
 
 pub fn peer(node: &str) -> Who {
-    Who::trusted().with_as(Some(&format!("peer:{node}")))
+    Who::trusted().from_node(Some(node))
 }
 
 impl Rig {

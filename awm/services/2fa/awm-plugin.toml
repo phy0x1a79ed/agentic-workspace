@@ -1,6 +1,7 @@
 [plugin]
 name = "2fa"
 version = "0.1.0"
+exclusive = true
 
 [[service]]
 name = "2fa"
@@ -23,3 +24,4 @@ platform = ["linux"]
 [[calls]]
 tool = "social"
 verbs = ["send"]
+emits = ["command"]

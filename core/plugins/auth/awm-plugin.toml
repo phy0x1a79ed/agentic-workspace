@@ -3,6 +3,7 @@
 [plugin]
 name = "auth"
 version = "0.2.0"
+exclusive = true
 
 [[service]]
 name = "auth"
@@ -41,5 +42,6 @@ soft = true
 # The fronts each service declares.
 [[calls]]
 tool = "gateway"
+emits = ["awm/services"]
 verbs = ["services"]
 soft = true

@@ -78,12 +78,12 @@ async fn sources_and_nodes() {
 #[tokio::test]
 async fn relayed_calls_and_the_veil() {
     let r = rig().await;
-    let req = r.search.parse(&json!({"query": {"journals": {}, "papers@altair": {}, "journals@vega": {}}}), Some("peer:altair")).await.unwrap();
+    let req = r.search.parse(&json!({"query": {"journals": {}, "papers@altair": {}, "journals@vega": {}}}), Some("altair")).await.unwrap();
     assert!(req.relayed && req.remote.is_empty());
     assert_eq!(req.elsewhere, ["papers@altair", "journals@vega"]);
     assert_eq!(req.sources.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["journals"]);
     assert!(matches!(req.veil, Veil::Marks { .. } | Veil::Unreadable));
-    let req = r.search.parse(&json!({"query": "x"}), Some("session")).await.unwrap();
+    let req = r.search.parse(&json!({"query": "x"}), None).await.unwrap();
     assert!(!req.relayed && req.veil == Veil::None);
 }
 

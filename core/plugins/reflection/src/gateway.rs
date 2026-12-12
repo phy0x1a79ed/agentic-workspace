@@ -9,37 +9,24 @@ use awm_plugin_sdk::service::Context;
 use awm_plugin_sdk::{config, CallOpts, Hub, HubError};
 use serde_json::Value;
 
-/// One `POST /invoke`: `<tool> <verb>` with `args`, on `peer` when set, acting for `as_`.
+/// One call over the mesh: `<tool> <verb>` with `args`, on `node` when set.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Call {
     pub tool: String,
     pub verb: String,
     pub args: Value,
-    pub peer: Option<String>,
-    pub as_: Option<String>,
-    /// The session this call acts for, so that the door stamps it as the caller claim.
-    pub caller_pid: Option<u32>,
+    pub node: Option<String>,
     pub timeout: Duration,
 }
 
 impl Call {
-    /// A local call with no principal.
+    /// A call on this node.
     pub fn new(tool: &str, verb: &str, args: Value, timeout: Duration) -> Self {
-        Self { tool: tool.into(), verb: verb.into(), args, peer: None, as_: None, caller_pid: None, timeout }
+        Self { tool: tool.into(), verb: verb.into(), args, node: None, timeout }
     }
 
-    pub fn peer(mut self, peer: Option<&str>) -> Self {
-        self.peer = peer.map(str::to_string);
-        self
-    }
-
-    pub fn as_(mut self, as_: Option<&str>) -> Self {
-        self.as_ = as_.map(str::to_string);
-        self
-    }
-
-    pub fn caller_pid(mut self, pid: Option<u32>) -> Self {
-        self.caller_pid = pid;
+    pub fn node(mut self, node: Option<&str>) -> Self {
+        self.node = node.map(str::to_string);
         self
     }
 }
@@ -58,7 +45,7 @@ pub enum CallError {
 
 /// The gateway, as reflection calls it.
 pub trait Gateway: Send + Sync + 'static {
-    /// `GET /hub/contract/<contract>@<major>`: each provider's `{name, major, plugin, peer}`.
+    /// Each reachable provider of `<contract>@<major>`: `{name, plugin, service, node}`.
     fn contract_rows(&self, contract: &str, major: u32) -> impl Future<Output = Result<Vec<Value>, String>> + Send;
 
     /// One call. A null result reads as `{}`.
@@ -88,7 +75,7 @@ impl Gateway for Hub {
     }
 
     async fn call(&self, call: Call) -> Result<Value, CallError> {
-        let opts = CallOpts { peer: call.peer.clone(), as_: call.as_.clone(), caller_pid: call.caller_pid, timeout: call.timeout };
+        let opts = CallOpts { node: call.node.clone(), timeout: call.timeout };
         self.call_with(&call.tool, &call.verb, call.args.clone(), &opts).await.map_err(|e| classify(&call, &e))
     }
 }

@@ -130,17 +130,21 @@ edges.yml keeps the nodes, each node's public `key`, and the edges. An edge is `
 1. A tool served on no local plugin, whose catalogue on one or more peers lists user verbs, gets a face: a plugin the gateway adds to its load, with `face` set to its hosts. It has no folder and no process. The gateway serves its tool by dialing the host as plugin `gateway`. The face follows each catalogue change and goes when no peer lists the tool.
 2. A face of a tool on several peers takes a required `node` argument. A face of a tool on one peer calls that peer.
 3. A verb of a tool that declares `node = true` takes an optional `node` argument, listing the nodes whose catalogue holds the tool. The callee's SDK relays a call that names another node to the same tool there, with the call's token chain, and returns its answer.
-4. A plugin fans out with `nodes_with(tool)` and one call per node. It merges the answers itself.
+4. A plugin's call that names no node goes to this node when it serves the tool, else to the one peer whose catalogue holds it. A tool on several peers needs `node`.
+5. A plugin fans out with `nodes_with(tool)` and one call per node. It merges the answers itself.
+6. `GET /hub/session/...` and `/hub/emit/...` take `?node=`: the gateway opens the stream on that peer's socket. The far side admits the near gateway's streams on every tool whose user verbs it admits.
 
 ## Builds
 
-`builds.json` is `{<plugin>: {stable:{version, ref}, experimental?:{version, ref}, uses:{<verb>:n}, ok}}`. `ref` is an artifact file for a core plugin, or a folder snapshot under `<AWM_DIR>/builds/<plugin>/<version>/` for any other.
+Only an installed plugin has two builds. A core plugin runs one build, stable. `builds.json` is `{<plugin>: {stable:{version, ref}, experimental?:{version, ref}, uses:{<verb>:n}, answered:[<verb>], ok, active}}`. `ref` is the stable build's folder snapshot at `<AWM_DIR>/builds/<plugin>/<version>/`. The experimental build runs from `installed/<plugin>`.
 
-1. Install of a new version makes it the experimental build and keeps the stable one.
-2. The supervisor runs both builds of a plugin that is not `exclusive`, each with `AWM_BUILD` set and each on its own socket. An exclusive plugin runs only the build `builds.json` marks `active`.
-3. A call goes to the experimental build when it is up, unless the call says `stable`.
-4. Promotion: after 20 successful calls to the experimental build, covering every verb the stable build answered, the experimental build becomes stable. A success is an answer with no transport error. `ok:false` in `builds.json` holds promotion, and the cutover sets it until its live checks pass.
-5. `gateway swap {plugin, version}` makes any installed version stable. `gateway stable {plugin}` flips an exclusive plugin to its stable build for every caller. Only a trusted caller may use either.
+1. An update of an installed plugin makes the new folder the experimental build. It keeps the replaced folder as the stable build, unless a build is already on trial.
+2. The two builds must declare the same tools. An update that renames a tool replaces the plugin outright and runs one build.
+3. The supervisor runs both builds of a plugin that is not `exclusive`, under the instance keys `<service>` and `<service>.experimental`, each on its own socket. An exclusive plugin runs only the build `active` names.
+4. A call goes to the experimental build when it is up. A call that says `stable` goes to the stable build when one is up.
+5. Promotion: after 20 successful calls to the experimental build, covering every verb the stable build answered, the experimental build becomes stable and the plugin restarts. A success is an answer with no transport error. `ok:false` holds promotion. The cutover sets it until its live checks pass.
+6. The two builds of a plugin that is not `exclusive` share its stored state. A schema change stays readable by the stable build until that build leaves `builds.json`. A plugin whose migration rewrites its store in place is `exclusive`.
+7. `gateway swap {name, version}` makes a kept version stable. `gateway stable {name}` runs an exclusive plugin's stable build for every caller. Both are trusted writes that restart the plugin.
 
 ## The gateway's socket
 
@@ -163,4 +167,4 @@ The token and its chain are `identity.md`'s. On the wire:
 
 ## File arguments
 
-A verb marks a file argument with `files = [...]` in its manifest. The caller's SDK reads each named path on its own node and sends `{"$file": {name, b64}}` in its place, up to 24 MiB. `name` is the file's base name, and `b64` is standard base64 with padding. The callee's SDK writes the bytes to a temporary file and passes its path to the handler. A reply never carries file bytes this way. The gateway's reply path for pieced transfers stays as it is.
+A verb marks a file argument with `files = [...]` in its manifest. The argument holds one path or a list. The caller's SDK reads each path on its own node and sends `{"$file": {name, b64}}` in its place, up to 24 MiB for the whole call. `name` is the file's base name, and `b64` is standard base64 with padding. A list entry that is no path, such as `{filename, text}`, goes as it is. The callee's SDK writes each file's bytes to a temporary file, which lives until the call returns, and passes its path to the handler. It refuses a path string from another node, because that path names no file here. The handler reads the files itself. A reply never carries file bytes this way. The gateway's reply path for pieced transfers stays as it is.

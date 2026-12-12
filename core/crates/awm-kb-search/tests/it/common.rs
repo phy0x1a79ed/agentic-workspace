@@ -346,7 +346,7 @@ impl Rig {
         self.search.query(&args, None, None).await.unwrap()
     }
 
-    pub async fn ask_as(&self, args: Value, as_: Option<&str>) -> Result<Value, awm_kb_search::Fail> {
-        self.search.query(&args, as_, None).await
+    pub async fn ask_as(&self, args: Value, remote: Option<&str>) -> Result<Value, awm_kb_search::Fail> {
+        self.search.query(&args, remote, None).await
     }
 }

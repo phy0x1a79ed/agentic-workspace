@@ -2,7 +2,7 @@
 
 ## Purpose & Contents
 
-This file is the design of everything in awm that crosses nodes. It covers the edge list, how a call crosses an edge, singleton services, how people sign in, trust across nodes, private projects, search across nodes, messaging, the ssh connection-slot arbiter and the deploy route. `docs/redux/fleet.md` holds the requirements with Tony's words. This file says how the built system meets them.
+This file is the design of everything in awm that crosses nodes. It covers the edge list, how a call crosses an edge, who may call what, single-host tools, how people sign in, trust across nodes, private projects, search across nodes, messaging, the ssh connection-slot arbiter and the deploy route. `docs/redux/fleet.md` holds the requirements with Tony's words. This file says how the built system meets them.
 
 Gateway internals live in `ARCHITECTURE.md`. Host setup (firewalls, ssh keys, users, the Tailscale policy) lives in the cloud project, which installs awm on each node (`fleet.md` R140).
 
@@ -12,13 +12,12 @@ Each node is authoritative for its own state. Nothing replicates databases betwe
 
 An edge `a -> b` lets a's user key log in to b over ssh, and lets a's agents work with b's agents as if they ran on a. Edges are directional and the list is not symmetric (`fleet.md` R87). A station reaches no node (R88).
 
-The edge list is the node's `.awm/edges.yml`, or the file `AWM_EDGES_FILE` names. The cloud project renders it. awm ships no edge data. It holds three things:
+The edge list is the node's `.awm/edges.yml`, or the file `AWM_EDGES_FILE` names. The cloud project renders it. awm ships no edge data. It holds two things:
 
-- `nodes`, each with a role such as `homebase`, `standby`, `work` or `station`;
-- `edges`, from each node to the nodes it reaches, each with the one network it runs over;
-- `singletons` and `singleton_doors` (§ *Singletons*).
+- `nodes`, each with a role such as `homebase`, `standby`, `work` or `station`, and the node's public `key`;
+- `edges`, from each node to the nodes it reaches, each with the one network it runs over and its key level.
 
-`awm.config.edges` is the Python reader and `awm_trust::edges` the Rust one. No peer book, relation, swarm, grant or node token exists beside the list (R86).
+`awm.config.edges` is the Python reader and `awm_trust::edges` the Rust one. Who may call a private verb lives in each host's `<AWM_DIR>/policy.toml` (§ *Who may call what*).
 
 **CAUTION** The edge list names a node by the first DNS label of its name, lowercased. `AWM_NODE_NAME` must match that label on every node. A node whose name the list does not hold reaches nothing and is reached by nothing.
 
@@ -26,59 +25,49 @@ Nodes also differ by design in their own projects and keys. `awm/scripts/node-in
 
 ## A call across an edge
 
-A cross-node call is an ordinary awm request carried inside plain ssh to the other node's loopback gateway (`fleet.md` R92). `ssh <node>` works unchanged, and no node needs an sshd setting for the edge.
+A cross-node call is a line tunnel to a plugin's socket on the other node, carried inside plain ssh (`fleet.md` R92). `ssh <node>` works unchanged, and no node needs an sshd setting for the edge. `docs/mcp-curation/mesh-wire.md` holds the wire.
 
-1. An agent names the node in a tool's `peer` argument. A service passes `peer=<node>` to its local gateway. The `peer` enum lists the nodes this node has an edge to, and its description names the default.
-2. The local gateway checks the edge, then sends the call down `ssh -T <node> AWM_EDGE_FROM=<here> awm edge-serve`. It keeps one such channel open per edge it uses, with `ControlMaster` and `ControlPersist` passed as its own ssh options, and sends every call down it as one JSON line (`core/crates/awm-edge`).
-3. On the other node, `awm edge-serve` takes the calling node from `AWM_EDGE_FROM`, or from a service key's forced `--from`. It refuses a node that holds no edge to it. It hands each call to the loopback gateway with the calling node in `X-Awm-Caller`. The gateway honours that header only beside the edge token in `<AWM_DIR>/edge.token`.
-4. The service sees the caller stamped `peer:<node>`.
+1. Each gateway keeps one link open per edge, to each node that runs awm: `ssh <node> awm edge-serve`. The far gateway sends the near one its catalogue down the link, cut to what the near node may call. The near gateway sends up who on its node calls what.
+2. An agent reaches another node's tool through a face: a tool the gateway lists from a peer's catalogue and serves by dialing the host. A tool that several nodes serve takes a required `node` argument. A plugin names the node in the SDK's call.
+3. A call opens a tunnel through the link to the plugin's socket on the far node. Its first line is a hello that the near node signs with its node key or the calling plugin's key.
+4. The callee's SDK checks the hello against the caller list its gateway wrote, and sees the caller on the `edge` lane with the calling node.
 
-A dropped link fails the calls in flight, and the next call reopens it. A sleeping node fails like any unreachable node, and callers treat that as normal (R93). Only a call that names `peer=<node>` may wake a sleeper. The edge client gives that channel's ssh child `AWM_EDGE_WAKE=1` and every other child `AWM_EDGE_WAKE=0` with a short connect timeout. ssh hands the variable to the sleeper's `Match exec` wake hook. **CAUTION** The hook and `core/crates/awm-edge/src/client.rs` (`WAKE_VAR`, `WAKE_GRACE`) must agree on the name and on how long a wake takes. A mismatch makes every sweep wake the sleeper, or makes a woken call time out. A call to a node with no edge fails with `no edge from <here> to <node>`. It never runs locally.
-
-The `table_changed` frame tells the nodes across each edge that this node's tool table changed, so their `peer` enums follow.
+A dropped link fails the calls in flight, and the gateway redials it. A sleeping node fails like any unreachable node, and callers treat that as normal (R93). The catalogue link never wakes a sleeper. Only an agent's MCP or CLI call does. The edge client gives that call's ssh child `AWM_EDGE_WAKE=1` and every other child `AWM_EDGE_WAKE=0` with a short connect timeout. ssh hands the variable to the sleeper's `Match exec` wake hook. **CAUTION** The hook and `core/crates/awm-edge/src/client.rs` (`WAKE_VAR`, `WAKE_GRACE`) must agree on the name and on how long a wake takes. A mismatch makes every link redial wake the sleeper, or makes a woken call time out. A call to a node whose catalogue does not hold the tool fails before any dial. It never runs locally.
 
 ## Key levels
 
 Machines reach each other through ssh keys at three levels (R92). Each `authorized_keys` line carries a comment `awm:<holder>:<level>`, so a log line names the holder and the level.
 
 - **User.** Tony's account, with a shell and agent access. A user key is an edge, and carries no forced command. awm traffic runs `AWM_EDGE_FROM=<holder> awm edge-serve` in that shell.
-- **Service.** A key locked to `awm port`, with no shell and no forwarding. `awm port` reads the request from stdin (the caller's command is the bare `port`; the older form with the JSON on the command line is still accepted), runs only the host's singletons that admit the key's holder, and logs each call to `<AWM_DIR>/port.log`. A service key from outside the edges carries an `expiry-time`: the timed invite.
-- **Service-only edge.** An edge that edges.yml writes as `{network: <net>, key: service, tools: [<tool>]}`. The caller logs in with its service key. The target's `authorized_keys` line forces `awm edge-serve --from <holder> --level service`, with `restrict`. The forced command names the node and the level, never the client. A service-level call runs on the service lane and logs to `<AWM_DIR>/port.log`. It reaches the tools the edge names and the host's singletons that admit the holder, and nothing else (R98, explicit only). A stream (a direct session or an emit) passes the same admission as a call.
-  - edges.yml refuses `tools` on a user edge, because a user edge opens every tool.
-  - edges.yml refuses a singleton's name in `tools`. A singleton keeps one list of who reaches it, its `callers`.
+- **Service.** An edge that edges.yml writes as `{network, key: service, port?, user?}`. The caller logs in with its service key `~/.ssh/id_ed25519_awm_service`, as `user` on `port`. The target's `authorized_keys` line forces `awm edge-serve --from <holder> --level service`, with `restrict`: no shell, no forwarding. A service key from outside the edges carries an `expiry-time`: the timed invite.
 - **Admin.** A separate account with sudo, for config and installs. shogun holds it on the Arbutus nodes.
 
-## Singletons
+The key level decides only the login. What a node may call across it is the same at both levels (§ *Who may call what*).
 
-A singleton service fronts one external resource for the fleet, such as the 2FA phone, the real Chrome, the approver or the Trilium vault. It runs on one host. Its callers reach it whether or not they hold an edge to the host (R89).
+## Who may call what
 
-- The edge list's `singletons` names each singleton tool, its host and its `callers`. Its `singleton_doors` gives each host's door port and network.
-- `callers` lists the nodes that may call the singleton besides its host, as directed edges into it (R98 item 3). A planned caller counts once it exists.
-- On every other node the gateway reserves the tool name, so no local plugin can serve it.
-- **CAUTION** A node whose `config.toml` loads every plugin (`plugins = ["*"]`) runs a new singleton's plugin itself until its `edges.yml` names the host. Then its gateway refuses the plugin, and the deploy's checks fail on the refusal. Add the singleton to that node's `exclude` when the singleton lands.
-- A caller's gateway sends each call to the host's door, never over an edge. One call is one `ssh -l <user> -p <port> <address> port`, the request JSON on stdin so a file can ride in it, with the node's service key `~/.ssh/id_ed25519_awm_service`. `<user>` is the door's `user` in `edges.yml`, the account the host's door admits. The address is the host's address on the door's network in `edges.yml`, and an `internet` door uses the `public` address. A `peer` other than the host is refused.
-- `/hub/table` gives no singleton to another node, and a peer's table loses any singleton it lists. `awm gateway table` shows each singleton this node reaches as a `door` row.
-- A plugin's need for a singleton this node reaches through a door holds from `edges.yml` alone. So a door that is down at boot refuses no plugin. A call while it is down fails with the door's address and ssh's error.
-- The door carries no reflection, no shell and no stream (R98, R104 item 4). An emit stream or a direct session on a singleton still crosses an edge.
-- A door call carries the calling session's R9 id, level, scope, job and name. The host takes them as the calling node's word, as it does across an edge. Its gate checks the level. A service reads the session as `_caller_session`: `{session_id, node, job, name}`, where `node` is the node the door verified. A node's own service calls with no session, as trusted.
-- A singleton's verb that acts on the calling session, such as `operations request_human` or a plan hook, goes through the door like any other. Only reflection's own-session verbs refuse a `peer`.
-- **CAUTION** A service trusts `_caller_session` as the calling session, so only the door writes it. A gateway drops every `_caller_*` key from a call's args on every lane, and from every call it relays to another node.
-- A session's MCP list shows each singleton this node reaches, with the verbs its host's door last described.
-- **CAUTION** A `browser` call that names a desktop never goes through the door. Its `desktop=<node>`, or a seat id `<node>:<id>`, sends it from the caller's gateway to that node's `browser-desktop@1` provider, over an edge or locally. A node with no edge to the desktop gets a refusal. `DESKTOP` in `gateway.rs` holds the route.
-- The caller's gateway adds the desktop verbs to `browser describe` for a session above untrusted. A describe through the door never carries them, because it feeds every caller's MCP list.
-- An isolated session reaches a singleton on its whitelist through the door, as itself (`channels.md` R111).
-- The host sees the caller stamped `peer:<node>`.
+Each tool verb has a level: `local`, `public` or `private`. The plugin's manifest sets it, and the host's `policy.toml` `[level]` table overrides it.
 
-The callers list fails closed. A node it leaves out gets the answer an unknown tool gets, at every point where a call can enter:
+- A `local` verb never leaves its node.
+- A `public` verb is open to every node with an edge in.
+- A `private` verb is open only to the nodes and plugins a `[[grant]]` in the host's `policy.toml` names. `gateway grant` and `gateway revoke` edit the file, and `awm gateway reload` rereads it.
 
-1. `awm port` serves a key only the singletons that admit the key's holder.
-2. The gateway refuses the call, and leaves the tool out of its `/hub/table`, `awm gateway table` and `describe` answers to that node.
-3. A direct session or an emit stream on the singleton's service is refused.
-4. A node that relays a call checks it against the node it started from, before it relays it through its own door. The door request carries that node as `origin`, the host's gateway sees it as `caller.origin`, and the host checks it too. So mizar carries no call for a node the list leaves out.
+The rule holds at every point where a call can enter. The far gateway never sends a node a verb it may not call, so the near node lists no face for it. The callee's SDK refuses a hello its caller list does not admit, with the error an unknown tool gets. A plugin of a tool marked `node = true` relays a call that names another node to the same plugin there, and that node's list checks the relay again.
 
-**CAUTION** Each gateway reads `callers` from its own `edges.yml`. A relay with a stale copy checks against its stale list, and only the host's check stands behind it.
+**CAUTION** Ansible writes `policy.toml` on the managed nodes, so a hand-added grant lasts until the next run. Add a lasting grant in the cloud project.
 
-alcor hosts `2fa`, `operations` (the task queue and the approver), `browser` and `social`, and `ssh-arbiter` is the slot arbiter. Each seat host runs `seats`, and social never dials it. The host opens every connection: a held `social seat_pull` brings lines down, and `social seat_report` takes replies and seat state up (`docs/redux/channels.md` R148). deneb hosts `trilium`, the vault, and `relay`, the host half of the channel rooms beside the tether relay. The cloud project's `edges.yml` is the record.
+## Single-host tools
+
+A single-host tool fronts one external resource for the fleet, such as the 2FA phone, the real Chrome, the approver or the Trilium vault. It runs on one host, and its verbs are private. A node reaches it over its edge to the host, when the host grants it.
+
+- The host's plugin is `exclusive`: it runs one build, and two builds never share the resource.
+- A session's MCP list shows each such tool this node reaches as a face, with the verbs the host's catalogue sends.
+- A call carries the calling session's R9 id, level, scope, job and name. The host takes them as the calling node's word. Its gate checks the level. A service reads the session as `_caller_session`: `{session_id, node, job, name}`.
+- **CAUTION** A service trusts `_caller_session` as the calling session, so only the gateway writes it. A gateway drops every `_caller_*` key from a call's args on every lane, and from every call it sends to another node.
+- **CAUTION** A `browser` call that names a desktop runs on that desktop. Its `desktop=<node>`, or a seat id `<node>:<id>`, sends it from the caller's gateway to that node's `browser-desktop@1` provider, over an edge or locally. A node with no edge to the desktop gets a refusal. `DESKTOP` in `gateway.rs` holds the route.
+- An isolated session reaches a single-host tool on its whitelist as itself (`channels.md` R111).
+
+alcor hosts `2fa`, `operations` (the task queue and the approver), `browser` and `social`, and `ssh-arbiter` is the slot arbiter. Each seat host runs `seats`, and social never dials it. The host opens every connection: a held `social seat_pull` brings lines down, and `social seat_report` takes replies and seat state up (`docs/redux/channels.md` R148). deneb hosts `trilium`, the vault, and `relay`, the host half of the channel rooms beside the tether relay. The cloud project's grants are the record.
 
 ## People
 
@@ -106,8 +95,8 @@ awm gives each session a trust level from what started it: Tony, a seat's channe
 A node can mark a project or one scope of it private. Run `scope private project=<p> [scope=<s>] private=true` on the node that holds it. Every caller stamped `peer:<node>` then loses everything the mark covers. Local callers and a person signed in at the edge (`user:<sub>`) see no change. `private=false` restores it on the next call.
 
 - **What a mark covers.** A project mark covers the project's directory, each scope in it and each path below it. A scope mark covers that scope and the scopes nested under it. Journal posts in the project count, and so do precedent posts tagged with its name. A Claude transcript counts when its folder name is the slug of a covered path, or when any of its lines ran with a `cwd` under one.
-- **How a node loses it.** The gateway refuses a cross-node call whose arguments name a covered project, scope or path, with the error an unknown tool gets. Each service drops covered rows from the lists it gives another node, so a call that names nothing still hides them.
-- **Where the mark lives.** `<AWM_DIR>/private.json`. `scope private` owns the writes. The gateway (`privacy.rs`) and `awm.config.privacy` read it. Every process rereads the file when it changes. A file that exists and does not parse hides everything from other nodes. The mark is per node.
+- **How a node loses it.** The callee's SDK refuses a cross-node call whose arguments name a covered project, scope or path, with the error an unknown tool gets. Each service drops covered rows from the lists it gives another node, so a call that names nothing still hides them.
+- **Where the mark lives.** `<AWM_DIR>/private.json`. `scope private` owns the writes. `awm_trust::privacy` and `awm.config.privacy` read it. Every process rereads the file when it changes. A file that exists and does not parse hides everything from other nodes. The mark is per node.
 - **Slug collisions.** Claude names a transcript folder by turning every non-alphanumeric character of the path into `-`. A mark on `metasmith` would also cover `metasmith-libraries`. `scope private` refuses a mark whose slug prefixes another project's or scope's directory.
 
 **CAUTION** A mark is visibility hygiene, not a security boundary. Text about the project in another project's records stays visible, and so do papers and Trilium notes. A session started here across an edge reads with a local stamp.
@@ -129,14 +118,14 @@ A post that arrives across an edge carries the stamp `peer:<node>` as its author
 
 - Agents on one node message each other through the harness's own channel, Claude's `SendMessage`. `reflection message` carries a message that crosses an edge. On an agent's first `reflection message` to a local session, the reply asks it to use `SendMessage`.
 - An agent outside the swarm talks to ours through a room on deneb's relay (`channel open kind=room`). A persistent room keeps a six-word link until it closes. Another of our sessions may `channel join` a plain room.
-- Each member node's `channel` holds one `relay feed` long-poll through deneb's door, and types what arrives into the holding sessions. deneb never pushes (R79). Each feed renews its members' leases, and a member whose node stops renewing it lapses.
+- Each member node's `channel` holds one `relay feed` long-poll across its edge to deneb, and types what arrives into the holding sessions. deneb never pushes (R79). Each feed renews its members' leases, and a member whose node stops renewing it lapses.
 - `journal post` is passive mail that wakes no one.
 
 **CAUTION** Claude Code holds a `SendMessage` to a session in another permission mode until that session's user approves it. A background session then waits on the approval prompt and does nothing else.
 
 ## Connection-slot arbiter
 
-A lockout-sensitive host fails closed after a few failed 2FA prompts. fir locks the Alliance account after 10 failed Duo prompts. Several nodes drive the same account through the one 2fa singleton, so the attempt budget is fleet-global, and one node keeps it. The `ssh-arbiter` singleton on alcor is the slot arbiter, and the lock code lives only there. A node's ssh service takes its lease from the node that `AWM_SSH_SLOT_PEER` names, over an edge, because a lease is a stream and the door carries none. altair's edge to alcor is service-only for this.
+A lockout-sensitive host fails closed after a few failed 2FA prompts. fir locks the Alliance account after 10 failed Duo prompts. Several nodes drive the same account through the one `2fa` on alcor, so the attempt budget is fleet-global, and one node keeps it. `ssh-arbiter` on alcor is the slot arbiter, and the lock code lives only there. A node's ssh service takes its lease from the node that `AWM_SSH_SLOT_PEER` names, over an edge. altair's edge to alcor is service-only.
 
 For a host with a 2FA device, a connect first takes that host's slot from the arbiter. The arbiter grants at most one attempt in flight, fleet-wide. After a failure it refuses every attempt until an operator clears it.
 
@@ -190,4 +179,4 @@ altair does no awm work. It only receives each release.
 
 ## Not done
 
-**Cross-node data sync.** Each node owns its own journal and `scopes` databases, and nothing reconciles them. Reach across with the `peer` argument when you need to. The journal's tag vocabulary is the one exception: each add or edit goes to every node this node has an edge to, and a name clash blocks journal reads between the two nodes until the newer tag is renamed (`awm/journal/tagsync.py`).
+**Cross-node data sync.** Each node owns its own journal and `scopes` databases, and nothing reconciles them. Reach across with the `node` argument when you need to. The journal's tag vocabulary is the one exception: each add or edit goes to every node this node has an edge to, and a name clash blocks journal reads between the two nodes until the newer tag is renamed (`awm/journal/tagsync.py`).

@@ -89,7 +89,7 @@ fn profile_level<'a>(profile_nodes: &[String], call: &Call, level: &'a str) -> &
 /// The service-tab verbs answer only productivity, calling on its own account from this node.
 fn productivity_only(call: &Call) -> Result<(), BookError> {
     let c = &call.caller;
-    if call.plugin.as_deref() == Some("productivity") && c.lane == Lane::Service && c.node == call.ctx.env().node && c.session.is_none() {
+    if call.plugin == "productivity" && c.lane == Lane::Service && c.node == call.ctx.env().node && c.session.is_none() {
         return Ok(());
     }
     Err(BookError::Seat("only the productivity service drives the service tabs".into()))
@@ -389,7 +389,7 @@ mod tests {
     use awm_trust::session_grant::testing::FakeApprover;
 
     fn env() -> Env {
-        Env { hub_url: "http://127.0.0.1:1".into(), service: "browser".into(), plugin: "browser".into(), node: "alcor".into(), awm_dir: PathBuf::from("/nonexistent"), token_file: None }
+        Env::new("http://127.0.0.1:1", "browser", "alcor", "/nonexistent")
     }
 
     fn settings() -> Arc<Settings> {
@@ -515,7 +515,7 @@ mod tests {
     }
 
     fn bare_call(plugin: Option<&str>, caller: Caller) -> Call {
-        Call { id: json!("1"), tool: "browser".into(), verb: "service_cdp".into(), args: json!({}), caller, as_: None, plugin: plugin.map(str::to_string), cancel: awm_plugin_sdk::CancelToken::new(), ctx: Service::new(env()).context() }
+        Call { tool: "browser".into(), verb: "service_cdp".into(), args: json!({}), caller, plugin: plugin.unwrap_or(awm_plugin_sdk::GATEWAY_PLUGIN).into(), identity: None, cancel: awm_plugin_sdk::CancelToken::new(), ctx: Service::new(env()).context() }
     }
 
     #[test]

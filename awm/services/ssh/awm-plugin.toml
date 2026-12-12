@@ -1,6 +1,7 @@
 [plugin]
 name = "ssh"
 version = "0.1.0"
+exclusive = true
 
 [[service]]
 name = "ssh"
@@ -19,3 +20,8 @@ platform = ["linux"]
 [[calls]]
 tool = "2fa"
 verbs = ["burst", "status"]
+
+# The fleet-wide connection slot, held as an open session (ssh-arbiter).
+[[calls]]
+tool = "ssh-arbiter"
+sessions = ["lease"]

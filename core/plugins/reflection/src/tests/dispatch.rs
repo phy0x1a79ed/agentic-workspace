@@ -48,11 +48,11 @@ async fn test_every_published_verb_has_a_handler_and_a_reflection_name() {
 #[tokio::test]
 async fn test_message_self_goes_to_the_harness_that_owns_the_caller() {
     let fx = Fx::new();
-    let out = fx.run("message_self", json!({"_caller_pid": ME, "text": "/compact", "followup": "go on"})).await;
+    let out = fx.run_me("message_self", json!({"text": "/compact", "followup": "go on"})).await;
     assert!(ok(&out) && out["ticket"] == "t-1", "{out}");
     let (verb, args) = fx.cc().last();
-    assert!(verb == "send" && args["pid"] == ME && args["submit"] == true, "{args}");
-    assert!(fx.ds().verbs().iter().all(|v| v == "resolve"));
+    assert!(verb == "send" && args["session_id"] == json!(my_id()) && args["submit"] == true, "{args}");
+    assert!(fx.ds().verbs().is_empty());
     let tickets = fx.app.open_tickets().await;
     assert_eq!(tickets.len(), 1);
     assert_eq!((tickets[0]["session_id"].as_str(), tickets[0]["tool"].as_str()), (Some(my_id().as_str()), Some("harness-cc")));
@@ -61,13 +61,13 @@ async fn test_message_self_goes_to_the_harness_that_owns_the_caller() {
 #[tokio::test]
 async fn test_a_caller_no_harness_owns_is_refused() {
     let fx = Fx::new();
-    let out = fx.run("compact", json!({"_caller_pid": 99})).await;
-    assert!(refused(&out) && error(&out).contains("pid 99"), "{out}");
+    let out = fx.app.handle("compact", &Frame { session_id: Some(third()), ..Frame::default() }, &json!({})).await;
+    assert!(refused(&out) && error(&out).contains(&third()), "{out}");
     assert!(!fx.cc().verbs().contains(&"compact".to_string()));
 }
 
 #[tokio::test]
-async fn test_a_call_with_no_caller_pid_is_refused() {
+async fn test_a_call_with_no_calling_session_is_refused() {
     let fx = Fx::new();
     let out = fx.run("compact", json!({})).await;
     assert!(refused(&out) && error(&out).contains("could not tell which session"), "{out}");
@@ -77,7 +77,7 @@ async fn test_a_call_with_no_caller_pid_is_refused() {
 async fn test_a_name_two_harnesses_answer_to_is_refused() {
     let fx = Fx::new();
     fx.ds().set("d1", json!({"session_id": format!("ds{}", "b".repeat(32)), "name": "me"}));
-    let out = fx.run("interrupt", json!({"_caller_pid": ME, "to": {"name": "me"}})).await;
+    let out = fx.run_me("interrupt", json!({"to": {"name": "me"}})).await;
     assert!(refused(&out) && error(&out).contains(&my_id()) && error(&out).contains(&"b".repeat(32)), "{out}");
 }
 
@@ -93,8 +93,8 @@ async fn test_a_call_from_a_peer_does_not_fan_out_again() {
 #[tokio::test]
 async fn test_a_peer_inside_to_says_where_it_goes() {
     let fx = Fx::new();
-    let out = fx.run("message", json!({"to": {"id": other(), "peer": "altair"}, "text": "hi"})).await;
-    assert!(reason(&out).contains("peer goes beside verb, not inside to"), "{out}");
+    let out = fx.run("message", json!({"to": {"id": other(), "node": "altair"}, "text": "hi"})).await;
+    assert!(reason(&out).contains("node goes beside verb, not inside to"), "{out}");
 }
 
 /// Only a session a harness recorded, by hand with no level, reads trusted (R103 item 2).
@@ -111,12 +111,12 @@ async fn test_a_session_no_harness_knows_reads_untrusted() {
 async fn test_start_other_passes_the_spec_through_and_records_trust() {
     let fx = Fx::new();
     let out = fx
-        .run("start_other", json!({"_caller_pid": ME, "project": "awm", "scope": "x",
+        .run_me("start_other", json!({"project": "awm", "scope": "x",
                                     "trust": "cooperative", "name": "ana"}))
         .await;
     let starts = fx.cc().calls_of("start");
     assert_eq!(starts.len(), 1);
-    assert!(starts[0]["name"] == "ana" && starts[0]["pid"] == ME, "{}", starts[0]);
+    assert!(starts[0]["name"] == "ana" && starts[0].get("pid").is_none(), "{}", starts[0]);
     assert_eq!(out["trust"], "cooperative", "{out}");
     assert_eq!(fx.app.level_of(Some(&new_id()), false).await, "cooperative");
     assert!(fx.trust_file().await[new_id()]["origin"].as_str().unwrap().starts_with("session:"));
@@ -136,7 +136,7 @@ async fn test_a_clear_event_records_the_old_session_as_the_parent() {
 #[tokio::test]
 async fn test_an_isolated_start_is_untrusted_unless_trust_is_named() {
     let fx = Fx::new();
-    let out = fx.run("start_other", json!({"_caller_pid": ME, "project": "awm", "scope": "x", "isolated": true})).await;
+    let out = fx.run_me("start_other", json!({"project": "awm", "scope": "x", "isolated": true})).await;
     assert_eq!(fx.cc().calls_of("start")[0]["isolated"], true);
     assert_eq!(out["trust"], "untrusted");
 }
@@ -145,7 +145,7 @@ async fn test_an_isolated_start_is_untrusted_unless_trust_is_named() {
 async fn test_a_start_above_the_callers_trust_is_refused() {
     let fx = Fx::new();
     fx.app.record_trust(&my_id(), "cooperative", "test").await;
-    let out = fx.run("start_other", json!({"_caller_pid": ME, "project": "awm", "scope": "x", "trust": "trusted"})).await;
+    let out = fx.run_me("start_other", json!({"project": "awm", "scope": "x", "trust": "trusted"})).await;
     assert!(refused(&out) && error(&out).contains("cannot start a trusted session"), "{out}");
     assert!(!fx.cc().verbs().contains(&"start".to_string()));
 }
@@ -155,7 +155,7 @@ async fn test_a_steer_the_callers_trust_forbids_is_refused() {
     let fx = Fx::new();
     fx.cc().set("j2", peer_row());
     fx.deny_steers("no");
-    let out = fx.run("interrupt", json!({"_caller_pid": ME, "to": {"id": other()}})).await;
+    let out = fx.run_me("interrupt", json!({"to": {"id": other()}})).await;
     assert_eq!(out, json!({"ok": false, "error": "no"}));
     assert!(!fx.cc().verbs().contains(&"interrupt".to_string()));
 }
@@ -166,7 +166,7 @@ async fn test_a_trusted_sessions_stop_of_another_session_still_runs_the_check() 
         let fx = Fx::new();
         fx.cc().set("j2", peer_row());
         fx.deny_steers("no");
-        let out = fx.run(verb, json!({"_caller_pid": ME, "to": {"id": other()}, "confirm": true})).await;
+        let out = fx.run_me(verb, json!({"to": {"id": other()}, "confirm": true})).await;
         assert_eq!(out, json!({"ok": false, "error": "no"}), "{verb}");
         assert_eq!(fx.asked(), [("trusted".to_string(), verb.to_string(), Some("trusted".to_string()))]);
         assert!(!fx.cc().verbs().contains(&"stop".to_string()));
@@ -177,19 +177,19 @@ async fn test_a_trusted_sessions_stop_of_another_session_still_runs_the_check() 
 async fn test_cd_claims_the_new_scope_and_releases_the_old() {
     let fx = Fx::new();
     *fx.gw().scope_fixed.lock().unwrap() = Some(json!({"ok": true, "claimed": true}));
-    let out = fx.run("cd", json!({"_caller_pid": ME, "path": "/w/projects/awm/new"})).await;
+    let out = fx.run_me("cd", json!({"path": "/w/projects/awm/new"})).await;
     assert!(ok(&out) && out["claim"]["claimed"] == true, "{out}");
     let calls = fx.gw().calls_to("scope");
     assert_eq!(calls.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["claim", "release"]);
     assert!(calls[0].1["scope"] == "new" && calls[1].1["scope"] == "old");
-    assert_eq!(fx.cc().last(), ("set".to_string(), json!({"pid": ME, "cwd": "/w/projects/awm/new"})));
+    assert_eq!(fx.cc().last(), ("set".to_string(), json!({"session_id": my_id(), "cwd": "/w/projects/awm/new"})));
 }
 
 #[tokio::test]
 async fn test_a_background_session_does_not_move_into_a_held_scope() {
     let fx = Fx::new();
     *fx.gw().scope_fixed.lock().unwrap() = Some(json!({"ok": false, "claimed": false, "holder": "cc99"}));
-    let out = fx.run("cd", json!({"_caller_pid": ME, "path": "/w/projects/awm/new"})).await;
+    let out = fx.run_me("cd", json!({"path": "/w/projects/awm/new"})).await;
     assert!(refused(&out) && reason(&out).contains("cc99"), "{out}");
     assert!(!fx.cc().verbs().contains(&"set".to_string()));
 }
@@ -197,7 +197,7 @@ async fn test_a_background_session_does_not_move_into_a_held_scope() {
 #[tokio::test]
 async fn test_a_lost_event_raises_the_alarm_and_closes_its_ticket() {
     let fx = Fx::new();
-    fx.run("compact", json!({"_caller_pid": ME, "followup": "go on"})).await;
+    fx.run_me("compact", json!({"followup": "go on"})).await;
     let out = fx.run("harness_event", json!({"session_id": my_id(), "ticket": "t-1", "kind": "lost", "reason": "worker swapped twice"})).await;
     assert!(ok(&out) && out["alarm"]["journal"] == true, "{out}");
     assert!(fx.app.open_tickets().await.is_empty());
@@ -206,7 +206,7 @@ async fn test_a_lost_event_raises_the_alarm_and_closes_its_ticket() {
     assert!(lost[0]["reason"] == "worker swapped twice" && lost[0]["command"] == "/compact", "{}", lost[0]);
     let posts = fx.posts();
     assert_eq!(posts.len(), 1);
-    assert_eq!((&posts[0]["project"], &posts[0]["scope"]), (&json!("awm"), &json!("redux-harness")));
+    assert_eq!((&posts[0]["project"], &posts[0]["scope"]), (&json!("awm"), &json!("old")));
     fx.app.settle().await;
 }
 
@@ -215,7 +215,7 @@ async fn test_an_event_that_beats_its_ticket_keeps_it_closed() {
     let fx = Fx::new();
     fx.run("harness_event", json!({"session_id": my_id(), "ticket": "t-1", "kind": "done"})).await;
     fx.app.settle().await;
-    fx.run("compact", json!({"_caller_pid": ME, "followup": "go on"})).await;
+    fx.run_me("compact", json!({"followup": "go on"})).await;
     assert!(fx.app.open_tickets().await.is_empty());
 }
 
@@ -242,10 +242,10 @@ async fn test_a_failure_is_logged_without_the_callers_text() {
     let _guard = logs.install();
     let fx = Fx::new();
     fx.cc().clear();
-    fx.run("message_self", json!({"_caller_pid": ME, "text": "secret words"})).await;
+    fx.run_me("message_self", json!({"text": "secret words"})).await;
     let text = logs.text();
     assert!(!text.contains("secret words"), "{text}");
-    assert!(text.contains("message_self failed for caller pid 4242"), "{text}");
+    assert!(text.contains(&format!("message_self failed for caller {}", my_id())), "{text}");
 }
 
 /// No provider is named in reflection: the table lists them, each says its code.
@@ -253,9 +253,9 @@ async fn test_a_failure_is_logged_without_the_callers_text() {
 async fn test_the_providers_come_from_the_live_contract_table() {
     let fx = Fx::new();
     *fx.gw().rows.lock().unwrap() = Some(Ok(vec![
-        json!({"name": "harness-cc", "major": 1, "plugin": "cch", "peer": null}),
-        json!({"name": "harness-ds", "major": 2, "plugin": "dsh", "peer": null}),
-        json!({"name": "harness-x", "major": 1, "plugin": "x", "peer": "altair"}),
+        json!({"name": "harness-cc", "major": 1, "plugin": "cch", "node": null}),
+        json!({"name": "harness-ds", "major": 2, "plugin": "dsh", "node": null}),
+        json!({"name": "harness-x", "major": 1, "plugin": "x", "node": "altair"}),
     ]));
     {
         let mut codes = fx.gw().codes.lock().unwrap();
@@ -272,21 +272,21 @@ async fn test_the_providers_come_from_the_live_contract_table() {
 #[tokio::test]
 async fn test_wait_records_the_wait_then_stops_the_caller_keeping_its_conversation() {
     let fx = Fx::new();
-    let out = fx.run("wait", json!({"_caller_pid": ME, "until": [other()]})).await;
+    let out = fx.run_me("wait", json!({"until": [other()]})).await;
     assert!(ok(&out) && out["waiting"] == true, "{out}");
-    assert_eq!(fx.cc().last(), ("stop".to_string(), json!({"session_id": my_id(), "pid": ME, "keep": true, "confirm": true})));
+    assert_eq!(fx.cc().last(), ("stop".to_string(), json!({"session_id": my_id(), "keep": true, "confirm": true})));
     let waits = fx.run("waits", json!({})).await["waits"].clone();
     assert_eq!(waits.as_array().unwrap().len(), 1);
     let row = &waits[0];
     assert_eq!((&row["session_id"], &row["until"], &row["kept"]), (&json!(my_id()), &json!([other()]), &json!(true)));
-    assert_eq!((&row["project"], &row["scope"]), (&json!("awm"), &json!("redux-harness")));
+    assert_eq!((&row["project"], &row["scope"]), (&json!("awm"), &json!("old")));
 }
 
 #[tokio::test]
 async fn test_a_wait_whose_stop_fails_is_not_left_behind() {
     let fx = Fx::new();
     fx.cc().answer("stop", json!({"ok": false, "reason": "claude stop failed"}));
-    let out = fx.run("wait", json!({"_caller_pid": ME, "until": [other()]})).await;
+    let out = fx.run_me("wait", json!({"until": [other()]})).await;
     assert!(refused(&out));
     assert_eq!(fx.run("waits", json!({})).await["waits"], json!([]));
 }
@@ -294,7 +294,7 @@ async fn test_a_wait_whose_stop_fails_is_not_left_behind() {
 #[tokio::test]
 async fn test_the_last_retire_resumes_the_waiter_with_the_wake_line() {
     let fx = Fx::new();
-    fx.run("wait", json!({"_caller_pid": ME, "until": [other(), third()]})).await;
+    fx.run_me("wait", json!({"until": [other(), third()]})).await;
     fx.cc().set("w2", json!({"session_id": other(), "name": "w2"}));
     fx.cc().answer("stop", json!({"ok": true, "session_id": other()}));
     assert_eq!(fx.run("stop", json!({"to": {"id": other()}})).await["woken"], json!([]));
@@ -311,7 +311,7 @@ async fn test_the_last_retire_resumes_the_waiter_with_the_wake_line() {
 #[tokio::test]
 async fn test_a_failed_wake_raises_an_alarm_and_keeps_the_wait() {
     let fx = Fx::new();
-    fx.run("wait", json!({"_caller_pid": ME, "until": [other()]})).await;
+    fx.run_me("wait", json!({"until": [other()]})).await;
     fx.cc().answer("resume", json!({"ok": false, "reason": "no transcript"}));
     assert_eq!(fx.run("retired", json!({"session_id": other()})).await["woken"], json!([]));
     assert!(fx.app.recent_lost().await[0]["reason"].as_str().unwrap().contains("no transcript"));
@@ -321,7 +321,7 @@ async fn test_a_failed_wake_raises_an_alarm_and_keeps_the_wait() {
 #[tokio::test]
 async fn test_the_start_check_alarms_once_for_a_lost_session() {
     let fx = Fx::new();
-    fx.run("wait", json!({"_caller_pid": ME, "until": [other(), third()]})).await;
+    fx.run_me("wait", json!({"until": [other(), third()]})).await;
     let (o, t) = (other(), third());
     let state = |sid: String| {
         let (o, t) = (o.clone(), t.clone());
@@ -344,7 +344,7 @@ async fn test_the_start_check_alarms_once_for_a_lost_session() {
 #[tokio::test]
 async fn test_the_start_check_counts_a_retire_it_missed() {
     let fx = Fx::new();
-    fx.run("wait", json!({"_caller_pid": ME, "until": [other()]})).await;
+    fx.run_me("wait", json!({"until": [other()]})).await;
     let woke = Arc::new(Mutex::new(vec![]));
     let w = woke.clone();
     let wake = move |row: Value| {
@@ -386,9 +386,9 @@ async fn test_a_hand_started_session_reads_as_trusted_and_a_recorded_one_keeps_i
 async fn test_a_start_into_a_held_scope_is_refused_before_it_launches() {
     let fx = Fx::new();
     fx.gw().use_claims();
-    fx.run("start_other", json!({"_caller_pid": ME, "project": "awm", "scope": "x"})).await;
+    fx.run_me("start_other", json!({"project": "awm", "scope": "x"})).await;
     let starts = fx.cc().calls_of("start").len();
-    let out = fx.run("start_other", json!({"_caller_pid": ME, "project": "awm", "scope": "x", "name": "two"})).await;
+    let out = fx.run_me("start_other", json!({"project": "awm", "scope": "x", "name": "two"})).await;
     assert!(refused(&out) && reason(&out).contains(&new_id()), "{out}");
     assert_eq!(fx.cc().calls_of("start").len(), starts);
 }
@@ -401,7 +401,7 @@ async fn test_a_start_that_loses_the_claim_stops_the_new_session() {
         c.unlisted = true;
         c.hold("awm", "x", json!({"session_id": format!("cc{}", "9".repeat(32)), "pid": 1}));
     });
-    let out = fx.run("start_other", json!({"_caller_pid": ME, "project": "awm", "scope": "x"})).await;
+    let out = fx.run_me("start_other", json!({"project": "awm", "scope": "x"})).await;
     assert!(refused(&out) && out["stopped"] == json!(new_id()), "{out}");
     let (verb, args) = fx.cc().last();
     assert!(verb == "stop" && args["session_id"] == json!(new_id()) && args["keep"] == false, "{args}");
@@ -417,7 +417,7 @@ async fn test_a_stop_releases_the_sessions_claims() {
             c.hold("awm", "y", json!({"session_id": format!("cc{}", "9".repeat(32)), "pid": 1}));
         });
         fx.cc().answer("stop", json!({"ok": true, "session_id": my_id()}));
-        let out = fx.run(verb, json!({"_caller_pid": ME, "to": {"id": my_id()}, "confirm": true})).await;
+        let out = fx.run_me(verb, json!({"to": {"id": my_id()}, "confirm": true})).await;
         assert!(ok(&out), "{verb}: {out}");
         let held: Vec<(String, String)> = fx.gw().with_claims(|c| c.held.iter().map(|(k, _)| k.clone()).collect());
         assert_eq!(held, [("awm".to_string(), "y".to_string())], "{verb}");
@@ -429,8 +429,7 @@ async fn test_a_stop_releases_the_sessions_claims() {
 async fn test_start_other_defaults_to_opus_at_medium_effort() {
     for (given, want) in [(json!({}), ("opus", "medium")), (json!({"model": "sonnet"}), ("sonnet", "medium")), (json!({"effort": "low"}), ("opus", "low"))] {
         let fx = Fx::new();
-        let args = crate::app::merged(&json!({"_caller_pid": ME, "project": "awm", "scope": "x"}), &given);
-        let out = fx.app.handle("start_other", &Frame::from_args(&args, None, None), &args).await;
+        let out = fx.run_me("start_other", crate::app::merged(&json!({"project": "awm", "scope": "x"}), &given)).await;
         assert!(!refused(&out), "{given}: {out}");
         let start = fx.cc().calls_of("start").pop().expect("a start");
         assert_eq!((start["model"].clone(), start["effort"].clone()), (json!(want.0), json!(want.1)), "{given}");
@@ -442,7 +441,7 @@ async fn test_start_other_defaults_to_opus_at_medium_effort() {
 async fn test_effort_above_high_is_refused_on_start_and_on_the_effort_verb() {
     for level in ["xhigh", "max"] {
         let fx = Fx::new();
-        let out = fx.run("start_other", json!({"_caller_pid": ME, "project": "awm", "scope": "x", "model": "opus", "effort": level})).await;
+        let out = fx.run_me("start_other", json!({"project": "awm", "scope": "x", "model": "opus", "effort": level})).await;
         assert!(refused(&out) && reason(&out).contains("upper limit"), "{level}: {out}");
         assert!(reason(&fx.run("effort", json!({"level": level})).await).ends_with("upper limit for any model."), "{level}");
     }

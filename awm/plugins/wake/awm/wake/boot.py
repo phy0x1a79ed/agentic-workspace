@@ -61,7 +61,7 @@ async def _release(cfg: wake_config.WakeConfig, gw: Gateway, report: dict[str, A
         return None
     try:
         return await gw.call(WAKE, "standby_release", {"down": cfg.node, "report": report},
-                             peer=partner)
+                             node=partner)
     except CallError as exc:
         return {"ok": False, "error": str(exc)}
 

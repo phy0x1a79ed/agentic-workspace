@@ -23,13 +23,15 @@ const LABEL_MAX: usize = 64;
 /// Who is calling: the frame's `as` stamp and its calling plugin.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Caller<'a> {
-    pub as_: Option<&'a str>,
+    /// The call came over an edge from another node.
+    pub remote: bool,
+    /// The calling plugin. None for an agent's call through the gateway.
     pub plugin: Option<&'a str>,
 }
 
 impl Caller<'static> {
     /// A call from this host's own CLI or service, with no plugin.
-    pub const OPERATOR: Caller<'static> = Caller { as_: None, plugin: None };
+    pub const OPERATOR: Caller<'static> = Caller { remote: false, plugin: None };
 }
 
 pub struct VerbSpec {
@@ -81,7 +83,7 @@ fn runtime(e: AuthStoreError) -> VerbError {
 /// Refuse a call that arrived through an edge listener or from any plugin. The in-process edge
 /// reads its material by a direct call.
 fn operator_only(caller: Caller<'_>, verb: &str) -> Result<(), VerbError> {
-    if caller.as_.is_some() {
+    if caller.remote {
         return Err(VerbError::permission(format!("{verb} is an operator verb: run it on the host, not through an edge")));
     }
     match caller.plugin {

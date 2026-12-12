@@ -224,9 +224,9 @@ impl<G: Gateway> App<G> {
         let p = self.for_platform(crate::providers::platform_of(&sid)).await.map_err(|e| format!("HarnessError: {e}"))?;
         let line = self.provider_text(&Frame::service("reflection"), &wake_text(&row)).await;
         let out = if truthy(row.get("kept")) {
-            self.harness_call(&p, "resume", json!({"session_id": sid, "adopt_lineage": true, "prompt": line}), None).await
+            self.harness_call(&p, "resume", json!({"session_id": sid, "adopt_lineage": true, "prompt": line})).await
         } else {
-            self.harness_call(&p, "send", json!({"session_id": sid, "text": line}), None).await
+            self.harness_call(&p, "send", json!({"session_id": sid, "text": line})).await
         };
         out.map_err(|e| format!("HarnessError: {e}"))
     }

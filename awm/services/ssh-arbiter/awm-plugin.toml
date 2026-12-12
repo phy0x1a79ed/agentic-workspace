@@ -1,6 +1,7 @@
 [plugin]
 name = "ssh-arbiter"
 version = "0.1.0"
+exclusive = true
 
 [[service]]
 name = "ssh-arbiter"
@@ -24,3 +25,4 @@ verbs = ["ping"]
 [[calls]]
 tool = "social"
 verbs = ["emit_probe", "send"]
+emits = ["command"]

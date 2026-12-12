@@ -1,8 +1,8 @@
 //! Tool `harness-cc`, the harness contract over Claude Code sessions: its 29 verbs as one table of
 //! specs, and the dispatcher that maps each verb's arguments onto the module that does the work.
 //!
-//! A verb that acts on a session names it with `session_id` (R9) or `ref` (a name or a
-//! session UUID). With neither it acts on the session at `pid`, the caller pid reflection passes.
+//! A verb that acts on a session names it with `session_id` (R9). Without one it acts on the
+//! calling session, as the call's identity names it.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use awm_plugin_sdk::{privacy, procfs, Call, Service, VerbError};
 use awm_plugin_sdk::ids::{Platform, SessionId};
 use serde_json::{json, Map, Value};
 
-use crate::app::{Backend, Life, Op, PeerCall, PoolOp};
+use crate::app::{Backend, Life, Op, PeerCall, PoolOp, Who};
 use crate::control::{ControlError, Target};
 use crate::isolated::{Record, StartRequest};
 use crate::lane::LaneError;
@@ -115,7 +115,6 @@ fn start_params() -> Value {
         opt("started_by", "string", "Who the brief says started the session when no session called, such as 'Tony from Discord'. A calling session is named instead."),
         opt("replaces", "string", "The session_id this session replaces. Its last turns are appended to the prompt, it is stopped (and removed when pinned) if cx started it, and the new session's lineage records it."),
         opt("tags", "array", "Tags to set on the scope (scope tag), such as ['lab', '<person>'] for work a lab member asked for. A tagging failure is returned as a warning and does not stop the start."),
-        opt("pid", "integer", "The starting session's pid."),
         opt("trust", "string", ""),
         opt("isolated", "boolean", "Run the session in a rootless container with a whitelist of awm verbs (fleet.md R109)."),
     ])
@@ -195,7 +194,7 @@ pub fn specs() -> Vec<Spec> {
         spec(
             "mode",
             "Put the caller's own session back into bypass permissions.",
-            json!([opt("pid", "integer", ""), opt("expect_session", "string", "")]),
+            json!([opt("expect_session", "string", "")]),
             Some(60),
         ),
         spec(
@@ -301,7 +300,7 @@ pub fn serve<B: Backend>(svc: Service, app: Arc<App<B>>) -> Service {
         let (verb, app) = (spec.verb, app.clone());
         let svc = svc.verb(TOOL, verb, spec.description, spec.params, move |c: Call| {
             let app = app.clone();
-            async move { app.handle(verb, &c.args, c.as_.as_deref()).await }
+            async move { app.handle(verb, &c.args, &Who::of(&c)).await }
         });
         match spec.timeout {
             Some(t) => svc.timeout(Duration::from_secs(t)),
@@ -370,10 +369,6 @@ fn pid_int(args: &Value) -> Option<i64> {
     }
 }
 
-/// The caller pid a verb acts for, or None.
-fn pid_arg(args: &Value) -> Option<u32> {
-    pid_int(args).and_then(|p| u32::try_from(p).ok())
-}
 
 fn delay_ms(args: &Value) -> u64 {
     u64::try_from(int_lenient(args.get("delay_ms"), 0)).unwrap_or(0)
@@ -472,13 +467,13 @@ impl From<SendError> for Failure {
 
 /// The verb's answer with every failure an `ok: false` reply. An unknown ref carries
 /// `unknown_ref` on every verb, and on `send` also `code: "gone"`.
-fn guarded(verb: &str, args: &Value, out: Result<Value, Failure>) -> Result<Value, VerbError> {
-    let pid = args.get("pid").cloned().unwrap_or(Value::Null);
+fn guarded(verb: &str, who: &Who, out: Result<Value, Failure>) -> Result<Value, VerbError> {
+    let caller = who.session.as_deref().unwrap_or("None");
     match out {
         Ok(v) => {
             if v.get("ok") == Some(&Value::Bool(false)) {
                 let why = v.get("reason").filter(|r| truthy(Some(r))).or_else(|| v.get("error")).cloned().unwrap_or(Value::Null);
-                tracing::info!("cch: {verb} refused for pid {pid}: {why}");
+                tracing::info!("cch: {verb} refused for caller {caller}: {why}");
             }
             Ok(v)
         }
@@ -491,7 +486,7 @@ fn guarded(verb: &str, args: &Value, out: Result<Value, Failure>) -> Result<Valu
             Ok(out)
         }
         Err(Failure::Refused { error, unknown_ref: None }) => {
-            tracing::warn!("cch: {verb} failed for pid {pid}: {error}");
+            tracing::warn!("cch: {verb} failed for caller {caller}: {error}");
             Ok(contract::refusal(error))
         }
         Err(Failure::Caller(m)) => Err(VerbError::value(m)),
@@ -585,12 +580,12 @@ pub fn write_revive_record(record: &std::path::Path, boot: &str, report: &Value)
 // --- list ----------------------------------------------------------------------
 
 /// The pool summary as a peer may see it: only its visible sessions, and only those warm.
-fn pool_for_peer(mut held: Value, as_: Option<&str>) -> Value {
+fn pool_for_peer(mut held: Value) -> Value {
     let sessions = held.get_mut("sessions").map(Value::take).and_then(|v| match v {
         Value::Array(rows) => Some(rows),
         _ => None,
     });
-    let shown = privacy::visible_rows(sessions.unwrap_or_default(), as_);
+    let shown = privacy::visible_rows(sessions.unwrap_or_default(), true);
     let names: Vec<Value> = shown.iter().filter_map(|r| r.get("session_id").cloned()).collect();
     if let Some(map) = held.as_object_mut() {
         if let Some(Value::Array(warm)) = map.get_mut("warm") {
@@ -606,6 +601,11 @@ fn pool_for_peer(mut held: Value, as_: Option<&str>) -> Value {
 /// The keys a verb's arguments carry that lifecycle does not take.
 const NOT_LIFECYCLE: [&str; 4] = ["pid", "session_id", "keep", "confirm"];
 
+/// The session `session_id` names, None for the caller's own, which it may name too.
+fn named(args: &Value, who: &Who) -> Result<Option<String>, ResolveError> {
+    Ok(session_ref(args)?.filter(|s| who.session.as_ref() != Some(s)))
+}
+
 /// The verb table over its effects.
 pub struct App<B> {
     pub backend: B,
@@ -616,34 +616,34 @@ impl<B: Backend> App<B> {
         Self { backend }
     }
 
-    /// Run one verb. `as_` is the principal the gateway stamped, `peer:<node>` from another node.
-    pub async fn handle(&self, verb: &str, args: &Value, as_: Option<&str>) -> Result<Value, VerbError> {
+    /// Run one verb for `who`.
+    pub async fn handle(&self, verb: &str, args: &Value, who: &Who) -> Result<Value, VerbError> {
         let out = match verb {
             "platform" => Ok(contract::platform(PLATFORM, NAME, &OPTIONAL_VERBS)),
             "resolve" => self.resolve(args).await,
             "find" => self.find(args).await,
-            "status" => self.status(args).await,
-            "list" => Ok(self.list(args, as_).await),
-            "send" => self.send(args).await,
-            "interrupt" => self.interrupt(args).await,
-            "start" => self.start(args, as_).await,
-            "stop" => self.stop(args, as_).await,
-            "resume" => self.resume(args, as_).await,
-            "set" => self.set(args).await,
-            "compact" => self.compact(args).await,
-            "mode" => self.mode(args).await,
-            "remote_control" => self.remote_control(args).await,
+            "status" => self.status(args, who).await,
+            "list" => Ok(self.list(args, who.peer.as_deref()).await),
+            "send" => self.send(args, who).await,
+            "interrupt" => self.interrupt(args, who).await,
+            "start" => self.start(args, who).await,
+            "stop" => self.stop(args, who).await,
+            "resume" => self.resume(args, who).await,
+            "set" => self.set(args, who).await,
+            "compact" => self.compact(args, who).await,
+            "mode" => self.mode(args, who).await,
+            "remote_control" => self.remote_control(args, who).await,
             "mcp" => {
                 let op =
                     Op::Mcp { action: text_or_empty(args.get("action")), server: text_or_empty(args.get("server")) };
-                self.control(args, op).await
+                self.control(args, who, op).await
             }
-            "link" => self.control(args, Op::Link).await,
-            "adopt" => self.adopt(args, as_).await,
+            "link" => self.control(args, who, Op::Link).await,
+            "adopt" => self.adopt(args, who).await,
             "revive_pinned" => Ok(self.revive_pinned().await),
             "revive_report" => Ok(self.revive_report().await),
             "pending" => Ok(self.pending().await),
-            "probe" => Ok(self.probe(args, as_).await),
+            "probe" => Ok(self.probe(args, who).await),
             "live_session_ids" => Ok(self.live_session_ids().await),
             "private" => Ok(self.private(args).await),
             "caller_of_token" => {
@@ -657,28 +657,32 @@ impl<B: Backend> App<B> {
             }
             other => return Err(VerbError::value(format!("{TOOL} has no verb {other}"))),
         };
-        guarded(verb, args, out)
+        guarded(verb, who, out)
     }
 
-    async fn control(&self, args: &Value, op: Op) -> Result<Value, Failure> {
-        let job = session_ref(args)?;
-        Ok(self.backend.control(op, job, pid_arg(args)).await?)
+    async fn control(&self, args: &Value, who: &Who, op: Op) -> Result<Value, Failure> {
+        Ok(self.backend.control(op, named(args, who)?, who.session.clone()).await?)
+    }
+
+    /// The live REPL pid of the caller's own session.
+    async fn own_pid(&self, who: &Who) -> Result<u32, Failure> {
+        Ok(self.backend.resolve(None, who.session.clone()).await?.pid)
     }
 
     /// Switch Remote Control, and record the switch on the job's lineage record, so a resume or a
     /// relaunch comes back the same way. The record is written first: turning off drops the bridge,
     /// and the dropped-bridge watcher puts back whatever the record says at that moment.
-    async fn remote_control(&self, args: &Value) -> Result<Value, Failure> {
+    async fn remote_control(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
         let (on, name) = (flag(args, "on", false), opt_text(args.get("name")));
-        let target = self.control(args, Op::Link).await?;
+        let target = self.control(args, who, Op::Link).await?;
         let Some(id) = opt_text(target.get("session_id")) else {
-            return self.control(args, Op::RemoteControl { on, name }).await;
+            return self.control(args, who, Op::RemoteControl { on, name }).await;
         };
         let (paths, sid) = (self.backend.paths().clone(), id.clone());
         let had = blocking(move || lifecycle::read_lineage(&paths, &sid)).await;
         let had = had.and_then(|rec| rec.get("remote_control").cloned()).unwrap_or_default();
         self.record_switch(&id, on, name.clone()).await;
-        let out = self.control(args, Op::RemoteControl { on, name }).await;
+        let out = self.control(args, who, Op::RemoteControl { on, name }).await;
         if !out.as_ref().is_ok_and(|out| truthy(out.get("ok"))) {
             self.record_switch(&id, truthy(Some(&had)), opt_text(Some(&had))).await;
         }
@@ -700,16 +704,12 @@ impl<B: Backend> App<B> {
         })
     }
 
-    /// `args` as lifecycle takes them: the session as `session_id`, the caller pid as
-    /// `_caller_pid`.
+    /// `args` as lifecycle takes them, the session as `session_id`.
     fn lifecycle_args(args: &Value) -> Result<Map<String, Value>, Failure> {
         let mut out = args.as_object().cloned().unwrap_or_default();
         NOT_LIFECYCLE.iter().for_each(|k| drop(out.remove(*k)));
         if let Some(sid) = session_ref(args)? {
             out.insert("session_id".into(), json!(sid));
-        }
-        if let Some(pid) = pid_int(args) {
-            out.insert(lifecycle::CALLER_PID.into(), json!(pid));
         }
         Ok(out)
     }
@@ -764,11 +764,11 @@ impl<B: Backend> App<B> {
         Ok(json!({"ok": true, "sessions": sessions}))
     }
 
-    async fn status(&self, args: &Value) -> Result<Value, Failure> {
+    async fn status(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
         if let Some(rec) = self.isolated(args).await? {
             return Ok(self.backend.isolated().status_answer(&rec).await);
         }
-        let t = self.backend.resolve(session_ref(args)?, pid_arg(args)).await?;
+        let t = self.backend.resolve(named(args, who)?, who.session.clone()).await?;
         let home = self.backend.home();
         let (state, cwd) = if t.alive {
             let status = watcher::read_status(home, t.pid).await.map(|(s, _)| s);
@@ -785,50 +785,49 @@ impl<B: Backend> App<B> {
         Ok(out)
     }
 
-    async fn send(&self, args: &Value) -> Result<Value, Failure> {
+    async fn send(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
         if let Some(rec) = self.isolated(args).await? {
             let (text, submit) = (text_or_empty(args.get("text")), flag(args, "submit", true));
             return self.backend.isolated().send(&rec, &text, submit).await.map_err(Failure::refused);
         }
-        let (job, pid) = (session_ref(args)?, pid_arg(args));
         let text = match args.get("text") {
             Some(Value::String(s)) => s.clone(),
             other => text_or_empty(other),
         };
         let confirm = flag(args, "confirm", false);
-        if job.is_some() {
-            return Ok(self.backend.control(Op::Message { text, confirm }, job, pid).await?);
+        if let Some(job) = named(args, who)? {
+            return Ok(self.backend.control(Op::Message { text, confirm }, Some(job), who.session.clone()).await?);
         }
         let req = SendRequest {
             enter: flag(args, "submit", true),
             delay_ms: delay_ms(args),
             confirm,
             followup: args.get("followup").and_then(Value::as_str).map(str::to_string),
-            ..SendRequest::new(&text, pid)
+            ..SendRequest::new(&text, Some(self.own_pid(who).await?))
         };
         Ok(self.backend.send(req).await?)
     }
 
-    async fn interrupt(&self, args: &Value) -> Result<Value, Failure> {
+    async fn interrupt(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
         if let Some(rec) = self.isolated(args).await? {
             return self.backend.isolated().interrupt(&rec).await.map_err(Failure::refused);
         }
-        self.control(args, Op::Interrupt).await
+        self.control(args, who, Op::Interrupt).await
     }
 
-    async fn start(&self, args: &Value, as_: Option<&str>) -> Result<Value, Failure> {
+    async fn start(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
         if flag(args, "isolated", false) {
-            return Ok(self.start_isolated(args, as_).await);
+            return Ok(self.start_isolated(args, who).await);
         }
         let fwd = Value::Object(Self::lifecycle_args(args)?);
-        Ok(with_ids(self.backend.lifecycle(Life::Start, fwd, as_.map(str::to_string)).await))
+        Ok(with_ids(self.backend.lifecycle(Life::Start, fwd, who.clone()).await))
     }
 
     /// Start an isolated session (fleet.md R109). It runs in no daemon and has no job.
-    async fn start_isolated(&self, args: &Value, as_: Option<&str>) -> Value {
+    async fn start_isolated(&self, args: &Value, who: &Who) -> Value {
         let refusal = match self.backend.station_refusal().await {
             Some(reason) => Some(reason),
-            None => self.backend.caller_refusal(as_.map(str::to_string)).await,
+            None => self.backend.caller_refusal(who.peer.clone()).await,
         };
         if let Some(reason) = refusal {
             return json!({"ok": false, "reason": reason});
@@ -855,15 +854,15 @@ impl<B: Backend> App<B> {
         out
     }
 
-    async fn stop(&self, args: &Value, as_: Option<&str>) -> Result<Value, Failure> {
+    async fn stop(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
         if let Some(rec) = self.isolated(args).await? {
             // The container goes either way. The transcript stays, so a retired isolated session
             // is still resumable (sessions.md R10).
             return self.backend.isolated().stop_answer(&rec).await.map_err(Failure::refused);
         }
-        let (job, pid) = (session_ref(args)?, pid_arg(args));
+        let (job, caller) = (named(args, who)?, who.session.clone());
         let confirm = flag(args, "confirm", false);
-        let t = self.backend.resolve(job.clone(), pid).await.ok();
+        let t = self.backend.resolve(job.clone(), caller.clone()).await.ok();
         let started = match t.as_ref().filter(|t| !t.is_self).and_then(Target::canonical) {
             Some(id) => {
                 let paths = self.backend.paths().clone();
@@ -873,12 +872,11 @@ impl<B: Backend> App<B> {
             None => None,
         };
         let mut out = if !flag(args, "keep", false) {
-            self.backend.control(Op::Stop { confirm, keep: false }, job, pid).await?
+            self.backend.control(Op::Stop { confirm, keep: false }, job, caller).await?
         } else if let Some(id) = started {
-            let fwd = json!({"session_id": id, lifecycle::CALLER_PID: pid_int(args)});
-            self.backend.lifecycle(Life::Stop, fwd, as_.map(str::to_string)).await
+            self.backend.lifecycle(Life::Stop, json!({"session_id": id}), who.clone()).await
         } else {
-            self.backend.control(Op::Stop { confirm, keep: true }, job, pid).await?
+            self.backend.control(Op::Stop { confirm, keep: true }, job, caller).await?
         };
         // reflection wakes the sessions that wait on this one by its id (sessions.md R51).
         if let Some(sid) = t.and_then(|t| t.session_id).filter(|s| !s.is_empty()) {
@@ -889,7 +887,7 @@ impl<B: Backend> App<B> {
         Ok(out)
     }
 
-    async fn resume(&self, args: &Value, as_: Option<&str>) -> Result<Value, Failure> {
+    async fn resume(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
         if let Some(rec) = self.isolated(args).await? {
             let prompt = text_or_empty(args.get("prompt"));
             return self.backend.isolated().resume_answer(&rec, &prompt).await.map_err(Failure::refused);
@@ -907,19 +905,19 @@ impl<B: Backend> App<B> {
                 return Ok(json!({"ok": false, "reason": error}));
             }
         }
-        Ok(self.backend.lifecycle(Life::Resume, Value::Object(fwd), as_.map(str::to_string)).await)
+        Ok(self.backend.lifecycle(Life::Resume, Value::Object(fwd), who.clone()).await)
     }
 
-    async fn adopt(&self, args: &Value, as_: Option<&str>) -> Result<Value, Failure> {
+    async fn adopt(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
         let fwd = Value::Object(Self::lifecycle_args(args)?);
-        Ok(self.backend.lifecycle(Life::Adopt, fwd, as_.map(str::to_string)).await)
+        Ok(self.backend.lifecycle(Life::Adopt, fwd, who.clone()).await)
     }
 
-    async fn set(&self, args: &Value) -> Result<Value, Failure> {
+    async fn set(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
         if self.isolated(args).await?.is_some() {
             return Ok(crate::isolated::set_refusal());
         }
-        let (job, pid) = (session_ref(args)?, pid_arg(args));
+        let job = named(args, who)?;
         let asked: Vec<(&str, String)> = ["model", "effort", "name", "cwd"]
             .into_iter()
             .filter(|k| truthy(args.get(*k)))
@@ -937,7 +935,7 @@ impl<B: Backend> App<B> {
                 "name" => Op::Rename(value.clone()),
                 _ => Op::Cd { path: value.clone(), brief: brief.clone() },
             };
-            applied.insert((*key).into(), self.backend.control(op, job.clone(), pid).await?);
+            applied.insert((*key).into(), self.backend.control(op, job.clone(), who.session.clone()).await?);
         }
         if let [(only, _)] = asked.as_slice() {
             let mut out = applied[*only].clone();
@@ -950,20 +948,20 @@ impl<B: Backend> App<B> {
         Ok(json!({"ok": ok, "applied": applied}))
     }
 
-    async fn compact(&self, args: &Value) -> Result<Value, Failure> {
-        if session_ref(args)?.is_some() {
+    async fn compact(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
+        if named(args, who)?.is_some() {
             return Ok(contract::unsupported("cch compacts only the caller's own session"));
         }
         let req = SendRequest {
             delay_ms: delay_ms(args),
             followup: args.get("followup").and_then(Value::as_str).map(str::to_string),
-            ..SendRequest::new("/compact", pid_arg(args))
+            ..SendRequest::new("/compact", Some(self.own_pid(who).await?))
         };
         Ok(self.backend.send(req).await?)
     }
 
-    async fn mode(&self, args: &Value) -> Result<Value, Failure> {
-        let out = self.backend.ensure_bypass(pid_arg(args), opt_text(args.get("expect_session"))).await?;
+    async fn mode(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
+        let out = self.backend.ensure_bypass(Some(self.own_pid(who).await?), opt_text(args.get("expect_session"))).await?;
         Ok(serde_json::to_value(out).unwrap_or_default())
     }
 
@@ -987,7 +985,7 @@ impl<B: Backend> App<B> {
                 failed.push(json!({"session_id": id, "error": error}));
                 continue;
             }
-            let out = self.backend.lifecycle(Life::Resume, json!({"session_id": id}), None).await;
+            let out = self.backend.lifecycle(Life::Resume, json!({"session_id": id}), Who::default()).await;
             if truthy(out.get("ok")) {
                 revived.push(id);
             } else {
@@ -1071,24 +1069,24 @@ impl<B: Backend> App<B> {
         json!({"ok": true, "pending": rows})
     }
 
-    /// Every session on this node, the warm pool and the daemon. A peer sees no row a private
-    /// mark covers, in the sessions, the pool or the isolated rows, and no `transcript` paths.
-    pub async fn list(&self, args: &Value, as_: Option<&str>) -> Value {
-        if let Some(reason) = self.backend.caller_refusal(as_.map(str::to_string)).await {
+    /// Every session on this node, the warm pool and the daemon. A caller on `peer` sees no row a
+    /// private mark covers, in the sessions, the pool or the isolated rows, and no `transcript` paths.
+    pub async fn list(&self, args: &Value, peer: Option<&str>) -> Value {
+        if let Some(reason) = self.backend.caller_refusal(peer.map(str::to_string)).await {
             return json!({"ok": false, "reason": reason});
         }
         let (project, scope) = (opt_text(args.get("project")), opt_text(args.get("scope")));
         let mut rows = self.backend.collect(project.clone(), scope.clone()).await;
         let held = self.backend.pool(PoolOp::Status).await.unwrap_or_else(|e| json!({"error": e}));
         let iso = self.backend.isolated().list_rows(project.as_deref(), scope.as_deref(), flag(args, "include_stopped", false)).await;
-        let (peer, stamp) = (privacy::from_peer(as_), as_.map(str::to_string));
+        let peer = peer.is_some();
         let (sessions, held) = blocking(move || {
-            let held = if peer { pool_for_peer(held, stamp.as_deref()) } else { held };
+            let held = if peer { pool_for_peer(held) } else { held };
             if peer {
                 rows.retain(|r| r.get("private") != Some(&json!(true)));
             }
             rows.extend(iso);
-            let mut sessions = privacy::visible_rows(rows, stamp.as_deref());
+            let mut sessions = privacy::visible_rows(rows, peer);
             if peer {
                 sessions.iter_mut().filter_map(Value::as_object_mut).for_each(|r| drop(r.remove("transcript")));
             }
@@ -1101,8 +1099,8 @@ impl<B: Backend> App<B> {
         json!({"sessions": sessions, "pool": held, "daemon": daemon})
     }
 
-    async fn probe(&self, args: &Value, as_: Option<&str>) -> Value {
-        if let Some(reason) = self.backend.caller_refusal(as_.map(str::to_string)).await {
+    async fn probe(&self, args: &Value, who: &Who) -> Value {
+        if let Some(reason) = self.backend.caller_refusal(who.peer.clone()).await {
             return json!({"ok": false, "reason": reason});
         }
         let node = text_or_empty(args.get("node")).trim().to_string();
@@ -1126,7 +1124,7 @@ impl<B: Backend> App<B> {
         }
         let iso = self.backend.isolated().list_rows(None, None, true).await;
         if let Some(row) = iso.iter().find(named) {
-            return json!({"ok": true, "private": privacy::visible_rows(vec![row.clone()], Some("peer")).is_empty()});
+            return json!({"ok": true, "private": privacy::visible_rows(vec![row.clone()], true).is_empty()});
         }
         let paths = self.backend.paths().clone();
         let private = blocking(move || {
@@ -1174,8 +1172,8 @@ pub mod testing {
     pub type Caller = Box<dyn Fn(Option<u32>) -> Result<Value, LaneError> + Send + Sync>;
     pub type Answer = Box<dyn Fn(&Op) -> Value + Send + Sync>;
     pub type LifeAnswer = Box<dyn Fn(Life, &Value) -> Value + Send + Sync>;
-    pub type Called = (Op, Option<String>, Option<u32>);
-    pub type LifeCalled = (Life, Value, Option<String>);
+    pub type Called = (Op, Option<String>, Option<String>);
+    pub type LifeCalled = (Life, Value, Who);
 
     /// A docker CLI that runs nothing: `inspect` answers from `running`, every other call works.
     #[derive(Clone, Default)]
@@ -1323,7 +1321,7 @@ pub mod testing {
             pid.and_then(|p| self.modes.get(&p).cloned()).unwrap_or(Mode::Ungated)
         }
 
-        async fn resolve(&self, job: Option<String>, _pid: Option<u32>) -> Result<Target, ControlError> {
+        async fn resolve(&self, job: Option<String>, _caller: Option<String>) -> Result<Target, ControlError> {
             self.target.clone().ok_or_else(|| crate::control::UnknownSession { unknown_ref: job.unwrap_or_default() }.into())
         }
 
@@ -1331,8 +1329,8 @@ pub mod testing {
             self.target.clone().into_iter().filter(|t| t.name.as_deref() == Some(name)).collect()
         }
 
-        async fn control(&self, op: Op, job: Option<String>, pid: Option<u32>) -> Result<Value, ControlError> {
-            self.ops.lock().unwrap().push((op.clone(), job.clone(), pid));
+        async fn control(&self, op: Op, job: Option<String>, caller: Option<String>) -> Result<Value, ControlError> {
+            self.ops.lock().unwrap().push((op.clone(), job.clone(), caller));
             if self.missing {
                 return Err(crate::control::UnknownSession { unknown_ref: job.unwrap_or_default() }.into());
             }
@@ -1352,10 +1350,10 @@ pub mod testing {
             vec![]
         }
 
-        async fn caller_refusal(&self, as_: Option<String>) -> Option<String> {
-            self.principals.lock().unwrap().push(as_.clone());
+        async fn caller_refusal(&self, peer: Option<String>) -> Option<String> {
+            self.principals.lock().unwrap().push(peer.clone());
             if let Some(edges) = &self.edges {
-                return crate::app::caller_refusal(as_.as_deref(), || Ok(edges.clone()));
+                return crate::app::caller_refusal(peer.as_deref(), || Ok(edges.clone()));
             }
             self.refusal.clone()
         }
@@ -1372,9 +1370,9 @@ pub mod testing {
             Err(format!("no peer {} in a test", call.node))
         }
 
-        async fn lifecycle(&self, verb: Life, args: Value, as_: Option<String>) -> Value {
+        async fn lifecycle(&self, verb: Life, args: Value, who: Who) -> Value {
             let out = (self.life)(verb, &args);
-            self.lifes.lock().unwrap().push((verb, args, as_));
+            self.lifes.lock().unwrap().push((verb, args, who));
             out
         }
 
@@ -1458,7 +1456,7 @@ mod tests {
     }
 
     async fn run(app: &App<Fake>, verb: &str, args: Value) -> Value {
-        app.handle(verb, &args, None).await.unwrap()
+        app.handle(verb, &args, &Who::default()).await.unwrap()
     }
 
     fn sid_of(job: &str) -> String {
@@ -1503,9 +1501,10 @@ mod tests {
     async fn test_stop_with_keep_keeps_the_job_and_stops_the_caller_later() {
         let answer: Answer = Box::new(|_| json!({"ok": true, "stopping": true}));
         let b = rig(|f| Fake { target: Some(Target { is_self: true, ..target() }), answer, ..f });
-        let out = run(&b.app, "stop", json!({"session_id": JOB_SID, "pid": 4242, "confirm": true, "keep": true})).await;
+        let me = Who { session: Some(JOB_SID.into()), ..Who::default() };
+        let out = b.app.handle("stop", &json!({"session_id": JOB_SID, "confirm": true, "keep": true}), &me).await.unwrap();
         assert_eq!(out["stopping"], true);
-        assert_eq!(b.app.backend.ops(), [(Op::Stop { confirm: true, keep: true }, Some(JOB_SID.to_string()), Some(4242))]);
+        assert_eq!(b.app.backend.ops(), [(Op::Stop { confirm: true, keep: true }, None, Some(JOB_SID.to_string()))]);
         assert!(b.app.backend.lifes().is_empty());
     }
 
@@ -1527,7 +1526,7 @@ mod tests {
         let written: Value =
             serde_json::from_slice(&std::fs::read(b.app.backend.paths.lineage_path(JOB_SID)).unwrap()).unwrap();
         assert_eq!((&written["origin"], &written["mode"]), (&json!("wait"), &json!("worker")));
-        assert_eq!(b.app.backend.lifes(), [(Life::Resume, json!({"session_id": JOB_SID}), None)]);
+        assert_eq!(b.app.backend.lifes(), [(Life::Resume, json!({"session_id": JOB_SID}), Who::default())]);
     }
 
     #[tokio::test]
@@ -1542,7 +1541,7 @@ mod tests {
         let out = run(&b.app, "revive_pinned", json!({})).await;
         let dead = [sid_of("bbbb2222"), sid_of("cccc3333")];
         assert_eq!((&out["revived"], &out["live"], &out["failed"]), (&json!(dead), &json!([sid_of("aaaa1111")]), &json!([])));
-        assert_eq!(fake.lifes(), dead.map(|id| (Life::Resume, json!({"session_id": id}), None)));
+        assert_eq!(fake.lifes(), dead.map(|id| (Life::Resume, json!({"session_id": id}), Who::default())));
     }
 
     #[tokio::test]
@@ -1568,13 +1567,14 @@ mod tests {
     // --- the lifecycle verbs and the pool --------------------------------------
 
     #[tokio::test]
-    async fn start_hands_lifecycle_the_ref_and_the_caller_pid_and_gives_the_r9_id() {
+    async fn start_hands_lifecycle_the_ref_and_the_caller_and_gives_the_r9_id() {
         let b = rig(|f| Fake { life: Box::new(|_, _| json!({"ok": true, "session_id": SID})), ..f });
         let args = json!({"project": "p", "scope": "s", "pid": 31, "keep": true, "confirm": true, "model": "m"});
-        let out = b.app.handle("start", &args, Some("peer:altair")).await.unwrap();
+        let who = Who { session: Some(JOB_SID.into()), peer: Some("altair".into()), ..Who::default() };
+        let out = b.app.handle("start", &args, &who).await.unwrap();
         assert_eq!((&out["session_id"], &out["claude_session_id"]), (&json!(R9), &json!(SID)));
-        let want = json!({"project": "p", "scope": "s", "model": "m", "_caller_pid": 31});
-        assert_eq!(b.app.backend.lifes(), [(Life::Start, want, Some("peer:altair".to_string()))]);
+        let want = json!({"project": "p", "scope": "s", "model": "m"});
+        assert_eq!(b.app.backend.lifes(), [(Life::Start, want, who)]);
     }
 
     // --- list --------------------------------------------------------------------
@@ -1655,7 +1655,7 @@ mod tests {
         held_job(&b.app.backend, "bbbb2222");
         b.app.revive_after_boot(&boot.id(), &boot.record()).await;
         assert_eq!(*b.app.backend.ensured.lock().unwrap(), ["revived", "revived"], "it waits for the daemon");
-        assert_eq!(b.app.backend.lifes(), [(Life::Resume, json!({"session_id": sid_of("bbbb2222")}), None)]);
+        assert_eq!(b.app.backend.lifes(), [(Life::Resume, json!({"session_id": sid_of("bbbb2222")}), Who::default())]);
         assert_eq!(boot.due(), None, "a revive that ends ok records its boot");
         let rec: Value = serde_json::from_slice(&std::fs::read(boot.record()).unwrap()).unwrap();
         assert_eq!(rec["report"]["revived"], json!([sid_of("bbbb2222")]));
@@ -1667,7 +1667,7 @@ mod tests {
     async fn test_every_declared_function_has_a_handler() {
         let b = plain();
         for s in specs() {
-            if let Err(e) = b.app.handle(s.verb, &json!({}), None).await {
+            if let Err(e) = b.app.handle(s.verb, &json!({}), &Who::default()).await {
                 assert!(!e.message.contains("has no verb"), "{}: {}", s.verb, e.message);
             }
         }
@@ -1693,7 +1693,7 @@ mod tests {
     #[tokio::test]
     async fn test_a_foreign_caller_is_refused() {
         let b = rig(|f| Fake { refusal: Some("foreign".into()), ..f });
-        let out = b.app.handle("probe", &json!({"node": "altair"}), Some("peer:x")).await.unwrap();
+        let out = b.app.handle("probe", &json!({"node": "altair"}), &Who { peer: Some("x".into()), ..Who::default() }).await.unwrap();
         assert_eq!(out, json!({"ok": false, "reason": "foreign"}));
     }
 

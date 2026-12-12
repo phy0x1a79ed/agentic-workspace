@@ -1,6 +1,7 @@
 [plugin]
 name = "dvc"
 version = "0.2.0"
+exclusive = true
 
 [[service]]
 name = "dvc"

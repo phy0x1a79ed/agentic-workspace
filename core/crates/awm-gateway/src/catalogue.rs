@@ -68,18 +68,20 @@ impl Policy {
     }
 
     pub fn save(&self, paths: &Paths) -> std::io::Result<()> {
-        let tmp = paths.policy().with_extension("tmp");
-        std::fs::write(&tmp, toml::to_string_pretty(self).map_err(std::io::Error::other)?)?;
-        std::fs::rename(tmp, paths.policy())
+        crate::survival::write_atomic(&paths.policy(), &toml::to_string_pretty(self).map_err(std::io::Error::other)?)
     }
 
     pub fn level(&self, tool: &str, verb: &str, manifest: Level) -> Level {
         self.level.get(&format!("{tool}.{verb}")).copied().unwrap_or(manifest)
     }
 
-    fn granted(&self, tool: &str, verb: &str, node: &str, plugin: &str) -> bool {
+    /// Whether a grant names `verb` for `node`, and for `plugin` when one is given.
+    fn granted(&self, tool: &str, verb: &str, node: &str, plugin: Option<&str>) -> bool {
         self.grant.iter().any(|g| {
-            g.tool == tool && g.node == node && g.plugin.as_deref().is_none_or(|p| p == plugin) && (g.verbs.is_empty() || g.verbs.iter().any(|v| v == verb))
+            g.tool == tool
+                && g.node == node
+                && plugin.is_none_or(|p| g.plugin.as_deref().is_none_or(|q| q == p))
+                && (g.verbs.is_empty() || g.verbs.iter().any(|v| v == verb))
         })
     }
 
@@ -88,7 +90,7 @@ impl Policy {
         match level {
             Level::Local => false,
             Level::Public => true,
-            Level::Private => self.granted(tool, verb, node, plugin),
+            Level::Private => self.granted(tool, verb, node, Some(plugin)),
         }
     }
 }
@@ -219,7 +221,7 @@ impl Catalogue {
             plugin_calls.push(PluginCalls { plugin: p.name.clone(), key: key.clone(), calls: calls.clone() });
             for t in &p.tools {
                 let Some(service) = t.services.first() else { continue };
-                let svc = services.iter().filter(|s| &s.name == service);
+                let svc = services.iter().filter(|s| mesh::instance_parts(&s.name).0 == service);
                 let builds: Vec<BuildState> = svc
                     .clone()
                     .map(|s| BuildState { build: s.build, version: p.version.clone(), up: s.up(), socket: s.socket.clone() })
@@ -348,13 +350,11 @@ impl Catalogue {
         for e in &mut cut.entries {
             e.builds.iter_mut().for_each(|b| b.socket = None);
             let tool = e.tool.clone();
+            // A verb any plugin on `near` may call is in its cut.
             e.verbs.retain(|v| match v.level {
                 Level::Local => false,
                 Level::Public => true,
-                Level::Private => {
-                    let verb = v.of.as_deref().unwrap_or(&v.name);
-                    inner.policy.grant.iter().any(|g| g.tool == tool && g.node == near && (g.verbs.is_empty() || g.verbs.iter().any(|x| x == verb)))
-                }
+                Level::Private => inner.policy.granted(&tool, v.of.as_deref().unwrap_or(&v.name), near, None),
             });
         }
         cut.entries.retain(|e| !e.verbs.is_empty());
@@ -452,7 +452,8 @@ impl Catalogue {
                     }
                     list.callers.extend(grant(&near.node, &p.plugin, &p.key, &calls, true));
                 }
-                // The near gateway serves faces: every user verb this node lets it call.
+                // The near gateway serves faces: every user verb this node lets it call, and the
+                // tool's streams with them.
                 let face: Vec<String> = e
                     .verbs
                     .iter()
@@ -460,7 +461,15 @@ impl Catalogue {
                     .map(|v| v.name.clone())
                     .collect();
                 if !face.is_empty() {
-                    list.callers.push(CallerEntry { node: near.node.clone(), plugin: GATEWAY_PLUGIN.into(), key: near.key.clone(), user: face, ..CallerEntry::default() });
+                    list.callers.push(CallerEntry {
+                        node: near.node.clone(),
+                        plugin: GATEWAY_PLUGIN.into(),
+                        key: near.key.clone(),
+                        user: face,
+                        emits: all.clone(),
+                        sessions: all.clone(),
+                        ..CallerEntry::default()
+                    });
                 }
             }
         }
@@ -536,6 +545,7 @@ mod tests {
         assert_eq!(remote.verbs, ["get"], "a peer reaches public verbs only, until granted");
         let face = entry(&lists, "journal", "far", GATEWAY_PLUGIN).unwrap();
         assert_eq!((face.user.clone(), face.verbs.is_empty()), (vec!["read".to_string()], true), "the near gateway calls user verbs");
+        assert_eq!(face.sessions, ["*"], "the near gateway opens the streams of a tool it may call");
         assert_eq!(entry(&lists, "journal", "here", GATEWAY_PLUGIN).unwrap().verbs, ["*"]);
         let relay = entry(&lists, "scopes", "far", "scopes").unwrap();
         assert_eq!(relay.verbs, ["search"], "a node tool's own plugin relays, at the levels a peer gets");

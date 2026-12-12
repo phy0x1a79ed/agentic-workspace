@@ -20,7 +20,7 @@ fn a_refusal_stops_the_sweep() {
 async fn no_answer_stops_the_sweep_and_moves_nothing() {
     let r = rig_with(Err("cch did not answer live_session_ids: gateway down".into()));
     make_session(&r.projects(), "proj", "sess", 30.0, true, true);
-    let e = r.app.sweep(&json!({}), None, "manual").await.unwrap_err();
+    let e = r.app.sweep(&json!({}), false, "manual").await.unwrap_err();
     assert_eq!((e.class, e.message.as_str()), ("Unknown", "cch did not answer live_session_ids: gateway down"));
     assert!(r.projects().join("proj/sess.jsonl").exists());
     assert_eq!(r.app.runs(&json!({})).await.unwrap()["runs"], json!([]));
@@ -31,8 +31,8 @@ async fn no_answer_stops_the_sweep_and_moves_nothing() {
 async fn a_sweep_records_its_run() {
     let r = rig();
     make_session(&r.projects(), "proj", "sess", 30.0, true, true);
-    let out = r.app.sweep(&json!({"days": "7"}), None, "manual").await.unwrap();
-    let pruned = r.app.prune(&json!({"days": 1, "_trigger": "test"}), None).await.unwrap();
+    let out = r.app.sweep(&json!({"days": "7"}), false, "manual").await.unwrap();
+    let pruned = r.app.prune(&json!({"days": 1, "_trigger": "test"}), false).await.unwrap();
     assert_eq!(pruned["dry_run"], true);
     let runs = r.app.runs(&json!({"limit": 5})).await.unwrap()["runs"].clone();
     let rows = runs.as_array().unwrap();
@@ -47,6 +47,6 @@ async fn a_sweep_records_its_run() {
     );
     assert!(sweep["started_at"].as_str().unwrap().ends_with("+00:00"));
     assert_eq!(rows.iter().find(|r| r["kind"] == "prune").unwrap()["trigger"], "test");
-    let e = r.app.prune(&json!({}), None).await.unwrap_err();
+    let e = r.app.prune(&json!({}), false).await.unwrap_err();
     assert_eq!((e.class, e.message.as_str()), ("KeyError", "'days'"));
 }

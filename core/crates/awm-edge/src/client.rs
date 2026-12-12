@@ -115,7 +115,10 @@ impl Channel {
                 }
             }
             a.store(false, Ordering::SeqCst);
-            p.lock().await.clear(); // drops every sender: the open streams end
+            // Each stream's own task holds a sender too, so dropping these alone would not end it.
+            for (_, tx) in p.lock().await.drain() {
+                let _ = tx.send(WsMsg::Close(Some("the edge closed".into())));
+            }
         });
         Arc::new(Self { writer: Mutex::new(Box::new(writer)), pending, alive, _child: child })
     }
@@ -188,6 +191,11 @@ impl EdgeClient {
         let (mine, theirs) = WsPipe::pair();
         let WsPipe { tx: to_me, rx: mut from_me } = theirs;
         ch.pending.lock().await.insert(id, to_me.clone());
+        // A channel whose reader already ended cleared its streams before this one joined.
+        if !ch.alive.load(Ordering::SeqCst) {
+            ch.pending.lock().await.remove(&id);
+            return Err(format!("{peer} is unreachable: its channel closed"));
+        }
         let open = Request { id, name: WS_OPEN.into(), args: serde_json::json!({"path": path}) };
         if let Err(e) = send_line(&ch, &open).await {
             ch.alive.store(false, Ordering::SeqCst);
@@ -252,8 +260,8 @@ mod tests {
 
     #[test]
     fn a_service_edge_logs_in_with_the_service_key_only() {
-        let door = Edge { port: Some(2201), user: Some("awm".into()), ..edge(EdgeKey::Service) };
-        let cmd = SshCommand::ssh("alcor", "altair", &door, false);
+        let service = Edge { port: Some(2201), user: Some("awm".into()), ..edge(EdgeKey::Service) };
+        let cmd = SshCommand::ssh("alcor", "altair", &service, false);
         let at = cmd.args.iter().position(|a| a == "-i").expect("-i");
         assert!(cmd.args[at + 1].ends_with(SERVICE_KEY));
         let port = cmd.args.iter().position(|a| a == "-p").expect("-p");

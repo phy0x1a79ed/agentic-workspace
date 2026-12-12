@@ -1,11 +1,10 @@
 //! The near end of each edge (mesh-wire § The edge). An [`EdgeOpener`] opens a stream on a
-//! peer: `awm-edge` over ssh in the gateway binary, [`DirectEdges`] in tests. Over it the
+//! peer: `awm-edge` over ssh in the gateway binary. Over it the
 //! gateway keeps each peer's catalogue fresh, announces this node's callers, and carries the
 //! line tunnels that `<run>/edge/<node>.sock` takes.
 
-use std::collections::BTreeMap;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -47,25 +46,6 @@ impl EdgeOpener for NoEdges {
     }
     fn open<'a>(&'a self, peer: &'a str, _path: &'a str, _wake: bool) -> BoxFuture<'a, Result<WsPipe, String>> {
         Box::pin(async move { Err(format!("no edge to {peer}")) })
-    }
-}
-
-/// Each peer's gateway URL and state dir on this host, reached as `edge-serve` would reach
-/// them, for tests.
-pub struct DirectEdges {
-    pub here: String,
-    pub peers: BTreeMap<String, (String, PathBuf)>,
-}
-
-impl EdgeOpener for DirectEdges {
-    fn peers(&self) -> Vec<String> {
-        self.peers.keys().cloned().collect()
-    }
-    fn open<'a>(&'a self, peer: &'a str, path: &'a str, _wake: bool) -> BoxFuture<'a, Result<WsPipe, String>> {
-        Box::pin(async move {
-            let (url, dir) = self.peers.get(peer).ok_or_else(|| format!("no edge to {peer}"))?;
-            far_open(url, dir, &self.here, path).await
-        })
     }
 }
 

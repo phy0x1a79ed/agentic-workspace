@@ -37,8 +37,8 @@ class FakeGateway:
     async def harness(self):
         return self._harness
 
-    async def call(self, tool, verb, args=None, peer=None):
-        self.calls.append((tool, verb, args or {}, peer))
+    async def call(self, tool, verb, args=None, node=None):
+        self.calls.append((tool, verb, args or {}, node))
         reply = self.replies.get((tool, verb), {"ok": True})
         if isinstance(reply, Exception):
             raise reply

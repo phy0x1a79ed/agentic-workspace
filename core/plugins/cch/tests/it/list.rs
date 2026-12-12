@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 
 use awm_plugin_sdk::config::{self, EdgeList};
 use awm_plugin_sdk::privacy;
+use cch::app::Who;
 use cch::verbs::testing::Fake;
 use cch::verbs::App;
 use serde_json::{json, Value};
@@ -58,8 +59,8 @@ fn rig(adjust: impl FnOnce(&Path, Fake) -> Fake) -> Rig {
     Rig { _dir: dir, projects, app: App::new(fake) }
 }
 
-async fn list(app: &App<Fake>, as_: Option<&str>) -> Value {
-    app.handle("list", &json!({}), as_).await.unwrap()
+async fn list(app: &App<Fake>, peer: Option<&str>) -> Value {
+    app.handle("list", &json!({}), &Who { peer: peer.map(str::to_string), ..Who::default() }).await.unwrap()
 }
 
 fn jobs(out: &Value) -> Vec<&str> {
@@ -70,11 +71,11 @@ fn jobs(out: &Value) -> Vec<&str> {
 async fn test_the_list_verb_applies_the_peer_refusal() {
     let _turn = turn().await;
     let r = rig(|_, f| f);
-    for who in ["peer", "peer:john", "peer:stranger"] {
+    for who in ["john", "stranger"] {
         let out = list(&r.app, Some(who)).await;
         assert!(out["ok"] == false && out.get("sessions").is_none(), "{who}: {out}");
     }
-    assert!(list(&r.app, Some("peer:capella")).await.get("sessions").is_some());
+    assert!(list(&r.app, Some("capella")).await.get("sessions").is_some());
 }
 
 #[tokio::test]
@@ -95,7 +96,7 @@ async fn test_the_list_verb_hides_private_sessions_from_a_peer() {
         }
     });
     mark("awm", &r.projects.join("awm"));
-    let peer = list(&r.app, Some("peer:capella")).await;
+    let peer = list(&r.app, Some("capella")).await;
     assert_eq!(jobs(&peer), ["cccc0003"]);
     let pool: Vec<&str> = peer["pool"]["sessions"].as_array().unwrap().iter().map(|s| s["session_id"].as_str().unwrap()).collect();
     assert_eq!(pool, ["dddd0004"]);
@@ -116,9 +117,9 @@ async fn a_peer_list_hides_a_private_isolated_row() {
     let names = |out: &Value| -> Vec<String> {
         out["sessions"].as_array().unwrap().iter().filter_map(|s| s["name"].as_str().map(str::to_string)).collect()
     };
-    assert_eq!(names(&list(&r.app, Some("peer:capella")).await), ["boxed"]);
+    assert_eq!(names(&list(&r.app, Some("capella")).await), ["boxed"]);
     mark("secret", &r.projects.join("secret"));
-    assert!(names(&list(&r.app, Some("peer:capella")).await).is_empty(), "the isolated row is filtered too");
+    assert!(names(&list(&r.app, Some("capella")).await).is_empty(), "the isolated row is filtered too");
     assert_eq!(names(&list(&r.app, None).await), ["boxed"]);
 }
 
@@ -126,7 +127,7 @@ async fn a_peer_list_hides_a_private_isolated_row() {
 async fn a_peer_list_leaves_out_the_transcript() {
     let _turn = turn().await;
     let r = rig(|_, f| Fake { rows: vec![json!({"session_id": CHILD_JOB, "transcript": "/t/made-up.jsonl"})], ..f });
-    let peer = list(&r.app, Some("peer:capella")).await;
+    let peer = list(&r.app, Some("capella")).await;
     assert!(peer["sessions"][0].get("transcript").is_none(), "{peer}");
     assert_eq!(list(&r.app, None).await["sessions"][0]["transcript"], "/t/made-up.jsonl");
 }
