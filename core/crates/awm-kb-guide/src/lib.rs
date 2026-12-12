@@ -1,5 +1,6 @@
-//! guide, the source inside kb that answers how to use awm. It is listed with `default: false`,
-//! so a query reaches it only by naming it. It holds the workspace docs and awm's `docs/`, each
+//! guide, the source inside kb that answers how to use awm. A query that names no source asks
+//! only its tool rows, so a search finds the tool to load; its docs rows answer a query that
+//! names it. It holds the workspace docs and awm's `docs/`, each
 //! installed plugin's `README.md`, `INSTALL.md` and shipped skills, and each tool's describe,
 //! in its own LanceDB at `<AWM_DIR>/services/kb/lance/guide/`.
 //!
@@ -554,8 +555,8 @@ impl Source for Guide {
         NAME
     }
 
-    fn default(&self) -> bool {
-        false
+    fn default(&self) -> Option<Value> {
+        Some(json!({"section": "tools"}))
     }
 
     fn fields(&self) -> (&Fields, &[String]) {

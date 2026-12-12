@@ -34,7 +34,7 @@ fn write(path: &Path, text: &str) {
 }
 
 /// Every verb the fake plugin publishes.
-const FAKE_VERBS: &str = r#"["echo", "add", "whoami", "run_job", "call_needed", "caller_of_token", "scoped", "env", "session_of", "approval_request", "approval_get", "emit", "heard", "list", "start", "stop"]"#;
+const FAKE_VERBS: &str = r#"["echo", "add", "whoami", "run_job", "call_needed", "caller_of_token", "scoped", "env", "session_of", "approval_request", "approval_get", "emit", "heard", "list", "start", "stop", "nodes", "metrics"]"#;
 
 /// The manifest of a one-service plugin that runs the fake under `tool`, with `extra` after it.
 fn fake_manifest(plugin: &str, service: &str, tool: &str, extra: &str) -> String {
@@ -1421,6 +1421,8 @@ fn a_machine_verb_routes_to_its_backend_and_passes_confirm() {
     let machines = json!([{"name": "capella", "state": "down", "guard": true}, {"name": "vm1", "state": "up", "guard": false}]);
     write(&core.join("rack/awm-plugin.toml"), &fake_manifest("rack", "rack", "rack", "implements = [\"machines@1\"]\n"));
     write(&core.join("rack/run.sh"), &format!("export FAKE_MACHINES='{machines}'\nexec '{}'\n", fake_bin().display()));
+    write(&core.join("telemetry/awm-plugin.toml"), &fake_manifest("telemetry", "telemetry", "telemetry", ""));
+    write(&core.join("telemetry/run.sh"), &format!("export FAKE_TOOL=telemetry\nexec '{}'\n", fake_bin().display()));
     std::fs::create_dir_all(&third).unwrap();
     write(&state.join("config.toml"), &format!(
         "node = \"e2e\"\nlisten = \"127.0.0.1:0\"\nworkspace = \"{}\"\ncore_roots = [\"{}\"]\nplugin_roots = [\"{}\"]\ntool_wait_s = 30\nsession_cache_s = 0\n",
@@ -1442,6 +1444,11 @@ fn a_machine_verb_routes_to_its_backend_and_passes_confirm() {
     assert!(code == 0 && out.contains("down"), "{out}");
     let (code, _, errout) = gateway(&["start", "--name", "lyra"]);
     assert!(code == 1 && errout.contains("no machines backend lists \"lyra\""), "{errout}");
+    // The roster and the samples route to telemetry.
+    let (code, out, errout) = gateway(&["nodes", "--node", "alcor"]);
+    assert_eq!((code, serde_json::from_str::<Value>(&out).ok()), (0, Some(json!({"verb": "nodes", "args": {"node": "alcor"}}))), "{errout}");
+    let (code, out, errout) = gateway(&["samples", "--node", "alcor", "--after", "5"]);
+    assert_eq!((code, serde_json::from_str::<Value>(&out).ok()), (0, Some(json!({"verb": "metrics", "args": {"node": "alcor", "after": 5}}))), "{errout}");
     let domains: Value = http().get(format!("{url}/tools?view=session")).send().unwrap().json().unwrap();
     let gw_tool = domains["tools"].as_array().unwrap().iter().find(|t| t["name"] == "gateway").cloned().unwrap();
     assert!(gw_tool["inputSchema"]["properties"]["verb"]["enum"].as_array().unwrap().contains(&json!("machines")), "{gw_tool}");

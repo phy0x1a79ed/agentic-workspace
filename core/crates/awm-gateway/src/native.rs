@@ -15,6 +15,8 @@ use crate::loader::ServiceSpec;
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(10);
 /// The contract every machine backend implements (docs/contracts/machines.md).
 pub const MACHINES_CONTRACT: (&str, u32) = ("machines", 1);
+/// The tool that holds the swarm's roster and machine samples, on alcor.
+const ROSTER: &str = "telemetry";
 
 /// Where a native verb lists. Every native verb runs on every surface; this only says which
 /// lists show it.
@@ -34,7 +36,7 @@ type NativeVerb = (&'static str, &'static str, &'static [(&'static str, bool)], 
 const NAME: &[(&str, bool)] = &[("name", true)];
 const MACHINE: &[(&str, bool)] = &[("name", true), ("confirm", false)];
 
-const GATEWAY_VERBS: [NativeVerb; 22] = [
+const GATEWAY_VERBS: [NativeVerb; 24] = [
     ("status", "The gateway's status: node, uptime, plugins and services.", &[], false, Shown::Everywhere),
     ("plugins", "Every plugin the loader read: loaded, refused with the reason, and skipped.", &[], false, Shown::Everywhere),
     ("services", "Every service of the loaded plugins and every one the hub knows: status, pid, enabled, tools and mount.", &[], false, Shown::Everywhere),
@@ -52,6 +54,8 @@ const GATEWAY_VERBS: [NativeVerb; 22] = [
     ("stop", "Stop the machine `name` through the backend that owns it. A guarded machine refuses until you ask Tony, then takes `confirm`=true.", MACHINE, true, Shown::Machines),
     ("create", "Create the machine `name` on `backend`, which must offer create. Any other argument goes to the backend as is.", &[("name", true), ("backend", false)], true, Shown::Machines),
     ("destroy", "Destroy the machine `name` through the backend that owns it, where it offers destroy.", MACHINE, true, Shown::Machines),
+    ("nodes", "The swarm's roster, from telemetry on alcor: each node's role, last report, live sessions, services and the tools it can use. `node` cuts it to one node.", &[("node", false)], false, Shown::Everywhere),
+    ("samples", "Machine samples from telemetry on alcor: `node`'s after `after` (epoch seconds), waiting up to `wait_s` for the first, or every node's held samples at once.", &[("node", false), ("after", false), ("wait_s", false)], false, Shown::Everywhere),
     ("table", "The live name table: each tool's owner plugin and node, and each contract's providers.", &[], false, Shown::NotMcp),
     ("config_contracts", "Every service config contract a service's ready api opts into, with its live values, for the settings page.", &[], false, Shown::NotMcp),
     ("config_set", "Save `values` to the config contract `key`, through its service's config_set.", &[("key", true), ("values", true)], true, Shown::NotMcp),
@@ -137,6 +141,8 @@ impl Gateway {
             "drain" => self.drain(),
             "hold_leave" => self.hold_leave(),
             "machines" => Ok(self.machines().await),
+            "nodes" => self.backend_call(ROSTER, "nodes", args.clone()).await,
+            "samples" => self.backend_call(ROSTER, "metrics", args.clone()).await,
             _ => self.machine(verb, &named()?, args).await,
         }
     }

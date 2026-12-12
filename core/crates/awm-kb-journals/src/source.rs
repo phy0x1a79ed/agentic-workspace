@@ -200,8 +200,8 @@ impl Source for Journals {
         crate::posts::SOURCE
     }
 
-    fn default(&self) -> bool {
-        true
+    fn default(&self) -> Option<Value> {
+        Some(json!({}))
     }
 
     fn fields(&self) -> (&Fields, &[String]) {

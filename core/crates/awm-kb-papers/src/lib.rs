@@ -172,8 +172,8 @@ impl Source for Papers {
         NAME
     }
 
-    fn default(&self) -> bool {
-        false
+    fn default(&self) -> Option<Value> {
+        None
     }
 
     fn fields(&self) -> (&Fields, &[String]) {

@@ -182,8 +182,8 @@ impl Search {
         served
     }
 
-    fn defaults(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.sources.values().filter(|s| s.default()).map(|s| s.name().to_string()).collect();
+    fn defaults(&self) -> Vec<(String, Value)> {
+        let mut out: Vec<(String, Value)> = self.sources.values().filter_map(|s| Some((s.name().to_string(), s.default()?))).collect();
         out.sort();
         out
     }
@@ -491,7 +491,7 @@ impl Search {
             let (fields, hit) = s.fields();
             let (fields, hit) = declaration(fields, hit);
             rows.push(json!({
-                "name": name, "service": "kb", "mode": "local", "default": s.default(), "count": counts[name.as_str()],
+                "name": name, "service": "kb", "mode": "local", "default": s.default().is_some(), "count": counts[name.as_str()],
                 "last_answer": at, "last_error": error, "fields": fields, "hit": hit, "kind": name, "node": self.node,
             }));
         }

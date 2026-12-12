@@ -103,7 +103,7 @@ async fn the_source_answers_from_the_index() {
     write_gz(&r.archive().join("-home-b/s2.jsonl.gz"), &line("2026-01-01T00:00:00Z", "a sink in the kitchen"), 30.0);
     r.indexed().await;
     let src = Transcripts::new(Arc::new(r.app));
-    assert_eq!((src.name(), src.default(), src.takes_vectors()), ("transcripts", false, false));
+    assert_eq!((src.name(), src.default().is_some(), src.takes_vectors()), ("transcripts", false, false));
     assert_eq!(src.fields().1, ["title", "ts"]);
 
     let out = src.query(ask(json!({"$contains": "kitchen sink"}), json!({}), Veil::None, 10)).await.unwrap();

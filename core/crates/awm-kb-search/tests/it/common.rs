@@ -81,8 +81,8 @@ impl Source for Lance {
     fn name(&self) -> &str {
         &self.name
     }
-    fn default(&self) -> bool {
-        self.default
+    fn default(&self) -> Option<Value> {
+        self.default.then(|| json!({}))
     }
     fn fields(&self) -> (&Fields, &[String]) {
         (&self.fields, &self.hit)
@@ -139,8 +139,8 @@ impl Source for Fake {
     fn name(&self) -> &str {
         &self.name
     }
-    fn default(&self) -> bool {
-        false
+    fn default(&self) -> Option<Value> {
+        None
     }
     fn fields(&self) -> (&Fields, &[String]) {
         (&self.fields, &self.hit)
