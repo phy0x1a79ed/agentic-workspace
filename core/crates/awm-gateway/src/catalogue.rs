@@ -1,0 +1,477 @@
+//! The catalogue: what each node serves, who may call each local service, and the host's
+//! policy (mesh-wire § The catalogue, § Caller proof, § Policy). The gateway writes it all to
+//! files under `<AWM_DIR>/run`, which every plugin's SDK reads before it dials or admits.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::RwLock;
+
+use awm_proto::manifest::{Callee, Level};
+use awm_proto::mesh::{
+    self, Build, BuildState, CallEntry, CallerEntry, CallerList, Catalogue as Files, Entry, NodeCatalogue, NodeKeys, Paths, VerbEntry,
+    GATEWAY_PLUGIN,
+};
+use awm_trust::mesh::Key;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::hub::ServiceView;
+use crate::loader::{CallSpec, Plugin};
+
+/// One plugin of a near node as it calls this one: its key and its declared calls.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluginCalls {
+    pub plugin: String,
+    pub key: String,
+    pub calls: Vec<CallEntry>,
+}
+
+/// What a near node tells the far node about its callers, over the edge.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PeerCallers {
+    pub node: String,
+    /// The near gateway's node key, which signs its faces' calls.
+    pub key: String,
+    pub plugins: Vec<PluginCalls>,
+}
+
+/// `<AWM_DIR>/policy.toml`: the host's level overrides and private grants.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Policy {
+    /// `"<tool>.<verb>"` to its level.
+    pub level: BTreeMap<String, Level>,
+    pub grant: Vec<Grant>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grant {
+    pub tool: String,
+    /// Absent: every verb.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verbs: Vec<String>,
+    pub node: String,
+    /// Absent: every plugin on the node, its gateway included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
+}
+
+impl Policy {
+    pub fn load(paths: &Paths) -> anyhow::Result<Self> {
+        match std::fs::read_to_string(paths.policy()) {
+            Ok(t) => Ok(toml::from_str(&t)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn save(&self, paths: &Paths) -> std::io::Result<()> {
+        let tmp = paths.policy().with_extension("tmp");
+        std::fs::write(&tmp, toml::to_string_pretty(self).map_err(std::io::Error::other)?)?;
+        std::fs::rename(tmp, paths.policy())
+    }
+
+    pub fn level(&self, tool: &str, verb: &str, manifest: Level) -> Level {
+        self.level.get(&format!("{tool}.{verb}")).copied().unwrap_or(manifest)
+    }
+
+    fn granted(&self, tool: &str, verb: &str, node: &str, plugin: &str) -> bool {
+        self.grant.iter().any(|g| {
+            g.tool == tool && g.node == node && g.plugin.as_deref().is_none_or(|p| p == plugin) && (g.verbs.is_empty() || g.verbs.iter().any(|v| v == verb))
+        })
+    }
+
+    /// Whether a plugin on another node may call a verb at this level.
+    pub fn admits_remote(&self, tool: &str, verb: &str, level: Level, node: &str, plugin: &str) -> bool {
+        match level {
+            Level::Local => false,
+            Level::Public => true,
+            Level::Private => self.granted(tool, verb, node, plugin),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Inner {
+    local: NodeCatalogue,
+    /// What each far node told this one it may call.
+    peers: BTreeMap<String, NodeCatalogue>,
+    /// Who each near node's plugins are, and what they call here.
+    callers_from: BTreeMap<String, PeerCallers>,
+    /// The callers this node's plugins announce over its own edges.
+    announce: PeerCallers,
+    /// The local plugins' keys and calls, for the caller lists.
+    plugin_calls: Vec<PluginCalls>,
+    policy: Policy,
+    node_keys: NodeKeys,
+}
+
+pub struct Catalogue {
+    pub node: String,
+    pub paths: Paths,
+    pub key: Key,
+    inner: RwLock<Inner>,
+    /// Bumped on every change of what this node serves, so each edge re-sends its cut.
+    pub changed: tokio::sync::watch::Sender<u64>,
+    /// Bumped when the local callers change, so each edge re-announces them.
+    pub announce_changed: tokio::sync::watch::Sender<u64>,
+}
+
+impl Catalogue {
+    pub fn open(node: &str, paths: Paths) -> anyhow::Result<Self> {
+        let key = Key::load_or_create(&paths.node_key())?;
+        let policy = Policy::load(&paths).unwrap_or_else(|e| {
+            tracing::error!("{}: {e}; no grants apply", paths.policy().display());
+            Policy::default()
+        });
+        // The last catalogue each peer sent stands, marked down, until its edge comes up.
+        let last: Files = mesh::read_json(&paths.catalogue());
+        let peers = last.nodes.into_iter().filter(|(n, _)| n != node).map(|(n, c)| (n, NodeCatalogue { connected: false, ..c })).collect();
+        let inner = Inner { policy, peers, ..Inner::default() };
+        Ok(Self {
+            node: node.to_string(),
+            paths,
+            key,
+            inner: RwLock::new(inner),
+            changed: tokio::sync::watch::channel(0).0,
+            announce_changed: tokio::sync::watch::channel(0).0,
+        })
+    }
+
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, Inner> {
+        self.inner.read().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, Inner> {
+        self.inner.write().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Every node's catalogue, this node's under its own name.
+    pub fn snapshot(&self) -> BTreeMap<String, NodeCatalogue> {
+        let inner = self.read();
+        let mut out = inner.peers.clone();
+        out.insert(self.node.clone(), inner.local.clone());
+        out
+    }
+
+    pub fn local(&self) -> NodeCatalogue {
+        self.read().local.clone()
+    }
+
+    /// What each far node told this one it may call.
+    pub fn peers(&self) -> BTreeMap<String, NodeCatalogue> {
+        self.read().peers.clone()
+    }
+
+    pub fn peer_tools(&self) -> BTreeMap<String, Vec<crate::loader::RemoteTool>> {
+        crate::faces::peer_tools(&self.read().peers)
+    }
+
+    pub fn policy(&self) -> Policy {
+        self.read().policy.clone()
+    }
+
+    /// Replace the policy, save it, and rewrite every file it shapes.
+    pub fn set_policy(&self, policy: Policy) -> std::io::Result<()> {
+        policy.save(&self.paths)?;
+        self.write().policy = policy;
+        self.publish(true);
+        Ok(())
+    }
+
+    /// Reread `policy.toml`, as after a hand edit.
+    pub fn reload_policy(&self) -> anyhow::Result<()> {
+        let policy = Policy::load(&self.paths)?;
+        self.write().policy = policy;
+        self.publish(true);
+        Ok(())
+    }
+
+    pub fn set_node_keys(&self, keys: NodeKeys) {
+        let mut keys = keys;
+        keys.insert(self.node.clone(), self.key.public());
+        self.write().node_keys = keys;
+        if let Err(e) = mesh::write_json(&self.paths.nodes(), &self.read().node_keys) {
+            tracing::warn!("nodes.json not written: {e}");
+        }
+    }
+
+    /// Rebuild this node's own entries from the loaded plugins and their registered services.
+    pub fn refresh(&self, plugins: &[Plugin], services: &[ServiceView], published: &[(String, crate::hub::Verb)], sdk_of: &dyn Fn(&str) -> (String, Value)) {
+        let policy = self.policy();
+        let mut entries = Vec::new();
+        let mut plugin_calls = Vec::new();
+        for p in plugins.iter().filter(|p| p.face.is_none()) {
+            let key = services
+                .iter()
+                .find(|s| s.plugin == p.name && s.key.is_some())
+                .and_then(|s| s.key.clone())
+                .or_else(|| Key::load_or_create(&self.paths.plugin_key(&p.name)).ok().map(|k| k.public()))
+                .unwrap_or_default();
+            let calls: Vec<CallEntry> = p.calls.iter().map(call_entry).collect();
+            plugin_calls.push(PluginCalls { plugin: p.name.clone(), key: key.clone(), calls: calls.clone() });
+            for t in &p.tools {
+                let Some(service) = t.services.first() else { continue };
+                let svc = services.iter().filter(|s| &s.name == service);
+                let builds: Vec<BuildState> = svc
+                    .clone()
+                    .map(|s| BuildState { build: s.build, version: p.version.clone(), up: s.up(), socket: s.socket.clone() })
+                    .collect();
+                let (sdk, api) = sdk_of(service);
+                let names = |k: &str| -> Vec<String> {
+                    api.get(k).and_then(Value::as_array).into_iter().flatten()
+                        .filter_map(|e| e.get("topic").or_else(|| e.get("kind")).or(Some(e)).and_then(Value::as_str).map(str::to_string))
+                        .collect()
+                };
+                let mut verbs: Vec<VerbEntry> = t
+                    .decl
+                    .levels()
+                    .map(|(v, lvl)| VerbEntry {
+                        name: v.to_string(),
+                        level: policy.level(&t.name, v, lvl),
+                        user: false,
+                        of: None,
+                        files: t.decl.verb.get(v).map(|d| d.files.clone()).unwrap_or_default(),
+                        spec: Value::Null,
+                    })
+                    .collect();
+                for u in t.decl.user_verbs() {
+                    let level = verbs.iter().find(|v| v.name == u.of).map(|v| v.level).unwrap_or_default();
+                    let spec = published
+                        .iter()
+                        .find(|(_, v)| v.tool == t.name && v.verb == u.of)
+                        .map(|(_, v)| crate::faces::user_spec(&t.decl, &u, &v.spec))
+                        .unwrap_or_default();
+                    match verbs.iter_mut().find(|v| v.name == u.name) {
+                        Some(v) => {
+                            v.user = true;
+                            v.spec = spec;
+                        }
+                        None => {
+                            let files = t.decl.verb.get(u.of).map(|d| d.files.clone()).unwrap_or_default();
+                            verbs.push(VerbEntry { name: u.name.to_string(), level, user: true, of: Some(u.of.to_string()), files, spec })
+                        }
+                    }
+                }
+                entries.push(Entry {
+                    tool: t.name.clone(),
+                    major: t.major,
+                    plugin: p.name.clone(),
+                    service: service.clone(),
+                    sdk,
+                    manifest_hash: crate::lifecycle::manifest_hash(&p.dir),
+                    implements: t.implements.iter().map(|(c, m)| format!("{c}@{m}")).collect(),
+                    key: key.clone(),
+                    verbs,
+                    calls: calls.clone(),
+                    emits: names("emitters"),
+                    sessions: names("sessions"),
+                    node_arg: t.decl.node,
+                    builds,
+                });
+            }
+        }
+        let local = NodeCatalogue { node: self.node.clone(), connected: true, key: self.key.public(), entries };
+        let announce = PeerCallers { node: self.node.clone(), key: self.key.public(), plugins: plugin_calls.clone() };
+        let (served, callers) = {
+            let mut inner = self.write();
+            let served = inner.local != local;
+            let callers = inner.announce != announce;
+            inner.local = local;
+            inner.plugin_calls = plugin_calls;
+            inner.announce = announce;
+            (served, callers)
+        };
+        if callers {
+            self.announce_changed.send_modify(|n| *n += 1);
+        }
+        if served || callers {
+            self.publish(served);
+        }
+    }
+
+    /// What this node tells its far nodes about its callers.
+    pub fn announcement(&self) -> PeerCallers {
+        self.read().announce.clone()
+    }
+
+    /// A far node's catalogue arrived over the edge, whole. True when the tools it holds changed.
+    pub fn set_peer(&self, node: &str, mut cat: NodeCatalogue) -> bool {
+        cat.node = node.to_string();
+        cat.connected = true;
+        for e in &mut cat.entries {
+            e.builds.iter_mut().for_each(|b| b.socket = None);
+        }
+        let before = self.write().peers.insert(node.to_string(), cat.clone());
+        let tools = |c: &NodeCatalogue| c.entries.iter().map(|e| (e.tool.clone(), e.manifest_hash.clone())).collect::<Vec<_>>();
+        if before.as_ref() != Some(&cat) {
+            self.write_catalogue();
+        }
+        before.is_none_or(|b| tools(&b) != tools(&cat))
+    }
+
+    /// Forget every far node but `peers`, the nodes this one dials.
+    pub fn retain_peers(&self, peers: &[String]) {
+        self.write().peers.retain(|n, _| peers.contains(n));
+    }
+
+    /// The edge to a far node dropped: keep its entries for the `node` enum, marked down.
+    pub fn peer_down(&self, node: &str) {
+        let changed = self.write().peers.get_mut(node).is_some_and(|c| std::mem::replace(&mut c.connected, false));
+        if changed {
+            self.write_catalogue();
+        }
+    }
+
+    /// A near node's callers arrived over the edge.
+    pub fn set_callers(&self, from: PeerCallers) {
+        let node = from.node.clone();
+        let changed = self.write().callers_from.insert(node, from.clone()).as_ref() != Some(&from);
+        if changed {
+            self.write_callers();
+        }
+    }
+
+    /// The catalogue this node sends `near`: what `near` may call, with no socket paths.
+    pub fn cut_for(&self, near: &str) -> NodeCatalogue {
+        let inner = self.read();
+        let mut cut = inner.local.clone();
+        for e in &mut cut.entries {
+            e.builds.iter_mut().for_each(|b| b.socket = None);
+            let tool = e.tool.clone();
+            e.verbs.retain(|v| match v.level {
+                Level::Local => false,
+                Level::Public => true,
+                Level::Private => inner.policy.grant.iter().any(|g| g.tool == tool && g.node == near && (g.verbs.is_empty() || g.verbs.contains(&v.name))),
+            });
+        }
+        cut.entries.retain(|e| !e.verbs.is_empty());
+        cut
+    }
+
+    /// Write every file: the catalogue, each caller list and the node keys.
+    fn publish(&self, served: bool) {
+        self.write_catalogue();
+        self.write_callers();
+        if served {
+            self.changed.send_modify(|n| *n += 1);
+        }
+    }
+
+    fn write_catalogue(&self) {
+        let files = Files { node: self.node.clone(), nodes: self.snapshot() };
+        if let Err(e) = mesh::write_json(&self.paths.catalogue(), &files) {
+            tracing::warn!("catalogue.json not written: {e}");
+        }
+    }
+
+    fn write_callers(&self) {
+        let lists = self.caller_lists();
+        let dir = self.paths.run().join("callers");
+        let keep: BTreeSet<String> = lists.iter().map(|l| format!("{}.json", l.service)).collect();
+        for list in &lists {
+            if let Err(e) = mesh::write_json(&self.paths.callers(&list.service), list) {
+                tracing::warn!("callers for {} not written: {e}", list.service);
+            }
+        }
+        for gone in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = gone.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".json") && !keep.contains(&name) {
+                let _ = std::fs::remove_file(gone.path());
+            }
+        }
+    }
+
+    /// Each local service's caller list (mesh-wire § Caller proof).
+    pub fn caller_lists(&self) -> Vec<CallerList> {
+        let inner = self.read();
+        let mut lists: BTreeMap<String, CallerList> = BTreeMap::new();
+        let all = vec!["*".to_string()];
+        for e in &inner.local.entries {
+            let list = lists.entry(e.service.clone()).or_insert_with(|| CallerList {
+                service: e.service.clone(),
+                callers: vec![CallerEntry {
+                    node: self.node.clone(),
+                    plugin: GATEWAY_PLUGIN.into(),
+                    key: self.key.public(),
+                    verbs: all.clone(),
+                    user: all.clone(),
+                    emits: all.clone(),
+                    sessions: all.clone(),
+                }],
+            });
+            let grant = |node: &str, plugin: &str, key: &str, calls: &[CallEntry], remote: bool| -> Option<CallerEntry> {
+                let mut entry = CallerEntry { node: node.into(), plugin: plugin.into(), key: key.into(), ..CallerEntry::default() };
+                for c in calls.iter().filter(|c| calls_entry(c, e)) {
+                    for v in &c.verbs {
+                        let Some(found) = e.verb(v) else { continue };
+                        if remote && !inner.policy.admits_remote(&e.tool, found.of.as_deref().unwrap_or(v), found.level, node, plugin) {
+                            continue;
+                        }
+                        if found.is_service() {
+                            entry.verbs.push(v.clone());
+                        }
+                        if found.user {
+                            entry.user.push(v.clone());
+                        }
+                    }
+                    if !remote || e.verbs.iter().any(|v| v.level != Level::Local) {
+                        entry.emits.extend(c.emits.iter().cloned());
+                        entry.sessions.extend(c.sessions.iter().cloned());
+                    }
+                }
+                for l in [&mut entry.verbs, &mut entry.user, &mut entry.emits, &mut entry.sessions] {
+                    l.sort();
+                    l.dedup();
+                }
+                let empty = entry.verbs.is_empty() && entry.user.is_empty() && entry.emits.is_empty() && entry.sessions.is_empty();
+                (!empty).then_some(entry)
+            };
+            for p in &inner.plugin_calls {
+                list.callers.extend(grant(&self.node, &p.plugin, &p.key, &p.calls, false));
+            }
+            for near in inner.callers_from.values() {
+                for p in &near.plugins {
+                    list.callers.extend(grant(&near.node, &p.plugin, &p.key, &p.calls, true));
+                }
+                // The near gateway serves faces: every user verb this node lets it call.
+                let face: Vec<String> = e
+                    .verbs
+                    .iter()
+                    .filter(|v| v.user && inner.policy.admits_remote(&e.tool, v.of.as_deref().unwrap_or(&v.name), v.level, &near.node, GATEWAY_PLUGIN))
+                    .map(|v| v.name.clone())
+                    .collect();
+                if !face.is_empty() {
+                    list.callers.push(CallerEntry { node: near.node.clone(), plugin: GATEWAY_PLUGIN.into(), key: near.key.clone(), user: face, ..CallerEntry::default() });
+                }
+            }
+        }
+        lists.into_values().collect()
+    }
+}
+
+fn call_entry(c: &CallSpec) -> CallEntry {
+    let (tool, contract) = match &c.target {
+        Callee::Tool { name, .. } => (Some(name.clone()), None),
+        Callee::Contract { name, major } => (None, Some(format!("{name}@{major}"))),
+    };
+    CallEntry { tool, contract, verbs: c.verbs.clone(), emits: c.emits.clone(), sessions: c.sessions.clone() }
+}
+
+/// Whether a declared call names this entry: its tool, or a contract it implements.
+fn calls_entry(c: &CallEntry, e: &Entry) -> bool {
+    c.tool.as_deref() == Some(e.tool.as_str()) || c.contract.as_ref().is_some_and(|k| e.implements.contains(k))
+}
+
+impl ServiceView {
+    fn up(&self) -> bool {
+        self.status == crate::hub::Status::Ready && self.socket.is_some()
+    }
+}
+
+/// The build a service registered as, stable when it named none.
+pub fn build_of(raw: Option<&str>) -> Build {
+    raw.and_then(Build::parse).unwrap_or(Build::Stable)
+}

@@ -6,7 +6,6 @@
 pub mod edges;
 pub mod grant;
 pub mod mesh;
-pub mod port;
 pub mod requests;
 pub mod session_grant;
 pub mod trust;

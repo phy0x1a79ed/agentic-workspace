@@ -1,11 +1,9 @@
 //! One JSON line each way.
 //!
-//! A call is one request and one response. A stream is a request named [`WS_OPEN`] with
-//! `{path}`; the far side answers with responses marked `more` (each `result` a `WsMsg`)
-//! and a last one without. The caller sends into the stream with [`WS_SEND`] under the
-//! stream's id, and ends it with [`WS_CLOSE`].
+//! A stream opens with a request named [`WS_OPEN`] with `{path}`. The far side answers with
+//! responses marked `more` (each `result` a `WsMsg`) and a last one without. The near side
+//! sends into the stream with [`WS_SEND`] under the stream's id, and ends it with [`WS_CLOSE`].
 
-use awm_proto::Caller;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -19,10 +17,6 @@ pub struct Request {
     pub name: String,
     #[serde(default)]
     pub args: Value,
-    /// The calling session's own view. The serving node keeps only `session`
-    /// and `trust`, and takes the node from the ssh key.
-    #[serde(default)]
-    pub caller: Caller,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -66,16 +66,13 @@ pub enum Command {
     Listen {
         service: String,
         topic: String,
-        /// Listen on another node, over the edge.
-        #[arg(long)]
-        peer: Option<String>,
         /// Print only payloads whose `key` equals `value` (repeatable, all must match).
         #[arg(long = "match", value_name = "KEY=VALUE")]
         matches: Vec<String>,
     },
     /// Refresh this node from its checkout: install the plugins' envs, build the pages, reload.
     Deploy(deploy::Args),
-    /// Serve calls from another node over ssh, as `ssh <node> awm edge-serve --from <caller>`.
+    /// Serve another node's edge over ssh, as `ssh <node> awm edge-serve --from <caller>`.
     EdgeServe {
         /// The calling node. A user key's login names it. A service key's forced command names it.
         #[arg(long)]
@@ -83,12 +80,6 @@ pub enum Command {
         /// `user` (the default) or `service`. Only a service key's forced command says `service`.
         #[arg(long)]
         level: Option<String>,
-    },
-    /// One call through the service door: the forced command of a service key.
-    Port {
-        /// The key's name, `awm:<holder>:service`.
-        #[arg(long)]
-        key: String,
     },
     /// Print the tools this node's pick would list today, with each one's score. It applies nothing:
     /// the gateway makes and stores the pick itself.
@@ -175,10 +166,9 @@ pub async fn run(cli: Cli) -> anyhow::Result<i32> {
             post_and_print("/hub/install", json!({"sources": sources, "approval": approval})).await
         }
         Command::Uninstall { name } => post_and_print("/hub/uninstall", json!({"name": name})).await,
-        Command::Listen { service, topic, peer, matches } => listen(&service, &topic, peer, &matches).await,
+        Command::Listen { service, topic, matches } => listen(&service, &topic, &matches).await,
         Command::Deploy(args) => deploy::run(args).await,
         Command::EdgeServe { from, level } => edge::edge_serve(from.as_deref(), level.as_deref()).await,
-        Command::Port { key } => edge::port(&key).await,
         Command::Gateway { action: GatewayAction::Verb(words) } => gateway_verb(words).await,
         Command::Pick { state } => pick(&state.unwrap_or_else(awm_dir)).await,
         Command::Rollout(args) => Ok(tokio::task::spawn_blocking(move || awm_rollout::main(args)).await?),
@@ -245,16 +235,13 @@ async fn pick(state: &Path) -> anyhow::Result<i32> {
 }
 
 /// `awm listen`: one JSON line per payload, until the gateway closes the stream.
-async fn listen(service: &str, topic: &str, peer: Option<String>, matches: &[String]) -> anyhow::Result<i32> {
+async fn listen(service: &str, topic: &str, matches: &[String]) -> anyhow::Result<i32> {
     let mut wanted = Vec::new();
     for m in matches {
         let Some((k, v)) = m.split_once('=') else { anyhow::bail!("--match takes KEY=VALUE, not {m:?}") };
         wanted.push((k.to_string(), v.to_string()));
     }
-    let mut url = format!("{}/hub/emit/{service}/{topic}", gateway_url().replacen("http", "ws", 1));
-    if let Some(p) = peer {
-        url.push_str(&format!("?peer={p}"));
-    }
+    let url = format!("{}/hub/emit/{service}/{topic}", gateway_url().replacen("http", "ws", 1));
     let mut pipe = awm_gateway::peer::connect_ws(&url, &[("x-awm-caller-pid", std::process::id().to_string())])
         .await
         .map_err(|e| anyhow::anyhow!("awm listen {service}/{topic}: {e}"))?;
