@@ -445,6 +445,8 @@ fn spawn(gw: &Gateway, spec: &ServiceSpec, env: &BTreeMap<String, String>) -> st
     std::fs::create_dir_all(&logs)?;
     let log = std::fs::OpenOptions::new().create(true).append(true).open(logs.join(format!("{}.log", spec.name)))?;
     let token = new_service_token(&gw.state, &spec.name)?;
+    let paths = &gw.catalogue.paths;
+    std::fs::create_dir_all(paths.socket(&spec.name, awm_proto::mesh::Build::Stable).parent().expect("under run"))?;
     let mut cmd = tokio::process::Command::new("bash");
     cmd.env_clear();
     for name in INHERITED {
@@ -462,6 +464,10 @@ fn spawn(gw: &Gateway, spec: &ServiceSpec, env: &BTreeMap<String, String>) -> st
         .env("AWM_NODE_NAME", &gw.node)
         .env("AWM_DIR", &gw.state)
         .env("AWM_HUB_TOKEN_FILE", token)
+        .env("AWM_BUILD", "stable")
+        .env("AWM_SOCKET", paths.socket(&spec.name, awm_proto::mesh::Build::Stable))
+        .env("AWM_PLUGIN_KEY_FILE", paths.plugin_key(&spec.plugin))
+        .env("AWM_PLUGIN_DIR", &spec.plugin_dir)
         .env_remove("AWM_SERVICE_ID")
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)

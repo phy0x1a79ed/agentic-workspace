@@ -32,6 +32,8 @@ pub struct Plugin {
 pub struct ServiceSpec {
     pub name: String,
     pub plugin: String,
+    /// The plugin folder, which holds the manifest.
+    pub plugin_dir: PathBuf,
     pub cwd: PathBuf,
     pub run: String,
     pub enabled: bool,
@@ -328,6 +330,7 @@ fn build_plugin(cand: &Candidate, input: &LoadInput, warnings: &mut Vec<String>)
         services.push(ServiceSpec {
             name: s.name.clone(),
             plugin: name.clone(),
+            plugin_dir: cand.dir.clone(),
             cwd,
             run: s.run.clone(),
             enabled,

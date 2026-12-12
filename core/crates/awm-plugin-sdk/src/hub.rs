@@ -1,48 +1,52 @@
-//! Calls from this plugin to another one, through the gateway (contract § Calling another
-//! plugin, § Streams and sessions).
+//! Calls from this plugin to another one over the mesh (`docs/mcp-curation/mesh-wire.md`): the
+//! catalogue names the socket, the plugin key signs the hello, and a call made while serving one
+//! hands its token on.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use awm_proto::mesh::{
+    socket_name, BuildState, CallBody, Catalogue, EmitBody, Entry, Face, Link, NodeCatalogue, Op, Paths, Reply, SessionBody, Tunnel, GATEWAY_PLUGIN,
+    MAX_FILE_BYTES,
+};
 use awm_proto::WsMsg;
-use futures_util::{SinkExt, StreamExt};
+use awm_trust::mesh::Key;
+use base64::Engine;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::Message;
+use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::UnixStream;
+use tokio::sync::mpsc;
 
-pub(crate) type WsStream = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+use crate::mesh::{read_line, reached, serving, write_line, Serving, Watched};
 
-const DEFAULT_HUB_URL: &str = "http://127.0.0.1:7819";
-const TOKEN_HEADER: &str = "X-Awm-Service-Token";
-/// The keepalive of every subscription socket: the only detector of a half-open connection.
-const PING_EVERY: Duration = Duration::from_secs(20);
-const PING_TIMEOUT: Duration = Duration::from_secs(20);
+const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Why a call through the gateway failed.
+/// Why a call to another plugin failed.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum HubError {
     /// 404: no plugin serves the tool, or the tool has no such verb.
     #[error("{what}: not installed: {detail}")]
     NotInstalled { what: String, detail: String, body: Box<Value> },
-    /// 503: the table holds the tool, but it did not come up in time.
+    /// 503: the catalogue holds the tool, but no build of it is up.
     #[error("{what}: not up: {detail}")]
     NotUp { what: String, detail: String, body: Box<Value> },
     /// The verb ran and failed.
     #[error("{what}: {error}")]
     Verb { what: String, error: String, error_class: Option<String>, body: Box<Value> },
-    /// Any other non-2xx answer: a refusal (400, 401, 403) or a gateway fault (502, 504).
+    /// Any other refusal: bad arguments (400) or a caller the callee does not admit (403).
     #[error("{what}: HTTP {status}: {detail}")]
     Http { what: String, status: u16, detail: String, body: Box<Value> },
-    /// The gateway could not be reached, or its answer could not be read.
+    /// The callee could not be reached, or its answer could not be read.
     #[error("{what}: {reason}")]
     Transport { what: String, reason: String },
 }
 
 impl HubError {
-    /// The HTTP status the gateway answered with. A verb error is 500. A transport error has none.
+    /// The HTTP status the gateway answers an agent with. A verb error is 500. A transport error has none.
     pub fn status(&self) -> Option<u16> {
         match self {
             HubError::NotInstalled { .. } => Some(404),
@@ -53,7 +57,7 @@ impl HubError {
         }
     }
 
-    /// The JSON body the gateway answered with, `{"detail": ...}` for its own refusals.
+    /// The callee's answer, `{ok:false, error, ...}`, or the SDK's own `{error}` for a refusal before any dial.
     pub fn body(&self) -> Option<&Value> {
         match self {
             HubError::NotInstalled { body, .. } | HubError::NotUp { body, .. } | HubError::Verb { body, .. } | HubError::Http { body, .. } => Some(body),
@@ -61,214 +65,313 @@ impl HubError {
         }
     }
 
-    fn transport(what: &str, e: impl std::fmt::Display) -> Self {
+    pub(crate) fn transport(what: &str, e: impl std::fmt::Display) -> Self {
         HubError::Transport { what: what.into(), reason: e.to_string() }
     }
 
-    fn from_status(what: &str, status: u16, body: &Value) -> Self {
-        let detail = body.get("detail").unwrap_or(body);
-        let text = detail.as_str().map(str::to_string).unwrap_or_else(|| detail.to_string());
-        match status {
-            404 => HubError::NotInstalled { what: what.into(), detail: text, body: Box::new(body.clone()) },
-            503 => HubError::NotUp { what: what.into(), detail: text, body: Box::new(body.clone()) },
-            500 if detail.get("error").is_some() => HubError::Verb {
-                what: what.into(),
-                error: detail["error"].as_str().map(str::to_string).unwrap_or_else(|| detail["error"].to_string()),
-                error_class: detail.get("error_class").and_then(Value::as_str).map(str::to_string),
-                body: Box::new(body.clone()),
-            },
-            _ => HubError::Http { what: what.into(), status, detail: text, body: Box::new(body.clone()) },
-        }
+    fn refused(what: &str, status: u16, detail: String) -> Self {
+        answer(what, Reply::refused(status, detail)).unwrap_err()
     }
 }
 
-/// How one call runs: on which node, for whom, and how long it may take.
+/// A callee's answer as the caller reads it. A null result reads as `{}`.
+fn answer(what: &str, reply: Reply) -> Result<Value, HubError> {
+    if reply.ok {
+        return Ok(if reply.result.is_null() { json!({}) } else { reply.result });
+    }
+    let body = Box::new(serde_json::to_value(&reply).unwrap_or_default());
+    let (what, detail) = (what.to_string(), reply.error.unwrap_or_default());
+    Err(match reply.status {
+        Some(404) => HubError::NotInstalled { what, detail, body },
+        Some(503) => HubError::NotUp { what, detail, body },
+        Some(status) => HubError::Http { what, status, detail, body },
+        None => HubError::Verb { what, error: detail, error_class: reply.error_class, body },
+    })
+}
+
+/// How one call runs: on which node, and how long it may take.
 #[derive(Debug, Clone)]
 pub struct CallOpts {
-    /// The node the verb runs on. None or `local` runs it here.
-    pub peer: Option<String>,
-    /// The principal the call acts for, as `X-Awm-As`.
-    pub as_: Option<String>,
-    /// The session the call acts for: the gateway stamps that session's trust and mode.
-    pub caller_pid: Option<u32>,
+    /// The node the verb runs on. None, `local` or this node's name runs it here.
+    pub node: Option<String>,
     pub timeout: Duration,
 }
 
 impl Default for CallOpts {
     fn default() -> Self {
-        Self { peer: None, as_: None, caller_pid: None, timeout: Duration::from_secs(30) }
+        Self { node: None, timeout: Duration::from_secs(30) }
     }
 }
 
-/// How a lease or a direct session opens.
+/// How a lease opens.
 #[derive(Debug, Clone)]
 pub struct LeaseOpts {
     pub kind: String,
-    pub peer: Option<String>,
-    pub as_: Option<String>,
-    /// The node that holds the lease, echoed in the verdict.
+    /// The node that holds the lease: it is dialed there, and named in the init and the verdict.
     pub node: Option<String>,
     pub timeout: Duration,
 }
 
 impl Default for LeaseOpts {
     fn default() -> Self {
-        Self { kind: "lease".into(), peer: None, as_: None, node: None, timeout: Duration::from_secs(10) }
+        Self { kind: "lease".into(), node: None, timeout: Duration::from_secs(10) }
     }
 }
 
-/// The gateway, as a client sees it. Cloning shares the connection pool.
+/// What an exchange asks the catalogue for.
+enum Want<'a> {
+    Verb { tool: &'a str, verb: &'a str, face: Face },
+    Service(&'a str),
+}
+
+/// Where one exchange goes. `entry` is None for the gateway's own socket.
+struct Route {
+    from: String,
+    node: String,
+    local: bool,
+    to: String,
+    plugin: String,
+    entry: Option<Entry>,
+}
+
+/// One open exchange, after its hello and body.
+struct Conn {
+    reader: BufReader<OwnedReadHalf>,
+    writer: OwnedWriteHalf,
+}
+
+/// This plugin as a caller on the mesh. Cloning shares it.
 #[derive(Clone)]
-pub struct Hub {
-    base: String,
-    token_file: Option<PathBuf>,
-    http: reqwest::Client,
-}
+pub struct Hub(Arc<Inner>);
 
-fn remote(peer: Option<&str>) -> Option<&str> {
-    peer.map(str::trim).filter(|p| !p.is_empty() && *p != "local")
-}
-
-fn quote(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
+struct Inner {
+    paths: Paths,
+    node: String,
+    plugin: String,
+    key_file: PathBuf,
+    key: OnceLock<Result<Key, String>>,
+    catalogue: Watched<Catalogue>,
 }
 
 impl Hub {
-    /// The gateway at `AWM_HUB_URL`, naming this service by the token in `AWM_HUB_TOKEN_FILE`.
+    /// The mesh under `AWM_DIR`, as `AWM_PLUGIN` (else `AWM_SERVICE_NAME`) signing with the key
+    /// in `AWM_PLUGIN_KEY_FILE` (else the plugin's key under `AWM_DIR`).
     pub fn from_env() -> Self {
-        let base = std::env::var("AWM_HUB_URL").ok().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| DEFAULT_HUB_URL.into());
-        let token_file = std::env::var_os("AWM_HUB_TOKEN_FILE").filter(|p| !p.is_empty()).map(PathBuf::from);
-        Self::new(&base, token_file)
+        let var = |n: &str| std::env::var(n).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let plugin = var("AWM_PLUGIN").or_else(|| var("AWM_SERVICE_NAME")).unwrap_or_default();
+        let awm_dir = crate::config::awm_dir();
+        let key_file = var("AWM_PLUGIN_KEY_FILE").map(PathBuf::from).unwrap_or_else(|| Paths::new(&awm_dir).plugin_key(&plugin));
+        Self::new(awm_dir, &crate::config::node_name(), &plugin, key_file)
     }
 
-    /// The gateway at `base`. The token file is reread on each request, since each spawn gets a fresh one.
-    pub fn new(base: &str, token_file: Option<PathBuf>) -> Self {
-        let http = reqwest::Client::builder().no_proxy().build().expect("reqwest client builds");
-        Self { base: base.trim().trim_end_matches('/').to_string(), token_file, http }
+    /// The mesh under `awm_dir`, as `plugin` on `node`. The key is read, or made, on first use.
+    pub fn new(awm_dir: impl Into<PathBuf>, node: &str, plugin: &str, key_file: impl Into<PathBuf>) -> Self {
+        let paths = Paths::new(awm_dir);
+        let catalogue = Watched::new(paths.catalogue());
+        Self(Arc::new(Inner { paths, node: node.into(), plugin: plugin.into(), key_file: key_file.into(), key: OnceLock::new(), catalogue }))
     }
 
-    pub fn base_url(&self) -> &str {
-        &self.base
+    /// This plugin's key, from its key file.
+    pub fn key(&self) -> Result<&Key, String> {
+        let file = &self.0.key_file;
+        self.0.key.get_or_init(|| Key::load_or_create(file).map_err(|e| format!("plugin key {}: {e}", file.display()))).as_ref().map_err(Clone::clone)
     }
 
-    fn ws_base(&self) -> String {
-        self.base.replacen("https://", "wss://", 1).replacen("http://", "ws://", 1)
+    /// The catalogue as the gateway last wrote it.
+    pub fn catalogue(&self) -> Arc<Catalogue> {
+        self.0.catalogue.get()
     }
 
-    /// The file that holds this service's token, to hand to a child process as `AWM_HUB_TOKEN_FILE`.
-    pub fn token_file(&self) -> Option<&std::path::Path> {
-        self.token_file.as_deref()
+    /// The nodes a call to `tool` can reach now, this node first: one call per node fans out.
+    pub fn nodes_with(&self, tool: &str) -> Vec<String> {
+        let cat = self.catalogue();
+        cat.nodes_with(tool).into_iter().filter(|n| *n == cat.node || cat.nodes.get(n).is_some_and(|c| c.connected)).collect()
     }
 
-    /// This service's token, or None outside a spawn.
-    pub fn token(&self) -> Option<String> {
-        let path = self.token_file.as_ref()?;
-        std::fs::read_to_string(path).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+    fn reachable(cat: &Catalogue) -> impl Iterator<Item = &NodeCatalogue> {
+        let local = cat.local().into_iter();
+        local.chain(cat.nodes.values().filter(move |n| n.node != cat.node && n.connected))
     }
 
-    fn post(&self, path: &str) -> reqwest::RequestBuilder {
-        let req = self.http.post(format!("{}{path}", self.base));
-        match self.token() {
-            Some(t) => req.header(TOKEN_HEADER, t),
-            None => req,
+    fn route(&self, what: &str, node: Option<&str>, want: Want) -> Result<Route, HubError> {
+        let cat = self.catalogue();
+        let here = if cat.node.is_empty() { self.0.node.clone() } else { cat.node.clone() };
+        let node = match node.map(str::trim) {
+            Some(n) if !n.is_empty() && n != "local" && n != here && n != self.0.node => n.to_string(),
+            _ => here.clone(),
+        };
+        let local = node == here;
+        let name = match want {
+            Want::Verb { tool, .. } => tool,
+            Want::Service(s) => s,
+        };
+        if local && name == GATEWAY_PLUGIN {
+            return Ok(Route { from: here, node, local, to: GATEWAY_PLUGIN.into(), plugin: GATEWAY_PLUGIN.into(), entry: None });
+        }
+        let missing = |detail: String| HubError::refused(what, 404, detail);
+        let nc = cat.nodes.get(&node).ok_or_else(|| missing(format!("node {node} is not in the catalogue")))?;
+        let entry = match want {
+            Want::Verb { tool, verb, face } => {
+                let e = nc.entry(tool).ok_or_else(|| missing(format!("no plugin serves {tool} on {node}")))?;
+                let found = e.verbs.iter().any(|v| v.name == verb && if face == Face::User { v.user } else { v.is_service() });
+                if !found {
+                    return Err(missing(format!("{tool} has no verb {verb}")));
+                }
+                e
+            }
+            Want::Service(s) => nc.entries.iter().find(|e| e.service == s).ok_or_else(|| missing(format!("no service {s} on {node}")))?,
+        };
+        Ok(Route { from: here, node, local, to: entry.service.clone(), plugin: entry.plugin.clone(), entry: Some(entry.clone()) })
+    }
+
+    /// The builds an exchange dials: the one a call takes, or every one up for an emit.
+    fn builds<'r>(what: &str, route: &'r Route, every: bool) -> Result<Vec<Option<&'r BuildState>>, HubError> {
+        let Some(entry) = &route.entry else { return Ok(vec![None]) };
+        let stable = serving().stable;
+        let builds: Vec<_> = if every {
+            entry.builds.iter().filter(|b| b.up && (!stable || b.build == awm_proto::mesh::Build::Stable)).map(Some).collect()
+        } else {
+            entry.dial_build(stable).map(Some).into_iter().collect()
+        };
+        if builds.is_empty() {
+            return Err(HubError::refused(what, 503, format!("no build of {} is up", entry.service)));
+        }
+        Ok(builds)
+    }
+
+    async fn open(&self, what: &str, route: &Route, build: Option<&BuildState>, op: Op, body: &impl Serialize) -> Result<Conn, HubError> {
+        let paths = &self.0.paths;
+        let (socket, tunnel) = match build {
+            None => (paths.gateway(), None),
+            Some(b) if route.local => (b.socket.as_ref().map(PathBuf::from).unwrap_or_else(|| paths.socket(&route.to, b.build)), None),
+            Some(b) => (paths.edge(&route.node), Some(socket_name(&route.to, b.build))),
+        };
+        let body = serde_json::to_string(body).map_err(|e| HubError::transport(what, e))?;
+        let key = self.key().map_err(|e| HubError::transport(what, e))?;
+        let hello = awm_trust::mesh::hello(key, &route.from, &self.0.plugin, &route.to, op, &body);
+        let stream = match tokio::time::timeout(DIAL_TIMEOUT, UnixStream::connect(&socket)).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => return Err(HubError::transport(what, format!("dial {}: {e}", socket.display()))),
+            Err(_) => return Err(HubError::transport(what, format!("dial {}: timed out", socket.display()))),
+        };
+        let (reader, mut writer) = stream.into_split();
+        let mut out = String::new();
+        if let Some(tunnel) = tunnel {
+            out += &serde_json::to_string(&Tunnel { tunnel, wake: false }).unwrap_or_default();
+            out.push('\n');
+        }
+        out += &serde_json::to_string(&hello).unwrap_or_default();
+        out.push('\n');
+        out += &body;
+        out.push('\n');
+        writer.write_all(out.as_bytes()).await.map_err(|e| HubError::transport(what, e))?;
+        Ok(Conn { reader: BufReader::new(reader), writer })
+    }
+
+    async fn first_reply(what: &str, conn: &mut Conn, timeout: Option<Duration>) -> Result<Reply, HubError> {
+        let read = read_line(&mut conn.reader);
+        let line = match timeout {
+            Some(t) => tokio::time::timeout(t, read).await.map_err(|_| HubError::transport(what, "timed out"))?,
+            None => read.await,
+        };
+        let line = line.map_err(|e| HubError::transport(what, e))?.ok_or_else(|| HubError::transport(what, "closed with no answer"))?;
+        let reply: Reply = serde_json::from_str(&line).map_err(|e| HubError::transport(what, format!("answer: {e}")))?;
+        reached(reply.experimental);
+        Ok(reply)
+    }
+
+    /// One call exchange, answering the callee's reply as it came.
+    async fn exchange(&self, what: &str, route: &Route, body: &CallBody, timeout: Option<Duration>) -> Result<Reply, HubError> {
+        let build = Self::builds(what, route, false)?.remove(0);
+        let work = async {
+            let mut conn = self.open(what, route, build, Op::Call, body).await?;
+            Self::first_reply(what, &mut conn, None).await
+        };
+        match timeout {
+            Some(t) => tokio::time::timeout(t, work).await.map_err(|_| HubError::transport(what, "timed out"))?,
+            None => work.await,
         }
     }
 
-    fn get(&self, path: &str) -> reqwest::RequestBuilder {
-        let req = self.http.get(format!("{}{path}", self.base));
-        match self.token() {
-            Some(t) => req.header(TOKEN_HEADER, t),
-            None => req,
-        }
+    /// Call one of the gateway's own verbs, handing on no token.
+    pub(crate) async fn gateway(&self, verb: &str, args: Value) -> Result<Value, HubError> {
+        let what = format!("gateway.{verb}");
+        let route = self.route(&what, None, Want::Service(GATEWAY_PLUGIN))?;
+        let body = CallBody { tool: GATEWAY_PLUGIN.into(), verb: verb.into(), args, ..CallBody::default() };
+        answer(&what, self.exchange(&what, &route, &body, Some(DIAL_TIMEOUT)).await?)
     }
 
-    /// Call `tool`'s `verb` and return its decoded result. A null result reads as `{}`.
-    pub async fn call(&self, tool: &str, verb: &str, args: Value, peer: Option<&str>) -> Result<Value, HubError> {
-        self.call_with(tool, verb, args, &CallOpts { peer: peer.map(str::to_string), ..CallOpts::default() }).await
+    /// The token and chain a call to `route` carries, while this task serves a call with a token
+    /// (mesh-wire § Tokens item 3).
+    async fn hand_on(&self, serving: &Serving, route: &Route) -> Result<(Option<String>, Vec<Link>), HubError> {
+        let Some(token) = serving.token.clone().filter(|_| route.entry.is_some()) else { return Ok((None, vec![])) };
+        let minted_here = token.split('.').nth(1) == Some(route.from.as_str());
+        if route.local && minted_here && serving.chain.is_empty() {
+            let child = self.gateway("token_child", json!({"token": token, "to": route.plugin})).await?;
+            let child = child.get("token").and_then(Value::as_str).ok_or_else(|| HubError::transport("gateway.token_child", "no token in the answer"))?;
+            return Ok((Some(child.to_string()), vec![]));
+        }
+        let mut args = json!({"token": token, "to": route.plugin, "to_node": route.node});
+        if !serving.chain.is_empty() {
+            args["chain"] = json!(serving.chain);
+        }
+        let linked = self.gateway("token_link", args).await?;
+        let chain = serde_json::from_value(linked.get("chain").cloned().unwrap_or_default()).map_err(|e| HubError::transport("gateway.token_link", e))?;
+        Ok((Some(token), chain))
+    }
+
+    /// Call `tool`'s `verb` and return its result. A null result reads as `{}`.
+    pub async fn call(&self, tool: &str, verb: &str, args: Value, node: Option<&str>) -> Result<Value, HubError> {
+        self.call_with(tool, verb, args, &CallOpts { node: node.map(str::to_string), ..CallOpts::default() }).await
     }
 
     /// [`Hub::call`] with every option.
     pub async fn call_with(&self, tool: &str, verb: &str, args: Value, opts: &CallOpts) -> Result<Value, HubError> {
-        let mut inner = json!({"verb": verb, "args": if args.is_null() { json!({}) } else { args }});
-        if let Some(peer) = remote(opts.peer.as_deref()) {
-            inner["peer"] = json!(peer);
-        }
         let what = format!("{tool}.{verb}");
-        let (status, body) = self.invoke_raw(&json!({"name": tool, "args": inner}), opts).await?;
-        if !(200..300).contains(&status) {
-            return Err(HubError::from_status(&what, status, &body));
-        }
-        let result = match body {
-            Value::Object(mut m) if m.contains_key("result") => m.remove("result").unwrap_or(Value::Null),
-            other => other,
-        };
-        Ok(match result {
-            Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
-            Value::Null => json!({}),
-            other => other,
-        })
+        let reply = self.send(&what, opts.node.as_deref(), tool, verb, Face::Service, args, Some(opts.timeout)).await?;
+        answer(&what, reply)
     }
 
-    /// `POST /invoke` with `body` as sent, answering the status and the JSON body as received.
-    pub async fn invoke_raw(&self, body: &Value, opts: &CallOpts) -> Result<(u16, Value), HubError> {
-        let what = body.get("name").and_then(Value::as_str).unwrap_or("invoke").to_string();
-        let mut req = self.post("/invoke").timeout(opts.timeout).json(body);
-        if let Some(as_) = &opts.as_ {
-            req = req.header("X-Awm-As", as_);
-        }
-        if let Some(pid) = opts.caller_pid {
-            req = req.header("X-Awm-Caller-Pid", pid.to_string());
-        }
-        let resp = req.send().await.map_err(|e| HubError::transport(&what, e))?;
-        let status = resp.status().as_u16();
-        let text = resp.text().await.map_err(|e| HubError::transport(&what, e))?;
-        let body = if text.is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::String(text)) };
-        Ok((status, body))
+    /// One call with its files uploaded and the served call's token handed on.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn send(&self, what: &str, node: Option<&str>, tool: &str, verb: &str, face: Face, args: Value, timeout: Option<Duration>) -> Result<Reply, HubError> {
+        let route = self.route(what, node, Want::Verb { tool, verb, face })?;
+        let files = route.entry.as_ref().and_then(|e| e.verbs.iter().find(|v| v.name == verb)).map(|v| v.files.as_slice()).unwrap_or_default();
+        let args = upload(what, if args.is_null() { json!({}) } else { args }, files)?;
+        let serving = serving();
+        let (token, chain) = self.hand_on(&serving, &route).await?;
+        let body = CallBody { tool: tool.into(), verb: verb.into(), args, face, stable: serving.stable, token, chain, ..CallBody::default() };
+        self.exchange(what, &route, &body, timeout).await
     }
 
-    /// The owner of a tool, `{name, major, plugin, peer}`, or None when no plugin serves it.
+    /// The owner of a tool, `{name, plugin, service, node}`, on this node first, or None when no
+    /// reachable node serves it.
     pub async fn owner(&self, tool: &str) -> Result<Option<Value>, HubError> {
-        let what = format!("hub/tool/{tool}");
-        let resp = self.get(&format!("/hub/tool/{}", quote(tool))).timeout(Duration::from_secs(10)).send().await.map_err(|e| HubError::transport(&what, e))?;
-        if resp.status().as_u16() == 404 {
-            return Ok(None);
-        }
-        read_json(&what, resp).await.map(Some)
+        let cat = self.catalogue();
+        let found = Self::reachable(&cat).find_map(|n| n.entry(tool).map(|e| json!({"name": e.tool, "plugin": e.plugin, "service": e.service, "node": n.node})));
+        Ok(found)
     }
 
-    /// Every provider of `contract` at `major` now, as `[{name, major, plugin, peer}]`.
+    /// Every reachable provider of `contract` at `major`, as `[{name, plugin, service, node}]`, this node's first.
     pub async fn providers(&self, contract: &str, major: u32) -> Result<Vec<Value>, HubError> {
-        let what = format!("hub/contract/{contract}@{major}");
-        let resp = self
-            .get(&format!("/hub/contract/{}@{major}", quote(contract)))
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await
-            .map_err(|e| HubError::transport(&what, e))?;
-        match read_json(&what, resp).await? {
-            Value::Array(a) => Ok(a),
-            _ => Ok(vec![]),
-        }
+        let want = format!("{contract}@{major}");
+        let cat = self.catalogue();
+        let found = Self::reachable(&cat).flat_map(|n| {
+            let want = want.clone();
+            n.entries.iter().filter(move |e| e.implements.contains(&want)).map(|e| json!({"name": e.tool, "plugin": e.plugin, "service": e.service, "node": n.node}))
+        });
+        Ok(found.collect())
     }
 
-    /// Whether a plugin on this node or a peer provides `contract` at `major`.
+    /// Whether a plugin on this node or a reachable peer provides `contract` at `major`.
     pub async fn provided(&self, contract: &str, major: u32) -> Result<bool, HubError> {
         Ok(!self.providers(contract, major).await?.is_empty())
     }
 
-    /// Return once `contract` at `major` has a provider, or the gateway cannot say.
+    /// Return once `contract` at `major` has a provider, checking every `idle`.
     pub async fn until_provided(&self, contract: &str, major: u32, idle: Duration) {
         let mut told = false;
-        loop {
-            match self.provided(contract, major).await {
-                Ok(true) | Err(_) => return,
-                Ok(false) => {}
-            }
+        while !self.provided(contract, major).await.unwrap_or(true) {
             if !told {
                 tracing::info!("no plugin provides {contract}@{major} here; checking every {}s", idle.as_secs());
                 told = true;
@@ -277,41 +380,45 @@ impl Hub {
         }
     }
 
-    /// `POST /usage`: count one use the gateway cannot see. It fills `v` and `ts`.
-    pub async fn post_usage(&self, event: &awm_proto::UsageEvent) -> Result<(), HubError> {
-        let resp = self.post("/usage").timeout(Duration::from_secs(2)).json(event).send().await.map_err(|e| HubError::transport("usage", e))?;
-        read_json("usage", resp).await.map(|_| ())
-    }
-
-    async fn connect(&self, what: &str, path: &str, as_: Option<&str>, timeout: Duration) -> Result<WsStream, HubError> {
-        let url = format!("{}{path}", self.ws_base());
-        let mut req = url.as_str().into_client_request().map_err(|e| HubError::transport(what, e))?;
-        if let Some(t) = self.token() {
-            req.headers_mut().insert(TOKEN_HEADER, t.parse().map_err(|_| HubError::transport(what, "bad token"))?);
-        }
-        if let Some(a) = as_ {
-            req.headers_mut().insert("X-Awm-As", a.parse().map_err(|_| HubError::transport(what, "bad X-Awm-As"))?);
-        }
-        connect_ws(what, req, timeout).await
-    }
-
-    /// One connection's worth of a service's emit topic. A dropped socket ends it; the caller
-    /// reconnects, or uses [`crate::SupervisedSubscription`].
-    pub async fn subscribe(&self, service: &str, topic: &str, peer: Option<&str>, as_: Option<&str>) -> Result<Subscription, HubError> {
+    /// The payloads `service` emits on `topic`, from every build of it that is up. A dropped
+    /// socket ends it; the caller reconnects, or uses [`crate::SupervisedSubscription`]. The
+    /// gateway's own topics are `gateway`'s, such as `awm/services`.
+    pub async fn subscribe(&self, service: &str, topic: &str, node: Option<&str>) -> Result<Subscription, HubError> {
         let what = format!("emit {service}/{topic}");
-        let path = format!("/hub/emit/{}/{}{}", quote(service), quote(topic), peer_query(peer));
-        let ws = self.connect(&what, &path, as_, Duration::from_secs(10)).await?;
-        Ok(Subscription { ws, last_rx: Instant::now(), pinged: false })
+        let route = self.route(&what, node, Want::Service(service))?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut tasks = Vec::new();
+        for build in Self::builds(&what, &route, true)? {
+            let mut conn = self.open(&what, &route, build, Op::Emit, &EmitBody { topic: topic.into() }).await?;
+            answer(&what, Self::first_reply(&what, &mut conn, Some(DIAL_TIMEOUT)).await?)?;
+            let (tx, Conn { mut reader, writer }) = (tx.clone(), conn);
+            tasks.push(
+                tokio::spawn(async move {
+                    // Dropping the write half would read as a close at the far end.
+                    let _writer = writer;
+                    while let Ok(Some(line)) = read_line(&mut reader).await {
+                        if tx.send(Some(serde_json::from_str(&line).unwrap_or(Value::String(line)))).is_err() {
+                            return;
+                        }
+                    }
+                    let _ = tx.send(None);
+                })
+                .abort_handle(),
+            );
+        }
+        Ok(Subscription { rx, tasks })
     }
 
-    /// Open a direct session of `kind` on `service`, sending `init` as its first frame.
-    pub async fn open_session(&self, service: &str, kind: &str, init: &Value, peer: Option<&str>, as_: Option<&str>, timeout: Duration) -> Result<Bridge, HubError> {
+    /// Open a direct session of `kind` on `service`, with `init` as its opening.
+    pub async fn open_session(&self, service: &str, kind: &str, init: &Value, node: Option<&str>, timeout: Duration) -> Result<Bridge, HubError> {
         let what = format!("session {service}/{kind}");
-        let path = format!("/hub/session/{}/{}{}", quote(service), quote(kind), peer_query(peer));
-        let ws = self.connect(&what, &path, as_, timeout).await?;
-        let mut bridge = Bridge { ws, what };
-        bridge.send_json(init).await?;
-        Ok(bridge)
+        let route = self.route(&what, node, Want::Service(service))?;
+        let build = Self::builds(&what, &route, false)?.remove(0);
+        let (token, chain) = self.hand_on(&serving(), &route).await?;
+        let body = SessionBody { kind: kind.into(), init: init.clone(), token, chain, caller: None };
+        let mut conn = tokio::time::timeout(timeout, self.open(&what, &route, build, Op::Session, &body)).await.map_err(|_| HubError::transport(&what, "timed out"))??;
+        answer(&what, Self::first_reply(&what, &mut conn, Some(timeout)).await?)?;
+        Ok(Bridge { reader: conn.reader, writer: conn.writer, what })
     }
 
     /// Hold a direct-session slot on `service` for `host`: the open socket is the lease.
@@ -320,19 +427,14 @@ impl Hub {
         if let Some(node) = &opts.node {
             init["node"] = json!(node);
         }
-        let mut bridge = self.open_session(service, &opts.kind, &init, opts.peer.as_deref(), opts.as_.as_deref(), opts.timeout).await?;
-        let first = tokio::time::timeout(Duration::from_secs(10), bridge.recv()).await;
-        let frame = match first {
+        let mut bridge = self.open_session(service, &opts.kind, &init, opts.node.as_deref(), opts.timeout).await?;
+        let what = bridge.what.clone();
+        let grant = |detail: String| HubError::Http { what: what.clone(), status: 502, body: Box::new(json!({"detail": detail})), detail };
+        let frame = match tokio::time::timeout(Duration::from_secs(10), bridge.recv()).await {
             Ok(Some(WsMsg::Text(t))) => serde_json::from_str::<Value>(&t).unwrap_or(Value::Null),
-            Ok(Some(WsMsg::Close(reason))) => {
-                let detail = format!("lease grant not received: {}", reason.unwrap_or_default());
-                return Err(HubError::Http { what: bridge.what.clone(), status: 502, body: Box::new(json!({"detail": detail})), detail })
-            }
+            Ok(Some(WsMsg::Close(reason))) => return Err(grant(format!("lease grant not received: {}", reason.unwrap_or_default()))),
             Ok(_) => Value::Null,
-            Err(_) => {
-                let detail = "lease grant not received: timed out".to_string();
-                return Err(HubError::Http { what: bridge.what.clone(), status: 502, body: Box::new(json!({"detail": detail})), detail });
-            }
+            Err(_) => return Err(grant("lease grant not received: timed out".into())),
         };
         Ok(Lease {
             status: frame.get("lease").and_then(Value::as_str).unwrap_or("error").to_string(),
@@ -343,90 +445,57 @@ impl Hub {
     }
 }
 
-fn peer_query(peer: Option<&str>) -> String {
-    remote(peer).map(|p| format!("?peer={}", quote(p))).unwrap_or_default()
-}
-
-async fn read_json(what: &str, resp: reqwest::Response) -> Result<Value, HubError> {
-    let status = resp.status().as_u16();
-    let text = resp.text().await.map_err(|e| HubError::transport(what, e))?;
-    let body: Value = if text.is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::String(text)) };
-    if (200..300).contains(&status) {
-        Ok(body)
-    } else {
-        Err(HubError::from_status(what, status, &body))
-    }
-}
-
-pub(crate) async fn connect_ws(what: &str, req: tokio_tungstenite::tungstenite::handshake::client::Request, timeout: Duration) -> Result<WsStream, HubError> {
-    use tokio_tungstenite::tungstenite::Error;
-    match tokio::time::timeout(timeout, tokio_tungstenite::connect_async(req)).await {
-        Err(_) => Err(HubError::transport(what, "WebSocket open timed out")),
-        Ok(Ok((ws, _))) => Ok(ws),
-        Ok(Err(Error::Http(resp))) => {
-            let status = resp.status().as_u16();
-            let body = resp.body().as_deref().map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
-            let body = serde_json::from_str(&body).unwrap_or(Value::String(body));
-            Err(HubError::from_status(what, status, &body))
+/// Replace each file argument's path with its bytes (mesh-wire § File arguments).
+fn upload(what: &str, mut args: Value, files: &[String]) -> Result<Value, HubError> {
+    let Some(map) = args.as_object_mut() else { return Ok(args) };
+    for name in files {
+        let Some(path) = map.get(name).and_then(Value::as_str).map(PathBuf::from) else { continue };
+        let bytes = std::fs::read(&path).map_err(|e| HubError::refused(what, 400, format!("{name}: {}: {e}", path.display())))?;
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err(HubError::refused(what, 400, format!("{name}: {} is over {MAX_FILE_BYTES} bytes", path.display())));
         }
-        Ok(Err(e)) => Err(HubError::transport(what, e)),
+        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
+        map.insert(name.clone(), json!({"$file": {"name": file, "b64": base64::engine::general_purpose::STANDARD.encode(bytes)}}));
     }
+    Ok(args)
 }
 
-/// One connection to an emit topic. Each [`Subscription::next`] is one payload.
+/// One subscription's payloads. Each [`Subscription::next`] is one.
 pub struct Subscription {
-    ws: WsStream,
-    last_rx: Instant,
-    pinged: bool,
+    rx: mpsc::UnboundedReceiver<Option<Value>>,
+    tasks: Vec<tokio::task::AbortHandle>,
 }
 
 impl Subscription {
-    /// The next payload, decoded from JSON (a frame that is not JSON stays a string). None once
-    /// the socket closes or stops answering pings.
+    /// The next payload, decoded from JSON (a line that is not JSON stays a string). None once
+    /// any of its sockets closes.
     pub async fn next(&mut self) -> Option<Value> {
-        loop {
-            let wait = if self.pinged { PING_TIMEOUT } else { PING_EVERY };
-            match tokio::time::timeout(wait.saturating_sub(self.last_rx.elapsed()), self.ws.next()).await {
-                Err(_) if self.pinged => return None,
-                Err(_) => {
-                    self.ws.send(Message::Ping(Vec::new().into())).await.ok()?;
-                    self.pinged = true;
-                    self.last_rx = Instant::now();
-                }
-                Ok(None) | Ok(Some(Err(_))) => return None,
-                Ok(Some(Ok(msg))) => {
-                    self.last_rx = Instant::now();
-                    self.pinged = false;
-                    match msg {
-                        Message::Text(t) => return Some(serde_json::from_str(&t).unwrap_or_else(|_| Value::String(t.to_string()))),
-                        Message::Close(_) => return None,
-                        _ => {}
-                    }
-                }
-            }
-        }
+        self.rx.recv().await.flatten()
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.tasks.iter().for_each(tokio::task::AbortHandle::abort);
     }
 }
 
 /// One direct session's socket: a client's end from [`Hub::open_session`], or a service's end
 /// from [`crate::Session::open_bridge`].
 pub struct Bridge {
-    ws: WsStream,
+    reader: BufReader<OwnedReadHalf>,
+    writer: OwnedWriteHalf,
     what: String,
 }
 
 impl Bridge {
-    pub(crate) fn new(ws: WsStream, what: String) -> Self {
-        Self { ws, what }
+    pub(crate) fn new(reader: BufReader<OwnedReadHalf>, writer: OwnedWriteHalf, what: String) -> Self {
+        Self { reader, writer, what }
     }
 
     pub async fn send(&mut self, msg: WsMsg) -> Result<(), HubError> {
-        let m = match msg {
-            WsMsg::Text(t) => Message::Text(t.into()),
-            WsMsg::Binary(b) => Message::Binary(b.into()),
-            WsMsg::Close(_) => Message::Close(None),
-        };
-        self.ws.send(m).await.map_err(|e| HubError::transport(&self.what, e))
+        let line = serde_json::to_string(&msg).map_err(|e| HubError::transport(&self.what, e))?;
+        write_line(&mut self.writer, &line).await.map_err(|e| HubError::transport(&self.what, e))
     }
 
     pub async fn send_json(&mut self, value: &impl Serialize) -> Result<(), HubError> {
@@ -436,24 +505,13 @@ impl Bridge {
 
     /// The next text or binary message, or `Close` with the peer's reason. None after the socket ends.
     pub async fn recv(&mut self) -> Option<WsMsg> {
-        loop {
-            match self.ws.next().await? {
-                Ok(Message::Text(t)) => return Some(WsMsg::Text(t.to_string())),
-                Ok(Message::Binary(b)) => return Some(WsMsg::Binary(b.to_vec())),
-                Ok(Message::Close(frame)) => return Some(WsMsg::Close(frame.map(|f| f.reason.to_string()))),
-                Ok(_) => {}
-                Err(_) => return None,
-            }
-        }
+        let line = read_line(&mut self.reader).await.ok()??;
+        serde_json::from_str(&line).ok()
     }
 
     pub async fn close(mut self) {
-        let _ = self.ws.close(None).await;
-    }
-
-    /// The raw socket, to split it for a duplex relay.
-    pub fn into_inner(self) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
-        self.ws
+        let _ = self.send(WsMsg::Close(None)).await;
+        let _ = self.writer.shutdown().await;
     }
 }
 
@@ -503,19 +561,19 @@ impl RefCache {
         Self { ttl, store: Mutex::new(HashMap::new()) }
     }
 
-    fn key(tool: &str, verb: &str, args: &Value, peer: Option<&str>) -> String {
-        format!("{}\u{0}{tool}\u{0}{verb}\u{0}{args}", peer.unwrap_or(""))
+    fn key(tool: &str, verb: &str, args: &Value, node: Option<&str>) -> String {
+        format!("{}\u{0}{tool}\u{0}{verb}\u{0}{args}", node.unwrap_or(""))
     }
 
     /// A cached positive result within the TTL, else a fresh call.
-    pub async fn validate(&self, hub: &Hub, tool: &str, verb: &str, args: Value, peer: Option<&str>) -> Result<Value, HubError> {
-        let key = Self::key(tool, verb, &args, peer);
+    pub async fn validate(&self, hub: &Hub, tool: &str, verb: &str, args: Value, node: Option<&str>) -> Result<Value, HubError> {
+        let key = Self::key(tool, verb, &args, node);
         if let Some((at, v)) = self.store.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
             if at.elapsed() < self.ttl {
                 return Ok(v.clone());
             }
         }
-        let result = hub.call(tool, verb, args, peer).await?;
+        let result = hub.call(tool, verb, args, node).await?;
         if truthy(&result) {
             self.store.lock().unwrap_or_else(|p| p.into_inner()).insert(key, (Instant::now(), result.clone()));
         }
@@ -555,17 +613,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn errors_classify_by_status() {
-        let e = HubError::from_status("x.y", 404, &json!({"detail": "x not installed"}));
-        assert!(matches!(e, HubError::NotInstalled { .. }) && e.status() == Some(404));
-        assert!(matches!(HubError::from_status("x.y", 503, &json!({"detail": "not up"})), HubError::NotUp { .. }));
-        let v = HubError::from_status("x.y", 500, &json!({"detail": {"error": "boom", "error_class": "ValueError"}}));
-        match v {
+    fn answers_classify_by_status() {
+        let refused = |status, error: &str| answer("x.y", Reply::refused(status, error)).unwrap_err();
+        assert!(matches!(refused(404, "no"), HubError::NotInstalled { .. }));
+        assert!(matches!(refused(503, "down"), HubError::NotUp { .. }));
+        let e = refused(403, "no");
+        assert_eq!((e.status(), e.body().and_then(|b| b["error"].as_str())), (Some(403), Some("no")));
+        let failed = Reply { ok: false, error: Some("boom".into()), error_class: Some("ValueError".into()), ..Reply::default() };
+        match answer("x.y", failed).unwrap_err() {
             HubError::Verb { error, error_class, .. } => assert_eq!((error.as_str(), error_class.as_deref()), ("boom", Some("ValueError"))),
             other => panic!("{other:?}"),
         }
-        let refused = HubError::from_status("x.y", 403, &json!({"detail": "no"}));
-        assert_eq!((refused.status(), refused.body()), (Some(403), Some(&json!({"detail": "no"}))));
+        assert_eq!(answer("x.y", Reply::ok(Value::Null)).unwrap(), json!({}));
     }
-
 }

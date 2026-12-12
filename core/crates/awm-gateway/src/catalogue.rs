@@ -160,6 +160,11 @@ impl Catalogue {
         self.read().local.clone()
     }
 
+    /// Each local plugin and its public key.
+    pub fn local_plugins(&self) -> Vec<(String, String)> {
+        self.read().plugin_calls.iter().map(|p| (p.plugin.clone(), p.key.clone())).collect()
+    }
+
     /// What each far node told this one it may call.
     pub fn peers(&self) -> BTreeMap<String, NodeCatalogue> {
         self.read().peers.clone()
@@ -234,6 +239,7 @@ impl Catalogue {
                         user: false,
                         of: None,
                         files: t.decl.verb.get(v).map(|d| d.files.clone()).unwrap_or_default(),
+                        identity: t.decl.verb.get(v).is_some_and(|d| d.identity),
                         spec: Value::Null,
                     })
                     .collect();
@@ -250,8 +256,9 @@ impl Catalogue {
                             v.spec = spec;
                         }
                         None => {
-                            let files = t.decl.verb.get(u.of).map(|d| d.files.clone()).unwrap_or_default();
-                            verbs.push(VerbEntry { name: u.name.to_string(), level, user: true, of: Some(u.of.to_string()), files, spec })
+                            let d = t.decl.verb.get(u.of);
+                            let (files, identity) = (d.map(|d| d.files.clone()).unwrap_or_default(), d.is_some_and(|d| d.identity));
+                            verbs.push(VerbEntry { name: u.name.to_string(), level, user: true, of: Some(u.of.to_string()), files, identity, spec })
                         }
                     }
                 }
@@ -344,7 +351,10 @@ impl Catalogue {
             e.verbs.retain(|v| match v.level {
                 Level::Local => false,
                 Level::Public => true,
-                Level::Private => inner.policy.grant.iter().any(|g| g.tool == tool && g.node == near && (g.verbs.is_empty() || g.verbs.contains(&v.name))),
+                Level::Private => {
+                    let verb = v.of.as_deref().unwrap_or(&v.name);
+                    inner.policy.grant.iter().any(|g| g.tool == tool && g.node == near && (g.verbs.is_empty() || g.verbs.iter().any(|x| x == verb)))
+                }
             });
         }
         cut.entries.retain(|e| !e.verbs.is_empty());
@@ -434,7 +444,13 @@ impl Catalogue {
             }
             for near in inner.callers_from.values() {
                 for p in &near.plugins {
-                    list.callers.extend(grant(&near.node, &p.plugin, &p.key, &p.calls, true));
+                    let mut calls = p.calls.clone();
+                    // A node tool's own plugin relays a call that names this node.
+                    if e.node_arg && p.plugin == e.plugin {
+                        let verbs = e.verbs.iter().map(|v| v.name.clone()).collect();
+                        calls.push(CallEntry { tool: Some(e.tool.clone()), verbs, ..CallEntry::default() });
+                    }
+                    list.callers.extend(grant(&near.node, &p.plugin, &p.key, &calls, true));
                 }
                 // The near gateway serves faces: every user verb this node lets it call.
                 let face: Vec<String> = e
@@ -474,4 +490,64 @@ impl ServiceView {
 /// The build a service registered as, stable when it named none.
 pub fn build_of(raw: Option<&str>) -> Build {
     raw.and_then(Build::parse).unwrap_or(Build::Stable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A node whose `journal` serves a public `get`, a private `put` and a local `drop`, with a
+    /// user verb `read` of `get`, and whose `scope` tool takes the `node` argument.
+    fn catalogue(dir: &std::path::Path) -> Catalogue {
+        let cat = Catalogue::open("here", Paths::new(dir)).unwrap();
+        let entries = json!([
+            {"tool": "journal", "plugin": "journal", "service": "journal", "builds": [],
+             "verbs": [{"name": "get", "level": "public"}, {"name": "put", "level": "private"},
+                       {"name": "drop", "level": "local"}, {"name": "read", "level": "public", "user": true, "of": "get"}]},
+            {"tool": "scope", "plugin": "scopes", "service": "scopes", "builds": [], "node_arg": true,
+             "verbs": [{"name": "search", "level": "public"}, {"name": "wipe", "level": "local"}]},
+        ]);
+        let mut inner = cat.write();
+        inner.local = NodeCatalogue { node: "here".into(), connected: true, key: String::new(), entries: serde_json::from_value(entries).unwrap() };
+        let calls = json!([{"tool": "journal", "verbs": ["get", "put", "drop"]}]);
+        inner.plugin_calls = vec![PluginCalls { plugin: "board".into(), key: "kb".into(), calls: serde_json::from_value(calls.clone()).unwrap() }];
+        let far = |plugin: &str, calls: Value| PluginCalls { plugin: plugin.into(), key: format!("k-{plugin}"), calls: serde_json::from_value(calls).unwrap() };
+        inner.callers_from.insert(
+            "far".into(),
+            PeerCallers { node: "far".into(), key: "kfar".into(), plugins: vec![far("board", calls), far("scopes", json!([]))] },
+        );
+        drop(inner);
+        cat
+    }
+
+    fn entry<'a>(lists: &'a [CallerList], service: &str, node: &str, plugin: &str) -> Option<&'a CallerEntry> {
+        lists.iter().find(|l| l.service == service)?.callers.iter().find(|c| c.node == node && c.plugin == plugin)
+    }
+
+    #[test]
+    fn caller_lists_admit_by_level_grant_and_node_relay() {
+        let dir = tempfile::tempdir().unwrap();
+        let cat = catalogue(dir.path());
+        let lists = cat.caller_lists();
+        let local = entry(&lists, "journal", "here", "board").unwrap();
+        assert_eq!(local.verbs, ["drop", "get", "put"], "a local caller reaches every level");
+        let remote = entry(&lists, "journal", "far", "board").unwrap();
+        assert_eq!(remote.verbs, ["get"], "a peer reaches public verbs only, until granted");
+        let face = entry(&lists, "journal", "far", GATEWAY_PLUGIN).unwrap();
+        assert_eq!((face.user.clone(), face.verbs.is_empty()), (vec!["read".to_string()], true), "the near gateway calls user verbs");
+        assert_eq!(entry(&lists, "journal", "here", GATEWAY_PLUGIN).unwrap().verbs, ["*"]);
+        let relay = entry(&lists, "scopes", "far", "scopes").unwrap();
+        assert_eq!(relay.verbs, ["search"], "a node tool's own plugin relays, at the levels a peer gets");
+        assert!(entry(&lists, "journal", "far", "scopes").is_none());
+
+        cat.set_policy(Policy { grant: vec![Grant { tool: "journal".into(), verbs: vec!["put".into()], node: "far".into(), plugin: None }], ..Policy::default() }).unwrap();
+        let lists = cat.caller_lists();
+        assert_eq!(entry(&lists, "journal", "far", "board").unwrap().verbs, ["get", "put"], "a grant opens a private verb");
+        let cut = cat.cut_for("far");
+        let journal = cut.entries.iter().find(|e| e.tool == "journal").unwrap();
+        let names: Vec<&str> = journal.verbs.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["get", "put", "read"], "the cut holds public and granted verbs");
+        assert!(cut.entries.iter().all(|e| e.builds.iter().all(|b| b.socket.is_none())), "a cut carries no socket");
+    }
 }

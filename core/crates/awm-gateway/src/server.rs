@@ -194,9 +194,8 @@ fn header<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
     h.get(name).and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// The caller context of an inbound request. `X-Awm-Trust` and `X-Awm-Lane` are never read.
-/// `X-Awm-Caller` counts only with the edge token, which only `awm edge-serve` can read.
-/// A local request gets the id, trust level, mode and scope of the session its pid header
+/// The caller context of an inbound request. `X-Awm-Trust`, `X-Awm-Lane` and `X-Awm-Caller`
+/// are never read: another node's calls arrive over the socket protocol. A local request gets the id, trust level, mode and scope of the session its pid header
 /// leads to (`caller.rs`).
 async fn context(gw: &Gateway, h: &HeaderMap, default: Surface) -> Result<CallContext, ApiError> {
     // A service names itself by the token its spawn was given. A wrong token is refused,
@@ -219,26 +218,14 @@ async fn context(gw: &Gateway, h: &HeaderMap, default: Surface) -> Result<CallCo
         header(h, "x-awm-surface").and_then(Surface::parse).unwrap_or(default)
     };
     let mut caller = Caller { node: gw.node.clone(), lane: Lane::Local, ..Caller::default() };
-    let mut edge = false;
-    if let (Some(raw), Some(token)) = (header(h, "x-awm-caller"), header(h, "x-awm-edge-token")) {
-        let expected = std::fs::read_to_string(gw.state.join("edge.token")).unwrap_or_default();
-        if !expected.is_empty() && expected.trim() == token {
-            if let Ok(c) = serde_json::from_str::<Caller>(raw) {
-                caller = c;
-                edge = true;
-            }
-        } else {
-            tracing::warn!("X-Awm-Caller with a wrong edge token; ignored");
-        }
-    }
     let mut mode = None;
     let mut session_pid = None;
     let pid = header(h, "x-awm-session-pid").or_else(|| header(h, "x-awm-caller-pid"));
-    if !edge && service.is_some() && pid.is_none() {
+    if service.is_some() && pid.is_none() {
         // A service acting on its own account: trusted, on the service lane.
         caller.lane = Lane::Service;
         caller.trust = Some(crate::caller::TRUSTED.into());
-    } else if !edge {
+    } else {
         // A local request with no pid comes from no session: a user's tool on this node.
         // A service that forwards a session's pid acts for that session.
         let lookup = match pid.map(str::parse::<u32>) {
@@ -251,12 +238,7 @@ async fn context(gw: &Gateway, h: &HeaderMap, default: Surface) -> Result<CallCo
         }
         mode = crate::caller::fill(&mut caller, &lookup, &gw.projects_dir());
     }
-    let mut as_ = header(h, "x-awm-as").map(str::to_string);
-    // A call from another node names that node as the stamp a service reads, since a Python
-    // handler sees `as_` and not `caller`, and hides what the private marks cover from it.
-    if edge && as_.is_none() && caller.node != gw.node {
-        as_ = Some(format!("peer:{}", caller.node));
-    }
+    let as_ = header(h, "x-awm-as").map(str::to_string);
     Ok(CallContext { caller, as_, surface, plugin, mode, pid: session_pid, stable: false })
 }
 

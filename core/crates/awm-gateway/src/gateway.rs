@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
-use awm_proto::mesh::CallBody;
+use awm_proto::mesh::{CallBody, GATEWAY_PLUGIN};
 use awm_proto::{native, CallContext, Caller, Lane, Surface, UsageEvent};
 use awm_trust::edges::EdgeList;
 use serde_json::{json, Value};
@@ -48,6 +48,8 @@ pub struct Gateway {
     pub tokens: TokenCache,
     /// What each node serves and who may call each local service (`catalogue.rs`).
     pub catalogue: Arc<crate::catalogue::Catalogue>,
+    /// The live identity tokens this node minted.
+    pub identities: Arc<crate::tokens::Tokens>,
     reloading: tokio::sync::Mutex<()>,
     /// reflection's `session_of` answers by pid, with when they were fetched.
     sessions: std::sync::Mutex<HashMap<u32, (Instant, Value)>>,
@@ -184,6 +186,7 @@ impl Gateway {
             supervisor,
             tokens: TokenCache::default(),
             catalogue,
+            identities: Default::default(),
             reloading: tokio::sync::Mutex::new(()),
             sessions: std::sync::Mutex::new(HashMap::new()),
             installing: tokio::sync::Mutex::new(()),
@@ -196,6 +199,12 @@ impl Gateway {
         });
         gw.refresh_catalogue();
         gw.start_edges();
+        let sock = gw.clone();
+        tokio::spawn(async move {
+            if let Err(e) = sock.serve_gateway_socket().await {
+                tracing::error!("gateway.sock: {e}");
+            }
+        });
         gw.repick_daily();
         Ok(gw)
     }
@@ -617,7 +626,9 @@ impl Gateway {
         };
         if scope == Scope::Everything {
             let edges = EdgeList::load(&cfg.edges_path(&self.state)).map_err(|e| ApiError::new(400, format!("{e:#}")))?;
+            self.catalogue.set_node_keys(edges.node_keys());
             *self.edges.write().unwrap_or_else(|p| p.into_inner()) = edges;
+            self.catalogue.reload_policy().map_err(|e| ApiError::new(400, format!("policy.toml: {e:#}")))?;
         }
         // A restart names a plugin to try again, its failed install hook included.
         self.hooks.forget(&request.restart);
@@ -751,6 +762,7 @@ impl Gateway {
         for e in out.values_mut() {
             let decl = load.plugins.iter().flat_map(|p| &p.tools).find(|t| t.name == e.name).map(|t| &t.decl);
             e.verbs = crate::faces::user_verbs(decl, &e.verbs);
+            e.verbs.sort_by(|a, b| a.1.verb.cmp(&b.1.verb));
             if decl.is_some_and(|d| d.node) {
                 let nodes = self.catalogue_nodes_with(&e.name);
                 for (_, v) in &mut e.verbs {
@@ -1261,10 +1273,21 @@ impl Gateway {
         crate::caller::stamp(&mut inner, &ctx.caller, ctx.pid, &self.node);
         let timeout = found.spec.get("timeout").and_then(Value::as_f64).unwrap_or(DEFAULT_CALL_TIMEOUT_S);
         let mut body = call_body(tool, verb, inner, &ctx.caller, ctx.stable);
+        // A page calls through the gateway, and the callee reads the page's plugin as its caller.
+        if let (Some(plugin), Some(args)) = (&ctx.plugin, body.args.as_object_mut()) {
+            args.insert("_caller_plugin".into(), json!(plugin));
+        }
         if user {
             body.face = awm_proto::mesh::Face::User;
         }
+        // Held to the call's end: the token dies when the call returns.
+        let minted = self.wants_identity(tool, verb, user).then(|| {
+            let holder = self.hub.plugin_of(&service).unwrap_or_else(|| service.clone());
+            self.identities.mint(&self.node, &holder, ctx)
+        });
+        body.token = minted.as_ref().map(|m| m.token.clone());
         let (value, experimental) = self.dial(&service, &body, Duration::from_secs_f64(timeout)).await?;
+        drop(minted);
         if experimental {
             EXPERIMENTAL.try_with(|e| e.set(true)).ok();
         }
@@ -1310,7 +1333,13 @@ impl Gateway {
         let edge = self.catalogue.paths.edge(node);
         let wake = matches!(ctx.surface, Surface::Mcp | Surface::Cli);
         let target = crate::meshcall::Target::Edge { edge: &edge, socket: awm_proto::mesh::socket_name(&entry.service, build), wake };
-        let body = CallBody { face: awm_proto::mesh::Face::User, ..call_body(tool, verb, args, &ctx.caller, ctx.stable) };
+        let mut body = CallBody { face: awm_proto::mesh::Face::User, ..call_body(tool, verb, args, &ctx.caller, ctx.stable) };
+        let minted = entry.verb(verb).is_some_and(|v| v.identity).then(|| self.identities.mint(&self.node, GATEWAY_PLUGIN, ctx));
+        if let Some(m) = &minted {
+            let chain = self.identities.link(&self.catalogue.key, &self.node, &m.token, vec![], GATEWAY_PLUGIN, &entry.plugin, node);
+            body.chain = chain.map_err(|e| ApiError::new(500, e.to_string()))?;
+            body.token = Some(m.token.clone());
+        }
         let timeout = Duration::from_secs_f64(DEFAULT_CALL_TIMEOUT_S);
         let reply = crate::meshcall::call(&target, &self.catalogue.key, &self.node, &entry.service, &body, timeout)
             .await
@@ -1325,6 +1354,15 @@ impl Gateway {
             Some(status) if status != 500 => ApiError::new(status, reply.error.unwrap_or_default()),
             _ => ApiError { status: 500, detail: json!({"error": reply.error, "error_class": reply.error_class}) },
         })
+    }
+
+    /// Whether an agent call to `tool`'s `verb` carries an identity token: its manifest says
+    /// `identity = true` on the service verb.
+    fn wants_identity(&self, tool: &str, verb: &str, user: bool) -> bool {
+        let load = self.read_load();
+        let Some(decl) = load.plugins.iter().flat_map(|p| &p.tools).find(|t| t.name == tool).map(|t| &t.decl) else { return false };
+        let of = if user { decl.user_verbs().find(|u| u.name == verb).map(|u| u.of) } else { Some(verb) };
+        of.and_then(|v| decl.verb.get(v)).is_some_and(|d| d.identity)
     }
 
     /// A peer's catalogue changed what it serves: reload the faces and the calls that need them.

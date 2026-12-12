@@ -254,6 +254,34 @@ mod tests {
         assert!(matches!(admit(&h, body, "search", &list(&key, &["*"]), Asked::Verb("get"), &Nonces::default()), Err(Refusal::WrongService(_))));
     }
 
+    /// `testdata/mesh_golden.json`, which the Python SDK's `test_mesh.py` checks too, so both
+    /// SDKs sign and check byte for byte alike.
+    #[test]
+    fn the_golden_vectors_sign_and_check_as_the_python_sdk_does() {
+        let g: serde_json::Value = serde_json::from_str(include_str!("../testdata/mesh_golden.json")).unwrap();
+        let s = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+        let key = Key::from_seed(&s(&g["key"]["seed"])).unwrap();
+        assert_eq!(key.public(), s(&g["key"]["public"]));
+        let h: Hello = serde_json::from_value(g["hello"].clone()).unwrap();
+        let body = s(&g["hello"]["body"]);
+        let text = Hello::signed_text(&h.node, &h.plugin, &h.to, h.op, h.ts, &h.nonce, &sha256_hex(body.as_bytes()));
+        assert_eq!(text, s(&g["hello"]["signed_text"]));
+        assert_eq!(key.sign(&text), h.sig);
+
+        let c = &g["chain"];
+        let keys: NodeKeys = serde_json::from_value(c["nodes"].clone()).unwrap();
+        let chain: Vec<Link> = serde_json::from_value(c["links"].clone()).unwrap();
+        for (i, link) in chain.iter().enumerate() {
+            let signer = Key::from_seed(&s(&c["seeds"][&link.signer])).unwrap();
+            assert_eq!(signer.public(), keys[&link.signer]);
+            assert_eq!(sign_link(&signer, Link { sig: String::new(), ..link.clone() }).sig, link.sig, "link {i}");
+            assert_eq!(link_hash(link), s(&c["hashes"][i]), "link {i}");
+        }
+        let now = c["now"].as_i64().unwrap();
+        let identity = check_chain(&chain, &keys, &s(&c["from_node"]), &s(&c["caller"]), &s(&c["callee"]), now).unwrap();
+        assert_eq!(identity, chain[1].identity);
+    }
+
     #[test]
     fn keys_round_trip_through_their_file() {
         let dir = tempfile::tempdir().unwrap();

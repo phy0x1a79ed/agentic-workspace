@@ -239,7 +239,11 @@ pub struct VerbEntry {
     pub of: Option<String>,
     /// The arguments the verb marks as files, which the caller's SDK uploads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<String>,    /// A user verb's schema as an agent sees it: `{description, params}`, for a peer's face.
+    pub files: Vec<String>,
+    /// An agent call to it carries the caller's identity token (identity.md).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub identity: bool,
+    /// A user verb's schema as an agent sees it: `{description, params}`, for a peer's face.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub spec: Value,
 }

@@ -34,9 +34,10 @@ enum Shown {
 type NativeVerb = (&'static str, &'static str, &'static [(&'static str, bool)], bool, Shown);
 
 const NAME: &[(&str, bool)] = &[("name", true)];
+const GRANT: &[(&str, bool)] = &[("tool", true), ("node", true), ("verbs", false), ("plugin", false)];
 const MACHINE: &[(&str, bool)] = &[("name", true), ("confirm", false)];
 
-const GATEWAY_VERBS: [NativeVerb; 24] = [
+const GATEWAY_VERBS: [NativeVerb; 26] = [
     ("status", "The gateway's status: node, uptime, plugins and services, each peer link, and whether each singleton this node reaches is up on its host.", &[], false, Shown::Everywhere),
     ("plugins", "Every plugin the loader read: loaded, refused with the reason, and skipped.", &[], false, Shown::Everywhere),
     ("services", "Every service of the loaded plugins and every one the hub knows: status, pid, enabled, tools and mount.", &[], false, Shown::Everywhere),
@@ -56,6 +57,8 @@ const GATEWAY_VERBS: [NativeVerb; 24] = [
     ("destroy", "Destroy the machine `name` through the backend that owns it, where it offers destroy.", MACHINE, true, Shown::Machines),
     ("nodes", "The swarm's roster, from telemetry on alcor: each node's role, last report, live sessions, services and the tools it can use. `node` cuts it to one node.", &[("node", false)], false, Shown::Everywhere),
     ("samples", "Machine samples from telemetry on alcor: `node`'s after `after` (epoch seconds), waiting up to `wait_s` for the first, or every node's held samples at once.", &[("node", false), ("after", false), ("wait_s", false)], false, Shown::Everywhere),
+    ("grant", "Let `node`, or one `plugin` there, call the private `verbs` of `tool` on this node: every private verb when `verbs` is absent. Writes policy.toml.", GRANT, true, Shown::NotMcp),
+    ("revoke", "Take back each grant on this node that names `tool` and `node`, and `plugin` when given. Writes policy.toml.", GRANT, true, Shown::NotMcp),
     ("table", "The live name table: each tool's owner plugin and node, and each contract's providers.", &[], false, Shown::NotMcp),
     ("config_contracts", "Every service config contract a service's ready api opts into, with its live values, for the settings page.", &[], false, Shown::NotMcp),
     ("config_set", "Save `values` to the config contract `key`, through its service's config_set.", &[("key", true), ("values", true)], true, Shown::NotMcp),
@@ -124,6 +127,7 @@ impl Gateway {
                 Ok(json!(self.usage.tally(days)))
             }
             "table" => Ok(self.table_view()),
+            "grant" | "revoke" => self.policy_change(verb == "grant", args),
             "config_contracts" => Ok(self.config_contracts().await),
             "config_set" => {
                 let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
@@ -167,6 +171,22 @@ impl Gateway {
             }
         }
         Ok(json!({"tool": name, "listed": verb == native::LOAD}))
+    }
+
+    /// `grant` and `revoke`: change policy.toml, then republish the catalogue and caller lists.
+    fn policy_change(&self, grant: bool, args: &Value) -> Result<Value, ApiError> {
+        let text = |k: &str| args.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+        let (Some(tool), Some(node)) = (text("tool"), text("node")) else { return Err(ApiError::new(400, "needs `tool` and `node`")) };
+        let plugin = text("plugin");
+        let mut policy = self.catalogue.policy();
+        if grant {
+            let verbs = args.get("verbs").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+            policy.grant.push(crate::catalogue::Grant { tool, verbs, node, plugin });
+        } else {
+            policy.grant.retain(|g| !(g.tool == tool && g.node == node && (plugin.is_none() || g.plugin == plugin)));
+        }
+        self.catalogue.set_policy(policy.clone()).map_err(|e| ApiError::new(500, format!("policy.toml: {e}")))?;
+        Ok(json!(policy))
     }
 
     /// The gateway's own context for a call to a machines backend: a plugin call, trusted.
