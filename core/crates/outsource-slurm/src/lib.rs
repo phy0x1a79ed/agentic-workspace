@@ -287,7 +287,7 @@ impl Inner {
     }
 
     fn profile(&self, job: &JobSpec) -> Profile {
-        let (cpus, mem) = if self.cfg.whole_node { (0, 0) } else { (job.res.cpus, job.res.mem_mb) };
+        let (cpus, mem) = if self.cfg.whole_node { (0, 0) } else { (job.res.cpus(), job.res.mem_mb()) };
         (cpus, mem, self.walltime(job.est_s))
     }
 
@@ -517,7 +517,7 @@ impl Backend for SlurmBackend {
     /// Whole-node clusters allocate `node_cpus` whatever the job asks for.
     fn waste(&self, res: &Resources) -> f64 {
         match self.inner.cfg.node_cpus.filter(|_| self.inner.cfg.whole_node) {
-            Some(node) => (1.0 - res.cpus as f64 / node as f64).clamp(0.0, 1.0),
+            Some(node) => (1.0 - res.cpus() as f64 / node as f64).clamp(0.0, 1.0),
             None => 0.0,
         }
     }

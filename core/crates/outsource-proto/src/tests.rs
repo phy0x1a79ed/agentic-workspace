@@ -37,8 +37,22 @@ fn every_msg_round_trips() {
         }),
         Msg::Review(ReviewArgs { promise: "p1".into(), scores: [("completeness".into(), 0.9)].into() }),
         Msg::Watch(WatchArgs { promises: vec![] }),
-        Msg::Register(RegisterArgs { provider: "capella".into(), versions: [1, 1], props: props([("cargo", "1")]), routes: vec!["altair".into()] }),
-        Msg::Transfer(TransferArgs { from: "mizar".into(), to: "altair".into(), src: "/w/in".into(), dest: "/h/held/i1".into(), files: vec!["a.txt".into()] }),
+        Msg::Register(RegisterArgs {
+            provider: "sockeye".into(),
+            versions: [1, 1],
+            props: props([("cargo", "1")]),
+            routes: vec!["altair".into()],
+            facts: Facts { clearance: 1, consumables: [("cpus".into(), 32), ("gpu".into(), 4)].into(), apptainer: true, internet: false },
+            ingress: Some(Ingress { node: "altair".into(), ssh: "sockeye".into() }),
+        }),
+        Msg::Transfer(TransferArgs {
+            from: "mizar".into(),
+            to: "sockeye".into(),
+            src: "/w/in".into(),
+            dest: "/h/held/i1".into(),
+            files: vec!["a.txt".into()],
+            via: Some(Ingress { node: "altair".into(), ssh: "sockeye".into() }),
+        }),
         Msg::Bid(BidArgs {
             promise: "p1".into(),
             provider: "capella".into(),
@@ -58,10 +72,10 @@ fn every_msg_round_trips() {
                 stats: Some(RunStats { max_rss_kb: Some(2048), cpu_s: Some(1.5), wall_s: None }),
             },
         }),
-        Msg::PropertyAdd(PropertyAddArgs { name: "db".into(), description: "database".into(), values: Some(vec!["nr".into()]) }),
+        Msg::PropertyAdd(PropertyAddArgs { name: "db".into(), description: "database".into(), values: Some(vec!["nr".into()]), consumable: false }),
         Msg::Properties(PropertiesArgs {}),
         Msg::Vocab(VocabArgs {
-            properties: [("db".into(), vocab::Property { description: "database".into(), values: Some(vec!["nr".into()]), updated: 7 })].into(),
+            properties: [("db".into(), vocab::Property { description: "database".into(), values: Some(vec!["nr".into()]), updated: 7, consumable: false })].into(),
         }),
         Msg::Settle(SettleArgs { promise: "p1".into(), provider: "capella".into(), outcome: Outcome::Broken { message: "exit 1".into() } }),
         Msg::Award(AwardArgs { promise: "p1".into(), set }),
@@ -129,9 +143,43 @@ fn offer_set_defaults() {
     assert_eq!(set.picker, "robust-z");
     assert_eq!(set.axes[0].name, TIME_AXIS);
     assert!(set.window_ms < 1000);
-    assert_eq!(set.resources, Resources::default());
-    let part: Resources = serde_json::from_value(json!({"cpus": 2})).unwrap();
-    assert_eq!(part, Resources { cpus: 2, mem_mb: 2048 });
+    assert_eq!((set.resources.cpus(), set.resources.mem_mb(), set.clearance, set.internet), (1, 2048, 0, false));
+    let part: Resources = serde_json::from_value(json!({"cpus": 2, "gpu": 1})).unwrap();
+    assert_eq!((part.cpus(), part.mem_mb(), part.get("gpu"), part.get("tpu")), (2, 2048, 1, 0));
+    assert_eq!(part.asked().collect::<Vec<_>>(), [("cpus", 2), ("gpu", 1), ("mem_mb", 2048)]);
+}
+
+/// What a provider's registered facts make it decline: a compute job short of a consumable,
+/// below its clearance or needing internet it lacks, and any step in an environment without
+/// apptainer. An undeclared base consumable has no limit; any other undeclared one is none.
+#[test]
+fn facts_admit_table() {
+    let facts = Facts { clearance: 1, consumables: [("cpus".into(), 8), ("mem_mb".into(), 4096)].into(), apptainer: false, internet: false };
+    let task = |extra: Value, spec: Value| -> OfferSet {
+        let mut set = json!({"steps": [{"op": "task", "spec": spec}]});
+        set.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(set).unwrap()
+    };
+    let prep = |spec: Value| -> OfferSet { serde_json::from_value(json!({"steps": [{"op": "prep", "spec": spec}]})).unwrap() };
+    let env = json!({"env": {"stage": "e"}});
+    let cases: &[(OfferSet, Result<(), &str>)] = &[
+        (task(json!({"clearance": 1}), json!({})), Ok(())),
+        (task(json!({"clearance": 2, "resources": {"cpus": 8, "mem_mb": 4096, "gpu": 0}}), json!({})), Ok(())),
+        (task(json!({}), json!({})), Err("needs clearance 1")),
+        (task(json!({"clearance": 1, "resources": {"cpus": 9}}), json!({})), Err("needs 9 cpus, has 8")),
+        (task(json!({"clearance": 1, "resources": {"mem_mb": 5000}}), json!({})), Err("needs 5000 mem_mb, has 4096")),
+        (task(json!({"clearance": 1, "resources": {"gpu": 1}}), json!({})), Err("has no gpu")),
+        (task(json!({"clearance": 1, "internet": true}), json!({})), Err("no internet")),
+        (task(json!({"clearance": 1}), env.clone()), Err("no apptainer")),
+        // Staging data is not compute: no clearance gate, but its environment still needs apptainer.
+        (prep(json!({})), Ok(())),
+        (prep(env), Err("no apptainer")),
+    ];
+    for (set, want) in cases {
+        assert_eq!(facts.admits(set), want.map_err(String::from), "{:?}", set.resources);
+    }
+    let gpu_box = Facts { apptainer: true, internet: true, consumables: [("gpu".into(), 1)].into(), ..Facts::default() };
+    assert_eq!(gpu_box.admits(&task(json!({"internet": true, "resources": {"gpu": 1, "cpus": 64}}), json!({"env": {}}))), Ok(()));
 }
 
 #[test]
@@ -179,10 +227,11 @@ fn vocab_merges_by_union_closing_open_keys_and_keeping_the_newer_description() {
         description: d.into(),
         values: values.map(|v| v.iter().map(|s| s.to_string()).collect()),
         updated,
+        consumable: false,
     };
     let mut v = vocab::Vocab::seeded();
-    v.add("organism", "old", None).unwrap();
-    v.add("site", "mine", None).unwrap();
+    v.add("organism", "old", None, false).unwrap();
+    v.add("site", "mine", None, false).unwrap();
     let theirs: vocab::Properties = [
         ("organism".to_string(), prop("new", Some(&["mouse"]), u64::MAX)),
         ("site".to_string(), prop("stale", None, 1)),

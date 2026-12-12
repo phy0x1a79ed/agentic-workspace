@@ -102,9 +102,8 @@ pub(crate) struct Inner {
     asks: Mutex<HashMap<String, (String, oneshot::Sender<Msg>)>>,
     cargo: Option<PathBuf>,
     apptainer: Option<PathBuf>,
-    /// The most a job may ask for; `None` is no limit.
-    cpus: Option<u32>,
-    mem_mb: Option<u64>,
+    /// What this provider registers and declines by.
+    facts: Facts,
     cargo_ver: OnceCell<String>,
 }
 
@@ -163,16 +162,23 @@ fn declared_est(step: &Step) -> Option<f64> {
 }
 
 /// The shell line that copies `src` into the directory `dest`: both on this host over a local
-/// route, else from this host to `route` (`push`) or from `route` to this host. With `list`, a
-/// shell word naming a file of relative paths under `src`, only those paths are copied.
-fn copy_line(route: &str, push: bool, src: &str, dest: &str, list: Option<&str>) -> String {
+/// route, else from this host to `route` (`push`) or from `route` to this host. With `hop`, `route`
+/// is an ssh host reached through the ssh host `hop`, which streams and writes nothing. With
+/// `list`, a shell word naming a file of relative paths under `src`, only those paths are copied.
+fn copy_line(route: &str, hop: Option<&str>, push: bool, src: &str, dest: &str, list: Option<&str>) -> String {
     let (d, src) = (q(dest), if list.is_some() { format!("{}/", src.trim_end_matches('/')) } else { src.to_string() });
     let only = list.map(|l| format!(" --files-from={l}")).unwrap_or_default();
-    match (is_local_route(route), list) {
+    // Through a hop the remote command crosses one more shell, so it is quoted once more, and
+    // `-s` sends the paths inside rsync's protocol instead of on any command line.
+    let (rsh, mkdir) = match hop {
+        Some(hop) => (format!(" -s -e {}", q(&format!("ssh -o BatchMode=yes {hop} ssh -o BatchMode=yes"))), q(&format!("mkdir -p {d} && rsync"))),
+        None => (String::new(), format!("mkdir -p {d} && rsync")),
+    };
+    match (hop.is_none() && is_local_route(route), list) {
         (true, Some(l)) => format!("mkdir -p {d} && tar -C {} -cf - -T {l} | tar -C {d} -xf -", q(&src)),
         (true, None) => format!("mkdir -p {d} && cp -a {} {d}/", q(&src)),
-        _ if push => format!("rsync -a{only} --rsync-path={} {} {}", q(&format!("mkdir -p {d} && rsync")), q(&src), q(&format!("{route}:{dest}/"))),
-        _ => format!("mkdir -p {d} && rsync -a{only} {} {d}/", q(&format!("{route}:{src}"))),
+        _ if push => format!("rsync -a{only}{rsh} --rsync-path={} {} {}", q(&mkdir), q(&src), q(&format!("{route}:{dest}/"))),
+        _ => format!("mkdir -p {d} && rsync -a{only}{rsh} {} {d}/", q(&format!("{route}:{src}"))),
     }
 }
 
@@ -252,8 +258,12 @@ impl Provider {
             None if host.is_local() => find_on_path("apptainer", &[]),
             None => None,
         };
-        let cpus = cfg.cpus.or_else(|| host.is_local().then(local_cpus));
-        let mem_mb = cfg.mem_mb.or_else(|| host.is_local().then(local_mem_mb).flatten());
+        let base = [(CPUS, cfg.cpus.map(u64::from).or_else(|| host.is_local().then(local_cpus))), (MEM_MB, cfg.mem_mb.or_else(|| host.is_local().then(local_mem_mb).flatten()))];
+        let mut consumables = cfg.consumables.clone();
+        for (name, count) in base.into_iter().filter_map(|(k, v)| Some((k, v?))) {
+            consumables.entry(name.into()).or_insert(count);
+        }
+        let facts = Facts { clearance: cfg.clearance, consumables, apptainer: apptainer.is_some(), internet: cfg.internet.unwrap_or(host.is_local()) };
         let work_dir = if cfg.work_dir.as_os_str().is_empty() { state_dir.join("work") } else { cfg.work_dir.clone() };
         let jobs: JobWaiters = Default::default();
         let state = State {
@@ -275,8 +285,7 @@ impl Provider {
             asks: Mutex::default(),
             cargo,
             apptainer,
-            cpus,
-            mem_mb,
+            facts,
             cargo_ver: OnceCell::new(),
         });
         tokio::spawn(route_done(done, jobs));
@@ -299,7 +308,7 @@ impl Provider {
     pub fn summary(&self) -> serde_json::Value {
         let i = &self.inner;
         let running = i.state.lock().unwrap().running.len();
-        serde_json::json!({"id": i.cfg.id, "ssh": i.cfg.ssh, "slots": i.cfg.slots, "cpus": i.cpus, "mem_mb": i.mem_mb, "running": running})
+        serde_json::json!({"id": i.cfg.id, "ssh": i.cfg.ssh, "slots": i.cfg.slots, "cpus": i.facts.consumables.get(CPUS), "mem_mb": i.facts.consumables.get(MEM_MB), "running": running})
     }
 
     /// Stops this process's work on running promises. Jobs keep running; a new `Provider` on the
@@ -328,7 +337,14 @@ impl Provider {
         let c = &self.inner.cfg;
         self.inner.send(
             entry,
-            Msg::Register(RegisterArgs { provider: c.id.clone(), versions: c.versions, props: c.props.clone(), routes: c.routes.keys().cloned().collect() }),
+            Msg::Register(RegisterArgs {
+                provider: c.id.clone(),
+                versions: c.versions,
+                props: c.props.clone(),
+                routes: c.routes.keys().cloned().collect(),
+                facts: self.inner.facts.clone(),
+                ingress: c.ingress.clone(),
+            }),
         );
     }
 
@@ -388,8 +404,8 @@ impl Provider {
     }
 }
 
-fn local_cpus() -> u32 {
-    std::thread::available_parallelism().map_or(1, |n| n.get() as u32)
+fn local_cpus() -> u64 {
+    std::thread::available_parallelism().map_or(1, |n| n.get() as u64)
 }
 
 fn local_mem_mb() -> Option<u64> {
@@ -441,19 +457,9 @@ impl Inner {
         if let Some(e) = declared_est(step) {
             return e;
         }
-        let job = res.cpus.max(1) as f64;
-        let here = self.cpus.map_or(job, |c| job.max(c as f64));
+        let job = res.cpus().max(1) as f64;
+        let here = self.facts.consumables.get(CPUS).map_or(job, |c| job.max(*c as f64));
         self.cfg.default_secs * (1.0 + (job - 1.0) / here) / (1.0 + (job - 1.0) / job)
-    }
-
-    fn fits(&self, res: &Resources) -> Result<(), String> {
-        if let Some(c) = self.cpus.filter(|c| res.cpus > *c) {
-            return Err(format!("needs {} cpus, has {c}", res.cpus));
-        }
-        if let Some(m) = self.mem_mb.filter(|m| res.mem_mb > *m) {
-            return Err(format!("needs {} MB, has {m} MB", res.mem_mb));
-        }
-        Ok(())
     }
 
     /// Seconds to move `bytes` over `route`; `None` is a holder pushing over its own route.
@@ -565,12 +571,10 @@ impl Inner {
         if set.steps.is_empty() {
             return Err("empty set".into());
         }
-        if set.steps.iter().any(|s| !s.is_move()) {
-            if self.cfg.placement_only {
-                return Err("placement only".into());
-            }
-            self.fits(&set.resources)?;
+        if self.cfg.placement_only && set.steps.iter().any(|s| !s.is_move()) {
+            return Err("placement only".into());
         }
+        self.facts.admits(set)?;
         let mut st = self.state.lock().unwrap();
         let mut resolved = Resolved::new();
         let mut made: HashSet<Id> = HashSet::new();
@@ -1073,7 +1077,7 @@ impl Inner {
                 }
             };
             let dir = self.held_dir(&id);
-            let ask = TransferArgs { from: holder, to: self.cfg.id.clone(), src: src.clone(), dest: dir.to_string_lossy().into(), files: vec![] };
+            let ask = TransferArgs { from: holder, to: self.cfg.id.clone(), src: src.clone(), dest: dir.to_string_lossy().into(), files: vec![], via: self.cfg.ingress.clone() };
             self.ask_market(promise, Msg::Transfer(ask)).await.map_err(|e| format!("cannot stage {id}: {e}"))?;
             let path = dir.join(Path::new(src.trim_end_matches('/')).file_name().ok_or_else(|| format!("{src} has no base name"))?);
             let files = self.host.files(&path).await.map_err(|e| format!("cannot stage {id}: {e}"))?;
@@ -1193,14 +1197,14 @@ impl Inner {
                     (from, vec![])
                 };
                 let Some(route) = route else {
-                    pulls.push(TransferArgs { from: self.cfg.id.clone(), to: to.into(), src: from, dest: dest.into(), files });
+                    pulls.push(TransferArgs { from: self.cfg.id.clone(), to: to.into(), src: from, dest: dest.into(), files, via: self.cfg.ingress.clone() });
                     continue;
                 };
                 let list = (!files.is_empty()).then(|| q(&workdir.join(format!("files-{n}.txt")).to_string_lossy()));
                 if let Some(list) = &list {
                     lines.push(format!("printf '%s\\n' {} > {list}", files.iter().map(|f| q(f)).collect::<Vec<_>>().join(" ")));
                 }
-                lines.push(copy_line(route, true, &from, dest, list.as_deref()));
+                lines.push(copy_line(route, None, true, &from, dest, list.as_deref()));
             }
         }
         self.host.sh(&(lines.join("\n") + "\n")).await.map_err(|e| format!("place failed: {e}"))?;
@@ -1210,7 +1214,8 @@ impl Inner {
         Ok(placed)
     }
 
-    /// Runs the copy a transfer asks of this provider, over its own route to the other end.
+    /// Runs the copy a transfer asks of this provider, over its own route to the other end, else
+    /// over its route to the node in the other end's `via`.
     async fn on_transfer(&self, a: TransferArgs) -> Msg {
         let me = self.cfg.id.as_str();
         let (other, push) = match me {
@@ -1218,13 +1223,19 @@ impl Inner {
             m if m == a.to => (&a.from, false),
             _ => return raise_msg(raise::BAD_ARGS, format!("{me} is neither end of the transfer")),
         };
-        let Some(route) = self.cfg.routes.get(other) else { return raise_msg(TRANSFER_FAILED, format!("{me} has no route to {other}")) };
+        let routes = &self.cfg.routes;
+        let (route, hop) = match (routes.get(other), a.via.as_ref().and_then(|v| Some((v, routes.get(&v.node)?)))) {
+            (Some(r), _) => (r.as_str(), None),
+            // A local route to the fronting node needs no hop: its ssh host is reachable from here.
+            (None, Some((v, hop))) => (v.ssh.as_str(), Some(hop.as_str()).filter(|h| !is_local_route(h))),
+            (None, None) => return raise_msg(TRANSFER_FAILED, format!("{me} has no route to {other}")),
+        };
         let mut lines = vec!["set -e".to_string()];
         if !a.files.is_empty() {
             lines.push("l=$(mktemp) && trap 'rm -f \"$l\"' EXIT".into());
             lines.push(format!("printf '%s\\n' {} > \"$l\"", a.files.iter().map(|f| q(f)).collect::<Vec<_>>().join(" ")));
         }
-        lines.push(copy_line(route, push, &a.src, &a.dest, (!a.files.is_empty()).then_some("\"$l\"")));
+        lines.push(copy_line(route, hop, push, &a.src, &a.dest, (!a.files.is_empty()).then_some("\"$l\"")));
         match self.host.sh(&(lines.join("\n") + "\n")).await {
             Ok(_) => Msg::Return(Value::Null),
             Err(e) => raise_msg(TRANSFER_FAILED, e.to_string()),
@@ -1315,5 +1326,46 @@ impl Inner {
         self.persist(&st);
         drop(st);
         self.reply_env(env.reply(&Msg::Return(json!(null))));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Runs `line` under `sh` with a fake `ssh` first on PATH that, like ssh, drops its options
+    /// and host and hands its command words, joined by spaces, to a shell.
+    fn run_with_fake_ssh(dir: &Path, line: &str) {
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let ssh = bin.join("ssh");
+        std::fs::write(&ssh, "#!/bin/sh\nwhile [ \"$1\" = -o ]; do shift 2; done\nshift\nexec sh -c \"$*\"\n").unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let out = std::process::Command::new("sh").arg("-c").arg(line).env("PATH", path).output().unwrap();
+        assert!(out.status.success(), "{line}\n{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// A transfer through a fronting node crosses two remote shells: paths with spaces, quotes
+    /// and `$` arrive intact both ways, and nothing lands outside `dest`.
+    #[test]
+    fn a_hop_streams_both_ways_with_paths_quoted_for_its_extra_shell() {
+        let d = tempfile::tempdir().unwrap();
+        let d = d.path();
+        let src = d.join("it's in");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("sub/a b.txt"), "data").unwrap();
+        let dest = d.join("dest $HOME \"x\"");
+        let push = copy_line("cluster", Some("front"), true, &src.to_string_lossy(), &dest.to_string_lossy(), None);
+        assert!(push.contains(" -s -e "), "{push}");
+        run_with_fake_ssh(d, &push);
+        assert_eq!(std::fs::read_to_string(dest.join("it's in/sub/a b.txt")).unwrap(), "data");
+
+        let back = d.join("back; touch pwned");
+        let pull = copy_line("cluster", Some("front"), false, &dest.join("it's in").to_string_lossy(), &back.to_string_lossy(), None);
+        run_with_fake_ssh(d, &pull);
+        assert_eq!(std::fs::read_to_string(back.join("it's in/sub/a b.txt")).unwrap(), "data");
+        assert!(!Path::new("pwned").exists() && !d.join("pwned").exists());
     }
 }

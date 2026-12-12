@@ -399,7 +399,7 @@ async fn a11_price_follows_open_bids_and_a_loss_releases_them() {
         m.send(c, lost("5", Phase::Awarded { provider: "other".into() }));
     }
     let mut eight = one("f");
-    eight.resources.cpus = 8;
+    eight.resources = Resources::of([("cpus", 8)]);
     let (on8, on16) = (t(m.bid("c8", "6", &eight).await), t(m.bid("c16", "6", &eight).await));
     assert!(on8 == 10.0 && on16 < on8, "{on8} {on16}");
 }
@@ -411,7 +411,14 @@ async fn a11_a19_declines() {
     nocargo.cargo = Some(d.path().join("missing-cargo"));
     let mut noapp = cfg(d.path(), "noapp");
     noapp.apptainer = Some(d.path().join("missing-apptainer"));
-    let small = ProviderConfig { cpus: Some(2), mem_mb: Some(1000), ..cfg(d.path(), "small") };
+    let small = ProviderConfig {
+        cpus: Some(2),
+        mem_mb: Some(1000),
+        consumables: [("gpu".into(), 0)].into(),
+        clearance: 1,
+        ssh: Some("cluster".into()),
+        ..cfg(d.path(), "small")
+    };
     let mut po = cfg(d.path(), "po");
     po.placement_only = true;
     po.routes = [("src".into(), "local".into()), ("dest".into(), "local".into())].into();
@@ -439,10 +446,20 @@ async fn a11_a19_declines() {
     assert_eq!(b.reason.as_deref(), Some("no apptainer"));
 
     let mut big = set_of(vec![task(&[], "true", vec![])]);
-    big.resources = Resources { cpus: 8, mem_mb: 500 };
+    big.clearance = 1;
+    big.resources = Resources::of([("cpus", 8), ("mem_mb", 500)]);
     assert_eq!(m.bid("small", "6", &big).await.reason.as_deref(), Some("needs 8 cpus, has 2"));
-    big.resources = Resources { cpus: 2, mem_mb: 4096 };
-    assert_eq!(m.bid("small", "7", &big).await.reason.as_deref(), Some("needs 4096 MB, has 1000 MB"));
+    big.resources = Resources::of([("cpus", 2), ("mem_mb", 4096)]);
+    assert_eq!(m.bid("small", "7", &big).await.reason.as_deref(), Some("needs 4096 mem_mb, has 1000"));
+    big.resources = Resources::of([("gpu", 1)]);
+    assert_eq!(m.bid("small", "8", &big).await.reason.as_deref(), Some("needs 1 gpu, has 0"));
+    assert_eq!(m.bid("p", "9", &big).await.reason.as_deref(), Some("has no gpu"));
+    // `small` is a cluster: clearance 1, and no internet over its ssh unless its config says so.
+    (big.clearance, big.resources) = (0, Resources::of([("mem_mb", 500)]));
+    assert_eq!(m.bid("small", "10", &big).await.reason.as_deref(), Some("needs clearance 1"));
+    (big.clearance, big.internet) = (1, true);
+    assert_eq!(m.bid("small", "11", &big).await.reason.as_deref(), Some("no internet"));
+    assert!(m.bid("p", "12", &big).await.values.is_some(), "a local provider has internet");
 
     let b = m.bid("po", "3", &set_of(vec![task(&[], "true", vec![])])).await;
     assert!(b.values.is_none(), "placement-only declines compute");

@@ -1,6 +1,7 @@
-//! The property vocabulary that every entry and provider shares, merged by union.
+//! The property vocabulary that every entry and provider shares, merged by union. Its
+//! `consumable` keys name what an offer's `resources` count instead of what a type describes.
 
-use crate::PropSet;
+use crate::{PropSet, Resources};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -16,6 +17,9 @@ pub struct Property {
     /// Unix milliseconds of the description's last change; the newer description wins a merge.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub updated: u64,
+    /// Counted in `resources`, never a type key. Once set it stays.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub consumable: bool,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -38,12 +42,19 @@ const SEED: [(&str, &str); 5] = [
     ("format", "file format, e.g. fasta"),
 ];
 
+const CONSUMABLES: [(&str, &str); 3] = [
+    ("cpus", "cpu cores"),
+    ("mem_mb", "memory in MB"),
+    ("gpu", "GPU devices"),
+];
+
 /// Names an error offers.
 const SUGGEST: usize = 3;
 
 impl Vocab {
     pub fn seeded() -> Vocab {
-        let keys = SEED.iter().map(|(k, d)| (k.to_string(), Property { description: d.to_string(), values: None, updated: 0 })).collect();
+        let entry = |(k, d): &(&str, &str), consumable| (k.to_string(), Property { description: d.to_string(), values: None, updated: 0, consumable });
+        let keys = SEED.iter().map(|e| entry(e, false)).chain(CONSUMABLES.iter().map(|e| entry(e, true))).collect();
         Vocab { keys, file: None }
     }
 
@@ -75,6 +86,7 @@ impl Vocab {
                 self.keys.insert(k.clone(), theirs.clone());
                 continue;
             };
+            mine.consumable |= theirs.consumable;
             if (theirs.updated, &theirs.description) > (mine.updated, &mine.description) {
                 mine.description = theirs.description.clone();
                 mine.updated = theirs.updated;
@@ -91,13 +103,15 @@ impl Vocab {
         self.save().map(|()| true)
     }
 
-    /// Adds `name` or extends it: the description is replaced and `values` join the allowed list.
-    pub fn add(&mut self, name: &str, description: &str, values: Option<&[String]>) -> Result<(), String> {
+    /// Adds `name` or extends it: the description is replaced, `values` join the allowed list, and
+    /// `consumable` marks it a consumable for good.
+    pub fn add(&mut self, name: &str, description: &str, values: Option<&[String]>, consumable: bool) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() || name.contains(char::is_whitespace) {
             return Err(format!("property name {name:?} must be one word"));
         }
-        let prop = self.keys.entry(name.to_string()).or_insert_with(|| Property { description: String::new(), values: None, updated: 0 });
+        let prop = self.keys.entry(name.to_string()).or_insert_with(|| Property { description: String::new(), values: None, updated: 0, consumable });
+        prop.consumable |= consumable;
         prop.description = description.to_string();
         prop.updated = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         if let Some(vs) = values {
@@ -128,8 +142,8 @@ impl Vocab {
     /// Accepts a type whose keys are known and whose values are lowercase and in their key's list.
     pub fn check(&self, ty: &PropSet) -> Result<(), String> {
         for (k, v) in ty {
-            let Some(prop) = self.keys.get(k) else {
-                return Err(format!("unknown property {k:?}; closest known: {}; see `properties`, add with `property_add`", self.closest(k, self.keys.keys())));
+            let Some(prop) = self.keys.get(k).filter(|p| !p.consumable) else {
+                return Err(format!("unknown property {k:?}; closest known: {}; see `properties`, add with `property_add`", self.closest(k, self.names(false))));
             };
             if *v != v.to_lowercase() {
                 return Err(format!("property {k}={v:?} must be lowercase"));
@@ -139,6 +153,21 @@ impl Vocab {
             }
         }
         Ok(())
+    }
+
+    /// Accepts resources that count only consumable keys.
+    pub fn check_resources(&self, res: &Resources) -> Result<(), String> {
+        match res.0.keys().find(|k| !self.keys.get(*k).is_some_and(|p| p.consumable)) {
+            Some(k) => Err(format!(
+                "unknown consumable {k:?}; closest known: {}; see `properties`, add with `property_add` and consumable true",
+                self.closest(k, self.names(true))
+            )),
+            None => Ok(()),
+        }
+    }
+
+    fn names(&self, consumable: bool) -> impl Iterator<Item = &String> {
+        self.keys.iter().filter(move |(_, p)| p.consumable == consumable).map(|(k, _)| k)
     }
 
     fn closest<'a>(&self, word: &str, names: impl Iterator<Item = &'a String>) -> String {

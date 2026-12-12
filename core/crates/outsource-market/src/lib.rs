@@ -5,7 +5,7 @@ mod picker;
 mod tests;
 
 use outsource_proto::{
-    fold_type, raise, raise_msg, AwardArgs, BidArgs, DnuArgs, DisposeArgs, Envelope, Fact, Id, ImportArgs, Msg, OfferArgs, OfferSet, Outcome,
+    fold_type, raise, raise_msg, AwardArgs, BidArgs, DnuArgs, DisposeArgs, Envelope, Fact, Facts, Id, ImportArgs, Ingress, Msg, OfferArgs, OfferSet, Outcome,
     Phase, PromiseId, PromiseRef, PromiseStatus, PropSet, PropertyAddArgs, ProviderId, ReviewArgs, SettleArgs, StartedArgs,
     Step, TransferArgs, VocabArgs, TIME_AXIS,
 };
@@ -55,6 +55,20 @@ struct Prov {
     versions: [u32; 2],
     props: PropSet,
     routes: Vec<ProviderId>,
+    facts: Facts,
+    ingress: Option<Ingress>,
+}
+
+impl Prov {
+    /// Whether a provider with these `routes` can push to this one: directly, or to the node
+    /// that fronts it.
+    fn reached_by(&self, pid: &str, routes: &[ProviderId]) -> bool {
+        routes.iter().any(|r| r == pid || self.ingress.as_ref().is_some_and(|i| *r == i.node))
+    }
+}
+
+fn holds(props: &PropSet, wanted: &PropSet) -> bool {
+    wanted.iter().all(|(k, v)| props.get(k) == Some(v))
 }
 
 struct Watch {
@@ -431,11 +445,12 @@ impl Inner {
     fn handle(&mut self, link: LinkId, env: &Envelope, msg: Msg) -> Option<Msg> {
         Some(match msg {
             Msg::Register(a) => {
-                self.providers.insert(a.provider, Prov { link: Some(link), versions: a.versions, props: a.props, routes: a.routes });
+                let prov = Prov { link: Some(link), versions: a.versions, props: a.props, routes: a.routes, facts: a.facts, ingress: a.ingress };
+                self.providers.insert(a.provider, prov);
                 ok()
             }
             Msg::Offer(a) => self.offer(env.v, a),
-            Msg::PropertyAdd(PropertyAddArgs { name, description, values }) => match self.vocab.add(&name, &description, values.as_deref()) {
+            Msg::PropertyAdd(PropertyAddArgs { name, description, values, consumable }) => match self.vocab.add(&name, &description, values.as_deref(), consumable) {
                 Ok(()) => {
                     self.share_vocab();
                     ok()
@@ -505,6 +520,9 @@ impl Inner {
         if let Some(e) = a.set.steps.iter().flat_map(types_of).find_map(|ty| self.vocab.check(&ty).err()) {
             return raise_msg(raise::BAD_ARGS, e);
         }
+        if let Err(e) = self.vocab.check_resources(&a.set.resources) {
+            return raise_msg(raise::BAD_ARGS, e);
+        }
         let id = outsource_proto::new_id();
         let mut set = a.set;
         // A material named by id alone is found at its holder: copy the holder's fact into `start`.
@@ -539,26 +557,33 @@ impl Inner {
         p.bids.clear();
         let (v, round) = (p.v, p.round);
         let window = window_ms(&p.set);
-        let eligible: BTreeSet<ProviderId> = self
-            .providers
-            .iter()
-            .filter(|(pid, pr)| {
-                let p = &self.promises[id];
-                pr.link.is_some()
-                    && pr.versions[0] <= v
-                    && v <= pr.versions[1]
-                    && !p.broken_by.iter().any(|(b, _)| b == *pid)
-                    && p.set.to.as_ref().is_none_or(|to| to == *pid)
-                    && p.set.place.as_ref().is_none_or(|pl| pl.iter().all(|(k, val)| pr.props.get(k) == Some(val)))
-            })
-            .map(|(pid, _)| pid.clone())
-            .collect();
-        if eligible.is_empty() {
-            return self.no_bids(id, "no eligible provider");
+        let p = &self.promises[id];
+        // Providers the caller's filters keep, then those whose facts let them bid; the rest are
+        // left out with the reason they would have declined.
+        let (mut eligible, mut left_out) = (BTreeSet::new(), vec![]);
+        for (pid, pr) in &self.providers {
+            let wanted = pr.link.is_some()
+                && pr.versions[0] <= v
+                && v <= pr.versions[1]
+                && !p.broken_by.iter().any(|(b, _)| b == pid)
+                && p.set.to.as_ref().is_none_or(|to| to == pid)
+                && p.set.place.as_ref().is_none_or(|pl| holds(&pr.props, pl))
+                && !p.set.omit.iter().any(|o| holds(&pr.props, o));
+            match pr.facts.admits(&p.set) {
+                _ if !wanted => {}
+                Ok(()) => {
+                    eligible.insert(pid.clone());
+                }
+                Err(why) => left_out.push(format!("{pid}: {why}")),
+            }
         }
-        let set = self.promises[id].set.clone();
+        if eligible.is_empty() {
+            let why = if left_out.is_empty() { String::new() } else { format!(" ({})", left_out.join("; ")) };
+            return self.no_bids(id, &format!("no eligible provider{why}"));
+        }
+        let set = p.set.clone();
         for pid in &eligible {
-            let inbound = self.providers.iter().filter(|(_, pr)| pr.routes.contains(pid)).map(|(q, _)| q.clone()).collect();
+            let inbound = self.providers.iter().filter(|(q, pr)| *q != pid && self.providers[pid].reached_by(pid, &pr.routes)).map(|(q, _)| q.clone()).collect();
             self.to_provider(pid, Some(v), &Msg::Offer(OfferArgs { set: set.clone(), promise: Some(id.into()), inbound }));
         }
         self.promises.get_mut(id).unwrap().eligible = eligible;

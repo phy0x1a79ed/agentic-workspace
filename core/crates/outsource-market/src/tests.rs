@@ -39,8 +39,36 @@ impl Peer {
     }
 
     async fn reg(&mut self, versions: [u32; 2], props: &[(&str, &str)]) {
-        let args = RegisterArgs { provider: self.id.clone(), versions, props: outsource_proto::props(props.iter().copied()), routes: vec![] };
+        let args = RegisterArgs {
+            provider: self.id.clone(),
+            versions,
+            props: outsource_proto::props(props.iter().copied()),
+            routes: vec![],
+            facts: Facts::default(),
+            ingress: None,
+        };
         assert_eq!(self.ask(Msg::Register(args)).await, ok());
+    }
+
+    /// Registers as a provider named by its `name` prop, with these facts, routes and ingress.
+    async fn reg_as(&mut self, facts: Facts, routes: &[&str], ingress: Option<&str>) {
+        let args = RegisterArgs {
+            provider: self.id.clone(),
+            versions: [1, 1],
+            props: outsource_proto::props([("name", self.id.as_str())]),
+            routes: routes.iter().map(|r| r.to_string()).collect(),
+            facts,
+            ingress: ingress.map(|node| Ingress { node: node.into(), ssh: self.id.clone() }),
+        };
+        assert_eq!(self.ask(Msg::Register(args)).await, ok());
+    }
+
+    /// The next offer's promise and its inbound list.
+    async fn expect_offer_inbound(&mut self) -> (PromiseId, Vec<ProviderId>) {
+        match self.next().await {
+            Msg::Offer(a) => (a.promise.unwrap(), a.inbound),
+            m => panic!("expected offer, got {m:?}"),
+        }
     }
 
     async fn next(&mut self) -> Msg {
@@ -286,6 +314,69 @@ async fn a7_a8_a10_a12_round_lifecycle() {
     p1.started(&id2).await;
     p1.settle(&id2, kept("out2", "p1", 5)).await;
     assert!(matches!(c.status(&id2).await.phase, Phase::Settled { .. }));
+}
+
+fn failed_message(ps: &PromiseStatus) -> &str {
+    match &ps.phase {
+        Phase::Failed { message, .. } => message,
+        p => panic!("not failed: {p:?}"),
+    }
+}
+
+/// The market leaves out, before sending, providers the caller filters away and those whose
+/// registered facts can only decline; a directed `to` is no way past the clearance gate. A
+/// holder that reaches a cluster's fronting node counts as inbound to the cluster.
+#[tokio::test(start_paused = true)]
+async fn fanout_prefilters_by_facts_and_property_filters() {
+    let m = Market::new("market");
+    let mut c = Peer::new(&m, "c");
+    let (mut home, mut altair, mut sockeye) = (Peer::new(&m, "home"), Peer::new(&m, "altair"), Peer::new(&m, "sockeye"));
+    let online = Facts { internet: true, ..Facts::default() };
+    home.reg_as(Facts { clearance: 0, ..online.clone() }, &["altair"], None).await;
+    altair.reg_as(Facts { clearance: 1, ..online.clone() }, &["sockeye"], None).await;
+    let gpus = [("cpus".to_string(), 32), ("gpu".to_string(), 4)].into();
+    sockeye.reg_as(Facts { clearance: 1, consumables: gpus, ..Facts::default() }, &[], Some("altair")).await;
+
+    // Clearance 0 stays home.
+    let id = c.offer(set(json!({}))).await;
+    assert_eq!(home.expect_offer().await, id);
+    assert!(altair.none_pending() && sockeye.none_pending());
+
+    // Clearance 1 reaches the cluster, and the home node that routes to its front pushes to it.
+    let id = c.offer(set(json!({"clearance": 1}))).await;
+    home.expect_offer().await;
+    altair.expect_offer().await;
+    let (got, mut inbound) = sockeye.expect_offer_inbound().await;
+    inbound.sort();
+    assert_eq!((got, inbound), (id, vec!["altair".to_string(), "home".to_string()]));
+
+    // Directed below the gate: refused before sending, with the reason.
+    let id = c.offer(set(json!({"to": "sockeye"}))).await;
+    let st = c.status(&id).await;
+    assert_eq!((failed_name(&st), failed_message(&st)), (raise::NO_BIDS, "no eligible provider (sockeye: needs clearance 1)"));
+    assert!(sockeye.none_pending());
+
+    // A job that needs internet or more cpus than a cluster allows never goes there.
+    for extra in [json!({"clearance": 1, "internet": true}), json!({"clearance": 1, "resources": {"cpus": 64}})] {
+        let id = c.offer(set(extra)).await;
+        assert_eq!(home.expect_offer().await, id);
+        assert_eq!(altair.expect_offer().await, id);
+        assert!(sockeye.none_pending());
+    }
+
+    // A consumable only the cluster declares sends the job only there; an unknown one is refused.
+    let id = c.offer(set(json!({"clearance": 1, "resources": {"gpu": 2}}))).await;
+    assert_eq!(sockeye.expect_offer().await, id);
+    assert!(home.none_pending() && altair.none_pending());
+    let refused = c.ask(Msg::Offer(OfferArgs { set: set(json!({"resources": {"gpus": 1}})), promise: None, inbound: vec![] })).await;
+    assert!(matches!(&refused, Msg::Raise(r) if r.name == raise::BAD_ARGS && r.message.contains("\"gpu\"")), "{refused:?}");
+
+    // `place` keeps only providers with its props; `omit` drops any matching one of its sets.
+    let id = c.offer(set(json!({"clearance": 1, "omit": [{"name": "home"}, {"name": "altair"}]}))).await;
+    assert_eq!(sockeye.expect_offer().await, id);
+    let id = c.offer(set(json!({"clearance": 1, "place": {"name": "altair"}}))).await;
+    assert_eq!(altair.expect_offer().await, id);
+    assert!(home.none_pending() && sockeye.none_pending());
 }
 
 #[tokio::test(start_paused = true)]
@@ -561,6 +652,7 @@ async fn vocabulary_guards_every_typed_material_and_output() {
             name: name.into(),
             description: format!("the {name}"),
             values: values.map(|v| v.iter().map(|s| s.to_string()).collect()),
+            consumable: false,
         })
     };
 
@@ -585,6 +677,14 @@ async fn vocabulary_guards_every_typed_material_and_output() {
     assert!(raised(c.ask(try_offer(typed(json!({"db": "NR"}), json!({})))).await).contains("lowercase"));
     let Msg::Return(r) = c.ask(try_offer(ok_set())).await else { panic!("a valid offer") };
     assert_eq!(p.expect_offer().await, r["promise"].as_str().unwrap(), "refused offers reach no provider");
+
+    // A consumable added at run time counts in `resources` and is no type key.
+    let fpga = PropertyAddArgs { name: "fpga".into(), description: "FPGA boards".into(), values: None, consumable: true };
+    assert_eq!(c.ask(Msg::PropertyAdd(fpga)).await, ok());
+    assert!(matches!(p.next().await, Msg::Vocab(_)), "the new key reaches the providers");
+    assert!(raised(c.ask(try_offer(typed(json!({"fpga": "x"}), json!({})))).await).contains("unknown property"));
+    assert!(raised(c.ask(try_offer(set(json!({"resources": {"db": 1}})))).await).contains("unknown consumable"));
+    assert!(matches!(c.ask(try_offer(set(json!({"resources": {"fpga": 1}})))).await, Msg::Return(_)));
 
     // `import` folds values, then checks them, before it asks the provider.
     let item = |ty: Value| ImportItem { path: "/x".into(), ty: serde_json::from_value(ty).unwrap() };
