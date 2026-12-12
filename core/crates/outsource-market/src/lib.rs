@@ -689,7 +689,7 @@ impl Inner {
                 && !p.set.omit.iter().any(|o| holds(&pr.props, o));
             let [lo, hi] = pr.versions;
             let admits = if (lo..=hi).contains(&v) { pr.facts.admits(&p.set) } else { Err(format!("speaks v{lo}..v{hi}, the offer is v{v}")) };
-            let admits = admits.and_then(|()| self.busy(pid, &pr.facts, &p.set).map_or(Ok(()), |b| Err(b)));
+            let admits = admits.and_then(|()| self.busy(pid, &pr.facts, &p.set).map_or(Ok(()), Err));
             match admits {
                 _ if !wanted => {}
                 Ok(()) => {
