@@ -328,8 +328,6 @@ fn gateway_end_to_end() {
     let gateway = tools.iter().find(|t| t["name"] == "gateway").unwrap();
     let gateway_verbs = gateway["inputSchema"]["properties"]["verb"]["enum"].as_array().unwrap();
     assert!(gateway_verbs.contains(&json!("service_restart")) && !gateway_verbs.contains(&json!("drain")) && !gateway_verbs.contains(&json!("machines")), "{gateway_verbs:?}");
-    let tools_tool = tools.iter().find(|t| t["name"] == "tools").unwrap();
-    assert!(tools_tool["inputSchema"]["properties"].get("peer").is_none(), "tools acts on this session only: {tools_tool}");
     write(&node.state.join("sessions.json"), "{}");
     let fake = tools.iter().find(|t| t["name"] == "fake").unwrap();
     let verbs = &fake["inputSchema"]["properties"]["verb"]["enum"];
@@ -337,15 +335,13 @@ fn gateway_end_to_end() {
         assert!(verbs.as_array().unwrap().iter().any(|v| v == want), "fake verbs lack {want}: {verbs}");
     }
     assert!(!verbs.as_array().unwrap().iter().any(|v| v == "run_job"), "a hook-only verb lists on MCP: {verbs}");
-    assert!(fake["inputSchema"]["properties"]["peer"].is_object(), "the peer key is missing: {fake}");
+    assert!(tools.iter().all(|t| t["inputSchema"]["properties"].get("peer").is_none()), "a tool schema lists peer: {tools:?}");
 
     let (text, err) = mcp.call("fake", json!({"verb": "describe"}));
     assert!(!err && text.contains("echo") && text.contains("text"), "fake describe: {text}");
     assert!(!text.contains("run_job"), "MCP describe shows a hook-only verb: {text}");
     let (text, err) = mcp.call("fake", json!({"verb": "echo", "args": {"text": "x", "bogus": 1}}));
     assert!(err && text.contains("bogus"), "an unknown argument must be refused with the schema: {text}");
-    let (text, err) = mcp.call("fake", json!({"verb": "echo", "args": {"text": "x"}, "peer": "nowhere"}));
-    assert!(err, "a wrong peer must be refused, never run locally: {text}");
     let (text, err) = mcp.call("nosuch", json!({"verb": "describe"}));
     assert!(err && text.contains("404"), "unknown tool: {text}");
 
@@ -798,175 +794,6 @@ fn edge_node(base: &Path, name: &str, tools: &[&str], edges: &str) -> PathBuf {
     state
 }
 
-/// A stand-in for ssh from `from` to `to`: it drops ssh's options, the host and the `PATH=`
-/// prefix, and runs the rest of the command the edge client sent (`AWM_EDGE_FROM=<from>
-/// awm edge-serve`) against `to`'s gateway, as a plain ssh login would.
-fn fake_ssh(base: &Path, from: &str, to: &str, to_state: &Path, to_url: &str) -> PathBuf {
-    let home = base.join(format!("home-{to}"));
-    std::fs::create_dir_all(&home).unwrap();
-    let ssh = base.join(format!("fake-ssh-{from}"));
-    write(&ssh, &format!(
-        "#!/bin/sh\nunset AWM_EDGES_FILE SSH_ORIGINAL_COMMAND\nexport AWM_DIR='{}' AWM_GATEWAY_URL='{to_url}' AWM_NODE_NAME={to} HOME='{}'\n\
-         while [ $# -gt 0 ] && [ \"$1\" != awm ]; do case \"$1\" in AWM_EDGE_FROM=*) export \"$1\";; esac; shift; done\nshift\nexec '{}' \"$@\"\n",
-        to_state.display(), home.display(), awm_bin().display()));
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-    ssh
-}
-
-/// A `peer=` call leaves through `ssh <peer> AWM_EDGE_FROM=near awm edge-serve`, and the peer runs
-/// it as a call from the calling node (fleet.md R92, R93). A stand-in for ssh runs the
-/// command the client sent against the far gateway.
-#[test]
-fn a_peer_call_crosses_the_ssh_edge() {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path();
-    let edges = "nodes:\n  near: {role: homebase}\n  far: {role: homebase}\nedges:\n  near: {far: lan}\n";
-    let (far_state, near_state) = (edge_node(base, "far", &["remote"], edges), edge_node(base, "near", &[], edges));
-    let far = Gateway::start(&far_state);
-    let ssh = fake_ssh(base, "near", "far", &far_state, &far.url);
-    let near = Gateway::start_with(&near_state, &[("AWM_EDGE_SSH", ssh.to_str().unwrap())]);
-
-    // The caller has no session, so its claim in the args is forged.
-    let forged = json!({"_caller_session": {"session_id": "cc99", "name": "forged"}});
-    let invoke = |peer: &str| {
-        let resp = http().post(format!("{}/invoke", near.url))
-            .json(&json!({"name": "remote", "args": {"verb": "whoami", "args": forged, "peer": peer}}))
-            .send().unwrap();
-        (resp.status().as_u16(), resp.json::<Value>().unwrap_or(Value::Null))
-    };
-    let (status, body) = invoke("far");
-    assert_eq!(status, 200, "{body} near: {} far: {}", log(&near_state), log(&far_state));
-    let result: Value = serde_json::from_str(body["result"].as_str().unwrap()).unwrap();
-    assert_eq!(result["caller"]["node"], "near", "the far node runs it as a call from near: {result}");
-    assert_eq!(result["as"], "peer:near", "a service sees a call from another node by its stamp: {result}");
-    assert_eq!(result["claim"], Value::Null, "only a door writes a session claim: {result}");
-
-    // Streams cross the edge too: an emit subscription and a direct session on the far node.
-    let mut sub = Stream::open(&format!("{}/hub/emit/remote/news?peer=far", near.url)).unwrap();
-    assert_eq!(first_emitted(&mut sub, &far.url, "remote")["n"], 1, "near: {} far: {}", log(&near_state), log(&far_state));
-    let mut session = Stream::open(&format!("{}/hub/session/remote/echo?peer=far", near.url)).unwrap();
-    session.send(awm_proto::WsMsg::Text(json!({"host": "h"}).to_string()));
-    match session.next() {
-        Some(awm_proto::WsMsg::Text(t)) => assert_eq!(serde_json::from_str::<Value>(&t).unwrap()["init"]["host"], "h"),
-        other => panic!("edge session greeting: {other:?} near: {} far: {}", log(&near_state), log(&far_state)),
-    }
-    session.send(awm_proto::WsMsg::Binary(vec![1, 2, 3]));
-    assert_eq!(session.next(), Some(awm_proto::WsMsg::Binary(vec![1, 2, 3])));
-
-    // A marked project stays hidden from the other node, on calls and on streams.
-    write(&far_state.join("private.json"), &json!({"version": 1, "marks": [{"project": "open", "path": "/nowhere/open"}]}).to_string());
-    let resp = http().post(format!("{}/invoke", near.url))
-        .json(&json!({"name": "remote", "args": {"verb": "scoped", "args": {"project": "open"}, "peer": "far"}}))
-        .send().unwrap();
-    assert!(resp.status().as_u16() >= 400, "a marked project is unknown to a peer: {}", resp.text().unwrap_or_default());
-    let local = http().post(format!("{}/invoke", far.url))
-        .json(&json!({"name": "remote", "args": {"verb": "scoped", "args": {"project": "open"}}})).send().unwrap();
-    assert!(local.status().is_success(), "the node itself still sees it");
-    let (status, body) = invoke("elsewhere");
-    assert!(status >= 400, "a node with no edge from here is refused: {body}");
-    drop(near);
-    drop(far);
-}
-
-/// Each singleton names the nodes that may call it, and every other node finds no such tool:
-/// at the door, in the table and describe, on a relayed call and on a direct session
-/// (fleet.md R98 item 3). `vault` admits `ally` and `relay`. `outsider` holds edges to both
-/// `host` and `relay` and is no caller.
-#[test]
-fn a_singleton_admits_only_its_callers() {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path();
-    let edges = "nodes:\n  host: {role: standby, addresses: {lan: 127.0.0.1}}\n  ally: {role: laptop}\n  relay: {role: homebase}\n  outsider: {role: work}\n\
-                 edges:\n  ally: {host: lan}\n  relay: {host: lan}\n  outsider: {host: lan, relay: lan}\n\
-                 singleton_doors:\n  host: {port: 2201, network: lan}\n\
-                 singletons:\n  - {tool: vault, host: host, callers: [ally, relay]}\n";
-    let host_state = edge_node(base, "host", &["vault", "open"], edges);
-    let host = Gateway::start(&host_state);
-    let token = |state: &Path| std::fs::read_to_string(state.join("edge.token")).unwrap().trim().to_string();
-    let headers = |state: &Path, caller: Value| vec![("x-awm-caller", caller.to_string()), ("x-awm-edge-token", token(state))];
-    let from = |node: &str| json!({"node": node, "lane": "edge"});
-    let call = |url: &str, hs: &[(&str, String)], tool: &str, verb: &str, peer: Option<&str>| {
-        let mut req = http().post(format!("{url}/invoke")).json(&json!({"name": tool, "args": {"verb": verb, "args": {}, "peer": peer}}));
-        for (k, v) in hs {
-            req = req.header(*k, v);
-        }
-        let resp = req.send().unwrap();
-        (resp.status().as_u16(), resp.json::<Value>().unwrap_or(Value::Null))
-    };
-    let fail = || format!("host: {}", log(&host_state));
-
-    // The table gives no node a singleton, which it reaches only through the door. describe
-    // leaves vault out for a node it does not admit.
-    let table = |caller: Value| -> Vec<String> {
-        let mut req = http().get(format!("{}/hub/table", host.url));
-        for (k, v) in headers(&host_state, caller) {
-            req = req.header(k, v);
-        }
-        let rows: Vec<Value> = req.send().unwrap().json().unwrap();
-        rows.iter().filter_map(|r| r["name"].as_str().map(str::to_string)).collect()
-    };
-    assert!(table(from("outsider")).contains(&"open".to_string()) && !table(from("outsider")).contains(&"vault".to_string()));
-    assert!(!table(from("ally")).contains(&"vault".to_string()));
-    let (status, body) = call(&host.url, &headers(&host_state, from("outsider")), "tools", "describe", None);
-    assert_eq!(status, 200, "{body} {}", fail());
-    let overview: Value = serde_json::from_str(body["result"].as_str().unwrap()).unwrap();
-    let listed: Vec<&str> = overview["tools"].as_array().unwrap().iter().filter_map(|t| t["tool"].as_str()).collect();
-    assert!(listed.contains(&"open") && !listed.contains(&"vault"), "{listed:?}");
-    for verb in ["describe", "whoami"] {
-        let (status, body) = call(&host.url, &headers(&host_state, from("outsider")), "vault", verb, None);
-        assert_eq!((status, body["detail"].as_str()), (404, Some("vault not installed")), "{verb}: {body}");
-    }
-    let (status, body) = call(&host.url, &headers(&host_state, from("ally")), "vault", "whoami", None);
-    assert_eq!(status, 200, "{body} {}", fail());
-    let (status, _) = call(&host.url, &[], "vault", "whoami", None);
-    assert_eq!(status, 200, "the host calls its own singleton");
-
-    // A call relayed for a node the list leaves out is refused where it lands.
-    let relayed = json!({"node": "relay", "lane": "edge", "origin": "outsider"});
-    let (status, body) = call(&host.url, &headers(&host_state, relayed), "vault", "whoami", None);
-    assert_eq!(status, 404, "{body}");
-
-    // A direct session and an emit stream from a node the list leaves out are refused.
-    let session = format!("{}/hub/session/vault/echo", host.url);
-    assert!(Stream::open_as(&session, &headers(&host_state, from("outsider"))).is_err(), "{}", fail());
-    assert!(Stream::open_as(&format!("{}/hub/emit/vault/news", host.url), &headers(&host_state, from("outsider"))).is_err());
-    let mut ok = Stream::open_as(&session, &headers(&host_state, from("ally"))).expect("ally opens a session");
-    ok.send(awm_proto::WsMsg::Text(json!({"host": "h"}).to_string()));
-    assert!(matches!(ok.next(), Some(awm_proto::WsMsg::Text(_))), "{}", fail());
-
-    // The door serves a key only the singletons that admit its holder.
-    let door = |holder: &str| {
-        let out = Command::new(awm_bin())
-            .args(["port", "--key", &format!("awm:{holder}:service")])
-            .env_remove("AWM_EDGES_FILE")
-            .env("AWM_DIR", &host_state)
-            .env("AWM_GATEWAY_URL", &host.url)
-            .env("AWM_NODE_NAME", "host")
-            .env("SSH_ORIGINAL_COMMAND", r#"{"name": "vault", "args": {"verb": "whoami"}}"#)
-            .output()
-            .unwrap();
-        (out.status.success(), serde_json::from_slice::<Value>(&out.stdout).unwrap_or(Value::Null))
-    };
-    let (ok_, reply) = door("outsider");
-    assert_eq!((ok_, reply["error"].as_str()), (false, Some("vault not installed")), "{reply}");
-    let (ok_, reply) = door("ally");
-    assert!(ok_, "{reply} {}", fail());
-    let who: Value = serde_json::from_str(reply["result"].as_str().unwrap()).unwrap();
-    assert_eq!(who["caller"]["node"], "ally");
-
-    // relay holds an edge to host, and still reaches vault only through the door.
-    let relay_state = edge_node(base, "relay", &[], edges);
-    let door = fake_door(base, "relay", "host", &host_state, &host.url);
-    let relay = Gateway::start_with(&relay_state, &[("AWM_DOOR_SSH", door.ssh.to_str().unwrap()), ("AWM_EDGE_SSH", "false")]);
-    let (status, body) = call(&relay.url, &[], "vault", "whoami", Some("host"));
-    assert_eq!(status, 200, "{body} relay: {} {}", log(&relay_state), fail());
-    let who: Value = serde_json::from_str(body["result"].as_str().unwrap()).unwrap();
-    assert_eq!((who["caller"]["node"].as_str(), who["caller"]["lane"].as_str()), (Some("relay"), Some("service")), "{who}");
-    drop(relay);
-    drop(host);
-}
-
 /// deneb's door serves `relay` only to its callers, so a node outside them is issued no
 /// tether slot (channels.md R147). The fake `relay` answers `whoami` for a caller.
 #[test]
@@ -998,243 +825,6 @@ fn a_node_outside_relays_callers_is_issued_no_slot() {
     let who: Value = serde_json::from_str(reply["result"].as_str().unwrap()).unwrap();
     assert_eq!(who["caller"]["node"], "mizar");
     drop(deneb);
-}
-
-/// A stand-in for ssh to `host`'s singleton door with `from`'s service key: it runs `awm port`
-/// against `host`'s gateway. While `down` exists it fails as ssh does when no door answers.
-/// It writes its arguments to `args`.
-struct FakeDoor {
-    ssh: PathBuf,
-    down: PathBuf,
-    args: PathBuf,
-}
-
-fn fake_door(base: &Path, from: &str, host: &str, host_state: &Path, host_url: &str) -> FakeDoor {
-    let (ssh, down, args) = (base.join(format!("door-{from}")), base.join(format!("door-{from}.down")), base.join(format!("door-{from}.args")));
-    write(&ssh, &format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args}'\nfor a; do last=\"$a\"; done\n\
-         if [ -e '{down}' ]; then echo 'ssh: connect to host {host} port 2201: Connection refused' >&2; exit 255; fi\n\
-         unset AWM_EDGES_FILE\nexport AWM_DIR='{}' AWM_GATEWAY_URL='{host_url}' AWM_NODE_NAME={host} SSH_ORIGINAL_COMMAND=\"$last\"\n\
-         exec '{}' port --key awm:{from}:service\n",
-        host_state.display(), awm_bin().display(), args = args.display(), down = down.display()));
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-    FakeDoor { ssh, down, args }
-}
-
-/// A fake plugin `ops` that needs `trilium`, as operations does.
-fn ops_plugin(state: &Path) {
-    let core = state.parent().unwrap().join("core/ops");
-    write(&core.join("awm-plugin.toml"),
-          &fake_manifest("ops", "ops", "ops", "\n[[calls]]\ntool = \"trilium\"\nverbs = [\"note_get\"]\n"));
-    write(&core.join("run.sh"), &format!("export FAKE_TOOL=ops\nexec '{}'\n", fake_bin().display()));
-}
-
-/// alcor's shape (fleet.md R89, R98): an edge to mizar only, and a caller of trilium, which
-/// deneb hosts. alcor reaches trilium through deneb's door, and a door that is down refuses
-/// no plugin. shogun is no caller and finds no such tool. mizar relays a caller's call and
-/// carries its origin to the door, and relays none for shogun.
-#[test]
-fn a_caller_reaches_a_peers_singleton_through_its_door() {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path();
-    let edges = "nodes:\n  mizar: {role: homebase}\n  alcor: {role: standby}\n  \
-                 deneb: {role: station, addresses: {public: 127.0.0.1, tailscale: 100.64.0.9}}\n  shogun: {role: admin}\n\
-                 edges:\n  alcor: {mizar: tailscale}\n  mizar: {alcor: tailscale, deneb: internet}\n  shogun: {mizar: tailscale}\n\
-                 singleton_doors:\n  deneb: {port: 2201, network: internet, user: awm}\n\
-                 singletons:\n  - {tool: trilium, host: deneb, callers: [mizar, alcor]}\n";
-    let deneb_state = edge_node(base, "deneb", &["trilium"], edges);
-    let deneb = Gateway::start(&deneb_state);
-    let fail = |state: &Path| format!("{}\ndeneb: {}", log(state), log(&deneb_state));
-    let invoke = |url: &str, hs: &[(&str, String)], tool: &str, verb: &str, peer: Option<&str>| {
-        let mut req = http().post(format!("{url}/invoke")).json(&json!({"name": tool, "args": {"verb": verb, "args": {}, "peer": peer}}));
-        for (k, v) in hs {
-            req = req.header(*k, v);
-        }
-        let resp = req.send().unwrap();
-        (resp.status().as_u16(), resp.json::<Value>().unwrap_or(Value::Null))
-    };
-    let result = |body: &Value| -> Value { serde_json::from_str(body["result"].as_str().unwrap_or("null")).unwrap_or(Value::Null) };
-    let table = |url: &str| -> Vec<Value> {
-        let (_, body) = invoke(url, &[], "gateway", "table", None);
-        result(&body)["tools"].as_array().cloned().unwrap_or_default()
-    };
-    let plugins = |url: &str| -> Value { result(&invoke(url, &[], "gateway", "plugins", None).1) };
-
-    // alcor boots with deneb's door down, and operations still loads.
-    let alcor_state = edge_node(base, "alcor", &[], edges);
-    ops_plugin(&alcor_state);
-    let door = fake_door(base, "alcor", "deneb", &deneb_state, &deneb.url);
-    write(&door.down, "");
-    let alcor = Gateway::start_with(&alcor_state, &[("AWM_DOOR_SSH", door.ssh.to_str().unwrap()), ("AWM_EDGE_SSH", "false")]);
-    let loaded = plugins(&alcor.url);
-    assert_eq!(loaded["refused"], json!([]), "{loaded} {}", fail(&alcor_state));
-    assert!(loaded["plugins"].as_array().unwrap().iter().any(|p| p["name"] == "ops"), "{loaded}");
-    assert!(table(&alcor.url).contains(&json!({"name": "trilium", "peer": "deneb", "door": true})), "{:?}", table(&alcor.url));
-    let (status, body) = invoke(&alcor.url, &[], "trilium", "whoami", None);
-    let detail = body["detail"].as_str().unwrap_or_default();
-    assert_eq!(status, 502, "{body}");
-    assert!(detail.contains("deneb's singleton door at 127.0.0.1:2201 did not answer for trilium") && detail.contains("Connection refused"), "{detail}");
-
-    // With the door up, the call reaches deneb as a service-lane call from alcor.
-    std::fs::remove_file(&door.down).unwrap();
-    for peer in [None, Some("deneb")] {
-        let (status, body) = invoke(&alcor.url, &[], "trilium", "whoami", peer);
-        assert_eq!(status, 200, "{body} {}", fail(&alcor_state));
-        let who = result(&body);
-        assert_eq!((who["caller"]["node"].as_str(), who["caller"]["lane"].as_str()), (Some("alcor"), Some("service")), "{who}");
-        assert_eq!(who["as"], "peer:alcor");
-    }
-    // alcor's usage log holds the failing door call and the recovery; the repeat waits as a count.
-    let oks: Vec<Value> = usage_log(&alcor_state).into_iter().filter(|e| e["tool"] == "trilium").map(|e| e["ok"].clone()).collect();
-    assert_eq!(oks, [json!(false), json!(true)]);
-    let args = std::fs::read_to_string(&door.args).unwrap();
-    assert!(args.contains("\n-p\n2201\n127.0.0.1\nport\n"), "the door listens on deneb's public address, and the request is not on the command line: {args}");
-    assert!(args.contains("\n-l\nawm\n"), "the caller logs in as the door's user: {args}");
-    // operations' own call to trilium takes the same door.
-    let resp = http().post(format!("{}/invoke", alcor.url))
-        .json(&json!({"name": "ops", "args": {"verb": "call_needed", "args": {"verb": "whoami"}}}))
-        .send().unwrap();
-    assert!(resp.status().is_success());
-    let via_ops = result(&resp.json::<Value>().unwrap());
-    assert_eq!(serde_json::from_str::<Value>(via_ops["result"].as_str().unwrap_or("null")).unwrap()["caller"]["node"], "alcor", "{via_ops}");
-    // No edge carries a singleton call, even toward a node with an edge to the host.
-    let (status, body) = invoke(&alcor.url, &[], "trilium", "whoami", Some("mizar"));
-    assert_eq!(status, 400, "{body}");
-    assert!(body["detail"].as_str().unwrap_or_default().contains("deneb's singleton door"), "{body}");
-
-    // deneb's table gives no singleton to another node, caller or not.
-    let token = |state: &Path| std::fs::read_to_string(state.join("edge.token")).unwrap().trim().to_string();
-    let edge_from = |state: &Path, caller: Value| vec![("x-awm-caller", caller.to_string()), ("x-awm-edge-token", token(state))];
-    let mut req = http().get(format!("{}/hub/table", deneb.url));
-    for (k, v) in edge_from(&deneb_state, json!({"node": "mizar", "lane": "edge"})) {
-        req = req.header(k, v);
-    }
-    let rows: Vec<Value> = req.send().unwrap().json().unwrap();
-    assert!(!rows.iter().any(|r| r["name"] == "trilium"), "{rows:?}");
-
-    // shogun is no caller: no trilium in its table, an unknown tool on a call, and a plugin
-    // that needs it is refused.
-    let shogun_state = edge_node(base, "shogun", &[], edges);
-    ops_plugin(&shogun_state);
-    let shogun_door = fake_door(base, "shogun", "deneb", &deneb_state, &deneb.url);
-    let shogun = Gateway::start_with(&shogun_state, &[("AWM_DOOR_SSH", shogun_door.ssh.to_str().unwrap()), ("AWM_EDGE_SSH", "false")]);
-    assert!(!table(&shogun.url).iter().any(|t| t["name"] == "trilium"), "{:?}", table(&shogun.url));
-    for peer in [None, Some("deneb")] {
-        let (status, body) = invoke(&shogun.url, &[], "trilium", "whoami", peer);
-        assert_eq!((status, body["detail"].as_str()), (404, Some("trilium not installed")), "{body}");
-    }
-    assert!(!shogun_door.args.exists(), "shogun never dials the door");
-    let refused = plugins(&shogun.url)["refused"].clone();
-    assert!(refused.as_array().unwrap().iter().any(|r| r["plugin"] == "ops"), "{refused}");
-
-    // mizar relays a caller's call through its own door, carrying where it started, and none
-    // for shogun.
-    let mizar_state = edge_node(base, "mizar", &[], edges);
-    let mizar_door = fake_door(base, "mizar", "deneb", &deneb_state, &deneb.url);
-    let mizar = Gateway::start_with(&mizar_state, &[("AWM_DOOR_SSH", mizar_door.ssh.to_str().unwrap()), ("AWM_EDGE_SSH", "false")]);
-    let (status, body) = invoke(&mizar.url, &edge_from(&mizar_state, json!({"node": "alcor", "lane": "edge", "trust": "trusted"})), "trilium", "whoami", None);
-    assert_eq!(status, 200, "{body} {}", fail(&mizar_state));
-    let who = result(&body);
-    assert_eq!((who["caller"]["node"].as_str(), who["caller"]["origin"].as_str()), (Some("mizar"), Some("alcor")), "{who}");
-    let (status, body) = invoke(&mizar.url, &edge_from(&mizar_state, json!({"node": "shogun", "lane": "edge", "trust": "trusted"})), "trilium", "whoami", None);
-    assert_eq!((status, body["detail"].as_str()), (404, Some("trilium not installed")), "{body}");
-    // deneb checks the origin a door call carries, too.
-    let out = Command::new(awm_bin())
-        .args(["port", "--key", "awm:mizar:service"])
-        .env_remove("AWM_EDGES_FILE")
-        .env("AWM_DIR", &deneb_state)
-        .env("AWM_GATEWAY_URL", &deneb.url)
-        .env("AWM_NODE_NAME", "deneb")
-        .env("SSH_ORIGINAL_COMMAND", r#"port {"name": "trilium", "args": {"verb": "whoami"}, "origin": "shogun"}"#)
-        .output()
-        .unwrap();
-    let reply: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
-    assert_eq!(reply["ok"], false, "{reply}");
-    assert_eq!(reply["error"].as_str(), Some("trilium not installed"), "{reply}");
-    drop((mizar, shogun, alcor, deneb));
-}
-
-/// A door call carries the calling session, its level and scope, and deneb stamps them as
-/// alcor's word (fleet.md R98). An isolated session on alcor reaches the same singleton through
-/// the door, as itself (channels.md R111).
-#[test]
-fn a_door_call_carries_the_calling_session() {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path();
-    let edges = "nodes:\n  alcor: {role: standby}\n  deneb: {role: station, addresses: {public: 127.0.0.1}}\n\
-                 edges:\n  alcor: {}\n\
-                 singleton_doors:\n  deneb: {port: 2201, network: internet}\n\
-                 singletons:\n  - {tool: hall, host: deneb, callers: [alcor]}\n";
-    let deneb_state = edge_node(base, "deneb", &["hall"], edges);
-    let deneb = Gateway::start(&deneb_state);
-    let alcor_state = edge_node(base, "alcor", &[], edges);
-    let core = base.join("alcor/core");
-    let fake = fake_bin();
-    write(&core.join("reflection/awm-plugin.toml"), &fake_manifest("reflection", "reflection", "reflection", ""));
-    write(&core.join("reflection/run.sh"),
-          &format!("export FAKE_TOOL=reflection FAKE_SESSIONS_FILE='{}'\nexec '{}'\n", alcor_state.join("sessions.json").display(), fake.display()));
-    let tokens = json!({"good": {"session_id": SESSION, "name": "iso", "project": "awm", "scope": "iso",
-        "trust": "untrusted", "tools": {"hall": ["whoami"]}}});
-    write(&core.join("cch/awm-plugin.toml"),
-          &fake_manifest("cch", "cch", "harness-cc", "service = \"cch\"\nimplements = [\"harness@1\"]\n"));
-    write(&core.join("cch/run.sh"), &format!("export FAKE_TOOL=harness-cc FAKE_TOKENS='{tokens}'\nexec '{}'\n", fake.display()));
-    let cfg = std::fs::read_to_string(alcor_state.join("config.toml")).unwrap();
-    write(&alcor_state.join("config.toml"), &format!("{cfg}isolated_listen = \"127.0.0.1:0\"\n"));
-    let r9 = "cc0f1e2d3c4b5a69788796a5b4c3d2e1f0";
-    write(&alcor_state.join("sessions.json"),
-          &json!({"4242": {"ok": true, "known": true, "session_id": r9, "trust": "cooperative", "mode": null, "cwd": "/",
-                           "name": "redux/x", "kind": "bg"}}).to_string());
-    let door = fake_door(base, "alcor", "deneb", &deneb_state, &deneb.url);
-    let alcor = Gateway::start_with(&alcor_state, &[("AWM_DOOR_SSH", door.ssh.to_str().unwrap()), ("AWM_EDGE_SSH", "false")]);
-    let fail = || format!("{}\ndeneb: {}", log(&alcor_state), log(&deneb_state));
-    let who_of = |reply: &Value| -> Value { serde_json::from_str(reply["result"].as_str().unwrap_or("null")).unwrap_or(Value::Null) };
-
-    // A session on alcor: deneb sees its id and name as the claim, on the node the door
-    // verified, and its own level. A claim the session wrote into its args never leaves alcor.
-    let reply: Value = http().post(format!("{}/invoke", alcor.url)).header("X-Awm-Session-Pid", "4242")
-        .json(&json!({"name": "hall", "args": {"verb": "whoami", "args": {"_caller_session": {"session_id": "cc99", "node": "lyra"}}}}))
-        .send().unwrap().json().unwrap();
-    let who = who_of(&reply);
-    assert_eq!(who["claim"], json!({"session_id": r9, "node": "alcor", "name": "redux/x", "kind": "bg"}), "{reply} {}", fail());
-    assert_eq!((who["trust"].as_str(), who["caller"]["lane"].as_str(), who["as"].as_str()), (Some("cooperative"), Some("service"), Some("peer:alcor")), "{who}");
-
-    // alcor's own service, with no session, claims none and stays trusted.
-    let reply: Value = http().post(format!("{}/invoke", alcor.url))
-        .json(&json!({"name": "hall", "args": {"verb": "whoami"}})).send().unwrap().json().unwrap();
-    let who = who_of(&reply);
-    assert_eq!((who["claim"].clone(), who["trust"].as_str()), (Value::Null, Some("trusted")), "{who}");
-
-    // An isolated session reaches the singleton through the door, as itself.
-    let info: Value = serde_json::from_str(&std::fs::read_to_string(alcor_state.join("gateway.json")).unwrap()).unwrap();
-    let iso = info["isolated_url"].as_str().expect("isolated_url").to_string();
-    rpc(&iso, Some("good"), "initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}}));
-    let (text, err) = door_call(&iso, "hall", json!({"verb": "whoami"}));
-    assert!(!err, "{text} {}", fail());
-    let who: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(who["claim"], json!({"session_id": SESSION, "node": "alcor", "name": "iso", "kind": "isolated"}), "{who}");
-    assert_eq!((who["trust"].as_str(), who["scope"].as_str()), (Some("untrusted"), Some("awm/iso")), "{who}");
-    let (text, err) = door_call(&iso, "hall", json!({"verb": "echo", "args": {"text": "x"}}));
-    assert!(err && text.contains("whitelist"), "{text}");
-
-    // The MCP list shows the singleton, with the verbs deneb's door describes.
-    let listed = (0..50).find_map(|_| {
-        let tools: Value = http().get(format!("{}/tools?view=domains", alcor.url)).send().unwrap().json().unwrap();
-        let hall = tools["tools"].as_array().unwrap().iter().find(|t| t["name"] == "hall").cloned();
-        match hall {
-            Some(h) if h["inputSchema"]["properties"]["verb"]["enum"].is_array() => Some(h),
-            _ => {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                None
-            }
-        }
-    });
-    let hall = listed.unwrap_or_else(|| panic!("hall never listed with its verbs: {}", fail()));
-    let verbs = hall["inputSchema"]["properties"]["verb"]["enum"].as_array().unwrap();
-    assert!(verbs.contains(&json!("whoami")) && verbs.contains(&json!("describe")), "{hall}");
-    assert!(hall["inputSchema"]["properties"].get("peer").is_none(), "a singleton runs only on its host: {hall}");
-    assert!(hall["description"].as_str().unwrap().contains("deneb's singleton door"), "{hall}");
-    drop((alcor, deneb));
 }
 
 #[test]
@@ -1358,7 +948,7 @@ fn isolated_door_end_to_end() {
     assert_eq!(names, vec!["fake"], "{list}");
     let verbs = &tools[0]["inputSchema"]["properties"]["verb"]["enum"];
     assert_eq!(verbs, &json!(["echo", "scoped", "whoami", "describe"]));
-    assert_eq!(tools[0]["inputSchema"]["properties"]["peer"]["enum"], json!(["local"]));
+    assert!(tools[0]["inputSchema"]["properties"].get("peer").is_none());
 
     let (text, err) = door_call(&door, "fake", json!({"verb": "echo", "args": {"text": "from the box"}}));
     assert_eq!((text.as_str(), err), ("from the box", false), "{}", fail("door echo"));
@@ -1380,12 +970,11 @@ fn isolated_door_end_to_end() {
         assert!(err && text.contains("own scope awm/iso"), "{bad}: {text}");
     }
 
-    // Off the whitelist, under the ceiling, or on a peer: refused.
+    // Off the whitelist or under the ceiling: refused.
     for (tool, args, why) in [
         ("fake", json!({"verb": "add", "args": {"a": 1, "b": 2}}), "whitelist"),
         ("harness-cc", json!({"verb": "caller_of_token", "args": {"token": "good"}}), "whitelist"),
         ("gateway", json!({"verb": "status"}), "whitelist"),
-        ("fake", json!({"verb": "echo", "args": {"text": "x"}, "peer": "elsewhere"}), "this node only"),
     ] {
         let (text, err) = door_call(&door, tool, args.clone());
         assert!(err && text.contains("403") && text.contains(why), "{tool} {args}: {text}");

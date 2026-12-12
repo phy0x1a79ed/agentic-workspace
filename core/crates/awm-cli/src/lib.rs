@@ -224,17 +224,15 @@ async fn gateway_verb(words: Vec<String>) -> anyhow::Result<i32> {
     Ok(1)
 }
 
-/// `awm pick`: today's ranking and pick for this node, from its usage log and stored pick. The
-/// tools it ranks are the gateway's local tools and the singletons the edge list gives it.
+/// `awm pick`: today's ranking and pick for this node, from its usage log and stored pick. It
+/// ranks the gateway's local tools.
 async fn pick(state: &Path) -> anyhow::Result<i32> {
     let cfg = awm_gateway::config::Config::load(state)?;
     let node = cfg.node_name();
     let url = format!("{}/hub/table", gateway_url());
     let table: Value = reqwest::get(&url).await.map_err(|e| anyhow::anyhow!("awm gateway unreachable at {url}: {e}"))?.json().await?;
-    let mut candidates: std::collections::BTreeSet<String> =
+    let candidates: std::collections::BTreeSet<String> =
         table.as_array().into_iter().flatten().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
-    let edges = awm_trust::edges::EdgeList::load(&cfg.edges_path(state))?;
-    candidates.extend(edges.door_singletons(&node).iter().map(|s| s.tool.clone()));
     let (ranked, pick) = awm_gateway::pick::today(state, &candidates);
     let ranking: Vec<Value> =
         ranked.iter().take(20).enumerate().map(|(i, (t, score))| json!({"rank": i + 1, "tool": t, "score": (score * 10.0).round() / 10.0})).collect();
@@ -297,7 +295,7 @@ pub fn parse_tool_call(words: &[String]) -> anyhow::Result<Value> {
         _ => ("describe", rest),
     };
     let mut args = Map::new();
-    let (mut peer, mut stable) = (None, false);
+    let mut stable = false;
     let mut i = 0;
     while i < flags.len() {
         let Some(flag) = flags[i].strip_prefix("--") else {
@@ -316,7 +314,6 @@ pub fn parse_tool_call(words: &[String]) -> anyhow::Result<Value> {
             None => "true".into(),
         };
         match key.as_str() {
-            "peer" => peer = Some(value),
             "stable" => stable = value != "false",
             "json" => {
                 let Value::Object(m) = serde_json::from_str(&value)? else { anyhow::bail!("--json takes an object") };
@@ -329,11 +326,7 @@ pub fn parse_tool_call(words: &[String]) -> anyhow::Result<Value> {
         }
         i += 1;
     }
-    let mut envelope = json!({"verb": verb, "args": args});
-    if let Some(p) = peer {
-        envelope["peer"] = json!(p);
-    }
-    Ok(json!({"name": tool, "args": envelope, "stable": stable}))
+    Ok(json!({"name": tool, "args": {"verb": verb, "args": args}, "stable": stable}))
 }
 
 async fn run_tool(words: &[String]) -> anyhow::Result<i32> {
@@ -344,7 +337,7 @@ async fn run_tool(words: &[String]) -> anyhow::Result<i32> {
         // `awm <tool> <verb> --help` prints the verb's schema instead of running it.
         let verb = body["args"]["verb"].as_str().unwrap_or(awm_gateway::gateway::DESCRIBE).to_string();
         let filter = if verb == awm_gateway::gateway::DESCRIBE { json!({}) } else { json!({"verbs": [verb]}) };
-        body["args"] = json!({"verb": awm_gateway::gateway::DESCRIBE, "args": filter, "peer": body["args"]["peer"]});
+        body["args"] = json!({"verb": awm_gateway::gateway::DESCRIBE, "args": filter});
     }
     invoke_and_print(&body).await
 }
@@ -399,13 +392,13 @@ mod tests {
 
     #[test]
     fn parses_tool_calls() {
-        let b = parse_tool_call(&w("journal post --project awm --scope redux-core --limit 5 --dry-run --peer alcor")).unwrap();
+        let b = parse_tool_call(&w("journal post --project awm --scope redux-core --limit 5 --dry-run --node alcor")).unwrap();
         assert_eq!(b["name"], "journal");
         assert_eq!(b["args"]["verb"], "post");
         assert_eq!(b["args"]["args"]["limit"], 5);
         assert_eq!(b["args"]["args"]["dry_run"], true);
         assert_eq!(b["args"]["args"]["project"], "awm");
-        assert_eq!(b["args"]["peer"], "alcor");
+        assert_eq!(b["args"]["args"]["node"], "alcor");
         assert_eq!(b["stable"], false);
         let b = parse_tool_call(&w("journal post --stable --limit 5")).unwrap();
         assert_eq!((b["stable"].clone(), b["args"]["args"].get("stable")), (json!(true), None), "--stable rides beside the call, not in its args");
