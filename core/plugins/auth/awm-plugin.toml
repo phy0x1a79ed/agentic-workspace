@@ -41,5 +41,6 @@ soft = true
 # The fronts each service declares.
 [[calls]]
 tool = "gateway"
+emits = ["awm/services"]
 verbs = ["services"]
 soft = true

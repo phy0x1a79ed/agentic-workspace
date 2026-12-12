@@ -127,7 +127,7 @@ async fn a_guest_gets_its_own_window_in_the_attached_chrome() {
 }
 
 fn env() -> awm_plugin_sdk::Env {
-    awm_plugin_sdk::Env { hub_url: "http://127.0.0.1:1".into(), service: TOOL.into(), plugin: TOOL.into(), node: "mizar".into(), awm_dir: "/nonexistent".into(), token_file: None }
+    awm_plugin_sdk::Env::new("http://127.0.0.1:1", TOOL, "mizar", "/nonexistent")
 }
 
 #[tokio::test]

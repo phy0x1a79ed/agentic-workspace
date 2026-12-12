@@ -249,7 +249,8 @@ pub struct Call {
     pub plugin: String,
     pub cancel: CancelToken,
     pub ctx: Context,
-    pub(crate) identity: Option<Identity>,
+    /// The identity of a call that carried a token (`identity.md`).
+    pub identity: Option<Identity>,
 }
 
 impl Call {
@@ -272,11 +273,6 @@ impl Call {
 
     pub fn str_arg(&self, name: &str) -> Option<&str> {
         self.args.get(name).and_then(Value::as_str)
-    }
-
-    /// The identity of a call that carried a token (`identity.md`).
-    pub fn identity(&self) -> Option<&Identity> {
-        self.identity.as_ref()
     }
 
     /// `_caller_trust`: the calling session's level.
@@ -308,6 +304,11 @@ impl Call {
         self.caller.origin.as_deref().unwrap_or(&self.caller.node)
     }
 
+    /// The plugin that made the call, or None for an agent's call through the gateway.
+    pub fn caller_plugin(&self) -> Option<&str> {
+        (self.plugin != GATEWAY_PLUGIN).then_some(self.plugin.as_str())
+    }
+
     /// Whether the call came over an edge from another node.
     pub fn remote(&self) -> bool {
         self.caller.lane == Lane::Edge
@@ -332,15 +333,11 @@ pub struct Session {
     /// The calling plugin, proved by its key.
     pub plugin: String,
     pub ctx: Context,
-    pub(crate) identity: Option<Identity>,
+    pub identity: Option<Identity>,
     pub(crate) bridge: Mutex<Option<Bridge>>,
 }
 
 impl Session {
-    pub fn identity(&self) -> Option<&Identity> {
-        self.identity.as_ref()
-    }
-
     /// This service's end of the session, once.
     pub async fn open_bridge(&self) -> Result<Bridge, HubError> {
         lock(&self.bridge).take().ok_or_else(|| HubError::transport(&format!("session {}", self.kind), "the bridge is already open"))
@@ -885,9 +882,14 @@ impl TestService {
 
     /// Call `verb` with the caller and the token identity the mesh would hand the handler.
     pub async fn call_as(&self, verb: &str, args: Value, caller: Caller, identity: Option<Identity>) -> Result<Value, VerbError> {
+        self.call_from(GATEWAY_PLUGIN, verb, args, caller, identity).await
+    }
+
+    /// [`Self::call_as`], made by plugin `plugin` rather than through the gateway.
+    pub async fn call_from(&self, plugin: &str, verb: &str, args: Value, caller: Caller, identity: Option<Identity>) -> Result<Value, VerbError> {
         let verbs = &self.shared.verbs;
         let entry = verbs.get(verb).or_else(|| verbs.values().find(|v| v.verb == verb)).ok_or_else(|| VerbError::runtime(format!("unknown verb {verb:?}")))?;
-        let call = self.shared.call(entry, args, caller, GATEWAY_PLUGIN, identity, CancelToken::new());
+        let call = self.shared.call(entry, args, caller, plugin, identity, CancelToken::new());
         run_handler(&self.shared, entry, call).await
     }
 

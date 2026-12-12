@@ -39,7 +39,7 @@ fn service(env: Env) -> Service {
         })
         .verb(t, "whoami", "", json!([]), |c: Call| async move {
             let a = &c.args;
-            Ok::<_, VerbError>(json!({"caller": c.caller, "plugin": c.plugin, "identity": c.identity(), "trust": a["_caller_trust"], "scope": a["_caller_scope"],
+            Ok::<_, VerbError>(json!({"caller": c.caller, "plugin": c.plugin, "identity": c.identity, "trust": a["_caller_trust"], "scope": a["_caller_scope"],
                 "caller_plugin": a["_caller_plugin"]}))
         })
         .verb(t, "slow", "", json!([]), |c: Call| async move {

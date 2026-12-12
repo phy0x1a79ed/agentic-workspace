@@ -61,10 +61,6 @@ impl HubOutside {
 }
 
 impl Outside for HubOutside {
-    fn session_of(&self, pid: u32) -> BoxFut<'_, Option<Value>> {
-        Box::pin(awm_plugin_sdk::sessions::session_of(&self.hub, pid))
-    }
-
     fn dm<'a>(&'a self, text: &'a str) -> BoxFut<'a, bool> {
         Box::pin(async move {
             let (account, channel) = awm_plugin_sdk::config::operator_dm();
@@ -89,7 +85,7 @@ impl ArbutusIo for HubArbutus {
             if let Some(t) = thread.filter(|t| !t.is_empty()) {
                 args["thread"] = json!(t);
             }
-            let opts = CallOpts { peer: awm_plugin_sdk::config::peer_env("AWM_SOCIAL_PEER"), timeout: Duration::from_secs(30), ..CallOpts::default() };
+            let opts = CallOpts { node: awm_plugin_sdk::config::peer_env("AWM_SOCIAL_PEER"), timeout: Duration::from_secs(30) };
             let out = self.hub.call_with("social", "send", args, &opts).await.map_err(|e| e.to_string())?;
             if failed(&out) {
                 return Err(format!("social send refused: {}", out.get("error").cloned().unwrap_or(out.clone())));
@@ -108,8 +104,7 @@ impl ArbutusIo for HubArbutus {
 
     fn tell<'a>(&'a self, node: &'a str, session: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>> {
         Box::pin(async move {
-            let peer = Some(node).filter(|n| !n.is_empty() && *n != self.node).map(str::to_string);
-            let opts = CallOpts { peer, timeout: Duration::from_secs(30), ..CallOpts::default() };
+            let opts = CallOpts { node: Some(node.to_string()), timeout: Duration::from_secs(30) };
             let out = self.hub.call_with("reflection", "message", json!({"to": {"id": session}, "text": line}), &opts).await.map_err(|e| e.to_string())?;
             if failed(&out) {
                 return Err(format!("{node} did not take the line: {}", out.get("error").cloned().unwrap_or(out.clone())));
@@ -141,7 +136,8 @@ pub struct Ops {
 }
 
 fn stamp(call: &awm_plugin_sdk::Call) -> Stamp {
-    Stamp { pid: call.caller_pid(), session_id: call.caller_session_id().map(str::to_string), claim: call.caller_claim().cloned(), peer: awm_plugin_sdk::config::caller_peer(call.as_.as_deref()).map(str::to_string), plugin: call.plugin.clone().filter(|_| call.as_.is_none()) }
+    let plugin = call.caller_plugin().filter(|_| !call.remote()).map(str::to_string);
+    Stamp { session_id: call.caller_session().map(str::to_string), name: call.caller.name.clone(), node: Some(call.caller_node().to_string()), plugin }
 }
 
 fn refusal(msg: impl Into<String>) -> Value {
@@ -157,7 +153,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 
 impl Ops {
     /// One call, after its caller gate.
-    pub async fn handle(&self, verb: &str, args: Value, st: Stamp, as_: Option<&str>, plugin: Option<&str>) -> Value {
+    pub async fn handle(&self, verb: &str, args: Value, st: Stamp, remote: bool, plugin: Option<&str>) -> Value {
         if NO_PLUGIN.contains(&verb) {
             if let Some(p) = plugin {
                 return refusal(format!("{verb} is not open to plugin {p:?}"));
@@ -166,7 +162,7 @@ impl Ops {
         if ORDER_VERBS.contains(&verb) && plugin.is_some_and(|p| p != "reflection") {
             return refusal(format!("{verb} is not open to plugin {:?}", plugin.unwrap_or_default()));
         }
-        if (NO_SESSION.contains(&verb) || NO_PLUGIN.contains(&verb)) && (st.is_session() || as_.is_some()) {
+        if (NO_SESSION.contains(&verb) || NO_PLUGIN.contains(&verb)) && (st.is_session() || remote) {
             return refusal(format!("{verb} takes this node's own services only"));
         }
         let home = || self.home.clone().ok_or_else(|| refusal("this verb lives on the home node (alcor)"));
@@ -211,7 +207,7 @@ pub fn register(mut service: Service, ops: Arc<Ops>) -> Service {
             let ops = ops.clone();
             async move {
                 let st = stamp(&call);
-                Ok::<Value, VerbError>(ops.handle(name, call.declared_args(), st, call.as_.as_deref(), call.plugin.as_deref()).await)
+                Ok::<Value, VerbError>(ops.handle(name, call.declared_args(), st, call.remote(), call.caller_plugin()).await)
             }
         });
         if v.hidden {
@@ -272,7 +268,7 @@ pub fn follow_roster(hub: Hub, ap: Arc<Approver>) -> SupervisedSubscription {
         move || {
             let (hub, ap) = (hub.clone(), a1.clone());
             async move {
-                let sub = hub.subscribe("telemetry", "roster", None, None).await?;
+                let sub = hub.subscribe("telemetry", "roster", None).await?;
                 fold_roster(&hub, ap).await;
                 Ok(sub)
             }
@@ -355,7 +351,7 @@ pub async fn serve() -> anyhow::Result<()> {
                 SubscriptionOpts::default(),
                 move || {
                     let hub = hub.clone();
-                    async move { hub.subscribe("social", "message", awm_plugin_sdk::config::peer_env("AWM_SOCIAL_PEER").as_deref(), None).await }
+                    async move { hub.subscribe("social", "message", awm_plugin_sdk::config::peer_env("AWM_SOCIAL_PEER").as_deref()).await }
                 },
                 move |event: Value| {
                     let a = a.clone();

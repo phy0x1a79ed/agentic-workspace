@@ -15,7 +15,7 @@ level = "private"
 verbs = ["list", "post", "remove"]
 
 [tool.verb.post]
-files = ["file", "files"]
+files = ["file"]
 
 [needs]
 platform = ["linux"]

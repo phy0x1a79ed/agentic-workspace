@@ -185,14 +185,8 @@ async fn a_reconcile_catches_what_a_dropped_socket_missed() {
 }
 
 #[tokio::test]
-async fn a_peer_query_is_veiled_and_finds_no_singleton() {
+async fn a_peer_query_is_veiled_and_finds_every_tool() {
     let r = rig().await;
-    std::fs::write(
-        r.dir.path().join("awm").join("edges.yml"),
-        "nodes: {local: {role: homebase}, hub: {role: homebase}}\nedges: {}\nsingleton_doors: {hub: {port: 9000, network: lan}}\nsingletons: [{tool: alphatool, host: hub, callers: []}]\n",
-    )
-    .unwrap();
-    std::env::set_var("AWM_EDGES_FILE", r.dir.path().join("awm").join("edges.yml"));
     r.hub.tools.lock().unwrap().insert("alphatool".into(), json!({"verbs": [{"verb": "graze", "description": "Graze the yaks."}]}));
     r.write(&r.plugin_dir("alpha").join("README.md"), "# Alpha\n\nAlpha grazes yaks too.\n");
     r.set(&["alpha"], &[]);
@@ -201,7 +195,6 @@ async fn a_peer_query_is_veiled_and_finds_no_singleton() {
     assert_eq!(local["exact"].as_array().unwrap().len(), 2);
     let peer = r.ask(json!({"$contains": "yaks"}), json!({"plugin": "alpha"}), Veil::Marks { marks: vec![], tags: None }).await;
     assert_eq!(peer["veiled"], true);
-    assert_eq!(peer["exact"].as_array().unwrap().iter().map(|h| h["id"].as_str().unwrap()).collect::<Vec<_>>(), ["doc:alpha/plugins/alpha/README.md#alpha"]);
-    assert!(r.guide.get("tool:alphatool.graze", &Veil::Unreadable, None).await.unwrap().is_none());
-    std::env::remove_var("AWM_EDGES_FILE");
+    assert_eq!(peer["exact"].as_array().unwrap().len(), 2);
+    assert!(r.guide.get("tool:alphatool.graze", &Veil::Unreadable, None).await.unwrap().is_some());
 }

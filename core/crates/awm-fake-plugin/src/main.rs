@@ -52,7 +52,7 @@ async fn main() -> anyhow::Result<()> {
         .verb(t, "whoami", "The caller as the mesh stamped it.", json!([]), |c: Call| async move {
             let a = &c.args;
             Reply::Ok(json!({"caller": c.caller, "plugin": c.plugin, "trust": a["_caller_trust"], "scope": a["_caller_scope"],
-                "caller_plugin": a["_caller_plugin"], "identity": c.identity()}))
+                "caller_plugin": a["_caller_plugin"], "identity": c.identity}))
         })
         // A hook-only verb: off the MCP surface, on the CLI and HTTP.
         .verb(t, "run_job", "Report one background run.", json!([{"name": "job", "type": "string", "required": true}]), |c: Call| async move {

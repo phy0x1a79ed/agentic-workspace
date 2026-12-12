@@ -178,7 +178,7 @@ pub struct HubOutside {
 
 impl HubOutside {
     async fn call(&self, tool: &str, verb: &str, args: Value, peer: Option<&str>, secs: u64) -> Result<Value, String> {
-        let opts = CallOpts { peer: peer.map(str::to_string), timeout: Duration::from_secs(secs), ..CallOpts::default() };
+        let opts = CallOpts { node: peer.map(str::to_string), timeout: Duration::from_secs(secs) };
         self.ctx.hub().call_with(tool, verb, args, &opts).await.map_err(|e| e.to_string())
     }
 }
@@ -196,7 +196,7 @@ impl Outside for HubOutside {
     fn tag_receive(&self, peer: &str, tags: Vec<Value>) {
         let (ctx, peer) = (self.ctx.clone(), peer.to_string());
         tokio::spawn(async move {
-            let opts = CallOpts { peer: Some(peer.clone()), timeout: Duration::from_secs(15), ..CallOpts::default() };
+            let opts = CallOpts { node: Some(peer.clone()), timeout: Duration::from_secs(15) };
             if let Err(e) = ctx.hub().call_with("journal", "tag_receive", json!({"tags": tags}), &opts).await {
                 tracing::info!("tag sync to {peer} failed, the next pull heals it: {e}");
             }

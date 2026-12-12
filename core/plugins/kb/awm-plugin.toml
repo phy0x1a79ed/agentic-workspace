@@ -45,6 +45,7 @@ soft = true
 
 [[calls]]
 tool = "reflection"
+emits = ["sessions"]
 verbs = ["list_other", "message", "start_other"]
 soft = true
 
@@ -71,5 +72,6 @@ soft = true
 # The guide's plugin list.
 [[calls]]
 tool = "gateway"
+emits = ["awm/plugins", "awm/services"]
 verbs = ["plugins"]
 soft = true

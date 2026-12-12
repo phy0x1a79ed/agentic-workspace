@@ -19,6 +19,30 @@ verbs = [
     "keys", "ops_post", "order_done", "order_pull", "request_human", "status",
 ]
 
+[tool.verb.approval_cancel]
+identity = true
+
+[tool.verb.approval_get]
+identity = true
+
+[tool.verb.approval_request]
+identity = true
+
+[tool.verb.approval_wait]
+identity = true
+
+[tool.verb.hook_plan_approved]
+identity = true
+
+[tool.verb.hook_session_clear]
+identity = true
+
+[tool.verb.hook_todos]
+identity = true
+
+[tool.verb.request_human]
+identity = true
+
 # Every call is soft, and each degrades: no session record, no DM, no 2fa strip, no Stale
 # moves.
 [needs]
@@ -33,6 +57,7 @@ soft = true
 
 [[calls]]
 tool = "social"
+emits = ["message"]
 verbs = ["send", "seat_refresh", "seat_remote_control"]
 soft = true
 
@@ -48,5 +73,6 @@ soft = true
 
 [[calls]]
 tool = "telemetry"
+emits = ["roster"]
 verbs = ["metrics", "nodes"]
 soft = true

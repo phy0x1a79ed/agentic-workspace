@@ -25,6 +25,7 @@
 pub mod cancel;
 pub mod backoff;
 pub mod config;
+pub mod files;
 pub mod holders;
 pub mod hub;
 mod mesh;
@@ -37,11 +38,12 @@ pub mod service;
 pub mod sessions;
 pub mod supervise;
 pub mod telemetry;
+pub mod testing;
 
 pub use awm_proto::ids;
 pub use backoff::Backoff;
 
-pub use awm_proto::mesh::{Build, Identity};
+pub use awm_proto::mesh::{Build, Identity, GATEWAY_PLUGIN};
 pub use awm_proto::{Caller, Lane, Surface, WsMsg};
 pub use awm_trust::Level;
 pub use cancel::CancelToken;

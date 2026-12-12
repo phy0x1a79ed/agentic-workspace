@@ -14,6 +14,7 @@ platform = ["linux"]
 
 [[calls]]
 tool = "reflection"
+emits = ["sessions"]
 verbs = ["list_other"]
 
 [[calls]]
@@ -34,4 +35,9 @@ soft = true
 [[calls]]
 tool = "ssh"
 verbs = ["status"]
+soft = true
+
+[[calls]]
+tool = "gateway"
+emits = ["awm/plugins", "awm/services", "awm/usage"]
 soft = true

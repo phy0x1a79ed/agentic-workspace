@@ -9,6 +9,7 @@ run = "run.sh"
 
 [[tool]]
 name = "scope"
+node = true
 major = 1
 level = "public"
 verbs = [

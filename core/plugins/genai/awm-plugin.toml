@@ -20,10 +20,10 @@ verbs = [
 ]
 
 [tool.verb.generate]
-files = ["file", "files"]
+files = ["files"]
 
 [tool.verb.style_add]
-files = ["file", "files"]
+files = ["files"]
 
 [needs]
 platform = ["linux"]

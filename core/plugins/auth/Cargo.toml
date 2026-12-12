@@ -11,9 +11,9 @@ name = "auth"
 path = "src/main.rs"
 
 [dependencies]
-awm-plugin-sdk = { path = "../../sdk/0.2.0/awm-plugin-sdk" }
-awm-proto = { path = "../../sdk/0.2.0/awm-proto" }
-awm-trust = { path = "../../sdk/0.2.0/awm-trust" }
+awm-plugin-sdk = { path = "../../crates/awm-plugin-sdk" }
+awm-proto = { path = "../../crates/awm-proto" }
+awm-trust = { path = "../../crates/awm-trust" }
 awm-statecheck = { path = "../../crates/awm-statecheck" }
 anyhow.workspace = true
 thiserror.workspace = true

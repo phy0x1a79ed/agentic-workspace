@@ -11,7 +11,7 @@ awm-embed.workspace = true
 awm-index.workspace = true
 awm-kb-source = { path = "../awm-kb-source" }
 awm-pycompat.workspace = true
-awm-plugin-sdk = { path = "../../sdk/0.2.0/awm-plugin-sdk" }
+awm-plugin-sdk = { path = "../awm-plugin-sdk" }
 anyhow.workspace = true
 futures = "0.3"
 lancedb = { version = "0.41", default-features = false }

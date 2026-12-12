@@ -70,11 +70,8 @@ pub enum Gate {
 /// node's word.
 pub async fn admit(callers: &[String], grants: &SessionGrants, call: &Call) -> std::result::Result<Gate, VerbError> {
     let c = &call.caller;
-    let claim = call.caller_claim();
-    let claimed = |k: &str| claim.and_then(|v| v.get(k)).and_then(Value::as_str).filter(|s| !s.is_empty());
-    let names = [c.name.as_deref(), claimed("name")];
     let scopes = [c.scope.as_deref(), call.caller_scope()];
-    let seat = names.iter().flatten().any(|n| n.starts_with("seat:")) || scopes.iter().flatten().any(|s| s.starts_with("seats/"));
+    let seat = c.name.as_deref().is_some_and(|n| n.starts_with("seat:")) || scopes.iter().flatten().any(|s| s.starts_with("seats/"));
     match call.caller_trust().map(|_| call.level()) {
         Some(Level::Untrusted) => return Err(permission("an untrusted session cannot reach Tony's own accounts")),
         Some(Level::Cooperative) => return Ok(Gate::Cooperative),
@@ -90,7 +87,7 @@ pub async fn admit(callers: &[String], grants: &SessionGrants, call: &Call) -> s
     if listed(home) {
         return Ok(Gate::Caller);
     }
-    let session = c.session.as_deref().filter(|s| !s.is_empty()).or_else(|| claimed("session_id"));
+    let session = c.session.as_deref().filter(|s| !s.is_empty());
     let Some(session) = session.filter(|_| call.trusted() && !home.is_empty()) else {
         return Err(refuse(home, ". A trusted session there can ask Tony for its own access by calling any productivity verb."));
     };

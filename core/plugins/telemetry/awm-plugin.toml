@@ -25,5 +25,6 @@ soft = true
 
 [[calls]]
 tool = "social"
+emits = ["seats"]
 verbs = ["accounts", "seats", "send"]
 soft = true

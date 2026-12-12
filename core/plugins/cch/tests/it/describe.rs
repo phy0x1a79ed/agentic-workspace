@@ -58,20 +58,33 @@ fn differences() -> Vec<String> {
 }
 
 /// The listed changes against the baseline. `start` drops both copies of `task_id` and `role`,
-/// which cards no longer take, and its duplicate `suggest`. `private` is new. `stop` also types /exit into a terminal session. `resume` gains `model` and `effort`. `daemon_ensure` names `awm gateway service-restart`. The rows of `list` gain `session_id`, `parent`, `alive`, `transcript` and `task_id`,
+/// which cards no longer take, and its duplicate `suggest`. `private` is new. `stop` also types /exit into a terminal session. `resume` gains `model` and `effort`. `daemon_ensure` names `awm gateway service-restart`. Every verb but `resolve` drops `pid`: the call's identity names the caller. The rows of `list` gain `session_id`, `parent`, `alive`, `transcript` and `task_id`,
 /// which the describe does not show: `verbs.rs` tests them.
 #[test]
 fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
     let want = [
         "private: new verb",
+        "status: drops param pid",
+        "send: drops param pid",
+        "interrupt: drops param pid",
         "start: drops param task_id",
         "start: drops param role",
+        "start: drops param pid",
         "start: drops param task_id",
         "start: drops param role",
         "start: drops param suggest",
         "stop: description",
+        "stop: drops param pid",
         r#"resume: param "model" changed or moved"#,
         r#"resume: param "effort" changed or moved"#,
+        "resume: drops param pid",
+        "set: drops param pid",
+        "compact: drops param pid",
+        "mode: drops param pid",
+        "remote_control: drops param pid",
+        "mcp: drops param pid",
+        "link: drops param pid",
+        "adopt: drops param pid",
         "daemon_ensure: description",
     ];
     assert_eq!(differences(), want);

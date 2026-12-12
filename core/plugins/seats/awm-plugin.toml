@@ -10,6 +10,7 @@ run = "run.sh"
 
 [[tool]]
 name = "seats"
+node = true
 major = 1
 service = "seats"
 level = "public"
@@ -18,7 +19,20 @@ verbs = [
 ]
 
 [tool.verb.send]
+identity = true
 files = ["file", "files"]
+
+[tool.verb.react]
+identity = true
+
+[tool.verb.delete]
+identity = true
+
+[tool.verb.download]
+identity = true
+
+[tool.verb.wake]
+identity = true
 
 # social is reached through its door, and a link that is down only delays lines.
 [needs]

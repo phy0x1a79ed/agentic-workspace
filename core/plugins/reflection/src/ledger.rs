@@ -212,7 +212,7 @@ impl<G: Gateway> App<G> {
     /// The tickets `tool` still holds, or None when it cannot be asked.
     pub async fn held(&self, tool: String) -> Option<Vec<String>> {
         let p = self.providers().await.into_iter().find(|p| p.tool == tool)?;
-        let out = self.harness_call(&p, "pending", json!({}), None).await.ok()?;
+        let out = self.harness_call(&p, "pending", json!({})).await.ok()?;
         let rows = out.get("pending").and_then(Value::as_array).cloned().unwrap_or_default();
         Some(rows.iter().map(|r| as_text(r.get("ticket"))).collect())
     }

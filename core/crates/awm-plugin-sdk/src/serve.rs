@@ -232,7 +232,7 @@ async fn call(shared: &Shared, plugin: &str, p: Prepared, cancel: CancelToken) -
         None => shared.verb(tool, &verb).ok_or_else(|| Reply::refused(404, format!("{tool} has no verb {verb}")))?,
     };
     let files = shared.tool(&entry.tool).and_then(|t| t.verb.get(&entry.verb)).map(|d| d.files.as_slice()).unwrap_or_default();
-    let (args, _scratch) = unpack(files, args)?;
+    let (args, _scratch) = unpack(files, args, caller.lane == Lane::Edge)?;
     let call = shared.call(entry, args, caller, plugin, identity, cancel);
     Ok(match run_handler(shared, entry, call).await {
         Ok(result) => Reply::ok(result),
@@ -289,24 +289,38 @@ impl Drop for Scratch {
     }
 }
 
-/// Write each `{"$file": {name, b64}}` argument to a temporary file, and pass its path instead.
-fn unpack(files: &[String], mut args: Value) -> Result<(Value, Scratch), Reply> {
+/// Write each `{"$file": {name, b64}}` in a file argument, or in a list of them, to a temporary
+/// file, and pass its path instead. A path from another node is refused: it names no file
+/// here. Any other value passes as it is.
+fn unpack(files: &[String], mut args: Value, remote: bool) -> Result<(Value, Scratch), Reply> {
     let mut scratch = Scratch(None);
     let Some(m) = args.as_object_mut() else { return Ok((args, scratch)) };
-    for (i, name) in files.iter().enumerate() {
-        let Some(file) = m.get(name).and_then(|v| v.get("$file")) else { continue };
-        let bad = |why: String| Reply::refused(400, format!("file argument {name}: {why}"));
-        let b64 = file.get("b64").and_then(Value::as_str).ok_or_else(|| bad("no b64".into()))?;
-        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| bad(e.to_string()))?;
-        if bytes.len() > MAX_FILE_BYTES {
-            return Err(bad(format!("over {MAX_FILE_BYTES} bytes")));
+    let mut n = 0;
+    for name in files {
+        let Some(arg) = m.get_mut(name) else { continue };
+        let slots: Vec<&mut Value> = match arg {
+            Value::Array(items) => items.iter_mut().collect(),
+            one => vec![one],
+        };
+        for slot in slots {
+            let bad = |why: String| Reply::refused(400, format!("file argument {name}: {why}"));
+            if remote && slot.is_string() {
+                return Err(bad("a path from another node; send the file's bytes".into()));
+            }
+            let Some(file) = slot.get("$file") else { continue };
+            let b64 = file.get("b64").and_then(Value::as_str).ok_or_else(|| bad("no b64".into()))?;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| bad(e.to_string()))?;
+            if bytes.len() > MAX_FILE_BYTES {
+                return Err(bad(format!("over {MAX_FILE_BYTES} bytes")));
+            }
+            let base = file.get("name").and_then(Value::as_str).and_then(|n| Path::new(n).file_name()).map(|n| n.to_os_string()).unwrap_or_else(|| name.into());
+            let dir = scratch.0.get_or_insert_with(|| std::env::temp_dir().join(format!("awm-files-{}", awm_trust::mesh::nonce()))).join(n.to_string());
+            n += 1;
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| bad(e.to_string()))?;
+            let path = dir.join(base);
+            std::fs::write(&path, bytes).map_err(|e| bad(e.to_string()))?;
+            *slot = json!(path.display().to_string());
         }
-        let base = file.get("name").and_then(Value::as_str).and_then(|n| Path::new(n).file_name()).map(|n| n.to_os_string()).unwrap_or_else(|| name.into());
-        let dir = scratch.0.get_or_insert_with(|| std::env::temp_dir().join(format!("awm-files-{}", awm_trust::mesh::nonce()))).join(i.to_string());
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| bad(e.to_string()))?;
-        let path = dir.join(base);
-        std::fs::write(&path, bytes).map_err(|e| bad(e.to_string()))?;
-        m.insert(name.clone(), json!(path.display().to_string()));
     }
     Ok((args, scratch))
 }
@@ -380,12 +394,16 @@ mod tests {
 
     #[test]
     fn file_arguments_land_in_a_folder_that_goes_with_the_call() {
-        let args = json!({"file": {"$file": {"name": "../x.txt", "b64": "aGk="}}, "other": {"$file": {}}});
-        let (args, scratch) = unpack(&["file".into()], args).unwrap();
+        let one = json!({"$file": {"name": "../x.txt", "b64": "aGk="}});
+        let args = json!({"file": one, "files": [one, {"filename": "y", "text": "kept"}], "other": {"$file": {}}});
+        let (args, scratch) = unpack(&["file".into(), "files".into()], args, false).unwrap();
         let path = PathBuf::from(args["file"].as_str().unwrap());
         assert_eq!((path.file_name().unwrap().to_str(), std::fs::read_to_string(&path).unwrap().as_str()), (Some("x.txt"), "hi"));
+        assert!(args["files"][0].as_str().is_some_and(|p| p != path.to_str().unwrap()), "each file lands apart");
+        assert_eq!(args["files"][1], json!({"filename": "y", "text": "kept"}), "a non-file entry stays as sent");
         assert!(args["other"].get("$file").is_some(), "an argument the verb does not mark stays as sent");
         drop(scratch);
         assert!(!path.exists());
+        assert_eq!(unpack(&["file".into()], json!({"file": "/etc/passwd"}), true).err().and_then(|r| r.status), Some(400), "a path from another node");
     }
 }

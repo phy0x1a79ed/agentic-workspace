@@ -40,7 +40,7 @@ fn the_surface_is_the_python_one_but_the_listed_changes() {
 }
 
 fn test_env() -> awm_plugin_sdk::Env {
-    awm_plugin_sdk::Env { hub_url: "http://127.0.0.1:1".into(), service: "social".into(), plugin: "social".into(), node: "testnode".into(), awm_dir: std::env::temp_dir(), token_file: None }
+    awm_plugin_sdk::Env::new("http://127.0.0.1:1", "social", "testnode", std::env::temp_dir())
 }
 
 // -- the verbs over a fake connector ---------------------------------------------------
@@ -119,22 +119,22 @@ mod verbs {
             ..Default::default()
         };
         let seats = crate::seats::Seats::new(db.clone(), cfg, vec![account.clone()]);
-        let hub = awm_plugin_sdk::Hub::new("http://127.0.0.1:1", None);
+        let hub = awm_plugin_sdk::Hub::new(tmp.path(), "alcor", "social", tmp.path().join("social.key"));
         let app = crate::app::Social::new("alcor".into(), hub, db, vec![account], conns, seats);
         let svc = crate::service(awm_plugin_sdk::Service::new(super::test_env()), app.clone()).into_test().await.unwrap();
         Rig { svc, app, fake, _tmp: tmp }
     }
 
-    /// A call from session `session` on altair at `level`, as the door stamps it.
-    fn from(session: &str, level: &str, mut args: Value) -> Value {
-        args["_caller_trust"] = json!(level);
-        args["_caller_session"] = json!({"kind": "bg", "session_id": session, "name": format!("seat:{session}")});
-        args
+    /// A call from background session `session` on altair at `level`, as its token names it.
+    fn from(session: &str, level: &str) -> Caller {
+        let (session, name, kind, trust) = (Some(session.into()), Some(format!("seat:{session}")), Some("bg".into()), Some(level.into()));
+        Caller { node: "altair".into(), lane: awm_plugin_sdk::Lane::Edge, session, name, kind, trust, ..Caller::default() }
     }
 
     impl Rig {
-        async fn call(&self, verb: &str, session: &str, level: &str, args: Value) -> Result<Value, awm_plugin_sdk::VerbError> {
-            self.svc.call_as(verb, from(session, level, args), Caller::default(), Some("peer:altair")).await
+        async fn call(&self, verb: &str, session: &str, level: &str, mut args: Value) -> Result<Value, awm_plugin_sdk::VerbError> {
+            args["_caller_trust"] = json!(level);
+            self.svc.call_as(verb, args, from(session, level), None).await
         }
     }
 
