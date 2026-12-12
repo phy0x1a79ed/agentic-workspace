@@ -689,7 +689,7 @@ name = "awm-fake-plugin"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-plugin-sdk 0.2.0",
+ "awm-plugin-sdk 0.1.0",
  "serde_json",
  "tokio",
  "toml",
@@ -1363,6 +1363,7 @@ dependencies = [
  "awm-proto 0.1.0",
  "awm-trust 0.1.0",
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "libc",
  "reqwest",
@@ -1559,6 +1560,7 @@ name = "awm-trust"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "awm-proto 0.1.0",
  "base64 0.22.1",
  "chrono",
  "ed25519-dalek",

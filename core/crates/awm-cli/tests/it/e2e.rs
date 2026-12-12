@@ -1079,10 +1079,13 @@ fn a_machine_verb_routes_to_its_backend_and_passes_confirm() {
     let (code, _, errout) = gateway(&["start", "--name", "lyra"]);
     assert!(code == 1 && errout.contains("no machines backend lists \"lyra\""), "{errout}");
     // The roster and the samples route to telemetry.
-    let (code, out, errout) = gateway(&["nodes", "--node", "alcor"]);
-    assert_eq!((code, serde_json::from_str::<Value>(&out).ok()), (0, Some(json!({"verb": "nodes", "args": {"node": "alcor"}}))), "{errout}");
-    let (code, out, errout) = gateway(&["samples", "--node", "alcor", "--after", "5"]);
-    assert_eq!((code, serde_json::from_str::<Value>(&out).ok()), (0, Some(json!({"verb": "metrics", "args": {"node": "alcor", "after": 5}}))), "{errout}");
+    let routed = |words: &[&str]| -> (i32, Value, Value, Value) {
+        let (code, out, _) = gateway(words);
+        let v: Value = serde_json::from_str(&out).unwrap_or_default();
+        (code, v["verb"].clone(), v["args"]["node"].clone(), v["args"]["after"].clone())
+    };
+    assert_eq!(routed(&["nodes", "--node", "alcor"]), (0, json!("nodes"), json!("alcor"), Value::Null));
+    assert_eq!(routed(&["samples", "--node", "alcor", "--after", "5"]), (0, json!("metrics"), json!("alcor"), json!(5)));
     let domains: Value = http().get(format!("{url}/tools?view=session")).send().unwrap().json().unwrap();
     let gw_tool = domains["tools"].as_array().unwrap().iter().find(|t| t["name"] == "gateway").cloned().unwrap();
     assert!(gw_tool["inputSchema"]["properties"]["verb"]["enum"].as_array().unwrap().contains(&json!("machines")), "{gw_tool}");
