@@ -1288,13 +1288,16 @@ impl Gateway {
 
     /// Call a local service over its socket. Returns the result and the chain's experimental bit.
     /// `service` is a service name or one build's instance key. The experimental build answers
-    /// when it is up, unless the call says `stable`.
+    /// when it is up, unless the call says `stable` and a stable build is up.
     pub async fn dial(&self, service: &str, body: &CallBody, timeout: Duration) -> Result<(Value, bool), CallError> {
         use awm_proto::mesh::{instance, instance_parts, Build};
         let service = instance_parts(service).0;
         let up = |build| self.hub.socket_of(&instance(service, build)).map(|socket| (socket, build));
-        let (socket, build) =
-            (if body.stable { None } else { up(Build::Experimental) }).or_else(|| up(Build::Stable)).ok_or_else(|| CallError::NotUp(service.into()))?;
+        // An exclusive plugin on its experimental build has no stable one to answer `stable`.
+        let (socket, build) = (if body.stable { None } else { up(Build::Experimental) })
+            .or_else(|| up(Build::Stable))
+            .or_else(|| up(Build::Experimental))
+            .ok_or_else(|| CallError::NotUp(service.into()))?;
         let target = crate::meshcall::Target::Local(Path::new(&socket));
         let reply = crate::meshcall::call(&target, &self.catalogue.key, &self.node, service, body, timeout).await.map_err(|e| match e {
             crate::meshcall::DialError::Timeout(secs) => CallError::Timeout { service: service.into(), function: body.verb.clone(), secs },
