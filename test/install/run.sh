@@ -135,8 +135,8 @@ step "a changed plugin reloads hot, with no gateway restart (R144)"
 core_pid() { awm_in node status | grep -o '"core_pid": [0-9]*'; }
 before="$(core_pid)"
 docker exec "$run-node" sh -c 'echo "# changed" >> /state/installed/hello/run.sh'
-out="$(awm_in node reload)" || fail "reload: $out"
-echo "$out" | tr -d ' \n' | grep -q '"updated":\["hello"\]' || fail "the reload did not update hello: $out"
+out="$(awm_in node reload --restart hello)" || fail "reload: $out"
+echo "$out" | tr -d ' \n' | grep -q '"restarted":\["hello"\]' || fail "the reload did not restart hello: $out"
 out="$(awm_in node hello echo --text "after the reload")" || fail "hello after the reload: $out"
 echo "$out" | grep -q "after the reload" || fail "hello after the reload answered $out"
 [ "$(core_pid)" = "$before" ] || fail "the reload restarted the gateway"
