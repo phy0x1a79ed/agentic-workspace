@@ -9,17 +9,18 @@ install = "install.sh"
 [[tool]]
 name = "ssh-arbiter"
 major = 1
-tier = "off"
+level = "private"
+verbs = ["notify_test", "receive_test", "status"]
 
 [needs]
 secrets = []
 network = []
 platform = ["linux"]
 
-[[needs.tool]]
-name = "2fa"
-major = 1
+[[calls]]
+tool = "2fa"
+verbs = ["ping"]
 
-[[needs.tool]]
-name = "social"
-major = 1
+[[calls]]
+tool = "social"
+verbs = ["emit_probe", "send"]

@@ -10,7 +10,7 @@ description = "AWM ssh service: headless ControlMaster SSH connection management
 dependencies = [
     "awm-config",
     "awm-persistence",
-    "awm-gatewayclient",
+    "awm-gatewayclient==0.2.0",
 ]
 
 [tool.setuptools.packages.find]

@@ -11,8 +11,20 @@ run = "run.sh"
 [[tool]]
 name = "rlm-browser"
 major = 1
-tier = "on"
+level = "public"
+verbs = [
+    "acquire", "cdp", "commands", "observe", "release", "reset", "screenshot", "status",
+    "tab_activate", "tab_close", "tab_list", "tab_open",
+]
 
 [needs]
 network = ["*"]
 platform = ["linux"]
+
+[[calls]]
+tool = "rlm-browser"
+verbs = [
+    "acquire", "cdp", "commands", "observe", "release", "reset", "screenshot", "status",
+    "tab_activate", "tab_close", "tab_list", "tab_open",
+]
+soft = true

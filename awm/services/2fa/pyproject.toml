@@ -12,7 +12,7 @@ description = "AWM 2fa service: local Duo Mobile device (push approve/deny + bur
 dependencies = [
     "awm-config",
     "awm-persistence",
-    "awm-gatewayclient",
+    "awm-gatewayclient==0.2.0",
     "pycryptodome>=3.17",
     "requests>=2.28",
 ]

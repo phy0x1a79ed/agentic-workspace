@@ -9,7 +9,7 @@ requires-python = ">=3.11"
 description = "AWM engcyc service: supervise the EngCyc portal's gunicorn server for a reverse proxy to front."
 dependencies = [
     "awm-config",
-    "awm-gatewayclient",
+    "awm-gatewayclient==0.2.0",
 ]
 
 [project.optional-dependencies]

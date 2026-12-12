@@ -3,8 +3,9 @@ resolver = "2"
 # crates/* and plugins/*, as one glob: cargo reads a glob that matches nothing as a literal
 # path, so a separate "plugins/*" fails while core/plugins is empty or missing.
 members = ["[cp]*/*"]
-# A core plugin with no service, such as dashboard, holds no crate.
-exclude = ["plugins/dashboard"]
+# A core plugin with no service, such as dashboard, holds no crate. Each SDK release under sdk/
+# is a frozen copy that plugins pin by path (scripts/sdk-release.sh), never a member.
+exclude = ["plugins/dashboard", "sdk"]
 
 [workspace.package]
 version = "0.1.0"
@@ -64,7 +65,6 @@ awm-pycompat = { path = "crates/awm-pycompat" }
 awm-store = { path = "crates/awm-store" }
 awm-embed = { path = "crates/awm-embed" }
 awm-index = { path = "crates/awm-index" }
-awm-plugin-sdk = { path = "crates/awm-plugin-sdk" }
 awm-plugin-telemetry = { path = "plugins/telemetry" }
 awm-harness = { path = "crates/awm-harness", default-features = false }
 awm-cdp = { path = "crates/awm-cdp" }

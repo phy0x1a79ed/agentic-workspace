@@ -8,17 +8,57 @@ name = "reflection"
 [[tool]]
 name = "reflection"
 major = 1
-tier = "on"
 implements = ["reflection@1"]
+level = "public"
+verbs = [
+    "adopt_other", "cd", "compact", "effort", "harness_event", "interrupt", "link",
+    "list_other", "mcp", "message", "message_self", "mode", "model", "pending", "probe",
+    "remote_control", "rename", "resume_other", "retired", "retired_among", "session_of",
+    "start_other", "stop", "stop_other", "wait", "waits", "whoami",
+]
 
-# Plain calls to operations, scope and journal each degrade when they fail, so they declare
-# nothing (decision a5f837ac).
+# Only the harness calls gate install. The calls to operations, scope and journal each degrade
+# when they fail, so they are soft (decision a5f837ac).
 [needs]
 # alcor's grant key, to check agent orders.
 secrets = ["AWM_APPROVER_GRANT_PUBKEY"]
 network = []
 
 # Every harness plugin: cch (harness-cc), dsh (harness-ds). See harness-contract.md.
-[[needs.contract]]
-name = "harness"
-major = 1
+[[calls]]
+contract = "harness@1"
+verbs = [
+    "adopt", "compact", "find", "interrupt", "link", "list", "mcp", "mode", "pending",
+    "platform", "probe", "remote_control", "resolve", "resume", "send", "set", "start",
+    "status", "stop",
+]
+
+[[calls]]
+contract = "browser-desktop@1"
+verbs = ["sessions_live"]
+soft = true
+
+[[calls]]
+tool = "browser"
+verbs = ["sessions_live"]
+soft = true
+
+[[calls]]
+tool = "scope"
+verbs = ["claim", "claims", "release"]
+soft = true
+
+[[calls]]
+tool = "journal"
+verbs = ["brief_read", "post", "session_parent"]
+soft = true
+
+[[calls]]
+tool = "operations"
+verbs = ["order_done", "order_pull"]
+soft = true
+
+[[calls]]
+tool = "reflection"
+verbs = ["list_other", "retired", "retired_among"]
+soft = true

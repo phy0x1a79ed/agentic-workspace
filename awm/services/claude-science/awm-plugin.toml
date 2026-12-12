@@ -27,7 +27,10 @@ wake = "http://127.0.0.1:12210/_wake"
 [[tool]]
 name = "science"
 major = 1
-tier = "on"
+verbs = [
+    "connector", "done", "grants", "logs", "message", "new", "read", "restart", "signin_url",
+    "start", "status", "stop", "update_check", "url",
+]
 
 [[page]]
 name = "claude-science"
@@ -38,18 +41,23 @@ secrets = []
 network = ["api.anthropic.com", "*.anthropic.com", "claude.ai", "*.claude.ai", "storage.googleapis.com"]
 platform = ["linux"]
 
-[[needs.tool]]
-name = "scope"
-major = 1
+[[calls]]
+tool = "scope"
+verbs = ["resolve", "search"]
 
-[[needs.tool]]
-name = "journal"
-major = 1
+[[calls]]
+tool = "journal"
+verbs = ["fetch"]
 
-[[needs.tool]]
-name = "search"
-major = 1
+[[calls]]
+tool = "search"
+verbs = ["get", "query"]
 
-[[needs.tool]]
-name = "dvc"
-major = 1
+[[calls]]
+tool = "dvc"
+verbs = ["coverage", "scope_status"]
+
+[[calls]]
+tool = "auth"
+verbs = ["front"]
+soft = true

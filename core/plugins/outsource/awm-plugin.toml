@@ -10,7 +10,11 @@ name = "outsource"
 [[tool]]
 name = "outsource"
 major = 1
-tier = "on"
+level = "public"
+verbs = [
+    "cancel", "dispose", "import", "offer", "prep", "properties", "property_add", "providers",
+    "review", "status",
+]
 
 [needs]
 secrets = []

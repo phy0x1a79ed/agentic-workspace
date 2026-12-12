@@ -5,6 +5,7 @@
 # and supervises tether-relay. The public host excludes `channel/channel`.
 [plugin]
 name = "channel"
+exclusive = true
 version = "0.4.0"
 
 [[service]]
@@ -20,20 +21,31 @@ profiles = ["relay-host"]
 name = "channel"
 major = 1
 service = "channel"
-tier = "on"
+verbs = ["attach", "close", "drain", "encrypt", "join", "open", "send", "status", "write"]
 
 # Callers name the singleton `relay` in edges.yml, so the tool keeps its name.
 [[tool]]
 name = "relay"
 major = 1
 service = "relay"
-tier = "on"
+level = "private"
+verbs = ["close", "feed", "issue", "join", "open", "status", "tether", "write"]
 
-# No contract need: the public host has no reflection (fleet.md R79), and a need would
-# refuse the plugin there. The channel half waits for reflection with until_provided.
+# Every call is soft: the public host has no reflection (fleet.md R79), and a call that gated
+# install would refuse the plugin there.
 [needs]
 # The tether relay's bearer. Only the public host holds it (channels.md R147).
 secrets = ["AWM_TETHER_ISSUE_TOKEN"]
 # The release fetch, and the operator daemon's relay mount.
 network = ["nexus.tony-xy-liu.com", "github.com", "*.githubusercontent.com"]
 platform = ["linux"]
+
+[[calls]]
+tool = "reflection"
+verbs = ["list_other", "message", "session_of"]
+soft = true
+
+[[calls]]
+tool = "relay"
+verbs = ["close", "feed", "issue", "join", "open", "write"]
+soft = true

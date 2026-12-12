@@ -8,11 +8,19 @@ name = "dvc"
 [[tool]]
 name = "dvc"
 major = 1
-tier = "on"
+verbs = [
+    "coverage", "gc", "jobs", "mount", "pull", "push", "resolve", "run", "runs", "schedule",
+    "scope_status", "status", "sync", "task",
+]
 
-# No needs. routine keeps the two backup timers through plain calls, and a routine outage
-# shows in `jobs` as registered: false.
+# The routine calls are soft: routine keeps the two backup timers, and a routine outage shows
+# in `jobs` as registered: false.
 [needs]
 secrets = []
 network = ["*.globus.org"]
 platform = ["linux"]
+
+[[calls]]
+tool = "routine"
+verbs = ["install", "list", "schedule", "unschedule"]
+soft = true

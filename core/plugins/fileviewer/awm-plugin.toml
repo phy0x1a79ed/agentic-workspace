@@ -8,7 +8,7 @@ name = "fileviewer"
 [[tool]]
 name = "fileviewer"
 major = 1
-tier = "off"
+verbs = ["status"]
 
 [needs]
 secrets = []

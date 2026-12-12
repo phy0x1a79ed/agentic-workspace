@@ -12,7 +12,13 @@ run = "run.sh"
 name = "seats"
 major = 1
 service = "seats"
-tier = "on"
+level = "public"
+verbs = [
+    "admit", "adopt", "delete", "download", "list", "react", "reset", "room", "send", "wake",
+]
+
+[tool.verb.send]
+files = ["file", "files"]
 
 # social is reached through its door, and a link that is down only delays lines.
 [needs]
@@ -20,13 +26,24 @@ secrets = []
 network = []
 platform = ["linux"]
 
-[[needs.tool]]
-name = "reflection"
-major = 1
-verbs = ["message", "list_other", "session_of", "start_other"]
+[[calls]]
+tool = "reflection"
+verbs = [
+    "list_other", "message", "remote_control", "rename", "resume_other", "session_of",
+    "start_other", "stop_other",
+]
 
 # A room seat's channel room, held over channel's direct socket.
-[[needs.tool]]
-name = "channel"
-major = 1
+[[calls]]
+tool = "channel"
 verbs = ["attach"]
+
+[[calls]]
+tool = "social"
+verbs = ["seat_act", "seat_pull", "seat_report"]
+soft = true
+
+[[calls]]
+tool = "scope"
+verbs = ["resolve"]
+soft = true
