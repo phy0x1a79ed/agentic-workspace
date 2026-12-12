@@ -5,6 +5,7 @@
 [plugin]
 name = "browser-desktop"
 version = "0.1.0"
+exclusive = true
 
 [[service]]
 name = "browser-desktop"

@@ -10,7 +10,8 @@ description = "AWM vpn service: VPN egress exits (UBC openconnect, Proton) as si
 dependencies = [
     "awm-config",
     "awm-persistence",
-    "awm-gatewayclient==0.2.0",
+    "awm-gatewayclient==0.3.0",
+    "cryptography>=42",
 ]
 
 # PEP 420 namespace package: no top-level awm/__init__.py; the namespace dir is awm/vpn/.

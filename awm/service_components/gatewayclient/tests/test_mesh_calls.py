@@ -115,7 +115,8 @@ callers = ["trusted", "cooperative"]
     body = {"tool": "journal", "verb": "write", "face": "user", "args": {"text": "hi", "_caller_trust": "cooperative"},
             "caller": {"node": NODE, "lane": "local", "session": SID, "trust": "cooperative"}}
     assert (await raw("journal", body))["result"] == {"text": "hi", "quiet": True, "who": SID,
-                                                      "level": "cooperative", "_caller_trust": "cooperative"}
+                                                      "level": "cooperative", "_caller_trust": "cooperative",
+                                                      "_caller_plugin": "gateway"}
     body["caller"]["trust"] = "untrusted"
     refused = await raw("journal", body)
     assert refused["status"] == 403 and "untrusted" in refused["error"]
@@ -326,12 +327,74 @@ async def test_a_token_resolves_by_its_chain_or_at_the_gateway_and_is_handed_on(
 async def test_a_file_argument_travels_as_bytes_to_a_temporary_file(net, tmp_path):
     src = tmp_path / "report.txt"
     src.write_bytes(b"hello \x00 bytes")
-    net.entry("journal", [{"name": "put", "level": "local", "files": ["path"]}])
-    await serve(net, "journal", {"put": lambda args: {"path": args["path"], "data": Path(args["path"]).read_text()}})
-    net.allow("journal", verbs=["put"])
+    net.entry("journal", [{"name": "put", "level": "local", "files": ["path"]},
+                          {"name": "put_all", "level": "local", "files": ["paths"]}])
+    await serve(net, "journal", {"put": lambda args: {"path": args["path"], "data": Path(args["path"]).read_text()},
+                                 "put_all": lambda args: [Path(p).read_text() if isinstance(p, str) else p
+                                                          for p in args["paths"]]})
+    net.allow("journal", verbs=["put", "put_all"])
     got = await gc.call("journal", "put", {"path": str(src)})
     assert got["data"] == "hello \x00 bytes" and got["path"] != str(src)
     assert Path(got["path"]).name == "report.txt" and not Path(got["path"]).exists()
+    inline = {"filename": "note.md", "text": "kept"}
+    assert await gc.call("journal", "put_all", {"paths": [str(src), inline]}) == ["hello \x00 bytes", inline]
     with pytest.raises(gc.GatewayCallError) as e:
         await gc.call("journal", "put", {"path": str(tmp_path / "missing")})
     assert e.value.status == 400
+
+
+async def test_a_peer_never_reaches_what_a_private_mark_covers(net, tmp_path):
+    import awm.config as config
+    from awm.config import privacy
+
+    net.mp.setattr(config, "AWM_DIR", net.dir)
+    net.mp.setattr(config, "WORKSPACE_ROOT", tmp_path)
+    secret = tmp_path / "projects" / "secret"
+    secret.mkdir(parents=True)
+    privacy.write_marks([{"project": "secret", "scope": None, "path": str(secret)}])
+    opened = []
+
+    async def lease(ctx):
+        opened.append(ctx.init)
+        await (await ctx.open_bridge()).close()
+
+    net.entry("journal", ["get"])
+    ad = await serve(net, "journal", {"get": lambda args: "ok"}, session_handlers={"lease": lease})
+    peer = mesh.Key.load_or_create(tmp_path / "altair.key")
+    net.allow("journal", node="altair", key=peer.public(), verbs=["get"], emits=["news"], sessions=["lease"])
+    net.allow("journal", verbs=["get"])
+
+    async def from_altair(op: str, body: dict):
+        reader, writer = await asyncio.open_unix_connection(str(mesh.socket_path("journal", mesh.STABLE)))
+        line = mesh.dumps(body)
+        mesh.write_line(writer, mesh.hello(peer, "altair", "search", "journal", op, line))
+        mesh.write_line(writer, line)
+        return reader, writer, json.loads(await reader.readline())
+
+    async def call(args: dict) -> dict:
+        _, writer, reply = await from_altair("call", {"tool": "journal", "verb": "get", "args": args})
+        writer.close()
+        return reply
+
+    assert (await call({"project": "open"}))["result"] == "ok"
+    for hidden in ({"project": "secret"}, {"deep": {"cwd": str(secret / "main")}}):
+        assert await call(hidden) == {"ok": False, "status": 404, "error": "journal not installed"}
+    assert await gc.call("journal", "get", {"project": "secret"}) == "ok", "a caller on this node sees all"
+
+    _, writer, reply = await from_altair("session", {"kind": "lease", "init": {"project": "secret"}})
+    writer.close()
+    assert reply == {"ok": False, "status": 404, "error": "journal not installed"} and not opened
+
+    reader, writer, reply = await from_altair("emit", {"topic": "news"})
+    assert reply == {"ok": True}
+    for _ in range(100):
+        if ad._subs.get("news"):
+            break
+        await asyncio.sleep(0.01)
+    await ad.emit("news", {"project": "x", "post": {"project": "secret"}})
+    await ad.emit("news", {"project": "open"})
+    assert json.loads(await asyncio.wait_for(reader.readline(), 5)) == {"project": "open"}
+    writer.close()
+
+    (net.dir / "marks" / "private.json").write_text("not json")
+    assert (await call({"project": "open"}))["status"] == 404, "a broken marks file fails closed"

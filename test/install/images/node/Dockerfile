@@ -2,5 +2,5 @@
 # It holds no secret, no fleet detail and no Claude Code (R119 items 1 and 2).
 FROM debian:bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends bash ca-certificates openssl \
+ && apt-get install -y --no-install-recommends bash ca-certificates socat \
  && rm -rf /var/lib/apt/lists/*

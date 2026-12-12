@@ -8,7 +8,7 @@
 # no later SDK change rebuilds it (scripts/pins.sh plugin_version). A Python plugin installs
 # gatewayclient from its release's folder. Commit the release, then tag that commit
 # `sdk-v<version>` (local: the release train pushes it). test/sdk fails while the folder differs
-# from its tag. The release train deletes a release that no plugin pins any more.
+# from its tag. `scripts/sdk-active.sh --prune` deletes a release that no plugin pins any more.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 version="${1:?usage: sdk-release.sh <version>}"

@@ -2,7 +2,7 @@
 
 The button lives on alcor's approver panel. A press becomes an order envelope
 signed with alcor's grant key, and alcor's approver hands it to this node's
-``order`` verb through deneb's singleton door. deneb opens no connection of its
+``order`` verb over the edge into deneb. deneb opens no connection of its
 own (fleet.md R79). This checks each signature with alcor's public key, runs each
 order once, and starts the sync. The sync writes its outcome on the vault's status
 note. Nothing here can be triggered from deneb's public front: an order that does

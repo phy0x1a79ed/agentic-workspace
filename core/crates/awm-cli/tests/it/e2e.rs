@@ -692,14 +692,26 @@ fn gateway_end_to_end() {
     assert_eq!(code, 0, "{out} {errout}");
     let (code, out, _) = cli(&url, &["inst-two", "echo", "--text", "updated"]);
     assert!(code == 0 && out.contains("updated"), "{out}");
+    // An update that keeps the tools runs beside the build it replaced, each on its own socket.
+    write(&src.join("inst/note.txt"), "a third version\n");
+    let (code, out, errout) = cli(&url, &["install", src.join("inst").to_str().unwrap()]);
+    assert_eq!(code, 0, "{out} {errout}");
+    let (_, out, _) = cli_until(&url, &["gateway", "services"], |_, out, _| out.contains("\"inst.experimental\"") && out.matches("\"ready\"").count() > 1);
+    let rows: Value = serde_json::from_str(&out).unwrap();
+    let up = |name: &str| rows.as_array().unwrap().iter().any(|r| r["name"] == name && r["status"] == "ready");
+    assert!(up("inst") && up("inst.experimental"), "both builds run: {out}");
+    let builds: Value = serde_json::from_str(&std::fs::read_to_string(node.state.join("builds.json")).unwrap()).unwrap();
+    assert!(builds["inst"]["experimental"]["version"].is_string() && builds["inst"]["stable"]["ref"].is_string(), "{builds}");
+    let (code, out, _) = cli(&url, &["inst-two", "echo", "--text", "two builds"]);
+    assert!(code == 0 && out.contains("two builds"), "{out}");
     plugin_at(&src.join("fake"), "fake", "fake-again", "");
     let (code, out, _) = cli(&url, &["install", src.join("fake").to_str().unwrap()]);
     assert!(code != 0 && out.contains("already loaded"), "a core plugin's name must not install: {out}");
     plugin_at(&src.join("inst"), "inst", "inst-three", "\n[[calls]]\ntool = \"nobody\"\nverbs = [\"get\"]\n");
     let (code, out, _) = cli(&url, &["install", src.join("inst").to_str().unwrap()]);
     assert!(code != 0 && out.contains("nobody"), "{out}");
-    let (code, out, _) = cli(&url, &["inst-two", "echo", "--text", "still here"]);
-    assert!(code == 0 && out.contains("still here"), "a refused install must leave the old plugin: {out}");
+    let (code, out, errout) = cli(&url, &["inst-two", "echo", "--text", "still here"]);
+    assert!(code == 0 && out.contains("still here"), "{}", fail(&format!("a refused install must leave the old plugin: {out} {errout}")));
     let (code, out, errout) = cli(&url, &["uninstall", "inst"]);
     assert_eq!(code, 0, "{out} {errout}");
     assert_eq!(http().get(format!("{url}/hub/tool/inst-two")).send().unwrap().status().as_u16(), 404);
@@ -834,6 +846,13 @@ fn a_face_call_crosses_the_edge_and_a_private_verb_waits_for_a_grant() {
     let who: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(who["caller"]["node"], "mizar", "{who}");
     assert_eq!(who["plugin"], "gateway", "a face calls as the near gateway: {who}");
+    // A tool's direct session opens across the edge where its face's verbs reach.
+    let mut session = Stream::open(&format!("{}/hub/session/relay/echo?node=deneb", mizar.url)).unwrap();
+    session.send(awm_proto::WsMsg::Text(json!({"hello": "far"}).to_string()));
+    match session.next() {
+        Some(awm_proto::WsMsg::Text(t)) => assert_eq!(serde_json::from_str::<Value>(&t).unwrap()["init"]["hello"], "far"),
+        other => panic!("a session across the edge: {other:?}\nmizar: {}", log(&mizar_state)),
+    }
     let (code, _, err) = cli(&mizar.url, &["relay", "echo", "--text", "hi"]);
     assert!(code != 0 && err.contains("echo"), "a private verb is not on the face: {err}");
 

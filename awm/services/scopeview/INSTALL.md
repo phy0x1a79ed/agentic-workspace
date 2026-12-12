@@ -47,7 +47,7 @@ The chat is a room seat (`docs/redux/sessions.md` R149 item 7). The `chat` and `
 
 ## Placement
 
-The plugin runs on mizar, where Tony opens the page, and on altair, where the study scopes live. The page reaches another node's scopes with `peer`, because the service reads only its own node's scopes. The cloud project's `homelab/inventory/group_vars/all/plugins.yml` places it under `awm_plugins_homed`. Change it there, not in a node's `config.toml`.
+The plugin runs on mizar, where Tony opens the page, and on altair, where the study scopes live. The page reaches another node's scopes with `node`, because the service reads only its own node's scopes. The cloud project's `homelab/inventory/group_vars/all/plugins.yml` places it under `awm_plugins_homed`. Change it there, not in a node's `config.toml`.
 
 ## Install
 

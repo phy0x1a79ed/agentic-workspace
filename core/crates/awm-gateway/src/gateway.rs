@@ -48,6 +48,8 @@ pub struct Gateway {
     pub tokens: TokenCache,
     /// What each node serves and who may call each local service (`catalogue.rs`).
     pub catalogue: Arc<crate::catalogue::Catalogue>,
+    /// Each installed plugin's stable and experimental builds.
+    pub builds: crate::builds::Builds,
     /// The live identity tokens this node minted.
     pub identities: Arc<crate::tokens::Tokens>,
     reloading: tokio::sync::Mutex<()>,
@@ -60,10 +62,6 @@ pub struct Gateway {
     pub egress: crate::egress::Egress,
     /// Emit subscribers by service and topic.
     pub topics: crate::streams::Topics,
-    /// The private marks a call from another node may not reach.
-    pub marks: crate::privacy::Marks,
-    /// The node's edge list.
-    pub edges: RwLock<EdgeList>,
     /// The node's pick, made daily from the usage log.
     pub pick: RwLock<Pick>,
     me: Weak<Gateway>,
@@ -156,22 +154,19 @@ impl Gateway {
         std::fs::create_dir_all(crate::install::installed_root(&state))?;
         let node = cfg.node_name();
         let edges = EdgeList::load(&cfg.edges_path(&state))?;
-        let workspace = cfg.workspace_dir(&state);
         let catalogue = Arc::new(crate::catalogue::Catalogue::open(&node, awm_proto::mesh::Paths::new(&state))?);
         catalogue.set_node_keys(edges.node_keys());
         catalogue.retain_peers(&edge_opener.peers());
-        let load = load_plugins(&state, &cfg, &catalogue.peers(), &BTreeMap::new());
+        let builds = crate::builds::Builds::open(&state);
+        let load = load_plugins(&state, &cfg, &catalogue.peers(), &builds, &BTreeMap::new());
         for r in &load.refused {
             tracing::error!("plugin {} refused: {}", r.plugin, r.reason);
         }
         for w in &load.warnings {
             tracing::warn!("{w}");
         }
-        let marks = crate::privacy::Marks::new(&state, &workspace);
         let supervisor = Supervisor::new(&state);
         let gw = Arc::new_cyclic(|me| Self {
-            marks,
-            edges: RwLock::new(edges),
             usage: UsageStore::new(state.join("usage")),
             state,
             cfg: RwLock::new(Arc::new(cfg)),
@@ -185,6 +180,7 @@ impl Gateway {
             supervisor,
             tokens: TokenCache::default(),
             catalogue,
+            builds,
             identities: Default::default(),
             reloading: tokio::sync::Mutex::new(()),
             sessions: std::sync::Mutex::new(HashMap::new()),
@@ -261,6 +257,7 @@ impl Gateway {
     }
 
     pub fn plugin_of_service(&self, service: &str) -> String {
+        let service = awm_proto::mesh::instance_parts(service).0;
         self.read_load()
             .plugins
             .iter()
@@ -507,6 +504,11 @@ impl Gateway {
             let live = root.join(&f.name);
             let old = root.join(format!(".old-{}", f.name));
             cleanup(&old);
+            if live.exists() {
+                let version = self.read_load().stamps.get(&f.name).cloned().unwrap_or_default();
+                self.builds.keep_stable(&f.name, &live, &version, dest).map_err(|e| ApiError::new(500, format!("keeping the stable build of {}: {e}", f.name)))?;
+                self.builds.set_experimental(&f.name, &crate::loader::stamp(dest), &live);
+            }
             let had = live.exists() && std::fs::rename(&live, &old).is_ok();
             std::fs::rename(dest, &live).map_err(|e| ApiError::new(500, format!("{}: {e}", live.display())))?;
             moved.push((f.name.clone(), live, old, had));
@@ -523,10 +525,11 @@ impl Gateway {
             .map(|r| format!("{}: {}", r["plugin"].as_str().unwrap_or("?"), r["reason"].as_str().unwrap_or("?")))
             .collect();
         if !refused.is_empty() {
-            for (_, live, old, had) in &moved {
+            for (name, live, old, had) in &moved {
                 cleanup(live);
                 if *had {
                     let _ = std::fs::rename(old, live);
+                    self.builds.set_experimental(name, &crate::loader::stamp(live), live);
                 }
             }
             self.reload(&replaced).await?;
@@ -588,6 +591,7 @@ impl Gateway {
         if dir.exists() {
             std::fs::remove_dir_all(&dir).map_err(|e| ApiError::new(500, format!("{}: {e}", dir.display())))?;
         }
+        self.builds.forget(name);
         pins.plugin.retain(|p| p.name != name);
         pins.save(&self.state).map_err(|e| ApiError::new(500, e.to_string()))?;
         Ok(json!({"uninstalled": name, "reload": self.reload(&ReloadRequest::default()).await?}))
@@ -625,13 +629,12 @@ impl Gateway {
         if scope == Scope::Everything {
             let edges = EdgeList::load(&cfg.edges_path(&self.state)).map_err(|e| ApiError::new(400, format!("{e:#}")))?;
             self.catalogue.set_node_keys(edges.node_keys());
-            *self.edges.write().unwrap_or_else(|p| p.into_inner()) = edges;
             self.catalogue.reload_policy().map_err(|e| ApiError::new(400, format!("policy.toml: {e:#}")))?;
         }
         // A restart names a plugin to try again, its failed install hook included.
         self.hooks.forget(&request.restart);
         let failed = self.hooks.failed();
-        let mut new = load_plugins(&self.state, &cfg, &self.catalogue.peers(), &failed);
+        let mut new = load_plugins(&self.state, &cfg, &self.catalogue.peers(), &self.builds, &failed);
         let (old, was_refused, old_stamps): (BTreeMap<String, loader::Plugin>, BTreeSet<String>, BTreeMap<String, String>) = {
             let before = self.read_load();
             (
@@ -664,12 +667,11 @@ impl Gateway {
 
         // A service is supervised when it is enabled and not `[[external]]`: its own unit runs the others.
         let services = |plugins: &BTreeMap<String, &loader::Plugin>, cfg: &Config| -> BTreeMap<String, bool> {
-            plugins.values().flat_map(|p| p.services.iter().map(|s| (s.name.clone(), s.enabled && cfg.external(&s.name).is_none()))).collect()
+            plugins.values().flat_map(|p| p.services.iter().map(|s| (s.instance(), s.enabled && cfg.external(&s.name).is_none()))).collect()
         };
         let old_refs: BTreeMap<String, &loader::Plugin> = old.iter().map(|(k, v)| (k.clone(), v)).collect();
         let (was, now) = (services(&old_refs, &old_cfg), services(&fresh, &cfg));
-        let restarting: BTreeSet<&str> =
-            restarted.iter().flat_map(|n| old[n].services.iter().map(|s| s.name.as_str())).collect();
+        let restarting: BTreeSet<String> = restarted.iter().flat_map(|n| old[n].services.iter().map(|s| s.instance())).collect();
         // An external service restarts after its plugin's install hooks, in `install_external`.
         let stopping: Vec<String> = was
             .iter()
@@ -679,7 +681,7 @@ impl Gateway {
         let starting: Vec<loader::ServiceSpec> = fresh
             .values()
             .flat_map(|p| p.services.iter())
-            .filter(|s| now.get(&s.name) == Some(&true) && (restarting.contains(s.name.as_str()) || was.get(&s.name) != Some(&true)))
+            .filter(|s| now.get(&s.instance()) == Some(&true) && (restarting.contains(&s.instance()) || was.get(&s.instance()) != Some(&true)))
             .cloned()
             .collect();
 
@@ -715,7 +717,7 @@ impl Gateway {
             crate::supervisor::install_external(&gw, p, restarted.contains(p));
         }
         for spec in starting.clone() {
-            if request.force && restarting.contains(spec.name.as_str()) {
+            if request.force && restarting.contains(&spec.instance()) {
                 crate::supervisor::force_start(&gw, spec);
             } else {
                 crate::supervisor::start(&gw, spec);
@@ -744,13 +746,11 @@ impl Gateway {
         let load = self.read_load();
         load.plugins
             .iter()
-            .filter(|p| p.services.iter().any(|s| ran.get(&s.name).is_some_and(|e| e != env)))
+            .filter(|p| p.services.iter().any(|s| ran.get(&s.instance()).is_some_and(|e| e != env)))
             .map(|p| p.name.clone())
             .collect()
     }
 
-    /// Every public tool: declared by a loaded plugin, or published by a service the loader
-    /// does not know, plus the native `gateway` and `tools`.
     /// Every tool an agent may call here, by its user verbs: each local tool's, derived by its
     /// manifest, and each face's, from its host's catalogue.
     pub fn tools(&self) -> BTreeMap<String, ToolEntry> {
@@ -800,8 +800,10 @@ impl Gateway {
                 out.entry(t.name.clone()).or_insert_with(|| ToolEntry { name: t.name.clone(), plugin: t.plugin.clone(), verbs: vec![] });
             }
         }
-        for (service, verb) in self.hub.verbs() {
-            if is_native(&verb.tool) {
+        for (instance, verb) in self.hub.verbs() {
+            // Both builds of a service publish the same verbs: `dial` picks the build.
+            let service = awm_proto::mesh::instance_parts(&instance).0.to_string();
+            if is_native(&verb.tool) || out.get(&verb.tool).is_some_and(|e| e.verbs.iter().any(|(s, v)| *s == service && v.verb == verb.verb)) {
                 continue;
             }
             let entry = out.entry(verb.tool.clone()).or_insert_with(|| ToolEntry {
@@ -992,7 +994,7 @@ impl Gateway {
             .plugins
             .iter()
             .flat_map(|p| p.tools.iter().filter(|t| t.name == tool).flat_map(|t| t.services.clone()))
-            .filter(|s| load.plugins.iter().flat_map(|p| &p.services).any(|svc| &svc.name == s && svc.enabled))
+            .flat_map(|s| load.plugins.iter().flat_map(|p| &p.services).filter(|svc| svc.name == s && svc.enabled).map(|svc| svc.instance()).collect::<Vec<_>>())
             .collect();
         drop(load);
         services.iter().all(|s| {
@@ -1026,9 +1028,7 @@ impl Gateway {
             }
             None => (tool, inner, None),
         };
-        // A tool no local plugin serves runs where the name table says it lives (R117 item 3).
-        let peer = peer.or_else(|| if tools.contains_key(&tool) { None } else { self.owner(&tool).and_then(|o| o.peer) });
-        // A restricted session may not run a verb on another node, named or by the table.
+        // A restricted session may not run a verb on another node.
         let remote = peer.as_deref().filter(|p| *p != "local" && *p != self.node);
         if let Some(why) = crate::modes::refusal(ctx.mode.as_deref(), &tool, &verb, remote) {
             tracing::info!("mode gate: refused {tool}.{verb}: {why}");
@@ -1150,7 +1150,8 @@ impl Gateway {
         failed.map_or(Ok(None), Err)
     }
 
-    /// A call from an isolated session: its whitelist, this node only, its own scope.
+    /// A call from an isolated session: its whitelist, its own scope, and this node or the one host
+    /// of a single-host tool.
     pub async fn invoke_isolated(&self, holder: &Holder, tool: &str, envelope: &Value) -> Result<String, ApiError> {
         let refuse = |why: String| ApiError::new(403, why);
         let Some(verb) = envelope.get("verb").and_then(Value::as_str) else {
@@ -1190,6 +1191,13 @@ impl Gateway {
             crate::isolated::pin(holder, &found.spec, &mut inner).map_err(refuse)?;
             let declared = strip_stamps(&inner);
             check_arguments(tool, verb, &found.spec, &declared)?;
+            // A tool on one other node is the one remote call an isolated session may make.
+            if let Some(host) = service.strip_prefix(crate::faces::FACE_PREFIX) {
+                if host.contains(',') || declared.get("node").is_some() {
+                    return Err(refuse(format!("an isolated session may not choose the node {tool} runs on")));
+                }
+                return self.remote_call(host, tool, verb, declared, &ctx).await;
+            }
             let timeout = found.spec.get("timeout").and_then(Value::as_f64).unwrap_or(DEFAULT_CALL_TIMEOUT_S);
             let body = CallBody { face: awm_proto::mesh::Face::User, ..call_body(tool, verb, inner, &ctx.caller, false) };
             let (value, _) = self.dial(&service, &body, Duration::from_secs_f64(timeout)).await?;
@@ -1239,10 +1247,6 @@ impl Gateway {
         if is_native(tool) {
             return self.native(tool, verb, &inner, ctx).await.map(|v| render(&v));
         }
-        if self.marks.refuses(ctx, &inner) {
-            tracing::info!("private gate: refused {tool}.{verb} to {}", ctx.caller.node);
-            return Err(ApiError::not_installed(tool));
-        }
         let (service, found) = self.wait_for_verb(tool, verb, user).await?;
         check_arguments(tool, verb, &found.spec, &inner)?;
         if let Some(host) = service.strip_prefix(crate::faces::FACE_PREFIX) {
@@ -1277,14 +1281,26 @@ impl Gateway {
     }
 
     /// Call a local service over its socket. Returns the result and the chain's experimental bit.
+    /// `service` is a service name or one build's instance key. The experimental build answers
+    /// when it is up, unless the call says `stable` and a stable build is up.
     pub async fn dial(&self, service: &str, body: &CallBody, timeout: Duration) -> Result<(Value, bool), CallError> {
-        let socket = self.hub.socket_of(service).ok_or_else(|| CallError::NotUp(service.into()))?;
+        use awm_proto::mesh::{instance, instance_parts, Build};
+        let service = instance_parts(service).0;
+        let up = |build| self.hub.socket_of(&instance(service, build)).map(|socket| (socket, build));
+        // An exclusive plugin on its experimental build has no stable one to answer `stable`.
+        let (socket, build) = (if body.stable { None } else { up(Build::Experimental) })
+            .or_else(|| up(Build::Stable))
+            .or_else(|| up(Build::Experimental))
+            .ok_or_else(|| CallError::NotUp(service.into()))?;
         let target = crate::meshcall::Target::Local(Path::new(&socket));
         let reply = crate::meshcall::call(&target, &self.catalogue.key, &self.node, service, body, timeout).await.map_err(|e| match e {
             crate::meshcall::DialError::Timeout(secs) => CallError::Timeout { service: service.into(), function: body.verb.clone(), secs },
             crate::meshcall::DialError::Closed => CallError::Closed(service.into()),
             _ => CallError::NotUp(service.into()),
         })?;
+        if let Some(plugin) = self.hub.plugin_of(&instance(service, build)) {
+            self.answered(&plugin, &body.verb, build);
+        }
         match reply {
             r if r.ok => Ok((r.result, r.experimental)),
             r => Err(match r.status {
@@ -1297,26 +1313,33 @@ impl Gateway {
     /// Rebuild this node's catalogue from the loaded plugins and their registered services.
     pub fn refresh_catalogue(&self) {
         let sdk_of = |service: &str| {
-            let sdk = self.hub.services().into_iter().find(|s| s.name == service).map(|s| s.sdk).unwrap_or_default();
-            (sdk, self.hub.api_of(service))
+            let found = self.hub.services().into_iter().find(|s| awm_proto::mesh::instance_parts(&s.name).0 == service);
+            found.map(|s| (s.sdk, self.hub.api_of(&s.name))).unwrap_or_default()
         };
         self.catalogue.refresh(&self.read_load().plugins, &self.hub.services(), &self.hub.verbs(), &sdk_of);
     }
 
     /// Run a user verb of `tool` on `node`, which serves it: the gateway dials the host's socket
     /// through the edge, as plugin `gateway` (mesh-wire § Faces).
-    pub async fn remote_call(&self, node: &str, tool: &str, verb: &str, args: Value, ctx: &CallContext) -> Result<String, ApiError> {
+    /// The edge socket, the build's socket name and the wake flag for a call to `entry` on `node`.
+    /// Only an agent's MCP or CLI call wakes a sleeping node.
+    pub(crate) fn edge_target(&self, node: &str, entry: &awm_proto::mesh::Entry, ctx: &CallContext) -> (PathBuf, String, bool) {
+        let build = entry.dial_build(ctx.stable).or_else(|| entry.builds.first()).map(|b| b.build).unwrap_or_default();
+        let wake = matches!(ctx.surface, Surface::Mcp | Surface::Cli);
+        (self.catalogue.paths.edge(node), awm_proto::mesh::socket_name(&entry.service, build), wake)
+    }
+
+    pub async fn remote_call(&self, node: &str, tool: &str, verb: &str, mut args: Value, ctx: &CallContext) -> Result<String, ApiError> {
         let peers = self.catalogue.peers();
         let entry = peers.get(node).and_then(|c| c.entry(tool)).ok_or_else(|| ApiError::not_installed(tool))?;
-        if entry.verb(verb).is_none_or(|v| !v.user) {
+        let Some(found) = entry.verb(verb).filter(|v| v.user) else {
             return Err(ApiError::new(404, format!("Unknown verb {verb:?} for domain {tool:?}")));
-        }
-        let build = entry.dial_build(ctx.stable).or_else(|| entry.builds.first()).map(|b| b.build).unwrap_or_default();
-        let edge = self.catalogue.paths.edge(node);
-        let wake = matches!(ctx.surface, Surface::Mcp | Surface::Cli);
-        let target = crate::meshcall::Target::Edge { edge: &edge, socket: awm_proto::mesh::socket_name(&entry.service, build), wake };
+        };
+        crate::files::upload(&mut args, &found.files).map_err(|e| ApiError::new(400, e))?;
+        let (edge, socket, wake) = self.edge_target(node, entry, ctx);
+        let target = crate::meshcall::Target::Edge { edge: &edge, socket, wake };
         let mut body = CallBody { face: awm_proto::mesh::Face::User, ..call_body(tool, verb, args, &ctx.caller, ctx.stable) };
-        let minted = entry.verb(verb).is_some_and(|v| v.identity).then(|| self.identities.mint(&self.node, GATEWAY_PLUGIN, ctx));
+        let minted = found.identity.then(|| self.identities.mint(&self.node, GATEWAY_PLUGIN, ctx));
         if let Some(m) = &minted {
             let chain = self.identities.link(&self.catalogue.key, &self.node, &m.token, vec![], GATEWAY_PLUGIN, &entry.plugin, node);
             body.chain = chain.map_err(|e| ApiError::new(500, e.to_string()))?;
@@ -1345,6 +1368,42 @@ impl Gateway {
         let Some(decl) = load.plugins.iter().flat_map(|p| &p.tools).find(|t| t.name == tool).map(|t| &t.decl) else { return false };
         let of = if user { decl.user_verbs().find(|u| u.name == verb).map(|u| u.of) } else { Some(verb) };
         of.and_then(|v| decl.verb.get(v)).is_some_and(|d| d.identity)
+    }
+
+    /// Count an answer toward the experimental build's promotion, and promote it when it is due.
+    fn answered(&self, plugin: &str, verb: &str, build: awm_proto::mesh::Build) {
+        if !self.builds.answered(plugin, verb, build) {
+            return;
+        }
+        let Some(gw) = self.me.upgrade() else { return };
+        let plugin = plugin.to_string();
+        tokio::spawn(async move {
+            if let Err(e) = gw.builds.promote(&plugin) {
+                tracing::error!("promoting {plugin}: {e}");
+                return;
+            }
+            tracing::info!("{plugin}: the experimental build is now stable");
+            if let Err(e) = gw.reload(&ReloadRequest { restart: vec![plugin.clone()], force: false }).await {
+                tracing::error!("reload after promoting {plugin}: {}", e.detail);
+            }
+        });
+    }
+
+    /// `gateway swap` and `gateway stable`: change an installed plugin's builds, then restart it.
+    pub async fn set_build(&self, verb: &str, plugin: &str, version: Option<&str>) -> Result<Value, ApiError> {
+        let live = crate::install::installed_root(&self.state).join(plugin);
+        if !live.is_dir() {
+            return Err(ApiError::new(404, format!("no installed plugin {plugin:?}")));
+        }
+        let live_version = self.read_load().stamps.get(plugin).cloned().unwrap_or_default();
+        let changed = match (verb, version) {
+            ("swap", Some(v)) => self.builds.swap(plugin, v, &live, &live_version),
+            ("swap", None) => Err("swap needs `version`".into()),
+            _ => self.builds.pin_stable(plugin),
+        };
+        changed.map_err(|e| ApiError::new(400, e))?;
+        let report = self.reload(&ReloadRequest { restart: vec![plugin.to_string()], force: false }).await?;
+        Ok(json!({"plugin": plugin, "builds": self.builds.get(plugin), "reload": report}))
     }
 
     /// A peer's catalogue changed what it serves: reload the faces and the calls that need them.
@@ -1428,7 +1487,7 @@ fn desktop_named<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
 }
 
 /// Whether `tool`'s describe offers desktop seats to this caller: a session above untrusted,
-/// asking its own gateway. A describe through a singleton door feeds every caller's MCP list,
+/// asking its own gateway. A describe that arrives from another node feeds that node's MCP list,
 /// so the host leaves the desktop lines out of it.
 fn offers_desktop(tool: &str, ctx: &CallContext) -> bool {
     tool == DESKTOP.0
@@ -1574,6 +1633,7 @@ fn load_plugins(
     state: &Path,
     cfg: &Config,
     peers: &BTreeMap<String, awm_proto::mesh::NodeCatalogue>,
+    builds: &crate::builds::Builds,
     failed_installs: &BTreeMap<String, (String, String)>,
 ) -> LoadResult {
     let peer_tools = &crate::faces::peer_tools(peers);
@@ -1599,6 +1659,7 @@ fn load_plugins(
         failed_installs,
     });
     crate::lifecycle::stamp_all(&mut load, &core_roots, &cfg.workspace_dir(state).join(PLUGIN_PINS));
+    builds.add_twins(&mut load);
     crate::faces::add(&mut load, peers, &awm_proto::mesh::Paths::new(state).faces());
     load
 }

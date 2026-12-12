@@ -1,7 +1,6 @@
-"""Calls to other plugins, only through the gateway, by tool name (install.md R117 items 1 and 2).
+"""Calls to other plugins over the mesh, by tool name (install.md R117 items 1 and 2).
 
-A call that names a ``peer`` goes to the local ``/invoke`` too: the gateway
-carries it over the ssh edge.
+A call that names a ``node`` dials that node's plugin through the edge.
 """
 
 from __future__ import annotations
@@ -11,6 +10,7 @@ from typing import Any
 import httpx
 
 from awm import gatewayclient
+from awm.gatewayclient import mesh
 
 
 REFLECTION = "reflection"
@@ -29,27 +29,17 @@ class Gateway:
         self.timeout = timeout
 
     async def call(self, name: str, verb: str, args: dict | None = None,
-                   peer: str | None = None) -> Any:
+                   node: str | None = None) -> Any:
         try:
-            return await gatewayclient.call(name, verb, args, peer=peer, timeout=self.timeout)
-        except httpx.HTTPError as exc:
-            raise CallError(f"{name}.{verb}: gateway unreachable: {exc}") from exc
+            return await gatewayclient.call(name, verb, args, node=node, timeout=self.timeout)
         except gatewayclient.GatewayCallError as exc:
-            raise CallError(f"{name}.{verb}: HTTP {exc.status}: {exc.body[:300]}") from exc
+            raise CallError(f"{name}.{verb}: {exc.status}: {exc.body[:300]}") from exc
 
     async def harness(self) -> str | None:
-        """The tool of this node's harness provider, or None where the gateway names none.
-
-        The Rust gateway answers ``/hub/contract/harness@1``.
-        """
-        try:
-            async with httpx.AsyncClient(timeout=5.0) as cli:
-                resp = await cli.get(f"{self.hub_url}/hub/contract/{HARNESS_CONTRACT}")
-            providers = resp.json() if resp.status_code // 100 == 2 else []
-        except (httpx.HTTPError, ValueError):
-            return None
-        local = [p for p in providers if isinstance(p, dict) and not p.get("peer") and p.get("name")]
-        return str(local[0]["name"]) if local else None
+        """The tool of this node's harness provider, from the catalogue, or None."""
+        cat = mesh.catalogue()
+        local = ((cat.get("nodes") or {}).get(cat.get("node")) or {}).get("entries") or []
+        return next((e["tool"] for e in local if HARNESS_CONTRACT in (e.get("implements") or [])), None)
 
     async def up(self) -> bool:
         try:

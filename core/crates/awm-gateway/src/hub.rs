@@ -170,11 +170,12 @@ impl Hub {
     /// The `ready` frame: bind each published function to one of the service's tools and a verb.
     pub fn ready(&self, name: &str, api: &Value, tools: &[String]) {
         let functions = api.get("functions").and_then(Value::as_array).cloned().unwrap_or_default();
+        let service = awm_proto::mesh::instance_parts(name).0;
         let mut verbs = Vec::new();
         let mut problems = Vec::new();
         for f in &functions {
             let Some(fname) = f.get("name").and_then(Value::as_str) else { continue };
-            let published = f.get("tool").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("{name}_{fname}"));
+            let published = f.get("tool").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("{service}_{fname}"));
             let bound = tools
                 .iter()
                 .filter_map(|t| published.strip_prefix(&format!("{t}_")).map(|v| (t, v)))
@@ -191,7 +192,8 @@ impl Hub {
         }
         let mut map = self.lock();
         for (other, svc) in map.iter() {
-            if other == name || svc.status != Status::Ready {
+            // The other build of this service publishes the same verbs.
+            if awm_proto::mesh::instance_parts(other).0 == service || svc.status != Status::Ready {
                 continue;
             }
             for v in &verbs {

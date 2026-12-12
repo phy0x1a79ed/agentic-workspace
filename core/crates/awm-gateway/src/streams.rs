@@ -66,33 +66,58 @@ fn parts(path: &str) -> Option<(&str, &str, &str)> {
     (!service.is_empty() && !name.is_empty() && !name.contains('/')).then_some((what, service, name))
 }
 
+/// Where a stream opens: a local socket, or a socket across an edge.
+enum At {
+    Local(std::path::PathBuf),
+    Edge(std::path::PathBuf, String, bool),
+}
+
 impl Gateway {
     fn knows_service(&self, service: &str) -> bool {
         self.hub.status(service).is_some()
             || self.read_load().plugins.iter().flat_map(|p| &p.services).any(|s| s.name == service)
     }
 
-    /// Open a stream path on this node for `ctx`: the gateway's own topic, or the service's
-    /// socket. Refusals of the path come back before any socket opens, and the service's own as
-    /// the stream's close reason.
-    pub fn open_local(&self, path: &str, ctx: &CallContext) -> Result<WsPipe, ApiError> {
+    /// Open a stream path for `ctx`: the gateway's own topic, the service's socket, or with
+    /// `node` the service's socket on that peer. Refusals of the path come back before any socket
+    /// opens, and the service's own as the stream's close reason.
+    pub fn open_stream(&self, path: &str, node: Option<&str>, ctx: &CallContext) -> Result<WsPipe, ApiError> {
         let Some((what, service, name)) = parts(path) else { return Err(ApiError::new(404, format!("no stream at {path}"))) };
-        if what == "emit" && service == crate::lifecycle::SERVICE {
+        let remote = node.filter(|n| *n != self.node);
+        if remote.is_none() && what == "emit" && service == crate::lifecycle::SERVICE {
             let rx = self.topics.subscribe(service, name);
             // A subscriber sends nothing: its messages go nowhere.
             let (tx, _) = mpsc::unbounded_channel();
             return Ok(WsPipe { tx, rx });
         }
-        if !self.knows_service(service) {
-            return Err(ApiError::new(404, format!("Unknown service {service:?}")));
-        }
-        let Some(socket) = self.hub.socket_of(service) else { return Err(ApiError::new(503, format!("service {service:?} is not up"))) };
+        let at = match remote {
+            Some(node) => {
+                let peers = self.catalogue.peers();
+                let entry = peers.get(node).and_then(|c| c.entries.iter().find(|e| e.service == service));
+                let Some(entry) = entry else { return Err(ApiError::new(404, format!("Unknown service {service:?} on {node}"))) };
+                let (edge, socket, wake) = self.edge_target(node, entry, ctx);
+                At::Edge(edge, socket, wake)
+            }
+            None => {
+                if !self.knows_service(service) {
+                    return Err(ApiError::new(404, format!("Unknown service {service:?}")));
+                }
+                let stable = awm_proto::mesh::instance(service, awm_proto::mesh::Build::Stable);
+                let experimental = awm_proto::mesh::instance(service, awm_proto::mesh::Build::Experimental);
+                let (first, then) = if ctx.stable { (stable, experimental) } else { (experimental, stable) };
+                let Some(socket) = self.hub.socket_of(&first).or_else(|| self.hub.socket_of(&then)) else { return Err(ApiError::new(503, format!("service {service:?} is not up"))) };
+                At::Local(std::path::PathBuf::from(socket))
+            }
+        };
         let (mine, theirs) = WsPipe::pair();
         let Some(gw) = self.weak().upgrade() else { return Err(ApiError::new(503, "the gateway is stopping")) };
         let (what, service, name, ctx) = (what.to_string(), service.to_string(), name.to_string(), ctx.clone());
         tokio::spawn(async move {
             let WsPipe { tx, mut rx } = theirs;
-            let target = crate::meshcall::Target::Local(std::path::Path::new(&socket));
+            let target = match &at {
+                At::Local(socket) => crate::meshcall::Target::Local(socket),
+                At::Edge(edge, socket, wake) => crate::meshcall::Target::Edge { edge, socket: socket.clone(), wake: *wake },
+            };
             let (key, node) = (&gw.catalogue.key, gw.node.as_str());
             let opened = match what.as_str() {
                 "emit" => crate::meshcall::emit(&target, key, node, &service, &name).await,

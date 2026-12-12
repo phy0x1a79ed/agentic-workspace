@@ -56,7 +56,7 @@ pub fn router(gw: Arc<Gateway>) -> Router {
         .route("/p/{plugin}/{page}", get(page_root))
         .route("/p/{plugin}/{page}/", get(page_root))
         .route("/p/{plugin}/{page}/{*path}", get(page_file))
-        // A call can carry a file inline (`files.rs`), and a door host receives it here.
+        // A call can carry a file inline (`files.rs`).
         .layer(DefaultBodyLimit::max(crate::files::MAX_REQUEST_BYTES))
         .layer(axum::middleware::from_fn_with_state(gw.clone(), admit))
         .with_state(gw)
@@ -296,10 +296,6 @@ async fn invoke(State(gw): Gw, h: HeaderMap, body: Option<Json<Value>>) -> Resul
     let args = body.get("args").cloned().filter(|a| !a.is_null()).unwrap_or_else(|| json!({}));
     let ctx = context(&gw, &h, Surface::Http).await?;
     let session = ctx.caller.lane == Lane::Local && matches!(ctx.surface, Surface::Mcp | Surface::Cli);
-    let mut args = args;
-    if session {
-        crate::files::inline_file_arg(name, &mut args).map_err(|e| ApiError::new(400, e))?;
-    }
     let again = session.then(|| args.clone());
     let mut result = gw.invoke(name, args, &ctx).await?;
     // The session's node is where inline file content lands; a plugin or a peer takes it as sent.
@@ -354,10 +350,13 @@ async fn register(State(gw): Gw, h: HeaderMap, Json(req): Json<RegisterReq>) -> 
     if req.overlay {
         return Err(ApiError::new(409, "the Rust gateway does not run shadow overlays"));
     }
+    // Each build of a service registers under its own key and proves its own token.
+    let build = crate::catalogue::build_of(req.build.as_deref());
+    let key = awm_proto::mesh::instance(&req.name, build);
     // A token that is not this service's is refused, so one service cannot register as another.
     let sent = header(&h, SERVICE_TOKEN_HEADER);
-    let must_prove = sent.is_some() || gw.token_file_of(&req.name).is_some();
-    if must_prove && !gw.token_matches(&req.name, sent.unwrap_or_default()) {
+    let must_prove = sent.is_some() || gw.token_file_of(&key).is_some();
+    if must_prove && !gw.token_matches(&key, sent.unwrap_or_default()) {
         tracing::warn!("service {}: register without its service token; refused", req.name);
         return Err(ApiError::new(403, format!("service {:?} needs its service token", req.name)));
     }
@@ -368,15 +367,15 @@ async fn register(State(gw): Gw, h: HeaderMap, Json(req): Json<RegisterReq>) -> 
     let mesh = crate::hub::MeshReg {
         socket: req.socket.clone(),
         key: req.key.clone(),
-        build: crate::catalogue::build_of(req.build.as_deref()),
+        build,
         sdk: req.sdk.clone().unwrap_or_default(),
     };
-    let Ok(id) = gw.hub.register(&req.name, &plugin, req.pid, req.mount.clone(), mesh) else {
+    let Ok(id) = gw.hub.register(&key, &plugin, req.pid, req.mount.clone(), mesh) else {
         return Err(ApiError::new(409, format!("service {:?} already has a live instance connected", req.name)));
     };
-    tracing::info!("registered service {} (plugin {plugin}) pid {:?}", req.name, req.pid);
-    gw.supervisor.journal.update_existing(&req.name, |e| e.service_id = Some(id.clone()));
-    gw.publish_service_event(&req.name, &plugin, req.pid, crate::telemetry::ServiceEvent::Up);
+    tracing::info!("registered service {key} (plugin {plugin}) pid {:?}", req.pid);
+    gw.supervisor.journal.update_existing(&key, |e| e.service_id = Some(id.clone()));
+    gw.publish_service_event(&key, &plugin, req.pid, crate::telemetry::ServiceEvent::Up);
     gw.refresh_catalogue();
     let workspace = gw.cfg().workspace.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
     Ok(Json(json!({
@@ -422,7 +421,7 @@ async fn control_socket(gw: Arc<Gateway>, id: String, socket: WebSocket) {
         }
         let _ = sink.close().await;
     });
-    let bindings = gw.bindings(&name);
+    let bindings = gw.bindings(awm_proto::mesh::instance_parts(&name).0);
     while let Some(Ok(msg)) = stream.next().await {
         let text = match msg {
             Message::Text(t) => t.to_string(),
@@ -456,13 +455,19 @@ async fn control_socket(gw: Arc<Gateway>, id: String, socket: WebSocket) {
 }
 
 /// `GET /hub/emit/<service>/<topic>` and `GET /hub/session/<service>/<kind>` (`streams.rs`).
-async fn stream(State(gw): Gw, h: HeaderMap, uri: axum::http::Uri, ws: WebSocketUpgrade) -> Result<Response, ApiError> {
+#[derive(Deserialize)]
+struct StreamQuery {
+    /// Open the stream on this peer's socket.
+    node: Option<String>,
+}
+
+async fn stream(State(gw): Gw, h: HeaderMap, uri: axum::http::Uri, Query(q): Query<StreamQuery>, ws: WebSocketUpgrade) -> Result<Response, ApiError> {
     refuse_token(&h)?;
     let ctx = context(&gw, &h, Surface::Http).await?;
     if crate::modes::is_restricted(ctx.mode.as_deref()) {
         return Err(ApiError::new(403, format!("mode {:?} may not open a stream", ctx.mode.as_deref().unwrap_or_default())));
     }
-    let pipe = gw.open_local(uri.path(), &ctx)?;
+    let pipe = gw.open_stream(uri.path(), q.node.as_deref(), &ctx)?;
     Ok(sized(ws).on_upgrade(move |socket| crate::streams::relay(socket, pipe)))
 }
 
