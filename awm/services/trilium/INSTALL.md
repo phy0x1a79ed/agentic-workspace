@@ -295,9 +295,8 @@ label or relation, and attach a file. `awm trilium --help` lists them.
 
 **Agents on every node but the vault host read all of it,** Tony's notes
 included, and write where the next section allows. A session on the vault's own
-host is refused the note API, reads included. Its calls carry only a pid, never a
-session claim, so agents work the vault from another node, where the door labels
-them. A person through the edge never reaches the note API. The edge does not
+host is refused the note API, reads included, so agents work the vault from another
+node, where their token names them. A person through the edge never reaches the note API. The edge does not
 forward `/etapi/`, so that a note in the vault cannot run script that walks the
 vault, and an open read verb would be that surface wearing awm's name.
 
