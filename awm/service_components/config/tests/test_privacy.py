@@ -177,30 +177,47 @@ def test_a_broken_file_fails_closed(awm_dir, projects, body):
     assert privacy.hidden_slug("-home-tony")
     assert privacy.visible_rows([{"project": "awm"}, "x"], EDGE) == []
     assert privacy.visible_rows([{"project": "awm"}], LOCAL) == [{"project": "awm"}]
-    assert privacy.hides_args({"project": "awm"})
-    assert privacy.hides_args({"path": "/tmp"})
-    assert not privacy.hides_args({"query": "notes"})
+    assert privacy.refuses({"project": "awm"})
+    assert privacy.refuses({"path": "/tmp"})
+    assert privacy.refuses({"query": "notes"})
+    assert not privacy.refuses(None)
+    assert privacy.emit_hidden({"any": 1})
     with pytest.raises(privacy.MarksUnreadable):
         privacy.marks()
 
 
-def test_hides_args(projects):
+def test_refuses(projects):
     privacy.write_marks([_mark(projects, "avatar"), _mark(projects, "awm", "svc-a")])
-    assert privacy.hides_args({"project": "avatar"})
-    assert privacy.hides_args({"project": "avatar", "scope": "Mate-Engine"})
-    assert privacy.hides_args({"project": "awm", "scope": "svc-a"})
-    assert privacy.hides_args({"project": "awm", "scope": "svc-a/sub"})
-    assert not privacy.hides_args({"project": "awm"})
-    assert not privacy.hides_args({"project": "awm", "scope": "svc-b"})
-    assert privacy.hides_args({"cwd": str(projects / "avatar" / "Avatar")})
-    assert privacy.hides_args({"scope": str(projects / "awm" / "svc-a")})
-    assert privacy.hides_args({"worktree": str(projects / "avatar")})
-    assert privacy.hides_args({"path": str(projects / "avatar" / "x")})
-    assert not privacy.hides_args({"path": str(projects / "avatar2")})
-    assert not privacy.hides_args({"scope": "svc-a"})
-    assert not privacy.hides_args({"query": "avatar"})
-    assert not privacy.hides_args(None)
-    assert not privacy.hides_args({"project": 3, "path": 4})
+    assert privacy.refuses({"project": "avatar"})
+    assert privacy.refuses({"project": "avatar", "scope": "Mate-Engine"})
+    assert privacy.refuses({"project": "awm", "scope": "svc-a"})
+    assert privacy.refuses({"project": "awm", "scope": "svc-a/sub"})
+    assert not privacy.refuses({"project": "awm"})
+    assert not privacy.refuses({"project": "awm", "scope": "svc-b"})
+    assert privacy.refuses({"cwd": str(projects / "avatar" / "Avatar")})
+    assert privacy.refuses({"scope": str(projects / "awm" / "svc-a")})
+    assert privacy.refuses({"worktree": str(projects / "avatar")})
+    assert privacy.refuses({"path": str(projects / "avatar" / "x")})
+    assert not privacy.refuses({"path": str(projects / "avatar2")})
+    assert not privacy.refuses({"scope": "svc-a"})
+    assert not privacy.refuses({"query": "avatar"})
+    assert not privacy.refuses(None)
+    assert not privacy.refuses({"project": 3, "path": 4})
+    assert privacy.refuses({"project": "task:avatar"})
+    assert privacy.refuses({"scope": "user:proj:avatar"})
+    assert privacy.refuses({"projects": ["open", "avatar"]})
+    assert privacy.refuses({"deep": {"list": ["projects/avatar/Avatar"]}})
+    assert privacy.refuses({"a": {"b": {"c": [str(projects / "avatar")]}}})
+    assert not privacy.refuses({"a": {"b": {"c": {"d": [str(projects / "avatar")]}}}}), "deeper than 4 is not searched"
+    assert not privacy.refuses({"project": "open", "body": "projects are fun"})
+
+
+def test_emit_hidden(projects):
+    privacy.write_marks([_mark(projects, "avatar")])
+    assert privacy.emit_hidden({"project": "x", "post": {"project": "avatar"}})
+    assert privacy.emit_hidden({"cwd": str(projects / "avatar" / "Avatar")})
+    assert not privacy.emit_hidden({"project": "open", "post": {"body": "hi"}})
+    assert not privacy.emit_hidden("text")
 
 
 def test_write_marks_rejects_bad_entries_and_leaves_no_temp(awm_dir, projects):
@@ -254,12 +271,13 @@ def test_a_project_channel_names_the_project(projects):
     assert not privacy.hidden("", "project:avatar2")
     assert privacy.visible_rows([{"project": "", "scope": "project:avatar"},
                                  {"project": "", "scope": "workspace"}], EDGE) == [{"project": "", "scope": "workspace"}]
-    assert privacy.hides_args({"scope": "project:avatar"})
-    assert not privacy.hides_args({"scope": "dev"})
+    assert privacy.refuses({"scope": "project:avatar"})
+    assert not privacy.refuses({"scope": "dev"})
 
 
 @pytest.mark.parametrize("project,scope,want", [
-    ("task:avatar", None, ("task:avatar", None)),
+    ("task:avatar", None, ("avatar", None)),
+    ("", "user:proj:avatar", ("avatar", None)),
     (None, "project:avatar", ("avatar", None)),
     ("", "project:", (None, None)),
     ("awm", "svc-a", ("awm", "svc-a")),

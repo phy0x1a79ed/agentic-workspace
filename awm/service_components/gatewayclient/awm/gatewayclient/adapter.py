@@ -122,6 +122,19 @@ def derive(decl: dict, name: str, args: dict, caller: dict) -> tuple[str, dict]:
     return verb, out
 
 
+def _marks_hide(test: str, value: Any, caller: dict) -> bool:
+    """Whether the node's private marks keep ``value`` from a caller on the edge lane. A
+    node whose env has no marks reader shows a peer nothing."""
+    if caller.get("lane") != "edge":
+        return False
+    try:
+        from awm.config import privacy
+    except ImportError:
+        log.error("awm.config is not installed: calls from other nodes are refused")
+        return True
+    return getattr(privacy, test)(value)
+
+
 def _files_in(args: dict) -> tuple[dict, list[str]]:
     """``args`` with each ``$file`` argument, alone or in a list, written to a temporary file and
     named by its path."""
@@ -415,6 +428,8 @@ class ServiceAdapter:
                 fn = str(body["fn"])
             else:
                 tool, verb, user = str(body.get("tool")), str(body.get("verb")), body.get("face") == "user"
+                if _marks_hide("refuses", args, inbound.caller):
+                    raise mesh.Refused(f"{tool} not installed", 404)
                 decl = self._tool(tool)
                 if decl.get("node") and "node" in args:
                     node = args.pop("node")
@@ -467,6 +482,8 @@ class ServiceAdapter:
                 payload = get.result()
                 if payload is _DROP:
                     return
+                if _marks_hide("emit_hidden", payload, inbound.caller):
+                    continue
                 mesh.write_line(writer, payload)
                 await writer.drain()
         finally:
@@ -478,6 +495,8 @@ class ServiceAdapter:
         kind = str(body.get("kind"))
         handler = self.session_handlers.get(kind)
         try:
+            if _marks_hide("refuses", body.get("init") or {}, inbound.caller):
+                raise mesh.Refused(f"{self.name} not installed", 404)
             if handler is None:
                 raise mesh.Refused(f"no session handler for kind {kind!r}", 404)
             await self._await_init(f"session {kind!r}")

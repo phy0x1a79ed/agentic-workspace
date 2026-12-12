@@ -33,6 +33,8 @@ VERSION = 1
 PATH_KEYS = ("path", "cwd", "worktree", "worktree_path", "repo_path", "dir")
 #: Argument keys whose absolute-path value a mark can cover.
 ARG_PATH_KEYS = ("scope", "path", "cwd", "worktree")
+#: How deep nested arguments are searched for a path.
+MAX_DEPTH = 4
 
 
 class MarksUnreadable(ValueError):
@@ -155,19 +157,19 @@ def _scope_covers(mark_scope: str, scope: str) -> bool:
 
 
 def canonical(project: str | None, scope: str | None) -> tuple[str | None, str | None]:
-    """The ``(project, scope)`` a journal spelling names: an empty project with
-    scope ``project:<p>`` names project ``<p>``. The project is ``None`` when
-    the spelling names none."""
-    if not project and isinstance(scope, str) and scope.startswith("project:"):
-        return scope[len("project:"):] or None, None
+    """The ``(project, scope)`` a journal spelling names: ``task:<p>`` names ``<p>``, and an
+    empty project with scope ``user:proj:<p>`` or ``project:<p>`` names project ``<p>``. The
+    project is ``None`` when the spelling names none."""
+    if not project and isinstance(scope, str):
+        for channel in ("user:proj:", "project:"):
+            if scope.startswith(channel):
+                return scope[len(channel):] or None, None
+    project = (project or "").removeprefix("task:")
     return project or None, scope
 
 
-
 def hidden(project: str, scope: str | None = None) -> bool:
-    """Whether a mark covers this project, or this scope of it.
-
-    An empty project with scope ``project:<p>`` names project ``<p>``."""
+    """Whether a mark covers this project, or this scope of it, in any spelling :func:`canonical` reads."""
     loaded = _load()
     if loaded is None:
         return True
@@ -274,9 +276,16 @@ def visible_rows(rows: list, caller: dict | None) -> list:
     return [r for r in rows if not (isinstance(r, dict) and _row_hidden(r))]
 
 
-def hides_args(args: Any) -> bool:
-    """Whether call arguments name a covered project, scope or absolute path."""
+def refuses(args: Any) -> bool:
+    """Whether a call from another node with ``args`` names a covered project, scope or path:
+    by ``project``, ``scope``, ``projects``, an absolute path key, or a path nested up to
+    depth 4. Any object fails closed on a broken file."""
     if not isinstance(args, dict):
+        return False
+    loaded = _load()
+    if loaded is None:
+        return True
+    if not loaded:
         return False
     project = args.get("project")
     scope = args.get("scope")
@@ -284,7 +293,33 @@ def hides_args(args: Any) -> bool:
     named_scope = scope if isinstance(scope, str) and scope and not _looks_absolute(scope) else None
     if (project or named_scope) and hidden(project, named_scope):
         return True
-    return any(_looks_absolute(args.get(k)) and hidden_path(args[k]) for k in ARG_PATH_KEYS)
+    if any(_looks_absolute(args.get(k)) and hidden_path(args[k]) for k in ARG_PATH_KEYS):
+        return True
+    projects = args.get("projects")
+    if isinstance(projects, list) and any(isinstance(p, str) and p and hidden(p) for p in projects):
+        return True
+    return any(hidden_path(p) for p in _paths_in(args, 0))
+
+
+def emit_hidden(payload: Any) -> bool:
+    """Whether an emitted payload may not reach a peer: it, or an object it carries one level
+    down (``{project, scope, post: {...}}``), is covered."""
+    loaded = _load()
+    if loaded is None:
+        return True
+    if not loaded:
+        return False
+    rows = [payload] + ([v for v in payload.values() if isinstance(v, dict)] if isinstance(payload, dict) else [])
+    return any(isinstance(r, dict) and _row_hidden(r) for r in rows)
+
+
+def _paths_in(value: Any, depth: int) -> Iterable[str]:
+    if isinstance(value, str):
+        if value.startswith(("/", "~", "projects/")):
+            yield value
+    elif depth < MAX_DEPTH and isinstance(value, (dict, list)):
+        for v in value.values() if isinstance(value, dict) else value:
+            yield from _paths_in(v, depth + 1)
 
 
 def _looks_absolute(value: Any) -> bool:
