@@ -123,15 +123,20 @@ def derive(decl: dict, name: str, args: dict, caller: dict) -> tuple[str, dict]:
 
 
 def _files_in(args: dict) -> tuple[dict, list[str]]:
-    """``args`` with each ``$file`` argument written to a temporary file and named by its path."""
-    out, dirs = dict(args), []
-    for k, v in args.items():
-        if isinstance(v, dict) and set(v) == {"$file"} and isinstance(v["$file"], dict):
-            d = tempfile.mkdtemp(prefix="awm-file-")
-            dirs.append(d)
-            path = Path(d) / (Path(str(v["$file"].get("name") or "file")).name or "file")
-            path.write_bytes(base64.b64decode(v["$file"].get("b64") or ""))
-            out[k] = str(path)
+    """``args`` with each ``$file`` argument, alone or in a list, written to a temporary file and
+    named by its path."""
+    dirs: list[str] = []
+
+    def local(v: Any) -> Any:
+        if not (isinstance(v, dict) and set(v) == {"$file"} and isinstance(v["$file"], dict)):
+            return v
+        d = tempfile.mkdtemp(prefix="awm-file-")
+        dirs.append(d)
+        path = Path(d) / (Path(str(v["$file"].get("name") or "file")).name or "file")
+        path.write_bytes(base64.b64decode(v["$file"].get("b64") or ""))
+        return str(path)
+
+    out = {k: [local(x) for x in v] if isinstance(v, list) else local(v) for k, v in args.items()}
     return out, dirs
 
 

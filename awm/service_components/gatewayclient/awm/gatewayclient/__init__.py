@@ -180,19 +180,24 @@ async def _hand_on(inbound: Inbound | None, here: str, node: str, plugin: str) -
 
 
 def _with_files(args: dict, files: list[str]) -> dict:
-    """``args`` with each file argument's path replaced by the file's bytes."""
-    out = dict(args)
-    for name in files:
-        if not isinstance(out.get(name), str):
-            continue
-        path = Path(out[name]).expanduser()
+    """``args`` with each file argument's path, alone or in a list, replaced by the file's bytes."""
+
+    def upload(name: str, v: Any) -> Any:
+        if not isinstance(v, str):
+            return v
+        path = Path(v).expanduser()
         try:
             raw = path.read_bytes()
         except OSError as exc:
             raise GatewayCallError(400, f"{name}: {exc}") from exc
         if len(raw) > mesh.MAX_FILE_BYTES:
             raise GatewayCallError(400, f"{name}: {path} is over {mesh.MAX_FILE_BYTES >> 20} MiB")
-        out[name] = {"$file": {"name": path.name, "b64": base64.b64encode(raw).decode()}}
+        return {"$file": {"name": path.name, "b64": base64.b64encode(raw).decode()}}
+
+    out = dict(args)
+    for name in set(files) & set(out):
+        v = out[name]
+        out[name] = [upload(name, x) for x in v] if isinstance(v, list) else upload(name, v)
     return out
 
 
