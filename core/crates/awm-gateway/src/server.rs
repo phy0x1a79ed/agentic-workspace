@@ -350,10 +350,13 @@ async fn register(State(gw): Gw, h: HeaderMap, Json(req): Json<RegisterReq>) -> 
     if req.overlay {
         return Err(ApiError::new(409, "the Rust gateway does not run shadow overlays"));
     }
+    // Each build of a service registers under its own key and proves its own token.
+    let build = crate::catalogue::build_of(req.build.as_deref());
+    let key = awm_proto::mesh::instance(&req.name, build);
     // A token that is not this service's is refused, so one service cannot register as another.
     let sent = header(&h, SERVICE_TOKEN_HEADER);
-    let must_prove = sent.is_some() || gw.token_file_of(&req.name).is_some();
-    if must_prove && !gw.token_matches(&req.name, sent.unwrap_or_default()) {
+    let must_prove = sent.is_some() || gw.token_file_of(&key).is_some();
+    if must_prove && !gw.token_matches(&key, sent.unwrap_or_default()) {
         tracing::warn!("service {}: register without its service token; refused", req.name);
         return Err(ApiError::new(403, format!("service {:?} needs its service token", req.name)));
     }
@@ -364,15 +367,15 @@ async fn register(State(gw): Gw, h: HeaderMap, Json(req): Json<RegisterReq>) -> 
     let mesh = crate::hub::MeshReg {
         socket: req.socket.clone(),
         key: req.key.clone(),
-        build: crate::catalogue::build_of(req.build.as_deref()),
+        build,
         sdk: req.sdk.clone().unwrap_or_default(),
     };
-    let Ok(id) = gw.hub.register(&req.name, &plugin, req.pid, req.mount.clone(), mesh) else {
+    let Ok(id) = gw.hub.register(&key, &plugin, req.pid, req.mount.clone(), mesh) else {
         return Err(ApiError::new(409, format!("service {:?} already has a live instance connected", req.name)));
     };
-    tracing::info!("registered service {} (plugin {plugin}) pid {:?}", req.name, req.pid);
-    gw.supervisor.journal.update_existing(&req.name, |e| e.service_id = Some(id.clone()));
-    gw.publish_service_event(&req.name, &plugin, req.pid, crate::telemetry::ServiceEvent::Up);
+    tracing::info!("registered service {key} (plugin {plugin}) pid {:?}", req.pid);
+    gw.supervisor.journal.update_existing(&key, |e| e.service_id = Some(id.clone()));
+    gw.publish_service_event(&key, &plugin, req.pid, crate::telemetry::ServiceEvent::Up);
     gw.refresh_catalogue();
     let workspace = gw.cfg().workspace.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
     Ok(Json(json!({
@@ -418,7 +421,7 @@ async fn control_socket(gw: Arc<Gateway>, id: String, socket: WebSocket) {
         }
         let _ = sink.close().await;
     });
-    let bindings = gw.bindings(&name);
+    let bindings = gw.bindings(awm_proto::mesh::instance_parts(&name).0);
     while let Some(Ok(msg)) = stream.next().await {
         let text = match msg {
             Message::Text(t) => t.to_string(),

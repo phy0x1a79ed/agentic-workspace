@@ -219,7 +219,7 @@ impl Catalogue {
             plugin_calls.push(PluginCalls { plugin: p.name.clone(), key: key.clone(), calls: calls.clone() });
             for t in &p.tools {
                 let Some(service) = t.services.first() else { continue };
-                let svc = services.iter().filter(|s| &s.name == service);
+                let svc = services.iter().filter(|s| mesh::instance_parts(&s.name).0 == service);
                 let builds: Vec<BuildState> = svc
                     .clone()
                     .map(|s| BuildState { build: s.build, version: p.version.clone(), up: s.up(), socket: s.socket.clone() })

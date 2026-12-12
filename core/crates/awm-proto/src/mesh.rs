@@ -476,6 +476,23 @@ impl Paths {
 }
 
 /// `<service>.<build>.sock`, the name a tunnel asks for.
+/// The key a gateway keeps one running build of a service under: the service's own name for
+/// its stable build, as before builds existed, and `<service>.experimental` for the other.
+pub fn instance(service: &str, build: Build) -> String {
+    match build {
+        Build::Stable => service.to_string(),
+        Build::Experimental => format!("{service}.experimental"),
+    }
+}
+
+/// The service and build an [`instance`] key names.
+pub fn instance_parts(instance: &str) -> (&str, Build) {
+    match instance.strip_suffix(".experimental") {
+        Some(service) => (service, Build::Experimental),
+        None => (instance, Build::Stable),
+    }
+}
+
 pub fn socket_name(service: &str, build: Build) -> String {
     format!("{service}.{}.sock", build.as_str())
 }

@@ -86,7 +86,9 @@ impl Gateway {
         if !self.knows_service(service) {
             return Err(ApiError::new(404, format!("Unknown service {service:?}")));
         }
-        let Some(socket) = self.hub.socket_of(service) else { return Err(ApiError::new(503, format!("service {service:?} is not up"))) };
+        let stable = awm_proto::mesh::instance(service, awm_proto::mesh::Build::Stable);
+        let experimental = awm_proto::mesh::instance(service, awm_proto::mesh::Build::Experimental);
+        let Some(socket) = self.hub.socket_of(&experimental).or_else(|| self.hub.socket_of(&stable)) else { return Err(ApiError::new(503, format!("service {service:?} is not up"))) };
         let (mine, theirs) = WsPipe::pair();
         let Some(gw) = self.weak().upgrade() else { return Err(ApiError::new(503, "the gateway is stopping")) };
         let (what, service, name, ctx) = (what.to_string(), service.to_string(), name.to_string(), ctx.clone());

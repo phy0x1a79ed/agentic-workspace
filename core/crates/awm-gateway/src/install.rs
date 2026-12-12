@@ -242,7 +242,7 @@ fn git_head(dir: &Path) -> Option<String> {
 }
 
 /// Copy a plugin folder, leaving out VCS state and build caches. A symlink is copied as a link.
-fn copy_tree(src: &Path, dest: &Path) -> std::io::Result<()> {
+pub fn copy_tree(src: &Path, dest: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dest)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;

@@ -48,6 +48,8 @@ pub struct Gateway {
     pub tokens: TokenCache,
     /// What each node serves and who may call each local service (`catalogue.rs`).
     pub catalogue: Arc<crate::catalogue::Catalogue>,
+    /// Each installed plugin's stable and experimental builds.
+    pub builds: crate::builds::Builds,
     /// The live identity tokens this node minted.
     pub identities: Arc<crate::tokens::Tokens>,
     reloading: tokio::sync::Mutex<()>,
@@ -160,7 +162,8 @@ impl Gateway {
         let catalogue = Arc::new(crate::catalogue::Catalogue::open(&node, awm_proto::mesh::Paths::new(&state))?);
         catalogue.set_node_keys(edges.node_keys());
         catalogue.retain_peers(&edge_opener.peers());
-        let load = load_plugins(&state, &cfg, &catalogue.peers(), &BTreeMap::new());
+        let builds = crate::builds::Builds::open(&state);
+        let load = load_plugins(&state, &cfg, &catalogue.peers(), &builds, &BTreeMap::new());
         for r in &load.refused {
             tracing::error!("plugin {} refused: {}", r.plugin, r.reason);
         }
@@ -185,6 +188,7 @@ impl Gateway {
             supervisor,
             tokens: TokenCache::default(),
             catalogue,
+            builds,
             identities: Default::default(),
             reloading: tokio::sync::Mutex::new(()),
             sessions: std::sync::Mutex::new(HashMap::new()),
@@ -507,6 +511,11 @@ impl Gateway {
             let live = root.join(&f.name);
             let old = root.join(format!(".old-{}", f.name));
             cleanup(&old);
+            if live.exists() {
+                let version = self.read_load().stamps.get(&f.name).cloned().unwrap_or_default();
+                self.builds.keep_stable(&f.name, &live, &version, dest).map_err(|e| ApiError::new(500, format!("keeping the stable build of {}: {e}", f.name)))?;
+                self.builds.set_experimental(&f.name, &crate::loader::stamp(dest), &live);
+            }
             let had = live.exists() && std::fs::rename(&live, &old).is_ok();
             std::fs::rename(dest, &live).map_err(|e| ApiError::new(500, format!("{}: {e}", live.display())))?;
             moved.push((f.name.clone(), live, old, had));
@@ -523,10 +532,11 @@ impl Gateway {
             .map(|r| format!("{}: {}", r["plugin"].as_str().unwrap_or("?"), r["reason"].as_str().unwrap_or("?")))
             .collect();
         if !refused.is_empty() {
-            for (_, live, old, had) in &moved {
+            for (name, live, old, had) in &moved {
                 cleanup(live);
                 if *had {
                     let _ = std::fs::rename(old, live);
+                    self.builds.set_experimental(name, &crate::loader::stamp(live), live);
                 }
             }
             self.reload(&replaced).await?;
@@ -534,7 +544,7 @@ impl Gateway {
         }
         let mut pins = Pins::load(&self.state);
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        for ((name, _, old, _), (_, f, spec)) in moved.iter().zip(&fetched) {
+        for ((name, live, old, had), (_, f, spec)) in moved.iter().zip(&fetched) {
             cleanup(old);
             pins.set(Pin { name: name.clone(), source: spec.clone(), commit: f.commit.clone(), image: None, installed_at: now.clone() });
         }
@@ -588,6 +598,7 @@ impl Gateway {
         if dir.exists() {
             std::fs::remove_dir_all(&dir).map_err(|e| ApiError::new(500, format!("{}: {e}", dir.display())))?;
         }
+        self.builds.forget(name);
         pins.plugin.retain(|p| p.name != name);
         pins.save(&self.state).map_err(|e| ApiError::new(500, e.to_string()))?;
         Ok(json!({"uninstalled": name, "reload": self.reload(&ReloadRequest::default()).await?}))
@@ -631,7 +642,7 @@ impl Gateway {
         // A restart names a plugin to try again, its failed install hook included.
         self.hooks.forget(&request.restart);
         let failed = self.hooks.failed();
-        let mut new = load_plugins(&self.state, &cfg, &self.catalogue.peers(), &failed);
+        let mut new = load_plugins(&self.state, &cfg, &self.catalogue.peers(), &self.builds, &failed);
         let (old, was_refused, old_stamps): (BTreeMap<String, loader::Plugin>, BTreeSet<String>, BTreeMap<String, String>) = {
             let before = self.read_load();
             (
@@ -664,12 +675,11 @@ impl Gateway {
 
         // A service is supervised when it is enabled and not `[[external]]`: its own unit runs the others.
         let services = |plugins: &BTreeMap<String, &loader::Plugin>, cfg: &Config| -> BTreeMap<String, bool> {
-            plugins.values().flat_map(|p| p.services.iter().map(|s| (s.name.clone(), s.enabled && cfg.external(&s.name).is_none()))).collect()
+            plugins.values().flat_map(|p| p.services.iter().map(|s| (s.instance(), s.enabled && cfg.external(&s.name).is_none()))).collect()
         };
         let old_refs: BTreeMap<String, &loader::Plugin> = old.iter().map(|(k, v)| (k.clone(), v)).collect();
         let (was, now) = (services(&old_refs, &old_cfg), services(&fresh, &cfg));
-        let restarting: BTreeSet<&str> =
-            restarted.iter().flat_map(|n| old[n].services.iter().map(|s| s.name.as_str())).collect();
+        let restarting: BTreeSet<String> = restarted.iter().flat_map(|n| old[n].services.iter().map(|s| s.instance())).collect();
         // An external service restarts after its plugin's install hooks, in `install_external`.
         let stopping: Vec<String> = was
             .iter()
@@ -679,7 +689,7 @@ impl Gateway {
         let starting: Vec<loader::ServiceSpec> = fresh
             .values()
             .flat_map(|p| p.services.iter())
-            .filter(|s| now.get(&s.name) == Some(&true) && (restarting.contains(s.name.as_str()) || was.get(&s.name) != Some(&true)))
+            .filter(|s| now.get(&s.instance()) == Some(&true) && (restarting.contains(&s.instance()) || was.get(&s.instance()) != Some(&true)))
             .cloned()
             .collect();
 
@@ -715,7 +725,7 @@ impl Gateway {
             crate::supervisor::install_external(&gw, p, restarted.contains(p));
         }
         for spec in starting.clone() {
-            if request.force && restarting.contains(spec.name.as_str()) {
+            if request.force && restarting.contains(&spec.instance()) {
                 crate::supervisor::force_start(&gw, spec);
             } else {
                 crate::supervisor::start(&gw, spec);
@@ -744,7 +754,7 @@ impl Gateway {
         let load = self.read_load();
         load.plugins
             .iter()
-            .filter(|p| p.services.iter().any(|s| ran.get(&s.name).is_some_and(|e| e != env)))
+            .filter(|p| p.services.iter().any(|s| ran.get(&s.instance()).is_some_and(|e| e != env)))
             .map(|p| p.name.clone())
             .collect()
     }
@@ -992,7 +1002,7 @@ impl Gateway {
             .plugins
             .iter()
             .flat_map(|p| p.tools.iter().filter(|t| t.name == tool).flat_map(|t| t.services.clone()))
-            .filter(|s| load.plugins.iter().flat_map(|p| &p.services).any(|svc| &svc.name == s && svc.enabled))
+            .flat_map(|s| load.plugins.iter().flat_map(|p| &p.services).filter(|svc| svc.name == s && svc.enabled).map(|svc| svc.instance()).collect::<Vec<_>>())
             .collect();
         drop(load);
         services.iter().all(|s| {
@@ -1277,14 +1287,23 @@ impl Gateway {
     }
 
     /// Call a local service over its socket. Returns the result and the chain's experimental bit.
+    /// `service` is a service name or one build's instance key. The experimental build answers
+    /// when it is up, unless the call says `stable`.
     pub async fn dial(&self, service: &str, body: &CallBody, timeout: Duration) -> Result<(Value, bool), CallError> {
-        let socket = self.hub.socket_of(service).ok_or_else(|| CallError::NotUp(service.into()))?;
+        use awm_proto::mesh::{instance, instance_parts, Build};
+        let service = instance_parts(service).0;
+        let up = |build| self.hub.socket_of(&instance(service, build)).map(|socket| (socket, build));
+        let (socket, build) =
+            (if body.stable { None } else { up(Build::Experimental) }).or_else(|| up(Build::Stable)).ok_or_else(|| CallError::NotUp(service.into()))?;
         let target = crate::meshcall::Target::Local(Path::new(&socket));
         let reply = crate::meshcall::call(&target, &self.catalogue.key, &self.node, service, body, timeout).await.map_err(|e| match e {
             crate::meshcall::DialError::Timeout(secs) => CallError::Timeout { service: service.into(), function: body.verb.clone(), secs },
             crate::meshcall::DialError::Closed => CallError::Closed(service.into()),
             _ => CallError::NotUp(service.into()),
         })?;
+        if let Some(plugin) = self.hub.plugin_of(&instance(service, build)) {
+            self.answered(&plugin, &body.verb, build);
+        }
         match reply {
             r if r.ok => Ok((r.result, r.experimental)),
             r => Err(match r.status {
@@ -1297,8 +1316,8 @@ impl Gateway {
     /// Rebuild this node's catalogue from the loaded plugins and their registered services.
     pub fn refresh_catalogue(&self) {
         let sdk_of = |service: &str| {
-            let sdk = self.hub.services().into_iter().find(|s| s.name == service).map(|s| s.sdk).unwrap_or_default();
-            (sdk, self.hub.api_of(service))
+            let found = self.hub.services().into_iter().find(|s| awm_proto::mesh::instance_parts(&s.name).0 == service);
+            found.map(|s| (s.sdk, self.hub.api_of(&s.name))).unwrap_or_default()
         };
         self.catalogue.refresh(&self.read_load().plugins, &self.hub.services(), &self.hub.verbs(), &sdk_of);
     }
@@ -1346,6 +1365,42 @@ impl Gateway {
         let Some(decl) = load.plugins.iter().flat_map(|p| &p.tools).find(|t| t.name == tool).map(|t| &t.decl) else { return false };
         let of = if user { decl.user_verbs().find(|u| u.name == verb).map(|u| u.of) } else { Some(verb) };
         of.and_then(|v| decl.verb.get(v)).is_some_and(|d| d.identity)
+    }
+
+    /// Count an answer toward the experimental build's promotion, and promote it when it is due.
+    fn answered(&self, plugin: &str, verb: &str, build: awm_proto::mesh::Build) {
+        if !self.builds.answered(plugin, verb, build) {
+            return;
+        }
+        let Some(gw) = self.me.upgrade() else { return };
+        let plugin = plugin.to_string();
+        tokio::spawn(async move {
+            if let Err(e) = gw.builds.promote(&plugin) {
+                tracing::error!("promoting {plugin}: {e}");
+                return;
+            }
+            tracing::info!("{plugin}: the experimental build is now stable");
+            if let Err(e) = gw.reload(&ReloadRequest { restart: vec![plugin.clone()], force: false }).await {
+                tracing::error!("reload after promoting {plugin}: {}", e.detail);
+            }
+        });
+    }
+
+    /// `gateway swap` and `gateway stable`: change an installed plugin's builds, then restart it.
+    pub async fn set_build(&self, verb: &str, plugin: &str, version: Option<&str>) -> Result<Value, ApiError> {
+        let live = crate::install::installed_root(&self.state).join(plugin);
+        if !live.is_dir() {
+            return Err(ApiError::new(404, format!("no installed plugin {plugin:?}")));
+        }
+        let live_version = self.read_load().stamps.get(plugin).cloned().unwrap_or_default();
+        let changed = match (verb, version) {
+            ("swap", Some(v)) => self.builds.swap(plugin, v, &live, &live_version),
+            ("swap", None) => Err("swap needs `version`".into()),
+            _ => self.builds.pin_stable(plugin),
+        };
+        changed.map_err(|e| ApiError::new(400, e))?;
+        let report = self.reload(&ReloadRequest { restart: vec![plugin.to_string()], force: false }).await?;
+        Ok(json!({"plugin": plugin, "builds": self.builds.get(plugin), "reload": report}))
     }
 
     /// A peer's catalogue changed what it serves: reload the faces and the calls that need them.
@@ -1575,6 +1630,7 @@ fn load_plugins(
     state: &Path,
     cfg: &Config,
     peers: &BTreeMap<String, awm_proto::mesh::NodeCatalogue>,
+    builds: &crate::builds::Builds,
     failed_installs: &BTreeMap<String, (String, String)>,
 ) -> LoadResult {
     let peer_tools = &crate::faces::peer_tools(peers);
@@ -1600,6 +1656,7 @@ fn load_plugins(
         failed_installs,
     });
     crate::lifecycle::stamp_all(&mut load, &core_roots, &cfg.workspace_dir(state).join(PLUGIN_PINS));
+    builds.add_twins(&mut load);
     crate::faces::add(&mut load, peers, &awm_proto::mesh::Paths::new(state).faces());
     load
 }
