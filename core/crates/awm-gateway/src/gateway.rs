@@ -544,7 +544,7 @@ impl Gateway {
         }
         let mut pins = Pins::load(&self.state);
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        for ((name, live, old, had), (_, f, spec)) in moved.iter().zip(&fetched) {
+        for ((name, _, old, _), (_, f, spec)) in moved.iter().zip(&fetched) {
             cleanup(old);
             pins.set(Pin { name: name.clone(), source: spec.clone(), commit: f.commit.clone(), image: None, installed_at: now.clone() });
         }
@@ -1036,9 +1036,7 @@ impl Gateway {
             }
             None => (tool, inner, None),
         };
-        // A tool no local plugin serves runs where the name table says it lives (R117 item 3).
-        let peer = peer.or_else(|| if tools.contains_key(&tool) { None } else { self.owner(&tool).and_then(|o| o.peer) });
-        // A restricted session may not run a verb on another node, named or by the table.
+        // A restricted session may not run a verb on another node.
         let remote = peer.as_deref().filter(|p| *p != "local" && *p != self.node);
         if let Some(why) = crate::modes::refusal(ctx.mode.as_deref(), &tool, &verb, remote) {
             tracing::info!("mode gate: refused {tool}.{verb}: {why}");
@@ -1160,7 +1158,8 @@ impl Gateway {
         failed.map_or(Ok(None), Err)
     }
 
-    /// A call from an isolated session: its whitelist, this node only, its own scope.
+    /// A call from an isolated session: its whitelist, its own scope, and this node or the one host
+    /// of a single-host tool.
     pub async fn invoke_isolated(&self, holder: &Holder, tool: &str, envelope: &Value) -> Result<String, ApiError> {
         let refuse = |why: String| ApiError::new(403, why);
         let Some(verb) = envelope.get("verb").and_then(Value::as_str) else {
@@ -1200,6 +1199,13 @@ impl Gateway {
             crate::isolated::pin(holder, &found.spec, &mut inner).map_err(refuse)?;
             let declared = strip_stamps(&inner);
             check_arguments(tool, verb, &found.spec, &declared)?;
+            // A tool on one other node is the one remote call an isolated session may make.
+            if let Some(host) = service.strip_prefix(crate::faces::FACE_PREFIX) {
+                if host.contains(',') || declared.get("node").is_some() {
+                    return Err(refuse(format!("an isolated session may not choose the node {tool} runs on")));
+                }
+                return self.remote_call(host, tool, verb, declared, &ctx).await;
+            }
             let timeout = found.spec.get("timeout").and_then(Value::as_f64).unwrap_or(DEFAULT_CALL_TIMEOUT_S);
             let body = CallBody { face: awm_proto::mesh::Face::User, ..call_body(tool, verb, inner, &ctx.caller, false) };
             let (value, _) = self.dial(&service, &body, Duration::from_secs_f64(timeout)).await?;

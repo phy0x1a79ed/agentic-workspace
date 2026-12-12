@@ -134,13 +134,14 @@ edges.yml keeps the nodes, each node's public `key`, and the edges. An edge is `
 
 ## Builds
 
-`builds.json` is `{<plugin>: {stable:{version, ref}, experimental?:{version, ref}, uses:{<verb>:n}, ok}}`. `ref` is an artifact file for a core plugin, or a folder snapshot under `<AWM_DIR>/builds/<plugin>/<version>/` for any other.
+Only an installed plugin has two builds. A core plugin runs one build, stable. `builds.json` is `{<plugin>: {stable:{version, ref}, experimental?:{version, ref}, uses:{<verb>:n}, answered:[<verb>], ok, active}}`. `ref` is the stable build's folder snapshot at `<AWM_DIR>/builds/<plugin>/<version>/`. The experimental build runs from `installed/<plugin>`.
 
-1. Install of a new version makes it the experimental build and keeps the stable one.
-2. The supervisor runs both builds of a plugin that is not `exclusive`, each with `AWM_BUILD` set and each on its own socket. An exclusive plugin runs only the build `builds.json` marks `active`.
-3. A call goes to the experimental build when it is up, unless the call says `stable`.
-4. Promotion: after 20 successful calls to the experimental build, covering every verb the stable build answered, the experimental build becomes stable. A success is an answer with no transport error. `ok:false` in `builds.json` holds promotion, and the cutover sets it until its live checks pass.
-5. `gateway swap {plugin, version}` makes any installed version stable. `gateway stable {plugin}` flips an exclusive plugin to its stable build for every caller. Only a trusted caller may use either.
+1. An update of an installed plugin makes the new folder the experimental build. It keeps the replaced folder as the stable build, unless a build is already on trial.
+2. The two builds must declare the same tools. An update that renames a tool replaces the plugin outright and runs one build.
+3. The supervisor runs both builds of a plugin that is not `exclusive`, under the instance keys `<service>` and `<service>.experimental`, each on its own socket. An exclusive plugin runs only the build `active` names.
+4. A call goes to the experimental build when it is up. A call that says `stable` goes to the stable build when one is up.
+5. Promotion: after 20 successful calls to the experimental build, covering every verb the stable build answered, the experimental build becomes stable and the plugin restarts. A success is an answer with no transport error. `ok:false` holds promotion. The cutover sets it until its live checks pass.
+6. `gateway swap {name, version}` makes a kept version stable. `gateway stable {name}` runs an exclusive plugin's stable build for every caller. Both are trusted writes that restart the plugin.
 
 ## The gateway's socket
 
