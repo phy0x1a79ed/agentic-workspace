@@ -35,9 +35,6 @@ fn acked(reply: Result<Value, HubError>) -> Result<Value, String> {
     }
 }
 
-/// The tools a seat's agent answers with, which its MCP list carries whatever the node's pick.
-const SEAT_TOOLS: [&str; 5] = ["seats", "social", "reflection", "journal", "channel"];
-
 /// The session a start or resume answered, by its canonical id.
 fn started(reply: &Result<Value, String>) -> Started {
     match reply {
@@ -111,14 +108,6 @@ impl World for Live {
 
     async fn rename(&self, session: &str, name: &str) -> Result<(), String> {
         acked(self.hub.call_with("reflection", "rename", json!({"to": {"id": session}, "name": name}), &opts(60)).await).map(drop)
-    }
-
-    async fn load_tools(&self, session: &str) {
-        for tool in SEAT_TOOLS {
-            if let Err(e) = self.hub.call_with("tools", "load", json!({"name": tool, "session": session}), &opts(10)).await {
-                tracing::info!("seats: {tool} not loaded for {session}: {e}");
-            }
-        }
     }
 
     fn hand(&self, session: &str, line: &str) {

@@ -1,12 +1,13 @@
-//! `awm mcp`: a stateless stdio MCP server. Each `tools/list` reads the session's list from the
-//! gateway: `gateway`, `tools`, the node's pick and what the session loaded. Each `tools/call`
-//! posts to `/invoke`, so the gateway can restart under it. Once the client has listed the
-//! tools, the proxy rereads the list every `POLL` and sends `notifications/tools/list_changed`
-//! when it differs, so a hot reload (R144) or a new daily pick reaches the session without a
-//! restart. A `tools load` or `unload` sends it at once.
+//! `awm mcp`: a stdio MCP server for one session. Each `tools/list` reads the session's list from
+//! the gateway: `gateway`, `tools`, the node's pick, and the tools this session loaded, which
+//! only the proxy holds, so they end with it. Each `tools/call` posts to `/invoke`, so the
+//! gateway can restart under it. Once the client has listed the tools, the proxy rereads the
+//! list every `POLL` and sends `notifications/tools/list_changed` when it differs, so a hot
+//! reload (R144) or a new daily pick reaches the session without a restart. A `tools load` or
+//! `unload` sends it at once.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,6 +32,8 @@ pub struct Proxy {
     listed: std::sync::Mutex<Option<u64>>,
     /// Wakes a load's answer once the client has listed again.
     relisted: tokio::sync::Notify,
+    /// The tools this session loaded, and the picked tools it unloaded.
+    loaded: std::sync::Mutex<(BTreeSet<String>, BTreeSet<String>)>,
 }
 
 fn digest(tools: &Value) -> u64 {
@@ -46,6 +49,7 @@ impl Proxy {
             client: reqwest::Client::new(),
             listed: std::sync::Mutex::new(None),
             relisted: tokio::sync::Notify::new(),
+            loaded: Default::default(),
         }
     }
 
@@ -90,11 +94,14 @@ impl Proxy {
     }
 
     async fn fetch(&self) -> Result<Value, (i64, String)> {
+        let (load, hide) = {
+            let loaded = self.loaded.lock().unwrap_or_else(|p| p.into_inner());
+            (loaded.0.iter().cloned().collect::<Vec<_>>().join(","), loaded.1.iter().cloned().collect::<Vec<_>>().join(","))
+        };
         let resp = self
             .client
             .get(format!("{}/tools", self.url))
-            .query(&[("view", "session")])
-            .header(native::SESSION_PID_HEADER, session_pid().to_string())
+            .query(&[("view", "session"), ("load", &load), ("hide", &hide)])
             .send()
             .await
             .map_err(|e| (-32000, format!("awm gateway unreachable at {}: {e}", self.url)))?;
@@ -105,7 +112,7 @@ impl Proxy {
     async fn call(&self, params: &Value, out: &mpsc::UnboundedSender<Value>) -> Value {
         let name = params.get("name").and_then(Value::as_str).unwrap_or("");
         let args = params.get("arguments").cloned().unwrap_or(json!({}));
-        let changes_list = name == native::TOOLS && [native::LOAD, native::UNLOAD].iter().any(|v| args["verb"] == *v);
+        let load = (name == native::TOOLS).then(|| args["verb"].as_str()).flatten().filter(|v| [native::LOAD, native::UNLOAD].contains(v)).map(|v| v == native::LOAD);
         let sent = self
             .client
             .post(format!("{}/invoke", self.url))
@@ -132,7 +139,14 @@ impl Proxy {
                 }
             }
         };
-        if changes_list && !is_error {
+        if let (Some(load), false, Some(tool)) = (load, is_error, args.pointer("/args/name").and_then(Value::as_str)) {
+            {
+                let mut guard = self.loaded.lock().unwrap_or_else(|p| p.into_inner());
+                let (shown, hidden) = &mut *guard;
+                let (add, drop) = if load { (shown, hidden) } else { (hidden, shown) };
+                add.insert(tool.to_string());
+                drop.remove(tool);
+            }
             self.relist(out).await;
         }
         json!({"content": [{"type": "text", "text": text}], "isError": is_error})

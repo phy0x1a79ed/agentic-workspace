@@ -20,7 +20,6 @@ pub mod peer;
 pub mod pick;
 pub mod privacy;
 pub mod server;
-pub mod session_tools;
 pub mod streams;
 pub mod supervisor;
 pub mod survival;

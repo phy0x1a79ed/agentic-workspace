@@ -35,8 +35,6 @@ const SESSION_BOUND: [(&str, &[&str]); 2] =
     [("reflection", &["message_self", "compact", "mode", "whoami"]), (native::TOOLS, &[native::LOAD, native::UNLOAD])];
 /// How long a singleton's verb list, read through its host's door, stands before it is read
 /// again, and how soon a failed read is tried again.
-/// How long a session's list waits on reflection before it falls back to the session's last answer.
-const LIST_LOOKUP_WAIT: Duration = Duration::from_secs(2);
 const DOOR_VERBS_TTL: Duration = Duration::from_secs(600);
 const DOOR_VERBS_RETRY: Duration = Duration::from_secs(60);
 
@@ -69,8 +67,6 @@ pub struct Gateway {
     reloading: tokio::sync::Mutex<()>,
     /// reflection's `session_of` answers by pid, with when they were fetched.
     sessions: std::sync::Mutex<HashMap<u32, (Instant, Value)>>,
-    /// The session each listing pid last resolved to, with the pid's start time.
-    listed: std::sync::Mutex<HashMap<u32, (u64, String)>>,
     /// The verbs of each singleton another host serves, for the MCP list.
     door_verbs: std::sync::Mutex<HashMap<String, DoorVerbs>>,
     installing: tokio::sync::Mutex<()>,
@@ -88,8 +84,6 @@ pub struct Gateway {
     pub edges: RwLock<EdgeList>,
     /// The node's pick, made daily from the usage log.
     pub pick: RwLock<Pick>,
-    /// Each session's own changes to its MCP list.
-    pub session_tools: crate::session_tools::SessionTools,
     me: Weak<Gateway>,
 }
 
@@ -208,7 +202,6 @@ impl Gateway {
         }
         let marks = crate::privacy::Marks::new(&state, &workspace);
         let supervisor = Supervisor::new(&state);
-        let session_tools = crate::session_tools::SessionTools::open(&state);
         let gw = Arc::new_cyclic(|me| Self {
             marks,
             edges: RwLock::new(edges),
@@ -227,7 +220,6 @@ impl Gateway {
             peer_tools: RwLock::new(peer_tools),
             reloading: tokio::sync::Mutex::new(()),
             sessions: std::sync::Mutex::new(HashMap::new()),
-            listed: std::sync::Mutex::new(HashMap::new()),
             door_verbs: std::sync::Mutex::new(HashMap::new()),
             installing: tokio::sync::Mutex::new(()),
             hooks: Default::default(),
@@ -235,7 +227,6 @@ impl Gateway {
             topics: Default::default(),
             stream_sessions: Default::default(),
             pick: RwLock::new(Pick::default()),
-            session_tools,
             me: me.clone(),
         });
         gw.refresh_peers();
@@ -928,39 +919,11 @@ impl Gateway {
         out
     }
 
-    /// The session a `view=session` list comes from. While reflection restarts or is slow, the
-    /// pid keeps the session it last listed as, so long as the same process holds it: a list that
-    /// fell back to the pick alone would drop every load in the session.
-    pub async fn list_session(&self, pid: u32) -> Option<String> {
-        use crate::caller::Lookup;
-        let lookup = tokio::time::timeout(LIST_LOOKUP_WAIT, self.resolve_caller(pid)).await;
-        let start = crate::survival::start_time(pid as i32);
-        let mut listed = self.listed.lock().unwrap_or_else(|p| p.into_inner());
-        match lookup {
-            Ok(Lookup::Session(a)) => {
-                let session = a.get("session_id").and_then(Value::as_str)?.to_string();
-                if !listed.contains_key(&pid) {
-                    listed.retain(|p, (s, _)| crate::survival::alive_as(*p as i32, *s));
-                }
-                if let Some(start) = start {
-                    listed.insert(pid, (start, session.clone()));
-                }
-                Some(session)
-            }
-            Ok(Lookup::NoOwner { .. }) => {
-                listed.remove(&pid);
-                None
-            }
-            _ => listed.get(&pid).filter(|(s, _)| Some(*s) == start).map(|(_, session)| session.clone()),
-        }
-    }
-
     /// A session's MCP list: `gateway`, `tools` and the node's pick, less the picked tools the
-    /// session unloaded, plus the tools it loaded. With no session, the pick alone.
-    pub fn session_list(&self, session: Option<&str>) -> Vec<Value> {
-        let changes = session.map(|s| self.session_tools.of(s)).unwrap_or_default();
+    /// session unloaded, plus the tools it loaded.
+    pub fn session_list(&self, load: &BTreeSet<String>, hide: &BTreeSet<String>) -> Vec<Value> {
         let pick = self.pick.read().unwrap_or_else(|p| p.into_inner()).tools.clone();
-        self.domain_list(None, |t| is_native(t) || (pick.iter().any(|p| p == t) && !changes.hide.contains(t)) || changes.load.contains(t))
+        self.domain_list(None, |t| is_native(t) || (pick.iter().any(|p| p == t) && !hide.contains(t)) || load.contains(t))
     }
 
     /// `GET /tools?view=domains`: every tool, for an MCP proxy older than the pick, which lists

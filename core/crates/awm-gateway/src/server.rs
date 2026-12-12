@@ -1,5 +1,6 @@
 //! The gateway's HTTP surface on loopback.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use awm_proto::{CallContext, Caller, Lane, Surface, UsageEvent};
@@ -276,19 +277,20 @@ async fn status(State(gw): Gw) -> Json<Value> {
 #[derive(Deserialize)]
 struct ToolsQuery {
     view: Option<String>,
+    /// For `view=session`: the tools the session loaded, and the picked tools it unloaded, each comma-separated.
+    #[serde(default)]
+    load: String,
+    #[serde(default)]
+    hide: String,
 }
 
-/// `view=session` is a session's MCP list, for the session its pid header leads to;
+/// `view=session` is a session's MCP list, from the loads its proxy holds;
 /// `view=domains` is every tool, for an older MCP proxy; no view is the CLI's flat list.
-async fn tools(State(gw): Gw, h: HeaderMap, Query(q): Query<ToolsQuery>) -> Json<Value> {
+async fn tools(State(gw): Gw, Query(q): Query<ToolsQuery>) -> Json<Value> {
     let tools = match q.view.as_deref() {
         Some("session") => {
-            let pid = header(&h, awm_proto::native::SESSION_PID_HEADER).and_then(|p| p.parse::<u32>().ok());
-            let session = match pid {
-                Some(pid) => gw.list_session(pid).await,
-                None => None,
-            };
-            gw.session_list(session.as_deref())
+            let names = |s: &str| s.split(',').filter(|n| !n.is_empty()).map(str::to_string).collect::<BTreeSet<String>>();
+            gw.session_list(&names(&q.load), &names(&q.hide))
         }
         Some("domains") => gw.domain_tools(),
         _ => gw.flat_tools(),

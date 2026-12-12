@@ -61,8 +61,8 @@ const GATEWAY_VERBS: [NativeVerb; 22] = [
 
 const TOOLS_VERBS: [NativeVerb; 3] = [
     (DESCRIBE, "Every tool on this node, loaded or not, with its verbs: each verb's first sentence and its required and optional arguments. With `name`, that tool's full parameters; `verbs` cuts them to the verbs named.", &[("name", false), ("verbs", false)], false, Shown::Everywhere),
-    (native::LOAD, "Add the tool `name` to this session's MCP list. Find it with search or describe first. The CLI calls any tool with no load. A plugin acting for a session names it in `session`.", &[("name", true), ("session", false)], false, Shown::Everywhere),
-    (native::UNLOAD, "Take the tool `name` off this session's MCP list until a load puts it back.", &[("name", true), ("session", false)], false, Shown::Everywhere),
+    (native::LOAD, "Add the tool `name` to this session's MCP list. Find it with search or describe first. The CLI calls any tool with no load.", NAME, false, Shown::Everywhere),
+    (native::UNLOAD, "Take the tool `name` off this session's MCP list until a load puts it back.", NAME, false, Shown::Everywhere),
 ];
 
 pub fn is_native(tool: &str) -> bool {
@@ -141,33 +141,26 @@ impl Gateway {
         }
     }
 
-    /// `tools load` and `tools unload`: change the calling session's MCP list, or the list of
-    /// the session a plugin names. The session's MCP proxy lists it again at once.
+    /// `tools load` and `tools unload`: check the change the session's MCP proxy then makes to the
+    /// list it holds. Only that proxy holds a list.
     fn session_list_change(&self, verb: &str, args: &Value, ctx: &CallContext) -> Result<Value, ApiError> {
         let name = args.get("name").and_then(Value::as_str).filter(|n| !n.is_empty());
         let Some(name) = name else { return Err(ApiError::new(400, format!("tools {verb} needs `name`"))) };
-        let session = match args.get("session").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            Some(s) if ctx.caller.lane == Lane::Service => s.to_string(),
-            Some(_) => return Err(ApiError::new(403, format!("tools {verb}: only a plugin acting for a session names it"))),
-            None => match ctx.caller.session.clone().filter(|_| ctx.caller.lane == Lane::Local) {
-                Some(s) => s,
-                None => return Err(ApiError::new(400, format!(
-                    "tools {verb}: this call comes from no session on {}. Only an MCP session holds a tool list; the CLI and HTTP call any tool with no load", self.node))),
-            },
-        };
+        if ctx.surface != Surface::Mcp {
+            return Err(ApiError::new(400, format!("tools {verb}: only an MCP session holds a tool list; the CLI and HTTP call any tool with no load")));
+        }
         if is_native(name) {
             return Err(ApiError::new(400, format!("{} and {} stay on every session's list", native::GATEWAY, native::TOOLS)));
         }
         if !self.listable().contains(name) {
             return Err(ApiError::new(404, format!("tools {verb}: no tool {name:?} on {}; search finds the tools there are", self.node)));
         }
-        if verb == native::LOAD && ctx.caller.lane == Lane::Local {
+        if verb == native::LOAD {
             if let Some(why) = self.level_refusal(name, DESCRIBE, &json!({}), ctx) {
                 return Err(ApiError::new(403, why));
             }
         }
-        self.session_tools.set(&session, name, verb == native::LOAD);
-        Ok(json!({"tool": name, "session": session, "listed": verb == native::LOAD}))
+        Ok(json!({"tool": name, "listed": verb == native::LOAD}))
     }
 
     /// The gateway's own context for a call to a machines backend: a plugin call, trusted.

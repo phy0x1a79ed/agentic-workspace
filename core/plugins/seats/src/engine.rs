@@ -63,8 +63,6 @@ pub trait World: Send + Sync {
     async fn remote_control(&self, session: &str, on: bool, name: &str) -> Result<(), String>;
     /// `reflection rename` on `session`, or why it failed.
     async fn rename(&self, session: &str, name: &str) -> Result<(), String>;
-    /// `tools load` of the seat's tools on `session`, so its MCP list carries them whatever the node's pick.
-    async fn load_tools(&self, session: &str);
     /// Type one line into a hand-mounted chat's holder.
     fn hand(&self, session: &str, line: &str);
     /// Queue one row for social.
@@ -325,7 +323,6 @@ impl Seats {
     }
 
     async fn mounted(&self, s: &Seat, session: &str) {
-        self.world.load_tools(session).await;
         if s.is_room() {
             return;
         }

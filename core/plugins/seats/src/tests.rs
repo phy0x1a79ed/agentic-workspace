@@ -39,7 +39,6 @@ struct W {
     mounted: HashMap<String, String>,
     latest: HashMap<String, String>,
     hands: Vec<(String, String)>,
-    loaded: Vec<String>,
     live_reports: Vec<Value>,
     seat_reports: Vec<Value>,
     /// Each `rename` call: session, name.
@@ -190,9 +189,6 @@ impl World for Fake {
             w.rc.remove(session);
         }
         Ok(())
-    }
-    async fn load_tools(&self, session: &str) {
-        self.w().loaded.push(session.into());
     }
     fn hand(&self, session: &str, line: &str) {
         self.w().hands.push((session.into(), line.into()));
@@ -384,7 +380,6 @@ async fn a_refresh_restarts_the_agent_between_turns_on_the_pick_and_keeps_its_co
 
     t.world.w().up.insert("hand-started".into());
     t.seats.adopt(&decl(), "hand-started").await;
-    assert_eq!(t.world.w().loaded, ["job-1", "job-2", "hand-started"], "a start, a resume and an adopt each load the seat's tools");
     assert!(!t.seats.set_refresh("opal", "D0TEST", "opus", "high").await.unwrap().refresh, "a session the seat only adopted is never restarted");
 }
 

@@ -297,11 +297,8 @@ fn gateway_end_to_end() {
     let listed = |mcp: &mut Mcp| -> Vec<Value> { mcp.request("tools/list", json!({}))["result"]["tools"].as_array().cloned().unwrap_or_default() };
     let names = |tools: &[Value]| -> Vec<String> { tools.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect() };
     assert_eq!(names(&listed(&mut mcp)), ["gateway", "tools"]);
-    let (text, err) = mcp.call("tools", json!({"verb": "load", "args": {"name": "fake"}}));
-    assert!(err && text.contains("no session"), "a load from no session: {text}");
-    // This test process is the session the proxy serves: its pid is the proxy's parent.
-    let mcp_session = json!({std::process::id().to_string(): {"ok": true, "known": true, "session_id": "cc-mcp", "trust": "trusted", "mode": null, "cwd": "/"}});
-    write(&node.state.join("sessions.json"), &mcp_session.to_string());
+    let (code, out, errout) = cli(&url, &["tools", "load", "--name", "fake"]);
+    assert!(code != 0 && format!("{out}{errout}").contains("only an MCP session"), "a load from the CLI: {out}{errout}");
     let (text, err) = mcp.call("tools", json!({"verb": "load", "args": {"name": "nosuch"}}));
     assert!(err && text.contains("nosuch"), "an unknown load names the tool: {text}");
     let (text, err) = mcp.call("tools", json!({"verb": "load", "args": {"name": "fake"}}));
@@ -311,15 +308,14 @@ fn gateway_end_to_end() {
     assert!(!err, "{text}");
     let tools = listed(&mut mcp);
     assert_eq!(names(&tools), ["caller", "fake", "gateway", "tools"]);
-    let other: Value = http().get(format!("{url}/tools?view=session")).header("X-Awm-Session-Pid", "4242").send().unwrap().json().unwrap();
-    assert_eq!(names(other["tools"].as_array().unwrap()), ["gateway", "tools"], "a load reaches no other session");
+    // A second proxy of the same session, as after a resume, starts from the pick: only a proxy holds its loads.
+    let mut other = Mcp::start(&url);
+    other.request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}}));
+    assert_eq!(names(&listed(&mut other)), ["gateway", "tools"], "a load reaches no other proxy");
+    drop(other);
     let (text, err) = mcp.call("tools", json!({"verb": "unload", "args": {"name": "caller"}}));
     assert!(!err && mcp.notes.len() == 1, "{text}");
     assert_eq!(names(&listed(&mut mcp)), ["fake", "gateway", "tools"]);
-    // While reflection cannot answer, the session keeps its loads: the pid lists as its last session.
-    write(&node.state.join("sessions.json"), &json!({std::process::id().to_string(): "restarting"}).to_string());
-    assert_eq!(names(&listed(&mut mcp)), ["fake", "gateway", "tools"], "{}", fail("a list with reflection unanswering"));
-    write(&node.state.join("sessions.json"), &mcp_session.to_string());
     let (text, err) = mcp.call("tools", json!({"verb": "describe", "args": {"name": "caller"}}));
     assert!(!err && text.contains("\"tool\": \"caller\"") && text.contains("echo"), "an unloaded tool's describe: {text}");
     let (text, err) = mcp.call("tools", json!({"verb": "describe"}));
