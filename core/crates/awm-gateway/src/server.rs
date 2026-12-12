@@ -312,14 +312,16 @@ async fn invoke(State(gw): Gw, h: HeaderMap, body: Option<Json<Value>>) -> Resul
         return Err(ApiError::new(400, "missing 'name' in payload"));
     };
     let args = body.get("args").cloned().filter(|a| !a.is_null()).unwrap_or_else(|| json!({}));
-    let ctx = context(&gw, &h, Surface::Http).await?;
+    let mut ctx = context(&gw, &h, Surface::Http).await?;
+    ctx.stable = body.get("stable").and_then(Value::as_bool).unwrap_or(false);
     let session = ctx.caller.lane == Lane::Local && matches!(ctx.surface, Surface::Mcp | Surface::Cli);
     let mut args = args;
     if session {
         crate::files::inline_file_arg(name, &mut args).map_err(|e| ApiError::new(400, e))?;
     }
     let again = session.then(|| args.clone());
-    let mut result = gw.invoke(name, args, &ctx).await?;
+    let invoked = gw.invoke_marked(name, args, &ctx).await?;
+    let mut result = invoked.text;
     // The session's node is where inline file content lands; a plugin or a peer takes it as sent.
     // Each further piece is the session's own call again, through every gate.
     if let Some(args) = &again {
@@ -327,7 +329,12 @@ async fn invoke(State(gw): Gw, h: HeaderMap, body: Option<Json<Value>>) -> Resul
         let more = |overlay: Value| async move { gw.invoke(name, crate::files::with_more(args, &overlay), ctx).await.map_err(|e| e.detail.to_string()) };
         result = crate::files::localize(&result, &gw.node, more).await;
     }
-    Ok(Json(json!({"result": result})))
+    let mut reply = json!({"result": result});
+    if invoked.experimental {
+        reply["experimental"] = json!(true);
+        reply["notice"] = json!(gw.notices.first(ctx.caller.session.as_deref(), name));
+    }
+    Ok(Json(reply))
 }
 
 #[derive(Deserialize)]

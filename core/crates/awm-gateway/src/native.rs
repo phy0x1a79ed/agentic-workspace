@@ -37,7 +37,7 @@ const NAME: &[(&str, bool)] = &[("name", true)];
 const MACHINE: &[(&str, bool)] = &[("name", true), ("confirm", false)];
 
 const GATEWAY_VERBS: [NativeVerb; 24] = [
-    ("status", "The gateway's status: node, uptime, plugins and services.", &[], false, Shown::Everywhere),
+    ("status", "The gateway's status: node, uptime, plugins and services, each peer link, and whether each singleton this node reaches is up on its host.", &[], false, Shown::Everywhere),
     ("plugins", "Every plugin the loader read: loaded, refused with the reason, and skipped.", &[], false, Shown::Everywhere),
     ("services", "Every service of the loaded plugins and every one the hub knows: status, pid, enabled, tools and mount.", &[], false, Shown::Everywhere),
     ("service_start", "Start the service `name` and clear its crash breaker.", NAME, true, Shown::Everywhere),

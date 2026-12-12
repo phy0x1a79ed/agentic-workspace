@@ -64,6 +64,7 @@ pub struct Gateway {
     pub edges: RwLock<EdgeList>,
     /// The node's pick, made daily from the usage log.
     pub pick: RwLock<Pick>,
+    pub notices: crate::notice::Notices,
     me: Weak<Gateway>,
 }
 
@@ -190,6 +191,7 @@ impl Gateway {
             egress: Default::default(),
             topics: Default::default(),
             pick: RwLock::new(Pick::default()),
+            notices: Default::default(),
             me: me.clone(),
         });
         gw.refresh_catalogue();
@@ -930,6 +932,20 @@ impl Gateway {
 
     pub fn status(&self) -> Value {
         let load = self.read_load();
+        let catalogues = self.catalogue.peers();
+        // Each singleton this node reaches through a face, per host: up while the host's link
+        // holds and some build of the tool runs there. Read from memory, with no call out.
+        let singletons: Vec<Value> = load
+            .plugins
+            .iter()
+            .filter_map(|p| Some((p, p.face.as_deref()?)))
+            .flat_map(|(p, hosts)| p.tools.iter().flat_map(move |t| hosts.split(',').map(move |h| (t.name.clone(), h.to_string()))))
+            .map(|(tool, host)| {
+                let up = catalogues.get(&host).is_some_and(|c| c.connected && c.entry(&tool).is_some_and(|e| e.builds.iter().any(|b| b.up)));
+                json!({"tool": tool, "host": host, "up": up})
+            })
+            .collect();
+        let links: BTreeMap<&String, bool> = catalogues.iter().map(|(n, c)| (n, c.connected)).collect();
         json!({
             "status": "ok",
             "node": self.node,
@@ -942,6 +958,8 @@ impl Gateway {
             "connected": self.hub.connected(),
             "hold": self.supervisor.held(),
             "tripped": self.supervisor.failed(),
+            "links": links,
+            "singletons": singletons,
         })
     }
 
