@@ -1,0 +1,136 @@
+# The mesh wire (wave A2)
+
+## Purpose & Contents
+
+This file fixes the wire and the files of the A2 plugin mesh. The Rust SDK, the Python gatewayclient, the gateway and the edge all code against it, so a change here changes all four. It holds the file layout, the socket protocol, caller proof and caller lists, the catalogue, the edge, builds, tokens and file arguments. The identity shape is `identity.md`. The manifest schema is `awm-proto/src/manifest.rs`. Types named here live in `awm-proto/src/mesh.rs` and `awm-trust/src/mesh.rs`.
+
+## Files
+
+The gateway is a directory: it writes files that every plugin reads without a call. Each write is atomic (write then rename). `<run>` is `<AWM_DIR>/run`.
+
+| Path | Writer | What |
+|---|---|---|
+| `<run>/sock/<service>.<build>.sock` | the service | its socket; `<build>` is `stable` or `experimental` |
+| `<run>/edge/<node>.sock` | the gateway | the tunnel into one peer node |
+| `<run>/gateway.sock` | the gateway | the gateway's own mesh socket: the `gateway` tool, its topics, tokens |
+| `<run>/catalogue.json` | the gateway | `Catalogue`: this node's entries and each peer's |
+| `<run>/callers/<service>.json` | the gateway | `CallerList`: who may call that service |
+| `<run>/nodes.json` | the gateway | each node's public key, from edges.yml |
+| `<AWM_DIR>/keys/node.key` | the gateway | the node key, made at first start |
+| `<AWM_DIR>/keys/plugins/<plugin>.key` | install | the plugin key, made at install |
+| `<AWM_DIR>/policy.toml` | the host | level overrides and private grants |
+| `<AWM_DIR>/builds.json` | install | each plugin's stable and experimental build |
+
+A key file is a 32-byte Ed25519 seed, base64url, mode 0600. A public key travels as 32 bytes base64url.
+
+An external service runs as its own user, so it cannot write `<run>/sock`. It listens at `$AWM_SOCKET` when the unit sets it, else at the fixed path under its own `AWM_DIR`. It names that path on register, and the gateway records it in the catalogue. Its socket has mode 0666, since every call proves its caller anyway.
+
+## The socket protocol
+
+One connection carries one exchange. Every message is one line of JSON. A line is at most 64 MiB.
+
+1. The caller sends a hello: `{"mesh":1, "node", "plugin", "to", "op", "ts", "nonce", "sig"}`. `to` is the service, `op` is `call`, `emit` or `session`, `ts` is unix seconds, and `nonce` is 16 random bytes base64url.
+2. The caller sends the body line.
+3. The callee checks the hello (§ Caller proof), then answers.
+
+The body and the answer per `op`:
+
+- `call`: body `{tool, verb, args, face?, stable?, token?, chain?}`. `face` is `user` for a user verb and absent for a service verb. The answer is `{ok:true, result, experimental?}` or `{ok:false, error, error_class?, status?, experimental?}`. Closing the connection cancels the call.
+- `emit`: body `{topic}`. The answer is `{ok:true}`, then one line per payload, until either side closes.
+- `session`: body `{kind, init, token?, chain?}`. The answer is `{ok:true}` or `{ok:false, error}`. Then each side sends `WsMsg` lines, `{text}`, `{b64}` or `{close}`, until either side closes.
+
+`status` on a failed call carries the HTTP status the gateway answers an agent with: 400 for bad arguments, 403 for a refusal, 404 for an unknown tool or verb.
+
+`experimental` is true when this build, or any build the call reached, is experimental. A callee ORs the bit of every call it made while serving the call into its answer. `stable:true` makes every SDK in the chain dial stable builds only, and pass `stable` on.
+
+## Caller proof
+
+The caller signs, with its plugin key, the string `awm-mesh/1\n<node>\n<plugin>\n<to>\n<op>\n<ts>\n<nonce>\n<sha256 hex of the body line>`. The gateway signs as plugin `gateway` with the node key.
+
+The callee admits the hello when all of these hold:
+
+1. `ts` is within 120 s of its clock, and it saw no other hello with this nonce in that window.
+2. `<run>/callers/<to>.json` lists `node`/`plugin` with this public key.
+3. The entry names what the body asks for: the verb of a call (its user verb when `face` is `user`), the topic of an emit, or the kind of a session. `*` names every one.
+
+The callee answers a refused hello `{ok:false, status:403, error}` and closes. The error never names a node the callee has no edge to.
+
+A `CallerList` is `{service, callers:[{node, plugin, key, verbs, user, emits, sessions}]}`. `verbs` lists service verbs, `user` user verbs, `emits` topics and `sessions` session kinds, each a list of names or `["*"]`. The gateway writes it from three sources:
+
+1. Every local plugin whose `[[calls]]` names this service's tool, or a contract it implements, with the verbs, `emits` and `sessions` it names. A soft call counts.
+2. Every peer plugin whose node's catalogue entry declares such a call, when the verb is `public`, or `private` and granted to that node or plugin in `policy.toml`.
+3. The gateway itself, with `*` for every list: it admits agents, serves faces and relays `awm listen`.
+
+The list carries data and the check is fixed, so a plugin on an older SDK enforces the current rules.
+
+## Policy
+
+`policy.toml` is the host's own file beside its plugins.
+
+> [level]
+> "relay.issue" = "private"   # a verb's level, over the manifest
+>
+> [[grant]]
+> tool = "relay"
+> verbs = ["issue", "join"]    # absent: every verb
+> node = "mizar"
+> plugin = "channel"           # absent: every plugin on that node
+
+`gateway grant` and `gateway revoke` edit it. The gateway rewrites the caller lists and resends the catalogue on each change, so a revoked grant refuses the next call.
+
+## The catalogue
+
+`Catalogue` is `{node, nodes:{<node>: NodeCatalogue}}`. `NodeCatalogue` is `{node, connected, key, entries:[Entry]}`. An `Entry` is:
+
+> {tool, plugin, service, sdk, manifest_hash, implements:[...], key,
+>  verbs:[{name, level, user}], calls:[{tool|contract, verbs}],
+>  builds:[{build, version, up, socket?}]}
+
+`key` is the plugin's public key. `socket` appears only in the local node's entries. `user` marks a verb an agent may call, and lists a user verb by its own name.
+
+1. The local entries come from the loaded plugins and their registered services.
+2. Over each edge the far gateway sends the near one its catalogue, cut to what the near node may call: public verbs, and private verbs granted to that node. A tool with no verb left is not sent. Local verbs never leave the node.
+3. The far side sends the whole cut catalogue first on each connect, then the whole cut catalogue again on every change. The near side replaces that node's entries on each message, so a missed change heals.
+4. A dropped edge marks the node `connected:false` and keeps its entries for the `node` enum. A call to it fails at dial.
+
+The SDK reads `catalogue.json` before each dial, cached by its mtime. An unknown tool or verb fails before any dial. The `node` argument offers only nodes whose catalogue holds the tool.
+
+## The edge
+
+An edge is `ssh <node> awm edge-serve`, as today, kept open by the near gateway. It carries newline JSON frames by id.
+
+1. `{"id", "name":"_catalogue"}` opens the far catalogue stream. Each reply line with `more` carries one cut `NodeCatalogue`.
+2. `{"id", "name":"_tunnel", "args":{"socket":"<service>.<build>"}}` opens a line tunnel to that socket on the far node. Each line either side writes travels as `{"id","line"}`. Either side ends it with `_ws_close`.
+
+`<run>/edge/<node>.sock` takes the near end. A client connects, sends `{"tunnel":"<service>.<build>"}` as its first line, then speaks the socket protocol through it. The near gateway relays the lines and logs nothing per call. The far `edge-serve` dials the socket from its own catalogue, and relays only to a socket of a tool whose cut catalogue the near node holds.
+
+edges.yml keeps the nodes, each node's public `key`, and the edges. An edge is `{network, key: user|service, port?, user?}`. A service edge's forced command is `awm edge-serve --from <node> --level service`, and a user edge runs the same command with the client's own arguments. The `tools` allowlist, `singleton_doors` and `singletons` are gone.
+
+## Faces and the node argument
+
+1. A tool served on no local plugin, whose catalogue on one or more peers lists user verbs, gets a generated face: an ordinary local plugin under `<AWM_DIR>/faces/<plugin>/`, root `faces`, with `face` set in its manifest. It has no process. The gateway serves its tool by dialing the host. It regenerates the face when the entry's `manifest_hash` changes, and deletes it when no peer lists the tool.
+2. A face of a tool on several peers takes a required `node` argument. A face of a tool on one peer calls that peer.
+3. A verb of a tool that declares `node = true` takes an optional `node` argument, listing the nodes whose catalogue holds the tool. The callee's SDK relays a call that names another node to the same tool there, with the call's token chain, and returns its answer.
+4. A plugin fans out with `nodes_with(tool)` and one call per node. It merges the answers itself.
+
+## Builds
+
+`builds.json` is `{<plugin>: {stable:{version, ref}, experimental?:{version, ref}, uses:{<verb>:n}, ok}}`. `ref` is an artifact file for a core plugin, or a folder snapshot under `<AWM_DIR>/builds/<plugin>/<version>/` for any other.
+
+1. Install of a new version makes it the experimental build and keeps the stable one.
+2. The supervisor runs both builds of a plugin that is not `exclusive`, each with `AWM_BUILD` set and each on its own socket. An exclusive plugin runs only the build `builds.json` marks `active`.
+3. A call goes to the experimental build when it is up, unless the call says `stable`.
+4. Promotion: after 20 successful calls to the experimental build, covering every verb the stable build answered, the experimental build becomes stable. A success is an answer with no transport error. `ok:false` in `builds.json` holds promotion, and the cutover sets it until its live checks pass.
+5. `gateway swap {plugin, version}` makes any installed version stable. `gateway stable {plugin}` flips an exclusive plugin to its stable build for every caller. Only a trusted caller may use either.
+
+## Tokens
+
+The token and its chain are `identity.md`'s. On the wire:
+
+1. The gateway mints a token for each agent call to a verb that declares `identity = true`, and passes it as `token`.
+2. A callee resolves a local token with `{op:"call", to:"gateway", tool:"gateway", verb:"token_resolve", args:{token}}` and caches the answer until its `expires`. A token from another node comes with `chain`, the list of links, which the callee's SDK checks against `nodes.json`.
+3. A plugin hands a token on with `token_child {token, to}` on the minting node, or `token_link {token, chain, to}` elsewhere. The SDK does this for every call it makes while it serves a call that carried a token.
+
+## File arguments
+
+A verb marks a file argument with `files = [...]` in its manifest. The caller's SDK reads each named path on its own node and sends `{"$file": {name, b64}}` in its place, up to 24 MiB. The callee's SDK writes the bytes to a temporary file and passes its path to the handler. A reply never carries file bytes this way. The gateway's reply path for pieced transfers stays as it is.

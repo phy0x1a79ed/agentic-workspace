@@ -38,6 +38,9 @@ pub struct PluginMeta {
     /// Holds state or a single resource, so only one build of it runs at a time (sdk-cutover).
     #[serde(default)]
     pub exclusive: bool,
+    /// A generated face: the node that hosts the tool it calls (mesh-wire § Faces).
+    #[serde(default)]
+    pub face: Option<String>,
 }
 
 fn default_version() -> String {
@@ -182,6 +185,9 @@ pub struct ToolDecl {
     /// Per-verb exceptions, by service verb name.
     #[serde(default)]
     pub verb: BTreeMap<String, VerbDecl>,
+    /// Its verbs take a `node` argument, and the SDK relays a call that names another node.
+    #[serde(default)]
+    pub node: bool,
     /// Retired: the threshold picks which tools load (surface-model/threshold). Read only to warn.
     #[serde(default, skip_serializing)]
     pub tier: Option<toml::Value>,
@@ -214,6 +220,9 @@ pub struct VerbDecl {
     /// The trust levels that may call the user verb. Empty: any the tool admits.
     #[serde(default)]
     pub callers: Vec<String>,
+    /// The verb needs the caller's identity, so the gateway mints a token for each agent call.
+    #[serde(default)]
+    pub identity: bool,
 }
 
 impl VerbDecl {
@@ -334,7 +343,14 @@ pub struct CallDecl {
     /// The tool's major. A contract carries its own.
     #[serde(default)]
     pub major: Option<u32>,
+    #[serde(default)]
     pub verbs: Vec<String>,
+    /// The emit topics it subscribes to.
+    #[serde(default)]
+    pub emits: Vec<String>,
+    /// The direct-session kinds it opens.
+    #[serde(default)]
+    pub sessions: Vec<String>,
     /// The plugin works without the callee, so the call never refuses the plugin's install.
     #[serde(default)]
     pub soft: bool,
@@ -359,8 +375,8 @@ impl CallDecl {
             (None, Some(c), Some(_)) => return Err(format!("calls contract {c:?} with a major: the contract names its own")),
             _ => return Err("a [[calls]] table names exactly one of tool and contract".into()),
         };
-        if self.verbs.is_empty() {
-            return Err(format!("calls {callee} with no verbs"));
+        if self.verbs.is_empty() && self.emits.is_empty() && self.sessions.is_empty() {
+            return Err(format!("calls {callee} with no verbs, emits or sessions"));
         }
         if let Some(v) = self.verbs.iter().find(|v| !crate::valid_verb_name(v)) {
             return Err(format!("calls {callee} verb {v:?}, which is not a valid verb name"));
@@ -509,7 +525,8 @@ soft = true
         ] {
             assert!(call(body).unwrap().unwrap_err().contains(why), "{body}");
         }
-        assert!(call("tool='j'\n").is_err(), "verbs is required");
+        assert!(call("tool='j'\n").unwrap().unwrap_err().contains("no verbs, emits or sessions"));
+        assert!(call("tool='j'\nemits=['news']\n").unwrap().is_ok(), "a subscription alone is a call");
     }
 
     /// A manifest written before the per-verb schema still parses, so an external plugin not yet
