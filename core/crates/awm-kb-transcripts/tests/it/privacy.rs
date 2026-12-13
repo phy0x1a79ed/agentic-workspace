@@ -194,7 +194,7 @@ async fn a_peer_never_sees_what_a_mark_covers() {
     assert_eq!(r.app.query(&json!({"query": "kitchen"}), LOCAL).await.unwrap()["hits"].as_array().unwrap().len(), 4);
 }
 
-/// A session productivity served from a grant: a tool result whose reply carries the notice.
+/// A session social served from a grant: a tool result whose reply carries the notice.
 fn served(text: &str) -> String {
     let reply = json!({"confidential": privacy::CONFIDENTIAL, "messages": [text]}).to_string();
     let line = json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": reply}]}});
@@ -202,7 +202,7 @@ fn served(text: &str) -> String {
 }
 
 #[tokio::test]
-async fn no_caller_sees_a_session_productivity_served_from_a_grant() {
+async fn no_caller_sees_a_session_social_served_from_a_grant() {
     let r = rig();
     write_gz(&r.archive().join("-p-open").join("s-open.jsonl.gz"), &msgs(&["the kitchen sink"]), 30.0);
     write_gz(&r.archive().join("-p-open").join("s-mail.jsonl.gz"), &served("kitchen invoice"), 30.0);

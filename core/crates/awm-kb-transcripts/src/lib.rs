@@ -5,7 +5,7 @@
 //! `prune` is the one verb that destroys data, so it stays off the MCP surface and dry-runs
 //! unless told otherwise. A peer may not sweep or prune, and sees nothing of a privately
 //! marked project, nor of a session that ever worked under a marked path. No caller sees a
-//! session that productivity served from a grant (its transcript holds `privacy::CONFIDENTIAL`).
+//! session that social served from a grant (its transcript holds `privacy::CONFIDENTIAL`).
 
 pub mod daily;
 pub mod index;

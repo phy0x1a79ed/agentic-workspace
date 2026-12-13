@@ -38,3 +38,13 @@ def test_a_verb_that_needs_an_argument_declares_it_required():
                 for fn in FUNCTIONS}
     assert required["restore"] == {"snapshot"}
     assert required["note_upsert"] == {"title", "content"}
+
+
+def test_no_agent_sees_the_live_check_and_there_is_no_url():
+    """`status` is the live check channel reads for the Trilium site, and the
+    link is channel's: neither is an agent's verb."""
+    import tomllib
+    from pathlib import Path
+    tool = tomllib.loads((Path(__file__).parents[1] / "awm-plugin.toml").read_text())["tool"][0]
+    assert "url" not in tool["verbs"]
+    assert tool["verb"]["status"]["user"] is False

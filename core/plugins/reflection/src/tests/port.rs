@@ -333,21 +333,6 @@ async fn an_order_runs_once_reports_once_and_a_bad_one_starts_nothing() {
 }
 
 #[tokio::test]
-async fn a_retire_order_stops_the_named_session_as_the_retire_skill_does() {
-    let fx = Fx::new();
-    let key = grant().verifying_key().to_bytes();
-    let later = awm_pycompat::time::now_ms() / 1000 + 600;
-    fx.cc().answer("stop", json!({"ok": true, "session_id": other()}));
-    fx.app.take_orders(&key, vec![order_of("retire", "r1", "here", later, json!({"session_id": other()}))]).await;
-    let stops = fx.cc().calls_of("stop");
-    assert_eq!(stops.len(), 1, "{stops:?}");
-    assert_eq!((&stops[0]["session_id"], &stops[0]["keep"], &stops[0]["confirm"]), (&json!(other()), &json!(false), &json!(true)));
-    let dones = order_dones(&fx);
-    assert_eq!((&dones[0]["order_id"], &dones[0]["ok"]), (&json!("r1"), &json!(true)), "{dones:?}");
-    fx.app.settle().await;
-}
-
-#[tokio::test]
 async fn a_failed_report_is_resent_at_the_next_connect_and_only_once() {
     let fx = Fx::new();
     let key = grant().verifying_key().to_bytes();

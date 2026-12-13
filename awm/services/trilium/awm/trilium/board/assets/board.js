@@ -79,12 +79,12 @@ function seatGroup(s, c) {
   const down = (roster.nodes || []).some((n) => n.name === s.node && n.down);
   const until = Number(s.hold_until) * 1000;
   if ((s.held || "").startsWith("outside")) return ["needs_you", `${s.held.slice(8)} wrote from outside the lab; admit them or not`];
-  if (c && c.section === "needs_you") return ["needs_you", c.line];
+  if (c && c.section === "needs_you") return ["needs_you"];
   if (s.held === "scope") return ["error", `its scope ${s.scope} is missing`];
   if (until > Date.now()) return ["error", `4 starts failed; held until ${new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`];
   if (down) return ["error", `${s.node} is down`];
   if (s.paused) return ["error", `the seats on ${s.node} are paused`];
-  return [s.state === "empty" ? "standby" : "active", c && c.line];
+  return [s.state === "empty" ? "standby" : "active"];
 }
 
 const cardsInView = () => (view.kind === "seats"
@@ -103,7 +103,6 @@ function card(c) {
                         "aria-selected": selected === id ? "true" : "false", onclick: () => select(selected === id ? null : id) },
     el("div", { class: "t" }, c.private ? el("span", { class: "awm-lock", title: "Private" }, "◌") : null, el("span", {}, show(c.title))),
     el("div", { class: "right" },
-      urlsIn(c.line).length ? el("span", { class: "awm-tag", title: "The ask holds a link" }, "link") : null,
       c.approvals ? el("span", { class: "awm-tag appr" }, `${c.approvals} to approve`) : null,
       seat ? el("span", { class: "awm-tag seat" }, seat.level || "seat") : null,
       seat && seat.remote_control ? el("span", { class: "awm-tag seat", title: "Remote Control is on" }, "RC") : null,

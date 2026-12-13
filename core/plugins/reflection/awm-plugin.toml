@@ -41,7 +41,7 @@ identity = true
 [tool.verb.mcp]
 identity = true
 
-# Agents reach a peer through `channel post`; channel and operations call this.
+# Agents reach a peer through `channel post`; channel calls this.
 [tool.verb.message]
 identity = true
 user = false

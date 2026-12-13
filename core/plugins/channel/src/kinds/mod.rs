@@ -2,9 +2,12 @@
 
 pub mod bot;
 pub mod browser;
+pub mod bucket;
 pub mod machine;
 pub mod peer;
 pub mod room;
+pub mod seat;
+pub mod site;
 
 use std::time::Duration;
 
@@ -50,10 +53,10 @@ pub fn holder(call: &Call) -> Result<Holder, VerbError> {
     })
 }
 
-/// A backend's refusal, as a channel call reports it.
+/// A backend's refusal, as a channel call reports it, its class kept.
 pub fn backend_error(e: HubError) -> VerbError {
     match e {
-        HubError::Verb { error, .. } => VerbError::value(error),
+        HubError::Verb { error, error_class, .. } => VerbError::new(error_class.as_deref().unwrap_or("ValueError"), error),
         HubError::NotInstalled { detail, .. } | HubError::NotUp { detail, .. } | HubError::Http { detail, .. } => VerbError::runtime(detail),
         HubError::Transport { reason, .. } => VerbError::runtime(format!("the backend could not be reached: {reason}")),
     }

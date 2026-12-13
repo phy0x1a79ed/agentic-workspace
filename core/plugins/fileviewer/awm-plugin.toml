@@ -5,10 +5,15 @@ version = "0.2.0"
 [[service]]
 name = "fileviewer"
 
+# channel's file sites replace the mount (DECISIONS § zero-calls/sites); its verb is off the
+# agent surface until wave C deletes it.
 [[tool]]
 name = "fileviewer"
 major = 1
 verbs = ["status"]
+
+[tool.verb.status]
+user = false
 
 [needs]
 secrets = []

@@ -93,12 +93,8 @@ def active_of(card: dict[str, Any]) -> int:
 
 def card_state(card: dict[str, Any]) -> str:
     """One live card as the panels draw it: the value of its label on the package note."""
-    doing = next((t.get("subject") or t.get("content") for t in card.get("todos") or []
-                  if t.get("status") == "in_progress"), None) or card.get("status")
-    section = section_of(card)
-    values = {"title": title_of(card), "section": section, "node": card.get("node"),
+    values = {"title": title_of(card), "section": section_of(card), "node": card.get("node"),
               "session": card.get("session_id"), "where": where_of(card),
-              "line": (card.get("reason") if section == "needs_you" else None) or doing,
               "created": int(card.get("created") or 0), "active": active_of(card),
               "approvals": len(pending(card)),
               "private": bool(card.get("private"))}

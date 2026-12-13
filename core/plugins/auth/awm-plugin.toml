@@ -13,8 +13,12 @@ name = "auth"
 major = 1
 verbs = [
     "config_get", "config_set", "device_list", "device_mint", "device_revoke", "edge_material",
-    "front", "status",
+    "front", "landing", "status",
 ]
+
+# The landing cards, for channel's sites list.
+[tool.verb.landing]
+user = false
 
 [[tool]]
 name = "httpsfront"
