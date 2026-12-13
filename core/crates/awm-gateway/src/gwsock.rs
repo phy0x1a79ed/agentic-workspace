@@ -20,7 +20,7 @@ impl Gateway {
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path)?;
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(awm_proto::mesh::SOCKET_MODE))?;
         let nonces = Arc::new(Nonces::default());
         loop {
             let (stream, _) = listener.accept().await?;
@@ -117,7 +117,7 @@ impl Gateway {
             "token_link" => {
                 let chain: Vec<Link> = serde_json::from_value(args.get("chain").cloned().unwrap_or(json!([]))).unwrap_or_default();
                 tokens
-                    .link(&self.catalogue.key, &self.node, &text("token"), chain, plugin, &text("to"), &text("to_node"))
+                    .link(&self.catalogue.key, &self.catalogue.node_keys(), &self.node, &text("token"), chain, plugin, &text("to"), &text("to_node"))
                     .map(|c| json!({"chain": c}))
             }
             _ => {

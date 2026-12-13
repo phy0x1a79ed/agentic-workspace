@@ -17,6 +17,8 @@ pub const HELLO_WINDOW_S: i64 = 120;
 pub const GATEWAY_PLUGIN: &str = "gateway";
 /// The largest file a call carries inline.
 pub const MAX_FILE_BYTES: usize = 24 << 20;
+/// Every mesh socket's mode: its owner, and the group of the directory it lives in.
+pub const SOCKET_MODE: u32 = 0o660;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

@@ -1342,7 +1342,7 @@ impl Gateway {
         // The host reads the caller only from the token's chain (mesh-wire § Faces): held to the call's end.
         body.caller = None;
         let minted = self.identities.mint(&self.node, GATEWAY_PLUGIN, ctx);
-        let chain = self.identities.link(&self.catalogue.key, &self.node, &minted.token, vec![], GATEWAY_PLUGIN, &entry.plugin, node);
+        let chain = self.identities.link(&self.catalogue.key, &self.catalogue.node_keys(), &self.node, &minted.token, vec![], GATEWAY_PLUGIN, &entry.plugin, node);
         body.chain = chain.map_err(|e| ApiError::new(500, e.to_string()))?;
         body.token = Some(minted.token.clone());
         let timeout = Duration::from_secs_f64(DEFAULT_CALL_TIMEOUT_S);

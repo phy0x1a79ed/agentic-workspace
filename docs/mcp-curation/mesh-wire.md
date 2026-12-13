@@ -23,7 +23,9 @@ The gateway is a directory: it writes files that every plugin reads without a ca
 
 A key file is a 32-byte Ed25519 seed, base64url, mode 0600. A public key travels as 32 bytes base64url.
 
-An external service runs as its own user, so it cannot write `<run>/sock`. It listens at `$AWM_SOCKET` when the unit sets it, else at the fixed path under its own `AWM_DIR`. It names that path on register, and the gateway records it in the catalogue. Its socket has mode 0666, since every call proves its caller anyway.
+An external service runs as its own user, so it cannot write `<run>/sock`. It listens at `$AWM_SOCKET` when the unit sets it, else at the fixed path under its own `AWM_DIR`. It names that path on register, and the gateway records it in the catalogue.
+
+Every socket has mode 0660, so only its owner and its group reach it. A new socket takes its directory's group when the directory is setgid, else its owner's. On a host whose external services run as other users, give `<run>` and each external socket's directory a group that the gateway's user and those users share, and make the directories setgid. **CAUTION** Without that group, the gateway cannot dial an external service and the service cannot dial `gateway.sock`, so every call between them fails at connect.
 
 ## A service's start
 
@@ -125,7 +127,7 @@ An edge is `ssh <node> awm edge-serve`, as today, kept open by the near gateway.
 1. Path `/hub/edge` opens the catalogue link. The far `edge-serve` relays it to its gateway's `/hub/edge/<near>`, with the edge token. The far gateway sends the near node's cut `NodeCatalogue` on open and on each change. The near gateway sends its `PeerCallers` on open and on each change.
 2. Path `/mesh/tunnel/<service>.<build>.sock` opens a line tunnel to that socket on the far node. Each line travels as one text `WsMsg`. The far `edge-serve` finds the socket in its own `catalogue.json` and opens it only for a service with a verb above `local`. The callee's caller list admits or refuses the hello.
 
-`<run>/edge/<node>.sock` takes the near end. A client connects, sends `{"tunnel":"<service>.<build>.sock", "wake"?: true}` as its first line, then speaks the socket protocol through it. The near gateway relays the lines and logs nothing per call. The catalogue link never wakes a sleeping node. A tunnel wakes it only when its first line says `wake`, which the gateway sends for an MCP or CLI call.
+`<run>/edge/<node>.sock` takes the near end. A client connects, sends `{"tunnel":"<service>.<build>.sock", "wake"?: true}` as its first line, then speaks the socket protocol through it. The near gateway relays the lines and logs nothing per call. The catalogue link never wakes a sleeping node. A tunnel wakes it only when its first line says `wake` and the gateway's own process opened it. The gateway sends `wake` for an MCP or CLI call.
 
 edges.yml keeps the nodes, each node's public `key`, and the edges. An edge is `{network, key: user|service, port?, user?}`. A service edge's forced command is `awm edge-serve --from <node> --level service`, and a user edge runs the same command with the client's own arguments. The `tools` allowlist, `singleton_doors` and `singletons` are gone.
 
@@ -156,7 +158,7 @@ Only an installed plugin has two builds. A core plugin runs one build, stable. `
 
 - `token_resolve {token}` answers the `Identity`, or `ok:false` for an unknown or dead token.
 - `token_child {token, to}` answers `{token}`: a child for the local plugin `to`. Only the minting node answers it.
-- `token_link {token, chain?, to, to_node}` answers `{chain}`: the chain with a new link to `to` on `to_node`, signed with this node's key.
+- `token_link {token, chain?, to, to_node}` answers `{chain}`: the chain with a new link to `to` on `to_node`, signed with this node's key. It refuses a chain that does not check against `nodes.json` or does not end at the asking plugin on this node.
 
 Its emit topics are `awm/plugins`, `awm/services` and `awm/usage`, as today, under `to` = `gateway`.
 
