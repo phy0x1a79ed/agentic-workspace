@@ -257,7 +257,16 @@ impl<G: Gateway> App<G> {
 
     /// `verb` on every provider at once, with each one's outcome.
     pub async fn everyone(&self, verb: &str, args: &Value) -> Vec<(Provider, Result<Value, HarnessError>)> {
-        let providers = self.providers().await;
+        self.ask(self.providers().await, verb, args).await
+    }
+
+    /// `verb` on every provider that runs on node `here`. A pid means nothing on another node.
+    pub async fn everyone_on(&self, here: &str, verb: &str, args: &Value) -> Vec<(Provider, Result<Value, HarnessError>)> {
+        let local = self.providers().await.into_iter().filter(|p| p.node.as_deref().is_none_or(|n| n == here)).collect();
+        self.ask(local, verb, args).await
+    }
+
+    async fn ask(&self, providers: Vec<Provider>, verb: &str, args: &Value) -> Vec<(Provider, Result<Value, HarnessError>)> {
         let asks = providers.iter().map(|p| self.harness_call(p, verb, args.clone()));
         providers.iter().cloned().zip(join_all(asks).await).collect()
     }

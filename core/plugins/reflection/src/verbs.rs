@@ -226,7 +226,7 @@ impl<G: Gateway> App<G> {
     async fn session_of(&self, args: &Value) -> Result<Value, Failure> {
         let pid = int(args, "pid");
         let answers: Vec<(Provider, Value)> = self
-            .everyone("resolve", &json!({"pid": pid}))
+            .everyone_on(&self.node.name(), "resolve", &json!({"pid": pid}))
             .await
             .into_iter()
             .filter_map(|(p, got)| got.map_err(|e| tracing::info!("reflection: {e}")).ok().map(|v| (p, v)))
