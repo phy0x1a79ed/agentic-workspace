@@ -379,6 +379,7 @@ async fn run_service(gw: Arc<Gateway>, spec: ServiceSpec, retired: Arc<AtomicBoo
         if done() {
             break;
         }
+        gw.builds.failed(&spec.plugin, spec.build);
         if gw.supervisor.held() {
             tracing::error!("service {} exited in hold mode; left down", spec.instance());
             break;
@@ -468,6 +469,7 @@ fn spawn(gw: &Gateway, spec: &ServiceSpec, env: &BTreeMap<String, String>) -> st
         .env("AWM_SOCKET", paths.socket(&spec.name, spec.build))
         .env("AWM_PLUGIN_KEY_FILE", paths.plugin_key(&spec.plugin))
         .env("AWM_PLUGIN_DIR", &spec.plugin_dir)
+        .env("AWM_BIN_DIR", crate::builds::bin_dir(&gw.state, &spec.plugin_dir))
         .env_remove("AWM_SERVICE_ID")
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)
