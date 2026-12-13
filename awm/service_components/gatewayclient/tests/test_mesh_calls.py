@@ -460,3 +460,28 @@ async def test_a_face_call_reads_trust_only_from_its_chain_and_a_relay_only_what
     assert (await from_altair("journal", {**relay, "origin": "elsewhere"}))["status"] == 403
     assert (await from_altair("journal", {**relay, "origin": "granted"}))["result"] == "here"
     assert (await from_altair("journal", relay))["result"] == "here", "a relay altair starts"
+
+
+async def test_each_call_is_counted_and_reported_once_a_control_ws_takes_it(net):
+    net.entry("journal", ["get"])
+    ad = await serve(net, "journal", {"get": lambda args: args})
+    net.allow("journal", verbs=["get"])
+    adapter_mod._calls.clear()
+    adapter_mod._reporter = None
+    await gc.call("journal", "get")
+    await gc.call("journal", "get")
+    assert adapter_mod._calls == {("journal", "get", True): 2}, "with no control WS the counts wait"
+
+    class Ws:
+        sent: list = []
+
+        async def send(self, text):
+            self.sent.append(json.loads(text))
+
+    ad._control_ws = Ws()
+    await adapter_mod.report_through(ad)
+    await gc.call("journal", "get")
+    usage = {"kind": "usage", "surface": "plugin", "tool": "journal", "verb": "get", "ok": True}
+    counted = [f for f in Ws.sent if f["kind"] == "usage"]
+    assert counted == [{**usage, "n": 2}, {**usage, "n": 1}] and not adapter_mod._calls
+    adapter_mod._reporter = None

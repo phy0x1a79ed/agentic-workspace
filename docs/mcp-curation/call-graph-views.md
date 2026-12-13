@@ -27,7 +27,7 @@ The Trilium fleet status page holds the three views (`awm/services/trilium/awm/t
 
 1. `gateway catalogue`, a plugin-facing verb, returns `catalogue.json` as the node sees it.
 2. Each node's telemetry part reads it with each hello and tools read. It reports its own entries with public verbs only and no socket paths, beside `gateway usage`'s `calls` over 31 days. The roster keeps each node's last report and merges them with alcor's own catalogue for the push.
-3. The SDK (0.3.2 on) counts each call it makes by callee tool, verb and outcome, and sends the counts as `usage` frames on its control connection. The gateway logs each under the callee's plugin, with the caller plugin as `name`. A plugin pinned to an older SDK sends no counts, so its calls show as unused.
+3. The SDK (0.3.2 on, Rust and Python) counts each call it makes by callee tool, verb and outcome, and sends the counts as `usage` frames on its control connection. The gateway logs each under the callee's plugin, with the caller plugin as `name`. A plugin pinned to an older SDK sends no counts, so its calls show as unused.
 
 Gotchas for the build:
 

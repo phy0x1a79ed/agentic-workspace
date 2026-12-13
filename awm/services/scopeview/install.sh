@@ -9,7 +9,7 @@ AWM="${AWM_ROOT:-$REPO/awm}"
 . "$AWM/plugin-env.sh"
 
 run "$AWM/service_components/config" --no-deps
-run "$AWM/../core/sdk/0.3.1/gatewayclient" --no-deps
+run "$AWM/../core/sdk/0.3.2/gatewayclient" --no-deps
 run "$HERE"
 
 bake_runtime_env
