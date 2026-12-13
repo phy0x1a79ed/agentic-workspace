@@ -10,7 +10,7 @@ A call carries no identity by default. A verb that needs one says so in its mani
 
 1. The gateway that admits an agent call mints the token: the gateway of the node where the session runs. That gateway resolves the calling pid and checks the session mode, as it does today. No other gateway mints a token, and no other gateway can resolve one. Another gateway only extends a token's chain (item 5).
 2. A token is bound to one holder: the plugin the call was admitted to, named by its plugin key.
-3. A token has a lifetime: `call` dies when the admitted call returns, and `session` dies when the session leaves reflection's list.
+3. A token has a lifetime: `call` dies when the admitted call returns, or two minutes after it was minted if the call is still running, and `session` dies when the session leaves reflection's list.
 4. A token is an opaque string `awmid1.<node>.<nonce>`. `<node>` is the minting node. `<nonce>` is 32 random bytes, base64url.
 5. A holder that hands work to another plugin asks its own gateway for a child for that plugin. The child carries the same identity with the new holder, appends the parent holder to `via`, and dies no later than its parent. On the minting node the gateway makes the child in memory. On any other node the gateway adds a signed link to the token's chain (§ Resolution on the inbound connection). The token string stays the minting node's.
 

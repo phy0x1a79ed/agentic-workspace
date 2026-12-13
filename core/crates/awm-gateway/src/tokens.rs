@@ -10,8 +10,8 @@ use awm_trust::mesh::{check_chain, link_hash, nonce, now, sign_link, ChainError,
 
 /// How long a link vouches for a token, at most.
 pub const LINK_TTL_S: i64 = 300;
-/// The end of a call token whose call never returns.
-pub const CALL_TTL_S: i64 = 3600;
+/// The end of a call token whose call has not returned, as the default call timeout.
+pub const CALL_TTL_S: i64 = 120;
 
 #[derive(Default)]
 pub struct Tokens {
