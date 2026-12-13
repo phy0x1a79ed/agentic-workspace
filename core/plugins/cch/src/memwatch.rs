@@ -171,8 +171,7 @@ pub fn top_hogs(home: &ClaudeHome, n: usize) -> Vec<Hog> {
         .take(n)
         .map(|(rss_kb, pid)| {
             let (session, session_id) = owner(home, pid);
-            let in_jobs = std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
-                .is_ok_and(|c| c.contains(&format!("/{}/", crate::jobs::SLICE)));
+            let in_jobs = awm_plugin_sdk::procfs::cgroup_unit(pid).is_some_and(|u| u.starts_with("awm-job-"));
             Hog { pid, rss_kb, command: command(pid), session, session_id, in_jobs }
         })
         .collect()

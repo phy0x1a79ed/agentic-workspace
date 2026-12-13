@@ -241,7 +241,7 @@ impl Paths {
                     .collect(),
                 jobs_max: JobsMax::parse(var("AWM_KEEP_JOBS_MAX")),
                 jobs_pressure: seconds(var("AWM_KEEP_JOBS_PRESSURE"), 10.0),
-                wrapper: user.join(".local").join("bin").join("awm-job"),
+                wrapper: user.join(".local").join("bin").join(crate::jobs::WRAPPER_NAME),
                 unit_dir: user.join(".config").join("systemd").join("user"),
             },
             isolated: IsolatedKnobs {
@@ -297,7 +297,7 @@ impl Paths {
                 passed_env: Vec::new(),
                 jobs_max: JobsMax::Auto,
                 jobs_pressure: 10.0,
-                wrapper: root.join(".local").join("bin").join("awm-job"),
+                wrapper: root.join(".local").join("bin").join(crate::jobs::WRAPPER_NAME),
                 unit_dir: root.join(".config").join("systemd").join("user"),
             },
             isolated: IsolatedKnobs {

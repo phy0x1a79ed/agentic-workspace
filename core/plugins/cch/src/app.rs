@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use crate::claim::DaemonKeys;
 use crate::control::{self, ControlError, RemoveJob, Remover, Target};
 use crate::isolated::{self, Isolated};
-use crate::jobs::{self, JobDirs, JobWatch};
+use crate::jobs::{self, JobWatch};
 use crate::keeper::{self, Keeper};
 use crate::lane::{Host, LaneError};
 use crate::lifecycle::{self, DaemonGate, Effects as _};
@@ -300,8 +300,8 @@ impl Live {
         // The promise store moved to `<service dir>/pending`: the replay reads the migrated one.
         migrate::migrate(&self.paths).await;
         self.replay().await;
-        let layout = self.job_layout().await;
-        let hooks = hooks_reconcile::reconcile(&self.paths, layout.prefix.as_deref()).await;
+        let prefix = jobs::apply(&self.paths.keep, &self.keeper.host).await;
+        let hooks = hooks_reconcile::reconcile(&self.paths, prefix.as_deref()).await;
         for change in &hooks.changes {
             tracing::info!("cch: hooks: {change}");
         }
@@ -314,22 +314,6 @@ impl Live {
             tracing::warn!("cx: {r}");
         }
         self.spawn_loops();
-    }
-
-    /// Installs the job wrapper and slice, so the hook reconcile can point sessions at them.
-    async fn job_layout(&self) -> jobs::Layout {
-        let (total_kb, _) = memwatch::read_meminfo().await;
-        let bus = awm_plugin_sdk::proc::user_manager_env();
-        let layout = jobs::apply(&self.paths.keep, total_kb * 1024, bus.as_ref(), keeper::Host::systemd_version(&self.keeper.host).await).await;
-        if layout.wrapper_written || layout.slice_written {
-            tracing::info!(
-                "cch: job memory {:?}: wrapper written {}, slice written {}",
-                layout.jobs_max,
-                layout.wrapper_written,
-                layout.slice_written
-            );
-        }
-        layout
     }
 
     async fn replay(&self) {
@@ -355,7 +339,7 @@ impl Live {
         });
     }
 
-    /// The keeper, the memory watch, the pool loop, the isolated login sync and the session
+    /// The keeper, the memory and job watches, the pool loop, the isolated login sync and the session
     /// events, each respawned if it dies.
     fn spawn_loops(&self) {
         let k = self.keeper.clone();
@@ -364,11 +348,13 @@ impl Live {
         let notify =
             Notify { node: config::node_name(), operator: self.paths.operator_dm.clone(), social_peer: self.paths.social_peer.clone() };
         let low = self.paths.keep.memory_low;
-        let jobs =
-            (self.paths.keep.jobs_max != JobsMax::Off).then(|| JobWatch::new(JobDirs::system(), self.paths.keep.jobs_pressure));
         spawn_supervised("keep.memory", RESPAWN, move || {
-            watch_memory(MemWatch::new(low), jobs.clone(), SystemNode { home: home.clone() }, hub.clone(), notify.clone())
+            watch_memory(MemWatch::new(low), SystemNode { home: home.clone() }, hub.clone(), notify.clone())
         });
+        if self.paths.keep.jobs_max != JobsMax::Off {
+            let threshold = self.paths.keep.jobs_pressure;
+            spawn_supervised("keep.jobs", RESPAWN, move || watch_jobs(JobWatch::system(threshold)));
+        }
         // Spawned even when the pool is off: the bookkeeping in its tick runs regardless.
         if let Some(why) = self.pool_loop.enabled() {
             tracing::info!("cx: not tending the warm pool — {why}");
@@ -480,29 +466,16 @@ async fn keep_daemon_running(keeper: Arc<Keeper>) -> anyhow::Result<()> {
     }
 }
 
-async fn watch_memory(
-    mut watch: MemWatch,
-    mut jobs: Option<JobWatch>,
-    node: SystemNode,
-    hub: Hub,
-    notify: Notify,
-) -> anyhow::Result<()> {
+async fn watch_memory(mut watch: MemWatch, node: SystemNode, hub: Hub, notify: Notify) -> anyhow::Result<()> {
     loop {
-        if let Some(mut j) = jobs.take() {
-            jobs = tokio::task::spawn_blocking(move || {
-                let swept = j.tick(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists());
-                if let Some(id) = &swept.thrashed {
-                    tracing::warn!("keep: killed {id}: it stalled the job memory for {} ticks", jobs::PRESSURE_STRIKES);
-                }
-                if !swept.orphans.is_empty() {
-                    tracing::warn!("keep: killed job scopes whose wrapper died: {}", swept.orphans.join(", "));
-                }
-                j
-            })
-            .await
-            .ok();
-        }
         memwatch::memory_tick(&mut watch, &node, &hub, &notify, epoch_now()).await;
+        tokio::time::sleep(memwatch::TICK).await;
+    }
+}
+
+async fn watch_jobs(mut watch: JobWatch) -> anyhow::Result<()> {
+    loop {
+        watch.tick(|pid| awm_plugin_sdk::procfs::start_ticks(pid).is_some());
         tokio::time::sleep(memwatch::TICK).await;
     }
 }

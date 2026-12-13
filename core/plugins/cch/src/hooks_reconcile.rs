@@ -219,6 +219,7 @@ fn patch(paths: &Paths, doc: &mut Map<String, Value>) -> Result<(Vec<String>, bo
 /// unset or names an awm wrapper: an operator's own prefix stays. Answers the change, if any.
 fn patch_prefix(doc: &mut Map<String, Value>, prefix: Option<&str>) -> Result<Option<String>, String> {
     let key = crate::jobs::PREFIX_KEY;
+    let ours = |v: &str| Path::new(v).file_name().is_some_and(|n| n == crate::jobs::WRAPPER_NAME);
     if prefix.is_none() && !doc.contains_key("env") {
         return Ok(None);
     }
@@ -226,11 +227,11 @@ fn patch_prefix(doc: &mut Map<String, Value>, prefix: Option<&str>) -> Result<Op
         return Err("settings.json `env` is not an object".into());
     };
     match prefix {
-        Some(p) if env.get(key).and_then(Value::as_str).is_none_or(|v| v != p && v.ends_with("/awm-job")) => {
+        Some(p) if env.get(key).and_then(Value::as_str).is_none_or(|v| v != p && ours(v)) => {
             env.insert(key.into(), json!(p));
             Ok(Some(format!("env {key}: set")))
         }
-        None if env.get(key).and_then(Value::as_str).is_some_and(|v| v.ends_with("/awm-job")) => {
+        None if env.get(key).and_then(Value::as_str).is_some_and(ours) => {
             env.remove(key);
             Ok(Some(format!("env {key}: cleared")))
         }
