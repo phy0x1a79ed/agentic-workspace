@@ -64,7 +64,7 @@ fn an_ask_waits_in_needs_you_until_the_session_works_again() {
     let mizar = |state| roster("mizar", vec![live("ccA", Some(state))]);
     st.reconcile(&mizar("working")).unwrap();
     let out = st.card_ask("ccA", Some("mizar"), "review", "look at the diff", None).unwrap();
-    assert_eq!(out, json!({"card_id": "ccA", "section": "needs_you", "status": "review"}));
+    assert_eq!(out, json!({"card_id": "ccA", "section": "needs_you", "status": "review", "rc_url": null}));
     st.reconcile(&mizar("working")).unwrap();
     assert_eq!(place(&st, "ccA"), ("needs_you".into(), json!("review")), "the turn that asked is still working: no answer yet");
     st.reconcile(&mizar("done")).unwrap();
