@@ -1,9 +1,11 @@
-//! The jobs' cron, parsed as Python's `awm.config.cron` did, and routine's schedule
-//! arguments built from a job row. These replace the in-process scheduler's tests.
+//! The jobs' cron, parsed as Python's `awm.config.cron` did, and dvc's timers built from a
+//! job row.
 
 use std::collections::BTreeSet;
 
-use awm_plugin_dvc::clock::{self, JITTER_S, PROJECT};
+use awm_plugin_dvc::timers;
+
+use crate::common;
 use awm_plugin_dvc::cron::{parse, to_on_calendar};
 use awm_plugin_dvc::jobs::{spec_for, CACHE_SYNC, JOBS, WORKSPACE_BACKUP};
 use awm_plugin_dvc::runs::Row;
@@ -79,42 +81,69 @@ fn day_of_month_and_day_of_week_are_ored_when_both_are_restricted() {
     assert_eq!(parse("0 3 */1 * 0").unwrap().next_due(sat).unwrap(), at(2026, 11, 7, 3, 0));
 }
 
-// -- the clock: routine's schedule args from a job row --------------------------------------
+// -- the timers: dvc's systemd units from a job row ----------------------------------------
 
 fn row(v: Value) -> Row {
     v.as_object().unwrap().clone()
 }
 
 #[test]
-fn an_enabled_row_is_scheduled_at_its_cron_with_its_window_and_last_fire() {
-    let spec = spec_for(CACHE_SYNC).unwrap();
-    let last: f64 = 1_791_074_502.508_852_2;
-    let r = row(json!({"name": CACHE_SYNC, "cron": "15 2 * * *", "enabled": 1, "catchup_window_s": 72000, "last_fire_at": last}));
+fn a_timer_fire_runs_once_per_slot_and_only_inside_its_catch_up_window() {
+    let r = |last: f64| row(json!({"name": CACHE_SYNC, "cron": "0 4 * * *", "enabled": 1, "catchup_window_s": 72000, "last_fire_at": last}));
+    let slot = at(2026, 12, 13, 4, 0);
+    assert_eq!(parse("0 4 * * *").unwrap().prev_due(slot + 59.0).unwrap(), slot);
 
-    let args = clock::schedule_args(spec, &r).unwrap().unwrap();
-
-    assert_eq!(
-        args,
-        json!({
-            "project": PROJECT,
-            "name": "dvc-cache-sync",
-            "timer": "*-*-* 02:15:00",
-            "jitter_s": JITTER_S,
-            "catchup_s": 72000,
-            "last_slot": "2026-10-04T00:41:42+00:00",
-        })
-    );
-    assert_eq!(args["last_slot"], awm_plugin_dvc::iso(last.floor()));
-
-    let never = row(json!({"name": WORKSPACE_BACKUP, "enabled": 1, "catchup_window_s": 3600, "last_fire_at": 0.0}));
-    let args = clock::schedule_args(spec_for(WORKSPACE_BACKUP).unwrap(), &never).unwrap().unwrap();
-    assert_eq!((args["name"].as_str(), args["timer"].as_str()), (Some("dvc-workspace-backup"), Some("*-*-* 05:30:00")), "the default cron");
-    assert!(args.get("last_slot").is_none());
-
-    let off = row(json!({"name": CACHE_SYNC, "cron": "0 4 * * *", "enabled": 0, "catchup_window_s": 72000}));
-    assert_eq!(clock::schedule_args(spec, &off).unwrap(), None);
-    for cron in ["@every 5m", "0 4 1 * 1", "not a cron"] {
-        assert!(clock::schedule_args(spec, &row(json!({"name": CACHE_SYNC, "cron": cron, "enabled": 1}))).is_err(), "{cron}");
-    }
+    assert_eq!(timers::fire_guard(&r(at(2026, 12, 12, 4, 0) + 41.0), slot + 30.0).unwrap(), None, "the jittered fire of a new slot runs");
+    assert!(timers::fire_guard(&r(slot + 30.0), slot + 45.0).unwrap().unwrap().contains("already ran"), "a second fire of one slot");
+    assert_eq!(timers::fire_guard(&r(0.0), slot + 19.0 * 3600.0).unwrap(), None, "a node that slept runs the slot at wake");
+    assert!(timers::fire_guard(&r(0.0), slot + 21.0 * 3600.0).unwrap().unwrap().contains("catch-up window"), "but not past the window");
+    assert!(timers::fire_guard(&row(json!({"cron": "not a cron"})), slot).is_err());
 }
 
+#[test]
+fn an_enabled_row_gets_a_timer_and_a_disabled_or_unconfigured_one_loses_it() {
+    let (_t, dir) = common::tempdir();
+    static LOG: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> = std::sync::OnceLock::new();
+    fn ctl(args: &[&str]) -> Result<(), String> {
+        LOG.get_or_init(Default::default).lock().unwrap().push(args.join(" "));
+        Ok(())
+    }
+    let spec = spec_for(CACHE_SYNC).unwrap();
+    let on = row(json!({"name": CACHE_SYNC, "cron": "15 2 * * *", "enabled": 1, "catchup_window_s": 72000}));
+
+    assert_eq!(timers::sync_one(&dir, spec, &on, None, ctl), json!({"installed": true, "timer": "*-*-* 02:15:00"}));
+    let timer = std::fs::read_to_string(dir.join("awm-dvc-cache-sync.timer")).unwrap();
+    assert!(timer.contains("OnCalendar=*-*-* 02:15:00\nPersistent=true\nRandomizedDelaySec=60\n"), "{timer}");
+    let service = std::fs::read_to_string(dir.join("awm-dvc-cache-sync.service")).unwrap();
+    assert!(service.contains("ExecStart=/bin/bash -lc 'awm gateway sync --trigger timer'"), "{service}");
+    let backup = timers::service_text(spec_for(WORKSPACE_BACKUP).unwrap());
+    assert!(backup.contains("'awm gateway backup_run --job workspace_backup --trigger timer'"), "{backup}");
+    assert_eq!(timers::installed(&dir)[CACHE_SYNC], true);
+
+    let off = row(json!({"name": CACHE_SYNC, "cron": "15 2 * * *", "enabled": 0}));
+    assert_eq!(timers::sync_one(&dir, spec, &off, None, ctl), json!({"installed": false, "disabled": true}));
+    assert!(!dir.join("awm-dvc-cache-sync.timer").exists() && !dir.join("awm-dvc-cache-sync.service").exists());
+    timers::sync_one(&dir, spec, &on, None, ctl);
+    assert_eq!(timers::sync_one(&dir, spec, &on, Some("no dvc.toml"), ctl), json!({"installed": false, "unconfigured": "no dvc.toml"}));
+    assert_eq!(timers::installed(&dir)[CACHE_SYNC], false);
+    assert_eq!(
+        LOG.get().unwrap().lock().unwrap().clone(),
+        [
+            "daemon-reload", "enable --now awm-dvc-cache-sync.timer",
+            "disable --now awm-dvc-cache-sync.timer", "daemon-reload",
+            "daemon-reload", "enable --now awm-dvc-cache-sync.timer",
+            "disable --now awm-dvc-cache-sync.timer", "daemon-reload",
+        ]
+    );
+    assert!(timers::sync_one(&dir, spec, &row(json!({"name": CACHE_SYNC, "cron": "0 4 1 * 1", "enabled": 1})), None, ctl)["error"].as_str().unwrap().contains("both"));
+}
+
+#[test]
+fn only_a_timer_run_that_goes_wrong_pages() {
+    let ev = |trigger: &str, status: &str| json!({"job": CACHE_SYNC, "trigger": trigger, "status": status, "message": "boom"});
+    for status in ["failed", "error", "stalled"] {
+        assert!(timers::alarm(&ev("timer", status)).unwrap().contains(status));
+    }
+    assert_eq!(timers::alarm(&ev("timer", "succeeded")), None);
+    assert_eq!(timers::alarm(&ev("manual", "failed")), None);
+}

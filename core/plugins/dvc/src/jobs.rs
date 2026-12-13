@@ -1,5 +1,5 @@
-//! The two backup jobs, and the one path every submission takes. The service's verbs and
-//! `dvc run-job` all come through [`run_job`], which claims the job's single-flight slot,
+//! The two backup jobs, and the one path every submission takes. The service's verbs, its
+//! timers and `dvc run-job` all come through [`run_job`], which claims the job's single-flight slot,
 //! records the attempt and hands back a task id, so run history is complete.
 //!
 //! What a job does is code, here. When it runs is state in `dvc_jobs`, seeded from these
@@ -28,8 +28,8 @@ pub struct JobSpec {
     pub catchup_window_s: i64,
     /// Formatted with the in-flight task id.
     pub busy_note: &'static str,
-    /// The routine that fires it.
-    pub routine: &'static str,
+    /// The `awm` call its timer makes.
+    pub timer_call: &'static str,
     /// Whether a new node starts with the job on.
     pub seed_enabled: bool,
 }
@@ -44,7 +44,7 @@ pub const JOBS: [JobSpec; 2] = [
         // off does not fire a stale backup on boot.
         catchup_window_s: 20 * 3600,
         busy_note: "sync task {task} is still running — a second full-cache scan would only duplicate its work. Pass force=true to submit anyway.",
-        routine: "dvc-cache-sync",
+        timer_call: "gateway sync",
         seed_enabled: true,
     },
     JobSpec {
@@ -56,7 +56,9 @@ pub const JOBS: [JobSpec; 2] = [
         cron: "30 5 * * *",
         catchup_window_s: 20 * 3600,
         busy_note: "backup task {task} is still running — a second whole-tree scan would only duplicate its work. Pass force=true to submit anyway.",
-        routine: "dvc-workspace-backup",
+        timer_call: "gateway backup_run --job workspace_backup",
+        // Off until Tony turns it on: a mirror that deletes on the remote propagates a local
+        // deletion, and it has never run on any node (main plan Q19).
         seed_enabled: false,
     },
 ];

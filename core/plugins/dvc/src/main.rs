@@ -2,7 +2,6 @@
 //! Globus login and the state check.
 
 use std::io::BufRead;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use awm_dvcdata::DataCmd;
@@ -11,7 +10,7 @@ use awm_plugin_dvc::jobs::{self, Live};
 use awm_plugin_dvc::runs::RunsDao;
 use awm_plugin_dvc::service::{self, Dvc};
 use awm_plugin_dvc::watcher::{Timing, Watcher};
-use awm_plugin_dvc::{clock, config, snapshot, Paths};
+use awm_plugin_dvc::{config, snapshot, timers, Paths};
 use awm_plugin_sdk::Service;
 use awm_statecheck::cli::StateCmd;
 use clap::{Parser, Subcommand};
@@ -28,8 +27,7 @@ struct Cli {
 enum Cmd {
     /// Run the dvc service (the default).
     Serve,
-    /// Run one backup job and wait for its verdict, with no gateway. routine's timer runs this;
-    /// it is also the escape hatch by hand. Exits 0 on success or when declined as in flight.
+    /// Run one backup job and wait for its verdict, with no gateway: the escape hatch by hand. Exits 0 on success or when declined as in flight.
     RunJob {
         /// cache_sync or workspace_backup.
         #[arg(long, default_value = jobs::CACHE_SYNC)]
@@ -146,11 +144,6 @@ fn run_job(paths: &Paths, job: &str, timeout: u64, force: bool, dry_run: bool, t
         }
     };
     let api = Native::new(&paths.state_dir());
-    if trigger == "schedule" && !dry_run {
-        // Stamped before the submit, so the slot routine is told of on the next schedule
-        // sync matches the one this fire served.
-        let _ = dao.set_last_fire(job, awm_plugin_dvc::now());
-    }
     let live = Live { paths, api: &api };
     let result = match jobs::run_job(paths, &dao, &live, job, trigger, force, dry_run) {
         Ok(r) => r,
@@ -221,41 +214,33 @@ async fn serve(paths: Paths) -> anyhow::Result<()> {
     }
     let emit_ctx = ctx.clone();
     let emit: awm_plugin_dvc::watcher::Emit = Arc::new(move |p: Value| {
+        if let Some(text) = timers::alarm(&p) {
+            let hub = emit_ctx.hub().clone();
+            tokio::spawn(async move { service::page(&hub, &text).await });
+        }
         emit_ctx.emit(awm_plugin_dvc::watcher::TOPIC, p);
     });
     let watcher = Watcher::new(dao.clone(), api.clone(), emit, Timing::default());
-    let plugin_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let dvc = Arc::new(Dvc {
         paths: paths.clone(),
         dao: dao.clone(),
         api,
         watcher: Some(watcher.clone()),
         hub: Some(ctx.hub().clone()),
-        plugin_dir: plugin_dir.clone(),
         hook_bin: paths.awm_dir.join("bin").join("dvc"),
+        unit_dir: timers::unit_dir(),
+        systemctl: timers::live_systemctl,
     });
     let awm_dir = paths.awm_dir.clone();
-    let hub = ctx.hub().clone();
     let ready = async move {
         tokio::spawn(watcher.run());
-        tokio::spawn(async move {
-            // routine may start after dvc. Wait for it, then hand it the two timers.
-            let mut idle = std::time::Duration::from_secs(5);
-            loop {
-                if let Ok(Some(_)) = hub.owner("routine").await {
-                    break;
-                }
-                tokio::time::sleep(idle).await;
-                idle = (idle * 2).min(std::time::Duration::from_secs(300));
-            }
-            let rows = match dao.list_jobs() {
-                Ok(r) => r,
-                Err(e) => return tracing::warn!("dvc: could not read dvc_jobs: {e}"),
-            };
-            let unconfigured = config::load(&awm_dir).err().map(|e| e.0);
-            let out = clock::sync_all(&hub, &plugin_dir, &rows, unconfigured.as_deref()).await;
-            tracing::info!("dvc: routine clock: {out}");
-        });
+        let rows = match dao.list_jobs() {
+            Ok(r) => r,
+            Err(e) => return tracing::warn!("dvc: could not read dvc_jobs: {e}"),
+        };
+        let unconfigured = config::load(&awm_dir).err().map(|e| e.0);
+        let out = tokio::task::spawn_blocking(move || timers::sync_all(&timers::unit_dir(), &rows, unconfigured.as_deref(), timers::live_systemctl)).await;
+        tracing::info!("dvc: timers: {out:?}");
     };
     service::mount(svc, dvc).on_ready(ready).run().await
 }
