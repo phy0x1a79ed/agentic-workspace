@@ -257,9 +257,9 @@ def test_the_package_holds_each_live_cards_display_state(world):
                 card("b", "working", status="busy", todos=[{"subject": "build", "status": "in_progress"}])], 1)
     assert package(fake) == {
         ids.state_label("a"): {"title": "Card a", "section": "needs_you", "node": "mizar", "session": "a",
-                               "where": "awm/dev", "line": "look", "created": 1000, "active": 1500, "approvals": 1, "private": True},
+                               "where": "awm/dev", "created": 1000, "active": 1500, "approvals": 1, "private": True},
         ids.state_label("b"): {"title": "Card b", "section": "working", "node": "mizar", "session": "b",
-                               "where": "awm/dev", "line": "build", "created": 1000, "active": 1000}}
+                               "where": "awm/dev", "created": 1000, "active": 1000}}
 
 
 def test_a_card_leaves_the_package_when_it_ends_or_folds_and_moves_with_its_section(world):
