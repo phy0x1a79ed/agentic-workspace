@@ -1,0 +1,26 @@
+{
+  "nodes": [
+    {"node": "alcor", "connected": true, "key": "", "entries": [
+      {"tool": "telemetry", "plugin": "telemetry", "service": "telemetry", "verbs": [],
+       "calls": [{"tool": "trilium", "verbs": ["ops_render"], "soft": true}], "builds": [{"build": "stable", "version": "0.1.0", "up": true}]},
+      {"tool": "relay", "plugin": "relay", "service": "relay", "implements": ["rooms@1"], "verbs": [{"name": "issue", "level": "public"}],
+       "builds": [{"build": "stable", "version": "0.1.0", "up": true}]}
+    ]},
+    {"node": "mizar", "connected": true, "key": "", "entries": [
+      {"tool": "channel", "plugin": "channel", "service": "channel", "verbs": [{"name": "list", "level": "public", "user": true}],
+       "calls": [{"contract": "rooms@1", "verbs": ["issue"]}, {"tool": "ghost", "verbs": ["boo"]}, {"tool": "telemetry", "verbs": ["nodes", "report"]}],
+       "builds": [{"build": "stable", "version": "0.2.0", "up": true}]},
+      {"tool": "relay", "plugin": "relay", "service": "relay", "implements": ["rooms@1"], "verbs": [{"name": "issue", "level": "public"}],
+       "builds": [{"build": "stable", "version": "0.1.0", "up": true}]}
+    ]},
+    {"node": "deneb", "connected": false, "key": "", "entries": [
+      {"tool": "trilium", "plugin": "trilium", "service": "trilium", "verbs": [{"name": "ops_render", "level": "public"}],
+       "builds": [{"build": "stable", "version": "0.1.0", "up": false}]}
+    ]}
+  ],
+  "calls": [
+    {"node": "mizar", "caller": "channel", "tool": "relay", "n": 40},
+    {"node": "alcor", "caller": "telemetry", "tool": "trilium", "n": 3}
+  ],
+  "faces": [{"node": "mizar", "tool": "trilium", "host": "deneb"}]
+}

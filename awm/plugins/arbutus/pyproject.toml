@@ -7,7 +7,7 @@ name = "awm-arbutus"
 version = "0.1.0"
 requires-python = ">=3.11"
 description = "AWM arbutus plugin: the machines@1 backend for the Arbutus OpenStack project."
-dependencies = ["awm-gatewayclient==0.3.1", "cryptography>=42", "httpx", "pyyaml", "websockets"]
+dependencies = ["awm-gatewayclient==0.3.2", "cryptography>=42", "httpx", "pyyaml", "websockets"]
 
 [tool.setuptools.packages.find]
 include = ["awm.arbutus*"]

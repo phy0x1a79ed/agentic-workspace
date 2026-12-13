@@ -33,7 +33,7 @@ A plugin keeps its state in SQLite, so the gateway's respawn brings it back whol
 
 1. `cch`'s keep unit holds the daemon in its own user unit, outside awm's control group and outside every terminal (`core/plugins/cch/src/keeper.rs`).
 2. `cch`'s session layer ensures the daemon before a start, resume or stop. It refuses with `code: "daemon_down"` only when that fails. It revives pinned jobs once per boot.
-3. The `seats` plugin on each seat host holds the keeper policy: the restart record, the decision (wait, resume, start fresh, give up) and the breaker.
+3. The seat engine in `channel` on each seat host holds the keeper policy: the restart record, the decision (wait, resume, start fresh, give up) and the breaker.
 
 **CAUTION** A keeper must read `daemon_down` and `daemon.state` as "wait", never as "the session is gone". Stopping a pinned job runs `claude rm` and loses its conversation. That reading is what destroyed a seat on 2026-10-20.
 
@@ -147,8 +147,6 @@ A manifest function may carry these keys:
 - **Stable and the notice.** `stable` rides beside a call on every surface, and the call runs only stable builds along its chain. When some build in the chain ran experimental, the `/invoke` reply carries `experimental` and, the first time a session calls that tool, a `notice`. `notice.rs` keeps which session saw it, in memory. `awm mcp` appends the notice to the result, and the CLI prints it to stderr.
 - **The `node` key.** A face of a tool that several peers serve takes a required `node`. A tool that declares `node = true` takes an optional one. Its enum lists the nodes whose catalogue holds the tool.
 
-**CAUTION** `GET /tools?view=domains` lists every tool for an MCP proxy older than the pick. Wave C of the tool curation deletes it.
-
 **CAUTION** Tool schemas freeze when a session starts, so the `node` enum is as of launch. The enum is discovery, not enforcement: dispatch checks against the live catalogue.
 
 ## The timeout ladder
@@ -208,8 +206,7 @@ The gateway serves two tools itself, and `native.rs` holds their verb tables. `g
 - **Backups.** `backups`, `backup_run`, `backup_schedule`, `gc`, `coverage`, `sync` and `task` route to this node's own dvc. A node whose dvc is only a face refuses them.
 - **Standby.** `handover`, `standby_take`, `standby_release`, `standby_status` and `boot` (`standby.rs`) pair the two nodes that `<AWM_DIR>/wake.toml` names. A gateway asks its partner over the edge path `/hub/standby`, which takes only a take or a release for the asking node. With a partner set, the gateway watches it and runs the boot routine once per boot, marked in `<AWM_DIR>/wake/boot_id`.
   **CAUTION** Each node of the pair needs an edge to the other: the handover goes one way and the boot routine's release the other. A handover with no way to the partner refuses and reboots nothing.
-  **CAUTION** While the wake plugin on a node still serves `standby_take`, that node's gateway runs no watchdog and no boot routine, so the node runs one of each.
-- **Rollout.** `awm rollout` runs the `awm-rollout` crate, which `scripts/rollout.sh` calls. `routine rollout` runs the same crate until routine goes.
+- **Rollout.** `awm rollout` runs the `awm-rollout` crate, which `scripts/rollout.sh` calls.
 
 **CAUTION** The gateway's emit topics stay `awm/plugins`, `awm/services` and `awm/usage`: they name the platform, not a tool. telemetry, kb's guide and auth subscribe to them by that name.
 

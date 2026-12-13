@@ -143,7 +143,7 @@ mod verbs {
     async fn mounting_a_declared_seat_names_seats_adopt_and_its_agent_sends_to_the_latest_line() {
         let r = rig().await;
         let out = r.call("mount", "j1", "cooperative", json!({"account": "opal", "channel": "D0TEST"})).await.unwrap();
-        assert!(out["error"].as_str().unwrap().contains("a seat on altair: run `seats adopt account=opal channel=D0TEST session_id=<session id>` there"), "{out}");
+        assert!(out["error"].as_str().unwrap().contains("a seat on altair: run `channel open kind=seat name=opal/D0TEST action=claim session=<session id>` there"), "{out}");
         assert!(r.app.db.holder("opal", "D0TEST").await.is_none());
         assert!(r.app.seats.store.waiting("altair", 10).await.iter().all(|row| row.kind != "adopt"));
         bind(&r, "D0TEST", "j1").await;
@@ -159,6 +159,32 @@ mod verbs {
     /// Bind `session` on altair to the chat, as the seats host does for the agent it starts.
     async fn bind(r: &Rig, channel: &str, session: &str) {
         r.app.db.mount(crate::db::Mount { account: "opal".into(), channel_id: channel.into(), node: "altair".into(), session_id: session.into(), ..Default::default() }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_lookup_or_a_new_dm_takes_a_trusted_session() {
+        let r = rig().await;
+        for verb in ["lookup", "open_dm", "list_operators", "channels"] {
+            let e = r.call(verb, "j1", "cooperative", json!({"account": "opal", "platform": "slack", "platform_user_id": "U1", "user": "U1"})).await.unwrap_err();
+            assert_eq!(e.error_class, "PermissionError", "{verb}");
+        }
+        r.call("lookup", "j1", "trusted", json!({"platform": "slack", "platform_user_id": "U1"})).await.unwrap();
+
+        r.app.seats.store.save(&crate::seats::store::Seat { account: "opal".into(), channel_id: "D0TEST".into(), kind: "dm".into(), node: "altair".into(), state: "occupied".into(), session_id: "j1".into(), rc_url: "https://claude.ai/code/x".into(), ..Default::default() }).await;
+        bind(&r, "D0TEST", "j1").await;
+        bind(&r, "C0TEST", "j1").await;
+        let ids = |out: &Value| out["seats"].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let all = r.call("seats", "j9", "trusted", json!({"account": "opal"})).await.unwrap();
+        assert_eq!(ids(&all), ["D0TEST", "C0TEST", "D0OPER", "C0OPER"]);
+        assert_eq!((&all["seats"][0]["seat"]["session_id"], &all["seats"][0]["seat"]["rc_url"]), (&json!("j1"), &json!("https://claude.ai/code/x")));
+        assert!(r.call("seats", "j2", "cooperative", json!({"account": "opal"})).await.unwrap()["seats"].as_array().unwrap().is_empty(), "a session that holds nothing sees nothing");
+        let mine = r.call("seats", "j1", "cooperative", json!({"account": "opal"})).await.unwrap();
+        assert_eq!(ids(&mine), ["D0TEST", "C0TEST"], "only the chats it holds");
+        assert_eq!((&mine["seats"][0]["seat"]["session_id"], &mine["seats"][0]["seat"]["rc_url"], &mine["seats"][0]["seat"]["state"]), (&Value::Null, &Value::Null, &json!("occupied")));
+
+        let accounts = |level| r.call("accounts", "j1", level, json!({}));
+        assert_eq!(accounts("cooperative").await.unwrap()["accounts"], json!([{"name": "opal", "platform": "slack"}]));
+        assert_eq!(accounts("trusted").await.unwrap()["accounts"][0]["kind"], "bot");
     }
 
     #[tokio::test]

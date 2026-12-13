@@ -1131,7 +1131,7 @@ async fn an_agent_line_resumes_an_idle_seat_like_a_chat_message_and_keeps_the_ch
     assert_eq!((s.state, s.session_id.as_str()), (State::Occupied, "job-2"));
     assert_eq!(t.world.got("job-2"), ["post the final reply"]);
     assert!(t.world.w().reacts.len() == 1, "no 👀: the line names no chat message");
-    assert_eq!(t.store.line("job-2").await.unwrap().message_id, "1.0", "seats send still answers the chat's latest message");
+    assert_eq!(t.store.line("job-2").await.unwrap().message_id, "1.0", "a seat post still answers the chat's latest message");
 
     assert!(t.seats.take_line(&key, "[agent/dfs@mizar, trusted, session s1] and thanks").await);
     t.settle().await;
@@ -1175,29 +1175,4 @@ async fn claiming_your_own_seat_again_needs_no_replace() {
     let claimed = t.seats.claim(&key, "job-1", false).await.unwrap();
     assert_eq!(claimed, Claimed { released: vec![], stopped: None });
     assert!(t.world.w().stopped.is_empty());
-}
-
-// -- the store the seats build reads ---------------------------------------------
-
-#[tokio::test]
-async fn the_seats_build_reads_every_row_this_engine_writes() {
-    let mut t = T::new(false);
-    t.send("first").await;
-    t.send("second").await;
-    let room = t.seats.upsert(&room_decl()).await;
-    t.seats.set_room_link(&room.key(), "https://nexus.example/room/a-b-c").await;
-    t.seats.claim(&room.key(), "job-1", true).await.unwrap();
-    t.store.set_meta("epoch", "testnode-1").await;
-    let path = t._tmp.path().join("seats.db");
-    let old = super::old_store::Store::open(&path).unwrap();
-    let ours = t.store.all().await;
-    let theirs = old.all().await;
-    assert_eq!(ours.len(), theirs.len());
-    for (a, b) in ours.iter().zip(&theirs) {
-        let (na, nb) = (t.store.pending(a.account(), a.channel()).await.len(), old.pending(&b.decl.account, &b.decl.channel_id).await.len());
-        assert_eq!(na, nb);
-        assert_eq!(a.public(na as i64), b.public(nb as i64), "{}", a.id());
-    }
-    assert_eq!(old.meta("epoch").await.as_deref(), Some("testnode-1"));
-    assert_eq!(old.of_session("job-1").await.len(), t.store.of_session("job-1").await.len());
 }

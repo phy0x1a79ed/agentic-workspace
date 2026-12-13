@@ -213,10 +213,12 @@ async fn context(gw: &Gateway, h: &HeaderMap, default: Surface) -> Result<CallCo
         Some(name) => Some(gw.plugin_of_service(name)),
         None => header(h, "referer").and_then(page_plugin),
     };
+    // Only a valid service token reaches the service face: a `plugin` surface header without
+    // one reads as the default user surface.
     let surface = if service.is_some() {
         Surface::Plugin
     } else {
-        header(h, "x-awm-surface").and_then(Surface::parse).unwrap_or(default)
+        header(h, "x-awm-surface").and_then(Surface::parse).filter(|s| *s != Surface::Plugin).unwrap_or(default)
     };
     let mut caller = Caller { node: gw.node.clone(), lane: Lane::Local, ..Caller::default() };
     let mut mode = None;
@@ -266,15 +268,14 @@ struct ToolsQuery {
     hide: String,
 }
 
-/// `view=session` is a session's MCP list, from the loads its proxy holds;
-/// `view=domains` is every tool, for an older MCP proxy; no view is the CLI's flat list.
+/// `view=session` is a session's MCP list, from the loads its proxy holds; no view is the
+/// CLI's flat list.
 async fn tools(State(gw): Gw, Query(q): Query<ToolsQuery>) -> Json<Value> {
     let tools = match q.view.as_deref() {
         Some("session") => {
             let names = |s: &str| s.split(',').filter(|n| !n.is_empty()).map(str::to_string).collect::<BTreeSet<String>>();
             gw.session_list(&names(&q.load), &names(&q.hide))
         }
-        Some("domains") => gw.domain_tools(),
         _ => gw.flat_tools(),
     };
     Json(json!({"tools": tools}))
@@ -444,7 +445,14 @@ async fn control_socket(gw: Arc<Gateway>, id: String, socket: WebSocket) {
             }
             Some("usage") => {
                 let mut f = frame.clone();
-                f["plugin"] = json!(gw.plugin_of_service(&name));
+                let plugin = gw.plugin_of_service(&name);
+                // An SDK's count of the calls it made: the line is the callee's, named by its caller.
+                if let Some(tool) = frame.get("tool").and_then(Value::as_str) {
+                    f["plugin"] = json!(gw.owner(tool).map_or_else(|| tool.to_string(), |o| o.plugin));
+                    f["name"] = json!(plugin);
+                } else {
+                    f["plugin"] = json!(plugin);
+                }
                 match serde_json::from_value::<UsageEvent>(f) {
                     Ok(ev) => gw.record_usage(ev),
                     Err(e) => tracing::warn!("{name}: bad usage frame: {e}"),
@@ -669,7 +677,7 @@ async fn mcp_message(gw: &Gateway, holder: &crate::isolated::Holder, msg: &Value
             "serverInfo": {"name": "awm", "version": env!("CARGO_PKG_VERSION")},
         }),
         "ping" => json!({}),
-        "tools/list" => json!({"tools": gw.domain_tools_for(holder)}),
+        "tools/list" => json!({"tools": gw.isolated_list(holder)}),
         "tools/call" => {
             let params = msg.get("params").cloned().unwrap_or(Value::Null);
             let tool = params.get("name").and_then(Value::as_str).unwrap_or("");

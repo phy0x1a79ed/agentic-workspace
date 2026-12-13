@@ -25,8 +25,9 @@ def alcor_origin() -> str:
     return (os.environ.get("AWM_TRILIUM_ALCOR_ORIGIN") or DEFAULT_ALCOR_ORIGIN).rstrip("/")
 
 
-def _asset(name: str) -> str:
-    """A page, with the shared CSS in its stylesheet or the shared library in front of its script.
+def _asset(name: str, *libs: str) -> str:
+    """A page, with the shared CSS in its stylesheet or the shared library, then `libs`, in front of
+    its script.
 
     The overlays, toasts and menus are appended to the document, outside the render note's own
     container, so the script also puts the shared CSS in the document head."""
@@ -34,7 +35,7 @@ def _asset(name: str) -> str:
     if name.endswith(".html"):
         return text.replace("/*COMMON*/", (ASSETS / "common.css").read_text())
     css = json.dumps((ASSETS / "common.css").read_text())
-    return f"const AWM_COMMON_CSS = {css};\n" + (ASSETS / "lib.js").read_text() + "\n" + text
+    return "\n".join([f"const AWM_COMMON_CSS = {css};", *((ASSETS / n).read_text() for n in ("lib.js", *libs)), text])
 
 
 def _code(fence: Fence, parent: str, note_id: str, title: str, mime: str, text: str,
@@ -89,7 +90,7 @@ def install(fence: Fence, parent: str = ids.BOOK_ID) -> dict[str, Any]:
     _render_note(fence, parent, ids.FLEET_ID, "Fleet status", {"swarmFleet": ""})
     fence.place_root(ids.FLEET_ID, parent)
     _code(fence, ids.FLEET_ID, ids.FLEET_PAGE_ID, "fleet status page", "text/html", _asset("fleet.html"))
-    _code(fence, ids.FLEET_PAGE_ID, ids.FLEET_SCRIPT_ID, "fleet.js", ids.FRONTEND_JS, _asset("fleet.js"))
+    _code(fence, ids.FLEET_PAGE_ID, ids.FLEET_SCRIPT_ID, "fleet.js", ids.FRONTEND_JS, _asset("fleet.js", "callgraph.js"))
     fence.relation(ids.FLEET_ID, "renderNote", ids.FLEET_PAGE_ID)
     _code(fence, ids.ROOT_ID, ids.BOT_SCRIPT_ID, "bot button.js", ids.FRONTEND_JS,
           _asset("bot.js"), labels={"run": "frontendStartup", "swarmBot": ""})

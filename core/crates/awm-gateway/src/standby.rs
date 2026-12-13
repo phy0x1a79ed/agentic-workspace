@@ -6,7 +6,7 @@
 //!
 //! `<AWM_DIR>/wake.toml`, which the cloud project's wake_node role writes, names the partner
 //! and the wake table. Each hold is recorded in `<AWM_DIR>/wake/standby.json` on the holding
-//! node, the file the wake plugin kept, so a hold outlives the move.
+//! node.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -471,15 +471,6 @@ const HAND_BOOT_WAIT: Duration = Duration::from_secs(60);
 const BOOT_RETRY: Duration = Duration::from_secs(20);
 /// How long a partner call waits for its answer: a take starts a session.
 const PARTNER_WAIT: Duration = Duration::from_secs(150);
-/// The tool and verb of the wake plugin that held the standby before the gateway did.
-const WAKE: (&str, &str) = ("wake", "standby_take");
-
-/// Whether the wake plugin on this node still serves the standby. Until it stops, the gateway
-/// runs no watchdog and no boot routine of its own, so a node runs one of each.
-pub fn wake_holds_standby(plugins: &[crate::loader::Plugin]) -> bool {
-    plugins.iter().filter(|p| p.face.is_none()).flat_map(|p| &p.tools).any(|t| t.name == WAKE.0 && t.verbs.iter().any(|v| v == WAKE.1))
-}
-
 impl Effects for Gateway {
     async fn call(&self, tool: &str, verb: &str, args: Value) -> Result<Value, String> {
         self.backend_call(tool, verb, args).await.map_err(|e| e.detail.to_string())
@@ -566,10 +557,6 @@ impl Gateway {
         }
     }
 
-    fn wake_holds_standby(&self) -> bool {
-        wake_holds_standby(&self.read_load().plugins)
-    }
-
     /// With a standby partner in wake.toml: watch it, and once per boot release its hold on this
     /// node. The boot's id in `<AWM_DIR>/wake/boot_id` marks a boot whose release went through.
     pub fn start_standby(self: &Arc<Self>) {
@@ -580,7 +567,7 @@ impl Gateway {
         let gw = self.clone();
         tokio::spawn(async move {
             let (mark, boot_id) = (gw.state.join("wake").join("boot_id"), std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default());
-            if !gw.wake_holds_standby() && std::fs::read_to_string(&mark).unwrap_or_default() != boot_id {
+            if std::fs::read_to_string(&mark).unwrap_or_default() != boot_id {
                 let report = boot(&table, gw.as_ref(), BOOT_WAIT, BOOT_RETRY).await;
                 tracing::info!("standby boot: {report}");
                 if report["release"]["ok"] == json!(true) {
@@ -597,9 +584,6 @@ impl Gateway {
                     return;
                 }
                 let Ok(table) = Table::load(&gw.state) else { continue };
-                if gw.wake_holds_standby() {
-                    continue;
-                }
                 let _held = gw.standby.lock().await;
                 for event in watchdog_tick(&table, &store, gw.as_ref()).await {
                     tracing::info!("standby watchdog: {event}");

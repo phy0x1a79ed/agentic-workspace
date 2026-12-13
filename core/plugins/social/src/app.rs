@@ -421,14 +421,17 @@ impl Social {
         awm_chat::inline_files(&self.conn(account)?.download_attachments(channel, message, idx).await?, &self.here)
     }
 
-    pub async fn accounts(&self, _call: Call) -> Result<Value, VerbError> {
+    /// Each bot account. A caller below trusted gets only its name and platform.
+    pub async fn accounts(&self, call: Call) -> Result<Value, VerbError> {
+        let trusted = call.trusted();
         let live = self.conns.read().unwrap().iter().map(|(n, c)| (n.clone(), c.live())).collect::<HashMap<_, _>>();
         let out: Vec<Value> = self
             .accounts
             .iter()
-            .map(|a| {
-                json!({"name": a.name, "platform": a.platform, "kind": "bot", "display_name": a.display_name.clone().unwrap_or_default(),
-                    "enabled": a.enabled, "live": live.get(&a.name).copied().unwrap_or(false), "singleton": a.singleton, "owner": "local"})
+            .map(|a| match trusted {
+                true => json!({"name": a.name, "platform": a.platform, "kind": "bot", "display_name": a.display_name.clone().unwrap_or_default(),
+                    "enabled": a.enabled, "live": live.get(&a.name).copied().unwrap_or(false), "singleton": a.singleton, "owner": "local"}),
+                false => json!({"name": a.name, "platform": a.platform}),
             })
             .collect();
         Ok(json!({"accounts": out}))
@@ -461,9 +464,9 @@ impl Social {
         }
         let dms = conn.list_channels(true).await.unwrap_or_default();
         if r.starts_with("dm:") || dms.iter().any(|c| c.kind == "dm" && (c.id == r || c.name.to_lowercase() == name)) {
-            return Err(format!("{} DMs are reserved for notifications and cannot be mounted, except an operator's DM, which `seats` lists", conn.platform()));
+            return Err(format!("{} DMs are reserved for notifications and cannot be mounted, except an operator's DM, which `channel list kind=bot` lists", conn.platform()));
         }
-        Err(format!("account {:?} is not in {r:?}. `seats` lists the chats it is in; invite the bot to add one", conn.account().name))
+        Err(format!("account {:?} is not in {r:?}. `channel list kind=bot` lists the chats it is in; invite the bot to add one", conn.account().name))
     }
 
     pub fn place(&self, account: &str, c: &Channel) -> Place {
@@ -481,16 +484,31 @@ impl Social {
         Place { platform, server: server.into(), kind, chat_name: chat.into(), person: String::new() }
     }
 
+    /// The account's chats and seats. A caller below trusted gets only the chats it holds or
+    /// reads, with no seat's session or Remote Control link.
     pub async fn seats_verb(&self, call: Call) -> Result<Value, VerbError> {
         let account = s(&call.args, "account");
+        let level = call.level();
+        let bound = match (level, self.holder(&call).await) {
+            (Level::Trusted, _) => None,
+            (_, Ok(h)) => Some(self.chat_bound(&account, Some(&h), level).await.unwrap_or_default()),
+            (_, Err(_)) => Some(HashSet::new()),
+        };
         let listed = if account == ROOM { vec![] } else { self.conn(&account)?.list_seats().await? };
         let held: HashMap<String, Mount> = self.db.mounts(Some(&account)).await.into_iter().map(|m| (m.channel_id.clone(), m)).collect();
         let mut stored: BTreeMap<String, Seat> = self.seats.store.all().await.into_iter().filter(|st| st.account == account).map(|st| (st.channel_id.clone(), st)).collect();
         let mut out = vec![];
         let mut add = |c: &Channel, seat: Option<Seat>| {
+            if bound.as_ref().is_some_and(|b| !b.contains(&c.id)) {
+                return;
+            }
             let mut row = chan(c);
             row["holder"] = held.get(&c.id).map_or(Value::Null, Mount::holder);
             row["seat"] = seat.as_ref().map_or(Value::Null, Seat::public);
+            if bound.is_some() && row["seat"].is_object() {
+                row["seat"]["session_id"] = Value::Null;
+                row["seat"]["rc_url"] = Value::Null;
+            }
             if let Some(st) = seat {
                 row["label"] = json!(self.seats.name(&st));
             }
@@ -552,7 +570,7 @@ impl Social {
         let label = if seat.name.is_empty() { seat.id.clone() } else { seat.name.clone() };
         let place = self.place(&account, &seat);
         if let Some(st) = self.seats.declared(&account, &seat.id, &place).await {
-            return Ok(json!({"ok": false, "error": format!("{label} is a seat on {}: run `seats adopt account={account} channel={} session_id=<session id>` there", st.node, seat.id)}));
+            return Ok(json!({"ok": false, "error": format!("{label} is a seat on {}: run `channel open kind=seat name={account}/{} action=claim session=<session id>` there", st.node, seat.id)}));
         }
         let prev = self.db.holder(&account, &seat.id).await;
         let evicted = prev.filter(|p| (p.node.as_str(), p.session_id.as_str()) != (who.node.as_str(), who.session.as_str()));
@@ -654,7 +672,7 @@ impl Social {
         }
         let seat = s(&call.args, "seat");
         let (account, channel) = seat.split_once('/').filter(|(a, c)| !a.is_empty() && !c.is_empty()).ok_or_else(|| VerbError::value(format!("seat {seat:?} is not <account>/<channel_id>")))?;
-        self.seats.store.get(account, channel).await.ok_or_else(|| VerbError::value(format!("{seat} is no seat social has seen; `seats` lists them")))
+        self.seats.store.get(account, channel).await.ok_or_else(|| VerbError::value(format!("{seat} is no seat social has seen; `channel list kind=seat` lists them")))
     }
 
     /// The Remote Control switch on Ops: operations on this node is the one caller.
@@ -685,7 +703,7 @@ impl Social {
     /// The node a seat host's call speaks for: the door's stamp, and no session's word.
     fn seat_host(&self, call: &Call) -> Result<String, VerbError> {
         if call.caller_session().is_some() {
-            return Err(VerbError::permission(format!("{}: only a node's seats plugin calls this", call.verb)));
+            return Err(VerbError::permission(format!("{}: only a seat host's channel service calls this", call.verb)));
         }
         Ok(call.caller.node.clone())
     }

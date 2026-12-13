@@ -107,13 +107,13 @@ fn a_failed_node_does_not_stop_the_others_and_a_rerun_retries_it() {
         peer("alcor", &format!("test -e {} && echo $AWM_REFRESH_NODE >> {}", flag.display(), t.log.display())),
         peer("lyra", &format!("echo $AWM_REFRESH_NODE >> {}", t.log.display())),
     );
-    let ro = rollout(&t, &fleet, "routine,cch");
+    let ro = rollout(&t, &fleet, "dvc,cch");
     let to = t.ws.rev("release");
 
     let first = ro.run(&to).unwrap();
     assert_eq!(names(&first), ["alcor"]);
     assert_eq!(first.len(), 3);
-    assert_eq!(lines(&t.log), ["mizar restart=routine,cch", "lyra"]);
+    assert_eq!(lines(&t.log), ["mizar restart=dvc,cch", "lyra"]);
     assert_eq!(git(&t.root.join("peer-awm.git"), &["rev-parse", "refs/mizar/release"]), to);
 
     std::fs::write(&flag, "").unwrap();

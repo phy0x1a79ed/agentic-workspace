@@ -8,8 +8,7 @@ reconnect). The functions are projected into the gateway catalog as ``vpn_up`` /
 What it does: owns VPN exits as **singleton containers** (``awm-vpn-<profile>``,
 profile ∈ {ubc, proton}). ``vpn_up`` brings one up (idempotent), waits for the
 tunnel + an in-netns leak-check, and returns a self-documenting **descriptor**
-telling a consumer exactly how to route a process — or ask rlm-browser for a
-session — through that exit. The privileged dialing + fail-closed kill-switch
+telling a consumer exactly how to route a process through that exit. The privileged dialing + fail-closed kill-switch
 live inside the per-profile image (see ``containers/``); this process only
 orchestrates docker (see ``container.py``).
 
