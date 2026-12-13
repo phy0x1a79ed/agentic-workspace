@@ -169,7 +169,7 @@ Its emit topics are `awm/plugins`, `awm/services` and `awm/usage`, as today, und
 
 The token and its chain are `identity.md`'s. On the wire:
 
-1. The gateway mints a token for each agent call to a verb that declares `identity = true`, and passes it as `token`. A call or session it opens on another node always carries a token and its first link, and no `caller`. A token ends when its call returns, or at the verb's own timeout. A session's token lives no longer than one link.
+1. The gateway mints a token for each agent call to a verb that declares `identity = true`, and passes it as `token`. A call or session it opens on another node always carries a token and its first link, and no `caller`. A token ends when its call returns, or at the verb's own timeout. A link lives as long as its call (`identity.md` § Resolution item 6), and a session's token five minutes.
 2. A callee resolves a token with no chain through `token_resolve`, and checks that the identity's `holder` is itself: the gateway mints a token for the plugin it calls, and `token_child` for `to`. It caches the answer until its `expires`. A token with a chain is checked against `nodes.json` with `awm_trust::mesh::check_chain`, with no call.
 3. While a service serves a call that carried a token, the SDK hands the token on with each call it makes. A call to a local plugin on the minting node takes a `token_child`. Every other call takes a `token_link`.
 4. The SDK fills `_caller_trust` and `_caller_scope` from the identity of a call that carries a token, over what the caller sent.

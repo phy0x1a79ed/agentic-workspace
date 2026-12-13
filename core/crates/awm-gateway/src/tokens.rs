@@ -8,8 +8,8 @@ use awm_proto::mesh::{Identity, Link, NodeKeys};
 use awm_proto::CallContext;
 use awm_trust::mesh::{check_chain, link_hash, nonce, now, sign_link, ChainError, Key};
 
-/// How long a link vouches for a token, at most.
-pub const LINK_TTL_S: i64 = 300;
+/// The life of a session's token, and so of its links: it gets no fresh link per call yet.
+pub const SESSION_TTL_S: u64 = 300;
 
 #[derive(Default)]
 pub struct Tokens {
@@ -115,7 +115,8 @@ impl Tokens {
 
     /// `chain` with a link from `asker` on this node to `to` on `to_node`. With no chain this
     /// must be the minting node, and `asker` the token's holder. A chain must check against
-    /// `keys` and end at `asker` on this node.
+    /// `keys` and end at `asker` on this node. A link lives as long as the call it is linked for:
+    /// a first link until its token's end, a later one until its parent link's.
     #[allow(clippy::too_many_arguments)]
     pub fn link(&self, key: &Key, keys: &NodeKeys, node: &str, token: &str, chain: Vec<Link>, asker: &str, to: &str, to_node: &str) -> Result<Vec<Link>, TokenError> {
         let now = now();
@@ -128,15 +129,14 @@ impl Tokens {
                 if identity.holder != asker {
                     return Err(TokenError::NotHolder(identity.holder));
                 }
-                let exp = identity.expires.min(now + LINK_TTL_S);
-                (None, serde_json::to_value(&identity).expect("json"), exp)
+                (None, serde_json::to_value(&identity).expect("json"), identity.expires)
             }
             Some(last) => {
                 check_chain(&chain, keys, &last.signer, &last.holder, &format!("{node}/{asker}"), now)?;
                 if last.token != token {
                     return Err(TokenError::OtherToken);
                 }
-                (Some(link_hash(last)), last.identity.clone(), last.exp.min(now + LINK_TTL_S))
+                (Some(link_hash(last)), last.identity.clone(), last.exp)
             }
         };
         let link = Link {
@@ -190,7 +190,7 @@ mod tests {
         let (home, far) = (Key::generate(), Key::generate());
         let keys: NodeKeys = [("home".to_string(), home.public()), ("far".to_string(), far.public())].into();
         let at_home = Arc::new(Tokens::default());
-        let minted = at_home.mint("home", "journal", &agent(), std::time::Duration::from_secs(120));
+        let minted = at_home.mint("home", "journal", &agent(), std::time::Duration::from_secs(3600));
         let chain = at_home.link(&home, &keys, "home", &minted.token, vec![], "journal", "relay", "far").unwrap();
         let id = awm_trust::mesh::check_chain(&chain, &keys, "home", "home/journal", "far/relay", now()).unwrap();
         assert_eq!(id["session"], "cc1");
@@ -204,5 +204,9 @@ mod tests {
         assert!(matches!(link(vec![], "relay"), Err(TokenError::NotMinted)));
         let chain = link(chain, "relay").unwrap();
         awm_trust::mesh::check_chain(&chain, &keys, "far", "far/relay", "home/notes", now()).unwrap();
+        // A slow far verb hands on well past five minutes: each link lives as long as its call.
+        assert!(chain[0].exp >= now() + 3600 && chain[1].exp == chain[0].exp, "{chain:?}");
+        awm_trust::mesh::check_chain(&chain, &keys, "far", "far/relay", "home/notes", now() + 1800).unwrap();
+        assert!(awm_trust::mesh::check_chain(&chain, &keys, "far", "far/relay", "home/notes", now() + 3602).is_err(), "and no longer");
     }
 }

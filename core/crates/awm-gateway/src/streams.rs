@@ -97,9 +97,8 @@ impl Gateway {
                 let entry = peers.get(node).and_then(|c| c.entries.iter().find(|e| e.service == service));
                 let Some(entry) = entry else { return Err(ApiError::new(404, format!("Unknown service {service:?} on {node}"))) };
                 let (edge, socket, wake) = self.edge_target(node, entry, ctx)?;
-                // The host reads the caller only from the token's chain (mesh-wire § Faces). A
-                // link outlives no call by more than LINK_TTL_S, so the token needs no longer.
-                let ttl = Duration::from_secs(crate::tokens::LINK_TTL_S as u64);
+                // The host reads the caller only from the token's chain (mesh-wire § Faces).
+                let ttl = Duration::from_secs(crate::tokens::SESSION_TTL_S);
                 At::Edge(edge, socket, wake, self.mint_for(node, &entry.plugin, ctx, ttl)?)
             }
             None => {
