@@ -867,6 +867,21 @@ fn a_release_keeps_a_changed_core_plugins_previous_build_as_stable() {
     assert!(env.contains("REL=first") && env.contains("builds/rel/rel-first/.bin"), "the stable build runs the first release: {env}");
     let builds: Value = serde_json::from_str(&std::fs::read_to_string(state.join("builds.json")).unwrap()).unwrap();
     assert_eq!((builds["rel"]["stable"]["version"].as_str(), builds["rel"]["experimental"]["version"].as_str()), (Some("rel-first"), Some("rel-second")), "{builds}");
+
+    // Each build reports its answers: 20 from the new build, covering what the old one answered, promote it.
+    for _ in 0..20 {
+        assert_eq!(cli(&gw.url, &["rel", "env", "--name", "REL"]).0, 0);
+    }
+    let promoted = |out: &str| {
+        let rows: Value = serde_json::from_str(out).unwrap_or_default();
+        let names: Vec<_> = rows.as_array().into_iter().flatten().filter(|r| r["status"] == "ready").filter_map(|r| r["name"].as_str()).collect();
+        names.contains(&"rel") && !names.contains(&"rel.experimental")
+    };
+    let (_, services, _) = cli_until(&gw.url, &["gateway", "services"], |_, out, _| promoted(out));
+    assert!(promoted(&services), "the new build is promoted: {services}\n{}\n{}", std::fs::read_to_string(state.join("builds.json")).unwrap_or_default(), log(&state));
+    let (code, out, _) = cli(&gw.url, &["rel", "env", "--name", "REL"]);
+    assert!(code == 0 && out.contains("second"), "{out}");
+    assert!(!state.join("builds/rel/rel-first").exists(), "the superseded snapshot is pruned");
     assert!(gw.stop().success());
 }
 
