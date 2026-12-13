@@ -835,6 +835,16 @@ fn edge_node(base: &Path, name: &str, tools: &[&str], edges: &str, extra: &str) 
     state
 }
 
+/// An ssh stand-in that runs `far`'s edge-serve as a login from `from` would.
+fn ssh_to(base: &Path, far_state: &Path, far: &str, from: &str) -> PathBuf {
+    let ssh = base.join(format!("ssh-{far}.sh"));
+    write(&ssh, &format!(
+        "#!/bin/sh\nexec env -u AWM_GATEWAY_URL AWM_DIR='{}' AWM_NODE_NAME={far} AWM_EDGE_FROM={from} '{}' edge-serve\n",
+        far_state.display(), awm_bin().display()));
+    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    ssh
+}
+
 /// Poll `awm <words>` on `url` until `done` holds, for up to 20 s.
 fn cli_until(url: &str, words: &[&str], done: impl Fn(i32, &str, &str) -> bool) -> (i32, String, String) {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -920,20 +930,15 @@ fn a_face_call_crosses_the_edge_and_a_private_verb_waits_for_a_grant() {
     let deneb_state = edge_node(base, "deneb", &["relay", "dvc"], edges, levels);
     let mizar_state = edge_node(base, "mizar", &[], edges, "");
     let deneb = Gateway::start(&deneb_state);
-    // The ssh stand-in runs deneb's edge-serve as a login from mizar would.
-    let ssh = base.join("ssh.sh");
-    write(&ssh, &format!(
-        "#!/bin/sh\nexec env -u AWM_GATEWAY_URL AWM_DIR='{}' AWM_NODE_NAME=deneb AWM_EDGE_FROM=mizar '{}' edge-serve\n",
-        deneb_state.display(), awm_bin().display()));
-    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let mizar = Gateway::start_with(&mizar_state, &[("AWM_EDGE_SSH", ssh.to_str().unwrap())]);
+    let mizar = Gateway::start_with(&mizar_state, &[("AWM_EDGE_SSH", ssh_to(base, &deneb_state, "deneb", "mizar").to_str().unwrap())]);
 
     let (code, out, err) = cli_until(&mizar.url, &["relay", "whoami"], |code, _, _| code == 0);
     assert_eq!(code, 0, "{out} {err}\nmizar: {}\ndeneb: {}", log(&mizar_state), log(&deneb_state));
     let who: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(who["caller"]["node"], "mizar", "{who}");
     assert_eq!(who["plugin"], "gateway", "a face calls as the near gateway: {who}");
-    let (code, out, err) = cli(&mizar.url, &["gateway", "status"]);
+    // Each far service registers on its own, and the catalogue follows.
+    let (code, out, err) = cli_until(&mizar.url, &["gateway", "status"], |code, out, _| code == 0 && !out.contains("\"up\": false"));
     let status: Value = serde_json::from_str(&out).unwrap_or_default();
     assert_eq!((code, status["links"]["deneb"].clone(), status["singletons"].clone()), (0, json!(true), json!([{"tool": "dvc", "host": "deneb", "up": true}, {"tool": "relay", "host": "deneb", "up": true}])), "{out} {err}");
     let (code, _, err) = cli(&mizar.url, &["gateway", "backups"]);
