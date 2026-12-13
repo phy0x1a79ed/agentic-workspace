@@ -480,23 +480,23 @@ impl Catalogue {
                     list.callers.extend(grant(&near.node, &p.plugin, &p.key, &calls, true));
                 }
                 // The near gateway serves faces: every user verb this node lets it call, and the
-                // streams it may open.
-                let face: Vec<String> = e
-                    .verbs
-                    .iter()
-                    .filter(|v| v.user && policy.admits_remote(&e.tool, v.of.as_deref().unwrap_or(&v.name), v.level, &near.node, GATEWAY_PLUGIN))
-                    .map(|v| v.name.clone())
-                    .collect();
-                if !face.is_empty() {
-                    list.callers.push(CallerEntry {
-                        node: near.node.clone(),
-                        plugin: GATEWAY_PLUGIN.into(),
-                        key: near.key.clone(),
-                        user: face,
-                        emits: streams(&all, &e.emits, &near.node, GATEWAY_PLUGIN),
-                        sessions: streams(&all, &e.sessions, &near.node, GATEWAY_PLUGIN),
-                        ..CallerEntry::default()
-                    });
+                // streams it may open, which a backend with no user verbs still serves.
+                let face = CallerEntry {
+                    node: near.node.clone(),
+                    plugin: GATEWAY_PLUGIN.into(),
+                    key: near.key.clone(),
+                    user: e
+                        .verbs
+                        .iter()
+                        .filter(|v| v.user && policy.admits_remote(&e.tool, v.of.as_deref().unwrap_or(&v.name), v.level, &near.node, GATEWAY_PLUGIN))
+                        .map(|v| v.name.clone())
+                        .collect(),
+                    emits: streams(&all, &e.emits, &near.node, GATEWAY_PLUGIN),
+                    sessions: streams(&all, &e.sessions, &near.node, GATEWAY_PLUGIN),
+                    ..CallerEntry::default()
+                };
+                if !(face.user.is_empty() && face.emits.is_empty() && face.sessions.is_empty()) {
+                    list.callers.push(face);
                 }
             }
             // A relay reaches what its origin node may call directly: public verbs from any node,
@@ -556,6 +556,8 @@ mod tests {
             {"tool": "journal", "plugin": "journal", "service": "journal", "builds": [], "emits": ["posts"], "sessions": ["tail"],
              "verbs": [{"name": "get", "level": "public"}, {"name": "put", "level": "private"},
                        {"name": "drop", "level": "local"}, {"name": "read", "level": "public", "user": true, "of": "get"}]},
+            {"tool": "proxy", "plugin": "proxy", "service": "proxy", "builds": [], "sessions": ["http"],
+             "verbs": [{"name": "health", "level": "private"}]},
             {"tool": "scope", "plugin": "scopes", "service": "scopes", "builds": [], "node_arg": true,
              "verbs": [{"name": "search", "level": "public"}, {"name": "pin", "level": "private"}, {"name": "wipe", "level": "local"}]},
         ]);
@@ -605,10 +607,13 @@ mod tests {
         assert!(cut.entries.iter().all(|e| e.builds.iter().all(|b| b.socket.is_none())), "a cut carries no socket");
 
         let grant = |tool: &str, verbs: &[&str], node: &str| Grant { tool: tool.into(), verbs: verbs.iter().map(|v| v.to_string()).collect(), node: node.into(), plugin: None };
-        cat.set_policy(Policy { grant: vec![grant("journal", &["read", "posts"], "far"), grant("scope", &["pin"], "elsewhere")], ..Policy::default() }).unwrap();
+        assert!(entry(&cat.caller_lists(), "proxy", "far", GATEWAY_PLUGIN).is_none(), "a private backend's streams stay closed");
+        cat.set_policy(Policy { grant: vec![grant("journal", &["read", "posts"], "far"), grant("scope", &["pin"], "elsewhere"), grant("proxy", &[], "far")], ..Policy::default() }).unwrap();
         let lists = cat.caller_lists();
         let face = entry(&lists, "journal", "far", GATEWAY_PLUGIN).unwrap();
         assert_eq!((face.emits.clone(), face.sessions.is_empty()), (vec!["posts".to_string()], true), "a grant names the streams it opens");
+        let backend = entry(&lists, "proxy", "far", GATEWAY_PLUGIN).unwrap();
+        assert_eq!((backend.user.is_empty(), backend.sessions.clone()), (true, vec!["http".to_string()]), "a backend with no user verbs still opens its granted sessions");
         let relayed = &lists.iter().find(|l| l.service == "scopes").unwrap().relayed;
         assert_eq!(relayed[1], Reach { node: "elsewhere".into(), verbs: vec!["pin".into()], user: vec![] }, "a granted node's relay reaches its private verbs");
     }
