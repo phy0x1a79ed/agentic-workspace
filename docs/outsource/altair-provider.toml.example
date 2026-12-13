@@ -1,8 +1,11 @@
 # altair's ~/.outsource/provider.toml: altair's own provider plus one provider per Slurm cluster.
 # Each cluster's state_dir defaults to ~/.outsource/<id> on altair (state.json, jobs.json).
+# clearance: the lowest offer clearance a provider takes. speed and bandwidth: benchmarked once at setup
+# (mizar's core is speed 1.0). [cluster.slurm] flags and consumables are the sbatch options per job.
 
 id = "altair"
 slots = 16
+clearance = 1
 [props]
 name = "altair"
 
@@ -10,6 +13,7 @@ name = "altair"
 [cluster.provider]
 id = "fir"
 ssh = "fir"
+clearance = 2
 work_dir = "/scratch/phyberos/outsource/state/work"
 slots = 16
 [cluster.provider.props]
@@ -24,6 +28,7 @@ bin_dir = "/opt/software/slurm/bin"
 [cluster.provider]
 id = "nibi"
 ssh = "nibi"
+clearance = 2
 work_dir = "/scratch/phyberos/outsource/state/work"
 slots = 16
 [cluster.provider.props]
@@ -38,6 +43,7 @@ bin_dir = "/opt/software/slurm/25.11.8/bin"
 [cluster.provider]
 id = "trillium"
 ssh = "trillium"
+clearance = 2
 work_dir = "/scratch/phyberos/outsource/state/work"
 slots = 16
 [cluster.provider.props]
@@ -47,7 +53,9 @@ account = "def-shallam"
 walltime = "01:00:00"
 scratch = "/scratch/phyberos/outsource"
 bin_dir = "/opt/slurm/bin"
-whole_node = true
+# Whole nodes: no cpus or memory in the request, and bids count the share of the node used.
+flags = "--nodes=1 --account={account} --time={time}"
+node_cpus = 192
 
 [[cluster]]
 # Index YAMLs are read on the cluster; already-held entries cost no ssh.
@@ -55,6 +63,8 @@ imports = ["/scratch/st-shallam-1/txyliu/outsource-data/ecoli.index.yml", "/scra
 [cluster.provider]
 id = "sockeye"
 ssh = "sockeye"
+clearance = 1
+apptainer = "/cvmfs/soft.computecanada.ca/easybuild/software/2023/x86-64-v3/Core/apptainer/1.3.5/bin/apptainer"
 work_dir = "/scratch/st-shallam-1/txyliu/outsource/state/work"
 slots = 16
 [cluster.provider.props]
@@ -64,3 +74,5 @@ account = "st-shallam-1"
 walltime = "08:00:00"
 scratch = "/scratch/st-shallam-1/txyliu/outsource"
 bin_dir = "/arc/system/opt/slurm/bin"
+[cluster.slurm.consumables]
+gpu = "--gres=gpu:{gpu}"

@@ -1,5 +1,5 @@
 use super::*;
-use outsource_provider::backend::Done;
+use outsource_provider::backend::{Done, RUN_SH};
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -54,11 +54,11 @@ fn rig() -> Rig {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let cfg = SlurmConfig {
         account: "acct".into(),
-        partition: Some("cpu".into()),
         walltime: "05:00:00".into(),
+        flags: "--nodes=1 --cpus-per-task={cpus} --mem={mem_mb}M --account={account} --time={time} --partition=cpu".into(),
+        consumables: [("gpu".to_string(), "--gres=gpu:{gpu}".to_string())].into(),
         scratch: dir.path().join("scratch"),
         bin_dir: Some(bin),
-        whole_node: false,
         node_cpus: None,
     };
     let saved = dir.path().join("state/jobs.json");
@@ -78,7 +78,7 @@ impl Rig {
     }
     fn job(&self, name: &str, cpus: u32, mem_mb: u64, script: &str) -> JobSpec {
         let workdir = self.dir.path().join("work").join(name);
-        JobSpec { promise: name.into(), workdir, script: script.into(), res: Resources::of([("cpus", cpus as u64), ("mem_mb", mem_mb)]), est_s: None }
+        JobSpec { promise: name.into(), workdir, script: script.into(), res: Resources::of([("cpus", cpus as u64), ("mem_mb", mem_mb)]), cmd: RUN_SH.into(), runtime_s: 0.0 }
     }
     async fn done(&mut self) -> Done {
         self.rx.recv().await.unwrap()
@@ -159,10 +159,10 @@ async fn two_profiles_make_two_sbatches_in_one_call() {
 async fn walltime_is_twice_the_estimate_in_whole_hours_capped_at_the_cluster() {
     let mut r = rig();
     let w = |e| r.be.inner.walltime(e);
-    assert_eq!((w(Some(1000.0)), w(Some(5000.0)), w(Some(20000.0)), w(None)), ("1:00:00".into(), "3:00:00".into(), "05:00:00".into(), "05:00:00".into()));
+    assert_eq!((w(1000.0), w(5000.0), w(20000.0), w(0.0)), ("1:00:00".into(), "3:00:00".into(), "05:00:00".into(), "05:00:00".into()));
     // Different walltimes cannot share an array.
     for (name, est) in [("short", 100.0), ("long", 5000.0), ("short2", 200.0)] {
-        let j = JobSpec { est_s: Some(est), ..r.job(name, 1, 1024, "exit 0") };
+        let j = JobSpec { runtime_s: est, ..r.job(name, 1, 1024, "exit 0") };
         r.be.launch(j).await.unwrap();
     }
     for _ in 0..3 {
@@ -205,18 +205,34 @@ async fn a_slot_that_dies_keeps_the_groups_it_submitted_and_requeues_the_rest() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn whole_node_bids_waste_the_idle_cores() {
+async fn whole_node_bids_the_share_of_cores_used() {
     let r = rig();
     let whole = |node_cpus| {
-        let cfg = SlurmConfig { whole_node: true, node_cpus, ..r.cfg.clone() };
+        let cfg = SlurmConfig { node_cpus, ..r.cfg.clone() };
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         SlurmBackend::new(cfg, Host::default(), r.dir.path().join("w.json"), tx)
     };
     let res = Resources::of([("cpus", 48), ("mem_mb", 1024)]);
-    assert_eq!(whole(Some(192)).waste(&res), 0.75);
-    assert_eq!(whole(Some(192)).waste(&Resources::of([("cpus", 192), ("mem_mb", 1)])), 0.0);
-    assert_eq!(whole(None).waste(&res), 0.0);
-    assert_eq!(r.be.waste(&res), 0.0);
+    assert_eq!(whole(Some(192)).utilization(&res), 0.25);
+    assert_eq!(whole(Some(192)).utilization(&Resources::of([("cpus", 192), ("mem_mb", 1)])), 1.0);
+    assert_eq!(r.be.utilization(&res), 1.0);
+    assert!(!r.be.pooled());
+}
+
+/// The sbatch options come from the config: its flags filled per job, plus each consumable's
+/// option when the job counts it; a template naming a value nothing fills refuses the launch.
+#[tokio::test(start_paused = true)]
+async fn sbatch_options_come_from_the_config_templates() {
+    let mut r = rig();
+    let gpu = JobSpec { res: Resources::of([("cpus", 2), ("mem_mb", 1024), ("gpu", 1)]), ..r.job("g", 2, 1024, "exit 0") };
+    r.be.launch(gpu).await.unwrap();
+    r.done().await;
+    let sb: Vec<_> = r.log().into_iter().filter(|l| l.starts_with("sbatch")).collect();
+    assert!(sb[0].contains("--partition=cpu") && sb[0].contains("--gres=gpu:1") && sb[0].contains("--account=acct"), "{sb:?}");
+    let cfg = SlurmConfig { flags: "--qos={qos}".into(), ..r.cfg.clone() };
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let be = SlurmBackend::new(cfg, Host::default(), r.dir.path().join("q.json"), tx);
+    assert!(be.launch(r.job("q", 1, 1024, "exit 0")).await.unwrap_err().to_string().contains("{qos}"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -444,13 +460,14 @@ async fn mock_submissions() {
     let mut backends = Vec::new();
     for (name, account, whole_node) in clusters {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let flags = if whole_node { "--nodes=1 --account={account} --time={time}" } else { "--nodes=1 --cpus-per-task={cpus} --mem={mem_mb}M --account={account} --time={time}" };
         let cfg = SlurmConfig {
             account: account.into(),
-            partition: None,
             walltime: "02:00:00".into(),
+            flags: flags.into(),
+            consumables: Default::default(),
             scratch: format!("/scratch/outsource/{name}").into(),
             bin_dir: None,
-            whole_node,
             node_cpus: whole_node.then_some(192),
         };
         let saved = dir.path().join(format!("{name}/jobs.json"));
@@ -462,13 +479,13 @@ async fn mock_submissions() {
         for g in 0..3 {
             let w = format!("/scratch/outsource/{name}/work/prodigal-g{}", c * 3 + g);
             let script = format!("prodigal -i genome_{}.fna -a proteins.faa\n", c * 3 + g);
-            be.launch(JobSpec { promise: format!("prodigal-{c}-{g}"), workdir: w.into(), script, res: Resources::of([("cpus", 2), ("mem_mb", 4096)]), est_s: Some(600.0) })
+            be.launch(JobSpec { promise: format!("prodigal-{c}-{g}"), workdir: w.into(), script, res: Resources::of([("cpus", 2), ("mem_mb", 4096)]), cmd: RUN_SH.into(), runtime_s: 600.0 })
                 .await
                 .unwrap();
         }
         let w = format!("/scratch/outsource/{name}/work/diamond-{c}");
         let script = "diamond blastp -d uniref50.dmnd -q proteins.faa -o hits.tsv --threads 16\n".to_string();
-        be.launch(JobSpec { promise: format!("diamond-{c}"), workdir: w.into(), script, res: Resources::of([("cpus", 16), ("mem_mb", 65536)]), est_s: Some(5400.0) })
+        be.launch(JobSpec { promise: format!("diamond-{c}"), workdir: w.into(), script, res: Resources::of([("cpus", 16), ("mem_mb", 65536)]), cmd: RUN_SH.into(), runtime_s: 5400.0 })
             .await
             .unwrap();
     }

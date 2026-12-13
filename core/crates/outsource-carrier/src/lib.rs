@@ -101,18 +101,41 @@ impl Listener {
     }
 }
 
+/// The last line a dialled command wrote to stderr, kept instead of passed to the dialler's log,
+/// so a link that redials every minute does not repeat ssh's complaint every minute.
+pub struct Stderr(tokio::task::JoinHandle<Option<String>>);
+
+impl Stderr {
+    /// Waits for the command to close its stderr.
+    pub async fn last(self) -> Option<String> {
+        self.0.await.ok().flatten()
+    }
+}
+
 /// Runs `sh -c cmd` and speaks over its stdio. The child is killed when the link is dropped.
-pub fn dial(cmd: &str) -> std::io::Result<Link> {
+pub fn dial(cmd: &str) -> std::io::Result<(Link, Stderr)> {
+    use tokio::io::AsyncBufReadExt;
     let mut child = Command::new("sh")
         .arg("-c")
         .arg(cmd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
     let stdin = child.stdin.take().expect("piped");
     let stdout = child.stdout.take().expect("piped");
-    Ok(spawn_link(stdout, stdin, child))
+    let mut lines = tokio::io::BufReader::new(child.stderr.take().expect("piped")).lines();
+    let stderr = Stderr(tokio::spawn(async move {
+        let mut last = None;
+        while let Ok(Some(l)) = lines.next_line().await {
+            if !l.trim().is_empty() {
+                last = Some(l);
+            }
+        }
+        last
+    }));
+    Ok((spawn_link(stdout, stdin, child), stderr))
 }
 
 #[cfg(test)]
@@ -160,7 +183,7 @@ mod tests {
 
     #[tokio::test]
     async fn dial_echoes_through_cat() {
-        let mut link = dial("cat").unwrap();
+        let mut link = dial("cat").unwrap().0;
         let e = env("c");
         link.tx.send(e.clone()).unwrap();
         assert_eq!(recv(&mut link).await.unwrap(), e);
@@ -170,7 +193,7 @@ mod tests {
     async fn dropping_a_dialed_link_kills_the_child() {
         let dir = tempfile::tempdir().unwrap();
         let pidfile = dir.path().join("pid");
-        let link = dial(&format!("echo $$ > {}; exec cat", pidfile.display())).unwrap();
+        let link = dial(&format!("echo $$ > {}; exec cat", pidfile.display())).unwrap().0;
         let pid = loop {
             if let Ok(s) = std::fs::read_to_string(&pidfile) {
                 if let Ok(p) = s.trim().parse::<i32>() {

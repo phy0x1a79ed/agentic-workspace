@@ -1,7 +1,8 @@
 //! The property vocabulary that every entry and provider shares, merged by union. Its consumable
 //! keys name what an offer's `resources` count instead of what a type describes: the seeded ones
 //! live in code, the ones added at run time in a file of their own beside the vocabulary, so the
-//! vocabulary file keeps the shape every build reads.
+//! vocabulary file keeps the shape every build reads. The scoring presets are kept the same way:
+//! the seeded ones in code, the added ones in `presets.json`.
 
 use crate::{PropSet, Resources, VocabArgs};
 use serde::{Deserialize, Serialize};
@@ -27,11 +28,38 @@ fn is_zero(n: &u64) -> bool {
 
 pub type Properties = BTreeMap<String, Property>;
 
+/// A named set of weights over the scoring axes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Preset {
+    pub description: String,
+    pub weights: BTreeMap<String, f64>,
+    /// Unix milliseconds of its last change; the newer one wins a merge.
+    #[serde(default)]
+    pub updated: u64,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+fn seeded_presets() -> BTreeMap<String, Preset> {
+    use crate::scoring::{RELIABILITY, SEED, TIME, UTILIZATION};
+    SEED.iter()
+        .map(|(name, description, w)| {
+            let weights = [TIME, RELIABILITY, UTILIZATION].iter().zip(w).map(|(a, v)| (a.to_string(), *v)).collect();
+            (name.to_string(), Preset { description: description.to_string(), weights, updated: 0 })
+        })
+        .collect()
+}
+
 #[derive(Debug, Default)]
 pub struct Vocab {
     keys: Properties,
     /// Keys marked consumable at run time. A mark stays for good.
     marked: BTreeSet<String>,
+    /// Presets added at run time.
+    presets: BTreeMap<String, Preset>,
     file: Option<PathBuf>,
 }
 
@@ -55,7 +83,7 @@ const SUGGEST: usize = 3;
 impl Vocab {
     pub fn seeded() -> Vocab {
         let keys = SEED.iter().chain(&CONSUMABLES).map(|(k, d)| (k.to_string(), Property { description: d.to_string(), values: None, updated: 0 })).collect();
-        Vocab { keys, marked: BTreeSet::new(), file: None }
+        Vocab { keys, marked: BTreeSet::new(), presets: BTreeMap::new(), file: None }
     }
 
     /// Loads `file`, and the consumable marks beside it, over the seed (its keys win), and saves
@@ -65,18 +93,40 @@ impl Vocab {
             self.keys.extend(keys);
         }
         self.marked.extend(read_json::<BTreeSet<String>>(&marks_file(&file))?.unwrap_or_default());
+        self.presets.extend(read_json::<BTreeMap<String, Preset>>(&presets_file(&file))?.unwrap_or_default());
         self.file = Some(file);
         Ok(())
     }
 
     pub fn list(&self) -> Value {
         let consumables: Vec<&String> = self.keys.keys().filter(|k| self.is_consumable(k)).collect();
-        json!({ "properties": self.keys, "consumables": consumables })
+        let mut presets = seeded_presets();
+        presets.extend(self.presets.clone());
+        json!({ "properties": self.keys, "consumables": consumables, "presets": presets })
     }
 
     /// The whole vocabulary as one entry or provider sends it to another.
     pub fn args(&self) -> VocabArgs {
-        VocabArgs { properties: self.keys.clone(), consumables: self.marked.clone() }
+        VocabArgs { properties: self.keys.clone(), consumables: self.marked.clone(), presets: self.presets.clone() }
+    }
+
+    /// The weights of preset `name`, seeded or added.
+    pub fn preset(&self, name: &str) -> Option<BTreeMap<String, f64>> {
+        self.presets.get(name).cloned().or_else(|| seeded_presets().remove(name)).map(|p| p.weights)
+    }
+
+    /// Adds preset `name`, or replaces one added before; a seeded preset stays as it is.
+    pub fn add_preset(&mut self, name: &str, description: &str, weights: BTreeMap<String, f64>) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            return Err(format!("preset name {name:?} must be one word"));
+        }
+        if seeded_presets().contains_key(name) {
+            return Err(format!("{name} is a seeded preset; add yours under another name"));
+        }
+        check_weights(&weights)?;
+        self.presets.insert(name.into(), Preset { description: description.into(), weights, updated: now_ms() });
+        self.save()
     }
 
     pub fn keys(&self) -> &Properties {
@@ -90,7 +140,13 @@ impl Vocab {
     /// Joins `other` in: keys, values and consumable marks by union, a list closes an open key,
     /// the newer description wins. Returns whether anything changed.
     pub fn merge(&mut self, other: &VocabArgs) -> Result<bool, String> {
-        let before = (self.keys.clone(), self.marked.clone());
+        let before = (self.keys.clone(), self.marked.clone(), self.presets.clone());
+        for (name, theirs) in &other.presets {
+            let newer = self.presets.get(name).is_none_or(|mine| (theirs.updated, &theirs.description) > (mine.updated, &mine.description));
+            if newer && !seeded_presets().contains_key(name) && check_weights(&theirs.weights).is_ok() {
+                self.presets.insert(name.clone(), theirs.clone());
+            }
+        }
         self.marked.extend(other.consumables.iter().filter(|k| !CONSUMABLES.iter().any(|c| c.0 == k.as_str())).cloned());
         for (k, theirs) in &other.properties {
             let Some(mine) = self.keys.get_mut(k) else {
@@ -107,7 +163,7 @@ impl Vocab {
                 list.sort();
             }
         }
-        if (&self.keys, &self.marked) == (&before.0, &before.1) {
+        if (&self.keys, &self.marked, &self.presets) == (&before.0, &before.1, &before.2) {
             return Ok(false);
         }
         self.save().map(|()| true)
@@ -125,7 +181,7 @@ impl Vocab {
         }
         let prop = self.keys.entry(name.to_string()).or_insert_with(|| Property { description: String::new(), values: None, updated: 0 });
         prop.description = description.to_string();
-        prop.updated = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        prop.updated = now_ms();
         if let Some(vs) = values {
             let list = prop.values.get_or_insert_with(Vec::new);
             for v in vs.iter().map(|v| v.trim().to_lowercase()).filter(|v| !v.is_empty()) {
@@ -150,7 +206,8 @@ impl Vocab {
         };
         let both = || -> std::io::Result<()> {
             write(file, serde_json::to_vec_pretty(&self.keys)?)?;
-            write(&marks_file(file), serde_json::to_vec_pretty(&self.marked)?)
+            write(&marks_file(file), serde_json::to_vec_pretty(&self.marked)?)?;
+            write(&presets_file(file), serde_json::to_vec_pretty(&self.presets)?)
         };
         both().map_err(|e| format!("vocabulary saved in memory only: {}: {e}", file.display()))
     }
@@ -204,6 +261,25 @@ fn edit_distance(a: &str, b: &str) -> usize {
         }
     }
     row[b.len()]
+}
+
+/// Accepts weights that name only scoring axes, each finite and not negative.
+pub fn check_weights(weights: &BTreeMap<String, f64>) -> Result<(), String> {
+    use crate::scoring::AXES;
+    for (axis, w) in weights {
+        if !AXES.contains(&axis.as_str()) {
+            return Err(format!("unknown scoring axis {axis:?}; the axes are {}", AXES.join(", ")));
+        }
+        if !w.is_finite() || *w < 0.0 {
+            return Err(format!("weight {axis}={w} must be a number 0 or more"));
+        }
+    }
+    Ok(())
+}
+
+/// `presets.json` beside the vocabulary file.
+fn presets_file(vocab: &Path) -> PathBuf {
+    vocab.with_file_name("presets.json")
 }
 
 /// `consumables.json` beside the vocabulary file.

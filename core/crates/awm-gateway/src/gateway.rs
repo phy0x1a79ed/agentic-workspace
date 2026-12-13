@@ -159,6 +159,7 @@ impl Gateway {
         catalogue.set_node_keys(edges.node_keys());
         catalogue.retain_peers(&edge_opener.peers());
         let builds = crate::builds::Builds::open(&state);
+        builds.apply_pending(None);
         let load = load_plugins(&state, &cfg, &catalogue.peers(), &builds, &BTreeMap::new());
         for r in &load.refused {
             tracing::error!("plugin {} refused: {}", r.plugin, r.reason);
@@ -501,15 +502,26 @@ impl Gateway {
                 return approved.map(|asked| asked.unwrap_or_default());
             }
         }
-        let mut moved = Vec::new();
+        // Each build's snapshot before anything moves: one that fails leaves the install untouched.
+        let mut versions = Vec::new();
         for (dest, f, _) in &fetched {
+            let version = crate::loader::stamp(dest);
+            if let Err(e) = self.builds.snapshot(&f.name, &version, dest, None) {
+                cleanup(&stage);
+                return Err(ApiError::new(500, format!("keeping the build of {}: {e}", f.name)));
+            }
+            versions.push(version);
+        }
+        let mut moved = Vec::new();
+        for ((dest, f, _), version) in fetched.iter().zip(&versions) {
             let live = root.join(&f.name);
             let old = root.join(format!(".old-{}", f.name));
             cleanup(&old);
             let had = live.exists() && std::fs::rename(&live, &old).is_ok();
             std::fs::rename(dest, &live).map_err(|e| ApiError::new(500, format!("{}: {e}", live.display())))?;
             let was = self.builds.get(&f.name);
-            self.builds.install(&f.name, &crate::loader::stamp(&live), &live).map_err(|e| ApiError::new(500, format!("keeping the build of {}: {e}", f.name)))?;
+            // The snapshot is in place, so this only records the build.
+            self.builds.install(&f.name, version, &live).map_err(|e| ApiError::new(500, format!("keeping the build of {}: {e}", f.name)))?;
             moved.push((f.name.clone(), live, old, had, was));
         }
         cleanup(&stage);
@@ -632,6 +644,7 @@ impl Gateway {
         }
         // A restart names a plugin to try again, its failed install hook included.
         self.hooks.forget(&request.restart);
+        self.builds.apply_pending(Some(&request.restart));
         let failed = self.hooks.failed();
         let mut new = load_plugins(&self.state, &cfg, &self.catalogue.peers(), &self.builds, &failed);
         let (old, was_refused, old_stamps): (BTreeMap<String, loader::Plugin>, BTreeSet<String>, BTreeMap<String, String>) = {
@@ -1053,7 +1066,9 @@ impl Gateway {
         // A restricted session may not run a verb on another node, by any route: a desktop, a
         // `node` argument or a face's host.
         let face_host = tools.get(&tool).and_then(|e| e.verbs.iter().find(|(_, v)| v.verb == verb)).and_then(|(s, _)| s.strip_prefix(crate::faces::FACE_PREFIX));
-        let named = inner.get("node").and_then(Value::as_str);
+        // `node` routes only for a face, which picks its host by it, and a tool that declares `node = true`.
+        let routes_node = face_host.is_some() || self.read_load().plugins.iter().flat_map(|p| &p.tools).any(|t| t.name == tool && t.decl.node);
+        let named = inner.get("node").and_then(Value::as_str).filter(|_| routes_node);
         let remote = [peer.as_deref(), named, face_host].into_iter().flatten().find(|n| *n != "local" && *n != self.node);
         if let Some(why) = crate::modes::refusal(ctx.mode.as_deref(), &tool, &verb, remote) {
             tracing::info!("mode gate: refused {tool}.{verb}: {why}");
@@ -1297,7 +1312,7 @@ impl Gateway {
         // Held to the call's end: the token dies when the call returns.
         let minted = self.wants_identity(tool, verb, user).then(|| {
             let holder = self.hub.plugin_of(&service).unwrap_or_else(|| service.clone());
-            self.identities.mint(&self.node, &holder, ctx)
+            self.identities.mint(&self.node, &holder, ctx, Duration::from_secs_f64(timeout))
         });
         body.token = minted.as_ref().map(|m| m.token.clone());
         let (value, experimental) = self.dial(&service, &body, Duration::from_secs_f64(timeout)).await?;
@@ -1366,12 +1381,19 @@ impl Gateway {
     }
 
     /// Why a `stable` call to `service` is refused: only its experimental build is up.
-    fn no_stable_build(&self, service: &str) -> String {
+    pub(crate) fn no_stable_build(&self, service: &str) -> String {
         let exclusive = self.read_load().plugins.iter().find(|p| p.services.iter().any(|s| s.name == service)).filter(|p| p.exclusive).map(|p| p.name.clone());
         match exclusive {
             Some(plugin) => format!("{service} runs only its experimental build while on trial, and a `stable` call runs only stable builds. `awm gateway stable --name {plugin}` switches it to its stable build for every caller; ask Tony first"),
             None => format!("{service} has no stable build up, and a `stable` call runs only stable builds. Call again without `stable`"),
         }
+    }
+
+    /// A call token for the gateway's call to `plugin` on `node`, and its first link.
+    pub(crate) fn mint_for(&self, node: &str, plugin: &str, ctx: &CallContext, ttl: Duration) -> Result<(crate::tokens::Minted, Vec<awm_proto::mesh::Link>), ApiError> {
+        let minted = self.identities.mint(&self.node, GATEWAY_PLUGIN, ctx, ttl);
+        let chain = self.identities.link(&self.catalogue.key, &self.catalogue.node_keys(), &self.node, &minted.token, vec![], GATEWAY_PLUGIN, plugin, node);
+        Ok((minted, chain.map_err(|e| ApiError::new(500, e.to_string()))?))
     }
 
     pub async fn remote_call(&self, node: &str, tool: &str, verb: &str, mut args: Value, ctx: &CallContext) -> Result<String, ApiError> {
@@ -1386,11 +1408,9 @@ impl Gateway {
         let mut body = CallBody { face: awm_proto::mesh::Face::User, ..call_body(tool, verb, strip_stamps(&args), &ctx.caller, ctx.stable) };
         // The host reads the caller only from the token's chain (mesh-wire § Faces): held to the call's end.
         body.caller = None;
-        let minted = self.identities.mint(&self.node, GATEWAY_PLUGIN, ctx);
-        let chain = self.identities.link(&self.catalogue.key, &self.catalogue.node_keys(), &self.node, &minted.token, vec![], GATEWAY_PLUGIN, &entry.plugin, node);
-        body.chain = chain.map_err(|e| ApiError::new(500, e.to_string()))?;
-        body.token = Some(minted.token.clone());
-        let timeout = Duration::from_secs_f64(DEFAULT_CALL_TIMEOUT_S);
+        let timeout = Duration::from_secs_f64(found.spec.get("timeout").and_then(Value::as_f64).unwrap_or(DEFAULT_CALL_TIMEOUT_S));
+        let (minted, chain) = self.mint_for(node, &entry.plugin, ctx, timeout)?;
+        (body.token, body.chain) = (Some(minted.token.clone()), chain);
         let reply = crate::meshcall::call(&target, &self.catalogue.key, &self.node, &entry.service, &body, timeout)
             .await
             .map_err(|e| ApiError::new(502, format!("{tool} on {node}: {e}")))?;
@@ -1422,12 +1442,22 @@ impl Gateway {
         if !self.builds.answered(&plugin, function, awm_proto::mesh::instance_parts(instance).1) {
             return;
         }
+        // An exclusive plugin serves one build, so a promotion restarts it: that waits for a window.
+        if self.read_load().plugins.iter().any(|p| p.name == plugin && p.exclusive) {
+            self.builds.hold_pending(&plugin);
+            tracing::info!("{plugin}: the experimental build earned promotion; it lands at the next release, restart or `gateway swap`");
+            return;
+        }
         let Some(gw) = self.me.upgrade() else { return };
         let plugin = plugin.to_string();
         tokio::spawn(async move {
-            if let Err(e) = gw.builds.promote(&plugin) {
-                tracing::error!("promoting {plugin}: {e}");
-                return;
+            match gw.builds.promote(&plugin) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(e) => {
+                    tracing::error!("promoting {plugin}: {e}");
+                    return;
+                }
             }
             tracing::info!("{plugin}: the experimental build is now stable");
             if let Err(e) = gw.reload(&ReloadRequest { restart: vec![plugin.clone()], force: false }).await {
