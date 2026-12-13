@@ -668,6 +668,29 @@
    ]
   },
   {
+   "name": "trust_set",
+   "tool": "reflection_trust_set",
+   "description": "Record the level a session runs at from now on: a seat's, when the session claims it. Only a plugin on this node calls it.",
+   "params": [
+    {
+     "name": "to",
+     "type": "object",
+     "required": true,
+     "description": "The session: {id} or {name}."
+    },
+    {
+     "name": "level",
+     "type": "string",
+     "required": true,
+     "description": "trusted, cooperative or untrusted."
+    }
+   ],
+   "surfaces": [
+    "cli",
+    "http"
+   ]
+  },
+  {
    "name": "retired_among",
    "tool": "reflection_retired_among",
    "surfaces": [

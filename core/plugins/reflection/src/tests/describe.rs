@@ -132,16 +132,17 @@ fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
         "stop: drops param job",
         "stop_other: adds param to",
         "stop_other: drops param job",
+        "trust_set: new verb",
     ];
     let mut got = differences();
     got.sort();
     assert_eq!(got, want);
 }
 
-/// `surface.FUNCTIONS` timeouts in the Python reflection, plus `probe`.
+/// `surface.FUNCTIONS` timeouts in the Python reflection, plus `probe` and `trust_set`.
 #[test]
 fn the_timeouts_match_the_python_verb_table() {
-    let want: [(&str, Option<u64>); 27] = [
+    let want: [(&str, Option<u64>); 28] = [
         ("message_self", Some(60)),
         ("compact", Some(60)),
         ("mode", Some(60)),
@@ -169,6 +170,7 @@ fn the_timeouts_match_the_python_verb_table() {
         ("waits", None),
         ("retired", None),
         ("retired_among", None),
+        ("trust_set", None),
     ];
     let mut got: Vec<(String, Option<u64>)> = specs().into_iter().map(|s| (s.verb, s.timeout)).collect();
     let mut want: Vec<(String, Option<u64>)> = want.iter().map(|(v, t)| (v.to_string(), *t)).collect();

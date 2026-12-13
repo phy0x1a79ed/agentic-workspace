@@ -720,12 +720,31 @@ impl Social {
         match s(&call.args, "action").as_str() {
             "react" => self.react_to(&account, &channel, &message, &call.args).await,
             "download" => self.inline_files(&account, &channel, &message, idx(&call.args)).await,
-            "delete" => {
-                self.conn(&account)?.edit(&channel, &message, &format!("deleted: {}", s(&call.args, "reason"))).await?;
-                Ok(json!({"ok": true, "message_id": message}))
-            }
-            other => Err(VerbError::value(format!("seat_act: action is react, download or delete, not {other:?}"))),
+            "edit" | "delete" => self.patch_message(&account, &channel, &message, &call.args).await,
+            other => Err(VerbError::value(format!("seat_act: action is react, download, edit or delete, not {other:?}"))),
         }
+    }
+
+    /// Edit or take back a message the bot sent, in a chat the caller holds.
+    pub async fn chat_patch(&self, call: Call) -> Result<Value, VerbError> {
+        let who = self.holder(&call).await;
+        let (account, channel) = (s(&call.args, "account"), s(&call.args, "channel"));
+        self.held_only(&call, &who, &account, &channel).await?;
+        self.patch_message(&account, &channel, &s(&call.args, "message_id"), &call.args).await
+    }
+
+    /// Rewrite one of the bot's messages: to `text` on `edit`, to `deleted: <reason>` on `delete`.
+    async fn patch_message(&self, account: &str, channel: &str, message: &str, args: &Value) -> Result<Value, VerbError> {
+        if message.is_empty() {
+            return Err(VerbError::value("a patch names the bot's message by `message_id`"));
+        }
+        let text = match s(args, "action").as_str() {
+            "edit" => Some(s(args, "text")).filter(|t| !t.is_empty()).ok_or_else(|| VerbError::value("edit gives the new `text`"))?,
+            "delete" => format!("deleted: {}", s(args, "reason")),
+            other => return Err(VerbError::value(format!("a patch's action is edit or delete, not {other:?}"))),
+        };
+        self.conn(account)?.edit(channel, message, &text).await?;
+        Ok(json!({"ok": true, "message_id": message}))
     }
 
     /// Whether `node` hosts this chat's seat or holds it by hand.
