@@ -574,7 +574,7 @@ struct InstallBody {
 
 async fn install(State(gw): Gw, h: HeaderMap, Json(body): Json<InstallBody>) -> Result<Json<Value>, ApiError> {
     refuse_token(&h)?;
-    gw.install(&body.sources, body.approval.as_deref()).await.map(Json)
+    gw.install(&body.sources, body.approval.as_deref(), None).await.map(Json)
 }
 
 #[derive(Deserialize)]

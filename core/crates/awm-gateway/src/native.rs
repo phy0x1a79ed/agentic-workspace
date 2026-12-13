@@ -86,7 +86,7 @@ const GATEWAY_VERBS: [NativeVerb; 40] = [
     ("destroy", "Destroy the machine `name` through the backend that owns it, where it offers destroy.", MACHINE, true, Shown::Machines),
     ("nodes", "The swarm's roster, from telemetry on alcor: each node's role, last report, live sessions, services and the tools it can use. `node` cuts it to one node.", &[("node", false)], false, Shown::Everywhere),
     ("samples", "Machine samples from telemetry on alcor: `node`'s after `after` (epoch seconds), waiting up to `wait_s` for the first, or every node's held samples at once.", &[("node", false), ("after", false), ("wait_s", false)], false, Shown::Everywhere),
-    ("backups", "This node's two scheduled backups, each with its cron, enabled state, next due time and whether routine's timer holds it, then its `limit` latest runs (default 5). `job` cuts it to one job.", &[("job", false), ("limit", false)], false, Shown::Everywhere),
+    ("backups", "This node's two scheduled backups, each with its cron, enabled state and next due time, then its `limit` latest runs (default 5). `job` cuts it to one job.", &[("job", false), ("limit", false)], false, Shown::Everywhere),
     ("backup_run", "Run the backup `job` (cache_sync or workspace_backup) now, out of schedule. `force` submits beside one in flight. `dry_run` submits nothing.", &[("job", true), ("force", false), ("dry_run", false), ("trigger", false)], false, Shown::Everywhere),
     ("backup_schedule", "Change the backup `job`'s 5-field local `cron`, or turn it off with `enabled`=false. Turning cache_sync off while workspace_backup runs loses data.", &[("job", true), ("cron", false), ("enabled", false)], false, Shown::Everywhere),
     ("gc", "Reclaim shared-cache space. A dry run unless `dry_run`=false. Name every DVC-wired project in `projects` (kept) or `exclude` (dropped), or it refuses.", &[("projects", true), ("exclude", false), ("accept_missing", false), ("dry_run", false), ("keep", false)], false, Shown::Everywhere),
@@ -190,7 +190,7 @@ impl Gateway {
                 let mut sources: Vec<String> =
                     args.get("sources").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
                 sources.extend(args.get("source").and_then(Value::as_str).map(str::to_string));
-                self.install(&sources, args.get("approval").and_then(Value::as_str)).await
+                self.install(&sources, args.get("approval").and_then(Value::as_str), ctx.caller.session.as_deref()).await
             }
             "uninstall" => self.uninstall(&named()?).await,
             "drain" => self.drain(),
@@ -248,9 +248,13 @@ impl Gateway {
     /// Call a service verb of `backend`: on this node when a plugin here serves it, else on the
     /// first linked peer whose catalogue holds it.
     pub(crate) async fn backend_call(&self, backend: &str, verb: &str, args: Value) -> Result<Value, ApiError> {
-        let here = self.read_load().plugins.iter().any(|p| p.face.is_none() && p.tools.iter().any(|t| t.name == backend));
-        let host = if here { None } else { self.catalogue.peers().into_iter().find(|(_, c)| c.connected && c.entry(backend).is_some()).map(|(n, _)| n) };
+        let host = if self.runs_here(backend) { None } else { self.catalogue.peers().into_iter().find(|(_, c)| c.connected && c.entry(backend).is_some()).map(|(n, _)| n) };
         self.backend_call_on(host.as_deref(), backend, verb, args).await
+    }
+
+    /// Whether a plugin on this node serves `tool`, rather than a face for another node's.
+    fn runs_here(&self, tool: &str) -> bool {
+        self.read_load().plugins.iter().any(|p| p.face.is_none() && p.tools.iter().any(|t| t.name == tool))
     }
 
     /// Call a service verb of `backend` on `host`, or on this node for `None`.
@@ -266,8 +270,7 @@ impl Gateway {
     /// Refuse a backup verb on a node whose dvc is another node's, reached through a face: a
     /// backup is of the data on the node it runs on.
     fn own_backups(&self, verb: &str) -> Result<(), ApiError> {
-        let load = self.read_load();
-        if load.plugins.iter().any(|p| p.face.is_none() && p.tools.iter().any(|t| t.name == BACKUPS)) {
+        if self.runs_here(BACKUPS) {
             return Ok(());
         }
         Err(ApiError::new(503, format!("{} runs no {BACKUPS}, so it holds no backups. Run `gateway {verb}` on the node that holds the data", self.node)))
@@ -314,23 +317,27 @@ impl Gateway {
     async fn machine(&self, verb: &str, name: &str, args: &Value) -> Result<Value, ApiError> {
         let mut forward = args.clone();
         let named = forward.as_object_mut().and_then(|a| a.remove("backend")).and_then(|b| b.as_str().map(str::to_string));
-        let backend = match (verb, named) {
-            ("create", Some(b)) => b,
+        // Backends on two nodes may share a name, so a machine goes to the node that lists it.
+        let (backend, node) = match (verb, named) {
+            ("create", Some(b)) => {
+                let (contract, major) = MACHINES_CONTRACT;
+                let Some(owner) = self.providers(contract, major).into_iter().find(|o| o.name == b) else {
+                    return Err(ApiError::new(404, format!("{b:?} is no {contract}@{major} backend that {} reaches", self.node)));
+                };
+                (b, owner.peer.unwrap_or_else(|| self.node.clone()))
+            }
             ("create", None) => return Err(ApiError::new(400, "create needs `backend`: the machines backend to create on")),
             _ => {
                 let list = self.machines().await;
-                let owner = list["machines"].as_array().into_iter().flatten().find(|m| m["name"] == name).and_then(|m| m["backend"].as_str().map(str::to_string));
-                match owner {
-                    Some(b) => b,
-                    None => return Err(ApiError::new(404, format!("no machines backend lists {name:?}: {}", list["unreachable"]))),
+                let row = list["machines"].as_array().into_iter().flatten().find(|m| m["name"] == name);
+                let text = |k: &str| row.and_then(|m| m[k].as_str()).map(str::to_string);
+                match (text("backend"), text("node")) {
+                    (Some(b), Some(n)) => (b, n),
+                    _ => return Err(ApiError::new(404, format!("no machines backend lists {name:?}: {}", list["unreachable"]))),
                 }
             }
         };
-        let (contract, major) = MACHINES_CONTRACT;
-        let Some(owner) = self.providers(contract, major).into_iter().find(|o| o.name == backend) else {
-            return Err(ApiError::new(404, format!("{backend:?} is no {contract}@{major} backend that {} reaches", self.node)));
-        };
-        self.backend_call_on(owner.peer.as_deref(), &backend, verb, forward).await
+        self.backend_call_on(Some(node.as_str()), &backend, verb, forward).await
     }
 
     fn spec_of(&self, name: &str) -> Option<ServiceSpec> {

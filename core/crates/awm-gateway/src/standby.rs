@@ -474,6 +474,12 @@ const PARTNER_WAIT: Duration = Duration::from_secs(150);
 /// The tool and verb of the wake plugin that held the standby before the gateway did.
 const WAKE: (&str, &str) = ("wake", "standby_take");
 
+/// Whether the wake plugin on this node still serves the standby. Until it stops, the gateway
+/// runs no watchdog and no boot routine of its own, so a node runs one of each.
+pub fn wake_holds_standby(plugins: &[crate::loader::Plugin]) -> bool {
+    plugins.iter().filter(|p| p.face.is_none()).flat_map(|p| &p.tools).any(|t| t.name == WAKE.0 && t.verbs.iter().any(|v| v == WAKE.1))
+}
+
 impl Effects for Gateway {
     async fn call(&self, tool: &str, verb: &str, args: Value) -> Result<Value, String> {
         self.backend_call(tool, verb, args).await.map_err(|e| e.detail.to_string())
@@ -560,11 +566,8 @@ impl Gateway {
         }
     }
 
-    /// Whether the wake plugin still holds the standby on this node. Until it goes, the gateway
-    /// runs no watchdog and no boot routine of its own, so a node runs one of each.
     fn wake_holds_standby(&self) -> bool {
-        let load = self.read_load();
-        load.plugins.iter().filter(|p| p.face.is_none()).flat_map(|p| &p.tools).any(|t| t.name == WAKE.0 && t.verbs.iter().any(|v| v == WAKE.1))
+        wake_holds_standby(&self.read_load().plugins)
     }
 
     /// With a standby partner in wake.toml: watch it, and once per boot release its hold on this

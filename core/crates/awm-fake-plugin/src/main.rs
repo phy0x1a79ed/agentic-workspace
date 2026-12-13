@@ -9,7 +9,8 @@
 //! returns the args it got. `env(name)` returns one variable of its environment.
 //! As a fake reflection it answers `session_of(pid)` from the JSON map in the file at
 //! `FAKE_SESSIONS_FILE`, read on each call. As a fake approver, `approval_request` writes its
-//! request to the file at `FAKE_APPROVAL_FILE` and `approval_get` answers that file.
+//! request to the file at `FAKE_APPROVAL_FILE`, and `approval_get` and `approval_wait` answer
+//! that file. As a fake channel, `deliver` appends its arguments to `FAKE_DELIVERED_FILE`.
 //! `emit(topic, payload)` publishes one payload. It serves the direct session kind `echo`:
 //! its bridge sends `{"init": <init>, "identity": <its token's identity>}` first, then echoes
 //! each message. With `FAKE_MOUNT` set
@@ -105,6 +106,21 @@ async fn main() -> anyhow::Result<()> {
             let file = std::env::var("FAKE_APPROVAL_FILE").map_err(|e| VerbError::value(e.to_string()))?;
             let text = std::fs::read_to_string(file).map_err(|e| VerbError::value(e.to_string()))?;
             serde_json::from_str::<Value>(&text).map_err(|e| VerbError::value(e.to_string()))
+        })
+        .verb(t, "approval_wait", "The recorded approval, a second later while it is pending.", json!([{"name": "request_id", "required": true}, {"name": "wait_s", "type": "number"}]), |_c: Call| async move {
+            let file = std::env::var("FAKE_APPROVAL_FILE").map_err(|e| VerbError::value(e.to_string()))?;
+            let read = || std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or_default();
+            if read()["status"] == "pending" {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            Reply::Ok(read())
+        })
+        .verb(t, "deliver", "Append the line to FAKE_DELIVERED_FILE.", json!([{"name": "to", "required": true}, {"name": "node"}, {"name": "text", "required": true}, {"name": "from", "type": "object"}]), |c: Call| async move {
+            let file = std::env::var("FAKE_DELIVERED_FILE").map_err(|e| VerbError::value(e.to_string()))?;
+            let mut lines = std::fs::read_to_string(&file).unwrap_or_default();
+            lines.push_str(&format!("{}\n", c.args));
+            std::fs::write(&file, lines).map_err(|e| VerbError::value(e.to_string()))?;
+            Reply::Ok(json!({"delivered": true}))
         })
         .verb(t, "emit", "Emit one payload on a topic.", json!([{"name": "topic", "required": true}, {"name": "payload"}]), |c: Call| async move {
             c.ctx.emit(c.str_arg("topic").unwrap_or_default(), &c.args["payload"]);

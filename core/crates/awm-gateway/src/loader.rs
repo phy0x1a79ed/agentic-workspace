@@ -521,7 +521,8 @@ pub struct Provider {
     pub implements: Vec<(String, u32)>,
 }
 
-/// The name table: every tool this node's plugins serve, then each peer's. A local owner wins.
+/// The name table: every tool this node's plugins serve, then each peer's, so a contract
+/// lists each node's provider. [`owner`] reads the first row of a name, so a local owner wins.
 pub fn table(plugins: &[Plugin], peers: &BTreeMap<String, Vec<RemoteTool>>) -> Vec<Provider> {
     let mut index: Vec<Provider> = Vec::new();
     for t in plugins.iter().flat_map(|p| p.tools.iter()) {
@@ -532,9 +533,6 @@ pub fn table(plugins: &[Plugin], peers: &BTreeMap<String, Vec<RemoteTool>>) -> V
     }
     for (peer, tools) in peers {
         for t in tools {
-            if index.iter().any(|p| p.owner.name == t.name && p.owner.peer.is_none()) {
-                continue;
-            }
             index.push(Provider {
                 owner: Owner { name: t.name.clone(), major: t.major, plugin: t.plugin.clone(), peer: Some(peer.clone()) },
                 implements: t.implements.iter().filter_map(|r| parse_implements(r)).collect(),
@@ -713,6 +711,44 @@ mod tests {
         let index = table(&r.plugins, &peers);
         assert_eq!(owner(&index, "far").unwrap().peer.as_deref(), Some("altair"));
         assert_eq!(providers(&index, "harness", 1).len(), 1);
+    }
+
+    /// A tool this node and a peer both serve: the local one owns the name, and the contract
+    /// lists both, so a call can go to either node.
+    #[test]
+    fn a_name_on_two_nodes_is_owned_here_and_provided_by_both() {
+        let t = tempfile::tempdir().unwrap();
+        let (core, other) = (t.path().join("core"), t.path().join("other"));
+        fs::create_dir_all(&core).unwrap();
+        plugin(&other, "wake", "[plugin]\nname='wake'\n[[service]]\nname='wake'\n[[tool]]\nname='wake'\nimplements=['machines@1']\n");
+        let peers = BTreeMap::from([(
+            "mizar".to_string(),
+            vec![RemoteTool { name: "wake".into(), major: 1, plugin: "wake".into(), implements: vec!["machines@1".into()] }],
+        )]);
+        let r = run_with_peers(&core, &other, "alcor", &peers);
+        let index = table(&r.plugins, &peers);
+        assert_eq!(owner(&index, "wake").unwrap().peer, None);
+        let nodes: Vec<Option<String>> = providers(&index, "machines", 1).into_iter().map(|o| o.peer).collect();
+        assert_eq!(nodes, [None, Some("mizar".to_string())]);
+    }
+
+    /// The gateway leaves the standby to a wake plugin on this node that still serves
+    /// `standby_take`, and takes it over from a recut wake or a face of another node's.
+    #[test]
+    fn a_local_wake_with_standby_take_holds_the_standby() {
+        let manifest = |verbs: &str| format!("[plugin]\nname='wake'\n[[service]]\nname='wake'\n[[tool]]\nname='wake'\nverbs=[{verbs}]\n");
+        let load = |verbs: &str| {
+            let t = tempfile::tempdir().unwrap();
+            let (core, other) = (t.path().join("core"), t.path().join("other"));
+            fs::create_dir_all(&core).unwrap();
+            plugin(&other, "wake", &manifest(verbs));
+            run(&core, &other, "mizar").plugins
+        };
+        let holding = load("'list', 'start', 'standby_take'");
+        assert!(crate::standby::wake_holds_standby(&holding));
+        assert!(!crate::standby::wake_holds_standby(&load("'list', 'start'")), "a recut wake serves machines only");
+        let face: Vec<Plugin> = holding.into_iter().map(|p| Plugin { face: Some("alcor".into()), ..p }).collect();
+        assert!(!crate::standby::wake_holds_standby(&face), "another node's wake holds that node's standby");
     }
 
     /// A contract need is a hard dependency: no provider refuses the plugin, and a provider on
