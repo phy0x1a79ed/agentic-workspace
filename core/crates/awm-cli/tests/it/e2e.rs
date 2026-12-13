@@ -706,8 +706,21 @@ fn gateway_end_to_end() {
     assert!(both_up(&out), "both builds run: {out}");
     let builds: Value = serde_json::from_str(&std::fs::read_to_string(node.state.join("builds.json")).unwrap()).unwrap();
     assert!(builds["inst"]["experimental"]["version"].is_string() && builds["inst"]["stable"]["ref"].is_string(), "{builds}");
-    let (code, out, _) = cli(&url, &["inst-two", "echo", "--text", "two builds"]);
-    assert!(code == 0 && out.contains("two builds"), "{out}");
+    let (code, out, err) = cli(&url, &["inst-two", "echo", "--text", "two builds"]);
+    assert!(code == 0 && out.contains("two builds") && err.contains("ran on an experimental build"), "the CLI prints the notice: {out} {err}");
+    // The experimental build answers by default, with the notice. `stable` reaches the kept build.
+    let call = |stable: bool| -> Value {
+        http().post(format!("{url}/invoke")).json(&json!({"name": "inst-two", "args": {"verb": "echo", "args": {"text": "hi"}}, "stable": stable})).send().unwrap().json().unwrap()
+    };
+    let fresh = call(false);
+    assert!(fresh["experimental"] == true && fresh["notice"].as_str().is_some_and(|n| n.contains("inst-two")), "{fresh}");
+    let kept = call(true);
+    assert!(kept["result"] == "hi" && kept.get("experimental").is_none() && kept.get("notice").is_none(), "{kept}");
+    // With the stable build down, a stable call runs the experimental one and says so.
+    let (code, out, err) = cli(&url, &["gateway", "service-stop", "--name", "inst"]);
+    assert_eq!(code, 0, "{out} {err}");
+    let alone = call(true);
+    assert!(alone["result"] == "hi" && alone["experimental"] == true && alone["notice"].is_string(), "{alone}");
     plugin_at(&src.join("fake"), "fake", "fake-again", "");
     let (code, out, _) = cli(&url, &["install", src.join("fake").to_str().unwrap()]);
     assert!(code != 0 && out.contains("already loaded"), "a core plugin's name must not install: {out}");
@@ -869,33 +882,6 @@ fn a_face_call_crosses_the_edge_and_a_private_verb_waits_for_a_grant() {
     assert_eq!((code, out.trim()), (0, "hi"), "{err}");
     drop(mizar);
     drop(deneb);
-}
-
-#[test]
-fn an_experimental_build_answers_with_the_notice() {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path();
-    let (core, third, state) = (base.join("core"), base.join("third"), base.join("state"));
-    write(&core.join("exp/awm-plugin.toml"), &fake_manifest("exp", "exp", "exp", ""));
-    write(&core.join("exp/run.sh"), &format!("export AWM_BUILD=experimental\nexec '{}'\n", fake_bin().display()));
-    std::fs::create_dir_all(&third).unwrap();
-    write(&state.join("config.toml"), &format!(
-        "node = \"e2e\"\nlisten = \"127.0.0.1:0\"\nworkspace = \"{}\"\ncore_roots = [\"{}\"]\nplugin_roots = [\"{}\"]\ntool_wait_s = 30\nsession_cache_s = 0\n",
-        base.display(), core.display(), third.display()));
-    let gw = Gateway::start(&state);
-    let call = || -> Value {
-        http().post(format!("{}/invoke", gw.url)).json(&json!({"name": "exp", "args": {"verb": "echo", "args": {"text": "hi"}}})).send().unwrap().json().unwrap()
-    };
-    let reply = call();
-    assert_eq!((reply["result"].clone(), reply["experimental"].clone()), (json!("hi"), json!(true)), "{reply}\n{}", log(&state));
-    assert!(reply["notice"].as_str().is_some_and(|n| n.contains("exp ran on an experimental build")), "{reply}");
-    assert!(call()["notice"].is_string(), "a caller with no session sees it every time");
-    // With no stable build up, a stable call runs the experimental one and says so.
-    let stable: Value = http().post(format!("{}/invoke", gw.url))
-        .json(&json!({"name": "exp", "args": {"verb": "echo", "args": {"text": "hi"}}, "stable": true})).send().unwrap().json().unwrap();
-    assert_eq!((stable["result"].clone(), stable["experimental"].clone(), stable["notice"].is_string()), (json!("hi"), json!(true), true), "{stable}");
-    let (code, out, err) = cli(&gw.url, &["exp", "echo", "--text", "hi"]);
-    assert!(code == 0 && out.trim() == "hi" && err.contains("experimental build"), "the CLI prints the notice to stderr: {out} {err}");
 }
 
 #[test]
