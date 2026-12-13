@@ -164,6 +164,7 @@ platform = ["linux"]
 [[calls]]
 tool = "reflection"
 verbs = ["list_other", "message", "session_of"]
+emits = ["sessions"]
 
 [[calls]]
 tool = "operations"
