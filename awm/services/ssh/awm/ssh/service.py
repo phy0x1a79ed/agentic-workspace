@@ -55,6 +55,7 @@ _NODE_NAME = config.node_name()
 # The node that runs ssh-arbiter, which grants the one in-flight login per host
 # across the fleet.
 _ARBITER_NODE_ENV = "AWM_SSH_SLOT_PEER"
+_ARBITER_STATUS_TIMEOUT = 10.0
 
 
 # Notable substrings in ssh stderr worth surfacing into ssh.log and the lease verdict's reason.
@@ -537,7 +538,19 @@ class SSHService:
                 connections[name] = self._status_dict(cfg, "disconnecting")
             else:
                 connections[name] = self._status_dict(cfg, "disconnected")
-        return {"connections": connections}
+        return {"connections": connections, "arbiter": await self._arbiter_status()}
+
+    async def _arbiter_status(self) -> dict:
+        """The fleet arbiter's holds, leases and wire health. An arbiter that does not answer
+        shows here as an error and fails nothing else."""
+        arbiter = gatewayclient.node_env(_ARBITER_NODE_ENV)
+        if not arbiter:
+            return {"node": None, "error": f"{_ARBITER_NODE_ENV} names no connection arbiter on this node"}
+        try:
+            state = await gatewayclient.call("ssh-arbiter", "status", {}, node=arbiter, timeout=_ARBITER_STATUS_TIMEOUT)
+        except Exception as e:  # noqa: BLE001 — an unreachable arbiter is a field, not a failure
+            return {"node": arbiter, "error": f"ssh-arbiter@{arbiter} did not answer: {e}"}
+        return {"node": arbiter, **(state if isinstance(state, dict) else {"state": state})}
 
 
     # -- attempt / disposal drivers -----------------------------------------

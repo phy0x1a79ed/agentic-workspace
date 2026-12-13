@@ -7,10 +7,12 @@ exclusive = true
 name = "ssh-arbiter"
 install = "install.sh"
 
+# A backend of ssh: agents read its state through `ssh status`.
 [[tool]]
 name = "ssh-arbiter"
 major = 1
 level = "private"
+user = false
 verbs = ["notify_test", "receive_test", "status"]
 
 [needs]
