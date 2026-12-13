@@ -1597,6 +1597,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "awm-wire-compat"
+version = "0.1.0"
+dependencies = [
+ "awm-proto 0.1.0",
+ "awm-proto 0.3.0",
+ "awm-trust 0.1.0",
+ "awm-trust 0.3.0",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aws-lc-rs"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
