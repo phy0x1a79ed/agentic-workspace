@@ -1,5 +1,5 @@
-//! The session verbs (queue.md R145): request_human, the urgent DM, the hooks, approvals,
-//! Arbutus, and the service's caller gates. Every card here is a session's own.
+//! The session verbs (queue.md R145): request_human and its DM, Tony's reply pushed back, the
+//! hooks, approvals, Arbutus, and the service's caller gates. Every card here is a session's own.
 
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ use awm_plugin_operations::home::LocalClient;
 use awm_plugin_operations::relay::Relay;
 use awm_plugin_operations::service::{self, Ops};
 use awm_plugin_operations::store::LiveSession;
-use crate::common::{s, Env, FakeArbutus, FakeOutside, TestClock, A, B, ORIGIN};
+use crate::common::{s, Env, FakeArbutus, FakeOutside, TestClock, A, B, DM_ACCOUNT, DM_CHANNEL, ORIGIN};
 use serde_json::{json, Map, Value};
 
 struct H {
@@ -77,7 +77,7 @@ fn ok(v: &Value) -> bool {
 }
 
 #[tokio::test]
-async fn request_human_puts_the_sessions_own_card_in_needs_you_and_urgent_sends_a_dm() {
+async fn request_human_puts_the_sessions_own_card_in_needs_you_and_dms_tony() {
     let h = harness();
     let out = h.call("request_human", a(), json!({"kind": "blocked", "reason": "needs the VPN key", "urgent": true})).await;
     assert!(ok(&out), "{out}");
@@ -88,15 +88,57 @@ async fn request_human_puts_the_sessions_own_card_in_needs_you_and_urgent_sends_
     assert_eq!(h.card(A)["reason"], "needs the VPN key");
     let out = h.call("request_human", a(), json!({"kind": "review", "summary": "look at the diff"})).await;
     assert_eq!((out["status"].clone(), h.card(A)["reason"].clone()), (json!("review"), json!("look at the diff")));
-    assert_eq!(h.out.dms().len(), 1, "only an urgent block DMs");
+    assert!(out["notified"] == true && h.out.dms()[1].contains("look at the diff"), "every ask DMs Tony: {out}");
 
     let service = h.call("request_human", none(), json!({"kind": "blocked", "reason": "a seat has no scope"})).await;
     assert_eq!(service["notified"], true);
-    assert!(h.out.dms()[1].starts_with("**A service**"));
+    assert!(h.out.dms()[2].starts_with("**A service**"));
     *h.out.dm_fails.lock().unwrap() = true;
     let failed = h.call("request_human", none(), json!({"reason": "again"})).await;
     assert!(!ok(&failed) && s(&failed["error"]).contains("did not go out"), "{failed}");
     assert!(!ok(&h.call("request_human", a(), json!({"kind": "blocked"})).await), "a block needs its reason");
+}
+
+fn dm(text: &str, extra: Value) -> Value {
+    let mut e = json!({"account": DM_ACCOUNT, "platform": "discord", "channel_id": DM_CHANNEL, "thread_id": "", "sender_id": "u-tony",
+                       "sender_bot": false, "text": text});
+    e.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap_or_default());
+    e
+}
+
+/// The reply rule: Discord names no message a DM answers, so a reply goes to the session of the
+/// newest DM in that chat. A reply that names its DM, as a Slack thread does, goes to that DM's
+/// session. The bot's own messages, other chats and a DM older than a day push nothing.
+#[tokio::test]
+async fn tonys_dm_reply_is_pushed_into_the_session_it_answers() {
+    let h = harness();
+    h.call("request_human", a(), json!({"kind": "blocked", "reason": "which key?"})).await;
+    h.clock.advance(5.0);
+    h.call("request_human", door(B, "lyra"), json!({"kind": "review", "summary": "the diff"})).await;
+    assert!(h.front.dm_reply(&dm("looks good", json!({}))).await);
+    assert!(h.front.dm_reply(&dm("use the old one", json!({"thread_id": "m1"}))).await);
+    assert_eq!(h.out.lines(), [
+        ("lyra".to_string(), B.to_string(), "Tony replied in his DM: looks good".to_string()),
+        ("mizar".to_string(), A.to_string(), "Tony replied in his DM: use the old one".to_string()),
+    ]);
+    for ignored in [dm("x", json!({"sender_bot": true})), dm("x", json!({"channel_id": "D2"})), dm("x", json!({"account": "slack-bot"})), dm(" ", json!({}))] {
+        assert!(!h.front.dm_reply(&ignored).await, "{ignored}");
+    }
+    h.clock.advance(crate::common::DAY);
+    assert!(!h.front.dm_reply(&dm("too late", json!({}))).await, "a DM older than a day takes no reply");
+    assert_eq!(h.out.lines().len(), 2);
+}
+
+#[tokio::test]
+async fn approval_request_dms_tony_its_modal_and_his_reply_finds_the_session() {
+    let h = harness();
+    let r = h.call("approval_request", door(A, "lyra"), json!({"type": "ask", "reason": "sign in to github"})).await;
+    let rid = s(&r["request_id"]);
+    let msg = &h.out.dms()[0];
+    assert!(msg.contains("sign in to github") && msg.contains(&format!("{ORIGIN}/modal/approve/{rid}")) && msg.contains("**lyra**"), "{msg}");
+    assert_eq!(h.env.ap.approval_get(&rid).unwrap()["requester_node"], "lyra", "the request keeps the session's node");
+    assert!(h.front.dm_reply(&dm("done", json!({}))).await);
+    assert_eq!(h.out.lines()[0].0, "lyra");
 }
 
 #[tokio::test]

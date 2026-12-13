@@ -47,31 +47,51 @@ fn failed(out: &Value) -> bool {
     out.get("ok") == Some(&json!(false))
 }
 
-impl HubOutside {
-    async fn send(&self, account: &str, channel: &str, text: &str) -> bool {
-        let opts = CallOpts { timeout: Duration::from_secs(30), ..CallOpts::default() };
-        match self.hub.call_with("social", "send", json!({"account": account, "channel": channel, "text": text}), &opts).await {
-            Ok(out) => !failed(&out),
-            Err(e) => {
-                tracing::warn!("operations: could not reach Tony: {e}");
-                false
-            }
-        }
+/// Push one line into `session` on `node` through channel's `deliver`.
+pub async fn deliver(hub: &Hub, node: Option<&str>, session: &str, line: &str) -> Result<(), String> {
+    let mut args = json!({"to": session, "text": line, "from": {"name": "operations", "node": crate::settings::node_name()}});
+    if let Some(n) = node {
+        args["node"] = json!(n);
     }
+    let opts = CallOpts { timeout: Duration::from_secs(120), ..CallOpts::default() };
+    let out = hub.call_with("channel", "deliver", args, &opts).await.map_err(|e| e.to_string())?;
+    if out["delivered"] != json!(true) {
+        return Err(format!("not delivered: {}", out.get("answer").unwrap_or(&out)));
+    }
+    Ok(())
 }
 
 impl Outside for HubOutside {
-    fn dm<'a>(&'a self, text: &'a str) -> BoxFut<'a, bool> {
+    fn dm<'a>(&'a self, text: &'a str) -> BoxFut<'a, Option<Value>> {
         Box::pin(async move {
             let (account, channel) = awm_plugin_sdk::config::operator_dm();
-            self.send(&account, &channel, text).await
+            let opts = CallOpts { timeout: Duration::from_secs(30), ..CallOpts::default() };
+            match self.hub.call_with("social", "send", json!({"account": account, "channel": channel, "text": text}), &opts).await {
+                Ok(out) if !failed(&out) => {
+                    let sent = out.get("channel_id").and_then(Value::as_str).unwrap_or(&channel).to_string();
+                    Some(json!({"account": account, "channel_id": sent, "message_id": out.get("message_id"), "ts": out.get("ts")}))
+                }
+                Ok(out) => {
+                    tracing::warn!("operations: social refused Tony's DM: {out}");
+                    None
+                }
+                Err(e) => {
+                    tracing::warn!("operations: could not reach Tony: {e}");
+                    None
+                }
+            }
+        })
+    }
+
+    fn tell<'a>(&'a self, node: &'a str, session: &'a str, line: &'a str) -> BoxFut<'a, bool> {
+        Box::pin(async move {
+            deliver(&self.hub, Some(node), session, line).await.map_err(|e| tracing::info!("operations: {session} on {node} did not take Tony's reply: {e}")).is_ok()
         })
     }
 }
 
 pub struct HubArbutus {
     pub hub: Hub,
-    pub node: String,
     pub approver: Arc<Approver>,
 }
 
@@ -101,17 +121,6 @@ impl ArbutusIo for HubArbutus {
     fn decide<'a>(&'a self, request_id: &'a str, admin: &'a str, approve: bool) -> BoxFut<'a, Result<Value, String>> {
         Box::pin(async move { self.approver.decide_by_admin(request_id, admin, approve).await.map_err(|e| e.message) })
     }
-
-    fn tell<'a>(&'a self, node: &'a str, session: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>> {
-        Box::pin(async move {
-            let opts = CallOpts { node: Some(node.to_string()), timeout: Duration::from_secs(30) };
-            let out = self.hub.call_with("reflection", "message", json!({"to": {"id": session}, "text": line}), &opts).await.map_err(|e| e.to_string())?;
-            if failed(&out) {
-                return Err(format!("{node} did not take the line: {}", out.get("error").cloned().unwrap_or(out.clone())));
-            }
-            Ok(())
-        })
-    }
 }
 
 pub struct HubTools {
@@ -124,6 +133,10 @@ impl Tools for HubTools {
             let opts = CallOpts { timeout: Duration::from_secs(20), ..CallOpts::default() };
             self.hub.call_with("2fa", verb, args, &opts).await.map_err(|e| e.to_string())
         })
+    }
+
+    fn tell<'a>(&'a self, node: Option<&'a str>, session: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>> {
+        Box::pin(deliver(&self.hub, node, session, line))
     }
 }
 
@@ -325,7 +338,7 @@ pub async fn serve() -> anyhow::Result<()> {
     };
     let relay = Arc::new(Relay::open(&node, &s.relay_db, client)?);
     let arb = home.as_ref().filter(|_| arbutus::approval_channel().is_some())
-        .map(|h| Arc::new(Approvals::new(Arc::new(HubArbutus { hub: hub.clone(), node: node.clone(), approver: h.approver.clone() }))));
+        .map(|h| Arc::new(Approvals::new(Arc::new(HubArbutus { hub: hub.clone(), approver: h.approver.clone() }))));
     let outside: Arc<dyn Outside> = Arc::new(HubOutside { hub: hub.clone() });
     let front = Arc::new(Front {
         relay: relay.clone(), node: node.clone(), outside, arbutus: arb.clone(),
@@ -344,24 +357,22 @@ pub async fn serve() -> anyhow::Result<()> {
                 tokio::time::sleep(Duration::from_secs(10)).await;
             }
         });
-        if let Some(a) = arb {
-            let hub = h2.clone();
-            SupervisedSubscription::spawn(
-                "operations/social.message",
-                SubscriptionOpts::default(),
-                move || {
-                    let hub = hub.clone();
-                    async move { hub.subscribe("social", "message", awm_plugin_sdk::config::peer_env("AWM_SOCIAL_PEER").as_deref()).await }
-                },
-                move |event: Value| {
-                    let a = a.clone();
-                    async move {
-                        a.handle(&event).await;
-                        Ok(())
-                    }
-                },
-            );
-        }
+        let (hub, f3) = (h2.clone(), front.clone());
+        SupervisedSubscription::spawn(
+            "operations/social.message",
+            SubscriptionOpts::default(),
+            move || {
+                let hub = hub.clone();
+                async move { hub.subscribe("social", "message", awm_plugin_sdk::config::peer_env("AWM_SOCIAL_PEER").as_deref()).await }
+            },
+            move |event: Value| {
+                let f = f3.clone();
+                async move {
+                    f.heard(&event).await;
+                    Ok(())
+                }
+            },
+        );
         if let (Some(h), Some(ap)) = (home, approver_handle) {
             follow_roster(h2.clone(), ap.clone());
             let vault = Arc::new(crate::vault_push::HubVault { hub: h2.clone() });

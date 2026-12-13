@@ -41,7 +41,7 @@ impl H {
 
     async fn request(&self, nodes: Value) -> String {
         let payload = json!({"mint": "ssh_cert", "pubkey": ssh_pubkey(), "nodes": nodes});
-        let r = self.env.ap.approval_request("credential", None, "Grow altair's root", 60, payload, Some(SESSION), None).await.unwrap();
+        let r = self.env.ap.approval_request("credential", None, "Grow altair's root", 60, payload, Some(SESSION), Some("shogun"), None).await.unwrap();
         s(&r["request_id"])
     }
 
@@ -98,8 +98,9 @@ async fn ryan_approve_mints_the_shogun_certificate() {
     assert_eq!(s(&h.record(&rid)["decided_by"]), "ryan");
     let last = h.io.posts().last().cloned().unwrap();
     assert!(last.3 == "100.1" && last.2.contains("Approved by ryan"), "{last:?}");
-    let (node, job, line) = h.io.lines()[0].clone();
-    assert!(node == "shogun" && job == SESSION && line.contains("approval_get"), "{node} {line}");
+    let (node, job, line) = h.env.tools.lines(1).await[0].clone();
+    assert_eq!((node.as_deref(), job.as_str()), (Some("shogun"), SESSION));
+    assert!(line.starts_with(&format!("ryan, in Slack, approved your request {rid}")) && line.contains(&s(&got["ssh_cert"])), "{line}");
 }
 
 #[tokio::test]
@@ -109,7 +110,8 @@ async fn deny_denies_on_the_approver() {
     h.reply("deny", TONY).await;
     assert_eq!(h.status(&rid), "denied");
     assert_eq!(s(&h.record(&rid)["state"]), "denied");
-    assert!(h.io.lines()[0].2.contains("Nothing was granted"));
+    let lines = h.env.tools.lines(1).await;
+    assert!(lines[0].2.starts_with("tony, in Slack, denied") && lines[0].2.contains("Nothing was granted"), "{lines:?}");
 }
 
 #[tokio::test]
