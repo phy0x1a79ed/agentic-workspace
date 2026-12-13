@@ -119,6 +119,7 @@ verbs = [
     "cd", "list_other", "message", "remote_control", "rename", "resume_other", "session_of",
     "start_other", "stop_other", "trust_set",
 ]
+emits = ["sessions"]
 soft = true
 
 [[calls]]
