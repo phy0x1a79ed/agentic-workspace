@@ -504,3 +504,15 @@ async fn another_account_is_refused_unless_a_service_proves_itself() {
     let status = http.get(format!("{url}/status")).header("X-Awm-Service-Token", "s3cret").send().await.unwrap();
     assert_eq!(status.status(), 200, "a token passes as its service");
 }
+
+/// A reader keeps a snapshot, not the lock: a reload's write never queues behind it, so a reader
+/// that reads again cannot wedge every worker (seen on mizar, 2026-12-13).
+#[tokio::test]
+async fn a_held_load_snapshot_never_blocks_a_reload() {
+    let node = Node::new();
+    node.plugin("one", "", "");
+    let gw = node.open().await;
+    let held = gw.read_load();
+    assert!(gw.load.try_write().is_ok(), "a held read_load() still holds the load lock");
+    assert!(gw.tools().contains_key("one") && held.plugins.iter().any(|p| p.name == "one"));
+}

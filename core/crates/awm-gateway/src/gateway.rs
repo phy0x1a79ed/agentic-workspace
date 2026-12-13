@@ -33,7 +33,9 @@ pub struct Gateway {
     pub state: PathBuf,
     cfg: RwLock<Arc<Config>>,
     pub node: String,
-    pub load: RwLock<LoadResult>,
+    /// A snapshot per reload: a reader holds an Arc, never the lock, so no reader can wait
+    /// behind a queued reload while it holds a read.
+    pub load: RwLock<Arc<LoadResult>>,
     pub hub: Hub,
     pub usage: UsageStore,
     /// Opens streams on the peers this node dials (`peer.rs`).
@@ -172,7 +174,7 @@ impl Gateway {
             state,
             cfg: RwLock::new(Arc::new(cfg)),
             node,
-            load: RwLock::new(load),
+            load: RwLock::new(Arc::new(load)),
             hub: Hub::default(),
             edge_opener,
             url: OnceLock::new(),
@@ -225,8 +227,8 @@ impl Gateway {
         self.url.get().cloned().unwrap_or_else(|| format!("http://{}", self.cfg().listen))
     }
 
-    pub fn read_load(&self) -> std::sync::RwLockReadGuard<'_, LoadResult> {
-        self.load.read().unwrap_or_else(|p| p.into_inner())
+    pub fn read_load(&self) -> Arc<LoadResult> {
+        self.load.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// The plugin a service belongs to. A service the loader does not know is its own plugin.
@@ -770,7 +772,7 @@ impl Gateway {
         let changes = {
             let mut load = self.load.write().unwrap_or_else(|p| p.into_inner());
             let changes = crate::lifecycle::diff(&load, &new);
-            *load = new;
+            *load = Arc::new(new);
             changes
         };
         self.hub.changed.notify_waiters();
