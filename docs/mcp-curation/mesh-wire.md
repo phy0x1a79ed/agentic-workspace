@@ -19,7 +19,7 @@ The gateway is a directory: it writes files that every plugin reads without a ca
 | `<AWM_DIR>/keys/node.key` | the gateway | the node key, made at first start |
 | `<AWM_DIR>/keys/plugins/<plugin>.key` | install | the plugin key, made at install |
 | `<AWM_DIR>/policy.toml` | the host | level overrides and private grants |
-| `<AWM_DIR>/builds.json` | install | each plugin's stable and experimental build |
+| `<AWM_DIR>/builds.json` | install and load | each plugin's stable and experimental build |
 
 A key file is a 32-byte Ed25519 seed, base64url, mode 0600. A public key travels as 32 bytes base64url.
 
@@ -33,8 +33,9 @@ The gateway spawns each build of a service with today's environment plus these:
 - `AWM_SOCKET`: the path to listen on.
 - `AWM_PLUGIN_KEY_FILE`: the plugin's key file.
 - `AWM_PLUGIN_DIR`: the plugin folder, which holds `awm-plugin.toml`.
+- `AWM_BIN_DIR`: the folder a core plugin's `run.sh` runs its binary from: `<AWM_DIR>/bin`, or a kept stable build's own copy.
 
-The service registers as today, with `socket`, `key` (its public key), `build` and `sdk` (its SDK version) added to the body. It opens the control WebSocket as today and sends `ready` with its api, and it sends `usage` there. The gateway sends `shutdown` and `notify` there. No call travels on the control WebSocket. The service listens on its socket before it registers, and removes a stale socket file first.
+The service registers as today, with `socket`, `key` (its public key), `build` and `sdk` (its SDK version) added to the body. It opens the control WebSocket as today and sends `ready` with its api, and it sends `usage` there. It sends `answered {function}` there after each call it serves, which counts toward its build's promotion. The gateway sends `shutdown` and `notify` there. No call travels on the control WebSocket. The service listens on its socket before it registers, and removes a stale socket file first.
 
 ## The socket protocol
 
@@ -136,15 +137,17 @@ edges.yml keeps the nodes, each node's public `key`, and the edges. An edge is `
 
 ## Builds
 
-Only an installed plugin has two builds. A core plugin runs one build, stable. `builds.json` is `{<plugin>: {stable:{version, ref}, experimental?:{version, ref}, uses:{<verb>:n}, answered:[<verb>], ok, active}}`. `ref` is the stable build's folder snapshot at `<AWM_DIR>/builds/<plugin>/<version>/`. The experimental build runs from `installed/<plugin>`.
+An installed plugin and a core plugin with a pin each have up to two builds. Any other plugin runs one build, stable. `builds.json` is `{<plugin>: {stable:{version, ref}, experimental?:{version, ref}, uses:{<function>:n}, answered:[<function>], ok, active}}`. `ref` is the stable build's snapshot at `<AWM_DIR>/builds/<plugin>/<version>/`. The experimental build runs from the live folder.
 
-1. An update of an installed plugin makes the new folder the experimental build. It keeps the replaced folder as the stable build, unless a build is already on trial.
-2. The two builds must declare the same tools. An update that renames a tool replaces the plugin outright and runs one build.
-3. The supervisor runs both builds of a plugin that is not `exclusive`, under the instance keys `<service>` and `<service>.experimental`, each on its own socket. An exclusive plugin runs only the build `active` names.
+1. Only a build with a snapshot is kept. An install takes one of the build it installs. A load takes one of each pinned core build, with the binary at `<AWM_DIR>/bin/<plugin>` when its sha256 matches the pin. A pre-mesh build has none, so the cutover starts every plugin with one build.
+2. A new build arrives by an install, or by a release that changes a core plugin's pin version. It runs as the experimental build when the stable build has a snapshot and declares the same tools. Otherwise it replaces the stable build, and the plugin runs one build. A build already on trial gives way to the new one, and the stable build stays.
+3. The supervisor runs both builds of a plugin that is not `exclusive`, under the instance keys `<service>` and `<service>.experimental`, each on its own socket. An exclusive plugin runs only the build `active` names, and keeps the other stopped.
 4. A call goes to the experimental build when it is up. A call that says `stable` goes to the stable build when one is up.
-5. Promotion: after 20 successful calls to the experimental build, covering every verb the stable build answered, the experimental build becomes stable and the plugin restarts. A success is an answer with no transport error. `ok:false` holds promotion. The cutover sets it until its live checks pass.
-6. The two builds of a plugin that is not `exclusive` share its stored state. A schema change stays readable by the stable build until that build leaves `builds.json`. A plugin whose migration rewrites its store in place is `exclusive`.
-7. `gateway swap {name, version}` makes a kept version stable. `gateway stable {name}` runs an exclusive plugin's stable build for every caller. Both are trusted writes that restart the plugin.
+5. Promotion: after 20 answers from the experimental build, covering every function the stable build answered while stable, the experimental build becomes stable and the plugin restarts. Each build reports its answers on its control WebSocket, so a call from another plugin or node counts. A verb-level error counts as an answer.
+6. `ok:false` holds promotion. A transport failure of a call the gateway dials to the experimental build sets it, and so does an exit of that build the gateway did not ask for.
+7. The two builds of a plugin that is not `exclusive` share its stored state. A schema change stays readable by the stable build until that build leaves `builds.json`. A plugin whose migration rewrites its store in place is `exclusive`.
+8. `gateway swap {name, version}` with the experimental build's version promotes it. With the stable build's version it starts the trial again, which lifts a hold. `gateway stable {name}` holds promotion and runs an exclusive plugin's stable build for every caller. Both are trusted writes that restart the plugin.
+9. A snapshot that `builds.json` no longer names is deleted.
 
 ## The gateway's socket
 
