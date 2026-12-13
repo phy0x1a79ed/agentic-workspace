@@ -987,6 +987,7 @@ dependencies = [
  "anyhow",
  "awm-harness 0.3.1",
  "awm-plugin-sdk 0.3.1",
+ "awm-proto 0.3.1",
  "awm-statecheck",
  "chrono",
  "clap",
