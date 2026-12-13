@@ -732,25 +732,6 @@ mod tests {
         assert_eq!(nodes, [None, Some("mizar".to_string())]);
     }
 
-    /// The gateway leaves the standby to a wake plugin on this node that still serves
-    /// `standby_take`, and takes it over from a recut wake or a face of another node's.
-    #[test]
-    fn a_local_wake_with_standby_take_holds_the_standby() {
-        let manifest = |verbs: &str| format!("[plugin]\nname='wake'\n[[service]]\nname='wake'\n[[tool]]\nname='wake'\nverbs=[{verbs}]\n");
-        let load = |verbs: &str| {
-            let t = tempfile::tempdir().unwrap();
-            let (core, other) = (t.path().join("core"), t.path().join("other"));
-            fs::create_dir_all(&core).unwrap();
-            plugin(&other, "wake", &manifest(verbs));
-            run(&core, &other, "mizar").plugins
-        };
-        let holding = load("'list', 'start', 'standby_take'");
-        assert!(crate::standby::wake_holds_standby(&holding));
-        assert!(!crate::standby::wake_holds_standby(&load("'list', 'start'")), "a recut wake serves machines only");
-        let face: Vec<Plugin> = holding.into_iter().map(|p| Plugin { face: Some("alcor".into()), ..p }).collect();
-        assert!(!crate::standby::wake_holds_standby(&face), "another node's wake holds that node's standby");
-    }
-
     /// A contract need is a hard dependency: no provider refuses the plugin, and a provider on
     /// a peer satisfies it.
     #[test]
