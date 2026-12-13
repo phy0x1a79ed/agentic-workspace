@@ -53,6 +53,8 @@ The public host excludes `channel/channel`. Callers name the singleton tool `rel
 
 A seat host is a node with `services/channel/seats.db`. channel runs the seat engine there. A node without the file hosts no seats, and a seat call there goes to the seat's node.
 
+**CAUTION** At its first start, channel moves the seats plugin's `services/seats/seats.db` there. It refuses to start while a seats database is at both paths, or while another process has the old one open.
+
 A room seat's room is held under `service:seats/<project>/<scope>`. The holder string is the room's identity in `channels.db`, so renaming it orphans every room seat's room. Only `open create`, and `open start` on a seat whose room ended, open a room for a seat.
 
 **WARNING** `close remove` deletes the seat and ends its room. The link stops working for every guest.

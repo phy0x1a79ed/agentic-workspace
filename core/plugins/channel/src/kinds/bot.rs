@@ -109,12 +109,11 @@ impl Bot {
     }
 }
 
-/// The rows of one account's `social seats` answer: its chats that are no seat, each one only
-/// for its holder when `me` names the caller.
-fn listed(account: &str, seats: &Value, me: Option<&str>) -> Vec<Value> {
+/// The rows of one account's `social seats` answer: its chats that are no seat. social keeps a
+/// session below trusted to the chats it holds.
+fn listed(account: &str, seats: &Value) -> Vec<Value> {
     let chats = seats["seats"].as_array().into_iter().flatten().filter(|c| c["seat"].is_null());
     chats
-        .filter(|c| me.is_none_or(|s| c["holder"]["session_id"] == json!(s)))
         .map(|chat| json!({"name": format!("{account}/{}", chat["id"].as_str().unwrap_or("")), "chat": chat["name"], "chat_kind": chat["kind"], "holder": chat["holder"]}))
         .collect()
 }
@@ -140,14 +139,12 @@ impl Kind for Bot {
         }
     }
 
-    /// Every chat of every bot account for a trusted caller or a plugin; for any other session,
-    /// only the chats it holds.
+    /// Every chat of every bot account that social shows the caller.
     async fn list(&self, call: &Call) -> Vec<Value> {
-        let me = call.caller_session().filter(|_| !call.trusted()).map(str::to_string);
         let mut rows = vec![];
         for account in self.accounts(call).await {
             let Ok(out) = backend(call, "social", "seats", json!({"account": account}), None, 30).await else { continue };
-            rows.extend(listed(&account, &out, me.as_deref()));
+            rows.extend(listed(&account, &out));
         }
         rows
     }
@@ -187,23 +184,5 @@ impl Kind for Bot {
             }
             (verb, action) => Err(refuse(format!("bot chat has no {verb} {action}"))),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_session_below_trusted_lists_only_the_chats_it_holds() {
-        let seats = json!({"seats": [
-            {"id": "C1", "name": "general", "seat": null, "holder": {"session_id": "cc11"}},
-            {"id": "C2", "name": "ops", "seat": null, "holder": null},
-            {"id": "D3", "name": "tony", "seat": {"state": "empty"}, "holder": null},
-        ]});
-        let names = |me| listed("opal", &seats, me).iter().map(|r| r["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(names(None), ["opal/C1", "opal/C2"], "a trusted caller sees every chat that is no seat");
-        assert_eq!(names(Some("cc11")), ["opal/C1"]);
-        assert!(names(Some("cc99")).is_empty());
     }
 }

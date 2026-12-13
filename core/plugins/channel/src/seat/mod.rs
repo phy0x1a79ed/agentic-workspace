@@ -47,22 +47,27 @@ pub fn db_path() -> PathBuf {
     awm_plugin_sdk::config::service_dir("channel").join("seats.db")
 }
 
-/// Move the seats database from `old`, where the seats plugin kept it, to `new`, once. The
-/// journal files go before the database, so a move cut short loses no committed row: the next
-/// start finds no database at `new` and moves what is left.
-pub fn take_db(old: &Path, new: &Path) -> std::io::Result<()> {
-    if new.exists() || !old.is_file() {
+/// Move the seats database from `old`, where the seats plugin kept it, to `new`, once. The WAL
+/// is checkpointed into the database first, so one rename moves every committed row. A database
+/// at both paths, or one another process still has open, is refused, and channel does not start.
+pub fn take_db(old: &Path, new: &Path) -> anyhow::Result<()> {
+    if !old.is_file() {
         return Ok(());
+    }
+    if new.exists() {
+        anyhow::bail!("a seats database is at both {} and {}: keep one, then start channel again", old.display(), new.display());
+    }
+    let conn = rusqlite::Connection::open(old)?;
+    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    drop(conn);
+    let open = ["-wal", "-shm"].iter().map(|x| with_suffix(old, x)).find(|p| p.exists());
+    if busy != 0 || open.is_some() {
+        anyhow::bail!("{} is still open elsewhere, so it does not move: stop the seats service, then start channel again", old.display());
     }
     if let Some(dir) = new.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    for suffix in ["-wal", "-shm", ""] {
-        let (from, to) = (with_suffix(old, suffix), with_suffix(new, suffix));
-        if from.exists() {
-            std::fs::rename(&from, &to)?;
-        }
-    }
+    std::fs::rename(old, new)?;
     tracing::info!("the seats database moved from {} to {}", old.display(), new.display());
     Ok(())
 }
@@ -127,34 +132,56 @@ impl Host {
 #[cfg(test)]
 mod db_tests {
     use super::*;
+    use rusqlite::Connection;
+
+    fn rows(path: &Path) -> i64 {
+        Connection::open(path).unwrap().query_row("SELECT count(*) FROM t", [], |r| r.get(0)).unwrap()
+    }
+
+    /// A database whose rows sit in its WAL, as a writer that stopped without a checkpoint leaves it.
+    fn left_in_wal(path: &Path) {
+        let scratch = path.with_extension("scratch");
+        let c = Connection::open(&scratch).unwrap();
+        c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE t (x); INSERT INTO t VALUES (1), (2);").unwrap();
+        for x in ["", "-wal", "-shm"] {
+            std::fs::copy(with_suffix(&scratch, x), with_suffix(path, x)).unwrap();
+        }
+    }
 
     #[test]
-    fn the_seats_database_moves_once_with_its_journal() {
+    fn the_seats_database_moves_once_as_one_file_with_its_wal_rows() {
         let tmp = tempfile::tempdir().unwrap();
         let (old, new) = (tmp.path().join("seats/seats.db"), tmp.path().join("channel/seats.db"));
         std::fs::create_dir_all(old.parent().unwrap()).unwrap();
-        for (suffix, body) in [("", "db"), ("-wal", "wal"), ("-shm", "shm")] {
-            std::fs::write(with_suffix(&old, suffix), body).unwrap();
-        }
+        left_in_wal(&old);
         take_db(&old, &new).unwrap();
-        for (suffix, body) in [("", "db"), ("-wal", "wal"), ("-shm", "shm")] {
-            assert_eq!(std::fs::read_to_string(with_suffix(&new, suffix)).unwrap(), body);
-            assert!(!with_suffix(&old, suffix).exists());
-        }
-        std::fs::write(&old, "stale").unwrap();
+        assert!(["", "-wal", "-shm"].iter().all(|x| !with_suffix(&old, x).exists()));
+        assert!(!with_suffix(&new, "-wal").exists(), "one file moved");
+        assert_eq!(rows(&new), 2, "the WAL's rows came along");
         take_db(&old, &new).unwrap();
-        assert_eq!(std::fs::read_to_string(&new).unwrap(), "db", "a database already in place is never replaced");
+        assert_eq!(rows(&new), 2, "a moved database stays put");
 
-        // A move cut short after the journal: the next start moves the database too.
-        let (old2, new2) = (tmp.path().join("a/seats.db"), tmp.path().join("b/seats.db"));
-        std::fs::create_dir_all(old2.parent().unwrap()).unwrap();
-        std::fs::create_dir_all(new2.parent().unwrap()).unwrap();
-        std::fs::write(&old2, "db").unwrap();
-        std::fs::write(with_suffix(&new2, "-wal"), "wal").unwrap();
-        take_db(&old2, &new2).unwrap();
-        assert_eq!((std::fs::read_to_string(&new2).unwrap(), std::fs::read_to_string(with_suffix(&new2, "-wal")).unwrap()), ("db".into(), "wal".into()));
-        assert!(!tmp.path().join("nothing/seats.db").exists());
         take_db(&tmp.path().join("nothing/seats.db"), &tmp.path().join("none/seats.db")).unwrap();
         assert!(!tmp.path().join("none").exists(), "a node with no seats gets no folder");
+    }
+
+    #[test]
+    fn a_database_at_both_paths_or_still_open_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, new) = (tmp.path().join("seats.db"), tmp.path().join("channel/seats.db"));
+        left_in_wal(&old);
+        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+        std::fs::write(&new, "").unwrap();
+        assert!(take_db(&old, &new).unwrap_err().to_string().contains("at both"));
+        assert!(old.exists(), "neither moves");
+
+        std::fs::remove_file(&new).unwrap();
+        let writer = Connection::open(&old).unwrap();
+        writer.execute_batch("PRAGMA journal_mode=WAL; INSERT INTO t VALUES (3);").unwrap();
+        assert!(take_db(&old, &new).unwrap_err().to_string().contains("still open"));
+        assert!(old.exists() && !new.exists());
+        drop(writer);
+        take_db(&old, &new).unwrap();
+        assert_eq!(rows(&new), 3);
     }
 }
