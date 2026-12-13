@@ -361,6 +361,17 @@ impl Seat {
         format!("{}/{}", self.decl.account, self.decl.channel_id)
     }
 
+    /// The seat's one name in `channel`: `<project>/<scope>` for a room, `<account>/<chat>` for
+    /// a bot chat. A room seat has no `room/<project>:<scope>` form (F9).
+    pub fn name(&self) -> String {
+        let d = &self.decl;
+        if self.is_room() {
+            return format!("{}/{}", d.project, d.scope);
+        }
+        let chat = [&d.slug, &d.chat_label, &d.channel_id].into_iter().find(|c| !c.is_empty()).cloned().unwrap_or_default();
+        format!("{}/{chat}", d.account)
+    }
+
     /// The `social/seats` event of this row.
     pub fn event(&self, ts: &str) -> Value {
         let mut e = json!({"seat": self.id(), "label": self.decl.name, "state": self.state.as_str(), "remote_control": self.remote_control, "node": self.decl.node, "level": self.decl.level, "scope": self.decl.scope});

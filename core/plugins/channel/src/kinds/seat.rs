@@ -66,6 +66,9 @@ const ACTIONS: &[Action] = &[
     Action { verb: "patch", name: "clear", about: "empty a room seat's history, files and numbering, on the same link", params: &[], default: false, level: Level::Cooperative },
     Action { verb: "patch", name: "take_back", about: "take back your message: `seq` in a room, `message_id` with a `reason` in a bot chat", params: &[SEQ, MESSAGE, param("reason", "string", "Take back: why.")], default: false, level: Level::Untrusted },
     Action { verb: "patch", name: "edit", about: "rewrite your message `message_id` in a bot-chat seat to `text`", params: &[MESSAGE, param("text", "string", "The message.")], default: false, level: Level::Untrusted },
+    Action { verb: "patch", name: "wake", about: "hand the seat's agent one line, `text`, as a chat message comes", params: &[param("text", "string", "The message.")], default: false, level: Level::Trusted },
+    Action { verb: "patch", name: "reset", about: "clear the seat's start breaker and its missing-scope hold", params: &[], default: false, level: Level::Trusted },
+    Action { verb: "patch", name: "admit", about: "let a held outside sender's messages through to the seat", params: &[], default: false, level: Level::Trusted },
 ];
 
 /// How long another node's seat list is kept before it is read again.
@@ -79,16 +82,6 @@ where
     T: Send + 'static,
 {
     tokio::spawn(fut).await.expect("a seat task panicked")
-}
-
-/// A seat's one name: `<project>/<scope>` for a room, `<account>/<chat>` for a bot chat.
-pub fn seat_name(seat: &Seat) -> String {
-    let d = &seat.decl;
-    if seat.is_room() {
-        return format!("{}/{}", d.project, d.scope);
-    }
-    let chat = [&d.slug, &d.chat_label, &d.channel_id].into_iter().find(|c| !c.is_empty()).cloned().unwrap_or_default();
-    format!("{}/{chat}", d.account)
 }
 
 pub struct SeatKind {
@@ -107,7 +100,7 @@ impl SeatKind {
 
     async fn find(&self, name: &str) -> Option<Seat> {
         let host = self.host.as_ref()?;
-        host.seats.store.all().await.into_iter().find(|s| seat_name(s) == name || (!s.is_room() && s.id() == name))
+        host.seats.store.all().await.into_iter().find(|s| s.name() == name || (!s.is_room() && s.id() == name))
     }
 
     /// The node of a seat this node does not host, from the other seat hosts' lists.
@@ -134,7 +127,7 @@ impl SeatKind {
 
     fn row(&self, host: &Host, seat: &Seat, public: Value) -> Value {
         let mut row = public;
-        row["name"] = json!(seat_name(seat));
+        row["name"] = json!(seat.name());
         row["occupant"] = row["session_id"].clone();
         row["session_name"] = json!(seat.decl.name);
         row["link"] = json!(if seat.is_room() { host.rooms.row(seat).map(|r| r.link).unwrap_or_else(|| seat.room_link.clone()) } else { String::new() });
@@ -166,23 +159,31 @@ impl SeatKind {
         if call.trusted() || call.caller_session().is_some_and(|s| s == seat.session_id) {
             return Ok(());
         }
-        Err(VerbError::permission(format!("only the seat's agent, or a trusted session, speaks in seat {}", seat_name(seat))))
+        Err(VerbError::permission(format!("only the seat's agent, or a trusted session, speaks in seat {}", seat.name())))
     }
 
     /// Whether the caller may manage the seat: a seat above its own level needs a trusted caller.
     fn may_manage(call: &Call, seat: &Seat, what: &str) -> Result<(), VerbError> {
         let wanted: Level = seat.decl.level.parse().unwrap_or(Level::Trusted);
         if call.level() < wanted {
-            return Err(VerbError::permission(format!("a {} session may not {what} seat {}, which is {}", call.level().as_str(), seat_name(seat), wanted.as_str())));
+            return Err(VerbError::permission(format!("a {} session may not {what} seat {}, which is {}", call.level().as_str(), seat.name(), wanted.as_str())));
         }
         Ok(())
     }
 }
 
-/// This node's live sessions, as reflection lists them.
-async fn sessions(call: &Call) -> Vec<Value> {
-    let hub = call.hub().clone();
-    detached(async move { awm_plugin_sdk::holders::session_rows(&hub, false).await.unwrap_or_default() }).await
+/// Whether a caller at `level` may move another session, `target` (its `list_other` row), into
+/// a seat. A claim re-levels the session, so only a trusted caller moves one above its own level.
+pub fn may_claim_for(level: Level, target: &Value) -> Result<(), String> {
+    if level == Level::Trusted {
+        return Ok(());
+    }
+    let id = target["session_id"].as_str().unwrap_or("?");
+    match target["trust"].as_str().and_then(|t| t.parse::<Level>().ok()) {
+        Some(t) if t <= level => Ok(()),
+        Some(t) => Err(format!("a {} session may not claim a seat for {id}, which is {}", level.as_str(), t.as_str())),
+        None => Err(format!("a {} session may not claim a seat for {id}, whose level is unknown", level.as_str())),
+    }
 }
 
 /// The session `given` names, by its `cc…` id, its harness id (with or without dashes, or the
@@ -221,7 +222,7 @@ impl Kind for SeatKind {
 
     async fn held(&self, call: &Call) -> Vec<String> {
         let (Some(host), Some(me)) = (&self.host, call.caller_session()) else { return vec![] };
-        host.seats.store.of_session(me).await.iter().map(seat_name).collect()
+        host.seats.store.of_session(me).await.iter().map(Seat::name).collect()
     }
 
     async fn owns(&self, call: &Call, name: &str) -> bool {
@@ -264,7 +265,11 @@ impl Kind for SeatKind {
             return Ok(out);
         };
         let host = self.host()?.clone();
+        if ask.verb != "get" && !host.running() {
+            return Err(refuse(format!("the seat engine on {} waits while the seats service may run there, so seat {} takes no {} yet", host.here, seat.name(), ask.verb)));
+        }
         match (ask.verb.as_str(), ask.action.as_str()) {
+            ("patch", "wake" | "reset" | "admit") => upkeep(&host, seat, &ask).await,
             ("open", "start") => self.start(&ask, &host, seat).await,
             ("open", "claim") => self.claim(&ask, &host, seat).await,
             ("close", action) => self.close(&ask, &host, seat, action).await,
@@ -279,6 +284,9 @@ impl Kind for SeatKind {
 impl SeatKind {
     async fn create(&self, ask: &Ask, name: &str) -> Result<Value, VerbError> {
         let host = self.host()?.clone();
+        if !host.running() {
+            return Err(refuse(format!("the seat engine on {} waits while the seats service may run there, so it makes no seat yet", host.here)));
+        }
         let (project, scope) = name.split_once('/').filter(|(p, s)| !p.is_empty() && !s.is_empty()).ok_or_else(|| refuse(format!("a room seat is named <project>/<scope>, not {name:?}")))?;
         let plain = |v: &str| v.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c)) && !v.starts_with(['/', '.']);
         if !plain(project) || !plain(scope) {
@@ -291,7 +299,7 @@ impl SeatKind {
         }
         let channel_id = format!("{project}:{}", scope.replace('/', ":"));
         if let Some(existing) = host.seats.store.get(ROOM, &channel_id).await {
-            return Err(refuse(format!("seat {} exists already, on {}, with link {}; claim it or start it", seat_name(&existing), existing.decl.node, existing.room_link)));
+            return Err(refuse(format!("seat {} exists already, on {}, with link {}; claim it or start it", existing.name(), existing.decl.node, existing.room_link)));
         }
         let decl = Decl {
             account: ROOM.into(),
@@ -323,11 +331,11 @@ impl SeatKind {
     async fn start(&self, ask: &Ask, host: &Arc<Host>, seat: Seat) -> Result<Value, VerbError> {
         Self::may_manage(&ask.call, &seat, "start")?;
         if seat.state != State::Empty {
-            return Err(refuse(format!("seat {} is {} with session {}; `open claim` with `replace`, or `close stop` first", seat_name(&seat), seat.state.as_str(), seat.session_id)));
+            return Err(refuse(format!("seat {} is {} with session {}; `open claim` with `replace`, or `close stop` first", seat.name(), seat.state.as_str(), seat.session_id)));
         }
         if seat.is_room() && host.rooms.row(&seat).is_none() {
             if seat.room_link.is_empty() {
-                return Err(refuse(format!("seat {} has no room yet; `open create` makes it", seat_name(&seat))));
+                return Err(refuse(format!("seat {} has no room yet; `open create` makes it", seat.name())));
             }
             // Its room ended: a fresh one, for this seat only, never beside a live one.
             let (h, s) = (host.clone(), seat.clone());
@@ -345,66 +353,28 @@ impl SeatKind {
     async fn claim(&self, ask: &Ask, host: &Arc<Host>, seat: Seat) -> Result<Value, VerbError> {
         Self::may_manage(&ask.call, &seat, "claim")?;
         if seat.is_room() && seat.room_link.is_empty() && host.rooms.row(&seat).is_none() {
-            return Err(refuse(format!("seat {} has no room yet; `open create` makes it", seat_name(&seat))));
+            return Err(refuse(format!("seat {} has no room yet; `open create` makes it", seat.name())));
         }
-        let rows = sessions(&ask.call).await;
-        let (given, caller_moves) = match ask.opt("session") {
-            Some(s) => (s, false),
-            None => {
-                if ask.call.caller_node() != host.here {
-                    return Err(refuse(format!("seat {} is on {}, and its agent must run there; you run on {}. Claim from a session on {}, or name it with `session`", seat_name(&seat), host.here, ask.call.caller_node(), host.here)));
-                }
-                (ask.call.caller_session().map(str::to_string).ok_or_else(|| refuse("claim names the `session` that moves in, or comes from one"))?, true)
-            }
+        let me = ask.call.caller_session().map(str::to_string);
+        let given = match ask.opt("session").or_else(|| me.clone()) {
+            Some(g) => g,
+            None => return Err(refuse("claim names the `session` that moves in, or comes from one")),
         };
-        let row = resolve(&rows, &given).map_err(|e| refuse(format!("{e}; seat {} is on {}, and its agent must run there", seat_name(&seat), host.here)))?;
+        let h = host.clone();
+        let rows = detached(async move { h.seats.sessions().await.unwrap_or_default() }).await;
+        let row = resolve(&rows, &given).map_err(|e| refuse(format!("{e}; seat {} is on {}, and its agent must run there", seat.name(), host.here)))?;
         let session = row["session_id"].as_str().unwrap_or_default().to_string();
-        let occupied = seat.state != State::Empty && !seat.session_id.is_empty() && seat.session_id != session;
-        if occupied && !ask.yes("replace") {
-            let occupant = rows.iter().find(|r| r["session_id"] == json!(seat.session_id));
-            let since = occupant.and_then(|r| r["started_at"].as_str()).unwrap_or("an unknown time");
-            return Err(refuse(format!("seat {} is held by session {} on {}, running since {since}; claim with `replace: true` to move it, which tells and stops that session", seat_name(&seat), seat.session_id, host.here)));
+        let caller_moves = me.as_deref() == Some(session.as_str());
+        if !caller_moves {
+            may_claim_for(ask.call.level(), row).map_err(VerbError::permission)?;
         }
-        let (h, key, decl, s) = (host.clone(), seat.key(), seat.decl.clone(), session.clone());
-        let level = seat.decl.level.clone();
-        let path = awm_plugin_sdk::config::workspace_root().join("projects").join(host.seats.project_of(&seat)).join(&seat.decl.scope);
-        let brief = host.seats.claim_brief(&seat);
-        let (released, previous) = detached(async move {
-            // Its other seats first, so it holds one; then the new occupant is recorded before
-            // the old one stops, so a crash leaves one agent.
-            let mut released = vec![];
-            for other in h.seats.store.of_session(&s).await.into_iter().filter(|o| o.key() != key) {
-                h.seats.release(&other.key()).await;
-                released.push(seat_name(&other));
-            }
-            let previous = h.seats.store.get(&key.0, &key.1).await.map(|x| x.session_id).filter(|p| !p.is_empty() && *p != s);
-            h.seats.adopt(&decl, &s).await;
-            let hub = h.hub.clone();
-            let call = |verb: &'static str, args: Value| {
-                let hub = hub.clone();
-                async move { hub.call_with("reflection", verb, args, &awm_plugin_sdk::CallOpts { timeout: Duration::from_secs(60), ..Default::default() }).await }
-            };
-            let to = json!({"id": s});
-            let _ = call("rename", json!({"to": to, "name": decl.name})).await;
-            let _ = call("trust_set", json!({"to": to, "level": level})).await;
-            if path.is_dir() {
-                let _ = call("cd", json!({"to": to, "path": path.display().to_string()})).await;
-            }
-            let _ = awm_plugin_sdk::push::reflect(&hub, &h.here, &s, &brief).await;
-            if let Some(old) = &previous {
-                let notice = format!("[seat {}] session {s} claimed this seat, so you no longer answer it. Stop answering its chat.", decl.name);
-                let _ = awm_plugin_sdk::push::reflect(&hub, &h.here, old, &notice).await;
-                let _ = call("stop_other", json!({"to": {"id": old}})).await;
-            }
-            h.seats.wake();
-            (released, previous)
-        })
-        .await;
+        let (h, key, s, replace) = (host.clone(), seat.key(), session.clone(), ask.yes("replace"));
+        let claimed = detached(async move { h.seats.claim(&key, &s, replace).await }).await.map_err(refuse)?;
         let seat = host.seats.store.get(seat.account(), seat.channel()).await.unwrap_or(seat);
         let public = host.seats.public(&seat).await;
-        let mut out = json!({"seat": self.row(host, &seat, public), "session": session, "node": host.here, "released": released, "stopped": previous});
+        let mut out = json!({"seat": self.row(host, &seat, public), "session": session, "node": host.here, "released": claimed.released, "stopped": claimed.stopped});
         if caller_moves {
-            out["note"] = json!(format!("you moved in: this session is now the agent of seat {}", seat_name(&seat)));
+            out["note"] = json!(format!("you moved in: this session is now the agent of seat {}", seat.name()));
         }
         Ok(out)
     }
@@ -414,7 +384,7 @@ impl SeatKind {
         if !own {
             Self::may_manage(&ask.call, &seat, action)?;
         }
-        let name = seat_name(&seat);
+        let name = seat.name();
         let (h, key) = (host.clone(), seat.key());
         let tell = |old: String, text: String| {
             let h = host.clone();
@@ -456,7 +426,7 @@ impl SeatKind {
     async fn room_chat(&self, ask: &Ask, host: &Arc<Host>, seat: &Seat, verb: &str, action: &str) -> Result<Value, VerbError> {
         let rooms = &host.rooms;
         let holder = rooms.holder(seat);
-        let row = rooms.row(seat).ok_or_else(|| refuse(format!("seat {}'s room has ended; `open start` opens a fresh one", seat_name(seat))))?;
+        let row = rooms.row(seat).ok_or_else(|| refuse(format!("seat {}'s room has ended; `open start` opens a fresh one", seat.name())))?;
         let ch = rooms.ch.clone();
         match (verb, action) {
             ("post", "message") => {
@@ -509,24 +479,16 @@ impl SeatKind {
     }
 }
 
-/// `seat_admin`: a seat's upkeep, for a trusted caller. `wake` hands its agent one line, as a
-/// chat message comes; `reset` clears its start breaker and scope hold; `admit` lets an
-/// outside sender through.
-pub async fn admin(host: Option<&Arc<Host>>, call: Call) -> Result<Value, VerbError> {
-    if !call.trusted() {
-        return Err(VerbError::permission("seat_admin: only a trusted caller runs this"));
-    }
-    let host = host.ok_or_else(|| refuse("this node hosts no seats"))?.clone();
-    let name = crate::channel::text(&call.args, "name");
-    let seat = host.seats.store.all().await.into_iter().find(|s| seat_name(s) == name || s.id() == name).ok_or_else(|| refuse(format!("no seat {name:?} on this node")))?;
+/// A seat's upkeep, for a trusted caller: `wake` hands its agent one line, as a chat message
+/// comes; `reset` clears its start breaker and scope hold; `admit` lets a held outside sender
+/// through.
+async fn upkeep(host: &Arc<Host>, seat: Seat, ask: &Ask) -> Result<Value, VerbError> {
     let (account, channel) = (seat.account().to_string(), seat.channel().to_string());
-    let action = crate::channel::text(&call.args, "action");
-    let who = awm_plugin_sdk::holders::caller(&call, "a seat line").map(|h| format!("{}@{}, {}, session {}", h.name, h.node, call.level().as_str(), h.session)).unwrap_or_else(|_| format!("{}@{}", call.caller_plugin().unwrap_or("agent"), call.caller_node()));
-    let text = crate::channel::text(&call.args, "text");
     let h = host.clone();
-    let seat = match action.as_str() {
-        "wake" if text.trim().is_empty() => return Err(refuse("wake gives the `text` the seat's agent reads")),
+    let seat = match ask.action.as_str() {
         "wake" => {
+            let text = ask.opt("text").ok_or_else(|| refuse("wake gives the `text` the seat's agent reads"))?;
+            let who = awm_plugin_sdk::holders::caller(&ask.call, "a seat line").map(|c| format!("{}@{}, {}, session {}", c.name, c.node, ask.call.level().as_str(), c.session)).unwrap_or_else(|_| format!("{}@{}", ask.call.caller_plugin().unwrap_or("agent"), ask.call.caller_node()));
             let line = format!("[agent/{who}] {text}");
             detached(async move {
                 h.seats.take_line(&(account.clone(), channel.clone()), &line).await;
@@ -535,10 +497,9 @@ pub async fn admin(host: Option<&Arc<Host>>, call: Call) -> Result<Value, VerbEr
             .await
         }
         "reset" => detached(async move { h.seats.reset(&account, &channel).await }).await,
-        "admit" => detached(async move { h.seats.admit(&account, &channel).await }).await,
-        other => return Err(refuse(format!("seat_admin's action is wake, reset or admit, not {other:?}"))),
+        _ => detached(async move { h.seats.admit(&account, &channel).await }).await,
     };
-    let seat = seat.ok_or_else(|| refuse(format!("seat {name} is gone")))?;
+    let seat = seat.ok_or_else(|| refuse("the seat is gone"))?;
     Ok(json!({"ok": true, "seat": host.seats.public(&seat).await}))
 }
 
@@ -567,9 +528,21 @@ mod tests {
     #[test]
     fn a_seat_has_one_name_and_no_room_prefix_form() {
         let room = Seat { decl: Decl { account: ROOM.into(), channel_id: "metasmith:engine:macos-test".into(), project: "metasmith".into(), scope: "engine/macos-test".into(), ..Default::default() }, ..Default::default() };
-        assert_eq!(seat_name(&room), "metasmith/engine/macos-test");
-        assert_ne!(seat_name(&room), room.id(), "F9: `room/<project>:<scope>` is no name form");
+        assert_eq!(room.name(), "metasmith/engine/macos-test");
+        assert_ne!(room.name(), room.id(), "F9: `room/<project>:<scope>` is no name form");
         let bot = Seat { decl: Decl { account: "slack-bot".into(), channel_id: "D0C9FPAN1BM".into(), slug: "rajan".into(), ..Default::default() }, ..Default::default() };
-        assert_eq!(seat_name(&bot), "slack-bot/rajan");
+        assert_eq!(bot.name(), "slack-bot/rajan");
+    }
+
+    #[test]
+    fn claiming_for_another_session_never_lifts_it_above_the_caller() {
+        let at = |trust: Option<&str>| json!({"session_id": "cc11", "trust": trust});
+        assert!(may_claim_for(Level::Cooperative, &at(Some("untrusted"))).is_ok());
+        assert!(may_claim_for(Level::Cooperative, &at(Some("cooperative"))).is_ok());
+        let up = may_claim_for(Level::Cooperative, &at(Some("trusted"))).unwrap_err();
+        assert!(up.contains("which is trusted"), "{up}");
+        assert!(may_claim_for(Level::Untrusted, &at(Some("cooperative"))).is_err());
+        assert!(may_claim_for(Level::Cooperative, &at(None)).unwrap_err().contains("unknown"));
+        assert!(may_claim_for(Level::Trusted, &at(None)).is_ok(), "a trusted caller moves any session");
     }
 }

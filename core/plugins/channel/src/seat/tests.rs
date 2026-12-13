@@ -43,6 +43,10 @@ struct W {
     seat_reports: Vec<Value>,
     /// Each `rename` call: session, name.
     renames: Vec<(String, String)>,
+    /// Each session's trust level, as `list_other` gives it and `trust_set` sets it.
+    levels: HashMap<String, String>,
+    /// Each `cd` call: session, project, scope.
+    cds: Vec<(String, String, String)>,
     /// Each `remote_control` call: session, on, name.
     switched: Vec<(String, bool, String)>,
     switch_fails: bool,
@@ -175,6 +179,18 @@ impl World for Fake {
     }
     async fn rename(&self, session: &str, name: &str) -> Result<(), String> {
         self.w().renames.push((session.into(), name.into()));
+        Ok(())
+    }
+    async fn sessions(&self) -> Option<Vec<Value>> {
+        let w = self.w();
+        (!w.cannot_tell).then(|| w.up.iter().map(|s| json!({"session_id": s, "trust": w.levels.get(s), "started_at": "2026-12-12T20:00:00+00:00"})).collect())
+    }
+    async fn trust_set(&self, session: &str, level: &str) -> Result<(), String> {
+        self.w().levels.insert(session.into(), level.into());
+        Ok(())
+    }
+    async fn cd(&self, session: &str, project: &str, scope: &str) -> Result<(), String> {
+        self.w().cds.push((session.into(), project.into(), scope.into()));
         Ok(())
     }
     async fn remote_control(&self, session: &str, on: bool, name: &str) -> Result<(), String> {
@@ -410,7 +426,7 @@ async fn a_start_that_never_comes_up_requeues_and_trips_the_breaker() {
         assert_eq!(t.seat().await.state, State::Empty, "round {round}");
         assert_eq!(t.queued().await, 1, "the line waits");
         assert!(!t.world.w().mounted.contains_key("D0TEST"));
-        let first = t.world.w().said.iter().filter(|(c, x)| c == "NOTICE" && x.contains("could not start an agent (") && x.contains("seat_admin action=reset name=opal/D0TEST")).count();
+        let first = t.world.w().said.iter().filter(|(c, x)| c == "NOTICE" && x.contains("could not start an agent (") && x.contains("patch kind=seat name=opal/tester action=reset")).count();
         assert_eq!(first, 1, "round {round}: the first failure of a streak notifies, once");
         if round < 4 {
             t.world.advance(store::BACKOFF_S[round - 1] + 1.0);
@@ -419,7 +435,7 @@ async fn a_start_that_never_comes_up_requeues_and_trips_the_breaker() {
         }
     }
     assert!(t.seat().await.breaker.held(t.world.now()));
-    assert!(t.world.w().said.iter().any(|(c, x)| c == "NOTICE" && x.contains("could not start an agent 4 times") && x.contains("seat_admin action=reset")));
+    assert!(t.world.w().said.iter().any(|(c, x)| c == "NOTICE" && x.contains("could not start an agent 4 times") && x.contains("action=reset")));
     let told: Vec<String> = t.world.w().said.iter().filter(|(c, _)| c == "D0TEST").map(|(_, x)| x.clone()).collect();
     assert_eq!(told.len(), 2, "the chat hears the first failure and the trip: {told:?}");
     assert!(told.iter().all(|x| x.starts_with("[seat] ") && x.contains("did not come up") && x.contains("!reset")), "{told:?}");
@@ -607,7 +623,7 @@ async fn an_outside_sender_is_held_until_admitted() {
     t.seats.take(m).await;
     t.settle().await;
     assert!(t.world.w().specs.is_empty());
-    assert!(t.world.w().asked.iter().any(|(k, x)| k == "blocked" && x.contains("seat_admin action=admit")));
+    assert!(t.world.w().asked.iter().any(|(k, x)| k == "blocked" && x.contains("name=opal/tester action=admit")));
     t.seats.admit("opal", "D0TEST").await;
     assert_eq!(t.world.texts(), ["from outside"]);
 }
@@ -1121,4 +1137,67 @@ async fn an_agent_line_resumes_an_idle_seat_like_a_chat_message_and_keeps_the_ch
     t.settle().await;
     assert_eq!(t.world.got("job-2"), ["post the final reply", "and thanks"], "a live agent gets it pushed");
     assert_eq!(t.store.line("job-2").await.unwrap().message_id, "1.0");
+}
+
+// -- claim ---------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_claim_refuses_an_occupied_seat_without_replace_and_moves_the_session_whole() {
+    let mut t = T::new(false);
+    t.send("first").await;
+    let key = t.seat().await.key();
+    t.world.w().up.insert("hand-1".into());
+    let room = t.seats.upsert(&room_decl()).await;
+    t.seats.adopt(&room_decl(), "hand-1").await;
+
+    let refused = t.seats.claim(&key, "hand-1", false).await.unwrap_err();
+    assert!(refused.contains("held by session job-1") && refused.contains("running since 2026-12-12") && refused.contains("replace: true"), "{refused}");
+    assert_eq!(t.seat().await.session_id, "job-1", "a refusal changes nothing");
+
+    let claimed = t.seats.claim(&key, "hand-1", true).await.unwrap();
+    assert_eq!(claimed, Claimed { released: vec![room.name()], stopped: Some("job-1".into()) });
+    let s = t.seat().await;
+    assert_eq!((s.state, s.session_id.as_str(), s.adopted), (State::Occupied, "hand-1", true));
+    assert_eq!(t.store.get(&room.decl.account, &room.decl.channel_id).await.unwrap().session_id, "", "it lets go of its other seat");
+    let w = t.world.w();
+    assert!(w.renames.contains(&("hand-1".into(), decl().name)), "it takes the seat's name");
+    assert_eq!(w.levels.get("hand-1"), Some(&decl().level), "and its level");
+    assert_eq!(w.cds.last().map(|c| (c.0.as_str(), c.2.as_str())), Some(("hand-1", decl().scope.as_str())), "and its scope");
+    assert!(w.got["job-1"].iter().any(|l| l.contains("no longer answer")), "the occupant is told");
+    assert!(w.stopped.contains(&"job-1".to_string()), "then stopped");
+}
+
+#[tokio::test]
+async fn claiming_your_own_seat_again_needs_no_replace() {
+    let mut t = T::new(false);
+    t.send("first").await;
+    let key = t.seat().await.key();
+    let claimed = t.seats.claim(&key, "job-1", false).await.unwrap();
+    assert_eq!(claimed, Claimed { released: vec![], stopped: None });
+    assert!(t.world.w().stopped.is_empty());
+}
+
+// -- the store the seats build reads ---------------------------------------------
+
+#[tokio::test]
+async fn the_seats_build_reads_every_row_this_engine_writes() {
+    let mut t = T::new(false);
+    t.send("first").await;
+    t.send("second").await;
+    let room = t.seats.upsert(&room_decl()).await;
+    t.seats.set_room_link(&room.key(), "https://nexus.example/room/a-b-c").await;
+    t.seats.claim(&room.key(), "job-1", true).await.unwrap();
+    t.store.set_meta("epoch", "testnode-1").await;
+    let path = t._tmp.path().join("seats.db");
+    let old = super::old_store::Store::open(&path).unwrap();
+    let ours = t.store.all().await;
+    let theirs = old.all().await;
+    assert_eq!(ours.len(), theirs.len());
+    for (a, b) in ours.iter().zip(&theirs) {
+        let (na, nb) = (t.store.pending(a.account(), a.channel()).await.len(), old.pending(&b.decl.account, &b.decl.channel_id).await.len());
+        assert_eq!(na, nb);
+        assert_eq!(a.public(na as i64), b.public(nb as i64), "{}", a.id());
+    }
+    assert_eq!(old.meta("epoch").await.as_deref(), Some("testnode-1"));
+    assert_eq!(old.of_session("job-1").await.len(), t.store.of_session("job-1").await.len());
 }
