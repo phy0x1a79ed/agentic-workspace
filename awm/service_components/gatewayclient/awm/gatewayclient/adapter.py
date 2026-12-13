@@ -36,6 +36,7 @@ import httpx
 import websockets
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
+from awm.config import privacy
 from awm.gatewayclient import cancel, context, mesh
 
 log = logging.getLogger("awm.gatewayclient.adapter")
@@ -124,14 +125,9 @@ def derive(decl: dict, name: str, args: dict, caller: dict) -> tuple[str, dict]:
 
 def _marks_hide(test: str, value: Any, caller: dict) -> bool:
     """Whether the node's private marks keep ``value`` from a caller on another node: over an
-    edge, or relayed by a plugin here. A node whose env has no marks reader shows a peer nothing."""
+    edge, or relayed by a plugin here."""
     if caller.get("lane") != "edge" and not caller.get("origin"):
         return False
-    try:
-        from awm.config import privacy
-    except ImportError:
-        log.error("awm.config is not installed: calls from other nodes are refused")
-        return True
     return getattr(privacy, test)(value)
 
 
@@ -360,18 +356,22 @@ class ServiceAdapter:
             asked = ("sessions", str(body.get("kind")))
         else:
             raise mesh.Refused(f"unknown op {op!r}", 400)
-        mesh.admit(hello, body_line, self.name, mesh.callers(self.name), asked, self._nonces)
+        callers = mesh.callers(self.name)
+        mesh.admit(hello, body_line, self.name, callers, asked, self._nonces)
         args = body.get("args") if isinstance(body.get("args"), dict) else {}
         if gateway:
             caller = {"node": here, "lane": "local", **(body.get("caller") or {})}
             # The gateway names a page's plugin, else it is the caller itself.
             args.setdefault(PLUGIN_KEY, hello["plugin"])
         else:
+            # A plugin is trusted code. Another node's gateway, serving a face, is believed only
+            # through its token's chain.
+            trust = None if hello["plugin"] == mesh.GATEWAY_PLUGIN else "trusted"
             args = {k: v for k, v in args.items() if not k.startswith("_caller_")}
-            caller = {"node": hello["node"], "lane": "service" if hello["node"] == here else "edge",
-                      "trust": "trusted"}
+            caller = {"node": hello["node"], "lane": "service" if hello["node"] == here else "edge"}
             args[PLUGIN_KEY] = hello["plugin"]
-            args[TRUST_KEY] = "trusted"
+            if trust:
+                caller["trust"] = args[TRUST_KEY] = trust
         inbound = context.Inbound(caller=caller, token=body.get("token"), chain=body.get("chain") or [],
                                   stable=bool(body.get("stable")))
         if inbound.token:
@@ -384,6 +384,10 @@ class ServiceAdapter:
         origin = (inbound.identity or {}).get("node") or body.get("origin") or caller.pop("origin", None)
         if origin and origin != caller["node"]:
             caller["origin"] = origin
+        # A node tool's relay reaches only what the node it started at may call here directly.
+        relayed = hello["plugin"] == self.plugin and hello["node"] != here
+        if relayed and caller.get("origin") not in (None, here) and not mesh.admits_relayed(callers, caller["origin"], asked):
+            raise mesh.Refused(f"a call from {caller['origin']} may not reach {asked[1]} here")
         return inbound, args
 
     async def _identity(self, hello: dict, inbound: context.Inbound, here: str) -> dict:

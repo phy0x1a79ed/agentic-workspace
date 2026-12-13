@@ -16,15 +16,6 @@ pub const TRUST_KEY: &str = "_caller_trust";
 pub const SCOPE_KEY: &str = "_caller_scope";
 /// The R9 id of an isolated session, which has no pid. Only the isolated door writes it.
 pub const SESSION_KEY: &str = "_caller_session_id";
-/// The calling session's pid on this node: reflection, operations and cch find the session
-/// by it (contract § Caller arguments).
-pub const PID_KEY: &str = "_caller_pid";
-/// The calling session of a door call, `{session_id, node, name?, kind?}`, on the node the door
-/// verified. Only `stamp` writes it: a copy in a call's arguments is dropped on every lane.
-pub const CLAIM_KEY: &str = "_caller_session";
-/// The calling plugin, as a Python service's adapter sets it from the call frame. The gateway
-/// drops any copy in the args, since only the frame's `plugin` names the caller.
-pub const PLUGIN_KEY: &str = "_caller_plugin";
 /// Where `resolve_caller` records which pid of the walk the session answered for.
 pub const FOUND_PID: &str = "_found_pid";
 pub const FAILED_LOOKUP_TRUST: &str = "untrusted";
@@ -127,25 +118,10 @@ pub fn fill(caller: &mut Caller, lookup: &Lookup, projects: &Path) -> Option<Str
 }
 
 /// Write the caller's trust and scope into a call's arguments, for services that predate the
-/// `caller` frame. Every `_caller_*` key the caller sent is dropped first. A door call, which comes on the
-/// service lane from another node, also gets the calling session as its claim.
-pub fn stamp(args: &mut Value, caller: &Caller, pid: Option<u32>, here: &str) {
+/// `caller` frame. Every `_caller_*` key the caller sent is dropped first.
+pub fn stamp(args: &mut Value, caller: &Caller) {
     let Some(map) = args.as_object_mut() else { return };
     map.retain(|k, _| !k.starts_with("_caller"));
-    let door = caller.lane == awm_proto::Lane::Service && caller.node != here;
-    if let Some(session) = caller.session.as_ref().filter(|_| door) {
-        let node = caller.origin.as_deref().unwrap_or(&caller.node);
-        let mut claim = serde_json::json!({"session_id": session, "node": node});
-        for (key, v) in [("name", &caller.name), ("kind", &caller.kind)] {
-            if let Some(v) = v {
-                claim[key] = Value::String(v.clone());
-            }
-        }
-        map.insert(CLAIM_KEY.into(), claim);
-    }
-    if let Some(pid) = pid.filter(|_| caller.lane == awm_proto::Lane::Local) {
-        map.insert(PID_KEY.into(), Value::from(pid));
-    }
     if let Some(trust) = &caller.trust {
         map.insert(TRUST_KEY.into(), Value::String(trust.clone()));
     }
@@ -269,38 +245,10 @@ mod tests {
     fn stamp_replaces_what_the_caller_sent() {
         let caller = Caller { trust: Some("untrusted".into()), scope: Some("awm/x".into()), ..Caller::default() };
         let mut args = json!({"text": "hi", "_caller_trust": "trusted", "_caller_scope": "a/b", "_caller_pid": 1, "_caller_session": {"name": "x"}});
-        stamp(&mut args, &caller, Some(42), "");
-        assert_eq!(args, json!({"text": "hi", "_caller_trust": "untrusted", "_caller_scope": "awm/x", "_caller_pid": 42}));
+        stamp(&mut args, &caller);
+        assert_eq!(args, json!({"text": "hi", "_caller_trust": "untrusted", "_caller_scope": "awm/x"}));
         let mut args = json!({"_caller_trust": "trusted", "_caller_pid": 7});
-        stamp(&mut args, &Caller::default(), None, "");
+        stamp(&mut args, &Caller::default());
         assert_eq!(args, json!({}));
-        let edge = Caller { lane: awm_proto::Lane::Edge, ..Caller::default() };
-        let mut args = json!({"_caller_session": {"name": "x"}});
-        stamp(&mut args, &edge, Some(42), "");
-        assert_eq!(args, json!({}), "an edge call carries neither a claim nor a pid");
-    }
-
-    #[test]
-    fn a_door_call_carries_the_calling_session_and_its_level() {
-        let door = Caller {
-            node: "alcor".into(),
-            lane: awm_proto::Lane::Service,
-            session: Some("cc12".into()),
-            trust: Some("cooperative".into()),
-            ..Caller::default()
-        };
-        let mut args = json!({"_caller_session": {"session_id": "cc99", "name": "forged"}, "_caller_trust": "trusted"});
-        stamp(&mut args, &door, None, "deneb");
-        assert_eq!(args, json!({"_caller_session": {"session_id": "cc12", "node": "alcor"}, "_caller_trust": "cooperative"}));
-        // A relayed call names the node it started from, and the session's name and kind ride along.
-        let relayed = Caller { origin: Some("mizar".into()), name: Some("redux/x".into()), kind: Some("bg".into()), ..door.clone() };
-        let mut args = json!({"_caller_session": {"session_id": "cc99", "node": "lyra"}});
-        stamp(&mut args, &relayed, None, "deneb");
-        assert_eq!(args["_caller_session"], json!({"session_id": "cc12", "node": "mizar", "name": "redux/x", "kind": "bg"}));
-        // A service of this node on its own account claims no session.
-        let own = Caller { node: "deneb".into(), session: Some("cc12".into()), ..door.clone() };
-        let mut args = json!({});
-        stamp(&mut args, &own, None, "deneb");
-        assert_eq!(args, json!({"_caller_trust": "cooperative"}));
     }
 }

@@ -150,11 +150,13 @@ impl Mesh {
         let gateway = caller(HERE, "gateway", &here.key, &["*"]);
         write_json(&here.paths.callers("beta"), &json!({"service": "beta", "callers": [
             caller(HERE, "client", &client_key, &client_verbs), caller(FAR, "client", &client_key, &["*"]), caller(HERE, "alpha", &alpha, &["*"]), gateway,
+            caller(FAR, "gateway", &far.key, &["*"]),
         ]}))
         .unwrap();
         write_json(&here.paths.callers("alpha"), &json!({"service": "alpha", "callers": [caller(HERE, "client", &client_key, &["*"]), caller(HERE, "beta", &beta, &["*"])]}))
             .unwrap();
-        write_json(&far.paths.callers("beta"), &json!({"service": "beta", "callers": [caller(HERE, "beta", &beta, &["*"]), caller(HERE, "client", &client_key, &["*"])]}))
+        write_json(&far.paths.callers("beta"), &json!({"service": "beta", "callers": [caller(HERE, "beta", &beta, &["*"]), caller(HERE, "client", &client_key, &["*"])],
+            "relayed": [{"node": "*", "verbs": ["echo"]}, {"node": "granted", "verbs": ["where"]}]}))
             .unwrap();
 
         let registered = Arc::new(Mutex::new(Vec::new()));
@@ -437,6 +439,49 @@ async fn a_call_a_plugin_relays_from_another_node_reads_as_remote() {
     let got = raw(&beta, &forward(FAR, "echo", secret.clone())).await;
     assert!(got["ok"] == false && got["error"].as_str().is_some_and(|e| e.contains("not installed")), "the marks gate a relayed call: {got}");
     assert_eq!(raw(&beta, &forward(HERE, "echo", secret)).await["result"]["text"], "x");
+}
+
+#[tokio::test]
+async fn a_relay_reaches_only_what_its_origin_may() {
+    let m = Mesh::start().await;
+    let far_beta = m.far.paths.socket("beta", Build::Stable);
+    let beta = m.here.plugin_key("beta");
+    let relay = |verb: &str, origin: &str| {
+        signed(&beta, HERE, "beta", "beta", Op::Call, &json!({"tool": "beta", "verb": verb, "args": {"text": "x"}, "origin": origin}))
+    };
+    assert_eq!(raw(&far_beta, &relay("echo", "elsewhere")).await["result"]["text"], "x", "a public verb from any node");
+    assert_eq!(raw(&far_beta, &relay("where", "elsewhere")).await["status"], 403, "a node with no grant");
+    assert_eq!(raw(&far_beta, &relay("where", "granted")).await["result"]["node"], FAR);
+    assert_eq!(m.client.call("beta", "where", json!({"node": FAR}), None).await.unwrap(), json!({"node": FAR}), "a relay this node starts");
+}
+
+#[tokio::test]
+async fn a_face_call_reads_trust_only_from_its_chain() {
+    let m = Mesh::start().await;
+    let beta = m.socket("beta", Build::Stable);
+    let forged = json!({"_caller_trust": "trusted", "_caller_scope": "a/b", "_caller_session": {"session_id": "x"}});
+    let sent = json!({"node": FAR, "lane": "local", "trust": "trusted", "session": "forged"});
+    let bare = json!({"tool": "beta", "verb": "whoami", "face": "user", "args": forged, "caller": sent});
+    let who = &raw(&beta, &signed(&m.far.key, FAR, "gateway", "beta", Op::Call, &bare)).await["result"];
+    assert_eq!((who["trust"].as_str(), who["scope"].as_str(), who["caller"]["trust"].as_str(), who["caller"]["session"].as_str()), (None, None, None, None), "{who}");
+    assert_eq!(who["caller"]["lane"], "edge");
+
+    let token = "awmid1.far.face";
+    let link = Link {
+        token: token.into(),
+        prev: None,
+        signer: FAR.into(),
+        holder: format!("{FAR}/gateway"),
+        audience: "beta".into(),
+        audience_node: HERE.into(),
+        identity: serde_json::to_value(identity(FAR, "s-far", "gateway")).unwrap(),
+        iat: now(),
+        exp: now() + 60,
+        sig: String::new(),
+    };
+    let chained = json!({"tool": "beta", "verb": "whoami", "face": "user", "args": forged, "token": token, "chain": [sign_link(&m.far.key, link)]});
+    let who = &raw(&beta, &signed(&m.far.key, FAR, "gateway", "beta", Op::Call, &chained)).await["result"];
+    assert_eq!((who["trust"].as_str(), who["scope"].as_str(), who["caller"]["session"].as_str()), (Some("cooperative"), Some("awm/x"), Some("s-far")), "{who}");
 }
 
 #[tokio::test]

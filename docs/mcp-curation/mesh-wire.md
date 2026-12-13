@@ -52,9 +52,9 @@ The body and the answer per `op`:
 
 The callee's SDK sets the caller arguments a handler reads:
 
-1. It drops every `_caller_` argument the body carries, unless the hello is the gateway's.
+1. It drops every `_caller_` argument the body carries, unless the hello is this node's gateway's. Another node's gateway is a caller like any other: the callee believes its `caller` frame and arguments never.
 2. It sets `_caller_plugin` to the caller's plugin, or keeps the one the gateway sent for a page, and `caller` to `{node, lane, ...}`: lane `local` from the gateway, `service` from a local plugin, `edge` from another node.
-3. A plugin caller with no token reads as `trusted`, as the service lane does today. The caller list is its gate.
+3. A plugin caller with no token reads as `trusted`, as the service lane does today. The caller list is its gate. A face call from another node's gateway with no token reads with no trust: the calling gateway sends every face call with a token and its first link, so its trust and session come from the minting node.
 4. A call with a token reads trust, scope and session from its identity (§ Tokens).
 
 `status` on a failed call carries the HTTP status the gateway answers an agent with: 400 for bad arguments, 403 for a refusal, 404 for an unknown tool or verb.
@@ -73,12 +73,16 @@ The callee admits the hello when all of these hold:
 
 The callee answers a refused hello `{ok:false, status:403, error}` and closes. The error never names a node the callee has no edge to.
 
-A `CallerList` is `{service, callers:[{node, plugin, key, verbs, user, emits, sessions}]}`. `verbs` lists service verbs, `user` user verbs, `emits` topics and `sessions` session kinds, each a list of names or `["*"]`. The gateway writes it from three sources:
+A `CallerList` is `{service, callers:[{node, plugin, key, verbs, user, emits, sessions}], relayed?}`. `verbs` lists service verbs, `user` user verbs, `emits` topics and `sessions` session kinds, each a list of names or `["*"]`. The gateway writes it from three sources:
 
 1. Every local plugin whose `[[calls]]` names this service's tool, or a contract it implements, with the verbs, `emits` and `sessions` it names. A soft call counts.
 2. Every peer plugin whose node's catalogue entry declares such a call, when the verb is `public`, or `private` and granted to that node or plugin in `policy.toml`.
 3. The gateway itself, with `*` for every list: it admits agents, serves faces and relays `awm listen`.
 4. For a tool that declares `node = true`, the same plugin on each peer that holds the tool, since its SDK relays a call that names another node (§ Faces item 3). It gets the verbs, as `verbs` and `user`, that item 2's levels give its node.
+
+A peer's `emits` and `sessions`, and the near gateway's, are the streams `policy.toml` admits for that node. A stream's level is its own `[level]` entry (`"<tool>.<topic>"`), else `local` on a tool with only local verbs, `public` on one whose other verbs are all public, and `private` on any other. A whole-tool grant, or one naming the stream, opens a private stream.
+
+`relayed` serves a tool that declares `node = true`: `[{node, verbs, user}]`, with node `*` for the public verbs and one row per node a grant names for its private verbs. A call the same plugin relays from another node, whose `origin` is a third node, reaches only what that row admits. So a relay never reaches more than its origin node could call directly.
 
 The list carries data and the check is fixed, so a plugin on an older SDK enforces the current rules.
 
@@ -132,7 +136,7 @@ edges.yml keeps the nodes, each node's public `key`, and the edges. An edge is `
 3. A verb of a tool that declares `node = true` takes an optional `node` argument, listing the nodes whose catalogue holds the tool. The callee's SDK relays a call that names another node to the same tool there, with the call's token chain, and returns its answer.
 4. A plugin's call that names no node goes to this node when it serves the tool, else to the one peer whose catalogue holds it. A tool on several peers needs `node`.
 5. A plugin fans out with `nodes_with(tool)` and one call per node. It merges the answers itself.
-6. `GET /hub/session/...` and `/hub/emit/...` take `?node=`: the gateway opens the stream on that peer's socket. The far side admits the near gateway's streams on every tool whose user verbs it admits.
+6. `GET /hub/session/...` and `/hub/emit/...` take `?node=`: the gateway opens the stream on that peer's socket. The far side admits the streams its policy gives the near node (§ Caller proof).
 
 ## Builds
 

@@ -252,7 +252,8 @@ impl Hub {
             entry.dial_build(stable).map(Some).into_iter().collect()
         };
         if builds.is_empty() {
-            return Err(HubError::refused(what, 503, format!("no build of {} is up", entry.service)));
+            let which = if stable { "stable build" } else { "build" };
+            return Err(HubError::refused(what, 503, format!("no {which} of {} is up", entry.service)));
         }
         Ok(builds)
     }

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use awm_proto::manifest::{Manifest, ToolDecl, MANIFEST_FILE};
 use awm_proto::mesh::{Build, CallerList, Identity, NodeKeys, Paths, GATEWAY_PLUGIN};
-use awm_proto::{Caller, Lane};
+use awm_proto::Caller;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -910,6 +910,7 @@ impl TestService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use awm_proto::Lane;
 
     fn env() -> Env {
         Env::new("http://127.0.0.1:1", "svc", "here", "/tmp")

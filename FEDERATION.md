@@ -52,7 +52,7 @@ Each tool verb has a level: `local`, `public` or `private`. The plugin's manifes
 - A `public` verb is open to every node with an edge in.
 - A `private` verb is open only to the nodes and plugins a `[[grant]]` in the host's `policy.toml` names. `gateway grant` and `gateway revoke` edit the file, and `awm gateway reload` rereads it.
 
-The rule holds at every point where a call can enter. The far gateway never sends a node a verb it may not call, so the near node lists no face for it. The callee's SDK refuses a hello its caller list does not admit, with the error an unknown tool gets. A plugin of a tool marked `node = true` relays a call that names another node to the same plugin there, and that node's list checks the relay again.
+The rule holds at every point where a call can enter. The far gateway never sends a node a verb it may not call, so the near node lists no face for it. The callee's SDK refuses a hello its caller list does not admit, with the error an unknown tool gets. A plugin of a tool marked `node = true` relays a call that names another node to the same plugin there, and that node's list checks the relay again, against the node the call started at as well as the relaying node. A face call carries the minting node's token chain, and the host reads the caller's trust from it alone.
 
 **CAUTION** Ansible writes `policy.toml` on the managed nodes, so a hand-added grant lasts until the next run. Add a lasting grant in the cloud project.
 

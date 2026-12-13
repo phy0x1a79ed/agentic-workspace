@@ -405,18 +405,40 @@ impl CallerEntry {
     }
 }
 
-/// `<run>/callers/<service>.json`.
+/// `<run>/callers/<service>.json`. `relayed` lists what a call a node tool relays may reach,
+/// by the node it started at: `*` for any node.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CallerList {
     pub service: String,
     pub callers: Vec<CallerEntry>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub relayed: Vec<Reach>,
+}
+
+/// The verbs a call that started at `node` may reach through a relay.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Reach {
+    pub node: String,
+    pub verbs: Vec<String>,
+    pub user: Vec<String>,
 }
 
 impl CallerList {
     /// The entry for `node`/`plugin` with this key, when it admits what is asked.
     pub fn admits(&self, node: &str, plugin: &str, key: &str, asked: Asked) -> bool {
         self.callers.iter().any(|c| c.node == node && c.plugin == plugin && c.key == key && c.admits(asked))
+    }
+
+    /// Whether a relayed call that started at `origin` may reach what is asked.
+    pub fn admits_relayed(&self, origin: &str, asked: Asked) -> bool {
+        let named = |list: &[String], name: &str| list.iter().any(|v| v == name);
+        self.relayed.iter().filter(|r| r.node == "*" || r.node == origin).any(|r| match asked {
+            Asked::Verb(v) => named(&r.verbs, v),
+            Asked::UserVerb(v) => named(&r.user, v),
+            Asked::Topic(_) | Asked::Session(_) => false,
+        })
     }
 }
 

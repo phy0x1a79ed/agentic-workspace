@@ -3,6 +3,7 @@
 [plugin]
 name = "outsource"
 version = "0.1.0"
+exclusive = true
 
 [[service]]
 name = "outsource"

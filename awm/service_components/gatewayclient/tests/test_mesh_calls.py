@@ -418,3 +418,43 @@ async def test_a_peer_never_reaches_what_a_private_mark_covers(net, tmp_path):
 
     (net.dir / "marks" / "private.json").write_text("not json")
     assert (await call({"project": "open"}))["status"] == 404, "a broken marks file fails closed"
+
+
+async def test_a_face_call_reads_trust_only_from_its_chain_and_a_relay_only_what_its_origin_may(net):
+    now = int(time.time())
+    altair = mesh.Key.generate()
+    write_json(net.dir / "run" / "nodes.json", {"altair": altair.public()})
+    net.entry("journal", ["who", "where"])
+    await serve(net, "journal", {"who": lambda args, caller: {"caller": caller, "args": args}, "where": lambda args: "here"})
+    net.allow("journal", "gateway", node="altair", key=altair.public(), verbs=["who"])
+    net.allow("journal", "journal", node="altair", key=altair.public(), verbs=["who", "where"])
+    write_json(net.dir / "run" / "callers" / "journal.json", {"service": "journal", "callers": net.callers["journal"],
+                                                               "relayed": [{"node": "granted", "verbs": ["where"]}]})
+
+    async def from_altair(plugin: str, body: dict) -> dict:
+        reader, writer = await asyncio.open_unix_connection(str(mesh.socket_path("journal", mesh.STABLE)))
+        line = mesh.dumps(body)
+        mesh.write_line(writer, mesh.hello(altair, "altair", plugin, "journal", "call", line))
+        mesh.write_line(writer, line)
+        reply = json.loads(await mesh.read_line(reader))
+        writer.close()
+        return reply
+
+    forged = {"_caller_trust": "trusted", "_caller_scope": "a/b"}
+    bare = {"tool": "journal", "verb": "who", "args": forged, "caller": {"trust": "trusted", "session": "x"}}
+    got = (await from_altair("gateway", bare))["result"]
+    assert "trust" not in got["caller"] and "session" not in got["caller"], got
+    assert got["args"] == {"_caller_plugin": "gateway"}, got
+
+    ident = {"node": "altair", "session": SID, "scope": "awm/x", "trust": "cooperative", "holder": "gateway",
+             "expires": now + 60}
+    link = mesh.sign_link(altair, {"token": "awmid1.altair.f", "prev": None, "signer": "altair", "holder": "altair/gateway",
+                                   "audience": "journal", "audience_node": NODE, "identity": ident, "iat": now,
+                                   "exp": now + 60})
+    got = (await from_altair("gateway", {**bare, "token": link["token"], "chain": [link]}))["result"]
+    assert (got["caller"]["trust"], got["args"]["_caller_trust"], got["caller"]["lane"]) == ("cooperative", "cooperative", "edge")
+
+    relay = {"tool": "journal", "verb": "where", "args": {}}
+    assert (await from_altair("journal", {**relay, "origin": "elsewhere"}))["status"] == 403
+    assert (await from_altair("journal", {**relay, "origin": "granted"}))["result"] == "here"
+    assert (await from_altair("journal", relay))["result"] == "here", "a relay altair starts"
