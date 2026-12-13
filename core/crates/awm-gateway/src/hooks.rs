@@ -124,7 +124,8 @@ pub async fn ensure(gw: &Gateway, plugin: &str) -> Result<bool, String> {
     // The loader resolved the pages before the hooks ran, and a hook may build or rebuild one.
     match crate::loader::pages_now(&p) {
         Ok(pages) => {
-            if let Some(q) = gw.load.write().unwrap_or_else(|p| p.into_inner()).plugins.iter_mut().find(|q| q.name == plugin) {
+            let mut load = gw.load.write().unwrap_or_else(|p| p.into_inner());
+            if let Some(q) = Arc::make_mut(&mut load).plugins.iter_mut().find(|q| q.name == plugin) {
                 q.pages = pages;
             }
         }
