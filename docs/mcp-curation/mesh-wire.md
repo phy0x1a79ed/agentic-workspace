@@ -152,7 +152,7 @@ Only an installed plugin has two builds. A core plugin runs one build, stable. `
 
 - `token_resolve {token}` answers the `Identity`, or `ok:false` for an unknown or dead token.
 - `token_child {token, to}` answers `{token}`: a child for the local plugin `to`. Only the minting node answers it.
-- `token_link {token, chain?, to, to_node}` answers `{chain}`: the chain with a new link to `to` on `to_node`, signed with this node's key.
+- `token_link {token, chain?, to, to_node}` answers `{chain}`: the chain with a new link to `to` on `to_node`, signed with this node's key. It refuses a chain that does not check against `nodes.json` or does not end at the asking plugin on this node.
 
 Its emit topics are `awm/plugins`, `awm/services` and `awm/usage`, as today, under `to` = `gateway`.
 

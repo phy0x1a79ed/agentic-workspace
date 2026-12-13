@@ -1341,7 +1341,7 @@ impl Gateway {
         let mut body = CallBody { face: awm_proto::mesh::Face::User, ..call_body(tool, verb, args, &ctx.caller, ctx.stable) };
         let minted = found.identity.then(|| self.identities.mint(&self.node, GATEWAY_PLUGIN, ctx));
         if let Some(m) = &minted {
-            let chain = self.identities.link(&self.catalogue.key, &self.node, &m.token, vec![], GATEWAY_PLUGIN, &entry.plugin, node);
+            let chain = self.identities.link(&self.catalogue.key, &self.catalogue.node_keys(), &self.node, &m.token, vec![], GATEWAY_PLUGIN, &entry.plugin, node);
             body.chain = chain.map_err(|e| ApiError::new(500, e.to_string()))?;
             body.token = Some(m.token.clone());
         }

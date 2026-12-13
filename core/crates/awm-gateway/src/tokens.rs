@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use awm_proto::mesh::{Identity, Link};
+use awm_proto::mesh::{Identity, Link, NodeKeys};
 use awm_proto::CallContext;
-use awm_trust::mesh::{link_hash, nonce, now, sign_link, Key};
+use awm_trust::mesh::{check_chain, link_hash, nonce, now, sign_link, ChainError, Key};
 
 /// How long a link vouches for a token, at most.
 pub const LINK_TTL_S: i64 = 300;
@@ -43,8 +43,10 @@ pub enum TokenError {
     NotHolder(String),
     #[error("only the minting node hands out children")]
     NotMinted,
-    #[error("the chain does not end at the caller on this node")]
-    WrongEnd,
+    #[error("the chain is another token's")]
+    OtherToken,
+    #[error(transparent)]
+    Chain(#[from] ChainError),
 }
 
 impl Tokens {
@@ -113,8 +115,10 @@ impl Tokens {
     }
 
     /// `chain` with a link from `asker` on this node to `to` on `to_node`. With no chain this
-    /// must be the minting node, and `asker` the token's holder.
-    pub fn link(&self, key: &Key, node: &str, token: &str, chain: Vec<Link>, asker: &str, to: &str, to_node: &str) -> Result<Vec<Link>, TokenError> {
+    /// must be the minting node, and `asker` the token's holder. A chain must check against
+    /// `keys` and end at `asker` on this node.
+    #[allow(clippy::too_many_arguments)]
+    pub fn link(&self, key: &Key, keys: &NodeKeys, node: &str, token: &str, chain: Vec<Link>, asker: &str, to: &str, to_node: &str) -> Result<Vec<Link>, TokenError> {
         let now = now();
         let (prev, identity, exp) = match chain.last() {
             None => {
@@ -129,8 +133,9 @@ impl Tokens {
                 (None, serde_json::to_value(&identity).expect("json"), exp)
             }
             Some(last) => {
-                if last.audience != asker || last.audience_node != node || last.token != token {
-                    return Err(TokenError::WrongEnd);
+                check_chain(&chain, keys, &last.signer, &last.holder, &format!("{node}/{asker}"), now)?;
+                if last.token != token {
+                    return Err(TokenError::OtherToken);
                 }
                 (Some(link_hash(last)), last.identity.clone(), last.exp.min(now + LINK_TTL_S))
             }
@@ -186,14 +191,18 @@ mod tests {
         let keys: NodeKeys = [("home".to_string(), home.public()), ("far".to_string(), far.public())].into();
         let at_home = Arc::new(Tokens::default());
         let minted = at_home.mint("home", "journal", &agent());
-        let chain = at_home.link(&home, "home", &minted.token, vec![], "journal", "relay", "far").unwrap();
+        let chain = at_home.link(&home, &keys, "home", &minted.token, vec![], "journal", "relay", "far").unwrap();
         let id = awm_trust::mesh::check_chain(&chain, &keys, "home", "home/journal", "far/relay", now()).unwrap();
         assert_eq!(id["session"], "cc1");
 
         let at_far = Tokens::default();
-        assert!(matches!(at_far.link(&far, "far", &minted.token, chain.clone(), "other", "x", "home"), Err(TokenError::WrongEnd)));
-        let chain = at_far.link(&far, "far", &minted.token, chain, "relay", "notes", "home").unwrap();
+        let link = |chain: Vec<Link>, asker: &str| at_far.link(&far, &keys, "far", &minted.token, chain, asker, "notes", "home");
+        assert!(matches!(link(chain.clone(), "other"), Err(TokenError::Chain(ChainError::WrongEnd))));
+        let mut forged = chain.clone();
+        forged[0].identity["trust"] = "untrusted".into();
+        assert!(matches!(link(forged, "relay"), Err(TokenError::Chain(ChainError::Signature(0)))));
+        assert!(matches!(link(vec![], "relay"), Err(TokenError::NotMinted)));
+        let chain = link(chain, "relay").unwrap();
         awm_trust::mesh::check_chain(&chain, &keys, "far", "far/relay", "home/notes", now()).unwrap();
-        assert!(matches!(at_far.link(&far, "far", &minted.token, vec![], "relay", "x", "home"), Err(TokenError::NotMinted)));
     }
 }

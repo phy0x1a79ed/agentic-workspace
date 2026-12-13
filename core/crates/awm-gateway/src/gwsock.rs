@@ -117,7 +117,7 @@ impl Gateway {
             "token_link" => {
                 let chain: Vec<Link> = serde_json::from_value(args.get("chain").cloned().unwrap_or(json!([]))).unwrap_or_default();
                 tokens
-                    .link(&self.catalogue.key, &self.node, &text("token"), chain, plugin, &text("to"), &text("to_node"))
+                    .link(&self.catalogue.key, &self.catalogue.node_keys(), &self.node, &text("token"), chain, plugin, &text("to"), &text("to_node"))
                     .map(|c| json!({"chain": c}))
             }
             _ => {
