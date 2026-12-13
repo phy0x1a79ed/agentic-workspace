@@ -116,7 +116,10 @@ fn noun() -> &'static str {
 }
 
 /// Ledger as spares the seeds whose launch timed out but which came up anyway, and return the
-/// newest claimable session. Under [`pool::LOCK`]: a claim rewrites the same ledger.
+/// newest of them that is claimable. Under [`pool::LOCK`]: a claim rewrites the same ledger.
+///
+/// Mirrors the guard of [`Sessions::removable`](crate::sessions::Sessions::removable), not
+/// `is_untouched`: a seed with no job record has no `needs`, and it must still be collected.
 async fn adopt_late_seeds<P, T>(pool: &Pool<P, T>) -> Result<Option<String>, LaunchError>
 where
     P: Processes + Clone + Send + Sync + 'static,
@@ -126,22 +129,29 @@ where
     pool.read(|p| {
         let s = p.sessions();
         let all = s.load();
-        let late = all.iter().filter(|j| {
-            j.seed_name.is_some()
+        let mut adopted = Vec::new();
+        for j in &all {
+            let late = j.seed_name.is_some()
                 && j.origin_cwd.is_none()
                 && j.tokens == 0
+                && j.intent.is_empty()
                 && j.cwd.as_deref().map(Path::new) == Some(p.paths.seed_dir.as_path())
-                && s.stage(j).is_none()
-        });
-        for j in late {
-            let Some(id) = j.canonical() else { continue };
+                && !s.was_ours(j);
+            let Some(id) = j.canonical().filter(|_| late) else { continue };
             ledger::set(&p.paths.ledger_path(), &id, Stage::Spare)
                 .map_err(|e| LaunchError::Refused(format!("cannot write the pool ledger: {e}")))?;
             tracing::info!("cx: adopted late seed {} as {}", j.name, j.short);
+            adopted.push(id);
+        }
+        if adopted.is_empty() {
+            return Ok(None);
         }
         let s = p.sessions();
         let version = s.binary_version();
-        Ok(pool::warm(all, &s, version.as_deref(), None).first().and_then(Job::canonical))
+        Ok(pool::warm(all, &s, version.as_deref(), None)
+            .iter()
+            .filter_map(Job::canonical)
+            .find(|id| adopted.contains(id)))
     })
     .await
 }
