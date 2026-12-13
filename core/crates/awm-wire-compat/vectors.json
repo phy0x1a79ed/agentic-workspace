@@ -21,7 +21,7 @@
       {
         "token": "awmid1.mizar.ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8", "prev": null,
         "signer": "altair", "holder": "altair/scope", "audience": "journal", "audience_node": "alcor",
-        "identity": {"node": "mizar", "session": "cc00", "trust": "trusted", "name": "café/x", "holder": "scope", "via": ["altair/scope"], "expires": 1765500300},
+        "identity": {"node": "mizar", "session": "cc00", "trust": "trusted", "name": "café/x", "holder": "scope", "via": [], "expires": 1765500300},
         "iat": 1765500010, "exp": 1765500200, "sig": ""
       }
     ],
