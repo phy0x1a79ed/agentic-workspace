@@ -238,7 +238,9 @@ async fn call(shared: &Shared, plugin: &str, p: Prepared, cancel: CancelToken) -
     let files = shared.tool(&entry.tool).and_then(|t| t.verb.get(&entry.verb)).map(|d| d.files.as_slice()).unwrap_or_default();
     let (args, _scratch) = unpack(files, args, caller.lane == Lane::Edge)?;
     let call = shared.call(entry, args, caller, plugin, identity, cancel);
-    Ok(match run_handler(shared, entry, call).await {
+    let out = run_handler(shared, entry, call).await;
+    shared.ctx.answered(&entry.function);
+    Ok(match out {
         Ok(result) => Reply::ok(result),
         Err(e) => {
             tracing::warn!("{}: call {} failed: {e}", shared.ctx.env().service, entry.function);
