@@ -37,7 +37,7 @@ Create the worktree and the branch in one step: `git worktree add <project>/rele
 
 ### 3. Validate `release-candidate`
 
-Run the project's release build steps on `release-candidate`, and commit what they change. Run the smoke tests of everything changed since `release`.
+Run the project's release build steps on `release-candidate`, and commit what they change. Run the smoke tests of everything changed since `release`. When the train changes the dev SDK (`core/crates/awm-proto`, `awm-trust`, `awm-plugin-sdk` or the Python gatewayclient), run `scripts/rust-build.sh test -p awm-wire-compat`. It checks that the dev SDK and the newest release speak one wire.
 
 Fix a fault that appears only when features combine on `release-candidate`. Revert a feature that fails on its own with `git revert -m 1 <its merge>`, and tell the user.
 

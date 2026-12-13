@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# The active SDK releases: each core/sdk/<version> that some plugin or shared crate pins, one per
-# line, oldest first. A plugin of another project counts too: its pins on that project's `release`
-# branch, else its `main`, which the nodes install from. With --prune, delete each release no file
-# pins (sdk-flat: a version leaves the list when no plugin pins it).
+# The active SDK releases: each core/sdk/<version> that some plugin, shared crate or the wire test
+# crate pins, one per line, oldest first. A plugin of another project counts too: its pins on that
+# project's `release` branch, else its `main`, which the nodes install from. With --prune, delete
+# each release no file pins (sdk-flat: a version leaves the list when no plugin pins it).
 #   scripts/sdk-active.sh [--prune]
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
