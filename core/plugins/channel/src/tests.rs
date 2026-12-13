@@ -1050,6 +1050,10 @@ impl crate::kinds::site::Backends for Fronts {
     async fn slices(&self, _call: &awm_plugin_sdk::Call) -> Value {
         self.slices.clone()
     }
+
+    async fn trilium_state(&self, _call: &awm_plugin_sdk::Call, _node: &str) -> Value {
+        json!({"vault": "running"})
+    }
 }
 
 #[tokio::test]

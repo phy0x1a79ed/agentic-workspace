@@ -145,10 +145,11 @@ tool = "sites"
 verbs = ["bind", "list", "show", "unbind", "update", "upload"]
 soft = true
 
-# A site list shows Trilium's slices, and each node's plugin pages with their landing cards.
+# A site list shows Trilium's slices and its live check, and each node's plugin pages with
+# their landing cards.
 [[calls]]
 tool = "trilium"
-verbs = ["slice_list"]
+verbs = ["slice_list", "status"]
 soft = true
 
 [[calls]]

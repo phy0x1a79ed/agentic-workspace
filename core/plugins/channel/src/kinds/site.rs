@@ -90,6 +90,8 @@ pub trait Backends: Send + Sync {
     fn nodes(&self, call: &Call) -> Vec<String>;
     /// trilium's live slices, in `slice_list`'s shape.
     async fn slices(&self, call: &Call) -> Value;
+    /// trilium's live check on `node`: its vault, sync and source.
+    async fn trilium_state(&self, call: &Call, node: &str) -> Value;
 }
 
 struct Mesh;
@@ -106,6 +108,10 @@ impl Backends for Mesh {
 
     async fn slices(&self, call: &Call) -> Value {
         backend(call, "trilium", "slice_list", json!({}), None, 20).await.unwrap_or_else(|_| json!({}))
+    }
+
+    async fn trilium_state(&self, call: &Call, node: &str) -> Value {
+        backend(call, "trilium", "status", json!({}), Some(node), 20).await.unwrap_or_else(|e| json!({"error": e.message}))
     }
 }
 
@@ -326,6 +332,10 @@ impl Kind for Site {
         }
         let fronts = join_all(self.mesh.nodes(call).into_iter().map(|node| async move { self.mesh.sites(call, &node, "list", json!({})).await })).await;
         let mut rows: Vec<Value> = fronts.into_iter().filter_map(Result::ok).flat_map(|f| f["sites"].as_array().cloned().unwrap_or_default()).collect();
+        for vault in rows.iter_mut().filter(|r| r["owner"] == "trilium" && r["plugin_page"] == true) {
+            let node = vault["node"].as_str().unwrap_or_default().to_string();
+            vault["live"] = self.mesh.trilium_state(call, &node).await;
+        }
         rows.extend(Self::slice_rows(&self.mesh.slices(call).await));
         rows
     }

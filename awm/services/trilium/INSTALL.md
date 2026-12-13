@@ -774,8 +774,8 @@ without a server and says so. `TRILIUM_REQUIRE_SERVER=1` makes that fatal.
 5. Deploy awm. Before a push node refreshes, the deploy pushes the tarball into
    the node's artifact store, when the install config names one
    (`FEDERATION.md` § Deploy). The node never fetches it.
-6. Read the vault's live check on the node, the Trilium site's state in
-   `awm channel get`: `source.current` must be true.
+6. Read the vault's live check on the node, the Trilium site's `live` in
+   `awm channel list kind=site`: `source.current` must be true.
 
 A change made as a note, such as the board page, a widget or a script, needs none
 of this. It goes live through the `trilium` tool.
@@ -822,7 +822,7 @@ awm trilium snapshots
 ```
 
 The live check is the service verb `status`. No agent calls it: channel reads it
-for the Trilium site, and `awm channel get` on that site shows it. It answers four separate questions — is the process up, did it bind, does
+for the Trilium site, and `awm channel list kind=site` shows it as that site's `live`. It answers four separate questions — is the process up, did it bind, does
 it have a database, and is there a pinned snapshot — plus which bundle is being
 served and whether it matches the revision on disk. Asked through an edge it
 answers the first four and omits the pids and paths.
