@@ -79,7 +79,7 @@ def _mesh(mesh: dict[str, Any]) -> dict[str, Any]:
     as telemetry merged it, so the views read the wire's own shape (mesh-wire.md § The catalogue)."""
     return {"nodes": _rows(mesh, "nodes"),
             "calls": [{"node": text(c.get("node")), "caller": text(c.get("caller")), "tool": text(c.get("tool")),
-                       "verb": text(c.get("verb")), "n": int(c.get("n") or 0)} for c in _rows(mesh, "calls")],
+                       "n": int(c.get("n") or 0)} for c in _rows(mesh, "calls")],
             "faces": [{"node": text(f.get("node")), "tool": text(f.get("tool")), "host": text(f.get("host"))}
                       for f in _rows(mesh, "faces")]}
 

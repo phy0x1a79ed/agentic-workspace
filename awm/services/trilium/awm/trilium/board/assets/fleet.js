@@ -294,12 +294,12 @@ let cgView = remembered("awm-fleet-cg", "deps");
 const cgPos = new Map();         // the force layout's points, kept across redraws so a roster change moves little
 const CG_LEGEND = {
   deps: "An arrow per declared call, labelled with its verbs. Dashed: a soft call. Red: a call no plugin answers.",
-  place: "One column per node with the tools it serves and their verbs. Italic: a face, served by its host. Faded: a node not connected, shown with its last catalogue.",
+  place: "One column per node with the tools it serves and their public verbs. Italic: a face, served by its host. Faded: a node not connected, shown with its last catalogue.",
   force: `Each plugin on each node, held with its node. A link's weight is its calls in ${CG_DAYS} days. Dashed: declared but never called, a candidate to drop. Drag a node or a plugin.`,
 };
 
 function drawPlacement(model) {
-  const lv = (v) => el("span", { class: `lv-${v.level}`, title: `${v.level}${v.user ? ", user verb" : ""}` }, v.name);
+  const lv = (v) => el("span", { title: v.user ? "a user verb" : "a service verb" }, v.name);
   return el("div", { class: "awm-place" }, ...placement(model).map((n) => el("div", { class: `col${n.connected ? "" : " off"}` },
     el("h4", {}, n.node, n.connected ? null : el("small", {}, " not connected")),
     ...n.tools.map((t) => el("div", {}, n.connected && t.up ? mark("up", "a build is up") : mark("off", "no build up"), " ",

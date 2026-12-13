@@ -243,7 +243,7 @@ async def call_reply(tool: str, verb: str, args: dict | None = None, *, node: st
     finally:
         if writer is not None:
             writer.close()
-        await adapter.count_call(tool, verb, bool(reply.get("ok")))
+        adapter.count_call(tool, verb, bool(reply.get("ok")))
     if inbound is not None and reply.get("experimental"):
         inbound.experimental = True
     return reply

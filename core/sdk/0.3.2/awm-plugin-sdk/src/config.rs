@@ -200,7 +200,7 @@ impl InstallConfig {
         self.table.get(key)
     }
 
-    /// The `[fleet]` table, which the routine plugin reads.
+    /// The `[fleet]` table, which `awm rollout` reads.
     pub fn fleet(&self) -> Option<&toml::Table> {
         self.table.get("fleet").and_then(toml::Value::as_table)
     }

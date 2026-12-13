@@ -64,7 +64,7 @@ def test_placement_keeps_a_sleeping_nodes_last_catalogue(views):
     assert place["deneb"]["connected"] is False and [t["tool"] for t in place["deneb"]["tools"]] == ["trilium"]
     assert [t["tool"] for t in place["mizar"]["tools"]] == ["channel", "relay"], "a tool on several nodes shows on each"
     assert place["mizar"]["faces"] == [{"tool": "trilium", "host": "deneb"}]
-    assert place["alcor"]["tools"][1]["verbs"] == [{"name": "nodes", "level": "private", "user": False}]
+    assert place["mizar"]["tools"][0]["verbs"] == [{"name": "list", "user": True}]
 
 
 def test_force_weighs_links_by_traffic_and_flags_unused_calls(views):

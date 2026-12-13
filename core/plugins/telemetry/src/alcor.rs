@@ -113,7 +113,10 @@ impl RosterPart {
         }
         self.save(roster);
         ctx.emit("roster", json!({"rev": roster.rev, "node": node, "changed": applied.changed, "ts": Utc::now()}));
-        self.changed.notify_one();
+        // The vault's roster carries no tool uses, so a change of uses alone pushes nothing.
+        if applied.changed.iter().any(|c| *c != "usage") {
+            self.changed.notify_one();
+        }
     }
 
     /// The roster as the vault's Ops note takes it, private sessions included.
@@ -416,10 +419,10 @@ mod tests {
         let names: Vec<_> = nodes.iter().map(|n| (n["node"].as_str().unwrap(), n["connected"].as_bool().unwrap())).collect();
         assert_eq!(names, [("alcor", true), ("mizar", true), ("vega", false)], "alcor's own view fills in alcor, which never reported");
         assert_eq!(nodes[1]["entries"][0]["calls"][1]["soft"], true);
-        let vega_verbs: Vec<_> = nodes[2]["entries"][0]["verbs"].as_array().unwrap().iter().map(|v| v["name"].as_str().unwrap()).collect();
-        assert_eq!(vega_verbs, ["list", "issue"], "the private verb alcor's view holds is added");
+        assert_eq!(nodes[2]["entries"][0]["verbs"], json!([{"name": "list", "level": "public"}]), "alcor's view adds no private verb");
+        assert_eq!(nodes[0]["entries"][0]["verbs"], json!([]), "alcor's own private verb stays out of the vault");
         assert_eq!(nodes[0]["entries"][0]["builds"][0].get("socket"), None, "no socket path leaves its node");
-        assert_eq!(push["mesh"]["calls"], json!([{"node": "mizar", "caller": "channel", "tool": "relay", "verb": "issue", "n": 4}]));
+        assert_eq!(push["mesh"]["calls"], json!([{"node": "mizar", "caller": "channel", "tool": "relay", "n": 4}]));
         assert!(push["mesh"]["faces"].as_array().unwrap().contains(&json!({"node": "mizar", "tool": "relay", "host": "vega"})));
         assert!(push["edges"].get("singletons").is_none());
     }

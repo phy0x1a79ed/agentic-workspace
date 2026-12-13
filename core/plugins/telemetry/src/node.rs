@@ -83,7 +83,8 @@ pub fn message(service: &str, topic: &str, payload: &Value, here: &str) -> Optio
         }))),
         ("gateway", "awm/usage") => {
             let tool = s("tool")?;
-            if tool == crate::verbs::TOOL || s("plugin").is_some_and(|p| OWN_PLUGINS.contains(&p.as_str())) {
+            let own = |k: &str| s(k).is_some_and(|p| OWN_PLUGINS.contains(&p.as_str()));
+            if tool == crate::verbs::TOOL || own("plugin") || own("name") {
                 return None;
             }
             let ok = payload.get("ok").and_then(Value::as_bool).unwrap_or(true);
@@ -292,16 +293,9 @@ impl GatewayProbe {
     }
 }
 
-/// This node's own catalogue as another node may see it: no socket paths, and only public verbs.
-/// The roster's host adds the private verbs a grant lets it see.
+/// This node's own catalogue as another node may see it (`roster::public_only`).
 pub fn reported_catalogue(cat: &Value) -> Option<Value> {
-    let mut own = crate::roster::without_sockets(cat.get("nodes")?.get(cat.get("node")?.as_str()?)?.clone());
-    for e in own["entries"].as_array_mut().into_iter().flatten() {
-        if let Some(verbs) = e["verbs"].as_array_mut() {
-            verbs.retain(|v| v["level"] == "public");
-        }
-    }
-    Some(own)
+    Some(crate::roster::public_only(cat.get("nodes")?.get(cat.get("node")?.as_str()?)?.clone()))
 }
 
 /// The node's services, up when enabled and in the live table, and the tools it can use: its
@@ -436,6 +430,8 @@ mod tests {
 
         let own = json!({"plugin": "telemetry-node", "surface": "plugin", "tool": "telemetry", "verb": "report", "ok": true});
         assert!(message("gateway", "awm/usage", &own, "m").is_none(), "a report never reports itself");
+        let push = json!({"plugin": "trilium", "surface": "plugin", "tool": "trilium", "verb": "ops_render", "name": "telemetry"});
+        assert!(message("gateway", "awm/usage", &push, "m").is_none(), "nor does the roster's own push to the vault");
         let used = json!({"plugin": "journal", "surface": "mcp", "tool": "journal", "verb": "post", "ok": false, "ts": "2026-11-07T10:00:00Z"});
         assert!(matches!(message("gateway", "awm/usage", &used, "m"), Some(Msg::Usage { ok: false, .. })));
         assert!(matches!(message("gateway", "awm/plugins", &json!({"plugin": "kb", "event": "updated"}), "m"), Some(Msg::Refresh)));

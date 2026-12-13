@@ -478,43 +478,33 @@ impl Roster {
         json!({"rev": self.rev, "services": rows})
     }
 
-    /// The mesh as the board draws it: each node's last reported catalogue, with the verbs
-    /// `seen`, the roster host's own catalogue, holds of it, and each node `seen` holds that
-    /// never reported. A silent node keeps its catalogue with `connected` false. With them, the
-    /// calls between plugins and the faces each node reaches.
+    /// The mesh as the board draws it: each node's last reported catalogue, and each node `seen`,
+    /// the roster host's own catalogue, holds that never reported, both with public verbs only. A
+    /// silent node keeps its catalogue with `connected` false. With them, the calls between
+    /// plugins, by caller and callee tool, and the faces each node reaches.
     pub fn mesh_view(&self, seen: &Value) -> Value {
-        let seen_of = |node: &str| seen.get("nodes").and_then(|n| n.get(node));
+        let seen_nodes = seen.get("nodes").and_then(Value::as_object);
         let mut nodes: BTreeMap<String, Value> = BTreeMap::new();
         for (name, n) in &self.nodes {
             let Some(mut cat) = n.catalogue.clone() else { continue };
-            let theirs = seen_of(name);
-            let linked = theirs.and_then(|c| c["connected"].as_bool()).unwrap_or(true);
+            let linked = seen_nodes.and_then(|s| s.get(name)).and_then(|c| c["connected"].as_bool()).unwrap_or(true);
             cat["node"] = json!(name);
             cat["connected"] = json!(n.down.is_none() && linked);
-            for e in cat["entries"].as_array_mut().into_iter().flatten() {
-                let more = theirs.and_then(|c| c["entries"].as_array()).and_then(|es| es.iter().find(|s| s["tool"] == e["tool"]));
-                let Some(more) = more.and_then(|m| m["verbs"].as_array()) else { continue };
-                let Some(verbs) = e["verbs"].as_array_mut() else { continue };
-                for v in more {
-                    if !verbs.iter().any(|h| h["name"] == v["name"]) {
-                        verbs.push(v.clone());
-                    }
+            nodes.insert(name.clone(), public_only(cat));
+        }
+        for (name, cat) in seen_nodes.into_iter().flatten() {
+            nodes.entry(name.clone()).or_insert_with(|| public_only(cat.clone()));
+        }
+        let mut calls: BTreeMap<(&str, &str, &str), u64> = BTreeMap::new();
+        for (node, n) in &self.nodes {
+            for (caller, made) in &n.calls {
+                for (tool_verb, k) in made {
+                    let tool = tool_verb.split_once(' ').map_or(tool_verb.as_str(), |(t, _)| t);
+                    *calls.entry((node, caller, tool)).or_default() += k;
                 }
             }
-            nodes.insert(name.clone(), cat);
         }
-        for (name, cat) in seen.get("nodes").and_then(Value::as_object).into_iter().flatten() {
-            nodes.entry(name.clone()).or_insert_with(|| without_sockets(cat.clone()));
-        }
-        let calls: Vec<Value> = self
-            .nodes
-            .iter()
-            .flat_map(|(node, n)| n.calls.iter().flat_map(move |(caller, made)| made.iter().map(move |(tv, k)| (node, caller, tv, k))))
-            .filter_map(|(node, caller, tv, k)| {
-                let (tool, verb) = tv.split_once(' ')?;
-                Some(json!({"node": node, "caller": caller, "tool": tool, "verb": verb, "n": k}))
-            })
-            .collect();
+        let calls: Vec<Value> = calls.into_iter().map(|((node, caller, tool), n)| json!({"node": node, "caller": caller, "tool": tool, "n": n})).collect();
         let faces: Vec<Value> = self
             .nodes
             .iter()
@@ -528,9 +518,13 @@ impl Roster {
     }
 }
 
-/// A catalogue with no build's socket path: a path names a file on its own node only.
-pub fn without_sockets(mut cat: Value) -> Value {
+/// A node's catalogue as the vault and other nodes may see it: only public verbs, and no build's
+/// socket path, which names a file on its own node only.
+pub fn public_only(mut cat: Value) -> Value {
     for e in cat["entries"].as_array_mut().into_iter().flatten() {
+        if let Some(verbs) = e["verbs"].as_array_mut() {
+            verbs.retain(|v| v["level"] == "public");
+        }
         for b in e["builds"].as_array_mut().into_iter().flatten() {
             if let Some(b) = b.as_object_mut() {
                 b.remove("socket");

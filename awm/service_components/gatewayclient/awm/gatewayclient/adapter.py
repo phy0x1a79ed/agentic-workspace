@@ -28,6 +28,7 @@ import ssl
 import tempfile
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from time import monotonic
 from collections import Counter
@@ -44,21 +45,14 @@ log = logging.getLogger("awm.gatewayclient.adapter")
 
 #: The calls this process made and has not reported, by callee tool, verb and outcome.
 _calls: Counter[tuple[str, str, bool]] = Counter()
-#: The adapter whose control WS reports them: the last one to connect.
-_reporter: ServiceAdapter | None = None
+#: Wakes the reporting adapter's control loop, from any thread.
+_wake: Callable[[], None] | None = None
 
 
-async def count_call(tool: str, verb: str, ok: bool) -> None:
+def count_call(tool: str, verb: str, ok: bool) -> None:
     _calls[(tool, verb, ok)] += 1
-    if _reporter is not None:
-        await _reporter._report_calls()
-
-
-async def report_through(adapter: ServiceAdapter) -> None:
-    """Report this process's calls on ``adapter``'s control WS from now on, the waiting ones first."""
-    global _reporter
-    _reporter = adapter
-    await adapter._report_calls()
+    if _wake is not None:
+        _wake()
 
 #: The calling plugin, which the SDK sets from the caller's signed hello.
 PLUGIN_KEY = "_caller_plugin"
@@ -266,15 +260,24 @@ class ServiceAdapter:
 
     async def _report_calls(self) -> None:
         """Send each counted call as a ``usage`` frame, which the gateway logs under this plugin as
-        the caller. While the control WS is down, or from another thread's loop, the counts wait."""
-        if self.loop is not None and asyncio.get_running_loop() is not self.loop:
-            return
+        the caller. While the control WS is down the counts wait."""
         while _calls:
             (tool, verb, ok), n = _calls.popitem()
             frame = {"kind": "usage", "surface": "plugin", "tool": tool, "verb": verb, "ok": ok, "n": n}
             if not await self._control(frame):
                 _calls[(tool, verb, ok)] += n
                 return
+
+    async def _report_counts(self) -> None:
+        """Report the counted calls each time a call wakes this loop, the waiting ones first."""
+        global _wake
+        loop, ready = asyncio.get_running_loop(), asyncio.Event()
+        _wake = partial(loop.call_soon_threadsafe, ready.set)
+        ready.set()
+        while True:
+            await ready.wait()
+            ready.clear()
+            await self._report_calls()
 
     async def _control(self, frame: dict) -> bool:
         ws = self._control_ws
@@ -575,7 +578,7 @@ class ServiceAdapter:
                 await ws.send(json.dumps({"kind": "ready", "api": self.manifest}))
                 log.info("%s: control WS open, ready sent", name)
                 self._control_ws = ws
-                await report_through(self)
+                reporting = asyncio.create_task(self._report_counts())
                 opened = monotonic()
                 try:
                     async for raw in ws:
@@ -596,6 +599,7 @@ class ServiceAdapter:
                         elif kind:
                             log.debug("%s: ignored inbound kind=%s", self.name, kind)
                 finally:
+                    reporting.cancel()
                     if self._control_ws is ws:
                         self._control_ws = None
                     # An idle socket that stayed up is a confirmed link even with no frame.

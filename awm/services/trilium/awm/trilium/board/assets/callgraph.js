@@ -77,7 +77,7 @@ function depsSvg(model) {
   return `<svg class="cg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}"><defs><marker id="cg-head" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L8,4L0,8Z"/></marker></defs>${edges.join("")}${boxes.join("")}</svg>`;
 }
 
-// Placement: each node with the tools it serves and their verbs' levels, and the faces it reaches.
+// Placement: each node with the tools it serves and their public verbs, and the faces it reaches.
 // A node that is not connected keeps its last catalogue.
 function placement(model) {
   return model.nodes.map((n) => ({
@@ -85,7 +85,7 @@ function placement(model) {
     connected: n.connected !== false,
     tools: (n.entries || []).map((e) => ({
       tool: e.tool, plugin: e.plugin, up: (e.builds || []).some((b) => b.up),
-      verbs: (e.verbs || []).map((v) => ({ name: v.name, level: v.level || "local", user: !!v.user })),
+      verbs: (e.verbs || []).map((v) => ({ name: v.name, user: !!v.user })),
     })).sort((a, b) => a.tool.localeCompare(b.tool)),
     faces: model.faces.filter((f) => f.node === n.node).map((f) => ({ tool: f.tool, host: f.host })),
   })).sort((a, b) => a.node.localeCompare(b.node));
