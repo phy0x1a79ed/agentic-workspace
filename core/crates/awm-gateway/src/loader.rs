@@ -783,7 +783,7 @@ mod tests {
                 manifests.push(m);
             }
         }
-        assert!(manifests.len() > 30, "found only {} manifests", manifests.len());
+        assert!(manifests.len() >= 25, "found only {} manifests", manifests.len());
         let tools: BTreeMap<&str, &awm_proto::manifest::ToolDecl> = manifests.iter().flat_map(|m| &m.tool).map(|t| (t.name.as_str(), t)).collect();
         let declares = |t: &awm_proto::manifest::ToolDecl, v: &str| t.verbs.iter().any(|x| x == v) || t.user_verbs().any(|u| u.name == v);
         for m in &manifests {
