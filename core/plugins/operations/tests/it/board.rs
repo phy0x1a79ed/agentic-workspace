@@ -65,7 +65,7 @@ async fn fixture_board() -> Value {
     at(2.0);
     st.card_detail(S1, None, Some("# Fix the tunnel\n\nsteps"), Some(&[json!({"id": "1", "subject": "port hooks", "status": "in_progress"})]), None).unwrap();
     at(3.0);
-    ap.approval_request("window", Some("mizar"), "checks tripped", 15, json!({"gate": "vault_check"}), Some(S1), Some("q000000000001")).await.unwrap();
+    ap.approval_request("window", Some("mizar"), "checks tripped", 15, json!({"gate": "vault_check"}), Some(S1), None, Some("q000000000001")).await.unwrap();
     at(4.0);
     st.card_ask(S2, None, "review", "look at the diff", None).unwrap();
     at(5.0);
