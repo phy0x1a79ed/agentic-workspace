@@ -97,7 +97,8 @@ pub enum HarnessError {
 pub struct Table {
     rows: Mutex<Option<(Instant, Vec<Value>)>>,
     platforms: Mutex<HashMap<(String, Option<String>), Value>>,
-    down: Mutex<HashMap<String, Instant>>,
+    /// Down by tool and node: a peer's harness failing says nothing of this node's.
+    down: Mutex<HashMap<(String, Option<String>), Instant>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -200,14 +201,14 @@ impl<G: Gateway> App<G> {
         Some(out)
     }
 
-    fn is_down(&self, tool: &str) -> bool {
-        lock(&self.table.down).get(tool).is_some_and(|until| *until > Instant::now())
+    fn is_down(&self, tool: &str, node: Option<&str>) -> bool {
+        lock(&self.table.down).get(&(tool.to_string(), node.map(str::to_string))).is_some_and(|until| *until > Instant::now())
     }
 
     /// Every provider reflection may call, and the tools left out because a call failed lately.
     pub async fn providers_and_down(&self) -> (Vec<Provider>, Vec<String>) {
         let tool = |row: &Value| text(row, "name").unwrap_or_default().to_string();
-        let (up, down): (Vec<Value>, Vec<Value>) = self.contract_rows().await.into_iter().partition(|r| !self.is_down(&tool(r)));
+        let (up, down): (Vec<Value>, Vec<Value>) = self.contract_rows().await.into_iter().partition(|r| !self.is_down(&tool(r), text(r, "node")));
         let platforms = join_all(up.iter().map(|r| async move { self.platform_of(&tool(r), text(r, "node")).await })).await;
         let live = up
             .iter()
@@ -249,7 +250,7 @@ impl<G: Gateway> App<G> {
             Ok(other) => Ok(json!({"ok": true, "result": other})),
             Err(CallError::Refused(why)) => Err(HarnessError::Failed(why)),
             Err(CallError::Down(why)) => {
-                lock(&self.table.down).insert(p.tool.clone(), Instant::now() + DOWN_FOR);
+                lock(&self.table.down).insert((p.tool.clone(), p.node.clone()), Instant::now() + DOWN_FOR);
                 Err(HarnessError::Failed(format!("{} did not answer {verb}: {why}", p.tool)))
             }
         }
