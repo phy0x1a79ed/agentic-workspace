@@ -238,7 +238,11 @@ impl Catalogue {
             plugin_calls.push(PluginCalls { plugin: p.name.clone(), key: key.clone(), calls: calls.clone() });
             for t in &p.tools {
                 let Some(service) = t.services.first() else { continue };
-                let svc = services.iter().filter(|s| mesh::instance_parts(&s.name).0 == service);
+                // A tool whose service this node never runs is a peer's: a local entry would take its calls.
+                if !p.services.iter().any(|s| &s.name == service && s.enabled) {
+                    continue;
+                }
+                let svc =services.iter().filter(|s| mesh::instance_parts(&s.name).0 == service);
                 // A stable twin lists only the tools its kept build declared.
                 let stable_serves = p.services.iter().any(|s| s.build == mesh::Build::Stable && &s.name == service && s.tools.contains(&t.name));
                 let builds: Vec<BuildState> = svc

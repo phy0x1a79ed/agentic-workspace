@@ -516,3 +516,15 @@ async fn a_held_load_snapshot_never_blocks_a_reload() {
     assert!(gw.load.try_write().is_ok(), "a held read_load() still holds the load lock");
     assert!(gw.tools().contains_key("one") && held.plugins.iter().any(|p| p.name == "one"));
 }
+
+/// A tool whose service this node's profiles leave off is a peer's: listing it here would take
+/// every call that names no node (channel's relay on a member node, 2026-12-13).
+#[tokio::test]
+async fn a_service_off_by_profile_lists_no_local_tool() {
+    let node = Node::new();
+    node.plugin("hosted", "profiles = ['relay-host']\n", "");
+    node.plugin("one", "", "");
+    let gw = node.open().await;
+    let local = |tool: &str| gw.catalogue.files().nodes["here"].entries.iter().any(|e| e.tool == tool);
+    assert!(local("one") && !local("hosted"));
+}
