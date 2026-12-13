@@ -176,7 +176,8 @@ impl Front {
         let mut out = self.card_write("card_ask", &session, &c, json!({"kind": kind, "reason": text})).await?;
         let who = c.name.clone().unwrap_or_else(|| session.clone());
         let attach = attach_name(&session).or_else(|| c.name.clone()).unwrap_or_else(|| "<session>".into());
-        let message = format!("**{who}** on **{node}** {need}.\n{text}\nReply here to answer it. Attach: `claude attach {attach}` on {node}");
+        let open = out["rc_url"].as_str().filter(|u| !u.is_empty()).map(|u| format!("\nOpen: {u}")).unwrap_or_default();
+        let message = format!("**{who}** on **{node}** {need}.\n{text}\nReply here to answer it.{open}\nAttach: `claude attach {attach}` on {node}");
         out["notified"] = json!(self.dm_about(&message, &session, &node).await);
         if kind == "blocked" && a.get("urgent") == Some(&json!(true)) {
             let card = out["card_id"].as_str().unwrap_or(&session).to_string();
