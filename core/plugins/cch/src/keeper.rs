@@ -102,15 +102,18 @@ const GIB: u64 = 1 << 30;
 
 /// The unit's memory limits: each `AWM_KEEP_MEMORY_*` knob, else a size derived from `meminfo`.
 /// The default leaves the node the larger of 2 GiB and 15% of its RAM, and allows at most 2 GiB of
-/// swap. An unreadable `MemTotal` sets no default at all.
+/// swap. It is a leak backstop: agent commands run in [`crate::jobs::SLICE`], not here. It sets no
+/// soft limit, which would throttle every session instead of killing anything. An unreadable
+/// `MemTotal` sets no default at all.
 pub fn memory_properties(knobs: &KeepKnobs, meminfo: &str) -> Vec<String> {
     let kb = |key| crate::memwatch::meminfo_field(meminfo, key).map(|n| n * 1024);
     let max = kb("MemTotal").map(|total| total.saturating_sub((total * 15 / 100).max(2 * GIB))).filter(|m| *m > 0);
-    let high = max.filter(|_| knobs.memory_max.is_none()).map(|m| m / 10 * 9);
-    let swap = max.and(kb("SwapTotal")).map(|s| s.min(2 * GIB));
+    let high = max.map(|_| "infinity".to_string());
+    let swap = max.and(kb("SwapTotal")).map(|s| s.min(2 * GIB).to_string());
+    let max = max.map(|m| m.to_string());
     [("MemoryHigh", &knobs.memory_high, high), ("MemoryMax", &knobs.memory_max, max), ("MemorySwapMax", &knobs.memory_swap_max, swap)]
         .into_iter()
-        .filter_map(|(prop, knob, default)| Some(format!("{prop}={}", knob.clone().or(default.map(|v| v.to_string()))?)))
+        .filter_map(|(prop, knob, default)| Some(format!("{prop}={}", knob.clone().or(default)?)))
         .collect()
 }
 
@@ -1222,14 +1225,14 @@ mod tests {
     }
 
     #[test]
-    fn memory_limits_default_from_the_nodes_ram_and_yield_to_the_knobs() {
+    fn memory_limits_default_from_the_nodes_ram_with_no_soft_limit_and_yield_to_the_knobs() {
         let max_set = KeepKnobs { memory_max: Some("12G".into()), ..knobs() };
         for (knobs, meminfo, want) in [
-            (knobs(), meminfo(16, 4), vec!["MemoryHigh=13142599920", "MemoryMax=14602888807", "MemorySwapMax=2147483648"]),
-            (knobs(), meminfo(58, 0), vec!["MemoryHigh=47641924728", "MemoryMax=52935471924", "MemorySwapMax=0"]),
+            (knobs(), meminfo(16, 4), vec!["MemoryHigh=infinity", "MemoryMax=14602888807", "MemorySwapMax=2147483648"]),
+            (knobs(), meminfo(58, 0), vec!["MemoryHigh=infinity", "MemoryMax=52935471924", "MemorySwapMax=0"]),
             (knobs(), String::new(), vec![]),
             (max_set.clone(), String::new(), vec!["MemoryMax=12G"]),
-            (max_set, meminfo(16, 4), vec!["MemoryMax=12G", "MemorySwapMax=2147483648"]),
+            (max_set, meminfo(16, 4), vec!["MemoryHigh=infinity", "MemoryMax=12G", "MemorySwapMax=2147483648"]),
         ] {
             assert_eq!(memory_properties(&knobs, &meminfo), want, "{meminfo:?}");
         }
@@ -1241,7 +1244,7 @@ mod tests {
         let k = keeper(FakeState { running: Some(kept()), unit_state: state, meminfo: meminfo(16, 4), ..FakeState::default() });
         assert_eq!(k.reconcile(false).await["action"], "capped");
         assert_eq!(k.reconcile(false).await["action"], "none");
-        let set = call(&["systemctl", "set-property", "--runtime", UNIT, "MemoryHigh=13142599920", "MemoryMax=14602888807", "MemorySwapMax=2147483648"]);
+        let set = call(&["systemctl", "set-property", "--runtime", UNIT, "MemoryHigh=infinity", "MemoryMax=14602888807", "MemorySwapMax=2147483648"]);
         assert_eq!(calls(&k), vec![set]);
     }
 

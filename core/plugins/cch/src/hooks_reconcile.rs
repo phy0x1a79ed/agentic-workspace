@@ -1,5 +1,6 @@
 //! Keeps the awm hook entries in Claude Code's `settings.json` pointing at this binary: replaces
-//! the Python hooks' entries in place, adds the missing ones, and retires the old scripts.
+//! the Python hooks' entries in place, adds the missing ones, and retires the old scripts. Also
+//! sets or clears the `env` key that runs every command through the job wrapper ([`crate::jobs`]).
 //!
 //! Replace, never add beside: a running session may keep the hook set it read at start, and one
 //! that sees both entries fires each hook twice. A double subagent-cap reservation denies Agent
@@ -214,6 +215,29 @@ fn patch(paths: &Paths, doc: &mut Map<String, Value>) -> Result<(Vec<String>, bo
     Ok((changes, replaced_legacy))
 }
 
+/// Points `env.CLAUDE_CODE_SHELL_PREFIX` at `prefix`, or with None removes it, but only where it is
+/// unset or names an awm wrapper: an operator's own prefix stays. Answers the change, if any.
+fn patch_prefix(doc: &mut Map<String, Value>, prefix: Option<&str>) -> Result<Option<String>, String> {
+    let key = crate::jobs::PREFIX_KEY;
+    if prefix.is_none() && !doc.contains_key("env") {
+        return Ok(None);
+    }
+    let Value::Object(env) = doc.entry("env").or_insert_with(|| json!({})) else {
+        return Err("settings.json `env` is not an object".into());
+    };
+    match prefix {
+        Some(p) if env.get(key).and_then(Value::as_str).is_none_or(|v| v != p && v.ends_with("/awm-job")) => {
+            env.insert(key.into(), json!(p));
+            Ok(Some(format!("env {key}: set")))
+        }
+        None if env.get(key).and_then(Value::as_str).is_some_and(|v| v.ends_with("/awm-job")) => {
+            env.remove(key);
+            Ok(Some(format!("env {key}: cleared")))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Python's `str.splitlines` boundaries, as `settings_guard` splits on them.
 const LINE_BREAKS: [char; 10] = ['\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}'];
 
@@ -347,18 +371,18 @@ async fn retire(paths: &Paths, doc: &Map<String, Value>, replaced_legacy: bool, 
 /// Brings the awm hook entries in `<claude home>/settings.json` to `cch hook <name>`, once at
 /// start, unless `paths.hooks_reconcile` is off. Holds [`SETTINGS_LOCK`] across the whole
 /// read-modify-write, and writes at most once, after a backup, only when something changed.
-pub async fn reconcile(paths: &Paths) -> Reconciled {
-    reconcile_at(paths, Utc::now()).await
+pub async fn reconcile(paths: &Paths, prefix: Option<&str>) -> Reconciled {
+    reconcile_at(paths, prefix, Utc::now()).await
 }
 
 /// [`reconcile`] at the time `now`.
-pub async fn reconcile_at(paths: &Paths, now: DateTime<Utc>) -> Reconciled {
+pub async fn reconcile_at(paths: &Paths, prefix: Option<&str>, now: DateTime<Utc>) -> Reconciled {
     let mut out = Reconciled { off: !paths.hooks_reconcile, ..Reconciled::default() };
     if out.off {
         return out;
     }
     let _held = SETTINGS_LOCK.lock().await;
-    if let Err(e) = run(paths, now, &mut out).await {
+    if let Err(e) = run(paths, prefix, now, &mut out).await {
         out.error = Some(e);
     }
     match &out.error {
@@ -369,7 +393,7 @@ pub async fn reconcile_at(paths: &Paths, now: DateTime<Utc>) -> Reconciled {
     out
 }
 
-async fn run(paths: &Paths, now: DateTime<Utc>, out: &mut Reconciled) -> Result<(), String> {
+async fn run(paths: &Paths, prefix: Option<&str>, now: DateTime<Utc>, out: &mut Reconciled) -> Result<(), String> {
     let settings = paths.home.settings();
     let fail = |e: io::Error| format!("{}: {e}", settings.display());
     let (text, mode) = match tokio::fs::read_to_string(&settings).await {
@@ -387,7 +411,8 @@ async fn run(paths: &Paths, now: DateTime<Utc>, out: &mut Reconciled) -> Result<
             _ => return Err(format!("{} is not a JSON object", settings.display())),
         },
     };
-    let (changes, replaced_legacy) = patch(paths, &mut doc)?;
+    let (mut changes, replaced_legacy) = patch(paths, &mut doc)?;
+    changes.extend(patch_prefix(&mut doc, prefix)?);
     if !changes.is_empty() {
         if mode.is_some() {
             out.backup = Some(back_up(&settings, &paths.home.root.join("backups"), now).await.map_err(fail)?);
@@ -430,7 +455,7 @@ mod tests {
         std::fs::create_dir_all(&hooks).unwrap();
         std::fs::write(hooks.join(LEGACY_REPORT), "#!/bin/sh\nexec old\n").unwrap();
         write(&paths, &json!({"hooks": {"UserPromptSubmit": [legacy_entry(LEGACY_REPORT, None, 15)]}}));
-        reconcile_at(&paths, Utc::now()).await;
+        reconcile_at(&paths, None, Utc::now()).await;
         assert!(std::fs::read_to_string(hooks.join(LEGACY_REPORT)).unwrap().contains("hook report"), "the old path now runs cch");
         let restricted: Value = serde_json::from_str(&std::fs::read_to_string(&paths.restricted_settings).unwrap()).unwrap();
         let unattended: Map<String, Value> = serde_json::from_str(crate::lifecycle::UNATTENDED_SETTINGS).unwrap();
@@ -483,7 +508,7 @@ mod tests {
     async fn the_old_entries_are_replaced_in_place_never_added_beside() {
         let (_tmp, paths) = setup();
         write(&paths, &deployed());
-        let done = reconcile_at(&paths, day(0)).await;
+        let done = reconcile_at(&paths, None, day(0)).await;
         assert_eq!(done.error, None);
         let (added, replaced): (Vec<_>, Vec<_>) = done.changes.iter().partition(|c| c.contains(" report: added"));
         assert_eq!((added.len(), replaced.len()), (1, 6), "{:?}", done.changes);
@@ -504,7 +529,7 @@ mod tests {
         }
         assert_eq!(command(&paths, "brief"), format!("\"{}/.awm/bin/cch\" hook brief 2>/dev/null || true", _tmp.path().display()));
 
-        let again = reconcile_at(&paths, day(0)).await;
+        let again = reconcile_at(&paths, None, day(0)).await;
         assert_eq!(again, Reconciled::default(), "a second run is a no-op");
         assert_eq!(read(&paths), doc);
     }
@@ -512,7 +537,7 @@ mod tests {
     #[tokio::test]
     async fn an_absent_settings_file_is_created_with_the_hooks() {
         let (_tmp, paths) = setup();
-        let done = reconcile_at(&paths, day(0)).await;
+        let done = reconcile_at(&paths, None, day(0)).await;
         assert_eq!(done.error, None);
         assert_eq!(done.backup, None);
         assert_eq!(read(&paths)["hooks"]["SessionStart"], json!([entry(&paths, &HOOKS[2], None, 6)]));
@@ -522,7 +547,7 @@ mod tests {
     async fn a_foreign_hook_and_every_other_key_are_untouched() {
         let (_tmp, paths) = setup();
         write(&paths, &deployed());
-        reconcile_at(&paths, day(0)).await;
+        reconcile_at(&paths, None, day(0)).await;
         let (before, after) = (deployed(), read(&paths));
         assert_eq!(after["hooks"]["PreToolUse"][1], before["hooks"]["PreToolUse"][1], "the operations hook rides deploy-hooks.sh");
         assert_eq!(after["hooks"]["SessionStart"][1], before["hooks"]["SessionStart"][1]);
@@ -530,6 +555,24 @@ mod tests {
         let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
         assert_eq!(keys(&after), keys(&before));
         assert_eq!(after["model"], "opus");
+    }
+
+    #[tokio::test]
+    async fn the_job_prefix_is_set_once_and_cleared_only_when_ours() {
+        let (_tmp, paths) = setup();
+        write(&paths, &json!({"env": {"FOO": "1"}, "model": "opus"}));
+        let set = reconcile_at(&paths, Some("/u/.local/bin/awm-job"), day(0)).await;
+        assert!(set.changes.contains(&"env CLAUDE_CODE_SHELL_PREFIX: set".to_string()), "{set:?}");
+        assert_eq!(read(&paths)["env"], json!({"FOO": "1", "CLAUDE_CODE_SHELL_PREFIX": "/u/.local/bin/awm-job"}));
+        assert!(reconcile_at(&paths, Some("/u/.local/bin/awm-job"), day(0)).await.changes.is_empty());
+
+        reconcile_at(&paths, None, day(0)).await;
+        assert_eq!(read(&paths)["env"], json!({"FOO": "1"}));
+
+        write(&paths, &json!({"env": {"CLAUDE_CODE_SHELL_PREFIX": "/opt/mine"}}));
+        reconcile_at(&paths, None, day(0)).await;
+        reconcile_at(&paths, Some("/u/.local/bin/awm-job"), day(0)).await;
+        assert_eq!(read(&paths)["env"]["CLAUDE_CODE_SHELL_PREFIX"], "/opt/mine");
     }
 
     #[tokio::test]
@@ -541,7 +584,7 @@ mod tests {
         std::fs::create_dir_all(&hooks).unwrap();
         std::fs::write(hooks.join("awm-brief-hook.py"), "#").unwrap();
         let before = std::fs::read(paths.home.settings()).unwrap();
-        let done = reconcile_at(&paths, day(30)).await;
+        let done = reconcile_at(&paths, None, day(30)).await;
         assert_eq!(done, Reconciled { off: true, ..Reconciled::default() });
         assert_eq!(std::fs::read(paths.home.settings()).unwrap(), before);
         assert!(hooks.join("awm-brief-hook.py").exists());
@@ -553,7 +596,7 @@ mod tests {
         let (_tmp, paths) = setup();
         write(&paths, &json!({"hooks": "nope"}));
         let before = std::fs::read(paths.home.settings()).unwrap();
-        let done = reconcile_at(&paths, day(0)).await;
+        let done = reconcile_at(&paths, None, day(0)).await;
         assert!(done.error.unwrap().contains("not an object"));
         assert_eq!(std::fs::read(paths.home.settings()).unwrap(), before);
     }
