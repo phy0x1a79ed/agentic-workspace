@@ -373,6 +373,51 @@
       ]
     },
     {
+      "name": "chat_patch",
+      "tool": "social_chat_patch",
+      "description": "Edit or take back a message the bot sent, in a chat you hold: `edit` rewrites it to `text`, `delete` to `deleted: <reason>`.",
+      "params": [
+        {
+          "name": "account",
+          "type": "string",
+          "required": true,
+          "description": "The bot account."
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "required": true,
+          "description": "The chat's channel id."
+        },
+        {
+          "name": "message_id",
+          "type": "string",
+          "required": true,
+          "description": "The bot's message."
+        },
+        {
+          "name": "action",
+          "type": "string",
+          "required": true,
+          "description": "edit or delete."
+        },
+        {
+          "name": "text",
+          "type": "string",
+          "description": "Edit: the new text."
+        },
+        {
+          "name": "reason",
+          "type": "string",
+          "description": "Delete: why."
+        }
+      ],
+      "surfaces": [
+        "cli",
+        "http"
+      ]
+    },
+    {
       "name": "download_attachments",
       "tool": "social_download_attachments",
       "description": "Download a message's attachments to a fresh temp dir on the node you call from (outside the awm workspace). Re-fetches the message live; returns `dir` and each file's `path`, `filename`, `mime`, `size`. Files together may not pass 24 MiB. `idx` optionally selects a single attachment.",

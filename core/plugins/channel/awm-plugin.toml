@@ -17,38 +17,43 @@ name = "relay"
 run = "run.sh"
 profiles = ["relay-host"]
 
+# The one front for every chat, bucket, browser and machine (DECISIONS § tool-review/channels):
+# six user verbs, each with an `action` per kind. `attach` (genai's room) and `deliver` (a line
+# pushed into a session, for operations and the peer chat) are plugin-facing.
 [[tool]]
 name = "channel"
 major = 1
 service = "channel"
-verbs = ["attach", "close", "drain", "encrypt", "join", "open", "send", "status", "write"]
+level = "public"
+node = true
+verbs = ["attach", "close", "deliver", "get", "list", "open", "patch", "post"]
 
-[tool.verb.attach]
+[tool.verb.open]
 identity = true
 
 [tool.verb.close]
 identity = true
 
-[tool.verb.drain]
+[tool.verb.list]
 identity = true
 
-[tool.verb.encrypt]
+[tool.verb.post]
+identity = true
+files = ["file", "files"]
+
+[tool.verb.get]
 identity = true
 
-[tool.verb.join]
+[tool.verb.patch]
 identity = true
+files = ["file"]
 
-[tool.verb.open]
-identity = true
+[tool.verb.attach]
+level = "local"
+user = false
 
-[tool.verb.send]
-identity = true
-
-[tool.verb.status]
-identity = true
-
-[tool.verb.write]
-identity = true
+[tool.verb.deliver]
+user = false
 
 # channel's room backend on the public host: it has no user verbs.
 [[tool]]
@@ -57,7 +62,7 @@ major = 1
 service = "relay"
 level = "private"
 user = false
-verbs = ["close", "feed", "issue", "join", "open", "status", "tether", "write"]
+verbs = ["clear", "close", "feed", "history", "issue", "join", "open", "status", "take_back", "tether", "write"]
 
 # Every call is soft: the public host has no reflection (fleet.md R79), and a call that gated
 # install would refuse the plugin there.
@@ -73,7 +78,19 @@ tool = "reflection"
 verbs = ["list_other", "message", "session_of"]
 soft = true
 
+# A bot chat is social's: it holds the accounts and enforces each chat's level.
+[[calls]]
+tool = "social"
+verbs = ["accounts", "chat_patch", "download_attachments", "fetch", "forward", "history", "mount", "react", "seats", "send", "unmount"]
+soft = true
+
+# A peer's line, and a list or claim on another node, go to that node's channel.
+[[calls]]
+tool = "channel"
+verbs = ["close", "deliver", "get", "list", "open", "patch", "post"]
+soft = true
+
 [[calls]]
 tool = "relay"
-verbs = ["close", "feed", "issue", "join", "open", "write"]
+verbs = ["clear", "close", "feed", "history", "issue", "join", "open", "take_back", "write"]
 soft = true

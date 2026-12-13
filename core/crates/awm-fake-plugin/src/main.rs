@@ -17,9 +17,10 @@
 //! `<service>/<topic>` it subscribes once ready, and `heard()` answers
 //! `{"subscribed": bool, "payloads": [...]}`. As a fake machines backend it answers `list` with
 //! the machines in the JSON list `FAKE_MACHINES`, and `start` and `stop` as the machines contract
-//! says: a guarded machine refuses without `confirm`. As a fake telemetry or dvc, each verb of
-//! [`ECHOED`] answers its verb and arguments, `jobs` lists two jobs, and `runs` answers one run
-//! holding its arguments.
+//! says: a guarded machine refuses without `confirm`. As a fake reflection it starts a session
+//! with `start_other`, and as a fake harness `revive_report` reports this boot. As a fake
+//! telemetry, dvc or reflection, each verb of [`ECHOED`] answers its verb and arguments, `jobs`
+//! lists two jobs, and `runs` answers one run holding its arguments.
 
 use std::sync::{Arc, Mutex};
 
@@ -122,6 +123,11 @@ async fn main() -> anyhow::Result<()> {
         .verb(t, "runs", "One fake run that holds the arguments.", json!([{"name": "job"}, {"name": "limit", "type": "integer"}]), |c: Call| async move {
             Reply::Ok(json!({"runs": [c.args]}))
         })
+        .verb(t, "start_other", "Start a fake standby session.", json!(["project", "scope", "name", "remote_control", "brief", "started_by", "model", "effort", "prompt"].map(|n| json!({"name": n}))),
+            |c: Call| async move { Reply::Ok(json!({"session_id": "cc-standby", "link": "https://rc/standby", "args": c.args})) })
+        .verb(t, "revive_report", "This boot's fake revive report.", json!([]), |_c: Call| async move {
+            Reply::Ok(json!({"this_boot": true, "report": {"revived": ["c20d4fcd"]}}))
+        })
         .session("echo", echo_session);
     for &(verb, params) in ECHOED {
         let params: Value = serde_json::from_str(params).expect("ECHOED params");
@@ -191,6 +197,7 @@ const ECHOED: &[(&str, &str)] = &[
     ("coverage", r#"[{"name": "all", "type": "boolean"}]"#),
     ("sync", r#"[{"name": "dry_run", "type": "boolean"}, {"name": "force", "type": "boolean"}]"#),
     ("task", r#"[{"name": "task_id", "required": true}, {"name": "wait", "type": "integer"}]"#),
+    ("message", r#"[{"name": "to", "type": "object"}, {"name": "text"}]"#),
 ];
 
 fn fake_machines() -> Vec<Value> {

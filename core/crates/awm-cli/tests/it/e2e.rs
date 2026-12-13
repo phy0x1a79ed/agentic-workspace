@@ -34,7 +34,7 @@ fn write(path: &Path, text: &str) {
 }
 
 /// Every verb the fake plugin publishes.
-const FAKE_VERBS: &str = r#"["echo", "add", "whoami", "run_job", "call_needed", "caller_of_token", "scoped", "env", "session_of", "approval_request", "approval_get", "emit", "heard", "list", "start", "stop", "nodes", "metrics", "jobs", "runs", "run", "schedule", "gc", "coverage", "sync", "task"]"#;
+const FAKE_VERBS: &str = r#"["echo", "add", "whoami", "run_job", "call_needed", "caller_of_token", "scoped", "env", "session_of", "approval_request", "approval_get", "emit", "heard", "list", "start", "stop", "nodes", "metrics", "jobs", "runs", "run", "schedule", "gc", "coverage", "sync", "task", "start_other", "message", "revive_report"]"#;
 
 /// The manifest of a one-service plugin that runs the fake under `tool`, with `extra` after it.
 fn fake_manifest(plugin: &str, service: &str, tool: &str, extra: &str) -> String {
@@ -1013,6 +1013,85 @@ fn a_face_call_crosses_the_edge_and_a_private_verb_waits_for_a_grant() {
     }
     drop(mizar);
     drop(deneb);
+}
+
+/// A machines backend and the roster on another node, with no user verbs and so no face,
+/// still answer the gateway's own verbs: it calls their service verbs across the edge.
+#[test]
+fn the_gateway_reaches_a_backend_on_its_peer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let key = |name: &str| awm_trust::mesh::Key::load_or_create(&awm_proto::mesh::Paths::new(base.join(name).join("state")).node_key()).unwrap().public();
+    let edges = &format!("nodes:\n  deneb: {{role: station, key: {}}}\n  mizar: {{role: homebase, key: {}}}\nedges:\n  mizar: {{deneb: internet}}\n", key("deneb"), key("mizar"));
+    let deneb_state = edge_node(base, "deneb", &["rack", "telemetry"], edges, "");
+    let core = base.join("deneb").join("core");
+    let hidden = |verbs: &[&str]| verbs.iter().map(|v| format!("[tool.verb.{v}]\nuser = false\n")).collect::<String>();
+    write(&core.join("rack/awm-plugin.toml"), &fake_manifest("rack", "rack", "rack", &format!("implements = [\"machines@1\"]\nlevel = \"public\"\n{}", hidden(&["list", "start", "stop"]))));
+    let machines = json!([{"name": "capella", "state": "down", "guard": true}]);
+    write(&core.join("rack/run.sh"), &format!("export FAKE_TOOL=rack FAKE_MACHINES='{machines}'\nexec '{}'\n", fake_bin().display()));
+    write(&core.join("telemetry/awm-plugin.toml"), &fake_manifest("telemetry", "telemetry", "telemetry", &format!("level = \"public\"\n{}", hidden(&["nodes"]))));
+    let mizar_state = edge_node(base, "mizar", &[], edges, "");
+    let deneb = Gateway::start(&deneb_state);
+    let mizar = Gateway::start_with(&mizar_state, &[("AWM_EDGE_SSH", ssh_to(base, &deneb_state, "deneb", "mizar").to_str().unwrap())]);
+
+    let (code, out, err) = cli_until(&mizar.url, &["gateway", "machines"], |code, out, _| code == 0 && out.contains("capella"));
+    let listed: Value = serde_json::from_str(&out).unwrap_or_default();
+    assert_eq!((code, listed["machines"][0]["backend"].clone(), listed["machines"][0]["node"].clone()), (0, json!("rack"), json!("deneb")),
+               "{out} {err}\nmizar: {}\ndeneb: {}", log(&mizar_state), log(&deneb_state));
+    let (code, _, err) = cli(&mizar.url, &["gateway", "start", "--name", "capella"]);
+    assert!(code == 1 && err.contains("ask Tony"), "the far backend's guard refuses: {err}");
+    let (code, out, err) = cli(&mizar.url, &["gateway", "start", "--name", "capella", "--confirm", "true"]);
+    assert!(code == 0 && out.contains("\"state\": \"up\""), "confirm crosses the edge: {out} {err}");
+    let (code, out, err) = cli(&mizar.url, &["gateway", "nodes", "--node", "alcor"]);
+    let roster: Value = serde_json::from_str(&out).unwrap_or_default();
+    assert_eq!((code, roster["verb"].clone(), roster["args"]["node"].clone()), (0, json!("nodes"), json!("alcor")), "{out} {err}");
+    let (code, _, err) = cli(&mizar.url, &["rack", "list"]);
+    assert!(code != 0 && err.contains("list"), "a service verb stays off the face: {err}");
+    drop(mizar);
+    drop(deneb);
+}
+
+/// mizar's handover has alcor hold the standby across the edge, and mizar's boot routine
+/// releases it with this boot's revive report.
+#[test]
+fn a_handover_has_the_partner_hold_the_standby_and_the_boot_routine_releases_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let key = |name: &str| awm_trust::mesh::Key::load_or_create(&awm_proto::mesh::Paths::new(base.join(name).join("state")).node_key()).unwrap().public();
+    let edges = &format!("nodes:\n  alcor: {{role: standby, key: {}}}\n  mizar: {{role: homebase, key: {}}}\nedges:\n  mizar: {{alcor: internet}}\n", key("alcor"), key("mizar"));
+    let alcor_state = edge_node(base, "alcor", &["reflection"], edges, "");
+    let mizar_state = edge_node(base, "mizar", &["harness"], edges, "implements = [\"harness@1\"]\n");
+    let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    for (state, node, partner) in [(&alcor_state, "alcor", "mizar"), (&mizar_state, "mizar", "alcor")] {
+        write(&state.join("wake.toml"), &format!(
+            "node = \"{node}\"\n[standby]\npartner = \"{partner}\"\nreboot_command = [\"true\"]\n[targets.{partner}]\nmac = \"00:23:24:d8:15:c9\"\nbroadcast = \"127.255.255.255\"\nprobe_host = \"127.0.0.1\"\nprobe_port = 1\nwakers = [\"{node}\"]\n"));
+        // This boot's release has gone through, so the gateway runs no boot routine of its own here.
+        write(&state.join("wake/boot_id"), &boot_id);
+    }
+    let alcor = Gateway::start(&alcor_state);
+    let mizar = Gateway::start_with(&mizar_state, &[("AWM_EDGE_SSH", ssh_to(base, &alcor_state, "alcor", "mizar").to_str().unwrap())]);
+
+    let (code, out, err) = cli_until(&mizar.url, &["gateway", "handover", "--reason", "kernel update"], |code, _, _| code == 0);
+    let handed: Value = serde_json::from_str(&out).unwrap_or_default();
+    assert_eq!((code, handed["partner"].clone(), handed["standby_session"].clone(), handed["rebooting"].clone()), (0, json!("alcor"), json!("cc-standby"), json!(false)),
+               "{out} {err}\nmizar: {}\nalcor: {}", log(&mizar_state), log(&alcor_state));
+    assert!(handed["tell_tony"].as_str().unwrap_or_default().contains("https://rc/standby"), "{handed}");
+    let status = |url: &str| -> Value { serde_json::from_str(&cli(url, &["gateway", "standby-status"]).1).unwrap_or_default() };
+    let held = status(&alcor.url);
+    assert_eq!((held["holds"][0]["down"].clone(), held["holds"][0]["state"].clone()), (json!("mizar"), json!("holding")), "{held}");
+
+    let (code, out, err) = cli(&mizar.url, &["gateway", "boot"]);
+    let booted: Value = serde_json::from_str(&out).unwrap_or_default();
+    assert_eq!((code, booted["revive"]["revived"][0].clone(), booted["release"]["held"].clone()), (0, json!("c20d4fcd"), json!(true)), "{out} {err}");
+    assert_eq!(status(&alcor.url)["holds"][0]["state"], json!("released"));
+    let (code, _, err) = cli(&alcor.url, &["gateway", "handover", "--reason", "x"]);
+    assert!(code != 0 && err.contains("stays up"), "with no way to its partner, a node is never handed over: {err}");
+    let listed: Value = http().get(format!("{}/tools?view=session", mizar.url)).send().unwrap().json().unwrap();
+    let gw_tool = listed["tools"].as_array().unwrap().iter().find(|t| t["name"] == "gateway").cloned().unwrap();
+    let verbs = gw_tool["inputSchema"]["properties"]["verb"]["enum"].as_array().unwrap();
+    assert!(["handover", "standby_take", "standby_release", "standby_status", "boot"].iter().all(|v| !verbs.contains(&json!(v))), "the standby verbs stay off the MCP list: {gw_tool}");
+    drop(mizar);
+    drop(alcor);
 }
 
 #[test]

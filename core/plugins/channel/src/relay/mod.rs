@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 
 use crate::channel::text;
 use rooms::{Rooms, RoomsError};
-use store::{Member, Room, Store, GUEST, MEMBER, NOTICE};
+use store::{Member, Room, Store, GUEST, MEMBER, NOTICE, RELAY};
 
 /// The longest one feed waits for something to arrive.
 const FEED_MAX_S: f64 = 60.0;
@@ -35,6 +35,8 @@ const KEEP_CLOSED_S: f64 = 7.0 * 24.0 * 3600.0;
 /// message, or a key exchange.
 const BODY_KEYS: [&str; 5] = ["text", "file", "sealed", "n", "spake2"];
 const LASTS: [&str; 2] = ["task", "persistent"];
+/// The most messages one history read returns.
+const HISTORY_MAX: i64 = 500;
 
 /// rooms.sealed: no encryption, an offer is out, our side has sent sealed text.
 const PLAIN: i64 = 0;
@@ -144,6 +146,60 @@ impl Relay {
         self.store.add_message(name, MEMBER, &Value::Object(body), Some(seq), Some(m), &m.who);
         self.wake();
         Ok(json!({"name": name, "sent": seq}))
+    }
+
+    /// The room's messages from this record, oldest first, with each gap in their numbers.
+    pub fn history(&self, m: &Member, name: &str, after: i64, limit: i64) -> Res<Value> {
+        if !self.store.is_member(name, &m.node, &m.session) {
+            return Err(refuse(format!("you are not a member of room {name}")));
+        }
+        let rows = self.store.history(name, after, limit.clamp(1, HISTORY_MAX));
+        let mut gaps = vec![];
+        let mut last = after;
+        let mut messages = vec![];
+        for r in &rows {
+            let seq = r.seq.unwrap_or(0);
+            if seq > last + 1 {
+                gaps.push(if seq - 1 == last + 1 { format!("{} missing", last + 1) } else { format!("{}\u{2013}{} missing", last + 1, seq - 1) });
+            }
+            last = seq;
+            messages.push(json!({"seq": seq, "by": r.by, "who": r.who, "level": r.level, "body": r.body}));
+        }
+        let room = self.store.room(name);
+        Ok(json!({"name": name, "messages": messages, "gaps": gaps, "more": rows.len() as i64 == limit.clamp(1, HISTORY_MAX), "open": room.as_ref().is_some_and(|r| r.open)}))
+    }
+
+    /// Clear the room on tether, then forget its messages here and start the count again. A
+    /// crash between the two heals: the follow's next recv is answered `cleared`.
+    pub async fn clear(&self, m: &Member, name: &str) -> Res<Value> {
+        let row = self.open_room(name)?;
+        if !self.store.is_member(name, &m.node, &m.session) {
+            return Err(refuse(format!("you are not a member of room {name}")));
+        }
+        let out = match self.rooms.clear(name, &row.token).await {
+            Ok(o) => o,
+            Err(RoomsError::Gone(_)) => {
+                self.ended(name, "the relay no longer has this room");
+                return Err(refuse(format!("room {name} has ended; open a new one")));
+            }
+            Err(e) => return Err(refused(e)),
+        };
+        let epoch = out.get("epoch").and_then(Value::as_i64);
+        self.store.clear_room(name, epoch).map_err(|e| VerbError::runtime(format!("the room is cleared on the relay; this record follows on the next receive: {e}")))?;
+        self.store.add_message(name, RELAY, &json!({"cleared": true}), None, None, "relay");
+        self.wake();
+        Ok(json!({"name": name, "cleared": true, "epoch": epoch}))
+    }
+
+    /// Take back message `seq`, which one of our members sent.
+    pub async fn take_back(&self, m: &Member, name: &str, seq: i64) -> Res<Value> {
+        let row = self.open_room(name)?;
+        if !self.store.is_member(name, &m.node, &m.session) {
+            return Err(refuse(format!("you are not a member of room {name}")));
+        }
+        let out = self.rooms.take_back(name, &row.token, seq).await.map_err(refused)?;
+        self.store.taken_back(name, seq);
+        Ok(json!({"name": name, "taken_back": seq, "notice": out["seq"]}))
     }
 
     pub async fn close(&self, m: &Member, name: &str) -> Res<Value> {
@@ -278,7 +334,7 @@ impl Relay {
         let mut backoff = Backoff::doubling(1.0, 30.0);
         while !self.stopping.load(Ordering::SeqCst) {
             let Some(row) = self.store.room(name).filter(|r| r.open) else { break };
-            let batch = match self.rooms.recv(name, &row.token, row.cursor).await {
+            let batch = match self.rooms.recv(name, &row.token, row.cursor, row.epoch).await {
                 Ok(b) => b,
                 Err(RoomsError::Gone(_)) => {
                     self.ended(name, "the relay no longer has this room");
@@ -291,17 +347,36 @@ impl Relay {
                 }
             };
             backoff.reset();
+            let epoch = batch.get("epoch").and_then(Value::as_i64);
+            if batch.get("cleared") == Some(&json!(true)) {
+                // The room was cleared, by our `clear` or before a crash cut it short: what we
+                // kept is gone on tether's side too, and its numbers start again.
+                if let Err(e) = self.store.clear_room(name, epoch) {
+                    tracing::warn!("room {name}: forgetting its cleared messages failed, retrying: {e}");
+                    tokio::time::sleep(backoff.wait()).await;
+                    continue;
+                }
+                self.store.add_message(name, RELAY, &json!({"cleared": true}), None, None, "relay");
+            }
             for message in batch.get("messages").and_then(Value::as_array).into_iter().flatten() {
-                if message.get("by").and_then(Value::as_str) == Some("host") {
+                let by = message.get("by").and_then(Value::as_str).unwrap_or("");
+                if by == "host" {
                     continue;
                 }
                 let mut body = message.as_object().cloned().unwrap_or_default();
                 body.retain(|k, _| !["seq", "by", "from"].contains(&k.as_str()));
-                let who = message.get("from").and_then(Value::as_str).filter(|w| !w.is_empty()).unwrap_or("the guest");
                 let seq = message.get("seq").and_then(Value::as_i64).unwrap_or(0);
+                if by == RELAY {
+                    if let Some(n) = body.get("taken_back").and_then(Value::as_i64) {
+                        self.store.taken_back(name, n);
+                    }
+                    self.store.add_message(name, RELAY, &Value::Object(body), Some(seq), None, "relay");
+                    continue;
+                }
+                let who = message.get("from").and_then(Value::as_str).filter(|w| !w.is_empty()).unwrap_or("the guest");
                 self.store.add_message(name, GUEST, &Value::Object(body), Some(seq), None, who);
             }
-            self.store.set_cursor(name, batch.get("next").and_then(Value::as_i64).unwrap_or(0));
+            self.store.set_follow(name, batch.get("next").and_then(Value::as_i64).unwrap_or(0), epoch);
             self.wake();
             if let Some(why) = batch.get("ended").filter(|e| !e.is_null() && **e != json!(false) && **e != json!("")) {
                 self.ended(name, why.as_str().map(str::to_string).unwrap_or_else(|| why.to_string()).as_str());
