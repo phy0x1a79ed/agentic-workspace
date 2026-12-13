@@ -1,20 +1,25 @@
-//! Stable and experimental builds of an installed plugin (mesh-wire § Builds).
+//! Stable and experimental builds of a plugin (mesh-wire § Builds).
 //!
-//! The loaded folder under `installed/` is the newest build. An update keeps the build it
-//! replaced as a snapshot under `<AWM_DIR>/builds/<plugin>/<version>/`, which runs beside it
-//! as the stable build until the new one earns promotion. `version` is the folder's stamp.
+//! A build can be kept only through its snapshot at `<AWM_DIR>/builds/<plugin>/<version>/`. An
+//! install takes one of the build it installs, and a load one of each pinned core build, with its
+//! binary. A build that arrives runs beside the stable one when that has a snapshot, so a build
+//! no mesh gateway snapshotted, such as a pre-mesh one, never runs as a twin.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use awm_proto::mesh::{read_json, write_json, Build, Paths};
 use serde::{Deserialize, Serialize};
 
+use crate::lifecycle::pin_field;
 use crate::loader::LoadResult;
 
-/// Successful experimental calls that earn promotion.
+/// Answers from the experimental build that earn promotion.
 pub const PROMOTE_AFTER: u32 = 20;
+/// A core snapshot's folder for its binary, which its `run.sh` runs as `$AWM_BIN_DIR/<plugin>`.
+const BIN: &str = ".bin";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ref {
@@ -29,11 +34,12 @@ pub struct PluginBuilds {
     pub stable: Ref,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub experimental: Option<Ref>,
-    /// Successful experimental calls, by verb.
+    /// The experimental build's answers, by function.
     pub uses: BTreeMap<String, u32>,
-    /// The verbs the stable build answered while the experimental one was on trial.
+    /// The functions the stable build answered while stable. The experimental build answers each
+    /// before it is promoted.
     pub answered: BTreeSet<String>,
-    /// False holds promotion: the cutover sets it until its live checks pass.
+    /// False holds promotion: the experimental build failed a call or exited, or `gateway stable`.
     pub ok: bool,
     /// The one build an exclusive plugin runs.
     pub active: Build,
@@ -46,11 +52,17 @@ impl Default for PluginBuilds {
 }
 
 impl PluginBuilds {
-    /// Make `stable` the stable build and start the trial count again.
     fn set_stable(&mut self, stable: Ref) {
         self.stable = stable;
-        self.uses.clear();
+        self.experimental = None;
         self.answered.clear();
+        self.trial();
+    }
+
+    fn trial(&mut self) {
+        self.uses.clear();
+        self.ok = true;
+        self.active = Build::Experimental;
     }
 
     fn due(&self) -> bool {
@@ -59,32 +71,34 @@ impl PluginBuilds {
             && self.uses.values().sum::<u32>() >= PROMOTE_AFTER
             && self.answered.iter().all(|v| self.uses.contains_key(v))
     }
+
+    fn keeps(&self, version: &str) -> bool {
+        self.stable.version == version || self.experimental.as_ref().is_some_and(|e| e.version == version)
+    }
 }
 
 pub struct Builds {
     path: PathBuf,
-    snapshots: PathBuf,
+    state: PathBuf,
     all: Mutex<BTreeMap<String, PluginBuilds>>,
+    /// Core builds whose binary differed from their pin, by plugin: `(version, mtime)`. The
+    /// binary is hashed again when either moves.
+    unmatched: Mutex<HashMap<String, (String, SystemTime)>>,
 }
 
 impl Builds {
     pub fn open(state: &Path) -> Self {
         let path = Paths::new(state).builds();
         let all = read_json(&path);
-        Self { path, snapshots: state.join("builds"), all: Mutex::new(all) }
+        Self { path, state: state.to_path_buf(), all: Mutex::new(all), unmatched: Mutex::default() }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, PluginBuilds>> {
         self.all.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// The kept copy of `from` as `version`: copied once, then reused.
-    fn snapshot(&self, plugin: &str, version: &str, from: &Path) -> std::io::Result<Ref> {
-        let dir = self.snapshots.join(plugin).join(version);
-        if !dir.exists() {
-            crate::install::copy_tree(from, &dir)?;
-        }
-        Ok(Ref { version: version.to_string(), dir })
+    fn dir(&self, plugin: &str, version: &str) -> PathBuf {
+        self.state.join("builds").join(plugin).join(version)
     }
 
     fn save(&self, all: &BTreeMap<String, PluginBuilds>) {
@@ -97,93 +111,177 @@ impl Builds {
         self.lock().get(plugin).cloned()
     }
 
-    /// Before `next` replaces `live`, keep `live` as the stable build. A build already on trial
-    /// keeps the stable build it had, unless `next` serves other tools than it.
-    pub fn keep_stable(&self, plugin: &str, live: &Path, version: &str, next: &Path) -> std::io::Result<()> {
-        let mut all = self.lock();
-        let entry = all.entry(plugin.to_string()).or_default();
-        let stable = if entry.experimental.is_none() || tools_of(&entry.stable.dir) != tools_of(next) {
-            self.snapshot(plugin, version, live)?
+    /// Copy `from`, with `bin` as its binary, to the snapshot of `version`, once.
+    fn snapshot(&self, plugin: &str, version: &str, from: &Path, bin: Option<&Path>) -> std::io::Result<()> {
+        let dir = self.dir(plugin, version);
+        if dir.exists() {
+            return Ok(());
+        }
+        let partial = dir.with_file_name(format!(".{version}.partial"));
+        let _ = std::fs::remove_dir_all(&partial);
+        crate::install::copy_tree(from, &partial)?;
+        if let Some(bin) = bin {
+            std::fs::create_dir_all(partial.join(BIN))?;
+            std::fs::copy(bin, partial.join(BIN).join(plugin))?;
+        }
+        std::fs::rename(&partial, &dir)
+    }
+
+    /// Delete the snapshots `b` no longer keeps.
+    fn prune(&self, plugin: &str, b: Option<&PluginBuilds>) {
+        let Ok(entries) = std::fs::read_dir(self.state.join("builds").join(plugin)) else { return };
+        for e in entries.flatten() {
+            if !b.is_some_and(|b| e.file_name().to_str().is_some_and(|v| b.keeps(v))) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+
+    /// Build `version` of `plugin` is live at `dir`. A new one runs as the experimental build
+    /// when the stable build has a snapshot and serves the same tools, and replaces it otherwise.
+    /// True when the builds changed.
+    fn arrive(&self, all: &mut BTreeMap<String, PluginBuilds>, plugin: &str, version: &str, dir: &Path) -> bool {
+        let b = all.entry(plugin.to_string()).or_default();
+        let stable = &b.stable.dir;
+        if b.stable.version == version {
+            if b.experimental.take().is_none() {
+                return false;
+            }
+        } else if b.keeps(version) {
+            return false;
+        } else if !b.stable.version.is_empty() && stable.is_dir() && tools_of(stable).is_some_and(|t| Some(t) == tools_of(dir)) {
+            b.experimental = Some(Ref { version: version.to_string(), dir: dir.to_path_buf() });
+            b.trial();
         } else {
-            entry.stable.clone()
-        };
-        entry.set_stable(stable);
-        entry.active = Build::Experimental;
+            b.set_stable(Ref { version: version.to_string(), dir: self.dir(plugin, version) });
+        }
+        self.prune(plugin, Some(b));
+        true
+    }
+
+    /// `gateway install` put build `version` of `plugin` live at `dir`.
+    pub fn install(&self, plugin: &str, version: &str, dir: &Path) -> std::io::Result<()> {
+        let mut all = self.lock();
+        self.snapshot(plugin, version, dir, None)?;
+        self.arrive(&mut all, plugin, version, dir);
         self.save(&all);
         Ok(())
     }
 
-    /// The new build is in place: it is the experimental one.
-    pub fn set_experimental(&self, plugin: &str, version: &str, dir: &Path) {
+    /// Put back `plugin`'s builds as `was` holds them, None for no builds.
+    pub fn restore(&self, plugin: &str, was: Option<PluginBuilds>) {
         let mut all = self.lock();
-        let Some(entry) = all.get_mut(plugin) else { return };
-        entry.experimental = (entry.stable.version != version).then(|| Ref { version: version.to_string(), dir: dir.to_path_buf() });
+        self.prune(plugin, was.as_ref());
+        match was {
+            Some(b) => all.insert(plugin.to_string(), b),
+            None => all.remove(plugin),
+        };
         self.save(&all);
     }
 
-    pub fn forget(&self, plugin: &str) {
-        let mut all = self.lock();
-        if all.remove(plugin).is_some() {
-            self.save(&all);
+    /// Whether the core binary at `bin` is the one `pin` names.
+    fn bin_matches(&self, plugin: &str, version: &str, bin: &Path, pin: &Path) -> bool {
+        let Ok(mtime) = std::fs::metadata(bin).and_then(|m| m.modified()) else { return false };
+        let seen = (version.to_string(), mtime);
+        let mut unmatched = self.unmatched.lock().unwrap_or_else(|p| p.into_inner());
+        if unmatched.get(plugin) == Some(&seen) {
+            return false;
         }
-        let _ = std::fs::remove_dir_all(self.snapshots.join(plugin));
+        let matches = std::fs::read(bin).ok().map(|b| awm_trust::mesh::sha256_hex(&b)) == pin_field(pin, "sha256");
+        if !matches {
+            unmatched.insert(plugin.to_string(), seen);
+        }
+        matches
     }
 
-    /// Count an answer from `build`. True when the experimental build has earned promotion.
-    pub fn answered(&self, plugin: &str, verb: &str, build: Build) -> bool {
+    /// Count an answer to `function` from `build`. True when the experimental build has earned
+    /// promotion.
+    pub fn answered(&self, plugin: &str, function: &str, build: Build) -> bool {
         let mut all = self.lock();
-        let Some(entry) = all.get_mut(plugin).filter(|e| e.experimental.is_some()) else { return false };
+        let Some(b) = all.get_mut(plugin) else { return false };
         match build {
-            Build::Experimental => *entry.uses.entry(verb.to_string()).or_default() += 1,
-            Build::Stable => {
-                if !entry.answered.insert(verb.to_string()) {
-                    return false;
-                }
-            }
+            Build::Stable if b.answered.insert(function.to_string()) => {}
+            Build::Experimental if b.experimental.is_some() => *b.uses.entry(function.to_string()).or_default() += 1,
+            _ => return false,
         }
-        let due = entry.due();
+        let due = b.due();
         self.save(&all);
         due
     }
 
-    /// The experimental build becomes stable. Its stable snapshot is the live folder's copy.
+    /// A call to `build` failed in transport, or it exited: an experimental build is held.
+    pub fn failed(&self, plugin: &str, build: Build) {
+        let mut all = self.lock();
+        let Some(b) = all.get_mut(plugin).filter(|b| build == Build::Experimental && b.experimental.is_some() && b.ok) else { return };
+        b.ok = false;
+        tracing::warn!("{plugin}: the experimental build failed; its promotion is held");
+        self.save(&all);
+    }
+
+    /// The experimental build becomes the stable one, from its snapshot.
     pub fn promote(&self, plugin: &str) -> std::io::Result<()> {
         let mut all = self.lock();
-        let Some(entry) = all.get_mut(plugin) else { return Ok(()) };
-        let Some(next) = entry.experimental.take() else { return Ok(()) };
-        entry.set_stable(self.snapshot(plugin, &next.version, &next.dir)?);
-        entry.active = Build::Stable;
-        self.save(&all);
-        Ok(())
-    }
-
-    /// `gateway swap`: make a kept `version` the stable build. The live folder stays the
-    /// experimental one when it differs.
-    pub fn swap(&self, plugin: &str, version: &str, live: &Path, live_version: &str) -> Result<(), String> {
-        if !self.snapshots.join(plugin).join(version).is_dir() && version != live_version {
-            return Err(format!("no kept version {version:?} of {plugin}"));
+        let Some(b) = all.get_mut(plugin) else { return Ok(()) };
+        let Some(next) = b.experimental.clone() else { return Ok(()) };
+        let dir = self.dir(plugin, &next.version);
+        if !dir.is_dir() {
+            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{} has no snapshot", dir.display())));
         }
-        let mut all = self.lock();
-        let entry = all.entry(plugin.to_string()).or_default();
-        entry.set_stable(self.snapshot(plugin, version, live).map_err(|e| e.to_string())?);
-        entry.experimental = (version != live_version).then(|| Ref { version: live_version.to_string(), dir: live.to_path_buf() });
+        b.set_stable(Ref { version: next.version, dir });
+        self.prune(plugin, Some(b));
         self.save(&all);
         Ok(())
     }
 
-    /// `gateway stable`: an exclusive plugin runs its stable build for every caller.
+    /// `gateway swap`: `version` is the stable build. The experimental version promotes it now.
+    /// The stable version starts the trial again, which lifts a hold.
+    pub fn swap(&self, plugin: &str, version: &str) -> Result<(), String> {
+        {
+            let mut all = self.lock();
+            let b = all.get_mut(plugin).filter(|b| b.experimental.is_some()).ok_or_else(|| format!("{plugin} has no second build"))?;
+            if b.stable.version == version {
+                b.trial();
+                self.save(&all);
+                return Ok(());
+            }
+            if !b.keeps(version) {
+                return Err(format!("no kept version {version:?} of {plugin}"));
+            }
+        }
+        self.promote(plugin).map_err(|e| e.to_string())
+    }
+
+    /// `gateway stable`: the stable build answers every caller of an exclusive plugin, and
+    /// promotion is held.
     pub fn pin_stable(&self, plugin: &str) -> Result<(), String> {
         let mut all = self.lock();
-        let entry = all.get_mut(plugin).filter(|e| e.experimental.is_some()).ok_or_else(|| format!("{plugin} has no second build"))?;
-        entry.active = Build::Stable;
+        let b = all.get_mut(plugin).filter(|b| b.experimental.is_some()).ok_or_else(|| format!("{plugin} has no second build"))?;
+        b.active = Build::Stable;
+        b.ok = false;
         self.save(&all);
         Ok(())
     }
 
-    /// Give each plugin on trial its second build: a stable spec per service, run from the kept
-    /// snapshot. An exclusive plugin runs only its active build.
-    pub fn add_twins(&self, load: &mut LoadResult) {
-        let all = self.lock();
+    /// Track each pinned core build, snapshot with its binary from `<AWM_DIR>/bin`, then give each
+    /// plugin on trial its second build: a stable spec per service, run from the stable snapshot.
+    /// An exclusive plugin runs only its active build.
+    pub fn add_twins(&self, load: &mut LoadResult, pins: &Path) {
+        let mut all = self.lock();
+        let mut changed = false;
+        for p in load.plugins.iter().filter(|p| p.core) {
+            let pin = pins.join(format!("{}.pin", p.name));
+            let Some(version) = pin_field(&pin, "version") else { continue };
+            let bin = self.state.join("bin").join(&p.name);
+            if !self.dir(&p.name, &version).is_dir() && self.bin_matches(&p.name, &version, &bin, &pin) {
+                if let Err(e) = self.snapshot(&p.name, &version, &p.dir, Some(&bin)) {
+                    tracing::warn!("{}: no snapshot of build {version}: {e}", p.name);
+                }
+            }
+            changed |= self.arrive(&mut all, &p.name, &version, &p.dir);
+        }
+        if changed {
+            self.save(&all);
+        }
         for p in &mut load.plugins {
             let Some(b) = all.get(&p.name).filter(|b| b.experimental.is_some() && b.stable.dir.is_dir()) else { continue };
             // Both builds must serve the same tools: a rename replaces the plugin outright.
@@ -213,6 +311,11 @@ impl Builds {
     }
 }
 
+/// The folder a service's `$AWM_BIN_DIR` names: its core snapshot's own binary, else `<AWM_DIR>/bin`.
+pub fn bin_dir(state: &Path, plugin_dir: &Path) -> PathBuf {
+    Some(plugin_dir.join(BIN)).filter(|d| d.is_dir()).unwrap_or_else(|| state.join("bin"))
+}
+
 /// The tools a plugin folder's manifest declares.
 fn tools_of(dir: &Path) -> Option<BTreeSet<String>> {
     let text = std::fs::read_to_string(dir.join(awm_proto::MANIFEST_FILE)).ok()?;
@@ -224,19 +327,30 @@ fn tools_of(dir: &Path) -> Option<BTreeSet<String>> {
 mod tests {
     use super::*;
 
+    fn folder(dir: &Path, tool: &str, run: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(awm_proto::MANIFEST_FILE), format!("[plugin]\nname = \"p\"\n[[service]]\nname = \"p\"\n[[tool]]\nname = \"{tool}\"\n")).unwrap();
+        std::fs::write(dir.join("run.sh"), run).unwrap();
+    }
+
+    fn versions(builds: &Builds) -> (String, Option<String>) {
+        let b = builds.get("p").unwrap();
+        (b.stable.version, b.experimental.map(|e| e.version))
+    }
+
     #[test]
-    fn an_update_runs_beside_the_kept_build_and_earns_promotion() {
+    fn an_install_runs_beside_the_kept_build_and_earns_promotion() {
         let t = tempfile::tempdir().unwrap();
         let live = t.path().join("installed/p");
-        std::fs::create_dir_all(&live).unwrap();
-        std::fs::write(live.join("run.sh"), "old\n").unwrap();
         let builds = Builds::open(t.path());
-        builds.keep_stable("p", &live, "v1", &live).unwrap();
-        std::fs::write(live.join("run.sh"), "new\n").unwrap();
-        builds.set_experimental("p", "v2", &live);
+        folder(&live, "p", "old\n");
+        builds.install("p", "v1", &live).unwrap();
+        assert_eq!(versions(&builds), ("v1".into(), None), "a first install, as over a pre-mesh folder, keeps nothing");
+        folder(&live, "p", "new\n");
+        builds.install("p", "v2", &live).unwrap();
         let b = builds.get("p").unwrap();
         assert_eq!(std::fs::read_to_string(b.stable.dir.join("run.sh")).unwrap(), "old\n");
-        assert_eq!(b.experimental.unwrap().version, "v2");
+        assert_eq!(versions(&builds), ("v1".into(), Some("v2".into())));
 
         assert!(!builds.answered("p", "rare", Build::Stable));
         for _ in 0..PROMOTE_AFTER {
@@ -244,25 +358,33 @@ mod tests {
         }
         assert!(builds.answered("p", "rare", Build::Experimental));
         builds.promote("p").unwrap();
-        let b = Builds::open(t.path()).get("p").unwrap();
-        assert_eq!((b.stable.version.as_str(), b.experimental.is_none()), ("v2", true), "promotion persists");
+        assert_eq!(versions(&Builds::open(t.path())), ("v2".into(), None), "promotion persists");
+        assert!(!t.path().join("builds/p/v1").exists(), "the superseded snapshot is pruned");
         assert!(!builds.answered("p", "common", Build::Experimental), "a plugin off trial counts nothing");
 
-        builds.swap("p", "v1", &live, "v2").unwrap();
-        let b = builds.get("p").unwrap();
-        assert_eq!((b.stable.version.as_str(), b.experimental.map(|e| e.version)), ("v1", Some("v2".into())));
-        assert!(builds.swap("p", "v9", &live, "v2").is_err());
+        folder(&live, "p-renamed", "renamed\n");
+        builds.install("p", "v3", &live).unwrap();
+        assert_eq!(versions(&builds), ("v3".into(), None), "a build that serves other tools replaces the stable one");
     }
 
     #[test]
-    fn ok_false_holds_promotion() {
+    fn a_transport_failure_or_gateway_stable_holds_promotion_and_swap_lifts_it() {
         let t = tempfile::tempdir().unwrap();
         let live = t.path().join("p");
-        std::fs::create_dir_all(&live).unwrap();
         let builds = Builds::open(t.path());
-        builds.keep_stable("p", &live, "v1", &live).unwrap();
-        builds.set_experimental("p", "v2", &live);
-        builds.lock().get_mut("p").unwrap().ok = false;
+        folder(&live, "p", "1\n");
+        builds.install("p", "v1", &live).unwrap();
+        folder(&live, "p", "2\n");
+        builds.install("p", "v2", &live).unwrap();
+        builds.failed("p", Build::Stable);
+        builds.failed("p", Build::Experimental);
         assert!((0..PROMOTE_AFTER + 5).all(|_| !builds.answered("p", "v", Build::Experimental)));
+        builds.swap("p", "v1").unwrap();
+        assert!((0..PROMOTE_AFTER).any(|_| builds.answered("p", "v", Build::Experimental)), "swap to the stable version starts the trial again");
+        builds.pin_stable("p").unwrap();
+        assert!(!builds.answered("p", "v", Build::Experimental));
+        assert!(builds.swap("p", "v9").is_err());
+        builds.swap("p", "v2").unwrap();
+        assert_eq!(versions(&builds), ("v2".into(), None), "swap to the experimental version promotes it");
     }
 }

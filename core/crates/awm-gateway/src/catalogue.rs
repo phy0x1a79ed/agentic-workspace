@@ -209,6 +209,10 @@ impl Catalogue {
         Ok(())
     }
 
+    pub fn node_keys(&self) -> NodeKeys {
+        self.read().node_keys.clone()
+    }
+
     pub fn set_node_keys(&self, keys: NodeKeys) {
         let mut keys = keys;
         keys.insert(self.node.clone(), self.key.public());

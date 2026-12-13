@@ -1,2 +1,2 @@
 #!/bin/sh
-exec "$AWM_DIR/bin/seats" "$@"
+exec "${AWM_BIN_DIR:-$AWM_DIR/bin}/seats" "$@"

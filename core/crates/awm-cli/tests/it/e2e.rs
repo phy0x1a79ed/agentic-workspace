@@ -847,13 +847,75 @@ fn cli_until(url: &str, words: &[&str], done: impl Fn(i32, &str, &str) -> bool) 
     }
 }
 
+/// A release that changes a pinned core plugin keeps the build it replaces as the stable twin,
+/// run from its snapshot with its own binary, beside the new build.
+#[test]
+fn a_release_keeps_a_changed_core_plugins_previous_build_as_stable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (ws, state) = (tmp.path().join("ws"), tmp.path().join("state"));
+    let core = ws.join("core");
+    write(&core.join("rel/awm-plugin.toml"), &fake_manifest("rel", "rel", "rel", ""));
+    let bin = state.join("bin/rel");
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::fs::copy(fake_bin(), &bin).unwrap();
+    let sha = awm_trust::mesh::sha256_hex(&std::fs::read(&bin).unwrap());
+    let release = |n: &str| {
+        write(&core.join("rel/run.sh"), &format!("export FAKE_TOOL=rel REL={n}\nexec \"$AWM_BIN_DIR/rel\"\n"));
+        write(&ws.join("scripts/plugins/rel.pin"), &format!("version=rel-{n}\nfile=rel\nsha256={sha}\n"));
+    };
+    release("first");
+    write(&state.join("config.toml"), &format!(
+        "node = \"rel\"\nlisten = \"127.0.0.1:0\"\nworkspace = \"{}\"\ncore_roots = [\"{}\"]\ntool_wait_s = 30\n", ws.display(), core.display()));
+    let gw = Gateway::start(&state);
+    let (code, out, err) = cli_until(&gw.url, &["rel", "env", "--name", "REL"], |code, out, _| code == 0 && out.contains("first"));
+    assert!(code == 0 && out.contains("first"), "{out} {err}\n{}", log(&state));
+    assert!(state.join("builds/rel/rel-first/.bin/rel").is_file(), "the live build is kept with its binary");
+
+    release("second");
+    let (code, out, err) = cli(&gw.url, &["reload", "--restart", "rel"]);
+    assert_eq!(code, 0, "{out} {err}");
+    let both_up = |out: &str| {
+        let rows: Value = serde_json::from_str(out).unwrap_or_default();
+        let up = |name: &str| rows.as_array().into_iter().flatten().any(|r| r["name"] == name && r["status"] == "ready");
+        up("rel") && up("rel.experimental")
+    };
+    let (_, services, _) = cli_until(&gw.url, &["gateway", "services"], |_, out, _| both_up(out));
+    assert!(both_up(&services), "both builds run: {services}\n{}", log(&state));
+    let (code, out, _) = cli(&gw.url, &["rel", "env", "--name", "REL"]);
+    assert!(code == 0 && out.contains("second"), "the default call answers from the new build: {out}");
+    let rows: Value = serde_json::from_str(&services).unwrap();
+    let pid = rows.as_array().unwrap().iter().find(|r| r["name"] == "rel").and_then(|r| r["pid"].as_i64()).unwrap();
+    let env = String::from_utf8_lossy(&std::fs::read(format!("/proc/{pid}/environ")).unwrap()).into_owned();
+    assert!(env.contains("REL=first") && env.contains("builds/rel/rel-first/.bin"), "the stable build runs the first release: {env}");
+    let builds: Value = serde_json::from_str(&std::fs::read_to_string(state.join("builds.json")).unwrap()).unwrap();
+    assert_eq!((builds["rel"]["stable"]["version"].as_str(), builds["rel"]["experimental"]["version"].as_str()), (Some("rel-first"), Some("rel-second")), "{builds}");
+
+    // Each build reports its answers: 20 from the new build, covering what the old one answered, promote it.
+    for _ in 0..20 {
+        assert_eq!(cli(&gw.url, &["rel", "env", "--name", "REL"]).0, 0);
+    }
+    let promoted = |out: &str| {
+        let rows: Value = serde_json::from_str(out).unwrap_or_default();
+        let names: Vec<_> = rows.as_array().into_iter().flatten().filter(|r| r["status"] == "ready").filter_map(|r| r["name"].as_str()).collect();
+        names.contains(&"rel") && !names.contains(&"rel.experimental")
+    };
+    let (_, services, _) = cli_until(&gw.url, &["gateway", "services"], |_, out, _| promoted(out));
+    assert!(promoted(&services), "the new build is promoted: {services}\n{}\n{}", std::fs::read_to_string(state.join("builds.json")).unwrap_or_default(), log(&state));
+    let (code, out, _) = cli(&gw.url, &["rel", "env", "--name", "REL"]);
+    assert!(code == 0 && out.contains("second"), "{out}");
+    assert!(!state.join("builds/rel/rel-first").exists(), "the superseded snapshot is pruned");
+    assert!(gw.stop().success());
+}
+
 /// A tool only deneb serves is a face on mizar. An agent call crosses the edge as mizar's
 /// gateway, and a private verb stays out of mizar's face until deneb grants it.
 #[test]
 fn a_face_call_crosses_the_edge_and_a_private_verb_waits_for_a_grant() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path();
-    let edges = "nodes:\n  deneb: {role: station}\n  mizar: {role: homebase}\nedges:\n  mizar: {deneb: internet}\n";
+    // Each node's key, in the edge list that lets a face call's token chain check.
+    let key = |name: &str| awm_trust::mesh::Key::load_or_create(&awm_proto::mesh::Paths::new(base.join(name).join("state")).node_key()).unwrap().public();
+    let edges = &format!("nodes:\n  deneb: {{role: station, key: {}}}\n  mizar: {{role: homebase, key: {}}}\nedges:\n  mizar: {{deneb: internet}}\n", key("deneb"), key("mizar"));
     let levels = "\n[tool.verb.whoami]\nlevel = \"public\"\n\n[tool.verb.echo]\nlevel = \"private\"\n";
     let deneb_state = edge_node(base, "deneb", &["relay"], edges, levels);
     let mizar_state = edge_node(base, "mizar", &[], edges, "");
@@ -874,13 +936,6 @@ fn a_face_call_crosses_the_edge_and_a_private_verb_waits_for_a_grant() {
     let (code, out, err) = cli(&mizar.url, &["gateway", "status"]);
     let status: Value = serde_json::from_str(&out).unwrap_or_default();
     assert_eq!((code, status["links"]["deneb"].clone(), status["singletons"].clone()), (0, json!(true), json!([{"tool": "relay", "host": "deneb", "up": true}])), "{out} {err}");
-    // A tool's direct session opens across the edge where its face's verbs reach.
-    let mut session = Stream::open(&format!("{}/hub/session/relay/echo?node=deneb", mizar.url)).unwrap();
-    session.send(awm_proto::WsMsg::Text(json!({"hello": "far"}).to_string()));
-    match session.next() {
-        Some(awm_proto::WsMsg::Text(t)) => assert_eq!(serde_json::from_str::<Value>(&t).unwrap()["init"]["hello"], "far"),
-        other => panic!("a session across the edge: {other:?}\nmizar: {}", log(&mizar_state)),
-    }
     let (code, _, err) = cli(&mizar.url, &["relay", "echo", "--text", "hi"]);
     assert!(code != 0 && err.contains("echo"), "a private verb is not on the face: {err}");
 
@@ -888,6 +943,13 @@ fn a_face_call_crosses_the_edge_and_a_private_verb_waits_for_a_grant() {
     assert_eq!(code, 0, "{out} {err}");
     let (code, out, err) = cli_until(&mizar.url, &["relay", "echo", "--text", "hi"], |code, _, _| code == 0);
     assert_eq!((code, out.trim()), (0, "hi"), "{err}");
+    // A tool's direct session opens across the edge once the grant names it.
+    let mut session = Stream::open(&format!("{}/hub/session/relay/echo?node=deneb", mizar.url)).unwrap();
+    session.send(awm_proto::WsMsg::Text(json!({"hello": "far"}).to_string()));
+    match session.next() {
+        Some(awm_proto::WsMsg::Text(t)) => assert_eq!(serde_json::from_str::<Value>(&t).unwrap()["init"]["hello"], "far"),
+        other => panic!("a session across the edge: {other:?}\nmizar: {}", log(&mizar_state)),
+    }
     drop(mizar);
     drop(deneb);
 }

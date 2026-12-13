@@ -449,6 +449,7 @@ async fn control_socket(gw: Arc<Gateway>, id: String, socket: WebSocket) {
                     Err(e) => tracing::warn!("{name}: bad usage frame: {e}"),
                 }
             }
+            Some("answered") => gw.answered(&name, frame["function"].as_str().unwrap_or_default()),
             Some(other) => tracing::debug!("{name}: ignored frame kind {other}"),
             None => {}
         }

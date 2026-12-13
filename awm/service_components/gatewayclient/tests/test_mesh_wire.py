@@ -39,6 +39,11 @@ def test_the_golden_chain_signs_hashes_and_checks_as_awm_trust_does():
     forged = [c["links"][0], {**c["links"][1], "exp": c["links"][0]["exp"] + 1}]
     with pytest.raises(mesh.ChainError):
         mesh.check_chain(forged, c["nodes"], c["from_node"], c["caller"], c["callee"], c["now"])
+    last = {k: v for k, v in c["links"][1].items() if k != "sig"}
+    swapped = {**last, "identity": {**last["identity"], "trust": "untrusted"}}
+    resigned = mesh.sign_link(mesh.Key.from_seed(c["seeds"][last["signer"]]), swapped)
+    with pytest.raises(mesh.ChainError, match="link 1 breaks"):
+        mesh.check_chain([c["links"][0], resigned], c["nodes"], c["from_node"], c["caller"], c["callee"], c["now"])
 
 
 def test_a_key_file_is_made_once_with_mode_0600(tmp_path):

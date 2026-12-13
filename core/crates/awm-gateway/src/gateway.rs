@@ -48,7 +48,7 @@ pub struct Gateway {
     pub tokens: TokenCache,
     /// What each node serves and who may call each local service (`catalogue.rs`).
     pub catalogue: Arc<crate::catalogue::Catalogue>,
-    /// Each installed plugin's stable and experimental builds.
+    /// Each plugin's stable and experimental builds.
     pub builds: crate::builds::Builds,
     /// The live identity tokens this node minted.
     pub identities: Arc<crate::tokens::Tokens>,
@@ -506,14 +506,11 @@ impl Gateway {
             let live = root.join(&f.name);
             let old = root.join(format!(".old-{}", f.name));
             cleanup(&old);
-            if live.exists() {
-                let version = self.read_load().stamps.get(&f.name).cloned().unwrap_or_default();
-                self.builds.keep_stable(&f.name, &live, &version, dest).map_err(|e| ApiError::new(500, format!("keeping the stable build of {}: {e}", f.name)))?;
-                self.builds.set_experimental(&f.name, &crate::loader::stamp(dest), &live);
-            }
             let had = live.exists() && std::fs::rename(&live, &old).is_ok();
             std::fs::rename(dest, &live).map_err(|e| ApiError::new(500, format!("{}: {e}", live.display())))?;
-            moved.push((f.name.clone(), live, old, had));
+            let was = self.builds.get(&f.name);
+            self.builds.install(&f.name, &crate::loader::stamp(&live), &live).map_err(|e| ApiError::new(500, format!("keeping the build of {}: {e}", f.name)))?;
+            moved.push((f.name.clone(), live, old, had, was));
         }
         cleanup(&stage);
         // The install names what it replaced: those plugins restart, and no other.
@@ -527,19 +524,19 @@ impl Gateway {
             .map(|r| format!("{}: {}", r["plugin"].as_str().unwrap_or("?"), r["reason"].as_str().unwrap_or("?")))
             .collect();
         if !refused.is_empty() {
-            for (name, live, old, had) in &moved {
+            for (name, live, old, had, was) in &moved {
                 cleanup(live);
                 if *had {
                     let _ = std::fs::rename(old, live);
-                    self.builds.set_experimental(name, &crate::loader::stamp(live), live);
                 }
+                self.builds.restore(name, was.clone());
             }
             self.reload(&replaced).await?;
             return Err(ApiError::new(409, format!("install refused, nothing changed: {}", refused.join("; "))));
         }
         let mut pins = Pins::load(&self.state);
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        for ((name, _, old, _), (_, f, spec)) in moved.iter().zip(&fetched) {
+        for ((name, _, old, ..), (_, f, spec)) in moved.iter().zip(&fetched) {
             cleanup(old);
             pins.set(Pin { name: name.clone(), source: spec.clone(), commit: f.commit.clone(), image: None, installed_at: now.clone() });
         }
@@ -593,7 +590,7 @@ impl Gateway {
         if dir.exists() {
             std::fs::remove_dir_all(&dir).map_err(|e| ApiError::new(500, format!("{}: {e}", dir.display())))?;
         }
-        self.builds.forget(name);
+        self.builds.restore(name, None);
         pins.plugin.retain(|p| p.name != name);
         pins.save(&self.state).map_err(|e| ApiError::new(500, e.to_string()))?;
         Ok(json!({"uninstalled": name, "reload": self.reload(&ReloadRequest::default()).await?}))
@@ -1320,14 +1317,12 @@ impl Gateway {
             None => return Err(CallError::NotUp(service.into())),
         };
         let target = crate::meshcall::Target::Local(Path::new(&socket));
-        let reply = crate::meshcall::call(&target, &self.catalogue.key, &self.node, service, body, timeout).await.map_err(|e| match e {
+        let failed = |_: &crate::meshcall::DialError| self.hub.plugin_of(&instance(service, build)).into_iter().for_each(|p| self.builds.failed(&p, build));
+        let reply = crate::meshcall::call(&target, &self.catalogue.key, &self.node, service, body, timeout).await.inspect_err(failed).map_err(|e| match e {
             crate::meshcall::DialError::Timeout(secs) => CallError::Timeout { service: service.into(), function: body.verb.clone(), secs },
             crate::meshcall::DialError::Closed => CallError::Closed(service.into()),
             _ => CallError::NotUp(service.into()),
         })?;
-        if let Some(plugin) = self.hub.plugin_of(&instance(service, build)) {
-            self.answered(&plugin, &body.verb, build);
-        }
         match reply {
             r if r.ok => Ok((r.result, r.experimental)),
             r => Err(match r.status {
@@ -1385,7 +1380,7 @@ impl Gateway {
         // The host reads the caller only from the token's chain (mesh-wire § Faces): held to the call's end.
         body.caller = None;
         let minted = self.identities.mint(&self.node, GATEWAY_PLUGIN, ctx);
-        let chain = self.identities.link(&self.catalogue.key, &self.node, &minted.token, vec![], GATEWAY_PLUGIN, &entry.plugin, node);
+        let chain = self.identities.link(&self.catalogue.key, &self.catalogue.node_keys(), &self.node, &minted.token, vec![], GATEWAY_PLUGIN, &entry.plugin, node);
         body.chain = chain.map_err(|e| ApiError::new(500, e.to_string()))?;
         body.token = Some(minted.token.clone());
         let timeout = Duration::from_secs_f64(DEFAULT_CALL_TIMEOUT_S);
@@ -1413,9 +1408,11 @@ impl Gateway {
         of.and_then(|v| decl.verb.get(v)).is_some_and(|d| d.identity)
     }
 
-    /// Count an answer toward the experimental build's promotion, and promote it when it is due.
-    fn answered(&self, plugin: &str, verb: &str, build: awm_proto::mesh::Build) {
-        if !self.builds.answered(plugin, verb, build) {
+    /// Count the answer to `function` that the build `instance` reports, and promote the
+    /// experimental build when it is due.
+    pub fn answered(&self, instance: &str, function: &str) {
+        let Some(plugin) = self.hub.plugin_of(instance) else { return };
+        if !self.builds.answered(&plugin, function, awm_proto::mesh::instance_parts(instance).1) {
             return;
         }
         let Some(gw) = self.me.upgrade() else { return };
@@ -1432,15 +1429,10 @@ impl Gateway {
         });
     }
 
-    /// `gateway swap` and `gateway stable`: change an installed plugin's builds, then restart it.
+    /// `gateway swap` and `gateway stable`: change a plugin's builds, then restart it.
     pub async fn set_build(&self, verb: &str, plugin: &str, version: Option<&str>) -> Result<Value, ApiError> {
-        let live = crate::install::installed_root(&self.state).join(plugin);
-        if !live.is_dir() {
-            return Err(ApiError::new(404, format!("no installed plugin {plugin:?}")));
-        }
-        let live_version = self.read_load().stamps.get(plugin).cloned().unwrap_or_default();
         let changed = match (verb, version) {
-            ("swap", Some(v)) => self.builds.swap(plugin, v, &live, &live_version),
+            ("swap", Some(v)) => self.builds.swap(plugin, v),
             ("swap", None) => Err("swap needs `version`".into()),
             _ => self.builds.pin_stable(plugin),
         };
@@ -1654,12 +1646,13 @@ fn strip_stamps(args: &Value) -> Value {
 fn check_arguments(tool: &str, verb: &str, spec: &Value, args: &Value) -> Result<(), ApiError> {
     let Some(params) = spec.get("params").and_then(Value::as_array) else { return Ok(()) };
     let known: Vec<&str> = params.iter().filter_map(|p| p.get("name").and_then(Value::as_str)).collect();
-    // The stamp replaces or drops every `_caller_*` key, so a caller that sends one is not refused for it.
+    // The stamp drops these, so a caller that sends one is not refused for it. A forged `_caller_trust` is.
+    let dropped = ["_caller_pid", "_caller_session", "_caller_plugin"];
     let unknown: Vec<&String> = args
         .as_object()
         .into_iter()
         .flat_map(|m| m.keys())
-        .filter(|k| !known.contains(&k.as_str()) && !k.starts_with("_caller"))
+        .filter(|k| !known.contains(&k.as_str()) && !dropped.contains(&k.as_str()))
         .collect();
     if unknown.is_empty() {
         return Ok(());
@@ -1702,8 +1695,9 @@ fn load_plugins(
         peer_tools,
         failed_installs,
     });
-    crate::lifecycle::stamp_all(&mut load, &core_roots, &cfg.workspace_dir(state).join(PLUGIN_PINS));
-    builds.add_twins(&mut load);
+    let pins = cfg.workspace_dir(state).join(PLUGIN_PINS);
+    crate::lifecycle::stamp_all(&mut load, &core_roots, &pins);
+    builds.add_twins(&mut load, &pins);
     crate::faces::add(&mut load, peers, &awm_proto::mesh::Paths::new(state).faces());
     load
 }

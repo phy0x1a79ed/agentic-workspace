@@ -243,13 +243,16 @@ class ServiceAdapter:
 
     async def send_usage(self, name: str, ok: bool | None = None, ms: float | None = None) -> bool:
         """Report one background run on the control WS. False when none is connected."""
+        return await self._control({"kind": "usage", "surface": "background", "name": name, "ok": ok, "ms": ms})
+
+    async def _control(self, frame: dict) -> bool:
         ws = self._control_ws
         if ws is None:
             return False
         try:
-            await ws.send(json.dumps({"kind": "usage", "surface": "background", "name": name, "ok": ok, "ms": ms}))
+            await ws.send(json.dumps(frame))
         except Exception as exc:  # noqa: BLE001
-            log.debug("%s: usage frame for %s dropped: %s", self.name, name, exc)
+            log.debug("%s: %s frame dropped: %s", self.name, frame["kind"], exc)
             return False
         return True
 
@@ -314,7 +317,7 @@ class ServiceAdapter:
         self.socket.unlink(missing_ok=True)
         self._server = await asyncio.start_unix_server(self._connection, path=str(self.socket),
                                                        limit=mesh.MAX_LINE + 1)
-        os.chmod(self.socket, 0o666)
+        os.chmod(self.socket, mesh.SOCKET_MODE)
         log.info("%s: listening on %s", self.name, self.socket)
 
     async def _connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -395,20 +398,23 @@ class ServiceAdapter:
         gateway's answer for a local token, which this plugin must hold."""
         now = int(time.time())
         if inbound.chain:
-            return mesh.check_chain(inbound.chain, mesh.node_keys(), hello["node"],
-                                    f"{hello['node']}/{hello['plugin']}", f"{here}/{self.plugin}", now)
-        ident = self._tokens.get(inbound.token)
-        if ident is None or ident.get("expires", 0) < now:
-            from awm import gatewayclient
+            ident = mesh.check_chain(inbound.chain, mesh.node_keys(), hello["node"],
+                                     f"{hello['node']}/{hello['plugin']}", f"{here}/{self.plugin}", now)
+            if inbound.chain[0]["token"] != inbound.token:
+                raise mesh.Refused("the call's chain is another token's")
+        else:
+            ident = self._tokens.get(inbound.token)
+            if ident is None or ident.get("expires", 0) < now:
+                from awm import gatewayclient
 
-            try:
-                ident = await gatewayclient._gateway("token_resolve", {"token": inbound.token})
-            except gatewayclient.GatewayCallError:
-                raise mesh.Refused("the call's token is unknown or dead") from None
-            self._tokens = {t: i for t, i in self._tokens.items() if i.get("expires", 0) >= now}
-            self._tokens[inbound.token] = ident
-        if ident.get("holder") != self.plugin:
-            raise mesh.Refused("the call's token is held by another plugin")
+                try:
+                    ident = await gatewayclient._gateway("token_resolve", {"token": inbound.token})
+                except gatewayclient.GatewayCallError:
+                    raise mesh.Refused("the call's token is unknown or dead") from None
+                self._tokens = {t: i for t, i in self._tokens.items() if i.get("expires", 0) >= now}
+                self._tokens[inbound.token] = ident
+            if ident.get("holder") != self.plugin:
+                raise mesh.Refused("the call's token is held by another plugin")
         if ident.get("expires", 0) < now:
             raise mesh.Refused("the call's token expired")
         return ident
@@ -448,7 +454,10 @@ class ServiceAdapter:
                     verb, args = derive(decl, verb, args, inbound.caller)
                 fn = self._function(tool, verb)
             args, dirs = _files_in(args)
-            reply = {"ok": True, "result": await self._dispatch(fn, args, inbound.caller)}
+            try:
+                reply = {"ok": True, "result": await self._dispatch(fn, args, inbound.caller)}
+            finally:
+                await self._control({"kind": "answered", "function": fn})
         except mesh.Refused as exc:
             reply = {"ok": False, "error": str(exc), "status": exc.status}
         except Exception as exc:  # noqa: BLE001 — the error goes back to the caller

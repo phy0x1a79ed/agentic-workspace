@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use awm_proto::manifest::ContextArg;
-use awm_proto::mesh::{Asked, Build, CallBody, EmitBody, Face, Hello, Identity, Link, Op, Reply, SessionBody, GATEWAY_PLUGIN, MAX_FILE_BYTES};
+use awm_proto::mesh::{Asked, Build, CallBody, EmitBody, Face, Hello, Identity, Link, Op, Reply, SessionBody, GATEWAY_PLUGIN, MAX_FILE_BYTES, SOCKET_MODE};
 use awm_proto::{Caller, Lane};
 use awm_trust::mesh::Refusal;
 use base64::Engine;
@@ -37,7 +37,7 @@ pub(crate) fn listen(shared: Arc<Shared>) -> anyhow::Result<tokio::task::AbortHa
         _ => {}
     }
     let listener = UnixListener::bind(&path)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(SOCKET_MODE))?;
     let task = tokio::spawn(async move {
         loop {
             match listener.accept().await {
@@ -253,7 +253,9 @@ async fn call(shared: &Shared, plugin: &str, p: Prepared, cancel: CancelToken) -
     let files = shared.tool(&entry.tool).and_then(|t| t.verb.get(&entry.verb)).map(|d| d.files.as_slice()).unwrap_or_default();
     let (args, _scratch) = unpack(files, args, caller.lane == Lane::Edge)?;
     let call = shared.call(entry, args, caller, plugin, identity, cancel);
-    Ok(match run_handler(shared, entry, call).await {
+    let out = run_handler(shared, entry, call).await;
+    shared.ctx.answered(&entry.function);
+    Ok(match out {
         Ok(result) => Reply::ok(result),
         Err(e) => {
             tracing::warn!("{}: call {} failed: {e}", shared.ctx.env().service, entry.function);

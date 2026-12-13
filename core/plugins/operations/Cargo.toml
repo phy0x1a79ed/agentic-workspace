@@ -11,8 +11,8 @@ name = "operations"
 path = "src/main.rs"
 
 [dependencies]
-awm-plugin-sdk = { path = "../../sdk/0.3.0/awm-plugin-sdk" }
-awm-trust = { path = "../../sdk/0.3.0/awm-trust" }
+awm-plugin-sdk = { path = "../../sdk/0.3.1/awm-plugin-sdk" }
+awm-trust = { path = "../../sdk/0.3.1/awm-trust" }
 awm-statecheck = { path = "../../crates/awm-statecheck" }
 anyhow.workspace = true
 thiserror.workspace = true

@@ -13,7 +13,7 @@ ENV="${AWM_ENV:-awm}"
 
 run "$AWM/service_components/config" --no-deps
 run "$AWM/service_components/persistence" --no-deps
-run "$AWM/../core/sdk/0.3.0/gatewayclient" --no-deps
+run "$AWM/../core/sdk/0.3.1/gatewayclient" --no-deps
 run "$AWM/service_components/usage" --no-deps
 run "$HERE"
 

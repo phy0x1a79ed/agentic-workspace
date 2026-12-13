@@ -9,7 +9,7 @@ requires-python = ">=3.11"
 description = "AWM scopeview service: a scope's XGDB raw tables and the chain of work built on them, at any git ref."
 dependencies = [
     "awm-config",
-    "awm-gatewayclient==0.3.0",
+    "awm-gatewayclient==0.3.1",
     "cryptography>=42",
     "metasmith @ git+https://github.com/phy0x1a79ed/Metasmith@v0.25.1",
     "pyarrow",

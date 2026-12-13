@@ -167,9 +167,10 @@ impl Gateway {
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path)?;
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(awm_proto::mesh::SOCKET_MODE))?;
         loop {
             let (stream, _) = listener.accept().await?;
+            let ours = from_this_process(&stream);
             let gw = self.clone();
             let peer = peer.to_string();
             tokio::spawn(async move {
@@ -177,7 +178,7 @@ impl Gateway {
                 let mut lines = BufReader::new(r).lines();
                 let Ok(Some(first)) = lines.next_line().await else { return };
                 let Ok(Tunnel { tunnel, wake }) = serde_json::from_str::<Tunnel>(&first) else { return };
-                let Ok(WsPipe { tx, mut rx }) = gw.edge_opener.open(&peer, &format!("{TUNNEL_PREFIX}{tunnel}"), wake).await else {
+                let Ok(WsPipe { tx, mut rx }) = gw.edge_opener.open(&peer, &format!("{TUNNEL_PREFIX}{tunnel}"), wake && ours).await else {
                     let _ = w.write_all(b"{\"ok\":false,\"status\":502,\"error\":\"the node is unreachable\"}\n").await;
                     return;
                 };
@@ -198,6 +199,11 @@ impl Gateway {
             });
         }
     }
+}
+
+/// Whether the other end of `stream` is this process: only the gateway's own tunnels wake a node.
+fn from_this_process(stream: &UnixStream) -> bool {
+    stream.peer_cred().ok().and_then(|c| c.pid()) == Some(std::process::id() as i32)
 }
 
 /// One end of a stream: `tx` sends toward the far end, `rx` yields what it sends back. The
@@ -274,3 +280,20 @@ pub async fn connect_ws(url: &str, headers: &[(&str, String)]) -> Result<WsPipe,
     Ok(pipe_from_tungstenite(ws))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_this_process_may_wake_a_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("edge.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let _ours = UnixStream::connect(&path).await.unwrap();
+        assert!(from_this_process(&listener.accept().await.unwrap().0));
+        let script = "import socket, sys, time; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); time.sleep(30)";
+        let mut other = tokio::process::Command::new("python3").args(["-c", script]).arg(&path).kill_on_drop(true).spawn().unwrap();
+        assert!(!from_this_process(&listener.accept().await.unwrap().0));
+        let _ = other.kill().await;
+    }
+}

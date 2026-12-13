@@ -11,8 +11,6 @@ pub enum StoreError {
     Sqlite(#[from] rusqlite::Error),
     #[error("{path}: {source}")]
     Io { path: PathBuf, source: std::io::Error },
-    #[error("{path} is at schema v{found}, newer than this binary's v{ours}: refusing to open it")]
-    VersionAhead { path: PathBuf, found: i64, ours: i64 },
     #[error("no migration from v{from} to v{to}")]
     NoMigration { from: i64, to: i64 },
     #[error("backup of {path} before migrating from v{from} failed: {source}")]
