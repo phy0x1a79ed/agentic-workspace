@@ -20,7 +20,7 @@ impl Gateway {
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path)?;
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(awm_proto::mesh::SOCKET_MODE))?;
         let nonces = Arc::new(Nonces::default());
         loop {
             let (stream, _) = listener.accept().await?;

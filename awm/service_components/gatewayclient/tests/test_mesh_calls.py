@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import stat
 import time
 from pathlib import Path
 
@@ -60,6 +61,7 @@ async def test_a_listed_caller_is_answered_and_any_other_refused(net):
         "need": lambda args: None,
     }, functions=[{"name": "get"}, {"name": "who"}, {"name": "fail"},
                   {"name": "need", "params": [{"name": "id", "required": True, "if_missing": "Pass an id."}]}])
+    assert stat.S_IMODE(mesh.socket_path("journal", mesh.STABLE).stat().st_mode) == 0o660
     with pytest.raises(gc.GatewayCallError) as e:
         await gc.call("journal", "get")
     assert e.value.status == 403 and "mizar/search may not call this" in e.value.body

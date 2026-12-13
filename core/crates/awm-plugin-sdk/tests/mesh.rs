@@ -326,7 +326,7 @@ async fn a_direct_call_names_its_caller() {
     assert_eq!(exp["socket"].as_str(), Some(m.socket("beta", Build::Experimental).display().to_string().as_str()));
     assert_eq!((exp["key"].as_str(), exp["sdk"].as_str()), (Some(m.here.plugin_key("beta").public().as_str()), Some(env!("CARGO_PKG_VERSION"))));
     use std::os::unix::fs::PermissionsExt;
-    assert_eq!(std::fs::metadata(m.socket("beta", Build::Stable)).unwrap().permissions().mode() & 0o777, 0o666);
+    assert_eq!(std::fs::metadata(m.socket("beta", Build::Stable)).unwrap().permissions().mode() & 0o777, 0o660);
 }
 
 #[tokio::test]

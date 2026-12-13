@@ -318,7 +318,7 @@ class ServiceAdapter:
         self.socket.unlink(missing_ok=True)
         self._server = await asyncio.start_unix_server(self._connection, path=str(self.socket),
                                                        limit=mesh.MAX_LINE + 1)
-        os.chmod(self.socket, 0o666)
+        os.chmod(self.socket, mesh.SOCKET_MODE)
         log.info("%s: listening on %s", self.name, self.socket)
 
     async def _connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

@@ -23,6 +23,7 @@ MAX_LINE = 64 << 20
 HELLO_WINDOW_S = 120
 GATEWAY_PLUGIN = "gateway"
 MAX_FILE_BYTES = 24 << 20
+SOCKET_MODE = 0o660
 STABLE, EXPERIMENTAL = "stable", "experimental"
 
 
