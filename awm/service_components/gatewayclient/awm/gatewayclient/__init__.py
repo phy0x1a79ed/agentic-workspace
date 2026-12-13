@@ -166,17 +166,23 @@ async def _gateway(verb: str, args: dict) -> Any:
 
 
 async def _hand_on(inbound: Inbound | None, here: str, node: str, plugin: str) -> dict:
-    """The token fields of a call made while serving one that carried a token."""
-    if inbound is None or not inbound.token:
+    """The fields a call made while serving one carries on: the node the served call started
+    at when that is not this one, and its token."""
+    if inbound is None:
         return {}
+    c = inbound.caller
+    origin = c.get("origin") or (c.get("node") if c.get("node") != here else None)
+    out = {"origin": origin} if origin else {}
+    if not inbound.token:
+        return out
     parts = inbound.token.split(".")
     if node == here and len(parts) > 1 and parts[1] == here:
         child = await _gateway("token_child", {"token": inbound.token, "to": plugin})
-        return {"token": child["token"]}
+        return {**out, "token": child["token"]}
     args = {"token": inbound.token, "to": plugin, "to_node": node}
     if inbound.chain:
         args["chain"] = inbound.chain
-    return {"token": inbound.token, "chain": (await _gateway("token_link", args))["chain"]}
+    return {**out, "token": inbound.token, "chain": (await _gateway("token_link", args))["chain"]}
 
 
 def _with_files(args: dict, files: list[str]) -> dict:

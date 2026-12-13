@@ -39,7 +39,7 @@ fn service(env: Env) -> Service {
         })
         .verb(t, "whoami", "", json!([]), |c: Call| async move {
             let a = &c.args;
-            Ok::<_, VerbError>(json!({"caller": c.caller, "plugin": c.plugin, "identity": c.identity, "trust": a["_caller_trust"], "scope": a["_caller_scope"],
+            Ok::<_, VerbError>(json!({"caller": c.caller, "remote": c.remote(), "plugin": c.plugin, "identity": c.identity, "trust": a["_caller_trust"], "scope": a["_caller_scope"],
                 "caller_plugin": a["_caller_plugin"]}))
         })
         .verb(t, "slow", "", json!([]), |c: Call| async move {
@@ -55,7 +55,8 @@ fn service(env: Env) -> Service {
         .verb(t, "where", "", json!([]), |c: Call| async move { Ok::<_, VerbError>(json!({"node": c.ctx.env().node})) })
         .verb(t, "forward", "", json!([]), |c: Call| async move {
             let (tool, verb) = (c.str_arg("tool").unwrap_or_default(), c.str_arg("verb").unwrap_or_default());
-            c.hub().call(tool, verb, json!({"text": "fwd"}), None).await.map_err(|e| VerbError::runtime(e.to_string()))
+            let args = c.args.get("args").cloned().unwrap_or(json!({"text": "fwd"}));
+            c.hub().call(tool, verb, args, None).await.map_err(|e| VerbError::runtime(e.to_string()))
         })
         .verb(t, "send", "", json!([]), |c: Call| async move { Ok::<_, VerbError>(c.declared_args()) })
         .session("echo", |s: Session| async move {
@@ -415,6 +416,27 @@ async fn a_call_from_another_node_naming_a_marked_project_finds_no_tool() {
     let e = m.client.call("beta", "echo", args.clone(), Some(FAR)).await.unwrap_err();
     assert_eq!(e.status(), Some(404), "{e}");
     assert_eq!(m.client.call("beta", "echo", args, None).await.unwrap()["text"], "x", "a call on this node passes");
+}
+
+#[tokio::test]
+async fn a_call_a_plugin_relays_from_another_node_reads_as_remote() {
+    let m = Mesh::start().await;
+    let marks = json!({"version": 1, "marks": [{"project": "secret", "scope": null, "path": "/nowhere/projects/secret"}]});
+    write_json(&m.here.paths.awm_dir.join("private.json"), &marks).unwrap();
+    let beta = m.socket("beta", Build::Stable);
+    let forward = |node: &str, verb: &str, args: Value| {
+        signed(&m.client_key, node, "client", "beta", Op::Call, &json!({"tool": "beta", "verb": "forward", "args": {"tool": "alpha", "verb": verb, "args": args}}))
+    };
+    let got = raw(&beta, &forward(FAR, "whoami", json!({}))).await;
+    let who = &got["result"];
+    assert_eq!((who["caller"]["node"].as_str(), who["caller"]["lane"].as_str(), who["caller"]["origin"].as_str(), who["remote"].as_bool()), (Some(HERE), Some("service"), Some(FAR), Some(true)), "{got}");
+    let got = raw(&beta, &forward(HERE, "whoami", json!({}))).await;
+    assert_eq!((got["result"]["caller"].get("origin"), got["result"]["remote"].as_bool()), (None, Some(false)), "a call from this node stays local: {got}");
+
+    let secret = json!({"text": "x", "project": "secret"});
+    let got = raw(&beta, &forward(FAR, "echo", secret.clone())).await;
+    assert!(got["ok"] == false && got["error"].as_str().is_some_and(|e| e.contains("not installed")), "the marks gate a relayed call: {got}");
+    assert_eq!(raw(&beta, &forward(HERE, "echo", secret)).await["result"]["text"], "x");
 }
 
 #[tokio::test]

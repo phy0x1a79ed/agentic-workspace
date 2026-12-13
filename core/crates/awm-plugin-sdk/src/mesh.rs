@@ -67,12 +67,14 @@ impl<T: DeserializeOwned + Default> Watched<T> {
     }
 }
 
-/// The call this task serves: the token to hand on, whether it asked for stable builds, and
-/// whether any call made for it reached an experimental build.
+/// The call this task serves: the token to hand on, the node it came from when that is not
+/// this one, whether it asked for stable builds, and whether any call made for it reached an
+/// experimental build.
 #[derive(Clone, Default)]
 pub(crate) struct Serving {
     pub token: Option<String>,
     pub chain: Vec<Link>,
+    pub origin: Option<String>,
     pub stable: bool,
     pub experimental: Arc<AtomicBool>,
 }

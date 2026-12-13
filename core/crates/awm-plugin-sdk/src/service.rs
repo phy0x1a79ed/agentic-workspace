@@ -309,9 +309,9 @@ impl Call {
         (self.plugin != GATEWAY_PLUGIN).then_some(self.plugin.as_str())
     }
 
-    /// Whether the call came over an edge from another node.
+    /// Whether the call came from another node: over an edge, or relayed by a plugin here.
     pub fn remote(&self) -> bool {
-        self.caller.lane == Lane::Edge
+        self.caller.off_node()
     }
 
     /// The args without the `_caller_*` arguments the SDK sets.
