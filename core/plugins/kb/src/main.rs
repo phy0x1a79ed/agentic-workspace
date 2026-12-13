@@ -1,4 +1,4 @@
-//! kb: awm's knowledge base. One process serves the `journal`, `search` and `transcripts` tools.
+//! kb: awm's knowledge base. One process serves the `journal` tool, the transcript verbs among its verbs, and `search`.
 //! A node with a papers generation also serves the `papers` source, which ranks by its own model.
 //! Each search source keeps its own LanceDB database under `services/kb/lance/<source>/`, and
 //! search federates them in-process and asks peers over the hub. The model loads once here.
@@ -15,7 +15,7 @@ use awm_statecheck::decl::Decl;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "kb", about = "awm's knowledge base: journal, search and transcripts.")]
+#[command(name = "kb", about = "awm's knowledge base: journal, its transcripts, and search.")]
 struct Cli {
     #[command(subcommand)]
     cmd: Option<Cmd>,

@@ -153,7 +153,7 @@ async fn a_peer_never_sees_what_a_mark_covers() {
     for (verb, args) in [("sweep", json!({"dry_run": true})), ("prune", json!({"days": 1}))] {
         {
             let e = call(&r.app, verb, args.clone(), PEER).await.unwrap_err();
-            assert_eq!((e.class, e.message), ("RuntimeError", format!("unknown function '{verb}'")));
+            assert_eq!((e.class, e.message), ("RuntimeError", format!("unknown function 'transcript_{verb}'")));
         }
     }
 
