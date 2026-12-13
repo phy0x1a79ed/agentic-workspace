@@ -69,7 +69,8 @@ fn parts(path: &str) -> Option<(&str, &str, &str)> {
 /// Where a stream opens: a local socket, or a socket across an edge.
 enum At {
     Local(std::path::PathBuf),
-    Edge(std::path::PathBuf, String, bool),
+    /// With the call token, held while the stream lives, and its first link.
+    Edge(std::path::PathBuf, String, bool, (crate::tokens::Minted, Vec<awm_proto::mesh::Link>)),
 }
 
 impl Gateway {
@@ -96,17 +97,23 @@ impl Gateway {
                 let entry = peers.get(node).and_then(|c| c.entries.iter().find(|e| e.service == service));
                 let Some(entry) = entry else { return Err(ApiError::new(404, format!("Unknown service {service:?} on {node}"))) };
                 let (edge, socket, wake) = self.edge_target(node, entry, ctx)?;
-                At::Edge(edge, socket, wake)
+                // The host reads the caller only from the token's chain (mesh-wire § Faces). A
+                // link outlives no call by more than LINK_TTL_S, so the token needs no longer.
+                let ttl = Duration::from_secs(crate::tokens::LINK_TTL_S as u64);
+                At::Edge(edge, socket, wake, self.mint_for(node, &entry.plugin, ctx, ttl)?)
             }
             None => {
                 if !self.knows_service(service) {
                     return Err(ApiError::new(404, format!("Unknown service {service:?}")));
                 }
-                let stable = awm_proto::mesh::instance(service, awm_proto::mesh::Build::Stable);
-                let experimental = awm_proto::mesh::instance(service, awm_proto::mesh::Build::Experimental);
-                let (first, then) = if ctx.stable { (stable, experimental) } else { (experimental, stable) };
-                let Some(socket) = self.hub.socket_of(&first).or_else(|| self.hub.socket_of(&then)) else { return Err(ApiError::new(503, format!("service {service:?} is not up"))) };
-                At::Local(std::path::PathBuf::from(socket))
+                use awm_proto::mesh::{instance, Build};
+                let up = |build| self.hub.socket_of(&instance(service, build));
+                let socket = if ctx.stable { up(Build::Stable) } else { up(Build::Experimental).or_else(|| up(Build::Stable)) };
+                match socket {
+                    Some(socket) => At::Local(std::path::PathBuf::from(socket)),
+                    None if ctx.stable && up(Build::Experimental).is_some() => return Err(ApiError::new(503, self.no_stable_build(service))),
+                    None => return Err(ApiError::new(503, format!("service {service:?} is not up"))),
+                }
             }
         };
         let (mine, theirs) = WsPipe::pair();
@@ -116,7 +123,7 @@ impl Gateway {
             let WsPipe { tx, mut rx } = theirs;
             let target = match &at {
                 At::Local(socket) => crate::meshcall::Target::Local(socket),
-                At::Edge(edge, socket, wake) => crate::meshcall::Target::Edge { edge, socket: socket.clone(), wake: *wake },
+                At::Edge(edge, socket, wake, _) => crate::meshcall::Target::Edge { edge, socket: socket.clone(), wake: *wake },
             };
             let (key, node) = (&gw.catalogue.key, gw.node.as_str());
             let opened = match what.as_str() {
@@ -129,7 +136,10 @@ impl Gateway {
                             return;
                         }
                     };
-                    let body = SessionBody { kind: name.clone(), init, caller: Some(ctx.caller.clone()), ..SessionBody::default() };
+                    let mut body = SessionBody { kind: name.clone(), init, caller: Some(ctx.caller.clone()), ..SessionBody::default() };
+                    if let At::Edge(_, _, _, (minted, chain)) = &at {
+                        (body.caller, body.token, body.chain) = (None, Some(minted.token.clone()), chain.clone());
+                    }
                     crate::meshcall::session(&target, key, node, &service, &body, OPEN_TIMEOUT).await
                 }
             };

@@ -304,11 +304,11 @@ async fn run_service(gw: Arc<Gateway>, spec: ServiceSpec, retired: Arc<AtomicBoo
     let done = || gw.stopping() || retired.load(Ordering::SeqCst);
     while !done() {
         let spawned = Instant::now();
-        let group = match adopted.take() {
+        // `silenced`: the supervisor ended it for being off its control connection, not a fault of its build.
+        let (group, silenced) = match adopted.take() {
             Some(a) => {
                 gw.supervisor.groups().insert(spec.instance(), a.pgid);
-                watch_adopted(&gw, &spec, a, &done).await;
-                a.pgid
+                (a.pgid, watch_adopted(&gw, &spec, a, &done).await)
             }
             None => {
                 if let Err(why) = crate::hooks::ensure(&gw, &spec.plugin).await {
@@ -366,7 +366,7 @@ async fn run_service(gw: Arc<Gateway>, spec: ServiceSpec, retired: Arc<AtomicBoo
                     }
                 };
                 tracing::info!("service {} exited: {:?}", spec.instance(), status);
-                pid.unwrap_or(0)
+                (pid.unwrap_or(0), signalled.is_some())
             }
         };
         gw.supervisor.groups().remove(&spec.instance());
@@ -379,7 +379,9 @@ async fn run_service(gw: Arc<Gateway>, spec: ServiceSpec, retired: Arc<AtomicBoo
         if done() {
             break;
         }
-        gw.builds.failed(&spec.plugin, spec.build);
+        if !silenced {
+            gw.builds.failed(&spec.plugin, spec.build);
+        }
         if gw.supervisor.held() {
             tracing::error!("service {} exited in hold mode; left down", spec.instance());
             break;
@@ -403,8 +405,8 @@ async fn run_service(gw: Arc<Gateway>, spec: ServiceSpec, retired: Arc<AtomicBoo
 }
 
 /// Wait for an adopted process to end. It cannot be `wait`ed on, so poll its pid and start time.
-/// One that stays off its control connection past the adoption window is killed by group.
-async fn watch_adopted(gw: &Gateway, spec: &ServiceSpec, a: Adopted, done: &(dyn Fn() -> bool + Sync)) {
+/// One that stays off its control connection past the adoption window is killed by group. True when it did.
+async fn watch_adopted(gw: &Gateway, spec: &ServiceSpec, a: Adopted, done: &(dyn Fn() -> bool + Sync)) -> bool {
     let window = Duration::from_secs_f64(gw.cfg().adopt_window_s);
     let mut signalled: Option<Instant> = None;
     while survival::alive_as(a.pid, a.start) {
@@ -424,6 +426,7 @@ async fn watch_adopted(gw: &Gateway, spec: &ServiceSpec, a: Adopted, done: &(dyn
         }
     }
     tracing::info!("service {}: adopted pid {} exited", spec.instance(), a.pid);
+    signalled.is_some()
 }
 
 /// Signal a process group down and wait until none of its processes is left.

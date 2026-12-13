@@ -467,11 +467,15 @@ async fn control_socket(gw: Arc<Gateway>, id: String, socket: WebSocket) {
 struct StreamQuery {
     /// Open the stream on this peer's socket.
     node: Option<String>,
+    /// Open it on the stable build only.
+    #[serde(default)]
+    stable: bool,
 }
 
 async fn stream(State(gw): Gw, h: HeaderMap, uri: axum::http::Uri, Query(q): Query<StreamQuery>, ws: WebSocketUpgrade) -> Result<Response, ApiError> {
     refuse_token(&h)?;
-    let ctx = context(&gw, &h, Surface::Http).await?;
+    let mut ctx = context(&gw, &h, Surface::Http).await?;
+    ctx.stable = q.stable;
     if crate::modes::is_restricted(ctx.mode.as_deref()) {
         return Err(ApiError::new(403, format!("mode {:?} may not open a stream", ctx.mode.as_deref().unwrap_or_default())));
     }

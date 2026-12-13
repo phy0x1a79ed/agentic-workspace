@@ -139,18 +139,18 @@ edges.yml keeps the nodes, each node's public `key`, and the edges. An edge is `
 3. A verb of a tool that declares `node = true` takes an optional `node` argument, listing the nodes whose catalogue holds the tool. The callee's SDK relays a call that names another node to the same tool there, with the call's token chain, and returns its answer.
 4. A plugin's call that names no node goes to this node when it serves the tool, else to the one peer whose catalogue holds it. A tool on several peers needs `node`.
 5. A plugin fans out with `nodes_with(tool)` and one call per node. It merges the answers itself.
-6. `GET /hub/session/...` and `/hub/emit/...` take `?node=`: the gateway opens the stream on that peer's socket. The far side admits the streams its policy gives the near node (§ Caller proof).
+6. `GET /hub/session/...` and `/hub/emit/...` take `?node=`: the gateway opens the stream on that peer's socket. The far side admits the streams its policy gives the near node (§ Caller proof). They take `?stable=true` as a call takes `stable` (§ Builds item 4).
 
 ## Builds
 
-An installed plugin and a core plugin with a pin each have up to two builds. Any other plugin runs one build, stable. `builds.json` is `{<plugin>: {stable:{version, ref}, experimental?:{version, ref}, uses:{<function>:n}, answered:[<function>], ok, active}}`. `ref` is the stable build's snapshot at `<AWM_DIR>/builds/<plugin>/<version>/`. The experimental build runs from the live folder.
+An installed plugin and a core plugin with a pin each have up to two builds. Any other plugin runs one build, stable. `builds.json` is `{<plugin>: {stable:{version, ref}, experimental?:{version, ref}, uses:{<function>:n}, answered:[<function>], ok, active, pending?}}`. `ref` is the stable build's snapshot at `<AWM_DIR>/builds/<plugin>/<version>/`. The experimental build runs from the live folder.
 
 1. Only a build with a snapshot is kept. An install takes one of the build it installs. A load takes one of each pinned core build, with the binary at `<AWM_DIR>/bin/<plugin>` when its sha256 matches the pin. A pre-mesh build has none, so the cutover starts every plugin with one build.
 2. A new build arrives by an install, or by a release that changes a core plugin's pin version. It runs as the experimental build when the stable build has a snapshot and declares the same tools. Otherwise it replaces the stable build, and the plugin runs one build. A build already on trial gives way to the new one, and the stable build stays.
 3. The supervisor runs both builds of a plugin that is not `exclusive`, under the instance keys `<service>` and `<service>.experimental`, each on its own socket. An exclusive plugin runs only the build `active` names, and keeps the other stopped.
-4. A call goes to the experimental build when it is up. A call that says `stable` goes to the stable build when one is up.
-5. Promotion: after 20 answers from the experimental build, covering every function the stable build answered while stable, the experimental build becomes stable and the plugin restarts. Each build reports its answers on its control WebSocket, so a call from another plugin or node counts. A verb-level error counts as an answer.
-6. `ok:false` holds promotion. A transport failure of a call the gateway dials to the experimental build sets it, and so does an exit of that build the gateway did not ask for.
+4. A call or stream goes to the experimental build when it is up. One that says `stable` goes only to the stable build, and is refused with 503 while only the experimental build is up.
+5. Promotion: after 20 answers from the experimental build, covering every function the stable build answered while stable, the experimental build becomes stable and the plugin restarts. An exclusive plugin serves one build, so its promotion is held as `pending:true` and nothing restarts. It lands at the next release, gateway start, reload that restarts the plugin, or `gateway swap`. Each build reports its answers on its control WebSocket, so a call from another plugin or node counts. A verb-level error counts as an answer.
+6. `ok:false` holds promotion. A transport failure of a call the gateway dials to the experimental build sets it, and so does an exit of that build the gateway did not ask for. An exit after the supervisor ended it for staying off its control connection does not.
 7. The two builds of a plugin that is not `exclusive` share its stored state. A schema change stays readable by the stable build until that build leaves `builds.json`. A plugin whose migration rewrites its store in place is `exclusive`.
 8. `gateway swap {name, version}` with the experimental build's version promotes it. With the stable build's version it starts the trial again, which lifts a hold. `gateway stable {name}` holds promotion and runs an exclusive plugin's stable build for every caller. Both are trusted writes that restart the plugin.
 9. A snapshot that `builds.json` no longer names is deleted.
@@ -169,7 +169,7 @@ Its emit topics are `awm/plugins`, `awm/services` and `awm/usage`, as today, und
 
 The token and its chain are `identity.md`'s. On the wire:
 
-1. The gateway mints a token for each agent call to a verb that declares `identity = true`, and passes it as `token`.
+1. The gateway mints a token for each agent call to a verb that declares `identity = true`, and passes it as `token`. A call or session it opens on another node always carries a token and its first link, and no `caller`. A token ends when its call returns, or at the verb's own timeout. A session's token lives no longer than one link.
 2. A callee resolves a token with no chain through `token_resolve`, and checks that the identity's `holder` is itself: the gateway mints a token for the plugin it calls, and `token_child` for `to`. It caches the answer until its `expires`. A token with a chain is checked against `nodes.json` with `awm_trust::mesh::check_chain`, with no call.
 3. While a service serves a call that carried a token, the SDK hands the token on with each call it makes. A call to a local plugin on the minting node takes a `token_child`. Every other call takes a `token_link`.
 4. The SDK fills `_caller_trust` and `_caller_scope` from the identity of a call that carries a token, over what the caller sent.

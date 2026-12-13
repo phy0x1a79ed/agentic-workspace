@@ -10,8 +10,6 @@ use awm_trust::mesh::{check_chain, link_hash, nonce, now, sign_link, ChainError,
 
 /// How long a link vouches for a token, at most.
 pub const LINK_TTL_S: i64 = 300;
-/// The end of a call token whose call has not returned, as the default call timeout.
-pub const CALL_TTL_S: i64 = 120;
 
 #[derive(Default)]
 pub struct Tokens {
@@ -54,8 +52,9 @@ impl Tokens {
         format!("awmid1.{node}.{}", nonce())
     }
 
-    /// A call token for `holder`, carrying the identity of the agent `ctx` names.
-    pub fn mint(self: &Arc<Self>, node: &str, holder: &str, ctx: &CallContext) -> Minted {
+    /// A call token for `holder`, carrying the identity of the agent `ctx` names. It ends when
+    /// the call returns, or after `ttl`, the verb's own timeout, if the call never does.
+    pub fn mint(self: &Arc<Self>, node: &str, holder: &str, ctx: &CallContext, ttl: std::time::Duration) -> Minted {
         let c = &ctx.caller;
         let identity = Identity {
             node: node.to_string(),
@@ -68,7 +67,7 @@ impl Tokens {
             surface: Some(ctx.surface.as_str().to_string()),
             holder: holder.to_string(),
             via: vec![],
-            expires: now() + CALL_TTL_S,
+            expires: now() + ttl.as_secs() as i64 + 1,
         };
         let token = Self::token(node);
         self.lock().insert(token.clone(), Live { identity, children: vec![] });
@@ -173,8 +172,9 @@ mod tests {
     #[test]
     fn a_token_resolves_until_its_call_returns_and_takes_its_children_with_it() {
         let tokens = Arc::new(Tokens::default());
-        let minted = tokens.mint("home", "journal", &agent());
+        let minted = tokens.mint("home", "journal", &agent(), std::time::Duration::from_secs(3600));
         let id = tokens.resolve(&minted.token).unwrap();
+        assert!(id.expires >= now() + 3600, "a slow verb's token lives as long as the verb may run");
         assert_eq!((id.holder.as_str(), id.session.as_deref(), id.surface.as_deref()), ("journal", Some("cc1"), Some("mcp")));
         assert!(matches!(tokens.child("home", &minted.token, "board", "x"), Err(TokenError::NotHolder(_))), "only the holder hands on");
         let child = tokens.child("home", &minted.token, "journal", "search").unwrap();
@@ -190,7 +190,7 @@ mod tests {
         let (home, far) = (Key::generate(), Key::generate());
         let keys: NodeKeys = [("home".to_string(), home.public()), ("far".to_string(), far.public())].into();
         let at_home = Arc::new(Tokens::default());
-        let minted = at_home.mint("home", "journal", &agent());
+        let minted = at_home.mint("home", "journal", &agent(), std::time::Duration::from_secs(120));
         let chain = at_home.link(&home, &keys, "home", &minted.token, vec![], "journal", "relay", "far").unwrap();
         let id = awm_trust::mesh::check_chain(&chain, &keys, "home", "home/journal", "far/relay", now()).unwrap();
         assert_eq!(id["session"], "cc1");

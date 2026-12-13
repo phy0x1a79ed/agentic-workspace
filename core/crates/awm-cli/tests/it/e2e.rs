@@ -67,8 +67,8 @@ network = ["egress-ok.invalid"]
 "#),
     );
     write(&core.join("fake/run.sh"), &format!("export FAKE_MOUNT=1\nexec '{}'\n", fake.display()));
-    // reflection is the fake too: it answers session_of from sessions.json.
-    write(&core.join("reflection/awm-plugin.toml"), &fake_manifest("reflection", "reflection", "reflection", ""));
+    // reflection is the fake too: it answers session_of from sessions.json, and its `node` routes.
+    write(&core.join("reflection/awm-plugin.toml"), &fake_manifest("reflection", "reflection", "reflection", "node = true\n"));
     write(
         &core.join("reflection/run.sh"),
         &format!("export FAKE_TOOL=reflection FAKE_SESSIONS_FILE='{}'\nexec '{}'\n", state.join("sessions.json").display(), fake.display()),
@@ -728,6 +728,7 @@ fn gateway_end_to_end() {
     assert_eq!(code, 0, "{out} {err}");
     let alone = call(true);
     assert!(alone.get("result").is_none() && alone.to_string().contains("no stable build up"), "{alone}");
+    assert!(Stream::open(&format!("{url}/hub/session/inst/echo?stable=true")).is_err(), "a stable stream never opens on the experimental build");
     assert_eq!(call(false)["result"], "hi", "a call without stable still answers");
     plugin_at(&src.join("fake"), "fake", "fake-again", "");
     let (code, out, _) = cli(&url, &["install", src.join("fake").to_str().unwrap()]);
@@ -947,7 +948,12 @@ fn a_face_call_crosses_the_edge_and_a_private_verb_waits_for_a_grant() {
     let mut session = Stream::open(&format!("{}/hub/session/relay/echo?node=deneb", mizar.url)).unwrap();
     session.send(awm_proto::WsMsg::Text(json!({"hello": "far"}).to_string()));
     match session.next() {
-        Some(awm_proto::WsMsg::Text(t)) => assert_eq!(serde_json::from_str::<Value>(&t).unwrap()["init"]["hello"], "far"),
+        Some(awm_proto::WsMsg::Text(t)) => {
+            let greeting: Value = serde_json::from_str(&t).unwrap();
+            assert_eq!(greeting["init"]["hello"], "far");
+            // The far side reads the opener only from the token's chain.
+            assert_eq!((greeting["identity"]["node"].as_str(), greeting["identity"]["surface"].as_str()), (Some("mizar"), Some("http")), "{greeting}");
+        }
         other => panic!("a session across the edge: {other:?}\nmizar: {}", log(&mizar_state)),
     }
     drop(mizar);
