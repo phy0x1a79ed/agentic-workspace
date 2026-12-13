@@ -33,7 +33,7 @@ fn node(home: &Path, id: &str, links: &[String]) -> Reap {
 /// Posts a raw offer set through the market socket, as a provider-facing client would: the
 /// caller verb takes only the transform shape, which cannot pick a provider.
 fn raw_offer(home: &Path, set: &Value) -> String {
-    let env = json!({"v": 1, "id": "e2e", "from": "e2e", "to": "market", "selector": "offer", "args": {"set": set}});
+    let env = json!({"v": outsource_proto::V, "id": "e2e", "from": "e2e", "to": "market", "selector": "offer", "args": {"set": set}});
     let mut sock = UnixStream::connect(home.join(".outsource/market.sock")).unwrap();
     writeln!(sock, "{env}").unwrap();
     let mut line = String::new();
@@ -129,5 +129,5 @@ fn an_entry_reaches_its_own_providers_and_another_node_through_attach() {
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(names, ["offer", "prep", "import", "property_add", "properties", "status", "cancel", "dispose", "review"]);
+    assert_eq!(names, ["offer", "prep", "import", "property_add", "preset_add", "properties", "status", "cancel", "dispose", "review"]);
 }

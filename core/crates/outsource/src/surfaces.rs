@@ -2,19 +2,19 @@
 
 use crate::client::Client;
 use crate::offer::{self, Site};
-use outsource_proto::{Msg, OfferArgs, CALLER_VERBS};
+use outsource_proto::{Caller, Msg, OfferArgs, CALLER_VERBS};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
 /// Builds the typed message for a caller verb, refusing provider verbs and unknown args. An
-/// `offer` or `prep` is compiled from its transform shape.
-pub async fn verb_msg(verb: &str, args: Value, site: &Site) -> Result<Msg, String> {
+/// `offer` or `prep` is compiled from its transform shape and carries `caller`.
+pub async fn verb_msg(verb: &str, args: Value, site: &Site, caller: Option<Caller>) -> Result<Msg, String> {
     if !CALLER_VERBS.iter().any(|v| v.name == verb) {
         return Err(format!("unknown verb {verb}"));
     }
     if verb == "offer" || verb == "prep" {
         let set = if verb == "offer" { offer::compile(args, site).await? } else { offer::compile_prep(args, site).await? };
-        return Ok(Msg::Offer(OfferArgs { set, promise: None, inbound: vec![] }));
+        return Ok(Msg::Offer(OfferArgs { set, promise: None, inbound: vec![], caller }));
     }
     let msg = serde_json::from_value(json!({"selector": verb, "args": args})).map_err(|e| e.to_string())?;
     Ok(msg)
@@ -29,8 +29,8 @@ pub fn shown(reply: Msg) -> Result<Value, Value> {
 }
 
 /// Runs a caller verb; an offer's materials are read at `site`.
-pub async fn invoke(client: &Client, verb: &str, args: Value, site: &Site) -> Result<Value, Value> {
-    let msg = verb_msg(verb, args, site).await.map_err(|e| json!({"selector": "raise", "args": {"name": "BadArgs", "message": e}}))?;
+pub async fn invoke(client: &Client, verb: &str, args: Value, site: &Site, caller: Option<Caller>) -> Result<Value, Value> {
+    let msg = verb_msg(verb, args, site, caller).await.map_err(|e| json!({"selector": "raise", "args": {"name": "BadArgs", "message": e}}))?;
     shown(client.ask(msg).await.map_err(|e| json!({"selector": "raise", "args": {"name": "Unavailable", "message": e}}))?)
 }
 
@@ -108,7 +108,7 @@ pub async fn mcp_handle(client: &Client, req: &Value) -> Option<Value> {
             let name = req["params"]["name"].as_str().unwrap_or("");
             let args = req["params"].get("arguments").cloned().unwrap_or(json!({}));
             let out = if remote_verbs().any(|v| v.name == name) {
-                invoke(client, name, args, &Site::here()).await
+                invoke(client, name, args, &Site::here(), None).await
             } else {
                 Err(json!({"selector": "doesNotUnderstand", "args": {"selector": name}}))
             };
@@ -142,7 +142,7 @@ pub fn http_router(client: Arc<Client>) -> axum::Router {
                 if !remote_verbs().any(|v| v.name == verb) {
                     return (StatusCode::NOT_FOUND, Json(json!({"selector": "doesNotUnderstand", "args": {"selector": verb}})));
                 }
-                match invoke(&client, &verb, body.get("args").cloned().unwrap_or(json!({})), &Site::here()).await {
+                match invoke(&client, &verb, body.get("args").cloned().unwrap_or(json!({})), &Site::here(), None).await {
                     Ok(v) => (StatusCode::OK, Json(v)),
                     Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, Json(e)),
                 }
