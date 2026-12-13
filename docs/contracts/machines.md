@@ -8,7 +8,9 @@ This file defines `machines@1`: the verbs a machine backend serves, what each an
 
 A backend is a plugin that knows a set of machines and can start or stop them. It names the contract on its tool, `implements = ["machines@1"]`. It serves no user verbs: agents reach its machines only through `gateway`. A backend calls nothing on `gateway` in return.
 
-The gateway finds every backend through the contract lookup. `gateway machines` merges their lists. `gateway start`, `stop` and `destroy` go to the backend whose list holds the named machine. `gateway create` goes to the backend its `backend` argument names.
+The gateway finds every backend through the contract lookup, on its own node and on each peer it links to. `gateway machines` merges their lists, and each row names its `backend` and the `node` that runs it. `gateway start`, `stop` and `destroy` go to the backend whose list holds the named machine. `gateway create` goes to the backend its `backend` argument names.
+
+**CAUTION** A gateway on another node reaches a backend only at the levels the backend's verbs allow it. Mark the verbs `public`, or grant them to each node that calls.
 
 ## Verbs
 

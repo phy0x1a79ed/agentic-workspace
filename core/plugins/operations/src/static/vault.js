@@ -250,7 +250,7 @@ async function pageEnrol() {
       name.disabled = true;
       ask.remove();
       main.append(el("p", { class: "code" }, req.code));
-      say(`On alcor, run: awm operations enrol_approve code=${req.code}`);
+      say(`On alcor, as the operations user, run: operations enrol-approve --code ${req.code}`);
       // The page has no event to wait on, so it polls until the request ends.
       let st;
       do {

@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use awm_proto::mesh::{CallEntry, Face};
 use awm_proto::{native, CallContext, Caller, Lane, Surface};
 use serde_json::{json, Value};
 
@@ -15,8 +16,36 @@ use crate::loader::ServiceSpec;
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(10);
 /// The contract every machine backend implements (docs/contracts/machines.md).
 pub const MACHINES_CONTRACT: (&str, u32) = ("machines", 1);
-/// The tool that holds the swarm's roster and machine samples, on alcor.
-const ROSTER: &str = "telemetry";
+/// The service verbs the gateway's own verbs call on other nodes: each machines backend's, and
+/// the routed verbs of a tool that runs on one node. Announced over each edge, so the host's
+/// caller list admits the gateway for them at their levels.
+pub fn backend_calls() -> Vec<CallEntry> {
+    let (contract, major) = MACHINES_CONTRACT;
+    let machine_verbs = std::iter::once("list").chain(GATEWAY_VERBS.iter().filter(|v| v.4 == Shown::Machines && v.0 != "machines").map(|v| v.0));
+    let mut calls = vec![CallEntry { contract: Some(format!("{contract}@{major}")), verbs: machine_verbs.map(str::to_string).collect(), ..CallEntry::default() }];
+    for (_, tool, verb) in ROUTED.iter().filter(|r| r.1 != BACKUPS) {
+        match calls.iter_mut().find(|c| c.tool.as_deref() == Some(*tool)) {
+            Some(c) => c.verbs.push(verb.to_string()),
+            None => calls.push(CallEntry { tool: Some(tool.to_string()), verbs: vec![verb.to_string()], ..CallEntry::default() }),
+        }
+    }
+    calls
+}
+
+/// The tool that holds the swarm's backups and data cache: each node's own.
+const BACKUPS: &str = "dvc";
+/// The gateway verbs that are one backend's verb: (gateway verb, tool, its verb). telemetry on
+/// alcor holds the roster and the machine samples.
+const ROUTED: [(&str, &str, &str); 8] = [
+    ("nodes", "telemetry", "nodes"),
+    ("samples", "telemetry", "metrics"),
+    ("backup_run", BACKUPS, "run"),
+    ("backup_schedule", BACKUPS, "schedule"),
+    ("gc", BACKUPS, "gc"),
+    ("coverage", BACKUPS, "coverage"),
+    ("sync", BACKUPS, "sync"),
+    ("task", BACKUPS, "task"),
+];
 
 /// Where a native verb lists. Every native verb runs on every surface; this only says which
 /// lists show it.
@@ -37,7 +66,7 @@ const NAME: &[(&str, bool)] = &[("name", true)];
 const GRANT: &[(&str, bool)] = &[("tool", true), ("node", true), ("verbs", false), ("plugin", false)];
 const MACHINE: &[(&str, bool)] = &[("name", true), ("confirm", false)];
 
-const GATEWAY_VERBS: [NativeVerb; 28] = [
+const GATEWAY_VERBS: [NativeVerb; 40] = [
     ("status", "The gateway's status: node, uptime, plugins and services, each peer link, and whether each singleton this node reaches is up on its host.", &[], false, Shown::Everywhere),
     ("plugins", "Every plugin the loader read: loaded, refused with the reason, and skipped.", &[], false, Shown::Everywhere),
     ("services", "Every service of the loaded plugins and every one the hub knows: status, pid, enabled, tools and mount.", &[], false, Shown::Everywhere),
@@ -57,6 +86,18 @@ const GATEWAY_VERBS: [NativeVerb; 28] = [
     ("destroy", "Destroy the machine `name` through the backend that owns it, where it offers destroy.", MACHINE, true, Shown::Machines),
     ("nodes", "The swarm's roster, from telemetry on alcor: each node's role, last report, live sessions, services and the tools it can use. `node` cuts it to one node.", &[("node", false)], false, Shown::Everywhere),
     ("samples", "Machine samples from telemetry on alcor: `node`'s after `after` (epoch seconds), waiting up to `wait_s` for the first, or every node's held samples at once.", &[("node", false), ("after", false), ("wait_s", false)], false, Shown::Everywhere),
+    ("backups", "This node's two scheduled backups, each with its cron, enabled state and next due time, then its `limit` latest runs (default 5). `job` cuts it to one job.", &[("job", false), ("limit", false)], false, Shown::Everywhere),
+    ("backup_run", "Run the backup `job` (cache_sync or workspace_backup) now, out of schedule. `force` submits beside one in flight. `dry_run` submits nothing.", &[("job", true), ("force", false), ("dry_run", false), ("trigger", false)], false, Shown::Everywhere),
+    ("backup_schedule", "Change the backup `job`'s 5-field local `cron`, or turn it off with `enabled`=false. Turning cache_sync off while workspace_backup runs loses data.", &[("job", true), ("cron", false), ("enabled", false)], false, Shown::Everywhere),
+    ("gc", "Reclaim shared-cache space. A dry run unless `dry_run`=false. Name every DVC-wired project in `projects` (kept) or `exclude` (dropped), or it refuses.", &[("projects", true), ("exclude", false), ("accept_missing", false), ("dry_run", false), ("keep", false)], false, Shown::Everywhere),
+    ("coverage", "What this node would lose if it died: per scope, uncommitted and untracked files, branches not pushed and pins missing from the shared cache. `all` lists every scope.", &[("all", false)], false, Shown::Everywhere),
+    ("sync", "Submit the shared DVC cache's append-only sync to chinook now, and return its task_id. `force` submits beside one in flight.", &[("dry_run", false), ("force", false), ("trigger", false)], false, Shown::NotMcp),
+    ("task", "A Globus task's state by `task_id`. `wait` blocks up to that many seconds for it to end.", &[("task_id", true), ("wait", false)], false, Shown::NotMcp),
+    ("handover", "Before this node restarts: have the standby partner hold a session that answers Tony, then reboot when `reboot` is true. Refuses, and leaves this node up, when the partner does not take it. Give Tony the returned link before the reboot.", &[("reason", true), ("expect_down_s", false), ("reboot", false)], false, Shown::NotMcp),
+    ("standby_take", "Hold a standby session for the partner `down`, which goes down for `reason`. The partner's handover calls it. An open hold is kept.", &[("down", true), ("reason", true), ("expect_down_s", false)], false, Shown::NotMcp),
+    ("standby_release", "End the hold for `down` and pass its `report` to the standby session. The returning node's boot routine calls it.", &[("down", true), ("report", false)], false, Shown::NotMcp),
+    ("standby_status", "The standby holds on this node and the partner's missed probes.", &[], false, Shown::NotMcp),
+    ("boot", "Run the boot routine by hand: wait for the harness's revive report for this boot, then release the partner's hold. The gateway runs it once per boot.", &[], false, Shown::NotMcp),
     ("swap", "Make `version` the stable build of the plugin `name`, and restart it. The experimental build's version promotes it now; the stable build's version starts its trial again and lifts a hold.", &[("name", true), ("version", true)], true, Shown::NotMcp),
     ("stable", "Hold the promotion of the plugin `name`, run its stable build for every caller when it is exclusive, and restart it. Ask Tony first.", NAME, true, Shown::NotMcp),
     ("grant", "Let `node`, or one `plugin` there, call the private `verbs` of `tool` on this node: every private verb when `verbs` is absent. Writes policy.toml.", GRANT, true, Shown::NotMcp),
@@ -118,6 +159,13 @@ impl Gateway {
         if tool == native::TOOLS {
             return self.session_list_change(verb, args, ctx);
         }
+        let routed = ROUTED.iter().find(|r| r.0 == verb);
+        if verb == "backups" || routed.is_some_and(|r| r.1 == BACKUPS) {
+            self.own_backups(verb)?;
+        }
+        if let Some((_, backend, backend_verb)) = routed {
+            return self.backend_call(backend, backend_verb, args.clone()).await;
+        }
         let name = || args.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string);
         let named = || name().ok_or_else(|| ApiError::new(400, format!("{verb} needs `name`")));
         match verb {
@@ -142,14 +190,14 @@ impl Gateway {
                 let mut sources: Vec<String> =
                     args.get("sources").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
                 sources.extend(args.get("source").and_then(Value::as_str).map(str::to_string));
-                self.install(&sources, args.get("approval").and_then(Value::as_str)).await
+                self.install(&sources, args.get("approval").and_then(Value::as_str), ctx.caller.session.as_deref()).await
             }
             "uninstall" => self.uninstall(&named()?).await,
             "drain" => self.drain(),
             "hold_leave" => self.hold_leave(),
             "machines" => Ok(self.machines().await),
-            "nodes" => self.backend_call(ROSTER, "nodes", args.clone()).await,
-            "samples" => self.backend_call(ROSTER, "metrics", args.clone()).await,
+            "backups" => self.backups(args).await,
+            "handover" | "standby_take" | "standby_release" | "standby_status" | "boot" => self.standby_verb(verb, args).await,
             _ => self.machine(verb, &named()?, args).await,
         }
     }
@@ -197,22 +245,65 @@ impl Gateway {
         CallContext { plugin: Some(native::GATEWAY.into()), ..CallContext::local(self.node.clone(), Surface::Plugin) }
     }
 
-    async fn backend_call(&self, backend: &str, verb: &str, args: Value) -> Result<Value, ApiError> {
-        // Boxed: a machine verb is itself a native verb, so this call recurses into invoke.
-        let text = Box::pin(self.invoke(backend, json!({"verb": verb, "args": args}), &self.own_ctx())).await?;
+    /// Call a service verb of `backend`: on this node when a plugin here serves it, else on the
+    /// first linked peer whose catalogue holds it.
+    pub(crate) async fn backend_call(&self, backend: &str, verb: &str, args: Value) -> Result<Value, ApiError> {
+        let host = if self.runs_here(backend) { None } else { self.catalogue.peers().into_iter().find(|(_, c)| c.connected && c.entry(backend).is_some()).map(|(n, _)| n) };
+        self.backend_call_on(host.as_deref(), backend, verb, args).await
+    }
+
+    /// Whether a plugin on this node serves `tool`, rather than a face for another node's.
+    fn runs_here(&self, tool: &str) -> bool {
+        self.read_load().plugins.iter().any(|p| p.face.is_none() && p.tools.iter().any(|t| t.name == tool))
+    }
+
+    /// Call a service verb of `backend` on `host`, or on this node for `None`.
+    async fn backend_call_on(&self, host: Option<&str>, backend: &str, verb: &str, args: Value) -> Result<Value, ApiError> {
+        let text = match host.filter(|h| *h != self.node) {
+            Some(h) => self.remote_call(h, backend, verb, args, &self.own_ctx(), Face::Service).await?,
+            // Boxed: a machine verb is itself a native verb, so this call recurses into invoke.
+            None => Box::pin(self.invoke(backend, json!({"verb": verb, "args": args}), &self.own_ctx())).await?,
+        };
         Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
     }
 
-    /// Each machines backend's list, merged, each row named with its backend. A backend that
-    /// does not answer is named in `unreachable`.
+    /// Refuse a backup verb on a node whose dvc is another node's, reached through a face: a
+    /// backup is of the data on the node it runs on.
+    fn own_backups(&self, verb: &str) -> Result<(), ApiError> {
+        if self.runs_here(BACKUPS) {
+            return Ok(());
+        }
+        Err(ApiError::new(503, format!("{} runs no {BACKUPS}, so it holds no backups. Run `gateway {verb}` on the node that holds the data", self.node)))
+    }
+
+    /// dvc's jobs, each with its latest runs.
+    async fn backups(&self, args: &Value) -> Result<Value, ApiError> {
+        let job = args.get("job").and_then(Value::as_str);
+        let mut jobs = self.backend_call(BACKUPS, "jobs", json!({})).await?;
+        let limit = args.get("limit").cloned().unwrap_or(json!(5));
+        if let Some(rows) = jobs.get_mut("jobs").and_then(Value::as_array_mut) {
+            rows.retain(|row| job.is_none_or(|j| row["name"] == j));
+            for row in rows {
+                let name = row["name"].clone();
+                let runs = self.backend_call(BACKUPS, "runs", json!({"job": name, "limit": limit})).await?;
+                row["runs"] = runs.get("runs").cloned().unwrap_or_default();
+            }
+        }
+        Ok(jobs)
+    }
+
+    /// Each machines backend's list, merged, each row named with its backend and the node that
+    /// runs it. A backend that does not answer is named in `unreachable`.
     async fn machines(&self) -> Value {
         let (contract, major) = MACHINES_CONTRACT;
         let (mut rows, mut unreachable) = (Vec::new(), Vec::new());
         for backend in self.providers(contract, major) {
-            match self.backend_call(&backend.name, "list", json!({})).await {
+            let node = backend.peer.clone().unwrap_or_else(|| self.node.clone());
+            match self.backend_call_on(Some(node.as_str()), &backend.name, "list", json!({})).await {
                 Ok(list) => rows.extend(list.get("machines").and_then(Value::as_array).into_iter().flatten().map(|row| {
                     let mut row = row.clone();
                     row["backend"] = json!(backend.name);
+                    row["node"] = json!(node);
                     row
                 })),
                 Err(e) => unreachable.push(json!({"backend": backend.name, "error": e.detail})),
@@ -226,23 +317,27 @@ impl Gateway {
     async fn machine(&self, verb: &str, name: &str, args: &Value) -> Result<Value, ApiError> {
         let mut forward = args.clone();
         let named = forward.as_object_mut().and_then(|a| a.remove("backend")).and_then(|b| b.as_str().map(str::to_string));
-        let backend = match (verb, named) {
-            ("create", Some(b)) => b,
+        // Backends on two nodes may share a name, so a machine goes to the node that lists it.
+        let (backend, node) = match (verb, named) {
+            ("create", Some(b)) => {
+                let (contract, major) = MACHINES_CONTRACT;
+                let Some(owner) = self.providers(contract, major).into_iter().find(|o| o.name == b) else {
+                    return Err(ApiError::new(404, format!("{b:?} is no {contract}@{major} backend that {} reaches", self.node)));
+                };
+                (b, owner.peer.unwrap_or_else(|| self.node.clone()))
+            }
             ("create", None) => return Err(ApiError::new(400, "create needs `backend`: the machines backend to create on")),
             _ => {
                 let list = self.machines().await;
-                let owner = list["machines"].as_array().into_iter().flatten().find(|m| m["name"] == name).and_then(|m| m["backend"].as_str().map(str::to_string));
-                match owner {
-                    Some(b) => b,
-                    None => return Err(ApiError::new(404, format!("no machines backend lists {name:?}: {}", list["unreachable"]))),
+                let row = list["machines"].as_array().into_iter().flatten().find(|m| m["name"] == name);
+                let text = |k: &str| row.and_then(|m| m[k].as_str()).map(str::to_string);
+                match (text("backend"), text("node")) {
+                    (Some(b), Some(n)) => (b, n),
+                    _ => return Err(ApiError::new(404, format!("no machines backend lists {name:?}: {}", list["unreachable"]))),
                 }
             }
         };
-        let (contract, major) = MACHINES_CONTRACT;
-        if !self.providers(contract, major).iter().any(|o| o.name == backend) {
-            return Err(ApiError::new(404, format!("{backend:?} is no {contract}@{major} backend on {}", self.node)));
-        }
-        self.backend_call(&backend, verb, forward).await
+        self.backend_call_on(Some(node.as_str()), &backend, verb, forward).await
     }
 
     fn spec_of(&self, name: &str) -> Option<ServiceSpec> {

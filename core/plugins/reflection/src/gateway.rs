@@ -48,6 +48,9 @@ pub trait Gateway: Send + Sync + 'static {
     /// Each reachable provider of `<contract>@<major>`: `{name, plugin, service, node}`.
     fn contract_rows(&self, contract: &str, major: u32) -> impl Future<Output = Result<Vec<Value>, String>> + Send;
 
+    /// The nodes whose catalogue serves `tool` and that are connected now, this node first.
+    fn nodes_with(&self, tool: &str) -> Vec<String>;
+
     /// One call. A null result reads as `{}`.
     fn call(&self, call: Call) -> impl Future<Output = Result<Value, CallError>> + Send;
 }
@@ -72,6 +75,10 @@ pub fn classify(call: &Call, e: &HubError) -> CallError {
 impl Gateway for Hub {
     async fn contract_rows(&self, contract: &str, major: u32) -> Result<Vec<Value>, String> {
         self.providers(contract, major).await.map_err(|e| e.to_string())
+    }
+
+    fn nodes_with(&self, tool: &str) -> Vec<String> {
+        Hub::nodes_with(self, tool)
     }
 
     async fn call(&self, call: Call) -> Result<Value, CallError> {

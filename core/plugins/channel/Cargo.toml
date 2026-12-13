@@ -1,6 +1,6 @@
 [package]
 name = "awm-plugin-channel"
-description = "Private channels to the other side: rooms through the public host's relay, and machines through the tether."
+description = "Private channels to the other side: rooms through the public host's relay, machines through the tether, and the sites each node serves."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,6 +14,7 @@ path = "src/main.rs"
 awm-plugin-sdk = { path = "../../sdk/0.3.1/awm-plugin-sdk" }
 awm-statecheck = { path = "../../crates/awm-statecheck" }
 anyhow.workspace = true
+async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -33,3 +34,8 @@ rand.workspace = true
 tempfile.workspace = true
 futures-util.workspace = true
 tokio-tungstenite.workspace = true
+ring = "0.17"
+thiserror.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

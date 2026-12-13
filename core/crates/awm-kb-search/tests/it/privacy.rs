@@ -135,3 +135,31 @@ async fn a_node_an_open_tag_clash_stands_between_is_not_asked() {
     let e = r.search.get(&json!({"source": "journals", "id": "r1", "node": "altair"}), None, None).await.unwrap_err();
     assert_eq!(e.class, "PermissionError");
 }
+
+#[tokio::test]
+async fn a_trusted_only_source_answers_a_trusted_caller_on_this_node_alone() {
+    let vault = Fake::trusted("vault", Act::Hits(json!([{"id": "n1", "title": "Tony's note"}])));
+    let r = rig_with(vec![vault.clone()]).await;
+    let asked = |trust: Option<&str>| {
+        let mut args = json!({"query": {"text": "note", "vault": {}}});
+        if let Some(t) = trust {
+            args["_caller_trust"] = json!(t);
+        }
+        args
+    };
+    for trust in [None, Some("untrusted"), Some("cooperative")] {
+        let out = r.search.query(&asked(trust), None, None).await.unwrap();
+        assert_eq!(out["vault"]["exact"], json!([]), "{trust:?}");
+        assert!(out["vault"]["error"].as_str().unwrap().contains("only a trusted caller"), "{trust:?}");
+    }
+    let out = r.search.query(&asked(Some("trusted")), PEER, None).await.unwrap();
+    assert_eq!(out["vault"]["exact"], json!([]), "a peer's call reads trusted on its plugin's account");
+    assert!(vault.asked.lock().unwrap().is_empty(), "the source is never asked for them");
+    let out = r.search.query(&asked(Some("trusted")), None, None).await.unwrap();
+    assert_eq!(ids(&out["vault"]["exact"]), ["n1"]);
+
+    let get = |trust: &str| json!({"source": "vault", "id": "n1", "_caller_trust": trust});
+    assert_eq!(r.search.get(&get("cooperative"), None, None).await.unwrap_err().class, "PermissionError");
+    assert_eq!(r.search.get(&get("trusted"), PEER, None).await.unwrap_err().class, "PermissionError");
+    assert_eq!(r.search.get(&get("trusted"), None, None).await.unwrap()["document"]["title"], "fake");
+}

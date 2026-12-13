@@ -168,7 +168,8 @@ impl Hub {
     }
 
     /// The `ready` frame: bind each published function to one of the service's tools and a verb.
-    pub fn ready(&self, name: &str, api: &Value, tools: &[String]) {
+    /// With `drop_unbound`, a function under no tool of `tools` is left out, not refused.
+    pub fn ready(&self, name: &str, api: &Value, tools: &[String], drop_unbound: bool) {
         let functions = api.get("functions").and_then(Value::as_array).cloned().unwrap_or_default();
         let service = awm_proto::mesh::instance_parts(name).0;
         let mut verbs = Vec::new();
@@ -187,6 +188,7 @@ impl Hub {
                     }
                     verbs.push(Verb { tool: tool.clone(), verb: verb.to_string(), function: fname.to_string(), spec: f.clone() })
                 }
+                _ if drop_unbound => {}
                 _ => problems.push(format!("{published:?} (function {fname:?}) is not named '<tool>_<verb>' for a tool of {name:?}")),
             }
         }
@@ -358,17 +360,17 @@ mod tests {
         assert!(matches!(hub.claim(&id), Claim::Held));
         assert!(hub.register("journal", "journal", None, None, MeshReg::default()).is_err());
         let bind = ["journal".to_string()];
-        hub.ready("journal", &json!({"functions": [{"name": "post"}, {"name": "x", "tool": "journal_fetch"}]}), &bind);
+        hub.ready("journal", &json!({"functions": [{"name": "post"}, {"name": "x", "tool": "journal_fetch"}]}), &bind, false);
         assert_eq!(hub.status("journal"), Some(Status::Ready));
         let verbs: Vec<_> = hub.verbs().into_iter().map(|(_, v)| v.verb).collect();
         assert!(verbs.contains(&"post".to_string()) && verbs.contains(&"fetch".to_string()));
 
         let id2 = hub.register("journal2", "journal2", None, None, MeshReg::default()).unwrap();
         let _c = hub.claim(&id2);
-        hub.ready("journal2", &json!({"functions": [{"name": "post", "tool": "journal_post"}]}), &bind);
+        hub.ready("journal2", &json!({"functions": [{"name": "post", "tool": "journal_post"}]}), &bind, false);
         assert_eq!(hub.status("journal2"), Some(Status::Refused));
 
-        hub.ready("journal", &json!({"functions": [{"name": "post", "tool": "other_post"}]}), &bind);
+        hub.ready("journal", &json!({"functions": [{"name": "post", "tool": "other_post"}]}), &bind, false);
         assert_eq!(hub.status("journal"), Some(Status::Refused));
         hub.disconnected("journal", "not-its-id");
         assert_eq!(hub.status("journal"), Some(Status::Refused), "a stale socket must not take a service down");

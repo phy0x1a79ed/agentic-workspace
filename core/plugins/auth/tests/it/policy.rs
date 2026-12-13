@@ -1,6 +1,6 @@
 //! The public door's verdicts against Python's (`vectors/policy.json`), plus the profile's security claims.
 
-use awm_plugin_auth::policy::{self, classify, slices, tether, vault, Verdict};
+use awm_plugin_auth::policy::{self, classify, sites, slices, tether, vault, Verdict};
 use base64::Engine;
 use serde_json::{json, Value};
 
@@ -145,14 +145,14 @@ fn public_invoke_admits_only_the_trilium_read_verbs() {
     for verb in policy::TRILIUM_OPEN_FNS {
         assert!(policy::invoke_allows(call(verb).to_string().as_bytes()), "{verb}");
     }
-    let mut with_peer = call("status");
+    let mut with_peer = call("snapshots");
     with_peer["args"]["peer"] = json!("mira");
     let bodies = [
-        call("restore"), call("stop"), call("export"), call("slice_resolve"), with_peer,
-        json!({"name": "journal", "args": {"verb": "status", "args": {}}}),
-        json!({"name": "trilium", "args": {"verb": "status", "args": []}}),
-        json!({"name": "trilium", "args": {"verb": "status"}, "peer": "mira"}),
-        json!([]), json!("status"),
+        call("status"), call("url"), call("restore"), call("stop"), call("export"), call("slice_resolve"), with_peer,
+        json!({"name": "journal", "args": {"verb": "snapshots", "args": {}}}),
+        json!({"name": "trilium", "args": {"verb": "snapshots", "args": []}}),
+        json!({"name": "trilium", "args": {"verb": "snapshots"}, "peer": "mira"}),
+        json!([]), json!("snapshots"),
     ];
     for body in bodies {
         assert!(!policy::invoke_allows(body.to_string().as_bytes()), "{body}");
@@ -184,8 +184,10 @@ fn the_tether_mount_claims_its_surface_and_refuses_near_misses() {
     let claimed = [
         "/tether".to_string(), "/tether/win".into(), "/tether/bin/tether".into(), "/tether/claim/1".into(),
         format!("/tether/join/7/{TICKET}"), format!("/tether/seat/{TICKET}/recv"), "/room/acre-anchor-kettle/send".into(),
-        "/room/acre-anchor-kettle-abbey-otter-lamp/recv".into(), "/room/acre-anchor-kettle/file".into(),
-        format!("/room/acre-anchor-kettle/file/{TICKET}"),
+        "/room/acre-anchor-kettle-abbey-otter-lamp/recv".into(), "/room/acre-anchor-kettle/take-back".into(),
+        format!("/room/acre-anchor-kettle/file/{TICKET}"), format!("/room/acre-anchor-kettle/file/{}", TICKET.to_uppercase()),
+        "/room/acre-anchor-kettle/file/notes.txt".into(), "/room/acre-anchor-kettle/file/out/run-1/a_b.tsv".into(),
+        "/room/acre-anchor-kettle/file/.env".into(), format!("/room/acre-anchor-kettle/file/{}", "a".repeat(128)),
     ];
     for path in &claimed {
         assert!(tether::owns(path), "{path}");
@@ -198,8 +200,10 @@ fn the_tether_mount_claims_its_surface_and_refuses_near_misses() {
         format!("/tether/seat/{TICKET}/join"), "/tether/bin/../../etc/passwd".into(), "/tether/invoke".into(),
         "/tether/issue".into(), "/tether/status".into(), "/room".into(), "/room/acre-anchor".into(),
         "/room/Acre-anchor-kettle".into(), "/room/acre-anchor-kettle/".into(), "/room/acre-anchor-kettle/close".into(),
-        "/room/acre-anchor-kettle/file/".into(), format!("/room/acre-anchor-kettle/file/{t31}"),
-        format!("/room/acre-anchor-kettle/file/{}", TICKET.to_uppercase()), format!("/room/acre-anchor-kettle/send/{TICKET}"),
+        "/room/acre-anchor-kettle/file/".into(), "/room/acre-anchor-kettle/file".into(), "/room/acre-anchor-kettle/clear".into(),
+        "/room/acre-anchor-kettle/file/../x".into(), "/room/acre-anchor-kettle/file/a/./b".into(), "/room/acre-anchor-kettle/file/a//b".into(),
+        "/room/acre-anchor-kettle/file/a/".into(), "/room/acre-anchor-kettle/file/a b".into(), format!("/room/acre-anchor-kettle/file/{}", "a".repeat(129)),
+        format!("/room/acre-anchor-kettle/send/{TICKET}"),
     ];
     for path in &misses {
         assert!(!tether::owns(path), "{path}");
@@ -213,3 +217,17 @@ fn the_tether_mount_claims_its_surface_and_refuses_near_misses() {
     }
 }
 
+
+#[test]
+fn the_sites_mount_needs_no_session_and_claims_only_an_address() {
+    for path in ["/s/sites/pKrmOMI1fX3sOqVm/", "/s/sites/bio", "/s/sites/bio/a/b.css", "/s/sites/A_b-9/x?y"] {
+        assert!(sites::owns(path), "{path}");
+        assert_eq!(classify(path), Verdict::Site, "{path}");
+        assert!(policy::allows(path, None) && policy::allows(path, Some("tony")), "{path}");
+    }
+    for path in ["/s/sites/", "/s/sites", "/s/sites/a.b/", "/s/sites/a b/", "/s/sitesx/a", "/s/sites/x\n", &format!("/s/sites/{}/", "a".repeat(65))] {
+        assert!(!sites::owns(path), "{path:?}");
+        assert_eq!(classify(path), Verdict::Deny, "{path:?}");
+    }
+    assert_eq!(classify("/room/acre-anchor-kettle/file/notes.txt"), Verdict::Tether, "a room's files stay the room's, never a site");
+}

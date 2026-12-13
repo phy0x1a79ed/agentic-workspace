@@ -29,10 +29,12 @@ This file covers what the `dvc` binary runs, the state it keeps, the setup each 
 
 **WARNING** The mirror excludes every DVC checkout, because the archive carries those bytes. Disabling `cache_sync` while `workspace_backup` runs loses that data. `awm dvc coverage` shows what nothing covers.
 
-routine's timers fire the jobs. On each start, and on each `dvc schedule`, the service installs the definitions in `routines/` and sets each enabled job's timer from its `dvc_jobs` row. The timer takes the cron as OnCalendar, with a 60 s jitter, the row's catch-up window, and the row's last fire as the slot already served. `dvc run-job --job <job>` blocks until the task ends. It is also the way to run a backup when the gateway is down. A run past its timeout stays live, and the service's watcher takes it to a verdict.
+dvc's own systemd user timers fire the jobs. On each start, and on each `gateway backup_schedule`, the service writes `awm-dvc-<job>.timer` and its service under `~/.config/systemd/user/` for each enabled job, and removes them for a disabled one. The timer takes the cron as OnCalendar, with a 60 s jitter and `Persistent=true`. Its service runs `awm gateway sync` or `awm gateway backup_run` with `--trigger timer`. That trigger skips a slot already served, and a slot older than the row's catch-up window. A failure on that trigger pages Tony through `operations request_human`. `dvc run-job --job <job>` blocks until the task ends. It is also the way to run a backup when the gateway is down. A run past its timeout stays live, and the service's watcher takes it to a verdict.
+
+`workspace_backup` starts disabled on every node. It has never run, and its mirror deletes on the remote what is gone here. Turn it on only when Tony asks.
 
 ## Verify
 
-1. Run `awm dvc jobs`. Each enabled job shows `registered: true` and a `next_due`.
-2. Run `awm dvc runs --limit 5`. The last runs show their Globus verdicts.
+1. Run `awm gateway backups`. Each enabled job shows `registered: true` and a `next_due`.
+2. Run `systemctl --user list-timers 'awm-dvc-*'`. Each enabled job has one timer.
 3. Run `AWM_DIR=<AWM_DIR> <AWM_DIR>/bin/dvc state check`. It exits 0 when no pre-redux state was lost.

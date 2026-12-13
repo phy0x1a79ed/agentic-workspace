@@ -144,7 +144,7 @@ impl Builds {
     }
 
     /// Build `version` of `plugin` is live at `dir`. A new one runs as the experimental build
-    /// when the stable build has a snapshot and serves the same tools, and replaces it otherwise.
+    /// when the stable build has a snapshot, and replaces it otherwise.
     /// True when the builds changed.
     fn arrive(&self, all: &mut BTreeMap<String, PluginBuilds>, plugin: &str, version: &str, dir: &Path) -> bool {
         let b = all.entry(plugin.to_string()).or_default();
@@ -163,7 +163,9 @@ impl Builds {
                 }
             }
             let stable = &b.stable.dir;
-            if !b.stable.version.is_empty() && stable.is_dir() && tools_of(stable).is_some_and(|t| Some(t) == tools_of(dir)) {
+            // A changed tool set keeps the previous build too: a stable call to a tool only the
+            // new build serves refuses (DECISIONS mesh/builds).
+            if !b.stable.version.is_empty() && stable.is_dir() {
                 b.experimental = Some(Ref { version: version.to_string(), dir: dir.to_path_buf() });
                 b.trial();
             } else {
@@ -336,27 +338,28 @@ impl Builds {
         }
         for p in &mut load.plugins {
             let Some(b) = all.get(&p.name).filter(|b| b.experimental.is_some() && b.stable.dir.is_dir()) else { continue };
-            // Both builds must serve the same tools: a rename replaces the plugin outright.
-            if tools_of(&b.stable.dir) != Some(p.tools.iter().map(|t| t.name.clone()).collect()) {
-                tracing::warn!("{}: the kept stable build serves other tools; running the new build alone", p.name);
-                continue;
-            }
+            let Some(kept) = manifest_of(&b.stable.dir) else { continue };
+            // A twin serves only what the kept build declared: a service it lacks has none, and
+            // a tool it lacks stays off its spec, so the catalogue lists no stable build for it.
             let stable = |s: &crate::loader::ServiceSpec| {
-                let mut twin = s.clone();
-                twin.build = Build::Stable;
-                twin.cwd = b.stable.dir.join(s.cwd.strip_prefix(&s.plugin_dir).unwrap_or(Path::new("")));
-                twin.plugin_dir = b.stable.dir.clone();
-                twin
+                kept.service.iter().any(|k| k.name == s.name).then(|| {
+                    let mut twin = s.clone();
+                    twin.build = Build::Stable;
+                    twin.cwd = b.stable.dir.join(s.cwd.strip_prefix(&s.plugin_dir).unwrap_or(Path::new("")));
+                    twin.plugin_dir = b.stable.dir.clone();
+                    twin.tools.retain(|t| kept.tool.iter().any(|k| &k.name == t));
+                    twin
+                })
             };
             if p.exclusive {
                 if b.active == Build::Stable {
-                    p.services = p.services.iter().map(stable).collect();
+                    p.services = p.services.iter().filter_map(stable).collect();
                 } else {
                     p.services.iter_mut().for_each(|s| s.build = Build::Experimental);
                 }
                 continue;
             }
-            let twins: Vec<_> = p.services.iter().map(stable).collect();
+            let twins: Vec<_> = p.services.iter().filter_map(stable).collect();
             p.services.iter_mut().for_each(|s| s.build = Build::Experimental);
             p.services.extend(twins);
         }
@@ -378,11 +381,9 @@ fn clean_tree(dir: &Path) -> Option<String> {
     git(&["status", "--porcelain", "--untracked-files=no", "--", "."])?.is_empty().then_some(tree)
 }
 
-/// The tools a plugin folder's manifest declares.
-fn tools_of(dir: &Path) -> Option<BTreeSet<String>> {
-    let text = std::fs::read_to_string(dir.join(awm_proto::MANIFEST_FILE)).ok()?;
-    let m = awm_proto::manifest::Manifest::parse(&text).ok()?;
-    Some(m.tool.iter().map(|t| t.name.clone()).collect())
+/// A plugin folder's manifest.
+fn manifest_of(dir: &Path) -> Option<awm_proto::manifest::Manifest> {
+    awm_proto::manifest::Manifest::parse(&std::fs::read_to_string(dir.join(awm_proto::MANIFEST_FILE)).ok()?).ok()
 }
 
 #[cfg(test)]
@@ -427,7 +428,7 @@ mod tests {
 
         folder(&live, "p-renamed", "renamed\n");
         builds.install("p", "v3", &live).unwrap();
-        assert_eq!(versions(&builds), ("v3".into(), None), "a build that serves other tools replaces the stable one");
+        assert_eq!(versions(&builds), ("v2".into(), Some("v3".into())), "a build that serves other tools keeps the previous one as stable");
     }
 
     #[test]

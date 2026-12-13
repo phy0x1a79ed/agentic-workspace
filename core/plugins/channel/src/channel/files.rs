@@ -28,12 +28,16 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).read_timeout(Duration::from_secs(120)).build().unwrap_or_default()
 });
 
-/// Upload the file at `path` into the room at `link`, sealed under `key` when there is one.
-/// Returns the file's id.
-pub async fn upload(link: &str, path: &Path, key: Option<&[u8; 32]>) -> Result<String, String> {
+/// Upload the file at `path` into the room at `link` under `name`, sealed under `key` when there
+/// is one. `replace` replaces the file this side uploaded under that name. Returns the relay's
+/// answer: `{name, size, sha256, url}`.
+pub async fn upload(link: &str, path: &Path, name: &str, key: Option<&[u8; 32]>, replace: bool) -> Result<Value, String> {
+    if !valid_name(name) {
+        return Err(format!("{name:?} is no file name a room takes: letters, digits, . _ - and / between folders"));
+    }
     let mut file = tokio::fs::File::open(path).await.map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let total = file.metadata().await.map_err(|e| e.to_string())?.len();
-    let (mut id, mut offset, mut read, mut index) = (None::<String>, 0u64, 0u64, 0u64);
+    let (mut offset, mut read, mut index) = (0u64, 0u64, 0u64);
     loop {
         let mut plain = vec![0u8; PART.min((total - read) as usize)];
         file.read_exact(&mut plain).await.map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -43,18 +47,35 @@ pub async fn upload(link: &str, path: &Path, key: Option<&[u8; 32]>) -> Result<S
             None => plain,
             Some(key) => seal_part(key, &plain, &mut index, last),
         };
-        let more = if last { "" } else { "more=1" };
-        let url = match &id {
-            None => format!("{link}/file?{more}"),
-            Some(id) => format!("{link}/file/{id}?offset={offset}&{more}"),
-        };
+        let mut url = format!("{link}/file/{name}?offset={offset}");
+        if !last {
+            url.push_str("&more=1");
+        }
+        if offset == 0 {
+            url.push_str(if replace { "&mode=replace" } else { "&mode=add" });
+        }
         let answer = post_part(&url, body).await?;
-        id = Some(answer["id"].as_str().ok_or("the relay's answer named no file id")?.to_string());
         offset = answer["size"].as_u64().unwrap_or(0);
         if last {
-            return Ok(id.unwrap_or_default());
+            return Ok(answer);
         }
     }
+}
+
+/// A file name the room takes for a local file: its base name, with every other character as `_`.
+pub fn room_name(path: &Path) -> String {
+    let base = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let cleaned: String = base.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+    let cleaned = cleaned.trim_matches('.').chars().take(100).collect::<String>();
+    if cleaned.is_empty() { "file".into() } else { cleaned }
+}
+
+/// A file name as tether's `files::parse_name` takes it: ASCII letters, digits, `.`, `_` and
+/// `-`, with `/` between folders, at most 128 bytes, and no empty, `.` or `..` folder.
+pub fn valid_name(name: &str) -> bool {
+    name.len() <= 128
+        && !name.is_empty()
+        && name.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != ".." && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
 }
 
 fn seal_part(key: &[u8; 32], plain: &[u8], index: &mut u64, last: bool) -> Vec<u8> {
@@ -84,11 +105,11 @@ async fn post_part(url: &str, body: Vec<u8>) -> Result<Value, String> {
     Err(format!("the upload failed after {TRIES} tries: {why}"))
 }
 
-/// Fetch file `id` from the room at `link` into `dest`, opened under `key` when there is one.
+/// Fetch file `id`, a name or a v0.6 id, from the room at `link` into `dest`, opened under `key` when there is one.
 /// Returns its size. Nothing sits at `dest` unless the whole file arrived.
 pub async fn download(link: &str, id: &str, dest: &Path, key: Option<&[u8; 32]>) -> Result<u64, String> {
-    if parse_id(id).is_none() {
-        return Err(format!("{id:?} is not a file id"));
+    if !valid_name(id) {
+        return Err(format!("{id:?} is not a file name"));
     }
     let mut r = CLIENT.get(format!("{link}/file/{id}")).send().await.map_err(|e| e.to_string())?;
     if !r.status().is_success() {
@@ -135,11 +156,6 @@ pub async fn download(link: &str, id: &str, dest: &Path, key: Option<&[u8; 32]>)
             Err(e)
         }
     }
-}
-
-/// A file id exactly as the tether relay mints it: 32 lowercase hex digits.
-pub fn parse_id(s: &str) -> Option<&str> {
-    (s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then_some(s)
 }
 
 /// Where a file from the other side is saved: beside the room's transcript, under the message's

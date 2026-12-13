@@ -278,22 +278,22 @@ async fn request_validation() {
         ("credential", None, 30, json!({"mint": "enrol_token", "code": "abcde"}), None),
     ];
     for (ty, node, minutes, payload, rid) in cases {
-        let r = e.ap.approval_request(ty, node, "r", minutes, payload.clone(), None, rid).await;
+        let r = e.ap.approval_request(ty, node, "r", minutes, payload.clone(), None, None, rid).await;
         assert_eq!(code(r), "bad_request", "{ty} {node:?} {minutes} {payload} {rid:?}");
     }
     for m in [15, 1440] {
-        e.ap.approval_request("window", Some("mizar"), "r", m, gate(), None, None).await.unwrap();
+        e.ap.approval_request("window", Some("mizar"), "r", m, gate(), None, None, None).await.unwrap();
     }
     for g in ["browser_profile", "productivity_session", "a_gate_nobody_named_before"] {
-        e.ap.approval_request("window", Some("altair"), "r", 480, json!({"gate": g, "node": "altair", "session_id": "cc-1"}), None, None).await.unwrap();
+        e.ap.approval_request("window", Some("altair"), "r", 480, json!({"gate": g, "node": "altair", "session_id": "cc-1"}), None, None, None).await.unwrap();
     }
-    e.ap.approval_request("ask", None, "r", 15, Value::Null, None, None).await.unwrap();
+    e.ap.approval_request("ask", None, "r", 15, Value::Null, None, None, None).await.unwrap();
 }
 
 #[tokio::test]
-async fn a_request_holds_the_requesters_card_in_needs_you() {
+async fn a_request_holds_the_requesters_card_in_needs_you_and_its_decision_is_pushed() {
     let e = env();
-    let r1 = e.ap.approval_request("window", Some("mizar"), "needs high", 30, gate(), Some("cc-1"), None).await.unwrap();
+    let r1 = e.ap.approval_request("window", Some("mizar"), "needs high", 30, gate(), Some("cc-1"), Some("lyra"), None).await.unwrap();
     let task = s(&r1["card_id"]).to_string();
     assert_eq!(task, "cc-1", "the requester's session is its card");
     let card = e.store.card_get(&task).unwrap();
@@ -310,6 +310,11 @@ async fn a_request_holds_the_requesters_card_in_needs_you() {
     e.ap.reject(s(&r2["request_id"]), &d).await.unwrap();
     let card = e.store.card_get(&task).unwrap();
     assert_eq!((card["section"].as_str(), card["status"].clone()), (Some("idle"), Value::Null));
+    let lines = e.tools.lines(2).await;
+    assert_eq!(lines, [
+        (Some("lyra".to_string()), "cc-1".to_string(), format!("Tony approved your request {} (needs high). The grant holds for 30 minutes.", s(&r1["request_id"]))),
+        (None, "cc-1".to_string(), format!("Tony denied your request {} (checks tripped). Nothing was granted.", s(&r2["request_id"]))),
+    ], "the session that asked hears each decision, on its own node");
 
     let list = e.ap.approvals_of(&task);
     assert_eq!(list.len(), 2);
@@ -347,7 +352,7 @@ async fn sweep_expires_and_a_decided_request_stays_decided() {
 async fn reject_and_wait() {
     let e = env();
     let (d, _) = e.enrol("phone");
-    let r = e.ap.approval_request("window", Some("mizar"), "r", 30, gate(), None, None).await.unwrap();
+    let r = e.ap.approval_request("window", Some("mizar"), "r", 30, gate(), None, None, None).await.unwrap();
     let rid = s(&r["request_id"]).to_string();
     let pending = e.ap.approval_wait(&rid, 0.0).await.unwrap();
     assert_eq!(pending["status"], "pending");
@@ -364,7 +369,7 @@ async fn reject_and_wait() {
 async fn only_the_requester_cancels() {
     let e = env();
     let me = format!("cc{}", "1".repeat(32));
-    let r = e.ap.approval_request("window", Some("mizar"), "r", 30, gate(), Some(&me), None).await.unwrap();
+    let r = e.ap.approval_request("window", Some("mizar"), "r", 30, gate(), Some(&me), None, None).await.unwrap();
     let rid = s(&r["request_id"]).to_string();
     for who in [None, Some(format!("cc{}", "2".repeat(32)))] {
         assert_eq!(code(e.ap.approval_cancel(&rid, who.as_deref()).await), "not_requester");
@@ -381,7 +386,7 @@ async fn only_the_requester_cancels() {
 async fn a_waiting_request_wakes_on_decision() {
     let e = env();
     let (_, mut pk) = e.enrol("phone");
-    let r = e.ap.approval_request("window", None, "r", 30, gate(), None, None).await.unwrap();
+    let r = e.ap.approval_request("window", None, "r", 30, gate(), None, None, None).await.unwrap();
     let rid = s(&r["request_id"]).to_string();
     let ap = e.ap.clone();
     let id = rid.clone();
@@ -430,7 +435,7 @@ async fn admin_ssh_grant_and_certificate() {
     let (d, mut pk) = e.enrol("phone");
     let pubkey = ssh_pubkey();
     let payload = json!({"mint": "ssh_cert", "pubkey": pubkey, "nodes": ["capella", "altair"]});
-    let r = e.ap.approval_request("credential", None, "fix sshd", 30, payload.clone(), Some("cc-123"), None).await.unwrap();
+    let r = e.ap.approval_request("credential", None, "fix sshd", 30, payload.clone(), Some("cc-123"), None, None).await.unwrap();
     let card = e.store.card_get(s(&r["card_id"])).unwrap();
     assert_eq!((card["section"].as_str(), card["status"].as_str()), (Some("needs_you"), Some("approval")));
     let rid = s(&r["request_id"]).to_string();
@@ -470,7 +475,7 @@ async fn a_window_grant_covers_exactly_its_payload() {
     let payload = json!({"gate": "plugin_commits", "change": "c1", "plugins": [
         {"plugin": "zotero", "commit": B, "from": A},
         {"plugin": "engcyc", "commit": A, "source": "git@example.test:engcyc.git"}]});
-    let r = e.ap.approval_request("window", Some("mizar"), "zotero sync and a new engcyc", 30, payload.clone(), None, None).await.unwrap();
+    let r = e.ap.approval_request("window", Some("mizar"), "zotero sync and a new engcyc", 30, payload.clone(), None, None, None).await.unwrap();
     let rid = s(&r["request_id"]).to_string();
     let a = e.approval_assertion(&mut pk, &rid);
     e.ap.approve(&rid, &a).await.unwrap();
@@ -487,24 +492,24 @@ async fn a_window_grant_covers_exactly_its_payload() {
 async fn an_ask_is_the_cards_ask_until_its_requester_ends_it_or_a_newer_one_comes() {
     let e = env();
     let me = format!("cc{}", "1".repeat(32));
-    let old = e.ap.approval_request("ask", Some("mizar"), "sign in to github", 15, json!({"seat": "s1"}), Some(&me), None).await.unwrap();
+    let old = e.ap.approval_request("ask", Some("mizar"), "sign in to github", 15, json!({"seat": "s1"}), Some(&me), None, None).await.unwrap();
     let card = e.store.card_get(&me).unwrap();
     assert_eq!((card["status"].as_str(), card["reason"].as_str()), (Some("ask"), Some("sign in to github")));
     assert!(e.ap.approvals_of(&me).is_empty(), "an ask is no approval");
     assert_eq!(code(e.ap.approve_options(s(&old["request_id"]))), "bad_request", "an ask takes no passkey");
-    let new = e.ap.approval_request("ask", Some("mizar"), "pass the captcha", 15, Value::Null, Some(&me), None).await.unwrap();
+    let new = e.ap.approval_request("ask", Some("mizar"), "pass the captcha", 15, Value::Null, Some(&me), None, None).await.unwrap();
     assert_eq!(e.ap.approval_get(s(&old["request_id"])).unwrap()["status"], "superseded");
     assert_eq!(e.store.card_get(&me).unwrap()["reason"], "pass the captcha");
     assert_eq!(e.ap.approval_cancel(s(&new["request_id"]), Some(&me)).await.unwrap()["status"], "cancelled");
     let card = e.store.card_get(&me).unwrap();
     assert_eq!(card["section"], "idle");
-    let late = e.ap.approval_request("ask", Some("mizar"), "approve the merge", 15, Value::Null, Some(&me), None).await.unwrap();
+    let late = e.ap.approval_request("ask", Some("mizar"), "approve the merge", 15, Value::Null, Some(&me), None, None).await.unwrap();
     e.clock.advance(REQUEST_TTL_S + 1.0);
     e.ap.sweep().await;
     assert_eq!(e.ap.approval_get(s(&late["request_id"])).unwrap()["status"], "expired");
     let live = LiveSession { session_id: me.clone(), ..LiveSession::default() };
     e.store.reconcile(&[("mizar".to_string(), vec![live])].into()).unwrap();
-    let last = e.ap.approval_request("ask", Some("mizar"), "pick a branch", 15, Value::Null, Some(&me), None).await.unwrap();
+    let last = e.ap.approval_request("ask", Some("mizar"), "pick a branch", 15, Value::Null, Some(&me), None, None).await.unwrap();
     let out = e.store.reconcile(&[("mizar".to_string(), vec![])].into()).unwrap();
     let ended: Vec<String> = serde_json::from_value(out["ended"].clone()).unwrap();
     assert_eq!(ended, [s(&card["card_id"])]);
@@ -549,20 +554,6 @@ async fn agent_opens_a_card_and_an_order_the_node_verifies() {
     let envs = e.ap.order_pull(AGENT_NODE, None, 0.0).await.unwrap();
     let last = envs.as_array().unwrap().iter().find(|x| x["order"]["order_id"] == plain["order_id"]).unwrap().clone();
     assert_eq!(last["order"]["payload"], json!({"node": AGENT_NODE, "model": "sonnet", "effort": "low"}));
-}
-
-#[tokio::test]
-async fn retire_issues_an_order_naming_the_session_and_opens_no_card() {
-    let e = env();
-    for bad in ["", "has space", "x/../y"] {
-        assert_eq!(code(e.ap.retire(AGENT_NODE, bad)), "bad_request", "{bad:?}");
-    }
-    assert_eq!(code(e.ap.retire("Bad Node", "cc01")), "not_allowed");
-    let out = e.ap.retire(AGENT_NODE, "cc01").unwrap();
-    let envs = e.ap.order_pull(AGENT_NODE, None, 0.0).await.unwrap();
-    let body = verify_order(&envs[0], &e.grant_pub(), AGENT_NODE, e.now()).unwrap();
-    assert_eq!((body["kind"].as_str(), &body["payload"], &body["order_id"]), (Some("retire"), &json!({"session_id": "cc01"}), &out["order_id"]));
-    assert_eq!(e.ap.order_done(s(&out["order_id"]), false, "gone").unwrap()["recorded"], true, "a failed retire touches no card");
 }
 
 #[tokio::test]

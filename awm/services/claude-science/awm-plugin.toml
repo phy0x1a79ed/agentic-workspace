@@ -55,7 +55,13 @@ verbs = ["get", "query"]
 
 [[calls]]
 tool = "dvc"
-verbs = ["coverage", "scope_status"]
+verbs = ["scope_status"]
+
+# The gateway's own verbs are soft calls: the gateway is always there.
+[[calls]]
+tool = "gateway"
+verbs = ["coverage"]
+soft = true
 
 [[calls]]
 tool = "auth"

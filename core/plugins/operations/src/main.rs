@@ -29,6 +29,11 @@ enum Cmd {
         #[arg(long, default_value_t = 15)]
         minutes: i64,
     },
+    /// Approve the enrolment request whose page shows `code` (R85).
+    EnrolApprove {
+        #[arg(long)]
+        code: String,
+    },
     /// List the enrolled devices.
     Devices,
     /// Parse every stored key and passkey, and open each store read-only. Exits 1 on a fault.
@@ -170,6 +175,7 @@ async fn main() -> anyhow::Result<()> {
     match cmd {
         Some(Cmd::Door { node }) => std::process::exit(door::forced_command(&node, None)),
         Some(Cmd::EnrolLink { minutes }) => std::process::exit(control(json!({"cmd": "enrol_link", "minutes": minutes}))),
+        Some(Cmd::EnrolApprove { code }) => std::process::exit(control(json!({"cmd": "enrol_approve", "code": code}))),
         Some(Cmd::Devices) => std::process::exit(control(json!({"cmd": "devices"}))),
         Some(Cmd::CheckState { copy, migrate }) => std::process::exit(check_state(copy, migrate)?),
         Some(Cmd::State { cmd }) => std::process::exit(awm_statecheck::cli::run(&cmd, "operations", &snapshot::decl(&awm_dir)?)?),

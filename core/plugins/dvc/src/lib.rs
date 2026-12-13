@@ -1,9 +1,8 @@
 //! The dvc plugin: the chinook Globus collection as an append-only remote for the shared DVC
 //! cache, the two backup jobs and their run history, and the scope data verbs over
-//! awm-dvcdata. routine's timers fire the jobs; this crate decides what they do.
+//! awm-dvcdata. Its own systemd timers fire the jobs.
 
 pub mod backup;
-pub mod clock;
 pub mod config;
 pub mod coverage;
 pub mod cron;
@@ -14,6 +13,7 @@ pub mod scopedata;
 pub mod service;
 pub mod snapshot;
 pub mod sync;
+pub mod timers;
 pub mod transfer;
 pub mod watcher;
 

@@ -4,9 +4,10 @@
 //! The agent opens an admin ssh credential request for shogun with `approval_request`, then names it
 //! in `request_human kind=approval`. The front posts it to the approval channel. An admin's
 //! `approve` or `deny` in that post's thread decides it on the approver, as a passkey tap
-//! would, and the agent fetches the certificate with `approval_get`. No verb grants: only a
-//! message event from an admin's own hand does, and social flags as `relayed` any message it
-//! sent for a person. A Slack approval never grants anything but admin@shogun.
+//! would, and the approver pushes the decision, with the certificate, into the agent's
+//! session. No verb grants: only a message event from an admin's own hand does, and social
+//! flags as `relayed` any message it sent for a person. A Slack approval never grants anything
+//! but admin@shogun.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -77,15 +78,13 @@ fn first_word(text: &str) -> String {
     text.split_whitespace().next().map(|w| w.to_lowercase().chars().filter(|c| c.is_ascii_lowercase()).collect()).unwrap_or_default()
 }
 
-/// The approval path's ways out: the Slack post, the approver and the session line.
+/// The approval path's ways out: the Slack post and the approver.
 pub trait ArbutusIo: Send + Sync {
     fn post<'a>(&'a self, account: &'a str, channel: &'a str, text: &'a str, thread: Option<&'a str>, quiet: bool) -> BoxFut<'a, Result<Value, String>>;
     /// The request as `approval_get` returns it.
     fn request<'a>(&'a self, request_id: &'a str) -> BoxFut<'a, Result<Value, String>>;
     /// Grant or deny the request on the approver, in the named admin's name.
     fn decide<'a>(&'a self, request_id: &'a str, admin: &'a str, approve: bool) -> BoxFut<'a, Result<Value, String>>;
-    /// Type a line into a session on the named node.
-    fn tell<'a>(&'a self, node: &'a str, session: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>>;
 }
 
 pub struct Approvals {
@@ -198,27 +197,12 @@ impl Approvals {
             (Ok(_), false) => ("denied", format!("Denied by {admin}.")),
             (Err(e), _) => ("failed", format!("Nothing was decided: {}", slack(&e))),
         };
-        Some(self.close(rec, state, &admin, &text).await)
-    }
-
-    async fn close(&self, rec: &mut Value, state: &str, admin: &str, text: &str) -> String {
         rec["state"] = json!(state);
         rec["decided_by"] = json!(admin);
         rec["decided_at"] = json!(crate::now());
         if let Err(e) = self.save(rec) {
             tracing::warn!("operations: could not record approval {}: {e}", rec["ref"]);
         }
-        let r = rec["ref"].as_str().unwrap_or_default();
-        let line = if state == "approved" {
-            format!("Admin approval {r} is approved by {admin} in Slack. approval_get returns its ssh certificate.")
-        } else {
-            format!("Admin approval {r} is {state}, by {admin} in Slack. Nothing was granted.")
-        };
-        if let Some(session) = rec["session"].as_str().filter(|j| !j.is_empty()) {
-            if let Err(e) = self.io.tell(rec["node"].as_str().unwrap_or_default(), session, &line).await {
-                tracing::info!("operations: {session} did not take the approval line: {e}");
-            }
-        }
-        text.to_string()
+        Some(text)
     }
 }
