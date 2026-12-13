@@ -1,10 +1,12 @@
-//! The channel plugin: private channels to the other side of a room or a machine.
+//! The channel plugin: private channels to the other side of a room or a machine, and the sites
+//! each node serves.
 //!
-//! One binary serves two services and picks one by `AWM_SERVICE_NAME`. `channel` runs on every
+//! One binary serves three services and picks one by `AWM_SERVICE_NAME`. `channel` runs on every
 //! member node, holds its sessions' channels and supervises `tether-operator`. `relay` runs on
 //! the public host, keeps every room and issues every machine slot, and supervises
-//! `tether-relay`. `channel issue` is the operator daemon's slot issuer: the daemon runs it once
-//! per request, with one JSON object on stdin and one on stdout.
+//! `tether-relay`. `sites` runs on every node and serves that node's front. `channel issue` is the
+//! operator daemon's slot issuer: the daemon runs it once per request, with one JSON object on
+//! stdin and one on stdout. `channel sites-import` moves pages' index into the public front.
 
 mod channel;
 mod db;
@@ -12,6 +14,7 @@ mod frame;
 mod kinds;
 mod manifest;
 mod relay;
+mod site;
 mod tether;
 
 use std::sync::Arc;
@@ -70,6 +73,7 @@ fn registry(ch: &Arc<Channels>) -> frame::Registry {
         .with(Arc::new(kinds::peer::Peer { ch: ch.clone() }))
         .with(Arc::new(kinds::bucket::Inbox::default()))
         .with(Arc::new(kinds::bucket::Drive::default()))
+        .with(Arc::new(kinds::site::Site::new(ch.clone())))
 }
 
 const ATTACH: &str = r#"For a plugin service that holds a persistent room: its room, opened the first time, and the loopback `port` and one-use `token` of channel's direct socket. The service then holds that socket, and the room's messages and its writes cross it, never the gateway. The room outlives the socket. A service that holds several rooms names each with `key`."#;
@@ -342,8 +346,11 @@ async fn issue() -> i32 {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    if std::env::args().nth(1).as_deref() == Some("issue") {
-        std::process::exit(issue().await);
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("issue") => std::process::exit(issue().await),
+        Some("sites-import") => std::process::exit(site::import::main(&args[2..])),
+        _ => {}
     }
     awm_plugin_sdk::telemetry::init();
     let awm_dir = awm_plugin_sdk::config::awm_dir();
@@ -352,6 +359,7 @@ async fn main() -> anyhow::Result<()> {
     let service = svc.context().env().service.clone();
     match service.as_str() {
         "relay" => run_relay(svc).await,
+        "sites" => site::run(svc).await,
         _ => run_channel(svc).await,
     }
 }

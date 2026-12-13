@@ -6,6 +6,7 @@ pub mod bucket;
 pub mod machine;
 pub mod peer;
 pub mod room;
+pub mod site;
 
 use std::time::Duration;
 

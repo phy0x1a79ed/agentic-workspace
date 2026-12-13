@@ -1,6 +1,6 @@
 //! The public door's verdicts against Python's (`vectors/policy.json`), plus the profile's security claims.
 
-use awm_plugin_auth::policy::{self, classify, slices, tether, vault, Verdict};
+use awm_plugin_auth::policy::{self, classify, sites, slices, tether, vault, Verdict};
 use base64::Engine;
 use serde_json::{json, Value};
 
@@ -217,3 +217,17 @@ fn the_tether_mount_claims_its_surface_and_refuses_near_misses() {
     }
 }
 
+
+#[test]
+fn the_sites_mount_needs_no_session_and_claims_only_an_address() {
+    for path in ["/s/sites/pKrmOMI1fX3sOqVm/", "/s/sites/bio", "/s/sites/bio/a/b.css", "/s/sites/A_b-9/x?y"] {
+        assert!(sites::owns(path), "{path}");
+        assert_eq!(classify(path), Verdict::Site, "{path}");
+        assert!(policy::allows(path, None) && policy::allows(path, Some("tony")), "{path}");
+    }
+    for path in ["/s/sites/", "/s/sites", "/s/sites/a.b/", "/s/sites/a b/", "/s/sitesx/a", "/s/sites/x\n", &format!("/s/sites/{}/", "a".repeat(65))] {
+        assert!(!sites::owns(path), "{path:?}");
+        assert_eq!(classify(path), Verdict::Deny, "{path:?}");
+    }
+    assert_eq!(classify("/room/acre-anchor-kettle/file/notes.txt"), Verdict::Tether, "a room's files stay the room's, never a site");
+}

@@ -69,6 +69,10 @@ async fn both_manifests_match_the_python_ones() {
     let child = crate::tether::adopted::Adopted::new(Paths::new(Role::Relay, tmp.path()), fake_probe(tmp.path().join("none")), Default::default());
     let golden: Value = serde_json::from_str(include_str!("../tests/golden/relay.api.json")).unwrap();
     assert_eq!(norm(&crate::relay_service(awm_plugin_sdk::Service::new(env("relay")), relay, child).manifest()), norm(&golden));
+
+    let sites = Arc::new(crate::site::Sites::new(NODE, None, &tmp.path().join("sites"), "https://x.example", "http://127.0.0.1:7819").unwrap());
+    let golden: Value = serde_json::from_str(include_str!("../tests/golden/sites.api.json")).unwrap();
+    assert_eq!(norm(&crate::site::sites_service(awm_plugin_sdk::Service::new(env("sites")), sites).manifest()), norm(&golden));
 }
 
 // -- the relay half's door ------------------------------------------------------
@@ -1021,4 +1025,93 @@ async fn a_daemon_launched_another_way_is_replaced_once_idle() {
         assert_ne!(fake.pid(), pid);
         assert_eq!(next.reconcile().await["action"], "none");
     }
+}
+
+// -- sites --------------------------------------------------------------------
+
+/// The mesh as the site kind reaches it: each node's `sites` in process, and canned slices.
+struct Fronts {
+    nodes: Vec<(String, awm_plugin_sdk::TestService)>,
+    slices: Value,
+}
+
+#[async_trait::async_trait]
+impl crate::kinds::site::Backends for Fronts {
+    async fn sites(&self, call: &awm_plugin_sdk::Call, node: &str, verb: &str, mut args: Value) -> Result<Value, awm_plugin_sdk::VerbError> {
+        args["_caller_trust"] = json!(call.caller_trust().unwrap_or("untrusted"));
+        let svc = &self.nodes.iter().find(|(n, _)| n == node).unwrap_or_else(|| panic!("no front on {node}")).1;
+        svc.call_from("channel", verb, args, call.caller.clone(), call.identity.clone()).await
+    }
+
+    fn nodes(&self, _call: &awm_plugin_sdk::Call) -> Vec<String> {
+        self.nodes.iter().map(|(n, _)| n.clone()).collect()
+    }
+
+    async fn slices(&self, _call: &awm_plugin_sdk::Call) -> Value {
+        self.slices.clone()
+    }
+}
+
+#[tokio::test]
+async fn a_site_is_bound_listed_replaced_and_closed_through_the_six_verbs() {
+    use crate::site::{sites_service, Sites};
+    let tmp = tempfile::tempdir().unwrap();
+    let node = MemberNode::new(tmp.path(), NODE, Arc::new(|_, _, _| Box::pin(async { Err("no relay".to_string()) })), Captured::default(), Sessions::default());
+    let front = |name: &str, public: bool| {
+        let dir = tmp.path().join(name);
+        let root = dir.join("www");
+        let sites = Arc::new(Sites::new(name, public.then_some(root.as_path()), &dir.join("state"), &format!("https://{name}.example"), "http://127.0.0.1:7819").unwrap());
+        sites_service(awm_plugin_sdk::Service::new(env("sites")), sites)
+    };
+    let fronts = Fronts {
+        nodes: vec![(NODE.into(), front(NODE, false).into_test().await.unwrap()), ("deneb".into(), front("deneb", true).into_test().await.unwrap())],
+        slices: json!({"slices": [
+            {"token": "t1", "note_id": "n1", "user": null, "write": false, "url": "https://deneb.example/slice/t1/", "revoked_at": null, "expires_at": null},
+            {"token": "t2", "note_id": "n2", "user": "sam", "write": true, "url": "https://deneb.example/slice/t2/", "revoked_at": 1.0, "expires_at": null},
+        ]}),
+    };
+    let kind = crate::kinds::site::Site::with(node.ch.clone(), Arc::new(fronts), "deneb");
+    let svc = crate::frame::Registry::new().with(Arc::new(kind)).publish(awm_plugin_sdk::Service::new(env("channel"))).into_test().await.unwrap();
+    let caller = awm_plugin_sdk::Caller { node: NODE.into(), session: Some("cc11".into()), ..Default::default() };
+    let id = awm_plugin_sdk::Identity { node: NODE.into(), scope: Some("awm/x".into()), trust: Some("trusted".into()), holder: "channel".into(), ..Default::default() };
+    let call = |verb: &'static str, mut args: Value| {
+        args["_caller_trust"] = json!("trusted");
+        let (svc, caller, id) = (&svc, caller.clone(), id.clone());
+        async move { svc.call_as(verb, args, caller, Some(id)).await }
+    };
+
+    let page = tmp.path().join("report.html");
+    std::fs::write(&page, "<p>zq-one</p>").unwrap();
+    let report = call("open", json!({"kind": "site", "name": "report", "file": page.display().to_string()})).await.unwrap();
+    let link = report["link"].as_str().unwrap().to_string();
+    assert!(link.starts_with("https://deneb.example/pages/") && link.contains('#'), "a page goes to the public front by default: {link}");
+
+    let docs = tmp.path().join("docs");
+    std::fs::create_dir_all(docs.join("sub")).unwrap();
+    std::fs::write(docs.join("index.html"), "<a href=sub/b.css>").unwrap();
+    std::fs::write(docs.join("sub/b.css"), "a{}").unwrap();
+    std::fs::write(docs.join(".env"), "SECRET=1").unwrap();
+    let folder = call("open", json!({"kind": "site", "name": "docs", "front": "portal", "path": docs.display().to_string(), "access": "members"})).await.unwrap();
+    assert_eq!((folder["source"].as_str(), folder["front"].as_str(), folder["state"].as_str()), (Some("folder"), Some("portal"), Some("live")));
+    let tree = tmp.path().join(NODE).join("state/store/tree").join(folder["address"].as_str().unwrap());
+    assert!(tree.join("sub/b.css").is_file() && !tree.join(".env").exists(), "the folder is copied, its secrets left behind");
+
+    let rows = call("list", json!({"kind": "site"})).await.unwrap()["channels"].as_array().unwrap().clone();
+    let names: Vec<&str> = rows.iter().map(|r| r["name"].as_str().unwrap()).collect();
+    assert_eq!(names.iter().filter(|n| ["report", "docs", "slice-n1"].contains(n)).count(), 3, "{names:?}");
+    assert!(!names.contains(&"slice-n2"), "a revoked slice is no live link");
+    assert!(rows.iter().all(|r| r["kind"] == "site"));
+
+    std::fs::write(&page, "<p>zq-two</p>").unwrap();
+    let replaced = call("post", json!({"name": "report", "file": page.display().to_string()})).await.unwrap();
+    assert_eq!(replaced["link"], link, "a site found by its name alone, and its link kept");
+    let renamed = call("patch", json!({"name": "docs", "display": "Docs"})).await.unwrap();
+    assert_eq!((renamed["display"].as_str(), &renamed["address"], &renamed["link"]), (Some("Docs"), &folder["address"], &folder["link"]));
+    assert_eq!(call("get", json!({"name": "docs"})).await.unwrap()["state"], "live");
+
+    call("close", json!({"name": "report"})).await.unwrap();
+    let gone = call("get", json!({"kind": "site", "name": "report"})).await.unwrap_err();
+    assert!(gone.message.contains("no open site named \"report\""), "{gone}");
+    let low = svc.call_as("open", json!({"kind": "site", "name": "x", "file": page.display().to_string(), "_caller_trust": "untrusted"}), caller.clone(), None).await.unwrap_err();
+    assert!(low.message.contains("may not open bind on a site"), "{low}");
 }

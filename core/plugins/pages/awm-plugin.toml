@@ -1,4 +1,6 @@
 # Unlisted public web pages. A singleton on the node whose web server serves PAGES_ROOT.
+# channel's sites replace it (DECISIONS § zero-calls/sites); its verbs are off the agent
+# surface until wave C deletes it.
 [plugin]
 name = "pages"
 version = "0.1.0"
@@ -14,8 +16,15 @@ service = "pages"
 level = "private"
 verbs = ["list", "post", "remove"]
 
+[tool.verb.list]
+user = false
+
 [tool.verb.post]
+user = false
 files = ["file"]
+
+[tool.verb.remove]
+user = false
 
 [needs]
 platform = ["linux"]

@@ -1,8 +1,10 @@
 # Private channels (channels.md R110): a room at the public host's relay, or a machine
-# through the tether. One binary serves both halves and picks one by AWM_SERVICE_NAME.
-# `channel` runs on every member node and supervises tether-operator. `relay` runs only
-# on the public host (profile relay-host), keeps every room and issues every machine slot,
-# and supervises tether-relay. The public host excludes `channel/channel`.
+# through the tether, and the sites each node serves. One binary serves every service and
+# picks one by AWM_SERVICE_NAME. `channel` runs on every member node and supervises
+# tether-operator. `relay` runs only on the public host (profile relay-host), keeps every
+# room and issues every machine slot, and supervises tether-relay. `sites` runs on every
+# node: the public host's serves the public front, any other node's its own portal. The
+# public host excludes `channel/channel`.
 [plugin]
 name = "channel"
 exclusive = true
@@ -17,6 +19,10 @@ name = "relay"
 run = "run.sh"
 profiles = ["relay-host"]
 
+[[service]]
+name = "sites"
+run = "run.sh"
+
 # The one front for every chat, bucket, browser and machine (DECISIONS § tool-review/channels):
 # six user verbs, each with an `action` per kind. `attach` (genai's room) and `deliver` (a line
 # pushed into a session, for operations and the peer chat) are plugin-facing.
@@ -30,6 +36,7 @@ verbs = ["attach", "close", "deliver", "get", "list", "open", "patch", "post"]
 
 [tool.verb.open]
 identity = true
+files = ["file"]
 
 [tool.verb.close]
 identity = true
@@ -62,6 +69,37 @@ major = 1
 service = "relay"
 level = "private"
 verbs = ["clear", "close", "feed", "history", "issue", "join", "open", "status", "take_back", "tether", "write"]
+
+# One node's front: its site registry and the mount that serves it at /s/sites/. channel's
+# `site` kind is the only caller, on this node or across an edge.
+[[tool]]
+name = "sites"
+major = 1
+service = "sites"
+level = "private"
+node = true
+verbs = ["bind", "list", "show", "unbind", "update", "upload"]
+
+[tool.verb.bind]
+user = false
+files = ["file"]
+
+[tool.verb.list]
+user = false
+
+[tool.verb.show]
+user = false
+
+[tool.verb.unbind]
+user = false
+
+[tool.verb.update]
+user = false
+files = ["file"]
+
+[tool.verb.upload]
+user = false
+files = ["file"]
 
 # Every call is soft: the public host has no reflection (fleet.md R79), and a call that gated
 # install would refuse the plugin there.
@@ -99,4 +137,21 @@ soft = true
 [[calls]]
 tool = "relay"
 verbs = ["clear", "close", "feed", "history", "issue", "join", "open", "take_back", "write"]
+soft = true
+
+# A site is served by the `sites` of the node that holds its front.
+[[calls]]
+tool = "sites"
+verbs = ["bind", "list", "show", "unbind", "update", "upload"]
+soft = true
+
+# A site list shows Trilium's slices, and each node's plugin pages with their landing cards.
+[[calls]]
+tool = "trilium"
+verbs = ["slice_list"]
+soft = true
+
+[[calls]]
+tool = "auth"
+verbs = ["landing"]
 soft = true
