@@ -154,7 +154,9 @@ async fn run_channel(svc: Service) -> anyhow::Result<()> {
         store: channel::store::Store::open(&dir.join("channels.db"))?,
         relay: Arc::new(move |verb, args, timeout| {
             let hub = h1.clone();
-            Box::pin(async move { hub.call_with("relay", verb, args, &CallOpts { timeout, ..CallOpts::default() }).await.map_err(relay_error) })
+            // relay serves this node's channel, never a session: a spawned task drops the caller's identity.
+            let call = tokio::spawn(async move { hub.call_with("relay", verb, args, &CallOpts { timeout, ..CallOpts::default() }).await.map_err(relay_error) });
+            Box::pin(async move { call.await.map_err(|e| format!("the relay call stopped: {e}"))? })
         }),
         machines,
         send: Arc::new(move |node, session, text| {
