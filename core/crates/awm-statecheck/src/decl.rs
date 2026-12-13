@@ -215,29 +215,29 @@ mod tests {
     #[test]
     fn parses_a_declaration() {
         let text = r#"
-dirs = ["services/routine", "${AWM_DIR}/land"]
+dirs = ["services/dvc", "${AWM_DIR}/land"]
 [[additive]]
-path = "services/routine/routine.db"
+path = "services/dvc/dvc.db"
 table = "timer_slots"
 [[transient]]
 path = "land/lease.json"
 [[transient]]
-path = "services/routine/routine.db"
+path = "services/dvc/dvc.db"
 table = "cache"
 [[size_only]]
 path = "/srv/big"
 [[extra]]
 name = "units"
-path = "${HOME}/.config/systemd/user/awm-routine-*"
+path = "${HOME}/.config/systemd/user/awm-dvc-*"
 "#;
         let d = Decl::parse(text, Path::new("/a/services/x"), Path::new("/a"), env).unwrap();
-        assert_eq!(d.dirs, [PathBuf::from("/a/services/routine"), PathBuf::from("/a/land")]);
+        assert_eq!(d.dirs, [PathBuf::from("/a/services/dvc"), PathBuf::from("/a/land")]);
         assert!(d.is_transient_file(Path::new("/a/land/lease.json")));
         assert!(!d.is_transient_file(Path::new("/a/land/tickets")));
-        assert!(d.is_transient_table(Path::new("/a/services/routine/routine.db"), "cache"));
+        assert!(d.is_transient_table(Path::new("/a/services/dvc/dvc.db"), "cache"));
         assert!(d.is_size_only(Path::new("/srv/big/blob")));
-        assert_eq!(d.extra[0].path, PathBuf::from("/home/u/.config/systemd/user/awm-routine-*"));
-        assert!(matches(&d.extra[0].path, Path::new("/home/u/.config/systemd/user/awm-routine-x.timer")));
+        assert_eq!(d.extra[0].path, PathBuf::from("/home/u/.config/systemd/user/awm-dvc-*"));
+        assert!(matches(&d.extra[0].path, Path::new("/home/u/.config/systemd/user/awm-dvc-x.timer")));
     }
 
 }

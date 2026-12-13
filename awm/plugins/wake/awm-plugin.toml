@@ -1,6 +1,6 @@
 # The plugin contract (docs/redux/drafts/plugin-contract.md).
-# The cloud project's install config places it on mizar and alcor (fleet.md R140). It is also the
-# machines@1 backend for the machines in its node's wake.toml [machines] table: only mizar's has one.
+# The machines@1 backend for the machines in its node's wake.toml [machines] table. The cloud
+# project's install config places it on mizar, the node whose table has machines.
 [plugin]
 name = "wake"
 version = "0.1.0"
@@ -12,41 +12,16 @@ path = "."
 run = "run.sh"
 install = "install.sh"
 
+# A backend: agents reach it only through the gateway's machine verbs.
 [[tool]]
 name = "wake"
 major = 1
 service = "wake"
 implements = ["machines@1"]
 level = "public"
-verbs = [
-    "boot", "handover", "list", "nodes", "standby_release", "standby_status", "standby_take",
-    "start", "status", "stop", "wake",
-]
-
-# machines@1: agents reach these through gateway's machine verbs only.
-[tool.verb.list]
 user = false
-
-[tool.verb.start]
-user = false
-
-[tool.verb.stop]
-user = false
+verbs = ["list", "start", "stop"]
 
 [needs]
 secrets = []
 network = ["udp:9 broadcast", "tcp:22 lan"]
-
-[[calls]]
-tool = "reflection"
-verbs = ["message", "start_other"]
-
-# A harness plugin serves revive_report (harness-contract.md).
-[[calls]]
-contract = "harness@1"
-verbs = ["revive_report"]
-
-[[calls]]
-tool = "wake"
-verbs = ["standby_release", "standby_take"]
-soft = true

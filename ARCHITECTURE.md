@@ -208,8 +208,7 @@ The gateway serves two tools itself, and `native.rs` holds their verb tables. `g
 - **Backups.** `backups`, `backup_run`, `backup_schedule`, `gc`, `coverage`, `sync` and `task` route to this node's own dvc. A node whose dvc is only a face refuses them.
 - **Standby.** `handover`, `standby_take`, `standby_release`, `standby_status` and `boot` (`standby.rs`) pair the two nodes that `<AWM_DIR>/wake.toml` names. A gateway asks its partner over the edge path `/hub/standby`, which takes only a take or a release for the asking node. With a partner set, the gateway watches it and runs the boot routine once per boot, marked in `<AWM_DIR>/wake/boot_id`.
   **CAUTION** Each node of the pair needs an edge to the other: the handover goes one way and the boot routine's release the other. A handover with no way to the partner refuses and reboots nothing.
-  **CAUTION** While the wake plugin on a node still serves `standby_take`, that node's gateway runs no watchdog and no boot routine, so the node runs one of each.
-- **Rollout.** `awm rollout` runs the `awm-rollout` crate, which `scripts/rollout.sh` calls. `routine rollout` runs the same crate until routine goes.
+- **Rollout.** `awm rollout` runs the `awm-rollout` crate, which `scripts/rollout.sh` calls.
 
 **CAUTION** The gateway's emit topics stay `awm/plugins`, `awm/services` and `awm/usage`: they name the platform, not a tool. telemetry, kb's guide and auth subscribe to them by that name.
 

@@ -90,8 +90,8 @@ pub const BRIEF: &str = r#"You are a worker session, started by {started_by}. {w
 2. Report what you did {report_to}.
 3. Close with `reflection(verb="stop", args={{confirm:true}})`. It stops your own session, so it takes no `to`."#;
 
-/// Wrap the first prompt of every briefed start, whoever starts it: a session, a routine's fixer,
-/// a deploy's refresh or a board button.
+/// Wrap the first prompt of every briefed start, whoever starts it: a session, a deploy's
+/// refresh or a board button.
 pub const PROMPT_PREFIX: &str = "Your task, from {started_by}:\n\n";
 pub const PROMPT_SUFFIX: &str = "\n\nWhen this task is done, landed and verified, sign off with the `retire` skill: debrief, report {report_to}, then stop. Do not wait idle for more work. Keep to this task and message no other session.";
 

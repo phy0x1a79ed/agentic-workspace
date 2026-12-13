@@ -1237,29 +1237,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "awm-plugin-routine"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "awm-plugin-sdk 0.3.1",
- "awm-rollout",
- "awm-statecheck",
- "chrono",
- "clap",
- "libc",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "toml",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "awm-plugin-scopes"
 version = "0.1.0"
 dependencies = [

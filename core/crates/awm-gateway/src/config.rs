@@ -63,7 +63,7 @@ pub struct Config {
     /// Services this gateway serves but does not spawn: another user's systemd unit runs them (R99).
     #[serde(default)]
     pub external: Vec<ExternalService>,
-    /// The fleet rollout table. The routine plugin reads it. The gateway ignores it.
+    /// The fleet rollout table. `awm rollout` reads it. The gateway ignores it.
     #[serde(default)]
     pub fleet: Option<toml::Value>,
     /// The swarm this node reports to. The telemetry plugins read it. The gateway ignores it.

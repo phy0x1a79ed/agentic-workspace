@@ -29,7 +29,6 @@ STORES = [
     ("operations", "core/plugins/operations/src/store.rs"),
     ("operations", "core/plugins/operations/src/relay.rs"),
     ("operations", "core/plugins/operations/src/approver.rs"),
-    ("routine", "core/plugins/routine/src/store.rs"),
     ("scopes", "core/plugins/scopes/src/db.rs"),
     ("social", "core/plugins/social/src/db.rs"),
     ("store", "core/crates/awm-store/src/settings.rs"),
