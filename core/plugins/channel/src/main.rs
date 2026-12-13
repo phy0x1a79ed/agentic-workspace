@@ -172,11 +172,11 @@ async fn run_channel(svc: Service) -> anyhow::Result<()> {
     let socket = paths.control_socket();
     supervise(&ctx, paths, child);
     let host = seat::Host::open(&hub, channels.clone()).await?;
-    let (seats, seats_hub) = (host.clone(), hub.clone());
+    let seats = host.clone();
     let svc = channel_service(svc, channels, host)
         .on_ready(async move {
             if let Some(h) = &seats {
-                h.start(seats_hub);
+                h.start();
             }
             tokio::spawn(stream.clone().watch_forever(socket));
             ready.resume();

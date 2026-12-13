@@ -51,11 +51,9 @@ The public host excludes `channel/channel`. Callers name the singleton tool `rel
 
 ## Seats
 
-A seat host is a node with `services/seats/seats.db`. channel opens that database in place and runs the seat engine in its own process. A node without the file hosts no seats, and a seat call there goes to the seat's node.
+A seat host is a node with `services/channel/seats.db`. channel runs the seat engine there. A node without the file hosts no seats, and a seat call there goes to the seat's node.
 
-**CAUTION** Two engines on one seat start two agents for it. The engine runs only while the gateway's service table shows `seats` absent, or disabled and stopped, on its node. An enabled `seats` that has not started yet, as during a gateway restart, keeps the engine waiting. If `seats` is enabled again, the engine stops. Until the engine runs, seat calls that change anything are refused. Run `awm services disable seats`, then `awm services stop seats`, to hand a node's seats to channel.
-
-A room seat's room is held under `service:seats/<project>/<scope>`, the holder the `seats` plugin used. Its room, inbox file and ack cursor stay valid across a move between the two plugins. Only `open create`, and `open start` on a seat whose room ended, open a room for a seat.
+A room seat's room is held under `service:seats/<project>/<scope>`. The holder string is the room's identity in `channels.db`, so renaming it orphans every room seat's room. Only `open create`, and `open start` on a seat whose room ended, open a room for a seat.
 
 **WARNING** `close remove` deletes the seat and ends its room. The link stops working for every guest.
 

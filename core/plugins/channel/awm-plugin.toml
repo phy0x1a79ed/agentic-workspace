@@ -126,13 +126,6 @@ tool = "scope"
 verbs = ["resolve"]
 soft = true
 
-# The seat guard: whether the seats service may run on this node, and when that changes.
-[[calls]]
-tool = "gateway"
-emits = ["awm/services"]
-verbs = ["services"]
-soft = true
-
 # A bot chat and Tony's buckets are social's: it holds the accounts, enforces each chat's level
 # and admits each caller to Tony's own.
 [[calls]]

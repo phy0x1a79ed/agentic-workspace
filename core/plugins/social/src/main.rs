@@ -18,7 +18,15 @@ use app::Social;
 
 pub const MANIFEST: &str = include_str!("manifest.json");
 
+/// The bot verbs a session calls itself, which reach past the chats it holds: a lookup, a new DM,
+/// the operators. A trusted session only. channel calls the rest with the session's token, and
+/// each of those keeps it to its own chats.
+const TRUSTED_ONLY: [&str; 7] = ["channels", "open_dm", "list_operators", "add_operator", "remove_operator", "lookup", "emit_probe"];
+
 async fn dispatch(app: Arc<Social>, name: &str, call: Call) -> Result<Value, VerbError> {
+    if TRUSTED_ONLY.contains(&name) && !call.trusted() {
+        return Err(VerbError::permission(format!("a {} session may not call social.{name}", call.level().as_str())));
+    }
     match name {
         "send" => app.send(call).await,
         "react" => app.react(call).await,

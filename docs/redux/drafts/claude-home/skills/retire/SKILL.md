@@ -23,7 +23,7 @@ Skip this step when the user gave the word in this session.
 
 Send one line with the journal id and the outcome to whoever started you:
 
-- A session that started you: `SendMessage` it when `ListAgents` lists it, else `reflection message`.
+- A session that started you: `SendMessage` it when `ListAgents` lists it, else `channel post kind=peer name=<its id>@<its node>`.
 - Discord or Slack, as your first prompt says: one `social send` to the account and channel that prompt names.
 - Anything else: the journal on the card is the report. Send nothing.
 
