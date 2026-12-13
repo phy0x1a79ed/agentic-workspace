@@ -16,8 +16,9 @@ use crate::caller::Frame;
 use crate::gateway::{Call, CallError, Gateway};
 
 pub const CONTRACT: &str = "harness@1";
-/// A provider that fails a call is skipped for this long, so a node without dsh does not pay a
-/// failed call on every reflection verb.
+/// A provider on another node that fails a call is skipped for this long, so a node without dsh
+/// does not pay a failed call on every reflection verb. A local one is asked again on the next
+/// call: it fails at once, and skipping it would read every session here as mode unknown.
 pub const DOWN_FOR: Duration = Duration::from_secs(60);
 /// The provider list is read again after this.
 pub const TABLE_FOR: Duration = Duration::from_secs(30);
@@ -95,7 +96,7 @@ pub enum HarnessError {
 /// The cached contract table, platform answers and down marks.
 #[derive(Default)]
 pub struct Table {
-    rows: Mutex<Option<(Instant, Vec<Value>)>>,
+    pub(crate) rows: Mutex<Option<(Instant, Vec<Value>)>>,
     platforms: Mutex<HashMap<(String, Option<String>), Value>>,
     /// Down by tool and node: a peer's harness failing says nothing of this node's.
     down: Mutex<HashMap<(String, Option<String>), Instant>>,
@@ -241,8 +242,8 @@ impl<G: Gateway> App<G> {
             .ok_or_else(|| HarnessError::Failed(format!("no harness plugin for platform {} runs on this node", str_repr(code))))
     }
 
-    /// `verb` on provider `p`. A transport failure marks the provider down. A result that is not
-    /// an object reads as `{ok: true, result}`.
+    /// `verb` on provider `p`. A transport failure marks a provider on another node down. A
+    /// result that is not an object reads as `{ok: true, result}`.
     pub async fn harness_call(&self, p: &Provider, verb: &str, args: Value) -> Result<Value, HarnessError> {
         let call = Call::new(&p.tool, verb, without_nulls(args), timeout_of(verb)).node(p.node.as_deref());
         match self.gw.call(call).await {
@@ -250,7 +251,9 @@ impl<G: Gateway> App<G> {
             Ok(other) => Ok(json!({"ok": true, "result": other})),
             Err(CallError::Refused(why)) => Err(HarnessError::Failed(why)),
             Err(CallError::Down(why)) => {
-                lock(&self.table.down).insert((p.tool.clone(), p.node.clone()), Instant::now() + DOWN_FOR);
+                if p.node.as_deref().is_some_and(|n| n != self.node.name()) {
+                    lock(&self.table.down).insert((p.tool.clone(), p.node.clone()), Instant::now() + DOWN_FOR);
+                }
                 Err(HarnessError::Failed(format!("{} did not answer {verb}: {why}", p.tool)))
             }
         }
