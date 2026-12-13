@@ -71,8 +71,9 @@ def test_a_malformed_tool_name_is_rejected_before_anything_else():
 def test_the_default_allowlist_excludes_the_dangerous_domains():
     """A regression guard on the list itself, so widening it is deliberate."""
     for domain in ("ssh", "vpn", "2fa", "social", "agent", "orch",
-                   "services", "gateway", "auth", "reflection"):
+                   "services", "auth", "reflection"):
         assert domain not in mcp_bridge.DEFAULT_ALLOWLIST, domain
+    assert mcp_bridge.DEFAULT_ALLOWLIST["gateway"] == ("coverage",), "gateway control stays off"
 
 
 def test_no_write_shaped_verb_is_allowlisted_by_default():
@@ -168,6 +169,7 @@ def test_every_default_verb_is_a_call_of_the_manifest():
     import tomllib
     from pathlib import Path
     manifest = tomllib.loads((Path(__file__).resolve().parents[1] / "awm-plugin.toml").read_text())
-    called = {(c["tool"], v) for c in manifest["calls"] if "tool" in c and not c.get("soft") for v in c["verbs"]}
+    called = {(c["tool"], v) for c in manifest["calls"]
+              if "tool" in c and (not c.get("soft") or c["tool"] == "gateway") for v in c["verbs"]}
     allowed = {(tool, v) for tool, verbs in mcp_bridge.DEFAULT_ALLOWLIST.items() for v in verbs}
     assert allowed <= called, allowed - called

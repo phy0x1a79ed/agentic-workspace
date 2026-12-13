@@ -25,6 +25,7 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+toml.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 flate2 = "1"

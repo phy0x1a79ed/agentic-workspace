@@ -4,7 +4,7 @@
 
 This file covers what a node needs before kb runs, what kb writes, how a node gets papers, and how to roll the journal back. The code and its tests say how kb works.
 
-kb is one static Rust process that serves the `journal`, `search` and `transcripts` tools.
+kb is one static Rust process that serves the `journal` and `search` tools. The transcript verbs are `journal` verbs named `transcript_<verb>`.
 
 ## Install
 

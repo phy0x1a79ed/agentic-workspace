@@ -43,7 +43,8 @@ fn marked() -> Marked {
         api: common::FakeApi::new(|m, p, _| panic!("a private scope reached Globus: {m} {p}")),
         watcher: None,
         hub: None,
-        plugin_dir: w.root.join("plugin"),
+        unit_dir: w.root.join("units"),
+        systemctl: |_| Ok(()),
         hook_bin: "/bin/true".into(),
     });
     let avatar = w.projects().join("avatar/dev");

@@ -1,5 +1,6 @@
 # The plugin contract (docs/redux/drafts/plugin-contract.md).
-# The cloud project's install config places it on mizar and alcor (fleet.md R140).
+# The cloud project's install config places it on mizar and alcor (fleet.md R140). It is also the
+# machines@1 backend for the machines in its node's wake.toml [machines] table: only mizar's has one.
 [plugin]
 name = "wake"
 version = "0.1.0"
@@ -15,11 +16,22 @@ install = "install.sh"
 name = "wake"
 major = 1
 service = "wake"
+implements = ["machines@1"]
 level = "public"
 verbs = [
-    "boot", "handover", "nodes", "standby_release", "standby_status", "standby_take", "status",
-    "wake",
+    "boot", "handover", "list", "nodes", "standby_release", "standby_status", "standby_take",
+    "start", "status", "stop", "wake",
 ]
+
+# machines@1: agents reach these through gateway's machine verbs only.
+[tool.verb.list]
+user = false
+
+[tool.verb.start]
+user = false
+
+[tool.verb.stop]
+user = false
 
 [needs]
 secrets = []

@@ -14,7 +14,7 @@ use crate::runs::RunsDao;
 use crate::scopedata::{self, not_found};
 use crate::transfer::{self, globus_err, scope_err};
 use crate::watcher::{run_view, Watcher};
-use crate::{clock, coverage, cron, iso, iso_value, now, Paths};
+use crate::{coverage, cron, iso, iso_value, now, timers, Paths};
 
 pub const TOOL: &str = "dvc";
 const CLI_HTTP: [&str; 2] = ["cli", "http"];
@@ -44,6 +44,10 @@ pub struct VerbSpec {
 }
 
 /// Every verb, as the Python manifest published it, apart from the clock's descriptions.
+fn trigger_param() -> Value {
+    p("trigger", "string", false, Some("`timer` from the job's own timer: it skips a slot already served or past its catch-up window, and pages Tony on a failure."))
+}
+
 pub fn verbs() -> Vec<VerbSpec> {
     let project = || p("project", "string", true, None);
     let scope_name = || p("scope", "string", true, None);
@@ -56,6 +60,7 @@ pub fn verbs() -> Vec<VerbSpec> {
         v("sync", "Submit the daily sync of the shared DVC cache (data/.dvc_cache) to chinook and return its task_id. APPEND-ONLY: never deletes on the remote, so chinook accumulates objects and a local `dvc gc` stays recoverable. Covers every project's data at once, because every project shares that one cache. Declines if a previous sync is still running unless force=true. Nothing else in the workspace is backed up by this — see coverage.", json!([
             p("dry_run", "boolean", false, Some("Build and return the transfer document; submit nothing.")),
             p("force", "boolean", false, Some("Submit even if a previous sync task is still running.")),
+            trigger_param(),
         ]), 300.0),
         v("coverage", "Report what would be lost if this machine died: per scope worktree, uncommitted and untracked files, branches with no upstream or ahead of one, and pins whose objects are absent from the shared cache. Read-only, no network. Code is covered by GitHub and data by the cache sync; everything else is disposable by decision, and this is how that decision is checked.", json!([
             p("all", "boolean", false, Some("Include scopes with nothing at risk (default: only at-risk ones).")),
@@ -64,8 +69,8 @@ pub fn verbs() -> Vec<VerbSpec> {
             p("task_id", "string", true, None),
             p("wait", "integer", false, Some("Seconds to block waiting for a terminal state (default: return immediately).")),
         ]), 3600.0),
-        v("jobs", "The two scheduled backups — cache_sync (append-only archive of the DVC cache) and workspace_backup (mirror of everything else, which DELETES on the remote) — with their cron, enabled state, next due time, and last outcome. routine's timers fire them: registered=false means routine holds no timer for an enabled job, which is how a backup silently stops happening. Also reports the watcher that follows each run to its verdict. Read-only.", json!([]), 30.0),
-        v("runs", "Backup run history — one row per attempt, from every entry point (routine's timer, manual verb, dvc run-job). Carries task_id, trigger, status, file and byte counters, faults, and error text. Status is submitting/running, then SUCCEEDED or FAILED verbatim from Globus, or skipped (declined as already in flight) or error (never reached Globus). Read-only.", json!([
+        v("jobs", "The two scheduled backups — cache_sync (append-only archive of the DVC cache) and workspace_backup (mirror of everything else, which DELETES on the remote) — with their cron, enabled state, next due time, and last outcome. dvc's own systemd timers fire them: registered=false means an enabled job has no timer, which is how a backup silently stops happening. Also reports the watcher that follows each run to its verdict. Read-only.", json!([]), 30.0),
+        v("runs", "Backup run history — one row per attempt, from every entry point (dvc's timer, manual verb, dvc run-job). Carries task_id, trigger, status, file and byte counters, faults, and error text. Status is submitting/running, then SUCCEEDED or FAILED verbatim from Globus, or skipped (declined as already in flight) or error (never reached Globus). Read-only.", json!([
             p("job", "string", false, Some("Filter to one job (cache_sync, workspace_backup).")),
             p("limit", "integer", false, Some("Rows to return, newest first (default 20).")),
             p("status", "string", false, None),
@@ -75,8 +80,9 @@ pub fn verbs() -> Vec<VerbSpec> {
             p("job", "string", true, Some("cache_sync or workspace_backup.")),
             p("force", "boolean", false, None),
             dry_run_param(),
+            trigger_param(),
         ]), 300.0) },
-        VerbSpec { cli_http_only: true, ..v("schedule", "Change when a backup job runs, or disable it. Accepts a 5-field cron, in local time; routine's timer takes it at once, with no restart. Disabling cache_sync while workspace_backup stays enabled is data loss, not a saving: the mirror excludes the DVC checkouts precisely because the archive holds them.", json!([
+        VerbSpec { cli_http_only: true, ..v("schedule", "Change when a backup job runs, or disable it. Accepts a 5-field cron, in local time; dvc's timer takes it at once, with no restart. Disabling cache_sync while workspace_backup stays enabled is data loss, not a saving: the mirror excludes the DVC checkouts precisely because the archive holds them.", json!([
             p("job", "string", true, None),
             p("cron", "string", false, None),
             p("enabled", "boolean", false, None),
@@ -104,8 +110,18 @@ pub struct Dvc {
     pub api: Arc<dyn Api>,
     pub watcher: Option<Arc<Watcher>>,
     pub hub: Option<Hub>,
-    pub plugin_dir: PathBuf,
     pub hook_bin: PathBuf,
+    /// Where the jobs' timers go, and how systemd hears of them.
+    pub unit_dir: PathBuf,
+    pub systemctl: timers::Systemctl,
+}
+
+/// Tell Tony a scheduled backup went wrong. A page that does not go out is logged.
+pub async fn page(hub: &Hub, text: &str) {
+    tracing::error!("dvc: {text}");
+    if let Err(e) = hub.call("operations", "request_human", json!({"kind": "blocked", "reason": text}), None).await {
+        tracing::error!("dvc: the page to Tony did not go out: {e}");
+    }
 }
 
 fn truthy(v: Option<&Value>) -> bool {
@@ -192,18 +208,44 @@ impl Dvc {
         }
     }
 
-    async fn run_job(self: &Arc<Self>, job: String, force: bool, dry_run: bool) -> Result<Value, VerbError> {
+    /// Submit `job`. A timer's call passes the job's fire guard first. The work runs in its own
+    /// task, so a caller that times out does not cancel it, and a timer run that fails to submit
+    /// still pages. The watcher pages the run's later failure or stall from its row.
+    async fn run_job(self: &Arc<Self>, job: String, force: bool, dry_run: bool, trigger: Option<&str>) -> Result<Value, VerbError> {
+        let timer = trigger == Some(timers::TIMER);
         let me = self.clone();
-        let out = blocking(move || {
-            let live = Live { paths: &me.paths, api: me.api.as_ref() };
-            jobs::run_job(&me.paths, &me.dao, &live, &job, "manual", force, dry_run)
-        })
-        .await
-        .map_err(job_err)?;
-        if !dry_run {
-            self.sweep_soon();
-        }
-        Ok(out)
+        let work = tokio::spawn(async move {
+            let name = job.clone();
+            let inner = me.clone();
+            let out = blocking(move || -> Result<Value, JobError> {
+                if timer && !dry_run {
+                    jobs::ensure_seeded(&inner.paths, &inner.dao)?;
+                    let row = inner.dao.get_job(&job)?.unwrap_or_default();
+                    match timers::fire_guard(&row, now()) {
+                        Ok(Some(why)) => return Ok(json!({"submitted": false, "job": job, "skipped": why})),
+                        Ok(None) => inner.dao.set_last_fire(&job, now())?,
+                        Err(e) => return Err(JobError::Submit("CronError", e.0)),
+                    }
+                }
+                let live = Live { paths: &inner.paths, api: inner.api.as_ref() };
+                jobs::run_job(&inner.paths, &inner.dao, &live, &job, if timer { timers::TIMER } else { "manual" }, force, dry_run)
+            })
+            .await
+            .map_err(job_err);
+            let unsubmitted = match &out {
+                Err(e) => Some(e.message.clone()),
+                Ok(r) if r.get("run_id").is_some() && r.get("task_id").and_then(Value::as_str).unwrap_or("").is_empty() => Some("the submit returned no task id".into()),
+                Ok(_) => None,
+            };
+            if let (true, Some(why), Some(hub)) = (timer, unsubmitted, &me.hub) {
+                page(hub, &format!("the scheduled dvc {name} run did not submit: {why}")).await;
+            }
+            if out.is_ok() && !dry_run {
+                me.sweep_soon();
+            }
+            out
+        });
+        work.await.map_err(|e| VerbError::runtime(format!("the {} run's task ended: {e}", if timer { "timer" } else { "manual" })))?
     }
 
     pub async fn jobs(self: &Arc<Self>) -> Result<Value, VerbError> {
@@ -216,10 +258,7 @@ impl Dvc {
         })
         .await
         .map_err(db_err)?;
-        let reg = match &self.hub {
-            Some(h) => clock::registered(h).await,
-            None => Err("no gateway".to_string()),
-        };
+        let installed = timers::installed(&self.unit_dir);
         let t = now();
         let mut out = vec![];
         for (row, last) in rows.0.into_iter().zip(rows.1) {
@@ -228,8 +267,7 @@ impl Dvc {
             let enabled = row.get("enabled").and_then(Value::as_i64).unwrap_or(0) != 0;
             let cron_s = row.get("cron").and_then(Value::as_str).unwrap_or("");
             let due = if enabled { cron::parse(cron_s).and_then(|c| c.next_due(t)).ok() } else { None };
-            let routine = spec.map(|s| s.routine).unwrap_or("");
-            let registered = reg.as_ref().ok().and_then(|m| m.get(routine).copied()).unwrap_or(false);
+            let registered = installed.get(name.as_str()).copied().unwrap_or(false);
             out.push(json!({
                 "name": name,
                 "description": spec.map(|s| s.description).unwrap_or(""),
@@ -239,20 +277,17 @@ impl Dvc {
                 "last_fire_at_iso": iso_value(row.get("last_fire_at")),
                 "next_due": due,
                 "next_due_iso": due.map(iso).unwrap_or_default(),
-                "routine": routine,
+                "timer": spec.map(timers::unit).unwrap_or_default(),
                 "registered": registered,
                 "last_run": run_view(last),
             }));
         }
-        let mut clock = json!({"owner": "routine", "project": clock::PROJECT, "reachable": reg.is_ok()});
-        if let Err(e) = &reg {
-            clock["error"] = json!(e);
-        }
+        let mut clock = json!({"timers": self.unit_dir.to_string_lossy()});
         if let Err(e) = crate::config::load(&self.paths.awm_dir) {
             clock["unconfigured"] = json!(e.0);
         }
         let watcher = self.watcher.as_ref().map(|w| w.health()).unwrap_or(json!({"watching": 0, "sweeps": 0, "last_sweep_age_s": null, "stopped": true}));
-        Ok(json!({"clock": "routine", "routine": clock, "watcher": watcher, "jobs": out}))
+        Ok(json!({"clock": "dvc", "dvc": clock, "watcher": watcher, "jobs": out}))
     }
 
     pub async fn schedule(self: &Arc<Self>, a: &Value) -> Result<Value, VerbError> {
@@ -273,12 +308,13 @@ impl Dvc {
         })
         .await
         .map_err(db_err)?;
-        let clock = match (&self.hub, &row) {
-            (Some(h), Some(r)) => {
+        let clock = match &row {
+            Some(r) => {
                 let unconfigured = crate::config::load(&self.paths.awm_dir).err().map(|e| e.0);
-                clock::sync_one(h, &self.plugin_dir, spec, r, unconfigured.as_deref()).await
+                let (dir, ctl, r) = (self.unit_dir.clone(), self.systemctl, r.clone());
+                blocking(move || timers::sync_one(&dir, spec, &r, unconfigured.as_deref(), ctl)).await
             }
-            _ => json!({"registered": false, "error": "no gateway"}),
+            None => json!({"installed": false, "error": format!("no dvc_jobs row for {name}")}),
         };
         Ok(json!({"job": row, "clock": clock}))
     }
@@ -348,8 +384,8 @@ impl Dvc {
                 let pull = verb == "pull";
                 blocking(move || if pull { transfer::pull(&me.paths, me.api.as_ref(), &s, dry) } else { transfer::push(&me.paths, me.api.as_ref(), &s, dry) }).await
             }
-            "sync" => self.run_job(jobs::CACHE_SYNC.into(), truthy(a.get("force")), truthy(a.get("dry_run"))).await,
-            "run" => self.run_job(req_str(&a, "job")?.trim().to_string(), truthy(a.get("force")), truthy(a.get("dry_run"))).await,
+            "sync" => self.run_job(jobs::CACHE_SYNC.into(), truthy(a.get("force")), truthy(a.get("dry_run")), opt_str(&a, "trigger")).await,
+            "run" => self.run_job(req_str(&a, "job")?.trim().to_string(), truthy(a.get("force")), truthy(a.get("dry_run")), opt_str(&a, "trigger")).await,
             "coverage" => {
                 let all = truthy(a.get("all"));
                 blocking(move || Ok(coverage::report(&me.paths, !all, peer))).await

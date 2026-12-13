@@ -29,7 +29,7 @@ pub const EDGE_TOKEN: &str = "edge.token";
 pub const EDGE_TOKEN_HEADER: &str = "x-awm-edge-token";
 
 /// Opens a stream on a peer node. The far side runs `awm edge-serve`, which takes [`EDGE_PATH`]
-/// to its gateway and a [`TUNNEL_PREFIX`] path to a local socket.
+/// and the standby path to its gateway, and a [`TUNNEL_PREFIX`] path to a local socket.
 pub trait EdgeOpener: Send + Sync {
     /// The peers this node dials.
     fn peers(&self) -> Vec<String>;
@@ -50,12 +50,12 @@ impl EdgeOpener for NoEdges {
 }
 
 /// What `awm edge-serve` on the far node does with a stream path from `from`: the catalogue
-/// stream goes to its gateway, a tunnel to a local socket a non-local verb of the catalogue
-/// names.
+/// and standby streams go to its gateway, a tunnel to a local socket a non-local verb of the
+/// catalogue names.
 pub async fn far_open(gateway_url: &str, awm_dir: &Path, from: &str, path: &str) -> Result<WsPipe, String> {
-    if path == EDGE_PATH {
+    if path == EDGE_PATH || path == crate::standby::PEER_PATH {
         let token = std::fs::read_to_string(awm_dir.join(EDGE_TOKEN)).map_err(|e| format!("edge token: {e}"))?;
-        let url = format!("{}{EDGE_PATH}/{from}", gateway_url.replacen("http", "ws", 1));
+        let url = format!("{}{path}/{from}", gateway_url.replacen("http", "ws", 1));
         return connect_ws(&url, &[(EDGE_TOKEN_HEADER, token.trim().to_string())]).await;
     }
     let Some(name) = path.strip_prefix(TUNNEL_PREFIX) else { return Err(format!("no stream at {path}")) };

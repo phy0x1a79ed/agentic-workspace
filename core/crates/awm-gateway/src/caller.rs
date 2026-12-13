@@ -25,6 +25,8 @@ pub const TRUSTED: &str = "trusted";
 /// The tool and verb the gateway asks who owns a pid.
 pub const LOOKUP_TOOL: &str = "reflection";
 pub const LOOKUP_VERB: &str = "session_of";
+/// The reflection verb a harness hook calls when its session changes under the same pid.
+pub const HARNESS_EVENT: &str = "harness_event";
 /// The plugin that serves `LOOKUP_TOOL`.
 pub const LOOKUP_PLUGIN: &str = "reflection";
 /// How many ancestors the walk asks about, as `mcp_caller.MAX_ANCESTRY_HOPS`.

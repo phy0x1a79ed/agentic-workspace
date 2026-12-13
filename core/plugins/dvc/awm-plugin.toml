@@ -19,14 +19,13 @@ verbs = [
 [tool.verb.scope_status]
 level = "public"
 
-# The routine calls are soft: routine keeps the two backup timers, and a routine outage shows
-# in `jobs` as registered: false.
 [needs]
 secrets = []
 network = ["*.globus.org"]
 platform = ["linux"]
 
+# A failed timer run pages Tony. Soft: an operations outage leaves the page in dvc's log.
 [[calls]]
-tool = "routine"
-verbs = ["install", "list", "schedule", "unschedule"]
+tool = "operations"
+verbs = ["request_human"]
 soft = true

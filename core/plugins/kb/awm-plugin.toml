@@ -1,5 +1,6 @@
-# kb: awm's knowledge base. One process serves the journal, search and transcripts tools and
-# holds each search source in its own LanceDB database under services/kb/lance/<source>/.
+# kb: awm's knowledge base. One process serves the journal and search tools, with the transcript
+# verbs on journal, and holds each search source in its own LanceDB database under
+# services/kb/lance/<source>/.
 [plugin]
 name = "kb"
 version = "0.1.0"
@@ -19,8 +20,30 @@ verbs = [
     "ack", "addenda", "brief_edit", "brief_history", "brief_read", "brief_set", "edit",
     "fetch", "history", "inbox", "journal_get", "journal_query", "lineage", "lineage_import",
     "note_read", "post", "precedent_import", "reads", "render", "retag", "session_parent",
-    "tag_add", "tag_edit", "tag_list", "tag_receive",
+    "tag_add", "tag_edit", "tag_list", "tag_receive", "transcript_prune", "transcript_query",
+    "transcript_restore", "transcript_runs", "transcript_search", "transcript_status",
+    "transcript_sweep",
 ]
+
+# The archive's upkeep faces plugins, and never another node.
+[tool.verb.transcript_prune]
+user = false
+level = "local"
+
+[tool.verb.transcript_query]
+user = false
+
+[tool.verb.transcript_restore]
+user = false
+level = "local"
+
+[tool.verb.transcript_runs]
+user = false
+level = "local"
+
+[tool.verb.transcript_sweep]
+user = false
+level = "local"
 
 [[tool]]
 name = "search"
@@ -28,12 +51,6 @@ major = 1
 implements = ["search@1"]
 level = "public"
 verbs = ["get", "judge", "judgements", "query", "sources", "status"]
-
-[[tool]]
-name = "transcripts"
-major = 1
-level = "public"
-verbs = ["prune", "query", "restore", "runs", "search", "status", "sweep"]
 
 [needs]
 secrets = []

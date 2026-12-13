@@ -188,8 +188,8 @@ impl RosterPart {
         self.publish(ctx, None, &applied, &roster);
     }
 
-    /// Follow `social/seats` here, reading social's roster at each connect that may have missed
-    /// events: the first, and every one after a dropped stream.
+    /// Follow `social/seats` here, reading every seat host's `channel list` at each connect that
+    /// may have missed events: the first, and every one after a dropped stream.
     pub fn follow_seats(self: &Arc<Self>, ctx: Context) -> SupervisedSubscription {
         let me = self.clone();
         let sub: Arc<OnceLock<SupervisedSubscription>> = Arc::default();
@@ -224,21 +224,15 @@ impl RosterPart {
         handle
     }
 
-    /// Read social's roster, one `seats` call per enabled account, and one for the room seats. An account that fails logs and
-    /// leaves the others in. A seat list needs no live socket, and social's accounts are not yet
-    /// live when it restarts together with telemetry.
+    /// Read every seat host's `channel list` of seats. A host that fails logs and leaves the
+    /// others in.
     async fn read_seats(&self, hub: &Hub, ctx: &Context) {
-        let accounts = match hub.call("social", "accounts", json!({}), None).await {
-            Ok(v) => v.get("accounts").and_then(Value::as_array).cloned().unwrap_or_default(),
-            Err(e) => return tracing::warn!("social accounts: {e}"),
-        };
         let mut rows = vec![];
-        // Room seats belong to no chat account: their hosts declare them.
-        let names = accounts.iter().filter(|a| a["enabled"] == true).filter_map(|a| a["name"].as_str()).chain(["room"]);
-        for name in names {
-            match hub.call("social", "seats", json!({"account": name}), None).await {
-                Ok(v) => rows.extend(account_rows(name, &v)),
-                Err(e) => tracing::warn!("social seats for {name}: {e}"),
+        for node in hub.nodes_with("channel") {
+            let opts = CallOpts { node: Some(node.clone()), timeout: Duration::from_secs(30) };
+            match hub.call_with("channel", "list", json!({"kind": "seat"}), &opts).await {
+                Ok(v) => rows.extend(seat_rows(&v)),
+                Err(e) => tracing::warn!("channel list on {node}: {e}"),
             }
         }
         self.seats(ctx, |r| r.set_seats(&rows));
@@ -255,15 +249,9 @@ async fn tell_operator(hub: &Hub, text: &str) {
     }
 }
 
-/// The rows of one account's `social seats` reply, each tagged with its account.
-fn account_rows(account: &str, reply: &Value) -> Vec<Value> {
-    let rows = reply.get("seats").and_then(Value::as_array).into_iter().flatten();
-    rows.map(|row| {
-        let mut row = row.clone();
-        row["account"] = json!(account);
-        row
-    })
-    .collect()
+/// The seat rows of a `channel list` reply.
+fn seat_rows(reply: &Value) -> impl Iterator<Item = Value> + '_ {
+    reply.get("channels").and_then(Value::as_array).into_iter().flatten().filter(|r| r["kind"] == "seat").cloned()
 }
 
 /// Whether a call may see private sessions: only a plugin of this node acting on its own
@@ -274,7 +262,7 @@ fn sees_private(c: &Call) -> bool {
 
 /// The `telemetry` tool on alcor.
 pub fn service(svc: Service, part: Arc<RosterPart>) -> Service {
-    let (p1, p2, p3, p4, p5) = (part.clone(), part.clone(), part.clone(), part.clone(), part.clone());
+    let (p1, p2, p4, p5) = (part.clone(), part.clone(), part.clone(), part.clone());
     let p6 = part;
     svc.emitter("roster", Some(verbs::ROSTER_TOPIC))
         .emitter("sessions", Some(verbs::SESSIONS_TOPIC))
@@ -291,10 +279,6 @@ pub fn service(svc: Service, part: Arc<RosterPart>) -> Service {
                 let fleet = (p.edges)();
                 Ok::<Value, VerbError>(p.lock().services_view(&fleet.singles))
             }
-        })
-        .verb(verbs::TOOL, "seats", verbs::SEATS, verbs::params("seats"), move |_c: Call| {
-            let p = p3.clone();
-            async move { Ok::<Value, VerbError>(p.lock().seats_view()) }
         })
         .verb(verbs::TOOL, "report", verbs::REPORT, verbs::params("report"), move |c: Call| {
             let p = p4.clone();

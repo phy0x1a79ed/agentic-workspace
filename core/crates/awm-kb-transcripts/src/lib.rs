@@ -1,9 +1,10 @@
 //! transcripts inside kb: Claude Code session logs swept from `~/.claude/projects` into a
 //! gzipped mirror at `~/.claude/projects-archive`, restored and pruned, and the archive's
-//! full-text index, which serves `search`, `query` and the opt-in search source `transcripts`.
+//! full-text index, which serves `transcript_search`, `transcript_query` and the opt-in search
+//! source `transcripts`. The verbs live on the `journal` tool, each named `transcript_<verb>`:
+//! `transcript_search` and `transcript_status` face agents, and the rest face plugins only.
 //!
-//! `prune` is the one verb that destroys data, so it stays off the MCP surface and dry-runs
-//! unless told otherwise. A peer may not sweep or prune, and sees nothing of a privately
+//! `transcript_prune` is the one verb that destroys data, so it dry-runs unless told otherwise. A peer may not sweep or prune, and sees nothing of a privately
 //! marked project, nor of a session that ever worked under a marked path. No caller sees a
 //! session that social served from a grant (its transcript holds `privacy::CONFIDENTIAL`).
 
@@ -31,7 +32,8 @@ use crate::index::TxIndex;
 use crate::layout::{sessions, Side, Tree};
 pub use awm_pycompat::repr::{py_str, truthy};
 
-const TOOL: &str = "transcripts";
+/// The tool the transcript verbs publish under (tool-review/papers-search).
+const TOOL: &str = "journal";
 
 /// A verb's failure as the Python raised it: the exception's class and its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -337,7 +339,7 @@ impl App {
 
     /// Sweep with the live list fetched first; no list, no sweep.
     pub async fn sweep(&self, a: &Value, remote: bool, trigger: &str) -> Result<Value, Fail> {
-        local_only("sweep", remote)?;
+        local_only("transcript_sweep", remote)?;
         let days = float_or(a, "days", sweep::DEFAULT_RETENTION_DAYS)?;
         let dry_run = a.get("dry_run").is_some_and(truthy);
         let live = self.live.session_ids().await.map_err(|m| Fail::new("Unknown", m))?;
@@ -350,7 +352,7 @@ impl App {
     }
 
     pub async fn prune(&self, a: &Value, remote: bool) -> Result<Value, Fail> {
-        local_only("prune", remote)?;
+        local_only("transcript_prune", remote)?;
         let days = py_float(required(a, "days")?)?;
         let dry_run = a.get("dry_run") != Some(&json!(false));
         let tree = self.tree.clone();
@@ -465,17 +467,17 @@ macro_rules! verb {
     }};
 }
 
-/// transcripts' verbs on `svc`.
+/// The transcript verbs, on `svc`'s journal tool.
 pub fn register(svc: Service, app: Arc<App>) -> Service {
-    let svc = verb!(svc, app, "status",
+    let svc = verb!(svc, app, "transcript_status",
         "Report the live session tree and the archive: session count, orphaned sidecars, bytes, and how many sessions are past the retention and still unswept. past_retention is the backlog — a sweep that runs while that number grows is not working.",
         json!([days_param(), p("prune_days", "number", false, "Also report how much of the archive is older than this many days.")]), 120,
         |a, call| a.status(&call.args, call.remote()));
-    let svc = verb!(svc, app, "sweep",
-        "Gzip every session older than the retention into the archive and remove it from the live tree. The unit is the session, so a transcript and its sidecar directory move together. Reversible with restore.",
+    let svc = verb!(svc, app, "transcript_sweep",
+        "Gzip every session older than the retention into the archive and remove it from the live tree. The unit is the session, so a transcript and its sidecar directory move together. Reversible with transcript_restore.",
         json!([days_param(), p("dry_run", "boolean", false, "Report what would move, and move nothing.")]), 900,
         |a, call| a.sweep(&call.args, call.remote(), "manual"));
-    let svc = verb!(svc, app, "search",
+    let svc = verb!(svc, app, "transcript_search",
         "Regex-search archived transcripts without unpacking them. Returns at most 200 matching lines.",
         json!([
             p("pattern", "string", true, "Python regular expression."),
@@ -483,25 +485,24 @@ pub fn register(svc: Service, app: Arc<App>) -> Service {
             p("limit", "number", false, "Maximum hits to return. Default 200."),
         ]), 300,
         |a, call| a.search(&call.args, call.remote()));
-    let svc = verb!(svc, app, "restore",
+    let svc = verb!(svc, app, "transcript_restore",
         "Put one archived session back into the live tree, transcript and sidecar together. Refuses rather than overwrites when the live copy already exists.",
         json!([
             p("project", "string", true, "Project directory name, as status reports it."),
             p("session", "string", true, "Session id."),
         ]), 300,
         |a, call| a.restore(&call.args, call.remote()));
-    let svc = verb!(svc, app, "runs", "Recent sweeps and prunes, newest first.", json!([p("limit", "number", false, "Rows to return. Default 20.")]), 60,
+    let svc = verb!(svc, app, "transcript_runs", "Recent sweeps and prunes, newest first.", json!([p("limit", "number", false, "Rows to return. Default 20.")]), 60,
         |a, call| a.runs(&call.args));
-    let svc = verb!(svc, app, "prune",
+    let svc = verb!(svc, app, "transcript_prune",
         "Delete archived sessions older than the retention. This is the only irreversible operation here, so it dry-runs unless dry_run is explicitly false.",
         json!([
             p("days", "number", true, "Archive retention in days. There is no default: deleting needs a number somebody chose."),
             p("dry_run", "boolean", false, "Defaults to true. Pass false to delete."),
         ]), 900,
-        |a, call| a.prune(&call.args, call.remote()))
-    .hidden();
-    verb!(svc, app, "query",
-        "Search archived transcripts for words, ignoring case, and return the lines as search hits. This is the archive's live `transcripts` source: the search service calls it at query time and only when asked for the source by name. Only `query`, `project` and `limit` narrow it; the other filters are accepted and ignored.",
+        |a, call| a.prune(&call.args, call.remote()));
+    verb!(svc, app, "transcript_query",
+        "Search archived transcripts for words, ignoring case, and return the lines as search hits. Only `query`, `project` and `limit` narrow it; the other filters are accepted and ignored.",
         json!([
             p("query", "string", true, "Words to find, matched literally."),
             p("project", "string", false, "Restrict to project directories containing this substring."),
@@ -512,5 +513,4 @@ pub fn register(svc: Service, app: Arc<App>) -> Service {
             p("limit", "number", false, "Maximum hits. Default 20."),
         ]), 300,
         |a, call| a.query(&call.args, call.remote()))
-    .hidden()
 }

@@ -17,8 +17,10 @@
 //! `<service>/<topic>` it subscribes once ready, and `heard()` answers
 //! `{"subscribed": bool, "payloads": [...]}`. As a fake machines backend it answers `list` with
 //! the machines in the JSON list `FAKE_MACHINES`, and `start` and `stop` as the machines contract
-//! says: a guarded machine refuses without `confirm`. As a fake telemetry, `nodes` and `metrics`
-//! answer their verb and arguments.
+//! says: a guarded machine refuses without `confirm`. As a fake reflection it starts a session
+//! with `start_other`, and as a fake harness `revive_report` reports this boot. As a fake
+//! telemetry, dvc or reflection, each verb of [`ECHOED`] answers its verb and arguments, `jobs`
+//! lists two jobs, and `runs` answers one run holding its arguments.
 
 use std::sync::{Arc, Mutex};
 
@@ -115,9 +117,22 @@ async fn main() -> anyhow::Result<()> {
         .verb(t, "list", "The FAKE_MACHINES machines.", json!([]), |_c: Call| async move { Reply::Ok(json!({"machines": fake_machines()})) })
         .verb(t, "start", "Start a fake machine.", json!([{"name": "name", "required": true}, {"name": "confirm", "type": "boolean"}]), |c: Call| async move { machine("start", &c.args) })
         .verb(t, "stop", "Stop a fake machine.", json!([{"name": "name", "required": true}, {"name": "confirm", "type": "boolean"}]), |c: Call| async move { machine("stop", &c.args) })
-        .verb(t, "nodes", "Answer the roster call with its arguments.", json!([{"name": "node"}]), |c: Call| async move { Reply::Ok(json!({"verb": "nodes", "args": c.args})) })
-        .verb(t, "metrics", "Answer the samples call with its arguments.", json!([{"name": "node"}, {"name": "after", "type": "number"}, {"name": "wait_s", "type": "number"}]), |c: Call| async move { Reply::Ok(json!({"verb": "metrics", "args": c.args})) })
+        .verb(t, "jobs", "Two fake backup jobs.", json!([]), |_c: Call| async move {
+            Reply::Ok(json!({"jobs": [{"name": "cache_sync"}, {"name": "workspace_backup"}]}))
+        })
+        .verb(t, "runs", "One fake run that holds the arguments.", json!([{"name": "job"}, {"name": "limit", "type": "integer"}]), |c: Call| async move {
+            Reply::Ok(json!({"runs": [c.args]}))
+        })
+        .verb(t, "start_other", "Start a fake standby session.", json!(["project", "scope", "name", "remote_control", "brief", "started_by", "model", "effort", "prompt"].map(|n| json!({"name": n}))),
+            |c: Call| async move { Reply::Ok(json!({"session_id": "cc-standby", "link": "https://rc/standby", "args": c.args})) })
+        .verb(t, "revive_report", "This boot's fake revive report.", json!([]), |_c: Call| async move {
+            Reply::Ok(json!({"this_boot": true, "report": {"revived": ["c20d4fcd"]}}))
+        })
         .session("echo", echo_session);
+    for &(verb, params) in ECHOED {
+        let params: Value = serde_json::from_str(params).expect("ECHOED params");
+        svc = svc.verb(t, verb, "Answer the verb and its arguments.", params, move |c: Call| async move { Reply::Ok(json!({"verb": verb, "args": c.args})) });
+    }
     if let Some((service, topic)) = subscribe {
         svc = svc.on_ready(async move {
             loop {
@@ -171,6 +186,19 @@ async fn call_needed(c: Call) -> Reply {
         Err(e) => e.body().cloned().unwrap_or_else(|| json!({"ok": false, "error": e.to_string()})),
     })
 }
+
+/// The verbs that answer their name and arguments, each with its params: telemetry's and dvc's.
+const ECHOED: &[(&str, &str)] = &[
+    ("nodes", r#"[{"name": "node"}]"#),
+    ("metrics", r#"[{"name": "node"}, {"name": "after", "type": "number"}, {"name": "wait_s", "type": "number"}]"#),
+    ("run", r#"[{"name": "job", "required": true}, {"name": "force", "type": "boolean"}, {"name": "dry_run", "type": "boolean"}]"#),
+    ("schedule", r#"[{"name": "job", "required": true}, {"name": "cron"}, {"name": "enabled", "type": "boolean"}]"#),
+    ("gc", r#"[{"name": "projects", "type": "array", "required": true}, {"name": "exclude", "type": "array"}, {"name": "accept_missing", "type": "array"}, {"name": "dry_run", "type": "boolean"}, {"name": "keep"}]"#),
+    ("coverage", r#"[{"name": "all", "type": "boolean"}]"#),
+    ("sync", r#"[{"name": "dry_run", "type": "boolean"}, {"name": "force", "type": "boolean"}]"#),
+    ("task", r#"[{"name": "task_id", "required": true}, {"name": "wait", "type": "integer"}]"#),
+    ("message", r#"[{"name": "to", "type": "object"}, {"name": "text"}]"#),
+];
 
 fn fake_machines() -> Vec<Value> {
     std::env::var("FAKE_MACHINES").ok().and_then(|m| serde_json::from_str(&m).ok()).unwrap_or_default()

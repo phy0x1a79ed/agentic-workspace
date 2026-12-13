@@ -67,12 +67,14 @@ user = false
 identity = true
 user = false
 
-# Callers name the singleton `relay` in edges.yml, so the tool keeps its name.
+# channel's room backend on the public host: it has no user verbs. Callers name the singleton
+# `relay` in edges.yml, so the tool keeps its name.
 [[tool]]
 name = "relay"
 major = 1
 service = "relay"
 level = "private"
+user = false
 verbs = ["clear", "close", "feed", "history", "issue", "join", "open", "status", "take_back", "tether", "write"]
 
 # One node's front: its site registry and the mount that serves it at /s/sites/. channel's
