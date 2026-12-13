@@ -12,6 +12,7 @@ mod frame;
 mod kinds;
 mod manifest;
 mod relay;
+mod seat;
 mod tether;
 
 use std::sync::Arc;
@@ -62,8 +63,9 @@ where
 
 /// Every kind the channel tool serves, in the order a channel's name is matched against them.
 /// A new kind is one more `.with(..)` line here.
-fn registry(ch: &Arc<Channels>) -> frame::Registry {
+fn registry(ch: &Arc<Channels>, host: Option<Arc<seat::Host>>) -> frame::Registry {
     frame::Registry::new()
+        .with(Arc::new(kinds::seat::SeatKind::new(host)))
         .with(Arc::new(kinds::room::Room { ch: ch.clone() }))
         .with(Arc::new(kinds::machine::Machine { ch: ch.clone() }))
         .with(Arc::new(kinds::bot::Bot::default()))
@@ -71,12 +73,13 @@ fn registry(ch: &Arc<Channels>) -> frame::Registry {
 }
 
 const ATTACH: &str = r#"For a plugin service that holds a persistent room: its room, opened the first time, and the loopback `port` and one-use `token` of channel's direct socket. The service then holds that socket, and the room's messages and its writes cross it, never the gateway. The room outlives the socket. A service that holds several rooms names each with `key`."#;
+const SEAT_ADMIN: &str = r#"A seat's upkeep, trusted only: `wake` hands the seat's agent one line from you, as a chat message comes; `reset` clears its start breaker and its missing-scope hold; `admit` lets an outside sender's messages through."#;
 const DELIVER: &str = r#"Type one line into a session's prompt, on this node or on `node`, as a pushed line: a DM reply, a signed grant, a peer's message. `to` is the session's id or name. The answer says whether it was delivered."#;
 
 /// The channel tool: its six verbs over every kind, and the service verbs plugins call.
-fn channel_service(svc: Service, ch: Arc<Channels>) -> Service {
-    let (a, d) = (ch.clone(), ch.clone());
-    registry(&ch)
+fn channel_service(svc: Service, ch: Arc<Channels>, host: Option<Arc<seat::Host>>) -> Service {
+    let (a, d, adm) = (ch.clone(), ch.clone(), host.clone());
+    registry(&ch, host)
         .publish(svc)
         .verb("channel", "attach", ATTACH, json!([{"name": "key", "type": "string", "description": "Which of the service's rooms, for a service that holds one per key."}]), move |call| {
             let ch = a.clone();
@@ -108,6 +111,15 @@ fn channel_service(svc: Service, ch: Arc<Channels>) -> Service {
             },
         )
         .timeout(Duration::from_secs(120))
+        .hidden()
+        .verb("channel", "seat_admin", SEAT_ADMIN, json!([
+                {"name": "action", "type": "string", "required": true, "description": "wake, reset or admit."},
+                {"name": "name", "type": "string", "required": true, "description": "The seat's name."},
+                {"name": "text", "type": "string", "description": "Wake: the line the seat's agent reads."}
+            ]), move |call| {
+            let host = adm.clone();
+            async move { kinds::seat::admin(host.as_ref(), call).await }
+        })
         .hidden()
 }
 
@@ -162,8 +174,13 @@ async fn run_channel(svc: Service) -> anyhow::Result<()> {
     let (ready, down) = (channels.clone(), channels.clone());
     let socket = paths.control_socket();
     supervise(&ctx, paths, child);
-    let svc = channel_service(svc, channels)
+    let host = seat::Host::open(&hub, channels.clone()).await?;
+    let (seats, seats_hub) = (host.clone(), hub.clone());
+    let svc = channel_service(svc, channels, host)
         .on_ready(async move {
+            if let Some(h) = &seats {
+                h.start(seats_hub);
+            }
             tokio::spawn(stream.clone().watch_forever(socket));
             ready.resume();
             tokio::spawn(ready.clone().feed_forever());
