@@ -322,6 +322,7 @@ fn cfg(root: &str) -> BucketConfig {
         client_id: "c-test".into(),
         client_secret: "s-test".into(),
         refresh_token: "r-test".into(),
+        cooperative: false,
     }
 }
 

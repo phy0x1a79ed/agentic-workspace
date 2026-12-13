@@ -65,7 +65,8 @@ to Slack, where Tony or Ryan can approve it.",
         h("hook_todos", "The task hooks: the session's todo list changed. It shows on the session's card.",
           json!([sid_req(), p("items", "array", true, "The full list, each item {id, subject, status}.")])),
         h("hook_session_clear", "The SessionStart hook on clear: the session keeps the card of `parent`, the session before the clear.",
-          json!([p("parent", "string", false, "The session id from before the clear.")])),
+          json!([p("parent", "string", false, "The session id from before the clear."),
+                 p("session_id", "string", false, "The session id after the clear, when a plugin's hook calls.")])),
         v("approval_request", "Ask Tony for something: a task he does himself, or an action he approves with his passkey. It goes on your card \
 and DMs him. Returns request_id and modal_url. When he approves or denies it, the answer arrives in this session as a line, with any \
 credential it mints, so end your turn after this call. Expires after 24 h. Only your session can cancel it.",
@@ -82,9 +83,6 @@ credential it mints, so end your turn after this call. Expires after 24 h. Only 
         v("status", "This node's outbox and how long alcor has been unreachable.", json!([])),
         h("ops_post", "A service's notice in the Ops book, one per kind and node. For this node's services, not for sessions.",
           json!([p("kind", "string", true, ""), p("node", "string", true, ""), p("title", "string", true, ""), p("body", "string", true, "")])),
-        h("devices", "Enrolled devices. On alcor, for its operator only.", json!([])),
-        h("device_revoke", "Revoke a device, its passkey and its sign-ins. On alcor, for its operator only.", json!([p("device_id", "string", true, "")])),
-        h("enrol_approve", "Approve the device enrolment request that shows this code. On alcor, for its operator only.", json!([p("code", "string", true, "the 5-character code the new device shows, in any case")])),
     ]
 }
 

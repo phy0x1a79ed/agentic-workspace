@@ -216,7 +216,7 @@ impl Kind for Drive {
     }
 
     fn about(&self) -> &'static str {
-        "Tony's drives: Google Drive, OneDrive and SharePoint folders, used as Tony. Paths are relative to the drive's root."
+        "Tony's drives: Google Drive, OneDrive and SharePoint folders, used as Tony. A cooperative session reads and adds to the lab drives; the rest take Tony's grant. Paths are relative to the drive's root."
     }
 
     fn actions(&self) -> &'static [Action] {
@@ -227,11 +227,13 @@ impl Kind for Drive {
         self.names.find(call, "buckets", "buckets", name).await.is_some()
     }
 
+    /// The drives social shows this caller: a cooperative session sees the lab drives alone.
     async fn list(&self, call: &Call) -> Vec<Value> {
-        if call.level() < Level::Trusted {
+        if call.level() < Level::Cooperative {
             return vec![];
         }
-        self.names.get(call, "buckets", "buckets").await.into_iter().map(|r| json!({"name": r["name"], "drive": r["kind"], "root": r["root"]})).collect()
+        let Ok(out) = backend(call, "social", "buckets", json!({"probe": false}), None, 30).await else { return vec![] };
+        out["buckets"].as_array().into_iter().flatten().map(|r| json!({"name": r["name"], "drive": r["kind"], "root": r["root"]})).collect()
     }
 
     async fn act(&self, ask: Ask) -> Result<Value, VerbError> {

@@ -7,11 +7,11 @@ use awm_trust::session_grant::testing::FakeApprover;
 use serde_json::{json, Value};
 
 use super::config::{BucketConfig, Loaded};
-use super::{Own, GATE, NOTICE, VERBS};
+use super::{Own, GATE, LAB_VERBS, NOTICE, VERBS};
 
 async fn svc(approver: Arc<FakeApprover>) -> TestService {
-    let bucket = |name: &str| BucketConfig { name: name.into(), kind: "onedrive".into(), root: format!("/sites/{name}"), ..Default::default() };
-    let loaded = Loaded { buckets: vec![bucket("lab")], ..Default::default() };
+    let bucket = |name: &str, cooperative| BucketConfig { name: name.into(), kind: "onedrive".into(), root: format!("/sites/{name}"), cooperative, ..Default::default() };
+    let loaded = Loaded { buckets: vec![bucket("lab", true), bucket("own", false)], ..Default::default() };
     let svc = awm_plugin_sdk::Service::new(awm_plugin_sdk::Env::new("http://127.0.0.1:1", "social", "alcor", std::env::temp_dir()));
     let own = Arc::new(Own::new("alcor".into(), loaded, svc.context().hub()));
     super::register(svc, own, Arc::new(super::session_grants(approver, None))).into_test().await.unwrap()
@@ -77,6 +77,33 @@ async fn only_a_session_reaches_tonys_accounts_and_untrusted_never_does() {
     }
 }
 
+/// A cooperative session reads and adds to a lab drive with no grant, never removes, moves or
+/// overwrites there, and asks Tony for everything else.
+#[tokio::test]
+async fn a_cooperative_session_holds_the_lab_drives_and_asks_for_the_rest() {
+    let s = svc(Arc::default()).await;
+    let (caller, id) = session("altair", "sess-c", "cooperative");
+    for v in VERBS {
+        for bucket in ["lab", "own"] {
+            let mut args = full(v, json!({}));
+            args["bucket"] = json!(bucket);
+            let out = s.call_from("channel", v, args, caller.clone(), id.clone()).await;
+            let refused = out.as_ref().is_err_and(|e| e.error_class == "PermissionError");
+            let pending = out.as_ref().is_ok_and(|o| o["pending"] == true);
+            let lab = bucket == "lab" && v.starts_with("bucket") || v == "buckets";
+            match () {
+                _ if lab && LAB_VERBS.contains(&v) => assert!(!refused && !pending, "{v} on {bucket}: {out:?}"),
+                _ if lab => assert!(refused, "{v} on {bucket} is not a read or an add: {out:?}"),
+                _ => assert!(pending, "{v} on {bucket} needs Tony's grant: {out:?}"),
+            }
+        }
+    }
+    let listed = s.call_from("channel", "buckets", json!({"probe": false}), caller.clone(), id.clone()).await.unwrap();
+    assert_eq!(listed["buckets"].as_array().unwrap().iter().map(|b| b["name"].as_str().unwrap()).collect::<Vec<_>>(), ["lab"]);
+    let e = s.call_from("channel", "bucket_cp", json!({"bucket": "lab", "src": "a", "dst": "b", "overwrite": true}), caller, id).await.unwrap_err();
+    assert_eq!(e.error_class, "PermissionError", "{}", e.message);
+}
+
 #[tokio::test]
 async fn a_cooperative_session_is_served_once_tony_approves_it_with_the_notice() {
     let ap = Arc::new(FakeApprover::default());
@@ -84,7 +111,7 @@ async fn a_cooperative_session_is_served_once_tony_approves_it_with_the_notice()
     let call = |id: &'static str| {
         let s = &s;
         let (caller, identity) = session("altair", id, "cooperative");
-        async move { s.call_from("channel", "buckets", json!({}), caller, identity).await }
+        async move { s.call_from("channel", "tony_accounts", json!({"probe": false}), caller, identity).await }
     };
     let asked = call("sess-c").await.unwrap();
     assert_eq!((asked["pending"].clone(), asked["confidential"].as_str()), (json!(true), Some(NOTICE)), "{asked}");
@@ -99,7 +126,7 @@ async fn a_cooperative_session_is_served_once_tony_approves_it_with_the_notice()
     assert!(granted.get("pending").is_none(), "{granted}");
     assert_eq!(call("sess-o").await.unwrap()["pending"], true, "the grant is for one session");
     let (caller, id) = session("altair", "sess-t", "trusted");
-    let trusted = s.call_from("channel", "buckets", json!({}), caller, id).await.unwrap();
+    let trusted = s.call_from("channel", "tony_accounts", json!({"probe": false}), caller, id).await.unwrap();
     assert!(trusted.get("confidential").is_none(), "a trusted session, a trusted seat included, is served as itself: {trusted}");
 }
 

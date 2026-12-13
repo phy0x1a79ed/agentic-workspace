@@ -68,7 +68,7 @@ impl H {
     }
 
     fn ops(&self) -> Ops {
-        Ops { front: self.front.clone(), home: Some(self.env.home.clone()) }
+        Ops { front: self.front.clone() }
     }
 }
 
@@ -183,6 +183,11 @@ async fn a_clear_keeps_the_session_on_its_card() {
     assert_eq!(plan["card_id"], json!(A), "the next plan lands on the same card");
     assert_eq!(h.card(A)["plan"], "# Next");
     assert_eq!(h.call("hook_session_clear", session(&new, "fix-tunnel"), json!({"parent": new})).await["card_id"], Value::Null, "the same id is no clear");
+    let cch = Stamp { plugin: Some("cch".into()), ..none() };
+    let after = format!("cc{}", "f".repeat(32));
+    let out = h.call("hook_session_clear", cch.clone(), json!({"parent": new, "session_id": after})).await;
+    assert_eq!(out["card_id"], json!(A), "cch's hook names the new id: {out}");
+    assert_eq!(h.call("hook_session_clear", cch, json!({"parent": after})).await["card_id"], Value::Null, "a plugin's call with no session_id moves no card");
 }
 
 #[tokio::test]
@@ -263,33 +268,20 @@ async fn status_and_keys_answer_from_this_node() {
 // -- the caller gates of service::Ops::handle (test_plugin_callers.py and the revision) ------
 
 #[tokio::test]
-async fn a_plugin_caller_is_refused_the_operator_verbs() {
-    let h = harness();
-    let ops = h.ops();
-    for verb in service::NO_PLUGIN {
-        let out = ops.handle(verb, json!({"device_id": "d1", "order_id": "o1", "ok": true}), none(), false, Some("search")).await;
-        assert_eq!(out, json!({"ok": false, "error": format!("{verb} is not open to plugin \"search\"")}));
-    }
-}
-
-#[tokio::test]
 async fn the_operator_still_calls_them() {
     let h = harness();
     let ops = h.ops();
-    assert_eq!(ops.handle("devices", json!({}), none(), false, None).await, json!([]));
-    assert_eq!(ops.handle("device_revoke", json!({"device_id": "d1"}), none(), false, None).await["revoked"], false);
     assert_eq!(ops.handle("order_pull", json!({"node": "mizar"}), none(), false, None).await, json!([]));
     let order = h.env.ap.issue_order("agent", "mizar", json!({})).unwrap();
     let done = ops.handle("order_done", json!({"order_id": order["order"]["order_id"], "ok": true}), none(), false, None).await;
     assert_eq!(done["recorded"], true);
-    assert!(!ok(&ops.handle("devices", json!({}), a(), false, None).await), "a session is no operator");
 }
 
 #[tokio::test]
 async fn the_vault_verbs_refuse_a_session_or_an_as() {
     let h = harness();
     let ops = h.ops();
-    for (verb, plugin) in service::NO_SESSION.map(|v| (v, Some("trilium"))).into_iter().chain(service::NO_PLUGIN.map(|v| (v, None))) {
+    for (verb, plugin) in service::NO_SESSION.map(|v| (v, Some("trilium"))) {
         let want = json!({"ok": false, "error": format!("{verb} takes this node's own services only")});
         assert_eq!(ops.handle(verb, json!({}), a(), false, plugin).await, want);
         let st = Stamp { session_id: Some(B.into()), ..Stamp::default() };
@@ -315,13 +307,5 @@ async fn ops_post_keeps_one_notice_per_kind_and_node() {
     let note = &list["notes"][1];
     let keys: Vec<&String> = note.as_object().map(Map::keys).unwrap().collect();
     assert_eq!(keys, ["kind", "node", "title", "body", "ts"]);
-}
-
-#[tokio::test]
-async fn the_home_verbs_answer_only_on_the_home_node() {
-    let h = harness();
-    let ops = Ops { front: h.front.clone(), home: None };
-    let want = json!({"ok": false, "error": "this verb lives on the home node (alcor)"});
-    assert_eq!(ops.handle("devices", json!({}), none(), false, None).await, want);
 }
 

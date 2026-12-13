@@ -2,7 +2,7 @@
 
 ## Purpose & Contents
 
-This file covers what the `operations` binary runs, the state it keeps, how alcor's approver is set up, and how to check it and roll it back. The deploy places the static binary at `<AWM_DIR>/bin/operations`. The binary serves the `operations` service, the singleton door's locked command (`operations door --node <n>`), the operator's commands (`enrol-link`, `devices`), the Claude Code hook (`operations hook`), the credential check (`check-state`) and the pre-redux state check (`state`).
+This file covers what the `operations` binary runs, the state it keeps, how alcor's approver is set up, and how to check it and roll it back. The deploy places the static binary at `<AWM_DIR>/bin/operations`. The binary serves the `operations` service, the singleton door's locked command (`operations door --node <n>`), the operator's commands (`enrol-link`, `enrol-approve`, `devices`), the Claude Code hook (`operations hook`), the credential check (`check-state`) and the pre-redux state check (`state`).
 
 operations runs on alcor only, as the `operations` singleton of `edges.yml`. Every other node excludes it, and its sessions reach it through alcor's door.
 

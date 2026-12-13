@@ -2,7 +2,8 @@
 //! is not a bot, and each `[bucket.<name>]`.
 //!
 //! A table that does not parse is skipped with a note, so a bad entry never stops the bots.
-//! No key here grants access: who may use an account is the caller's trust (`own::admit`).
+//! Who may use an account is the caller's trust (`own::admit`). The one key that widens it is a
+//! drive's `cooperative`, so a table that fails to parse is dropped whole, never half-read.
 
 use std::path::Path;
 
@@ -36,6 +37,8 @@ pub struct BucketConfig {
     pub client_id: String,
     pub client_secret: String,
     pub refresh_token: String,
+    /// A lab drive: a cooperative session reads and adds to it with no grant.
+    pub cooperative: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -120,11 +123,12 @@ fn bucket(name: &str, s: &Table, cfg: &Path) -> R<BucketConfig> {
     let label = format!("[bucket.{name}]");
     let name = name.trim().to_string();
     let root = opt_str(s, "root", cfg, &label)?.unwrap_or_default();
+    let cooperative = opt_bool(s, "cooperative", false, cfg, &label)?;
     match s.get("kind").and_then(Value::as_str).unwrap_or("") {
         "google_drive" => {}
         "onedrive" => {
             let site = opt_str(s, "site", cfg, &label)?.unwrap_or_default();
-            return Ok(BucketConfig { name, kind: "onedrive".into(), root, site, ..Default::default() });
+            return Ok(BucketConfig { name, kind: "onedrive".into(), root, site, cooperative, ..Default::default() });
         }
         _ => return err(format!("{label}.kind must be google_drive or onedrive")),
     }
@@ -140,6 +144,7 @@ fn bucket(name: &str, s: &Table, cfg: &Path) -> R<BucketConfig> {
         client_id,
         client_secret: secret(s, "client_secret", cfg, &format!("{label}.client_secret"), true)?.unwrap_or_default(),
         refresh_token: secret(s, "refresh_token", cfg, &format!("{label}.refresh_token"), true)?.unwrap_or_default(),
+        cooperative,
     })
 }
 
@@ -185,6 +190,7 @@ refresh_token = "r"
 kind = "onedrive"
 site = "sharepoint"
 root = "/sites/lab"
+cooperative = true
 [bucket.bad]
 kind = "dropbox"
 "#,
@@ -193,7 +199,7 @@ kind = "dropbox"
         let data: Table = std::fs::read_to_string(&p).unwrap().parse().unwrap();
         let (got, notes) = load(&data, &p);
         assert_eq!(got.accounts.iter().map(|a| (a.name.as_str(), a.token.as_str())).collect::<Vec<_>>(), [("gmail", "apppw"), ("tony-slack", "xoxc-1")]);
-        assert_eq!(got.buckets.iter().map(|b| (b.name.as_str(), b.kind.as_str(), b.site.as_str())).collect::<Vec<_>>(), [("drive", "google_drive", ""), ("lab", "onedrive", "sharepoint")]);
+        assert_eq!(got.buckets.iter().map(|b| (b.name.as_str(), b.kind.as_str(), b.site.as_str(), b.cooperative)).collect::<Vec<_>>(), [("drive", "google_drive", "", false), ("lab", "onedrive", "sharepoint", true)]);
         assert_eq!(notes.len(), 3, "nomail, teams and bad are skipped: {notes:?}");
     }
 }

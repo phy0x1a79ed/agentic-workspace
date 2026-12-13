@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use awm_chat::slack::api::Client;
-use awm_chat::{chan, msg, value, MAX_INLINE_BYTES};
+use awm_chat::{chan, msg, permission, value, MAX_INLINE_BYTES};
 use awm_plugin_sdk::{Call, VerbError};
 use base64::Engine;
 use serde_json::{json, Value};
@@ -260,9 +260,29 @@ impl Own {
         Ok(DraftFile { filename: got.filename, mime: got.mime, data })
     }
 
-    /// Every bucket, each probed now unless `probe` is false.
-    pub async fn buckets_verb(&self, probe: bool) -> R {
-        let probes = self.buckets.iter().map(|(cfg, b)| async move {
+    /// Whether `name` is a lab drive, open to a cooperative session with no grant.
+    pub fn is_lab(&self, name: &str) -> bool {
+        self.buckets.iter().any(|(c, _)| c.name == name && c.cooperative)
+    }
+
+    /// Refuse a cooperative session's call on a lab drive unless it reads or adds: no remove,
+    /// move or overwrite.
+    pub async fn lab_refusal(&self, verb: &str, args: &Value) -> Result<(), VerbError> {
+        let refuse = |why: String| Err(permission(format!("a cooperative session {why}")));
+        match verb {
+            "bucket_cp" if truthy(args.get("overwrite")) => refuse("never overwrites".into()),
+            "bucket_put" => match self.bucket(&s(args, "bucket"))?.stat(&s(args, "path")).await {
+                Ok(_) => refuse(format!("never overwrites, and {:?} exists", s(args, "path"))),
+                Err(e) if e.error_class == "FileNotFoundError" => Ok(()),
+                Err(e) => Err(e),
+            },
+            _ => Ok(()),
+        }
+    }
+
+    /// Every bucket, or only the lab drives, each probed now unless `probe` is false.
+    pub async fn buckets_verb(&self, probe: bool, lab: bool) -> R {
+        let probes = self.buckets.iter().filter(|(cfg, _)| cfg.cooperative || !lab).map(|(cfg, b)| async move {
             let mut row = json!({"name": cfg.name, "kind": cfg.kind, "root": cfg.root});
             match b {
                 None => live(&mut row, "failed to build (see the social service log)".into()),

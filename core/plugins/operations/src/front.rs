@@ -289,10 +289,15 @@ impl Front {
     }
 
     /// A /clear gave a session a new id. The card of `parent`, the id before the clear, follows it.
+    /// A plugin's call (cch's hook) carries no session, so it names the new id as `session_id`.
     pub async fn hook_session_clear(&self, a: &Value, st: &Stamp) -> Answer {
         let c = self.identify(st).await;
-        let (Some(sid), Some(parent)) = (&c.session_id, str_of(a, "parent")) else { return Ok(json!({"ok": true, "card_id": null})) };
-        let (new, old) = (norm_arg(sid)?, norm_arg(&parent)?);
+        let sid = match &st.plugin {
+            Some(_) => str_of(a, "session_id"),
+            None => c.session_id.clone(),
+        };
+        let (Some(sid), Some(parent)) = (sid, str_of(a, "parent")) else { return Ok(json!({"ok": true, "card_id": null})) };
+        let (new, old) = (norm_arg(&sid)?, norm_arg(&parent)?);
         if new == old {
             return Ok(json!({"ok": true, "card_id": null}));
         }

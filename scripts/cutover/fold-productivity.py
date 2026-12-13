@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Fold productivity.toml's accounts and drives into social.toml, for the wave B cutover on alcor.
 
-Copies each [account.*] and [bucket.*] table, minus the retired `cooperative` key, and each
-secret file a table names, into social's dir. `callers` is retired and not copied. Refuses a
-table social.toml already holds and a secret whose name is taken with other bytes. Run as root:
+Copies each [account.*] and [bucket.*] table, and each secret file a table names, into
+social's dir. `callers` is retired and not copied. A drive keeps its `cooperative` key, which
+opens it to cooperative sessions. Refuses a table social.toml already holds and a secret whose name is taken with other bytes. Run as root:
 
     python3 -I fold-productivity.py --dry-run
     python3 -I fold-productivity.py
@@ -21,7 +21,6 @@ import tomllib
 HEADER = re.compile(r"^\[(account|bucket)\.([^\]]+)\]\s*(#.*)?$")
 ANY_HEADER = re.compile(r"^\s*\[")
 FILE_KEY = re.compile(r'^(\s*\w+_file\s*=\s*)"([^"]+)"(.*)$')
-RETIRED = re.compile(r"^\s*cooperative\s*=")
 SECRET = re.compile(r'^(\s*(?:token|cookie|client_secret|refresh_token)\s*=\s*)"[^"]*"', re.M)
 
 
@@ -37,7 +36,7 @@ def tables(text):
             cur = None
         elif cur is not None and not line.lstrip().startswith("#"):
             cur[1].append(line)
-    return [(name, [l for l in lines if not RETIRED.match(l)]) for name, lines in out]
+    return out
 
 
 def main():

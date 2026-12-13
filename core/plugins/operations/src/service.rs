@@ -30,12 +30,9 @@ pub fn truthy(v: &Value) -> bool {
     }
 }
 
-/// Verbs no plugin may call: the approver's devices and the orders. Any plugin may call any
-/// tool, so these name the callers they admit: operator calls only.
-pub const NO_PLUGIN: [&str; 3] = ["devices", "device_revoke", "enrol_approve"];
 /// The order verbs: each node's reflection, or an operator.
 pub const ORDER_VERBS: [&str; 2] = ["order_pull", "order_done"];
-/// The verbs no session may call, besides the operator verbs in `NO_PLUGIN`.
+/// The verbs no session may call.
 pub const NO_SESSION: [&str; 1] = ["ops_post"];
 // -- the gateway sides of the front, Arbutus and the approver ------------------------------
 
@@ -145,7 +142,6 @@ impl Tools for HubTools {
 /// Everything a verb handler reaches.
 pub struct Ops {
     pub front: Arc<Front>,
-    pub home: Option<Arc<Home>>,
 }
 
 fn stamp(call: &awm_plugin_sdk::Call) -> Stamp {
@@ -167,18 +163,12 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 impl Ops {
     /// One call, after its caller gate.
     pub async fn handle(&self, verb: &str, args: Value, st: Stamp, remote: bool, plugin: Option<&str>) -> Value {
-        if NO_PLUGIN.contains(&verb) {
-            if let Some(p) = plugin {
-                return refusal(format!("{verb} is not open to plugin {p:?}"));
-            }
-        }
         if ORDER_VERBS.contains(&verb) && plugin.is_some_and(|p| p != "reflection") {
             return refusal(format!("{verb} is not open to plugin {:?}", plugin.unwrap_or_default()));
         }
-        if (NO_SESSION.contains(&verb) || NO_PLUGIN.contains(&verb)) && (st.is_session() || remote) {
+        if NO_SESSION.contains(&verb) && (st.is_session() || remote) {
             return refusal(format!("{verb} takes this node's own services only"));
         }
-        let home = || self.home.clone().ok_or_else(|| refusal("this verb lives on the home node (alcor)"));
         match verb {
             "ops_post" => {
                 let fields: Vec<Option<&str>> = ["kind", "node", "title", "body"].iter().map(|k| args.get(*k).and_then(Value::as_str).filter(|s| !s.trim().is_empty())).collect();
@@ -195,16 +185,6 @@ impl Ops {
                     }
                     Err(e) => refusal(e.to_string()),
                 }
-            }
-            "devices" | "device_revoke" | "enrol_approve" => {
-                let h = match home() { Ok(h) => h, Err(e) => return e };
-                let arg = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default();
-                let out = match verb {
-                    "devices" => h.approver.devices(),
-                    "device_revoke" => h.approver.device_revoke(arg("device_id")),
-                    _ => h.approver.enrol_approve(arg("code")).await,
-                };
-                out.unwrap_or_else(|e| e.as_json())
             }
             _ => self.front.call(verb, &args, &st).await,
         }
@@ -344,7 +324,7 @@ pub async fn serve() -> anyhow::Result<()> {
         relay: relay.clone(), node: node.clone(), outside, arbutus: arb.clone(),
         approver_origin: s.origin.clone(), remind_s: s.remind_s, clock: Arc::new(crate::now),
     });
-    let ops = Arc::new(Ops { front: front.clone(), home: home.clone() });
+    let ops = Arc::new(Ops { front: front.clone() });
     let service = register(service, ops);
 
     let (h2, r2, f2) = (hub.clone(), relay.clone(), front.clone());

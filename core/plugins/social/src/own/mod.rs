@@ -3,9 +3,10 @@
 //!
 //! channel's `inbox` and `drive` kinds are the only callers, and each call carries the calling
 //! session's token. [`admit`] gates every verb on that session's trust: untrusted is refused,
-//! trusted (a trusted seat included) is served, and a cooperative session is served once Tony
-//! approves a grant for it, with [`NOTICE`] on each reply. No verb sends: Gmail takes a draft
-//! and a chat site takes staged files, which Tony sends himself.
+//! trusted (a trusted seat included) is served, and a cooperative session may read and add to
+//! the lab drives (`cooperative = true`) as it is, and reach the rest once Tony approves a grant
+//! for it, with [`NOTICE`] on each reply. No verb sends: Gmail takes a draft and a chat site
+//! takes staged files, which Tony sends himself.
 
 pub mod buckets;
 pub mod chat;
@@ -62,15 +63,21 @@ pub fn session_grants(approver: Arc<dyn Approver>, store: Option<PathBuf>) -> Se
     SessionGrants::load(session_grant::Gate { gate: GATE, minutes: 24 * 60, what: "your mail, chats and drives, confidential to that session" }, approver, store)
 }
 
+/// The verbs a cooperative session holds on a lab drive with no grant: read and add, never
+/// remove, move or overwrite.
+pub const LAB_VERBS: [&str; 8] = ["buckets", "bucket_ls", "bucket_stat", "bucket_search", "bucket_get", "bucket_put", "bucket_mkdir", "bucket_cp"];
+
 pub enum Gate {
     Served,
     Granted,
+    /// A cooperative session on the lab drives alone, held to [`Own::lab_refusal`].
+    Lab,
     Pending(Value),
 }
 
-/// Admit the session behind `call` by its token's trust. A call with no session behind it is
-/// refused, so a plugin's own call never reads as Tony.
-pub async fn admit(grants: &SessionGrants, call: &Call) -> std::result::Result<Gate, VerbError> {
+/// Admit the session behind `call` to verb `name` by its token's trust. A call with no session
+/// behind it is refused, so a plugin's own call never reads as Tony.
+pub async fn admit(own: &Own, grants: &SessionGrants, name: &str, call: &Call) -> std::result::Result<Gate, VerbError> {
     let who = call.identity.as_ref().and_then(|id| Some((id, id.session.as_deref().filter(|s| !s.is_empty())?)));
     let Some((id, session)) = who else {
         return Err(permission("Tony's own accounts serve a session's call through `channel`; this call carries no session"));
@@ -78,6 +85,17 @@ pub async fn admit(grants: &SessionGrants, call: &Call) -> std::result::Result<G
     match id.trust.as_deref().and_then(|t| t.parse::<Level>().ok()).unwrap_or(Level::Untrusted) {
         Level::Untrusted => Err(permission("an untrusted session cannot reach Tony's own accounts")),
         Level::Trusted => Ok(Gate::Served),
+        Level::Cooperative if name == "buckets" => {
+            let granted = matches!(grants.check(&id.node, session, false).await, Ok(Approval::Live));
+            Ok(if granted { Gate::Granted } else { Gate::Lab })
+        }
+        Level::Cooperative if name.starts_with("bucket_") && own.is_lab(call.str_arg("bucket").unwrap_or_default()) => {
+            if !LAB_VERBS.contains(&name) {
+                return Err(permission(format!("a cooperative session reads and adds to a lab drive, and may not call {name}")));
+            }
+            own.lab_refusal(name, &call.args).await?;
+            Ok(Gate::Lab)
+        }
         Level::Cooperative => match grants.check(&id.node, session, true).await.map_err(|e| VerbError::runtime(format!("could not ask the approver: {e:#}")))? {
             Approval::Live => Ok(Gate::Granted),
             Approval::Pending(rid) => Ok(Gate::Pending(json!({"pending": true, "request_id": rid, "confidential": NOTICE,
@@ -96,12 +114,13 @@ fn confidential(out: Value) -> Value {
 
 /// Run one of [`VERBS`] for an admitted caller.
 pub async fn dispatch(own: Arc<Own>, grants: Arc<SessionGrants>, name: &str, call: Call) -> std::result::Result<Value, VerbError> {
-    let granted = match admit(&grants, &call).await? {
-        Gate::Served => false,
-        Gate::Granted => true,
+    let (granted, lab) = match admit(&own, &grants, name, &call).await? {
+        Gate::Served => (false, false),
+        Gate::Granted => (true, false),
+        Gate::Lab => (false, true),
         Gate::Pending(v) => return Ok(v),
     };
-    let out = route(&own, name, call).await?;
+    let out = route(&own, name, call, lab).await?;
     Ok(if granted { confidential(out) } else { out })
 }
 
@@ -110,7 +129,7 @@ fn probe(call: &Call) -> bool {
     !matches!(call.args.get("probe"), Some(Value::Bool(false)))
 }
 
-async fn route(own: &Own, name: &str, call: Call) -> std::result::Result<Value, VerbError> {
+async fn route(own: &Own, name: &str, call: Call, lab: bool) -> std::result::Result<Value, VerbError> {
     match name {
         "tony_accounts" => own.accounts(probe(&call)).await,
         "tony_channels" => own.channels(call).await,
@@ -121,7 +140,7 @@ async fn route(own: &Own, name: &str, call: Call) -> std::result::Result<Value, 
         "tony_chat_read" => own.chat_read(call).await,
         "tony_chat_download" => own.chat_download(call).await,
         "tony_chat_stage" => own.chat_stage(call).await,
-        "buckets" => own.buckets_verb(probe(&call)).await,
+        "buckets" => own.buckets_verb(probe(&call), lab).await,
         "bucket_ls" => own.bucket_ls(call).await,
         "bucket_stat" => own.bucket_stat(call).await,
         "bucket_mkdir" => own.bucket_mkdir(call).await,
