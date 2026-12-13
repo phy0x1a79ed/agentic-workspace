@@ -2,8 +2,9 @@
 //!
 //! A build can be kept only through its snapshot at `<AWM_DIR>/builds/<plugin>/<version>/`. An
 //! install takes one of the build it installs, and a load one of each pinned core build, with its
-//! binary. A build that arrives runs beside the stable one when that has a snapshot, so a build
-//! no mesh gateway snapshotted, such as a pre-mesh one, never runs as a twin.
+//! binary, and of each unpinned Python plugin, by its git tree. A build that arrives runs beside
+//! the stable one when that has a snapshot, so a build no mesh gateway snapshotted, such as a
+//! pre-mesh one, never runs as a twin.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -304,18 +305,27 @@ impl Builds {
         Ok(())
     }
 
-    /// Track each pinned core build, snapshot with its binary from `<AWM_DIR>/bin`, then give each
-    /// plugin on trial its second build: a stable spec per service, run from the stable snapshot.
-    /// An exclusive plugin runs only its active build.
+    /// Track each core build: a pinned one by its pin, snapshot with its binary from
+    /// `<AWM_DIR>/bin`, and an unpinned Python one by its folder's git tree. Then give each plugin
+    /// on trial its second build: a stable spec per service, run from the stable snapshot. An
+    /// exclusive plugin runs only its active build.
     pub fn add_twins(&self, load: &mut LoadResult, pins: &Path) {
         let mut all = self.lock();
         let mut changed = false;
         for p in load.plugins.iter().filter(|p| p.core) {
             let pin = pins.join(format!("{}.pin", p.name));
-            let Some(version) = pin_field(&pin, "version") else { continue };
-            let bin = self.state.join("bin").join(&p.name);
-            if !self.dir(&p.name, &version).is_dir() && self.bin_matches(&p.name, &version, &bin, &pin) {
-                if let Err(e) = self.snapshot(&p.name, &version, &p.dir, Some(&bin)) {
+            let (version, bin) = match pin_field(&pin, "version") {
+                Some(version) => (version, Some(self.state.join("bin").join(&p.name))),
+                // A Rust plugin's binary is outside its folder, so only a pin can keep it.
+                None if p.dir.join("Cargo.toml").exists() => continue,
+                None => match clean_tree(&p.dir) {
+                    Some(tree) => (tree, None),
+                    None => continue,
+                },
+            };
+            let kept = bin.as_ref().is_none_or(|bin| self.bin_matches(&p.name, &version, bin, &pin));
+            if !self.dir(&p.name, &version).is_dir() && kept {
+                if let Err(e) = self.snapshot(&p.name, &version, &p.dir, bin.as_deref()) {
                     tracing::warn!("{}: no snapshot of build {version}: {e}", p.name);
                 }
             }
@@ -356,6 +366,16 @@ impl Builds {
 /// The folder a service's `$AWM_BIN_DIR` names: its core snapshot's own binary, else `<AWM_DIR>/bin`.
 pub fn bin_dir(state: &Path, plugin_dir: &Path) -> PathBuf {
     Some(plugin_dir.join(BIN)).filter(|d| d.is_dir()).unwrap_or_else(|| state.join("bin"))
+}
+
+/// The git tree of `dir` at HEAD, when no tracked file in it has changed since.
+fn clean_tree(dir: &Path) -> Option<String> {
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let tree = git(&["rev-parse", "HEAD:./"])?;
+    git(&["status", "--porcelain", "--untracked-files=no", "--", "."])?.is_empty().then_some(tree)
 }
 
 /// The tools a plugin folder's manifest declares.
