@@ -1218,4 +1218,9 @@ async fn a_name_resolves_across_the_kinds_without_asking_tony() {
     lab_only.store(false, Ordering::SeqCst);
     assert_eq!(get("trusted", "gdrive-phyberosis").await.unwrap()["listed"], "gdrive-phyberosis", "the cooperative view was not kept");
     assert_eq!(get("trusted", "tony-gmail").await.unwrap()["fetched"], "tony-gmail", "a trusted caller resolves the inbox by name");
+
+    mesh.tool("browser", "lyra", &["get", "list"], |_| Ok(json!({"browsers": []})));
+    assert_eq!(get("trusted", "hallamlab").await.unwrap()["listed"], "hallamlab", "a browser host claims no bucket's name");
+    let browser = get("trusted", "lyra:anchor").await.unwrap_err();
+    assert!(browser.message.contains("on a browser"), "a <node>:<word> name on a browser host is the browser's: {browser}");
 }
