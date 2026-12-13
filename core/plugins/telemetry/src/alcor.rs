@@ -18,11 +18,13 @@ use crate::verbs;
 /// The fleet, read fresh at each use: `telemetry services` lists its singletons, and the vault's push carries it.
 pub type Edges = Arc<dyn Fn() -> Fleet + Send + Sync>;
 
-/// The edge list, and each singleton as `(tool, host)`: a tool the catalogue holds on one node only.
+/// The edge list, each singleton as `(tool, host)`: a tool the catalogue holds on one node only,
+/// and the catalogue itself.
 #[derive(Default)]
 pub struct Fleet {
     pub edges: EdgeList,
     pub singles: Vec<(String, String)>,
+    pub seen: Value,
 }
 
 pub struct RosterPart {
@@ -51,11 +53,12 @@ pub fn edge_list(hub: Hub) -> Edges {
             [host] => Some((t.to_string(), host.clone())),
             _ => None,
         });
-        Fleet { edges, singles: singles.collect() }
+        let singles = singles.collect();
+        Fleet { edges, singles, seen: serde_json::to_value(&*cat).unwrap_or_default() }
     })
 }
 
-/// Fleet status's permissions table: each directed edge between live nodes, and each singleton.
+/// Fleet status's permissions table: each directed edge between live nodes.
 fn edges_view(f: &Fleet) -> Value {
     let e = &f.edges;
     let live = |n: &str| e.nodes.get(n).is_some_and(|n| !n.planned);
@@ -66,8 +69,7 @@ fn edges_view(f: &Fleet) -> Value {
         .filter(|(from, to, _)| live(from) && live(to))
         .map(|(from, to, edge)| json!({"from": from, "to": to, "network": edge.network, "key": edge.key}))
         .collect();
-    let singles: Vec<Value> = f.singles.iter().map(|(tool, host)| json!({"tool": tool, "host": host})).collect();
-    json!({"edges": edges, "singletons": singles})
+    json!({"edges": edges})
 }
 
 impl RosterPart {
@@ -123,6 +125,7 @@ impl RosterPart {
             "services": roster.services_view(&edges.singles)["services"],
             "seats": roster.seats_view()["seats"],
             "edges": edges_view(&edges),
+            "mesh": roster.mesh_view(&edges.seen),
         })
     }
 
@@ -316,6 +319,12 @@ mod tests {
             )
             .unwrap(),
             singles: vec![("social".into(), "alcor".into())],
+            seen: json!({"node": "alcor", "nodes": {
+                "alcor": {"node": "alcor", "connected": true, "entries": [{"tool": "telemetry", "plugin": "telemetry",
+                    "verbs": [{"name": "nodes", "level": "private"}], "builds": [{"build": "stable", "up": true, "socket": "/run/t.sock"}]}]},
+                "vega": {"node": "vega", "connected": false, "entries": [{"tool": "relay", "plugin": "relay",
+                    "verbs": [{"name": "issue", "level": "private"}, {"name": "list", "level": "public"}], "builds": []}]},
+            }}),
         })
     }
 
@@ -358,7 +367,6 @@ mod tests {
         assert_eq!(push["edges"]["edges"], json!([
             {"from": "alcor", "to": "mizar", "network": "lan", "key": "service"},
             {"from": "mizar", "to": "alcor", "network": "tailscale", "key": "user"}]), "a planned node's edges are left out");
-        assert_eq!(push["edges"]["singletons"], json!([{"tool": "social", "host": "alcor"}]));
         t.frames();
 
         // A report from a node the roster lost asks for a hello, and changes nothing.
@@ -384,6 +392,36 @@ mod tests {
         assert_eq!(ids(t.call_as("nodes", json!({}), session, None).await.unwrap()), ["a1"]);
         assert_eq!(ids(t.call_as("nodes", json!({}), Caller { lane: Lane::Edge, ..plugin }, None).await.unwrap()), ["a1"], "a plugin on another node does not");
         assert_eq!(ids(t.call_as("nodes", json!({}), from("alcor"), None).await.unwrap()), ["a1"], "the CLI does not");
+    }
+
+    /// Two nodes report their catalogues and calls; vega then goes silent and keeps its own.
+    #[tokio::test]
+    async fn the_push_merges_each_nodes_catalogue_and_keeps_a_silent_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let part = RosterPart::load(tmp.path().join("state"), Some("tony".into()), fleet()).unwrap();
+        let t = service(Service::new(env(tmp.path(), "alcor")), part.clone()).into_test().await.unwrap();
+        let mesh = |node: &str, entries: Value, calls: Value| {
+            json!({"swarm": "tony", "node": node, "items": [{"type": "hello", "tools": [{"tool": "relay", "host": "vega"}]},
+                {"type": "mesh", "catalogue": {"node": node, "connected": true, "entries": entries}, "calls": calls}]})
+        };
+        let channel = json!([{"tool": "channel", "plugin": "channel", "verbs": [{"name": "list", "level": "public"}],
+            "calls": [{"tool": "relay", "verbs": ["issue"]}, {"tool": "social", "verbs": ["send"], "soft": true}], "builds": []}]);
+        t.call_as("report", mesh("mizar", channel, json!({"channel": {"relay issue": 4}})), from("mizar"), None).await.unwrap();
+        let relay = json!([{"tool": "relay", "plugin": "relay", "verbs": [{"name": "list", "level": "public"}], "builds": []}]);
+        t.call_as("report", mesh("vega", relay, json!({})), from("vega"), None).await.unwrap();
+        part.lock().nodes.get_mut("vega").unwrap().down = Some(Utc::now());
+
+        let push = part.ops_push();
+        let nodes = push["mesh"]["nodes"].as_array().unwrap();
+        let names: Vec<_> = nodes.iter().map(|n| (n["node"].as_str().unwrap(), n["connected"].as_bool().unwrap())).collect();
+        assert_eq!(names, [("alcor", true), ("mizar", true), ("vega", false)], "alcor's own view fills in alcor, which never reported");
+        assert_eq!(nodes[1]["entries"][0]["calls"][1]["soft"], true);
+        let vega_verbs: Vec<_> = nodes[2]["entries"][0]["verbs"].as_array().unwrap().iter().map(|v| v["name"].as_str().unwrap()).collect();
+        assert_eq!(vega_verbs, ["list", "issue"], "the private verb alcor's view holds is added");
+        assert_eq!(nodes[0]["entries"][0]["builds"][0].get("socket"), None, "no socket path leaves its node");
+        assert_eq!(push["mesh"]["calls"], json!([{"node": "mizar", "caller": "channel", "tool": "relay", "verb": "issue", "n": 4}]));
+        assert!(push["mesh"]["faces"].as_array().unwrap().contains(&json!({"node": "mizar", "tool": "relay", "host": "vega"})));
+        assert!(push["edges"].get("singletons").is_none());
     }
 
     #[tokio::test]

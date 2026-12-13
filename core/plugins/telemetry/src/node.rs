@@ -42,7 +42,14 @@ pub trait Probe: Send + Sync + 'static {
     fn hello(&self) -> BoxFuture<'_, anyhow::Result<Item>>;
     /// The services and tools alone.
     fn tools(&self) -> BoxFuture<'_, anyhow::Result<Item>>;
+    /// The node's catalogue and its plugins' calls, sent beside each hello and tools read.
+    fn mesh(&self) -> BoxFuture<'_, anyhow::Result<Option<Item>>> {
+        Box::pin(async { Ok(None) })
+    }
 }
+
+/// The force view's window: a declared call with no traffic in it is a candidate to drop.
+pub const CALLS_DAYS: u32 = 31;
 
 /// Where a report goes: `telemetry report` with these args.
 pub type Forward = Arc<dyn Fn(Value) -> BoxFuture<'static, anyhow::Result<Value>> + Send + Sync>;
@@ -148,6 +155,12 @@ pub async fn send_loop(mut rx: mpsc::UnboundedReceiver<Msg>, me: mpsc::Unbounded
                 Err(e) => tracing::warn!("could not read this node's tools: {e:#}"),
             }
         }
+        if hello || refresh {
+            match probe.mesh().await {
+                Ok(m) => items.extend(m),
+                Err(e) => tracing::warn!("could not read this node's catalogue: {e:#}"),
+            }
+        }
         items.extend(usage.iter().map(|(tool, (used, ok))| Item::Usage { tool: tool.clone(), last_used: *used, last_ok: *ok }));
         if items.is_empty() {
             continue;
@@ -245,13 +258,21 @@ impl GatewayProbe {
         Self { hub, node, base: env.hub_url.clone(), token_file: env.token_file.clone(), http }
     }
 
-    async fn get(&self, path: &str) -> anyhow::Result<Value> {
-        let mut req = self.http.get(format!("{}{path}", self.base)).timeout(Duration::from_secs(10));
+    async fn send(&self, mut req: reqwest::RequestBuilder) -> anyhow::Result<Value> {
         if let Some(t) = self.token_file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()) {
             req = req.header("X-Awm-Service-Token", t.trim());
         }
-        let resp = req.send().await?.error_for_status()?;
-        Ok(resp.json().await?)
+        Ok(req.timeout(Duration::from_secs(10)).send().await?.error_for_status()?.json().await?)
+    }
+
+    async fn get(&self, path: &str) -> anyhow::Result<Value> {
+        self.send(self.http.get(format!("{}{path}", self.base))).await
+    }
+
+    /// A verb of the gateway's own tool, its text answer read as JSON.
+    async fn gateway(&self, verb: &str) -> anyhow::Result<Value> {
+        let reply = self.send(self.http.post(format!("{}/invoke", self.base)).json(&json!({"name": "gateway", "args": {"verb": verb}}))).await?;
+        Ok(serde_json::from_str(reply["result"].as_str().unwrap_or("null"))?)
     }
 
     async fn read_tools(&self) -> anyhow::Result<(Vec<ServiceRow>, Vec<ToolRow>, Vec<PluginRow>)> {
@@ -269,6 +290,18 @@ impl GatewayProbe {
         }
         Ok(services_and_tools(&table, &plugins, &doors))
     }
+}
+
+/// This node's own catalogue as another node may see it: no socket paths, and only public verbs.
+/// The roster's host adds the private verbs a grant lets it see.
+pub fn reported_catalogue(cat: &Value) -> Option<Value> {
+    let mut own = crate::roster::without_sockets(cat.get("nodes")?.get(cat.get("node")?.as_str()?)?.clone());
+    for e in own["entries"].as_array_mut().into_iter().flatten() {
+        if let Some(verbs) = e["verbs"].as_array_mut() {
+            verbs.retain(|v| v["level"] == "public");
+        }
+    }
+    Some(own)
 }
 
 /// The node's services, up when enabled and in the live table, and the tools it can use: its
@@ -372,6 +405,16 @@ impl Probe for GatewayProbe {
             Ok(Item::Tools { services, tools, plugins })
         })
     }
+
+    fn mesh(&self) -> BoxFuture<'_, anyhow::Result<Option<Item>>> {
+        Box::pin(async move {
+            let cat = self.gateway("catalogue").await?;
+            let Some(catalogue) = reported_catalogue(&cat) else { return Ok(None) };
+            let usage = self.get(&format!("/usage?days={CALLS_DAYS}")).await?;
+            let calls = serde_json::from_value(usage["calls"].clone()).unwrap_or_default();
+            Ok(Some(Item::Mesh { catalogue, calls }))
+        })
+    }
 }
 
 #[cfg(test)]
@@ -396,6 +439,19 @@ mod tests {
         let used = json!({"plugin": "journal", "surface": "mcp", "tool": "journal", "verb": "post", "ok": false, "ts": "2026-11-07T10:00:00Z"});
         assert!(matches!(message("gateway", "awm/usage", &used, "m"), Some(Msg::Usage { ok: false, .. })));
         assert!(matches!(message("gateway", "awm/plugins", &json!({"plugin": "kb", "event": "updated"}), "m"), Some(Msg::Refresh)));
+    }
+
+    #[test]
+    fn the_reported_catalogue_is_the_nodes_own_public_verbs_with_no_socket() {
+        let cat = json!({"node": "mizar", "nodes": {
+            "mizar": {"node": "mizar", "connected": true, "entries": [{"tool": "relay", "verbs": [
+                {"name": "issue", "level": "private"}, {"name": "list", "level": "public"}, {"name": "gc", "level": "local"}],
+                "builds": [{"build": "stable", "up": true, "socket": "/run/relay.sock"}]}]},
+            "alcor": {"node": "alcor", "connected": true, "entries": []}}});
+        let own = reported_catalogue(&cat).unwrap();
+        assert_eq!(own["node"], "mizar");
+        assert_eq!(own["entries"][0]["verbs"], json!([{"name": "list", "level": "public"}]));
+        assert_eq!(own["entries"][0]["builds"], json!([{"build": "stable", "up": true}]));
     }
 
     #[test]

@@ -36,8 +36,8 @@ PUSH = {
     "services": [{"tool": "journal", "host": "alcor", "service": "journal", "health": "up"}],
     "seats": [{"seat": "acct/123", "name": "seat:discord/lab/steward", "state": "empty",
                "remote_control": False, "model": "sonnet", "effort": "low", "refresh": True}],
-    "edges": {"edges": [{"from": "mizar", "to": "alcor", "network": "tailscale", "key": "service", "tools": ["journal"]}],
-              "singletons": [{"tool": "social", "host": "alcor", "callers": ["mizar"]}]},
+    "edges": {"edges": [{"from": "mizar", "to": "alcor", "network": "tailscale", "key": "service"}]},
+    "mesh": json.loads((Path(__file__).parent / "mesh_fixture.json").read_text()),
     "notices": [{"kind": "scope-hygiene", "node": "mizar", "title": "Scope hygiene",
                  "body": "2 removed", "ts": 1}],
 }
@@ -72,6 +72,7 @@ def test_render_writes_one_roster_note_that_the_pages_read(world):
     assert "sessions" not in mizar, "sessions are cards, not roster rows"
     assert mizar["providers"] == [{"id": "mizar", "ssh": "", "slots": 4, "cpus": 16, "mem_mb": 64000, "running": 1}]
     assert roster["edges"] == PUSH["edges"]
+    assert roster["mesh"] == PUSH["mesh"], "the three call-graph views read the push's mesh as sent"
     assert roster["services"][0]["health"] == "up" and roster["services"][0]["service"] == "journal"
     assert [(u["service"], u["enabled"]) for u in mizar["services"]] == [("trilium", None)]  # an older node sends no enabled
     assert roster["seats"] == [{"seat": "acct/123", "label": "seat:discord/lab/steward",
@@ -148,6 +149,7 @@ def test_install_makes_the_pages_idempotently(world):
     assert "/*COMMON*/" not in fake.notes[ids.PAGE_ID]["content"]
     for js in (ids.SCRIPT_ID, ids.FLEET_SCRIPT_ID, bot):
         assert "function swarmCall" in fake.notes[js]["content"]
+    assert "function forceLayout" in fake.notes[ids.FLEET_SCRIPT_ID]["content"]
     shell = ids.SHELL_SCRIPT_ID
     assert fake.labels(shell)["run"] == "frontendStartup"
     assert "function swarmCall" not in fake.notes[shell]["content"], "the shell script stands alone"

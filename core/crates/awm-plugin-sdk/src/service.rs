@@ -152,8 +152,6 @@ pub struct Context(Arc<CtxInner>);
 struct CtxInner {
     env: Env,
     hub: Hub,
-    /// The live control connection's outbox, with the connection's number.
-    link: Mutex<Option<(u64, mpsc::UnboundedSender<String>)>>,
     /// The subscribers of each emit topic.
     topics: Mutex<HashMap<String, Vec<mpsc::Sender<String>>>>,
     /// A test's copy of every emit.
@@ -167,7 +165,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl Context {
     fn new(env: Env) -> Self {
         let hub = Hub::new(&env.awm_dir, &env.node, &env.plugin, &env.key_file);
-        Self(Arc::new(CtxInner { env, hub, link: Mutex::default(), topics: Mutex::default(), tap: Mutex::default() }))
+        Self(Arc::new(CtxInner { env, hub, topics: Mutex::default(), tap: Mutex::default() }))
     }
 
     pub fn env(&self) -> &Env {
@@ -179,7 +177,7 @@ impl Context {
     }
 
     fn outbox(&self) -> Option<mpsc::UnboundedSender<String>> {
-        lock(&self.0.link).as_ref().map(|(_, tx)| tx.clone())
+        self.0.hub.outbox()
     }
 
     /// Whether the control connection is up now.
@@ -754,7 +752,7 @@ async fn serve(shared: &Arc<Shared>, sid: &str, manifest: &Value, conn: u64, las
     let (mut sink, mut stream) = ws.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let _ = tx.send(json!({"kind": "ready", "api": manifest}).to_string());
-    *lock(&shared.ctx.0.link) = Some((conn, tx.clone()));
+    shared.ctx.hub().set_link(conn, tx.clone());
     tracing::info!("{}: control WS open, ready sent", env.service);
     if let Some(hook) = on_ready.take() {
         tokio::spawn(hook);
@@ -806,12 +804,7 @@ async fn serve(shared: &Arc<Shared>, sid: &str, manifest: &Value, conn: u64, las
             other => tracing::debug!("{}: ignored inbound kind={other:?}", env.service),
         }
     };
-    {
-        let mut link = lock(&shared.ctx.0.link);
-        if link.as_ref().is_some_and(|(n, _)| *n == conn) {
-            *link = None;
-        }
-    }
+    shared.ctx.hub().clear_link(conn);
     writer.abort();
     result
 }
@@ -879,7 +872,7 @@ impl Service {
             init.await?;
         }
         let (tx, frames) = mpsc::unbounded_channel();
-        *lock(&self.ctx.0.link) = Some((0, tx.clone()));
+        self.ctx.hub().set_link(0, tx.clone());
         *lock(&self.ctx.0.tap) = Some(tx);
         let (_gate_tx, gate) = watch::channel(Some(Ok(())));
         let shared = Arc::new(Shared::new(self.ctx.clone(), self.verbs, self.sessions, gate, Duration::from_secs(1))?);

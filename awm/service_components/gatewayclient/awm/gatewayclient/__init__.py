@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from awm.gatewayclient import credentials, mesh
+from awm.gatewayclient import adapter, credentials, mesh
 from awm.gatewayclient.adapter import ServiceAdapter, SessionContext
 from awm.gatewayclient.context import Inbound, current as current_call
 from awm.gatewayclient.subscription import SupervisedSubscription, spawn_supervised
@@ -234,7 +234,7 @@ async def call_reply(tool: str, verb: str, args: dict | None = None, *, node: st
     if stable:
         body["stable"] = True
     body.update(await _hand_on(inbound, here, node, e["plugin"]))
-    writer = None
+    writer, reply = None, {}
     try:
         async with asyncio.timeout(timeout):
             _, writer, reply = await _exchange(here, node, e["service"], socket, "call", body)
@@ -243,6 +243,7 @@ async def call_reply(tool: str, verb: str, args: dict | None = None, *, node: st
     finally:
         if writer is not None:
             writer.close()
+        await adapter.count_call(tool, verb, bool(reply.get("ok")))
     if inbound is not None and reply.get("experimental"):
         inbound.experimental = True
     return reply
