@@ -17,7 +17,7 @@ fn the_manifest_declares_every_transcript_verb_on_journal() {
     let declared: Vec<&str> = journal["verbs"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
     let user = |v: &str| journal.get("verb").and_then(|d| d.get(v)).and_then(|d| d.get("user")).and_then(toml::Value::as_bool).unwrap_or(true);
     for (tool, verb) in &published {
-        assert!(tool == "journal_".to_owned() + verb || tool == "journal", "{tool} {verb}");
+        assert!(*tool == format!("journal_{verb}") || tool == "journal", "{tool} {verb}");
         assert!(declared.contains(&verb.as_str()), "kb's manifest does not declare {verb}");
     }
     let mut facing: Vec<&str> = published.iter().map(|(_, v)| v.as_str()).filter(|v| user(v)).collect();
