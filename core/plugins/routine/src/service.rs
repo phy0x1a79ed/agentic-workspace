@@ -58,12 +58,11 @@ pub fn functions() -> Vec<(&'static str, &'static str, Value)> {
     ]
 }
 
-/// Who started a run: the call's `as_`, else its session, else its pid.
-pub fn caller_label(as_: Option<&str>, session: Option<&str>, pid: Option<u32>) -> String {
-    match (as_.filter(|a| !a.is_empty()), session.filter(|s| !s.is_empty()), pid) {
-        (Some(a), ..) => a.to_string(),
-        (None, Some(s), _) => format!("session {s}"),
-        (None, None, Some(pid)) => format!("pid {pid}"),
+/// Who started a run: the calling session, else the calling plugin and its node.
+pub fn caller_label(call: &Call) -> String {
+    match (call.caller_session(), call.caller_plugin()) {
+        (Some(s), _) => format!("session {s}"),
+        (None, Some(p)) => format!("{p}@{}", call.caller.node),
         _ => String::new(),
     }
 }
@@ -237,7 +236,7 @@ pub fn mount(mut service: Service, svc: Arc<RoutineService>) -> Service {
         service = service.verb("routine", name, description, params, move |call: Call| {
             let svc = svc.clone();
             async move {
-                let caller = caller_label(call.as_.as_deref(), call.caller_session_id(), call.caller_pid());
+                let caller = caller_label(&call);
                 svc.handle(name, &call.declared_args(), caller).await
             }
         });

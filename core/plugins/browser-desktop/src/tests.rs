@@ -94,7 +94,7 @@ async fn a_seat_is_a_group_that_only_its_session_drives_and_closing_it_only_deta
     let link = Arc::new(Link::new(&extension_version(), absent("lyra")));
     let settings = Arc::new(Settings::new(std::env::temp_dir().join(format!("browser-desktop-settings-{}.json", std::process::id()))));
     let book: Book = Arc::new(SeatBook::new(link.clone(), "lyra", settings.clone()));
-    let env = Env { hub_url: "http://127.0.0.1:1".into(), service: TOOL.into(), plugin: TOOL.into(), node: "lyra".into(), awm_dir: "/nonexistent".into(), token_file: None };
+    let env = Env::new("http://127.0.0.1:1", TOOL, "lyra", "/nonexistent");
     let approver = Arc::new(FakeApprover::default());
     let svc = service(Service::new(env), book.clone(), Arc::new(grants(approver.clone(), None)), settings.clone()).into_test().await.unwrap();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();

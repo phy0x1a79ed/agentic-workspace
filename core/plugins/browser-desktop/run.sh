@@ -7,4 +7,4 @@ if [ -x "$ps" ]; then
     timeout 60 "$ps" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$here/desktop.ps1")" -Source "$(wslpath -w "$here/extension")" 2>&1 | tr -d '\r' \
         || echo "browser-desktop: the Windows setup failed; seats still work where the extension is loaded"
 fi
-exec "$AWM_DIR/bin/browser-desktop" "$@"
+exec "${AWM_BIN_DIR:-$AWM_DIR/bin}/browser-desktop" "$@"

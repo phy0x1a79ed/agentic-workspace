@@ -53,7 +53,7 @@ fn norm(v: &Value) -> Value {
 }
 
 fn env(service: &str) -> awm_plugin_sdk::Env {
-    awm_plugin_sdk::Env { hub_url: "http://127.0.0.1:1".into(), service: service.into(), plugin: "channel".into(), node: NODE.into(), awm_dir: PathBuf::from("/tmp"), token_file: None }
+    { let mut env = awm_plugin_sdk::Env::new("http://127.0.0.1:1", service, NODE, "/tmp"); env.plugin = "channel".into(); env }
 }
 
 // -- parity ------------------------------------------------------------------
@@ -79,18 +79,16 @@ async fn the_relay_takes_the_node_from_the_door_and_refuses_a_session() {
     let relay = Relay::new(crate::relay::store::Store::open(&tmp.path().join("relay.db")).unwrap(), Rooms::new(Some("http://127.0.0.1:1".into()), Some(BEARER.into()), None), 180.0);
     let child = crate::tether::adopted::Adopted::new(Paths::new(Role::Relay, tmp.path()), fake_probe(tmp.path().join("none")), Default::default());
     let svc = crate::relay_service(awm_plugin_sdk::Service::new(env("relay")), relay, child).into_test().await.unwrap();
-    let caller = awm_plugin_sdk::Caller { node: "mizar".into(), ..Default::default() };
+    let caller = awm_plugin_sdk::Caller { node: "mizar".into(), lane: awm_plugin_sdk::Lane::Edge, ..Default::default() };
     let member = json!({"session": "cc11", "name": "s", "level": "trusted"});
-    let as_session = svc
-        .call_as("status", json!({"member": member, "_caller_trust": "trusted", "_caller_session": {"session_id": "cc11", "node": "mizar"}}), caller.clone(), Some("peer:mizar"))
-        .await
-        .unwrap_err();
+    let session = awm_plugin_sdk::Caller { session: Some("cc11".into()), ..caller.clone() };
+    let as_session = svc.call_as("status", json!({"member": member, "_caller_trust": "trusted"}), session, None).await.unwrap_err();
     assert!(as_session.message.contains("through its own node's `channel`"), "{as_session}");
-    let untrusted = svc.call_as("status", json!({"member": member, "_caller_trust": "cooperative"}), caller.clone(), Some("peer:mizar")).await.unwrap_err();
+    let untrusted = svc.call_as("status", json!({"member": member, "_caller_trust": "cooperative"}), caller.clone(), None).await.unwrap_err();
     assert!(untrusted.message.contains("only a member node's channel service"));
-    let ok = svc.call_as("status", json!({"member": member, "_caller_trust": "trusted"}), caller.clone(), Some("peer:mizar")).await.unwrap();
+    let ok = svc.call_as("status", json!({"member": member, "_caller_trust": "trusted"}), caller.clone(), None).await.unwrap();
     assert_eq!(ok, json!({"rooms": []}));
-    let half = svc.call_as("issue", json!({"slot": "3", "_caller_trust": "trusted"}), caller, Some("peer:mizar")).await.unwrap_err();
+    let half = svc.call_as("issue", json!({"slot": "3", "_caller_trust": "trusted"}), caller, None).await.unwrap_err();
     assert!(half.message.contains("a restore names"));
 }
 

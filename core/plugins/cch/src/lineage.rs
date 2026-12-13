@@ -74,10 +74,11 @@ impl Processes for Procfs {
 }
 
 /// The mode of a session, and a gate must treat each answer differently.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Mode {
     /// Positively not a cx-started session: an interactive terminal, a pool session or a
     /// hand-started job, and its own records say so.
+    #[default]
     Ungated,
     /// A session cx started (or is about to adopt), with the mode it was declared with.
     Declared(String),
@@ -96,6 +97,11 @@ impl Mode {
         }
     }
 
+    /// The mode the wire carries: null, `"unknown"` or the mode.
+    pub fn from_wire(mode: Option<&str>) -> Self {
+        Self::from_answer(Ok(mode.map(str::to_string)))
+    }
+
     /// The answer as the wire carries it: null, `"unknown"` or the mode.
     pub fn as_wire(&self) -> Option<&str> {
         match self {
@@ -103,15 +109,6 @@ impl Mode {
             Mode::Declared(m) => Some(m),
             Mode::Unknown => Some(UNKNOWN),
         }
-    }
-}
-
-/// The mode of the session whose REPL is `caller_pid`, given as the JSON argument a verb received.
-/// Anything but a positive JSON integer is [`Mode::Unknown`]; a boolean is not an integer.
-pub fn mode_of_arg(paths: &Paths, procs: &dyn Processes, caller_pid: &Value) -> Mode {
-    match caller_pid {
-        Value::Number(n) => n.as_i64().map_or(Mode::Unknown, |pid| mode_of(paths, procs, pid)),
-        _ => Mode::Unknown,
     }
 }
 

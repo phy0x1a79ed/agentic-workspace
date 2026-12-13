@@ -42,10 +42,12 @@ fn p(name: &str, ty: &str, required: bool, description: &str) -> Value {
 
 /// The calling session on this node, as the read records name it. A call from another node has none.
 fn session(call: &Call) -> Option<String> {
-    if call.caller.lane != awm_plugin_sdk::Lane::Local {
-        return None;
-    }
-    call.caller.session.as_deref().or_else(|| call.caller_session_id()).and_then(awm_plugin_sdk::ids::SessionId::checked)
+    call.caller_session().filter(|_| !call.remote()).and_then(awm_plugin_sdk::ids::SessionId::checked)
+}
+
+/// The node a call from another node started at.
+fn remote(call: &Call) -> Option<&str> {
+    call.remote().then_some(call.caller_node())
 }
 
 /// Add every verb of the `search` tool to `svc`.
@@ -62,7 +64,7 @@ pub fn register(svc: Service, s: Arc<Search>) -> Service {
         ]),
         move |call: Call| {
             let s = q.clone();
-            async move { s.query(&call.args, call.as_.as_deref(), session(&call)).await.map_err(VerbError::from) }
+            async move { s.query(&call.args, remote(&call), session(&call)).await.map_err(VerbError::from) }
         },
     )
     .timeout(Duration::from_secs(60))
@@ -78,16 +80,16 @@ pub fn register(svc: Service, s: Arc<Search>) -> Service {
         ]),
         move |call: Call| {
             let s = g.clone();
-            async move { s.get(&call.args, call.as_.as_deref(), session(&call)).await.map_err(VerbError::from) }
+            async move { s.get(&call.args, remote(&call), session(&call)).await.map_err(VerbError::from) }
         },
     )
     .verb(TOOL, "sources", SOURCES_DESCRIPTION, json!([]), move |call: Call| {
         let s = so.clone();
-        async move { Ok::<Value, VerbError>(s.sources(call.as_.as_deref()).await) }
+        async move { Ok::<Value, VerbError>(s.sources(remote(&call)).await) }
     })
     .verb(TOOL, "status", STATUS_DESCRIPTION, json!([]), move |call: Call| {
         let s = st.clone();
-        async move { Ok::<Value, VerbError>(s.status(call.as_.as_deref()).await) }
+        async move { Ok::<Value, VerbError>(s.status(remote(&call)).await) }
     })
     .hidden()
     .verb(
@@ -105,7 +107,7 @@ pub fn register(svc: Service, s: Arc<Search>) -> Service {
         ]),
         move |call: Call| {
             let s = j.clone();
-            async move { s.judge(&call.args, call.as_.as_deref()).await.map_err(VerbError::from) }
+            async move { s.judge(&call.args, call.caller.name.as_deref().or(call.caller_session())).await.map_err(VerbError::from) }
         },
     )
     .hidden()

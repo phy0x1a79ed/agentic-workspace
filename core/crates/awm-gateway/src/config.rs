@@ -48,8 +48,8 @@ pub struct Config {
     pub exclude: Vec<String>,
     #[serde(default = "default_reserved")]
     pub reserved: Vec<String>,
-    /// The node's edge list. Default: `AWM_EDGES_FILE`, else `<state>/edges.yml`.
-    /// Its `singletons[].tool` names join the reserved list. A missing file is an empty fleet.
+    /// The node's edge list. Default: `AWM_EDGES_FILE`, else `<state>/edges.yml`. A missing
+    /// file is an empty fleet.
     #[serde(default)]
     pub edges_file: Option<PathBuf>,
     /// Extra environment for every service, such as `PYTHONPATH`. Never a secret:
@@ -60,8 +60,6 @@ pub struct Config {
     /// A service gets only the names its plugin's `needs.secrets` lists.
     #[serde(default)]
     pub secrets_file: Option<PathBuf>,
-    #[serde(default)]
-    pub peer: Vec<PeerConfig>,
     /// Services this gateway serves but does not spawn: another user's systemd unit runs them (R99).
     #[serde(default)]
     pub external: Vec<ExternalService>,
@@ -87,14 +85,6 @@ pub struct Config {
     /// The adapter waits as long for a gateway, so the two give up together.
     #[serde(default = "default_adopt_window")]
     pub adopt_window_s: f64,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct PeerConfig {
-    pub name: String,
-    /// The peer gateway's base URL, for the HTTP transport.
-    pub url: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

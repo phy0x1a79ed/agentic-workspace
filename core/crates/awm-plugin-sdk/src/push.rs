@@ -59,10 +59,6 @@ impl Default for PushOpts {
     }
 }
 
-fn peer_for(node: &str) -> Option<String> {
-    (node != crate::config::node_name()).then(|| node.to_string())
-}
-
 fn gone_reason(v: &Value) -> bool {
     if v.get("code").and_then(Value::as_str) == Some("gone") {
         return true;
@@ -73,7 +69,7 @@ fn gone_reason(v: &Value) -> bool {
 
 /// Type `text` into session `session` on `node` through `reflection message`.
 pub async fn reflect(hub: &Hub, node: &str, session: &str, text: &str) -> Outcome {
-    let opts = CallOpts { peer: peer_for(node), timeout: Duration::from_secs(60), ..CallOpts::default() };
+    let opts = CallOpts { node: Some(node.to_string()), timeout: Duration::from_secs(60) };
     match hub.call_with("reflection", "message", json!({"to": {"id": session}, "text": text}), &opts).await {
         Ok(v) if v.get("ok").and_then(Value::as_bool) == Some(true) => Outcome::Delivered,
         Ok(v) if gone_reason(&v) => Outcome::Gone,
@@ -87,7 +83,7 @@ pub async fn reflect(hub: &Hub, node: &str, session: &str, text: &str) -> Outcom
 /// The `list_other` row of each running background session on `node`, by session id, or None
 /// when it cannot tell. Any `errors[]` entry means some harness did not answer, so it cannot tell.
 pub async fn live_rows(hub: &Hub, node: &str) -> Option<HashMap<String, Value>> {
-    let opts = CallOpts { peer: peer_for(node), timeout: Duration::from_secs(60), ..CallOpts::default() };
+    let opts = CallOpts { node: Some(node.to_string()), timeout: Duration::from_secs(60) };
     let mut reply = hub.call_with("reflection", "list_other", json!({}), &opts).await.ok()?;
     if reply.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) {
         return None;

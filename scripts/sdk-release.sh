@@ -8,7 +8,9 @@
 # no later SDK change rebuilds it (scripts/pins.sh plugin_version). A Python plugin installs
 # gatewayclient from its release's folder. Commit the release, then tag that commit
 # `sdk-v<version>` (local: the release train pushes it). test/sdk fails while the folder differs
-# from its tag. The release train deletes a release that no plugin pins any more.
+# from its tag. `scripts/sdk-active.sh --prune` deletes a release that no plugin pins any more.
+# The wire test crate (core/crates/awm-wire-compat) moves to the new release here, so it always
+# checks the dev SDK against the newest one, and its pin keeps that release active.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 version="${1:?usage: sdk-release.sh <version>}"
@@ -77,6 +79,8 @@ py="$root/awm/service_components/gatewayclient"
 mkdir -p "$dest/gatewayclient"
 (cd "$py" && git ls-files -z -- . ':!:tests') | (cd "$py" && xargs -0 cp --parents -t "$dest/gatewayclient")
 sed -i "s/^version = \".*\"/version = \"$version\"/" "$dest/gatewayclient/pyproject.toml"
+
+sed -E -i "s#sdk/[0-9]+\.[0-9]+\.[0-9]+/#sdk/$version/#g" "$root/core/crates/awm-wire-compat/Cargo.toml"
 
 echo "released the SDK $version at core/sdk/$version"
 echo "next: scripts/sdk-bump.sh $version, update core/Cargo.lock (cargo metadata), commit, then git tag sdk-v$version"

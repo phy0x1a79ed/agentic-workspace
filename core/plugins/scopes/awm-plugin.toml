@@ -1,6 +1,7 @@
 [plugin]
 name = "scopes"
 version = "0.2.0"
+exclusive = true
 
 [[service]]
 name = "scopes"
@@ -9,6 +10,7 @@ run = "run.sh"
 
 [[tool]]
 name = "scope"
+node = true
 major = 1
 level = "public"
 verbs = [

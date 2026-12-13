@@ -27,14 +27,16 @@ pub enum EdgeKey {
     Service,
 }
 
-/// One directed edge: the network it rides, the key it logs in with, and for a service key the
-/// tools it opens. edges.yml writes it as the bare network name, or as
-/// `{network: <net>, key: service, tools: [<tool>]}`.
+/// One directed edge: the network it rides, the key it logs in with, and the port and account
+/// a login takes when they are not ssh's defaults. edges.yml writes it as the bare network name,
+/// or as `{network: <net>, key: service, port: 2201, user: awm}`. It grants no tools: each
+/// host's caller lists do (mesh/edges).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edge {
     pub network: Network,
     pub key: EdgeKey,
-    pub tools: Vec<String>,
+    pub port: Option<u16>,
+    pub user: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for Edge {
@@ -46,7 +48,9 @@ impl<'de> Deserialize<'de> for Edge {
             #[serde(default)]
             key: EdgeKey,
             #[serde(default)]
-            tools: Vec<String>,
+            port: Option<u16>,
+            #[serde(default)]
+            user: Option<String>,
         }
         #[derive(Deserialize)]
         #[serde(untagged)]
@@ -55,8 +59,8 @@ impl<'de> Deserialize<'de> for Edge {
             Full(Full),
         }
         Ok(match Form::deserialize(d)? {
-            Form::Bare(network) => Edge { network, key: EdgeKey::User, tools: Vec::new() },
-            Form::Full(Full { network, key, tools }) => Edge { network, key, tools },
+            Form::Bare(network) => Edge { network, key: EdgeKey::User, port: None, user: None },
+            Form::Full(Full { network, key, port, user }) => Edge { network, key, port, user },
         })
     }
 }
@@ -76,23 +80,9 @@ pub struct Node {
     /// The node does not exist yet. Nothing it names takes effect.
     #[serde(default)]
     pub planned: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct Door {
-    pub port: u16,
-    pub network: Network,
-    /// The account a caller logs in as. Absent, ssh uses the caller's own login name.
+    /// The node key's public half, which signs its token links (identity.md).
     #[serde(default)]
-    pub user: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Singleton {
-    pub tool: String,
-    pub host: String,
-    /// The nodes that may call it besides its host, as directed edges into it (R98 item 3).
-    pub callers: Vec<String>,
+    pub key: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -101,10 +91,6 @@ pub struct EdgeList {
     pub nodes: BTreeMap<String, Node>,
     #[serde(default)]
     pub edges: BTreeMap<String, BTreeMap<String, Edge>>,
-    #[serde(default)]
-    pub singleton_doors: BTreeMap<String, Door>,
-    #[serde(default)]
-    pub singletons: Vec<Singleton>,
 }
 
 const ROLES: [&str; 9] = [
@@ -140,32 +126,12 @@ impl EdgeList {
             if !list.nodes.contains_key(src) {
                 bail!("edge from unknown node {src}");
             }
-            for (dst, edge) in targets {
+            for dst in targets.keys() {
                 if !list.nodes.contains_key(dst) {
                     bail!("edge {src} -> unknown node {dst}");
                 }
                 if dst == src {
                     bail!("self edge on {src}");
-                }
-                if edge.key == EdgeKey::User && !edge.tools.is_empty() {
-                    bail!("edge {src} -> {dst} names tools on a user key, which opens every tool");
-                }
-                if let Some(t) = edge.tools.iter().find(|t| list.singleton(t).is_some()) {
-                    bail!("edge {src} -> {dst} names singleton {t}, which only its callers list opens");
-                }
-            }
-        }
-        let mut tools = std::collections::BTreeSet::new();
-        for s in &list.singletons {
-            if !list.singleton_doors.contains_key(&s.host) {
-                bail!("singleton {} on {}, which has no door", s.tool, s.host);
-            }
-            if !tools.insert(&s.tool) {
-                bail!("singleton {} is listed twice", s.tool);
-            }
-            for c in &s.callers {
-                if !list.nodes.contains_key(c) {
-                    bail!("singleton {} caller {c} is no node", s.tool);
                 }
             }
         }
@@ -204,7 +170,7 @@ impl EdgeList {
             .collect()
     }
 
-    fn edge(&self, src: &str, dst: &str) -> Option<&Edge> {
+    pub fn edge(&self, src: &str, dst: &str) -> Option<&Edge> {
         self.edges.get(src).and_then(|t| t.get(dst))
     }
 
@@ -217,72 +183,9 @@ impl EdgeList {
         self.edge(src, dst).map(|e| e.key)
     }
 
-    /// The tools a service-key login from `caller` reaches on `host`: the edge's own tools, and
-    /// the singletons `host` serves to `caller`.
-    pub fn edge_tools(&self, host: &str, caller: &str) -> Vec<String> {
-        let mut tools = self.edge(caller, host).map(|e| e.tools.clone()).unwrap_or_default();
-        tools.extend(self.door_tools(host, caller));
-        tools
-    }
-
-    /// Whether a call to `tool` over the edge from `src` gets through on `dst`. A user-key edge
-    /// opens every tool. A service-key edge opens its `edge_tools`.
-    pub fn opens(&self, src: &str, dst: &str, tool: &str) -> bool {
-        self.edge(src, dst).is_some_and(|e| {
-            e.key == EdgeKey::User
-                || e.tools.iter().any(|t| t == tool)
-                || self.singleton(tool).is_some_and(|s| s.host == dst && self.may_call(src, tool))
-        })
-    }
-
-    /// Whether `node` may call `tool`. A tool that is no singleton is not held here. A
-    /// singleton admits its host and its callers, less any planned node, and no one else.
-    pub fn may_call(&self, node: &str, tool: &str) -> bool {
-        match self.singletons.iter().find(|s| s.tool == tool) {
-            None => true,
-            Some(s) => {
-                node == s.host
-                    || (s.callers.iter().any(|c| c == node) && !self.nodes.get(node).is_some_and(|n| n.planned))
-            }
-        }
-    }
-
-    pub fn singleton(&self, tool: &str) -> Option<&Singleton> {
-        self.singletons.iter().find(|s| s.tool == tool)
-    }
-
-    /// The singletons `node` reaches through another host's door: each it may call that it
-    /// does not host itself (R89, R98 item 3).
-    pub fn door_singletons(&self, node: &str) -> Vec<&Singleton> {
-        self.singletons.iter().filter(|s| s.host != node && self.may_call(node, &s.tool)).collect()
-    }
-
-    /// Where `host`'s singleton door listens: its address on the door's network, and the port.
-    /// An `internet` door listens on the node's `public` address.
-    pub fn door_address(&self, host: &str) -> Option<(String, u16)> {
-        let door = self.singleton_doors.get(host)?;
-        let key = match door.network {
-            Network::Lan => "lan",
-            Network::Tailscale => "tailscale",
-            Network::Zerotier => "zerotier",
-            Network::Internet => "public",
-        };
-        let address = self.nodes.get(host)?.addresses.get(key)?.clone()?;
-        Some((address, door.port))
-    }
-
-    /// The account a caller logs in as at `host`'s singleton door, when the door names one.
-    pub fn door_user(&self, host: &str) -> Option<String> {
-        self.singleton_doors.get(host)?.user.clone()
-    }
-
-    /// The singleton tools that `host` serves through its door to `caller`.
-    pub fn door_tools(&self, host: &str, caller: &str) -> Vec<String> {
-        self.singletons
-            .iter()
-            .filter(|s| s.host == host && self.may_call(caller, &s.tool))
-            .map(|s| s.tool.clone())
-            .collect()
+    /// Each node's public key, for the nodes that name one.
+    pub fn node_keys(&self) -> std::collections::BTreeMap<String, String> {
+        self.nodes.iter().filter_map(|(n, node)| node.key.clone().map(|k| (n.clone(), k))).collect()
     }
 }
 
@@ -301,10 +204,6 @@ edges:
   laptop: {home: tailscale, work: tailscale, relay: internet}
   home:   {laptop: tailscale, spare: lan, work: tailscale, relay: internet}
   spare:  {home: lan}
-singleton_doors:
-  spare: {port: 2201, network: tailscale}
-singletons:
-  - {tool: 2fa, host: spare, callers: [home, laptop]}
 "#;
 
     #[test]
@@ -316,40 +215,6 @@ singletons:
         assert_eq!(e.reached_by("spare"), vec!["home"]);
         assert_eq!(e.network("home", "spare"), Some(Network::Lan));
         assert_eq!(e.network("spare", "work"), None);
-        assert_eq!(e.door_tools("spare", "home"), vec!["2fa"]);
-    }
-
-    #[test]
-    fn a_caller_reaches_each_singleton_through_its_hosts_door() {
-        let e = EdgeList::parse(FIXTURE).unwrap();
-        let tools = |n: &str| e.door_singletons(n).iter().map(|s| s.tool.clone()).collect::<Vec<_>>();
-        assert_eq!(tools("laptop"), vec!["2fa"], "laptop holds no edge to spare and still calls 2fa");
-        assert!(tools("spare").is_empty(), "the host calls its own singleton, not its door");
-        assert!(tools("work").is_empty(), "a node no singleton names reaches none");
-        assert_eq!(e.door_address("spare"), None, "spare holds no tailscale address");
-        let e = EdgeList::parse(
-            "nodes:\n  station: {role: station, addresses: {public: 203.0.113.7, tailscale: 100.1.1.1}}\n\
-             singleton_doors:\n  station: {port: 2201, network: internet}\n",
-        )
-        .unwrap();
-        assert_eq!(e.door_address("station"), Some(("203.0.113.7".into(), 2201)), "an internet door listens on the public address");
-        assert_eq!(e.door_user("station"), None, "a door without a user leaves the login to ssh");
-        let e = EdgeList::parse(
-            "nodes:\n  station: {role: station, addresses: {tailscale: 100.1.1.1}}\n\
-             singleton_doors:\n  station: {port: 2201, network: tailscale, user: awm}\n",
-        )
-        .unwrap();
-        assert_eq!(e.door_user("station").as_deref(), Some("awm"));
-    }
-
-    #[test]
-    fn a_singleton_admits_only_its_host_and_callers() {
-        let e = EdgeList::parse(FIXTURE).unwrap();
-        assert!(e.may_call("spare", "2fa") && e.may_call("home", "2fa") && e.may_call("laptop", "2fa"));
-        assert!(!e.may_call("work", "2fa") && !e.may_call("relay", "2fa") && !e.may_call("nowhere", "2fa"));
-        assert!(e.may_call("work", "journal"), "a tool that is no singleton is not held");
-        assert!(e.door_tools("spare", "work").is_empty());
-        assert!(e.door_tools("home", "home").is_empty(), "home has no singleton");
     }
 
     #[test]
@@ -385,20 +250,13 @@ singletons:
         assert!(EdgeList::parse("nodes: {a: {role: homebase}}\nedges: {a: {b: lan}}\n").is_err());
         assert!(EdgeList::parse("nodes: {a: {role: homebase}, b: {role: work}}\nedges: {a: {b: pigeon}}\n").is_err());
         assert!(EdgeList::parse("nodes: {a: {role: king}}\n").is_err());
-        let door = "nodes: {a: {role: standby}}\nsingleton_doors: {a: {port: 2201, network: lan}}\n";
-        assert!(EdgeList::parse(&format!("{door}singletons: [{{tool: t, host: a}}]\n")).is_err(), "callers is required");
-        assert!(EdgeList::parse(&format!("{door}singletons: [{{tool: t, host: a, callers: [b]}}]\n")).is_err());
-        assert!(EdgeList::parse(&format!("{door}singletons: [{{tool: t, host: a, callers: []}}, {{tool: t, host: a, callers: []}}]\n")).is_err());
     }
 
     #[test]
     fn an_edge_is_a_network_name_or_a_map_with_its_key() {
         let e = EdgeList::parse(
-            "nodes:\n  altair: {role: station}\n  alcor: {role: standby}\n  mizar: {role: homebase}\n\
-             edges:\n  altair: {alcor: {network: tailscale, key: service}, mizar: tailscale}\n  mizar: {alcor: {network: lan}}\n  \
-             alcor: {altair: {network: tailscale, key: service, tools: [search]}}\n\
-             singleton_doors:\n  alcor: {port: 2201, network: tailscale}\n\
-             singletons:\n  - {tool: 2fa, host: alcor, callers: [altair]}\n",
+            "nodes:\n  altair: {role: station}\n  alcor: {role: standby, key: abc, addresses: {tailscale: 100.1.1.1}}\n  mizar: {role: homebase}\n\
+             edges:\n  altair: {alcor: {network: tailscale, key: service, port: 2201, user: awm}, mizar: tailscale}\n  mizar: {alcor: {network: lan}}\n",
         )
         .unwrap();
         assert_eq!(e.network("altair", "alcor"), Some(Network::Tailscale));
@@ -406,21 +264,14 @@ singletons:
         assert_eq!(e.key("altair", "mizar"), Some(EdgeKey::User), "the bare form is a user-key edge");
         assert_eq!(e.key("mizar", "alcor"), Some(EdgeKey::User), "a map without a key is a user-key edge");
         assert_eq!(e.network("mizar", "alcor"), Some(Network::Lan));
-        assert_eq!(e.edge_tools("altair", "alcor"), vec!["search"], "a service edge opens the tools it names");
-        assert_eq!(e.edge_tools("alcor", "altair"), vec!["2fa"], "and the singletons its host serves the caller");
-        assert!(e.opens("alcor", "altair", "search") && !e.opens("alcor", "altair", "journal"));
-        assert!(!e.opens("altair", "alcor", "search"), "a service edge without tools opens no plain tool");
-        assert!(e.opens("altair", "mizar", "search"), "a user edge opens every tool");
-        assert!(!e.opens("mizar", "altair", "search"), "no edge opens nothing");
+        let edge = e.edge("altair", "alcor").unwrap();
+        assert_eq!((edge.port, edge.user.as_deref()), (Some(2201), Some("awm")));
+        assert_eq!(e.node_keys(), [("alcor".to_string(), "abc".to_string())].into());
         let bad = "nodes: {a: {role: homebase}, b: {role: work}}\nedges: {a: {b: ";
         assert!(EdgeList::parse(&format!("{bad}{{network: lan, key: admin}}}}}}\n")).is_err(), "no admin edge");
         assert!(EdgeList::parse(&format!("{bad}{{key: service}}}}}}\n")).is_err(), "the map needs its network");
         assert!(EdgeList::parse(&format!("{bad}{{network: lan, kee: service}}}}}}\n")).is_err(), "a misspelt key is refused");
-        assert!(EdgeList::parse(&format!("{bad}{{network: lan, tools: [search]}}}}}}\n")).is_err(), "a user edge names no tools");
-        let door = "singleton_doors: {b: {port: 2201, network: lan}}\nsingletons: [{tool: t, host: b, callers: [a]}]\n";
-        assert!(
-            EdgeList::parse(&format!("{bad}{{network: lan, key: service, tools: [t]}}}}}}\n{door}")).is_err(),
-            "a singleton keeps its one callers list"
-        );
+        assert!(EdgeList::parse(&format!("{bad}{{network: lan, key: service, tools: [search]}}}}}}\n")).is_err(), "an edge grants no tools");
     }
+
 }

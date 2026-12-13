@@ -39,7 +39,11 @@ impl Events {
                 continue;
             }
             let Some((service, name)) = topic.split_once('.') else { continue };
-            let (service, name) = (service.to_string(), name.to_string());
+            // The gateway publishes its own `awm.<name>` topics as `awm/<name>`.
+            let (service, name) = match service {
+                "awm" => (awm_plugin_sdk::GATEWAY_PLUGIN.to_string(), format!("awm/{name}")),
+                _ => (service.to_string(), name.to_string()),
+            };
             let hub = self.hub.clone();
             let runner = self.runner.clone();
             let t = topic.clone();
@@ -48,7 +52,7 @@ impl Events {
                 SubscriptionOpts::default(),
                 move || {
                     let (hub, service, name) = (hub.clone(), service.clone(), name.clone());
-                    async move { hub.subscribe(&service, &name, None, None).await }
+                    async move { hub.subscribe(&service, &name, None).await }
                 },
                 move |event: Value| {
                     runner.on_event(&t, &event);

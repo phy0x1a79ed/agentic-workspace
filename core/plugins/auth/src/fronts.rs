@@ -259,7 +259,7 @@ pub fn watch(fronts: Arc<Fronts>, hub: Hub) -> SupervisedSubscription {
         move || {
             let (fronts, hub) = (connect_fronts.clone(), connect_hub.clone());
             async move {
-                let stream = hub.subscribe("awm", "services", None, None).await?;
+                let stream = hub.subscribe("gateway", "awm/services", None).await?;
                 fronts.refresh(&hub).await;
                 Ok(stream)
             }

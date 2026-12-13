@@ -150,8 +150,8 @@ impl Journals {
         Ok(format!("{preface}{}", sections.join("\n")))
     }
 
-    /// `render.render`: the history as the caller `as_` may see it.
-    pub async fn render(&self, project: &Value, scope: &Value, as_: Option<&str>) -> Result<Value> {
+    /// `render.render`: the history as the caller may see it: a caller over an edge sees no marked channel.
+    pub async fn render(&self, project: &Value, scope: &Value, remote: bool) -> Result<Value> {
         let (Value::String(project), Value::String(scope)) = (project, scope) else {
             let bad = if project.is_string() { scope } else { project };
             let which = if project.is_string() { "scope" } else { "project" };
@@ -160,7 +160,7 @@ impl Journals {
         };
         validate_project(project)?;
         validate_scope(scope)?;
-        let content = self.history_md(project, scope, &Exclusion::of(as_)).await?;
+        let content = self.history_md(project, scope, &Exclusion::of(remote)).await?;
         let lines = awm_pycompat::pystr::splitlines(&content, false).len();
         Ok(json!({"content": content, "history_lines": lines}))
     }

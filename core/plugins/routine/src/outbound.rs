@@ -35,8 +35,8 @@ pub struct GatewayOutbound {
 }
 
 impl GatewayOutbound {
-    async fn invoke(&self, tool: &str, verb: &str, args: Value, peer: Option<String>, timeout: Duration) -> anyhow::Result<Value> {
-        let opts = CallOpts { peer, timeout, ..CallOpts::default() };
+    async fn invoke(&self, tool: &str, verb: &str, args: Value, node: Option<String>, timeout: Duration) -> anyhow::Result<Value> {
+        let opts = CallOpts { node, timeout };
         let res = self.hub.call_with(tool, verb, args, &opts).await?;
         if let Some(err) = res.get("error").filter(|e| !e.is_null() && *e != &json!(false) && *e != &json!("")) {
             anyhow::bail!("{tool} {verb}: {}", err.as_str().map(str::to_string).unwrap_or_else(|| err.to_string()));

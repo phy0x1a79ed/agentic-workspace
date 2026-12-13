@@ -34,7 +34,7 @@ fn write(path: &Path, text: &str) {
 }
 
 /// Every verb the fake plugin publishes.
-const FAKE_VERBS: &str = r#"["echo", "add", "whoami", "run_job", "call_needed", "caller_of_token", "scoped", "env", "session_of", "approval_request", "approval_get", "emit", "heard", "list", "start", "stop"]"#;
+const FAKE_VERBS: &str = r#"["echo", "add", "whoami", "run_job", "call_needed", "caller_of_token", "scoped", "env", "session_of", "approval_request", "approval_get", "emit", "heard", "list", "start", "stop", "nodes", "metrics"]"#;
 
 /// The manifest of a one-service plugin that runs the fake under `tool`, with `extra` after it.
 fn fake_manifest(plugin: &str, service: &str, tool: &str, extra: &str) -> String {
@@ -67,8 +67,8 @@ network = ["egress-ok.invalid"]
 "#),
     );
     write(&core.join("fake/run.sh"), &format!("export FAKE_MOUNT=1\nexec '{}'\n", fake.display()));
-    // reflection is the fake too: it answers session_of from sessions.json.
-    write(&core.join("reflection/awm-plugin.toml"), &fake_manifest("reflection", "reflection", "reflection", ""));
+    // reflection is the fake too: it answers session_of from sessions.json, and its `node` routes.
+    write(&core.join("reflection/awm-plugin.toml"), &fake_manifest("reflection", "reflection", "reflection", "node = true\n"));
     write(
         &core.join("reflection/run.sh"),
         &format!("export FAKE_TOOL=reflection FAKE_SESSIONS_FILE='{}'\nexec '{}'\n", state.join("sessions.json").display(), fake.display()),
@@ -88,6 +88,7 @@ network = ["egress-ok.invalid"]
     write(&third.join("caller/run.sh"), &format!("exec '{}'\n", fake.display()));
 
     // A plugin another user's systemd unit runs: the gateway serves it but does not spawn it.
+    write(&core.join("ext/awm-plugin.toml"), &fake_manifest("ext", "ext", "ext", ""));
     write(&core.join("ext/run.sh"), "exit 1\n");
     write(&state.join("ext.token"), "ext-secret\n");
     write(&state.join("secrets.env"), "# node secrets\nFAKE_SECRET=s3cret\nOTHER_SECRET=not-yours\n");
@@ -328,8 +329,6 @@ fn gateway_end_to_end() {
     let gateway = tools.iter().find(|t| t["name"] == "gateway").unwrap();
     let gateway_verbs = gateway["inputSchema"]["properties"]["verb"]["enum"].as_array().unwrap();
     assert!(gateway_verbs.contains(&json!("service_restart")) && !gateway_verbs.contains(&json!("drain")) && !gateway_verbs.contains(&json!("machines")), "{gateway_verbs:?}");
-    let tools_tool = tools.iter().find(|t| t["name"] == "tools").unwrap();
-    assert!(tools_tool["inputSchema"]["properties"].get("peer").is_none(), "tools acts on this session only: {tools_tool}");
     write(&node.state.join("sessions.json"), "{}");
     let fake = tools.iter().find(|t| t["name"] == "fake").unwrap();
     let verbs = &fake["inputSchema"]["properties"]["verb"]["enum"];
@@ -337,15 +336,14 @@ fn gateway_end_to_end() {
         assert!(verbs.as_array().unwrap().iter().any(|v| v == want), "fake verbs lack {want}: {verbs}");
     }
     assert!(!verbs.as_array().unwrap().iter().any(|v| v == "run_job"), "a hook-only verb lists on MCP: {verbs}");
-    assert!(fake["inputSchema"]["properties"]["peer"].is_object(), "the peer key is missing: {fake}");
+    assert!(tools.iter().all(|t| t["inputSchema"]["properties"].get("peer").is_none()), "a tool schema lists peer: {tools:?}");
+    assert!(tools.iter().all(|t| t["inputSchema"]["properties"]["stable"]["type"] == "boolean"), "every tool takes stable: {tools:?}");
 
     let (text, err) = mcp.call("fake", json!({"verb": "describe"}));
     assert!(!err && text.contains("echo") && text.contains("text"), "fake describe: {text}");
     assert!(!text.contains("run_job"), "MCP describe shows a hook-only verb: {text}");
     let (text, err) = mcp.call("fake", json!({"verb": "echo", "args": {"text": "x", "bogus": 1}}));
     assert!(err && text.contains("bogus"), "an unknown argument must be refused with the schema: {text}");
-    let (text, err) = mcp.call("fake", json!({"verb": "echo", "args": {"text": "x"}, "peer": "nowhere"}));
-    assert!(err, "a wrong peer must be refused, never run locally: {text}");
     let (text, err) = mcp.call("nosuch", json!({"verb": "describe"}));
     assert!(err && text.contains("404"), "unknown tool: {text}");
 
@@ -367,26 +365,21 @@ fn gateway_end_to_end() {
     let flat: Value = http().post(format!("{url}/invoke")).json(&json!({"name": "gateway_status", "args": {}})).send().unwrap().json().unwrap();
     assert!(flat["result"].as_str().unwrap_or_default().contains("e2e"), "HTTP gateway_status: {flat}");
 
-    // A caller frame is honoured only with the edge token.
+    // A caller frame on HTTP is never read: another node calls over the socket protocol.
     let forged = json!({"node": "elsewhere", "lane": "edge", "session": "s1", "trust": "high"}).to_string();
     let body = json!({"name": "fake", "args": {"verb": "whoami"}});
-    let forged_reply: Value = http().post(format!("{url}/invoke")).header("X-Awm-Caller", &forged).json(&body).send().unwrap().json().unwrap();
-    let who: Value = serde_json::from_str(forged_reply["result"].as_str().unwrap()).unwrap();
-    assert_eq!(who["caller"]["node"], "e2e", "a caller frame without the edge token must be ignored");
     let token = std::fs::read_to_string(node.state.join("edge.token")).unwrap();
-    let edge_reply: Value = http()
+    let forged_reply: Value = http()
         .post(format!("{url}/invoke"))
         .header("X-Awm-Caller", &forged)
         .header("X-Awm-Edge-Token", token.trim())
-        .header("X-Awm-As", "tony")
         .json(&body)
         .send()
         .unwrap()
         .json()
         .unwrap();
-    let who: Value = serde_json::from_str(edge_reply["result"].as_str().unwrap()).unwrap();
-    assert_eq!((who["caller"]["node"].as_str(), who["caller"]["lane"].as_str(), who["as"].as_str()), (Some("elsewhere"), Some("edge"), Some("tony")));
-    assert_eq!((who["trust"].as_str(), who["scope"].as_str()), (Some("high"), None), "an edge caller's trust reaches the args");
+    let who: Value = serde_json::from_str(forged_reply["result"].as_str().unwrap()).unwrap();
+    assert_eq!((who["caller"]["node"].as_str(), who["caller"]["lane"].as_str()), (Some("e2e"), Some("local")), "a caller frame must be ignored");
 
     // A local session gets its id, its level and its scope (from its cwd) from reflection's
     // session_of. The model's own `_caller_trust` is refused as an unknown argument.
@@ -435,7 +428,6 @@ fn gateway_end_to_end() {
     write(&node.state.join("sessions.json"), &at(parent, json!({"ok": true, "known": true, "session_id": r9, "trust": "cooperative", "mode": null, "cwd": worktree.join("core")})));
     let who: Value = serde_json::from_str(as_cli(json!({"verb": "whoami"}))["result"].as_str().unwrap()).unwrap();
     assert_eq!((who["trust"].as_str(), who["caller"]["session"].as_str()), (Some("cooperative"), Some(r9.as_str())), "a CLI under a cooperative session: {who}");
-    assert_eq!(who["pid"], json!(parent), "the service finds the session by the pid the walk ended on: {who}");
     write(&node.state.join("sessions.json"), "{}");
     let who: Value = serde_json::from_str(as_cli(json!({"verb": "whoami"}))["result"].as_str().unwrap()).unwrap();
     assert_eq!(who["trust"], "trusted", "a shell with no harness ancestor: {who}");
@@ -453,6 +445,13 @@ fn gateway_end_to_end() {
     write(&node.state.join("sessions.json"), &at(4242, json!({"ok": true, "known": true, "session_id": r9, "trust": "trusted", "cwd": "/"})));
     let reply = as_session(json!({"verb": "whoami"}));
     assert!(reply.to_string().contains("may not call fake.whoami"), "a session whose mode is unread is gated: {reply}");
+    let reflect = |args: Value| -> Value {
+        http().post(format!("{url}/invoke")).header("X-Awm-Session-Pid", "4242")
+            .json(&json!({"name": "reflection", "args": {"verb": "whoami", "args": args}})).send().unwrap().json().unwrap()
+    };
+    assert!(reflect(json!({})).get("result").is_some(), "the mode may ask who it is here");
+    let far = reflect(json!({"node": "alcor"}));
+    assert!(far.to_string().contains("may not run a verb on another node (alcor)"), "a `node` argument is gated too: {far}");
     write(&node.state.join("sessions.json"), "{}");
 
     // A plugin gets the secrets its manifest lists, and nothing else of the node's (R116 item 1).
@@ -493,8 +492,10 @@ fn gateway_end_to_end() {
     // It names itself by its service token: a trusted call on the service lane.
     let (code, out, errout) = cli(&url, &["caller", "call_needed", "--verb", "whoami"]);
     assert!(code == 0, "{errout}");
-    assert!(out.contains(r#"\"lane\": \"service\""#) && out.contains(r#"\"trust\": \"trusted\""#), "a service call: {out}");
-    assert!(out.contains(r#"\"plugin\": \"caller\""#), "the call frame names the calling plugin: {out}");
+    let who: Value = serde_json::from_str(&out).unwrap();
+    let who = &who["result"];
+    assert_eq!((who["caller"]["lane"].as_str(), who["trust"].as_str()), (Some("service"), Some("trusted")), "a service call: {out}");
+    assert_eq!(who["plugin"], "caller", "the hello names the calling plugin: {out}");
     let forged = http()
         .post(format!("{url}/invoke"))
         .header("X-Awm-Service-Token", "not-a-token")
@@ -502,9 +503,9 @@ fn gateway_end_to_end() {
         .send()
         .unwrap();
     assert_eq!(forged.status().as_u16(), 401, "a wrong service token passed");
-    // The gateway checks no verb against `calls`: that is the callee's caller list (mesh-sdk T12).
-    let (code, out, errout) = cli(&url, &["caller", "call_needed", "--verb", "add", "--args", r#"{"a":1,"b":2}"#]);
-    assert!(code == 0 && out.contains(r#""result": "3"#), "a plugin's call to an unlisted verb: {out} {errout}");
+    // The callee's caller list holds only the verbs the caller's `[[calls]]` names.
+    let (_, out, errout) = cli(&url, &["caller", "call_needed", "--verb", "add", "--args", r#"{"a":1,"b":2}"#]);
+    assert!(out.contains(r#""status": 403"#), "a plugin's call to an unlisted verb: {out} {errout}");
     // A page is known by the path it was served from, and calls any tool too.
     let from_page = |tool: &str| {
         http()
@@ -528,7 +529,7 @@ fn gateway_end_to_end() {
         .json()
         .unwrap();
     let page_who: Value = serde_json::from_str(page_who["result"].as_str().unwrap()).unwrap();
-    assert_eq!(page_who["plugin"], "fake", "a page's call names its plugin: {page_who}");
+    assert_eq!(page_who["caller_plugin"], "fake", "a page's call names its plugin: {page_who}");
     let gone = http().post(format!("{url}/svc/fake/fn/echo")).json(&json!({"text": "x"})).send().unwrap();
     assert_eq!(gone.status().as_u16(), 404, "the /svc door still answers");
 
@@ -579,7 +580,10 @@ fn gateway_end_to_end() {
     }
     session.send(awm_proto::WsMsg::Binary(vec![7, 0, 255]));
     assert_eq!(session.next(), Some(awm_proto::WsMsg::Binary(vec![7, 0, 255])));
-    assert!(Stream::open(&format!("{url}/hub/session/fake/nope")).is_err(), "an undeclared session kind is refused");
+    // The service refuses a kind it does not serve, as the stream's close reason.
+    let mut nope = Stream::open(&format!("{url}/hub/session/fake/nope")).unwrap();
+    nope.send(awm_proto::WsMsg::Text("{}".into()));
+    assert!(matches!(nope.next(), Some(awm_proto::WsMsg::Close(Some(_))) | None), "an undeclared session kind is refused");
 
     // The service verbs of the `gateway` tool, and their CLI.
     let (code, out, _) = cli(&url, &["gateway", "services"]);
@@ -609,6 +613,10 @@ fn gateway_end_to_end() {
         .env("AWM_HUB_URL", &url)
         .env("AWM_SERVICE_NAME", "ext")
         .env("AWM_HUB_TOKEN_FILE", node.state.join("ext.token"))
+        // It reads the gateway's catalogue and caller lists, and listens at its own socket.
+        .env("AWM_DIR", &node.state)
+        .env("AWM_SOCKET", node.state.join("ext.sock"))
+        .env("AWM_PLUGIN_DIR", node.state.parent().unwrap().join("core/ext"))
         .spawn()
         .unwrap();
     // The external process registers on its own clock, so the first calls may land before it.
@@ -692,14 +700,44 @@ fn gateway_end_to_end() {
     assert_eq!(code, 0, "{out} {errout}");
     let (code, out, _) = cli(&url, &["inst-two", "echo", "--text", "updated"]);
     assert!(code == 0 && out.contains("updated"), "{out}");
+    // An update that keeps the tools runs beside the build it replaced, each on its own socket.
+    write(&src.join("inst/note.txt"), "a third version\n");
+    let (code, out, errout) = cli(&url, &["install", src.join("inst").to_str().unwrap()]);
+    assert_eq!(code, 0, "{out} {errout}");
+    let both_up = |out: &str| {
+        let rows: Value = serde_json::from_str(out).unwrap_or_default();
+        let up = |name: &str| rows.as_array().into_iter().flatten().any(|r| r["name"] == name && r["status"] == "ready");
+        up("inst") && up("inst.experimental")
+    };
+    let (_, out, _) = cli_until(&url, &["gateway", "services"], |_, out, _| both_up(out));
+    assert!(both_up(&out), "both builds run: {out}");
+    let builds: Value = serde_json::from_str(&std::fs::read_to_string(node.state.join("builds.json")).unwrap()).unwrap();
+    assert!(builds["inst"]["experimental"]["version"].is_string() && builds["inst"]["stable"]["ref"].is_string(), "{builds}");
+    let (code, out, err) = cli(&url, &["inst-two", "echo", "--text", "two builds"]);
+    assert!(code == 0 && out.contains("two builds") && err.contains("ran on latest experimental"), "the CLI prints the notice: {out} {err}");
+    // The experimental build answers by default, with the notice. `stable` reaches the kept build.
+    let call = |stable: bool| -> Value {
+        http().post(format!("{url}/invoke")).json(&json!({"name": "inst-two", "args": {"verb": "echo", "args": {"text": "hi"}}, "stable": stable})).send().unwrap().json().unwrap()
+    };
+    let fresh = call(false);
+    assert!(fresh["experimental"] == true && fresh["notice"].as_str().is_some_and(|n| n.contains("call again using the stable flag")), "{fresh}");
+    let kept = call(true);
+    assert!(kept["result"] == "hi" && kept.get("experimental").is_none() && kept.get("notice").is_none(), "{kept}");
+    // With the stable build down, a stable call is refused: it never runs an experimental build.
+    let (code, out, err) = cli(&url, &["gateway", "service-stop", "--name", "inst"]);
+    assert_eq!(code, 0, "{out} {err}");
+    let alone = call(true);
+    assert!(alone.get("result").is_none() && alone.to_string().contains("no stable build up"), "{alone}");
+    assert!(Stream::open(&format!("{url}/hub/session/inst/echo?stable=true")).is_err(), "a stable stream never opens on the experimental build");
+    assert_eq!(call(false)["result"], "hi", "a call without stable still answers");
     plugin_at(&src.join("fake"), "fake", "fake-again", "");
     let (code, out, _) = cli(&url, &["install", src.join("fake").to_str().unwrap()]);
     assert!(code != 0 && out.contains("already loaded"), "a core plugin's name must not install: {out}");
     plugin_at(&src.join("inst"), "inst", "inst-three", "\n[[calls]]\ntool = \"nobody\"\nverbs = [\"get\"]\n");
     let (code, out, _) = cli(&url, &["install", src.join("inst").to_str().unwrap()]);
     assert!(code != 0 && out.contains("nobody"), "{out}");
-    let (code, out, _) = cli(&url, &["inst-two", "echo", "--text", "still here"]);
-    assert!(code == 0 && out.contains("still here"), "a refused install must leave the old plugin: {out}");
+    let (code, out, errout) = cli(&url, &["inst-two", "echo", "--text", "still here"]);
+    assert!(code == 0 && out.contains("still here"), "{}", fail(&format!("a refused install must leave the old plugin: {out} {errout}")));
     let (code, out, errout) = cli(&url, &["uninstall", "inst"]);
     assert_eq!(code, 0, "{out} {errout}");
     assert_eq!(http().get(format!("{url}/hub/tool/inst-two")).send().unwrap().status().as_u16(), 404);
@@ -766,11 +804,12 @@ fn gateway_end_to_end() {
     let (code, out, errout) = cli(&url, &["uninstall", "gitted"]);
     assert_eq!(code, 0, "{out} {errout}");
 
-    // Usage per plugin and surface, not MCP calls alone (R132).
+    // Usage per plugin and surface, not MCP calls alone (R132). A plugin's call to a plugin
+    // goes socket to socket, past the gateway, so it logs no usage here.
     let (code, out, _) = cli(&url, &["usage", "--days", "1"]);
     assert_eq!(code, 0);
     let tally: Value = serde_json::from_str(&out).unwrap();
-    for surface in ["mcp", "cli", "http", "plugin", "page", "code", "background"] {
+    for surface in ["mcp", "cli", "http", "page", "code", "background"] {
         assert!(tally["plugins"]["fake"][surface].as_u64().unwrap_or(0) >= 1, "fake lacks {surface} usage: {tally}");
     }
     assert!(tally["plugins"]["caller"]["cli"].as_u64().unwrap_or(0) >= 1, "{tally}");
@@ -783,12 +822,11 @@ fn gateway_end_to_end() {
 }
 
 /// A node's state dir under `base`, whose core root holds a fake plugin per tool.
-fn edge_node(base: &Path, name: &str, tools: &[&str], edges: &str) -> PathBuf {
+fn edge_node(base: &Path, name: &str, tools: &[&str], edges: &str, extra: &str) -> PathBuf {
     let (core, state) = (base.join(name).join("core"), base.join(name).join("state"));
     std::fs::create_dir_all(&core).unwrap();
     for tool in tools {
-        write(&core.join(tool).join("awm-plugin.toml"),
-              &fake_manifest(tool, tool, tool, ""));
+        write(&core.join(tool).join("awm-plugin.toml"), &fake_manifest(tool, tool, tool, extra));
         write(&core.join(tool).join("run.sh"), &format!("export FAKE_TOOL={tool}\nexec '{}'\n", fake_bin().display()));
     }
     write(&state.join("edges.yml"), edges);
@@ -798,443 +836,176 @@ fn edge_node(base: &Path, name: &str, tools: &[&str], edges: &str) -> PathBuf {
     state
 }
 
-/// A stand-in for ssh from `from` to `to`: it drops ssh's options, the host and the `PATH=`
-/// prefix, and runs the rest of the command the edge client sent (`AWM_EDGE_FROM=<from>
-/// awm edge-serve`) against `to`'s gateway, as a plain ssh login would.
-fn fake_ssh(base: &Path, from: &str, to: &str, to_state: &Path, to_url: &str) -> PathBuf {
-    let home = base.join(format!("home-{to}"));
-    std::fs::create_dir_all(&home).unwrap();
-    let ssh = base.join(format!("fake-ssh-{from}"));
-    write(&ssh, &format!(
-        "#!/bin/sh\nunset AWM_EDGES_FILE SSH_ORIGINAL_COMMAND\nexport AWM_DIR='{}' AWM_GATEWAY_URL='{to_url}' AWM_NODE_NAME={to} HOME='{}'\n\
-         while [ $# -gt 0 ] && [ \"$1\" != awm ]; do case \"$1\" in AWM_EDGE_FROM=*) export \"$1\";; esac; shift; done\nshift\nexec '{}' \"$@\"\n",
-        to_state.display(), home.display(), awm_bin().display()));
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-    ssh
+/// Poll `awm <words>` on `url` until `done` holds, for up to 20 s.
+fn cli_until(url: &str, words: &[&str], done: impl Fn(i32, &str, &str) -> bool) -> (i32, String, String) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let (code, out, err) = cli(url, words);
+        if done(code, &out, &err) || Instant::now() > deadline {
+            return (code, out, err);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
-/// A `peer=` call leaves through `ssh <peer> AWM_EDGE_FROM=near awm edge-serve`, and the peer runs
-/// it as a call from the calling node (fleet.md R92, R93). A stand-in for ssh runs the
-/// command the client sent against the far gateway.
+/// A release that changes a pinned core plugin keeps the build it replaces as the stable twin,
+/// run from its snapshot with its own binary, beside the new build.
 #[test]
-fn a_peer_call_crosses_the_ssh_edge() {
+fn a_release_keeps_a_changed_core_plugins_previous_build_as_stable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (ws, state) = (tmp.path().join("ws"), tmp.path().join("state"));
+    let core = ws.join("core");
+    write(&core.join("rel/awm-plugin.toml"), &fake_manifest("rel", "rel", "rel", ""));
+    let bin = state.join("bin/rel");
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::fs::copy(fake_bin(), &bin).unwrap();
+    let sha = awm_trust::mesh::sha256_hex(&std::fs::read(&bin).unwrap());
+    let release = |n: &str| {
+        write(&core.join("rel/run.sh"), &format!("export FAKE_TOOL=rel REL={n}\nexec \"$AWM_BIN_DIR/rel\"\n"));
+        write(&ws.join("scripts/plugins/rel.pin"), &format!("version=rel-{n}\nfile=rel\nsha256={sha}\n"));
+    };
+    release("first");
+    write(&state.join("config.toml"), &format!(
+        "node = \"rel\"\nlisten = \"127.0.0.1:0\"\nworkspace = \"{}\"\ncore_roots = [\"{}\"]\ntool_wait_s = 30\n", ws.display(), core.display()));
+    let gw = Gateway::start(&state);
+    let (code, out, err) = cli_until(&gw.url, &["rel", "env", "--name", "REL"], |code, out, _| code == 0 && out.contains("first"));
+    assert!(code == 0 && out.contains("first"), "{out} {err}\n{}", log(&state));
+    assert!(state.join("builds/rel/rel-first/.bin/rel").is_file(), "the live build is kept with its binary");
+
+    release("second");
+    let (code, out, err) = cli(&gw.url, &["reload", "--restart", "rel"]);
+    assert_eq!(code, 0, "{out} {err}");
+    let both_up = |out: &str| {
+        let rows: Value = serde_json::from_str(out).unwrap_or_default();
+        let up = |name: &str| rows.as_array().into_iter().flatten().any(|r| r["name"] == name && r["status"] == "ready");
+        up("rel") && up("rel.experimental")
+    };
+    let (_, services, _) = cli_until(&gw.url, &["gateway", "services"], |_, out, _| both_up(out));
+    assert!(both_up(&services), "both builds run: {services}\n{}", log(&state));
+    let (code, out, _) = cli(&gw.url, &["rel", "env", "--name", "REL"]);
+    assert!(code == 0 && out.contains("second"), "the default call answers from the new build: {out}");
+    let rows: Value = serde_json::from_str(&services).unwrap();
+    let pid = rows.as_array().unwrap().iter().find(|r| r["name"] == "rel").and_then(|r| r["pid"].as_i64()).unwrap();
+    let env = String::from_utf8_lossy(&std::fs::read(format!("/proc/{pid}/environ")).unwrap()).into_owned();
+    assert!(env.contains("REL=first") && env.contains("builds/rel/rel-first/.bin"), "the stable build runs the first release: {env}");
+    let builds: Value = serde_json::from_str(&std::fs::read_to_string(state.join("builds.json")).unwrap()).unwrap();
+    assert_eq!((builds["rel"]["stable"]["version"].as_str(), builds["rel"]["experimental"]["version"].as_str()), (Some("rel-first"), Some("rel-second")), "{builds}");
+
+    // Each build reports its answers: 20 from the new build, covering what the old one answered, promote it.
+    for _ in 0..20 {
+        assert_eq!(cli(&gw.url, &["rel", "env", "--name", "REL"]).0, 0);
+    }
+    let promoted = |out: &str| {
+        let rows: Value = serde_json::from_str(out).unwrap_or_default();
+        let names: Vec<_> = rows.as_array().into_iter().flatten().filter(|r| r["status"] == "ready").filter_map(|r| r["name"].as_str()).collect();
+        names.contains(&"rel") && !names.contains(&"rel.experimental")
+    };
+    let (_, services, _) = cli_until(&gw.url, &["gateway", "services"], |_, out, _| promoted(out));
+    assert!(promoted(&services), "the new build is promoted: {services}\n{}\n{}", std::fs::read_to_string(state.join("builds.json")).unwrap_or_default(), log(&state));
+    let (code, out, _) = cli(&gw.url, &["rel", "env", "--name", "REL"]);
+    assert!(code == 0 && out.contains("second"), "{out}");
+    assert!(!state.join("builds/rel/rel-first").exists(), "the superseded snapshot is pruned");
+    assert!(gw.stop().success());
+}
+
+/// A release that changes an unpinned Python plugin keeps its previous folder, by git tree, as the
+/// stable twin beside the new build.
+#[test]
+fn a_release_keeps_a_changed_python_plugins_previous_folder_as_stable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (ws, state) = (tmp.path().join("ws"), tmp.path().join("state"));
+    let root = ws.join("awm/services");
+    let git = |args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(&ws).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    std::fs::create_dir_all(&ws).unwrap();
+    git(&["init", "-q"]);
+    write(&root.join("py/awm-plugin.toml"), &fake_manifest("py", "py", "py", ""));
+    let release = |n: &str| {
+        write(&root.join("py/run.sh"), &format!("export FAKE_TOOL=py REL={n}\nexec '{}'\n", fake_bin().display()));
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", n]);
+        git(&["rev-parse", "HEAD:awm/services/py"])
+    };
+    let first = release("first");
+    write(&state.join("config.toml"), &format!(
+        "node = \"py\"\nlisten = \"127.0.0.1:0\"\nworkspace = \"{}\"\ncore_roots = [\"{}\"]\ntool_wait_s = 30\n", ws.display(), root.display()));
+    let gw = Gateway::start(&state);
+    let (code, out, err) = cli_until(&gw.url, &["py", "env", "--name", "REL"], |code, out, _| code == 0 && out.contains("first"));
+    assert!(code == 0 && out.contains("first"), "{out} {err}\n{}", log(&state));
+    assert!(state.join(format!("builds/py/{first}/run.sh")).is_file(), "the live folder is kept by its git tree");
+
+    let second = release("second");
+    let (code, out, err) = cli(&gw.url, &["reload", "--restart", "py"]);
+    assert_eq!(code, 0, "{out} {err}");
+    let both_up = |out: &str| {
+        let rows: Value = serde_json::from_str(out).unwrap_or_default();
+        let up = |name: &str| rows.as_array().into_iter().flatten().any(|r| r["name"] == name && r["status"] == "ready");
+        up("py") && up("py.experimental")
+    };
+    let (_, services, _) = cli_until(&gw.url, &["gateway", "services"], |_, out, _| both_up(out));
+    assert!(both_up(&services), "both builds run: {services}\n{}", log(&state));
+    let (code, out, _) = cli(&gw.url, &["py", "env", "--name", "REL"]);
+    assert!(code == 0 && out.contains("second"), "the default call answers from the new build: {out}");
+    let kept = http().post(format!("{}/invoke", gw.url)).json(&json!({"name": "py", "args": {"verb": "env", "args": {"name": "REL"}}, "stable": true})).send().unwrap().text().unwrap();
+    assert!(kept.contains("first"), "a stable call answers from the previous folder: {kept}");
+    let builds: Value = serde_json::from_str(&std::fs::read_to_string(state.join("builds.json")).unwrap()).unwrap();
+    assert_eq!((builds["py"]["stable"]["version"].as_str(), builds["py"]["experimental"]["version"].as_str()), (Some(first.as_str()), Some(second.as_str())), "{builds}");
+    assert!(gw.stop().success());
+}
+
+/// A tool only deneb serves is a face on mizar. An agent call crosses the edge as mizar's
+/// gateway, and a private verb stays out of mizar's face until deneb grants it.
+#[test]
+fn a_face_call_crosses_the_edge_and_a_private_verb_waits_for_a_grant() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path();
-    let edges = "nodes:\n  near: {role: homebase}\n  far: {role: homebase}\nedges:\n  near: {far: lan}\n";
-    let (far_state, near_state) = (edge_node(base, "far", &["remote"], edges), edge_node(base, "near", &[], edges));
-    let far = Gateway::start(&far_state);
-    let ssh = fake_ssh(base, "near", "far", &far_state, &far.url);
-    let near = Gateway::start_with(&near_state, &[("AWM_EDGE_SSH", ssh.to_str().unwrap())]);
+    // Each node's key, in the edge list that lets a face call's token chain check.
+    let key = |name: &str| awm_trust::mesh::Key::load_or_create(&awm_proto::mesh::Paths::new(base.join(name).join("state")).node_key()).unwrap().public();
+    let edges = &format!("nodes:\n  deneb: {{role: station, key: {}}}\n  mizar: {{role: homebase, key: {}}}\nedges:\n  mizar: {{deneb: internet}}\n", key("deneb"), key("mizar"));
+    let levels = "\n[tool.verb.whoami]\nlevel = \"public\"\n\n[tool.verb.echo]\nlevel = \"private\"\n";
+    let deneb_state = edge_node(base, "deneb", &["relay"], edges, levels);
+    let mizar_state = edge_node(base, "mizar", &[], edges, "");
+    let deneb = Gateway::start(&deneb_state);
+    // The ssh stand-in runs deneb's edge-serve as a login from mizar would.
+    let ssh = base.join("ssh.sh");
+    write(&ssh, &format!(
+        "#!/bin/sh\nexec env -u AWM_GATEWAY_URL AWM_DIR='{}' AWM_NODE_NAME=deneb AWM_EDGE_FROM=mizar '{}' edge-serve\n",
+        deneb_state.display(), awm_bin().display()));
+    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mizar = Gateway::start_with(&mizar_state, &[("AWM_EDGE_SSH", ssh.to_str().unwrap())]);
 
-    // The caller has no session, so its claim in the args is forged.
-    let forged = json!({"_caller_session": {"session_id": "cc99", "name": "forged"}});
-    let invoke = |peer: &str| {
-        let resp = http().post(format!("{}/invoke", near.url))
-            .json(&json!({"name": "remote", "args": {"verb": "whoami", "args": forged, "peer": peer}}))
-            .send().unwrap();
-        (resp.status().as_u16(), resp.json::<Value>().unwrap_or(Value::Null))
-    };
-    let (status, body) = invoke("far");
-    assert_eq!(status, 200, "{body} near: {} far: {}", log(&near_state), log(&far_state));
-    let result: Value = serde_json::from_str(body["result"].as_str().unwrap()).unwrap();
-    assert_eq!(result["caller"]["node"], "near", "the far node runs it as a call from near: {result}");
-    assert_eq!(result["as"], "peer:near", "a service sees a call from another node by its stamp: {result}");
-    assert_eq!(result["claim"], Value::Null, "only a door writes a session claim: {result}");
+    let (code, out, err) = cli_until(&mizar.url, &["relay", "whoami"], |code, _, _| code == 0);
+    assert_eq!(code, 0, "{out} {err}\nmizar: {}\ndeneb: {}", log(&mizar_state), log(&deneb_state));
+    let who: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(who["caller"]["node"], "mizar", "{who}");
+    assert_eq!(who["plugin"], "gateway", "a face calls as the near gateway: {who}");
+    let (code, out, err) = cli(&mizar.url, &["gateway", "status"]);
+    let status: Value = serde_json::from_str(&out).unwrap_or_default();
+    assert_eq!((code, status["links"]["deneb"].clone(), status["singletons"].clone()), (0, json!(true), json!([{"tool": "relay", "host": "deneb", "up": true}])), "{out} {err}");
+    let (code, _, err) = cli(&mizar.url, &["relay", "echo", "--text", "hi"]);
+    assert!(code != 0 && err.contains("echo"), "a private verb is not on the face: {err}");
 
-    // Streams cross the edge too: an emit subscription and a direct session on the far node.
-    let mut sub = Stream::open(&format!("{}/hub/emit/remote/news?peer=far", near.url)).unwrap();
-    assert_eq!(first_emitted(&mut sub, &far.url, "remote")["n"], 1, "near: {} far: {}", log(&near_state), log(&far_state));
-    let mut session = Stream::open(&format!("{}/hub/session/remote/echo?peer=far", near.url)).unwrap();
-    session.send(awm_proto::WsMsg::Text(json!({"host": "h"}).to_string()));
+    let (code, out, err) = cli(&deneb.url, &["gateway", "grant", "--tool", "relay", "--node", "mizar", "--verbs", r#"["echo"]"#]);
+    assert_eq!(code, 0, "{out} {err}");
+    let (code, out, err) = cli_until(&mizar.url, &["relay", "echo", "--text", "hi"], |code, _, _| code == 0);
+    assert_eq!((code, out.trim()), (0, "hi"), "{err}");
+    // A tool's direct session opens across the edge once the grant names it.
+    let mut session = Stream::open(&format!("{}/hub/session/relay/echo?node=deneb", mizar.url)).unwrap();
+    session.send(awm_proto::WsMsg::Text(json!({"hello": "far"}).to_string()));
     match session.next() {
-        Some(awm_proto::WsMsg::Text(t)) => assert_eq!(serde_json::from_str::<Value>(&t).unwrap()["init"]["host"], "h"),
-        other => panic!("edge session greeting: {other:?} near: {} far: {}", log(&near_state), log(&far_state)),
-    }
-    session.send(awm_proto::WsMsg::Binary(vec![1, 2, 3]));
-    assert_eq!(session.next(), Some(awm_proto::WsMsg::Binary(vec![1, 2, 3])));
-
-    // A marked project stays hidden from the other node, on calls and on streams.
-    write(&far_state.join("private.json"), &json!({"version": 1, "marks": [{"project": "open", "path": "/nowhere/open"}]}).to_string());
-    let resp = http().post(format!("{}/invoke", near.url))
-        .json(&json!({"name": "remote", "args": {"verb": "scoped", "args": {"project": "open"}, "peer": "far"}}))
-        .send().unwrap();
-    assert!(resp.status().as_u16() >= 400, "a marked project is unknown to a peer: {}", resp.text().unwrap_or_default());
-    let local = http().post(format!("{}/invoke", far.url))
-        .json(&json!({"name": "remote", "args": {"verb": "scoped", "args": {"project": "open"}}})).send().unwrap();
-    assert!(local.status().is_success(), "the node itself still sees it");
-    let (status, body) = invoke("elsewhere");
-    assert!(status >= 400, "a node with no edge from here is refused: {body}");
-    drop(near);
-    drop(far);
-}
-
-/// Each singleton names the nodes that may call it, and every other node finds no such tool:
-/// at the door, in the table and describe, on a relayed call and on a direct session
-/// (fleet.md R98 item 3). `vault` admits `ally` and `relay`. `outsider` holds edges to both
-/// `host` and `relay` and is no caller.
-#[test]
-fn a_singleton_admits_only_its_callers() {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path();
-    let edges = "nodes:\n  host: {role: standby, addresses: {lan: 127.0.0.1}}\n  ally: {role: laptop}\n  relay: {role: homebase}\n  outsider: {role: work}\n\
-                 edges:\n  ally: {host: lan}\n  relay: {host: lan}\n  outsider: {host: lan, relay: lan}\n\
-                 singleton_doors:\n  host: {port: 2201, network: lan}\n\
-                 singletons:\n  - {tool: vault, host: host, callers: [ally, relay]}\n";
-    let host_state = edge_node(base, "host", &["vault", "open"], edges);
-    let host = Gateway::start(&host_state);
-    let token = |state: &Path| std::fs::read_to_string(state.join("edge.token")).unwrap().trim().to_string();
-    let headers = |state: &Path, caller: Value| vec![("x-awm-caller", caller.to_string()), ("x-awm-edge-token", token(state))];
-    let from = |node: &str| json!({"node": node, "lane": "edge"});
-    let call = |url: &str, hs: &[(&str, String)], tool: &str, verb: &str, peer: Option<&str>| {
-        let mut req = http().post(format!("{url}/invoke")).json(&json!({"name": tool, "args": {"verb": verb, "args": {}, "peer": peer}}));
-        for (k, v) in hs {
-            req = req.header(*k, v);
+        Some(awm_proto::WsMsg::Text(t)) => {
+            let greeting: Value = serde_json::from_str(&t).unwrap();
+            assert_eq!(greeting["init"]["hello"], "far");
+            // The far side reads the opener only from the token's chain.
+            assert_eq!((greeting["identity"]["node"].as_str(), greeting["identity"]["surface"].as_str()), (Some("mizar"), Some("http")), "{greeting}");
         }
-        let resp = req.send().unwrap();
-        (resp.status().as_u16(), resp.json::<Value>().unwrap_or(Value::Null))
-    };
-    let fail = || format!("host: {}", log(&host_state));
-
-    // The table gives no node a singleton, which it reaches only through the door. describe
-    // leaves vault out for a node it does not admit.
-    let table = |caller: Value| -> Vec<String> {
-        let mut req = http().get(format!("{}/hub/table", host.url));
-        for (k, v) in headers(&host_state, caller) {
-            req = req.header(k, v);
-        }
-        let rows: Vec<Value> = req.send().unwrap().json().unwrap();
-        rows.iter().filter_map(|r| r["name"].as_str().map(str::to_string)).collect()
-    };
-    assert!(table(from("outsider")).contains(&"open".to_string()) && !table(from("outsider")).contains(&"vault".to_string()));
-    assert!(!table(from("ally")).contains(&"vault".to_string()));
-    let (status, body) = call(&host.url, &headers(&host_state, from("outsider")), "tools", "describe", None);
-    assert_eq!(status, 200, "{body} {}", fail());
-    let overview: Value = serde_json::from_str(body["result"].as_str().unwrap()).unwrap();
-    let listed: Vec<&str> = overview["tools"].as_array().unwrap().iter().filter_map(|t| t["tool"].as_str()).collect();
-    assert!(listed.contains(&"open") && !listed.contains(&"vault"), "{listed:?}");
-    for verb in ["describe", "whoami"] {
-        let (status, body) = call(&host.url, &headers(&host_state, from("outsider")), "vault", verb, None);
-        assert_eq!((status, body["detail"].as_str()), (404, Some("vault not installed")), "{verb}: {body}");
+        other => panic!("a session across the edge: {other:?}\nmizar: {}", log(&mizar_state)),
     }
-    let (status, body) = call(&host.url, &headers(&host_state, from("ally")), "vault", "whoami", None);
-    assert_eq!(status, 200, "{body} {}", fail());
-    let (status, _) = call(&host.url, &[], "vault", "whoami", None);
-    assert_eq!(status, 200, "the host calls its own singleton");
-
-    // A call relayed for a node the list leaves out is refused where it lands.
-    let relayed = json!({"node": "relay", "lane": "edge", "origin": "outsider"});
-    let (status, body) = call(&host.url, &headers(&host_state, relayed), "vault", "whoami", None);
-    assert_eq!(status, 404, "{body}");
-
-    // A direct session and an emit stream from a node the list leaves out are refused.
-    let session = format!("{}/hub/session/vault/echo", host.url);
-    assert!(Stream::open_as(&session, &headers(&host_state, from("outsider"))).is_err(), "{}", fail());
-    assert!(Stream::open_as(&format!("{}/hub/emit/vault/news", host.url), &headers(&host_state, from("outsider"))).is_err());
-    let mut ok = Stream::open_as(&session, &headers(&host_state, from("ally"))).expect("ally opens a session");
-    ok.send(awm_proto::WsMsg::Text(json!({"host": "h"}).to_string()));
-    assert!(matches!(ok.next(), Some(awm_proto::WsMsg::Text(_))), "{}", fail());
-
-    // The door serves a key only the singletons that admit its holder.
-    let door = |holder: &str| {
-        let out = Command::new(awm_bin())
-            .args(["port", "--key", &format!("awm:{holder}:service")])
-            .env_remove("AWM_EDGES_FILE")
-            .env("AWM_DIR", &host_state)
-            .env("AWM_GATEWAY_URL", &host.url)
-            .env("AWM_NODE_NAME", "host")
-            .env("SSH_ORIGINAL_COMMAND", r#"{"name": "vault", "args": {"verb": "whoami"}}"#)
-            .output()
-            .unwrap();
-        (out.status.success(), serde_json::from_slice::<Value>(&out.stdout).unwrap_or(Value::Null))
-    };
-    let (ok_, reply) = door("outsider");
-    assert_eq!((ok_, reply["error"].as_str()), (false, Some("vault not installed")), "{reply}");
-    let (ok_, reply) = door("ally");
-    assert!(ok_, "{reply} {}", fail());
-    let who: Value = serde_json::from_str(reply["result"].as_str().unwrap()).unwrap();
-    assert_eq!(who["caller"]["node"], "ally");
-
-    // relay holds an edge to host, and still reaches vault only through the door.
-    let relay_state = edge_node(base, "relay", &[], edges);
-    let door = fake_door(base, "relay", "host", &host_state, &host.url);
-    let relay = Gateway::start_with(&relay_state, &[("AWM_DOOR_SSH", door.ssh.to_str().unwrap()), ("AWM_EDGE_SSH", "false")]);
-    let (status, body) = call(&relay.url, &[], "vault", "whoami", Some("host"));
-    assert_eq!(status, 200, "{body} relay: {} {}", log(&relay_state), fail());
-    let who: Value = serde_json::from_str(body["result"].as_str().unwrap()).unwrap();
-    assert_eq!((who["caller"]["node"].as_str(), who["caller"]["lane"].as_str()), (Some("relay"), Some("service")), "{who}");
-    drop(relay);
-    drop(host);
-}
-
-/// deneb's door serves `relay` only to its callers, so a node outside them is issued no
-/// tether slot (channels.md R147). The fake `relay` answers `whoami` for a caller.
-#[test]
-fn a_node_outside_relays_callers_is_issued_no_slot() {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path();
-    let edges = "nodes:\n  deneb: {role: station}\n  mizar: {role: homebase}\n  outsider: {role: work}\n\
-                 edges:\n  mizar: {deneb: internet}\n  outsider: {deneb: internet}\n\
-                 singleton_doors:\n  deneb: {port: 2201, network: internet}\n\
-                 singletons:\n  - {tool: relay, host: deneb, callers: [mizar]}\n";
-    let deneb_state = edge_node(base, "deneb", &["relay"], edges);
-    let deneb = Gateway::start(&deneb_state);
-    let door = |holder: &str, request: &str| {
-        let out = Command::new(awm_bin())
-            .args(["port", "--key", &format!("awm:{holder}:service")])
-            .env_remove("AWM_EDGES_FILE")
-            .env("AWM_DIR", &deneb_state)
-            .env("AWM_GATEWAY_URL", &deneb.url)
-            .env("AWM_NODE_NAME", "deneb")
-            .env("SSH_ORIGINAL_COMMAND", request)
-            .output()
-            .unwrap();
-        (out.status.success(), serde_json::from_slice::<Value>(&out.stdout).unwrap_or(Value::Null))
-    };
-    let (ok, reply) = door("outsider", r#"{"name": "relay", "args": {"verb": "issue", "args": {}}}"#);
-    assert_eq!((ok, reply["error"].as_str()), (false, Some("relay not installed")), "{reply}");
-    let (ok, reply) = door("mizar", r#"{"name": "relay", "args": {"verb": "whoami"}}"#);
-    assert!(ok, "{reply} deneb: {}", log(&deneb_state));
-    let who: Value = serde_json::from_str(reply["result"].as_str().unwrap()).unwrap();
-    assert_eq!(who["caller"]["node"], "mizar");
+    drop(mizar);
     drop(deneb);
-}
-
-/// A stand-in for ssh to `host`'s singleton door with `from`'s service key: it runs `awm port`
-/// against `host`'s gateway. While `down` exists it fails as ssh does when no door answers.
-/// It writes its arguments to `args`.
-struct FakeDoor {
-    ssh: PathBuf,
-    down: PathBuf,
-    args: PathBuf,
-}
-
-fn fake_door(base: &Path, from: &str, host: &str, host_state: &Path, host_url: &str) -> FakeDoor {
-    let (ssh, down, args) = (base.join(format!("door-{from}")), base.join(format!("door-{from}.down")), base.join(format!("door-{from}.args")));
-    write(&ssh, &format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args}'\nfor a; do last=\"$a\"; done\n\
-         if [ -e '{down}' ]; then echo 'ssh: connect to host {host} port 2201: Connection refused' >&2; exit 255; fi\n\
-         unset AWM_EDGES_FILE\nexport AWM_DIR='{}' AWM_GATEWAY_URL='{host_url}' AWM_NODE_NAME={host} SSH_ORIGINAL_COMMAND=\"$last\"\n\
-         exec '{}' port --key awm:{from}:service\n",
-        host_state.display(), awm_bin().display(), args = args.display(), down = down.display()));
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-    FakeDoor { ssh, down, args }
-}
-
-/// A fake plugin `ops` that needs `trilium`, as operations does.
-fn ops_plugin(state: &Path) {
-    let core = state.parent().unwrap().join("core/ops");
-    write(&core.join("awm-plugin.toml"),
-          &fake_manifest("ops", "ops", "ops", "\n[[calls]]\ntool = \"trilium\"\nverbs = [\"note_get\"]\n"));
-    write(&core.join("run.sh"), &format!("export FAKE_TOOL=ops\nexec '{}'\n", fake_bin().display()));
-}
-
-/// alcor's shape (fleet.md R89, R98): an edge to mizar only, and a caller of trilium, which
-/// deneb hosts. alcor reaches trilium through deneb's door, and a door that is down refuses
-/// no plugin. shogun is no caller and finds no such tool. mizar relays a caller's call and
-/// carries its origin to the door, and relays none for shogun.
-#[test]
-fn a_caller_reaches_a_peers_singleton_through_its_door() {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path();
-    let edges = "nodes:\n  mizar: {role: homebase}\n  alcor: {role: standby}\n  \
-                 deneb: {role: station, addresses: {public: 127.0.0.1, tailscale: 100.64.0.9}}\n  shogun: {role: admin}\n\
-                 edges:\n  alcor: {mizar: tailscale}\n  mizar: {alcor: tailscale, deneb: internet}\n  shogun: {mizar: tailscale}\n\
-                 singleton_doors:\n  deneb: {port: 2201, network: internet, user: awm}\n\
-                 singletons:\n  - {tool: trilium, host: deneb, callers: [mizar, alcor]}\n";
-    let deneb_state = edge_node(base, "deneb", &["trilium"], edges);
-    let deneb = Gateway::start(&deneb_state);
-    let fail = |state: &Path| format!("{}\ndeneb: {}", log(state), log(&deneb_state));
-    let invoke = |url: &str, hs: &[(&str, String)], tool: &str, verb: &str, peer: Option<&str>| {
-        let mut req = http().post(format!("{url}/invoke")).json(&json!({"name": tool, "args": {"verb": verb, "args": {}, "peer": peer}}));
-        for (k, v) in hs {
-            req = req.header(*k, v);
-        }
-        let resp = req.send().unwrap();
-        (resp.status().as_u16(), resp.json::<Value>().unwrap_or(Value::Null))
-    };
-    let result = |body: &Value| -> Value { serde_json::from_str(body["result"].as_str().unwrap_or("null")).unwrap_or(Value::Null) };
-    let table = |url: &str| -> Vec<Value> {
-        let (_, body) = invoke(url, &[], "gateway", "table", None);
-        result(&body)["tools"].as_array().cloned().unwrap_or_default()
-    };
-    let plugins = |url: &str| -> Value { result(&invoke(url, &[], "gateway", "plugins", None).1) };
-
-    // alcor boots with deneb's door down, and operations still loads.
-    let alcor_state = edge_node(base, "alcor", &[], edges);
-    ops_plugin(&alcor_state);
-    let door = fake_door(base, "alcor", "deneb", &deneb_state, &deneb.url);
-    write(&door.down, "");
-    let alcor = Gateway::start_with(&alcor_state, &[("AWM_DOOR_SSH", door.ssh.to_str().unwrap()), ("AWM_EDGE_SSH", "false")]);
-    let loaded = plugins(&alcor.url);
-    assert_eq!(loaded["refused"], json!([]), "{loaded} {}", fail(&alcor_state));
-    assert!(loaded["plugins"].as_array().unwrap().iter().any(|p| p["name"] == "ops"), "{loaded}");
-    assert!(table(&alcor.url).contains(&json!({"name": "trilium", "peer": "deneb", "door": true})), "{:?}", table(&alcor.url));
-    let (status, body) = invoke(&alcor.url, &[], "trilium", "whoami", None);
-    let detail = body["detail"].as_str().unwrap_or_default();
-    assert_eq!(status, 502, "{body}");
-    assert!(detail.contains("deneb's singleton door at 127.0.0.1:2201 did not answer for trilium") && detail.contains("Connection refused"), "{detail}");
-
-    // With the door up, the call reaches deneb as a service-lane call from alcor.
-    std::fs::remove_file(&door.down).unwrap();
-    for peer in [None, Some("deneb")] {
-        let (status, body) = invoke(&alcor.url, &[], "trilium", "whoami", peer);
-        assert_eq!(status, 200, "{body} {}", fail(&alcor_state));
-        let who = result(&body);
-        assert_eq!((who["caller"]["node"].as_str(), who["caller"]["lane"].as_str()), (Some("alcor"), Some("service")), "{who}");
-        assert_eq!(who["as"], "peer:alcor");
-    }
-    // alcor's usage log holds the failing door call and the recovery; the repeat waits as a count.
-    let oks: Vec<Value> = usage_log(&alcor_state).into_iter().filter(|e| e["tool"] == "trilium").map(|e| e["ok"].clone()).collect();
-    assert_eq!(oks, [json!(false), json!(true)]);
-    let args = std::fs::read_to_string(&door.args).unwrap();
-    assert!(args.contains("\n-p\n2201\n127.0.0.1\nport\n"), "the door listens on deneb's public address, and the request is not on the command line: {args}");
-    assert!(args.contains("\n-l\nawm\n"), "the caller logs in as the door's user: {args}");
-    // operations' own call to trilium takes the same door.
-    let resp = http().post(format!("{}/invoke", alcor.url))
-        .json(&json!({"name": "ops", "args": {"verb": "call_needed", "args": {"verb": "whoami"}}}))
-        .send().unwrap();
-    assert!(resp.status().is_success());
-    let via_ops = result(&resp.json::<Value>().unwrap());
-    assert_eq!(serde_json::from_str::<Value>(via_ops["result"].as_str().unwrap_or("null")).unwrap()["caller"]["node"], "alcor", "{via_ops}");
-    // No edge carries a singleton call, even toward a node with an edge to the host.
-    let (status, body) = invoke(&alcor.url, &[], "trilium", "whoami", Some("mizar"));
-    assert_eq!(status, 400, "{body}");
-    assert!(body["detail"].as_str().unwrap_or_default().contains("deneb's singleton door"), "{body}");
-
-    // deneb's table gives no singleton to another node, caller or not.
-    let token = |state: &Path| std::fs::read_to_string(state.join("edge.token")).unwrap().trim().to_string();
-    let edge_from = |state: &Path, caller: Value| vec![("x-awm-caller", caller.to_string()), ("x-awm-edge-token", token(state))];
-    let mut req = http().get(format!("{}/hub/table", deneb.url));
-    for (k, v) in edge_from(&deneb_state, json!({"node": "mizar", "lane": "edge"})) {
-        req = req.header(k, v);
-    }
-    let rows: Vec<Value> = req.send().unwrap().json().unwrap();
-    assert!(!rows.iter().any(|r| r["name"] == "trilium"), "{rows:?}");
-
-    // shogun is no caller: no trilium in its table, an unknown tool on a call, and a plugin
-    // that needs it is refused.
-    let shogun_state = edge_node(base, "shogun", &[], edges);
-    ops_plugin(&shogun_state);
-    let shogun_door = fake_door(base, "shogun", "deneb", &deneb_state, &deneb.url);
-    let shogun = Gateway::start_with(&shogun_state, &[("AWM_DOOR_SSH", shogun_door.ssh.to_str().unwrap()), ("AWM_EDGE_SSH", "false")]);
-    assert!(!table(&shogun.url).iter().any(|t| t["name"] == "trilium"), "{:?}", table(&shogun.url));
-    for peer in [None, Some("deneb")] {
-        let (status, body) = invoke(&shogun.url, &[], "trilium", "whoami", peer);
-        assert_eq!((status, body["detail"].as_str()), (404, Some("trilium not installed")), "{body}");
-    }
-    assert!(!shogun_door.args.exists(), "shogun never dials the door");
-    let refused = plugins(&shogun.url)["refused"].clone();
-    assert!(refused.as_array().unwrap().iter().any(|r| r["plugin"] == "ops"), "{refused}");
-
-    // mizar relays a caller's call through its own door, carrying where it started, and none
-    // for shogun.
-    let mizar_state = edge_node(base, "mizar", &[], edges);
-    let mizar_door = fake_door(base, "mizar", "deneb", &deneb_state, &deneb.url);
-    let mizar = Gateway::start_with(&mizar_state, &[("AWM_DOOR_SSH", mizar_door.ssh.to_str().unwrap()), ("AWM_EDGE_SSH", "false")]);
-    let (status, body) = invoke(&mizar.url, &edge_from(&mizar_state, json!({"node": "alcor", "lane": "edge", "trust": "trusted"})), "trilium", "whoami", None);
-    assert_eq!(status, 200, "{body} {}", fail(&mizar_state));
-    let who = result(&body);
-    assert_eq!((who["caller"]["node"].as_str(), who["caller"]["origin"].as_str()), (Some("mizar"), Some("alcor")), "{who}");
-    let (status, body) = invoke(&mizar.url, &edge_from(&mizar_state, json!({"node": "shogun", "lane": "edge", "trust": "trusted"})), "trilium", "whoami", None);
-    assert_eq!((status, body["detail"].as_str()), (404, Some("trilium not installed")), "{body}");
-    // deneb checks the origin a door call carries, too.
-    let out = Command::new(awm_bin())
-        .args(["port", "--key", "awm:mizar:service"])
-        .env_remove("AWM_EDGES_FILE")
-        .env("AWM_DIR", &deneb_state)
-        .env("AWM_GATEWAY_URL", &deneb.url)
-        .env("AWM_NODE_NAME", "deneb")
-        .env("SSH_ORIGINAL_COMMAND", r#"port {"name": "trilium", "args": {"verb": "whoami"}, "origin": "shogun"}"#)
-        .output()
-        .unwrap();
-    let reply: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
-    assert_eq!(reply["ok"], false, "{reply}");
-    assert_eq!(reply["error"].as_str(), Some("trilium not installed"), "{reply}");
-    drop((mizar, shogun, alcor, deneb));
-}
-
-/// A door call carries the calling session, its level and scope, and deneb stamps them as
-/// alcor's word (fleet.md R98). An isolated session on alcor reaches the same singleton through
-/// the door, as itself (channels.md R111).
-#[test]
-fn a_door_call_carries_the_calling_session() {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path();
-    let edges = "nodes:\n  alcor: {role: standby}\n  deneb: {role: station, addresses: {public: 127.0.0.1}}\n\
-                 edges:\n  alcor: {}\n\
-                 singleton_doors:\n  deneb: {port: 2201, network: internet}\n\
-                 singletons:\n  - {tool: hall, host: deneb, callers: [alcor]}\n";
-    let deneb_state = edge_node(base, "deneb", &["hall"], edges);
-    let deneb = Gateway::start(&deneb_state);
-    let alcor_state = edge_node(base, "alcor", &[], edges);
-    let core = base.join("alcor/core");
-    let fake = fake_bin();
-    write(&core.join("reflection/awm-plugin.toml"), &fake_manifest("reflection", "reflection", "reflection", ""));
-    write(&core.join("reflection/run.sh"),
-          &format!("export FAKE_TOOL=reflection FAKE_SESSIONS_FILE='{}'\nexec '{}'\n", alcor_state.join("sessions.json").display(), fake.display()));
-    let tokens = json!({"good": {"session_id": SESSION, "name": "iso", "project": "awm", "scope": "iso",
-        "trust": "untrusted", "tools": {"hall": ["whoami"]}}});
-    write(&core.join("cch/awm-plugin.toml"),
-          &fake_manifest("cch", "cch", "harness-cc", "service = \"cch\"\nimplements = [\"harness@1\"]\n"));
-    write(&core.join("cch/run.sh"), &format!("export FAKE_TOOL=harness-cc FAKE_TOKENS='{tokens}'\nexec '{}'\n", fake.display()));
-    let cfg = std::fs::read_to_string(alcor_state.join("config.toml")).unwrap();
-    write(&alcor_state.join("config.toml"), &format!("{cfg}isolated_listen = \"127.0.0.1:0\"\n"));
-    let r9 = "cc0f1e2d3c4b5a69788796a5b4c3d2e1f0";
-    write(&alcor_state.join("sessions.json"),
-          &json!({"4242": {"ok": true, "known": true, "session_id": r9, "trust": "cooperative", "mode": null, "cwd": "/",
-                           "name": "redux/x", "kind": "bg"}}).to_string());
-    let door = fake_door(base, "alcor", "deneb", &deneb_state, &deneb.url);
-    let alcor = Gateway::start_with(&alcor_state, &[("AWM_DOOR_SSH", door.ssh.to_str().unwrap()), ("AWM_EDGE_SSH", "false")]);
-    let fail = || format!("{}\ndeneb: {}", log(&alcor_state), log(&deneb_state));
-    let who_of = |reply: &Value| -> Value { serde_json::from_str(reply["result"].as_str().unwrap_or("null")).unwrap_or(Value::Null) };
-
-    // A session on alcor: deneb sees its id and name as the claim, on the node the door
-    // verified, and its own level. A claim the session wrote into its args never leaves alcor.
-    let reply: Value = http().post(format!("{}/invoke", alcor.url)).header("X-Awm-Session-Pid", "4242")
-        .json(&json!({"name": "hall", "args": {"verb": "whoami", "args": {"_caller_session": {"session_id": "cc99", "node": "lyra"}}}}))
-        .send().unwrap().json().unwrap();
-    let who = who_of(&reply);
-    assert_eq!(who["claim"], json!({"session_id": r9, "node": "alcor", "name": "redux/x", "kind": "bg"}), "{reply} {}", fail());
-    assert_eq!((who["trust"].as_str(), who["caller"]["lane"].as_str(), who["as"].as_str()), (Some("cooperative"), Some("service"), Some("peer:alcor")), "{who}");
-
-    // alcor's own service, with no session, claims none and stays trusted.
-    let reply: Value = http().post(format!("{}/invoke", alcor.url))
-        .json(&json!({"name": "hall", "args": {"verb": "whoami"}})).send().unwrap().json().unwrap();
-    let who = who_of(&reply);
-    assert_eq!((who["claim"].clone(), who["trust"].as_str()), (Value::Null, Some("trusted")), "{who}");
-
-    // An isolated session reaches the singleton through the door, as itself.
-    let info: Value = serde_json::from_str(&std::fs::read_to_string(alcor_state.join("gateway.json")).unwrap()).unwrap();
-    let iso = info["isolated_url"].as_str().expect("isolated_url").to_string();
-    rpc(&iso, Some("good"), "initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}}));
-    let (text, err) = door_call(&iso, "hall", json!({"verb": "whoami"}));
-    assert!(!err, "{text} {}", fail());
-    let who: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(who["claim"], json!({"session_id": SESSION, "node": "alcor", "name": "iso", "kind": "isolated"}), "{who}");
-    assert_eq!((who["trust"].as_str(), who["scope"].as_str()), (Some("untrusted"), Some("awm/iso")), "{who}");
-    let (text, err) = door_call(&iso, "hall", json!({"verb": "echo", "args": {"text": "x"}}));
-    assert!(err && text.contains("whitelist"), "{text}");
-
-    // The MCP list shows the singleton, with the verbs deneb's door describes.
-    let listed = (0..50).find_map(|_| {
-        let tools: Value = http().get(format!("{}/tools?view=domains", alcor.url)).send().unwrap().json().unwrap();
-        let hall = tools["tools"].as_array().unwrap().iter().find(|t| t["name"] == "hall").cloned();
-        match hall {
-            Some(h) if h["inputSchema"]["properties"]["verb"]["enum"].is_array() => Some(h),
-            _ => {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                None
-            }
-        }
-    });
-    let hall = listed.unwrap_or_else(|| panic!("hall never listed with its verbs: {}", fail()));
-    let verbs = hall["inputSchema"]["properties"]["verb"]["enum"].as_array().unwrap();
-    assert!(verbs.contains(&json!("whoami")) && verbs.contains(&json!("describe")), "{hall}");
-    assert!(hall["inputSchema"]["properties"].get("peer").is_none(), "a singleton runs only on its host: {hall}");
-    assert!(hall["description"].as_str().unwrap().contains("deneb's singleton door"), "{hall}");
-    drop((alcor, deneb));
 }
 
 #[test]
@@ -1358,7 +1129,7 @@ fn isolated_door_end_to_end() {
     assert_eq!(names, vec!["fake"], "{list}");
     let verbs = &tools[0]["inputSchema"]["properties"]["verb"]["enum"];
     assert_eq!(verbs, &json!(["echo", "scoped", "whoami", "describe"]));
-    assert_eq!(tools[0]["inputSchema"]["properties"]["peer"]["enum"], json!(["local"]));
+    assert!(tools[0]["inputSchema"]["properties"].get("peer").is_none());
 
     let (text, err) = door_call(&door, "fake", json!({"verb": "echo", "args": {"text": "from the box"}}));
     assert_eq!((text.as_str(), err), ("from the box", false), "{}", fail("door echo"));
@@ -1369,7 +1140,7 @@ fn isolated_door_end_to_end() {
     let (text, _) = door_call(&door, "fake", json!({"verb": "whoami"}));
     let who: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(who["caller"]["session"], SESSION, "{who}");
-    assert_eq!((&who["trust"], &who["scope"], &who["session_id"]), (&json!("untrusted"), &json!("awm/iso"), &json!(SESSION)));
+    assert_eq!((&who["trust"], &who["scope"]), (&json!("untrusted"), &json!("awm/iso")));
 
     // Scope pinning: filled when absent, refused when it names another scope.
     let (text, err) = door_call(&door, "fake", json!({"verb": "scoped", "args": {"_caller_trust": "trusted"}}));
@@ -1380,12 +1151,12 @@ fn isolated_door_end_to_end() {
         assert!(err && text.contains("own scope awm/iso"), "{bad}: {text}");
     }
 
-    // Off the whitelist, under the ceiling, or on a peer: refused.
+    // Off the whitelist or under the ceiling: refused.
     for (tool, args, why) in [
         ("fake", json!({"verb": "add", "args": {"a": 1, "b": 2}}), "whitelist"),
         ("harness-cc", json!({"verb": "caller_of_token", "args": {"token": "good"}}), "whitelist"),
         ("gateway", json!({"verb": "status"}), "whitelist"),
-        ("fake", json!({"verb": "echo", "args": {"text": "x"}, "peer": "elsewhere"}), "this node only"),
+        ("fake", json!({"verb": "echo", "args": {"text": "x", "node": "alcor"}}), "may not choose the node"),
     ] {
         let (text, err) = door_call(&door, tool, args.clone());
         assert!(err && text.contains("403") && text.contains(why), "{tool} {args}: {text}");
@@ -1421,6 +1192,8 @@ fn a_machine_verb_routes_to_its_backend_and_passes_confirm() {
     let machines = json!([{"name": "capella", "state": "down", "guard": true}, {"name": "vm1", "state": "up", "guard": false}]);
     write(&core.join("rack/awm-plugin.toml"), &fake_manifest("rack", "rack", "rack", "implements = [\"machines@1\"]\n"));
     write(&core.join("rack/run.sh"), &format!("export FAKE_MACHINES='{machines}'\nexec '{}'\n", fake_bin().display()));
+    write(&core.join("telemetry/awm-plugin.toml"), &fake_manifest("telemetry", "telemetry", "telemetry", ""));
+    write(&core.join("telemetry/run.sh"), &format!("export FAKE_TOOL=telemetry\nexec '{}'\n", fake_bin().display()));
     std::fs::create_dir_all(&third).unwrap();
     write(&state.join("config.toml"), &format!(
         "node = \"e2e\"\nlisten = \"127.0.0.1:0\"\nworkspace = \"{}\"\ncore_roots = [\"{}\"]\nplugin_roots = [\"{}\"]\ntool_wait_s = 30\nsession_cache_s = 0\n",
@@ -1442,6 +1215,14 @@ fn a_machine_verb_routes_to_its_backend_and_passes_confirm() {
     assert!(code == 0 && out.contains("down"), "{out}");
     let (code, _, errout) = gateway(&["start", "--name", "lyra"]);
     assert!(code == 1 && errout.contains("no machines backend lists \"lyra\""), "{errout}");
+    // The roster and the samples route to telemetry.
+    let routed = |words: &[&str]| -> (i32, Value, Value, Value) {
+        let (code, out, _) = gateway(words);
+        let v: Value = serde_json::from_str(&out).unwrap_or_default();
+        (code, v["verb"].clone(), v["args"]["node"].clone(), v["args"]["after"].clone())
+    };
+    assert_eq!(routed(&["nodes", "--node", "alcor"]), (0, json!("nodes"), json!("alcor"), Value::Null));
+    assert_eq!(routed(&["samples", "--node", "alcor", "--after", "5"]), (0, json!("metrics"), json!("alcor"), json!(5)));
     let domains: Value = http().get(format!("{url}/tools?view=session")).send().unwrap().json().unwrap();
     let gw_tool = domains["tools"].as_array().unwrap().iter().find(|t| t["name"] == "gateway").cloned().unwrap();
     assert!(gw_tool["inputSchema"]["properties"]["verb"]["enum"].as_array().unwrap().contains(&json!("machines")), "{gw_tool}");
@@ -1454,7 +1235,7 @@ fn a_plugin_hears_the_plugin_lifecycle() {
     let (core, third, state) = (base.join("core"), base.join("third"), base.join("state"));
     let fake = fake_bin();
     write(&core.join("listener/awm-plugin.toml"), &fake_manifest("listener", "listener", "listener", ""));
-    write(&core.join("listener/run.sh"), &format!("export FAKE_TOOL=listener FAKE_SUBSCRIBE=awm/plugins\nexec '{}'\n", fake.display()));
+    write(&core.join("listener/run.sh"), &format!("export FAKE_TOOL=listener FAKE_SUBSCRIBE=gateway/awm/plugins\nexec '{}'\n", fake.display()));
     std::fs::create_dir_all(&third).unwrap();
     write(&state.join("config.toml"), &format!(
         "node = \"e2e\"\nlisten = \"127.0.0.1:0\"\nworkspace = \"{}\"\ncore_roots = [\"{}\"]\nplugin_roots = [\"{}\"]\ntool_wait_s = 30\nsession_cache_s = 0\n",
@@ -1522,7 +1303,7 @@ fn a_plugin_hears_service_and_usage_events() {
     let base = tmp.path();
     let (core, third, state) = (base.join("core"), base.join("third"), base.join("state"));
     let fake = fake_bin();
-    for (name, topic) in [("svclisten", "awm/services"), ("uselisten", "awm/usage")] {
+    for (name, topic) in [("svclisten", "gateway/awm/services"), ("uselisten", "gateway/awm/usage")] {
         write(&core.join(format!("{name}/awm-plugin.toml")), &fake_manifest(name, name, name, ""));
         write(&core.join(format!("{name}/run.sh")), &format!("export FAKE_TOOL={name} FAKE_SUBSCRIBE={topic}\nexec '{}'\n", fake.display()));
     }

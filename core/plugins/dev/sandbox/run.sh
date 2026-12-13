@@ -59,7 +59,7 @@ _dev_bin() {
   _built dev "${DEV_BIN:-}" || { echo "[dev] no dev binary: run $REPO_ROOT/scripts/rust-build.sh build -p awm-plugin-dev" >&2; return 1; }
 }
 
-# Each core plugin's run.sh execs $AWM_DIR/bin/<name>, so link this worktree's build of each
+# Each core plugin's run.sh execs $AWM_BIN_DIR/<name>, which is $AWM_DIR/bin here, so link this worktree's build of each
 # into the sandbox's bin. A plugin not built stays down, and its log says so.
 _link_plugins() {
   local dir name bin

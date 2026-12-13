@@ -250,7 +250,7 @@ async fn tell_operator(gateway: &impl Gateway, notify: &Notify, text: &str) -> R
         return Ok(());
     };
     let args = json!({"account": account, "channel": channel, "text": text});
-    gateway.call(Call::new("social", "send", args).peer(notify.social_peer.clone())).await.map(drop)
+    gateway.call(Call::new("social", "send", args).node(notify.social_peer.clone())).await.map(drop)
 }
 
 /// One tick of the memory watch at `now`: once memory has stayed low, tell the operator, then each

@@ -171,7 +171,7 @@ Nothing in the workspace consumes a submodule. If one must, two facts apply that
 
 ## CLI
 
-The CLI reaches every verb, hidden verbs included. A first word that is not a core command names a tool: `awm <tool> <verb> [--key value]... [--json '{..}'] [--peer <node>]` runs the verb through the same catalog as the MCP surface. A hyphen in a verb stands for an underscore. Run `awm <tool> --help` for a tool's verbs and `awm <tool> <verb> --help` for one verb's parameters. Run `awm --help` for the core commands.
+The CLI reaches every verb, hidden verbs included. A first word that is not a core command names a tool: `awm <tool> <verb> [--key value]... [--json '{..}'] [--node <node>] [--stable]` runs the verb through the same catalog as the MCP surface. A hyphen in a verb stands for an underscore. Run `awm <tool> --help` for a tool's verbs and `awm <tool> <verb> --help` for one verb's parameters. Run `awm --help` for the core commands.
 
 | Command | Purpose |
 |---|---|

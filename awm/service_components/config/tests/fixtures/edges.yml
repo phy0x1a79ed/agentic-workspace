@@ -4,7 +4,7 @@ version: 1
 nodes:
   laptop:  {role: laptop,   managed: true,  addresses: {tailscale: null}}
   home:    {role: homebase, managed: true,  addresses: {lan: 10.0.0.2}}
-  spare:   {role: standby,  managed: true,  addresses: {lan: 10.0.0.3}}
+  spare:   {role: standby,  managed: true,  addresses: {lan: 10.0.0.3}, key: c3BhcmU}
   work:    {role: work,     managed: false, addresses: {tailscale: 100.64.0.4}}
   relay:   {role: station,  managed: true,  addresses: {public: 192.0.2.5}}
   cluster: {role: station,  managed: false, addresses: {}}
@@ -12,11 +12,6 @@ nodes:
 edges:
   laptop: {home: tailscale, spare: tailscale, work: tailscale, relay: internet, cluster: internet}
   home:   {laptop: tailscale, spare: lan, work: tailscale, relay: internet, cluster: internet}
-  spare:  {home: lan}
+  spare:  {home: {network: lan, key: service, port: 2201, user: awm}}
   work:   {cluster: internet, backup: zerotier}
   backup: {work: zerotier}
-singleton_doors:
-  spare: {port: 2201, network: tailscale}
-singletons:
-  - {tool: 2fa, host: spare, callers: [laptop, home]}
-  - {tool: channel, host: spare, callers: [laptop, home, work]}

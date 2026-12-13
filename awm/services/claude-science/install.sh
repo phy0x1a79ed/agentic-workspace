@@ -21,7 +21,7 @@ INSTALLER_URL="https://claude.ai/install-claude-science.sh"
 . "$AWM/plugin-env.sh"
 
 run "$AWM/service_components/config" --no-deps
-run "$AWM/../core/sdk/0.2.0/gatewayclient" --no-deps
+run "$AWM/../core/sdk/0.3.1/gatewayclient" --no-deps
 run "$HERE"
 
 bake_runtime_env

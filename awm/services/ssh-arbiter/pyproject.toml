@@ -9,6 +9,7 @@ requires-python = ">=3.11"
 description = "AWM ssh-arbiter singleton: the fleet's single-attempt arbiter for lockout-sensitive ssh hosts."
 dependencies = [
     "awm-ssh",
+    "cryptography>=42",
 ]
 
 [tool.setuptools.packages.find]

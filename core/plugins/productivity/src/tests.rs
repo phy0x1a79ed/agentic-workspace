@@ -10,7 +10,7 @@ use crate::config::{BucketConfig, Loaded};
 use crate::verbs::Productivity;
 
 fn test_env() -> awm_plugin_sdk::Env {
-    awm_plugin_sdk::Env { hub_url: "http://127.0.0.1:1".into(), service: "productivity".into(), plugin: "productivity".into(), node: "alcor".into(), awm_dir: std::env::temp_dir(), token_file: None }
+    awm_plugin_sdk::Env::new("http://127.0.0.1:1", "productivity", "alcor", std::env::temp_dir())
 }
 
 async fn svc() -> TestService {
@@ -83,7 +83,6 @@ async fn every_verb_refuses_every_node_but_the_callers_and_holds_seats_to_cooper
         ("a cooperative session on lyra", from("lyra"), json!({"_caller_trust": "cooperative"})),
         ("a seat by name", Caller { name: Some("seat:slack/dm/x".into()), ..from("mizar") }, json!({"_caller_trust": "trusted"})),
         ("a seat by scope", Caller { scope: Some("seats/x".into()), ..from("mizar") }, json!({})),
-        ("a seat by its claim", from("mizar"), json!({"_caller_session": {"kind": "bg", "name": "seat:discord/x"}})),
     ];
     for v in verbs() {
         for (who, caller, args) in &refused {
@@ -100,7 +99,7 @@ async fn every_verb_refuses_every_node_but_the_callers_and_holds_seats_to_cooper
                 assert_eq!(refused, !open || (bucket == "own" && v != "buckets"), "{v} on {bucket} from {who}: {out:?}");
             }
         }
-        let past = s.call_as(&v, full(&v, &json!({})), from("lyra"), Some("peer:lyra")).await;
+        let past = s.call_as(&v, full(&v, &json!({})), from("lyra"), None).await;
         if let Err(e) = past {
             assert_ne!(e.error_class, "PermissionError", "{v} from lyra: {}", e.message);
             assert!(!e.message.contains("no handler"), "{v} is in the manifest but not dispatched");

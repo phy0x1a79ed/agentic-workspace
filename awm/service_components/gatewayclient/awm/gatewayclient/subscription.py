@@ -91,10 +91,10 @@ class SupervisedSubscription:
     """A named, self-healing consumer of one emitter topic.
 
     ``stream_factory`` is a zero-argument callable returning a fresh async
-    iterator of events — typically ``lambda: subscribe(..., peer=...)``.
+    iterator of events — typically ``lambda: subscribe(..., node=...)``.
     Taking a factory rather than importing the subscribe functions keeps this
     module free of a circular import and makes it testable against fake
-    streams with no monkeypatching. Read any peer selector *inside* the
+    streams with no monkeypatching. Read any node selector *inside* the
     closure so a reconnect picks up an environment change without a restart.
 
     ``handler`` is called once per event and may be sync or async.

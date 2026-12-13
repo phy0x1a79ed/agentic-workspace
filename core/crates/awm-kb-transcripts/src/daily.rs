@@ -95,7 +95,7 @@ pub async fn daily(ctx: Context, app: Arc<App>) {
     let hub = ctx.hub().clone();
     let connect = move || {
         let hub = hub.clone();
-        async move { hub.subscribe("reflection", "sessions", None, None).await }
+        async move { hub.subscribe("reflection", "sessions", None).await }
     };
     let handler = move |event: Value| {
         let (ctx, app) = (ctx.clone(), app.clone());

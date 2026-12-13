@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
 import os
 import subprocess
 import threading
@@ -12,7 +10,6 @@ import time
 import pytest
 
 from awm.gatewayclient import cancel
-from awm.gatewayclient.adapter import ServiceAdapter
 
 
 def _group_alive(pgid: int) -> bool:
@@ -76,44 +73,3 @@ def test_check_raises_like_subprocess_run():
         cancel.run(["bash", "-c", "echo out; echo err >&2; exit 3"], check=True)
     assert (ei.value.returncode, ei.value.stdout, ei.value.stderr) == (3, "out\n", "err\n")
     assert cancel.run(["true"], check=True).returncode == 0
-
-class _WS:
-    def __init__(self):
-        self.sent = []
-
-    async def send(self, data):
-        self.sent.append(json.loads(data))
-
-
-def test_a_cancel_frame_reaches_a_sync_handler_and_sends_no_reply():
-    seen: dict = {}
-
-    def handler(args):
-        try:
-            cancel.run(["sleep", "30"])
-        except cancel.Cancelled:
-            seen["cancelled"] = True
-            raise
-
-    async def drive():
-        ad = ServiceAdapter("svc", {"functions": [{"name": "f"}]}, {"f": handler})
-        ws = _WS()
-        token = cancel.CancelToken()
-        task = asyncio.create_task(ad._handle_call(
-            ws, {"kind": "call", "id": "7", "fn": "f", "args": {}}, token))
-        ad._calls["7"] = (task, token)
-        while not token._procs:
-            await asyncio.sleep(0.02)
-        ad._cancel_call("7")
-        ad._cancel_call("unknown")
-        await asyncio.wait_for(task, 5)
-        for _ in range(100):
-            if seen:
-                break
-            await asyncio.sleep(0.05)
-        return ws, ad
-
-    ws, ad = asyncio.run(drive())
-    assert seen == {"cancelled": True}
-    assert ws.sent == []
-    assert ad._calls == {}

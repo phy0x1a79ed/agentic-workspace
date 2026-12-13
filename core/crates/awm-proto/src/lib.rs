@@ -2,6 +2,7 @@
 
 pub mod ids;
 pub mod manifest;
+pub mod mesh;
 pub mod native;
 pub mod network;
 pub mod usage;

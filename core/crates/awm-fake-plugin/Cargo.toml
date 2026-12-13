@@ -1,13 +1,13 @@
 [package]
 name = "awm-fake-plugin"
-description = "A test plugin that speaks the service wire protocol through awm-plugin-sdk. Used by the end-to-end tests."
+description = "A test plugin that serves the mesh through awm-plugin-sdk. Used by the end-to-end tests."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
 
 [dependencies]
-awm-plugin-sdk = { path = "../../sdk/0.2.0/awm-plugin-sdk" }
+awm-plugin-sdk = { path = "../../sdk/0.3.1/awm-plugin-sdk" }
 anyhow.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

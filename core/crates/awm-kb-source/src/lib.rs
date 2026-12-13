@@ -46,8 +46,9 @@ impl SourceError {
 pub trait Source: Send + Sync {
     /// The name a query uses, such as `journals`.
     fn name(&self) -> &str;
-    /// Whether a query that names no source asks this one.
-    fn default(&self) -> bool;
+    /// The filter a query that names no source applies to this one, or `None` when such a query
+    /// skips it.
+    fn default(&self) -> Option<Value>;
     /// The declared fields, and the fields each hit carries.
     fn fields(&self) -> (&Fields, &[String]);
     /// Whether the source ranks by vectors, so search embeds the text for it.

@@ -84,8 +84,8 @@ pub struct Context<'a> {
     pub kinds: &'a Kinds,
     /// This node's name.
     pub here: &'a str,
-    /// The kinds a query that names no source asks.
-    pub defaults: &'a [String],
+    /// The kinds a query that names no source asks, each with the filter it applies.
+    pub defaults: &'a [(String, Value)],
     pub relayed: bool,
     pub veil: Veil,
     /// Whether this node serves a kind.
@@ -234,8 +234,10 @@ fn query(raw: &Value, ctx: &Context) -> Result<(Option<Text>, Vec<SourceReq>), Q
         other => other,
     };
     let defaults = || -> Result<Vec<SourceReq>, QueryError> {
-        let names: Vec<&str> = if ctx.defaults.is_empty() { vec!["journals"] } else { ctx.defaults.iter().map(String::as_str).collect() };
-        names.into_iter().map(|k| source(k, &json!({}), ctx)).collect()
+        if ctx.defaults.is_empty() {
+            return Ok(vec![source("journals", &json!({}), ctx)?]);
+        }
+        ctx.defaults.iter().map(|(k, filter)| source(k, filter, ctx)).collect()
     };
     if let Value::String(s) = raw {
         if strip(s).is_empty() {

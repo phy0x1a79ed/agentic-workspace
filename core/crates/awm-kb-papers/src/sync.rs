@@ -169,7 +169,7 @@ async fn run_once(ctx: &Context, papers: &Papers) -> Result<()> {
 async fn moved_past(hub: &Hub, papers: &Papers) -> Result<bool> {
     let g = papers.generation().await.map_err(|e| anyhow::anyhow!(e.0))?;
     let since = Cursor::load(&papers.root.join(&g.name)).versions;
-    let opts = CallOpts { peer: zotero_peer(), timeout: Duration::from_secs(WAIT_S + 30), ..CallOpts::default() };
+    let opts = CallOpts { node: zotero_peer(), timeout: Duration::from_secs(WAIT_S + 30) };
     let reply = page(hub.call_with("zotero", "items", json!({"since": since, "limit": 1, "wait": WAIT_S}), &opts).await?);
     Ok(reply["total"].as_u64().unwrap_or(0) > 0)
 }
@@ -194,7 +194,7 @@ pub async fn follow(ctx: Context, papers: Arc<Papers>) {
     let hub = ctx.hub().clone();
     let connect = move || {
         let hub = hub.clone();
-        async move { hub.subscribe("reflection", "sessions", None, None).await }
+        async move { hub.subscribe("reflection", "sessions", None).await }
     };
     let handler = move |event: Value| {
         let (ctx, papers) = (ctx.clone(), papers.clone());

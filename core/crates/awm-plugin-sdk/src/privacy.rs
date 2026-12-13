@@ -5,7 +5,7 @@
 //! scope?, path}]}`, where a plugin unit can bind the directory read-only. `<AWM_DIR>/private.json`
 //! is a relative symlink to that file, and on a node not yet moved it is the file itself. The
 //! scopes plugin writes the file and every process rereads it when it changes.
-//! A caller stamped `peer` or `peer:<node>` sees nothing a mark covers. A file that exists but
+//! A caller from another node sees nothing a mark covers. A file that exists but
 //! does not parse fails closed: every test answers "hidden". So does a marks path that is a
 //! dangling link, or whose state dir is missing: neither proves that no mark exists.
 
@@ -62,12 +62,6 @@ pub fn marks_path() -> PathBuf {
     } else {
         awm_dir.join(FILENAME)
     }
-}
-
-/// Whether a caller stamp names another node: bare `peer` or `peer:<node>`.
-pub fn from_peer(as_: Option<&str>) -> bool {
-    let stamp = as_.unwrap_or("").trim().to_lowercase();
-    stamp == "peer" || stamp.starts_with("peer:")
 }
 
 fn check(entry: &Value) -> Result<Mark, MarksUnreadable> {
@@ -307,9 +301,10 @@ fn row_hidden(row: &serde_json::Map<String, Value>) -> bool {
     PATH_KEYS.iter().any(|k| row.get(*k).and_then(Value::as_str).is_some_and(|p| !p.is_empty() && hidden_path(p)))
 }
 
-/// The rows a caller stamped `as_` may see: all of them for a local caller.
-pub fn visible_rows(rows: Vec<Value>, as_: Option<&str>) -> Vec<Value> {
-    if !from_peer(as_) {
+/// The rows a caller may see: all of them for a local caller, and none a mark covers for a
+/// `remote` one ([`crate::Call::remote`]).
+pub fn visible_rows(rows: Vec<Value>, remote: bool) -> Vec<Value> {
+    if !remote {
         return rows;
     }
     if load().is_none() {

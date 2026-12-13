@@ -1564,12 +1564,11 @@ def _camera_lock(sid: str) -> threading.RLock:
         return _CAMERA_LOCKS.setdefault(sid, threading.RLock())
 
 
-def _join(args: dict, as_: str | None = None) -> dict:
+def _join(args: dict, who: str | None = None) -> dict:
     """Allocate a seat on a session: spawn a drone, or start the camera.
 
-    The gateway threads the calling identity in as ``as_`` (a placed agent's
-    placement id; absent for a call that never crossed an edge, i.e. the host's
-    own CLI), and that becomes the seat's owner unless the caller named one.
+    ``who`` is the calling session (absent for the host's own CLI), and it
+    becomes the seat's owner unless the caller named one.
     Ownership is recorded, never enforced: the LAN-party bargain is one shared
     force with no protection between players, and a shell has no identity to
     check against anyway. It exists so `seats` can say whose seat this is and
@@ -1583,7 +1582,7 @@ def _join(args: dict, as_: str | None = None) -> dict:
     if row["status"] in ("stopped", "error"):
         raise ValueError(f"session {sid} is {row['status']}; acquire it first")
     role = args.get("role") or "drone"
-    owner = str(args.get("owner") or as_ or "").strip()
+    owner = str(args.get("owner") or who or "").strip()
     d = dao.FactorioDAO()
     if role == "camera":
         with _camera_lock(sid):
@@ -2874,15 +2873,22 @@ _technologies = _act("technologies", "search", "only_unresearched", "limit",
                      need_seat=False, lists=("technologies",))
 
 
+def _who(caller: dict | None) -> str | None:
+    """The calling session's name or id, else the node a call came from; None for this host."""
+    c = caller or {}
+    return c.get("name") or c.get("session") or (c.get("node") if c.get("lane") == "edge" else None)
+
+
 def _checked(verb: str, handler):
     """Validate a verb's arguments before its handler sees them."""
-    wants_as = len(inspect.signature(handler).parameters) >= 2
+    wants_who = len(inspect.signature(handler).parameters) >= 2
 
-    def run(args: dict, as_: str | None = None):
+    def run(args: dict, caller: dict | None = None):
         args = validate.check(verb, args or {})
-        token = _CALLER.set(as_)
+        who = _who(caller)
+        token = _CALLER.set(who)
         try:
-            return handler(args, as_) if wants_as else handler(args)
+            return handler(args, who) if wants_who else handler(args)
         finally:
             _CALLER.reset(token)
     return run

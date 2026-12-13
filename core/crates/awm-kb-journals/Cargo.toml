@@ -7,12 +7,12 @@ license.workspace = true
 publish = false
 
 [dependencies]
-awm-plugin-sdk = { path = "../../sdk/0.2.0/awm-plugin-sdk" }
+awm-plugin-sdk = { path = "../../sdk/0.3.1/awm-plugin-sdk" }
 awm-store.workspace = true
 awm-pycompat.workspace = true
 awm-index.workspace = true
 awm-embed.workspace = true
-awm-trust = { path = "../../sdk/0.2.0/awm-trust" }
+awm-trust = { path = "../../sdk/0.3.1/awm-trust" }
 awm-kb-source = { path = "../awm-kb-source" }
 anyhow.workspace = true
 futures-util.workspace = true

@@ -105,15 +105,20 @@ pub fn stamp_all(load: &mut LoadResult, core_roots: &[PathBuf], pins: &Path) {
         .chain(load.skipped_dirs.iter().map(|(n, d)| (n.clone(), d.clone())))
         .collect();
     for (name, dir) in dirs {
-        let pinned = core_roots.iter().any(|r| dir.starts_with(r)).then(|| pin_version(&pins.join(format!("{name}.pin")))).flatten();
+        let pinned = core_roots.iter().any(|r| dir.starts_with(r)).then(|| pin_field(&pins.join(format!("{name}.pin")), "version")).flatten();
         load.stamps.insert(name, pinned.unwrap_or_else(|| stamp(&dir)));
     }
 }
 
-/// The `version=` line of a pin file.
-fn pin_version(path: &Path) -> Option<String> {
+/// The value of a pin file's `<key>=` line.
+pub fn pin_field(path: &Path, key: &str) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
-    text.lines().filter_map(|l| l.trim().strip_prefix("version=")).map(|v| v.trim().to_string()).find(|v| !v.is_empty())
+    text.lines().filter_map(|l| l.trim().strip_prefix(key)?.strip_prefix('=')).map(|v| v.trim().to_string()).find(|v| !v.is_empty())
+}
+
+/// The hash of a plugin folder's manifest, which tells a peer to regenerate its face.
+pub fn manifest_hash(dir: &std::path::Path) -> String {
+    std::fs::read(dir.join(awm_proto::MANIFEST_FILE)).map(|b| awm_trust::mesh::sha256_hex(&b)).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -135,6 +140,7 @@ mod tests {
             needs: Needs::default(),
             calls: vec![],
             exclusive: false,
+            face: None,
             install: vec![],
         }
     }

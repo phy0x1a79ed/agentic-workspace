@@ -14,7 +14,7 @@ name = "telemetry"
 path = "src/main.rs"
 
 [dependencies]
-awm-plugin-sdk = { path = "../../sdk/0.2.0/awm-plugin-sdk" }
+awm-plugin-sdk = { path = "../../sdk/0.3.1/awm-plugin-sdk" }
 anyhow.workspace = true
 chrono.workspace = true
 futures-util.workspace = true

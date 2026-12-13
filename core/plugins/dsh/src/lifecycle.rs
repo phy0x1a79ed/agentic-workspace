@@ -18,11 +18,7 @@ use crate::fork::Fork;
 use crate::sessions::{list_all, row};
 use crate::supervisor::listening;
 
-/// The `harness_event` param that marks a reflection taking these events. Python reflection's
-/// `harness_event` has none and writes any kind but `clear` into its ledger, so nothing is sent
-/// until reflection's describe lists it.
-pub const GATE_PARAM: &str = "session_kind";
-/// How long one `harness_event` or `describe` call may take.
+/// How long one `harness_event` call may take.
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// What `session_kind` says of every fork session.
 pub const SESSION_KIND: &str = "web";
@@ -33,8 +29,6 @@ const SET_CHANGES: [&str; 12] =
 
 /// reflection as the session events reach it: the hub in dsh, a fake in a test.
 pub trait Reflection: Send + Sync + 'static {
-    /// reflection's describe of `harness_event`.
-    fn describe(&self) -> impl Future<Output = Result<Value, String>> + Send;
     fn harness_event(&self, event: Value) -> impl Future<Output = Result<Value, String>> + Send;
 }
 
@@ -42,50 +36,16 @@ pub trait Reflection: Send + Sync + 'static {
 pub struct HubReflection(pub Hub);
 
 impl Reflection for HubReflection {
-    async fn describe(&self) -> Result<Value, String> {
-        let opts = CallOpts { timeout: SEND_TIMEOUT, ..CallOpts::default() };
-        self.0.call_with("reflection", "describe", json!({"verbs": ["harness_event"]}), &opts).await.map_err(|e| e.to_string())
-    }
-
     async fn harness_event(&self, event: Value) -> Result<Value, String> {
         let opts = CallOpts { timeout: SEND_TIMEOUT, ..CallOpts::default() };
         self.0.call_with("reflection", "harness_event", event, &opts).await.map_err(|e| e.to_string())
     }
 }
 
-/// Whether a reflection `describe` answer lists the verb `harness_event` with a param named
-/// [`GATE_PARAM`].
-pub fn takes_session_events(describe: &Value) -> bool {
-    let verbs = describe.get("verbs").and_then(Value::as_array).into_iter().flatten();
-    verbs.filter(|v| v.get("verb").and_then(Value::as_str) == Some("harness_event")).any(|v| {
-        let params = v.get("params").and_then(Value::as_array).into_iter().flatten();
-        params.into_iter().any(|p| p.get("name").and_then(Value::as_str) == Some(GATE_PARAM))
-    })
-}
-
-async fn gate<R: Reflection>(r: &R) -> bool {
-    match r.describe().await {
-        Ok(answer) => takes_session_events(&answer),
-        Err(e) => {
-            tracing::debug!("dsh: session events: reflection describe failed: {e}");
-            false
-        }
-    }
-}
-
-/// Sends each event in order while the gate is open. A failed send is dropped, never spooled or
-/// retried: a lifecycle kind is not a ticket.
+/// Sends each event in order. A failed send is dropped, never spooled or retried: a lifecycle
+/// kind is not a ticket.
 pub async fn report<R: Reflection>(r: R, mut events: mpsc::UnboundedReceiver<Value>) {
-    let mut open = gate(&r).await;
     while let Some(ev) = events.recv().await {
-        // A closed gate is read again before each event, else a reflection that gains the param
-        // after dsh booted would never be sent to.
-        if !open {
-            open = gate(&r).await;
-            if !open {
-                continue;
-            }
-        }
         let kind = ev.get("kind").and_then(Value::as_str).unwrap_or_default().to_string();
         let failed = match r.harness_event(ev).await {
             Ok(answer) if answer.get("ok") == Some(&json!(false)) => Some(answer.to_string()),
@@ -94,7 +54,6 @@ pub async fn report<R: Reflection>(r: R, mut events: mpsc::UnboundedReceiver<Val
         };
         if let Some(why) = failed {
             tracing::debug!("dsh: session event {kind} dropped: {why}");
-            open = gate(&r).await;
         }
     }
 }
@@ -289,9 +248,7 @@ mod tests {
 
     #[derive(Default)]
     struct Inner {
-        open: bool,
         failing: bool,
-        describes: usize,
         sent: Vec<Value>,
     }
 
@@ -299,33 +256,15 @@ mod tests {
     struct FakeReflection(Arc<Mutex<Inner>>);
 
     impl FakeReflection {
-        fn open() -> Self {
-            let r = Self::default();
-            r.0.lock().unwrap().open = true;
-            r
-        }
         fn set(&self, f: impl FnOnce(&mut Inner)) {
             f(&mut self.0.lock().unwrap());
         }
         fn sent(&self) -> Vec<Value> {
             self.0.lock().unwrap().sent.clone()
         }
-        fn describes(&self) -> usize {
-            self.0.lock().unwrap().describes
-        }
     }
 
     impl Reflection for FakeReflection {
-        async fn describe(&self) -> Result<Value, String> {
-            let mut g = self.0.lock().unwrap();
-            g.describes += 1;
-            let mut params = vec![json!({"name": "session_id"}), json!({"name": "kind"})];
-            if g.open {
-                params.push(json!({"name": GATE_PARAM}));
-            }
-            Ok(json!({"verbs": [{"verb": "harness_event", "params": params}]}))
-        }
-
         async fn harness_event(&self, event: Value) -> Result<Value, String> {
             let mut g = self.0.lock().unwrap();
             g.sent.push(event);
@@ -407,7 +346,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_set_at_boot_sends_nothing() {
-        let w = World::new(FakeReflection::open()).await;
+        let w = World::new(FakeReflection::default()).await;
         w.push(created()).await;
         w.sessions().rows().await.unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -416,7 +355,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_created_session_is_started_with_the_event_body() {
-        let w = World::new(FakeReflection::open()).await;
+        let w = World::new(FakeReflection::default()).await;
         w.stub.with(|g| g.items.push(json!({"sessionId": OTHER_FORK, "title": "fresh", "cwd": "/w/projects/p/s"})));
         w.push(created()).await;
         w.until_sent(1).await;
@@ -428,7 +367,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_new_title_is_renamed() {
-        let w = World::new(FakeReflection::open()).await;
+        let w = World::new(FakeReflection::default()).await;
         w.stub.with(|g| g.items[0]["title"] = json!("retitled"));
         w.push(json!({"method": "session/projection", "payload": {"type": "session/projection", "sessionId": FORK, "key": "title", "value": "retitled"}})).await;
         w.until_sent(1).await;
@@ -439,7 +378,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_deleted_session_is_stopped() {
-        let w = World::new(FakeReflection::open()).await;
+        let w = World::new(FakeReflection::default()).await;
         w.stub.with(|g| g.items.retain(|i| i["sessionId"] != FORK));
         w.push(json!({"type": "session/deleted", "sessionId": FORK})).await;
         w.until_sent(1).await;
@@ -449,7 +388,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_verbs_own_listing_is_diffed() {
-        let w = World::new(FakeReflection::open()).await;
+        let w = World::new(FakeReflection::default()).await;
         w.stub.with(|g| g.items.push(json!({"sessionId": OTHER_FORK})));
         w.sessions().rows().await.unwrap();
         w.until_sent(1).await;
@@ -458,7 +397,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_fork_going_down_stops_every_session_once() {
-        let w = World::new(FakeReflection::open()).await;
+        let w = World::new(FakeReflection::default()).await;
         w.stub.with(|g| g.items.push(json!({"sessionId": OTHER_FORK})));
         w.sessions().rows().await.unwrap();
         w.until_sent(1).await;
@@ -477,7 +416,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_frame_of_a_turn_lists_nothing() {
-        let w = World::new(FakeReflection::open()).await;
+        let w = World::new(FakeReflection::default()).await;
         let lists = w.stub.count("session.list");
         w.stub.push(json!({"method": "session/event", "payload": {"type": "session/event", "sessionId": FORK, "event": {"type": "assistant/chunk"}}}));
         w.stub.push(json!({"method": "session/projection", "payload": {"type": "session/projection", "key": "stats"}}));
@@ -486,28 +425,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_closed_gate_sends_nothing_and_is_read_before_each_event() {
-        let w = World::new(FakeReflection::default()).await;
-        w.stub.with(|g| g.items.push(json!({"sessionId": OTHER_FORK})));
-        w.push(created()).await;
-        until("the gate read again", || w.reflection.describes() >= 2).await;
-        assert!(w.reflection.sent().is_empty());
-        w.reflection.set(|g| g.open = true);
-        w.stub.with(|g| g.items.retain(|i| i["sessionId"] != OTHER_FORK));
-        w.push(json!({"type": "session/removed"})).await;
-        w.until_sent(1).await;
-        assert_eq!(kinds(&w.reflection.sent()), ["stopped"]);
-        assert_eq!(w.reflection.describes(), 3);
-    }
-
-    #[tokio::test]
     async fn a_failed_send_is_dropped_not_retried_or_spooled() {
-        let w = World::new(FakeReflection::open()).await;
+        let w = World::new(FakeReflection::default()).await;
         w.reflection.set(|g| g.failing = true);
         w.stub.with(|g| g.items.push(json!({"sessionId": OTHER_FORK})));
         w.push(created()).await;
         w.until_sent(1).await;
-        until("the gate read after the failure", || w.reflection.describes() >= 2).await;
         w.reflection.set(|g| g.failing = false);
         w.stub.with(|g| g.items[0]["title"] = json!("again"));
         w.push(json!({"type": "session/renamed"})).await;
@@ -519,7 +442,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_stream_closed_while_the_fork_lives_opens_again_on_a_kick() {
-        let w = World::new(FakeReflection::open()).await;
+        let w = World::new(FakeReflection::default()).await;
         w.stub.hang_up();
         until("the stream to close", || w.stub.sockets() == 0).await;
         w.stub.with(|g| g.items.push(json!({"sessionId": OTHER_FORK})));
@@ -537,15 +460,6 @@ mod tests {
         lc.observe(old, &[]);
         lc.observe(lc.ticket(), &default_items());
         assert!(rx.try_recv().is_err());
-    }
-
-    #[test]
-    fn the_gate_reads_harness_events_session_kind_param() {
-        let with = |params: Value| json!({"verbs": [{"verb": "harness_event", "params": params}]});
-        assert!(takes_session_events(&with(json!([{"name": "kind"}, {"name": GATE_PARAM}]))));
-        assert!(!takes_session_events(&with(json!([{"name": "kind"}]))));
-        assert!(!takes_session_events(&json!({"verbs": [{"verb": "other", "params": [{"name": GATE_PARAM}]}]})));
-        assert!(!takes_session_events(&json!({})));
     }
 
     #[test]

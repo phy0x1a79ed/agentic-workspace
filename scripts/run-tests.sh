@@ -35,6 +35,7 @@ COMP="$WS/awm/service_components/grantlib:$WS/awm/service_components/config:$WS/
 declare -A DISTS=(
   [contract]="$WS/test/contract::$WS/test/contract"
   [sdk]="$WS/core/sdk::$WS/test/sdk"
+  [state]="$WS/core::$WS/test/state"
   [gatewayclient]="$WS/awm/service_components/gatewayclient::$WS/awm/service_components/gatewayclient/tests"
   [config]="$WS/awm/service_components/config::$WS/awm/service_components/config/tests"
   [persistence]="$WS/awm/service_components/persistence::$WS/awm/service_components/persistence/tests"
@@ -53,7 +54,7 @@ declare -A DISTS=(
 )
 
 # Stable run order.
-ORDER=(contract sdk gatewayclient config persistence grantlib usage 2fa ssh rlm-factorio vpn claude-science engcyc trilium zotero trustpolicy wake)
+ORDER=(contract sdk state gatewayclient config persistence grantlib usage 2fa ssh rlm-factorio vpn claude-science engcyc trilium zotero trustpolicy wake)
 
 CHANGED_BASE=""
 SMOKE=0

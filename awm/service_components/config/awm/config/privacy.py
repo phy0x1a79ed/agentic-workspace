@@ -5,8 +5,8 @@ The marks live in ``AWM_DIR/marks/private.json`` as ``{"version": 1, "marks": [.
 where a plugin unit can bind the directory read-only. ``AWM_DIR/private.json``
 is a relative symlink to that file, and on a node not yet moved it is the file
 itself. The scopes service writes the file and every process reads it, rereading
-when the file changes. A caller stamped ``peer`` or ``peer:<node>`` sees nothing a
-mark covers. Every other caller, local or ``user:*``, sees everything.
+when the file changes. A caller from another node, on the ``edge`` lane, sees nothing a
+mark covers. A caller on this node sees everything.
 
 A file that exists but does not parse fails closed: each test below then answers
 "hidden" for anything it is asked about, and ``visible_rows`` gives a peer nothing.
@@ -33,6 +33,8 @@ VERSION = 1
 PATH_KEYS = ("path", "cwd", "worktree", "worktree_path", "repo_path", "dir")
 #: Argument keys whose absolute-path value a mark can cover.
 ARG_PATH_KEYS = ("scope", "path", "cwd", "worktree")
+#: How deep nested arguments are searched for a path.
+MAX_DEPTH = 4
 
 
 class MarksUnreadable(ValueError):
@@ -50,12 +52,9 @@ def marks_path() -> Path:
     return marks_dir / FILENAME if marks_dir.is_dir() else Path(_cfg.AWM_DIR) / FILENAME
 
 
-def from_peer(as_: str | None) -> bool:
-    """Whether the caller stamp names another node: bare ``peer`` or ``peer:<node>``."""
-    if not isinstance(as_, str):
-        return False
-    stamp = as_.strip().lower()
-    return stamp == "peer" or stamp.startswith("peer:")
+def from_edge(caller: dict | None) -> bool:
+    """Whether a handler's caller came from another node."""
+    return isinstance(caller, dict) and caller.get("lane") == "edge"
 
 
 def _parse(raw: str) -> list[dict]:
@@ -158,19 +157,19 @@ def _scope_covers(mark_scope: str, scope: str) -> bool:
 
 
 def canonical(project: str | None, scope: str | None) -> tuple[str | None, str | None]:
-    """The ``(project, scope)`` a journal spelling names: an empty project with
-    scope ``project:<p>`` names project ``<p>``. The project is ``None`` when
-    the spelling names none."""
-    if not project and isinstance(scope, str) and scope.startswith("project:"):
-        return scope[len("project:"):] or None, None
+    """The ``(project, scope)`` a journal spelling names: ``task:<p>`` names ``<p>``, and an
+    empty project with scope ``user:proj:<p>`` or ``project:<p>`` names project ``<p>``. The
+    project is ``None`` when the spelling names none."""
+    if not project and isinstance(scope, str):
+        for channel in ("user:proj:", "project:"):
+            if scope.startswith(channel):
+                return scope[len(channel):] or None, None
+    project = (project or "").removeprefix("task:")
     return project or None, scope
 
 
-
 def hidden(project: str, scope: str | None = None) -> bool:
-    """Whether a mark covers this project, or this scope of it.
-
-    An empty project with scope ``project:<p>`` names project ``<p>``."""
+    """Whether a mark covers this project, or this scope of it, in any spelling :func:`canonical` reads."""
     loaded = _load()
     if loaded is None:
         return True
@@ -268,18 +267,25 @@ def _row_hidden(row: dict) -> bool:
                for k in PATH_KEYS)
 
 
-def visible_rows(rows: list, as_: str | None) -> list:
-    """The rows a caller with stamp ``as_`` may see: all for a local caller."""
-    if not from_peer(as_):
+def visible_rows(rows: list, caller: dict | None) -> list:
+    """The rows ``caller`` may see: all for a caller on this node."""
+    if not from_edge(caller):
         return rows
     if _load() is None:
         return []
     return [r for r in rows if not (isinstance(r, dict) and _row_hidden(r))]
 
 
-def hides_args(args: Any) -> bool:
-    """Whether call arguments name a covered project, scope or absolute path."""
+def refuses(args: Any) -> bool:
+    """Whether a call from another node with ``args`` names a covered project, scope or path:
+    by ``project``, ``scope``, ``projects``, an absolute path key, or a path nested up to
+    depth 4. Any object fails closed on a broken file."""
     if not isinstance(args, dict):
+        return False
+    loaded = _load()
+    if loaded is None:
+        return True
+    if not loaded:
         return False
     project = args.get("project")
     scope = args.get("scope")
@@ -287,7 +293,33 @@ def hides_args(args: Any) -> bool:
     named_scope = scope if isinstance(scope, str) and scope and not _looks_absolute(scope) else None
     if (project or named_scope) and hidden(project, named_scope):
         return True
-    return any(_looks_absolute(args.get(k)) and hidden_path(args[k]) for k in ARG_PATH_KEYS)
+    if any(_looks_absolute(args.get(k)) and hidden_path(args[k]) for k in ARG_PATH_KEYS):
+        return True
+    projects = args.get("projects")
+    if isinstance(projects, list) and any(isinstance(p, str) and p and hidden(p) for p in projects):
+        return True
+    return any(hidden_path(p) for p in _paths_in(args, 0))
+
+
+def emit_hidden(payload: Any) -> bool:
+    """Whether an emitted payload may not reach a peer: it, or an object it carries one level
+    down (``{project, scope, post: {...}}``), is covered."""
+    loaded = _load()
+    if loaded is None:
+        return True
+    if not loaded:
+        return False
+    rows = [payload] + ([v for v in payload.values() if isinstance(v, dict)] if isinstance(payload, dict) else [])
+    return any(isinstance(r, dict) and _row_hidden(r) for r in rows)
+
+
+def _paths_in(value: Any, depth: int) -> Iterable[str]:
+    if isinstance(value, str):
+        if value.startswith(("/", "~", "projects/")):
+            yield value
+    elif depth < MAX_DEPTH and isinstance(value, (dict, list)):
+        for v in value.values() if isinstance(value, dict) else value:
+            yield from _paths_in(v, depth + 1)
 
 
 def _looks_absolute(value: Any) -> bool:

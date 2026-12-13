@@ -1,6 +1,7 @@
 [plugin]
 name = "rlm-browser"
 version = "0.1.0"
+exclusive = true
 
 [[service]]
 name = "rlm-browser"

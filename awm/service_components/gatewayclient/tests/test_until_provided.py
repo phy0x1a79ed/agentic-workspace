@@ -1,32 +1,24 @@
-"""until_provided waits while no plugin provides a contract, and stops waiting when one does."""
+"""until_provided waits while no catalogue entry implements a contract, and stops when one does."""
 
 import asyncio
-
-import httpx
 
 import awm.gatewayclient as gc
 
 
-async def test_it_waits_until_a_provider_appears(monkeypatch):
-    answers = iter([False, False, True])
+async def test_it_waits_until_a_provider_appears(net, monkeypatch):
+    net.entry("tool-a", ["x"])
     sleeps = []
-
-    async def provided(contract, major):
-        assert (contract, major) == ("operations", 2)
-        return next(answers)
 
     async def sleep(s):
         sleeps.append(s)
+        if len(sleeps) == 2:
+            net.entry("ops", ["x"], node="altair", implements=["operations@2"])
 
-    monkeypatch.setattr(gc, "provided", provided)
     monkeypatch.setattr(asyncio, "sleep", sleep)
+    assert not gc.provided("operations", 2)
     await gc.until_provided("operations", 2, idle_s=7)
-    assert sleeps == [7, 7]
+    assert sleeps == [7, 7] and gc.provided("operations", 2) and not gc.provided("operations", 3)
 
 
-async def test_a_gateway_that_cannot_say_does_not_hold_the_caller(monkeypatch):
-    async def provided(contract, major):
-        raise httpx.ConnectError("gateway down")
-
-    monkeypatch.setattr(gc, "provided", provided)
-    await asyncio.wait_for(gc.until_provided("operations", 2), timeout=1)
+async def test_no_catalogue_does_not_hold_the_caller():
+    await gc.until_provided("operations", 2)

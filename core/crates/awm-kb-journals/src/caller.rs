@@ -22,8 +22,8 @@ use crate::{Fail, Journals, Result};
 /// The caller of one verb, as the SDK stamps it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Who {
-    /// The `X-Awm-As` principal: `peer:<node>` over an edge.
-    pub as_: Option<String>,
+    /// The calling node, for a call over an edge.
+    pub remote: Option<String>,
     /// The trust level as the gateway wrote it; none is untrusted.
     pub trust: Option<String>,
     /// The calling session's own `<project>/<scope>`.
@@ -46,7 +46,7 @@ impl Who {
             _ => None,
         };
         Who {
-            as_: call.as_.clone(),
+            remote: call.remote().then(|| call.caller_node().to_string()),
             trust: call.caller.trust.clone().or_else(|| arg(awm_plugin_sdk::service::TRUST_KEY)),
             scope: call.caller.scope.clone().or_else(|| arg(awm_plugin_sdk::service::SCOPE_KEY)),
             session,
@@ -54,16 +54,17 @@ impl Who {
         }
     }
 
-    pub fn as_(&self) -> Option<&str> {
-        self.as_.as_deref()
-    }
-
     pub fn peer(&self) -> bool {
-        privacy::from_peer(self.as_())
+        self.remote.is_some()
     }
 
-    pub fn with_as(mut self, as_: Option<&str>) -> Who {
-        self.as_ = as_.map(str::to_string);
+    /// The caller as a stored author or editor: `peer:<node>` over an edge.
+    pub fn principal(&self) -> Option<String> {
+        self.remote.as_ref().map(|n| format!("peer:{n}"))
+    }
+
+    pub fn from_node(mut self, node: Option<&str>) -> Who {
+        self.remote = node.map(str::to_string);
         self
     }
 }
@@ -78,9 +79,9 @@ pub fn owner_hidden(project: &str, scope: &str) -> bool {
     privacy::hidden(project, Some(scope).filter(|s| !s.is_empty()))
 }
 
-/// Whether the caller `as_` may not see the channel.
-pub fn hides(as_: Option<&str>, project: &str, scope: &str) -> bool {
-    privacy::from_peer(as_) && owner_hidden(project, scope)
+/// Whether a caller over an edge may not see the channel.
+pub fn hides(remote: bool, project: &str, scope: &str) -> bool {
+    remote && owner_hidden(project, scope)
 }
 
 /// What a peer may not see, read once per call: by channel, or by a tag named for a marked
@@ -92,8 +93,8 @@ pub enum Exclusion {
 }
 
 impl Exclusion {
-    pub fn of(as_: Option<&str>) -> Exclusion {
-        if !privacy::from_peer(as_) {
+    pub fn of(remote: bool) -> Exclusion {
+        if !remote {
             return Exclusion::Nothing;
         }
         match privacy::marks() {
@@ -115,8 +116,8 @@ impl Exclusion {
 }
 
 /// `private.hides_post`.
-pub fn hides_post(as_: Option<&str>, p: &Post, names: &Names) -> bool {
-    if !privacy::from_peer(as_) {
+pub fn hides_post(remote: bool, p: &Post, names: &Names) -> bool {
+    if !remote {
         return false;
     }
     if owner_hidden(&p.project, &p.scope) {
@@ -142,12 +143,7 @@ impl Journals {
         if level == "trusted" {
             return Ok(unbounded());
         }
-        let stamp = who.as_().unwrap_or("").trim();
-        let node = if stamp.to_lowercase().starts_with("peer:") {
-            awm_plugin_sdk::config::label(&stamp[5..])
-        } else {
-            self.here()
-        };
+        let node = who.remote.as_deref().map(awm_plugin_sdk::config::label).unwrap_or_else(|| self.here());
         let own = who.scope.clone().unwrap_or_default();
         let (project, scope) = own.split_once('/').unwrap_or((own.as_str(), ""));
         if project.is_empty() || scope.is_empty() {
@@ -196,12 +192,12 @@ impl Journals {
 
     /// Whether this caller may see a post: its bound reaches the channel, and no mark hides it.
     pub fn visible(&self, bound: &JournalBound, who: &Who, p: &Post, names: &Names) -> bool {
-        bound.may_read(&self.here(), Some(&p.project), Some(&p.scope)) && !hides_post(who.as_(), p, names)
+        bound.may_read(&self.here(), Some(&p.project), Some(&p.scope)) && !hides_post(who.peer(), p, names)
     }
 
     /// Refuse a peer's read while a tag clash stands between it and this node.
     pub fn refuse_clashed(&self, who: &Who) -> Result<()> {
-        let peer = if who.peer() { awm_plugin_sdk::config::caller_peer(who.as_()) } else { None };
+        let peer = who.remote.as_deref();
         if self.blocked(peer)? {
             return Err(Fail::permission(format!(
                 "a tag clash stands between {} and this node; reads between them wait until an agent renames the newer tag",

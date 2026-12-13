@@ -85,7 +85,7 @@ const SERVICE_HOLDERS: [&str; 2] = ["genai", "seats"];
 /// Its `key` names one of several rooms it holds: holder `service:<plugin>/<key>`.
 fn service_holder(call: &Call) -> Result<Option<Holder>, VerbError> {
     let c = &call.caller;
-    let Some(plugin) = call.plugin.as_deref() else { return Ok(None) };
+    let Some(plugin) = call.caller_plugin() else { return Ok(None) };
     let own = c.lane == awm_plugin_sdk::Lane::Service && c.node == call.ctx.env().node && c.session.is_none();
     if !own || !SERVICE_HOLDERS.contains(&plugin) {
         return Ok(None);
@@ -98,22 +98,22 @@ fn service_holder(call: &Call) -> Result<Option<Holder>, VerbError> {
     Ok(Some(Holder { node: c.node.clone(), session: format!("{}{name}", channel::SERVICE_PREFIX), name, level: "trusted".into(), isolated: false }))
 }
 
-async fn holder(call: &Call) -> Result<Holder, VerbError> {
+fn holder(call: &Call) -> Result<Holder, VerbError> {
     if let Some(h) = service_holder(call)? {
         return Ok(h);
     }
-    let h = awm_plugin_sdk::holders::caller(call, "a channel").await?;
+    let h = awm_plugin_sdk::holders::caller(call, "a channel")?;
     Ok(Holder {
         node: h.node,
         session: h.session,
         name: h.name,
         level: call.caller_trust().filter(|t| !t.is_empty()).unwrap_or("untrusted").to_string(),
-        isolated: call.caller_session_id().is_some_and(|s| awm_plugin_sdk::ids::SessionId::parse(s).is_ok()),
+        isolated: call.caller_session().is_some_and(|s| awm_plugin_sdk::ids::SessionId::parse(s).is_ok()),
     })
 }
 
 async fn channel_verb(ch: Arc<Channels>, call: Call) -> Result<Value, VerbError> {
-    let who = holder(&call).await?;
+    let who = holder(&call)?;
     let text = channel::text(&call.args, "text");
     match call.verb.as_str() {
         "open" => ch.open(&who, &channel::text(&call.args, "kind"), call.str_arg("os").filter(|o| !o.is_empty()), yes(&call, "persistent")).await,
@@ -230,13 +230,13 @@ const RESTORE_KEYS: [&str; 3] = ["slot", "token", "owner"];
 
 /// The calling node, once the call is shown to be that node's own service.
 fn node_of(call: &Call) -> Result<String, VerbError> {
-    if call.args.get("_caller_session").is_some_and(|c| !c.is_null()) {
+    if call.caller_session().is_some() {
         return Err(relay::refuse("a session holds rooms through its own node's `channel` tool, never through relay"));
     }
     if call.caller_trust() != Some("trusted") {
         return Err(relay::refuse("only a member node's channel service calls relay"));
     }
-    Ok(call.peer_node().map(str::to_string).unwrap_or_else(|| call.ctx.env().node.clone()))
+    Ok(call.caller.node.clone())
 }
 
 fn member_of(call: &Call) -> Result<Member, VerbError> {

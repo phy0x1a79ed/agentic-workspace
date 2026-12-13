@@ -190,7 +190,7 @@ The gateway reads its configuration from `.awm/config.toml` only. Put an environ
 
 ### The CLI
 
-`awm --help` lists the core commands. Any other first word names a tool: `awm <tool> <verb> [--key value]… [--json '{…}'] [--peer <node>]` runs one verb through the same catalog as MCP, hidden verbs included. `awm <tool> --help` lists a tool's verbs, and `awm <tool> <verb> --help` shows one verb's parameters. MCP folds each tool into one `{verb, args, peer}` call, and lists only `gateway`, `tools`, the node's pick and what the session loaded.
+`awm --help` lists the core commands. Any other first word names a tool: `awm <tool> <verb> [--key value]… [--json '{…}'] [--stable]` runs one verb through the same catalog as MCP, hidden verbs included. A tool that takes `node` runs on another node with `--node <node>`. `awm <tool> --help` lists a tool's verbs, and `awm <tool> <verb> --help` shows one verb's parameters. MCP folds each tool into one `{verb, args, stable}` call, and lists only `gateway`, `tools`, the node's pick and what the session loaded.
 
 ## Project data — versioning and concurrency
 
