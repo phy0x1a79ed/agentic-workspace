@@ -243,13 +243,16 @@ class ServiceAdapter:
 
     async def send_usage(self, name: str, ok: bool | None = None, ms: float | None = None) -> bool:
         """Report one background run on the control WS. False when none is connected."""
+        return await self._control({"kind": "usage", "surface": "background", "name": name, "ok": ok, "ms": ms})
+
+    async def _control(self, frame: dict) -> bool:
         ws = self._control_ws
         if ws is None:
             return False
         try:
-            await ws.send(json.dumps({"kind": "usage", "surface": "background", "name": name, "ok": ok, "ms": ms}))
+            await ws.send(json.dumps(frame))
         except Exception as exc:  # noqa: BLE001
-            log.debug("%s: usage frame for %s dropped: %s", self.name, name, exc)
+            log.debug("%s: %s frame dropped: %s", self.name, frame["kind"], exc)
             return False
         return True
 
@@ -451,7 +454,10 @@ class ServiceAdapter:
                     verb, args = derive(decl, verb, args, inbound.caller)
                 fn = self._function(tool, verb)
             args, dirs = _files_in(args)
-            reply = {"ok": True, "result": await self._dispatch(fn, args, inbound.caller)}
+            try:
+                reply = {"ok": True, "result": await self._dispatch(fn, args, inbound.caller)}
+            finally:
+                await self._control({"kind": "answered", "function": fn})
         except mesh.Refused as exc:
             reply = {"ok": False, "error": str(exc), "status": exc.status}
         except Exception as exc:  # noqa: BLE001 — the error goes back to the caller

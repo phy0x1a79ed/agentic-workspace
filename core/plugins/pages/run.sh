@@ -1,2 +1,2 @@
 #!/usr/bin/env bash
-exec "$AWM_DIR/bin/pages" "$@"
+exec "${AWM_BIN_DIR:-$AWM_DIR/bin}/pages" "$@"

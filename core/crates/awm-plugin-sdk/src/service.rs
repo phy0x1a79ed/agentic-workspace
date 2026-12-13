@@ -210,13 +210,22 @@ impl Context {
         rx
     }
 
+    /// Send `frame` on the control connection. False while it is down.
+    fn control(&self, frame: Value) -> bool {
+        self.outbox().is_some_and(|tx| tx.send(frame.to_string()).is_ok())
+    }
+
     /// Count one background run of `name` on the control connection. Never fails: while the
     /// connection is down the count is lost.
     pub fn usage(&self, name: &str, ok: bool, ms: u64) {
-        let sent = self.outbox().is_some_and(|tx| tx.send(json!({"kind": "usage", "surface": "background", "name": name, "ok": ok, "ms": ms}).to_string()).is_ok());
-        if !sent {
+        if !self.control(json!({"kind": "usage", "surface": "background", "name": name, "ok": ok, "ms": ms})) {
             tracing::debug!("background usage for {name:?} dropped: the control connection is down");
         }
+    }
+
+    /// Tell the gateway this build answered a call to `function`, toward its promotion.
+    pub(crate) fn answered(&self, function: &str) {
+        self.control(json!({"kind": "answered", "function": function}));
     }
 
     /// Run `work` in the background, fire and forget. A failure is logged under `name`.
