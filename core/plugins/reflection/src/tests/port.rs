@@ -279,18 +279,16 @@ async fn each_lifecycle_kind_emits_once_and_keeps_no_ledger_row() {
 }
 
 #[tokio::test]
-async fn a_stop_names_the_sessions_left_to_the_browser_and_each_desktop() {
+async fn a_stop_names_the_sessions_left_to_the_browser_on_each_node() {
     let fx = Fx::new();
     let other = new_id();
     fx.cc().set("j7", json!({"session_id": other, "name": "keeper", "pid": 91}));
     fx.cc().set("j8", json!({"session_id": my_id(), "name": "leaver", "pid": 92}));
     assert!(ok(&fx.run("harness_event", json!({"session_id": my_id(), "kind": "stopped"})).await));
     fx.app.settle().await;
-    let reports = fx.gw().calls_to("browser");
-    assert_eq!(reports.len(), 1, "{reports:?}");
-    let (verb, args) = &reports[0];
-    assert_eq!((verb.as_str(), &args["live"]), ("sessions_live", &json!([other, "keeper"])));
-    assert_eq!(fx.gw().calls_to("browser-desktop"), reports, "each desktop hears the same list");
+    let reports: Vec<(Option<String>, String, Value)> = fx.gw().others.lock().unwrap().iter().filter(|c| c.tool == "browser").map(|c| (c.node.clone(), c.verb.clone(), c.args["live"].clone())).collect();
+    let want = |node: &str| (Some(node.to_string()), "sessions_live".to_string(), json!([other, "keeper"]));
+    assert_eq!(reports, [want("alcor"), want("lyra")], "every node whose catalogue holds the browser hears the same list");
 }
 
 // --- orders ------------------------------------------------------------------------

@@ -99,11 +99,6 @@ verbs = [
 ]
 
 [[calls]]
-contract = "browser-desktop@1"
-verbs = ["sessions_live"]
-soft = true
-
-[[calls]]
 tool = "browser"
 verbs = ["sessions_live"]
 soft = true

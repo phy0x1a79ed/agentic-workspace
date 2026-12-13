@@ -1,7 +1,7 @@
-//! The channel kinds this plugin serves itself. channel-buckets and channel-browsers add theirs
-//! beside these, each as its own module registered in `main.rs`.
+//! The channel kinds, each its own module registered in `main.rs`.
 
 pub mod bot;
+pub mod browser;
 pub mod machine;
 pub mod peer;
 pub mod room;

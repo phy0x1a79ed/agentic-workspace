@@ -784,13 +784,11 @@ impl<G: Gateway> App<G> {
             .flatten()
             .collect();
         let args = json!({"live": live});
-        let desktops = self.gw.contract_rows("browser-desktop", 1).await.unwrap_or_default();
-        let targets = std::iter::once(("browser".to_string(), None)).chain(desktops.iter().filter_map(|r| Some((text(r, "name")?.to_string(), text(r, "node").map(str::to_string)))));
-        let reports = targets.map(|(tool, node)| {
-            let call = Call::new(&tool, "sessions_live", args.clone(), TIMEOUT).node(node.as_deref());
+        let reports = self.gw.nodes_with("browser").into_iter().map(|node| {
+            let call = Call::new("browser", "sessions_live", args.clone(), TIMEOUT).node(Some(&node));
             async move {
                 if let Err(e) = self.gw.call(call).await {
-                    tracing::debug!("reflection: {tool} on {node:?} did not take this node's live sessions: {e}");
+                    tracing::debug!("reflection: the browser on {node} did not take this node's live sessions: {e}");
                 }
             }
         });

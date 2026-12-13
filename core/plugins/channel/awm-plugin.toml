@@ -93,3 +93,9 @@ soft = true
 tool = "relay"
 verbs = ["clear", "close", "feed", "history", "issue", "join", "open", "take_back", "write"]
 soft = true
+
+# A browser channel goes to the browser backend on the browser's node.
+[[calls]]
+tool = "browser"
+verbs = ["close", "get", "list", "open", "post"]
+soft = true

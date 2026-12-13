@@ -1,23 +1,29 @@
-//! The shared Chrome's container (fleet.md R102 item 5): started on demand, stopped when idle.
+//! alcor's Chromes: the shared one with Tony's profile and the service window, started on
+//! demand and stopped when idle, and each fresh container a seat asks for.
 //!
-//! The browser singleton owns the `awm-chrome` container on its rootless Docker. Any verb that
-//! needs the shared Chrome starts it. Once no seat sits on it and nothing has used it for the idle
-//! period, the idle loop stops it.
+//! The browser user's rootless Docker runs them all from one image. Each container loads the
+//! extension from `/extension` and carries its loopback port 17321 to the Unix socket in
+//! `/link`, which this service listens on, so no Chrome opens a debug port (fleet.md R102 item 5).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use awm_cdp::Docker;
 use serde_json::Value;
 use tokio::sync::Mutex;
 
+use crate::link::Links;
+
 pub const NAME: &str = "awm-chrome";
+pub const SEAT_PREFIX: &str = "awm-browser-seat-";
+/// How long a starting Chrome may take to connect its extension.
+const CONNECT: Duration = Duration::from_secs(60);
 
 /// How to run the shared Chrome, from `browser.json`'s `chrome` table.
 #[derive(Debug, Clone)]
 pub struct Run {
     pub image: String,
-    pub cdp_port: u16,
     pub viewer_port: u16,
     pub profile: PathBuf,
     pub idle: Duration,
@@ -27,49 +33,143 @@ impl Run {
     pub fn from_json(v: &Value) -> Option<Run> {
         let s = |k: &str| v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
         let n = |k: &str, d: u64| v.get(k).and_then(Value::as_u64).unwrap_or(d);
-        Some(Run {
-            image: s("image")?,
-            cdp_port: n("cdp_port", 9222) as u16,
-            viewer_port: n("viewer_port", 6080) as u16,
-            profile: s("profile")?.into(),
-            idle: Duration::from_secs(60 * n("idle_minutes", 30)),
-        })
+        Some(Run { image: s("image")?, viewer_port: n("viewer_port", 6080) as u16, profile: s("profile")?.into(), idle: Duration::from_secs(60 * n("idle_minutes", 30)) })
     }
 }
 
+/// The mounts every container takes: its profile, its link folder and the extension.
+fn mounts(profile: &Path, link: &Path, extension: &Path) -> [String; 6] {
+    let v = |from: &Path, to: &str| format!("{}:{to}", from.display());
+    ["-v".into(), v(profile, "/profile"), "-v".into(), v(link, "/link"), "-v".into(), format!("{}:ro", v(extension, "/extension"))]
+}
+
 pub struct Chrome {
-    /// None when something else runs Chrome, as in tests.
+    /// None when something else runs the shared Chrome, as in tests.
     run: Option<Run>,
-    cdp: String,
+    /// The browser name the shared Chrome's extension connects as.
+    browser: String,
+    links: Arc<Links>,
+    /// Holds `link/` (the shared Chrome's socket folder), `extension/` and `seats/`.
+    dir: PathBuf,
+    seat_image: String,
+    tony_profile: Option<PathBuf>,
     docker: Docker,
     last_use: std::sync::Mutex<Instant>,
     starting: Mutex<()>,
 }
 
 impl Chrome {
-    pub fn new(run: Option<Run>, cdp: &str) -> Chrome {
-        Chrome { run, cdp: cdp.to_string(), docker: Docker::default(), last_use: std::sync::Mutex::new(Instant::now()), starting: Mutex::new(()) }
+    pub fn new(run: Option<Run>, browser: &str, links: Arc<Links>, dir: &Path, seat_image: &str, tony_profile: Option<PathBuf>) -> Chrome {
+        Chrome {
+            run,
+            browser: browser.into(),
+            links,
+            dir: dir.into(),
+            seat_image: seat_image.into(),
+            tony_profile,
+            docker: Docker::default(),
+            last_use: std::sync::Mutex::new(Instant::now()),
+            starting: Mutex::new(()),
+        }
     }
 
-    /// Mark the shared Chrome in use, and start it when it is not running.
+    pub fn link_socket(&self) -> PathBuf {
+        self.dir.join("link").join("link.sock")
+    }
+
+    fn extension(&self) -> PathBuf {
+        self.dir.join("extension")
+    }
+
+    fn seat_dir(&self, short: &str) -> PathBuf {
+        self.dir.join("seats").join(short)
+    }
+
+    /// Mark the shared Chrome in use, and start it when its extension is not connected.
     pub async fn ensure(&self) -> anyhow::Result<()> {
         *self.last_use.lock().unwrap() = Instant::now();
         let Some(run) = &self.run else { return Ok(()) };
-        let _one = self.starting.lock().await;
-        if awm_cdp::wait_ready(&self.cdp, Duration::from_millis(500)).await.is_ok() {
+        if self.links.generation(&self.browser).is_some() {
             return Ok(());
         }
-        tracing::info!("starting the shared Chrome");
-        self.docker.remove(NAME).await;
-        let cdp = format!("127.0.0.1:{}:9222", run.cdp_port);
-        let viewer = format!("127.0.0.1:{0}:{0}", run.viewer_port);
-        let viewer_env = format!("VIEWER_PORT={}", run.viewer_port);
-        let profile = format!("{}:/profile", run.profile.display());
-        #[rustfmt::skip]
-        let args = ["run", "-d", "--rm", "--name", NAME, "--shm-size", "1g", "-p", &cdp, "-p", &viewer,
-                    "-e", &viewer_env, "-e", "CDP_PORT=9222", "-v", &profile, &run.image];
-        self.docker.run(&args).await?;
-        awm_cdp::wait_ready(&self.cdp, Duration::from_secs(60)).await.map_err(|e| anyhow::anyhow!("the shared Chrome did not open its debug port: {e}"))?;
+        let _one = self.starting.lock().await;
+        if self.links.generation(&self.browser).is_some() {
+            return Ok(());
+        }
+        if self.docker.names(NAME).await?.iter().all(|n| n != NAME) {
+            tracing::info!("starting the shared Chrome");
+            let (viewer, viewer_env) = (format!("127.0.0.1:{0}:{0}", run.viewer_port), format!("VIEWER_PORT={}", run.viewer_port));
+            let m = mounts(&run.profile, &self.dir.join("link"), &self.extension());
+            let mut args = vec!["run", "-d", "--rm", "--name", NAME, "--shm-size", "1g", "-p", &viewer, "-e", &viewer_env];
+            args.extend(m.iter().map(String::as_str));
+            args.push(&run.image);
+            self.docker.run(&args).await?;
+        }
+        if !self.links.wait(&self.browser, CONNECT).await {
+            anyhow::bail!("the shared Chrome did not connect its awm extension within {}s", CONNECT.as_secs());
+        }
+        Ok(())
+    }
+
+    /// Start a fresh container for one seat, with a copy of Tony's profile or a blank one, and
+    /// wait for its extension. `short` names its folder and container; its extension connects
+    /// as `browser`. Answers the container's name and the task serving its socket.
+    pub async fn launch(&self, short: &str, browser: &str, tony: bool) -> anyhow::Result<(String, tokio::task::JoinHandle<()>)> {
+        let dir = self.seat_dir(short);
+        let (profile, tony_profile) = (dir.join("profile"), self.tony_profile.clone());
+        let p = profile.clone();
+        tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            if p.exists() {
+                std::fs::remove_dir_all(&p)?;
+            }
+            if tony {
+                let t = tony_profile.filter(|t| t.is_dir()).ok_or_else(|| anyhow::anyhow!("no copy of Tony's profile is configured on this browser"))?;
+                copy_profile(&t, &p)?;
+            } else {
+                std::fs::create_dir_all(&p)?;
+            }
+            Ok(())
+        })
+        .await??;
+        let serving = self.links.serve_unix(&dir.join("link").join("link.sock"), browser)?;
+        let name = container_name(short);
+        let m = mounts(&profile, &dir.join("link"), &self.extension());
+        let mut args = vec!["run", "-d", "--rm", "--name", &name, "--shm-size", "1g"];
+        args.extend(m.iter().map(String::as_str));
+        args.push(&self.seat_image);
+        let started = self.docker.run(&args).await;
+        if started.is_ok() && self.links.wait(browser, CONNECT).await {
+            return Ok((name, serving));
+        }
+        self.stop_seat(&name, short, browser, serving).await;
+        started?;
+        anyhow::bail!("the seat container {name} did not connect its awm extension within {}s", CONNECT.as_secs())
+    }
+
+    /// Stop a seat's container and delete what it left on disk.
+    pub async fn stop_seat(&self, name: &str, short: &str, browser: &str, serving: tokio::task::JoinHandle<()>) {
+        serving.abort();
+        self.links.forget(browser);
+        self.docker.remove(name).await;
+        let dir = self.seat_dir(short);
+        if let Err(e) = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir)).await.unwrap_or(Ok(())) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(error = %e, "could not delete a seat's folder");
+            }
+        }
+    }
+
+    /// Remove every seat container and folder. A restart forgets every seat, so none has an owner.
+    pub async fn reap(&self) -> anyhow::Result<()> {
+        if self.run.is_none() {
+            return Ok(());
+        }
+        for name in self.docker.names(SEAT_PREFIX).await? {
+            tracing::info!(%name, "removing a seat container no seat owns");
+            self.docker.remove(&name).await;
+        }
+        let seats = self.dir.join("seats");
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&seats).and_then(|_| std::fs::create_dir_all(&seats))).await;
         Ok(())
     }
 
@@ -101,5 +201,53 @@ impl Chrome {
             return false;
         }
         true
+    }
+}
+
+pub fn container_name(short: &str) -> String {
+    format!("{SEAT_PREFIX}{}", short.to_lowercase().replace('_', "-"))
+}
+
+/// Copy a Chrome profile, keeping symlinks and leaving out its lock files.
+fn copy_profile(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let s = name.to_string_lossy();
+        if s.starts_with("Singleton") || s.ends_with(".lock") {
+            continue;
+        }
+        let (src, dst) = (entry.path(), to.join(&name));
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(&src)?, &dst)?;
+        } else if kind.is_dir() {
+            copy_profile(&src, &dst)?;
+        } else {
+            std::fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_copy_skips_locks_and_keeps_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let from = tmp.path().join("p");
+        std::fs::create_dir_all(from.join("Default")).unwrap();
+        std::fs::write(from.join("Default/Cookies"), "c").unwrap();
+        std::fs::write(from.join("SingletonLock"), "").unwrap();
+        std::fs::write(from.join("x.lock"), "").unwrap();
+        std::os::unix::fs::symlink("Default", from.join("link")).unwrap();
+        let to = tmp.path().join("q");
+        copy_profile(&from, &to).unwrap();
+        assert!(to.join("Default/Cookies").exists());
+        assert!(!to.join("SingletonLock").exists() && !to.join("x.lock").exists());
+        assert!(std::fs::symlink_metadata(to.join("link")).unwrap().file_type().is_symlink());
     }
 }

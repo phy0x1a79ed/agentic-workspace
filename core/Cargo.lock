@@ -950,14 +950,16 @@ dependencies = [
  "awm-cdp 0.3.1",
  "awm-plugin-sdk 0.3.1",
  "awm-statecheck",
- "awm-trust 0.3.1",
  "base64 0.22.1",
- "ed25519-dalek",
- "serde",
+ "futures-util",
+ "hex",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tokio-tungstenite 0.26.2",
  "tracing",
+ "urlencoding",
  "uuid",
 ]
 
@@ -1006,6 +1008,7 @@ name = "awm-plugin-channel"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "awm-plugin-sdk 0.3.1",
  "awm-statecheck",
  "base64 0.22.1",
