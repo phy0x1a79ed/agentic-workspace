@@ -24,8 +24,17 @@ use crate::paths::{JobsMax, KeepKnobs};
 pub const SLICE: &str = "awm-jobs.slice";
 /// The settings `env` key that points Claude Code at the wrapper.
 pub const PREFIX_KEY: &str = "CLAUDE_CODE_SHELL_PREFIX";
-/// The wrapper's source, installed at [`KeepKnobs::wrapper`].
+/// The wrapper's source, installed at [`KeepKnobs::wrapper`] through [`wrapper`].
 pub const WRAPPER: &str = include_str!("../awm-job.sh");
+/// The first systemd that takes `OOMPolicy` on a scope. An older one only kills the process that
+/// ran over, and the rest of the command runs on.
+pub const SCOPE_OOM_POLICY_SINCE: u32 = 253;
+
+/// The wrapper for a node whose systemd is `version`.
+pub fn wrapper(version: Option<u32>) -> String {
+    let policy = if version.is_some_and(|v| v >= SCOPE_OOM_POLICY_SINCE) { "-p OOMPolicy=kill" } else { "" };
+    WRAPPER.replace("@OOM_POLICY@", policy)
+}
 
 const GIB: u64 = 1 << 30;
 /// How many watch ticks in a row the slice must stall before its biggest command is killed.
@@ -77,14 +86,14 @@ pub struct Layout {
 /// Installs the wrapper and the slice for a node of `total` bytes, reloading the user manager
 /// over `bus` when the slice it runs differs. Answers the prefix the settings should carry: none
 /// without a user manager, where every command would only pay for the wrapper's fall-back.
-pub async fn apply(knobs: &KeepKnobs, total: u64, bus: Option<&Bus>) -> Layout {
+pub async fn apply(knobs: &KeepKnobs, total: u64, bus: Option<&Bus>, systemd: Option<u32>) -> Layout {
     let mut out = Layout { jobs_max: jobs_max(&knobs.jobs_max, total), ..Layout::default() };
     let Some(max) = out.jobs_max.clone() else {
         return out;
     };
     let slice = knobs.unit_dir.join(SLICE);
     let steps = async {
-        out.wrapper_written = write_if_changed(&knobs.wrapper, WRAPPER, 0o755).await?;
+        out.wrapper_written = write_if_changed(&knobs.wrapper, &wrapper(systemd), 0o755).await?;
         out.slice_written = write_if_changed(&slice, &slice_unit(&max), 0o644).await?;
         let Some(bus) = bus else { return io::Result::Ok(()) };
         if out.slice_written || live_max(bus).await != size_bytes(&max) {
@@ -334,6 +343,15 @@ mod tests {
     }
 
     #[test]
+    fn the_wrapper_asks_for_a_whole_scope_kill_only_where_systemd_takes_it() {
+        assert!(wrapper(Some(255)).contains("--slice=\"$slice\" -p OOMPolicy=kill \\"));
+        for old in [Some(249), None] {
+            let w = wrapper(old);
+            assert!(!w.contains("OOMPolicy=kill") && !w.contains("@OOM_POLICY@"));
+        }
+    }
+
+    #[test]
     fn sizes_read_as_systemd_reads_them() {
         assert_eq!(size_bytes("9523M"), Some(9523 << 20));
         assert_eq!(size_bytes("6G"), Some(6 << 30));
@@ -345,7 +363,7 @@ mod tests {
     async fn apply_installs_wrapper_then_slice_and_is_idempotent() {
         let dir = tempfile::tempdir().unwrap();
         let knobs = Paths::under(dir.path()).keep;
-        let first = apply(&knobs, 8 * GIB, None).await;
+        let first = apply(&knobs, 8 * GIB, None, Some(255)).await;
         assert_eq!(first.error, None);
         assert!(first.wrapper_written && first.slice_written);
         assert_eq!(first.prefix, None, "no user manager, no prefix");
@@ -354,7 +372,7 @@ mod tests {
         let slice = std::fs::read_to_string(knobs.unit_dir.join(SLICE)).unwrap();
         assert!(slice.contains("MemoryMax=4096M\nMemorySwapMax=0\n") && !slice.contains("MemoryHigh"));
 
-        let again = apply(&knobs, 8 * GIB, None).await;
+        let again = apply(&knobs, 8 * GIB, None, Some(255)).await;
         assert!(!again.wrapper_written && !again.slice_written);
     }
 
@@ -422,7 +440,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut knobs = Paths::under(dir.path()).keep;
         knobs.jobs_max = JobsMax::Off;
-        let out = apply(&knobs, 8 * GIB, None).await;
+        let out = apply(&knobs, 8 * GIB, None, Some(255)).await;
         assert_eq!(out, Layout::default());
         assert!(!knobs.wrapper.exists() && !knobs.unit_dir.join(SLICE).exists());
     }
