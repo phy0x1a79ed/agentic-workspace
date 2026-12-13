@@ -1040,7 +1040,8 @@ fn a_face_call_crosses_the_edge_and_a_private_verb_waits_for_a_grant() {
 }
 
 /// A machines backend and the roster on another node, with no user verbs and so no face,
-/// still answer the gateway's own verbs: it calls their service verbs across the edge.
+/// still answer the gateway's own verbs: it calls their service verbs across the edge. Each
+/// node runs a backend of the same name, and a machine verb goes to the node that lists it.
 #[test]
 fn the_gateway_reaches_a_backend_on_its_peer() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1048,29 +1049,34 @@ fn the_gateway_reaches_a_backend_on_its_peer() {
     let key = |name: &str| awm_trust::mesh::Key::load_or_create(&awm_proto::mesh::Paths::new(base.join(name).join("state")).node_key()).unwrap().public();
     let edges = &format!("nodes:\n  deneb: {{role: station, key: {}}}\n  mizar: {{role: homebase, key: {}}}\nedges:\n  mizar: {{deneb: internet}}\n", key("deneb"), key("mizar"));
     let deneb_state = edge_node(base, "deneb", &["rack", "telemetry"], edges, "");
-    let core = base.join("deneb").join("core");
+    let mizar_state = edge_node(base, "mizar", &["rack"], edges, "");
     let hidden = |verbs: &[&str]| verbs.iter().map(|v| format!("[tool.verb.{v}]\nuser = false\n")).collect::<String>();
-    write(&core.join("rack/awm-plugin.toml"), &fake_manifest("rack", "rack", "rack", &format!("implements = [\"machines@1\"]\nlevel = \"public\"\n{}", hidden(&["list", "start", "stop"]))));
-    let machines = json!([{"name": "capella", "state": "down", "guard": true}]);
-    write(&core.join("rack/run.sh"), &format!("export FAKE_TOOL=rack FAKE_MACHINES='{machines}'\nexec '{}'\n", fake_bin().display()));
-    write(&core.join("telemetry/awm-plugin.toml"), &fake_manifest("telemetry", "telemetry", "telemetry", &format!("level = \"public\"\n{}", hidden(&["nodes"]))));
-    let mizar_state = edge_node(base, "mizar", &[], edges, "");
+    for (node, machine) in [("deneb", json!({"name": "capella", "state": "down", "guard": true})), ("mizar", json!({"name": "vm-here", "state": "down", "guard": false}))] {
+        let core = base.join(node).join("core");
+        write(&core.join("rack/awm-plugin.toml"), &fake_manifest("rack", "rack", "rack", &format!("implements = [\"machines@1\"]\nlevel = \"public\"\n{}", hidden(&["list", "start", "stop"]))));
+        write(&core.join("rack/run.sh"), &format!("export FAKE_TOOL=rack FAKE_MACHINES='{}'\nexec '{}'\n", json!([machine]), fake_bin().display()));
+    }
+    write(&base.join("deneb/core/telemetry/awm-plugin.toml"), &fake_manifest("telemetry", "telemetry", "telemetry", &format!("level = \"public\"\n{}", hidden(&["nodes"]))));
     let deneb = Gateway::start(&deneb_state);
     let mizar = Gateway::start_with(&mizar_state, &[("AWM_EDGE_SSH", ssh_to(base, &deneb_state, "deneb", "mizar").to_str().unwrap())]);
 
-    let (code, out, err) = cli_until(&mizar.url, &["gateway", "machines"], |code, out, _| code == 0 && out.contains("capella"));
+    let (code, out, err) = cli_until(&mizar.url, &["gateway", "machines"], |code, out, _| code == 0 && out.contains("capella") && out.contains("vm-here"));
     let listed: Value = serde_json::from_str(&out).unwrap_or_default();
-    assert_eq!((code, listed["machines"][0]["backend"].clone(), listed["machines"][0]["node"].clone()), (0, json!("rack"), json!("deneb")),
+    let mut rows: Vec<(Value, Value, Value)> = listed["machines"].as_array().into_iter().flatten().map(|m| (m["name"].clone(), m["backend"].clone(), m["node"].clone())).collect();
+    rows.sort_by_key(|r| r.0.to_string());
+    assert_eq!((code, rows), (0, vec![(json!("capella"), json!("rack"), json!("deneb")), (json!("vm-here"), json!("rack"), json!("mizar"))]),
                "{out} {err}\nmizar: {}\ndeneb: {}", log(&mizar_state), log(&deneb_state));
     let (code, _, err) = cli(&mizar.url, &["gateway", "start", "--name", "capella"]);
     assert!(code == 1 && err.contains("ask Tony"), "the far backend's guard refuses: {err}");
     let (code, out, err) = cli(&mizar.url, &["gateway", "start", "--name", "capella", "--confirm", "true"]);
     assert!(code == 0 && out.contains("\"state\": \"up\""), "confirm crosses the edge: {out} {err}");
+    let (code, out, err) = cli(&mizar.url, &["gateway", "start", "--name", "vm-here"]);
+    assert!(code == 0 && out.contains("\"state\": \"up\""), "this node's own backend of the same name: {out} {err}");
     let (code, out, err) = cli(&mizar.url, &["gateway", "nodes", "--node", "alcor"]);
     let roster: Value = serde_json::from_str(&out).unwrap_or_default();
     assert_eq!((code, roster["verb"].clone(), roster["args"]["node"].clone()), (0, json!("nodes"), json!("alcor")), "{out} {err}");
     let (code, _, err) = cli(&mizar.url, &["rack", "list"]);
-    assert!(code != 0 && err.contains("list"), "a service verb stays off the face: {err}");
+    assert!(code != 0 && err.contains("list"), "a service verb stays off the user surface: {err}");
     drop(mizar);
     drop(deneb);
 }
