@@ -1007,6 +1007,7 @@ name = "awm-plugin-channel"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "awm-plugin-sdk 0.3.1",
  "awm-statecheck",
  "base64 0.22.1",
