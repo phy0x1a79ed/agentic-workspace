@@ -1601,12 +1601,13 @@ fn strip_stamps(args: &Value) -> Value {
 fn check_arguments(tool: &str, verb: &str, spec: &Value, args: &Value) -> Result<(), ApiError> {
     let Some(params) = spec.get("params").and_then(Value::as_array) else { return Ok(()) };
     let known: Vec<&str> = params.iter().filter_map(|p| p.get("name").and_then(Value::as_str)).collect();
-    // The stamp replaces or drops every `_caller_*` key, so a caller that sends one is not refused for it.
+    // The stamp drops these, so a caller that sends one is not refused for it. A forged `_caller_trust` is.
+    let dropped = ["_caller_pid", "_caller_session", "_caller_plugin"];
     let unknown: Vec<&String> = args
         .as_object()
         .into_iter()
         .flat_map(|m| m.keys())
-        .filter(|k| !known.contains(&k.as_str()) && !k.starts_with("_caller"))
+        .filter(|k| !known.contains(&k.as_str()) && !dropped.contains(&k.as_str()))
         .collect();
     if unknown.is_empty() {
         return Ok(());

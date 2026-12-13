@@ -50,11 +50,24 @@ wait_up() {
 mkdir -p "$work/peer" "$work/node" "$work/src"
 docker network create "$run" >/dev/null
 
+# Each node's key, made here so the edge list can carry its public half: a face call's token
+# chain checks against it. The key file holds the base64url seed, as awm writes it.
+b64url() { base64 -w0 | tr '+/' '-_' | tr -d '='; }
+node_key() {
+    mkdir -p "$1/keys"
+    openssl genpkey -algorithm ed25519 -outform DER -out "$1/keys/node.der"
+    tail -c 32 "$1/keys/node.der" | b64url > "$1/keys/node.key"
+    chmod 600 "$1/keys/node.key"
+    openssl pkey -inform DER -in "$1/keys/node.der" -pubout -outform DER | tail -c 32 | b64url
+}
+peer_key="$(node_key "$work/peer")"
+node_key_pub="$(node_key "$work/node")"
+
 # Both nodes hold the same edge list: an edge each way, over the test network.
 cat > "$work/edges.yml" <<EOF
 nodes:
-  fake-peer: {role: station, managed: true}
-  new-node: {role: station, managed: true}
+  fake-peer: {role: station, managed: true, key: "$peer_key"}
+  new-node: {role: station, managed: true, key: "$node_key_pub"}
 edges:
   fake-peer: {new-node: lan}
   new-node: {fake-peer: lan}

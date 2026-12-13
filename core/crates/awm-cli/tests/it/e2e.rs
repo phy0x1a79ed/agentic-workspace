@@ -891,7 +891,9 @@ fn a_release_keeps_a_changed_core_plugins_previous_build_as_stable() {
 fn a_face_call_crosses_the_edge_and_a_private_verb_waits_for_a_grant() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path();
-    let edges = "nodes:\n  deneb: {role: station}\n  mizar: {role: homebase}\nedges:\n  mizar: {deneb: internet}\n";
+    // Each node's key, in the edge list that lets a face call's token chain check.
+    let key = |name: &str| awm_trust::mesh::Key::load_or_create(&awm_proto::mesh::Paths::new(base.join(name).join("state")).node_key()).unwrap().public();
+    let edges = &format!("nodes:\n  deneb: {{role: station, key: {}}}\n  mizar: {{role: homebase, key: {}}}\nedges:\n  mizar: {{deneb: internet}}\n", key("deneb"), key("mizar"));
     let levels = "\n[tool.verb.whoami]\nlevel = \"public\"\n\n[tool.verb.echo]\nlevel = \"private\"\n";
     let deneb_state = edge_node(base, "deneb", &["relay"], edges, levels);
     let mizar_state = edge_node(base, "mizar", &[], edges, "");
@@ -909,13 +911,6 @@ fn a_face_call_crosses_the_edge_and_a_private_verb_waits_for_a_grant() {
     let who: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(who["caller"]["node"], "mizar", "{who}");
     assert_eq!(who["plugin"], "gateway", "a face calls as the near gateway: {who}");
-    // A tool's direct session opens across the edge where its face's verbs reach.
-    let mut session = Stream::open(&format!("{}/hub/session/relay/echo?node=deneb", mizar.url)).unwrap();
-    session.send(awm_proto::WsMsg::Text(json!({"hello": "far"}).to_string()));
-    match session.next() {
-        Some(awm_proto::WsMsg::Text(t)) => assert_eq!(serde_json::from_str::<Value>(&t).unwrap()["init"]["hello"], "far"),
-        other => panic!("a session across the edge: {other:?}\nmizar: {}", log(&mizar_state)),
-    }
     let (code, _, err) = cli(&mizar.url, &["relay", "echo", "--text", "hi"]);
     assert!(code != 0 && err.contains("echo"), "a private verb is not on the face: {err}");
 
@@ -923,6 +918,13 @@ fn a_face_call_crosses_the_edge_and_a_private_verb_waits_for_a_grant() {
     assert_eq!(code, 0, "{out} {err}");
     let (code, out, err) = cli_until(&mizar.url, &["relay", "echo", "--text", "hi"], |code, _, _| code == 0);
     assert_eq!((code, out.trim()), (0, "hi"), "{err}");
+    // A tool's direct session opens across the edge once the grant names it.
+    let mut session = Stream::open(&format!("{}/hub/session/relay/echo?node=deneb", mizar.url)).unwrap();
+    session.send(awm_proto::WsMsg::Text(json!({"hello": "far"}).to_string()));
+    match session.next() {
+        Some(awm_proto::WsMsg::Text(t)) => assert_eq!(serde_json::from_str::<Value>(&t).unwrap()["init"]["hello"], "far"),
+        other => panic!("a session across the edge: {other:?}\nmizar: {}", log(&mizar_state)),
+    }
     drop(mizar);
     drop(deneb);
 }
