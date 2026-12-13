@@ -152,10 +152,10 @@ mod tests {
         let ts = Utc::now() - chrono::Duration::minutes(200 - min);
         UsageEvent {
             ts: ts.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-            tool: Some("seats".into()),
-            verb: Some("list_other".into()),
+            tool: Some("board".into()),
+            verb: Some("list".into()),
             ok: Some(ok),
-            ..UsageEvent::new("seats", Surface::Plugin)
+            ..UsageEvent::new("board", Surface::Plugin)
         }
     }
 
@@ -186,6 +186,6 @@ mod tests {
         let expect = [t(true, None), t(true, Some(2)), t(false, None), t(false, None), t(true, None), t(true, Some(3))];
         assert_eq!(before_flush, expect);
         assert_eq!(after[expect.len()..], [t(true, Some(1))]);
-        assert_eq!(store.tally(2).plugins["seats"][&Surface::Plugin], seq.len() as u64);
+        assert_eq!(store.tally(2).plugins["board"][&Surface::Plugin], seq.len() as u64);
     }
 }

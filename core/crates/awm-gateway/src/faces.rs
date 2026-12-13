@@ -91,7 +91,6 @@ pub fn add(load: &mut LoadResult, peers: &BTreeMap<String, NodeCatalogue>, faces
             user: true,
             verb: BTreeMap::new(),
             node: hosts.len() > 1,
-            tier: None,
         };
         load.plugins.push(Plugin {
             name: tool.to_string(),

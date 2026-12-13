@@ -147,8 +147,6 @@ A manifest function may carry these keys:
 - **Stable and the notice.** `stable` rides beside a call on every surface, and the call runs only stable builds along its chain. When some build in the chain ran experimental, the `/invoke` reply carries `experimental` and, the first time a session calls that tool, a `notice`. `notice.rs` keeps which session saw it, in memory. `awm mcp` appends the notice to the result, and the CLI prints it to stderr.
 - **The `node` key.** A face of a tool that several peers serve takes a required `node`. A tool that declares `node = true` takes an optional one. Its enum lists the nodes whose catalogue holds the tool.
 
-**CAUTION** `GET /tools?view=domains` lists every tool for an MCP proxy older than the pick. Wave C of the tool curation deletes it.
-
 **CAUTION** Tool schemas freeze when a session starts, so the `node` enum is as of launch. The enum is discovery, not enforcement: dispatch checks against the live catalogue.
 
 ## The timeout ladder

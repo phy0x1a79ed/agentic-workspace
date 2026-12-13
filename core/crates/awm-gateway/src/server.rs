@@ -266,15 +266,14 @@ struct ToolsQuery {
     hide: String,
 }
 
-/// `view=session` is a session's MCP list, from the loads its proxy holds;
-/// `view=domains` is every tool, for an older MCP proxy; no view is the CLI's flat list.
+/// `view=session` is a session's MCP list, from the loads its proxy holds; no view is the
+/// CLI's flat list.
 async fn tools(State(gw): Gw, Query(q): Query<ToolsQuery>) -> Json<Value> {
     let tools = match q.view.as_deref() {
         Some("session") => {
             let names = |s: &str| s.split(',').filter(|n| !n.is_empty()).map(str::to_string).collect::<BTreeSet<String>>();
             gw.session_list(&names(&q.load), &names(&q.hide))
         }
-        Some("domains") => gw.domain_tools(),
         _ => gw.flat_tools(),
     };
     Json(json!({"tools": tools}))
@@ -669,7 +668,7 @@ async fn mcp_message(gw: &Gateway, holder: &crate::isolated::Holder, msg: &Value
             "serverInfo": {"name": "awm", "version": env!("CARGO_PKG_VERSION")},
         }),
         "ping" => json!({}),
-        "tools/list" => json!({"tools": gw.domain_tools_for(holder)}),
+        "tools/list" => json!({"tools": gw.isolated_list(holder)}),
         "tools/call" => {
             let params = msg.get("params").cloned().unwrap_or(Value::Null);
             let tool = params.get("name").and_then(Value::as_str).unwrap_or("");

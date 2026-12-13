@@ -899,14 +899,8 @@ impl Gateway {
         self.domain_list(None, |t| is_native(t) || (pick.iter().any(|p| p == t) && !hide.contains(t)) || load.contains(t))
     }
 
-    /// `GET /tools?view=domains`: every tool, for an MCP proxy older than the pick, which lists
-    /// every tool it is given. Wave C deletes it once no such proxy runs.
-    pub fn domain_tools(&self) -> Vec<Value> {
-        self.domain_list(None, |_| true)
-    }
-
     /// An isolated session's list: its whitelist.
-    pub fn domain_tools_for(&self, holder: &Holder) -> Vec<Value> {
+    pub fn isolated_list(&self, holder: &Holder) -> Vec<Value> {
         self.domain_list(Some(holder), |t| holder.may_use(t))
     }
 
