@@ -311,8 +311,8 @@ async def test_a_token_resolves_by_its_chain_or_at_the_gateway_and_is_handed_on(
     got = (await from_altair(body))["result"]
     assert got["id"] == ident
     assert got["args"] == {"_caller_plugin": "scope", "_caller_trust": "cooperative", "_caller_scope": "awm/x"}
-    tampered = {**body, "chain": [{**link, "exp": now + 600}]}
-    assert (await from_altair(tampered))["status"] == 403
+    for tampered in ({**body, "chain": [{**link, "exp": now + 600}]}, {**body, "token": "awmid1.altair.other"}):
+        assert (await from_altair(tampered))["status"] == 403
 
     assert (await raw("journal", {"tool": "journal", "verb": "who", "args": {}, "token": "awmid1.mizar.t1"}))[
         "result"]["id"]["holder"] == "journal"

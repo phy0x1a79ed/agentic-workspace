@@ -391,20 +391,23 @@ class ServiceAdapter:
         gateway's answer for a local token, which this plugin must hold."""
         now = int(time.time())
         if inbound.chain:
-            return mesh.check_chain(inbound.chain, mesh.node_keys(), hello["node"],
-                                    f"{hello['node']}/{hello['plugin']}", f"{here}/{self.plugin}", now)
-        ident = self._tokens.get(inbound.token)
-        if ident is None or ident.get("expires", 0) < now:
-            from awm import gatewayclient
+            ident = mesh.check_chain(inbound.chain, mesh.node_keys(), hello["node"],
+                                     f"{hello['node']}/{hello['plugin']}", f"{here}/{self.plugin}", now)
+            if inbound.chain[0]["token"] != inbound.token:
+                raise mesh.Refused("the call's chain is another token's")
+        else:
+            ident = self._tokens.get(inbound.token)
+            if ident is None or ident.get("expires", 0) < now:
+                from awm import gatewayclient
 
-            try:
-                ident = await gatewayclient._gateway("token_resolve", {"token": inbound.token})
-            except gatewayclient.GatewayCallError:
-                raise mesh.Refused("the call's token is unknown or dead") from None
-            self._tokens = {t: i for t, i in self._tokens.items() if i.get("expires", 0) >= now}
-            self._tokens[inbound.token] = ident
-        if ident.get("holder") != self.plugin:
-            raise mesh.Refused("the call's token is held by another plugin")
+                try:
+                    ident = await gatewayclient._gateway("token_resolve", {"token": inbound.token})
+                except gatewayclient.GatewayCallError:
+                    raise mesh.Refused("the call's token is unknown or dead") from None
+                self._tokens = {t: i for t, i in self._tokens.items() if i.get("expires", 0) >= now}
+                self._tokens[inbound.token] = ident
+            if ident.get("holder") != self.plugin:
+                raise mesh.Refused("the call's token is held by another plugin")
         if ident.get("expires", 0) < now:
             raise mesh.Refused("the call's token expired")
         return ident
