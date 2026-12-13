@@ -70,10 +70,18 @@ def _node(row: dict[str, Any], portals: dict[str, str]) -> dict[str, Any]:
 def _edges(edges: dict[str, Any]) -> dict[str, Any]:
     """The edge list as Fleet status's permissions table reads it."""
     return {"edges": [{"from": text(e.get("from")), "to": text(e.get("to")), "network": text(e.get("network")),
-                       "key": text(e.get("key")), "tools": e.get("tools") or []}
-                      for e in edges.get("edges") or [] if isinstance(e, dict)],
-            "singletons": [{"tool": text(s.get("tool")), "host": text(s.get("host")), "callers": s.get("callers") or []}
-                           for s in edges.get("singletons") or [] if isinstance(s, dict)]}
+                       "key": text(e.get("key"))}
+                      for e in edges.get("edges") or [] if isinstance(e, dict)]}
+
+
+def _mesh(mesh: dict[str, Any]) -> dict[str, Any]:
+    """The catalogues, calls and faces the three call-graph views draw. Each node's catalogue goes
+    as telemetry merged it, so the views read the wire's own shape (mesh-wire.md § The catalogue)."""
+    return {"nodes": _rows(mesh, "nodes"),
+            "calls": [{"node": text(c.get("node")), "caller": text(c.get("caller")), "tool": text(c.get("tool")),
+                       "verb": text(c.get("verb")), "n": int(c.get("n") or 0)} for c in _rows(mesh, "calls")],
+            "faces": [{"node": text(f.get("node")), "tool": text(f.get("tool")), "host": text(f.get("host"))}
+                      for f in _rows(mesh, "faces")]}
 
 
 def agent_nodes(nodes: list[dict[str, Any]]) -> list[str]:
@@ -85,11 +93,13 @@ def agent_nodes(nodes: list[dict[str, Any]]) -> list[str]:
 
 
 def build_roster(nodes: list[dict], services: list[dict], seats: list[dict],
-                 notices: list[dict], portals: dict[str, str], edges: dict[str, Any] | None = None) -> dict[str, Any]:
+                 notices: list[dict], portals: dict[str, str], edges: dict[str, Any] | None = None,
+                 mesh: dict[str, Any] | None = None) -> dict[str, Any]:
     cards = [_node(n, portals) for n in nodes]
     return {
         "nodes": sorted(cards, key=lambda n: n["name"]),
         "edges": _edges(edges or {}),
+        "mesh": _mesh(mesh or {}),
         "agent_nodes": agent_nodes(cards),
         "services": [{"service": text(s.get("tool") or s.get("service")), "host": text(s.get("host")),
                       "health": text(s.get("health")) or "unknown"}
@@ -145,6 +155,10 @@ def _rows(args: dict[str, Any], key: str) -> list[dict[str, Any]]:
     return [r for r in args.get(key) or [] if isinstance(r, dict)]
 
 
+def _part(args: dict[str, Any], key: str) -> dict[str, Any]:
+    return args[key] if isinstance(args.get(key), dict) else {}
+
+
 class OpsRenderer:
     def __init__(self, fence: Fence, portals: dict[str, str] | None = None) -> None:
         self.fence = fence
@@ -164,9 +178,8 @@ class OpsRenderer:
         stored = self._stored()
         notices = _rows(args, "notices") if "notices" in args else stored.get("notices", [])
         if "nodes" in args or not stored:
-            edges = args.get("edges") if isinstance(args.get("edges"), dict) else {}
             roster = build_roster(_rows(args, "nodes"), _rows(args, "services"), _rows(args, "seats"),
-                                  notices, self.portals, edges)
+                                  notices, self.portals, _part(args, "edges"), _part(args, "mesh"))
         else:
             roster = {**stored, "notices": build_roster([], [], [], notices, {})["notices"]}
         if stored and clocks_only(stored, roster):

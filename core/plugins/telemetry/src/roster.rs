@@ -21,6 +21,8 @@ pub const SETTLE_FOR: Duration = Duration::seconds(90);
 pub const REVIVE_WAIT: Duration = Duration::minutes(15);
 
 pub type Ts = DateTime<Utc>;
+/// Calls between plugins: calling plugin → `tool verb` → count.
+pub type Calls = BTreeMap<String, BTreeMap<String, u64>>;
 
 /// An RFC 3339 string or unix seconds, as the emit payloads write `ts`.
 pub fn parse_ts(v: Option<&Value>) -> Option<Ts> {
@@ -150,6 +152,9 @@ pub enum Item {
     Boot(Boot),
     /// The node's outsource providers, read on each beat.
     Providers { rows: Vec<ProviderRow> },
+    /// The node's own catalogue entries as other nodes may see them, and the calls its plugins
+    /// made to other plugins in the force window: caller → `tool verb` → count.
+    Mesh { catalogue: Value, #[serde(default)] calls: Calls },
     /// A fact from a newer node that this roster does not know. It changes nothing.
     #[serde(other)]
     Unknown,
@@ -242,6 +247,11 @@ pub struct NodeState {
     pub down: Option<Ts>,
     #[serde(default)]
     pub back: Option<Back>,
+    /// The node's last reported catalogue, kept while it sleeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue: Option<Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub calls: Calls,
 }
 
 /// A session that went live, went, was renamed or changed state, for `telemetry/sessions`.
@@ -269,7 +279,7 @@ pub struct SessionEvent {
 /// What one report changed.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Applied {
-    /// The parts of the roster that changed: `nodes`, `sessions`, `services`, `usage`, `seats`.
+    /// The parts of the roster that changed: `nodes`, `sessions`, `services`, `usage`, `seats`, `mesh`.
     pub changed: BTreeSet<&'static str>,
     pub sessions: Vec<SessionEvent>,
     /// The roster does not know the node: it must send a hello first.
@@ -468,9 +478,66 @@ impl Roster {
         json!({"rev": self.rev, "services": rows})
     }
 
+    /// The mesh as the board draws it: each node's last reported catalogue, with the verbs
+    /// `seen`, the roster host's own catalogue, holds of it, and each node `seen` holds that
+    /// never reported. A silent node keeps its catalogue with `connected` false. With them, the
+    /// calls between plugins and the faces each node reaches.
+    pub fn mesh_view(&self, seen: &Value) -> Value {
+        let seen_of = |node: &str| seen.get("nodes").and_then(|n| n.get(node));
+        let mut nodes: BTreeMap<String, Value> = BTreeMap::new();
+        for (name, n) in &self.nodes {
+            let Some(mut cat) = n.catalogue.clone() else { continue };
+            let theirs = seen_of(name);
+            let linked = theirs.and_then(|c| c["connected"].as_bool()).unwrap_or(true);
+            cat["node"] = json!(name);
+            cat["connected"] = json!(n.down.is_none() && linked);
+            for e in cat["entries"].as_array_mut().into_iter().flatten() {
+                let more = theirs.and_then(|c| c["entries"].as_array()).and_then(|es| es.iter().find(|s| s["tool"] == e["tool"]));
+                let Some(more) = more.and_then(|m| m["verbs"].as_array()) else { continue };
+                let Some(verbs) = e["verbs"].as_array_mut() else { continue };
+                for v in more {
+                    if !verbs.iter().any(|h| h["name"] == v["name"]) {
+                        verbs.push(v.clone());
+                    }
+                }
+            }
+            nodes.insert(name.clone(), cat);
+        }
+        for (name, cat) in seen.get("nodes").and_then(Value::as_object).into_iter().flatten() {
+            nodes.entry(name.clone()).or_insert_with(|| without_sockets(cat.clone()));
+        }
+        let calls: Vec<Value> = self
+            .nodes
+            .iter()
+            .flat_map(|(node, n)| n.calls.iter().flat_map(move |(caller, made)| made.iter().map(move |(tv, k)| (node, caller, tv, k))))
+            .filter_map(|(node, caller, tv, k)| {
+                let (tool, verb) = tv.split_once(' ')?;
+                Some(json!({"node": node, "caller": caller, "tool": tool, "verb": verb, "n": k}))
+            })
+            .collect();
+        let faces: Vec<Value> = self
+            .nodes
+            .iter()
+            .flat_map(|(node, n)| n.tools.iter().filter(|(_, u)| u.listed).filter_map(move |(t, u)| Some(json!({"node": node, "tool": t, "host": u.host.as_ref()?}))))
+            .collect();
+        json!({"nodes": nodes.into_values().collect::<Vec<_>>(), "calls": calls, "faces": faces})
+    }
+
     pub fn seats_view(&self) -> Value {
         json!({"rev": self.rev, "seats": self.seats.values().collect::<Vec<_>>()})
     }
+}
+
+/// A catalogue with no build's socket path: a path names a file on its own node only.
+pub fn without_sockets(mut cat: Value) -> Value {
+    for e in cat["entries"].as_array_mut().into_iter().flatten() {
+        for b in e["builds"].as_array_mut().into_iter().flatten() {
+            if let Some(b) = b.as_object_mut() {
+                b.remove("socket");
+            }
+        }
+    }
+    cat
 }
 
 /// One seat in one shape, keyed by its id. Two readers report a seat: a `channel list` seat row
@@ -733,6 +800,13 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
                 out.changed.insert("nodes");
             }
         }
+        Item::Mesh { catalogue, calls } if catalogue.is_object() => {
+            if (state.catalogue.as_ref(), &state.calls) != (Some(&catalogue), &calls) {
+                (state.catalogue, state.calls) = (Some(catalogue), calls);
+                out.changed.insert("mesh");
+            }
+        }
+        Item::Mesh { .. } => {}
     }
 }
 

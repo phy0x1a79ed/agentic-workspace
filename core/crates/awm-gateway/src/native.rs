@@ -66,7 +66,7 @@ const NAME: &[(&str, bool)] = &[("name", true)];
 const GRANT: &[(&str, bool)] = &[("tool", true), ("node", true), ("verbs", false), ("plugin", false)];
 const MACHINE: &[(&str, bool)] = &[("name", true), ("confirm", false)];
 
-const GATEWAY_VERBS: [NativeVerb; 40] = [
+const GATEWAY_VERBS: [NativeVerb; 41] = [
     ("status", "The gateway's status: node, uptime, plugins and services, each peer link, and whether each singleton this node reaches is up on its host.", &[], false, Shown::Everywhere),
     ("plugins", "Every plugin the loader read: loaded, refused with the reason, and skipped.", &[], false, Shown::Everywhere),
     ("services", "Every service of the loaded plugins and every one the hub knows: status, pid, enabled, tools and mount.", &[], false, Shown::Everywhere),
@@ -102,6 +102,7 @@ const GATEWAY_VERBS: [NativeVerb; 40] = [
     ("stable", "Hold the promotion of the plugin `name`, run its stable build for every caller when it is exclusive, and restart it. Ask Tony first.", NAME, true, Shown::NotMcp),
     ("grant", "Let `node`, or one `plugin` there, call the private `verbs` of `tool` on this node: every private verb when `verbs` is absent. Writes policy.toml.", GRANT, true, Shown::NotMcp),
     ("revoke", "Take back each grant on this node that names `tool` and `node`, and `plugin` when given. Writes policy.toml.", GRANT, true, Shown::NotMcp),
+    ("catalogue", "This node's catalogue.json: its own entries, and each peer's as cut for this node, with whether its link is up.", &[], false, Shown::NotMcp),
     ("table", "The live name table: each tool's owner plugin and node, and each contract's providers.", &[], false, Shown::NotMcp),
     ("config_contracts", "Every service config contract a service's ready api opts into, with its live values, for the settings page.", &[], false, Shown::NotMcp),
     ("config_set", "Save `values` to the config contract `key`, through its service's config_set.", &[("key", true), ("values", true)], true, Shown::NotMcp),
@@ -177,6 +178,7 @@ impl Gateway {
                 Ok(json!(self.usage.tally(days)))
             }
             "table" => Ok(self.table_view()),
+            "catalogue" => Ok(json!(self.catalogue.files())),
             "grant" | "revoke" => self.policy_change(verb == "grant", args),
             "swap" | "stable" => self.set_build(verb, &named()?, args.get("version").and_then(Value::as_str)).await,
             "config_contracts" => Ok(self.config_contracts().await),

@@ -2,7 +2,7 @@
 
 ## Purpose & Contents
 
-This file is the design of three views of the mesh: dependencies, placement and force. Wave C builds them, and one worker owns the build and its acceptance criteria. It covers what each view shows, where its data comes from, where it lives, and the read API it needs. No view code exists yet. `mesh-wire.md` holds the catalogue and caller-list shapes this file reads.
+This file is the design of three views of the mesh: dependencies, placement and force. Wave C builds them, and one worker owns the build and its acceptance criteria. It covers what each view shows, where its data comes from, where it lives, and the read API it needs. The views are `awm/services/trilium/awm/trilium/board/assets/callgraph.js`. `mesh-wire.md` holds the catalogue and caller-list shapes this file reads.
 
 ## The data
 
@@ -11,7 +11,7 @@ Every view reads data the gateways already write. No view adds a store.
 - **Declared calls.** Each catalogue `Entry` carries its plugin's `calls`: `{tool|contract, verbs}`. This is the call graph as the manifests declare it.
 - **Placement.** Each `NodeCatalogue` lists the tools a node serves, each verb's level, and each build with `up`. `connected` says whether the link to that node is up.
 - **Admission.** `<run>/callers/<service>.json` lists who may call each service. It is the declared graph cut by levels and grants.
-- **Traffic.** The usage log counts each call by tool, verb, surface and caller plugin. A plugin-to-plugin call over a socket logs no usage at the gateway today, so the force view needs the SDK to count calls (§ Read API).
+- **Traffic.** The usage log counts each call by tool, verb, surface and caller plugin. A plugin-to-plugin call over a socket bypasses the gateway, so the caller's SDK counts it (§ Read API).
 
 ## The views
 
@@ -21,15 +21,13 @@ Every view reads data the gateways already write. No view adds a store.
 
 ## Home
 
-The Trilium fleet status page is the proposed home (`awm/services/trilium/awm/trilium/board/`). Telemetry on alcor already pushes the roster and the edges there. The push gains each node's catalogue, cut to what alcor sees, and the board renders the three views beside the roster.
-
-**CAUTION** The board renders edge `tools` and `singletons` from today's push. Both are gone from the edge list. The view build replaces that section of `fleet.js` and `ops.py`.
+The Trilium fleet status page holds the three views (`awm/services/trilium/awm/trilium/board/`). Telemetry on alcor pushes the roster, the edges and the `mesh` there: each node's catalogue cut to what alcor sees, the calls between plugins, and the faces each node reaches. The page draws static SVG from the push. **CAUTION** The page runs no timer, so the force view relaxes only on a drag.
 
 ## Read API
 
-1. `gateway status` on each node already returns `links`, the state of each peer link. The view build adds a `catalogue` verb that returns `catalogue.json` as the node sees it.
-2. Telemetry on alcor collects each node's `catalogue` with its roster pull, and pushes the merged set to the vault.
-3. For the force view, the SDK counts each call it makes by callee tool and verb, and reports the counts on its control socket's `usage` frame. The gateway folds them into the usage log with the caller plugin.
+1. `gateway catalogue`, a plugin-facing verb, returns `catalogue.json` as the node sees it.
+2. Each node's telemetry part reads it with each hello and tools read. It reports its own entries with public verbs only and no socket paths, beside `gateway usage`'s `calls` over 31 days. The roster keeps each node's last report and merges them with alcor's own catalogue for the push.
+3. The SDK (0.3.2 on) counts each call it makes by callee tool, verb and outcome, and sends the counts as `usage` frames on its control connection. The gateway logs each under the callee's plugin, with the caller plugin as `name`. A plugin pinned to an older SDK sends no counts, so its calls show as unused.
 
 Gotchas for the build:
 

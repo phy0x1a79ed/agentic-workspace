@@ -2,7 +2,8 @@
 //!
 //! Identical successful repeats of a call collapse: the first call of a kind, every failure and
 //! the first success after a failure write a line at once. Later repeats are counted in memory
-//! and carried as `n` on the kind's next line, at most an hour later, or on `flush`.
+//! and carried as `n` on the kind's next line, at most an hour later, or on `flush`. An event that
+//! arrives with `n`, an SDK's count of its own calls, stands for that many.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
@@ -44,6 +45,8 @@ pub struct Tally {
     pub plugins: BTreeMap<String, BTreeMap<Surface, u64>>,
     /// plugin → `tool verb` or page/job name → count.
     pub detail: BTreeMap<String, BTreeMap<String, u64>>,
+    /// calling plugin → `tool verb` → count, for the calls one plugin made to another.
+    pub calls: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
 impl UsageStore {
@@ -56,12 +59,13 @@ impl UsageStore {
         let event = event.stamped();
         let at = DateTime::parse_from_rfc3339(&event.ts).map(|t| t.with_timezone(&Utc)).unwrap_or_else(|_| Utc::now());
         let failed = event.ok == Some(false);
+        let weight = event.n.unwrap_or(1).max(1);
         let kind = (event.plugin.clone(), event.surface, event.tool.clone(), event.verb.clone(), event.name.clone(), event.session.clone());
         let mut runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
-        let mut n = None;
+        let mut n = (weight > 1).then_some(weight);
         if let Some(run) = runs.get_mut(&kind) {
             if !failed && run.last.ok != Some(false) && at - run.written < CARRY {
-                run.pending += 1;
+                run.pending += weight;
                 run.last = event.clone();
                 return event;
             }
@@ -70,7 +74,7 @@ impl UsageStore {
                     self.append(&line);
                 }
             } else if run.pending > 0 {
-                n = Some(run.pending + 1);
+                n = Some(run.pending + weight);
             }
         }
         self.append(&UsageEvent { n, ..event.clone() });
@@ -115,6 +119,9 @@ impl UsageStore {
                 (_, _, Some(n)) => format!("{} {n}", ev.surface.as_str()),
                 _ => ev.surface.as_str().to_string(),
             };
+            if let (Surface::Plugin, Some(caller), Some(t), Some(v)) = (ev.surface, &ev.name, &ev.tool, &ev.verb) {
+                *tally.calls.entry(caller.clone()).or_default().entry(format!("{t} {v}")).or_default() += n;
+            }
             *tally.detail.entry(ev.plugin).or_default().entry(key).or_default() += n;
         }
         tally
@@ -187,5 +194,19 @@ mod tests {
         assert_eq!(before_flush, expect);
         assert_eq!(after[expect.len()..], [t(true, Some(1))]);
         assert_eq!(store.tally(2).plugins["seats"][&Surface::Plugin], seq.len() as u64);
+    }
+
+    #[test]
+    fn an_sdk_count_stands_for_its_calls_under_its_caller() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = UsageStore::new(dir.path().to_path_buf());
+        let counted = |n| UsageEvent { n: Some(n), name: Some("channel".into()), ..call(0, true) };
+        store.record(counted(5));
+        store.record(counted(2));
+        assert_eq!(lines(dir.path()), [(Some(true), Some(5))], "the second count waits to be carried");
+        store.flush();
+        let tally = store.tally(2);
+        assert_eq!(tally.plugins["seats"][&Surface::Plugin], 7);
+        assert_eq!(tally.calls["channel"]["seats list_other"], 7);
     }
 }

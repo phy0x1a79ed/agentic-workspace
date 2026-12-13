@@ -366,6 +366,10 @@ fn gateway_end_to_end() {
     assert!(code == 1 && errout.contains("bogus"), "{errout}");
     let (code, out, errout) = cli(&url, &["gateway", "status"]);
     assert!(code == 0 && out.contains("\"node\": \"e2e\""), "awm gateway status: {out} {errout}");
+    let (code, out, errout) = cli(&url, &["gateway", "catalogue"]);
+    let cat: Value = serde_json::from_str(&out).unwrap_or_default();
+    let served = |tool: &str| cat["nodes"]["e2e"]["entries"].as_array().is_some_and(|es| es.iter().any(|e| e["tool"] == tool));
+    assert!(code == 0 && cat["node"] == "e2e" && served("fake") && served("caller"), "awm gateway catalogue: {out} {errout}");
     let (code, _, errout) = cli(&url, &["awm", "status"]);
     assert!(code == 1 && errout.contains("awm not installed"), "awm awm status: {errout}");
     let flat: Value = http().post(format!("{url}/invoke")).json(&json!({"name": "gateway_status", "args": {}})).send().unwrap().json().unwrap();
@@ -502,6 +506,18 @@ fn gateway_end_to_end() {
     let who = &who["result"];
     assert_eq!((who["caller"]["lane"].as_str(), who["trust"].as_str()), (Some("service"), Some("trusted")), "a service call: {out}");
     assert_eq!(who["plugin"], "caller", "the hello names the calling plugin: {out}");
+    // The caller's SDK counts the calls it made, and the gateway logs them under the callee with the caller named.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let tally: Value = http().get(format!("{url}/usage?days=1")).send().unwrap().json().unwrap();
+        let calls = &tally["calls"]["caller"];
+        if calls["fake echo"].as_u64() >= Some(1) && calls["fake whoami"].as_u64() >= Some(1) {
+            assert!(tally["detail"]["fake"]["plugin fake echo"].as_u64() >= Some(1), "{tally}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "the caller's calls never reached the usage log: {tally}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let forged = http()
         .post(format!("{url}/invoke"))
         .header("X-Awm-Service-Token", "not-a-token")

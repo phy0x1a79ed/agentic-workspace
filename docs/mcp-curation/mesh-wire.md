@@ -37,7 +37,7 @@ The gateway spawns each build of a service with today's environment plus these:
 - `AWM_PLUGIN_DIR`: the plugin folder, which holds `awm-plugin.toml`.
 - `AWM_BIN_DIR`: the folder a core plugin's `run.sh` runs its binary from: `<AWM_DIR>/bin`, or a kept stable build's own copy.
 
-The service registers as today, with `socket`, `key` (its public key), `build` and `sdk` (its SDK version) added to the body. It opens the control WebSocket as today and sends `ready` with its api, and it sends `usage` there. It sends `answered {function}` there after each call it serves, which counts toward its build's promotion. The gateway sends `shutdown` and `notify` there. No call travels on the control WebSocket. The service listens on its socket before it registers, and removes a stale socket file first.
+The service registers as today, with `socket`, `key` (its public key), `build` and `sdk` (its SDK version) added to the body. It opens the control WebSocket as today and sends `ready` with its api, and it sends `usage` there. A `usage` frame that names a `tool` is the SDK's count of its own calls: `{tool, verb, ok, n}`. It sends `answered {function}` there after each call it serves, which counts toward its build's promotion. The gateway sends `shutdown` and `notify` there. No call travels on the control WebSocket. The service listens on its socket before it registers, and removes a stale socket file first.
 
 ## The socket protocol
 
@@ -109,7 +109,7 @@ The list carries data and the check is fixed, so a plugin on an older SDK enforc
 `Catalogue` is `{node, nodes:{<node>: NodeCatalogue}}`. `NodeCatalogue` is `{node, connected, key, entries:[Entry]}`. An `Entry` is:
 
 > {tool, plugin, service, sdk, manifest_hash, implements:[...], key,
->  verbs:[{name, level, user?, of?, files?}], calls:[{tool|contract, verbs}],
+>  verbs:[{name, level, user?, of?, files?}], calls:[{tool|contract, verbs, soft?}],
 >  builds:[{build, version, up, socket?}]}
 
 `key` is the plugin's public key. `socket` appears only in the local node's entries. `user` marks a verb an agent may call, and lists a user verb by its own name.

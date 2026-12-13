@@ -393,9 +393,13 @@ impl Catalogue {
         }
     }
 
+    /// `catalogue.json` as this node writes it.
+    pub fn files(&self) -> Files {
+        Files { node: self.node.clone(), nodes: self.snapshot() }
+    }
+
     fn write_catalogue(&self) {
-        let files = Files { node: self.node.clone(), nodes: self.snapshot() };
-        if let Err(e) = mesh::write_json(&self.paths.catalogue(), &files) {
+        if let Err(e) = mesh::write_json(&self.paths.catalogue(), &self.files()) {
             tracing::warn!("catalogue.json not written: {e}");
         }
     }
@@ -535,7 +539,7 @@ fn call_entry(c: &CallSpec) -> CallEntry {
         Callee::Tool { name, .. } => (Some(name.clone()), None),
         Callee::Contract { name, major } => (None, Some(format!("{name}@{major}"))),
     };
-    CallEntry { tool, contract, verbs: c.verbs.clone(), emits: c.emits.clone(), sessions: c.sessions.clone() }
+    CallEntry { tool, contract, verbs: c.verbs.clone(), emits: c.emits.clone(), sessions: c.sessions.clone(), soft: c.soft }
 }
 
 /// Whether a declared call names this entry: its tool, or a contract it implements.

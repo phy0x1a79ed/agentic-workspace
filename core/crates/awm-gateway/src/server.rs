@@ -444,7 +444,14 @@ async fn control_socket(gw: Arc<Gateway>, id: String, socket: WebSocket) {
             }
             Some("usage") => {
                 let mut f = frame.clone();
-                f["plugin"] = json!(gw.plugin_of_service(&name));
+                let plugin = gw.plugin_of_service(&name);
+                // An SDK's count of the calls it made: the line is the callee's, named by its caller.
+                if let Some(tool) = frame.get("tool").and_then(Value::as_str) {
+                    f["plugin"] = json!(gw.owner(tool).map_or_else(|| tool.to_string(), |o| o.plugin));
+                    f["name"] = json!(plugin);
+                } else {
+                    f["plugin"] = json!(plugin);
+                }
                 match serde_json::from_value::<UsageEvent>(f) {
                     Ok(ev) => gw.record_usage(ev),
                     Err(e) => tracing::warn!("{name}: bad usage frame: {e}"),
