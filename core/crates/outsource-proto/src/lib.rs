@@ -13,8 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub mod vocab;
 
 /// The contract versions this build speaks, inclusive. v2: provider facts and ingress, consumable
-/// resources, clearance, internet and omit.
-pub const SUPPORTED: [u32; 2] = [2, 2];
+/// resources, clearance, internet and omit. v3: scoring presets and weights, `est_s`, cpu ranges,
+/// bids by leg, results that carry their error, and the caller.
+pub const SUPPORTED: [u32; 2] = [3, 3];
 pub const V: u32 = SUPPORTED[1];
 /// The handshake (`vocab`, `register`) is how parties learn each other's versions, so every build
 /// reads it at any version, and a `vocab` goes out at the first one, which every build reads.
@@ -60,6 +61,8 @@ pub enum Msg {
     Import(ImportArgs),
     #[serde(rename = "property_add")]
     PropertyAdd(PropertyAddArgs),
+    #[serde(rename = "preset_add")]
+    PresetAdd(PresetAddArgs),
     Properties(PropertiesArgs),
     /// Entry to a node's providers and back: the sender's whole vocabulary, to merge.
     Vocab(VocabArgs),
@@ -81,7 +84,7 @@ pub enum Msg {
 }
 
 pub const SELECTORS: &[&str] = &[
-    "offer", "status", "cancel", "dispose", "import", "property_add", "properties", "vocab", "review", "watch", "register", "bid", "started", "settle", "transfer",
+    "offer", "status", "cancel", "dispose", "import", "property_add", "preset_add", "properties", "vocab", "review", "watch", "register", "bid", "started", "settle", "transfer",
     "award", "event", "return", "raise", "doesNotUnderstand",
 ];
 
@@ -95,6 +98,32 @@ pub struct OfferArgs {
     /// it cannot reach can still push to it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inbound: Vec<ProviderId>,
+    /// Caller to entry: who posted it, for the record only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<Caller>,
+}
+
+/// The awm session that posted an offer, as its gateway stamped it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Caller {
+    pub node: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+}
+
+impl std::fmt::Display for Caller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.session.as_deref().unwrap_or("?"))?;
+        if let (Some(p), Some(s)) = (&self.project, &self.scope) {
+            write!(f, " ({p}/{s})")?;
+        }
+        write!(f, " on {}", self.node)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,6 +175,15 @@ pub struct PropertyAddArgs {
     pub consumable: bool,
 }
 
+/// Adds a scoring preset, or replaces one added before: weights per axis of `scoring::AXES`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PresetAddArgs {
+    pub name: String,
+    pub description: String,
+    pub weights: BTreeMap<String, f64>,
+}
+
 /// Reads the property vocabulary: each key with its description and allowed values, if listed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -159,6 +197,9 @@ pub struct VocabArgs {
     /// The keys marked consumable at run time; the seeded ones are known to every build.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub consumables: BTreeSet<String>,
+    /// The scoring presets added at run time; the seeded ones are known to every build.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub presets: BTreeMap<String, vocab::Preset>,
 }
 
 /// A type's values are case-folded before its id is taken; keys are exact.
@@ -261,8 +302,9 @@ pub struct TransferArgs {
     pub via: Option<Ingress>,
 }
 
-/// `values` is `None` for a decline. A hit bids `Done`; an in-flight duplicate bids `InFlight`
-/// with its time axis set to the remaining time.
+/// `values` is `None` for a decline. A bid states the seconds of each leg (`LEGS`) and its
+/// `utilization`. A hit bids `Done`; an in-flight duplicate bids `InFlight` with its exec leg set
+/// to the remaining time.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BidArgs {
@@ -312,6 +354,15 @@ pub struct RunStats {
     /// Wall seconds of the protocol alone, queue wait excluded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_s: Option<f64>,
+    /// Seconds to bring the inputs in and the image up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_s: Option<f64>,
+    /// Seconds from handing the job to the executor to its exit, a Slurm queue included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec_s: Option<f64>,
+    /// Seconds to send the results out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_s: Option<f64>,
 }
 
 impl RunStats {
@@ -320,6 +371,19 @@ impl RunStats {
         self.max_rss_kb = self.max_rss_kb.max(o.max_rss_kb);
         self.cpu_s = sum(self.cpu_s, o.cpu_s);
         self.wall_s = sum(self.wall_s, o.wall_s);
+        self.stage_s = sum(self.stage_s, o.stage_s);
+        self.exec_s = sum(self.exec_s, o.exec_s);
+        self.return_s = sum(self.return_s, o.return_s);
+    }
+
+    /// The measured seconds of `leg`, one of `LEGS`.
+    pub fn leg(&self, leg: &str) -> Option<f64> {
+        match leg {
+            STAGE => self.stage_s,
+            EXEC => self.exec_s,
+            RETURN => self.return_s,
+            _ => None,
+        }
     }
 }
 
@@ -330,9 +394,11 @@ fn sum(a: Option<f64>, b: Option<f64>) -> Option<f64> {
     }
 }
 
-/// `Kept` carries the facts made true, `(id, at, provider)`, each id's true size in bytes, and,
-/// for an instance that is a directory, the relative paths of its files, and the run's stats.
-/// `Broken` creates no instance.
+/// `Kept` is a job that was handed over and reported back: the facts made true, `(id, at,
+/// provider)`, each id's true size in bytes, for an instance that is a directory the relative
+/// paths of its files, the run's stats, and `error` when it ran and failed (a non-zero exit, an
+/// image that would not pull), which is the caller's result like any other. `Broken` is a job
+/// that never ran: staging failed, or the provider lost it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum Outcome {
@@ -343,6 +409,8 @@ pub enum Outcome {
         listing: BTreeMap<Id, Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stats: Option<RunStats>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     Broken { message: String },
 }
@@ -378,6 +446,8 @@ pub struct PromiseStatus {
     pub phase: Phase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub life: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<Caller>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -394,6 +464,8 @@ pub enum Phase {
         listing: BTreeMap<Id, Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stats: Option<RunStats>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     Failed { name: String, message: String },
 }
@@ -462,10 +534,12 @@ pub struct OfferSet {
     pub omit: Vec<PropSet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<ProviderId>,
-    #[serde(default = "default_axes")]
-    pub axes: Vec<Axis>,
-    #[serde(default = "default_picker")]
-    pub picker: String,
+    /// What the bids are scored on: a preset's name or weights per axis.
+    #[serde(default)]
+    pub scoring: Scoring,
+    /// The job's runtime alone on one core of mizar, in seconds.
+    #[serde(default = "default_est")]
+    pub est_s: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checker: Option<Box<Step>>,
     #[serde(default = "default_window")]
@@ -523,15 +597,40 @@ impl Step {
     }
 }
 
+/// A preset's name, or weights per axis of `scoring::AXES`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Axis {
-    pub name: String,
-    #[serde(default = "one")]
-    pub weight: f64,
-    /// Most axes (time, cost) are better low.
-    #[serde(default)]
-    pub higher_better: bool,
+#[serde(untagged)]
+pub enum Scoring {
+    Preset(String),
+    Weights(BTreeMap<String, f64>),
+}
+
+impl Default for Scoring {
+    fn default() -> Self {
+        Scoring::Preset(scoring::DEFAULT.into())
+    }
+}
+
+/// How many of a consumable a job takes: exactly `n`, or what the provider can spare in a range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Count {
+    Exact(u64),
+    Range { min: u64, max: u64 },
+}
+
+impl Count {
+    pub fn min(&self) -> u64 {
+        match *self {
+            Count::Exact(n) | Count::Range { min: n, .. } => n,
+        }
+    }
+
+    pub fn max(&self) -> u64 {
+        match *self {
+            Count::Exact(n) | Count::Range { max: n, .. } => n,
+        }
+    }
 }
 
 /// What a job uses up while it runs: counts of named consumables, each a key of the shared
@@ -539,7 +638,7 @@ pub struct Axis {
 /// except the two every host has: `cpus` 1 and `mem_mb` 2048.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct Resources(pub BTreeMap<String, u64>);
+pub struct Resources(pub BTreeMap<String, Count>);
 
 pub const CPUS: &str = "cpus";
 pub const MEM_MB: &str = "mem_mb";
@@ -548,12 +647,24 @@ const BASE: [(&str, u64); 2] = [(CPUS, 1), (MEM_MB, 2048)];
 
 impl Resources {
     pub fn of<'a>(counts: impl IntoIterator<Item = (&'a str, u64)>) -> Resources {
-        Resources(counts.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+        Resources(counts.into_iter().map(|(k, v)| (k.to_string(), Count::Exact(v))).collect())
     }
 
+    /// The count asked for `name`: its range's low end, or the base default.
     pub fn get(&self, name: &str) -> u64 {
+        self.count(name).min()
+    }
+
+    pub fn count(&self, name: &str) -> Count {
         let base = BASE.iter().find(|(b, _)| *b == name).map_or(0, |b| b.1);
-        self.0.get(name).copied().unwrap_or(base)
+        self.0.get(name).copied().unwrap_or(Count::Exact(base))
+    }
+
+    /// These resources with exactly `cpus` cores, as a provider granted them.
+    pub fn granted(&self, cpus: u64) -> Resources {
+        let mut r = self.clone();
+        r.0.insert(CPUS.into(), Count::Exact(cpus));
+        r
     }
 
     pub fn cpus(&self) -> u32 {
@@ -571,24 +682,54 @@ impl Resources {
     }
 }
 
-pub const TIME_AXIS: &str = "time";
-/// Share of the allocated cores a job leaves idle: `1 - requested / allocated`.
-pub const WASTE_AXIS: &str = "waste";
+/// The legs of a job's time, each bid and measured in seconds.
+pub const STAGE: &str = "stage";
+pub const EXEC: &str = "exec";
+pub const RETURN: &str = "return";
+pub const LEGS: [&str; 3] = [STAGE, EXEC, RETURN];
+/// Share of the allocated cores a job uses: `requested / allocated`.
+pub const UTILIZATION: &str = "utilization";
+/// An offer's `est` when it gives none: 40 minutes on one mizar core.
+pub const DEFAULT_EST_S: f64 = 2400.0;
 
-fn default_axes() -> Vec<Axis> {
-    vec![
-        Axis { name: TIME_AXIS.into(), weight: 1.0, higher_better: false },
-        Axis { name: WASTE_AXIS.into(), weight: 0.5, higher_better: false },
-    ]
+/// The bid axes an offer may weight, and the presets the market seeds.
+pub mod scoring {
+    pub const TIME: &str = "time";
+    pub const RELIABILITY: &str = "reliability";
+    pub const UTILIZATION: &str = super::UTILIZATION;
+    /// The spread of the provider's measured time around its bids, in doublings.
+    pub const TIME_SPREAD: &str = "time.spread";
+    pub const AXES: [&str; 4] = [TIME, RELIABILITY, UTILIZATION, TIME_SPREAD];
+    pub const DEFAULT: &str = "balanced";
+    /// Weights over time / reliability / utilization.
+    pub const SEED: [(&str, &str, [f64; 3]); 4] = [
+        ("balanced", "the default: time, reliability and half as much utilization", [1.0, 1.0, 0.5]),
+        ("fast", "time first, a little reliability", [1.0, 0.5, 0.0]),
+        ("safe", "reliability three times over time", [1.0, 3.0, 0.5]),
+        ("frugal", "utilization first, time at half weight", [0.5, 1.0, 2.0]),
+    ];
 }
-fn default_picker() -> String {
-    "robust-z".into()
+
+/// Seconds in `90`, `90s`, `40m`, `2h` or `1.5d`.
+pub fn parse_duration(s: &str) -> Result<f64, String> {
+    let s = s.trim();
+    let (num, unit) = s.find(|c: char| c.is_ascii_alphabetic()).map_or((s, ""), |i| s.split_at(i));
+    let n: f64 = num.trim().parse().map_err(|_| format!("duration {s:?}: give seconds or a number with s, m, h or d"))?;
+    let unit = match unit {
+        "" | "s" => 1.0,
+        "m" => 60.0,
+        "h" => 3600.0,
+        "d" => 86400.0,
+        u => return Err(format!("duration {s:?}: unknown unit {u:?}; use s, m, h or d")),
+    };
+    (n > 0.0).then_some(n * unit).ok_or_else(|| format!("duration {s:?} must be positive"))
+}
+
+fn default_est() -> f64 {
+    DEFAULT_EST_S
 }
 fn default_window() -> u64 {
     500
-}
-fn one() -> f64 {
-    1.0
 }
 fn is_zero(n: &u32) -> bool {
     *n == 0
@@ -710,20 +851,18 @@ pub struct VerbSpec {
     pub schema: &'static str,
 }
 
-const OFFER_SUMMARY: &str = "Post one job to the compute market; returns a promise id at once (poll `status`). \
-`requires`: a path on this node (absolute or relative to the cwd; file or folder) that appears in the work dir under its base name, or an object `{path?, type?, name?}`. \
-`type` is a property set (string to string) that is the material's identity in place of its stat or commit: every copy of it, at any path on any provider, has one id, and a provider that holds it fetches nothing. \
-Each key must be in the market's vocabulary (list it with `properties`, extend it with `property_add`) and each value in its key's list if it has one; values are lower-cased. A bad key or value is refused with the closest known ones. \
-An entry with a `type` and no `path` names material that already sits at a provider (the market finds the holder); it appears under `name`, default the type's values joined by `-`. \
-`protocol`: one bash command run in the work dir. `produces`: a path relative to the work dir, copied back into `dest` (default the cwd) under the same relative path, or `{path, type}`: the output stays at the provider and is held under that type for later offers to require. \
-`to`: a provider id; only that provider is asked to bid. \
-A `.env` file in `requires` (YAML with `container: docker://...`) is the environment: the protocol runs inside it with apptainer; at most one. \
-Pass each git repo as its own `requires` path. A result is reused when the protocol and every material are unchanged (a file by mtime, any other folder by a hash of every file's name, size and mtime beneath it, a repo by HEAD commit plus a hash of its uncommitted files); \
+const OFFER_SUMMARY: &str = "Post one job to the compute market; returns a promise id at once (poll `status`). The market picks the provider; a batch spreads on its own. \
+`requires`: a path on this node (absolute or relative to the cwd; file or folder) that appears in the work dir under its base name, or `{path?, type?, name?}`. \
+A `type` is a property set (string to string, keys from `properties`) that is the material's identity in place of its stat or commit, so a provider that holds it fetches nothing; a type with no `path` names material already at a provider. \
+A `.env` file in `requires` (YAML `container: docker://...`, or `container: <name>` of a .sif in `requires`) is the environment: the protocol runs inside it with apptainer. Pass each git repo as its own path. \
+`protocol`: one bash command run in the work dir; `$OUTSOURCE_CPUS` and the thread variables hold the cores granted. `produces`: paths relative to the work dir, copied back into `dest` (default the cwd), or `{path, type}` kept at the provider. \
+`est`: the job's runtime alone on one core of mizar, e.g. `90s`, `40m`, `2h`, `1.5d` (default `40m`). Estimate it from what you know; never run or time the job to find it. \
+A job that runs and fails (non-zero exit, bad image) settles with its `error`; it is not re-run. \
 Example: \
-{\"requires\":[\"/data/iphop.env\",\"/data/counts.tsv\",{\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"},\"name\":\"uniref50\"}],\"produces\":[\"out/fit.rds\"],\"protocol\":\"mkdir out && Rscript fit.R counts.tsv uniref50 out/fit.rds\",\"to\":\"sockeye\",\"resources\":{\"cpus\":8,\"mem_mb\":32000},\"clearance\":1}. \
-A remote download is the same verb with a typed output: {\"requires\":[],\"produces\":[{\"path\":\"uniref50.dmnd\",\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"}}],\"protocol\":\"wget -q https://example.org/uniref50.fa.gz && diamond makedb --in uniref50.fa.gz -d uniref50\",\"to\":\"sockeye\",\"clearance\":1,\"internet\":true}";
+{\"requires\":[\"/data/iphop.env\",\"/data/counts.tsv\",{\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"},\"name\":\"uniref50\"}],\"produces\":[\"out/fit.rds\"],\"protocol\":\"mkdir out && Rscript fit.R counts.tsv uniref50 out/fit.rds\",\"est\":\"6h\",\"resources\":{\"cpus\":{\"min\":4,\"max\":16},\"mem_mb\":32000},\"clearance\":1}. \
+A download keeps a typed output at the provider: {\"requires\":[],\"produces\":[{\"path\":\"uniref50.dmnd\",\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"}}],\"protocol\":\"wget -q https://example.org/uniref50.fa.gz && diamond makedb --in uniref50.fa.gz -d uniref50\",\"to\":\"sockeye\",\"clearance\":1,\"internet\":true}";
 
-const OFFER_SCHEMA: &str = r#"{"type":"object","properties":{"requires":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}},"name":{"type":"string"}},"additionalProperties":false}]},"description":"Inputs: a path on the caller's node (file or folder, lands in the work dir under its base name), or {path?, type?, name?}. One may be a .env file."},"produces":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}}},"required":["path","type"],"additionalProperties":false}]},"description":"Paths relative to the work dir to copy back (a folder brings its files), or {path, type} to keep at the provider under that type."},"protocol":{"type":"string","description":"One bash command, run in the work dir."},"to":{"type":"string","description":"Provider id: only it is asked to bid."},"metrics":{"type":"array","items":{"type":"string"},"description":"Axes bids are scored on; default time (weight 1) and waste (weight 0.5)."},"resources":{"type":"object","additionalProperties":{"type":"integer"},"description":"Counts of consumables the job uses, each a consumable key of `properties` (cpus, mem_mb, gpu, ...); default {cpus:1, mem_mb:2048}. A provider with too few of one is left out."},"clearance":{"type":"integer","description":"0 (default) any job, on Tony's own machines only; 1 research, including chasing ideas, may also use general research accelerators (altair, sockeye); 2 the lab's academic research, may also use DRAC HPCs (fir, nibi, trillium)."},"internet":{"type":"boolean","description":"The protocol itself downloads; image pulls need no flag. Default false."},"place":{"type":"object","additionalProperties":{"type":"string"},"description":"Provider properties a provider must have."},"omit":{"type":"array","items":{"type":"object","additionalProperties":{"type":"string"}},"description":"Property sets; a provider that has every property of any one is left out, e.g. [{\"name\":\"fir\"}]."},"dest":{"type":"string","description":"Directory the produces are copied into; default the caller's cwd."}},"required":["requires","produces","protocol"],"additionalProperties":false}"#;
+const OFFER_SCHEMA: &str = r#"{"type":"object","properties":{"requires":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}},"name":{"type":"string"}},"additionalProperties":false}]},"description":"Inputs: a path on the caller's node (file or folder, lands in the work dir under its base name), or {path?, type?, name?}. One may be a .env file."},"produces":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}}},"required":["path","type"],"additionalProperties":false}]},"description":"Paths relative to the work dir to copy back (a folder brings its files), or {path, type} to keep at the provider under that type."},"protocol":{"type":"string","description":"One bash command, run in the work dir."},"est":{"type":["string","number"],"description":"Runtime alone on one mizar core: seconds, or 90s, 40m, 2h, 1.5d. Default 40m. Estimate; never time the job first."},"resources":{"type":"object","additionalProperties":{"oneOf":[{"type":"integer"},{"type":"object","properties":{"min":{"type":"integer"},"max":{"type":"integer"}},"required":["min","max"],"additionalProperties":false}]},"description":"Counts of consumables (see `properties`): cpus, mem_mb, gpu, ...; default {cpus:1, mem_mb:2048}. cpus may be {min, max}: the provider grants what it can spare."},"clearance":{"type":"integer","description":"0 (default) any job, on Tony's own machines only; 1 research, including chasing ideas, may also use general research accelerators (altair, sockeye); 2 the lab's academic research, may also use DRAC HPCs (fir, nibi, trillium)."},"internet":{"type":"boolean","description":"The protocol itself downloads; image pulls need no flag. Default false."},"scoring":{"type":["string","object"],"description":"A preset (balanced default, fast, safe, frugal, or any in `properties`), or weights {time, reliability, utilization, time.spread}; lowest weighted cost wins."},"place":{"type":"object","additionalProperties":{"type":"string"},"description":"Provider properties a provider must have."},"omit":{"type":"array","items":{"type":"object","additionalProperties":{"type":"string"}},"description":"Property sets; a provider that has every property of any one is left out, e.g. [{\"name\":\"fir\"}]."},"to":{"type":"string","description":"Provider id: only it is asked to bid."},"dest":{"type":"string","description":"Directory the produces are copied into; default the caller's cwd."}},"required":["requires","produces","protocol"],"additionalProperties":false}"#;
 
 const PREP_SUMMARY: &str = "Stage materials at one provider ahead of the jobs that need them: the data-transfer form of a directed offer, with no protocol. \
 The provider fetches each material it lacks (rsync) and pulls a `.env` image into its cache; material it holds, or has in flight, costs nothing. Returns a promise id like `offer`. \
@@ -745,8 +884,13 @@ Check `properties` first: reuse a key before adding a near twin. `values` is the
 
 const PROPERTY_ADD_SCHEMA: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The property key."},"description":{"type":"string","description":"What the key means, so the next agent reuses it."},"values":{"type":"array","items":{"type":"string"},"description":"Allowed values; omit to accept any."},"consumable":{"type":"boolean","description":"A consumable that offers count in resources (e.g. gpu), not a type property."}},"required":["name","description"],"additionalProperties":false}"#;
 
-const PROPERTIES_SUMMARY: &str = "List the property vocabulary for typed materials and outputs: each key with its description and, when it has one, its allowed values. Read it before typing a material. Example reply: \
-{\"properties\":{\"db\":{\"description\":\"reference database name\"},\"format\":{\"description\":\"file format\",\"values\":[\"fasta\",\"tsv\"]}}}";
+const PRESET_ADD_SUMMARY: &str = "Add a scoring preset that any offer can name in `scoring`, or replace one you added. Weights are over the axes time (log2 seconds), reliability and utilization (log2 odds) and time.spread; lowest weighted cost wins. Check `properties` first for one that fits. Example: \
+{\"name\":\"overnight\",\"description\":\"long jobs that must not be lost\",\"weights\":{\"time\":0.5,\"reliability\":4,\"utilization\":0.5}}";
+
+const PRESET_ADD_SCHEMA: &str = r#"{"type":"object","properties":{"name":{"type":"string"},"description":{"type":"string","description":"When to use it, so the next agent reuses it."},"weights":{"type":"object","additionalProperties":{"type":"number"},"description":"Weight per axis: time, reliability, utilization, time.spread."}},"required":["name","description","weights"],"additionalProperties":false}"#;
+
+const PROPERTIES_SUMMARY: &str = "List the property vocabulary for typed materials and outputs (each key with its description and, when it has one, its allowed values), the consumables `resources` counts, and the scoring presets. Read it before typing a material. Example reply: \
+{\"properties\":{\"db\":{\"description\":\"reference database name\"},\"format\":{\"description\":\"file format\",\"values\":[\"fasta\",\"tsv\"]}},\"consumables\":[\"cpus\",\"gpu\",\"mem_mb\"],\"presets\":{\"balanced\":{\"description\":\"...\",\"weights\":{\"time\":1,\"reliability\":1,\"utilization\":0.5}}}}";
 
 /// The single catalog the CLI, MCP and HTTP surfaces are generated from. Provider verbs are absent.
 pub const CALLER_VERBS: &[VerbSpec] = &[
@@ -775,6 +919,12 @@ pub const CALLER_VERBS: &[VerbSpec] = &[
         schema: PROPERTY_ADD_SCHEMA,
     },
     VerbSpec {
+        name: "preset_add",
+        summary: PRESET_ADD_SUMMARY,
+        cli_only: false,
+        schema: PRESET_ADD_SCHEMA,
+    },
+    VerbSpec {
         name: "properties",
         summary: PROPERTIES_SUMMARY,
         cli_only: false,
@@ -782,7 +932,7 @@ pub const CALLER_VERBS: &[VerbSpec] = &[
     },
     VerbSpec {
         name: "status",
-        summary: "A promise's phase; once settled, its facts, true sizes and run stats (`stats`: max_rss_kb, cpu_s user+sys, wall_s of the protocol; a field is absent when the backend could not measure it, and a reused result has none).",
+        summary: "A promise's phase and caller; once settled, its facts, true sizes, `error` if the job ran and failed, and run stats (`stats`: max_rss_kb, cpu_s user+sys, wall_s of the protocol, and the legs stage_s, exec_s with any queue, return_s; a field is absent when not measured, and a reused result has no exec_s).",
         cli_only: false,
         schema: r#"{"type":"object","properties":{"promise":{"type":"string"}},"required":["promise"],"additionalProperties":false}"#,
     },

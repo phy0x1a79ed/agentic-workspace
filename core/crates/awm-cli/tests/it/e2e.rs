@@ -67,8 +67,8 @@ network = ["egress-ok.invalid"]
 "#),
     );
     write(&core.join("fake/run.sh"), &format!("export FAKE_MOUNT=1\nexec '{}'\n", fake.display()));
-    // reflection is the fake too: it answers session_of from sessions.json.
-    write(&core.join("reflection/awm-plugin.toml"), &fake_manifest("reflection", "reflection", "reflection", ""));
+    // reflection is the fake too: it answers session_of from sessions.json, and its `node` routes.
+    write(&core.join("reflection/awm-plugin.toml"), &fake_manifest("reflection", "reflection", "reflection", "node = true\n"));
     write(
         &core.join("reflection/run.sh"),
         &format!("export FAKE_TOOL=reflection FAKE_SESSIONS_FILE='{}'\nexec '{}'\n", state.join("sessions.json").display(), fake.display()),
@@ -728,6 +728,7 @@ fn gateway_end_to_end() {
     assert_eq!(code, 0, "{out} {err}");
     let alone = call(true);
     assert!(alone.get("result").is_none() && alone.to_string().contains("no stable build up"), "{alone}");
+    assert!(Stream::open(&format!("{url}/hub/session/inst/echo?stable=true")).is_err(), "a stable stream never opens on the experimental build");
     assert_eq!(call(false)["result"], "hi", "a call without stable still answers");
     plugin_at(&src.join("fake"), "fake", "fake-again", "");
     let (code, out, _) = cli(&url, &["install", src.join("fake").to_str().unwrap()]);
@@ -917,6 +918,54 @@ fn a_release_keeps_a_changed_core_plugins_previous_build_as_stable() {
     assert!(gw.stop().success());
 }
 
+/// A release that changes an unpinned Python plugin keeps its previous folder, by git tree, as the
+/// stable twin beside the new build.
+#[test]
+fn a_release_keeps_a_changed_python_plugins_previous_folder_as_stable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (ws, state) = (tmp.path().join("ws"), tmp.path().join("state"));
+    let root = ws.join("awm/services");
+    let git = |args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(&ws).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    std::fs::create_dir_all(&ws).unwrap();
+    git(&["init", "-q"]);
+    write(&root.join("py/awm-plugin.toml"), &fake_manifest("py", "py", "py", ""));
+    let release = |n: &str| {
+        write(&root.join("py/run.sh"), &format!("export FAKE_TOOL=py REL={n}\nexec '{}'\n", fake_bin().display()));
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", n]);
+        git(&["rev-parse", "HEAD:awm/services/py"])
+    };
+    let first = release("first");
+    write(&state.join("config.toml"), &format!(
+        "node = \"py\"\nlisten = \"127.0.0.1:0\"\nworkspace = \"{}\"\ncore_roots = [\"{}\"]\ntool_wait_s = 30\n", ws.display(), root.display()));
+    let gw = Gateway::start(&state);
+    let (code, out, err) = cli_until(&gw.url, &["py", "env", "--name", "REL"], |code, out, _| code == 0 && out.contains("first"));
+    assert!(code == 0 && out.contains("first"), "{out} {err}\n{}", log(&state));
+    assert!(state.join(format!("builds/py/{first}/run.sh")).is_file(), "the live folder is kept by its git tree");
+
+    let second = release("second");
+    let (code, out, err) = cli(&gw.url, &["reload", "--restart", "py"]);
+    assert_eq!(code, 0, "{out} {err}");
+    let both_up = |out: &str| {
+        let rows: Value = serde_json::from_str(out).unwrap_or_default();
+        let up = |name: &str| rows.as_array().into_iter().flatten().any(|r| r["name"] == name && r["status"] == "ready");
+        up("py") && up("py.experimental")
+    };
+    let (_, services, _) = cli_until(&gw.url, &["gateway", "services"], |_, out, _| both_up(out));
+    assert!(both_up(&services), "both builds run: {services}\n{}", log(&state));
+    let (code, out, _) = cli(&gw.url, &["py", "env", "--name", "REL"]);
+    assert!(code == 0 && out.contains("second"), "the default call answers from the new build: {out}");
+    let kept = http().post(format!("{}/invoke", gw.url)).json(&json!({"name": "py", "args": {"verb": "env", "args": {"name": "REL"}}, "stable": true})).send().unwrap().text().unwrap();
+    assert!(kept.contains("first"), "a stable call answers from the previous folder: {kept}");
+    let builds: Value = serde_json::from_str(&std::fs::read_to_string(state.join("builds.json")).unwrap()).unwrap();
+    assert_eq!((builds["py"]["stable"]["version"].as_str(), builds["py"]["experimental"]["version"].as_str()), (Some(first.as_str()), Some(second.as_str())), "{builds}");
+    assert!(gw.stop().success());
+}
+
 /// A tool only deneb serves is a face on mizar. An agent call crosses the edge as mizar's
 /// gateway, and a private verb stays out of mizar's face until deneb grants it.
 #[test]
@@ -954,7 +1003,12 @@ fn a_face_call_crosses_the_edge_and_a_private_verb_waits_for_a_grant() {
     let mut session = Stream::open(&format!("{}/hub/session/relay/echo?node=deneb", mizar.url)).unwrap();
     session.send(awm_proto::WsMsg::Text(json!({"hello": "far"}).to_string()));
     match session.next() {
-        Some(awm_proto::WsMsg::Text(t)) => assert_eq!(serde_json::from_str::<Value>(&t).unwrap()["init"]["hello"], "far"),
+        Some(awm_proto::WsMsg::Text(t)) => {
+            let greeting: Value = serde_json::from_str(&t).unwrap();
+            assert_eq!(greeting["init"]["hello"], "far");
+            // The far side reads the opener only from the token's chain.
+            assert_eq!((greeting["identity"]["node"].as_str(), greeting["identity"]["surface"].as_str()), (Some("mizar"), Some("http")), "{greeting}");
+        }
         other => panic!("a session across the edge: {other:?}\nmizar: {}", log(&mizar_state)),
     }
     drop(mizar);
