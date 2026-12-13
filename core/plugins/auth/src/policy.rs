@@ -11,10 +11,6 @@
 //! Paths are the decoded request path. Each mount's `upstream_raw_path` checks the raw bytes as
 //! well, because the edge routes on the decoded path and forwards the raw one.
 
-use std::sync::LazyLock;
-
-use regex::Regex;
-
 /// The answer for one path, before any identity is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Verdict {
@@ -22,8 +18,6 @@ pub enum Verdict {
     Deny,
     /// Any authenticated session.
     Open,
-    /// Only the session whose user the path names.
-    User,
     /// The shared knowledge base: any session that belongs to a person.
     Vault,
     /// A public slice of the vault. Allowed with no session: the token is the credential.
@@ -42,7 +36,6 @@ impl Verdict {
         match self {
             Verdict::Deny => "deny",
             Verdict::Open => "open",
-            Verdict::User => "user",
             Verdict::Vault => "vault",
             Verdict::Slice => "slice",
             Verdict::Tether => "tether",
@@ -69,9 +62,6 @@ pub const INVOKE_BODY_CAP: usize = 16 * 1024;
 /// surface is destructive and shared. Defence in depth: the trilium service gates them too.
 pub const TRILIUM_OPEN_FNS: &[&str] = &["snapshots"];
 
-/// Python's `re.match` with a trailing `$` matches before a final `\n` too: `\n?\z` here.
-static FILES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^/s/fileviewer/projects/userdata/([^/]+)(?:/.*)?\n?\z").unwrap());
-
 /// The static verdict for `path`, before any identity is known.
 pub fn classify(path: &str) -> Verdict {
     if vault::owns(path) {
@@ -95,9 +85,6 @@ pub fn classify(path: &str) -> Verdict {
     if path == INVOKE {
         return Verdict::Invoke;
     }
-    if FILES.is_match(path) {
-        return Verdict::User;
-    }
     Verdict::Deny
 }
 
@@ -115,12 +102,9 @@ pub fn allows(path: &str, sub: Option<&str>) -> bool {
         Verdict::Deny => return false,
         _ => {}
     }
+    // Invoke or Vault: any session, and for the vault a person's.
     let Some(sub) = sub.filter(|s| !s.is_empty()) else { return false };
-    match verdict {
-        Verdict::Invoke => true,
-        Verdict::Vault => !is_machine_sub(sub),
-        _ => FILES.captures(path).is_some_and(|m| &m[1] == sub),
-    }
+    verdict == Verdict::Invoke || !is_machine_sub(sub)
 }
 
 /// Whether a public `/invoke` body is one of the trilium page's calls: exactly

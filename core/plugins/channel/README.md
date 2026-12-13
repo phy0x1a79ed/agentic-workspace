@@ -2,16 +2,17 @@
 
 ## Purpose & Contents
 
-This file is the operator's contract for the channel plugin: the role each host plays, the environment each role reads, how a host gets the tether binaries, how a seat host runs its seats, and what must agree across hosts. The tether protocol, its Rust source and its launchers live in the tether repository (`github.com/phy0x1a79ed/tether`). The verbs are in `awm channel describe`.
+This file is the operator's contract for the channel plugin: the role each host plays, the environment each role reads, how a host gets the tether binaries, how a seat host runs its seats, how a site hides secrets on disk, and what must agree across hosts. The tether protocol, its Rust source and its launchers live in the tether repository (`github.com/phy0x1a79ed/tether`). The verbs are in `awm channel describe`.
 
 ## Two halves, one binary
 
-A channel is a seat, a room, a machine, a bot chat or a peer session. Each kind is a module under `src/kinds/` that declares its actions, and `src/frame.rs` builds the six verbs from them. The binary serves the service `AWM_SERVICE_NAME` names.
+A channel is a seat, a room, a machine, a bot chat, a peer session, one of Tony's inboxes or drives, or a site. Each kind is a module under `src/kinds/` that declares its actions, and `src/frame.rs` builds the six verbs from them. The binary serves the service `AWM_SERVICE_NAME` names.
 
 | Service | Runs on | Keeps | Supervises |
 |---|---|---|---|
 | `channel` | every member node | its sessions' channels in `services/channel/` | `tether-operator`, which mints machine sessions |
 | `relay` | the public host, by profile `relay-host` | every room and member in `services/relay/` | `tether-relay`, which carries tether sessions and rooms |
+| `sites` | every node, the public host included | its bindings in `services/sites/` | nothing |
 
 The public host excludes `channel/channel`. Callers name the singleton tool `relay` in `edges.yml`.
 
@@ -72,3 +73,11 @@ Neither binary dies with its plugin. Each runs in a transient user unit outside 
 ## The owner's side installs nothing
 
 The owner runs one line that `channel open kind=machine` returns for their declared `os`. It fetches the client, verifies its SHA-256, runs it, and stops. The tether repository's `README.md` covers the client.
+
+## Sites
+
+A site bound to a file or folder on disk serves it without a copy, so a deny list hides secrets. Each glob matches the whole symlink-resolved path, so a symlink to a secret is hidden too. A leading `!` re-exposes, and the last matching glob wins. The defaults are `DEFAULT_MASK` in `src/site/mask.rs`. `AWM_SITES_MASK_FILE` adds globs, one per line, after them.
+
+**CAUTION** A glob that does not compile, or a mask file that is not UTF-8, hides every path.
+
+**CAUTION** The mask is a deny list. A new kind of secret in a place no glob names is served until a glob covers it.

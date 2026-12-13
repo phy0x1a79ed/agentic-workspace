@@ -1,5 +1,4 @@
-//! Tony's own mail, chats and drives, read, drafted and staged, never sent (DECISIONS §
-//! tool-review/channels: social absorbs productivity).
+//! Tony's own mail, chats and drives, read, drafted and staged, never sent.
 //!
 //! channel's `inbox` and `drive` kinds are the only callers, and each call carries the calling
 //! session's token. [`admit`] gates every verb on that session's trust: untrusted is refused,

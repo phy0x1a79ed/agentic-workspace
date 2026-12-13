@@ -23,7 +23,6 @@ fn every_decl_parses() {
             load(&name);
         }
     }
-    assert!(load("fileviewer").dirs.is_empty());
     let r = load("routine");
     assert_eq!(r.dirs, ["/a/services/routine", "/a/rollout", "/a/services/events"].map(PathBuf::from));
     assert!(r.is_transient_file(Path::new("/a/rollout/lock")));

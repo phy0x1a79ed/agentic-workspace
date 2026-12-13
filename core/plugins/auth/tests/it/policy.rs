@@ -85,6 +85,7 @@ const DENIED: &[&str] = &[
     "/__auth/link", "/__auth/login", "/ca.crt", "/ca.pem",
     "/ui/agents/", "/p/dashboard/dashboard/", "/p/httpsfront/login/",
     "/files/", "/s/fileviewer/", "/s/fileviewer/projects/awm/dev/x",
+    "/s/fileviewer/projects/userdata/tony/notes/a.md",
     "/s/claude-science/mcp",
     "/__landing/tags",
     "/ui/notes/", "/svc/notes/fn/list", "/svc/notes/emit/note:tony:1",
@@ -124,10 +125,6 @@ fn the_public_profile_admits_only_what_it_names() {
     for sub in [Some("peer"), Some("peer:mira"), Some("operator"), None] {
         assert!(!policy::allows(vault::SHELL, sub), "{sub:?}");
     }
-    // User-scoped paths admit only their user.
-    let tony = Some("tony");
-    assert!(policy::allows("/s/fileviewer/projects/userdata/tony/notes/a.md", tony));
-    assert!(!policy::allows("/s/fileviewer/projects/userdata/steven/notes/a.md", tony));
     // A slice needs no session, yet keeps every refusal the vault records.
     assert!(policy::allows(&sp("/api/tree"), None));
     assert!(!policy::allows(&sp("/etapi/app-info"), None));
