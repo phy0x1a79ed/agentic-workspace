@@ -523,6 +523,33 @@ async fn a_guest_with_only_the_link_talks_and_our_writes_are_not_pushed_back() {
 }
 
 #[tokio::test]
+async fn history_marks_a_take_back_and_a_clear_starts_the_room_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some((_host, node, pushed, _)) = setup(tmp.path()).await else { return };
+    let opened = node.ch.open(&tester(), "room", None, true).await.unwrap();
+    let guest = Guest::new(opened["link"].as_str().unwrap());
+    let texts = |seen: &Value| -> Vec<(i64, String)> { seen["messages"].as_array().unwrap().iter().map(|m| (m["seq"].as_i64().unwrap(), m["body"]["text"].as_str().unwrap_or("-").to_string())).collect() };
+    guest.say("one").await;
+    eventually("the guest's line is pushed", || pushed.any("one")).await;
+    node.ch.write(&tester(), "two", None, Write { target: "say".into(), ..Write::default() }).await.unwrap();
+    let seen = node.ch.history(&tester(), None, None, None).await.unwrap();
+    let two = texts(&seen).into_iter().find(|(_, t)| t == "two").expect("our line is in the record").0;
+    assert_eq!(texts(&seen)[0], (1, "one".to_string()), "{seen}");
+
+    node.ch.take_back(&tester(), None, two).await.unwrap();
+    let seen = node.ch.history(&tester(), None, None, None).await.unwrap();
+    let ours = seen["messages"].as_array().unwrap().iter().find(|m| m["seq"] == two).unwrap();
+    assert_eq!(ours["body"]["taken_back"], true, "{seen}");
+    assert!(node.ch.take_back(&tester(), None, 1).await.is_err(), "the guest's line is not ours to take back");
+
+    node.ch.clear(&tester(), None).await.unwrap();
+    guest.say("three").await;
+    eventually("the next line is pushed", || pushed.any("three")).await;
+    let seen = node.ch.history(&tester(), None, None, None).await.unwrap();
+    assert_eq!(texts(&seen), [(1, "three".to_string())], "a clear forgets the record and numbers from 1: {seen}");
+}
+
+#[tokio::test]
 async fn a_clear_cut_short_after_tether_heals_on_the_next_receive() {
     let tmp = tempfile::tempdir().unwrap();
     let Some((host, node, pushed, _)) = setup(tmp.path()).await else { return };
@@ -796,7 +823,7 @@ async fn the_how_to_states_every_constant_the_guest_and_our_side_use() {
         "KEYS FOR NEXT TIME".into(),
         format!("chunks of {} bytes", crate::channel::files::CHUNK),
         "1 for the last chunk".into(),
-        "parts of at most\n  32 MiB".into(),
+        "parts of at most 32 MiB".into(),
     ] {
         assert!(text.contains(&needle), "{needle}");
     }
