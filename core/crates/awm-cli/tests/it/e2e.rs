@@ -825,6 +825,51 @@ fn cli_until(url: &str, words: &[&str], done: impl Fn(i32, &str, &str) -> bool) 
     }
 }
 
+/// A release that changes a pinned core plugin keeps the build it replaces as the stable twin,
+/// run from its snapshot with its own binary, beside the new build.
+#[test]
+fn a_release_keeps_a_changed_core_plugins_previous_build_as_stable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (ws, state) = (tmp.path().join("ws"), tmp.path().join("state"));
+    let core = ws.join("core");
+    write(&core.join("rel/awm-plugin.toml"), &fake_manifest("rel", "rel", "rel", ""));
+    let bin = state.join("bin/rel");
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::fs::copy(fake_bin(), &bin).unwrap();
+    let sha = awm_trust::mesh::sha256_hex(&std::fs::read(&bin).unwrap());
+    let release = |n: &str| {
+        write(&core.join("rel/run.sh"), &format!("export FAKE_TOOL=rel REL={n}\nexec \"$AWM_BIN_DIR/rel\"\n"));
+        write(&ws.join("scripts/plugins/rel.pin"), &format!("version=rel-{n}\nfile=rel\nsha256={sha}\n"));
+    };
+    release("first");
+    write(&state.join("config.toml"), &format!(
+        "node = \"rel\"\nlisten = \"127.0.0.1:0\"\nworkspace = \"{}\"\ncore_roots = [\"{}\"]\ntool_wait_s = 30\n", ws.display(), core.display()));
+    let gw = Gateway::start(&state);
+    let (code, out, err) = cli_until(&gw.url, &["rel", "env", "--name", "REL"], |code, out, _| code == 0 && out.contains("first"));
+    assert!(code == 0 && out.contains("first"), "{out} {err}\n{}", log(&state));
+    assert!(state.join("builds/rel/rel-first/.bin/rel").is_file(), "the live build is kept with its binary");
+
+    release("second");
+    let (code, out, err) = cli(&gw.url, &["reload", "--restart", "rel"]);
+    assert_eq!(code, 0, "{out} {err}");
+    let both_up = |out: &str| {
+        let rows: Value = serde_json::from_str(out).unwrap_or_default();
+        let up = |name: &str| rows.as_array().into_iter().flatten().any(|r| r["name"] == name && r["status"] == "ready");
+        up("rel") && up("rel.experimental")
+    };
+    let (_, services, _) = cli_until(&gw.url, &["gateway", "services"], |_, out, _| both_up(out));
+    assert!(both_up(&services), "both builds run: {services}\n{}", log(&state));
+    let (code, out, _) = cli(&gw.url, &["rel", "env", "--name", "REL"]);
+    assert!(code == 0 && out.contains("second"), "the default call answers from the new build: {out}");
+    let rows: Value = serde_json::from_str(&services).unwrap();
+    let pid = rows.as_array().unwrap().iter().find(|r| r["name"] == "rel").and_then(|r| r["pid"].as_i64()).unwrap();
+    let env = String::from_utf8_lossy(&std::fs::read(format!("/proc/{pid}/environ")).unwrap()).into_owned();
+    assert!(env.contains("REL=first") && env.contains("builds/rel/rel-first/.bin"), "the stable build runs the first release: {env}");
+    let builds: Value = serde_json::from_str(&std::fs::read_to_string(state.join("builds.json")).unwrap()).unwrap();
+    assert_eq!((builds["rel"]["stable"]["version"].as_str(), builds["rel"]["experimental"]["version"].as_str()), (Some("rel-first"), Some("rel-second")), "{builds}");
+    assert!(gw.stop().success());
+}
+
 /// A tool only deneb serves is a face on mizar. An agent call crosses the edge as mizar's
 /// gateway, and a private verb stays out of mizar's face until deneb grants it.
 #[test]
