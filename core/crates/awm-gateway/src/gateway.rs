@@ -371,9 +371,9 @@ impl Gateway {
     }
 
     /// Who owns `pid`: reflection's `session_of` answer, or `None` when reflection stays down or
-    /// silent for `lookup_wait_s`. While it restarts (not registered, or its call fails) the
-    /// lookup holds and retries until it answers. Only a definite answer is kept: an `unknown`
-    /// mode or a failure is asked again on the next call.
+    /// silent for `lookup_wait_s`. While reflection or a harness restarts (not registered, its
+    /// call fails, or its answer holds an `unknown` mode) the lookup holds and retries until
+    /// `lookup_wait_s` runs out. Only a definite answer is kept.
     pub async fn session_of(&self, pid: u32) -> Option<Value> {
         let ttl = Duration::from_secs_f64(self.cfg().session_cache_s);
         if let Some((at, v)) = self.sessions.lock().unwrap_or_else(|p| p.into_inner()).get(&pid) {
@@ -383,29 +383,29 @@ impl Gateway {
         }
         let caller = awm_proto::Caller { node: self.node.clone(), lane: Lane::Service, ..Default::default() };
         let deadline = Instant::now() + Duration::from_secs_f64(self.cfg().lookup_wait_s);
+        let mut last = None;
         let answer = loop {
             let notified = self.hub.changed.notified();
-            let tried = match self.lookup_target() {
-                Some((service, verb)) => {
-                    let body = call_body(&verb.tool, &verb.verb, json!({"pid": pid}), &caller, false);
-                    self.dial(&service, &body, Duration::from_secs(5)).await.ok().map(|(v, _)| v)
+            if let Some((service, verb)) = self.lookup_target() {
+                let body = call_body(&verb.tool, &verb.verb, json!({"pid": pid}), &caller, false);
+                if let Ok((v, _)) = self.dial(&service, &body, Duration::from_secs(5)).await {
+                    let v = match v {
+                        Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
+                        v => v,
+                    };
+                    if crate::caller::is_definite(&v) {
+                        break v;
+                    }
+                    last = Some(v);
                 }
-                None => None,
-            };
-            if let Some(answer) = tried {
-                break answer;
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return None;
+                return last;
             }
             let _ = tokio::time::timeout(left.min(Duration::from_millis(250)), notified).await;
         };
-        let answer = match answer {
-            Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
-            v => v,
-        };
-        if !ttl.is_zero() && crate::caller::is_definite(&answer) {
+        if !ttl.is_zero() {
             self.sessions.lock().unwrap_or_else(|p| p.into_inner()).insert(pid, (Instant::now(), answer.clone()));
         }
         Some(answer)
