@@ -46,7 +46,7 @@ impl Who {
             _ => None,
         };
         Who {
-            remote: call.remote().then(|| call.caller.node.clone()),
+            remote: call.remote().then(|| call.caller_node().to_string()),
             trust: call.caller.trust.clone().or_else(|| arg(awm_plugin_sdk::service::TRUST_KEY)),
             scope: call.caller.scope.clone().or_else(|| arg(awm_plugin_sdk::service::SCOPE_KEY)),
             session,

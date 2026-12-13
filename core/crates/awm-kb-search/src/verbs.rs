@@ -45,9 +45,9 @@ fn session(call: &Call) -> Option<String> {
     call.caller_session().filter(|_| !call.remote()).and_then(awm_plugin_sdk::ids::SessionId::checked)
 }
 
-/// The calling node, for a call over an edge.
+/// The node a call from another node started at.
 fn remote(call: &Call) -> Option<&str> {
-    call.remote().then_some(call.caller.node.as_str())
+    call.remote().then_some(call.caller_node())
 }
 
 /// Add every verb of the `search` tool to `svc`.

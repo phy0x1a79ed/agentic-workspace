@@ -121,8 +121,9 @@ async fn identity(shared: &Shared, hello: &Hello, token: Option<&str>, chain: &[
     Ok(Some(id))
 }
 
-/// The caller a handler reads (mesh-wire § The socket protocol, caller arguments).
-fn caller_of(shared: &Shared, hello: &Hello, sent: Option<Caller>, identity: Option<&Identity>) -> Caller {
+/// The caller a handler reads (mesh-wire § The socket protocol, caller arguments). The call
+/// started at its token's minting node, else at the origin the sender names.
+fn caller_of(shared: &Shared, hello: &Hello, sent: Option<Caller>, origin: Option<String>, identity: Option<&Identity>) -> Caller {
     let gateway = hello.plugin == GATEWAY_PLUGIN;
     let mut c = sent.filter(|_| gateway).unwrap_or_default();
     c.lane = if from_edge(shared, hello) {
@@ -134,13 +135,12 @@ fn caller_of(shared: &Shared, hello: &Hello, sent: Option<Caller>, identity: Opt
     };
     c.node = hello.node.clone();
     match identity {
-        Some(id) => {
-            (c.session, c.name, c.kind, c.trust, c.scope) = (id.session.clone(), id.name.clone(), id.kind.clone(), id.trust.clone(), id.scope.clone());
-            c.origin = (id.node != c.node).then(|| id.node.clone());
-        }
+        Some(id) => (c.session, c.name, c.kind, c.trust, c.scope) = (id.session.clone(), id.name.clone(), id.kind.clone(), id.trust.clone(), id.scope.clone()),
         None if !gateway => c.trust = Some("trusted".into()),
         None => {}
     }
+    let started = identity.map(|id| id.node.clone()).or(origin).or(c.origin.take());
+    c.origin = started.filter(|n| *n != c.node);
     c
 }
 
@@ -183,7 +183,7 @@ async fn prepare(shared: &Shared, hello: &Hello, line: &str) -> Result<Prepared,
     let name = body.function.as_deref().unwrap_or(&body.verb);
     admit(shared, hello, line, if body.face == Face::User { Asked::UserVerb(name) } else { Asked::Verb(name) })?;
     let identity = identity(shared, hello, body.token.as_deref(), &body.chain).await?;
-    let caller = caller_of(shared, hello, body.caller.take(), identity.as_ref());
+    let caller = caller_of(shared, hello, body.caller.take(), body.origin.take(), identity.as_ref());
     body.args = stamp(std::mem::take(&mut body.args), hello, &caller, identity.is_some());
     Ok(Prepared { body, caller, identity })
 }
@@ -196,7 +196,8 @@ async fn serve_call(shared: &Shared, hello: &Hello, line: &str, mut r: BufReader
             return;
         }
     };
-    let serving = Serving { token: p.body.token.clone(), chain: p.body.chain.clone(), stable: p.body.stable, ..Serving::default() };
+    let origin = p.caller.relayed_origin(&shared.ctx.env().node);
+    let serving = Serving { token: p.body.token.clone(), chain: p.body.chain.clone(), origin, stable: p.body.stable, ..Serving::default() };
     let cancel = CancelToken::new();
     let work = SERVING.scope(serving.clone(), run_call(shared, &hello.plugin, p, cancel.clone()));
     let reply = tokio::select! {
@@ -218,7 +219,7 @@ async fn run_call(shared: &Shared, plugin: &str, p: Prepared, cancel: CancelToke
 async fn call(shared: &Shared, plugin: &str, p: Prepared, cancel: CancelToken) -> Result<Reply, Reply> {
     let Prepared { body, caller, identity } = p;
     let (tool, face) = (body.tool.as_str(), body.face);
-    if caller.lane == Lane::Edge && shared.marks.refuses(&body.args) {
+    if caller.off_node() && shared.marks.refuses(&body.args) {
         return Err(Reply::refused(404, format!("{tool} not installed")));
     }
     if let Some(node) = body.function.is_none().then(|| relay_to(shared, tool, &body.args)).flatten() {
@@ -365,17 +366,18 @@ fn from_edge(shared: &Shared, hello: &Hello) -> bool {
 
 async fn serve_session(shared: &Shared, hello: &Hello, line: &str, r: BufReader<OwnedReadHalf>, mut w: OwnedWriteHalf) {
     let opened = async {
-        let body: SessionBody = serde_json::from_str(line).map_err(|e| Reply::refused(400, format!("session: {e}")))?;
+        let mut body: SessionBody = serde_json::from_str(line).map_err(|e| Reply::refused(400, format!("session: {e}")))?;
         admit(shared, hello, line, Asked::Session(&body.kind))?;
         let handler = shared.sessions.get(&body.kind).cloned().ok_or_else(|| Reply::refused(404, format!("no session handler for kind {:?}", body.kind)))?;
         shared.await_init(&format!("session {:?}", body.kind)).await.map_err(|e| Reply { ok: false, error: Some(e.message), ..Reply::default() })?;
-        if from_edge(shared, hello) && shared.marks.refuses(&body.init) {
+        let identity = identity(shared, hello, body.token.as_deref(), &body.chain).await?;
+        let caller = caller_of(shared, hello, body.caller.take(), body.origin.take(), identity.as_ref());
+        if caller.off_node() && shared.marks.refuses(&body.init) {
             return Err(Reply::refused(404, format!("{} not installed", shared.ctx.env().service)));
         }
-        let identity = identity(shared, hello, body.token.as_deref(), &body.chain).await?;
-        Ok::<_, Reply>((body, handler, identity))
+        Ok::<_, Reply>((body, handler, identity, caller))
     };
-    let (mut body, handler, identity) = match opened.await {
+    let (mut body, handler, identity, caller) = match opened.await {
         Ok(o) => o,
         Err(reply) => {
             finish(shared, &mut w, reply, None).await;
@@ -385,8 +387,8 @@ async fn serve_session(shared: &Shared, hello: &Hello, line: &str, r: BufReader<
     if !finish(shared, &mut w, Reply::ok(Value::Null), None).await {
         return;
     }
-    let caller = caller_of(shared, hello, body.caller.take(), identity.as_ref());
-    let serving = Serving { token: body.token.take(), chain: std::mem::take(&mut body.chain), ..Serving::default() };
+    let origin = caller.relayed_origin(&shared.ctx.env().node);
+    let serving = Serving { token: body.token.take(), chain: std::mem::take(&mut body.chain), origin, ..Serving::default() };
     let kind = body.kind;
     let session = Session {
         init: if body.init.is_null() { json!({}) } else { body.init },

@@ -358,7 +358,7 @@ impl Hub {
         let args = upload(what, if args.is_null() { json!({}) } else { args }, files)?;
         let serving = serving();
         let (token, chain) = self.hand_on(&serving, &route).await?;
-        let body = CallBody { tool: tool.into(), verb: verb.into(), args, face, stable: serving.stable, token, chain, ..CallBody::default() };
+        let body = CallBody { tool: tool.into(), verb: verb.into(), args, face, stable: serving.stable, token, chain, origin: serving.origin, ..CallBody::default() };
         self.exchange(what, &route, &body, timeout).await
     }
 
@@ -432,8 +432,9 @@ impl Hub {
         let what = format!("session {service}/{kind}");
         let route = self.route(&what, node, Want::Service(service))?;
         let build = Self::builds(&what, &route, false)?.remove(0);
-        let (token, chain) = self.hand_on(&serving(), &route).await?;
-        let body = SessionBody { kind: kind.into(), init: init.clone(), token, chain, caller: None };
+        let serving = serving();
+        let (token, chain) = self.hand_on(&serving, &route).await?;
+        let body = SessionBody { kind: kind.into(), init: init.clone(), token, chain, caller: None, origin: serving.origin };
         let mut conn = tokio::time::timeout(timeout, self.open(&what, &route, build, Op::Session, &body)).await.map_err(|_| HubError::transport(&what, "timed out"))??;
         answer(&what, Self::first_reply(&what, &mut conn, Some(timeout)).await?)?;
         Ok(Bridge { reader: conn.reader, writer: conn.writer, what })

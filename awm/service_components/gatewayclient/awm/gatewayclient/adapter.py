@@ -123,9 +123,9 @@ def derive(decl: dict, name: str, args: dict, caller: dict) -> tuple[str, dict]:
 
 
 def _marks_hide(test: str, value: Any, caller: dict) -> bool:
-    """Whether the node's private marks keep ``value`` from a caller on the edge lane. A
-    node whose env has no marks reader shows a peer nothing."""
-    if caller.get("lane") != "edge":
+    """Whether the node's private marks keep ``value`` from a caller on another node: over an
+    edge, or relayed by a plugin here. A node whose env has no marks reader shows a peer nothing."""
+    if caller.get("lane") != "edge" and not caller.get("origin"):
         return False
     try:
         from awm.config import privacy
@@ -380,6 +380,10 @@ class ServiceAdapter:
             for key, fact in ((TRUST_KEY, "trust"), (SCOPE_KEY, "scope")):
                 if ident.get(fact):
                     args[key] = ident[fact]
+        # The call started at its token's minting node, else at the origin the sender names.
+        origin = (inbound.identity or {}).get("node") or body.get("origin") or caller.pop("origin", None)
+        if origin and origin != caller["node"]:
+            caller["origin"] = origin
         return inbound, args
 
     async def _identity(self, hello: dict, inbound: context.Inbound, here: str) -> dict:

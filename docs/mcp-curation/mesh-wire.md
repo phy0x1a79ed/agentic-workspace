@@ -46,9 +46,9 @@ One connection carries one exchange. Every message is one line of JSON. A line i
 
 The body and the answer per `op`:
 
-- `call`: body `{tool, verb, args, face?, stable?, token?, chain?, caller?, fn?}`. `fn` names a published function in place of `tool` and `verb`, such as the config contract's `config_get`. Only the gateway sends `fn` or `caller`. `face` is `user` for a user verb and absent for a service verb. The answer is `{ok:true, result, experimental?}` or `{ok:false, error, error_class?, status?, experimental?}`. Closing the connection cancels the call, so a caller keeps its write side open until the answer: the callee reads end-of-stream as a close.
+- `call`: body `{tool, verb, args, face?, stable?, token?, chain?, origin?, caller?, fn?}`. `fn` names a published function in place of `tool` and `verb`, such as the config contract's `config_get`. Only the gateway sends `fn` or `caller`. `face` is `user` for a user verb and absent for a service verb. The answer is `{ok:true, result, experimental?}` or `{ok:false, error, error_class?, status?, experimental?}`. Closing the connection cancels the call, so a caller keeps its write side open until the answer: the callee reads end-of-stream as a close.
 - `emit`: body `{topic}`. The answer is `{ok:true}`, then one line per payload, until either side closes. Each build emits only on its own socket, so a subscriber opens an emit to every build that is up, and resubscribes when any of them closes. A subscriber too slow to keep up is dropped.
-- `session`: body `{kind, init, token?, chain?}`. The answer is `{ok:true}` or `{ok:false, error}`. Then each side sends `WsMsg` lines, `{text}`, `{b64}` or `{close}`, until either side closes.
+- `session`: body `{kind, init, token?, chain?, origin?}`. The answer is `{ok:true}` or `{ok:false, error}`. Then each side sends `WsMsg` lines, `{text}`, `{b64}` or `{close}`, until either side closes.
 
 The callee's SDK sets the caller arguments a handler reads:
 
@@ -164,6 +164,7 @@ The token and its chain are `identity.md`'s. On the wire:
 2. A callee resolves a token with no chain through `token_resolve`, and checks that the identity's `holder` is itself: the gateway mints a token for the plugin it calls, and `token_child` for `to`. It caches the answer until its `expires`. A token with a chain is checked against `nodes.json` with `awm_trust::mesh::check_chain`, with no call.
 3. While a service serves a call that carried a token, the SDK hands the token on with each call it makes. A call to a local plugin on the minting node takes a `token_child`. Every other call takes a `token_link`.
 4. The SDK fills `_caller_trust` and `_caller_scope` from the identity of a call that carries a token, over what the caller sent.
+5. While a service serves a call or session from another node, the SDK sends that node as `origin` with each call and session it opens: the served call's own `origin`, else the node its hello came from. The callee takes the token's minting node first, then `origin`, as the node the call started at. A call with either set reads as remote, so private marks and every `remote()` check apply to it. `origin` only ever marks a call as farther away, so the callee trusts it from any listed caller. A plugin hop does not re-check the caller list against `origin`: grants apply per hop.
 
 ## File arguments
 

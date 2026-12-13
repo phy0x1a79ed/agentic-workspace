@@ -358,16 +358,21 @@ async def test_a_peer_never_reaches_what_a_private_mark_covers(net, tmp_path):
         opened.append(ctx.init)
         await (await ctx.open_bridge()).close()
 
-    net.entry("journal", ["get"])
-    ad = await serve(net, "journal", {"get": lambda args: "ok"}, session_handlers={"lease": lease})
+    net.entry("journal", ["get", "who"])
+    net.entry("front", ["fwd"])
+    ad = await serve(net, "journal", {"get": lambda args: "ok", "who": lambda args, caller: caller},
+                     session_handlers={"lease": lease})
+    await serve(net, "front", {"fwd": lambda args: gc.call_sync("journal", args["verb"], args["args"])})
     peer = mesh.Key.load_or_create(tmp_path / "altair.key")
     net.allow("journal", node="altair", key=peer.public(), verbs=["get"], emits=["news"], sessions=["lease"])
-    net.allow("journal", verbs=["get"])
+    net.allow("journal", verbs=["get", "who"])
+    net.allow("front", node="altair", key=peer.public(), verbs=["fwd"])
+    net.allow("front", verbs=["fwd"])
 
-    async def from_altair(op: str, body: dict):
-        reader, writer = await asyncio.open_unix_connection(str(mesh.socket_path("journal", mesh.STABLE)))
+    async def from_altair(op: str, body: dict, to: str = "journal"):
+        reader, writer = await asyncio.open_unix_connection(str(mesh.socket_path(to, mesh.STABLE)))
         line = mesh.dumps(body)
-        mesh.write_line(writer, mesh.hello(peer, "altair", "search", "journal", op, line))
+        mesh.write_line(writer, mesh.hello(peer, "altair", "search", to, op, line))
         mesh.write_line(writer, line)
         return reader, writer, json.loads(await reader.readline())
 
@@ -380,6 +385,21 @@ async def test_a_peer_never_reaches_what_a_private_mark_covers(net, tmp_path):
     for hidden in ({"project": "secret"}, {"deep": {"cwd": str(secret / "main")}}):
         assert await call(hidden) == {"ok": False, "status": 404, "error": "journal not installed"}
     assert await gc.call("journal", "get", {"project": "secret"}) == "ok", "a caller on this node sees all"
+
+    async def relayed(verb: str, args: dict, node: str = "altair") -> dict:
+        body = {"tool": "front", "verb": "fwd", "args": {"verb": verb, "args": args}}
+        if node == NODE:
+            return await gc.call_reply("front", "fwd", body["args"])
+        _, writer, reply = await from_altair("call", body, "front")
+        writer.close()
+        return reply
+
+    who = (await relayed("who", {}))["result"]
+    assert (who["node"], who["lane"], who["origin"]) == (NODE, "service", "altair"), "a relayed call reads as remote"
+    assert "origin" not in (await relayed("who", {}, NODE))["result"]
+    refused = await relayed("get", {"project": "secret"})
+    assert not refused["ok"] and "not installed" in refused["error"], refused
+    assert (await relayed("get", {"project": "secret"}, NODE))["result"] == "ok"
 
     _, writer, reply = await from_altair("session", {"kind": "lease", "init": {"project": "secret"}})
     writer.close()

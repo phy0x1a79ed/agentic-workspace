@@ -162,6 +162,10 @@ pub struct CallBody {
     /// The agent behind a call the gateway admits. A callee reads it only from the gateway.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub caller: Option<crate::wire::Caller>,
+    /// The node a call relayed by a plugin started from, when it is not the sender's. A plugin's
+    /// SDK sends it while serving a call from another node. It only ever marks a call as remote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     /// A published function by its own name, in place of `tool` and `verb`: the config contract's
     /// `config_get` and `config_set`. Only the gateway sends it.
     #[serde(rename = "fn", skip_serializing_if = "Option::is_none")]
@@ -189,6 +193,10 @@ pub struct SessionBody {
     pub chain: Vec<Link>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub caller: Option<crate::wire::Caller>,
+    /// The node a call relayed by a plugin started from, when it is not the sender's. A plugin's
+    /// SDK sends it while serving a call from another node. It only ever marks a call as remote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 /// The callee's answer line.
