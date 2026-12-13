@@ -208,34 +208,44 @@ impl Dvc {
         }
     }
 
-    /// Submit `job`. A timer's call passes the job's fire guard first, and its failure pages.
+    /// Submit `job`. A timer's call passes the job's fire guard first. The work runs in its own
+    /// task, so a caller that times out does not cancel it, and a timer run that fails to submit
+    /// still pages. The watcher pages the run's later failure or stall from its row.
     async fn run_job(self: &Arc<Self>, job: String, force: bool, dry_run: bool, trigger: Option<&str>) -> Result<Value, VerbError> {
         let timer = trigger == Some(timers::TIMER);
         let me = self.clone();
-        let name = job.clone();
-        let out = blocking(move || -> Result<Value, JobError> {
-            if timer && !dry_run {
-                jobs::ensure_seeded(&me.paths, &me.dao)?;
-                let row = me.dao.get_job(&job)?.unwrap_or_default();
-                match timers::fire_guard(&row, now()) {
-                    Ok(Some(why)) => return Ok(json!({"submitted": false, "job": job, "skipped": why})),
-                    Ok(None) => me.dao.set_last_fire(&job, now())?,
-                    Err(e) => return Err(JobError::Submit("CronError", e.0)),
+        let work = tokio::spawn(async move {
+            let name = job.clone();
+            let inner = me.clone();
+            let out = blocking(move || -> Result<Value, JobError> {
+                if timer && !dry_run {
+                    jobs::ensure_seeded(&inner.paths, &inner.dao)?;
+                    let row = inner.dao.get_job(&job)?.unwrap_or_default();
+                    match timers::fire_guard(&row, now()) {
+                        Ok(Some(why)) => return Ok(json!({"submitted": false, "job": job, "skipped": why})),
+                        Ok(None) => inner.dao.set_last_fire(&job, now())?,
+                        Err(e) => return Err(JobError::Submit("CronError", e.0)),
+                    }
                 }
+                let live = Live { paths: &inner.paths, api: inner.api.as_ref() };
+                jobs::run_job(&inner.paths, &inner.dao, &live, &job, if timer { timers::TIMER } else { "manual" }, force, dry_run)
+            })
+            .await
+            .map_err(job_err);
+            let unsubmitted = match &out {
+                Err(e) => Some(e.message.clone()),
+                Ok(r) if r.get("run_id").is_some() && r.get("task_id").and_then(Value::as_str).unwrap_or("").is_empty() => Some("the submit returned no task id".into()),
+                Ok(_) => None,
+            };
+            if let (true, Some(why), Some(hub)) = (timer, unsubmitted, &me.hub) {
+                page(hub, &format!("the scheduled dvc {name} run did not submit: {why}")).await;
             }
-            let live = Live { paths: &me.paths, api: me.api.as_ref() };
-            jobs::run_job(&me.paths, &me.dao, &live, &job, if timer { timers::TIMER } else { "manual" }, force, dry_run)
-        })
-        .await
-        .map_err(job_err);
-        if let (true, Err(e), Some(hub)) = (timer, &out, &self.hub) {
-            page(hub, &format!("the scheduled dvc {name} run did not submit: {}", e.message)).await;
-        }
-        let out = out?;
-        if !dry_run {
-            self.sweep_soon();
-        }
-        Ok(out)
+            if out.is_ok() && !dry_run {
+                me.sweep_soon();
+            }
+            out
+        });
+        work.await.map_err(|e| VerbError::runtime(format!("the {} run's task ended: {e}", if timer { "timer" } else { "manual" })))?
     }
 
     pub async fn jobs(self: &Arc<Self>) -> Result<Value, VerbError> {
