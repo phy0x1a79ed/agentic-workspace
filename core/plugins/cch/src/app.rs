@@ -320,7 +320,7 @@ impl Live {
     async fn job_layout(&self) -> jobs::Layout {
         let (total_kb, _) = memwatch::read_meminfo().await;
         let bus = awm_plugin_sdk::proc::user_manager_env();
-        let layout = jobs::apply(&self.paths.keep, total_kb * 1024, bus.as_ref()).await;
+        let layout = jobs::apply(&self.paths.keep, total_kb * 1024, bus.as_ref(), keeper::Host::systemd_version(&self.keeper.host).await).await;
         if layout.wrapper_written || layout.slice_written {
             tracing::info!(
                 "cch: job memory {:?}: wrapper written {}, slice written {}",

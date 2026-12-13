@@ -34,8 +34,11 @@ trap 'forward TERM' TERM
 trap 'forward INT' INT
 trap 'forward HUP' HUP
 
+ooms() { grep -s '^oom_kill ' "$cgroup/memory.events" | cut -d' ' -f2; }
+before=$(ooms)
 # A background job starts with SIGINT and SIGQUIT ignored; env puts them back for the command.
-systemd-run --user --scope --quiet --unit="$id" --slice="$slice" -p OOMPolicy=kill \
+# The keeper drops OOMPolicy where systemd is older than 253 and refuses it on a scope.
+systemd-run --user --scope --quiet --unit="$id" --slice="$slice" @OOM_POLICY@ \
 	/bin/bash -c ': >"$AWM_JOB_STARTED"; exec env --default-signal=INT,QUIT /bin/bash -c "$1"' awm-job "$1" <&0 &
 child=$!
 while :; do
@@ -55,7 +58,7 @@ result=$(systemctl --user show -P Result "$id.scope" 2>/dev/null)
 [[ -n $result && $result != success ]] && systemctl --user reset-failed "$id.scope" 2>/dev/null
 if [[ -e $marks/$id.pressure ]]; then
 	why="thrashed for minutes at"
-elif [[ $result == oom-kill ]]; then
+elif [[ $result == oom-kill || $(ooms) != "$before" ]]; then
 	why="passed"
 fi
 if [[ -n $why ]]; then
