@@ -139,9 +139,13 @@ async fn the_install_hook_runs_when_the_stamp_moves() {
     let dir = node.plugin("inst", "install = 'install.sh'\n", "[[page]]\nname = 'inst'\ndir = 'www'\n");
     std::fs::write(
         dir.join("install.sh"),
-        "echo \"$AWM_PLUGIN $AWM_NODE_NAME $PWD\" >> \"$AWM_DIR/hook.log\"\nrm -rf www\nmkdir www\necho hi > www/index.html\n",
+        "echo \"$AWM_PLUGIN $AWM_NODE_NAME $PWD\" >> \"$AWM_DIR/hook.log\"\nrm -rf www\nmkdir www\necho hi > www/index.html\n# pip install -e \"$AWM/../core/sdk/9.9.9/pkg\"\n",
     )
     .unwrap();
+    // The SDK the hook pins, under the workspace and outside the plugin's folder.
+    let sdk = node.root.parent().unwrap().join("core/sdk/9.9.9/pkg");
+    std::fs::create_dir_all(&sdk).unwrap();
+    std::fs::write(sdk.join("pyproject.toml"), "v1").unwrap();
     let plain = node.plugin("plain", "", "");
     std::fs::write(plain.join("install.sh"), "touch \"$AWM_DIR/plain-ran\"\n").unwrap();
     let gw = node.open().await;
@@ -167,6 +171,13 @@ async fn the_install_hook_runs_when_the_stamp_moves() {
     gw.reload(&ReloadRequest { restart: vec!["inst".into()], force: false }).await.unwrap();
     until("the second restart", || pid_of(&gw, "inst").filter(|p| Some(*p) != second)).await;
     assert_eq!(runs(), 2, "a moved stamp runs the hook again");
+
+    std::fs::write(sdk.join("pyproject.toml"), "v2 with a new dependency").unwrap();
+    let third = pid_of(&gw, "inst");
+    node.release_all();
+    gw.reload(&ReloadRequest { restart: vec!["inst".into()], force: false }).await.unwrap();
+    until("the third restart", || pid_of(&gw, "inst").filter(|p| Some(*p) != third)).await;
+    assert_eq!(runs(), 3, "a change to the SDK the hook pins runs it again");
     assert!(!node.state.join("plain-ran").exists(), "no install key, no install step");
     node.release_all();
     awm_gateway::supervisor::stop_all(&gw).await;
