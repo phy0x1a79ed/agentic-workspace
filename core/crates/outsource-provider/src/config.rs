@@ -21,7 +21,7 @@ pub struct ProviderConfig {
     /// Registered properties; an offer's place type must be a subset of them.
     pub props: PropSet,
     pub versions: [u32; 2],
-    /// Concurrent jobs the provider prices its queue against.
+    /// Concurrent jobs a backend that does not share this host's cores (Slurm) prices its queue against.
     pub slots: u32,
     /// The most cpus and memory one job may ask for; a bigger offer is declined. Absent means this
     /// host's, or no limit when `ssh` names another host.
@@ -37,12 +37,17 @@ pub struct ProviderConfig {
     pub placement_only: bool,
     /// Provider id to `[user@]host` for rsync over ssh. Empty or `local` means the same filesystem.
     pub routes: BTreeMap<ProviderId, String>,
-    /// Bytes per second over a non-local route, for pricing moves.
+    /// Bytes per second over a non-local route, for pricing moves. Benchmarked once at setup.
     pub bandwidth: f64,
     /// Fixed seconds per non-local transfer.
     pub route_overhead_s: f64,
-    /// Seconds a step is expected to run when its spec has no `est`.
-    pub default_secs: f64,
+    /// Work per core per second, with one mizar core 1.0. Benchmarked once at setup.
+    pub speed: f64,
+    /// Shell lines every job runs first: module loads, a conda env, apptainer set-up.
+    pub prelude: Vec<String>,
+    /// The command a job runs as, with `{cmd}` the job itself, e.g. `~/gen3d/gpu.sh {cmd}`. Any
+    /// consumable the offer counts fills `{<name>}`, and `{cpus}` the cores granted.
+    pub wrap: Option<String>,
     /// Used instead of searching PATH and `~/.cargo/bin`; a missing file means no cargo.
     pub cargo: Option<PathBuf>,
     /// Used instead of searching PATH; a missing file means no apptainer, so env jobs are declined.
@@ -73,7 +78,9 @@ impl Default for ProviderConfig {
             routes: BTreeMap::new(),
             bandwidth: 100e6,
             route_overhead_s: 1.0,
-            default_secs: 60.0,
+            speed: 1.0,
+            prelude: Vec::new(),
+            wrap: None,
             cargo: None,
             apptainer: None,
             env_pull_secs: 120.0,

@@ -6,7 +6,7 @@
 
 ## Current
 
-Handoff of every decided topic to awm/mcp-tool-curation: `docs/outsource/curation-handoff.md`.
+Every handed-over topic is built on feat/outsource (A0 36b2ad68, A2 11cf512f) and goes live with the curation cutover. The acceptance run (curation `verify`) follows the cutover.
 
 ## Waiting on the user
 

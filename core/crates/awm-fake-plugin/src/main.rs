@@ -11,7 +11,8 @@
 //! `FAKE_SESSIONS_FILE`, read on each call. As a fake approver, `approval_request` writes its
 //! request to the file at `FAKE_APPROVAL_FILE` and `approval_get` answers that file.
 //! `emit(topic, payload)` publishes one payload. It serves the direct session kind `echo`:
-//! its bridge sends `{"init": <init>}` first, then echoes each message. With `FAKE_MOUNT` set
+//! its bridge sends `{"init": <init>, "identity": <its token's identity>}` first, then echoes
+//! each message. With `FAKE_MOUNT` set
 //! it registers an HTTP mount that answers `mount <method> <path>`. With `FAKE_SUBSCRIBE` set to
 //! `<service>/<topic>` it subscribes once ready, and `heard()` answers
 //! `{"subscribed": bool, "payloads": [...]}`. As a fake machines backend it answers `list` with
@@ -143,7 +144,7 @@ async fn main() -> anyhow::Result<()> {
 
 async fn echo_session(session: Session) -> anyhow::Result<()> {
     let mut bridge = session.open_bridge().await?;
-    bridge.send_json(&json!({"init": session.init})).await?;
+    bridge.send_json(&json!({"init": session.init, "identity": session.identity})).await?;
     while let Some(msg) = bridge.recv().await {
         if matches!(msg, WsMsg::Close(_)) || bridge.send(msg).await.is_err() {
             break;
