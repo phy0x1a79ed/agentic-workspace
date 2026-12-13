@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Protected page</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f4f1;--card:#fff;--ink:#1d1d1b;--soft:#6b6b66;--line:#d9d9d3;--accent:#2f6f5e;--bad:#b3261e}
+@media (prefers-color-scheme:dark){:root{--bg:#141413;--card:#1f1f1d;--ink:#ecece8;--soft:#9d9d96;--line:#3a3a36;--accent:#7cc4ad;--bad:#f2b8b5}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{min-height:100%;display:grid;place-items:center;padding:1.5rem}
+form{width:min(23rem,100%);background:var(--card);border:1px solid var(--line);border-radius:14px;padding:2rem 1.75rem 1.5rem;box-shadow:0 8px 30px rgb(0 0 0/.08);display:grid;gap:1rem}
+.lock{width:2.5rem;height:2.5rem;border-radius:50%;display:grid;place-items:center;background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)}
+h1{margin:0;font-size:1.25rem;font-weight:600}
+.sub{margin:-.6rem 0 0;color:var(--soft);font-size:.92rem}
+.field{display:flex;border:1px solid var(--line);border-radius:9px;overflow:hidden;background:var(--bg)}
+.field:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 25%,transparent)}
+.field input{flex:1;min-width:0;border:0;background:none;color:inherit;font:inherit;padding:.7rem .85rem;outline:none}
+.field button{border:0;background:none;color:var(--soft);font:inherit;font-size:.85rem;padding:0 .85rem;cursor:pointer}
+label.keep{display:flex;gap:.5rem;align-items:center;color:var(--soft);font-size:.9rem;cursor:pointer}
+label.keep input{accent-color:var(--accent);width:1rem;height:1rem}
+button.open{border:0;border-radius:9px;background:var(--accent);color:var(--card);font:inherit;font-weight:600;padding:.7rem;cursor:pointer}
+button.open:disabled{opacity:.6;cursor:wait}
+.status{margin:0;min-height:1.4em;font-size:.9rem;color:var(--soft)}
+.status.bad{color:var(--bad)}
+iframe{position:fixed;inset:0;width:100%;height:100%;border:0;background:#fff}
+</style>
+<main>
+<form hidden>
+<div class="lock" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
+<h1>This page is protected</h1>
+<p class="sub">Enter the password you were given.</p>
+<div class="field"><input id="pw" type="password" autocomplete="current-password" aria-label="Password" required><button type="button" id="show">Show</button></div>
+<label class="keep"><input type="checkbox" id="keep" checked> Remember on this device for 24 hours</label>
+<button class="open">Open</button>
+<p class="status" role="status"></p>
+</form>
+</main>
+<script>
+// Everything happens in this browser: the secret (the password, or the key after # in the link)
+// derives the AES key, and a wrong secret fails AES-GCM's check. The page then runs in a sandboxed
+// frame with an opaque origin, so its scripts cannot act as a visitor signed in to this site.
+const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const text = b => btoa(String.fromCharCode(...new Uint8Array(b)));
+const [salt, nonce, sealed] = ["{salt}", "{nonce}", "{sealed}"].map(bytes);
+const slot = "awm-pages:" + location.pathname, DAY = 864e5;
+const form = document.querySelector("form"), status = document.querySelector(".status");
+const pw = document.getElementById("pw"), open = document.querySelector(".open");
+
+async function derive(secret) {
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), "PBKDF2", false, ["deriveBits"]);
+  return crypto.subtle.deriveBits({name: "PBKDF2", hash: "SHA-256", salt, iterations: {rounds}}, base, 256);
+}
+async function unseal(raw) {
+  const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
+  return new TextDecoder().decode(await crypto.subtle.decrypt({name: "AES-GCM", iv: nonce}, key, sealed));
+}
+function show(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  if (doc.title) document.title = doc.title;
+  const frame = document.createElement("iframe");
+  frame.sandbox = "allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads allow-forms allow-modals allow-top-navigation-by-user-activation";
+  frame.srcdoc = html;
+  document.body.replaceChildren(frame);
+  frame.focus();
+}
+function remembered() {
+  for (const k of Object.keys(localStorage)) {
+    if (!k.startsWith("awm-pages:")) continue;
+    try { if (JSON.parse(localStorage[k]).until < Date.now()) localStorage.removeItem(k); } catch { localStorage.removeItem(k); }
+  }
+  try { return bytes(JSON.parse(localStorage[slot]).key); } catch { return null; }
+}
+function ask(message) {
+  form.hidden = false;
+  status.textContent = message || "";
+  status.classList.toggle("bad", !!message);
+  pw.focus();
+}
+
+document.getElementById("show").onclick = e => {
+  const hidden = pw.type === "password";
+  pw.type = hidden ? "text" : "password";
+  e.target.textContent = hidden ? "Hide" : "Show";
+};
+form.onsubmit = async e => {
+  e.preventDefault();
+  open.disabled = true;
+  status.classList.remove("bad");
+  status.textContent = "Opening…";
+  try {
+    const raw = await derive(pw.value);
+    const html = await unseal(raw);
+    if (document.getElementById("keep").checked) localStorage[slot] = JSON.stringify({key: text(raw), until: Date.now() + DAY});
+    show(html);
+  } catch {
+    open.disabled = false;
+    ask("That password did not work.");
+  }
+};
+
+(async () => {
+  const key = decodeURIComponent(location.hash.slice(1));
+  const kept = remembered();
+  try {
+    if (key) return show(await unseal(await derive(key)));
+    if (kept) return show(await unseal(kept));
+  } catch {
+    if (kept) localStorage.removeItem(slot);
+    return ask(key ? "The key in this link does not open this page." : "");
+  }
+  ask("");
+})();
+</script>
+</html>
