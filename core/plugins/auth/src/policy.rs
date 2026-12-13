@@ -4,8 +4,9 @@
 //! a 404 whether or not it carries a session. The lists are constants with tests, not a per-host
 //! string, so a change to the surface is a reviewed diff. The three mounts the edge forwards to
 //! an upstream other than the gateway ([`vault`], [`slices`], [`tether`]) live here
-//! too, because every verdict is decided against their shapes. The mesh edge's [`viewer`]
-//! mount sits beside them and is not on the public surface.
+//! too, because every verdict is decided against their shapes, and so does the [`sites`] mount,
+//! which the gateway serves but which gates itself. The mesh edge's [`viewer`] mount sits beside
+//! them and is not on the public surface.
 //!
 //! Paths are the decoded request path. Each mount's `upstream_raw_path` checks the raw bytes as
 //! well, because the edge routes on the decoded path and forwards the raw one.
@@ -29,6 +30,8 @@ pub enum Verdict {
     Slice,
     /// The remote-assistance relay. Allowed with no session: the relay gates itself.
     Tether,
+    /// A site the public front serves. Allowed with no session: the sites service gates each one.
+    Site,
     /// `/invoke`, allowed only for a body that [`invoke_allows`] admits.
     Invoke,
 }
@@ -43,6 +46,7 @@ impl Verdict {
             Verdict::Vault => "vault",
             Verdict::Slice => "slice",
             Verdict::Tether => "tether",
+            Verdict::Site => "site",
             Verdict::Invoke => "invoke",
         }
     }
@@ -82,6 +86,9 @@ pub fn classify(path: &str) -> Verdict {
     if tether::refused(path) {
         return Verdict::Deny;
     }
+    if sites::owns(path) {
+        return Verdict::Site;
+    }
     if OPEN_EXACT.contains(&path) || OPEN_PREFIXES.iter().any(|p| path.starts_with(p)) {
         return Verdict::Open;
     }
@@ -104,7 +111,7 @@ fn is_machine_sub(sub: &str) -> bool {
 pub fn allows(path: &str, sub: Option<&str>) -> bool {
     let verdict = classify(path);
     match verdict {
-        Verdict::Open | Verdict::Slice | Verdict::Tether => return true,
+        Verdict::Open | Verdict::Slice | Verdict::Tether | Verdict::Site => return true,
         Verdict::Deny => return false,
         _ => {}
     }
@@ -407,6 +414,21 @@ pub mod tether {
             return None;
         }
         Some(raw[PREFIX.len()..].to_vec())
+    }
+}
+
+/// The sites mount: `/s/sites/<address>` and everything under it, as the gateway mounts the sites
+/// service. Only an address's shape is checked here; the service answers 404 for one it does not
+/// serve, and 401 where a sign-in would open it.
+pub mod sites {
+    pub const PREFIX: &str = "/s/sites/";
+
+    fn address(a: &str) -> bool {
+        (1..=64).contains(&a.len()) && a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    }
+
+    pub fn owns(path: &str) -> bool {
+        path.strip_prefix(PREFIX).is_some_and(|rest| address(rest.split('/').next().unwrap_or_default()) && !rest.contains('\n'))
     }
 }
 
