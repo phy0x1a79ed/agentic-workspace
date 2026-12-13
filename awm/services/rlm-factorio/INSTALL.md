@@ -16,7 +16,7 @@ things must agree.
 ## What this service is
 
 A Python feature service in the `awm.rlm_factorio` namespace, in awm's `rlm-*`
-realm family beside `rlm-browser`. It owns Factorio **worlds**, each a Docker
+realm family. It owns Factorio **worlds**, each a Docker
 appliance — a container running a stdlib supervisor that owns the engine — and
 hands agents **seats** in them.
 

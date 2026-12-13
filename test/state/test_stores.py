@@ -28,7 +28,6 @@ STORES = [
     ("operations", "core/plugins/operations/src/store.rs"),
     ("operations", "core/plugins/operations/src/relay.rs"),
     ("operations", "core/plugins/operations/src/approver.rs"),
-    ("rlm-browser", "core/plugins/rlm-browser/src/store.rs"),
     ("routine", "core/plugins/routine/src/store.rs"),
     ("scopes", "core/plugins/scopes/src/db.rs"),
     ("seats", "core/plugins/seats/src/store.rs"),

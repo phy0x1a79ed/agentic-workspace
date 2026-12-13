@@ -25,9 +25,6 @@ pub const DESCRIBE: &str = "describe";
 const DEFAULT_CALL_TIMEOUT_S: f64 = 120.0;
 /// Where the workspace keeps each core plugin's pin (plugin-contract § Runtime).
 const PLUGIN_PINS: &str = "scripts/plugins";
-/// The singleton whose seats may also live on a desktop, and the contract each desktop's
-/// provider implements. A call that names a desktop goes to that provider over an edge.
-const DESKTOP: (&str, &str, u32) = ("browser", "browser-desktop", 1);
 
 /// One verb as the MCP list shows it: name, summary, and each argument with whether it is required.
 type VerbLine = (String, String, Vec<(String, bool)>);
@@ -338,19 +335,6 @@ impl Gateway {
     fn name_table(&self) -> Vec<loader::Provider> {
         let local: Vec<loader::Plugin> = self.read_load().plugins.iter().filter(|p| p.face.is_none()).cloned().collect();
         loader::table(&local, &self.catalogue.peer_tools())
-    }
-
-    /// The provider and node a desktop call runs on: the desktop that `desktop` names, or that
-    /// prefixes a seat id as `<node>:`. A desktop this node reaches no provider on is refused.
-    fn desktop_route(&self, tool: &str, args: &Value) -> Result<Option<(String, String)>, ApiError> {
-        let (_, contract, major) = DESKTOP;
-        let Some(desktop) = desktop_named(tool, args) else { return Ok(None) };
-        let found = self.providers(contract, major).into_iter().find(|o| o.peer.as_deref().unwrap_or(&self.node) == desktop);
-        match found {
-            Some(o) => Ok(Some((o.name, desktop.to_string()))),
-            None => Err(ApiError::new(400, format!(
-                "{tool}: {desktop} serves this node no desktop seats. The desktop needs the {contract} plugin, and this node an edge to it."))),
-        }
     }
 
     /// Who owns a tool name right now (R117 item 3).
@@ -1117,24 +1101,13 @@ impl Gateway {
                 self.sessions.lock().unwrap_or_else(|p| p.into_inner()).remove(&pid);
             }
         }
-        if verb == "desktop_tabs" && tool == DESKTOP.0 && desktop_named(&tool, &inner).is_none() {
-            return Err(ApiError::new(400, format!("{tool}.desktop_tabs: name a desktop with desktop=<node>")));
-        }
-        let (tool, inner, peer) = match self.desktop_route(&tool, &inner)? {
-            Some((provider, at)) => {
-                let mut inner = inner;
-                inner.as_object_mut().expect("checked above").remove("desktop");
-                (provider, inner, Some(at))
-            }
-            None => (tool, inner, None),
-        };
-        // A restricted session may not run a verb on another node, by any route: a desktop, a
-        // `node` argument or a face's host.
+        // A restricted session may not run a verb on another node, by any route: a `node`
+        // argument or a face's host.
         let face_host = tools.get(&tool).and_then(|e| e.verbs.iter().find(|(_, v)| v.verb == verb)).and_then(|(s, _)| s.strip_prefix(crate::faces::FACE_PREFIX));
         // `node` routes only for a face, which picks its host by it, and a tool that declares `node = true`.
         let routes_node = face_host.is_some() || self.read_load().plugins.iter().flat_map(|p| &p.tools).any(|t| t.name == tool && t.decl.node);
         let named = inner.get("node").and_then(Value::as_str).filter(|_| routes_node);
-        let remote = [peer.as_deref(), named, face_host].into_iter().flatten().find(|n| *n != "local" && *n != self.node);
+        let remote = [named, face_host].into_iter().flatten().find(|n| *n != "local" && *n != self.node);
         if let Some(why) = crate::modes::refusal(ctx.mode.as_deref(), &tool, &verb, remote) {
             tracing::info!("mode gate: refused {tool}.{verb}: {why}");
             return Err(ApiError::new(403, why));
@@ -1144,13 +1117,8 @@ impl Gateway {
             return Err(ApiError::new(403, why));
         }
         let started = Instant::now();
-        let routed = peer.filter(|p| p != "local" && *p != self.node);
-        // A routed call names no local plugin, so its tool stands in.
-        let plugin = if routed.is_some() { Some(tool.clone()) } else { tools.get(&tool).map(|e| e.plugin.clone()) };
-        let result = match routed {
-            Some(peer) => self.remote_call(&peer, &tool, &verb, strip_stamps(&inner), ctx, Face::User).await,
-            None => self.invoke_local(&tool, &verb, inner, ctx, &tools).await,
-        };
+        let plugin = tools.get(&tool).map(|e| e.plugin.clone());
+        let result = self.invoke_local(&tool, &verb, inner, ctx, &tools).await;
         self.record_call(plugin, &tool, &verb, ctx, result.is_ok(), started);
         result
     }
@@ -1266,9 +1234,6 @@ impl Gateway {
             return Err(refuse(format!("tool {tool:?} is not on this isolated session's whitelist")));
         }
         let mut inner = envelope.get("args").cloned().filter(|a| !a.is_null()).unwrap_or_else(|| json!({}));
-        if desktop_named(tool, &inner).is_some() {
-            return Err(refuse("an isolated session gets no desktop seat".into()));
-        }
         let tools = self.tools();
         let ctx = CallContext {
             caller: holder.caller(&self.node),
@@ -1342,14 +1307,11 @@ impl Gateway {
                 entry.clone()
             };
             let named = inner.get("name").and_then(Value::as_str).filter(|_| tool == native::TOOLS).and_then(|n| tools.get(n));
-            let mut answer = match named {
+            let answer = match named {
                 Some(native) => self.describe(native, inner.get("verbs"), ctx.surface == Surface::Mcp),
                 None if tool == native::TOOLS && inner.get("verbs").is_none() => self.overview(ctx.surface == Surface::Mcp),
                 None => self.describe(&entry, inner.get("verbs"), ctx.surface == Surface::Mcp),
             };
-            if offers_desktop(tool, ctx) {
-                describe_desktop(&mut answer, inner.get("verbs"));
-            }
             return Ok(render(&answer));
         }
         if is_native(tool) {
@@ -1632,45 +1594,6 @@ fn domain_tool(name: &str, verbs: Vec<VerbLine>, runs: &str) -> Value {
     })
 }
 
-/// The desktop a call of `tool` names: its `desktop`, or the node that prefixes its seat id as
-/// `<node>:`. Only the desktop singleton's calls name one.
-fn desktop_named<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
-    let named = args.get("desktop").and_then(Value::as_str).filter(|d| !d.is_empty());
-    let prefixed = || args.get("seat").and_then(Value::as_str).and_then(|s| s.split_once(':')).map(|(n, _)| n);
-    (tool == DESKTOP.0).then(|| named.or_else(prefixed)).flatten()
-}
-
-/// Whether `tool`'s describe offers desktop seats to this caller: a session above untrusted,
-/// asking its own gateway. A describe that arrives from another node feeds that node's MCP list,
-/// so the host leaves the desktop lines out of it.
-fn offers_desktop(tool: &str, ctx: &CallContext) -> bool {
-    tool == DESKTOP.0
-        && ctx.caller.lane != Lane::Service
-        && awm_trust::stamped_level(ctx.caller.trust.as_deref(), ctx.caller.lane != Lane::Edge) != awm_trust::Level::Untrusted
-}
-
-/// Add the desktop seats to the desktop singleton's description. Only a caller who may use
-/// them reads this, so an untrusted session never learns they exist.
-fn describe_desktop(answer: &mut Value, filter: Option<&Value>) {
-    let Some(verbs) = answer.get_mut("verbs").and_then(Value::as_array_mut) else { return };
-    let p = |name: &str, required: bool, description: &str| json!({"name": name, "required": required, "description": description});
-    let desktop = |required: bool| p("desktop", required, "A desktop node, such as lyra or capella, to use Tony's own Chrome there.");
-    let wanted = |verb: &str| filter.and_then(Value::as_array).is_none_or(|w| w.iter().any(|x| x == verb));
-    for v in verbs.iter_mut().filter(|v| v["verb"] == "seat_open") {
-        if let Some(params) = v["params"].as_array_mut() {
-            params.push(desktop(false));
-            params.push(p("tab", false, "With desktop: the tab to attach to, by its id from desktop_tabs or its URL. Ask Tony to confirm it first: \"to confirm, you mean the tab opened to <url>, correct?\". It joins a new tab group, the seat, or reconnects to the closed seat's group it is already in. Every other verb then takes the seat id and reaches only that group's tabs. seat_close detaches and leaves the group open."));
-        }
-    }
-    if wanted("desktop_tabs") {
-        verbs.push(json!({"verb": "desktop_tabs", "description": "Every tab of Tony's own Chrome on a desktop, with its group's name, to confirm with Tony the tab you mean before seat_open with desktop.", "params": [desktop(true)]}));
-    }
-    if wanted("download") {
-        verbs.push(json!({"verb": "download", "description": "On a desktop seat: fetch a file with Tony's cookies, as his Chrome does, and save it on this node. The answer names the path. With no url, the tab's own address, such as a PDF it shows.",
-            "params": [p("seat", true, "A desktop seat."), p("tab", true, "A tab of the seat."), p("url", false, "The file's URL."), p("name", false, "The file name to save as.")]}));
-    }
-}
-
 /// Whether a verb lists on MCP: a manifest `surfaces` list that leaves out `mcp` hides it.
 fn on_mcp(spec: &Value) -> bool {
     spec.get("surfaces").and_then(Value::as_array).is_none_or(|s| s.iter().any(|v| v == "mcp"))
@@ -1822,23 +1745,6 @@ fn load_plugins(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn desktop_seats_are_offered_above_untrusted_and_never_through_a_door() {
-        let rows = [
-            ("browser", Lane::Local, Some("trusted"), true),
-            ("browser", Lane::Local, Some("cooperative"), true),
-            ("browser", Lane::Local, Some("untrusted"), false),
-            ("browser", Lane::Service, Some("trusted"), false),
-            ("journal", Lane::Local, Some("trusted"), false),
-        ];
-        for (tool, lane, trust, want) in rows {
-            let mut ctx = CallContext::local("mizar", Surface::Mcp);
-            ctx.caller.lane = lane;
-            ctx.caller.trust = trust.map(str::to_string);
-            assert_eq!(offers_desktop(tool, &ctx), want, "{tool} {lane:?} {trust:?}");
-        }
-    }
 
     #[test]
     fn domain_tool_verb_lines() {

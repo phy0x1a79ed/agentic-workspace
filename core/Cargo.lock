@@ -983,24 +983,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "awm-plugin-browser-desktop"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "awm-cdp 0.3.1",
- "awm-plugin-sdk 0.3.1",
- "awm-trust 0.3.1",
- "base64 0.22.1",
- "futures-util",
- "serde_json",
- "tokio",
- "tokio-tungstenite 0.26.2",
- "tracing",
- "urlencoding",
- "uuid",
-]
-
-[[package]]
 name = "awm-plugin-cch"
 version = "0.1.0"
 dependencies = [
@@ -1317,25 +1299,6 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "awm-plugin-rlm-browser"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "awm-cdp 0.3.1",
- "awm-plugin-sdk 0.3.1",
- "awm-statecheck",
- "awm-store",
- "axum",
- "chrono",
- "libc",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "uuid",
 ]
 
 [[package]]
