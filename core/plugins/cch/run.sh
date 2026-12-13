@@ -1,1 +1,1 @@
-exec "$AWM_DIR/bin/cch" "$@"
+exec "${AWM_BIN_DIR:-$AWM_DIR/bin}/cch" "$@"

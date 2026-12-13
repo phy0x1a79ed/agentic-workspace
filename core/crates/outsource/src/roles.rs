@@ -78,16 +78,17 @@ pub async fn serve(market: Market, hosted: Hosted, socket: PathBuf, links: Vec<S
 
 /// Redials a dropped link forever, backing off to a minute. Nothing announces that a remote host
 /// came back, so this is a timer; links use `ssh -o BatchMode=yes`, so a failed dial never raises
-/// a 2FA prompt. A link that held for the cap counts as up, and only a change of state is logged.
+/// a 2FA prompt. A link that held for the cap counts as up, and only a change of state is logged,
+/// with the last line the link's command wrote to stderr.
 async fn keep_dialled(market: Market, cmd: String) {
     const CAP: Duration = Duration::from_secs(60);
     let (mut wait, mut up) = (Duration::from_secs(1), true);
     loop {
         let started = tokio::time::Instant::now();
         let failure = match dial(&cmd) {
-            Ok(Link { tx, rx }) => {
+            Ok((Link { tx, rx }, stderr)) => {
                 market.join(tx, rx).await;
-                "closed at once".to_string()
+                stderr.last().await.unwrap_or_else(|| "closed at once".to_string())
             }
             Err(e) => e.to_string(),
         };
@@ -219,7 +220,7 @@ mod tests {
     async fn settle(client: &Client, events: &mut UnboundedReceiver<Msg>, set: OfferSet) -> Phase {
         let mut posted = vec![];
         loop {
-            let Ok(Msg::Return(r)) = client.ask(Msg::Offer(OfferArgs { set: set.clone(), promise: None, inbound: vec![] })).await else { panic!("offer refused") };
+            let Ok(Msg::Return(r)) = client.ask(Msg::Offer(OfferArgs { set: set.clone(), promise: None, inbound: vec![], caller: None })).await else { panic!("offer refused") };
             posted.push(r["promise"].as_str().unwrap().to_string());
             let phase = loop {
                 let Some(Msg::Event(s)) = events.recv().await else { panic!("market link closed") };
@@ -274,7 +275,7 @@ mod tests {
         let (pa, pb) = tokio::join!(settle(&ca, &mut ea, job("shared", "a")), settle(&cb, &mut eb, job("shared", "b")));
         assert!(settled_at(&pa, "shared") && settled_at(&pb, "shared"), "{pa:?} {pb:?}");
         assert!(settled_at(&settle(&ca, &mut ea, job("solo", "a2")).await, "solo"));
-        let Ok(Msg::Return(r)) = cb.ask(Msg::Offer(OfferArgs { set: job("solo", "b2"), promise: None, inbound: vec![] })).await else { panic!("offer refused") };
+        let Ok(Msg::Return(r)) = cb.ask(Msg::Offer(OfferArgs { set: job("solo", "b2"), promise: None, inbound: vec![], caller: None })).await else { panic!("offer refused") };
         let id = r["promise"].as_str().unwrap();
         let phase = loop {
             let Some(Msg::Event(s)) = eb.recv().await else { panic!("market link closed") };

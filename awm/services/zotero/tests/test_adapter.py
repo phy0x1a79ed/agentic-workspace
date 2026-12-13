@@ -64,7 +64,7 @@ async def test_a_push_that_finds_the_lock_held_is_retried_not_dropped(
 
     attempts: list[str] = []
 
-    async def _sync(args, as_=None):
+    async def _sync(args, caller=None):
         attempts.append(args["trigger"])
         if len(attempts) == 1:
             raise hub_adapter.sync.Busy("another sync is running")
@@ -103,18 +103,21 @@ def test_items_pages_what_moved_past_the_cursor_without_notes():
     assert rest["versions"] == {"users/0": 5}
 
 
-def test_items_is_open_to_peers_and_the_operator_only(tmp_path, monkeypatch):
+def test_items_is_open_to_peers_and_the_operator(tmp_path, monkeypatch):
     b = _bundle_at(tmp_path)
     monkeypatch.setattr(hub_adapter.sync, "held", lambda vault: b)
-    for as_ in (None, "peer:altair"):
-        assert asyncio.run(hub_adapter._h_items({}, as_))["total"] == 1
-    with pytest.raises(PermissionError):
-        asyncio.run(hub_adapter._h_items({}, "user:someone"))
+    for caller in (None, {"node": "altair", "lane": "edge"}):
+        assert asyncio.run(hub_adapter._h_items({}, caller))["total"] == 1
+
+
+def test_a_rewrite_of_the_vault_is_refused_from_another_node():
+    with pytest.raises(PermissionError, match="operator verb"):
+        asyncio.run(hub_adapter._h_pull({}, {"node": "altair", "lane": "edge"}))
 
 
 @pytest.mark.asyncio
 async def test_a_waiting_items_call_returns_when_a_sync_moves_the_bundle(monkeypatch):
-    """The long poll kb holds open through the singleton door, in place of an event."""
+    """The long poll kb holds open over the edge, in place of an event."""
     library = _library(1)
 
     class _Held:

@@ -21,7 +21,7 @@ use crate::relay::{async_trait_free::BoxFut, ClientError, StoreClient};
 
 pub const MAX_LINE: usize = 1 << 20;
 pub const TIMEOUT: Duration = Duration::from_secs(75);
-pub const OPERATOR_COMMANDS: [&str; 2] = ["enrol_link", "devices"];
+pub const OPERATOR_COMMANDS: [&str; 3] = ["enrol_link", "enrol_approve", "devices"];
 
 pub fn socket_path() -> PathBuf {
     std::env::var("AWM_OPERATIONS_DOOR_SOCKET").ok().filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| {
@@ -30,7 +30,7 @@ pub fn socket_path() -> PathBuf {
 }
 
 /// One local command from an operator on alcor (R85).
-pub fn operator_command(home: &Home, req: &Value) -> Value {
+pub async fn operator_command(home: &Home, req: &Value) -> Value {
     match req.get("cmd").and_then(Value::as_str) {
         Some("enrol_link") => {
             let minutes = req.get("minutes").and_then(Value::as_i64).unwrap_or(15);
@@ -43,6 +43,10 @@ pub fn operator_command(home: &Home, req: &Value) -> Value {
                 }
                 Err(e) => json!({"error": e.message}),
             }
+        }
+        Some("enrol_approve") => {
+            let code = req.get("code").and_then(Value::as_str).unwrap_or_default();
+            home.approver.enrol_approve(code).await.unwrap_or_else(|e| json!({"error": e.message}))
         }
         Some("devices") => home.approver.devices().unwrap_or_else(|e| json!({"error": e.message})),
         _ => json!({"error": format!("commands: {}", OPERATOR_COMMANDS.join(", "))}),
@@ -70,7 +74,7 @@ pub async fn serve(home: Arc<Home>, path: &Path) -> anyhow::Result<tokio::task::
                 let _ = reader.read_line(&mut line).await;
                 let req: Value = serde_json::from_str(line.trim()).unwrap_or(json!({}));
                 let out = if req.get("cmd").is_some() {
-                    if peer == Some(me) { operator_command(&home, &req) } else { json!({"error": "operator commands run as the service's own user"}) }
+                    if peer == Some(me) { operator_command(&home, &req).await } else { json!({"error": "operator commands run as the service's own user"}) }
                 } else {
                     let verb = req.get("verb").and_then(Value::as_str).unwrap_or_default();
                     match home.call(verb, req.get("args").cloned().unwrap_or(json!({})), req.get("node").and_then(Value::as_str)).await {

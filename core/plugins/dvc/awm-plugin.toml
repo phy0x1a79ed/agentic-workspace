@@ -1,18 +1,31 @@
 [plugin]
 name = "dvc"
 version = "0.2.0"
+exclusive = true
 
 [[service]]
 name = "dvc"
 
 [[tool]]
 name = "dvc"
+node = true
 major = 1
-tier = "on"
+verbs = [
+    "coverage", "gc", "jobs", "mount", "pull", "push", "resolve", "run", "runs", "schedule",
+    "scope_status", "status", "sync", "task",
+]
 
-# No needs. routine keeps the two backup timers through plain calls, and a routine outage
-# shows in `jobs` as registered: false.
+# Another node reads a scope's data state through `node`.
+[tool.verb.scope_status]
+level = "public"
+
 [needs]
 secrets = []
 network = ["*.globus.org"]
 platform = ["linux"]
+
+# A failed timer run pages Tony. Soft: an operations outage leaves the page in dvc's log.
+[[calls]]
+tool = "operations"
+verbs = ["request_human"]
+soft = true

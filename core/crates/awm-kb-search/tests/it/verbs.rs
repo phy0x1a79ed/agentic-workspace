@@ -7,7 +7,7 @@ use crate::common::*;
 use serde_json::{json, Value};
 
 fn env(dir: &std::path::Path) -> Env {
-    Env { hub_url: "http://127.0.0.1:1".into(), service: "kb".into(), plugin: "kb".into(), node: HERE.into(), awm_dir: dir.into(), token_file: None }
+    Env::new("http://127.0.0.1:1", "kb", HERE, dir)
 }
 
 #[tokio::test]
@@ -77,9 +77,9 @@ async fn the_handlers_answer_through_the_service() {
     assert_eq!(e.error_class, "QueryError");
 
     let peer = Caller { node: "shaula".into(), ..Caller::default() };
-    let out = t.call_as("query", json!({"query": "kitchen sink"}), peer.clone(), Some("peer:shaula")).await.unwrap();
+    let out = t.call_as("query", json!({"query": "kitchen sink"}), peer.clone(), None).await.unwrap();
     assert_eq!(ids(&out["journals"]["exact"]), ["j1"]);
-    let got = t.call_as("get", json!({"source": "journals", "id": "j1"}), peer, Some("peer:shaula")).await.unwrap();
+    let got = t.call_as("get", json!({"source": "journals", "id": "j1"}), peer, None).await.unwrap();
     assert_eq!(got["document"]["origin"], json!({"node": HERE}));
     assert_eq!(got["document"]["frozen"], false);
 }
@@ -109,7 +109,7 @@ async fn sources_lists_fields_default_and_health() {
     for key in ["semantic", "documents"] {
         assert!(out.get(key).is_some(), "{key}");
     }
-    let relayed = r.search.sources(Some("peer:vega")).await;
+    let relayed = r.search.sources(Some("vega")).await;
     assert_eq!(relayed["sources"].as_array().unwrap().len(), 2, "a peer caller sees this node's sources alone");
     assert!(relayed.get("peers").is_none());
     let status = r.search.status(None).await;

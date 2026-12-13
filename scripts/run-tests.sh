@@ -34,6 +34,8 @@ COMP="$WS/awm/service_components/grantlib:$WS/awm/service_components/config:$WS/
 # dist name -> "<source-root-dir>::<test-dir>"
 declare -A DISTS=(
   [contract]="$WS/test/contract::$WS/test/contract"
+  [sdk]="$WS/core/sdk::$WS/test/sdk"
+  [state]="$WS/core::$WS/test/state"
   [gatewayclient]="$WS/awm/service_components/gatewayclient::$WS/awm/service_components/gatewayclient/tests"
   [config]="$WS/awm/service_components/config::$WS/awm/service_components/config/tests"
   [persistence]="$WS/awm/service_components/persistence::$WS/awm/service_components/persistence/tests"
@@ -49,10 +51,11 @@ declare -A DISTS=(
   [grantlib]="$WS/awm/service_components/grantlib::$WS/awm/service_components/grantlib/tests"
   [trustpolicy]="$WS/awm/service_components/trustpolicy::$WS/awm/service_components/trustpolicy/tests"
   [wake]="$WS/awm/plugins/wake::$WS/awm/plugins/wake/tests"
+  [arbutus]="$WS/awm/plugins/arbutus::$WS/awm/plugins/arbutus/tests"
 )
 
 # Stable run order.
-ORDER=(contract gatewayclient config persistence grantlib usage 2fa ssh rlm-factorio vpn claude-science engcyc trilium zotero trustpolicy wake)
+ORDER=(contract sdk state gatewayclient config persistence grantlib usage 2fa ssh rlm-factorio vpn claude-science engcyc trilium zotero trustpolicy wake arbutus)
 
 CHANGED_BASE=""
 SMOKE=0

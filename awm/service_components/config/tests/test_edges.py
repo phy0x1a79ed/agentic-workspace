@@ -39,26 +39,6 @@ def test_one_network_per_edge():
     assert edges.network("spare", "work") is None
 
 
-def test_singletons_have_doors():
-    assert edges.singleton_tools() == ["2fa", "channel"]
-    assert edges.singleton_door("spare")["port"] == 2201
-    assert edges.singleton_door("home") is None
-
-
-def test_a_singleton_admits_its_host_and_its_callers():
-    assert edges.may_call("spare", "2fa") and edges.may_call("Home.lan", "2fa")
-    assert not edges.may_call("work", "2fa") and not edges.may_call(None, "2fa")
-    assert edges.may_call("work", "channel") and edges.may_call("work", "journal")
-
-
-def test_a_planned_caller_is_left_out(tmp_path, monkeypatch):
-    planned = tmp_path / "edges.yml"
-    planned.write_text("nodes: {a: {role: standby}, b: {role: admin, planned: true}, c: {role: work}}\n"
-                       "singleton_doors: {a: {port: 2201, network: lan}}\n"
-                       "singletons: [{tool: t, host: a, callers: [b, c]}]\n")
-    monkeypatch.setenv(edges.EDGES_FILE_ENV, str(planned))
-    assert edges.may_call("c", "t") and not edges.may_call("b", "t")
-
 
 def test_default_path_is_node_config(monkeypatch, tmp_path):
     import awm.config as config
@@ -90,24 +70,13 @@ def test_an_edge_is_a_network_name_or_a_map_with_its_key(tmp_path, monkeypatch):
 @pytest.mark.parametrize("edge, error", [
     ("{network: lan, key: admin}", "key 'admin'"),
     ("{key: service}", "network None"),
-    ("{network: lan, kee: service}", "only network and key"),
+    ("{network: lan, kee: service}", "takes only"),
+    ("{network: lan, key: service, tools: [search]}", "takes only"),
+    ("{network: lan, port: http}", "not a port"),
 ])
 def test_rejects_a_bad_edge_map(tmp_path, monkeypatch, edge, error):
     bad = tmp_path / "edges.yml"
     bad.write_text(f"nodes: {{a: {{role: homebase}}, b: {{role: work}}}}\nedges: {{a: {{b: {edge}}}}}\n")
-    monkeypatch.setenv(edges.EDGES_FILE_ENV, str(bad))
-    with pytest.raises(ValueError, match=error):
-        edges.load()
-
-
-@pytest.mark.parametrize("singleton, error", [
-    ("{tool: t, host: a}", "no callers list"),
-    ("{tool: t, host: a, callers: [b]}", "caller b is no node"),
-])
-def test_rejects_a_bad_callers_list(tmp_path, monkeypatch, singleton, error):
-    bad = tmp_path / "edges.yml"
-    bad.write_text("nodes: {a: {role: standby}}\nsingleton_doors: {a: {port: 2201, network: lan}}\n"
-                   f"singletons: [{singleton}]\n")
     monkeypatch.setenv(edges.EDGES_FILE_ENV, str(bad))
     with pytest.raises(ValueError, match=error):
         edges.load()
@@ -119,21 +88,6 @@ def test_missing_file_is_empty_fleet(tmp_path, monkeypatch):
     assert not edges.reaches("home", "spare")
 
 
-def test_admits_a_peer_only_over_an_edge_to_this_node(monkeypatch):
-    monkeypatch.setenv("AWM_NODE_NAME", "work")
-    assert edges.here() == "work"
-    assert edges.admits("peer:home")
-    assert not edges.admits("peer:spare")
-    assert not edges.admits("peer:")
-    assert not edges.admits("peer:  ")
-    assert not edges.admits(" PEER:Spare ")
-    assert edges.admits(" Peer:HOME ")
-    assert not edges.admits("peer")
-    assert not edges.admits(" Peer ")
-    for stamp in (None, "", "user:operator", "agent:awm/dev"):
-        assert edges.admits(stamp), stamp
-
-
 def test_role_of_a_listed_and_an_unlisted_node():
     assert edges.role("relay") == "station"
     assert edges.role("nowhere") is None
@@ -143,14 +97,6 @@ def test_names_compare_by_first_label(monkeypatch):
     monkeypatch.setenv("AWM_NODE_NAME", "Work.example.org")
     assert edges.here() == "work"
     assert edges.reaches("HOME.lan", "work")
-    assert edges.admits("peer:home.example.org")
-
-
-def test_caller_peer_names_the_node_of_a_peer_stamp():
-    from awm.config import caller_peer
-    assert caller_peer("peer:mira") == "mira"
-    for value in (None, "", "peer", "peer:", "tony", "user:mira", "mira"):
-        assert caller_peer(value) is None
 
 
 def test_operator_dm_falls_back_to_tonys_dm(monkeypatch):
@@ -161,3 +107,9 @@ def test_operator_dm_falls_back_to_tonys_dm(monkeypatch):
     monkeypatch.setenv("AWM_OPERATOR_DM_CHANNEL", " dm:1 ")
     monkeypatch.setenv("AWM_OPERATOR_DM_ACCOUNT", "other-bot")
     assert config.operator_dm() == ("other-bot", "dm:1")
+
+
+def test_a_full_edge_carries_its_port_and_account_and_a_node_its_key():
+    assert edges._edge("spare", "home") == {"network": "lan", "key": "service", "port": 2201, "user": "awm"}
+    assert edges._edge("home", "spare") == {"network": "lan", "key": "user", "port": None, "user": None}
+    assert edges.nodes()["spare"]["key"] == "c3BhcmU"

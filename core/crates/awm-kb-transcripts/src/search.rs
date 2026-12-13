@@ -124,7 +124,7 @@ pub fn entered(transcript: &Path, hide_path: &dyn Fn(&str) -> bool) -> bool {
     false
 }
 
-/// A compiled `transcripts_search` pattern.
+/// A compiled `journal transcript_search` pattern.
 pub type Pattern = fancy_regex::Regex;
 
 /// Compile a Python pattern. `fancy-regex` covers its lookarounds and backreferences.

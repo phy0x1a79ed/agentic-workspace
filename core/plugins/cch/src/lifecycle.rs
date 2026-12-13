@@ -1,6 +1,6 @@
 //! Starting, resuming, adopting and stopping the background sessions other agents ask for, their
 //! lineage records, and the rows of `list`. A pending record is written before every launch and
-//! `parent` comes only from the caller pid the gateway stamped, so every session has a declared
+//! `parent` comes only from the calling session the mesh proved, so every session has a declared
 //! mode and no model can claim a parent.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout, Instant};
 
+use crate::app::Who;
 use crate::gateway::{Call, Gateway};
 use crate::ledger;
 use crate::lineage::{self, Mode, Processes, Procfs};
@@ -60,8 +61,6 @@ pub const ENSURE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const STOP_ENSURE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How much of the replaced session's conversation a fresh one starts with.
 pub const TAIL_TURNS: usize = 8;
-/// The argument the verb table puts the gateway-stamped caller pid under.
-pub const CALLER_PID: &str = "_caller_pid";
 /// The `code` of a refusal because no daemon runs.
 pub const DAEMON_DOWN: &str = "daemon_down";
 /// Why an isolated start without a scope is refused: it would have no worktree to mount.
@@ -91,8 +90,8 @@ pub const BRIEF: &str = r#"You are a worker session, started by {started_by}. {w
 2. Report what you did {report_to}.
 3. Close with `reflection(verb="stop", args={{confirm:true}})`. It stops your own session, so it takes no `to`."#;
 
-/// Wrap the first prompt of every briefed start, whoever starts it: a session, a routine's fixer,
-/// a deploy's refresh or a board button.
+/// Wrap the first prompt of every briefed start, whoever starts it: a session, a deploy's
+/// refresh or a board button.
 pub const PROMPT_PREFIX: &str = "Your task, from {started_by}:\n\n";
 pub const PROMPT_SUFFIX: &str = "\n\nWhen this task is done, landed and verified, sign off with the `retire` skill: debrief, report {report_to}, then stop. Do not wait idle for more work. Keep to this task and message no other session.";
 
@@ -107,7 +106,7 @@ pub const HINT_SUGGEST: &str =
     "Your starter suggests {project}/{scope}. Take it when the work fits there. Choose another scope when it does not. ";
 pub const HINT_PROJECT: &str = "Your starter suggests the project {project}. ";
 
-pub const REPORT_TO_PARENT: &str = r#"to the session that started you: `SendMessage` it when `ListAgents` lists it, else `reflection(verb="message", args={{to:{{id:"{target}"}}, text:…}})`"#;
+pub const REPORT_TO_PARENT: &str = r#"to the session that started you: `SendMessage` it when `ListAgents` lists it, else `channel(verb="post", args={{kind:"peer", name:"{target}", text:…}})`"#;
 pub const REPORT_TO_PROMPT: &str =
     "where your first prompt asks. When it names no place, your debrief journal is the report";
 
@@ -401,64 +400,36 @@ pub fn station_refusal(edges: anyhow::Result<EdgeList>, node: &str) -> Option<St
     }
 }
 
-/// The station refusal, else the peer-edge refusal of `as_`. Reads the edge list.
-pub fn who_may_refusal<E: Effects>(fx: &E, as_: Option<&str>) -> Option<String> {
-    station_refusal(fx.edges(), &fx.node_name()).or_else(|| crate::app::caller_refusal(as_, || fx.edges()))
+/// The station refusal, else the peer-edge refusal of a caller on `peer`. Reads the edge list.
+pub fn who_may_refusal<E: Effects>(fx: &E, peer: Option<&str>) -> Option<String> {
+    station_refusal(fx.edges(), &fx.node_name()).or_else(|| crate::app::caller_refusal(peer, || fx.edges()))
 }
 
-fn caller_name(as_: Option<&str>) -> String {
-    config::caller_peer(as_).or(as_.filter(|a| !a.is_empty())).unwrap_or("local").to_string()
+/// The node a session's `caller` record names: the peer, else `local`.
+fn caller_name(who: &Who) -> String {
+    who.peer.clone().unwrap_or_else(|| "local".into())
 }
 
-/// The calling session's own record, checked against the live process so a stale record cannot
-/// name a parent. `pid` is the gateway-stamped caller pid as the verb received it.
-pub fn caller_record<E: Effects>(fx: &E, pid: &Value) -> Option<Object> {
-    let pid = pid.as_i64().filter(|p| *p > 0).and_then(|p| u32::try_from(p).ok())?;
-    let rec = read_object(&fx.paths().home.session_record(pid))?;
-    let live = fx.procs().start(pid)?;
-    let claimed = rec.get("procStart").map(py_str).unwrap_or_default();
-    (claimed.is_empty() || claimed == live).then_some(rec)
-}
-
-/// The canonical id of the session a record names.
-pub fn session_ref(rec: Option<&Object>) -> Option<String> {
-    text(rec?.get("sessionId")).and_then(ledger::key)
-}
-
-/// The calling session's canonical id.
-pub fn parent_of<E: Effects>(fx: &E, pid: &Value) -> Option<String> {
-    session_ref(caller_record(fx, pid).as_ref())
-}
-
-fn refuse_unknown_caller<E: Effects>(fx: &E, args: &Value) -> Result<(), Refused> {
-    // No caller pid means an operator or a service (the front door), which carries no mode.
-    let pid = args.get(CALLER_PID).filter(|v| !v.is_null());
-    match pid {
-        Some(pid) if lineage::mode_of_arg(fx.paths(), fx.procs(), pid) == Mode::Unknown => {
-            Err(Refused::new("the caller's mode could not be determined, so it may not start sessions"))
-        }
+fn refuse_unknown_caller(who: &Who) -> Result<(), Refused> {
+    // No calling session means an operator or a service (the front door), which carries no mode.
+    match (&who.session, &who.mode) {
+        (Some(_), Mode::Unknown) => Err(Refused::new("the caller's mode could not be determined, so it may not start sessions")),
         _ => Ok(()),
     }
 }
 
-/// Why the session at `caller_pid` may not `verb` the job `rec` records, or None when it may.
+/// Why the calling session may not `verb` the job `rec` records, or None when it may.
 ///
-/// A session with a cx mode acts only on the jobs it started. No caller pid, or a pid that is
+/// A session with a cx mode acts only on the jobs it started. No calling session, or one that is
 /// positively not a cx session, is an operator or a service and may act on any job cx started.
-pub fn caller_refusal_for<E: Effects>(fx: &E, caller_pid: &Value, rec: &Object, verb: &str) -> Option<String> {
-    if caller_pid.is_null() {
-        return None;
+pub fn caller_refusal_for(who: &Who, rec: &Object, verb: &str) -> Option<String> {
+    let parent = who.session.as_deref()?;
+    match &who.mode {
+        Mode::Ungated => None,
+        Mode::Unknown => Some(format!("the caller's mode could not be determined, so it may not {verb} sessions")),
+        Mode::Declared(_) if text(rec.get("parent")) == Some(parent) => None,
+        Mode::Declared(_) => Some(format!("a session may {verb} only the jobs it started")),
     }
-    match lineage::mode_of_arg(fx.paths(), fx.procs(), caller_pid) {
-        Mode::Ungated => return None,
-        Mode::Unknown => return Some(format!("the caller's mode could not be determined, so it may not {verb} sessions")),
-        Mode::Declared(_) => {}
-    }
-    let parent = parent_of(fx, caller_pid);
-    if parent.is_some() && parent.as_deref() == text(rec.get("parent")) {
-        return None;
-    }
-    Some(format!("a session may {verb} only the jobs it started"))
 }
 
 /// Return once a daemon runs, asking the keeper first; else refuse with [`DAEMON_DOWN`].
@@ -811,21 +782,24 @@ fn fill(template: &str, vars: &[(&str, &str)]) -> String {
 /// A calling session is the parent the session reports to, and outranks a `started_by` the caller
 /// supplied. A background parent is addressed by its job id, which a rename does not change; an
 /// interactive one by its name.
-fn starter(spec: &Spec, caller_rec: Option<&Object>) -> (String, String) {
-    if let Some((parent, rec)) = caller_rec.and_then(|r| Some((text(r.get("sessionId")).and_then(ledger::key)?, r))) {
-        let name = rec.get("name").filter(|v| truthy(Some(v))).map(py_str).unwrap_or_default();
-        let name = py_strip(&name).to_string();
+fn starter(spec: &Spec, who: &Who) -> (String, String) {
+    if let Some(parent) = &who.session {
+        let name = py_strip(who.name.as_deref().unwrap_or_default()).to_string();
         let started_by =
             if name.is_empty() { format!("the session {parent}") } else { format!("the session {name} ({parent})") };
-        return (started_by, fill(REPORT_TO_PARENT, &[("target", &parent)]));
+        let target = match &who.peer {
+            Some(node) => format!("{parent}@{node}"),
+            None => parent.clone(),
+        };
+        return (started_by, fill(REPORT_TO_PARENT, &[("target", &target)]));
     }
     (spec.started_by.clone().unwrap_or_else(|| "an awm service".into()), REPORT_TO_PROMPT.to_string())
 }
 
 /// The first prompt between the prefix and suffix every briefed start shares.
-pub fn task_prompt(spec: &Spec, caller_rec: Option<&Object>) -> Option<String> {
+pub fn task_prompt(spec: &Spec, who: &Who) -> Option<String> {
     let prompt = spec.prompt.as_deref().filter(|p| !p.is_empty())?;
-    let (started_by, report_to) = starter(spec, caller_rec);
+    let (started_by, report_to) = starter(spec, who);
     Some(format!(
         "{}{prompt}{}",
         fill(PROMPT_PREFIX, &[("started_by", &started_by)]),
@@ -834,8 +808,8 @@ pub fn task_prompt(spec: &Spec, caller_rec: Option<&Object>) -> Option<String> {
 }
 
 /// The lifecycle brief for a start, naming who to report to.
-pub fn brief_text(spec: &Spec, caller_rec: Option<&Object>) -> String {
-    let (started_by, report_to) = starter(spec, caller_rec);
+pub fn brief_text(spec: &Spec, who: &Who) -> String {
+    let (started_by, report_to) = starter(spec, who);
     let project = spec.project.as_deref().unwrap_or("None");
     let scope = spec.scope.as_deref().unwrap_or("None");
     let mv = fill(MOVE, &[]);
@@ -857,21 +831,20 @@ pub fn brief_text(spec: &Spec, caller_rec: Option<&Object>) -> String {
 
 // --- start ---------------------------------------------------------------------
 
-/// Create a named background session in a scope's worktree, or in the lobby. `args` are the verb's
-/// arguments with the caller pid under [`CALLER_PID`]; `as_` is the gateway's caller stamp.
-pub async fn start<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Value {
-    start_inner(fx, args, as_).await.unwrap_or_else(|f| f.answer("start"))
+/// Create a named background session in a scope's worktree, or in the lobby, for `who`.
+pub async fn start<E: Effects>(fx: &E, args: &Value, who: &Who) -> Value {
+    start_inner(fx, args, who).await.unwrap_or_else(|f| f.answer("start"))
 }
 
-async fn start_inner<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Result<Value, Failure> {
-    let (a, stamp) = (args.clone(), as_.map(str::to_string));
+async fn start_inner<E: Effects>(fx: &E, args: &Value, who: &Who) -> Result<Value, Failure> {
+    let (a, w) = (args.clone(), who.clone());
     let mut spec = blocking(fx, move |fx| -> Result<Spec, Refused> {
-        if let Some(reason) = who_may_refusal(fx, stamp.as_deref()) {
+        if let Some(reason) = who_may_refusal(fx, w.peer.as_deref()) {
             return Err(Refused::new(reason));
         }
         let mut spec = parse(&a)?;
         ensure_starts_dir(fx.paths())?;
-        refuse_unknown_caller(fx, &a)?;
+        refuse_unknown_caller(&w)?;
         if spec.strict_mcp {
             spec.mcp_config = Some(write_mcp_config(fx.paths())?);
         }
@@ -901,13 +874,11 @@ async fn start_inner<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Res
         Some(_) if spec.scope.is_some() => tag_scope(fx, &spec).await,
         Some(_) => Some("the session started in the lobby, so no scope was tagged; tag its scope once it has one".into()),
     };
-    let pid = args.get(CALLER_PID).cloned().unwrap_or(Value::Null);
-    let caller_rec = blocking(fx, move |fx| caller_record(fx, &pid)).await;
-    let parent = session_ref(caller_rec.as_ref());
-    let caller = caller_name(as_);
+    let parent = who.session.clone();
+    let caller = caller_name(who);
     if spec.brief {
-        spec.brief_text = Some(brief_text(&spec, caller_rec.as_ref()));
-        spec.prompt = task_prompt(&spec, caller_rec.as_ref());
+        spec.brief_text = Some(brief_text(&spec, who));
+        spec.prompt = task_prompt(&spec, who);
     }
 
     let guard = fx.start_lock().lock().await;
@@ -937,7 +908,7 @@ async fn start_inner<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Res
     record.insert("pinned".into(), json!(spec.pin));
     record.insert("brief".into(), json!(spec.brief));
     record.insert("lobby".into(), json!(spec.lobby));
-    if let Some(r9) = caller_rec.as_ref().and_then(|r| text(r.get("sessionId")).and_then(ledger::key)) {
+    if let Some(r9) = &parent {
         record.insert("parent_session".into(), json!(r9));
     }
     if spec.lobby {
@@ -1465,10 +1436,10 @@ async fn retire<E: Effects>(fx: &E, old: &SessionId) {
 
 /// Give a job cx did not start a lineage record, so cx may resume and stop it: a session started
 /// by hand that a keeper now keeps.
-pub async fn adopt<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Value {
-    let (a, stamp) = (args.clone(), as_.map(str::to_string));
+pub async fn adopt<E: Effects>(fx: &E, args: &Value, who: &Who) -> Value {
+    let (a, peer) = (args.clone(), who.peer.clone());
     let checked = blocking(fx, move |fx| -> Result<(String, String, Object), String> {
-        if let Some(reason) = who_may_refusal(fx, stamp.as_deref()) {
+        if let Some(reason) = who_may_refusal(fx, peer.as_deref()) {
             return Err(reason);
         }
         let id = named_session(a.get("session_id"))?;
@@ -1486,7 +1457,7 @@ pub async fn adopt<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Value
     };
     let pinned = pins::pinned(&fx.paths().home).await.contains(&job);
     let now = fx.now();
-    let caller = caller_name(as_);
+    let caller = caller_name(who);
     let j = id.clone();
     let written = blocking(fx, move |fx| {
         let (project, scope) = project_scope(fx.paths(), text(state.get("cwd")));
@@ -1522,8 +1493,8 @@ enum Resume {
 
 /// Bring back a stopped job that `start` created, with its own conversation, or start a new job
 /// from a retired session's transcript.
-pub async fn resume<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Value {
-    resume_inner(fx, args, as_).await.unwrap_or_else(|f| f.answer("resume"))
+pub async fn resume<E: Effects>(fx: &E, args: &Value, who: &Who) -> Value {
+    resume_inner(fx, args, who).await.unwrap_or_else(|f| f.answer("resume"))
 }
 
 /// A job started above the ceiling stays down: resume carries its recorded effort back.
@@ -1536,10 +1507,10 @@ fn check_recorded_effort(rec: &Object) -> Result<(), Refused> {
     }
 }
 
-async fn resume_inner<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Result<Value, Failure> {
-    let (a, stamp) = (args.clone(), as_.map(str::to_string));
+async fn resume_inner<E: Effects>(fx: &E, args: &Value, who: &Who) -> Result<Value, Failure> {
+    let (a, w) = (args.clone(), who.clone());
     let step = blocking(fx, move |fx| -> Result<Resume, Refused> {
-        if let Some(reason) = who_may_refusal(fx, stamp.as_deref()) {
+        if let Some(reason) = who_may_refusal(fx, w.peer.as_deref()) {
             return Err(Refused::new(reason));
         }
         let id = named_session(a.get("session_id")).map_err(Refused::new)?;
@@ -1550,7 +1521,7 @@ async fn resume_inner<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Re
                 "session {id} was not started by reflection start_other, so it will not be resumed"
             )));
         };
-        if let Some(reason) = caller_refusal_for(fx, a.get(CALLER_PID).unwrap_or(&Value::Null), &rec, "resume") {
+        if let Some(reason) = caller_refusal_for(&w, &rec, "resume") {
             return Err(Refused::new(reason));
         }
         check_recorded_effort(&rec)?;
@@ -1561,7 +1532,7 @@ async fn resume_inner<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Re
     })
     .await?;
     let (job, id, rec) = match step {
-        Resume::Retired(id, rec) => return resume_retired(fx, &id, rec, args).await,
+        Resume::Retired(id, rec) => return resume_retired(fx, &id, rec, args, who).await,
         Resume::Respawn(job, id, rec) => (job, id, rec),
     };
     ensure_daemon(fx.daemon(), "resumed", ENSURE_TIMEOUT).await?;
@@ -1637,12 +1608,13 @@ async fn resume_retired<E: Effects>(
     id: &SessionId,
     rec: Option<Object>,
     args: &Value,
+    who: &Who,
 ) -> Result<Value, Failure> {
     let rec = rec.unwrap_or_default();
     let native = id.harness_native();
-    let (a, r, sid) = (args.clone(), rec.clone(), native.clone());
+    let (a, r, sid, w) = (args.clone(), rec.clone(), native.clone(), who.clone());
     let (spec, cwd) = blocking(fx, move |fx| -> Result<(Spec, String), Refused> {
-        if let Some(reason) = caller_refusal_for(fx, a.get(CALLER_PID).unwrap_or(&Value::Null), &r, "resume") {
+        if let Some(reason) = caller_refusal_for(&w, &r, "resume") {
             return Err(Refused::new(reason));
         }
         check_recorded_effort(&r)?;
@@ -1741,10 +1713,10 @@ async fn resume_retired<E: Effects>(
 ///
 /// An unpinned session keeps its conversation. A pinned one is a kept session that a keeper
 /// replaces, so it is unpinned and removed with `claude rm`.
-pub async fn stop<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Value {
-    let (a, stamp) = (args.clone(), as_.map(str::to_string));
+pub async fn stop<E: Effects>(fx: &E, args: &Value, who: &Who) -> Value {
+    let (a, w) = (args.clone(), who.clone());
     let checked = blocking(fx, move |fx| -> Result<(String, String, Object), String> {
-        if let Some(reason) = crate::app::caller_refusal(stamp.as_deref(), || fx.edges()) {
+        if let Some(reason) = crate::app::caller_refusal(w.peer.as_deref(), || fx.edges()) {
             return Err(reason);
         }
         let id = named_session(a.get("session_id"))?;
@@ -1752,7 +1724,7 @@ pub async fn stop<E: Effects>(fx: &E, args: &Value, as_: Option<&str>) -> Value 
         let Some(rec) = read_lineage(fx.paths(), &id.canonical()) else {
             return Err(format!("session {id} was not started by reflection start_other, so it will not be stopped"));
         };
-        if let Some(reason) = caller_refusal_for(fx, a.get(CALLER_PID).unwrap_or(&Value::Null), &rec, "stop") {
+        if let Some(reason) = caller_refusal_for(&w, &rec, "stop") {
             return Err(reason);
         }
         Ok((id.canonical(), job, rec))
@@ -2349,15 +2321,6 @@ mod tests {
             rec.as_object().cloned().unwrap()
         }
 
-        /// The test process as a background session, optionally cx-started.
-        fn parent_session(&self, mode: Option<&str>) {
-            self.add(PARENT_JOB, "caller", ME);
-            self.record(ME, "bg", Some(PARENT_JOB), "caller");
-            if let Some(mode) = mode {
-                self.lineage(PARENT_JOB, json!({"mode": mode, "name": "caller"}));
-            }
-        }
-
         fn pendings(&self) -> Vec<String> {
             let mut out: Vec<String> = std::fs::read_dir(self.paths.starts_dir())
                 .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
@@ -2601,16 +2564,17 @@ mod tests {
         }
     }
 
+    /// The session of job [`PARENT_JOB`] as a caller, in `mode`.
+    fn parent(mode: Option<&str>) -> Who {
+        Who { session: Some(id_of(PARENT_JOB)), name: Some("caller".into()), peer: None, mode: Mode::from_wire(mode) }
+    }
+
     async fn start_fit(w: &Fx, args: Value) -> Value {
-        start(w, &merged(&[fit(), args]), None).await
+        start_as(w, args, &Who::default()).await
     }
 
-    async fn start_as(w: &Fx, args: Value, as_: &str) -> Value {
-        start(w, &merged(&[fit(), args]), Some(as_)).await
-    }
-
-    async fn stop_job(w: &Fx, args: Value) -> Value {
-        stop(w, &args, None).await
+    async fn start_as(w: &Fx, args: Value, who: &Who) -> Value {
+        start(w, &merged(&[fit(), args]), who).await
     }
 
     fn system_prompt(spec: &LaunchSpec) -> Option<String> {
@@ -2632,8 +2596,7 @@ mod tests {
     #[tokio::test]
     async fn test_start_returns_the_contract_and_writes_lineage() {
         let w = Fx::new();
-        w.parent_session(None);
-        let out = start_fit(&w, on(json!({"prompt": "do it", "mode": "rep", CALLER_PID: ME}))).await;
+        let out = start_as(&w, on(json!({"prompt": "do it", "mode": "rep"})), &parent(None)).await;
         assert!(out["link_reason"].is_string());
         let expected = json!({
             "ok": true, "session_id": chosen_id(&w), "name": "demo", "node": "testnode",
@@ -2689,7 +2652,7 @@ mod tests {
     async fn test_a_peer_that_reaches_here_may_start_and_is_recorded_as_the_caller() {
         let w = Fx::new();
         w.peers();
-        let out = start_as(&w, base(), "peer:nodea").await;
+        let out = start_as(&w, base(), &Who { peer: Some("nodea".into()), ..Who::default() }).await;
         assert_eq!(out["ok"], json!(true), "{out}");
         assert_eq!(read_lineage(&w.paths, &chosen_id(&w)).unwrap()["caller"], json!("nodea"));
     }
@@ -2794,13 +2757,13 @@ mod tests {
     #[tokio::test]
     async fn test_a_moded_session_stops_only_its_own_children() {
         let w = Fx::new();
-        w.parent_session(Some("representative"));
+        let (me, args) = (parent(Some("representative")), json!({"session_id": id_of(CHILD_JOB)}));
         w.add(CHILD_JOB, "child", CHILD_PID);
         w.lineage(CHILD_JOB, json!({"parent": "zzzzzzzz"}));
-        let out = stop_job(&w, json!({"session_id": id_of(CHILD_JOB), CALLER_PID: ME})).await;
+        let out = stop(&w, &args, &me).await;
         assert!(refused(&out) && reason(&out).contains("started"));
         w.lineage(CHILD_JOB, json!({"parent": id_of(PARENT_JOB)}));
-        let out = stop_job(&w, json!({"session_id": id_of(CHILD_JOB), CALLER_PID: ME})).await;
+        let out = stop(&w, &args, &me).await;
         assert_eq!((&out["ok"], &out["session_id"]), (&json!(true), &json!(id_of(CHILD_JOB))));
         assert_eq!(w.stops(), [CHILD_JOB]);
     }
@@ -2808,12 +2771,9 @@ mod tests {
     #[tokio::test]
     async fn test_stop_refuses_a_caller_whose_mode_is_unknown() {
         let w = Fx::new();
-        // The Python test's caller had an ancestor that may be a session; here the caller may be one.
-        w.procs.may.store(true, Ordering::SeqCst);
         w.add(CHILD_JOB, "child", CHILD_PID);
         w.lineage(CHILD_JOB, json!({}));
-        std::fs::write(w.paths.home.roster(), "{ not json").unwrap();
-        let out = stop_job(&w, json!({"session_id": id_of(CHILD_JOB), CALLER_PID: ME})).await;
+        let out = stop(&w, &json!({"session_id": id_of(CHILD_JOB)}), &parent(Some("unknown"))).await;
         assert!(refused(&out) && reason(&out).contains("determined"));
         assert!(w.stops().is_empty());
     }
@@ -2859,9 +2819,7 @@ mod tests {
     #[tokio::test]
     async fn test_a_caller_whose_mode_is_unknown_may_not_start() {
         let w = Fx::new();
-        w.parent_session(None);
-        std::fs::write(w.paths.home.roster(), "{ not json").unwrap();
-        let out = start_fit(&w, on(json!({CALLER_PID: ME}))).await;
+        let out = start_as(&w, base(), &parent(Some("unknown"))).await;
         assert!(refused(&out) && reason(&out).contains("determined"));
         assert!(w.launched().is_empty());
     }
@@ -2959,7 +2917,7 @@ mod tests {
     // --- resume ------------------------------------------------------------------
 
     async fn resume_job(w: &Fx, args: Value) -> Value {
-        resume(w, &args, None).await
+        resume(w, &args, &Who::default()).await
     }
 
     /// A job cx started that has since stopped: lineage and state, no roster entry.

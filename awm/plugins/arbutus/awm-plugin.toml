@@ -1,0 +1,25 @@
+# The machines@1 backend for the Arbutus OpenStack project (docs/contracts/machines.md). The cloud
+# project's install config places it on shogun alone. It lists with the login account's read-only
+# credential, and runs each change in shogun's admin account under an admin_ssh grant.
+[plugin]
+name = "arbutus"
+version = "0.1.0"
+exclusive = true
+
+[[service]]
+name = "arbutus"
+install = "install.sh"
+
+# A backend: agents reach it only through gateway's machine verbs.
+[[tool]]
+name = "arbutus"
+major = 1
+implements = ["machines@1"]
+level = "public"
+user = false
+verbs = ["create", "destroy", "list", "start", "stop"]
+
+[needs]
+secrets = []
+network = ["identity.arbutus.alliancecan.ca", "*.arbutus.alliancecan.ca"]
+platform = ["linux"]

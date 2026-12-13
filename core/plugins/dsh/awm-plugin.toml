@@ -1,6 +1,7 @@
 [plugin]
 name = "dsh"
 version = "0.3.0"
+exclusive = true
 
 [[service]]
 name = "dsh"
@@ -14,13 +15,17 @@ rewrite_origin = true
 [[tool]]
 name = "dsh"
 major = 1
-tier = "off"
+verbs = ["logs", "model", "restart", "start", "status", "stop", "url"]
 
 [[tool]]
 name = "harness-ds"
 major = 1
-tier = "off"
 implements = ["harness@1"]
+level = "public"
+verbs = [
+    "compact", "find", "interrupt", "list", "platform", "resolve", "resume", "send", "set",
+    "start", "status", "stop",
+]
 
 [[page]]
 name = "dsh"
@@ -30,3 +35,13 @@ dir = "pages/dsh/dist"
 secrets = []
 network = ["openrouter.ai", "github.com", "api.github.com"]
 platform = ["linux"]
+
+[[calls]]
+tool = "reflection"
+verbs = ["harness_event"]
+soft = true
+
+[[calls]]
+tool = "auth"
+verbs = ["front"]
+soft = true

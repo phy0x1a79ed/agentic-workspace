@@ -1,4 +1,4 @@
-//! Slack: the Opal bot (`slack_bot_conn.py`). Tony's own account lives in `productivity`.
+//! Slack: the Opal bot (`slack_bot_conn.py`). Tony's own account is one of his own accounts (`crate::own`).
 //!
 //! The API base is `AWM_SLACK_API`, default `https://slack.com/api`.
 //!
@@ -126,10 +126,10 @@ pub struct SlackConnector {
 }
 
 impl SlackConnector {
-    /// The bot for an `xoxb-` token. A person's own token belongs in `productivity`.
+    /// The bot for an `xoxb-` token. A person's own token is one of Tony's own accounts.
     pub fn create(cfg: AccountConfig, hooks: Hooks) -> anyhow::Result<Arc<dyn Connector>> {
         if !cfg.token.starts_with("xoxb-") {
-            anyhow::bail!("slack account {:?} is not a bot (xoxb-) token; a person's own Slack belongs in productivity", cfg.name);
+            anyhow::bail!("slack account {:?} is not a bot (xoxb-) token; a person's own Slack is one of Tony's own accounts", cfg.name);
         }
         Ok(Arc::new(Self::bot(cfg, hooks, &Client::base_from_env())))
     }

@@ -17,9 +17,8 @@ use awm_kb_transcripts::{sweep, App};
 use crate::common::*;
 use serde_json::{json, Value};
 
-const PEER: Option<&str> = Some("peer:altair");
-const LOCAL: Option<&str> = None;
-const USER: Option<&str> = Some("user:tony");
+const PEER: bool = true;
+const LOCAL: bool = false;
 
 struct Slugs {
     root: std::path::PathBuf,
@@ -54,7 +53,7 @@ fn projects(out: &Value) -> BTreeSet<String> {
     out["hits"].as_array().unwrap().iter().map(|h| h["project"].as_str().unwrap().to_string()).collect()
 }
 
-async fn call(app: &App, verb: &str, args: Value, as_: Option<&str>) -> Result<Value, awm_kb_transcripts::Fail> {
+async fn call(app: &App, verb: &str, args: Value, as_: bool) -> Result<Value, awm_kb_transcripts::Fail> {
     match verb {
         "search" => app.search(&args, as_).await,
         "query" => app.query(&args, as_).await,
@@ -98,9 +97,7 @@ async fn a_peer_never_sees_what_a_mark_covers() {
     let r = tree(&s).await;
     for (verb, key, q) in [("search", "pattern", "(?i)kitchen"), ("query", "query", "kitchen")] {
         assert_eq!(projects(&call(&r.app, verb, json!({key: q}), PEER).await.unwrap()), s.visible(), "{verb}");
-        for as_ in [LOCAL, USER] {
-            assert_eq!(projects(&call(&r.app, verb, json!({key: q}), as_).await.unwrap()), s.all(), "{verb} {as_:?}");
-        }
+        assert_eq!(projects(&call(&r.app, verb, json!({key: q}), LOCAL).await.unwrap()), s.all(), "{verb}");
         // Naming a marked project gets what an unknown one gets.
         let named = call(&r.app, verb, json!({key: "kitchen", "project": s.nested}), PEER).await.unwrap();
         let unknown = call(&r.app, verb, json!({key: "kitchen", "project": "-no-such-project"}), PEER).await.unwrap();
@@ -142,9 +139,7 @@ async fn a_peer_never_sees_what_a_mark_covers() {
             out["hits"].as_array().unwrap().iter().filter(|h| h["project"] == json!(folder)).map(|h| if verb == "search" { h["session"].as_str().unwrap().to_string() } else { h["id"].as_str().unwrap().split(':').next().unwrap().to_string() }).collect()
         };
         assert_eq!(sessions(call(&r.app, verb, json!({key: "kitchen", "project": folder}), PEER).await.unwrap()), BTreeSet::from(["s-stay".to_string()]));
-        for as_ in [LOCAL, USER] {
-            assert_eq!(sessions(call(&r.app, verb, json!({key: "kitchen", "project": folder}), as_).await.unwrap()), BTreeSet::from(["a-wander".to_string(), "s-stay".to_string()]));
-        }
+        assert_eq!(sessions(call(&r.app, verb, json!({key: "kitchen", "project": folder}), LOCAL).await.unwrap()), BTreeSet::from(["a-wander".to_string(), "s-stay".to_string()]));
     }
     let out = r.app.search(&json!({"pattern": "kitchen", "project": folder, "limit": 1}), PEER).await.unwrap();
     assert_eq!(out["hits"].as_array().unwrap().iter().map(|h| h["session"].clone()).collect::<Vec<_>>(), [json!("s-stay")]);
@@ -156,9 +151,9 @@ async fn a_peer_never_sees_what_a_mark_covers() {
 
     // A peer cannot run the maintenance verbs.
     for (verb, args) in [("sweep", json!({"dry_run": true})), ("prune", json!({"days": 1}))] {
-        for as_ in [Some("peer"), PEER] {
-            let e = call(&r.app, verb, args.clone(), as_).await.unwrap_err();
-            assert_eq!((e.class, e.message), ("RuntimeError", format!("unknown function '{verb}'")));
+        {
+            let e = call(&r.app, verb, args.clone(), PEER).await.unwrap_err();
+            assert_eq!((e.class, e.message), ("RuntimeError", format!("unknown function 'transcript_{verb}'")));
         }
     }
 
@@ -199,7 +194,7 @@ async fn a_peer_never_sees_what_a_mark_covers() {
     assert_eq!(r.app.query(&json!({"query": "kitchen"}), LOCAL).await.unwrap()["hits"].as_array().unwrap().len(), 4);
 }
 
-/// A session productivity served from a grant: a tool result whose reply carries the notice.
+/// A session social served from a grant: a tool result whose reply carries the notice.
 fn served(text: &str) -> String {
     let reply = json!({"confidential": privacy::CONFIDENTIAL, "messages": [text]}).to_string();
     let line = json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": reply}]}});
@@ -207,7 +202,7 @@ fn served(text: &str) -> String {
 }
 
 #[tokio::test]
-async fn no_caller_sees_a_session_productivity_served_from_a_grant() {
+async fn no_caller_sees_a_session_social_served_from_a_grant() {
     let r = rig();
     write_gz(&r.archive().join("-p-open").join("s-open.jsonl.gz"), &msgs(&["the kitchen sink"]), 30.0);
     write_gz(&r.archive().join("-p-open").join("s-mail.jsonl.gz"), &served("kitchen invoice"), 30.0);
@@ -217,10 +212,8 @@ async fn no_caller_sees_a_session_productivity_served_from_a_grant() {
         out["hits"].as_array().unwrap().iter().map(|h| h["id"].as_str().or(h["session"].as_str()).unwrap().split(':').next().unwrap().to_string()).collect()
     };
     let open: BTreeSet<String> = ["s-open".to_string()].into();
-    for as_ in [LOCAL, USER] {
-        assert_eq!(sessions(r.app.query(&json!({"query": "kitchen"}), as_).await.unwrap()), open, "query {as_:?}");
-        assert_eq!(sessions(r.app.search(&json!({"pattern": "kitchen"}), as_).await.unwrap()), open, "search {as_:?}");
-    }
+    assert_eq!(sessions(r.app.query(&json!({"query": "kitchen"}), LOCAL).await.unwrap()), open, "query");
+    assert_eq!(sessions(r.app.search(&json!({"pattern": "kitchen"}), LOCAL).await.unwrap()), open, "search");
     let Rig { dir: _kept, app } = r;
     let src = Transcripts::new(Arc::new(app));
     let fields = awm_kb_transcripts::index::spec().fields;

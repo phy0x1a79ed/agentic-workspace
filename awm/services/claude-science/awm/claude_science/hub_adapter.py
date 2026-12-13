@@ -3,7 +3,7 @@
 Registers with the gateway on the shared ``ServiceAdapter`` loop (register →
 ready → serve → reconnect), so a workbench that was previously three hand-rolled
 systemd units and a forked copy of awm's own reverse proxy becomes a service
-like any other: visible in ``awm services list``, health as a verb, and
+like any other: visible in ``awm gateway services``, health as a verb, and
 reachable from any node in the fleet.
 
 Like ``mic`` with PulseAudio, this service's real job is owning something it did not write.

@@ -1,6 +1,7 @@
 [plugin]
 name = "scopes"
 version = "0.2.0"
+exclusive = true
 
 [[service]]
 name = "scopes"
@@ -9,10 +10,31 @@ run = "run.sh"
 
 [[tool]]
 name = "scope"
+node = true
 major = 1
-tier = "on"
+level = "public"
+verbs = [
+    "awm_sweep", "claim", "claims", "complete", "create", "delete", "ensure", "git_gather",
+    "git_scatter", "heal", "private", "project_ensure", "ref_resolve", "release", "repair",
+    "resolve", "search", "sync", "tag", "withdraw",
+]
 
 [needs]
 secrets = []
 network = ["github.com", "api.github.com", "*.githubusercontent.com", "tcp:22 github.com, git over ssh"]
 platform = ["linux"]
+
+[[calls]]
+tool = "reflection"
+verbs = ["message", "waits"]
+soft = true
+
+[[calls]]
+tool = "journal"
+verbs = ["brief_set", "journal_query"]
+soft = true
+
+[[calls]]
+tool = "operations"
+verbs = ["ops_post"]
+soft = true

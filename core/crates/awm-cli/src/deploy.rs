@@ -138,12 +138,12 @@ async fn native_with(verb: &str, args: Value) -> anyhow::Result<Value> {
         .post(&url)
         .header("X-Awm-Surface", "cli")
         .header("X-Awm-Caller-Pid", std::process::id().to_string())
-        .json(&json!({"name": awm_gateway::gateway::NATIVE_TOOL, "args": {"verb": verb, "args": args}}))
+        .json(&json!({"name": awm_proto::native::GATEWAY, "args": {"verb": verb, "args": args}}))
         .send()
         .await?;
     let ok = resp.status().is_success();
     let body: Value = resp.json().await.unwrap_or(Value::Null);
-    anyhow::ensure!(ok, "awm {verb}: {}", body.get("detail").unwrap_or(&body));
+    anyhow::ensure!(ok, "awm gateway {verb}: {}", body.get("detail").unwrap_or(&body));
     let text = body.get("result").and_then(Value::as_str).unwrap_or("null");
     Ok(serde_json::from_str(text).unwrap_or(Value::String(text.into())))
 }

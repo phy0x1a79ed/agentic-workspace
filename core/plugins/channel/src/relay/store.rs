@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS messages (
 pub const GUEST: &str = "guest";
 pub const MEMBER: &str = "member";
 pub const NOTICE: &str = "notice";
+/// tether-relay's own notices: a message taken back, a file replaced.
+pub const RELAY: &str = "relay";
 
 #[derive(Debug, Clone)]
 pub struct Room {
@@ -70,6 +72,8 @@ pub struct Room {
     pub sealed: i64,
     pub open: bool,
     pub ended: Option<String>,
+    /// tether's clear epoch the cursor counts in, once a recv has given it.
+    pub epoch: Option<i64>,
 }
 
 impl Room {
@@ -83,6 +87,7 @@ impl Room {
             sealed: r.get("sealed")?,
             open: r.get::<_, i64>("open")? != 0,
             ended: r.get("ended")?,
+            epoch: r.get("epoch")?,
         })
     }
 }
@@ -124,12 +129,28 @@ pub struct Message {
     pub body: Value,
 }
 
+impl Message {
+    fn read(r: &SqlRow) -> rusqlite::Result<Self> {
+        let body: String = r.get("body")?;
+        Ok(Self {
+            id: r.get("id")?,
+            room: r.get("room")?,
+            seq: r.get("seq")?,
+            by: r.get("by")?,
+            who: r.get("who")?,
+            level: r.get("level")?,
+            body: serde_json::from_str(&body).unwrap_or(Value::Null),
+        })
+    }
+}
+
 pub struct Store(Mutex<Connection>);
 
 impl Store {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         let conn = db::open(path)?;
         conn.execute_batch(SCHEMA)?;
+        db::add_columns(&conn, "rooms", &[("epoch", "INTEGER")])?;
         Ok(Self(Mutex::new(conn)))
     }
 
@@ -158,8 +179,31 @@ impl Store {
         self.all("SELECT * FROM rooms WHERE open = 1 ORDER BY opened_at", [], Room::read)
     }
 
-    pub fn set_cursor(&self, name: &str, cursor: i64) {
-        let _ = self.db().execute("UPDATE rooms SET cursor = ?1 WHERE name = ?2 AND cursor < ?1", params![cursor, name]);
+    /// Where the follow stands after one recv: tether's `next` in its clear `epoch`.
+    pub fn set_follow(&self, name: &str, cursor: i64, epoch: Option<i64>) {
+        let _ = self.db().execute("UPDATE rooms SET cursor = ?1, epoch = COALESCE(?2, epoch) WHERE name = ?3", params![cursor, epoch, name]);
+    }
+
+    /// Forget the room's messages and start its cursor again in `epoch`, in one transaction, so
+    /// the next message numbered 1 meets no old row. Safe to run twice.
+    pub fn clear_room(&self, name: &str, epoch: Option<i64>) -> rusqlite::Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute("DELETE FROM messages WHERE room = ?1", [name])?;
+        tx.execute("UPDATE rooms SET cursor = 0, epoch = COALESCE(?1, epoch) WHERE name = ?2", params![epoch, name])?;
+        tx.commit()
+    }
+
+    /// The room's numbered messages above `after`, oldest first.
+    pub fn history(&self, room: &str, after: i64, limit: i64) -> Vec<Message> {
+        let db = self.db();
+        let Ok(mut stmt) = db.prepare("SELECT * FROM messages WHERE room = ?1 AND seq IS NOT NULL AND seq > ?2 ORDER BY seq LIMIT ?3") else { return vec![] };
+        stmt.query_map(params![room, after, limit], Message::read).map(|it| it.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+
+    /// Blank message `seq`'s body once its sender took it back.
+    pub fn taken_back(&self, room: &str, seq: i64) {
+        let _ = self.db().execute("UPDATE messages SET body = '{\"taken_back\":true}' WHERE room = ?1 AND seq = ?2", params![room, seq]);
     }
 
     /// Raise how far the room has moved to encryption. It never goes back.
@@ -273,18 +317,7 @@ impl Store {
 
     /// The messages after `m`'s cursor that another side wrote.
     pub fn pending(&self, m: &Membership) -> Vec<Message> {
-        let read = |r: &SqlRow| -> rusqlite::Result<Message> {
-            let body: String = r.get("body")?;
-            Ok(Message {
-                id: r.get("id")?,
-                room: r.get("room")?,
-                seq: r.get("seq")?,
-                by: r.get("by")?,
-                who: r.get("who")?,
-                level: r.get("level")?,
-                body: serde_json::from_str(&body).unwrap_or(Value::Null),
-            })
-        };
+        let read = Message::read;
         let db = self.db();
         let Ok(mut stmt) = db.prepare("SELECT * FROM messages WHERE room = ?1 AND id > ?2 AND NOT (by = ?3 AND node = ?4 AND session = ?5) ORDER BY id") else { return vec![] };
         stmt.query_map(params![m.room, m.cursor, MEMBER, m.node, m.session], read).map(|it| it.filter_map(Result::ok).collect()).unwrap_or_default()

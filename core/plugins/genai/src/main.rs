@@ -47,16 +47,18 @@ fn runtime(e: impl std::fmt::Display) -> VerbError {
     VerbError::runtime(e.to_string())
 }
 
-/// The `files` the gateway inlined from the caller's paths: `(filename, base64)`.
+/// The files the caller's paths name: `(filename, base64)`.
 fn inlined(call: &Call) -> Result<Vec<(String, String)>, VerbError> {
     let Some(files) = call.args.get("files").filter(|f| !f.is_null()) else { return Ok(vec![]) };
-    let files = files.as_array().ok_or_else(|| refuse("`files` is a list of paths"))?;
+    let mut args = json!({"files": files.as_array().ok_or_else(|| refuse("`files` is a list of paths"))?});
+    awm_plugin_sdk::files::inline(&mut args)?;
+    let files = args["files"].as_array().cloned().unwrap_or_default();
     files
         .iter()
         .enumerate()
         .map(|(i, f)| match (f["filename"].as_str(), f["b64"].as_str()) {
             (Some(n), Some(b)) => Ok((awm_chat::safe_name(n, i), b.to_string())),
-            _ => Err(refuse("each of `files` is a local path, which your gateway reads; call genai from a session")),
+            _ => Err(refuse("each of `files` is a path on your node")),
         })
         .collect()
 }

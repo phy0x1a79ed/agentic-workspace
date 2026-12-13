@@ -4,15 +4,12 @@
 //! a 404 whether or not it carries a session. The lists are constants with tests, not a per-host
 //! string, so a change to the surface is a reviewed diff. The three mounts the edge forwards to
 //! an upstream other than the gateway ([`vault`], [`slices`], [`tether`]) live here
-//! too, because every verdict is decided against their shapes. The mesh edge's [`viewer`]
-//! mount sits beside them and is not on the public surface.
+//! too, because every verdict is decided against their shapes, and so does the [`sites`] mount,
+//! which the gateway serves but which gates itself. The mesh edge's [`viewer`] mount sits beside
+//! them and is not on the public surface.
 //!
 //! Paths are the decoded request path. Each mount's `upstream_raw_path` checks the raw bytes as
 //! well, because the edge routes on the decoded path and forwards the raw one.
-
-use std::sync::LazyLock;
-
-use regex::Regex;
 
 /// The answer for one path, before any identity is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -21,14 +18,14 @@ pub enum Verdict {
     Deny,
     /// Any authenticated session.
     Open,
-    /// Only the session whose user the path names.
-    User,
     /// The shared knowledge base: any session that belongs to a person.
     Vault,
     /// A public slice of the vault. Allowed with no session: the token is the credential.
     Slice,
     /// The remote-assistance relay. Allowed with no session: the relay gates itself.
     Tether,
+    /// A site the public front serves. Allowed with no session: the sites service gates each one.
+    Site,
     /// `/invoke`, allowed only for a body that [`invoke_allows`] admits.
     Invoke,
 }
@@ -39,10 +36,10 @@ impl Verdict {
         match self {
             Verdict::Deny => "deny",
             Verdict::Open => "open",
-            Verdict::User => "user",
             Verdict::Vault => "vault",
             Verdict::Slice => "slice",
             Verdict::Tether => "tether",
+            Verdict::Site => "site",
             Verdict::Invoke => "invoke",
         }
     }
@@ -63,10 +60,7 @@ pub const INVOKE_BODY_CAP: usize = 16 * 1024;
 
 /// The vault's own verbs a public `/invoke` may call. An allow-list, because most of the
 /// surface is destructive and shared. Defence in depth: the trilium service gates them too.
-pub const TRILIUM_OPEN_FNS: &[&str] = &["status", "snapshots", "url"];
-
-/// Python's `re.match` with a trailing `$` matches before a final `\n` too: `\n?\z` here.
-static FILES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^/s/fileviewer/projects/userdata/([^/]+)(?:/.*)?\n?\z").unwrap());
+pub const TRILIUM_OPEN_FNS: &[&str] = &["snapshots"];
 
 /// The static verdict for `path`, before any identity is known.
 pub fn classify(path: &str) -> Verdict {
@@ -82,14 +76,14 @@ pub fn classify(path: &str) -> Verdict {
     if tether::refused(path) {
         return Verdict::Deny;
     }
+    if sites::owns(path) {
+        return Verdict::Site;
+    }
     if OPEN_EXACT.contains(&path) || OPEN_PREFIXES.iter().any(|p| path.starts_with(p)) {
         return Verdict::Open;
     }
     if path == INVOKE {
         return Verdict::Invoke;
-    }
-    if FILES.is_match(path) {
-        return Verdict::User;
     }
     Verdict::Deny
 }
@@ -104,16 +98,13 @@ fn is_machine_sub(sub: &str) -> bool {
 pub fn allows(path: &str, sub: Option<&str>) -> bool {
     let verdict = classify(path);
     match verdict {
-        Verdict::Open | Verdict::Slice | Verdict::Tether => return true,
+        Verdict::Open | Verdict::Slice | Verdict::Tether | Verdict::Site => return true,
         Verdict::Deny => return false,
         _ => {}
     }
+    // Invoke or Vault: any session, and for the vault a person's.
     let Some(sub) = sub.filter(|s| !s.is_empty()) else { return false };
-    match verdict {
-        Verdict::Invoke => true,
-        Verdict::Vault => !is_machine_sub(sub),
-        _ => FILES.captures(path).is_some_and(|m| &m[1] == sub),
-    }
+    verdict == Verdict::Invoke || !is_machine_sub(sub)
 }
 
 /// Whether a public `/invoke` body is one of the trilium page's calls: exactly
@@ -327,6 +318,8 @@ pub mod tether {
     use regex::Regex;
 
     pub const PREFIX: &str = "/tether";
+    /// The longest room file name tether takes, in bytes.
+    const FILE_MAX: usize = 128;
     /// The rooms' mount, forwarded unchanged.
     pub const ROOMS: &str = "/room";
 
@@ -345,6 +338,10 @@ pub mod tether {
         let word = r"[a-z]{3,8}";
         let room = format!(r"{word}(?:-{word}){{2}}(?:(?:-{word}){{3}})?");
         let asset = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}";
+        // tether's `files::parse_name`: folders of letters, digits, . _ -, none `.` or `..`.
+        // Its 128-byte cap is `FILE_MAX`, checked in `owns`.
+        let segment = r"(?:[A-Za-z0-9_-][A-Za-z0-9._-]*|\.[A-Za-z0-9_-][A-Za-z0-9._-]*|\.\.[A-Za-z0-9._-]+)";
+        let file = format!(r"{segment}(?:/{segment})*");
         [
             r"^/tether".to_string(),
             r"^/tether/win".to_string(),
@@ -356,8 +353,8 @@ pub mod tether {
             format!(r"^/tether/release/{slot}/{token}"),
             format!(r"^/tether/hold/{slot}/{token}"),
             format!(r"^/room/{room}"),
-            format!(r"^/room/{room}/(?:send|recv|ws|leave|file)"),
-            format!(r"^/room/{room}/file/{token}"),
+            format!(r"^/room/{room}/(?:send|recv|ws|leave|take-back)"),
+            format!(r"^/room/{room}/file/{file}"),
         ]
         .iter()
         .map(|p| Regex::new(&format!(r"{p}\n?\z")).unwrap())
@@ -366,7 +363,7 @@ pub mod tether {
 
     /// Whether `path` is served by the relay rather than by the gateway.
     pub fn owns(path: &str) -> bool {
-        SHAPES.iter().any(|s| s.is_match(path))
+        SHAPES.iter().any(|s| s.is_match(path)) && !path.split_once("/file/").is_some_and(|(room, file)| room.starts_with("/room/") && file.trim_end_matches('\n').len() > FILE_MAX)
     }
 
     /// Whether `path` is inside the mount but not a shape this mount claims.
@@ -401,6 +398,21 @@ pub mod tether {
             return None;
         }
         Some(raw[PREFIX.len()..].to_vec())
+    }
+}
+
+/// The sites mount: `/s/sites/<address>` and everything under it, as the gateway mounts the sites
+/// service. Only an address's shape is checked here; the service answers 404 for one it does not
+/// serve, and 401 where a sign-in would open it.
+pub mod sites {
+    pub const PREFIX: &str = "/s/sites/";
+
+    fn address(a: &str) -> bool {
+        (1..=64).contains(&a.len()) && a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    }
+
+    pub fn owns(path: &str) -> bool {
+        path.strip_prefix(PREFIX).is_some_and(|rest| address(rest.split('/').next().unwrap_or_default()) && !rest.contains('\n'))
     }
 }
 

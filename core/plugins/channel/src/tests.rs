@@ -53,7 +53,7 @@ fn norm(v: &Value) -> Value {
 }
 
 fn env(service: &str) -> awm_plugin_sdk::Env {
-    awm_plugin_sdk::Env { hub_url: "http://127.0.0.1:1".into(), service: service.into(), plugin: "channel".into(), node: NODE.into(), awm_dir: PathBuf::from("/tmp"), token_file: None }
+    { let mut env = awm_plugin_sdk::Env::new("http://127.0.0.1:1", service, NODE, "/tmp"); env.plugin = "channel".into(); env }
 }
 
 // -- parity ------------------------------------------------------------------
@@ -63,12 +63,16 @@ async fn both_manifests_match_the_python_ones() {
     let tmp = tempfile::tempdir().unwrap();
     let node = MemberNode::new(tmp.path(), NODE, Arc::new(|_, _, _| Box::pin(async { Err("no relay".to_string()) })), Captured::default(), Sessions::default());
     let golden: Value = serde_json::from_str(include_str!("../tests/golden/channel.api.json")).unwrap();
-    assert_eq!(norm(&crate::channel_service(awm_plugin_sdk::Service::new(env("channel")), node.ch.clone()).manifest()), norm(&golden));
+    assert_eq!(norm(&crate::channel_service(awm_plugin_sdk::Service::new(env("channel")), node.ch.clone(), None).manifest()), norm(&golden));
 
     let relay = Relay::new(crate::relay::store::Store::open(&tmp.path().join("relay.db")).unwrap(), Rooms::new(Some("http://127.0.0.1:1".into()), Some(BEARER.into()), None), 180.0);
     let child = crate::tether::adopted::Adopted::new(Paths::new(Role::Relay, tmp.path()), fake_probe(tmp.path().join("none")), Default::default());
     let golden: Value = serde_json::from_str(include_str!("../tests/golden/relay.api.json")).unwrap();
     assert_eq!(norm(&crate::relay_service(awm_plugin_sdk::Service::new(env("relay")), relay, child).manifest()), norm(&golden));
+
+    let sites = Arc::new(crate::site::Sites::new(NODE, None, &tmp.path().join("sites"), "https://x.example", "http://127.0.0.1:7819").unwrap());
+    let golden: Value = serde_json::from_str(include_str!("../tests/golden/sites.api.json")).unwrap();
+    assert_eq!(norm(&crate::site::sites_service(awm_plugin_sdk::Service::new(env("sites")), sites).manifest()), norm(&golden));
 }
 
 // -- the relay half's door ------------------------------------------------------
@@ -79,18 +83,16 @@ async fn the_relay_takes_the_node_from_the_door_and_refuses_a_session() {
     let relay = Relay::new(crate::relay::store::Store::open(&tmp.path().join("relay.db")).unwrap(), Rooms::new(Some("http://127.0.0.1:1".into()), Some(BEARER.into()), None), 180.0);
     let child = crate::tether::adopted::Adopted::new(Paths::new(Role::Relay, tmp.path()), fake_probe(tmp.path().join("none")), Default::default());
     let svc = crate::relay_service(awm_plugin_sdk::Service::new(env("relay")), relay, child).into_test().await.unwrap();
-    let caller = awm_plugin_sdk::Caller { node: "mizar".into(), ..Default::default() };
+    let caller = awm_plugin_sdk::Caller { node: "mizar".into(), lane: awm_plugin_sdk::Lane::Edge, ..Default::default() };
     let member = json!({"session": "cc11", "name": "s", "level": "trusted"});
-    let as_session = svc
-        .call_as("status", json!({"member": member, "_caller_trust": "trusted", "_caller_session": {"session_id": "cc11", "node": "mizar"}}), caller.clone(), Some("peer:mizar"))
-        .await
-        .unwrap_err();
+    let session = awm_plugin_sdk::Caller { session: Some("cc11".into()), ..caller.clone() };
+    let as_session = svc.call_as("status", json!({"member": member, "_caller_trust": "trusted"}), session, None).await.unwrap_err();
     assert!(as_session.message.contains("through its own node's `channel`"), "{as_session}");
-    let untrusted = svc.call_as("status", json!({"member": member, "_caller_trust": "cooperative"}), caller.clone(), Some("peer:mizar")).await.unwrap_err();
+    let untrusted = svc.call_as("status", json!({"member": member, "_caller_trust": "cooperative"}), caller.clone(), None).await.unwrap_err();
     assert!(untrusted.message.contains("only a member node's channel service"));
-    let ok = svc.call_as("status", json!({"member": member, "_caller_trust": "trusted"}), caller.clone(), Some("peer:mizar")).await.unwrap();
+    let ok = svc.call_as("status", json!({"member": member, "_caller_trust": "trusted"}), caller.clone(), None).await.unwrap();
     assert_eq!(ok, json!({"rooms": []}));
-    let half = svc.call_as("issue", json!({"slot": "3", "_caller_trust": "trusted"}), caller, Some("peer:mizar")).await.unwrap_err();
+    let half = svc.call_as("issue", json!({"slot": "3", "_caller_trust": "trusted"}), caller, None).await.unwrap_err();
     assert!(half.message.contains("a restore names"));
 }
 
@@ -196,6 +198,9 @@ fn door(relay: Arc<Mutex<Arc<Relay>>>, node: &str) -> RelayCall {
                 "join" => r.join(&m.unwrap(), &name).await,
                 "write" => r.write(&m.unwrap(), &name, &args["message"]).await,
                 "close" => r.close(&m.unwrap(), &name).await,
+                "history" => r.history(&m.unwrap(), &name, args["after"].as_i64().unwrap_or(0), args["limit"].as_i64().unwrap_or(200)),
+                "clear" => r.clear(&m.unwrap(), &name).await,
+                "take_back" => r.take_back(&m.unwrap(), &name, args["seq"].as_i64().unwrap_or(0)).await,
                 "feed" => {
                     let live = args.get("live").and_then(Value::as_array).map(|l| l.iter().map(|s| s.as_str().unwrap().to_string()).collect());
                     let acks = args["acks"].as_array().cloned().unwrap_or_default();
@@ -400,15 +405,17 @@ impl Guest {
         assert!(self.http.post(format!("{}/leave", self.link)).send().await.unwrap().status().is_success());
     }
 
-    /// The how-to's FILES steps: the bytes up, and the id back.
+    /// The how-to's FILES steps: the bytes up under a fresh name, and the name back.
     async fn upload(&self, bytes: Vec<u8>) -> String {
-        let r = self.http.post(format!("{}/file", self.link)).body(bytes).send().await.unwrap();
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let name = format!("guest-{}.bin", N.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+        let r = self.http.post(format!("{}/file/{name}", self.link)).body(bytes).send().await.unwrap();
         assert!(r.status().is_success(), "{}", r.status());
-        r.json::<Value>().await.unwrap()["id"].as_str().unwrap().to_string()
+        r.json::<Value>().await.unwrap()["name"].as_str().unwrap().to_string()
     }
 
-    async fn fetch(&self, id: &str) -> Vec<u8> {
-        self.http.get(format!("{}/file/{id}", self.link)).send().await.unwrap().bytes().await.unwrap().to_vec()
+    async fn fetch(&self, name: &str) -> Vec<u8> {
+        self.http.get(format!("{}/file/{name}", self.link)).send().await.unwrap().bytes().await.unwrap().to_vec()
     }
 }
 
@@ -441,7 +448,7 @@ async fn files_cross_a_room_both_ways_beside_the_messages() {
     let heard = guest.hear().await;
     let m = &heard["messages"][0];
     assert_eq!((m["text"].as_str(), m["file"]["name"].as_str()), (Some("here"), Some("report.bin")));
-    assert_eq!(guest.fetch(m["file"]["id"].as_str().unwrap()).await, b"from the host");
+    assert_eq!(guest.fetch(m["file"]["name"].as_str().unwrap()).await, b"from the host");
     assert!(node.ch.send(&tester(), "relative.txt", None, "", None, None).await.is_err());
 }
 
@@ -465,7 +472,7 @@ async fn an_encrypted_room_seals_its_files_and_refuses_a_plain_one() {
     let sent: Value = serde_json::from_str(&guest.unseal(&heard["messages"][0])).unwrap();
     assert_eq!((sent["kind"].as_str(), sent["file"]["size"].as_u64()), (Some("file"), Some(plain.len() as u64)));
     let key: [u8; 32] = crate::channel::crypto::unb64(sent["file"]["key"].as_str().unwrap()).unwrap().try_into().unwrap();
-    let held = guest.fetch(sent["file"]["id"].as_str().unwrap()).await;
+    let held = guest.fetch(sent["file"]["name"].as_str().unwrap()).await;
     let chunk = crate::channel::files::CHUNK + 16;
     assert_eq!(held.len(), plain.len() + 32, "two chunks, each with its tag");
     let mut opened_back = open_chunk(&key, 0, false, &held[..chunk]).unwrap();
@@ -517,6 +524,55 @@ async fn a_guest_with_only_the_link_talks_and_our_writes_are_not_pushed_back() {
     assert!(!pushed.any("and hello back"), "our own write is not pushed back");
     let transcript = std::fs::read_to_string(node.ch.transcripts.path(&name)).unwrap();
     assert!(transcript.contains("hello from outside") && transcript.contains("and hello back"));
+}
+
+#[tokio::test]
+async fn history_marks_a_take_back_and_a_clear_starts_the_room_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some((_host, node, pushed, _)) = setup(tmp.path()).await else { return };
+    let opened = node.ch.open(&tester(), "room", None, true).await.unwrap();
+    let guest = Guest::new(opened["link"].as_str().unwrap());
+    let texts = |seen: &Value| -> Vec<(i64, String)> { seen["messages"].as_array().unwrap().iter().map(|m| (m["seq"].as_i64().unwrap(), m["body"]["text"].as_str().unwrap_or("-").to_string())).collect() };
+    guest.say("one").await;
+    eventually("the guest's line is pushed", || pushed.any("one")).await;
+    node.ch.write(&tester(), "two", None, Write { target: "say".into(), ..Write::default() }).await.unwrap();
+    let seen = node.ch.history(&tester(), None, None, None).await.unwrap();
+    let two = texts(&seen).into_iter().find(|(_, t)| t == "two").expect("our line is in the record").0;
+    assert_eq!(texts(&seen)[0], (1, "one".to_string()), "{seen}");
+
+    node.ch.take_back(&tester(), None, two).await.unwrap();
+    let seen = node.ch.history(&tester(), None, None, None).await.unwrap();
+    let ours = seen["messages"].as_array().unwrap().iter().find(|m| m["seq"] == two).unwrap();
+    assert_eq!(ours["body"]["taken_back"], true, "{seen}");
+    assert!(node.ch.take_back(&tester(), None, 1).await.is_err(), "the guest's line is not ours to take back");
+
+    node.ch.clear(&tester(), None).await.unwrap();
+    guest.say("three").await;
+    eventually("the next line is pushed", || pushed.any("three")).await;
+    let seen = node.ch.history(&tester(), None, None, None).await.unwrap();
+    assert_eq!(texts(&seen), [(1, "three".to_string())], "a clear forgets the record and numbers from 1: {seen}");
+}
+
+#[tokio::test]
+async fn a_clear_cut_short_after_tether_heals_on_the_next_receive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some((host, node, pushed, _)) = setup(tmp.path()).await else { return };
+    let opened = node.ch.open(&tester(), "room", None, true).await.unwrap();
+    let name = opened["name"].as_str().unwrap().to_string();
+    let guest = Guest::new(opened["link"].as_str().unwrap());
+    guest.say("before").await;
+    eventually("the guest's line is pushed", || pushed.any("before")).await;
+    // tether clears, and the relay half dies before it forgets its own copy.
+    let token = host.relay().store.room(&name).unwrap().token;
+    let r = reqwest::Client::new().post(format!("{}/room/{name}/clear", host.base)).bearer_auth(token).send().await.unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    eventually("the follow sees the clear", || pushed.any("was cleared")).await;
+    guest.say("after").await;
+    eventually("the next line is pushed", || pushed.any("after")).await;
+    let seen = node.ch.history(&tester(), None, None, None).await.unwrap();
+    let texts: Vec<String> = seen["messages"].as_array().unwrap().iter().filter_map(|m| m["body"]["text"].as_str().map(str::to_string)).collect();
+    assert_eq!(texts, ["after"], "the record dropped what tether dropped: {seen}");
+    assert_eq!(seen["messages"].as_array().unwrap().iter().find(|m| m["body"]["text"] == "after").unwrap()["seq"], 1, "numbering starts again");
 }
 
 #[tokio::test]
@@ -588,15 +644,15 @@ async fn a_service_holds_one_room_per_key() {
     let tmp = tempfile::tempdir().unwrap();
     let Some(host) = Host::start(tmp.path(), 2.0) else { return };
     let node = MemberNode::new(tmp.path(), NODE, host.door(NODE), Captured::default(), Sessions::of(&[&tester()]));
-    let seat = |key: &str| Holder { node: NODE.into(), session: format!("service:seats/{key}"), name: format!("seats/{key}"), level: "trusted".into(), isolated: false };
-    let (mut a, mut b) = (Attached::open(&node, &seat("p/a")).await, Attached::open(&node, &seat("p/b")).await);
+    let held = |key: &str| Holder { node: NODE.into(), session: format!("service:genai/{key}"), name: format!("genai/{key}"), level: "trusted".into(), isolated: false };
+    let (mut a, mut b) = (Attached::open(&node, &held("p/a")).await, Attached::open(&node, &held("p/b")).await);
     assert_ne!(a.link, b.link, "each key holds its own room");
     Guest::new(&a.link).say("to a").await;
     Guest::new(&b.link).say("to b").await;
     assert_eq!(a.event().await.0["text"], "to a");
     assert_eq!(b.event().await.0["text"], "to b", "and each socket carries only its own room");
     drop(a);
-    let again = Attached::open(&node, &seat("p/a")).await;
+    let again = Attached::open(&node, &held("p/a")).await;
     assert_eq!(again.fresh, false, "a key keeps its room across attaches");
 }
 
@@ -771,7 +827,7 @@ async fn the_how_to_states_every_constant_the_guest_and_our_side_use() {
         "KEYS FOR NEXT TIME".into(),
         format!("chunks of {} bytes", crate::channel::files::CHUNK),
         "1 for the last chunk".into(),
-        "parts of at most\n  32 MiB".into(),
+        "parts of at most 32 MiB".into(),
     ] {
         assert!(text.contains(&needle), "{needle}");
     }
@@ -1023,4 +1079,148 @@ async fn a_daemon_launched_another_way_is_replaced_once_idle() {
         assert_ne!(fake.pid(), pid);
         assert_eq!(next.reconcile().await["action"], "none");
     }
+}
+
+// -- sites --------------------------------------------------------------------
+
+/// The mesh as the site kind reaches it: each node's `sites` in process, and canned slices.
+struct Fronts {
+    nodes: Vec<(String, awm_plugin_sdk::TestService)>,
+    slices: Value,
+}
+
+#[async_trait::async_trait]
+impl crate::kinds::site::Backends for Fronts {
+    async fn sites(&self, call: &awm_plugin_sdk::Call, node: &str, verb: &str, mut args: Value) -> Result<Value, awm_plugin_sdk::VerbError> {
+        args["_caller_trust"] = json!(call.caller_trust().unwrap_or("untrusted"));
+        let svc = &self.nodes.iter().find(|(n, _)| n == node).unwrap_or_else(|| panic!("no front on {node}")).1;
+        svc.call_from("channel", verb, args, call.caller.clone(), call.identity.clone()).await
+    }
+
+    fn nodes(&self, _call: &awm_plugin_sdk::Call) -> Vec<String> {
+        self.nodes.iter().map(|(n, _)| n.clone()).collect()
+    }
+
+    async fn slices(&self, _call: &awm_plugin_sdk::Call) -> Value {
+        self.slices.clone()
+    }
+
+    async fn trilium_state(&self, _call: &awm_plugin_sdk::Call, _node: &str) -> Value {
+        json!({"vault": "running"})
+    }
+}
+
+#[tokio::test]
+async fn a_site_is_bound_listed_replaced_and_closed_through_the_six_verbs() {
+    use crate::site::{sites_service, Sites};
+    let tmp = tempfile::tempdir().unwrap();
+    let node = MemberNode::new(tmp.path(), NODE, Arc::new(|_, _, _| Box::pin(async { Err("no relay".to_string()) })), Captured::default(), Sessions::default());
+    let front = |name: &str, public: bool| {
+        let dir = tmp.path().join(name);
+        let root = dir.join("www");
+        let sites = Arc::new(Sites::new(name, public.then_some(root.as_path()), &dir.join("state"), &format!("https://{name}.example"), "http://127.0.0.1:7819").unwrap());
+        sites_service(awm_plugin_sdk::Service::new(env("sites")), sites)
+    };
+    let fronts = Fronts {
+        nodes: vec![(NODE.into(), front(NODE, false).into_test().await.unwrap()), ("deneb".into(), front("deneb", true).into_test().await.unwrap())],
+        slices: json!({"slices": [
+            {"token": "t1", "note_id": "n1", "user": null, "write": false, "url": "https://deneb.example/slice/t1/", "revoked_at": null, "expires_at": null},
+            {"token": "t2", "note_id": "n2", "user": "sam", "write": true, "url": "https://deneb.example/slice/t2/", "revoked_at": 1.0, "expires_at": null},
+        ]}),
+    };
+    let kind = crate::kinds::site::Site::with(node.ch.clone(), Arc::new(fronts), "deneb");
+    let svc = crate::frame::Registry::new().with(Arc::new(kind)).publish(awm_plugin_sdk::Service::new(env("channel"))).into_test().await.unwrap();
+    let caller = awm_plugin_sdk::Caller { node: NODE.into(), session: Some("cc11".into()), ..Default::default() };
+    let id = awm_plugin_sdk::Identity { node: NODE.into(), scope: Some("awm/x".into()), trust: Some("trusted".into()), holder: "channel".into(), ..Default::default() };
+    let call = |verb: &'static str, mut args: Value| {
+        args["_caller_trust"] = json!("trusted");
+        let (svc, caller, id) = (&svc, caller.clone(), id.clone());
+        async move { svc.call_as(verb, args, caller, Some(id)).await }
+    };
+
+    let page = tmp.path().join("report.html");
+    std::fs::write(&page, "<p>zq-one</p>").unwrap();
+    let report = call("open", json!({"kind": "site", "name": "report", "file": page.display().to_string()})).await.unwrap();
+    let link = report["link"].as_str().unwrap().to_string();
+    assert!(link.starts_with("https://deneb.example/pages/") && link.contains('#'), "a page goes to the public front by default: {link}");
+
+    let docs = tmp.path().join("docs");
+    std::fs::create_dir_all(docs.join("sub")).unwrap();
+    std::fs::write(docs.join("index.html"), "<a href=sub/b.css>").unwrap();
+    std::fs::write(docs.join("sub/b.css"), "a{}").unwrap();
+    std::fs::write(docs.join(".env"), "SECRET=1").unwrap();
+    let folder = call("open", json!({"kind": "site", "name": "docs", "front": "portal", "path": docs.display().to_string(), "access": "members"})).await.unwrap();
+    assert_eq!((folder["source"].as_str(), folder["front"].as_str(), folder["state"].as_str()), (Some("folder"), Some("portal"), Some("live")));
+    let tree = tmp.path().join(NODE).join("state/store/tree").join(folder["address"].as_str().unwrap());
+    assert!(tree.join("sub/b.css").is_file() && !tree.join(".env").exists(), "the folder is copied, its secrets left behind");
+
+    let rows = call("list", json!({"kind": "site"})).await.unwrap()["channels"].as_array().unwrap().clone();
+    let names: Vec<&str> = rows.iter().map(|r| r["name"].as_str().unwrap()).collect();
+    assert_eq!(names.iter().filter(|n| ["report", "docs", "slice-n1"].contains(n)).count(), 3, "{names:?}");
+    assert!(!names.contains(&"slice-n2"), "a revoked slice is no live link");
+    assert!(rows.iter().all(|r| r["kind"] == "site"));
+
+    std::fs::write(&page, "<p>zq-two</p>").unwrap();
+    let replaced = call("post", json!({"name": "report", "file": page.display().to_string()})).await.unwrap();
+    assert_eq!(replaced["link"], link, "a site found by its name alone, and its link kept");
+    let renamed = call("patch", json!({"name": "docs", "display": "Docs"})).await.unwrap();
+    assert_eq!((renamed["display"].as_str(), &renamed["address"], &renamed["link"]), (Some("Docs"), &folder["address"], &folder["link"]));
+    assert_eq!(call("get", json!({"name": "docs"})).await.unwrap()["state"], "live");
+
+    call("close", json!({"name": "report"})).await.unwrap();
+    let gone = call("get", json!({"kind": "site", "name": "report"})).await.unwrap_err();
+    assert!(gone.message.contains("no open site named \"report\""), "{gone}");
+    let low = svc.call_as("open", json!({"kind": "site", "name": "x", "file": page.display().to_string(), "_caller_trust": "untrusted"}), caller.clone(), None).await.unwrap_err();
+    assert!(low.message.contains("may not open bind on a site"), "{low}");
+}
+
+// -- name resolution ----------------------------------------------------------
+
+/// A name with no `kind` is asked of every kind in registry order. The lookup never reaches
+/// `tony_accounts` below trusted, where social would file a grant request with Tony, and a
+/// cooperative caller's narrower view of the drives never hides one from a trusted caller.
+#[tokio::test]
+async fn a_name_resolves_across_the_kinds_without_asking_tony() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let tmp = tempfile::tempdir().unwrap();
+    let awm = tmp.path().join("awm");
+    let mesh = awm_plugin_sdk::testing::StubMesh::new(&awm, NODE);
+    let lab_only = Arc::new(AtomicBool::new(true));
+    let lab = lab_only.clone();
+    let row = |name: &str| json!({"name": name, "kind": "onedrive", "root": "/"});
+    mesh.tool("social", NODE, &["accounts", "tony_accounts", "tony_fetch", "buckets", "bucket_ls"], move |seen| Ok(match seen.verb.as_str() {
+        "tony_accounts" => json!({"accounts": [{"name": "tony-gmail", "platform": "gmail", "via": "imap"}]}),
+        "buckets" if lab.load(Ordering::SeqCst) => json!({"buckets": [row("hallamlab")]}),
+        "buckets" => json!({"buckets": [row("hallamlab"), row("gdrive-phyberosis")]}),
+        "bucket_ls" => json!({"listed": seen.args["bucket"]}),
+        "tony_fetch" => json!({"fetched": seen.args["account"]}),
+        _ => json!({"accounts": []}),
+    }));
+    let node = MemberNode::new(tmp.path(), NODE, Arc::new(|_, _, _| Box::pin(async { Err("no relay".to_string()) })), Captured::default(), Sessions::default());
+    let mut e = awm_plugin_sdk::Env::new("http://127.0.0.1:1", "channel", NODE, &awm);
+    e.plugin = "channel".into();
+    let svc = crate::channel_service(awm_plugin_sdk::Service::new(e), node.ch.clone(), None).into_test().await.unwrap();
+    let get = |trust: &'static str, name: &'static str| {
+        let action = if name.contains("gmail") { "fetch" } else { "ls" };
+        let caller = awm_plugin_sdk::Caller { node: NODE.into(), session: Some(format!("cc{}", "b".repeat(32))), ..Default::default() };
+        let id = awm_plugin_sdk::Identity { node: NODE.into(), session: caller.session.clone(), trust: Some(trust.into()), holder: "channel".into(), ..Default::default() };
+        let svc = &svc;
+        async move { svc.call_as("get", json!({"name": name, "action": action, "_caller_trust": trust}), caller, Some(id)).await }
+    };
+    let asked_tony = || mesh.calls().iter().filter(|c| c.verb == "tony_accounts").count();
+
+    assert_eq!(get("cooperative", "hallamlab").await.unwrap()["listed"], "hallamlab");
+    let site = get("cooperative", "report").await.unwrap_err();
+    assert!(site.message.contains("no channel you hold or can reach"), "{site}");
+    assert!(get("cooperative", "tony-gmail").await.is_err(), "below trusted an inbox is named by kind");
+    assert_eq!(asked_tony(), 0, "a cooperative lookup files no request with Tony");
+
+    lab_only.store(false, Ordering::SeqCst);
+    assert_eq!(get("trusted", "gdrive-phyberosis").await.unwrap()["listed"], "gdrive-phyberosis", "the cooperative view was not kept");
+    assert_eq!(get("trusted", "tony-gmail").await.unwrap()["fetched"], "tony-gmail", "a trusted caller resolves the inbox by name");
+
+    mesh.tool("browser", "lyra", &["get", "list"], |_| Ok(json!({"browsers": []})));
+    assert_eq!(get("trusted", "hallamlab").await.unwrap()["listed"], "hallamlab", "a browser host claims no bucket's name");
+    let browser = get("trusted", "lyra:anchor").await.unwrap_err();
+    assert!(browser.message.contains("on a browser"), "a <node>:<word> name on a browser host is the browser's: {browser}");
 }

@@ -16,9 +16,12 @@ pub struct JobSpec {
     pub workdir: PathBuf,
     /// The content of `run.sh`.
     pub script: String,
+    /// What was granted: `cpus` is exact.
     pub res: Resources,
-    /// The step's own runtime estimate in seconds, when the offer gave one.
-    pub est_s: Option<f64>,
+    /// The command that runs `run.sh` in the work dir, the provider's `wrap` filled in.
+    pub cmd: String,
+    /// Expected seconds of the run on this backend.
+    pub runtime_s: f64,
 }
 
 /// A job that ended: its promise and exit code. Each backend sends these on the channel it was
@@ -26,10 +29,34 @@ pub struct JobSpec {
 pub type Done = (PromiseId, i32);
 pub type DoneTx = mpsc::UnboundedSender<Done>;
 
-/// The shell line a backend runs for a job in its work dir: the job into `log`, then its exit code
+/// The command that runs a job's `run.sh` when the provider has no `wrap`.
+pub const RUN_SH: &str = "sh ./run.sh";
+
+/// The shell line a backend runs for a job in its work dir: `cmd` into `log`, then its exit code
 /// into `exit`, written atomically. Where GNU `time` exists it leaves `stats`
 /// (`maxrss_kb user_s sys_s wall_s`) beside `exit`; elsewhere the job runs unmeasured.
-pub const RUN_JOB: &str = "{ if [ -x /usr/bin/time ]; then /usr/bin/time -f '%M %U %S %e' -o stats sh ./run.sh; else sh ./run.sh; fi; } >log 2>&1; echo $? > exit.tmp && mv exit.tmp exit";
+pub fn run_line(cmd: &str) -> String {
+    format!("{{ if [ -x /usr/bin/time ]; then /usr/bin/time -f '%M %U %S %e' -o stats {cmd}; else {cmd}; fi; }} >log 2>&1; echo $? > exit.tmp && mv exit.tmp exit")
+}
+
+/// `template` with each `{name}` replaced by its value in `vars`; a name with no value is an error.
+pub fn fill(template: &str, vars: &std::collections::BTreeMap<String, String>) -> Result<String, String> {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(i) = rest.find('{') {
+        let j = rest[i..].find('}').ok_or_else(|| format!("{template:?}: unclosed {{"))? + i;
+        let name = &rest[i + 1..j];
+        out += &rest[..i];
+        out += vars.get(name).ok_or_else(|| format!("{template:?}: nothing fills {{{name}}}"))?;
+        rest = &rest[j + 1..];
+    }
+    Ok(out + rest)
+}
+
+/// The values a template may name: every consumable the job was granted, by name.
+pub fn template_vars(res: &Resources) -> std::collections::BTreeMap<String, String> {
+    res.asked().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+}
 
 /// The run stats in the text of a `stats` file; `None` when it holds no figures.
 pub fn parse_stats(text: &str) -> Option<RunStats> {
@@ -39,6 +66,7 @@ pub fn parse_stats(text: &str) -> Option<RunStats> {
         max_rss_kb: rss.parse().ok(),
         cpu_s: user.parse::<f64>().ok().zip(sys.parse::<f64>().ok()).map(|(u, s)| u + s),
         wall_s: wall.parse().ok(),
+        ..Default::default()
     })
 }
 
@@ -56,9 +84,14 @@ pub fn write_json(path: &Path, value: &impl serde::Serialize) -> std::io::Result
 pub trait Backend: Send + Sync {
     /// Seconds until a job with these resources could start: queue wait plus any batching wait.
     async fn start_eta(&self, res: &Resources) -> f64;
-    /// Share of the allocated cores this job would leave idle; 0 unless the backend rounds up.
-    fn waste(&self, _res: &Resources) -> f64 {
-        0.0
+    /// Share of the allocated cores this job would use; 1 unless the backend rounds up.
+    fn utilization(&self, _res: &Resources) -> f64 {
+        1.0
+    }
+    /// Whether jobs share this host's cores, so the provider grants from what its running jobs
+    /// leave free. A cluster backend schedules each job onto its own allocation.
+    fn pooled(&self) -> bool {
+        true
     }
     /// Hands the job over. Returns at once; completion arrives as a `Done`.
     async fn launch(&self, job: JobSpec) -> anyhow::Result<()>;
@@ -79,8 +112,16 @@ mod tests {
         // GNU time puts a note on a failing command before the figures.
         assert_eq!(
             parse_stats("Command exited with non-zero status 1\n2048 1.25 0.25 3.5\n"),
-            Some(RunStats { max_rss_kb: Some(2048), cpu_s: Some(1.5), wall_s: Some(3.5) })
+            Some(RunStats { max_rss_kb: Some(2048), cpu_s: Some(1.5), wall_s: Some(3.5), ..Default::default() })
         );
         assert_eq!(parse_stats("garbage"), None);
+    }
+
+    #[test]
+    fn templates_fill_every_name_or_refuse() {
+        let vars = [("cmd".to_string(), "sh ./run.sh".to_string()), ("gpu".to_string(), "1".to_string())].into();
+        assert_eq!(fill("~/gpu.sh --gres=gpu:{gpu} {cmd}", &vars).unwrap(), "~/gpu.sh --gres=gpu:1 sh ./run.sh");
+        assert!(fill("--mem={mem_mb}M", &vars).unwrap_err().contains("{mem_mb}"));
+        assert!(fill("{cmd", &vars).is_err());
     }
 }

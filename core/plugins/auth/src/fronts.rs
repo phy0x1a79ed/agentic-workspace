@@ -179,7 +179,7 @@ pub struct Fronts {
     open: Mutex<BTreeMap<Key, Open>>,
 }
 
-/// The fronts of every enabled service in an `awm services` table.
+/// The fronts of every enabled service in a `gateway services` table.
 pub fn declared(services: &Value) -> BTreeMap<Key, FrontDecl> {
     let rows = services.as_array().map(Vec::as_slice).unwrap_or_default();
     rows.iter()
@@ -242,7 +242,7 @@ impl Fronts {
     }
 
     async fn refresh(&self, hub: &Hub) {
-        match hub.call("awm", "services", json!({}), None).await {
+        match hub.call("gateway", "services", json!({}), None).await {
             Ok(table) => self.reconcile(declared(&table)).await,
             Err(e) => tracing::warn!("auth: could not read the service table: {e}"),
         }
@@ -259,7 +259,7 @@ pub fn watch(fronts: Arc<Fronts>, hub: Hub) -> SupervisedSubscription {
         move || {
             let (fronts, hub) = (connect_fronts.clone(), connect_hub.clone());
             async move {
-                let stream = hub.subscribe("awm", "services", None, None).await?;
+                let stream = hub.subscribe("gateway", "awm/services", None).await?;
                 fronts.refresh(&hub).await;
                 Ok(stream)
             }

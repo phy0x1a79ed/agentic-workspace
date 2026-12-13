@@ -1,13 +1,13 @@
 [package]
 name = "awm-chat"
-description = "The chat types and the Slack Web API client that social and productivity share."
+description = "The chat types and the Slack Web API client that social's bots and Tony's own accounts share."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
 
 [dependencies]
-awm-plugin-sdk.workspace = true
+awm-plugin-sdk = { path = "../awm-plugin-sdk" }
 base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true

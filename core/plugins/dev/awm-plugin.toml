@@ -8,7 +8,7 @@ name = "dev"
 [[tool]]
 name = "dev"
 major = 1
-tier = "off"
+verbs = ["restart", "seed", "start", "status", "stop"]
 
 [needs]
 secrets = []

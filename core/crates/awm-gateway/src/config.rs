@@ -11,8 +11,9 @@ pub const DEFAULT_LISTEN: &str = "127.0.0.1:7819";
 /// The awm tree's plugin roots, below the workspace, in order. `core/plugins` holds the Rust
 /// core plugins (install.md R115 item 3). Every in-tree plugin is in one of them.
 pub const TREE_ROOTS: [&str; 3] = ["core/plugins", "awm/services", "awm/plugins"];
-/// The tools that gate trust. Only a core plugin may serve one (install.md R116 item 5).
-pub const DEFAULT_RESERVED: [&str; 4] = ["awm", "auth", "operations", "journal"];
+/// The gateway's own tools and the tools that gate trust. Only a core plugin may serve one
+/// (install.md R116 item 5).
+pub const DEFAULT_RESERVED: [&str; 5] = [awm_proto::native::GATEWAY, awm_proto::native::TOOLS, "auth", "operations", "journal"];
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -47,8 +48,8 @@ pub struct Config {
     pub exclude: Vec<String>,
     #[serde(default = "default_reserved")]
     pub reserved: Vec<String>,
-    /// The node's edge list. Default: `AWM_EDGES_FILE`, else `<state>/edges.yml`.
-    /// Its `singletons[].tool` names join the reserved list. A missing file is an empty fleet.
+    /// The node's edge list. Default: `AWM_EDGES_FILE`, else `<state>/edges.yml`. A missing
+    /// file is an empty fleet.
     #[serde(default)]
     pub edges_file: Option<PathBuf>,
     /// Extra environment for every service, such as `PYTHONPATH`. Never a secret:
@@ -59,12 +60,10 @@ pub struct Config {
     /// A service gets only the names its plugin's `needs.secrets` lists.
     #[serde(default)]
     pub secrets_file: Option<PathBuf>,
-    #[serde(default)]
-    pub peer: Vec<PeerConfig>,
     /// Services this gateway serves but does not spawn: another user's systemd unit runs them (R99).
     #[serde(default)]
     pub external: Vec<ExternalService>,
-    /// The fleet rollout table. The routine plugin reads it. The gateway ignores it.
+    /// The fleet rollout table. `awm rollout` reads it. The gateway ignores it.
     #[serde(default)]
     pub fleet: Option<toml::Value>,
     /// The swarm this node reports to. The telemetry plugins read it. The gateway ignores it.
@@ -86,14 +85,6 @@ pub struct Config {
     /// The adapter waits as long for a gateway, so the two give up together.
     #[serde(default = "default_adopt_window")]
     pub adopt_window_s: f64,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct PeerConfig {
-    pub name: String,
-    /// The peer gateway's base URL, for the HTTP transport.
-    pub url: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

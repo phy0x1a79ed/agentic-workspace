@@ -1,25 +1,30 @@
 [plugin]
 name = "ssh-arbiter"
 version = "0.1.0"
+exclusive = true
 
 [[service]]
 name = "ssh-arbiter"
 install = "install.sh"
 
+# A backend of ssh: agents read its state through `ssh status`.
 [[tool]]
 name = "ssh-arbiter"
 major = 1
-tier = "off"
+level = "private"
+user = false
+verbs = ["notify_test", "receive_test", "status"]
 
 [needs]
 secrets = []
 network = []
 platform = ["linux"]
 
-[[needs.tool]]
-name = "2fa"
-major = 1
+[[calls]]
+tool = "2fa"
+verbs = ["ping"]
 
-[[needs.tool]]
-name = "social"
-major = 1
+[[calls]]
+tool = "social"
+verbs = ["emit_probe", "send"]
+emits = ["command"]

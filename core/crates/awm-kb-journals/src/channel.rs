@@ -8,7 +8,6 @@ use std::collections::{HashMap, HashSet};
 
 use awm_index::grammar::{parse_source, parse_text};
 use awm_index::Veil;
-use awm_plugin_sdk::privacy;
 use awm_pycompat::pystr::{lower, split};
 use awm_pycompat::repr::str_repr;
 use awm_pycompat::time::{iso_to_ms, now_ms};
@@ -286,7 +285,7 @@ impl Journals {
             conds.push(eq("owner_scope", s));
         }
         if let Some(a) = q.author.as_deref().filter(|a| !a.is_empty()) {
-            let stored = if privacy::from_peer(Some(a)) { a.to_string() } else { author_stored(a) };
+            let stored = if a.starts_with("peer:") { a.to_string() } else { author_stored(a) };
             conds.push(eq("author", &stored));
         }
         if let Some(bms) = q.before_ts.as_deref().and_then(iso_to_ms) {

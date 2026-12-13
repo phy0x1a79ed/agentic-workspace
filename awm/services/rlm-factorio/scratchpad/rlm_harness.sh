@@ -77,7 +77,7 @@ print(d["result"] if isinstance(d.get("result"), str) else json.dumps(d))' 2>/de
 # 0 iff the gateway lists rlm-factorio as ready.
 registered() {
     curl -fsS --max-time 3 -X POST "$HUB/invoke" -H 'content-type: application/json' \
-        -d '{"name":"awm","args":{"verb":"services","args":{}}}' 2>/dev/null | python3 -c 'import sys, json
+        -d '{"name":"gateway","args":{"verb":"services","args":{}}}' 2>/dev/null | python3 -c 'import sys, json
 rows = json.loads(json.load(sys.stdin)["result"])
 sys.exit(0 if any(r["name"] == "rlm-factorio" and r["status"] == "ready" for r in rows) else 1)'
 }
@@ -167,7 +167,7 @@ done
 if [ "$seen" = 1 ]; then
     ok "service discovered"
 else
-    bad "service not ready in awm services; service log:"; tail -40 "$SVC_LOG" 2>/dev/null
+    bad "service not ready in awm gateway services; service log:"; tail -40 "$SVC_LOG" 2>/dev/null
     bad "gateway log:"; tail -20 "$GW_LOG"; exit 1
 fi
 wait_routable && ok "control channel routable" \

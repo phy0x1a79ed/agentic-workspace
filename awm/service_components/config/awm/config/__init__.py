@@ -219,5 +219,4 @@ ALLOW_DESTRUCTIVE = os.environ.get("AWM_ALLOW_DESTRUCTIVE") == "1"
 # Federation reader contracts (re-exported; defined in submodules)
 # ---------------------------------------------------------------------------
 
-from awm.config.edges import caller_peer  # noqa: E402,F401
 from awm.config.operator import operator_dm  # noqa: E402,F401

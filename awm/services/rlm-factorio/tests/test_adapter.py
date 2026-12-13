@@ -66,15 +66,17 @@ def test_checked_validates_before_handler():
     assert len(seen) == 1
 
 
-def test_checked_threads_identity_when_asked():
-    run = ha._checked("join", lambda args, as_: as_)
-    assert run({"session_id": "s"}, "agent-1") == "agent-1"
+def test_checked_threads_the_calling_session_when_asked():
+    run = ha._checked("join", lambda args, who: who)
+    assert run({"session_id": "s"}, {"node": "mizar", "lane": "local", "name": "agent-1"}) == "agent-1"
+    assert run({"session_id": "s"}, {"node": "altair", "lane": "edge"}) == "altair"
+    assert run({"session_id": "s"}, {"node": "mizar", "lane": "local"}) is None
 
 
 def test_checked_binds_the_caller_for_seatless_keys():
     row = {"container_name": "c"}
     run = ha._checked("status", lambda args: ha._key(None, row))
-    assert run({}, "agent-1") == "c/agent-1"
+    assert run({}, {"node": "mizar", "lane": "local", "session": "agent-1"}) == "c/agent-1"
     assert run({}) == "c/anon"
     assert ha._CALLER.get() is None
 

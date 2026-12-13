@@ -131,7 +131,7 @@ CLI and over HTTP. An agent sees `status`, `url`, `signin_url`, `connector`,
 posts a user turn into a running conversation, and `science read` returns its
 transcript from a cursor. awm initiates all three: the workbench's sandbox
 cannot reach awm (see below), so nothing can push replies back, and a caller
-polls with `read`. Add `peer` to open or follow a conversation in another
+polls with `read`. Add `node` to open or follow a conversation in another
 node's workbench.
 
 `new` files the conversation under a workbench project, `Agents` unless the
@@ -325,7 +325,7 @@ session mode. It calls with this plugin's service token, and the gateway admits
 any verb of any tool from it. The bridge ships an explicit
 `{domain: verbs}` list, enforced on `tools/call` and not merely on `tools/list`
 (hiding a tool is not refusing it). It defaults to read/query verbs of `scope`,
-`journal`, `search` and `dvc`. Widen it in `CLAUDE_SCIENCE_MCP_ALLOW`, deliberately. The allowlist is the only check on what the bridge calls.
+`journal`, `search` and `dvc`, and to `gateway coverage`. Widen it in `CLAUDE_SCIENCE_MCP_ALLOW`, deliberately. The allowlist is the only check on what the bridge calls.
 
 ## Host file access
 
@@ -413,7 +413,7 @@ Five things that bite:
 
 ```bash
 # the service, from this node
-awm services list | grep claude-science          # enabled, running, ready
+awm gateway services | grep claude-science          # enabled, running, ready
 awm science status                        # daemon + install + fronts + bridge +
                                           #   active conversations + last output sync;
                                           #   skip_approvals proves the flag took
@@ -456,15 +456,14 @@ Claude render an HTML preview (proves the `:12202` front).
   so its WAL is checkpointed, the target because the merge writes to a database
   it holds open) and copy the org directory aside before starting.
 - **Two providers cost a third node its default.** `science` resolves to *local*
-  on any node that runs it, but a node running it nowhere and booking two
-  providers gets no default at all and must pass `peer=` — the catalog refuses
-  to guess. So standing up a second instance is what breaks bare `awm science
-  status` on the nodes that have none. Give a node its own instance, or name the
-  peer.
+  on any node that runs it, but a node running it nowhere sees it on two peers
+  and must pass `node=`. So standing up a second instance is what breaks bare
+  `awm science status` on the nodes that have none. Give a node its own instance,
+  or name the node.
 - **A stopped daemon comes back on the next request.** A browser hit through
   a front or a verb that needs the daemon starts it. To hold it down — for a
   data-dir merge, say — stop the *service* first
-  (`awm services stop claude-science`), which leaves the adopted daemon
+  (`awm gateway service-stop --name claude-science`), which leaves the adopted daemon
   running, then stop the daemon.
 - **The binary self-updates by default.** `status` reports the running version;
   `--no-auto-update` is a knob, not our default, and `update --to <version>`

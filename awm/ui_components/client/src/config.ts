@@ -20,15 +20,15 @@ export interface ConfigContract {
   unavailable: boolean;
 }
 
-/** `awm config_contracts` — every published contract + live values. */
+/** `gateway config_contracts` — every published contract + live values. */
 export function fetchConfigContracts(): Promise<{ contracts: ConfigContract[] }> {
-  return tool('awm').call<{ contracts: ConfigContract[] }>('config_contracts');
+  return tool('gateway').call<{ contracts: ConfigContract[] }>('config_contracts');
 }
 
-/** `awm config_set` — persist one contract's values to its owner. */
+/** `gateway config_set` — persist one contract's values to its owner. */
 export function saveConfigContract(
   key: string,
   values: Record<string, unknown>,
 ): Promise<ConfigContract> {
-  return tool('awm').call<ConfigContract>('config_set', { key, values });
+  return tool('gateway').call<ConfigContract>('config_set', { key, values });
 }

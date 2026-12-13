@@ -1,5 +1,5 @@
-//! Watches every live run to a verdict. routine's timers fire the jobs through
-//! `dvc run-job`, and the verbs submit directly. Either way a live row appears in
+//! Watches every live run to a verdict. dvc's timers fire the jobs through the gateway's
+//! verbs, which submit directly, as `dvc run-job` does by hand. Either way a live row appears in
 //! `dvc_runs`, and the adopt sweep gives every live row that no watcher holds one here.
 //! That one rule covers a service restart mid-transfer, a killed `run-job`, a manual verb
 //! and a row orphaned between its insert and its submit. Adoption never resubmits: the task

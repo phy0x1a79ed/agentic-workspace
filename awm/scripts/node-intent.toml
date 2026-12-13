@@ -168,7 +168,6 @@
 
 [altair]
 "env:AWM_DOMAIN_HOME_social" = "altair routes social to mira; capella runs its own and must never get this"
-"env:AWM_RLM_BROWSER_ATTACH_PEER" = "altair's rlm-browser drives capella's browser"
 "env:AWM_IDLE_SHUTDOWN" = "capella sets it in its awm.service unit instead"
 "env:AWM_SWARM" = "set to the default (tony); capella relies on the default"
 

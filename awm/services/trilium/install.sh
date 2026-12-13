@@ -49,7 +49,7 @@ PIN_VERSION="$(pin version)"; PIN_FILE="$(pin file)"; PIN_SHA="$(pin sha256)"
 
 run "$AWM/service_components/config" --no-deps
 run "$AWM/service_components/persistence" --no-deps
-run "$AWM/service_components/gatewayclient" --no-deps
+run "$AWM/../core/sdk/0.3.2/gatewayclient" --no-deps
 run "$HERE"
 
 # Written before the server unpack, whose no-tarball path exits early.

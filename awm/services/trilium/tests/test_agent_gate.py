@@ -19,7 +19,7 @@ from .fake_vault import FakeVault
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
-AGENT = {"_caller_session": {"session_id": "s", "node": "mizar"}}
+AGENT = {"node": "mizar", "lane": "edge", "session": "s"}
 
 
 @pytest.fixture
@@ -45,11 +45,11 @@ def tree(vault):
 
 
 def call(verb: str, **args):
-    return asyncio.run(hub_adapter.HANDLERS[verb](args, None))
+    return asyncio.run(hub_adapter.HANDLERS[verb](args, {"node": "alcor", "lane": "local"}))
 
 
 def as_agent(verb: str, **args):
-    return asyncio.run(hub_adapter.HANDLERS[verb]({**args, **AGENT}, "peer:mizar"))
+    return asyncio.run(hub_adapter.HANDLERS[verb](args, AGENT))
 
 
 def attempt(verb: str, **args):
@@ -93,10 +93,9 @@ def test_a_refused_write_does_nothing(vault, tree):
     assert tree["closed"] in vault.notes
 
 
-@pytest.mark.parametrize("args,as_", [({}, None), ({}, "peer:mizar")])
-def test_the_host_and_a_peer_service_are_never_gated(tree, args, as_):
-    asyncio.run(hub_adapter.HANDLERS["note_update"](
-        {"note_id": tree["closed"], "title": "x", **args}, as_))
+@pytest.mark.parametrize("caller", [{"node": "alcor", "lane": "local"}, {"node": "mizar", "lane": "edge"}])
+def test_the_host_and_a_peer_service_are_never_gated(tree, caller):
+    asyncio.run(hub_adapter.HANDLERS["note_update"]({"note_id": tree["closed"], "title": "x"}, caller))
 
 
 # -- two-note writes ---------------------------------------------------------

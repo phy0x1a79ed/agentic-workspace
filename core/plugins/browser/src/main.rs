@@ -1,351 +1,347 @@
-//! The `browser` singleton's verbs (fleet.md R102).
+//! The browser backend (DECISIONS § tool-review/channels, § Browsers): every real browser
+//! Tony's agents use, in one shape. A browser is one Chrome, a session's share of it is a tab
+//! group, and the awm extension drives it. alcor runs a shared Chrome with Tony's profile and the
+//! service window, and a fresh container per seat that asks; a desktop runs Tony's own Chrome.
+//!
+//! Agents reach it only as channel's `browser` kind: its verbs are plugin-facing. The host
+//! enforces who may act as Tony, from the identity in the caller's token.
 
 mod chrome;
-mod containers;
+mod cue;
+mod link;
 mod seats;
+mod settings;
+mod words;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use awm_plugin_sdk::{Call, Lane, Service, VerbError};
-use awm_trust::session_grant::{Approval, Approver, Gate, SessionGrants};
+use awm_cdp::page;
+use awm_cdp::seat::{answer, live_sessions, node_service, BookError};
+use awm_plugin_sdk::{Call, Level, Service, VerbError};
 use serde_json::{json, Value};
 
 use crate::chrome::Chrome;
-use crate::containers::Containers;
-use awm_cdp::page;
-use awm_cdp::seat::{answer, live_sessions, node_service, owner as caller};
-
-use crate::seats::{BookError, SeatBook};
+use crate::link::{Event, Links};
+use crate::seats::{OpenAsk, SeatBook, Who};
+use crate::settings::Settings as Colors;
 
 const TOOL: &str = "browser";
-const DESCRIPTION: &str = "alcor's browser (fleet.md R102): each session drives its own Chrome window, its seat. One viewer shows them all.";
-/// How long an approval request for a sign-in stays open, the shortest grant there is.
-const WHEN_DONE: &str = "Call seat_close with this seat when you are done. The browser also closes it when this session ends.";
+const DESCRIPTION: &str = "The browser backend: each session drives a tab group of one Chrome through the awm extension. Agents reach it as channel's browser kind.";
 
-/// `<AWM_DIR>/browser.json`, as the cloud role writes it.
-#[derive(Debug, Clone)]
+/// `<AWM_DIR>/browser.json`, as alcor's cloud role writes it. A desktop has none.
+#[derive(Debug, Clone, Default)]
 struct Settings {
-    dir: PathBuf,
-    cdp: String,
     viewer: String,
     service_sites: Vec<(String, String)>,
     seat_image: String,
     tony_profile: Option<PathBuf>,
-    /// The nodes whose trusted sessions may have Tony's profile. A trusted level from any
-    /// other node counts as cooperative.
-    profile_nodes: Vec<String>,
+    /// alcor's shared Chrome. None on a desktop.
     chrome: Option<chrome::Run>,
 }
 
 impl Settings {
     fn load(dir: &Path) -> anyhow::Result<Self> {
-        let file = dir.join("browser.json");
-        let cfg: Value = match std::fs::read(&file) {
+        let cfg: Value = match std::fs::read(dir.join("browser.json")) {
             Ok(b) => serde_json::from_slice(&b)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
             Err(e) => return Err(e.into()),
         };
         let s = |k: &str, d: &str| cfg.get(k).and_then(Value::as_str).unwrap_or(d).to_string();
         let sites = cfg.get("service_sites").and_then(Value::as_object).map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|u| (k.clone(), u.to_string()))).collect()).unwrap_or_default();
         Ok(Settings {
-            dir: dir.to_path_buf(),
-            cdp: s("cdp", "http://127.0.0.1:9222"),
             viewer: s("viewer", ""),
             service_sites: sites,
             seat_image: s("seat_image", "awm-browser-seat:latest"),
             tony_profile: cfg.get("tony_profile").and_then(Value::as_str).filter(|p| !p.is_empty()).map(PathBuf::from),
-            profile_nodes: cfg.get("profile_nodes").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
             chrome: cfg.get("chrome").and_then(chrome::Run::from_json),
         })
     }
+}
+
+/// The calling session, from its token. Only a call that carries one reaches a browser, so a
+/// plugin cannot act for a session it does not serve. Any trusted session, on any node, acts as
+/// Tony (DECISIONS § Access).
+fn who(call: &Call) -> Result<Who, BookError> {
+    let Some(id) = &call.identity else {
+        return Err(BookError::Usage("a browser call carries the calling session's identity: reach it through channel".into()));
+    };
+    let session = call.caller_session().ok_or_else(|| BookError::Seat("a browser channel belongs to a session: this call has none".into()))?;
+    let node = call.caller_node();
+    let level = call.level();
+    Ok(Who { key: format!("{node}/{session}"), label: format!("{}@{node}", id.name.as_deref().unwrap_or(session)), level, tony: level == Level::Trusted })
 }
 
 fn p(name: &str, ty: &str, required: bool, desc: &str) -> Value {
     json!({"name": name, "type": ty, "required": required, "description": desc})
 }
 
-const PROFILE_GATE: &str = "browser_profile";
-
-/// Tony's profile for one trusted session on a node outside `profile_nodes` (fleet.md R102 item 6).
-fn profile_grants(approver: Arc<dyn Approver>, store: Option<PathBuf>) -> SessionGrants {
-    SessionGrants::load(Gate { gate: PROFILE_GATE, minutes: 480, what: "your browser profile, with your sign-ins" }, approver, store)
+fn usage(r: Result<String, VerbError>) -> Result<String, BookError> {
+    r.map_err(|e| BookError::Usage(e.message))
 }
 
-/// A session's level for Tony's profile. A seat's level is its node's word, and a node whose
-/// seats share a user with its door key could claim anything. So a trusted level counts only
-/// when every node behind the call is in `profile_nodes`; the node comes from the door's key.
-fn profile_level<'a>(profile_nodes: &[String], call: &Call, level: &'a str) -> &'a str {
-    let c = &call.caller;
-    let listed = std::iter::once(c.node.as_str()).chain(c.origin.as_deref()).all(|n| profile_nodes.iter().any(|x| x == n));
-    if level == "trusted" && !listed {
-        "cooperative"
-    } else {
-        level
-    }
+fn need(call: &Call, name: &str) -> Result<String, BookError> {
+    usage(call.req::<String>(name)).and_then(|v| if v.trim().is_empty() { Err(BookError::Usage(format!("{name} must not be empty"))) } else { Ok(v) })
 }
 
-/// The service-tab verbs answer only productivity, calling on its own account from this node.
-fn productivity_only(call: &Call) -> Result<(), BookError> {
-    let c = &call.caller;
-    if call.plugin.as_deref() == Some("productivity") && c.lane == Lane::Service && c.node == call.ctx.env().node && c.session.is_none() {
-        return Ok(());
-    }
-    Err(BookError::Seat("only the productivity service drives the service tabs".into()))
-}
-
-fn req(call: &Call, name: &str) -> Result<String, VerbError> {
-    call.req::<String>(name)
-}
-
-type Book = Arc<SeatBook>;
-
-macro_rules! verb {
-    ($svc:expr, $book:expr, $name:literal, $desc:expr, $params:expr, |$b:ident, $call:ident, $who:ident| $body:expr) => {
-        verb!($svc, $book, [], $name, $desc, $params, |$b, $call, $who| $body)
-    };
-    ($svc:expr, $book:expr, [$($cap:ident),*], $name:literal, $desc:expr, $params:expr, |$b:ident, $call:ident, $who:ident| $body:expr) => {{
-        let book = $book.clone();
-        $svc.verb(TOOL, $name, $desc, $params, move |$call: Call| {
-            let $b = book.clone();
-            $(let $cap = $cap.clone();)*
-            async move {
-                let $who = caller(&$call);
-                let out: Result<Value, BookError> = async { $body }.await;
-                answer(out)
-            }
-        })
-    }};
-}
-
-fn service(svc: Service, book: Book, settings: Arc<Settings>, chrome: Arc<Chrome>, grants: Arc<SessionGrants>) -> Service {
-    let seat = || p("seat", "string", true, "The seat id that seat_open returned.");
-    let tab = || p("tab", "string", true, "A tab id of this seat's window.");
-    let url = || p("url", "string", true, "");
-    let viewer = settings.viewer.clone();
-    let node = svc.context().env().node.clone();
-    let svc = svc.api("description", json!(DESCRIPTION)).api("emitters", json!([])).api("sessions", json!([]));
-    let (c, s) = (chrome.clone(), settings.clone());
-    let svc = verb!(svc, book, [c, s, grants], "seat_open", &format!("Attach this session to its own browser window. A trusted session on a node the browser lists gets Tony's profile unless it asks for a blank one. A trusted session on another node gets it once Tony approves that session: asking for profile tony files the request and answers pending until he does. Any other session gets a blank one. Returns the seat id. {WHEN_DONE}"),
-        json!([p("profile", "string", false, "tony or blank."), p("own_container", "boolean", false, "Run this seat in its own container.")]),
-        |b, call, who| {
-            c.ensure().await?;
-            let own = call.args.get("own_container").map(truthy).unwrap_or(false);
-            let asked = call.str_arg("profile");
-            let mut level = profile_level(&s.profile_nodes, &call, &who.1);
-            let mut why = None;
-            if let Some((node, session)) = who.0.split_once('/').filter(|_| level != who.1) {
-                let unlisted = format!("{node} is not in the browser's profile_nodes");
-                match grants.check(node, session, asked == Some("tony")).await? {
-                    Approval::Live => level = "trusted",
-                    Approval::Pending(rid) => return Ok(json!({"pending": true, "request_id": rid,
-                        "why": format!("{unlisted}, so Tony approves this session's use of his profile. Request {rid} waits for him; call seat_open again once he approves.")})),
-                    Approval::None => why = Some(format!("{unlisted}, so this seat is blank. Call seat_open with profile tony to ask Tony to approve this session.")),
-                }
-            }
-            let mut view = b.open(&who.0, level, asked, own).await?.view();
-            view["when_done"] = json!(WHEN_DONE);
-            if let Some(w) = why {
-                view["why"] = json!(w);
-            }
-            Ok(view)
-        });
-    let svc = verb!(svc, book, "seat_close", "Close this seat's window, tabs and container.", json!([seat()]), |b, call, who| {
-        let id = req(&call, "seat").map_err(|e| BookError::Usage(e.to_string()))?;
-        b.close(&id, &who.0).await.map(|_| json!({"closed": id}))
-    });
-    let svc = verb!(svc, book, "seats", "This session's seats.", json!([]), |b, _call, who| Ok(Value::Array(b.list(Some(&who.0)).await)));
-    let svc = verb!(svc, book, "tab_open", "Open a tab in this seat's window.", json!([seat(), url()]), |b, call, who| {
-        let (id, u) = (usage(req(&call, "seat"))?, usage(req(&call, "url"))?);
-        b.tab_open(&id, &who.0, &u).await.map(|t| json!({"tab": t}))
-    });
-    let svc = verb!(svc, book, "tab_close", "Close a tab of this seat.", json!([seat(), tab()]), |b, call, who| {
-        let (id, t) = (usage(req(&call, "seat"))?, usage(req(&call, "tab"))?);
-        b.tab_close(&id, &who.0, &t).await.map(|_| json!({"closed": t}))
-    });
-    let svc = verb!(svc, book, "tab_activate", "Switch to a tab of this seat.", json!([seat(), tab()]), |b, call, who| {
-        let (id, t) = (usage(req(&call, "seat"))?, usage(req(&call, "tab"))?);
-        b.tab_activate(&id, &who.0, &t).await.map(|_| json!({"active": t}))
-    });
-    let svc = verb!(svc, book, "tab_list", "This seat's tabs.", json!([seat()]), |b, call, who| {
-        let id = usage(req(&call, "seat"))?;
-        b.tab_list(&id, &who.0).await
-    });
-    let svc = verb!(svc, book, "navigate", "Load a URL in a tab of this seat.", json!([seat(), tab(), url()]), |b, call, who| {
-        let (id, t, u) = (usage(req(&call, "seat"))?, usage(req(&call, "tab"))?, usage(req(&call, "url"))?);
-        b.navigate(&id, &who.0, &t, &u).await
-    });
-    let svc = verb!(svc, book, "cdp", "Run a page-level DevTools method on a tab of this seat. Target, Browser, Storage and cookie-wide methods are refused.",
-        json!([seat(), tab(), p("method", "string", true, ""), p("params", "object", false, "")]),
-        |b, call, who| {
-            let (id, t, m) = (usage(req(&call, "seat"))?, usage(req(&call, "tab"))?, usage(req(&call, "method"))?);
-            b.cdp(&id, &who.0, &t, &m, call.args.get("params").cloned().unwrap_or(Value::Null)).await
-        });
-    let svc = verb!(svc, book, "screenshot", "A PNG of a tab, base64.", json!([seat(), tab()]), |b, call, who| {
-        let (id, t) = (usage(req(&call, "seat"))?, usage(req(&call, "tab"))?);
-        b.cdp(&id, &who.0, &t, "Page.captureScreenshot", json!({"format": "png"})).await
-    });
-    let svc = page_verbs(svc, &book, seat, tab);
-    let c = chrome.clone();
-    let svc = verb!(svc, book, [c], "pick_login", "Fill a login field from the logins Chrome saved for this site, as a person picks one from Chrome's list. Chrome fills the value, so the caller never sees a password. Pick on the username field, submit, then pick on the password field when the site asks for it on its own page.",
-        json!([seat(), tab(), p("selector", "string", true, "A CSS selector for the username or password field."), p("choice", "integer", false, "Which saved login to pick, counting from 1 at the top of Chrome's list. Defaults to 1.")]),
-        |b, call, who| {
-            let (id, t, sel) = (usage(req(&call, "seat"))?, usage(req(&call, "tab"))?, usage(req(&call, "selector"))?);
-            let choice = call.args.get("choice").and_then(Value::as_u64).unwrap_or(1).clamp(1, 20);
-            let (container, x, y) = b.screen_point(&id, &who.0, &t, &sel).await?;
-            c.pick_at(container.as_deref(), x, y, choice).await?;
-            let check = format!("document.querySelector({}).value.length > 0", serde_json::to_string(&sel).unwrap_or_default());
-            let filled = b.cdp(&id, &who.0, &t, "Runtime.evaluate", json!({"expression": check, "returnByValue": true})).await?;
-            if filled["result"]["value"] != json!(true) {
-                return Err(BookError::Seat("Chrome offered no saved login for that field".into()));
-            }
-            Ok(json!({"filled": true}))
-        });
-    let v = viewer.clone();
-    let svc = verb!(svc, book, [node, v], "signin", "Ask Tony to pass a captcha or sign in on this seat's window. Puts the ask, with the viewer's link, on your card and raises the window in the viewer. It does not wait: watch the page, then end the ask with operations approval_cancel and its request_id.",
-        json!([seat(), p("site", "string", true, ""), p("reason", "string", true, "")]),
-        |b, call, who| {
-            let (id, site, reason) = (usage(req(&call, "seat"))?, usage(req(&call, "site"))?, usage(req(&call, "reason"))?);
-            b.seat_exists(&id, &who.0).await?;
-            if reason.trim().is_empty() {
-                return Err(BookError::Usage("a request needs a reason Tony can read".into()));
-            }
-            let session = who.0.split_once('/').map(|(_, s)| s);
-            let text = if v.is_empty() { format!("{reason} (sign in to {site})") } else { format!("{reason} (sign in to {site} in the agent browser: {v})") };
-            let args = json!({"type": "ask", "node": node, "reason": text, "payload": {"seat": id, "site": site}, "session_id": session});
-            let filed = call.hub().call("operations", "approval_request", args, None).await.map_err(|e| BookError::Other(e.into()))?;
-            b.raise_window(&id, &who.0).await?;
-            Ok(json!({"request_id": filed.get("request_id").cloned().unwrap_or(Value::Null), "viewer": v}))
-        });
-    let c = chrome.clone();
-    let svc = verb!(svc, book, [viewer, c], "viewer", "The one viewer that shows every window. Starts the shared Chrome when it is stopped.", json!([]), |_b, _call, _who| {
-        c.ensure().await?;
-        Ok(json!({"viewer": viewer}))
-    });
-    service_verbs(svc, book, settings, chrome)
-}
-
-/// Read and operate a page by the numbers `snapshot` gives its elements.
-fn page_verbs(svc: Service, book: &Book, seat: impl Fn() -> Value, tab: impl Fn() -> Value) -> Service {
-    let elem = || p("ref", "integer", true, "An element's [n] from the latest snapshot.");
-    let svc = verb!(svc, book, "snapshot", "Read a tab: its URL, title, visible text and its interactive elements, each numbered [n] for click, type and key. Take a new snapshot after the page changes.",
-        json!([seat(), tab()]), |b, call, who| {
-            let (id, t) = (usage(req(&call, "seat"))?, usage(req(&call, "tab"))?);
-            page::snapshot(&b.page(&id, &who.0, &t).await?).await
-        });
-    let svc = verb!(svc, book, "click", "Click an element of a tab with the mouse.", json!([seat(), tab(), elem()]), |b, call, who| {
-        let (id, t, r) = (usage(req(&call, "seat"))?, usage(req(&call, "tab"))?, element(&call)?);
-        page::click(&b.page(&id, &who.0, &t).await?, r).await
-    });
-    let svc = verb!(svc, book, "type", "Replace the text of a field with text, and press Enter after it when submit is true.",
-        json!([seat(), tab(), elem(), p("text", "string", true, ""), p("submit", "boolean", false, "Press Enter after typing.")]),
-        |b, call, who| {
-            let (id, t, r, text) = (usage(req(&call, "seat"))?, usage(req(&call, "tab"))?, element(&call)?, usage(req(&call, "text"))?);
-            let submit = call.args.get("submit").map(truthy).unwrap_or(false);
-            page::type_text(&b.page(&id, &who.0, &t).await?, r, &text, submit).await
-        });
-    verb!(svc, book, "key", "Press a key on the focused element of a tab: Enter, Tab, Escape, Backspace, an arrow, PageDown or one character, with modifiers joined by +, such as Control+a.",
-        json!([seat(), tab(), p("key", "string", true, "")]),
-        |b, call, who| {
-            let (id, t, k) = (usage(req(&call, "seat"))?, usage(req(&call, "tab"))?, usage(req(&call, "key"))?);
-            page::key(&b.page(&id, &who.0, &t).await?, &k).await
-        })
+fn yes(call: &Call, name: &str) -> bool {
+    matches!(call.args.get(name), Some(v) if v == &json!(true) || v == &json!("true") || v == &json!(1))
 }
 
 fn element(call: &Call) -> Result<u64, BookError> {
     call.args.get("ref").and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim_matches(['[', ']']).parse().ok()))).ok_or_else(|| BookError::Usage("ref is an element's [n] from the latest snapshot".into()))
 }
 
-fn service_url(s: &Settings, site: &str) -> Result<String, BookError> {
-    s.service_sites.iter().find(|(k, _)| k == site).map(|(_, u)| u.clone()).ok_or_else(|| BookError::Usage(format!("no service site named {site:?}")))
+/// The size of one piece of a download, raw bytes.
+const PIECE: u64 = 4 << 20;
+
+/// The file name a download saves as: the caller's, else the server's, else the URL's last segment.
+fn download_name(asked: Option<&str>, disposition: &str, url: &str) -> String {
+    let served = disposition.split(';').map(str::trim).find_map(|p| p.strip_prefix("filename=")).map(|f| f.trim_matches('"').to_string());
+    let from_url = || url.split(['?', '#']).next().and_then(|u| u.rsplit('/').find(|s| !s.is_empty())).map(|s| urlencoding::decode(s).map_or(s.to_string(), |d| d.into_owned()));
+    asked.map(str::to_string).or(served).or_else(from_url).unwrap_or_else(|| "download".into())
 }
 
-/// The productivity service's verbs: its own tab per site in the service window.
-fn service_verbs(svc: Service, book: Book, settings: Arc<Settings>, chrome: Arc<Chrome>) -> Service {
-    let site = || p("site", "string", true, "A site the browser config names, such as slack, teams or discord.");
-    let (s, c) = (settings.clone(), chrome.clone());
-    let svc = verb!(svc, book, [s, c], "service_cdp", "Run a page-level DevTools method on the site's tab in the service window, opening the tab first. Only the productivity service may call it.",
-        json!([site(), p("method", "string", true, ""), p("params", "object", false, "")]),
-        |b, call, _who| {
-            productivity_only(&call)?;
-            let (site, method) = (usage(req(&call, "site"))?, usage(req(&call, "method"))?);
-            let url = service_url(&s, &site)?;
-            c.ensure().await?;
-            b.service_send(&site, &url, &method, call.args.get("params").cloned().unwrap_or(Value::Null)).await
-        });
-    let (s, c) = (settings.clone(), chrome.clone());
-    let svc = verb!(svc, book, [s, c], "service_cookies", "The cookies of the site's service tab for the site's own URL, for productivity to fetch from it directly. Only the productivity service may call it.",
-        json!([site()]),
-        |b, call, _who| {
-            productivity_only(&call)?;
-            let site = usage(req(&call, "site"))?;
-            let url = service_url(&s, &site)?;
-            c.ensure().await?;
-            b.service_cookies(&site, &url).await
-        })
-        .hidden();
-    let svc = verb!(svc, book, "sessions_live", "A node's reflection names its live sessions: the browser closes that node's seats whose session is not named. Only a node's own service, never a session, may call it.",
-        json!([p("live", "array", true, "The session ids live on the calling node.")]),
-        |b, call, _who| {
-            let node = node_service(&call)?;
-            let live = live_sessions(&call)?;
-            let closed = b.close_orphans(&node, &live).await;
-            if !closed.is_empty() {
-                tracing::info!(%node, seats = ?closed, "closed the seats of retired sessions");
+/// One browser host's state, shared by every verb.
+struct Host {
+    book: SeatBook,
+    settings: Settings,
+    chrome: Option<Arc<Chrome>>,
+}
+
+type H = Arc<Host>;
+
+impl Host {
+    fn tab<'a>(&self, call: &'a Call) -> Option<&'a str> {
+        call.str_arg("tab").filter(|t| !t.is_empty())
+    }
+
+    async fn open(&self, call: &Call) -> Result<Value, BookError> {
+        let who = who(call)?;
+        let opt = |k: &str| call.str_arg(k).filter(|v| !v.is_empty()).map(str::to_string);
+        let ask = OpenAsk { tab: opt("tab"), group: opt("group"), blank: yes(call, "blank"), container: yes(call, "container") };
+        self.book.open(&who, &ask).await
+    }
+
+    async fn post(&self, call: &Call) -> Result<Value, BookError> {
+        let who = who(call)?;
+        let (name, s) = (need(call, "name")?, who.key.as_str());
+        let tab = self.tab(call);
+        let b = &self.book;
+        match need(call, "action")?.as_str() {
+            "navigate" => Ok(page::Page::send(&b.page(&name, s, tab).await?, "Page.navigate", json!({"url": need(call, "url")?})).await?),
+            "click" => {
+                let (pg, r) = (b.page(&name, s, tab).await?, element(call)?);
+                b.target(&pg, r, "click").await;
+                page::click(&pg, r).await
             }
-            Ok(json!({"closed": closed}))
-        })
-        .hidden();
-    verb!(svc, book, "service_close", "Close the site's tab in the service window. Only the productivity service may call it.", json!([site()]), |b, call, _who| {
-        productivity_only(&call)?;
-        let site = usage(req(&call, "site"))?;
-        b.service_close(&site).await.map(|closed| json!({"closed": closed}))
-    })
-}
+            "type" => {
+                let (pg, r) = (b.page(&name, s, tab).await?, element(call)?);
+                b.target(&pg, r, "type").await;
+                page::type_text(&pg, r, &usage(call.req::<String>("text"))?, yes(call, "submit")).await
+            }
+            "key" => page::key(&b.page(&name, s, tab).await?, &need(call, "key")?).await,
+            "cdp" => {
+                let method = need(call, "method")?;
+                if !awm_cdp::page_method_allowed(&method) {
+                    return Err(BookError::Seat(format!("{method} is not open to a browser channel: only page-level methods are")));
+                }
+                let params = call.args.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
+                Ok(page::Page::send(&b.page(&name, s, tab).await?, &method, params).await?)
+            }
+            "tab_open" => b.tab_open(&name, s, &need(call, "url")?).await,
+            "tab_close" => b.tab_close(&name, s, tab).await,
+            "tab_activate" => b.tab_activate(&name, s, tab).await,
+            "publish" => b.publish(&name, s, tab).await,
+            "pick_login" => self.pick_login(call, &name, s, tab).await,
+            "signin" => self.signin(call, &name, s, tab).await,
+            other => Err(BookError::Usage(format!("post takes action navigate, click, type, key, cdp, tab_open, tab_close, tab_activate, publish, pick_login or signin, not {other:?}"))),
+        }
+    }
 
-fn truthy(v: &Value) -> bool {
-    match v {
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Null => false,
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
+    async fn get(&self, call: &Call) -> Result<Value, BookError> {
+        let who = who(call)?;
+        let (name, s) = (need(call, "name")?, who.key.as_str());
+        let tab = self.tab(call);
+        let b = &self.book;
+        match need(call, "action")?.as_str() {
+            "snapshot" => page::snapshot(&b.page(&name, s, tab).await?).await,
+            "screenshot" => {
+                let pg = b.page(&name, s, tab).await?;
+                cue::hide(&pg).await;
+                Ok(page::Page::send(&pg, "Page.captureScreenshot", json!({"format": "png"})).await?)
+            }
+            "tabs" => b.tab_list(&name, s).await,
+            "download" => self.download(call, &name, s, tab).await,
+            other => Err(BookError::Usage(format!("get takes action snapshot, screenshot, tabs or download, not {other:?}"))),
+        }
+    }
+
+    /// Fill a login field from the logins Chrome saved, as a person picks one from Chrome's
+    /// list. Chrome draws that list outside the page, so only the container's display reaches it.
+    async fn pick_login(&self, call: &Call, name: &str, s: &str, tab: Option<&str>) -> Result<Value, BookError> {
+        let Some(chrome) = &self.chrome else { return Err(BookError::Seat("pick_login works on alcor's browsers, whose display awm drives".into())) };
+        let selector = need(call, "selector")?;
+        let choice = call.args.get("choice").and_then(Value::as_u64).unwrap_or(1).clamp(1, 20);
+        let (browser, id) = self.book.raise(name, s, tab).await?;
+        let pg = self.book.page(name, s, Some(&id.to_string())).await?;
+        let sel = serde_json::to_string(&selector).unwrap_or_default();
+        let expression = format!(
+            "(() => {{ const e = document.querySelector({sel}); if (!e) return null; e.scrollIntoView({{block: 'center'}}); const r = e.getBoundingClientRect(); \
+             return [Math.round(screenX + outerWidth - innerWidth + r.x + r.width / 2), Math.round(screenY + outerHeight - innerHeight + r.y + r.height / 2)]; }})()"
+        );
+        let out = page::Page::send(&pg, "Runtime.evaluate", json!({"expression": expression, "returnByValue": true})).await?;
+        let (Some(x), Some(y)) = (out["result"]["value"][0].as_i64(), out["result"]["value"][1].as_i64()) else {
+            return Err(BookError::Seat("no element on that tab matches the selector".into()));
+        };
+        chrome.pick_at(self.book.container_of(&browser).await.as_deref(), x, y, choice).await?;
+        let check = format!("document.querySelector({sel}).value.length > 0");
+        let filled = page::Page::send(&pg, "Runtime.evaluate", json!({"expression": check, "returnByValue": true})).await?;
+        if filled["result"]["value"] != json!(true) {
+            return Err(BookError::Seat("Chrome offered no saved login for that field".into()));
+        }
+        Ok(json!({"filled": true}))
+    }
+
+    /// Ask Tony to sign in or pass a captcha: raise the tab, and DM him through operations. It
+    /// files no approval and does not wait: watch the page.
+    async fn signin(&self, call: &Call, name: &str, s: &str, tab: Option<&str>) -> Result<Value, BookError> {
+        let (site, reason) = (need(call, "site")?, need(call, "reason")?);
+        let (_, id) = self.book.raise(name, s, tab).await?;
+        let place = match (self.book.desktop(), self.settings.viewer.as_str()) {
+            (true, _) => format!("in your Chrome on {}, tab group {}", self.book.node, name.split_once(':').map_or(name, |(_, w)| w)),
+            (false, "") => "in the agent browser".to_string(),
+            (false, v) => format!("in the agent browser: {v}"),
+        };
+        let text = format!("{reason} (sign in to {site} {place})");
+        let sent = call.hub().call_with("operations", "request_human", json!({"kind": "blocked", "reason": text, "urgent": true}), &awm_plugin_sdk::hub::CallOpts { timeout: Duration::from_secs(30), ..Default::default() }).await;
+        let notified = match sent {
+            Ok(v) => v.get("notified").cloned().unwrap_or(json!(false)),
+            Err(e) => return Err(BookError::Seat(format!("the tab is raised, but the ask did not reach Tony: {e}"))),
+        };
+        Ok(json!({"asked": true, "tab": id.to_string(), "notified": notified, "next": "Watch the page: it changes once Tony is done."}))
+    }
+
+    /// A download as the gateway's files reply: one piece, and the arguments for the next. The
+    /// session's gateway writes the pieces into a file on its own node.
+    async fn download(&self, call: &Call, name: &str, s: &str, tab: Option<&str>) -> Result<Value, BookError> {
+        let tab_url = self.book.tab_url(name, s, tab).await?;
+        let browser = self.book.browser_of(name, s).await?;
+        let links = self.book.links();
+        if let Some(id) = call.str_arg("id") {
+            let (offset, size) = (call.args["offset"].as_u64().unwrap_or(0), call.args["total"].as_u64().unwrap_or(0));
+            let piece = links.call(&browser, "read", json!({"id": id, "offset": offset, "length": PIECE})).await?;
+            let more = (offset + PIECE < size).then(|| json!({"id": id, "offset": offset + PIECE, "total": size}));
+            return Ok(json!({"files": [{"b64": piece, "more": more}]}));
+        }
+        let url = call.str_arg("url").filter(|u| !u.is_empty()).unwrap_or(&tab_url);
+        let got = links.call(&browser, "fetch", json!({"url": url})).await?;
+        let file = download_name(call.str_arg("filename").filter(|n| !n.is_empty()), got["disposition"].as_str().unwrap_or(""), got["url"].as_str().unwrap_or(url));
+        let piece = links.call(&browser, "read", json!({"id": got["id"], "offset": 0, "length": PIECE})).await?;
+        let size = got["size"].as_u64().unwrap_or(0);
+        let more = (size > PIECE).then(|| json!({"id": got["id"], "offset": PIECE, "total": size}));
+        Ok(json!({"files": [{"filename": file, "b64": piece, "total": size, "more": more}], "url": got["url"], "type": got["type"]}))
+    }
+
+    fn site(&self, call: &Call) -> Result<(String, String), BookError> {
+        let site = need(call, "site")?;
+        let url = self.settings.service_sites.iter().find(|(k, _)| *k == site).map(|(_, u)| u.clone()).ok_or_else(|| BookError::Usage(format!("no service site named {site:?}")))?;
+        Ok((site, url))
     }
 }
 
-fn usage(r: Result<String, VerbError>) -> Result<String, BookError> {
-    r.map_err(|e| BookError::Usage(e.message))
+fn verb<F, Fut>(svc: Service, host: &H, name: &str, desc: &str, params: Value, f: F) -> Service
+where
+    F: Fn(H, Call) -> Fut + Send + Sync + Clone + 'static,
+    Fut: std::future::Future<Output = Result<Value, BookError>> + Send + 'static,
+{
+    let host = host.clone();
+    svc.verb(TOOL, name, desc, params, move |call: Call| {
+        let (h, f) = (host.clone(), f.clone());
+        async move { answer(f(h, call).await) }
+    })
 }
 
-/// Reap what no seat owns, and check the recorded seats against Chrome once it answers.
-async fn settle(book: Book, boxes: Arc<Containers>, chrome: Arc<Chrome>) {
-    let mut delay = Duration::from_secs(5);
-    loop {
-        let step = async {
-            let (ids, names) = book.recorded().await;
-            boxes.reap(&ids, &names).await.map_err(BookError::Other)?;
-            if !ids.is_empty() {
-                chrome.ensure().await?;
-                book.verify().await?;
+fn service(svc: Service, host: H, colors: Arc<Colors>) -> Service {
+    let name = || p("name", "string", true, "The channel `open` answered, `<node>:<word>`.");
+    let action = || p("action", "string", true, "What to do.");
+    let tab = || p("tab", "string", false, "A tab id of the channel's group. Defaults to its active tab.");
+    let site = || p("site", "string", true, "A site the browser config names, such as slack, teams or discord.");
+    let svc = svc.api("description", json!(DESCRIPTION)).api("emitters", json!([])).api("sessions", json!([])).api("config", colors.fragment());
+    let svc = verb(svc, &host, "open", "Open a browser channel: a new tab group around a new tab, Tony's tab `tab`, or the group `group` that nobody holds. `blank` or `container` asks alcor for a fresh container.",
+        json!([p("tab", "string", false, "A tab id, or the URL of one open tab, to join."), p("group", "string", false, "A tab group's title or id to join."),
+               p("blank", "boolean", false, "A fresh container with a blank profile."), p("container", "boolean", false, "A fresh container with a copy of Tony's profile.")]),
+        |h, call| async move { h.open(&call).await });
+    let svc = verb(svc, &host, "close", "Close a browser channel: its tab group's tabs close.", json!([name()]), |h, call| async move {
+        let who = who(&call)?;
+        h.book.close(&need(&call, "name")?, &who.key).await
+    });
+    let svc = verb(svc, &host, "list", "Each browser here the caller can reach, with its tab groups and the session holding each, or nobody.", json!([]), |h, call| async move {
+        let who = who(&call)?;
+        Ok(json!({"browsers": h.book.list(&who).await}))
+    });
+    let svc = verb(svc, &host, "post", "Act on a channel's tab: navigate, click, type, key, cdp, tab_open, tab_close, tab_activate, publish, pick_login, signin.",
+        json!([name(), action(), tab(), p("url", "string", false, ""), p("ref", "integer", false, "An element's [n] from the latest snapshot."), p("text", "string", false, ""),
+               p("submit", "boolean", false, ""), p("key", "string", false, ""), p("method", "string", false, ""), p("params", "object", false, ""),
+               p("selector", "string", false, ""), p("choice", "integer", false, ""), p("site", "string", false, ""), p("reason", "string", false, "")]),
+        |h, call| async move { h.post(&call).await });
+    let svc = verb(svc, &host, "get", "Read a channel's tab: snapshot, screenshot, tabs, download.",
+        json!([name(), action(), tab(), p("url", "string", false, "The file's URL."), p("filename", "string", false, "The file name to save as."),
+               p("id", "string", false, "Set by the gateway for the next piece."), p("offset", "integer", false, "Set by the gateway for the next piece."),
+               p("total", "integer", false, "Set by the gateway for the next piece.")]),
+        |h, call| async move { h.get(&call).await })
+    .timeout(Duration::from_secs(300));
+    let svc = verb(svc, &host, "sessions_live", "A node's reflection names its live sessions: the browser closes that node's channels whose session is not named.",
+        json!([p("live", "array", true, "The session ids and names live on the calling node.")]),
+        |h, call| async move {
+            let node = node_service(&call)?;
+            let closed = h.book.close_orphans(&node, &live_sessions(&call)?).await;
+            if !closed.is_empty() {
+                tracing::info!(%node, channels = ?closed, "closed the browser channels of retired sessions");
             }
-            Ok::<(), BookError>(())
-        };
-        match step.await {
-            Ok(()) => return,
-            Err(e) => tracing::warn!(error = ?e, "the browser is not settled yet; trying again"),
+            Ok(json!({"closed": closed}))
+        });
+    let svc = verb(svc, &host, "service_cdp", "Run a page-level DevTools method on the site's tab in alcor's service window, opening the tab first.",
+        json!([site(), p("method", "string", true, ""), p("params", "object", false, "")]),
+        |h, call| async move {
+            let (site, url) = h.site(&call)?;
+            h.book.service_send(&site, &url, &need(&call, "method")?, call.args.get("params").cloned().unwrap_or(Value::Null)).await
+        });
+    let svc = verb(svc, &host, "service_cookies", "The cookies of the site's service tab for the site's own URL.", json!([site()]), |h, call| async move {
+        let (site, url) = h.site(&call)?;
+        h.book.service_cookies(&site, &url).await
+    });
+    let svc = verb(svc, &host, "service_close", "Close the site's tab in the service window.", json!([site()]), |h, call| async move {
+        Ok(json!({"closed": h.book.service_close(&need(&call, "site")?).await?}))
+    });
+    let svc = verb(svc, &host, "viewer", "The one viewer that shows alcor's shared Chrome. Starts it when it is stopped.", json!([]), |h, _call| async move {
+        if let Some(c) = &h.chrome {
+            c.ensure().await?;
         }
-        tokio::time::sleep(delay).await;
-        delay = (delay * 2).min(Duration::from_secs(60));
+        Ok(json!({"viewer": h.settings.viewer}))
+    });
+    colors.verbs(svc)
+}
+
+fn absent(node: &str) -> String {
+    format!(
+        "Chrome on {node} has no awm extension connected. Is Chrome running? To install it once: open chrome://extensions, turn on Developer mode, \
+         choose Load unpacked and pick %LOCALAPPDATA%\\awm\\chrome-extension."
+    )
+}
+
+async fn follow(host: H, mut events: tokio::sync::mpsc::UnboundedReceiver<Event>) {
+    while let Some(Event::Detached { browser, tab, reason }) = events.recv().await {
+        host.book.detached(&browser, tab, &reason).await;
     }
 }
 
 /// Stop the shared Chrome once no seat sits on it and nothing has used it for the idle period.
-async fn idle_stop(book: Book, chrome: Arc<Chrome>) {
+async fn idle_stop(host: H, chrome: Arc<Chrome>) {
     loop {
         tokio::time::sleep(Duration::from_secs(60)).await;
-        chrome.stop_if_idle(book.shared_seats().await).await;
+        chrome.stop_if_idle(host.book.shared_seats().await).await;
     }
 }
 
@@ -355,26 +351,48 @@ async fn main() -> anyhow::Result<()> {
     let awm_dir = awm_plugin_sdk::config::awm_dir();
     awm_statecheck::cli::state_subcommand("browser", include_str!("../state.toml"), &awm_plugin_sdk::config::service_dir("browser"), &awm_dir)?;
     let svc = Service::from_env()?;
-    let dir = svc.context().env().awm_dir.clone();
-    let settings = Arc::new(Settings::load(&dir)?);
-    let shared = Arc::new(awm_cdp::Browser::new(&settings.cdp));
-    let boxes = Arc::new(Containers { image: settings.seat_image.clone(), seats_dir: settings.dir.join("seats"), tony_profile: settings.tony_profile.clone(), docker: Default::default() });
-    let chrome = Arc::new(Chrome::new(settings.chrome.clone(), &settings.cdp));
-    let book: Book = Arc::new(SeatBook::new(shared, Some(Arc::new(boxes.clone())), Some(dir.join("seats.json"))).with_chrome(chrome.clone()));
-    let loaded = book.load().await?;
-    tracing::info!(seats = loaded, "read the recorded seats");
     let ctx = svc.context();
-    let grants = Arc::new(profile_grants(Arc::new(ctx.hub().clone()), Some(dir.join("profile-grants.json"))));
-    let (b, c) = (book.clone(), chrome.clone());
-    service(svc, book, settings, chrome, grants)
+    let node = ctx.env().node.clone();
+    let dir = ctx.env().awm_dir.clone();
+    let settings = Settings::load(&dir)?;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let links = Links::new(link::code_hash(), tx);
+    let colors_dir = awm_plugin_sdk::config::service_dir(TOOL);
+    std::fs::create_dir_all(&colors_dir)?;
+    let colors = Arc::new(Colors::new(colors_dir.join("settings.json")));
+    let chrome = match &settings.chrome {
+        Some(run) => {
+            link::unpack(&dir.join("extension"))?;
+            Some(Arc::new(Chrome::new(Some(run.clone()), &node, links.clone(), &dir, &settings.seat_image, settings.tony_profile.clone())))
+        }
+        None => None,
+    };
+    let tcp = match &chrome {
+        Some(_) => None,
+        None => Some(std::net::TcpListener::bind(("127.0.0.1", link::PORT))?),
+    };
+    let book = SeatBook::new(&node, links.clone(), chrome.clone(), colors.clone());
+    let host: H = Arc::new(Host { book, settings, chrome: chrome.clone() });
+    let h = host.clone();
+    service(svc, host, colors)
         .on_ready(async move {
-            let (b2, c2) = (b.clone(), c.clone());
-            ctx.spawn("settle", async move {
-                settle(b, boxes, c).await;
-                Ok(())
-            });
-            ctx.spawn("idle_stop", async move {
-                idle_stop(b2, c2).await;
+            if let Some(c) = &chrome {
+                if let Err(e) = links.serve_unix(&c.link_socket(), &node) {
+                    tracing::error!(error = %e, "could not listen for the shared Chrome's extension");
+                }
+                let c2 = c.clone();
+                ctx.spawn("reap", async move { c2.reap().await });
+                let (h2, c3) = (h.clone(), c.clone());
+                ctx.spawn("idle_stop", async move {
+                    idle_stop(h2, c3).await;
+                    Ok(())
+                });
+            } else if let Some(listener) = tcp {
+                let l = links.clone();
+                ctx.spawn("extension", async move { l.serve_tcp(listener, node.clone(), absent(&node)).await });
+            }
+            ctx.spawn("detaches", async move {
+                follow(h, rx).await;
                 Ok(())
             });
         })
@@ -383,162 +401,4 @@ async fn main() -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use awm_plugin_sdk::{Caller, Env};
-    use awm_trust::session_grant::testing::FakeApprover;
-
-    fn env() -> Env {
-        Env { hub_url: "http://127.0.0.1:1".into(), service: "browser".into(), plugin: "browser".into(), node: "alcor".into(), awm_dir: PathBuf::from("/nonexistent"), token_file: None }
-    }
-
-    fn settings() -> Arc<Settings> {
-        Arc::new(Settings { dir: "/nonexistent".into(), cdp: String::new(), viewer: "https://viewer".into(), service_sites: vec![("teams".into(), "https://teams.microsoft.com".into())], seat_image: String::new(), tony_profile: None, profile_nodes: vec!["mizar".into()], chrome: None })
-    }
-
-    fn built_with(book: Book, approver: Arc<FakeApprover>) -> Service {
-        let s = settings();
-        let chrome = Arc::new(Chrome::new(s.chrome.clone(), &s.cdp));
-        service(Service::new(env()), book, s, chrome, Arc::new(profile_grants(approver, None)))
-    }
-
-    fn built(book: Book) -> Service {
-        built_with(book, Arc::default())
-    }
-
-    #[test]
-    fn the_ready_api_matches_the_golden_manifest() {
-        let golden: Value = serde_json::from_str(include_str!("../tests/golden/browser.api.json")).unwrap();
-        let book = Arc::new(SeatBook::new(Arc::new(seats::tests::FakeChrome::new("shared")), None, None));
-        assert_eq!(built(book).manifest(), golden);
-    }
-
-    fn who(trust: Option<&str>) -> Caller {
-        Caller { node: "mizar".into(), session: Some("sess-j".into()), trust: trust.map(str::to_string), ..Caller::default() }
-    }
-
-    async fn call(svc: &awm_plugin_sdk::TestService, verb: &str, mut args: Value, trust: Option<&str>) -> Value {
-        if let Some(t) = trust {
-            args["_caller_trust"] = json!(t);
-        }
-        svc.call_as(verb, args, who(trust), None).await.unwrap()
-    }
-
-    #[tokio::test]
-    async fn a_call_with_no_level_is_untrusted() {
-        let book = Arc::new(SeatBook::new(Arc::new(seats::tests::FakeChrome::new("shared")), None, None));
-        let svc = built(book).into_test().await.unwrap();
-        let unstamped = call(&svc, "seat_open", json!({}), None).await;
-        let untrusted = call(&svc, "seat_open", json!({}), Some("untrusted")).await;
-        assert!(unstamped.get("error").is_some() && unstamped == untrusted);
-        let seat = call(&svc, "seat_open", json!({}), Some("cooperative")).await;
-        assert_eq!((seat["profile"].as_str(), seat["when_done"].as_str()), (Some("blank"), Some(WHEN_DONE)));
-        let refused = call(&svc, "seat_open", json!({"profile": "tony"}), Some("cooperative")).await;
-        assert!(refused["error"].as_str().unwrap().contains("trusted"));
-    }
-
-    #[tokio::test]
-    async fn only_a_node_names_its_live_sessions_and_only_its_own_seats_close() {
-        let book = Arc::new(SeatBook::new(Arc::new(seats::tests::FakeChrome::new("shared")), None, None));
-        let svc = built(book.clone()).into_test().await.unwrap();
-        call(&svc, "seat_open", json!({}), Some("cooperative")).await;
-        let live = || json!({"live": []});
-        let by_session = svc.call_as("sessions_live", live(), who(Some("trusted")), None).await.unwrap();
-        assert!(by_session["error"].as_str().unwrap().contains("node's own service"), "{by_session}");
-        let node = |n: &str| Caller { node: n.into(), ..Caller::default() };
-        let other = svc.call_as("sessions_live", live(), node("lyra"), None).await.unwrap();
-        assert_eq!(other["closed"], json!([]));
-        let mine = svc.call_as("sessions_live", live(), node("mizar"), None).await.unwrap();
-        assert_eq!(mine["closed"].as_array().map(Vec::len), Some(1));
-        assert!(book.list(None).await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn tonys_profile_goes_to_trusted_sessions_on_listed_nodes_or_with_tonys_approval() {
-        let book = Arc::new(SeatBook::new(Arc::new(seats::tests::FakeChrome::new("shared")), None, None));
-        let ap = Arc::new(FakeApprover::default());
-        let svc = built_with(book, ap.clone()).into_test().await.unwrap();
-        let open = |caller: Caller, profile: Option<&str>| {
-            let mut args = json!({"_caller_trust": caller.trust.clone()});
-            if let Some(p) = profile {
-                args["profile"] = json!(p);
-            }
-            let svc = &svc;
-            async move { svc.call_as("seat_open", args, caller, None).await.unwrap() }
-        };
-        assert_eq!(open(who(Some("trusted")), None).await["profile"], "tony", "mizar is listed");
-        let altair = Caller { node: "altair".into(), ..who(Some("trusted")) };
-        let relayed = Caller { origin: Some("altair".into()), session: Some("sess-r".into()), ..who(Some("trusted")) };
-        for (name, c) in [("altair", altair.clone()), ("relayed from altair", relayed)] {
-            let blank = open(c.clone(), None).await;
-            assert_eq!(blank["profile"], "blank", "{name}");
-            assert!(blank["why"].as_str().unwrap().contains("not in the browser's profile_nodes"), "{name}: {blank}");
-            let asked = open(c, Some("tony")).await;
-            assert_eq!(asked["pending"], true, "{name}: {asked}");
-            assert!(asked["why"].as_str().unwrap().contains("not in the browser's profile_nodes"), "{name}");
-        }
-        assert_eq!(ap.requests.lock().unwrap().len(), 2);
-        let again = open(altair.clone(), Some("tony")).await;
-        assert_eq!((again["pending"].clone(), again["request_id"].clone()), (json!(true), json!("q0")), "a pending request is not filed twice");
-
-        let (rid, args) = ap.requests.lock().unwrap()[0].clone();
-        assert_eq!((args["type"].clone(), args["node"].clone(), args["payload"].clone()), (json!("window"), json!("altair"), json!({"gate": "browser_profile", "node": "altair", "session_id": "sess-j"})));
-        assert_eq!(args["session_id"], "sess-j", "the request goes on the asking session's card");
-        for (name, node, session, minutes) in [("another session", "altair", "sess-x", 30), ("another node", "lyra", "sess-j", 30), ("expired", "altair", "sess-j", -1)] {
-            ap.approve(&rid, PROFILE_GATE, node, session, minutes);
-            let out = open(altair.clone(), Some("tony")).await;
-            assert_eq!(out["pending"], true, "{name}: a grant that does not fit files a new request: {out}");
-            assert_ne!(out["request_id"], json!(rid), "{name}");
-        }
-        let rid = ap.requests.lock().unwrap().last().unwrap().0.clone();
-        ap.approve(&rid, PROFILE_GATE, "altair", "sess-j", 30);
-        let seat = open(altair.clone(), Some("tony")).await;
-        assert_eq!((seat["profile"].clone(), seat["level"].clone()), (json!("tony"), json!("trusted")), "{seat}");
-        assert_eq!(open(altair.clone(), None).await["profile"], "tony", "the grant holds without asking again");
-        let other = Caller { session: Some("sess-y".into()), ..altair };
-        assert_eq!(open(other, None).await["profile"], "blank", "the grant is for one session");
-
-        let filed = ap.requests.lock().unwrap().len();
-        let coop = Caller { node: "altair".into(), ..who(Some("cooperative")) };
-        assert!(open(coop, Some("tony")).await["error"].as_str().unwrap().contains("this session is cooperative"));
-        assert_eq!(ap.requests.lock().unwrap().len(), filed, "a cooperative session files no request");
-    }
-
-    #[tokio::test]
-    async fn the_same_session_on_another_node_is_another_owner() {
-        let book = Arc::new(SeatBook::new(Arc::new(seats::tests::FakeChrome::new("shared")), None, None));
-        let svc = built(book).into_test().await.unwrap();
-        let seat = call(&svc, "seat_open", json!({}), Some("trusted")).await;
-        let other = Caller { node: "altair".into(), ..who(Some("trusted")) };
-        let out = svc.call_as("tab_list", json!({"seat": seat["seat"], "_caller_trust": "trusted"}), other, None).await.unwrap();
-        assert_eq!(out["error"], "no such seat for this session");
-    }
-
-    fn bare_call(plugin: Option<&str>, caller: Caller) -> Call {
-        Call { id: json!("1"), tool: "browser".into(), verb: "service_cdp".into(), args: json!({}), caller, as_: None, plugin: plugin.map(str::to_string), cancel: awm_plugin_sdk::CancelToken::new(), ctx: Service::new(env()).context() }
-    }
-
-    #[test]
-    fn only_productivity_on_its_own_account_here_drives_the_service_tabs() {
-        let own = Caller { node: "alcor".into(), lane: Lane::Service, trust: Some("trusted".into()), ..Caller::default() };
-        assert!(productivity_only(&bare_call(Some("productivity"), own.clone())).is_ok());
-        let refused = [
-            bare_call(Some("social"), own.clone()),
-            bare_call(None, own.clone()),
-            bare_call(Some("productivity"), Caller { node: "mizar".into(), ..own.clone() }),
-            bare_call(Some("productivity"), Caller { session: Some("cc1".into()), ..own.clone() }),
-            bare_call(Some("productivity"), Caller { lane: Lane::Local, ..own }),
-        ];
-        assert!(refused.iter().all(|c| productivity_only(c).is_err()));
-    }
-
-    #[tokio::test]
-    async fn a_session_reaches_no_service_verb() {
-        let book = Arc::new(SeatBook::new(Arc::new(seats::tests::FakeChrome::new("shared")), None, None));
-        let svc = built(book).into_test().await.unwrap();
-        for (verb, args) in [("service_cdp", json!({"site": "teams", "method": "Runtime.evaluate"})), ("service_close", json!({"site": "teams"})), ("service_cookies", json!({"site": "teams"}))] {
-            let out = call(&svc, verb, args, Some("trusted")).await;
-            assert!(out["error"].as_str().unwrap().contains("only the productivity service"), "{verb}: {out}");
-        }
-    }
-}
+mod tests;

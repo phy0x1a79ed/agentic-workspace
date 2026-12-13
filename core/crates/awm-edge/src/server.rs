@@ -2,11 +2,10 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use awm_gateway::peer::WsPipe;
-use awm_proto::{Caller, Lane, WsMsg};
+use awm_proto::WsMsg;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, Mutex};
@@ -14,7 +13,6 @@ use tokio::sync::{mpsc, Mutex};
 use awm_trust::edges::EdgeList;
 
 use crate::frame::{Request, Response, WS_CLOSE, WS_OPEN, WS_SEND};
-use crate::transport::{TABLE_CHANGED_FRAME, TOOLS_FRAME};
 
 /// The level an edge login serves at (fleet.md R92).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,43 +58,6 @@ pub fn login(from: Option<&str>, level: Option<&str>, original_command: Option<&
     Ok(Login { from: from.to_string(), level })
 }
 
-/// What a service-level login may reach: the tools a service key's door serves its node, with
-/// every call logged as the door logs it (R92 item 3).
-#[derive(Debug, Clone)]
-pub struct ServiceGate {
-    pub tools: Vec<String>,
-    pub log: Option<PathBuf>,
-}
-
-impl ServiceGate {
-    fn record(&self, from: &str, tool: &str, args: &Value, result: &str) {
-        if let Some(log) = &self.log {
-            let verb = args.get("verb").and_then(Value::as_str).unwrap_or("");
-            awm_trust::port::log_call(log, &format!("awm:{from}:service"), tool, verb, result);
-        }
-    }
-
-    /// Whether `path` opens a stream on a service this gate serves, the same rule a call meets.
-    fn admits_stream(&self, path: &str) -> bool {
-        path.strip_prefix("/hub/session/")
-            .or_else(|| path.strip_prefix("/hub/emit/"))
-            .and_then(|rest| rest.split('/').next())
-            .is_some_and(|service| self.tools.iter().any(|t| t == service))
-    }
-
-    /// Keep only this gate's tools in a `/hub/table` reply.
-    fn filter_table(&self, table: Value) -> Value {
-        match table {
-            Value::Array(rows) => Value::Array(
-                rows.into_iter()
-                    .filter(|r| r.get("name").and_then(Value::as_str).is_some_and(|n| self.tools.iter().any(|t| t == n)))
-                    .collect(),
-            ),
-            _ => Value::Array(Vec::new()),
-        }
-    }
-}
-
 async fn write_line<W: AsyncWrite + Unpin>(writer: &Mutex<W>, resp: &Response) {
     let mut out = serde_json::to_vec(resp).expect("json");
     out.push(b'\n');
@@ -105,31 +66,21 @@ async fn write_line<W: AsyncWrite + Unpin>(writer: &Mutex<W>, resp: &Response) {
     let _ = w.flush().await;
 }
 
-/// Serve requests from `reader` until it closes. Each request runs as `from`, at the trust
-/// level the caller's node vouched for: on the edge lane for a user key, and on the service
-/// lane, as the door stamps it, when `service` gates the login. `invoke` runs a call;
-/// `open_ws` opens a stream path on this node's gateway.
-pub async fn serve<R, W, F, Fut, O, OFut>(reader: R, writer: W, from: String, service: Option<ServiceGate>, invoke: F, open_ws: O)
+/// Serve streams from `reader` until it closes. `open` opens a stream path on this node.
+pub async fn serve<R, W, O, OFut>(reader: R, writer: W, open: O)
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
-    F: Fn(String, Value, Caller) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<Value, String>> + Send + 'static,
-    O: Fn(String, Caller) -> OFut + Send + Sync + 'static,
+    O: Fn(String) -> OFut + Send + Sync + 'static,
     OFut: Future<Output = Result<WsPipe, String>> + Send + 'static,
 {
     let writer = Arc::new(Mutex::new(writer));
-    let invoke = Arc::new(invoke);
-    let open_ws = Arc::new(open_ws);
+    let open = Arc::new(open);
     // Each open stream's sender into this node's socket, by stream id.
     let streams: Arc<Mutex<HashMap<u64, mpsc::UnboundedSender<WsMsg>>>> = Arc::default();
     let mut lines = BufReader::new(reader).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(req) = serde_json::from_str::<Request>(&line) else { continue };
-        let lane = if service.is_some() { Lane::Service } else { Lane::Edge };
-        let caller = Caller { node: from.clone(), lane, session: req.caller.session, trust: req.caller.trust,
-                              scope: req.caller.scope, origin: req.caller.origin.filter(|o| *o != from),
-                              name: req.caller.name, kind: req.caller.kind };
         match req.name.as_str() {
             WS_SEND => {
                 if let (Some(tx), Ok(msg)) = (streams.lock().await.get(&req.id), serde_json::from_value::<WsMsg>(req.args)) {
@@ -141,22 +92,13 @@ where
             }
             WS_OPEN => {
                 let path = req.args.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
-                if let Some(gate) = &service {
-                    let admitted = gate.admits_stream(&path);
-                    gate.record(&from, &path, &Value::Null, if admitted { "opened" } else { "refused" });
-                    if !admitted {
-                        let error = Some(format!("a service key opens no stream at {path}"));
-                        write_line(&writer, &Response { id: req.id, ok: false, result: None, error, more: false }).await;
-                        continue;
-                    }
-                }
-                let (writer, open_ws, streams) = (writer.clone(), open_ws.clone(), streams.clone());
+                let (writer, open, streams) = (writer.clone(), open.clone(), streams.clone());
                 let id = req.id;
                 // Messages may follow the open before the stream is up: hold them until it is.
                 let (early_tx, mut early_rx) = mpsc::unbounded_channel();
                 streams.lock().await.insert(id, early_tx);
                 tokio::spawn(async move {
-                    let pipe = match open_ws(path, caller).await {
+                    let pipe = match open(path).await {
                         Ok(p) => p,
                         Err(e) => {
                             streams.lock().await.remove(&id);
@@ -186,34 +128,9 @@ where
                     write_line(&writer, &Response { id, ok: true, result: None, error: reason, more: false }).await;
                 });
             }
-            _ => {
-                let (writer, invoke, gate, from) = (writer.clone(), invoke.clone(), service.clone(), from.clone());
-                tokio::spawn(async move {
-                    let frame = req.name == TOOLS_FRAME || req.name == TABLE_CHANGED_FRAME;
-                    let outcome = match &gate {
-                        Some(g) if !frame && !g.tools.contains(&req.name) => {
-                            g.record(&from, &req.name, &req.args, "refused");
-                            Err(format!("{} not installed", req.name))
-                        }
-                        _ => {
-                            let (name, args) = (req.name.clone(), req.args.clone());
-                            let out = invoke(req.name.clone(), req.args, caller).await;
-                            match &gate {
-                                Some(g) if name == TOOLS_FRAME => out.map(|t| g.filter_table(t)),
-                                Some(g) if !frame => {
-                                    g.record(&from, &name, &args, if out.is_ok() { "ok" } else { "error" });
-                                    out
-                                }
-                                _ => out,
-                            }
-                        }
-                    };
-                    let resp = match outcome {
-                        Ok(v) => Response { id: req.id, ok: true, result: Some(v), error: None, more: false },
-                        Err(e) => Response { id: req.id, ok: false, result: None, error: Some(e), more: false },
-                    };
-                    write_line(&writer, &resp).await;
-                });
+            other => {
+                let error = Some(format!("no frame {other:?}"));
+                write_line(&writer, &Response { id: req.id, ok: false, result: None, error, more: false }).await;
             }
         }
     }
@@ -263,12 +180,5 @@ mod tests {
         assert!(login(None, None, None, &edges(), "alcor").unwrap_err().contains("--from"));
         assert!(login(Some(" "), None, None, &edges(), "alcor").is_err());
         assert!(login(Some("mizar"), Some("admin"), None, &edges(), "alcor").unwrap_err().contains("admin"));
-    }
-
-    #[test]
-    fn a_service_gate_keeps_only_its_tools_in_the_table() {
-        let gate = ServiceGate { tools: vec!["2fa".into()], log: None };
-        let table = serde_json::json!([{"name": "2fa", "major": 1}, {"name": "journal", "major": 1}]);
-        assert_eq!(gate.filter_table(table), serde_json::json!([{"name": "2fa", "major": 1}]));
     }
 }

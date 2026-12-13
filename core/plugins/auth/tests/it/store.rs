@@ -94,11 +94,19 @@ fn an_empty_file_where_a_db_stood_is_given_no_secret() {
     assert!(matches!(AuthStore::open_for_start(db_path(&dir), true).err(), Some(AuthStoreError::NoSecret(_))));
 }
 
+/// The stable build opens a store the experimental build migrated, unchanged (DECISIONS
+/// mesh/builds: stored state stays readable by every active build).
 #[test]
-fn a_db_from_a_newer_binary_is_refused() {
+fn a_db_from_a_newer_build_opens_unchanged() {
     let dir = tempfile::tempdir().unwrap();
-    seed(&db_path(&dir), &format!("{SECRET}{VERSION} INSERT INTO schema_version VALUES (8);"));
-    assert!(AuthStore::open(db_path(&dir), false).is_err());
+    let path = db_path(&dir);
+    let newer = SCHEMA_VERSION + 1;
+    seed(&path, &format!("{SECRET}{VERSION} INSERT INTO schema_version VALUES ({newer}); INSERT INTO awm_secret VALUES (1, 'awm-test-secret-0001');"));
+    let store = AuthStore::open_for_start(&path, false).unwrap();
+    assert_eq!(store.secret().unwrap(), "awm-test-secret-0001");
+    let version: i64 = Connection::open(&path).unwrap().query_row("SELECT version FROM schema_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(version, newer, "an older build never rewinds the schema");
+    assert!(!dir.path().read_dir().unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains(".bak")), "no migration ran");
 }
 
 #[test]

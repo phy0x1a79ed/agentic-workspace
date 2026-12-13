@@ -1,4 +1,4 @@
-//! The roster: `telemetry nodes`, `services` and `seats` on alcor.
+//! The roster on alcor: `telemetry nodes`, `services`, `report` and the machine samples.
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

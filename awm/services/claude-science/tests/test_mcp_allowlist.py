@@ -71,8 +71,9 @@ def test_a_malformed_tool_name_is_rejected_before_anything_else():
 def test_the_default_allowlist_excludes_the_dangerous_domains():
     """A regression guard on the list itself, so widening it is deliberate."""
     for domain in ("ssh", "vpn", "2fa", "social", "agent", "orch",
-                   "services", "gateway", "auth", "reflection"):
+                   "services", "auth", "reflection"):
         assert domain not in mcp_bridge.DEFAULT_ALLOWLIST, domain
+    assert mcp_bridge.DEFAULT_ALLOWLIST["gateway"] == ("coverage",), "gateway control stays off"
 
 
 def test_no_write_shaped_verb_is_allowlisted_by_default():
@@ -86,22 +87,21 @@ def test_no_write_shaped_verb_is_allowlisted_by_default():
 # The happy path
 # ---------------------------------------------------------------------------
 
-def test_an_allowlisted_verb_reaches_the_gateway():
+def test_an_allowlisted_verb_is_called_over_the_mesh(monkeypatch):
     seen = {}
 
-    async def handler(request: httpx.Request) -> httpx.Response:
-        seen["url"] = str(request.url)
-        seen["body"] = json.loads(request.content)
-        return httpx.Response(200, json={"result": {"scopes": ["svc-notes"]}})
+    async def call(tool, verb, args, *, timeout):
+        seen["call"] = (tool, verb, args)
+        return {"scopes": ["svc-notes"]}
 
+    monkeypatch.setattr(mcp_bridge.gatewayclient, "call", call)
     reply = _call({
         "jsonrpc": "2.0", "id": 4, "method": "tools/call",
         "params": {"name": mcp_bridge.tool_name("scope", "search"),
                    "arguments": {"query": "notes"}},
-    }, handler)
+    })
 
-    assert seen["body"] == {"name": "scope_search", "args": {"query": "notes"}}
-    assert seen["url"].endswith("/invoke")
+    assert seen["call"] == ("scope", "search", {"query": "notes"})
     assert "svc-notes" in reply["result"]["content"][0]["text"]
 
 
@@ -165,25 +165,11 @@ def _client():
 # The gateway holds the bridge to its manifest
 # ---------------------------------------------------------------------------
 
-def test_a_call_carries_the_service_token(monkeypatch, tmp_path):
-    """The token names the plugin, so the gateway stamps it as the caller."""
-    token = tmp_path / "svc.token"
-    token.write_text("tok\n")
-    monkeypatch.setenv("AWM_HUB_TOKEN_FILE", str(token))
-    seen = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request.headers.get("X-Awm-Service-Token"))
-        return httpx.Response(200, json={"result": "{}"})
-
-    _call({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-           "params": {"name": mcp_bridge.tool_name("scope", "search"), "arguments": {}}}, handler)
-    assert seen == ["tok"]
-
-
-def test_every_default_domain_is_a_need_of_the_manifest():
+def test_every_default_verb_is_a_call_of_the_manifest():
     import tomllib
     from pathlib import Path
     manifest = tomllib.loads((Path(__file__).resolve().parents[1] / "awm-plugin.toml").read_text())
-    needed = {n["name"] for n in manifest["needs"]["tool"]}
-    assert set(mcp_bridge.DEFAULT_ALLOWLIST) <= needed, set(mcp_bridge.DEFAULT_ALLOWLIST) - needed
+    called = {(c["tool"], v) for c in manifest["calls"]
+              if "tool" in c and (not c.get("soft") or c["tool"] == "gateway") for v in c["verbs"]}
+    allowed = {(tool, v) for tool, verbs in mcp_bridge.DEFAULT_ALLOWLIST.items() for v in verbs}
+    assert allowed <= called, allowed - called

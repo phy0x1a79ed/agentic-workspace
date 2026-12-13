@@ -37,7 +37,7 @@ pub enum Ref {
 impl Ref {
     /// The `to` in `args`, None when it is absent.
     pub fn from_args(args: &Value) -> Result<Option<Self>, String> {
-        const FORM: &str = "to is {id: <canonical session id>} or {name: <session name>}. A peer goes beside verb, not inside to";
+        const FORM: &str = "to is {id: <canonical session id>} or {name: <session name>}. A node goes beside verb, not inside to";
         let to = match args.get("to") {
             None | Some(Value::Null) => return Ok(None),
             Some(Value::Object(to)) if to.len() == 1 => to,
@@ -59,19 +59,19 @@ impl Ref {
     }
 }
 
-/// One harness plugin: its tool, the platform code it serves, the node it runs on when not
-/// this one, and the optional verbs its `platform` answer lists.
+/// One harness plugin: its tool, the platform code it serves, the node it runs on, and the
+/// optional verbs its `platform` answer lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Provider {
     pub tool: String,
     pub code: Option<String>,
-    pub peer: Option<String>,
+    pub node: Option<String>,
     pub capabilities: Vec<String>,
 }
 
 impl Provider {
-    pub fn new(tool: &str, code: Option<&str>, peer: Option<&str>) -> Self {
-        Self { tool: tool.into(), code: code.map(str::to_string), peer: peer.map(str::to_string), capabilities: vec![] }
+    pub fn new(tool: &str, code: Option<&str>, node: Option<&str>) -> Self {
+        Self { tool: tool.into(), code: code.map(str::to_string), node: node.map(str::to_string), capabilities: vec![] }
     }
 
     pub fn serves(&self, verb: &str) -> bool {
@@ -116,15 +116,8 @@ pub fn timeout_of(verb: &str) -> Duration {
     })
 }
 
-/// The caller among the `resolve` answers to `pid`: the one provider that says `mine`.
-pub fn pick_caller(pid: Option<u32>, answers: &[(Provider, Value)]) -> Result<(Provider, Value), HarnessError> {
-    let Some(pid) = pid else {
-        return Err(HarnessError::Failed(
-            "could not tell which session is calling, so there is no session of your own to act on. Call through a \
-             session's own `awm mcp` proxy, or name a session with `to`"
-                .into(),
-        ));
-    };
+/// The session at `pid` among the `resolve` answers: the one provider that says `mine`.
+pub fn pid_owner(pid: i64, answers: &[(Provider, Value)]) -> Result<(Provider, Value), HarnessError> {
     let mine: Vec<&(Provider, Value)> = answers.iter().filter(|(_, r)| truthy(r.get("mine"))).collect();
     match mine.as_slice() {
         [] => Err(HarnessError::Failed(format!("no harness plugin on this node knows pid {pid} as a session"))),
@@ -187,12 +180,12 @@ impl<G: Gateway> App<G> {
     }
 
     /// The `platform` answer of `tool`, kept once it names a known platform code.
-    async fn platform_of(&self, tool: &str, peer: Option<&str>) -> Option<Value> {
-        let key = (tool.to_string(), peer.map(str::to_string));
+    async fn platform_of(&self, tool: &str, node: Option<&str>) -> Option<Value> {
+        let key = (tool.to_string(), node.map(str::to_string));
         if let Some(v) = lock(&self.table.platforms).get(&key) {
             return Some(v.clone());
         }
-        let out = match self.harness_call(&Provider::new(tool, None, peer), "platform", json!({}), None).await {
+        let out = match self.harness_call(&Provider::new(tool, None, node), "platform", json!({})).await {
             Ok(out) => out,
             Err(e) => {
                 tracing::info!("reflection: {e}");
@@ -215,13 +208,13 @@ impl<G: Gateway> App<G> {
     pub async fn providers_and_down(&self) -> (Vec<Provider>, Vec<String>) {
         let tool = |row: &Value| text(row, "name").unwrap_or_default().to_string();
         let (up, down): (Vec<Value>, Vec<Value>) = self.contract_rows().await.into_iter().partition(|r| !self.is_down(&tool(r)));
-        let platforms = join_all(up.iter().map(|r| async move { self.platform_of(&tool(r), text(r, "peer")).await })).await;
+        let platforms = join_all(up.iter().map(|r| async move { self.platform_of(&tool(r), text(r, "node")).await })).await;
         let live = up
             .iter()
             .zip(platforms)
             .filter_map(|(row, platform)| {
                 let platform = platform?;
-                let mut p = Provider::new(&tool(row), platform.get("code").and_then(Value::as_str), text(row, "peer"));
+                let mut p = Provider::new(&tool(row), platform.get("code").and_then(Value::as_str), text(row, "node"));
                 p.capabilities = platform
                     .get("capabilities")
                     .and_then(Value::as_array)
@@ -249,8 +242,8 @@ impl<G: Gateway> App<G> {
 
     /// `verb` on provider `p`. A transport failure marks the provider down. A result that is not
     /// an object reads as `{ok: true, result}`.
-    pub async fn harness_call(&self, p: &Provider, verb: &str, args: Value, as_: Option<&str>) -> Result<Value, HarnessError> {
-        let call = Call::new(&p.tool, verb, without_nulls(args), timeout_of(verb)).peer(p.peer.as_deref()).as_(as_);
+    pub async fn harness_call(&self, p: &Provider, verb: &str, args: Value) -> Result<Value, HarnessError> {
+        let call = Call::new(&p.tool, verb, without_nulls(args), timeout_of(verb)).node(p.node.as_deref());
         match self.gw.call(call).await {
             Ok(out @ Value::Object(_)) => Ok(out),
             Ok(other) => Ok(json!({"ok": true, "result": other})),
@@ -263,16 +256,16 @@ impl<G: Gateway> App<G> {
     }
 
     /// `verb` on every provider at once, with each one's outcome.
-    pub async fn everyone(&self, verb: &str, args: &Value, as_: Option<&str>) -> Vec<(Provider, Result<Value, HarnessError>)> {
+    pub async fn everyone(&self, verb: &str, args: &Value) -> Vec<(Provider, Result<Value, HarnessError>)> {
         let providers = self.providers().await;
-        let asks = providers.iter().map(|p| self.harness_call(p, verb, args.clone(), as_));
+        let asks = providers.iter().map(|p| self.harness_call(p, verb, args.clone()));
         providers.iter().cloned().zip(join_all(asks).await).collect()
     }
 
     /// The answers of every provider that answered `verb`. A failure is logged and skipped.
     pub async fn answers(&self, verb: &str, args: &Value) -> Vec<(Provider, Value)> {
         let mut out = vec![];
-        for (p, got) in self.everyone(verb, args, None).await {
+        for (p, got) in self.everyone(verb, args).await {
             match got {
                 Ok(v) => out.push((p, v)),
                 Err(e) => tracing::info!("reflection: {e}"),
@@ -284,7 +277,7 @@ impl<G: Gateway> App<G> {
     /// The provider of an R9 `session_id`, and what it says about that session.
     pub async fn for_session(&self, session_id: &str) -> Result<(Provider, Value), HarnessError> {
         let p = self.for_platform(platform_of(session_id)).await?;
-        let who = self.harness_call(&p, "status", json!({"session_id": session_id}), None).await?;
+        let who = self.harness_call(&p, "status", json!({"session_id": session_id})).await?;
         if is_false(&who, "ok") {
             let why = text(&who, "reason")
                 .or_else(|| text(&who, "error"))
@@ -295,16 +288,6 @@ impl<G: Gateway> App<G> {
         let mut who = crate::app::object(&who);
         who.insert("session_id".into(), json!(session_id));
         Ok((p, Value::Object(who)))
-    }
-
-    /// The provider that owns the caller, and what it says about the caller. An isolated session
-    /// has no host pid: the gateway names it by its R9 id (plugin-contract.md § Isolated sessions).
-    pub async fn for_caller(&self, pid: Option<u32>, session_id: Option<&str>) -> Result<(Provider, Value), HarnessError> {
-        if let Some(sid) = session_id {
-            return self.for_session(sid).await;
-        }
-        let Some(pid) = pid else { return pick_caller(None, &[]) };
-        pick_caller(Some(pid), &self.answers("resolve", &json!({"pid": pid})).await)
     }
 
     /// The provider of the session `to` names, and the args that name it there: its id.
@@ -344,13 +327,11 @@ impl<G: Gateway> App<G> {
         }
     }
 
-    /// The provider and target args of a verb with an optional `to`: the session `to` names, with
-    /// the caller's pid, else the caller's own session through [`App::resolve_caller`].
+    /// The provider and target args of a verb with an optional `to`: the session `to` names,
+    /// else the caller's own session through [`App::resolve_caller`].
     pub async fn target(&self, to: Option<&Ref>, frame: &Frame) -> Result<(Provider, Map<String, Value>), HarnessError> {
         if let Some(to) = to {
-            let (p, mut named) = self.resolve(to).await?;
-            named.insert("pid".into(), frame.pid_value());
-            return Ok((p, named));
+            return self.resolve(to).await;
         }
         let (p, _who) = self.resolve_caller(frame).await?;
         Ok((p, crate::app::object(&frame.me())))

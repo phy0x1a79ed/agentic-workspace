@@ -18,13 +18,16 @@ pub enum InitOutcome {
     Current { version: i64 },
     /// Migrated after a backup to `backup`.
     Migrated { from: i64, to: i64, backup: PathBuf },
+    /// At a newer version, which a newer build of this plugin migrated to. Migrations only add
+    /// (test/state), so this build reads it as it is.
+    Ahead { found: i64, ours: i64 },
 }
 
 impl Store {
     /// Create the schema on a fresh database, or migrate an older one to `version`.
     ///
     /// Before a migration it writes a `VACUUM INTO` backup next to the database, and a failed
-    /// backup refuses the start. A database at a version above `version` is refused.
+    /// backup refuses the start. A database at a version above `version` opens as it is.
     ///
     /// **CAUTION** Each step runs in autocommit, as Python's `executescript` does, and a step
     /// that fails on `duplicate column name` or `no such table` counts as done. That is how a
@@ -48,7 +51,7 @@ impl Store {
             return Ok(InitOutcome::Created { version });
         };
         if current > version {
-            return Err(StoreError::VersionAhead { path: self.path().into(), found: current, ours: version });
+            return Ok(InitOutcome::Ahead { found: current, ours: version });
         }
         if current == version {
             return Ok(InitOutcome::Current { version });

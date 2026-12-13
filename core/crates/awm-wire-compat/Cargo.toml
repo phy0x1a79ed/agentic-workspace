@@ -1,0 +1,15 @@
+[package]
+name = "awm-wire-compat"
+description = "Test only: the newest frozen SDK release and the dev SDK speak the same mesh wire. scripts/sdk-release.sh moves the prev-* paths to each new release."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+awm-proto.workspace = true
+awm-trust.workspace = true
+prev-proto = { package = "awm-proto", path = "../../sdk/0.3.2/awm-proto" }
+prev-trust = { package = "awm-trust", path = "../../sdk/0.3.2/awm-trust" }
+serde.workspace = true
+serde_json.workspace = true

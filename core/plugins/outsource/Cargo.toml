@@ -16,8 +16,8 @@ awm = ["dep:awm-plugin-sdk", "dep:awm-trust"]
 
 [dependencies]
 outsource = { path = "../../crates/outsource" }
-awm-plugin-sdk = { workspace = true, optional = true }
-awm-trust = { workspace = true, optional = true }
+awm-plugin-sdk = { path = "../../sdk/0.3.2/awm-plugin-sdk", optional = true }
+awm-trust = { path = "../../sdk/0.3.2/awm-trust", optional = true }
 anyhow.workspace = true
 outsource-proto = { path = "../../crates/outsource-proto" }
 outsource-market = { path = "../../crates/outsource-market" }

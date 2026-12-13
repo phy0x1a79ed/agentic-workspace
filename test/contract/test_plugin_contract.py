@@ -131,8 +131,8 @@ def test_each_manifest_names_its_folder_and_no_host(folder):
     if services:
         assert name in {s["name"] for s in services}
     for tool in m.get("tool", []):
-        assert tool["name"] != "awm", "the awm tool belongs to the core"
-        assert tool["tier"] in ("on", "off")
+        assert tool["name"] not in ("gateway", "tools"), "the gateway and tools tools belong to the core"
+        assert tool["verbs"] and "tier" not in tool, "a tool lists its verbs, and the threshold picks what loads"
     needs = m.get("needs", {})
     assert all(isinstance(x, str) for x in needs.get("secrets", []) + needs.get("network", []))
 

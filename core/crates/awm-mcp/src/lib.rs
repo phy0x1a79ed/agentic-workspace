@@ -1,15 +1,19 @@
-//! `awm mcp`: a stateless stdio MCP server. Each `tools/list` reads the gateway's live
-//! catalog, and each `tools/call` posts to `/invoke`, so the gateway can restart under it.
-//! Once the client has listed the tools, the proxy rereads the catalog every `POLL` and
-//! sends `notifications/tools/list_changed` when it differs, so a hot reload (R144) reaches
-//! the session without a restart.
+//! `awm mcp`: a stdio MCP server for one session. Each `tools/list` reads the session's list from
+//! the gateway: `gateway`, `tools`, the node's pick, and the tools this session loaded, which
+//! only the proxy holds, so they end with it. Each `tools/call` posts to `/invoke`, so the
+//! gateway can restart under it. Once the client has listed the tools, the proxy rereads the
+//! list every `POLL` and sends `notifications/tools/list_changed` when it differs, so a hot
+//! reload (R144) or a new daily pick reaches the session without a restart. A `tools load` or
+//! `unload` sends it at once. A call's `stable` argument rides beside the call rather than in its
+//! arguments, and the gateway's experimental notice follows the result.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
 
+use awm_proto::native;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
@@ -19,12 +23,18 @@ const PROTOCOL: &str = "2025-06-18";
 const POLL: Duration = Duration::from_secs(15);
 const LIST_CHANGED: &str = "notifications/tools/list_changed";
 const CANCELLED: &str = "notifications/cancelled";
+/// How long a load's answer waits for the client to list again.
+const RELIST_WAIT: Duration = Duration::from_secs(2);
 
 pub struct Proxy {
     url: String,
     client: reqwest::Client,
     /// A digest of the tool list the client last got. `None` until it lists them.
     listed: std::sync::Mutex<Option<u64>>,
+    /// Wakes a load's answer once the client has listed again.
+    relisted: tokio::sync::Notify,
+    /// The tools this session loaded, and the picked tools it unloaded.
+    loaded: std::sync::Mutex<(BTreeSet<String>, BTreeSet<String>)>,
 }
 
 fn digest(tools: &Value) -> u64 {
@@ -39,6 +49,8 @@ impl Proxy {
             url: url.into().trim_end_matches('/').to_string(),
             client: reqwest::Client::new(),
             listed: std::sync::Mutex::new(None),
+            relisted: tokio::sync::Notify::new(),
+            loaded: Default::default(),
         }
     }
 
@@ -52,8 +64,9 @@ impl Proxy {
         }
     }
 
-    /// Answer one JSON-RPC message. A notification gets no answer.
-    pub async fn handle(&self, msg: &Value) -> Option<Value> {
+    /// Answer one JSON-RPC message. A notification gets no answer. `out` carries the
+    /// notification a load sends before its answer.
+    pub async fn handle(&self, msg: &Value, out: &mpsc::UnboundedSender<Value>) -> Option<Value> {
         let id = msg.get("id").cloned();
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         let id = id?;
@@ -65,7 +78,7 @@ impl Proxy {
             })),
             "ping" => Ok(json!({})),
             "tools/list" => self.list().await,
-            "tools/call" => Ok(self.call(msg.get("params").unwrap_or(&Value::Null)).await),
+            "tools/call" => Ok(self.call(msg.get("params").unwrap_or(&Value::Null), out).await),
             other => Err((-32601, format!("method {other:?} not found"))),
         };
         Some(match result {
@@ -77,14 +90,19 @@ impl Proxy {
     async fn list(&self) -> Result<Value, (i64, String)> {
         let tools = self.fetch().await?;
         *self.listed.lock().unwrap_or_else(|p| p.into_inner()) = Some(digest(&tools));
+        self.relisted.notify_waiters();
         Ok(json!({"tools": tools}))
     }
 
     async fn fetch(&self) -> Result<Value, (i64, String)> {
+        let (load, hide) = {
+            let loaded = self.loaded.lock().unwrap_or_else(|p| p.into_inner());
+            (loaded.0.iter().cloned().collect::<Vec<_>>().join(","), loaded.1.iter().cloned().collect::<Vec<_>>().join(","))
+        };
         let resp = self
             .client
             .get(format!("{}/tools", self.url))
-            .query(&[("view", "domains"), ("peers", "1")])
+            .query(&[("view", "session"), ("load", &load), ("hide", &hide)])
             .send()
             .await
             .map_err(|e| (-32000, format!("awm gateway unreachable at {}: {e}", self.url)))?;
@@ -92,25 +110,27 @@ impl Proxy {
         Ok(body.get("tools").cloned().unwrap_or(json!([])))
     }
 
-    async fn call(&self, params: &Value) -> Value {
+    async fn call(&self, params: &Value, out: &mpsc::UnboundedSender<Value>) -> Value {
         let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-        let args = params.get("arguments").cloned().unwrap_or(json!({}));
-        // SAFETY: getppid has no preconditions.
-        let ppid = unsafe { libc::getppid() };
+        let mut args = params.get("arguments").cloned().unwrap_or(json!({}));
+        let stable = args.as_object_mut().and_then(|a| a.remove("stable")).and_then(|s| s.as_bool()).unwrap_or(false);
+        let load = (name == native::TOOLS).then(|| args["verb"].as_str()).flatten().filter(|v| [native::LOAD, native::UNLOAD].contains(v)).map(|v| v == native::LOAD);
         let sent = self
             .client
             .post(format!("{}/invoke", self.url))
             .header("X-Awm-Surface", "mcp")
-            .header("X-Awm-Session-Pid", ppid.to_string())
-            .json(&json!({"name": name, "args": args}))
+            .header(native::SESSION_PID_HEADER, session_pid().to_string())
+            .json(&json!({"name": name, "args": args, "stable": stable}))
             .send()
             .await;
+        let mut notice = None;
         let (text, is_error) = match sent {
             Err(e) => (format!("awm gateway unreachable at {}: {e}", self.url), true),
             Ok(resp) => {
                 let ok = resp.status().is_success();
                 let status = resp.status().as_u16();
                 let body: Value = resp.json().await.unwrap_or(Value::Null);
+                notice = body.get("notice").and_then(Value::as_str).map(str::to_string);
                 if ok {
                     (body.get("result").and_then(Value::as_str).unwrap_or_default().to_string(), false)
                 } else {
@@ -123,8 +143,35 @@ impl Proxy {
                 }
             }
         };
-        json!({"content": [{"type": "text", "text": text}], "isError": is_error})
+        if let (Some(load), false, Some(tool)) = (load, is_error, args.pointer("/args/name").and_then(Value::as_str)) {
+            {
+                let mut guard = self.loaded.lock().unwrap_or_else(|p| p.into_inner());
+                let (shown, hidden) = &mut *guard;
+                let (add, drop) = if load { (shown, hidden) } else { (hidden, shown) };
+                add.insert(tool.to_string());
+                drop.remove(tool);
+            }
+            self.relist(out).await;
+        }
+        let content: Vec<Value> = std::iter::once(text).chain(notice).map(|t| json!({"type": "text", "text": t})).collect();
+        json!({"content": content, "isError": is_error})
     }
+
+    /// Tell the client its list changed, and hold the answer until it lists again, so the client
+    /// does not call the tool before it is listed.
+    async fn relist(&self, out: &mpsc::UnboundedSender<Value>) {
+        let relisted = self.relisted.notified();
+        *self.listed.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        if out.send(json!({"jsonrpc": "2.0", "method": LIST_CHANGED})).is_ok() {
+            let _ = tokio::time::timeout(RELIST_WAIT, relisted).await;
+        }
+    }
+}
+
+/// The session this proxy serves, by the pid of the harness that started it.
+fn session_pid() -> i32 {
+    // SAFETY: getppid has no preconditions.
+    unsafe { libc::getppid() }
 }
 
 /// Serve MCP over stdin and stdout, one JSON message per line.
@@ -176,7 +223,7 @@ async fn serve(url: &str, input: impl AsyncRead + Unpin, mut output: impl AsyncW
             let id = msg["id"].to_string();
             let (proxy, out) = (proxy.clone(), out.clone());
             let call = tokio::spawn(async move {
-                if let Some(reply) = proxy.handle(&msg).await {
+                if let Some(reply) = proxy.handle(&msg, &out).await {
                     let _ = out.send(reply);
                 }
             });
@@ -244,9 +291,14 @@ mod tests {
                         events.send("late arrived").unwrap();
                         release.notified().await;
                     }
-                    let body = r#"{"result":"done"}"#;
+                    let call: Value = seen.split("\r\n\r\n").nth(1).and_then(|b| serde_json::from_str(b).ok()).unwrap_or_default();
+                    let body = if call["name"] == "fresh" {
+                        json!({"result": format!("stable={} args={}", call["stable"], call["args"]), "notice": "experimental"}).to_string()
+                    } else {
+                        r#"{"result":"done"}"#.to_string()
+                    };
                     let head = format!("HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {}\r\n\r\n", body.len());
-                    conn.write_all((head + body).as_bytes()).await.unwrap();
+                    conn.write_all((head + &body).as_bytes()).await.unwrap();
                 });
             }
         });
@@ -275,6 +327,12 @@ mod tests {
         let cancel = json!({"jsonrpc": "2.0", "method": CANCELLED, "params": {"requestId": 1}});
         input.write_all(format!("{cancel}\n").as_bytes()).await.unwrap();
         assert_eq!(event.recv().await, Some("hang closed"));
+
+        // `stable` leaves the arguments for the call itself, and the gateway's notice follows the result.
+        let fresh = json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "fresh", "arguments": {"verb": "v", "stable": true}}});
+        input.write_all(format!("{fresh}\n").as_bytes()).await.unwrap();
+        let reply: Value = serde_json::from_str(&replies.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(reply["result"]["content"], json!([{"type": "text", "text": "stable=true args={\"verb\":\"v\"}"}, {"type": "text", "text": "experimental"}]));
 
         input.write_all(call(3, "late").as_bytes()).await.unwrap();
         assert_eq!(event.recv().await, Some("late arrived"));

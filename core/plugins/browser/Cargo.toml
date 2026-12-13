@@ -1,6 +1,6 @@
 [package]
 name = "awm-plugin-browser"
-description = "The browser singleton: each session drives its own window of one Chrome, its seat."
+description = "The browser backend: each session drives a tab group of one Chrome through the awm extension."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,19 +11,20 @@ name = "browser"
 path = "src/main.rs"
 
 [dependencies]
-awm-plugin-sdk.workspace = true
+awm-plugin-sdk = { path = "../../sdk/0.3.2/awm-plugin-sdk" }
 awm-statecheck = { path = "../../crates/awm-statecheck" }
-awm-cdp.workspace = true
-awm-trust.workspace = true
+awm-cdp = { path = "../../sdk/0.3.2/awm-cdp" }
 anyhow.workspace = true
-serde.workspace = true
+futures-util.workspace = true
+hex.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
+tokio-tungstenite.workspace = true
 tracing.workspace = true
+urlencoding.workspace = true
 uuid.workspace = true
-base64.workspace = true
 
 [dev-dependencies]
-awm-trust = { workspace = true, features = ["testing"] }
-ed25519-dalek = "2"
+base64.workspace = true
 tempfile.workspace = true

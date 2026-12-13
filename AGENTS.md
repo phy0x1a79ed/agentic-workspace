@@ -39,13 +39,15 @@ Run this at session start. Run it again any time to refresh.
 
 ## MCP tools
 
-The `awm` MCP server (`awm mcp`) is registered in `<workspace>/.mcp.json`. Its surface comes live from the running feature services: one top-level tool per domain, such as `scope`, `journal`, `search` and `awm`. Call each with `{ "verb": "<name>", "args": { … } }`.
+The `awm` MCP server (`awm mcp`) is registered in `<workspace>/.mcp.json`. Its surface comes live from the running feature services: one top-level tool per domain, such as `scope`, `journal` and `search`. Call each with `{ "verb": "<name>", "args": { … } }`. Every session lists `gateway`, which runs the node, `tools`, which runs this session's list, and the tools this node's agents call most.
 
 Discover the catalog. Do not memorize it.
 
-1. Run `awm(verb="describe")`. One call returns every tool with its verbs, each verb with its first sentence and its arguments, `required` and `optional`. A client that defers schemas shows a tool as a bare name. Load it with `ToolSearch` first.
-2. Run `<tool>(verb="describe")` for all of that tool's verbs, their params and which params are required. A param lists its `type` only when it is not a string. Add `args={"verbs":["<name>"]}` for some of them. An unknown argument to a verb returns an error that carries its schema.
-3. Add the optional `peer` key to run a verb on a node across an edge. Its enum lists the valid nodes and its description names the default. A tool that one node serves routes there with no `peer`. A wrong `peer` is refused, never run locally.
+1. Run `tools(verb="describe")`. One call returns every tool on this node, listed or not, with its verbs, each verb with its first sentence and its arguments, `required` and `optional`. A client that defers schemas shows a tool as a bare name. Load it with `ToolSearch` first.
+2. Run `tools(verb="load", args={name:"<tool>"})` to put an unlisted tool on this session's list. `search` finds a tool and loads nothing. The CLI runs any tool with no load.
+3. Run `<tool>(verb="describe")` for all of that tool's verbs, their params and which params are required. A param lists its `type` only when it is not a string. Add `args={"verbs":["<name>"]}` for some of them. An unknown argument to a verb returns an error that carries its schema.
+4. Add a `node` argument to run a verb on another node's copy of a tool. Its enum lists only the nodes that have the tool. A tool that one other node serves routes there with no `node`. search takes no `node`, because it asks every copy.
+5. Add `stable: true` beside `verb` to run only stable builds along the whole call. A call that ran an experimental build carries a notice, once per tool in a session.
 
 Check for a tool before you hand a task to the user. Sending a message, approving a login, capturing audio and restarting a VPN each look like human jobs, and each has a domain. A restricted session's mode limits which verbs it may call, and the server rejects the rest.
 

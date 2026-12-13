@@ -1,17 +1,96 @@
 [plugin]
 name = "cch"
 version = "0.2.0"
+exclusive = true
 
 [[service]]
 name = "cch"
 
 [[tool]]
 name = "harness-cc"
+node = true
 major = 1
-tier = "off"
 implements = ["harness@1"]
+level = "public"
+verbs = [
+    "adopt", "caller_of_token", "compact", "daemon_ensure", "daemon_hold", "daemon_release",
+    "daemon_status", "find", "interrupt", "link", "list", "live_session_ids", "mcp", "mode",
+    "pending", "platform", "pool_claim", "pool_remove", "pool_seed", "private", "probe",
+    "remote_control", "resolve", "resume", "revive_pinned", "revive_report", "send", "set",
+    "start", "status", "stop",
+]
+
+# The verbs that act on the calling session, or check who it is.
+[tool.verb.adopt]
+identity = true
+
+[tool.verb.compact]
+identity = true
+
+[tool.verb.interrupt]
+identity = true
+
+[tool.verb.link]
+identity = true
+
+[tool.verb.mcp]
+identity = true
+
+[tool.verb.mode]
+identity = true
+
+[tool.verb.remote_control]
+identity = true
+
+[tool.verb.resume]
+identity = true
+
+[tool.verb.send]
+identity = true
+
+[tool.verb.set]
+identity = true
+
+[tool.verb.start]
+identity = true
+
+[tool.verb.status]
+identity = true
+
+[tool.verb.stop]
+identity = true
 
 [needs]
 secrets = []
 network = ["api.anthropic.com", "*.anthropic.com", "claude.ai", "*.claude.ai", "storage.googleapis.com"]
 platform = ["linux"]
+
+[[calls]]
+tool = "reflection"
+verbs = ["harness_event", "message", "mode", "whoami"]
+soft = true
+
+[[calls]]
+tool = "scope"
+verbs = ["create", "tag"]
+soft = true
+
+[[calls]]
+tool = "social"
+verbs = ["send"]
+soft = true
+
+[[calls]]
+tool = "journal"
+verbs = ["brief_read"]
+soft = true
+
+[[calls]]
+tool = "operations"
+verbs = ["hook_plan_approved", "hook_session_clear", "hook_todos"]
+soft = true
+
+[[calls]]
+tool = "harness-cc"
+verbs = ["list"]
+soft = true

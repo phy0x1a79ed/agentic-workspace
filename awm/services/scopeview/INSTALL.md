@@ -43,11 +43,11 @@ An old ref reads text with git and data by the md5 its pins name, straight from 
 
 ## The chat
 
-The chat is a room seat (`docs/redux/sessions.md` R149 item 7). The `chat` and `say` verbs call `seats room` on the scope's node. That call declares the seat the first time and returns the room's link. scopeview is a guest over the relay's HTTPS API, so the relay keeps the messages and scopeview keeps only the link.
+The chat is a room seat (`docs/redux/sessions.md` R149 item 7). The `chat` and `say` verbs find the seat `<project>/<scope>` in `channel list kind=seat` on the scope's node, and make it with `channel open kind=seat action=create` the first time. Either answer carries the room's link. scopeview is a guest over the relay's HTTPS API, so the relay keeps the messages and scopeview keeps only the link.
 
 ## Placement
 
-The plugin runs on mizar, where Tony opens the page, and on altair, where the study scopes live. The page reaches another node's scopes with `peer`, because the service reads only its own node's scopes. The cloud project's `homelab/inventory/group_vars/all/plugins.yml` places it under `awm_plugins_homed`. Change it there, not in a node's `config.toml`.
+The plugin runs on mizar, where Tony opens the page, and on altair, where the study scopes live. The page reaches another node's scopes with `node`, because the service reads only its own node's scopes. The cloud project's `homelab/inventory/group_vars/all/plugins.yml` places it under `awm_plugins_homed`. Change it there, not in a node's `config.toml`.
 
 ## Install
 
@@ -55,6 +55,6 @@ Run `install.sh`. It installs the service into the awm env. The service needs me
 
 ## Verify
 
-1. Run `awm scopeview check --project cyanoverse --scope engcyc-visualizer --gate --peer altair`. Expect `"ok": true`.
+1. Run `awm scopeview check --project cyanoverse --scope engcyc-visualizer --gate --node altair`. Expect `"ok": true`.
 2. Run `awm scopeview trace` on a figure selection, such as `f-mag-quality?gtdb_phylum=Bacteroidota`. Expect rows with a `total`.
 3. Open https://mizar.tail080e54.ts.net/p/scopeview/scopeview/. Pick altair, then a study scope. Turn trace on, and hover a sentence to see its rows in the info panel.

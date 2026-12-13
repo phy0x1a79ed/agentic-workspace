@@ -1,6 +1,6 @@
 [plugin]
 name = "scopeview"
-refresh = "awm services restart scopeview"
+refresh = "awm gateway service-restart --name scopeview"
 version = "0.1.0"
 
 [[service]]
@@ -9,8 +9,24 @@ install = "install.sh"
 
 [[tool]]
 name = "scopeview"
+node = true
 major = 1
-tier = "on"
+# The page on one node reads and chats with the scopes of another.
+level = "public"
+verbs = [
+    "accept", "chat", "check", "graph", "history", "layout", "mount", "new", "node", "pull",
+    "push", "resolve", "say", "scope_status", "scopes", "status", "trace",
+]
+
+# A peer reads the data view; it changes only from this node.
+[tool.verb.mount]
+level = "local"
+
+[tool.verb.pull]
+level = "local"
+
+[tool.verb.push]
+level = "local"
 
 [[page]]
 name = "scopeview"
@@ -21,8 +37,12 @@ secrets = []
 network = ["nexus.tony-xy-liu.com"]
 platform = ["linux"]
 
-# The page's chat: the scope's room seat, declared on this node.
-[[needs.tool]]
-name = "seats"
-major = 1
-verbs = ["room"]
+# The page's chat: the scope's room seat on this node.
+[[calls]]
+tool = "channel"
+verbs = ["list", "open"]
+
+# The scope's data view.
+[[calls]]
+tool = "dvc"
+verbs = ["mount", "pull", "push", "resolve", "scope_status", "status"]

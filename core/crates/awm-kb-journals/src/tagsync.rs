@@ -371,8 +371,8 @@ reaches every node and ends the clash. Change nothing else, then stop.",
     }
 
     /// A peer's pushed tags. Only an edge-stamped peer may send them.
-    pub async fn receive_tags(&self, tags: &Value, as_: Option<&str>) -> Result<Value> {
-        let Some(node) = awm_plugin_sdk::config::caller_peer(as_) else {
+    pub async fn receive_tags(&self, tags: &Value, node: Option<&str>) -> Result<Value> {
+        let Some(node) = node else {
             return Err(Fail::permission("tag_receive takes tags from a peer node only"));
         };
         let list = tags.as_array().cloned().unwrap_or_default();

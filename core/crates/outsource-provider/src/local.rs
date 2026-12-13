@@ -1,7 +1,8 @@
 //! The local backend: each job runs detached from the provider in its own session, so a job
-//! outlives a dropped link or a restarted provider.
+//! outlives a dropped link or a restarted provider. With `taskset` on the host, a job is pinned
+//! to as many cores as it was granted, the least loaded ones.
 
-use crate::backend::{Backend, DoneTx, JobSpec, RUN_JOB};
+use crate::backend::{run_line, Backend, DoneTx, JobSpec};
 use async_trait::async_trait;
 use outsource_proto::{PromiseId, Resources};
 use serde_json::{json, Value};
@@ -23,16 +24,34 @@ struct Job {
 pub struct LocalBackend {
     done: DoneTx,
     jobs: Arc<Mutex<HashMap<PromiseId, Job>>>,
+    /// Jobs pinned to each core; empty when the host has no `taskset`.
+    cores: Arc<Mutex<Vec<u32>>>,
 }
 
 impl LocalBackend {
     pub fn new(done: DoneTx) -> Self {
-        LocalBackend { done, jobs: Default::default() }
+        let n = crate::jobs::find_on_path("taskset", &[]).map_or(0, |_| std::thread::available_parallelism().map_or(1, |n| n.get()));
+        LocalBackend { done, jobs: Default::default(), cores: Arc::new(Mutex::new(vec![0; n])) }
     }
 
-    fn watch(&self, promise: PromiseId, pid: i32, workdir: std::path::PathBuf, cancelled: Arc<AtomicBool>, child: Option<tokio::process::Child>) {
+    /// The `want` least loaded cores, taken; none when pinning would not narrow the job.
+    fn pin(&self, want: usize) -> Vec<usize> {
+        let mut loads = self.cores.lock().unwrap();
+        if want == 0 || want >= loads.len() {
+            return vec![];
+        }
+        let mut order: Vec<usize> = (0..loads.len()).collect();
+        order.sort_by_key(|&c| (loads[c], c));
+        order.truncate(want);
+        for &c in &order {
+            loads[c] += 1;
+        }
+        order
+    }
+
+    fn watch(&self, promise: PromiseId, pid: i32, workdir: std::path::PathBuf, cancelled: Arc<AtomicBool>, child: Option<tokio::process::Child>, pinned: Vec<usize>) {
         self.jobs.lock().unwrap().insert(promise.clone(), Job { pid, cancelled: cancelled.clone() });
-        let jobs = self.jobs.clone();
+        let (jobs, cores) = (self.jobs.clone(), self.cores.clone());
         let done = self.done.clone();
         tokio::spawn(async move {
             match child {
@@ -40,6 +59,11 @@ impl LocalBackend {
                 None => pid_exit(pid).await,
             }
             jobs.lock().unwrap().remove(&promise);
+            let mut loads = cores.lock().unwrap();
+            for c in pinned {
+                loads[c] = loads[c].saturating_sub(1);
+            }
+            drop(loads);
             if !cancelled.load(Ordering::SeqCst) {
                 let _ = done.send((promise, read_exit(&workdir).unwrap_or(-1)));
             }
@@ -76,7 +100,7 @@ impl Backend for LocalBackend {
     /// Idempotent per work dir: a finished job reports its `exit` file, a live one is awaited
     /// again, and only a job with neither is started.
     async fn launch(&self, job: JobSpec) -> anyhow::Result<()> {
-        let JobSpec { promise, workdir, script, .. } = job;
+        let JobSpec { promise, workdir, script, res, cmd, .. } = job;
         let cancelled = Arc::new(AtomicBool::new(false));
         if let Some(code) = read_exit(&workdir) {
             let _ = self.done.send((promise, code));
@@ -85,15 +109,20 @@ impl Backend for LocalBackend {
         let pid_file = workdir.join("pid");
         if let Some(pid) = std::fs::read_to_string(&pid_file).ok().and_then(|s| s.trim().parse::<i32>().ok()) {
             if alive(pid) {
-                self.watch(promise, pid, workdir, cancelled, None);
+                self.watch(promise, pid, workdir, cancelled, None, vec![]);
                 return Ok(());
             }
         }
         std::fs::create_dir_all(&workdir)?;
         std::fs::write(workdir.join("run.sh"), script)?;
+        let pinned = self.pin(res.cpus() as usize);
+        let line = match &pinned[..] {
+            [] => run_line(&cmd),
+            cores => run_line(&format!("taskset -c {} {cmd}", cores.iter().map(usize::to_string).collect::<Vec<_>>().join(","))),
+        };
         let mut cmd = Command::new("sh");
         cmd.arg("-c")
-            .arg(RUN_JOB)
+            .arg(line)
             .current_dir(&workdir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -111,7 +140,7 @@ impl Backend for LocalBackend {
         let child = cmd.spawn()?;
         let pid = child.id().ok_or_else(|| anyhow::anyhow!("job exited before it was tracked"))? as i32;
         std::fs::write(&pid_file, pid.to_string())?;
-        self.watch(promise, pid, workdir, cancelled, Some(child));
+        self.watch(promise, pid, workdir, cancelled, Some(child), pinned);
         Ok(())
     }
 

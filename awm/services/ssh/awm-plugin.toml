@@ -1,6 +1,7 @@
 [plugin]
 name = "ssh"
 version = "0.1.0"
+exclusive = true
 
 [[service]]
 name = "ssh"
@@ -8,15 +9,25 @@ install = "install.sh"
 
 [[tool]]
 name = "ssh"
+node = true
 major = 1
-tier = "on"
+verbs = ["connect", "disconnect", "status"]
+
+# Another node reads this node's connections through `node`.
+[tool.verb.status]
+level = "public"
 
 [needs]
 secrets = []
 network = ["tcp:22 the hosts of ~/.ssh/config"]
 platform = ["linux"]
 
-[[needs.tool]]
-name = "2fa"
-major = 1
+[[calls]]
+tool = "2fa"
+verbs = ["burst", "status"]
 
+# The fleet-wide connection slot, held as an open session, and the arbiter's state for status.
+[[calls]]
+tool = "ssh-arbiter"
+verbs = ["status"]
+sessions = ["lease"]

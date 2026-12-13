@@ -1,9 +1,10 @@
 # Media generation (genai): jobs over providers, in named styles kept in Trilium.
-# A singleton (the fleet's edges.yml names its host and callers), because it holds the one Muse
+# Exclusive and on one host (its verbs are private, granted per caller), because it holds the one Muse
 # room on its host's channel.
 [plugin]
 name = "genai"
 version = "0.1.0"
+exclusive = true
 
 [[service]]
 name = "genai"
@@ -13,7 +14,29 @@ run = "run.sh"
 name = "genai"
 major = 1
 service = "genai"
-tier = "on"
+level = "private"
+verbs = [
+    "cancel", "generate", "job", "jobs", "result", "status", "style_add", "style_get",
+    "styles",
+]
+
+[tool.verb.generate]
+files = ["files"]
+
+[tool.verb.style_add]
+files = ["files"]
 
 [needs]
 platform = ["linux"]
+
+[[calls]]
+tool = "channel"
+verbs = ["attach"]
+soft = true
+
+[[calls]]
+tool = "trilium"
+verbs = [
+    "attachment_get", "attachment_put", "attr_set", "note_create", "note_get", "note_search",
+]
+soft = true

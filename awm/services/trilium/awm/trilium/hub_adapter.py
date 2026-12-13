@@ -2,7 +2,7 @@
 
 Registers with the gateway on the shared `ServiceAdapter` loop (register →
 ready → serve → reconnect), so the vault is a service like any other: visible
-in `awm services list`, health as a verb, and reachable from any node rather
+in `awm gateway services`, with a live check, and reachable from any node rather
 than a node process somebody started by hand.
 
 Three things live under this one supervised process: the Trilium server on
@@ -52,18 +52,20 @@ _CLI_HTTP = ["cli", "http"]
 #: Every function carries an explicit `tool` name under a `trilium_` prefix,
 #: which is what decides the domain this service appears as: the gateway folds
 #: the MCP surface by splitting the projected name on its **first** underscore.
-#: So the surface is `awm trilium status` and `mcp__awm__trilium {verb:"status"}`.
+#: So the surface is `awm trilium note_get` and `mcp__awm__trilium {verb:"note_get"}`.
 API_MANIFEST: dict[str, Any] = {
     "functions": [
         {
             "name": "status",
             "tool": "trilium_status",
             "description": (
-                "Whether the vault is up, whether it has a database yet, how "
-                "many pinned snapshots it has, which bundle is serving it, and "
-                "whether this node holds a live sync link to the hub. "
-                "A caller arriving through the edge gets the readable half; "
-                "pids, ports and absolute paths are for the console."
+                "The live check: whether the vault is up, whether it has a "
+                "database yet, how many pinned snapshots it has, which bundle "
+                "is serving it, and whether this node holds a live sync link "
+                "to the hub. A service verb that channel reads for the Trilium "
+                "site's state; no agent calls it. A caller arriving through "
+                "the edge gets the readable half; pids, ports and absolute "
+                "paths are for the console."
             ),
             "params": [],
         },
@@ -98,15 +100,6 @@ API_MANIFEST: dict[str, Any] = {
             "timeout": 300,
         },
         {
-            "name": "url",
-            "tool": "trilium_url",
-            "description": (
-                "Where the vault is served. A path, not a URL: it is on the "
-                "same origin as the page asking, behind the same session."
-            ),
-            "params": [],
-        },
-        {
             "name": "board_apply",
             "tool": "trilium_board_apply",
             "surfaces": _CLI_HTTP,
@@ -137,6 +130,7 @@ API_MANIFEST: dict[str, Any] = {
                 {"name": "services", "type": "array", "required": False, "description": "telemetry services rows."},
                 {"name": "seats", "type": "array", "required": False, "description": "telemetry seats rows."},
                 {"name": "edges", "type": "object", "required": False, "description": "telemetry edges, per node."},
+                {"name": "mesh", "type": "object", "required": False, "description": "telemetry's merged catalogues, calls and faces."},
                 {"name": "notices", "type": "array", "required": False, "description": "operations ops_list rows."},
             ],
         },
@@ -592,34 +586,30 @@ API_MANIFEST: dict[str, Any] = {
 # -- who may call what ------------------------------------------------------
 
 
-def _caller(args: dict, as_: str | None) -> str:
-    """Sort a call into one of the kinds `ACCESS` names, from the edge's `as_` and the gateway's stamps.
+def _caller(caller: dict | None) -> str:
+    """Sort a call into one of the kinds `ACCESS` names, from the caller the SDK read off the hello.
 
-    `httpsfront` overwrites `X-Awm-As` with the signed-in subject and never
-    forwards an empty one, and a door call from another node arrives as
-    `peer:<node>`. So no `as_` means loopback on this host. The gateway stamps
-    `_caller_pid` there only when a session's process tree made the call, and
-    stamps `_caller_session` on a door call only when a session on the far node
-    made it, replacing any copy the caller sent.
+    A call from another node arrives on the `edge` lane, and carries a session only when the
+    verb declares `identity = true`, so the calling node minted a token for it. A call on this
+    node carries its session when one made it.
     """
-    if as_ is None:
-        return "host_session" if args.get("_caller_pid") else "host"
-    if as_.startswith("peer:"):
-        if args.get("_caller_session"):
-            return "peer_agent"
-        return "alcor_service" if as_ == "peer:alcor" else "peer_service"
-    return "person"
+    caller = caller or {}
+    if caller.get("lane") != "edge":
+        return "host_session" if caller.get("session") else "host"
+    if caller.get("session"):
+        return "peer_agent"
+    return "alcor_service" if caller.get("node") == "alcor" else "peer_service"
 
 
 # The vault host's own sessions are refused on purpose: agents work the vault
 # from other nodes, where `_agent_gate` confines their writes.
 VAULT = frozenset({"host", "alcor_service", "peer_service", "peer_agent"})
-EVERYONE = VAULT | {"host_session", "person"}
+EVERYONE = VAULT | {"host_session"}
 HOST = frozenset({"host"})
 
 #: Which caller kinds each verb admits. A verb missing here fails at import.
 ACCESS: dict[str, frozenset[str]] = {
-    "status": EVERYONE, "snapshots": EVERYONE, "url": EVERYONE,
+    "status": EVERYONE, "snapshots": EVERYONE,
     **dict.fromkeys(["start", "stop", "restart", "init", "logs", "board_install",
                      "snapshot", "export", "restore", "slice_resolve"], HOST),
     **dict.fromkeys(["board_apply", "ops_render"], frozenset({"alcor_service"})),
@@ -634,12 +624,12 @@ ACCESS: dict[str, frozenset[str]] = {
 def _gated(verb: str, handler):
     allowed = ACCESS[verb]
 
-    async def run(args: dict, as_: str | None = None) -> dict:
-        kind = _caller(args, as_)
+    async def run(args: dict, caller: dict | None = None) -> dict:
+        kind = _caller(caller)
         if kind not in allowed:
             raise PermissionError(f"{verb} refused for a {kind} caller: "
                                   f"it admits {', '.join(sorted(allowed))}")
-        return await handler(args, as_)
+        return await handler(args, caller)
     return run
 
 
@@ -674,7 +664,7 @@ def _in_live_slice(c: etapi.Etapi, note_id: str, roots: set[str]) -> bool:
     return False
 
 
-async def _agent_gate(args: dict, as_: str | None, verb: str, *note_ids: str,
+async def _agent_gate(caller: dict | None, verb: str, *note_ids: str,
                       slice_ok: bool = False) -> bool:
     """Refuse an agent's write to a note that is not labelled for agents.
 
@@ -683,7 +673,7 @@ async def _agent_gate(args: dict, as_: str | None, verb: str, *note_ids: str,
     without `#agentWritable` inside a live slice passes too, and the return
     says that was the only reason it passed.
     """
-    if _caller(args, as_) != "peer_agent":
+    if _caller(caller) != "peer_agent":
         return False
 
     def _check() -> tuple[list[str], bool]:
@@ -712,8 +702,8 @@ async def _agent_gate(args: dict, as_: str | None, verb: str, *note_ids: str,
 # WS and have the gateway take this service for dead.
 
 
-async def _h_status(args: dict, as_: str | None = None) -> dict:
-    verbose = as_ is None
+async def _h_status(args: dict, caller: dict | None = None) -> dict:
+    verbose = (caller or {}).get("lane") != "edge"
 
     def _read() -> dict:
         state = CHILD.snapshot(verbose=verbose)
@@ -736,15 +726,15 @@ async def _h_status(args: dict, as_: str | None = None) -> dict:
     return out
 
 
-async def _h_start(args: dict, as_: str | None = None) -> dict:
+async def _h_start(args: dict, caller: dict | None = None) -> dict:
     return await asyncio.to_thread(CHILD.start)
 
 
-async def _h_stop(args: dict, as_: str | None = None) -> dict:
+async def _h_stop(args: dict, caller: dict | None = None) -> dict:
     return await asyncio.to_thread(CHILD.stop)
 
 
-async def _h_restart(args: dict, as_: str | None = None) -> dict:
+async def _h_restart(args: dict, caller: dict | None = None) -> dict:
     return await asyncio.to_thread(CHILD.restart)
 
 
@@ -758,50 +748,39 @@ def _board() -> Board:
     return BOARD
 
 
-async def _h_board_apply(args: dict, as_: str | None = None) -> dict:
+async def _h_board_apply(args: dict, caller: dict | None = None) -> dict:
     return await asyncio.to_thread(_board().apply, args)
 
 
-async def _h_ops_render(args: dict, as_: str | None = None) -> dict:
+async def _h_ops_render(args: dict, caller: dict | None = None) -> dict:
     return await asyncio.to_thread(_board().render, args)
 
 
-async def _h_board_install(args: dict, as_: str | None = None) -> dict:
+async def _h_board_install(args: dict, caller: dict | None = None) -> dict:
     return await asyncio.to_thread(lambda: install_board(Fence()))
 
 
-async def _h_init(args: dict, as_: str | None = None) -> dict:
+async def _h_init(args: dict, caller: dict | None = None) -> dict:
     return await asyncio.to_thread(CHILD.init)
 
 
-async def _h_url(args: dict, as_: str | None = None) -> dict:
-    """The vault's path, not a URL.
-
-    There is nothing to compute: the vault is on the same origin as whatever
-    page is rendering the link, reached through the same session. A host and a
-    port here would be a guess, and the old one guessed wrong on any node with
-    more than one address.
-    """
-    return {"path": "/trilium/"}
-
-
-async def _h_logs(args: dict, as_: str | None = None) -> dict:
+async def _h_logs(args: dict, caller: dict | None = None) -> dict:
     tail = int(args.get("tail") or 200)
     return {"tail": tail, "log": await asyncio.to_thread(CHILD.logs, tail)}
 
 
-async def _h_snapshot(args: dict, as_: str | None = None) -> dict:
+async def _h_snapshot(args: dict, caller: dict | None = None) -> dict:
     return await asyncio.to_thread(
         vault.snapshot, instances.VAULT, (args.get("name") or "").strip() or None,
         note_id=(args.get("note_id") or "").strip() or None,
         commit=args.get("commit", True) is not False)
 
 
-async def _h_snapshots(args: dict, as_: str | None = None) -> dict:
+async def _h_snapshots(args: dict, caller: dict | None = None) -> dict:
     return await asyncio.to_thread(vault.snapshots, instances.VAULT)
 
 
-async def _h_restore(args: dict, as_: str | None = None) -> dict:
+async def _h_restore(args: dict, caller: dict | None = None) -> dict:
     v = instances.VAULT
     name = (args.get("snapshot") or "").strip()
     source = await asyncio.to_thread(vault.resolve_snapshot, v, name)
@@ -829,16 +808,16 @@ async def _h_restore(args: dict, as_: str | None = None) -> dict:
     return await asyncio.to_thread(_swap)
 
 
-async def _h_export(args: dict, as_: str | None = None) -> dict:
+async def _h_export(args: dict, caller: dict | None = None) -> dict:
     return await asyncio.to_thread(
         vault.export, instances.VAULT,
         note_id=(args.get("note_id") or "").strip() or "root",
         commit=args.get("commit", True) is not False)
 
 
-async def _h_note_upsert(args: dict, as_: str | None = None) -> dict:
+async def _h_note_upsert(args: dict, caller: dict | None = None) -> dict:
     parent = (args.get("parent") or "").strip() or "root"
-    await _agent_gate(args, as_, "note_upsert", parent)
+    await _agent_gate(caller, "note_upsert", parent)
     title = (args.get("title") or "").strip()
     if not title:
         raise ValueError("title is required, and is matched exactly")
@@ -853,8 +832,7 @@ async def _h_note_upsert(args: dict, as_: str | None = None) -> dict:
 
 # -- the note API -----------------------------------------------------------
 #
-# The edge does not forward `/etapi/`, and these verbs are the same surface by
-# another name, so a person through the edge is refused them all (`ACCESS`).
+# The auth front does not forward `/etapi/`, and a person reaches no verb at all.
 # Agents on other nodes read the whole vault and write where `_agent_gate`
 # lets them.
 
@@ -891,7 +869,7 @@ def _note_id(args: dict, key: str = "note_id", default: str | None = None) -> st
     return got
 
 
-async def _h_note_get(args: dict, as_: str | None = None) -> dict:
+async def _h_note_get(args: dict, caller: dict | None = None) -> dict:
     note_id = _note_id(args)
     want_content = args.get("content", True) is not False
 
@@ -905,7 +883,7 @@ async def _h_note_get(args: dict, as_: str | None = None) -> dict:
     return await asyncio.to_thread(_read)
 
 
-async def _h_note_children(args: dict, as_: str | None = None) -> dict:
+async def _h_note_children(args: dict, caller: dict | None = None) -> dict:
     note_id = _note_id(args, default="root")
 
     def _read() -> dict:
@@ -920,7 +898,7 @@ async def _h_note_children(args: dict, as_: str | None = None) -> dict:
     return await asyncio.to_thread(_read)
 
 
-async def _h_note_search(args: dict, as_: str | None = None) -> dict:
+async def _h_note_search(args: dict, caller: dict | None = None) -> dict:
     query = (args.get("query") or "").strip()
     if not query:
         raise ValueError("query is required")
@@ -944,10 +922,10 @@ async def _h_note_search(args: dict, as_: str | None = None) -> dict:
     return await asyncio.to_thread(_search)
 
 
-async def _h_note_create(args: dict, as_: str | None = None) -> dict:
+async def _h_note_create(args: dict, caller: dict | None = None) -> dict:
     parent = (args.get("parent") or "").strip() or "root"
     wanted_id = (args.get("note_id") or "").strip() or None
-    via_slice = await _agent_gate(args, as_, "note_create", parent, slice_ok=True)
+    via_slice = await _agent_gate(caller, "note_create", parent, slice_ok=True)
     title = (args.get("title") or "").strip()
     if not title:
         raise ValueError("title is required")
@@ -978,9 +956,9 @@ async def _h_note_create(args: dict, as_: str | None = None) -> dict:
     return await asyncio.to_thread(_write)
 
 
-async def _h_note_update(args: dict, as_: str | None = None) -> dict:
+async def _h_note_update(args: dict, caller: dict | None = None) -> dict:
     note_id = _note_id(args)
-    await _agent_gate(args, as_, "note_update", note_id)
+    await _agent_gate(caller, "note_update", note_id)
     fields = {k: args[k] for k in ("title", "type", "mime")
               if args.get(k) not in (None, "")}
     content = args.get("content")
@@ -1019,7 +997,7 @@ async def _h_note_update(args: dict, as_: str | None = None) -> dict:
     return await asyncio.to_thread(_write)
 
 
-async def _h_note_place(args: dict, as_: str | None = None) -> dict:
+async def _h_note_place(args: dict, caller: dict | None = None) -> dict:
     note_id = _note_id(args)
     parents = args.get("parents")
     if isinstance(parents, str):
@@ -1033,7 +1011,7 @@ async def _h_note_place(args: dict, as_: str | None = None) -> dict:
     if isinstance(remove, str):
         remove = [p.strip() for p in remove.split(",") if p.strip()]
     remove = None if remove is None else {str(p).strip() for p in remove} - wanted
-    await _agent_gate(args, as_, "note_place", note_id, *sorted(wanted | (remove or set())))
+    await _agent_gate(caller, "note_place", note_id, *sorted(wanted | (remove or set())))
 
     def _write() -> dict:
         c = etapi.client()
@@ -1051,9 +1029,9 @@ async def _h_note_place(args: dict, as_: str | None = None) -> dict:
     return await asyncio.to_thread(_write)
 
 
-async def _h_note_delete(args: dict, as_: str | None = None) -> dict:
+async def _h_note_delete(args: dict, caller: dict | None = None) -> dict:
     note_id = _note_id(args)
-    await _agent_gate(args, as_, "note_delete", note_id)
+    await _agent_gate(caller, "note_delete", note_id)
     if note_id == "root":
         raise ValueError(
             "root is the vault. Deleting it is `restore` from a snapshot, "
@@ -1065,15 +1043,15 @@ async def _h_note_delete(args: dict, as_: str | None = None) -> dict:
     return await asyncio.to_thread(_write)
 
 
-async def _h_note_move(args: dict, as_: str | None = None) -> dict:
+async def _h_note_move(args: dict, caller: dict | None = None) -> dict:
     note_id, parent = _note_id(args), _note_id(args, "parent")
-    await _agent_gate(args, as_, "note_move", note_id, parent)
+    await _agent_gate(caller, "note_move", note_id, parent)
     return await asyncio.to_thread(etapi.client().move_note, note_id, parent)
 
 
-async def _h_note_clone(args: dict, as_: str | None = None) -> dict:
+async def _h_note_clone(args: dict, caller: dict | None = None) -> dict:
     note_id, parent = _note_id(args), _note_id(args, "parent")
-    await _agent_gate(args, as_, "note_clone", note_id, parent)
+    await _agent_gate(caller, "note_clone", note_id, parent)
 
     def _write() -> dict:
         made = etapi.client().put_branch(note_id, parent)
@@ -1082,7 +1060,7 @@ async def _h_note_clone(args: dict, as_: str | None = None) -> dict:
     return await asyncio.to_thread(_write)
 
 
-async def _h_attrs_get(args: dict, as_: str | None = None) -> dict:
+async def _h_attrs_get(args: dict, caller: dict | None = None) -> dict:
     note_id = _note_id(args)
 
     def _read() -> dict:
@@ -1096,9 +1074,9 @@ async def _h_attrs_get(args: dict, as_: str | None = None) -> dict:
     return await asyncio.to_thread(_read)
 
 
-async def _h_attr_set(args: dict, as_: str | None = None) -> dict:
+async def _h_attr_set(args: dict, caller: dict | None = None) -> dict:
     note_id = _note_id(args)
-    await _agent_gate(args, as_, "attr_set", note_id)
+    await _agent_gate(caller, "attr_set", note_id)
     name = (args.get("name") or "").strip().lstrip("#~")
     if not name:
         raise ValueError("name is required")
@@ -1109,9 +1087,9 @@ async def _h_attr_set(args: dict, as_: str | None = None) -> dict:
         is_inheritable=bool(args.get("inheritable")))
 
 
-async def _h_attr_delete(args: dict, as_: str | None = None) -> dict:
+async def _h_attr_delete(args: dict, caller: dict | None = None) -> dict:
     note_id = _note_id(args)
-    await _agent_gate(args, as_, "attr_delete", note_id)
+    await _agent_gate(caller, "attr_delete", note_id)
     name = (args.get("name") or "").strip().lstrip("#~")
     if not name:
         raise ValueError("name is required")
@@ -1124,9 +1102,9 @@ async def _h_attr_delete(args: dict, as_: str | None = None) -> dict:
     return await asyncio.to_thread(_write)
 
 
-async def _h_attachment_put(args: dict, as_: str | None = None) -> dict:
+async def _h_attachment_put(args: dict, caller: dict | None = None) -> dict:
     note_id = _note_id(args)
-    await _agent_gate(args, as_, "attachment_put", note_id)
+    await _agent_gate(caller, "attachment_put", note_id)
     path = (args.get("path") or "").strip()
     b64 = args.get("content_b64")
     if bool(path) == bool(b64):
@@ -1156,7 +1134,7 @@ async def _h_attachment_put(args: dict, as_: str | None = None) -> dict:
 ATTACHMENT_GET_MAX = 16 << 20
 
 
-async def _h_attachment_get(args: dict, as_: str | None = None) -> dict:
+async def _h_attachment_get(args: dict, caller: dict | None = None) -> dict:
     attachment_id = _note_id(args, "attachment_id")
 
     def _read() -> dict:
@@ -1193,9 +1171,9 @@ def _slice_url(token: str, note_id: str, user: str | None) -> str:
     return f"{edge}/slice/{token}/{query}#root/{note_id}"
 
 
-async def _h_slice_expose(args: dict, as_: str | None = None) -> dict:
+async def _h_slice_expose(args: dict, caller: dict | None = None) -> dict:
     note_id = _note_id(args)
-    await _agent_gate(args, as_, "slice_expose", note_id)
+    await _agent_gate(caller, "slice_expose", note_id)
     user = (args.get("user") or "").strip() or None
     write = bool(args.get("write"))
     expires_in_hours = args.get("expires_in_hours")
@@ -1213,10 +1191,10 @@ async def _h_slice_expose(args: dict, as_: str | None = None) -> dict:
     return {**row, "url": _slice_url(row["token"], note_id, user)}
 
 
-async def _h_slice_list(args: dict, as_: str | None = None) -> dict:
+async def _h_slice_list(args: dict, caller: dict | None = None) -> dict:
     note_id = (args.get("note_id") or "").strip() or None
     rows = await asyncio.to_thread(slices.list_all, note_id)
-    if _caller(args, as_) == "peer_agent":
+    if _caller(caller) == "peer_agent":
         def _theirs() -> list[dict]:
             c = etapi.client()
             ok = {n for n in {r["note_id"] for r in rows} if _agent_may_write(c, n)}
@@ -1228,14 +1206,14 @@ async def _h_slice_list(args: dict, as_: str | None = None) -> dict:
                        for r in rows]}
 
 
-async def _h_slice_revoke(args: dict, as_: str | None = None) -> dict:
+async def _h_slice_revoke(args: dict, caller: dict | None = None) -> dict:
     token = (args.get("token") or "").strip()
     if not token:
         raise ValueError("token is required")
     row = await asyncio.to_thread(slices.get, token)
     if row is None:
         raise ValueError(f"no slice for token {token!r}")
-    await _agent_gate(args, as_, "slice_revoke", row["note_id"])
+    await _agent_gate(caller, "slice_revoke", row["note_id"])
 
     def _write() -> dict:
         slices.revoke(token)
@@ -1248,7 +1226,7 @@ async def _h_slice_revoke(args: dict, as_: str | None = None) -> dict:
     return await asyncio.to_thread(_write)
 
 
-async def _h_slice_resolve(args: dict, as_: str | None = None) -> dict:
+async def _h_slice_resolve(args: dict, caller: dict | None = None) -> dict:
     token = (args.get("token") or "").strip()
     row = await asyncio.to_thread(slices.resolve, token) if token else None
     if row is None:
@@ -1262,7 +1240,6 @@ HANDLERS = {verb: _gated(verb, handler) for verb, handler in {
     "start": _h_start,
     "stop": _h_stop,
     "restart": _h_restart,
-    "url": _h_url,
     "board_apply": _h_board_apply,
     "ops_render": _h_ops_render,
     "board_install": _h_board_install,
@@ -1361,8 +1338,8 @@ async def _snapshot_loop() -> None:
 async def _on_start() -> None:
     """Start the vault's server, then loop.
 
-    No failure here is fatal. The service still registers, so `status` can
-    report *why* it is broken, and the loop keeps retrying.
+    No failure here is fatal. The service still registers, so the live check
+    can report *why* it is broken, and the loop keeps retrying.
     """
     slices.init()
     # Before the vault, because Trilium's first sync fires five seconds after
@@ -1378,16 +1355,16 @@ async def _on_start() -> None:
                           "retry")
     if instances.entry_point() is None:
         log.warning("trilium: no server release at %s — run install.sh; "
-                    "the service will register and report this via status",
+                    "the service will register and report this via its live check",
                     instances.SERVER_DIR)
     elif not instances.VAULT.exists:
         log.warning("trilium: no vault directory at %s — run "
                     "awm/services/trilium/install.sh; the service will "
-                    "register and report this via status",
+                    "register and report this via its live check",
                     instances.VAULT.scope)
     elif not instances.VAULT.has_document:
         log.error("trilium: %s; the service will register and report this "
-                  "via status", server.NoVault(instances.VAULT))
+                  "via its live check", server.NoVault(instances.VAULT))
     else:
         try:
             res = await asyncio.to_thread(CHILD.start)

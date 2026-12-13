@@ -1,4 +1,4 @@
-"""Sync now orders that alcor's approver delivers through deneb's door (fleet.md R83, R79)."""
+"""Sync now orders that alcor's approver delivers over the edge into deneb (fleet.md R83, R79)."""
 
 from __future__ import annotations
 

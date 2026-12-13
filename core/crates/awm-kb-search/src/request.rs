@@ -55,6 +55,8 @@ pub struct Request {
     pub max: usize,
     pub relayed: bool,
     pub veil: Veil,
+    /// A trusted caller on this node: only it reaches a trusted-only source.
+    pub trusted: bool,
     /// The sources a relayed call named on other nodes, which it does not ask.
     pub elsewhere: Vec<String>,
 }
@@ -84,8 +86,8 @@ pub struct Context<'a> {
     pub kinds: &'a Kinds,
     /// This node's name.
     pub here: &'a str,
-    /// The kinds a query that names no source asks.
-    pub defaults: &'a [String],
+    /// The kinds a query that names no source asks, each with the filter it applies.
+    pub defaults: &'a [(String, Value)],
     pub relayed: bool,
     pub veil: Veil,
     /// Whether this node serves a kind.
@@ -234,8 +236,10 @@ fn query(raw: &Value, ctx: &Context) -> Result<(Option<Text>, Vec<SourceReq>), Q
         other => other,
     };
     let defaults = || -> Result<Vec<SourceReq>, QueryError> {
-        let names: Vec<&str> = if ctx.defaults.is_empty() { vec!["journals"] } else { ctx.defaults.iter().map(String::as_str).collect() };
-        names.into_iter().map(|k| source(k, &json!({}), ctx)).collect()
+        if ctx.defaults.is_empty() {
+            return Ok(vec![source("journals", &json!({}), ctx)?]);
+        }
+        ctx.defaults.iter().map(|(k, filter)| source(k, filter, ctx)).collect()
     };
     if let Value::String(s) = raw {
         if strip(s).is_empty() {
@@ -298,5 +302,12 @@ pub fn parse(args: &Value, ctx: Context) -> Result<Request, QueryError> {
             remote.entry(label(&s.node)).or_default().push(s);
         }
     }
-    Ok(Request { text, sources: here, remote, max, relayed: ctx.relayed, veil: ctx.veil, elsewhere })
+    let trusted = trusted_here(args, ctx.relayed);
+    Ok(Request { text, sources: here, remote, max, relayed: ctx.relayed, veil: ctx.veil, trusted, elsewhere })
+}
+
+/// Whether the caller of `args` is a trusted caller on this node. A relayed call reads as
+/// trusted on the relaying plugin's account, never its session's, so it is never trusted here.
+pub fn trusted_here(args: &Map<String, Value>, relayed: bool) -> bool {
+    !relayed && args.get(awm_plugin_sdk::service::TRUST_KEY).and_then(Value::as_str) == Some("trusted")
 }

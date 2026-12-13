@@ -14,7 +14,8 @@ use awm_harness::claude::roster::{self, JobId};
 use awm_harness::claude::ClaudeHome;
 use awm_harness::contract::Reporter;
 use awm_plugin_sdk::config::{self, EdgeList};
-use awm_plugin_sdk::{spawn_supervised, CallOpts, Hub};
+use awm_plugin_sdk::ids::SessionId;
+use awm_plugin_sdk::{spawn_supervised, Call, CallOpts, Hub};
 use serde_json::{json, Value};
 
 use crate::claim::DaemonKeys;
@@ -95,6 +96,31 @@ pub struct PeerCall {
     pub timeout: Duration,
 }
 
+/// Who called a verb, from the call's identity and its connection: never from its arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Who {
+    /// The calling session's canonical id.
+    pub session: Option<String>,
+    /// The calling session's name.
+    pub name: Option<String>,
+    /// The node the caller runs on, when it is not this one.
+    pub peer: Option<String>,
+    /// The calling session's mode, as its token carries it. Unknown without a token.
+    pub mode: Mode,
+}
+
+impl Who {
+    pub fn of(call: &Call) -> Self {
+        let node = call.caller_node();
+        Self {
+            session: call.caller_session().and_then(SessionId::checked),
+            name: call.caller.name.clone().filter(|n| !n.is_empty()),
+            peer: (call.remote() || node != call.ctx.env().node).then(|| node.to_string()),
+            mode: call.identity.as_ref().map_or(Mode::Unknown, |id| Mode::from_wire(id.mode.as_deref())),
+        }
+    }
+}
+
 /// Everything the verbs do beyond reading cch's and Claude Code's files under [`Backend::paths`].
 /// [`Live`] is the real one; the tests fake it.
 pub trait Backend: Send + Sync + 'static {
@@ -111,23 +137,23 @@ pub trait Backend: Send + Sync + 'static {
     /// The mode the session at `pid` was started with, for the gateway's gate.
     fn mode_of(&self, pid: Option<i64>) -> impl Future<Output = Mode> + Send;
     /// The session `job` names, or the caller's own ([`control::resolve`]).
-    fn resolve(&self, job: Option<String>, pid: Option<u32>) -> impl Future<Output = Result<Target, ControlError>> + Send;
+    fn resolve(&self, job: Option<String>, caller: Option<String>) -> impl Future<Output = Result<Target, ControlError>> + Send;
     /// Every session whose whole name is `name` ([`control::named`]).
     fn named(&self, name: &str) -> impl Future<Output = Vec<Target>> + Send;
-    fn control(&self, op: Op, job: Option<String>, pid: Option<u32>) -> impl Future<Output = Result<Value, ControlError>> + Send;
+    fn control(&self, op: Op, job: Option<String>, caller: Option<String>) -> impl Future<Output = Result<Value, ControlError>> + Send;
     /// Type into the caller's own session, arming the resume a slash command is owed.
     fn send(&self, req: SendRequest) -> impl Future<Output = Result<Value, SendError>> + Send;
     fn ensure_bypass(&self, pid: Option<u32>, expect: Option<String>) -> impl Future<Output = Result<ModeResult, LaneError>> + Send;
     /// Every promise still worth keeping, clearing the ones that are not.
     fn pending(&self) -> impl Future<Output = Vec<Pending>> + Send;
-    /// Why the caller stamped `as_` may not act on this node's sessions, or None if it may.
-    fn caller_refusal(&self, as_: Option<String>) -> impl Future<Output = Option<String>> + Send;
+    /// Why a caller on `peer` may not act on this node's sessions, or None if it may.
+    fn caller_refusal(&self, peer: Option<String>) -> impl Future<Output = Option<String>> + Send;
     /// Why this node runs no sessions for others, or None when it does.
     fn station_refusal(&self) -> impl Future<Output = Option<String>> + Send;
     fn node_name(&self) -> String;
     fn call_peer(&self, call: PeerCall) -> impl Future<Output = Result<Value, String>> + Send;
     /// `lifecycle`'s `start`, `adopt`, `resume` or `stop` over `args`, its own refusals included.
-    fn lifecycle(&self, verb: Life, args: Value, as_: Option<String>) -> impl Future<Output = Value> + Send;
+    fn lifecycle(&self, verb: Life, args: Value, who: Who) -> impl Future<Output = Value> + Send;
     /// The scope's worktree, created through the scopes service when absent; else why not.
     fn resolve_worktree(&self, project: String, scope: String) -> impl Future<Output = Result<PathBuf, String>> + Send;
     /// The session rows of `list` ([`lifecycle::collect`]).
@@ -142,24 +168,18 @@ pub trait Backend: Send + Sync + 'static {
     fn daemon(&self, verb: &str, args: &Value) -> impl Future<Output = Value> + Send;
 }
 
-/// Why a call stamped `as_` may not start or stop sessions here, or None if it may. A peer must
-/// be a node that holds an edge to this one; the bare legacy `peer` names no node and is refused.
-pub fn caller_refusal(as_: Option<&str>, edges: impl FnOnce() -> anyhow::Result<EdgeList>) -> Option<String> {
-    let stamp = as_?;
-    if !(stamp == "peer" || stamp.starts_with("peer:")) {
-        return None;
-    }
-    let Some(node) = config::caller_peer(as_) else {
-        return Some("an unverified peer call cannot start or stop sessions".into());
-    };
+/// Why a caller on `peer` may not start or stop sessions here, or None if it may: a peer must
+/// hold an edge to this node.
+pub fn caller_refusal(peer: Option<&str>, edges: impl FnOnce() -> anyhow::Result<EdgeList>) -> Option<String> {
+    let node = config::label(peer?);
     let admitted = match edges() {
-        Ok(edges) => config::admits(&edges, as_),
+        Ok(edges) => edges.reaches(&node, &config::here()),
         Err(e) => return Some(format!("the fleet edge list is invalid: {e}")),
     };
     (!admitted).then(|| {
         format!(
             "peer {} holds no edge to this node; only a peer that reaches this node may start or stop sessions",
-            py_repr(node)
+            py_repr(&node)
         )
     })
 }
@@ -548,34 +568,34 @@ impl Backend for Live {
         }
     }
 
-    async fn resolve(&self, job: Option<String>, pid: Option<u32>) -> Result<Target, ControlError> {
-        control::resolve(&self.fx, job.as_deref(), pid).await
+    async fn resolve(&self, job: Option<String>, caller: Option<String>) -> Result<Target, ControlError> {
+        control::resolve(&self.fx, job.as_deref(), caller.as_deref()).await
     }
 
     async fn named(&self, name: &str) -> Vec<Target> {
         control::named(&self.fx, name).await
     }
 
-    async fn control(&self, op: Op, job: Option<String>, pid: Option<u32>) -> Result<Value, ControlError> {
-        let (fx, job) = (&self.fx, job.as_deref());
+    async fn control(&self, op: Op, job: Option<String>, caller: Option<String>) -> Result<Value, ControlError> {
+        let (fx, job, caller) = (&self.fx, job.as_deref(), caller.as_deref());
         match op {
-            Op::Message { text, confirm } => control::message(fx, job, &text, pid, confirm).await,
-            Op::Interrupt => control::interrupt(fx, job, pid).await,
-            Op::Model(name) => control::model(fx, &name, job, pid).await,
-            Op::Effort(level) => control::effort(fx, &level, job, pid).await,
-            Op::Rename(name) => control::rename(fx, &name, job, pid).await,
-            Op::Cd { path, brief } => control::cd(fx, &path, job, pid, &brief).await,
-            Op::RemoteControl { on, name } => control::remote_control(fx, on, name.as_deref(), job, pid).await,
-            Op::Mcp { action, server } => control::mcp(fx, &action, &server, job, pid).await,
-            Op::Link => control::link(fx, job, pid).await,
+            Op::Message { text, confirm } => control::message(fx, job, &text, caller, confirm).await,
+            Op::Interrupt => control::interrupt(fx, job, caller).await,
+            Op::Model(name) => control::model(fx, &name, job, caller).await,
+            Op::Effort(level) => control::effort(fx, &level, job, caller).await,
+            Op::Rename(name) => control::rename(fx, &name, job, caller).await,
+            Op::Cd { path, brief } => control::cd(fx, &path, job, caller, &brief).await,
+            Op::RemoteControl { on, name } => control::remote_control(fx, on, name.as_deref(), job, caller).await,
+            Op::Mcp { action, server } => control::mcp(fx, &action, &server, job, caller).await,
+            Op::Link => control::link(fx, job, caller).await,
             Op::Stop { confirm, keep: false } => {
                 let remove = RemoveJob { home: self.paths.home.clone(), claude: self.paths.claude_bin.clone() };
-                control::stop(fx, job, pid, confirm, remove).await
+                control::stop(fx, job, caller, confirm, remove).await
             }
             Op::Stop { confirm, keep: true } => {
                 let probe = JobProbe { home: self.paths.home.clone() };
                 let remove = StopKeeping { paths: (*self.paths).clone(), runner: ProcessRunner, probe };
-                control::stop(fx, job, pid, confirm, remove).await
+                control::stop(fx, job, caller, confirm, remove).await
             }
         }
     }
@@ -594,8 +614,8 @@ impl Backend for Live {
         self.promises.load_all(watcher::now_ms(), &self.liveness()).await
     }
 
-    async fn caller_refusal(&self, as_: Option<String>) -> Option<String> {
-        tokio::task::spawn_blocking(move || caller_refusal(as_.as_deref(), config::edges))
+    async fn caller_refusal(&self, peer: Option<String>) -> Option<String> {
+        tokio::task::spawn_blocking(move || caller_refusal(peer.as_deref(), config::edges))
             .await
             .unwrap_or_else(|e| Some(format!("could not check the caller: {e}")))
     }
@@ -609,17 +629,17 @@ impl Backend for Live {
     }
 
     async fn call_peer(&self, call: PeerCall) -> Result<Value, String> {
-        let opts = CallOpts { peer: Some(call.node), timeout: call.timeout, ..CallOpts::default() };
+        let opts = CallOpts { node: Some(call.node), timeout: call.timeout };
         self.hub.call_with(call.tool, call.verb, call.args, &opts).await.map_err(|e| e.to_string())
     }
 
-    async fn lifecycle(&self, verb: Life, args: Value, as_: Option<String>) -> Value {
-        let (fx, as_) = (&self.life, as_.as_deref());
+    async fn lifecycle(&self, verb: Life, args: Value, who: Who) -> Value {
+        let fx = &self.life;
         match verb {
-            Life::Start => lifecycle::start(fx, &args, as_).await,
-            Life::Adopt => lifecycle::adopt(fx, &args, as_).await,
-            Life::Resume => lifecycle::resume(fx, &args, as_).await,
-            Life::Stop => lifecycle::stop(fx, &args, as_).await,
+            Life::Start => lifecycle::start(fx, &args, &who).await,
+            Life::Adopt => lifecycle::adopt(fx, &args, &who).await,
+            Life::Resume => lifecycle::resume(fx, &args, &who).await,
+            Life::Stop => lifecycle::stop(fx, &args, &who).await,
         }
     }
 
@@ -693,11 +713,9 @@ mod tests {
     fn caller_refusal_fails_closed_on_a_peer_it_cannot_place() {
         let empty = || Ok(EdgeList::default());
         assert_eq!(caller_refusal(None, empty), None);
-        assert_eq!(caller_refusal(Some("user:someone"), empty), None);
-        assert_eq!(caller_refusal(Some("peer"), empty).as_deref(), Some("an unverified peer call cannot start or stop sessions"));
-        let far = caller_refusal(Some("peer:far"), empty).unwrap();
+        let far = caller_refusal(Some("far"), empty).unwrap();
         assert!(far.starts_with("peer 'far' holds no edge to this node"), "{far}");
-        let broken = caller_refusal(Some("peer:far"), || Err(anyhow::anyhow!("bad yaml"))).unwrap();
+        let broken = caller_refusal(Some("far"), || Err(anyhow::anyhow!("bad yaml"))).unwrap();
         assert!(broken.contains("bad yaml"), "{broken}");
     }
 

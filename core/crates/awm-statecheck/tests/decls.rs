@@ -23,12 +23,6 @@ fn every_decl_parses() {
             load(&name);
         }
     }
-    assert!(load("fileviewer").dirs.is_empty());
-    let r = load("routine");
-    assert_eq!(r.dirs, ["/a/services/routine", "/a/land", "/a/services/events"].map(PathBuf::from));
-    assert!(r.is_transient_file(Path::new("/a/land/awm/lease.json")));
-    assert!(r.is_transient_file(Path::new("/a/land/awm/tickets/t1.json")));
-    assert_eq!(r.extra[0].path, PathBuf::from("/home/u/.config/systemd/user/awm-routine-*"));
     let d = load("dvc");
     assert_eq!(d.extra[0].path, PathBuf::from("/a/dvc.toml"));
     let a = load("auth");

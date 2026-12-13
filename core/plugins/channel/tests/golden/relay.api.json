@@ -4,10 +4,6 @@
     {
       "name": "open",
       "tool": "relay_open",
-      "surfaces": [
-        "cli",
-        "http"
-      ],
       "description": "Open a room at the tether relay with the member as its first member.",
       "params": [
         {
@@ -21,15 +17,15 @@
           "type": "boolean"
         }
       ],
-      "timeout": 60
+      "timeout": 60.0,
+      "surfaces": [
+        "cli",
+        "http"
+      ]
     },
     {
       "name": "join",
       "tool": "relay_join",
-      "surfaces": [
-        "cli",
-        "http"
-      ],
       "description": "Add the member to an open plain room.",
       "params": [
         {
@@ -44,15 +40,15 @@
           "required": true,
           "description": "The room."
         }
+      ],
+      "surfaces": [
+        "cli",
+        "http"
       ]
     },
     {
       "name": "write",
       "tool": "relay_write",
-      "surfaces": [
-        "cli",
-        "http"
-      ],
       "description": "Send one message into a room the member is in.",
       "params": [
         {
@@ -73,15 +69,15 @@
           "required": true
         }
       ],
-      "timeout": 60
+      "timeout": 60.0,
+      "surfaces": [
+        "cli",
+        "http"
+      ]
     },
     {
       "name": "close",
       "tool": "relay_close",
-      "surfaces": [
-        "cli",
-        "http"
-      ],
       "description": "The member leaves the room; the last to leave ends it.",
       "params": [
         {
@@ -96,15 +92,15 @@
           "required": true,
           "description": "The room."
         }
+      ],
+      "surfaces": [
+        "cli",
+        "http"
       ]
     },
     {
       "name": "status",
       "tool": "relay_status",
-      "surfaces": [
-        "cli",
-        "http"
-      ],
       "description": "The rooms the member is or was in.",
       "params": [
         {
@@ -113,15 +109,15 @@
           "required": true,
           "description": "The session this call acts for: `session` (its R9 id), `name` and `level`."
         }
+      ],
+      "surfaces": [
+        "cli",
+        "http"
       ]
     },
     {
       "name": "feed",
       "tool": "relay_feed",
-      "surfaces": [
-        "cli",
-        "http"
-      ],
       "description": "What waits for the calling node's members, after their cursors. Renews the leases of the sessions in `live`.",
       "params": [
         {
@@ -137,15 +133,15 @@
           "type": "number"
         }
       ],
-      "timeout": 90
+      "timeout": 90.0,
+      "surfaces": [
+        "cli",
+        "http"
+      ]
     },
     {
       "name": "issue",
       "tool": "relay_issue",
-      "surfaces": [
-        "cli",
-        "http"
-      ],
       "description": "A machine-channel slot for the calling node's operator daemon: `{slot, token, expires_in}`. With `slot`, `token` and `owner`, put that held slot back on a relay that restarted: `{restored: true}` or `{refused: taken|ended}`.",
       "params": [
         {
@@ -161,17 +157,105 @@
           "type": "string"
         }
       ],
-      "timeout": 60
+      "timeout": 60.0,
+      "surfaces": [
+        "cli",
+        "http"
+      ]
+    },
+    {
+      "name": "history",
+      "tool": "relay_history",
+      "description": "The room's numbered messages after `after`, with each gap in their numbers.",
+      "params": [
+        {
+          "name": "member",
+          "type": "object",
+          "required": true,
+          "description": "The session this call acts for: `session` (its R9 id), `name` and `level`."
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "The room."
+        },
+        {
+          "name": "after",
+          "type": "number"
+        },
+        {
+          "name": "limit",
+          "type": "number"
+        }
+      ],
+      "surfaces": [
+        "cli",
+        "http"
+      ]
+    },
+    {
+      "name": "clear",
+      "tool": "relay_clear",
+      "description": "Empty the room's history, files and numbering on the same link.",
+      "params": [
+        {
+          "name": "member",
+          "type": "object",
+          "required": true,
+          "description": "The session this call acts for: `session` (its R9 id), `name` and `level`."
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "The room."
+        }
+      ],
+      "timeout": 60.0,
+      "surfaces": [
+        "cli",
+        "http"
+      ]
+    },
+    {
+      "name": "take_back",
+      "tool": "relay_take_back",
+      "description": "Take back message `seq`, which one of our members sent.",
+      "params": [
+        {
+          "name": "member",
+          "type": "object",
+          "required": true,
+          "description": "The session this call acts for: `session` (its R9 id), `name` and `level`."
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "The room."
+        },
+        {
+          "name": "seq",
+          "type": "number",
+          "required": true
+        }
+      ],
+      "timeout": 60.0,
+      "surfaces": [
+        "cli",
+        "http"
+      ]
     },
     {
       "name": "tether",
       "tool": "relay_tether",
+      "description": "This host's tether relay: its release and child.",
+      "params": [],
       "surfaces": [
         "cli",
         "http"
-      ],
-      "description": "This host's tether relay: its release and child.",
-      "params": []
+      ]
     }
   ]
 }

@@ -72,7 +72,7 @@ MAY_CREATE_ROOT = os.environ.get(
 
 ITEMS_PAGE = 200
 ITEMS_MAX = 1000
-#: The longest `items` holds a call open, under the singleton door's 130 s.
+#: The longest `items` holds a call open.
 WAIT_MAX_S = 100
 
 API_MANIFEST: dict[str, Any] = {
@@ -213,21 +213,19 @@ LAST: dict[str, Any] = {"tick": None, "result": None, "error": None,
                         "told": None}
 
 
-def _operator_only(as_: str | None, verb: str) -> None:
-    """Refuse a verb that arrived through an edge listener.
+def _operator_only(caller: dict | None, verb: str) -> None:
+    """Refuse a verb that arrived from another node.
 
-    The same gate, and the same discriminator, as the trilium service — see
-    its `_operator_only`. It is spelled again rather than imported because
-    these are separate dists, and the identical three lines are cheaper than
-    the coupling.
+    The same gate as the trilium service's `_caller`, spelled again rather than imported
+    because these are separate dists.
     """
-    if as_ is not None:
+    if (caller or {}).get("lane") == "edge":
         raise PermissionError(
             f"{verb} rewrites the shared vault and is an operator verb: "
             f"run `awm zotero {verb}` on the host")
 
 
-async def _h_status(args: dict, as_: str | None = None) -> dict:
+async def _h_status(args: dict, caller: dict | None = None) -> dict:
     def _stats() -> dict:
         try:
             return sync.held(vault.Vault()).stats()
@@ -271,12 +269,6 @@ async def _h_status(args: dict, as_: str | None = None) -> dict:
     return out
 
 
-def _peer_or_operator(as_: str | None, verb: str) -> None:
-    """Refuse a person who came in through the edge. The gateway already keeps a peer with no edge here off this verb."""
-    if as_ is not None and not (as_ == "peer" or as_.startswith("peer:")):
-        raise PermissionError(f"{verb} is open to the operator and to peers only")
-
-
 def _held_library() -> dict[str, Any]:
     return sync.held(vault.Vault()).read()
 
@@ -292,8 +284,7 @@ def items_page(library: dict[str, Any], since: dict[str, int], offset: int, limi
             "total": len(moved), "items": page, "next": after if after < len(moved) else None}
 
 
-async def _h_items(args: dict, as_: str | None = None) -> dict:
-    _peer_or_operator(as_, "items")
+async def _h_items(args: dict, caller: dict | None = None) -> dict:
     since = args.get("since") or {}
     if not isinstance(since, dict):
         raise ValueError("since must be an object of {library: version}")
@@ -315,8 +306,7 @@ async def _h_items(args: dict, as_: str | None = None) -> dict:
     return await _page()
 
 
-async def _h_add(args: dict, as_: str | None = None) -> dict:
-    _peer_or_operator(as_, "add")
+async def _h_add(args: dict, caller: dict | None = None) -> dict:
     fields = args.get("fields") or {}
     if not isinstance(fields, dict):
         raise ValueError("fields must be an object of Zotero item fields")
@@ -329,8 +319,8 @@ async def _h_add(args: dict, as_: str | None = None) -> dict:
     return await asyncio.to_thread(_add)
 
 
-async def _h_pull(args: dict, as_: str | None = None) -> dict:
-    _operator_only(as_, "pull")
+async def _h_pull(args: dict, caller: dict | None = None) -> dict:
+    _operator_only(caller, "pull")
     result = await asyncio.to_thread(
         sync.pull, vault.Vault(), force=bool(args.get("force")),
         may_create=MAY_CREATE_ROOT)
@@ -339,8 +329,8 @@ async def _h_pull(args: dict, as_: str | None = None) -> dict:
     return result
 
 
-async def _h_apply(args: dict, as_: str | None = None) -> dict:
-    _operator_only(as_, "apply")
+async def _h_apply(args: dict, caller: dict | None = None) -> dict:
+    _operator_only(caller, "apply")
     return await asyncio.to_thread(
         sync.apply, vault.Vault(),
         parent=(args.get("parent") or "").strip() or "root",
@@ -360,8 +350,8 @@ def _bundle_moved() -> None:
     MOVED = asyncio.Event()
 
 
-async def _h_sync(args: dict, as_: str | None = None) -> dict:
-    _operator_only(as_, "sync")
+async def _h_sync(args: dict, caller: dict | None = None) -> dict:
+    _operator_only(caller, "sync")
     result = await asyncio.to_thread(
         sync.run, vault.Vault(), force=bool(args.get("force")),
         parent=(args.get("parent") or "").strip() or "root",
@@ -393,8 +383,8 @@ async def _start_ordered_sync(args: dict) -> None:
     task.add_done_callback(_ORDER_TASKS.discard)
 
 
-async def _h_order(args: dict, as_: str | None = None) -> dict:
-    """The signature is the gate, so any caller the door admits may deliver an order."""
+async def _h_order(args: dict, caller: dict | None = None) -> dict:
+    """The signature is the gate, so any caller the caller list admits may deliver an order."""
     if ORDERS is None:
         return {"status": "refused", "reason": "Sync now orders are not configured on this node"}
     envelope = args.get("envelope")

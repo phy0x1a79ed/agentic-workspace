@@ -110,11 +110,11 @@ fn a_foreign_key_check_that_finds_rows_does_not_fail_the_step() {
 }
 
 #[test]
-fn a_newer_database_is_refused_and_a_gap_in_the_steps_is_an_error() {
+fn a_newer_database_opens_as_it_is_and_a_gap_in_the_steps_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path().join("svc.db")).unwrap();
     store.init(SCHEMA, 5, &[]).unwrap();
-    assert!(matches!(store.init(SCHEMA, 4, &[]), Err(StoreError::VersionAhead { found: 5, ours: 4, .. })));
+    assert_eq!(store.init(SCHEMA, 4, &[]).unwrap(), InitOutcome::Ahead { found: 5, ours: 4 }, "an older build of the plugin reads a store a newer one migrated");
     assert!(matches!(store.init(SCHEMA, 7, &[]), Err(StoreError::NoMigration { from: 5, to: 6 })));
 }
 

@@ -91,6 +91,21 @@ core1="$(v core_version)"
 printf 'FROM rust:2\n' > "$node/core/Dockerfile"; commit "toolchain two"
 check "a Dockerfile change moves the core version" '[ "$(v core_version)" != "$core1" ]'
 
+# A plugin that pins an SDK release by path builds from the frozen copy, not the live crate.
+mkdir -p "$node/core/sdk/1.0.0/awm-sdk/src" "$node/core/plugins/pinned/src"
+printf '[package]\nname = "awm-sdk"\nversion = "1.0.0"\n' > "$node/core/sdk/1.0.0/awm-sdk/Cargo.toml"
+echo one > "$node/core/sdk/1.0.0/awm-sdk/src/lib.rs"
+printf '[package]\nname = "awm-plugin-pinned"\n\n[dependencies]\nawm-sdk = { path = "../../sdk/1.0.0/awm-sdk" }\n' > "$node/core/plugins/pinned/Cargo.toml"
+echo one > "$node/core/plugins/pinned/src/main.rs"
+commit pinned
+check "a pinned plugin's closure is its SDK release" \
+    '[ "$(cd "$node" && . scripts/pins.sh && plugin_closure . pinned | tr "\n" " ")" = "core/plugins/pinned core/sdk/1.0.0/awm-sdk " ]'
+pinned0="$(pv pinned)" hello3="$(pv hello)"
+echo three > "$node/core/crates/awm-sdk/src/lib.rs"; commit "sdk three"
+check "an SDK edit leaves a plugin that pins a release" '[ "$(pv pinned)" = "$pinned0" ]'
+check "an SDK edit moves a plugin on the live SDK" '[ "$(pv hello)" != "$hello3" ]'
+git -C "$node" rm -rq core/plugins/pinned core/sdk; commit "no pinned"
+
 # The pins: release-plugins refuses an unlisted pin, builds a stale one, and keeps a current one.
 check "release-plugins refuses a pin deploy.toml does not list" '! release --dry-run 2>/dev/null'
 printf 'pins = ["scripts/core.pin", "scripts/pages.pin", "scripts/plugins/hello.pin"]\n' > "$node/deploy.toml"; commit listed

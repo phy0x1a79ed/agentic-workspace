@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use awm_proto::manifest::{parse_implements, Manifest, NeedTool, Needs, PageDecl};
-use awm_proto::{valid_tool_name, Tier, MANIFEST_FILE};
+use awm_proto::manifest::{parse_implements, Callee, Manifest, Needs, PageDecl};
+use awm_proto::{valid_tool_name, MANIFEST_FILE};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -18,6 +18,12 @@ pub struct Plugin {
     pub tools: Vec<ToolSpec>,
     pub pages: Vec<PageSpec>,
     pub needs: Needs,
+    /// Its `[[calls]]`. A call that is not soft gates its load.
+    pub calls: Vec<CallSpec>,
+    /// Only one build of it runs at a time.
+    pub exclusive: bool,
+    /// A generated face: the node that hosts the tool it calls.
+    pub face: Option<String>,
     /// The `install` hooks of its services, in manifest order. Empty: no install step.
     pub install: Vec<PathBuf>,
 }
@@ -26,6 +32,10 @@ pub struct Plugin {
 pub struct ServiceSpec {
     pub name: String,
     pub plugin: String,
+    /// Which build this spec runs. A plugin with both builds up has one spec for each.
+    pub build: awm_proto::mesh::Build,
+    /// The plugin folder, which holds the manifest.
+    pub plugin_dir: PathBuf,
     pub cwd: PathBuf,
     pub run: String,
     pub enabled: bool,
@@ -36,15 +46,39 @@ pub struct ServiceSpec {
     pub front: Vec<awm_proto::manifest::FrontDecl>,
 }
 
+impl ServiceSpec {
+    /// The key the supervisor and hub keep this build under.
+    pub fn instance(&self) -> String {
+        awm_proto::mesh::instance(&self.name, self.build)
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolSpec {
     /// Unique across the fleet. Its services publish functions as `<name>_<verb>`.
     pub name: String,
     pub major: u32,
     pub services: Vec<String>,
-    pub tier: Tier,
     pub implements: Vec<(String, u32)>,
     pub plugin: String,
+    /// The service interface, as the manifest lists it.
+    pub verbs: Vec<String>,
+    /// The manifest's declaration: levels, user verbs and their derivation.
+    #[serde(skip)]
+    pub decl: awm_proto::manifest::ToolDecl,
+}
+
+/// One `[[calls]]` table of a manifest.
+#[derive(Debug, Clone, Serialize)]
+pub struct CallSpec {
+    /// The tool's name, or the contract as `<name>@<major>`.
+    pub callee: String,
+    pub verbs: Vec<String>,
+    pub emits: Vec<String>,
+    pub sessions: Vec<String>,
+    pub soft: bool,
+    #[serde(skip)]
+    pub target: Callee,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -63,7 +97,7 @@ pub struct Owner {
     pub peer: Option<String>,
 }
 
-/// A tool another node serves, as its `/hub/table` reports it.
+/// A tool another node serves, as its catalogue lists it.
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct RemoteTool {
     pub name: String,
@@ -111,12 +145,6 @@ pub struct LoadInput<'a> {
     pub enabled: &'a HashMap<String, bool>,
     /// Tools each peer serves, by peer name.
     pub peer_tools: &'a BTreeMap<String, Vec<RemoteTool>>,
-    /// The singletons this node reaches through their hosts' doors (fleet.md R89). A need for
-    /// one holds whether or not the door answers now.
-    pub doors: &'a [String],
-    /// `{tool: host}` for each singleton another node hosts. Its name is taken there, so no
-    /// plugin here may claim it (fleet.md R117.2, R117.3).
-    pub elsewhere: &'a BTreeMap<String, String>,
     /// `{plugin: (install stamp, reason)}` for each plugin whose install hook failed. It stays
     /// refused until its folder's stamp moves.
     pub failed_installs: &'a BTreeMap<String, (String, String)>,
@@ -180,10 +208,7 @@ pub fn load(input: &LoadInput) -> LoadResult {
             out.skipped.push(name);
             continue;
         }
-        if cand.manifest.placement.is_some() {
-            out.warnings.push(format!("plugin {name}: [placement] is ignored, the install config places plugins (fleet.md R140)"));
-        }
-        let mut plugin = match build_plugin(&cand, input, &mut out.warnings) {
+        let plugin = match build_plugin(&cand, input, &mut out.warnings) {
             Ok(p) => p,
             Err(reason) => {
                 out.refused.push(Refusal { plugin: name, dir: cand.dir, reason });
@@ -194,9 +219,7 @@ pub fn load(input: &LoadInput) -> LoadResult {
             out.refused.push(Refusal { plugin: name, dir: cand.dir, reason: reason.clone() });
             continue;
         }
-        // A singleton host serves this tool, and this plugin's service for it stays off here.
-        plugin.tools.retain(|t| !input.elsewhere.contains_key(&t.name) || plugin.services.iter().any(|s| s.enabled && s.tools.contains(&t.name)));
-        if let Err(reason) = claim(&plugin, &reserved, input.elsewhere, &tool_names, &service_names) {
+        if let Err(reason) = claim(&plugin, &reserved, &tool_names, &service_names) {
             out.refused.push(Refusal { plugin: name, dir: cand.dir, reason });
             continue;
         }
@@ -214,7 +237,7 @@ pub fn load(input: &LoadInput) -> LoadResult {
         let index = table(&plugins, input.peer_tools);
         let mut refused_now = Vec::new();
         for (i, p) in plugins.iter().enumerate() {
-            if let Err(reason) = check_needs(&p.needs, &index, input.doors) {
+            if let Err(reason) = check_calls(&p.calls, &index) {
                 refused_now.push((i, reason));
             }
         }
@@ -276,14 +299,6 @@ fn build_plugin(cand: &Candidate, input: &LoadInput, warnings: &mut Vec<String>)
         return Err(format!("needs {bad}"));
     }
 
-    let retired = m.needs.retired_keys();
-    if !retired.is_empty() {
-        warnings.push(format!(
-            "plugin {}: retired needs keys ignored: {}. A plugin may call any tool, and every need is hard (R117 item 8)",
-            m.plugin.name,
-            retired.join(", ")
-        ));
-    }
     if !m.needs.platform.is_empty() && !m.needs.platform.iter().any(|p| p == std::env::consts::OS) {
         return Err(format!("needs platform {:?}, this node is {}", m.needs.platform, std::env::consts::OS));
     }
@@ -317,6 +332,8 @@ fn build_plugin(cand: &Candidate, input: &LoadInput, warnings: &mut Vec<String>)
         services.push(ServiceSpec {
             name: s.name.clone(),
             plugin: name.clone(),
+            build: Default::default(),
+            plugin_dir: cand.dir.clone(),
             cwd,
             run: s.run.clone(),
             enabled,
@@ -344,6 +361,10 @@ fn build_plugin(cand: &Candidate, input: &LoadInput, warnings: &mut Vec<String>)
             };
             svc.tools.push(t.name.clone());
         }
+        if t.verbs.is_empty() {
+            return Err(format!("tool {:?} lists no verbs", t.name));
+        }
+        t.check_verbs().map_err(|e| format!("tool {:?}: {e}", t.name))?;
         let mut implements = Vec::new();
         for raw in &t.implements {
             implements.push(parse_implements(raw).ok_or_else(|| {
@@ -354,9 +375,10 @@ fn build_plugin(cand: &Candidate, input: &LoadInput, warnings: &mut Vec<String>)
             name: t.name.clone(),
             major: t.major,
             services: served_by,
-            tier: t.tier,
             implements,
             plugin: name.clone(),
+            verbs: t.verbs.clone(),
+            decl: t.clone(),
         });
     }
 
@@ -370,6 +392,15 @@ fn build_plugin(cand: &Candidate, input: &LoadInput, warnings: &mut Vec<String>)
     tools.retain(|t| !t.services.is_empty());
 
     let pages = pages(name, &cand.dir, &m.page, warnings)?;
+    let mut calls = Vec::new();
+    for c in &m.calls {
+        let target = c.callee()?;
+        let callee = match &target {
+            Callee::Tool { name, .. } => name.clone(),
+            Callee::Contract { name, major } => format!("{name}@{major}"),
+        };
+        calls.push(CallSpec { callee, verbs: c.verbs.clone(), emits: c.emits.clone(), sessions: c.sessions.clone(), soft: c.soft, target });
+    }
 
     Ok(Plugin {
         name: name.clone(),
@@ -381,6 +412,9 @@ fn build_plugin(cand: &Candidate, input: &LoadInput, warnings: &mut Vec<String>)
         tools,
         pages,
         needs: m.needs.clone(),
+        calls,
+        exclusive: m.plugin.exclusive,
+        face: m.plugin.face.clone(),
         install: install.into_iter().map(|(_, path)| path).collect(),
     })
 }
@@ -451,7 +485,6 @@ pub fn stamp(dir: &Path) -> String {
 fn claim(
     p: &Plugin,
     reserved: &BTreeSet<&str>,
-    elsewhere: &BTreeMap<String, String>,
     tool_names: &HashMap<String, String>,
     service_names: &HashMap<String, String>,
 ) -> Result<(), String> {
@@ -462,9 +495,6 @@ fn claim(
         }
         if reserved.contains(t.name.as_str()) && !p.core {
             return Err(format!("tool {:?} is reserved for core plugins", t.name));
-        }
-        if let Some(host) = elsewhere.get(&t.name) {
-            return Err(format!("tool {:?} is already served by {host}", t.name));
         }
         if let Some(owner) = tool_names.get(&t.name) {
             return Err(format!("tool {:?} is already served by plugin {owner:?}", t.name));
@@ -484,7 +514,8 @@ pub struct Provider {
     pub implements: Vec<(String, u32)>,
 }
 
-/// The name table: every tool this node's plugins serve, then each peer's. A local owner wins.
+/// The name table: every tool this node's plugins serve, then each peer's, so a contract
+/// lists each node's provider. [`owner`] reads the first row of a name, so a local owner wins.
 pub fn table(plugins: &[Plugin], peers: &BTreeMap<String, Vec<RemoteTool>>) -> Vec<Provider> {
     let mut index: Vec<Provider> = Vec::new();
     for t in plugins.iter().flat_map(|p| p.tools.iter()) {
@@ -495,9 +526,6 @@ pub fn table(plugins: &[Plugin], peers: &BTreeMap<String, Vec<RemoteTool>>) -> V
     }
     for (peer, tools) in peers {
         for t in tools {
-            if index.iter().any(|p| p.owner.name == t.name && p.owner.peer.is_none()) {
-                continue;
-            }
             index.push(Provider {
                 owner: Owner { name: t.name.clone(), major: t.major, plugin: t.plugin.clone(), peer: Some(peer.clone()) },
                 implements: t.implements.iter().filter_map(|r| parse_implements(r)).collect(),
@@ -521,26 +549,22 @@ pub fn providers(index: &[Provider], contract: &str, major: u32) -> Vec<Owner> {
         .collect()
 }
 
-/// A needed tool must exist at its major (R117 item 3), or be a singleton behind a door. A
-/// needed contract must have a provider at its major, here or on a peer (R117 item 8).
-fn check_needs(needs: &Needs, index: &[Provider], doors: &[String]) -> Result<(), String> {
-    for NeedTool { name, major, .. } in &needs.tool {
-        let Some(o) = owner(index, name) else {
-            if doors.contains(name) {
-                continue;
+/// A called tool must exist at its major, here or on a peer (R117 item 3). A called contract
+/// must have a provider at its major (R117 item 8). A soft call needs neither.
+fn check_calls(calls: &[CallSpec], index: &[Provider]) -> Result<(), String> {
+    for c in calls.iter().filter(|c| !c.soft) {
+        match &c.target {
+            Callee::Tool { name, major } => match owner(index, name) {
+                None => return Err(format!("calls tool {name:?}, which no plugin serves")),
+                Some(o) if o.major != *major => {
+                    return Err(format!("calls tool {name:?} at major {major}, plugin {:?} serves major {}", o.plugin, o.major))
+                }
+                Some(_) => {}
+            },
+            Callee::Contract { name, major } if providers(index, name, *major).is_empty() => {
+                return Err(format!("calls contract \"{name}@{major}\", which no plugin implements"))
             }
-            return Err(format!("needs tool {name:?}, which no plugin serves"));
-        };
-        if o.major != *major {
-            return Err(format!("needs tool {name:?} at major {major}, plugin {:?} serves major {}", o.plugin, o.major));
-        }
-    }
-    for NeedTool { name, major, .. } in &needs.contract {
-        if !valid_tool_name(name) {
-            return Err(format!("needs contract {name:?}, which is not a valid name"));
-        }
-        if providers(index, name, *major).is_empty() {
-            return Err(format!("needs contract \"{name}@{major}\", which no plugin implements"));
+            Callee::Contract { .. } => {}
         }
     }
     Ok(())
@@ -560,7 +584,7 @@ mod tests {
 
     /// A one-service plugin whose tool is `tool`, with extra `[[service]]` keys.
     fn single(root: &Path, name: &str, tool: &str, service_keys: &str) {
-        plugin(root, name, &format!("[plugin]\nname='{name}'\n[[service]]\nname='{name}'\n{service_keys}[[tool]]\nname='{tool}'\n"));
+        plugin(root, name, &format!("[plugin]\nname='{name}'\n[[service]]\nname='{name}'\n{service_keys}[[tool]]\nname='{tool}'\nverbs=['get']\n"));
     }
 
     fn run(core: &Path, other: &Path, node: &str) -> LoadResult {
@@ -568,15 +592,9 @@ mod tests {
     }
 
     fn run_with_peers(core: &Path, other: &Path, node: &str, peers: &BTreeMap<String, Vec<RemoteTool>>) -> LoadResult {
-        run_with(core, other, node, peers, &[])
-    }
-
-    fn run_with(core: &Path, other: &Path, node: &str, peers: &BTreeMap<String, Vec<RemoteTool>>, doors: &[String]) -> LoadResult {
         let reserved = vec!["auth".to_string()];
         let wants = move |p: &str| p != "elsewhere" || node == "altair";
         let enabled = HashMap::from([("off-svc".to_string(), false)]);
-        let elsewhere: BTreeMap<String, String> =
-            if node == "alcor" { BTreeMap::new() } else { BTreeMap::from([("ibkr".to_string(), "alcor".to_string())]) };
         load(&LoadInput {
             wants: &wants,
             wants_service: &|plugin, service| !(plugin == "ops" && service == "reporting"),
@@ -586,39 +604,8 @@ mod tests {
             reserved: &reserved,
             enabled: &enabled,
             peer_tools: peers,
-            doors,
-            elsewhere: &elsewhere,
             failed_installs: &BTreeMap::new(),
         })
-    }
-
-    /// A singleton loads from any root on its host. Every other node refuses its name, and a
-    /// trust name stays core-only everywhere.
-    #[test]
-    fn a_singleton_name_is_taken_by_its_host() {
-        let t = tempfile::tempdir().unwrap();
-        let (core, other) = (t.path().join("core"), t.path().join("other"));
-        fs::create_dir_all(&core).unwrap();
-        single(&other, "ibkr", "ibkr", "");
-        single(&other, "takes-auth", "auth", "");
-        let none = BTreeMap::new();
-        let r = run_with(&core, &other, "alcor", &none, &[]);
-        assert_eq!(r.plugins.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["ibkr"]);
-        assert!(r.refused.iter().any(|f| f.plugin == "takes-auth" && f.reason.contains("reserved")));
-        let r = run_with(&core, &other, "mizar", &none, &[]);
-        assert!(r.refused.iter().any(|f| f.plugin == "ibkr" && f.reason.contains("already served by alcor")));
-    }
-
-    /// channel carries the `relay` tool, whose service runs only on deneb.
-    #[test]
-    fn a_tool_whose_service_is_off_here_leaves_a_singleton_to_its_host() {
-        let t = tempfile::tempdir().unwrap();
-        let (core, other) = (t.path().join("core"), t.path().join("other"));
-        fs::create_dir_all(&core).unwrap();
-        single(&other, "half", "ibkr", "profiles=['nope']\n");
-        let r = run_with(&core, &other, "mizar", &BTreeMap::new(), &[]);
-        assert!(r.refused.is_empty(), "{:?}", r.refused.iter().map(|f| &f.reason).collect::<Vec<_>>());
-        assert!(r.plugins.iter().find(|p| p.name == "half").unwrap().tools.is_empty());
     }
 
     #[test]
@@ -634,33 +621,36 @@ mod tests {
         fs::write(core.join("not-a-plugin/run.sh"), "").unwrap();
         fs::write(core.join("not-a-plugin/service.toml"), "tool = 'x'\n").unwrap();
         plugin(&core, "provider",
-            "[plugin]\nname='provider'\n[[service]]\nname='provider'\n[[tool]]\nname='prov'\nmajor=2\nimplements=['harness@1']\n");
+            "[plugin]\nname='provider'\n[[service]]\nname='provider'\n[[tool]]\nname='prov'\nverbs=['get']\nmajor=2\nimplements=['harness@1']\n");
         plugin(&core, "dependent",
-            "[plugin]\nname='dependent'\n[[service]]\nname='dependent'\n[[needs.tool]]\nname='prov'\nmajor=2\n[[needs.contract]]\nname='harness'\nmajor=1\n");
+            "[plugin]\nname='dependent'\n[[service]]\nname='dependent'\n[[calls]]\ntool='prov'\nmajor=2\nverbs=['get']\n[[calls]]\ncontract='harness@1'\nverbs=['start']\n");
         plugin(&other, "journal", "[plugin]\nname='journal'\n");
-        plugin(&other, "dup-name", "[plugin]\nname='dup-name'\n[[service]]\nname='dup-name'\n[[tool]]\nname='prov'\n");
-        plugin(&other, "takes-auth", "[plugin]\nname='takes-auth'\n[[service]]\nname='takes-auth'\n[[tool]]\nname='auth'\n");
-        plugin(&other, "missing", "[plugin]\nname='missing'\n[[needs.tool]]\nname='nobody-serves'\n");
-        plugin(&other, "lists-verbs", "[plugin]\nname='lists-verbs'\n[[needs.tool]]\nname='prov'\nmajor=2\nverbs=['get']\noptional=true\n");
-        plugin(&other, "bad-contract", "[plugin]\nname='bad-contract'\n[[needs.contract]]\nname='har.ness'\n");
+        plugin(&other, "dup-name", "[plugin]\nname='dup-name'\n[[service]]\nname='dup-name'\n[[tool]]\nname='prov'\nverbs=['get']\n");
+        plugin(&other, "takes-auth", "[plugin]\nname='takes-auth'\n[[service]]\nname='takes-auth'\n[[tool]]\nname='auth'\nverbs=['get']\n");
+        plugin(&other, "missing", "[plugin]\nname='missing'\n[[calls]]\ntool='nobody-serves'\nverbs=['get']\n");
+        plugin(&other, "old-shape", "[plugin]\nname='old-shape'\n[[service]]\nname='old-shape'\n[[tool]]\nname='old'\nverbs=['get']\ntier='off'\n[[needs.tool]]\nname='nobody-serves'\nverbs=['get']\n");
+        plugin(&other, "soft-call", "[plugin]\nname='soft-call'\n[[calls]]\ntool='nobody-serves'\nverbs=['get']\nsoft=true\n");
+        plugin(&other, "bad-verbs", "[plugin]\nname='bad-verbs'\n[[service]]\nname='bad-verbs'\n[[tool]]\nname='bv'\nverbs=['a','a']\n");
+        plugin(&other, "no-verbs", "[plugin]\nname='no-verbs'\n[[service]]\nname='no-verbs'\n[[tool]]\nname='nv'\n");
+        plugin(&other, "bad-contract", "[plugin]\nname='bad-contract'\n[[calls]]\ncontract='har.ness@1'\nverbs=['x']\n");
         plugin(&other, "bad-host", "[plugin]\nname='bad-host'\n[needs]\nnetwork=['https://x.org']\n");
-        plugin(&other, "wrong-major", "[plugin]\nname='wrong-major'\n[[needs.tool]]\nname='prov'\nmajor=1\n");
+        plugin(&other, "wrong-major", "[plugin]\nname='wrong-major'\n[[calls]]\ntool='prov'\nverbs=['get']\n");
         plugin(&other, "escape", "[plugin]\nname='escape'\n[[service]]\nname='escape'\npath='..'\n");
-        plugin(&other, "elsewhere", "[plugin]\nname='elsewhere'\n[placement]\nnodes=['showtime']\n");
-        plugin(&other, "bad-implements", "[plugin]\nname='bad-implements'\n[[service]]\nname='bad-implements'\n[[tool]]\nname='bi'\nimplements=['harness']\n");
+        plugin(&other, "elsewhere", "[plugin]\nname='elsewhere'\n");
+        plugin(&other, "bad-implements", "[plugin]\nname='bad-implements'\n[[service]]\nname='bad-implements'\n[[tool]]\nname='bi'\nverbs=['get']\nimplements=['harness']\n");
         let two = core.join("ops");
         fs::create_dir_all(two.join("board")).unwrap();
         fs::create_dir_all(two.join("reporting")).unwrap();
         fs::write(two.join("board/run.sh"), "").unwrap();
         fs::write(two.join("reporting/run.sh"), "").unwrap();
-        fs::write(two.join(MANIFEST_FILE), "[plugin]\nname='ops'\n[[service]]\nname='board'\npath='board'\n[[service]]\nname='reporting'\npath='reporting'\n[[tool]]\nname='operations'\nservices=['board','reporting']\n[[tool]]\nname='ops-report'\nservice='reporting'\n").unwrap();
-        plugin(&other, "steals-reflection", "[plugin]\nname='steals-reflection'\n[[service]]\nname='steals-reflection'\n[[tool]]\nname='reflection'\n");
+        fs::write(two.join(MANIFEST_FILE), "[plugin]\nname='ops'\n[[service]]\nname='board'\npath='board'\n[[service]]\nname='reporting'\npath='reporting'\n[[tool]]\nname='operations'\nverbs=['get']\nservices=['board','reporting']\n[[tool]]\nname='ops-report'\nverbs=['get']\nservice='reporting'\n").unwrap();
+        plugin(&other, "steals-reflection", "[plugin]\nname='steals-reflection'\n[[service]]\nname='steals-reflection'\n[[tool]]\nname='reflection'\nverbs=['get']\n");
         plugin(&other, "windows-only", "[plugin]\nname='windows-only'\n[needs]\nplatform=['windows']\n");
         plugin(&other, "bad-toml", "[plugin]\nname='bad-toml'\nbogus=1\n");
 
         let r = run(&core, &other, "mizar");
         let names: Vec<_> = r.plugins.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["cx", "dependent", "game", "journal", "off-svc", "ops", "provider", "lists-verbs"]);
+        assert_eq!(names, ["cx", "dependent", "game", "journal", "off-svc", "ops", "provider", "soft-call"]);
         let ops = r.plugins.iter().find(|p| p.name == "ops").unwrap();
         assert_eq!(ops.services.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["board"], "the config leaves reporting off");
         assert_eq!(ops.services[0].tools, ["operations"]);
@@ -670,10 +660,10 @@ mod tests {
         assert!(refused["takes-auth"].contains("reserved"));
         assert!(refused["missing"].contains("\"nobody-serves\""));
         assert!(refused["wrong-major"].contains("major 1"));
-        assert_eq!(r.warnings.iter().filter(|w| w.contains("lists-verbs")).collect::<Vec<_>>(),
-            ["plugin lists-verbs: retired needs keys ignored: verbs, optional. A plugin may call any tool, and every need is hard (R117 item 8)"],
-            "a retired key warns once and refuses nothing");
-        assert!(refused["bad-contract"].contains("not a valid name"));
+        assert!(refused["old-shape"].contains("unknown field `tier`"), "a retired key is refused as any unknown key: {}", refused["old-shape"]);
+        assert!(refused["bad-verbs"].contains("tool \"bv\": verb \"a\" is listed twice"), "{}", refused["bad-verbs"]);
+        assert!(refused["no-verbs"].contains("tool \"nv\" lists no verbs"), "{}", refused["no-verbs"]);
+        assert!(refused["bad-contract"].contains("<contract>@<major>"));
         assert!(refused["bad-host"].contains("network entry \"https://x.org\""), "{}", refused["bad-host"]);
         assert!(refused["escape"].contains("leaves the plugin folder"));
         assert!(refused["bad-implements"].contains("<contract>@<major>"));
@@ -696,7 +686,6 @@ mod tests {
 
         let r = run(&core, &other, "altair");
         assert!(r.plugins.iter().any(|p| p.name == "elsewhere"));
-        assert!(r.warnings.iter().any(|w| w.contains("R140")));
     }
 
     #[test]
@@ -704,7 +693,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let (core, other) = (t.path().join("core"), t.path().join("other"));
         fs::create_dir_all(&core).unwrap();
-        plugin(&other, "b", "[plugin]\nname='b'\n[[needs.tool]]\nname='far'\n");
+        plugin(&other, "b", "[plugin]\nname='b'\n[[calls]]\ntool='far'\nverbs=['get']\n");
         let peers = BTreeMap::from([(
             "altair".to_string(),
             vec![RemoteTool { name: "far".into(), major: 1, plugin: "farp".into(), implements: vec!["harness@1".into()] }],
@@ -716,34 +705,37 @@ mod tests {
         assert_eq!(providers(&index, "harness", 1).len(), 1);
     }
 
-    /// A singleton behind a door counts as served with no answer from the door, so a door
-    /// that is down refuses no plugin. A need for any other missing tool still refuses.
+    /// A tool this node and a peer both serve: the local one owns the name, and the contract
+    /// lists both, so a call can go to either node.
     #[test]
-    fn a_need_for_a_door_singleton_holds_with_the_door_down() {
+    fn a_name_on_two_nodes_is_owned_here_and_provided_by_both() {
         let t = tempfile::tempdir().unwrap();
         let (core, other) = (t.path().join("core"), t.path().join("other"));
         fs::create_dir_all(&core).unwrap();
-        plugin(&other, "ops", "[plugin]\nname='ops'\n[[service]]\nname='ops'\n[[tool]]\nname='ops'\n[[needs.tool]]\nname='vault'\n");
-        plugin(&other, "board", "[plugin]\nname='board'\n[[needs.tool]]\nname='ops'\n");
-        let r = run_with(&core, &other, "mizar", &BTreeMap::new(), &["vault".to_string()]);
-        assert!(r.refused.is_empty(), "{:?}", r.refused);
-        assert_eq!(r.plugins.len(), 2);
-        let r = run(&core, &other, "mizar");
-        assert_eq!(r.refused.len(), 2, "with no door, vault is unknown and ops strands board");
+        plugin(&other, "wake", "[plugin]\nname='wake'\n[[service]]\nname='wake'\n[[tool]]\nname='wake'\nverbs=['get']\nimplements=['machines@1']\n");
+        let peers = BTreeMap::from([(
+            "mizar".to_string(),
+            vec![RemoteTool { name: "wake".into(), major: 1, plugin: "wake".into(), implements: vec!["machines@1".into()] }],
+        )]);
+        let r = run_with_peers(&core, &other, "alcor", &peers);
+        let index = table(&r.plugins, &peers);
+        assert_eq!(owner(&index, "wake").unwrap().peer, None);
+        let nodes: Vec<Option<String>> = providers(&index, "machines", 1).into_iter().map(|o| o.peer).collect();
+        assert_eq!(nodes, [None, Some("mizar".to_string())]);
     }
 
     /// A contract need is a hard dependency: no provider refuses the plugin, and a provider on
-    /// a peer satisfies it. A door singleton implements nothing the loader can see.
+    /// a peer satisfies it.
     #[test]
     fn a_contract_need_with_no_provider_refuses() {
         let t = tempfile::tempdir().unwrap();
         let (core, other) = (t.path().join("core"), t.path().join("other"));
         fs::create_dir_all(&core).unwrap();
-        plugin(&other, "reflection", "[plugin]\nname='reflection'\n[[needs.contract]]\nname='harness'\nmajor=1\n");
-        plugin(&other, "channel", "[plugin]\nname='channel'\n[[service]]\nname='channel'\n[[tool]]\nname='channel'\n[[needs.contract]]\nname='harness'\nmajor=2\n");
-        let r = run_with(&core, &other, "mizar", &BTreeMap::new(), &["harness".to_string()]);
+        plugin(&other, "reflection", "[plugin]\nname='reflection'\n[[calls]]\ncontract='harness@1'\nverbs=['start']\n");
+        plugin(&other, "channel", "[plugin]\nname='channel'\n[[service]]\nname='channel'\n[[tool]]\nname='channel'\nverbs=['get']\n[[calls]]\ncontract='harness@2'\nverbs=['start']\n");
+        let r = run(&core, &other, "mizar");
         let refused: BTreeMap<_, _> = r.refused.iter().map(|x| (x.plugin.as_str(), x.reason.as_str())).collect();
-        assert!(refused["reflection"].contains("\"harness@1\", which no plugin implements"), "{refused:?}");
+        assert!(refused["reflection"].contains("calls contract \"harness@1\", which no plugin implements"), "{refused:?}");
         assert!(refused["channel"].contains("harness@2"));
 
         let peers = BTreeMap::from([(
@@ -778,14 +770,63 @@ mod tests {
         assert_eq!(refused, ["far", "slash", "stray", "twice"]);
     }
 
+    /// Every manifest in the repo is in the per-verb schema, and each call names a tool or
+    /// contract some repo manifest serves, with verbs that callee declares.
+    #[test]
+    fn every_repo_manifest_declares_its_verbs_and_its_calls_resolve() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut manifests = Vec::new();
+        for root in ["core/plugins", "awm/services", "awm/plugins"] {
+            for dir in fs::read_dir(repo.join(root)).unwrap().flatten() {
+                let Ok(text) = fs::read_to_string(dir.path().join(MANIFEST_FILE)) else { continue };
+                let m = Manifest::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", dir.path().display()));
+                manifests.push(m);
+            }
+        }
+        assert!(manifests.len() >= 25, "found only {} manifests", manifests.len());
+        let tools: BTreeMap<&str, &awm_proto::manifest::ToolDecl> = manifests.iter().flat_map(|m| &m.tool).map(|t| (t.name.as_str(), t)).collect();
+        let declares = |t: &awm_proto::manifest::ToolDecl, v: &str| t.verbs.iter().any(|x| x == v) || t.user_verbs().any(|u| u.name == v);
+        for m in &manifests {
+            let name = &m.plugin.name;
+            for t in &m.tool {
+                assert!(!t.verbs.is_empty(), "{name}: tool {} lists no verbs", t.name);
+                t.check_verbs().unwrap_or_else(|e| panic!("{name}: tool {}: {e}", t.name));
+            }
+            for c in &m.calls {
+                let callee = c.callee().unwrap_or_else(|e| panic!("{name}: {e}"));
+                // The gateway serves its own tools, so no manifest declares them and no call to one gates a load.
+                if let Callee::Tool { name: tool, .. } = &callee {
+                    if crate::native::is_native(tool) {
+                        assert!(c.soft, "{name}: a call to the gateway's own {tool:?} is soft");
+                        for v in &c.verbs {
+                            assert!(crate::native::serves(tool, v), "{name}: calls {tool} verb {v:?}, which the gateway does not serve");
+                        }
+                        continue;
+                    }
+                }
+                let served: Vec<_> = match &callee {
+                    Callee::Tool { name: tool, .. } => tools.get(tool.as_str()).into_iter().copied().collect(),
+                    Callee::Contract { name: contract, major } => {
+                        let at = format!("{contract}@{major}");
+                        tools.values().copied().filter(|t| t.implements.contains(&at)).collect()
+                    }
+                };
+                assert!(!served.is_empty(), "{name}: calls {callee}, which no repo manifest serves");
+                for v in &c.verbs {
+                    assert!(served.iter().any(|t| declares(t, v)), "{name}: calls {callee} verb {v:?}, which it does not declare");
+                }
+            }
+        }
+    }
+
     /// A plugin that needs a contract whose only provider is refused goes with it.
     #[test]
     fn a_refused_contract_provider_cascades() {
         let t = tempfile::tempdir().unwrap();
         let (core, other) = (t.path().join("core"), t.path().join("other"));
         fs::create_dir_all(&core).unwrap();
-        plugin(&other, "cch", "[plugin]\nname='cch'\n[[service]]\nname='cch'\n[[tool]]\nname='harness-cc'\nimplements=['harness@1']\n[[needs.tool]]\nname='gone'\n");
-        plugin(&other, "reflection", "[plugin]\nname='reflection'\n[[needs.contract]]\nname='harness'\nmajor=1\n");
+        plugin(&other, "cch", "[plugin]\nname='cch'\n[[service]]\nname='cch'\n[[tool]]\nname='harness-cc'\nverbs=['get']\nimplements=['harness@1']\n[[calls]]\ntool='gone'\nverbs=['get']\n");
+        plugin(&other, "reflection", "[plugin]\nname='reflection'\n[[calls]]\ncontract='harness@1'\nverbs=['start']\n");
         let r = run(&core, &other, "mizar");
         assert!(r.plugins.is_empty(), "{:?}", r.plugins.iter().map(|p| &p.name).collect::<Vec<_>>());
         assert_eq!(r.refused.len(), 2);

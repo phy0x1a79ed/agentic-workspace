@@ -1,8 +1,10 @@
-# kb: awm's knowledge base. One process serves the journal, search and transcripts tools and
-# holds each search source in its own LanceDB database under services/kb/lance/<source>/.
+# kb: awm's knowledge base. One process serves the journal and search tools, with the transcript
+# verbs on journal, and holds each search source in its own LanceDB database under
+# services/kb/lance/<source>/.
 [plugin]
 name = "kb"
 version = "0.1.0"
+exclusive = true
 
 [[service]]
 name = "kb"
@@ -11,21 +13,90 @@ run = "run.sh"
 
 [[tool]]
 name = "journal"
+node = true
 major = 1
-tier = "on"
+level = "public"
+verbs = [
+    "ack", "addenda", "brief_edit", "brief_history", "brief_read", "brief_set", "edit",
+    "fetch", "history", "inbox", "journal_get", "journal_query", "lineage", "lineage_import",
+    "note_read", "post", "precedent_import", "reads", "render", "retag", "session_parent",
+    "tag_add", "tag_edit", "tag_list", "tag_receive", "transcript_prune", "transcript_query",
+    "transcript_restore", "transcript_runs", "transcript_search", "transcript_status",
+    "transcript_sweep",
+]
+
+# The archive's upkeep faces plugins, and never another node.
+[tool.verb.transcript_prune]
+user = false
+level = "local"
+
+[tool.verb.transcript_query]
+user = false
+
+[tool.verb.transcript_restore]
+user = false
+level = "local"
+
+[tool.verb.transcript_runs]
+user = false
+level = "local"
+
+[tool.verb.transcript_sweep]
+user = false
+level = "local"
 
 [[tool]]
 name = "search"
 major = 1
 implements = ["search@1"]
-tier = "on"
-
-[[tool]]
-name = "transcripts"
-major = 1
-tier = "off"
+level = "public"
+verbs = ["get", "judge", "judgements", "query", "sources", "status"]
 
 [needs]
 secrets = []
 network = []
 platform = ["linux"]
+
+[[calls]]
+tool = "scope"
+verbs = ["resolve"]
+soft = true
+
+[[calls]]
+tool = "reflection"
+emits = ["sessions"]
+verbs = ["list_other", "message", "start_other"]
+soft = true
+
+[[calls]]
+tool = "zotero"
+verbs = ["items"]
+soft = true
+
+# The trilium source reads the vault on this node.
+[[calls]]
+tool = "trilium"
+verbs = ["note_get", "note_search"]
+soft = true
+
+[[calls]]
+tool = "harness-cc"
+verbs = ["live_session_ids"]
+soft = true
+
+[[calls]]
+tool = "journal"
+verbs = ["tag_list", "tag_receive"]
+soft = true
+
+[[calls]]
+tool = "search"
+verbs = ["get", "query", "sources"]
+soft = true
+
+# The guide's plugin list.
+[[calls]]
+tool = "gateway"
+emits = ["awm/plugins", "awm/services"]
+verbs = ["plugins"]
+soft = true

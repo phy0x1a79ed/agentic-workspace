@@ -81,8 +81,8 @@ impl Source for Lance {
     fn name(&self) -> &str {
         &self.name
     }
-    fn default(&self) -> bool {
-        self.default
+    fn default(&self) -> Option<Value> {
+        self.default.then(|| json!({}))
     }
     fn fields(&self) -> (&Fields, &[String]) {
         (&self.fields, &self.hit)
@@ -127,11 +127,17 @@ pub struct Fake {
     pub fields: Fields,
     pub hit: Vec<String>,
     pub asked: Mutex<Vec<Ask>>,
+    pub trusted_only: bool,
 }
 
 impl Fake {
     pub fn new(name: &str, act: Act) -> Arc<Fake> {
-        Arc::new(Fake { name: name.into(), act, fields: journal_fields(), hit: hit(), asked: Mutex::new(vec![]) })
+        Arc::new(Fake { name: name.into(), act, fields: journal_fields(), hit: hit(), asked: Mutex::new(vec![]), trusted_only: false })
+    }
+
+    /// A fake that search asks only for a trusted caller on this node.
+    pub fn trusted(name: &str, act: Act) -> Arc<Fake> {
+        Arc::new(Fake { name: name.into(), act, fields: journal_fields(), hit: hit(), asked: Mutex::new(vec![]), trusted_only: true })
     }
 }
 
@@ -139,14 +145,17 @@ impl Source for Fake {
     fn name(&self) -> &str {
         &self.name
     }
-    fn default(&self) -> bool {
-        false
+    fn default(&self) -> Option<Value> {
+        None
     }
     fn fields(&self) -> (&Fields, &[String]) {
         (&self.fields, &self.hit)
     }
     fn takes_vectors(&self) -> bool {
         false
+    }
+    fn trusted_only(&self) -> bool {
+        self.trusted_only
     }
     fn query(&self, ask: Ask) -> BoxFuture<'_, Result<Value, SourceError>> {
         self.asked.lock().unwrap().push(ask);
@@ -346,7 +355,7 @@ impl Rig {
         self.search.query(&args, None, None).await.unwrap()
     }
 
-    pub async fn ask_as(&self, args: Value, as_: Option<&str>) -> Result<Value, awm_kb_search::Fail> {
-        self.search.query(&args, as_, None).await
+    pub async fn ask_as(&self, args: Value, remote: Option<&str>) -> Result<Value, awm_kb_search::Fail> {
+        self.search.query(&args, remote, None).await
     }
 }

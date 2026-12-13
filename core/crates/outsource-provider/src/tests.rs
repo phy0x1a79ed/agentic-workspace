@@ -21,7 +21,7 @@ impl Mkt {
         let (p_tx, rx) = unbounded_channel();
         let serving = tokio::spawn(Hosted::new(providers, vocab::Vocab::seeded()).serve(Link { tx: p_tx, rx: p_rx }));
         let m = Mkt { tx, rx, serving };
-        m.send("providers", Msg::Vocab(VocabArgs { properties: Default::default(), consumables: Default::default() }));
+        m.send("providers", Msg::Vocab(VocabArgs { properties: Default::default(), consumables: Default::default(), presets: Default::default() }));
         m
     }
 
@@ -47,7 +47,7 @@ impl Mkt {
     }
 
     async fn bid(&mut self, to: &str, promise: &str, set: &OfferSet) -> BidArgs {
-        self.send(to, Msg::Offer(OfferArgs { set: set.clone(), promise: Some(promise.into()), inbound: vec![] }));
+        self.send(to, Msg::Offer(OfferArgs { set: set.clone(), promise: Some(promise.into()), inbound: vec![], caller: None }));
         let (to, promise) = (to.to_string(), promise.to_string());
         self.wait(move |_, m| match m {
             Msg::Bid(b) if b.provider == to && b.promise == promise => Some(b),
@@ -89,8 +89,22 @@ impl Mkt {
     }
 }
 
+/// One core at 240 times mizar's speed: the default 40-minute `est` runs 10 s.
 fn cfg(dir: &Path, id: &str) -> ProviderConfig {
-    ProviderConfig { slots: 1, default_secs: 10.0, state_dir: dir.join(id), ..ProviderConfig::new(id) }
+    ProviderConfig { slots: 1, speed: 240.0, cpus: Some(4), state_dir: dir.join(id), ..ProviderConfig::new(id) }
+}
+
+/// A bid's time: the sum of its legs.
+fn time(b: &BidArgs) -> f64 {
+    let v = b.values.as_ref().expect("a bid");
+    LEGS.iter().map(|l| v[*l]).sum()
+}
+
+fn error_of(o: &Outcome) -> Option<&str> {
+    match o {
+        Outcome::Kept { error, .. } => error.as_deref(),
+        Outcome::Broken { message } => panic!("broken: {message}"),
+    }
 }
 
 fn task(props: &[(&str, &str)], script: &str, inputs: Vec<Id>) -> Step {
@@ -229,7 +243,7 @@ async fn a3_inputs_priced_from_the_nearest_place() {
     set.start = vec![Fact::at(&ids[0], "p1"), Fact::at(&ids[0], "far")];
     set.size = Some(4_000_000);
     let mut m = Mkt::start(vec![p1, p2, p3]);
-    let t = |b: BidArgs| b.values.unwrap()["time"];
+    let t = |b: BidArgs| time(&b);
     let (t1, t2, t3) = (t(m.bid("p1", "a", &set).await), t(m.bid("p2", "a", &set).await), t(m.bid("p3", "a", &set).await));
     assert_eq!(t1, 10.0, "holder pays nothing to fetch");
     assert!(t2 > t1 && t2 < 10.5, "p2 fetches from the local route, not from far: {t2}");
@@ -262,12 +276,10 @@ async fn a4_build_then_place_end_to_end() {
     assert!(held_at("alpha").unwrap().join("out.txt").exists());
     assert!(sizes[&out] > 0);
     assert_eq!(listing[&out], vec!["out.txt".to_string()]);
-    // A run is measured where GNU time exists and reports nothing elsewhere; a reused result has no run.
-    match (Path::new("/usr/bin/time").exists(), stats_of(&o)) {
-        (true, Some(s)) => assert!(s.max_rss_kb > Some(0) && s.cpu_s.is_some() && s.wall_s.is_some(), "{s:?}"),
-        (false, None) => {}
-        (time, s) => panic!("time {time} but stats {s:?}"),
-    }
+    // Every leg is timed; the run itself is measured where GNU time exists.
+    let s = stats_of(&o).unwrap();
+    assert!(s.stage_s.is_some() && s.exec_s.is_some() && s.return_s.is_some(), "{s:?}");
+    assert_eq!(s.max_rss_kb.is_some_and(|k| k > 0) && s.cpu_s.is_some() && s.wall_s.is_some(), Path::new("/usr/bin/time").exists(), "{s:?}");
     let placed: Vec<_> = std::fs::read_dir(&dest).unwrap().flatten().collect();
     assert!(placed.len() == 1 && placed[0].path() == held_at("beta").unwrap() && placed[0].path().join("out.txt").exists());
 
@@ -283,7 +295,7 @@ async fn a4_build_then_place_end_to_end() {
     let mut flat = set.clone();
     flat.steps[1].spec = json!({"path": flat_dest, "files": true});
     let reused = m.run("alpha", "r", &flat).await;
-    assert!(stats_of(&reused).is_none());
+    assert!(stats_of(&reused).is_none_or(|s| s.exec_s.is_none()), "a reused result did not run");
     assert!(flat_dest.join("out.txt").exists() && !flat_dest.join("skip.dat").exists());
 }
 
@@ -307,8 +319,7 @@ async fn a5_imports_agree_across_providers_and_rebuilds_hit() {
     for who in ["a", "b"] {
         let bid = m.bid(who, "p", &rebuild("2.1")).await;
         assert_eq!(bid.hit, Some(Hit::Done));
-        let v = bid.values.unwrap();
-        assert_eq!((v["time"], v["waste"]), (0.0, 0.0));
+        assert_eq!((time(&bid), bid.values.unwrap()[UTILIZATION]), (0.0, 1.0));
     }
     m.award("b", "p", &rebuild("2.1"));
     let o = m.settle("p").await;
@@ -352,10 +363,10 @@ async fn a6_subset_hits_downstream_ids_chain_and_looser_never_answers_stricter()
 async fn a7_relaxed_offer_during_a_run_waits_for_it_instead_of_running_again() {
     let d = tempfile::tempdir().unwrap();
     let script = gate_script(d.path(), "begun", "gate", "count");
-    let mut exact = task(&[("contract", "tool"), ("version", "1")], &script, vec![]);
-    exact.spec["est"] = json!(5.0);
+    let exact = task(&[("contract", "tool"), ("version", "1")], &script, vec![]);
     let eid = out_id(&exact);
-    let exact = set_of(vec![exact]);
+    let mut exact = set_of(vec![exact]);
+    exact.est_s = 4800.0;
     let relaxed = set_of(vec![task(&[("contract", "tool")], &script, vec![])]);
     let mut m = Mkt::start(vec![Provider::local(cfg(d.path(), "p"))]);
     m.bid("p", "e", &exact).await;
@@ -364,8 +375,8 @@ async fn a7_relaxed_offer_during_a_run_waits_for_it_instead_of_running_again() {
 
     let b = m.bid("p", "r", &relaxed).await;
     assert_eq!(b.hit, Some(Hit::InFlight));
-    let t = b.values.unwrap()["time"];
-    assert!(t > 0.0 && t <= 5.0, "remaining time, not a fresh run: {t}");
+    let t = time(&b);
+    assert!(t > 0.0 && t <= 20.0, "the run's remaining time: {t}");
     m.award("p", "r", &relaxed);
     std::fs::write(d.path().join("gate"), "").unwrap();
     let (oe, or) = (m.settle("e").await, m.settle("r").await);
@@ -374,34 +385,60 @@ async fn a7_relaxed_offer_during_a_run_waits_for_it_instead_of_running_again() {
     assert_eq!(runs(&d.path().join("count")), 1);
 }
 
+/// Open bids never stack: only a won job loads the next quote, by the core-seconds it has left
+/// once its cores are taken. A cpu range is granted from the free cores and runs that much faster.
 #[tokio::test]
-async fn a11_price_follows_open_bids_and_a_loss_releases_them() {
+async fn a11_price_follows_won_jobs_and_cpu_grants() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = Mkt::start(vec![Provider::local(cfg(d.path(), "p"))]);
+    let mut m = Mkt::start(vec![Provider::local(ProviderConfig { cpus: Some(1), ..cfg(d.path(), "p") })]);
     let one = |n: &str| set_of(vec![task(&[("contract", n)], "true", vec![])]);
-    let t = |b: BidArgs| b.values.unwrap()["time"];
-    assert_eq!(t(m.bid("p", "1", &one("a")).await), 10.0);
-    assert_eq!(t(m.bid("p", "2", &one("b")).await), 20.0);
-    assert_eq!(t(m.bid("p", "3", &one("c")).await), 30.0);
-    let lost = |p: &str, phase| Msg::Event(PromiseStatus { promise: p.into(), phase, life: None });
-    m.send("p", lost("1", Phase::Awarded { provider: "other".into() }));
-    m.send("p", lost("2", Phase::Failed { name: raise::NO_BIDS.into(), message: String::new() }));
-    assert_eq!(t(m.bid("p", "4", &one("d")).await), 20.0, "only bid 3 is still open");
+    let t = |b: BidArgs| time(&b);
+    let gated = set_of(vec![task(&[("contract", "g")], &gate_script(d.path(), "begun", "gate", "count"), vec![])]);
+    assert_eq!(t(m.bid("p", "1", &gated).await), 10.0);
+    assert_eq!(t(m.bid("p", "2", &one("b")).await), 10.0, "an open bid adds nothing");
+    m.send("p", Msg::Event(PromiseStatus { promise: "2".into(), phase: Phase::Awarded { provider: "other".into() }, life: None, caller: None }));
+    m.award("p", "1", &gated);
+    until(&d.path().join("begun")).await;
+    let queued = t(m.bid("p", "3", &one("c")).await);
+    assert!(queued > 10.0 && queued <= 20.0, "waits out the won job: {queued}");
+    std::fs::write(d.path().join("gate"), "").unwrap();
+    m.settle("1").await;
 
-    // With no `est`, a multi-core job quotes less on more cpus; a single-core job quotes the same.
-    let sized = |n: u32| {
-        let c = ProviderConfig { cpus: Some(n), ..cfg(d.path(), &format!("c{n}")) };
-        Provider::local(c)
-    };
+    let sized = |n: u32| Provider::local(ProviderConfig { cpus: Some(n), ..cfg(d.path(), &format!("c{n}")) });
     let mut m = Mkt::start(vec![sized(8), sized(16)]);
-    assert_eq!((t(m.bid("c8", "5", &one("e")).await), t(m.bid("c16", "5", &one("e")).await)), (10.0, 10.0));
-    for c in ["c8", "c16"] {
-        m.send(c, lost("5", Phase::Awarded { provider: "other".into() }));
-    }
-    let mut eight = one("f");
-    eight.resources = Resources::of([("cpus", 8)]);
-    let (on8, on16) = (t(m.bid("c8", "6", &eight).await), t(m.bid("c16", "6", &eight).await));
-    assert!(on8 == 10.0 && on16 < on8, "{on8} {on16}");
+    let mut ranged = one("r");
+    ranged.resources = serde_json::from_value(json!({"cpus": {"min": 2, "max": 16}})).unwrap();
+    let (on8, on16) = (t(m.bid("c8", "5", &ranged).await), t(m.bid("c16", "5", &ranged).await));
+    assert_eq!((on8, on16), (10.0 / 8.0, 10.0 / 16.0));
+    let mut exact = one("e");
+    exact.resources = Resources::of([("cpus", 8)]);
+    assert_eq!((t(m.bid("c8", "6", &exact).await), t(m.bid("c16", "6", &exact).await)), (1.25, 1.25));
+}
+
+/// The job gets its granted cores in the thread variables and runs under the provider's prelude
+/// and wrap; it is handed over (`started`) before it settles, with each leg timed.
+#[tokio::test]
+async fn a_job_runs_with_its_grant_prelude_and_wrap_and_times_its_legs() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = cfg(d.path(), "p");
+    c.prelude = vec!["export FROM_PRELUDE=yes".into()];
+    c.wrap = Some("env WRAPPED={cpus} {cmd}".into());
+    let mut set = set_of(vec![task(&[("contract", "threads")], "echo $OUTSOURCE_CPUS $OMP_NUM_THREADS $FROM_PRELUDE $WRAPPED > out.txt", vec![])]);
+    set.resources = serde_json::from_value(json!({"cpus": {"min": 2, "max": 3}})).unwrap();
+    let mut m = Mkt::start(vec![Provider::local(c)]);
+    m.bid("p", "j", &set).await;
+    m.award("p", "j", &set);
+    let started = m.wait(|_, msg| match msg {
+        Msg::Started(s) => Some(s.promise),
+        Msg::Settle(_) => panic!("settled before handover"),
+        _ => None,
+    });
+    assert_eq!(started.await, "j");
+    let o = m.settle("j").await;
+    let dir = kept(&o).0.iter().find_map(Fact::path).map(PathBuf::from).unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("out.txt")).unwrap().trim(), "3 3 yes 3");
+    let stats = stats_of(&o).unwrap();
+    assert!(stats.stage_s.is_some() && stats.exec_s.is_some(), "{stats:?}");
 }
 
 #[tokio::test]
@@ -540,11 +577,15 @@ async fn a14_broken_leaves_the_index_alone_and_reviews_never_touch_instances() {
     };
     let good = set_of(vec![task(&[("contract", "good")], "echo ok > out.txt", vec![])]);
     let mut m = Mkt::start(vec![Provider::local(cfg(d.path(), "p"))]);
+    // A job that ran and failed is reported back as its result; one that could not stage never ran.
+    let o = m.run("p", "bad", &bad).await;
+    assert!(error_of(&o).is_some_and(|e| e.contains("exited 3")), "{o:?}");
+    assert!(matches!(m.status("p", "bad").await.unwrap().phase, Phase::Settled { error: Some(_), .. }));
+    let o = m.run("p", "unstaged", &unstaged).await;
+    assert!(matches!(o, Outcome::Broken { .. }), "{o:?}");
+    assert!(matches!(m.status("p", "unstaged").await.unwrap().phase, Phase::Failed { .. }));
     for (name, set) in [("bad", &bad), ("unstaged", &unstaged)] {
-        let o = m.run("p", name, set).await;
-        assert!(matches!(o, Outcome::Broken { .. }), "{name}");
-        assert_eq!(m.bid("p", &format!("{name}2"), set).await.hit, None);
-        assert!(matches!(m.status("p", name).await.unwrap().phase, Phase::Failed { .. }));
+        assert_eq!(m.bid("p", &format!("{name}2"), set).await.hit, None, "{name} left no result");
     }
     m.run("p", "good", &good).await;
     for score in [0.5, 0.9] {
@@ -582,7 +623,7 @@ async fn a17_one_link_hosts_two_providers() {
     seen.sort();
     assert_eq!(seen, ["a", "b"]);
     let set = set_of(vec![task(&[("contract", "x")], "true", vec![])]);
-    m.send("b", Msg::Offer(OfferArgs { set, promise: Some("p".into()), inbound: vec![] }));
+    m.send("b", Msg::Offer(OfferArgs { set, promise: Some("p".into()), inbound: vec![], caller: None }));
     let who = m.wait(|_, msg| if let Msg::Bid(b) = msg { Some(b.provider) } else { None }).await;
     assert_eq!(who, "b");
 }
@@ -640,14 +681,14 @@ async fn env_task_pulls_once_prices_the_pull_and_runs_the_protocol_inside() {
         set
     };
     let mut m = Mkt::start(vec![p]);
-    let cold = m.bid("p", "cold", &job("a", "cat data.txt > out.txt")).await.values.unwrap()["time"];
+    let cold = time(&m.bid("p", "cold", &job("a", "cat data.txt > out.txt")).await);
     assert_eq!(cold, 130.0, "default estimate plus the uncached pull");
     let lost = Phase::Failed { name: raise::CANCELLED.into(), message: String::new() };
-    m.send("p", Msg::Event(PromiseStatus { promise: "cold".into(), phase: lost, life: None }));
+    m.send("p", Msg::Event(PromiseStatus { promise: "cold".into(), phase: lost, life: None, caller: None }));
     let o = m.run("p", "a", &job("a", "cat data.txt > out.txt")).await;
     let dir = kept(&o).0.iter().find_map(Fact::path).map(PathBuf::from).unwrap();
     assert_eq!(std::fs::read_to_string(dir.join("out.txt")).unwrap().trim(), "mine");
-    let warm = m.bid("p", "warm", &job("b", "echo b > out.txt")).await.values.unwrap()["time"];
+    let warm = time(&m.bid("p", "warm", &job("b", "echo b > out.txt")).await);
     assert_eq!(warm, 10.0, "the image is cached under the env material's id");
     m.run("p", "b", &job("b", "echo b > out.txt")).await;
 
@@ -711,7 +752,7 @@ async fn typed_outputs_are_held_by_type_and_a_prep_sees_them_in_flight_then_done
     until(&d.path().join("begun")).await;
     let flying = m.bid("p", "w", &want).await;
     assert_eq!(flying.hit, Some(Hit::InFlight));
-    assert!(flying.values.unwrap()["time"] <= 10.0);
+    assert!(time(&flying) <= 10.0);
     std::fs::write(d.path().join("gate"), "").unwrap();
     let o = m.settle("dl").await;
 
@@ -720,15 +761,15 @@ async fn typed_outputs_are_held_by_type_and_a_prep_sees_them_in_flight_then_done
     let at = kept(&o).0.iter().find(|f| f.as_at() == Some((held.as_str(), "p"))).and_then(Fact::path).map(PathBuf::from).unwrap();
     assert_eq!(std::fs::read_to_string(at).unwrap().trim(), "db");
     let done = m.bid("p", "x", &want).await;
-    assert_eq!((done.hit, done.values.unwrap()["time"]), (Some(Hit::Done), 0.0));
+    assert_eq!((done.hit, time(&done)), (Some(Hit::Done), 0.0));
     let (other, _) = prep_of(&[("db", "nr")], vec![]);
     assert!(m.bid("p", "y", &other).await.values.is_none(), "an unheld type with no source is declined");
     assert_eq!(runs(&d.path().join("count")), 1);
 
-    // A producer that makes no file at the typed path breaks, and leaves no type behind.
+    // A producer that makes no file at the typed path fails with that error, and leaves no type behind.
     let mut bad = task(&[("contract", "bad")], "echo x > out.txt", vec![]);
     bad.spec["typed"] = json!([{"path": "nope", "type": ty(&[("db", "never")])}]);
-    assert!(matches!(m.run("p", "bad", &set_of(vec![bad])).await, Outcome::Broken { .. }));
+    assert!(error_of(&m.run("p", "bad", &set_of(vec![bad])).await).is_some_and(|e| e.contains("typed output")));
     assert!(m.bid("p", "z", &prep_of(&[("db", "never")], vec![]).0).await.values.is_none());
 }
 
@@ -823,4 +864,64 @@ async fn a_second_prep_of_a_typed_material_waits_on_the_transfer_in_flight() {
     let work = d.path().join("p2/work");
     assert!(work.join("one-0").exists() && !work.join("two-0").exists(), "the second prep ran no transfer");
     assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1, "one image pull");
+}
+
+/// An image staged as one of the job's materials runs as it is: no pull, the staged file is the image.
+#[tokio::test]
+async fn a_staged_image_runs_without_a_pull() {
+    let d = tempfile::tempdir().unwrap();
+    let (log, fake) = fake_apptainer(d.path());
+    let mut c = cfg(d.path(), "p");
+    c.apptainer = Some(fake);
+    let (env, sif) = (d.path().join("rust.env"), d.path().join("rust.sif"));
+    std::fs::write(&env, "container: rust.sif\n").unwrap();
+    std::fs::write(&sif, "image").unwrap();
+    let mut s = task(&[("job", "staged")], "", vec!["env".into(), "sif".into()]);
+    s.spec = json!({"script": "echo built > out.txt", "stage": {"rust.env": {"id": "env"}, "rust.sif": {"id": "sif"}}, "outputs": ["out.txt"],
+                    "env": {"stage": "rust.env", "image": "rust.sif"}});
+    let mut set = set_of(vec![s]);
+    set.start = vec![Fact::at_path("env", "p", &env.to_string_lossy()), Fact::at_path("sif", "p", &sif.to_string_lossy())];
+    let mut m = Mkt::start(vec![Provider::local(c)]);
+    assert_eq!(time(&m.bid("p", "q", &set).await), 10.0, "no pull is priced");
+    let o = m.run("p", "j", &set).await;
+    assert_eq!(error_of(&o), None);
+    let log = std::fs::read_to_string(&log).unwrap();
+    assert!(!log.contains("pull") && log.contains(&format!("{} bash -c echo built", sif.display())), "{log}");
+}
+
+/// A promise that ended more than 7 days ago leaves state with its work dir; a newer one stays,
+/// and so does a record stored before scoring replaced `axes` and `picker`.
+#[tokio::test]
+async fn finished_promises_are_pruned_after_seven_days_and_old_records_still_load() {
+    let d = tempfile::tempdir().unwrap();
+    let set = set_of(vec![task(&[("contract", "old")], "echo x > out.txt", vec![])]);
+    let p1 = Provider::local(cfg(d.path(), "p"));
+    let mut m = Mkt::start(vec![p1.clone()]);
+    m.run("p", "old", &set).await;
+    m.run("p", "new", &set_of(vec![task(&[("contract", "new")], "echo y > out.txt", vec![])])).await;
+    p1.shutdown();
+    m.serving.abort();
+    let file = d.path().join("p/state.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved["promises"]["old"]["ended"] = json!(1);
+    let mut legacy = saved["promises"]["new"].clone();
+    legacy.as_object_mut().unwrap().remove("ended");
+    legacy["set"]["axes"] = json!([{"name": "time", "weight": 1.0}]);
+    legacy["set"]["picker"] = json!("robust-z");
+    saved["promises"]["legacy"] = legacy;
+    std::fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let old_dir = d.path().join("p/work/old-0");
+    assert!(old_dir.exists());
+
+    let mut m = Mkt::start(vec![Provider::local(cfg(d.path(), "p"))]);
+    for _ in 0..200 {
+        if !old_dir.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!old_dir.exists() && d.path().join("p/work/new-0").exists());
+    assert_eq!(m.status("p", "old").await.unwrap_err(), raise::UNKNOWN_PROMISE);
+    assert!(matches!(m.status("p", "legacy").await.unwrap().phase, Phase::Settled { .. }));
+    assert_eq!(m.bid("p", "again", &set).await.hit, None, "the pruned result is gone from the index");
 }

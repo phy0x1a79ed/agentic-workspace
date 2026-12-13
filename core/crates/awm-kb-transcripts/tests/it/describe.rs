@@ -1,39 +1,27 @@
-//! transcripts' describe equals the baseline captured from the Python at release 49232bf9.
+//! The transcript verbs publish under `journal`, and kb's manifest declares each one: only
+//! `transcript_search` and `transcript_status` face agents.
 
 use std::sync::Arc;
 
 use awm_plugin_sdk::{Env, Service};
-use serde_json::{json, Value};
 
 #[test]
-fn describe_matches_the_baseline() {
+fn the_manifest_declares_every_transcript_verb_on_journal() {
     let r = crate::common::rig();
-    let env = Env {
-        hub_url: "http://127.0.0.1:1".into(),
-        service: "transcripts".into(),
-        plugin: "transcripts".into(),
-        node: "here".into(),
-        awm_dir: r.dir.path().into(),
-        token_file: None,
-    };
+    let env = Env::new("http://127.0.0.1:1", "kb", "here", r.dir.path());
     let api = awm_kb_transcripts::register(Service::new(env), Arc::new(r.app)).manifest();
-    let mut verbs: Vec<Value> = api["functions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| {
-            let mut v = json!({"description": f["description"], "params": f["params"], "verb": f["name"]});
-            if let Some(s) = f.get("surfaces") {
-                v["surfaces"] = s.clone();
-            }
-            v
-        })
-        .collect();
-    verbs.sort_by(|a, b| a["verb"].as_str().cmp(&b["verb"].as_str()));
-    let want: Value = serde_json::from_str(include_str!("../../../../../docs/plugin-redux/ports/baseline/transcripts.describe.json")).unwrap();
-    assert_eq!(json!({"plugin": "transcripts", "tool": "transcripts", "verbs": verbs}), want);
-    let timeouts: Vec<(String, f64)> =
-        api["functions"].as_array().unwrap().iter().map(|f| (f["name"].as_str().unwrap().to_string(), f["timeout"].as_f64().unwrap())).collect();
-    let want_timeouts = [("status", 120.0), ("sweep", 900.0), ("search", 300.0), ("restore", 300.0), ("runs", 60.0), ("prune", 900.0), ("query", 300.0)];
-    assert_eq!(timeouts, want_timeouts.map(|(n, t)| (n.to_string(), t)));
+    let published: Vec<(String, String)> =
+        api["functions"].as_array().unwrap().iter().map(|f| (f["tool"].as_str().unwrap().to_string(), f["name"].as_str().unwrap().to_string())).collect();
+    let manifest: toml::Value = include_str!("../../../../plugins/kb/awm-plugin.toml").parse().unwrap();
+    let journal = manifest["tool"].as_array().unwrap().iter().find(|t| t["name"].as_str() == Some("journal")).unwrap();
+    let declared: Vec<&str> = journal["verbs"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    let user = |v: &str| journal.get("verb").and_then(|d| d.get(v)).and_then(|d| d.get("user")).and_then(toml::Value::as_bool).unwrap_or(true);
+    for (tool, verb) in &published {
+        assert!(*tool == format!("journal_{verb}") || tool == "journal", "{tool} {verb}");
+        assert!(declared.contains(&verb.as_str()), "kb's manifest does not declare {verb}");
+    }
+    let mut facing: Vec<&str> = published.iter().map(|(_, v)| v.as_str()).filter(|v| user(v)).collect();
+    facing.sort();
+    assert_eq!(facing, ["transcript_search", "transcript_status"]);
+    assert!(manifest["tool"].as_array().unwrap().iter().all(|t| t["name"].as_str() != Some("transcripts")));
 }

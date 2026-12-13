@@ -465,37 +465,11 @@ fn describe(t: &Target) -> String {
     format!("{at} named {}{}", py_opt_repr(t.name.as_deref()), if t.alive { "" } else { " (not running)" })
 }
 
-async fn caller_target(home: &ClaudeHome, caller_pid: Option<u32>) -> Result<Target, ControlError> {
-    let Some(pid) = caller_pid.filter(|p| *p != 0) else {
-        return Err(ResolveError(NO_CALLER.into()).into());
-    };
-    let record = target::read_session_record(home, pid).await?;
-    let bg = record.get("kind").and_then(Value::as_str) == Some("bg");
-    let job = record.get("jobId").filter(|v| bg && truthy(Some(v))).map(text_of);
-    Ok(Target {
-        pid,
-        kind: if bg { SessionKind::Background } else { SessionKind::Interactive },
-        job,
-        name: str_of(record.get("name")),
-        alive: true,
-        is_self: true,
-        session_id: str_of(record.get("sessionId")),
-    })
-}
-
-async fn mark_self(home: &ClaudeHome, mut t: Target, caller_pid: Option<u32>) -> Target {
-    let Some(caller) = caller_pid.filter(|p| *p != 0) else { return t };
-    let home = home.clone();
-    let caller_job = blocking(move || records::job_of_pid(&home, caller)).await;
-    t.is_self = t.pid == caller || (t.job.is_some() && t.job == caller_job);
-    t
-}
-
 /// The session whose canonical id is `session`, live or stopped, or the caller's own when it is
-/// omitted.
-pub async fn resolve<E: Effects>(fx: &E, session: Option<&str>, caller_pid: Option<u32>) -> Result<Target, ControlError> {
-    let Some(wanted) = session.filter(|s| !s.is_empty()) else {
-        return caller_target(fx.home(), caller_pid).await;
+/// omitted. `caller` is the calling session's canonical id.
+pub async fn resolve<E: Effects>(fx: &E, session: Option<&str>, caller: Option<&str>) -> Result<Target, ControlError> {
+    let Some(wanted) = session.or(caller).filter(|s| !s.is_empty()) else {
+        return Err(ResolveError(NO_CALLER.into()).into());
     };
     let id = SessionId::parse(wanted).map_err(|e| ResolveError(e.to_string()))?;
     let (uuid, job) = (id.harness_native(), id.job_dir().map(str::to_string));
@@ -509,10 +483,9 @@ pub async fn resolve<E: Effects>(fx: &E, session: Option<&str>, caller_pid: Opti
         })
     })
     .await;
-    match found {
-        Some(t) => Ok(mark_self(fx.home(), t, caller_pid).await),
-        None => Err(UnknownSession { unknown_ref: wanted.into() }.into()),
-    }
+    let mut t = found.ok_or_else(|| UnknownSession { unknown_ref: wanted.into() })?;
+    t.is_self = caller.is_some_and(|c| t.canonical().as_deref() == Some(c));
+    Ok(t)
 }
 
 /// Every session, live or stopped, whose whole name is `name`, any case.
@@ -657,13 +630,13 @@ impl Switch {
 async fn slash<E: Effects>(
     fx: &E,
     job: Option<&str>,
-    caller_pid: Option<u32>,
+    caller: Option<&str>,
     text: &str,
     what: &str,
     change: Change,
     answers: Option<(Switch, &str)>,
 ) -> Result<Value, ControlError> {
-    let t = resolve(fx, job, caller_pid).await?;
+    let t = resolve(fx, job, caller).await?;
     require_running(&t)?;
     if let Some(no) = check_clear(fx, &t).await? {
         return Ok(no);
@@ -813,14 +786,14 @@ pub async fn model<E: Effects>(
     fx: &E,
     name: &str,
     job: Option<&str>,
-    caller_pid: Option<u32>,
+    caller: Option<&str>,
 ) -> Result<Value, ControlError> {
     if !is_model_name(name) {
         return Ok(reason("model must be a model name or alias"));
     }
     let text = format!("/model {name}");
     let change = new_change("model", name, "");
-    slash(fx, job, caller_pid, &text, "the model change", change, Some((Switch::Model, name))).await
+    slash(fx, job, caller, &text, "the model change", change, Some((Switch::Model, name))).await
 }
 
 /// Set the target's effort with `/effort <level>`, at most high, answering the confirm dialog.
@@ -828,7 +801,7 @@ pub async fn effort<E: Effects>(
     fx: &E,
     level: &str,
     job: Option<&str>,
-    caller_pid: Option<u32>,
+    caller: Option<&str>,
 ) -> Result<Value, ControlError> {
     if level == "xhigh" || level == "max" {
         return Ok(reason(format!(
@@ -840,7 +813,7 @@ pub async fn effort<E: Effects>(
     }
     let text = format!("/effort {level}");
     let change = new_change("effort", level, "");
-    slash(fx, job, caller_pid, &text, "the effort change", change, Some((Switch::Effort, level))).await
+    slash(fx, job, caller, &text, "the effort change", change, Some((Switch::Effort, level))).await
 }
 
 /// Rename the target with `/rename <name>`.
@@ -848,14 +821,14 @@ pub async fn rename<E: Effects>(
     fx: &E,
     name: &str,
     job: Option<&str>,
-    caller_pid: Option<u32>,
+    caller: Option<&str>,
 ) -> Result<Value, ControlError> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 80 || !is_printable(name) || name.starts_with('-') {
         return Ok(reason("name must be a short printable string on one line that does not start with '-'"));
     }
     let text = format!("/rename {name}");
-    slash(fx, job, caller_pid, &text, "the rename", new_change("rename", name, ""), None).await
+    slash(fx, job, caller, &text, "the rename", new_change("rename", name, ""), None).await
 }
 
 async fn realpath(path: &str) -> PathBuf {
@@ -872,7 +845,7 @@ pub async fn cd<E: Effects>(
     fx: &E,
     path: &str,
     job: Option<&str>,
-    caller_pid: Option<u32>,
+    caller: Option<&str>,
     brief: &str,
 ) -> Result<Value, ControlError> {
     let path = path.trim();
@@ -896,7 +869,7 @@ pub async fn cd<E: Effects>(
              dialog and wait on a person. Open `claude` once in {shown} and accept the dialog, then retry."
         )));
     }
-    let t = resolve(fx, job, caller_pid).await?;
+    let t = resolve(fx, job, caller).await?;
     require_running(&t)?;
     if cwd(fx.home(), &t).await.as_deref() == Some(shown.as_str()) {
         return Ok(with(
@@ -1006,13 +979,13 @@ pub async fn mcp<E: Effects>(
     action: &str,
     server: &str,
     job: Option<&str>,
-    caller_pid: Option<u32>,
+    caller: Option<&str>,
 ) -> Result<Value, ControlError> {
     let line = match guards::mcp_line(action, server) {
         Ok(line) => line,
         Err(why) => return Ok(reason(why)),
     };
-    let t = resolve(fx, job, caller_pid).await?;
+    let t = resolve(fx, job, caller).await?;
     require_running(&t)?;
     if let Some(no) = check_clear(fx, &t).await? {
         return Ok(no);
@@ -1058,7 +1031,7 @@ pub async fn message<E: Effects>(
     fx: &E,
     job: Option<&str>,
     text: &str,
-    caller_pid: Option<u32>,
+    caller: Option<&str>,
     confirm: bool,
 ) -> Result<Value, ControlError> {
     if job.is_none_or(|j| j.trim().is_empty()) {
@@ -1067,7 +1040,7 @@ pub async fn message<E: Effects>(
     if let Some(no) = guards::refusal(text, confirm, false)? {
         return Ok(no);
     }
-    let t = resolve(fx, job, caller_pid).await?;
+    let t = resolve(fx, job, caller).await?;
     require_running(&t)?;
     if let Some(no) = check_clear(fx, &t).await? {
         return Ok(no);
@@ -1076,8 +1049,8 @@ pub async fn message<E: Effects>(
 }
 
 /// Press Escape once in the target, which interrupts a running turn.
-pub async fn interrupt<E: Effects>(fx: &E, job: Option<&str>, caller_pid: Option<u32>) -> Result<Value, ControlError> {
-    let t = resolve(fx, job, caller_pid).await?;
+pub async fn interrupt<E: Effects>(fx: &E, job: Option<&str>, caller: Option<&str>) -> Result<Value, ControlError> {
+    let t = resolve(fx, job, caller).await?;
     require_running(&t)?;
     let mut screen = fx.open_screen(&t).await?;
     let out = interrupt_on(fx, &t, &mut screen).await;
@@ -1109,8 +1082,8 @@ fn link_fields(bridge: Option<&str>) -> Value {
 }
 
 /// Read the target's Remote Control link from its record. Types nothing.
-pub async fn link<E: Effects>(fx: &E, job: Option<&str>, caller_pid: Option<u32>) -> Result<Value, ControlError> {
-    let t = resolve(fx, job, caller_pid).await?;
+pub async fn link<E: Effects>(fx: &E, job: Option<&str>, caller: Option<&str>) -> Result<Value, ControlError> {
+    let t = resolve(fx, job, caller).await?;
     let bridge = bridge_id(fx.home(), &t).await;
     Ok(with(with(ok_for(&t), json!({"running": t.alive})), link_fields(bridge.as_deref())))
 }
@@ -1155,14 +1128,14 @@ async fn remove_job<R: Remover>(remove: &R, job: &str) -> StopOutcome {
 pub async fn stop<E: Effects, R: Remover>(
     fx: &E,
     session: Option<&str>,
-    caller_pid: Option<u32>,
+    caller: Option<&str>,
     confirm: bool,
     remove: R,
 ) -> Result<Value, ControlError> {
     let Some(session) = session.filter(|s| !s.is_empty()) else {
         return Ok(reason("session_id is required: the session to stop"));
     };
-    let t = resolve(fx, Some(session), caller_pid).await?;
+    let t = resolve(fx, Some(session), caller).await?;
     if let (false, false, Some(job)) = (t.alive, t.is_self, t.job.as_deref()) {
         // A job whose session has exited would otherwise stay in the fleet view as stopped for good.
         let result = remove_job(&remove, job).await;
@@ -1246,9 +1219,9 @@ pub async fn remote_control<E: Effects>(
     on: bool,
     name: Option<&str>,
     job: Option<&str>,
-    caller_pid: Option<u32>,
+    caller: Option<&str>,
 ) -> Result<Value, ControlError> {
-    let t = resolve(fx, job, caller_pid).await?;
+    let t = resolve(fx, job, caller).await?;
     require_running(&t)?;
     let bridge = bridge_id(fx.home(), &t).await;
     if on {
@@ -2304,8 +2277,8 @@ mod tests {
         switch_dialog("Switch model?", "Opus 5.5 (1M context)", 0, "")
     }
 
-    fn me_() -> Option<u32> {
-        Some(me())
+    fn me_() -> Option<&'static str> {
+        Some("ccaaaaaaaa000040008000000000000000")
     }
 
     fn ok(out: &Value) -> bool {

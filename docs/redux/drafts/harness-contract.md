@@ -18,23 +18,23 @@ A harness plugin holds everything specific to its harness. It finds its own sess
 
 ## Manifest
 
-Each harness plugin serves one hidden tool and declares that it implements the contract:
+Each harness plugin serves one tool and declares that it implements the contract:
 
 > ```
 > [[tool]]
 > name = "harness-cc"          # dsh: "harness-ds"
 > major = 1
 > service = "cch"
-> tier = "off"
 > implements = ["harness@1"]
+> verbs = ["platform", "resolve", "find", "status", "list", "send", ...]
 > ```
 
 reflection names the contract, never a provider. It lists the providers live from `GET /hub/contract/harness@1` and asks each for its platform code with `platform`:
 
 > ```
-> [[needs.contract]]
-> name = "harness"
-> major = 1
+> [[calls]]
+> contract = "harness@1"
+> verbs = ["platform", "resolve", "find", "status", "list", "send", ...]
 > ```
 
 The contract name `harness` never changes. A breaking change to a verb below raises the major version (`install.md` R117 items 2 and 4).

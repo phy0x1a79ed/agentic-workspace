@@ -2,8 +2,8 @@
 //!
 //! The file is `$AWM_DIR/social.toml`, or `AWM_SOCIAL_CONFIG`. Ansible writes it on alcor, and
 //! social never rewrites it. Entries social does not drive are skipped with a log line and stay
-//! in the file: the mira source, Teams, the keeper's `[seat.*]` and `[keeper]` tables, and Tony's
-//! own accounts and `[bucket.*]` drives, which `productivity` serves.
+//! in the file: the mira source, Teams, and the keeper's `[seat.*]` and `[keeper]` tables. Tony's
+//! own accounts and `[bucket.*]` drives load through [`crate::own::config`].
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -141,6 +141,8 @@ impl SeatsConfig {
 pub struct Loaded {
     pub accounts: Vec<AccountConfig>,
     pub seats: SeatsConfig,
+    /// Tony's own accounts and drives.
+    pub own: crate::own::config::Loaded,
     /// One line per entry skipped or table refused.
     pub notes: Vec<String>,
 }
@@ -159,9 +161,9 @@ pub fn load(path: &Path) -> R<Loaded> {
     let (accounts, notes) = accounts(&data, path)?;
     out.accounts = accounts;
     out.notes = notes;
-    if data.contains_key("bucket") {
-        out.notes.push("[bucket.*] is productivity's: skipped".into());
-    }
+    let (own, own_notes) = crate::own::config::load(&data, path);
+    out.own = own;
+    out.notes.extend(own_notes);
     match seats(&data, path) {
         Ok(s) => out.seats = s,
         Err(e) => out.notes.push(format!("seats refused, none kept: {e}")),
@@ -192,8 +194,7 @@ fn accounts(data: &Table, cfg: &Path) -> R<(Vec<AccountConfig>, Vec<String>)> {
             continue;
         }
         let token = secret(s, "token", cfg, &format!("{label}.token"), false)?.unwrap_or_default();
-        if platform == "gmail" || (platform == "slack" && !token.starts_with("xoxb-")) {
-            notes.push(format!("{label} is Tony's own account: skipped, productivity serves it"));
+        if crate::own::config::is_own(platform, &token) {
             continue;
         }
         if token.is_empty() {
@@ -344,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn accounts_resolve_secret_files_and_skip_mira_and_tonys_own() {
+    fn accounts_resolve_secret_files_and_keep_tonys_own_apart() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("bot"), " xoxb-1 \n").unwrap();
         let p = write(
@@ -387,7 +388,8 @@ account = "opal"
         let bot = got.accounts.iter().find(|a| a.name == "discord-bot").unwrap();
         assert_eq!(bot.trust, "untrusted");
         assert_eq!((bot.level_of("42"), bot.level_of("7")), (Level::Trusted, Level::Untrusted));
-        assert_eq!(got.notes.len(), 6, "{:?}", got.notes);
+        assert_eq!(got.own.accounts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["tony-gmail"], "tony-own has no cookie");
+        assert_eq!(got.notes.len(), 5, "{:?}", got.notes);
     }
 
 }

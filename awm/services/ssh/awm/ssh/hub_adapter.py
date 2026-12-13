@@ -71,9 +71,9 @@ API_MANIFEST: dict[str, Any] = {
             "name": "status",
             "tool": "ssh_status",
             "description": (
-                "List all managed hosts and their connection state on this node. "
-                "Reports an in-memory snapshot of each host's lifecycle state and "
-                "does NOT probe the network. Per-host status is one of connected / "
+                "List all managed hosts and their connection state on this node, "
+                "and under `arbiter` the fleet connection arbiter's holds, leases "
+                "and /approve windows. Per-host status is one of connected / "
                 "connecting / disconnecting / disconnected. A held host reads "
                 "disconnected here, and `connect` reports it as 'unavailable'. A "
                 "host whose master died out-of-band may still read 'connected' "
