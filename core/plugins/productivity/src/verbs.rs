@@ -77,9 +77,11 @@ async fn probed(probe: impl std::future::Future<Output = Result<(), VerbError>>)
     }
 }
 
-/// The files a verb was handed: `{filename, b64}` entries the caller's gateway inlined, or
+/// The files a verb was handed: `file` and each path in `files`, `{filename, b64}` entries, or
 /// `{filename, path}` on this node.
 fn handed_files(args: &Value) -> Result<Vec<(String, Vec<u8>)>, VerbError> {
+    let mut args = json!({"file": args.get("file"), "files": args.get("files")});
+    awm_plugin_sdk::files::inline(&mut args)?;
     let mut out = vec![];
     for f in args.get("files").and_then(Value::as_array).into_iter().flatten() {
         let name = s(f, "filename");

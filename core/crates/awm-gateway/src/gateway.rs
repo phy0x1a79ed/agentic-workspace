@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
+use awm_proto::mesh::{CallBody, GATEWAY_PLUGIN};
 use awm_proto::{native, CallContext, Caller, Lane, Surface, UsageEvent};
 use awm_trust::edges::EdgeList;
 use serde_json::{json, Value};
@@ -16,7 +17,7 @@ use crate::isolated::{Holder, TokenCache};
 use crate::loader::{self, LoadResult, Owner, RemoteTool};
 use crate::native::is_native;
 use crate::pick::Pick;
-use crate::peer::{HttpPeers, PeerError, PeerTransport};
+use crate::peer::{EdgeOpener, NoEdges};
 use crate::supervisor::Supervisor;
 use crate::usage::UsageStore;
 
@@ -25,29 +26,11 @@ const DEFAULT_CALL_TIMEOUT_S: f64 = 120.0;
 /// Where the workspace keeps each core plugin's pin (plugin-contract § Runtime).
 const PLUGIN_PINS: &str = "scripts/plugins";
 /// The singleton whose seats may also live on a desktop, and the contract each desktop's
-/// provider implements. A call that names a desktop goes to that provider over an edge, never
-/// the door.
+/// provider implements. A call that names a desktop goes to that provider over an edge.
 const DESKTOP: (&str, &str, u32) = ("browser", "browser-desktop", 1);
-/// Verbs that drive the calling session's own process. Sent to a peer, one would find no
-/// calling session there, so the call is refused before it leaves the node. A singleton's verb
-/// that acts on the session goes through the door, which carries the session's identity.
-const SESSION_BOUND: [(&str, &[&str]); 2] =
-    [("reflection", &["message_self", "compact", "mode", "whoami"]), (native::TOOLS, &[native::LOAD, native::UNLOAD])];
-/// How long a singleton's verb list, read through its host's door, stands before it is read
-/// again, and how soon a failed read is tried again.
-const DOOR_VERBS_TTL: Duration = Duration::from_secs(600);
-const DOOR_VERBS_RETRY: Duration = Duration::from_secs(60);
 
 /// One verb as the MCP list shows it: name, summary, and each argument with whether it is required.
 type VerbLine = (String, String, Vec<(String, bool)>);
-
-/// A singleton's verbs as its host's door last described them.
-#[derive(Default)]
-struct DoorVerbs {
-    verbs: Option<Vec<VerbLine>>,
-    read: Option<(Instant, bool)>,
-    reading: bool,
-}
 
 pub struct Gateway {
     pub state: PathBuf,
@@ -56,19 +39,22 @@ pub struct Gateway {
     pub load: RwLock<LoadResult>,
     pub hub: Hub,
     pub usage: UsageStore,
-    pub peers: Arc<dyn PeerTransport>,
+    /// Opens streams on the peers this node dials (`peer.rs`).
+    pub edge_opener: Arc<dyn EdgeOpener>,
     pub url: OnceLock<String>,
     pub stopping: AtomicBool,
     pub started: Instant,
     pub supervisor: Supervisor,
     pub tokens: TokenCache,
-    /// The tools each peer serves, refreshed when a peer says its table changed.
-    pub peer_tools: RwLock<BTreeMap<String, Vec<RemoteTool>>>,
+    /// What each node serves and who may call each local service (`catalogue.rs`).
+    pub catalogue: Arc<crate::catalogue::Catalogue>,
+    /// Each plugin's stable and experimental builds.
+    pub builds: crate::builds::Builds,
+    /// The live identity tokens this node minted.
+    pub identities: Arc<crate::tokens::Tokens>,
     reloading: tokio::sync::Mutex<()>,
     /// reflection's `session_of` answers by pid, with when they were fetched.
     sessions: std::sync::Mutex<HashMap<u32, (Instant, Value)>>,
-    /// The verbs of each singleton another host serves, for the MCP list.
-    door_verbs: std::sync::Mutex<HashMap<String, DoorVerbs>>,
     installing: tokio::sync::Mutex<()>,
     /// Each plugin's install hook runs and failures (plugin-contract § Runtime).
     pub hooks: crate::hooks::Hooks,
@@ -76,14 +62,9 @@ pub struct Gateway {
     pub egress: crate::egress::Egress,
     /// Emit subscribers by service and topic.
     pub topics: crate::streams::Topics,
-    /// Direct sessions waiting for their service's answer or bridge.
-    pub stream_sessions: crate::streams::Sessions,
-    /// The private marks a call from another node may not reach.
-    pub marks: crate::privacy::Marks,
-    /// The node's edge list, whose singletons each name their callers (fleet.md R98 item 3).
-    pub edges: RwLock<EdgeList>,
     /// The node's pick, made daily from the usage log.
     pub pick: RwLock<Pick>,
+    pub notices: crate::notice::Notices,
     me: Weak<Gateway>,
 }
 
@@ -138,28 +119,13 @@ impl ApiError {
 impl From<CallError> for ApiError {
     fn from(e: CallError) -> Self {
         match &e {
+            CallError::Refused { status, error } => ApiError::new(*status, error.clone()),
             CallError::NotUp(_) => ApiError::new(503, e.to_string()),
             CallError::Timeout { .. } => ApiError::new(504, e.to_string()),
             CallError::Closed(_) => ApiError::new(502, e.to_string()),
             CallError::Remote { error, error_class } => ApiError {
                 status: 500,
                 detail: json!({"error": error, "error_class": error_class}),
-            },
-        }
-    }
-}
-
-impl From<PeerError> for ApiError {
-    fn from(e: PeerError) -> Self {
-        match e {
-            PeerError::Unknown(_) => ApiError::new(400, e.to_string()),
-            PeerError::Unreachable { .. } => ApiError::new(502, e.to_string()),
-            PeerError::Refused { status, body, .. } => ApiError {
-                status,
-                detail: serde_json::from_str::<Value>(&body)
-                    .ok()
-                    .and_then(|v| v.get("detail").cloned())
-                    .unwrap_or(Value::String(body)),
             },
         }
     }
@@ -178,58 +144,63 @@ impl Gateway {
     /// Read the install config and load the plugins.
     pub async fn open(state: &Path) -> anyhow::Result<Arc<Self>> {
         let cfg = Config::load(state)?;
-        let urls = cfg.peer.iter().map(|p| (p.name.clone(), p.url.clone())).collect();
-        Self::open_with(state, cfg, Arc::new(HttpPeers::new(urls))).await
+        Self::open_with(state, cfg, Arc::new(NoEdges)).await
     }
 
-    /// Load the plugins against the cached peer tables and return at once. Each peer's table
-    /// is then asked for in the background ([`Gateway::refresh_peers`]), so a peer that does
-    /// not answer never holds up the listener.
-    pub async fn open_with(state: &Path, cfg: Config, peers: Arc<dyn PeerTransport>) -> anyhow::Result<Arc<Self>> {
+    /// Load the plugins against the last catalogue each peer sent and return at once. The edges
+    /// then come up in the background, so a peer that does not answer never holds up the listener.
+    pub async fn open_with(state: &Path, cfg: Config, edge_opener: Arc<dyn EdgeOpener>) -> anyhow::Result<Arc<Self>> {
         std::fs::create_dir_all(state)?;
         let state = state.canonicalize()?;
         std::fs::create_dir_all(crate::install::installed_root(&state))?;
         let node = cfg.node_name();
         let edges = EdgeList::load(&cfg.edges_path(&state))?;
-        let workspace = cfg.workspace_dir(&state);
-        let peer_tools = cached_peer_tools(&state, &peers.peers());
-        let load = load_plugins(&state, &cfg, &peer_tools, &edges, &node, &BTreeMap::new());
+        let catalogue = Arc::new(crate::catalogue::Catalogue::open(&node, awm_proto::mesh::Paths::new(&state))?);
+        catalogue.set_node_keys(edges.node_keys());
+        catalogue.retain_peers(&edge_opener.peers());
+        let builds = crate::builds::Builds::open(&state);
+        let load = load_plugins(&state, &cfg, &catalogue.peers(), &builds, &BTreeMap::new());
         for r in &load.refused {
             tracing::error!("plugin {} refused: {}", r.plugin, r.reason);
         }
         for w in &load.warnings {
             tracing::warn!("{w}");
         }
-        let marks = crate::privacy::Marks::new(&state, &workspace);
         let supervisor = Supervisor::new(&state);
         let gw = Arc::new_cyclic(|me| Self {
-            marks,
-            edges: RwLock::new(edges),
             usage: UsageStore::new(state.join("usage")),
             state,
             cfg: RwLock::new(Arc::new(cfg)),
             node,
             load: RwLock::new(load),
             hub: Hub::default(),
-            peers,
+            edge_opener,
             url: OnceLock::new(),
             stopping: AtomicBool::new(false),
             started: Instant::now(),
             supervisor,
             tokens: TokenCache::default(),
-            peer_tools: RwLock::new(peer_tools),
+            catalogue,
+            builds,
+            identities: Default::default(),
             reloading: tokio::sync::Mutex::new(()),
             sessions: std::sync::Mutex::new(HashMap::new()),
-            door_verbs: std::sync::Mutex::new(HashMap::new()),
             installing: tokio::sync::Mutex::new(()),
             hooks: Default::default(),
             egress: Default::default(),
             topics: Default::default(),
-            stream_sessions: Default::default(),
             pick: RwLock::new(Pick::default()),
+            notices: Default::default(),
             me: me.clone(),
         });
-        gw.refresh_peers();
+        gw.refresh_catalogue();
+        gw.start_edges();
+        let sock = gw.clone();
+        tokio::spawn(async move {
+            if let Err(e) = sock.serve_gateway_socket().await {
+                tracing::error!("gateway.sock: {e}");
+            }
+        });
         gw.repick_daily();
         Ok(gw)
     }
@@ -288,6 +259,7 @@ impl Gateway {
     }
 
     pub fn plugin_of_service(&self, service: &str) -> String {
+        let service = awm_proto::mesh::instance_parts(service).0;
         self.read_load()
             .plugins
             .iter()
@@ -327,23 +299,13 @@ impl Gateway {
         serde_json::to_value(&*self.read_load()).unwrap_or(Value::Null)
     }
 
-    /// Whether the singleton list keeps `tool` from `caller`: a call from another node, or
-    /// relayed for one, that the tool's callers leave out (fleet.md R98 item 3).
-    pub fn singleton_refuses(&self, tool: &str, caller: &Caller) -> bool {
-        let edges = self.edges.read().unwrap_or_else(|p| p.into_inner());
-        caller.nodes_behind(&self.node).any(|n| !edges.may_call(n, tool))
-    }
-
-    /// The tools this node's plugins serve, as `/hub/table` gives them to `caller`. Another
-    /// node reaches a singleton only through its door, so no singleton goes to one.
-    pub fn local_table(&self, caller: &Caller) -> Vec<RemoteTool> {
-        let edges = self.edges.read().unwrap_or_else(|p| p.into_inner());
-        let other_node = caller.nodes_behind(&self.node).next().is_some();
+    /// The tools this node's plugins serve, as `/hub/table` gives them.
+    pub fn local_table(&self) -> Vec<RemoteTool> {
         self.read_load()
             .plugins
             .iter()
+            .filter(|p| p.face.is_none())
             .flat_map(|p| p.tools.iter())
-            .filter(|t| !(other_node && edges.singleton(&t.name).is_some()))
             .map(|t| RemoteTool {
                 name: t.name.clone(),
                 major: t.major,
@@ -354,30 +316,8 @@ impl Gateway {
     }
 
     fn name_table(&self) -> Vec<loader::Provider> {
-        let peers = self.peer_tools.read().unwrap_or_else(|p| p.into_inner());
-        let edges = self.edges.read().unwrap_or_else(|p| p.into_inner());
-        loader::table(&self.read_load().plugins, &edge_tools(&peers, &edges))
-    }
-
-    /// Where `tool` runs when it is a singleton another host serves: its host's door. A node
-    /// the singleton does not name as a caller finds no such tool. A `peer` other than the host
-    /// is refused, since no edge carries a singleton call (fleet.md R89, R98).
-    fn door_route(&self, tool: &str, peer: Option<&str>) -> Result<Option<crate::door::DoorRoute>, ApiError> {
-        let edges = self.edges.read().unwrap_or_else(|p| p.into_inner());
-        let Some(s) = edges.singleton(tool).filter(|s| s.host != self.node) else { return Ok(None) };
-        if !edges.may_call(&self.node, tool) {
-            return Err(ApiError::not_installed(tool));
-        }
-        if peer.is_some_and(|p| p != "local" && p != self.node && p != s.host) {
-            return Err(ApiError::new(400, format!(
-                "{tool} is a singleton on {host}, reached only through {host}'s singleton door; call it without peer, or with peer={host:?}",
-                host = s.host)));
-        }
-        let Some((address, port)) = edges.door_address(&s.host) else {
-            return Err(ApiError::new(502, format!("{tool}: edges.yml gives {}'s singleton door no address on its network", s.host)));
-        };
-        let user = edges.door_user(&s.host);
-        Ok(Some(crate::door::DoorRoute { tool: tool.into(), host: s.host.clone(), address, port, user }))
+        let local: Vec<loader::Plugin> = self.read_load().plugins.iter().filter(|p| p.face.is_none()).cloned().collect();
+        loader::table(&local, &self.catalogue.peer_tools())
     }
 
     /// The provider and node a desktop call runs on: the desktop that `desktop` names, or that
@@ -405,73 +345,23 @@ impl Gateway {
 
     /// Every provider of a contract at a major right now (R117 item 4).
     pub fn providers(&self, contract: &str, major: u32) -> Vec<Owner> {
-        let enabled = self.tools();
+        let enabled = self.service_tools();
         let mut owners = loader::providers(&self.name_table(), contract, major);
         owners.retain(|o| o.peer.is_some() || enabled.contains_key(&o.name));
         owners
     }
 
-    /// The live table as `awm gateway table` shows it to `caller`.
-    pub fn table_view(&self, caller: &Caller) -> Value {
-        let mut index = self.name_table();
-        index.retain(|p| !self.singleton_refuses(&p.owner.name, caller));
+    /// The live table as `awm gateway table` shows it.
+    pub fn table_view(&self) -> Value {
+        let index = self.name_table();
         let mut contracts: BTreeMap<String, Vec<Value>> = BTreeMap::new();
         for p in &index {
             for (c, m) in &p.implements {
                 contracts.entry(format!("{c}@{m}")).or_default().push(json!(p.owner));
             }
         }
-        let mut tools: Vec<Value> = index.iter().map(|p| json!(p.owner)).collect();
-        if caller.nodes_behind(&self.node).next().is_none() {
-            let edges = self.edges.read().unwrap_or_else(|p| p.into_inner());
-            tools.extend(edges.door_singletons(&self.node).iter().map(|s| json!({"name": s.tool, "peer": s.host, "door": true})));
-        }
+        let tools: Vec<Value> = index.iter().map(|p| json!(p.owner)).collect();
         json!({"tools": tools, "contracts": contracts})
-    }
-
-    /// Ask every peer for its table, each in its own task, and reload when one changed. A
-    /// peer that does not answer delays no other peer.
-    pub fn refresh_peers(self: &Arc<Self>) {
-        for peer in self.peers.peers() {
-            let gw = self.clone();
-            tokio::spawn(async move {
-                let before = gw.cached_table_of(&peer);
-                if !gw.refresh_peer(&peer).await || gw.cached_table_of(&peer) == before {
-                    return;
-                }
-                if let Err(e) = gw.reload_needs().await {
-                    tracing::warn!("peer {peer}: needs after its table: {}", e.detail);
-                }
-            });
-        }
-    }
-
-    fn cached_table_of(&self, peer: &str) -> Option<Value> {
-        self.peer_tools.read().unwrap_or_else(|p| p.into_inner()).get(peer).map(|t| json!(t))
-    }
-
-    /// Ask one peer for its table again, after it said the table changed.
-    pub async fn refresh_peer(&self, peer: &str) -> bool {
-        if !self.peers.peers().iter().any(|p| p == peer) {
-            return false;
-        }
-        match self.peers.tools(peer).await.map(serde_json::from_value::<Vec<RemoteTool>>) {
-            Ok(Ok(tools)) => {
-                let mut known = self.peer_tools.write().unwrap_or_else(|p| p.into_inner());
-                known.insert(peer.to_string(), tools);
-                // Written under the lock, so concurrent refreshes cannot land an older map last.
-                save_peer_cache(&self.state, &known);
-                true
-            }
-            Ok(Err(e)) => {
-                tracing::warn!("peer {peer}: bad tool list: {e}");
-                false
-            }
-            Err(e) => {
-                tracing::warn!("peer {peer}: tool list: {e}");
-                false
-            }
-        }
     }
 
     /// Who owns `pid`: reflection's `session_of` answer, or `None` when reflection stays down or
@@ -491,7 +381,8 @@ impl Gateway {
             let notified = self.hub.changed.notified();
             let tried = match self.lookup_target() {
                 Some((service, verb)) => {
-                    self.hub.call(&service, &verb.function, json!({"pid": pid}), None, None, &caller, Duration::from_secs(5)).await.ok()
+                    let body = call_body(&verb.tool, &verb.verb, json!({"pid": pid}), &caller, false);
+                    self.dial(&service, &body, Duration::from_secs(5)).await.ok().map(|(v, _)| v)
                 }
                 None => None,
             };
@@ -516,7 +407,7 @@ impl Gateway {
 
     /// The service and verb that answer `session_of`, once reflection is registered and ready.
     fn lookup_target(&self) -> Option<(String, Verb)> {
-        let tools = self.tools();
+        let tools = self.service_tools();
         let entry = tools.get(crate::caller::LOOKUP_TOOL)?;
         entry.verbs.iter().find(|(_, v)| v.verb == crate::caller::LOOKUP_VERB).map(|(s, v)| (s.clone(), v.clone()))
     }
@@ -617,7 +508,9 @@ impl Gateway {
             cleanup(&old);
             let had = live.exists() && std::fs::rename(&live, &old).is_ok();
             std::fs::rename(dest, &live).map_err(|e| ApiError::new(500, format!("{}: {e}", live.display())))?;
-            moved.push((f.name.clone(), live, old, had));
+            let was = self.builds.get(&f.name);
+            self.builds.install(&f.name, &crate::loader::stamp(&live), &live).map_err(|e| ApiError::new(500, format!("keeping the build of {}: {e}", f.name)))?;
+            moved.push((f.name.clone(), live, old, had, was));
         }
         cleanup(&stage);
         // The install names what it replaced: those plugins restart, and no other.
@@ -631,18 +524,19 @@ impl Gateway {
             .map(|r| format!("{}: {}", r["plugin"].as_str().unwrap_or("?"), r["reason"].as_str().unwrap_or("?")))
             .collect();
         if !refused.is_empty() {
-            for (_, live, old, had) in &moved {
+            for (name, live, old, had, was) in &moved {
                 cleanup(live);
                 if *had {
                     let _ = std::fs::rename(old, live);
                 }
+                self.builds.restore(name, was.clone());
             }
             self.reload(&replaced).await?;
             return Err(ApiError::new(409, format!("install refused, nothing changed: {}", refused.join("; "))));
         }
         let mut pins = Pins::load(&self.state);
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        for ((name, _, old, _), (_, f, spec)) in moved.iter().zip(&fetched) {
+        for ((name, _, old, ..), (_, f, spec)) in moved.iter().zip(&fetched) {
             cleanup(old);
             pins.set(Pin { name: name.clone(), source: spec.clone(), commit: f.commit.clone(), image: None, installed_at: now.clone() });
         }
@@ -696,6 +590,7 @@ impl Gateway {
         if dir.exists() {
             std::fs::remove_dir_all(&dir).map_err(|e| ApiError::new(500, format!("{}: {e}", dir.display())))?;
         }
+        self.builds.restore(name, None);
         pins.plugin.retain(|p| p.name != name);
         pins.save(&self.state).map_err(|e| ApiError::new(500, e.to_string()))?;
         Ok(json!({"uninstalled": name, "reload": self.reload(&ReloadRequest::default()).await?}))
@@ -709,8 +604,8 @@ impl Gateway {
         self.apply_load(request, Scope::Everything).await
     }
 
-    /// A peer's table changed: start the plugins whose `needs` now resolve and stop those whose
-    /// `needs` no longer do. It reads no config, restarts nothing and tells no peer.
+    /// A peer's catalogue changed: start the plugins whose calls now resolve and stop those whose
+    /// calls no longer do, and regenerate the faces. It reads no config and restarts nothing.
     pub async fn reload_needs(&self) -> Result<Value, ApiError> {
         self.apply_load(&ReloadRequest::default(), Scope::Needs).await
     }
@@ -732,13 +627,13 @@ impl Gateway {
         };
         if scope == Scope::Everything {
             let edges = EdgeList::load(&cfg.edges_path(&self.state)).map_err(|e| ApiError::new(400, format!("{e:#}")))?;
-            *self.edges.write().unwrap_or_else(|p| p.into_inner()) = edges;
+            self.catalogue.set_node_keys(edges.node_keys());
+            self.catalogue.reload_policy().map_err(|e| ApiError::new(400, format!("policy.toml: {e:#}")))?;
         }
         // A restart names a plugin to try again, its failed install hook included.
         self.hooks.forget(&request.restart);
-        let peers = self.peer_tools.read().unwrap_or_else(|p| p.into_inner()).clone();
         let failed = self.hooks.failed();
-        let mut new = load_plugins(&self.state, &cfg, &peers, &self.edges.read().unwrap_or_else(|p| p.into_inner()), &self.node, &failed);
+        let mut new = load_plugins(&self.state, &cfg, &self.catalogue.peers(), &self.builds, &failed);
         let (old, was_refused, old_stamps): (BTreeMap<String, loader::Plugin>, BTreeSet<String>, BTreeMap<String, String>) = {
             let before = self.read_load();
             (
@@ -749,10 +644,11 @@ impl Gateway {
         };
 
         if scope == Scope::Needs {
-            // Only a refusal can come from `needs`. Every other difference on disk waits for a reload.
+            // Only a refusal or a face can come from the peers. Every other difference on disk
+            // waits for a reload.
             let now_refused: BTreeSet<&str> = new.refused.iter().map(|r| r.plugin.as_str()).collect();
-            new.plugins.retain(|p| old.contains_key(&p.name) || was_refused.contains(&p.name));
-            for (name, o) in &old {
+            new.plugins.retain(|p| p.face.is_some() || old.contains_key(&p.name) || was_refused.contains(&p.name));
+            for (name, o) in old.iter().filter(|(_, o)| o.face.is_none()) {
                 if !new.plugins.iter().any(|p| &p.name == name) && !now_refused.contains(name.as_str()) {
                     new.plugins.push(o.clone());
                     if let Some(v) = old_stamps.get(name) {
@@ -770,12 +666,11 @@ impl Gateway {
 
         // A service is supervised when it is enabled and not `[[external]]`: its own unit runs the others.
         let services = |plugins: &BTreeMap<String, &loader::Plugin>, cfg: &Config| -> BTreeMap<String, bool> {
-            plugins.values().flat_map(|p| p.services.iter().map(|s| (s.name.clone(), s.enabled && cfg.external(&s.name).is_none()))).collect()
+            plugins.values().flat_map(|p| p.services.iter().map(|s| (s.instance(), s.enabled && cfg.external(&s.name).is_none()))).collect()
         };
         let old_refs: BTreeMap<String, &loader::Plugin> = old.iter().map(|(k, v)| (k.clone(), v)).collect();
         let (was, now) = (services(&old_refs, &old_cfg), services(&fresh, &cfg));
-        let restarting: BTreeSet<&str> =
-            restarted.iter().flat_map(|n| old[n].services.iter().map(|s| s.name.as_str())).collect();
+        let restarting: BTreeSet<String> = restarted.iter().flat_map(|n| old[n].services.iter().map(|s| s.instance())).collect();
         // An external service restarts after its plugin's install hooks, in `install_external`.
         let stopping: Vec<String> = was
             .iter()
@@ -785,7 +680,7 @@ impl Gateway {
         let starting: Vec<loader::ServiceSpec> = fresh
             .values()
             .flat_map(|p| p.services.iter())
-            .filter(|s| now.get(&s.name) == Some(&true) && (restarting.contains(s.name.as_str()) || was.get(&s.name) != Some(&true)))
+            .filter(|s| now.get(&s.instance()) == Some(&true) && (restarting.contains(&s.instance()) || was.get(&s.instance()) != Some(&true)))
             .cloned()
             .collect();
 
@@ -821,7 +716,7 @@ impl Gateway {
             crate::supervisor::install_external(&gw, p, restarted.contains(p));
         }
         for spec in starting.clone() {
-            if request.force && restarting.contains(spec.name.as_str()) {
+            if request.force && restarting.contains(&spec.instance()) {
                 crate::supervisor::force_start(&gw, spec);
             } else {
                 crate::supervisor::start(&gw, spec);
@@ -830,22 +725,13 @@ impl Gateway {
         for change in &changes {
             tracing::info!("plugin {} {:?} ({})", change.plugin, change.event, change.version);
             let payload = serde_json::to_value(change).unwrap_or(Value::Null);
-            self.topics.publish(self, crate::lifecycle::SERVICE, crate::lifecycle::TOPIC, &payload);
+            self.topics.publish(crate::lifecycle::SERVICE, crate::lifecycle::TOPIC, &payload);
         }
         let stale_env = self.stale_env(&cfg.env);
-        let tell_peers = scope == Scope::Everything && !(added.is_empty() && removed.is_empty() && restarted.is_empty() && stopping.is_empty());
-        if tell_peers {
+        if !(added.is_empty() && removed.is_empty() && restarted.is_empty() && stopping.is_empty()) {
             tracing::info!("reload: added {added:?}, removed {removed:?}, restarted {restarted:?}");
-            let peers = self.peers.clone();
-            let node = self.node.clone();
-            tokio::spawn(async move {
-                for peer in peers.peers() {
-                    if let Err(e) = peers.table_changed(&peer, &node).await {
-                        tracing::warn!("peer {peer}: table change not delivered: {e}");
-                    }
-                }
-            });
         }
+        self.refresh_catalogue();
         Ok(json!({
             "added": added, "removed": removed, "restarted": restarted, "unknown": unknown, "refused": refused,
             "stopped": stopping, "started": starting.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
@@ -859,14 +745,47 @@ impl Gateway {
         let load = self.read_load();
         load.plugins
             .iter()
-            .filter(|p| p.services.iter().any(|s| ran.get(&s.name).is_some_and(|e| e != env)))
+            .filter(|p| p.services.iter().any(|s| ran.get(&s.instance()).is_some_and(|e| e != env)))
             .map(|p| p.name.clone())
             .collect()
     }
 
-    /// Every public tool: declared by a loaded plugin, or published by a service the loader
-    /// does not know, plus the native `gateway` and `tools`.
+    /// Every tool an agent may call here, by its user verbs: each local tool's, derived by its
+    /// manifest, and each face's, from its host's catalogue.
     pub fn tools(&self) -> BTreeMap<String, ToolEntry> {
+        let load = self.read_load();
+        let peers = self.catalogue.peers();
+        let mut out = self.service_tools();
+        for e in out.values_mut() {
+            let decl = load.plugins.iter().flat_map(|p| &p.tools).find(|t| t.name == e.name).map(|t| &t.decl);
+            e.verbs = crate::faces::user_verbs(decl, &e.verbs);
+            e.verbs.sort_by(|a, b| a.1.verb.cmp(&b.1.verb));
+            if decl.is_some_and(|d| d.node) {
+                let nodes = self.catalogue_nodes_with(&e.name);
+                for (_, v) in &mut e.verbs {
+                    if let Some(params) = v.spec.get_mut("params").and_then(Value::as_array_mut) {
+                        params.push(json!({"name": "node", "type": "string", "required": false, "enum": nodes,
+                                           "description": format!("The node to run on. Default: this node, {}.", self.node)}));
+                    }
+                }
+            }
+        }
+        for p in load.plugins.iter().filter(|p| p.face.is_some()) {
+            for t in &p.tools {
+                out.insert(t.name.clone(), ToolEntry { name: t.name.clone(), plugin: p.name.clone(), verbs: crate::faces::face_verbs(&peers, &t.name) });
+            }
+        }
+        out
+    }
+
+    /// The nodes whose catalogue holds `tool`, this node first.
+    pub fn catalogue_nodes_with(&self, tool: &str) -> Vec<String> {
+        let files = awm_proto::mesh::Catalogue { node: self.node.clone(), nodes: self.catalogue.snapshot() };
+        files.nodes_with(tool)
+    }
+
+    /// The tools of the local plugins by their service verbs, for the gateway's own calls.
+    pub fn service_tools(&self) -> BTreeMap<String, ToolEntry> {
         let mut out: BTreeMap<String, ToolEntry> = BTreeMap::new();
         for tool in [native::GATEWAY, native::TOOLS] {
             out.insert(tool.into(), ToolEntry { name: tool.into(), plugin: tool.into(), verbs: self.native_verbs(tool) });
@@ -880,8 +799,10 @@ impl Gateway {
                 out.entry(t.name.clone()).or_insert_with(|| ToolEntry { name: t.name.clone(), plugin: t.plugin.clone(), verbs: vec![] });
             }
         }
-        for (service, verb) in self.hub.verbs() {
-            if is_native(&verb.tool) {
+        for (instance, verb) in self.hub.verbs() {
+            // Both builds of a service publish the same verbs: `dial` picks the build.
+            let service = awm_proto::mesh::instance_parts(&instance).0.to_string();
+            if is_native(&verb.tool) || out.get(&verb.tool).is_some_and(|e| e.verbs.iter().any(|(s, v)| *s == service && v.verb == verb.verb)) {
                 continue;
             }
             let entry = out.entry(verb.tool.clone()).or_insert_with(|| ToolEntry {
@@ -897,12 +818,6 @@ impl Gateway {
         out
     }
 
-    fn peer_names(&self) -> Vec<String> {
-        let mut v = vec!["local".to_string()];
-        v.extend(self.peers.peers());
-        v
-    }
-
     /// Each verb with its summary and arguments. On `mcp`, a verb whose `surfaces`
     /// leaves out `mcp`, such as a hook's, is left out. The CLI and HTTP keep every verb.
     fn verb_names(&self, entry: &ToolEntry, mcp: bool) -> Vec<VerbLine> {
@@ -910,13 +825,9 @@ impl Gateway {
         listed.map(|(_, vb)| (vb.verb.clone(), summary(&vb.spec), args(&vb.spec))).collect()
     }
 
-    /// The tools a session may list or load here: every local tool and every singleton another
-    /// host's door serves this node, less `gateway` and `tools`.
+    /// The tools a session may list or load here: every local tool, less `gateway` and `tools`.
     pub fn listable(&self) -> BTreeSet<String> {
-        let mut out: BTreeSet<String> = self.tools().into_keys().filter(|t| !is_native(t)).collect();
-        let edges = self.edges.read().unwrap_or_else(|p| p.into_inner());
-        out.extend(edges.door_singletons(&self.node).iter().map(|s| s.tool.clone()));
-        out
+        self.tools().into_keys().filter(|t| !is_native(t)).collect()
     }
 
     /// A session's MCP list: `gateway`, `tools` and the node's pick, less the picked tools the
@@ -932,15 +843,13 @@ impl Gateway {
         self.domain_list(None, |_| true)
     }
 
-    /// An isolated session's list: its whitelist, with no peers.
+    /// An isolated session's list: its whitelist.
     pub fn domain_tools_for(&self, holder: &Holder) -> Vec<Value> {
         self.domain_list(Some(holder), |t| holder.may_use(t))
     }
 
-    /// One `{verb, args, peer}` tool per tool `keep` passes, cut to a holder's verbs when one is
-    /// given. A singleton another host serves lists with the verbs its door last described.
+    /// One `{verb, args}` tool per tool `keep` passes, cut to a holder's verbs when one is given.
     fn domain_list(&self, holder: Option<&Holder>, keep: impl Fn(&str) -> bool) -> Vec<Value> {
-        let peers = if holder.is_some() { vec!["local".to_string()] } else { self.peer_names() };
         let tools = self.tools();
         let mut out: Vec<Value> = tools
             .values()
@@ -950,71 +859,13 @@ impl Gateway {
                 if let Some(h) = holder {
                     verbs.retain(|(v, _, _)| h.may(&e.name, v));
                 }
-                let runs = if peers.len() > 1 {
-                    format!("Runs on this node by default; also on {} via peer=<name>.", peers[1..].join(", "))
-                } else {
-                    "Runs on this node only.".to_string()
-                };
                 // `tools` acts on the calling session, which runs here.
-                if e.name == native::TOOLS {
-                    return domain_tool(&e.name, Some(verbs), "Acts on this session's own list.", None);
-                }
-                let peer = json!({"type": "string", "enum": peers,
-                                  "description": format!("Optional. Default: local (this node, {}). Valid: {}.", self.node, peers.join(", "))});
-                domain_tool(&e.name, Some(verbs), &runs, Some(peer))
+                let runs = if e.name == native::TOOLS { "Acts on this session's own list." } else { "Runs on this node." };
+                domain_tool(&e.name, verbs, runs)
             })
             .collect();
-        let doors: Vec<(String, String)> = {
-            let edges = self.edges.read().unwrap_or_else(|p| p.into_inner());
-            edges.door_singletons(&self.node).iter().map(|s| (s.tool.clone(), s.host.clone())).collect()
-        };
-        for (tool, host) in doors {
-            if tools.contains_key(&tool) || !keep(&tool) {
-                continue;
-            }
-            let mut verbs = self.door_verbs_of(&tool);
-            if let (Some(h), Some(v)) = (holder, verbs.as_mut()) {
-                v.retain(|(name, _, _)| h.may(&tool, name));
-            }
-            let runs = format!("A singleton on {host}: every call goes through {host}'s singleton door.");
-            out.push(domain_tool(&tool, verbs, &runs, None));
-        }
         out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
         out
-    }
-
-    /// The verbs `tool`'s door last described, or None before the first answer. A stale or
-    /// missing list is read again in the background, and the MCP proxy's poll sees the change.
-    fn door_verbs_of(&self, tool: &str) -> Option<Vec<VerbLine>> {
-        let mut cache = self.door_verbs.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = cache.entry(tool.to_string()).or_default();
-        let stale = entry.read.is_none_or(|(at, ok)| at.elapsed() >= if ok { DOOR_VERBS_TTL } else { DOOR_VERBS_RETRY });
-        if stale && !entry.reading {
-            if let (Ok(rt), Some(gw)) = (tokio::runtime::Handle::try_current(), self.me.upgrade()) {
-                entry.reading = true;
-                let tool = tool.to_string();
-                rt.spawn(async move { gw.read_door_verbs(tool).await });
-            }
-        }
-        entry.verbs.clone()
-    }
-
-    async fn read_door_verbs(&self, tool: String) {
-        let read = async {
-            let route = self.door_route(&tool, None).ok().flatten()?;
-            let caller = Caller { node: self.node.clone(), lane: Lane::Service, trust: Some(crate::caller::TRUSTED.into()), ..Caller::default() };
-            let request = crate::door::request(tool.clone(), json!({"verb": DESCRIBE, "args": {}}), &caller, &self.node);
-            let text = crate::door::call(&route, &request).await.map_err(|e| tracing::warn!("{tool}: verbs not read through the door: {e}")).ok()?;
-            serde_json::from_str::<Value>(&text).ok().map(|v| described_verbs(&v))
-        }
-        .await;
-        let mut cache = self.door_verbs.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = cache.entry(tool).or_default();
-        entry.reading = false;
-        entry.read = Some((Instant::now(), read.is_some()));
-        if read.is_some() {
-            entry.verbs = read;
-        }
     }
 
     /// `GET /tools`: one tool per verb, named `<tool>_<verb>`, for the CLI.
@@ -1068,12 +919,11 @@ impl Gateway {
     }
 
     /// `tools describe`: every tool on this node, each marked when the node's pick lists it.
-    fn overview(&self, mcp: bool, caller: &Caller) -> Value {
+    fn overview(&self, mcp: bool) -> Value {
         let pick = self.pick.read().unwrap_or_else(|p| p.into_inner()).tools.clone();
         let tools: Vec<Value> = self
             .tools()
             .values()
-            .filter(|e| !self.singleton_refuses(&e.name, caller))
             .map(|e| {
                 json!({"tool": e.name, "plugin": e.plugin, "picked": is_native(&e.name) || pick.contains(&e.name),
                        "verbs": self.verb_names(e, mcp).into_iter().map(|(v, s, a)| {
@@ -1083,7 +933,7 @@ impl Gateway {
             })
             .collect();
         json!({"node": self.node, "tools": tools,
-               "how": "A picked tool lists with every session. tools(verb=\"load\", args={name:<tool>}) lists any other tool in this session; tools(verb=\"describe\", args={name:<tool>}) gives a tool's params, loaded or not. Add peer=<node> to run a verb on another node."})
+               "how": "A picked tool lists with every session. tools(verb=\"load\", args={name:<tool>}) lists any other tool in this session; tools(verb=\"describe\", args={name:<tool>}) gives a tool's params, loaded or not."})
     }
 
     /// `<workspace>/projects`. The workspace defaults to the parent of the state dir, `<workspace>/.awm`.
@@ -1093,6 +943,20 @@ impl Gateway {
 
     pub fn status(&self) -> Value {
         let load = self.read_load();
+        let catalogues = self.catalogue.peers();
+        // Each singleton this node reaches through a face, per host: up while the host's link
+        // holds and some build of the tool runs there. Read from memory, with no call out.
+        let singletons: Vec<Value> = load
+            .plugins
+            .iter()
+            .filter_map(|p| Some((p, p.face.as_deref()?)))
+            .flat_map(|(p, hosts)| p.tools.iter().flat_map(move |t| hosts.split(',').map(move |h| (t.name.clone(), h.to_string()))))
+            .map(|(tool, host)| {
+                let up = catalogues.get(&host).is_some_and(|c| c.connected && c.entry(&tool).is_some_and(|e| e.builds.iter().any(|b| b.up)));
+                json!({"tool": tool, "host": host, "up": up})
+            })
+            .collect();
+        let links: BTreeMap<&String, bool> = catalogues.iter().map(|(n, c)| (n, c.connected)).collect();
         json!({
             "status": "ok",
             "node": self.node,
@@ -1105,15 +969,18 @@ impl Gateway {
             "connected": self.hub.connected(),
             "hold": self.supervisor.held(),
             "tripped": self.supervisor.failed(),
+            "links": links,
+            "singletons": singletons,
         })
     }
 
     /// Wait for `tool`'s `verb` to be served, up to the configured wait (R117 item 7).
-    async fn wait_for_verb(&self, tool: &str, verb: &str) -> Result<(String, Verb), ApiError> {
+    async fn wait_for_verb(&self, tool: &str, verb: &str, user: bool) -> Result<(String, Verb), ApiError> {
+        let view = || if user { self.tools() } else { self.service_tools() };
         let deadline = Instant::now() + Duration::from_secs_f64(self.cfg().tool_wait_s);
         loop {
             let notified = self.hub.changed.notified();
-            let tools = self.tools();
+            let tools = view();
             let Some(entry) = tools.get(tool) else {
                 return Err(ApiError::not_installed(tool));
             };
@@ -1122,7 +989,7 @@ impl Gateway {
             }
             if self.tool_settled(tool) {
                 // The service may have turned ready since the snapshot above.
-                if let Some(found) = self.tools().get(tool).and_then(|e| e.verbs.iter().find(|(_, v)| v.verb == verb).cloned()) {
+                if let Some(found) = view().get(tool).and_then(|e| e.verbs.iter().find(|(_, v)| v.verb == verb).cloned()) {
                     return Ok(found);
                 }
                 return Err(ApiError::new(404, format!("Unknown verb {verb:?} for domain {tool:?}")));
@@ -1142,7 +1009,7 @@ impl Gateway {
             .plugins
             .iter()
             .flat_map(|p| p.tools.iter().filter(|t| t.name == tool).flat_map(|t| t.services.clone()))
-            .filter(|s| load.plugins.iter().flat_map(|p| &p.services).any(|svc| &svc.name == s && svc.enabled))
+            .flat_map(|s| load.plugins.iter().flat_map(|p| &p.services).filter(|svc| svc.name == s && svc.enabled).map(|svc| svc.instance()).collect::<Vec<_>>())
             .collect();
         drop(load);
         services.iter().all(|s| {
@@ -1150,22 +1017,17 @@ impl Gateway {
         })
     }
 
-    /// `POST /invoke`. `name` is a tool with a `{verb, args, peer}` envelope, or a flat `<tool>_<verb>`.
+    /// `POST /invoke`. `name` is a tool with a `{verb, args}` envelope, or a flat `<tool>_<verb>`.
     pub async fn invoke(&self, name: &str, args: Value, ctx: &CallContext) -> Result<String, ApiError> {
-        let tools = self.tools();
-        let (tool, verb, inner, peer) = if tools.contains_key(name) || !name.contains('_') {
+        let tools = if ctx.surface == Surface::Plugin { self.service_tools() } else { self.tools() };
+        let (tool, verb, inner) = if tools.contains_key(name) || !name.contains('_') {
             let verb = args.get("verb").and_then(Value::as_str).map(str::to_string);
             let Some(verb) = verb else { return Err(ApiError::new(400, format!("{name}: missing 'verb'"))) };
             let inner = args.get("args").cloned().unwrap_or_else(|| json!({}));
-            let peer = match args.get("peer") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(p)) => Some(p.clone()),
-                Some(_) => return Err(ApiError::new(400, "'peer' must be a node name string")),
-            };
-            (name.to_string(), verb, inner, peer)
+            (name.to_string(), verb, inner)
         } else {
             let (t, v) = name.split_once('_').expect("checked above");
-            (t.to_string(), v.to_string(), args, None)
+            (t.to_string(), v.to_string(), args)
         };
         if !inner.is_object() {
             return Err(ApiError::new(400, "'args' must be an object"));
@@ -1179,21 +1041,13 @@ impl Gateway {
                 inner.as_object_mut().expect("checked above").remove("desktop");
                 (provider, inner, Some(at))
             }
-            None => (tool, inner, peer),
+            None => (tool, inner, None),
         };
-        // Checked before the call is relayed, so a node carries no call its origin may not make.
-        if self.singleton_refuses(&tool, &ctx.caller) {
-            tracing::info!("singleton gate: refused {tool}.{verb} to {:?}", ctx.caller.nodes_behind(&self.node).collect::<Vec<_>>());
-            return Err(ApiError::not_installed(&tool));
-        }
-        let door = if tools.contains_key(&tool) { None } else { self.door_route(&tool, peer.as_deref())? };
-        // A tool no local plugin serves runs where the name table says it lives (R117 item 3).
-        let peer = match &door {
-            Some(route) => Some(route.host.clone()),
-            None => peer.or_else(|| if tools.contains_key(&tool) { None } else { self.owner(&tool).and_then(|o| o.peer) }),
-        };
-        // A restricted session may not run a verb on another node, named or by the table.
-        let remote = peer.as_deref().filter(|p| *p != "local" && *p != self.node);
+        // A restricted session may not run a verb on another node, by any route: a desktop, a
+        // `node` argument or a face's host.
+        let face_host = tools.get(&tool).and_then(|e| e.verbs.iter().find(|(_, v)| v.verb == verb)).and_then(|(s, _)| s.strip_prefix(crate::faces::FACE_PREFIX));
+        let named = inner.get("node").and_then(Value::as_str);
+        let remote = [peer.as_deref(), named, face_host].into_iter().flatten().find(|n| *n != "local" && *n != self.node);
         if let Some(why) = crate::modes::refusal(ctx.mode.as_deref(), &tool, &verb, remote) {
             tracing::info!("mode gate: refused {tool}.{verb}: {why}");
             return Err(ApiError::new(403, why));
@@ -1207,29 +1061,7 @@ impl Gateway {
         // A routed call names no local plugin, so its tool stands in.
         let plugin = if routed.is_some() { Some(tool.clone()) } else { tools.get(&tool).map(|e| e.plugin.clone()) };
         let result = match routed {
-            Some(peer) => {
-                if SESSION_BOUND.iter().any(|(t, vs)| *t == tool && vs.contains(&verb.as_str())) {
-                    return Err(ApiError::new(400, format!(
-                        "{tool}.{verb} acts on your own session on this node, so it cannot run on peer {peer:?}; call it without peer")));
-                }
-                let envelope = json!({"verb": verb, "args": strip_stamps(&inner)});
-                match door {
-                    Some(route) => {
-                        let filter = envelope["args"].get("verbs").cloned();
-                        let request = crate::door::request(tool.clone(), envelope, &ctx.caller, &self.node);
-                        let text = crate::door::call(&route, &request).await.map_err(ApiError::from);
-                        match text {
-                            Ok(text) if verb == DESCRIBE && offers_desktop(&tool, ctx) => {
-                                let mut answer: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
-                                describe_desktop(&mut answer, filter.as_ref());
-                                Ok(render(&answer))
-                            }
-                            other => other,
-                        }
-                    }
-                    None => self.peers.invoke(&peer, &tool, envelope, ctx).await.map_err(ApiError::from),
-                }
-            }
+            Some(peer) => self.remote_call(&peer, &tool, &verb, strip_stamps(&inner), ctx).await,
             None => self.invoke_local(&tool, &verb, inner, ctx, &tools).await,
         };
         self.record_call(plugin, &tool, &verb, ctx, result.is_ok(), started);
@@ -1282,13 +1114,13 @@ impl Gateway {
     pub fn record_usage(&self, ev: UsageEvent) {
         let written = self.usage.record(ev);
         let payload = serde_json::to_value(&written).unwrap_or(Value::Null);
-        self.topics.publish(self, crate::telemetry::SERVICE, crate::telemetry::USAGE_TOPIC, &payload);
+        self.topics.publish(crate::telemetry::SERVICE, crate::telemetry::USAGE_TOPIC, &payload);
     }
 
     /// Publish a service's register or disconnect on `awm/services`.
     pub fn publish_service_event(&self, service: &str, plugin: &str, pid: Option<i64>, event: crate::telemetry::ServiceEvent) {
         let payload = crate::telemetry::service_payload(service, plugin, pid, event);
-        self.topics.publish(self, crate::telemetry::SERVICE, crate::telemetry::SERVICES_TOPIC, &payload);
+        self.topics.publish(crate::telemetry::SERVICE, crate::telemetry::SERVICES_TOPIC, &payload);
     }
 
     fn record_call(&self, plugin: Option<String>, tool: &str, verb: &str, ctx: &CallContext, ok: bool, started: Instant) {
@@ -1336,18 +1168,13 @@ impl Gateway {
         failed.map_or(Ok(None), Err)
     }
 
-    /// A call from an isolated session: its whitelist, this node only or a singleton's door,
-    /// its own scope.
+    /// A call from an isolated session: its whitelist, its own scope, and this node or the one host
+    /// of a single-host tool.
     pub async fn invoke_isolated(&self, holder: &Holder, tool: &str, envelope: &Value) -> Result<String, ApiError> {
         let refuse = |why: String| ApiError::new(403, why);
         let Some(verb) = envelope.get("verb").and_then(Value::as_str) else {
             return Err(ApiError::new(400, format!("{tool}: missing 'verb'")));
         };
-        match envelope.get("peer") {
-            None | Some(Value::Null) => {}
-            Some(Value::String(p)) if p == "local" || *p == self.node => {}
-            Some(p) => return Err(refuse(format!("an isolated session runs verbs on this node only, not on peer {p}"))),
-        }
         if !holder.may_use(tool) {
             return Err(refuse(format!("tool {tool:?} is not on this isolated session's whitelist")));
         }
@@ -1363,6 +1190,7 @@ impl Gateway {
             plugin: None,
             mode: None,
             pid: None,
+            stable: false,
         };
         if verb == DESCRIBE {
             let allowed: Vec<String> = holder.tools.get(tool).into_iter().flatten().filter(|v| holder.may(tool, v)).cloned().collect();
@@ -1375,25 +1203,25 @@ impl Gateway {
         if !holder.may(tool, verb) {
             return Err(refuse(format!("{tool}.{verb} is not on this isolated session's whitelist")));
         }
-        if !tools.contains_key(tool) {
-            if let Some(route) = self.door_route(tool, None)? {
-                // The host never sees this node's specs, so only the scope check of `pin` applies here;
-                // the host stamps the session, its level and scope from the request.
-                crate::isolated::pin(holder, &json!({}), &mut inner).map_err(refuse)?;
-                let envelope = json!({"verb": verb, "args": strip_stamps(&inner)});
-                let request = crate::door::request(tool.to_string(), envelope, &ctx.caller, &self.node);
-                return Ok(crate::door::call(&route, &request).await?);
-            }
-        }
         let started = Instant::now();
         let result = async {
-            let (service, found) = self.wait_for_verb(tool, verb).await?;
+            let (service, found) = self.wait_for_verb(tool, verb, true).await?;
             crate::isolated::pin(holder, &found.spec, &mut inner).map_err(refuse)?;
             let declared = strip_stamps(&inner);
+            if declared.get("node").and_then(Value::as_str).is_some_and(|n| n != "local" && n != self.node) {
+                return Err(refuse(format!("an isolated session may not choose the node {tool} runs on")));
+            }
             check_arguments(tool, verb, &found.spec, &declared)?;
+            // A tool on one other node is the one remote call an isolated session may make.
+            if let Some(host) = service.strip_prefix(crate::faces::FACE_PREFIX) {
+                if host.contains(',') {
+                    return Err(refuse(format!("an isolated session may not choose the node {tool} runs on")));
+                }
+                return self.remote_call(host, tool, verb, declared, &ctx).await;
+            }
             let timeout = found.spec.get("timeout").and_then(Value::as_f64).unwrap_or(DEFAULT_CALL_TIMEOUT_S);
-            let value =
-                self.hub.call(&service, &found.function, inner, None, ctx.plugin.as_deref(), &ctx.caller, Duration::from_secs_f64(timeout)).await?;
+            let body = CallBody { face: awm_proto::mesh::Face::User, ..call_body(tool, verb, inner, &ctx.caller, false) };
+            let (value, _) = self.dial(&service, &body, Duration::from_secs_f64(timeout)).await?;
             Ok::<_, ApiError>(render(&value))
         }
         .await;
@@ -1409,6 +1237,7 @@ impl Gateway {
         ctx: &CallContext,
         tools: &BTreeMap<String, ToolEntry>,
     ) -> Result<String, ApiError> {
+        let user = ctx.surface != Surface::Plugin;
         let Some(entry) = tools.get(tool) else { return Err(ApiError::not_installed(tool)) };
         if verb == DESCRIBE {
             if tool == native::TOOLS {
@@ -1420,15 +1249,15 @@ impl Gateway {
             }
             let entry = if entry.verbs.is_empty() {
                 // A caller asking for the schema of a starting tool waits for it like a call would.
-                let _ = self.wait_for_verb(tool, "\u{0}").await;
-                self.tools().get(tool).cloned().unwrap_or_else(|| entry.clone())
+                let _ = self.wait_for_verb(tool, "\u{0}", user).await;
+                (if user { self.tools() } else { self.service_tools() }).get(tool).cloned().unwrap_or_else(|| entry.clone())
             } else {
                 entry.clone()
             };
             let named = inner.get("name").and_then(Value::as_str).filter(|_| tool == native::TOOLS).and_then(|n| tools.get(n));
             let mut answer = match named {
                 Some(native) => self.describe(native, inner.get("verbs"), ctx.surface == Surface::Mcp),
-                None if tool == native::TOOLS && inner.get("verbs").is_none() => self.overview(ctx.surface == Surface::Mcp, &ctx.caller),
+                None if tool == native::TOOLS && inner.get("verbs").is_none() => self.overview(ctx.surface == Surface::Mcp),
                 None => self.describe(&entry, inner.get("verbs"), ctx.surface == Surface::Mcp),
             };
             if offers_desktop(tool, ctx) {
@@ -1439,21 +1268,214 @@ impl Gateway {
         if is_native(tool) {
             return self.native(tool, verb, &inner, ctx).await.map(|v| render(&v));
         }
-        if self.marks.refuses(ctx, &inner) {
-            tracing::info!("private gate: refused {tool}.{verb} to {}", ctx.caller.node);
-            return Err(ApiError::not_installed(tool));
-        }
-        let (service, found) = self.wait_for_verb(tool, verb).await?;
+        let (service, found) = self.wait_for_verb(tool, verb, user).await?;
         check_arguments(tool, verb, &found.spec, &inner)?;
+        if let Some(host) = service.strip_prefix(crate::faces::FACE_PREFIX) {
+            let host = inner.get("node").and_then(Value::as_str).unwrap_or(host).to_string();
+            let mut inner = inner;
+            inner.as_object_mut().map(|a| a.remove("node"));
+            return self.remote_call(&host, tool, verb, inner, ctx).await;
+        }
         let mut inner = inner;
-        crate::caller::stamp(&mut inner, &ctx.caller, ctx.pid, &self.node);
+        crate::caller::stamp(&mut inner, &ctx.caller);
         let timeout = found.spec.get("timeout").and_then(Value::as_f64).unwrap_or(DEFAULT_CALL_TIMEOUT_S);
-        let value = self
-            .hub
-            .call(&service, &found.function, inner, ctx.as_.as_deref(), ctx.plugin.as_deref(), &ctx.caller, Duration::from_secs_f64(timeout))
-            .await?;
+        let mut body = call_body(tool, verb, inner, &ctx.caller, ctx.stable);
+        // A page calls through the gateway, and the callee reads the page's plugin as its caller.
+        if let (Some(plugin), Some(args)) = (&ctx.plugin, body.args.as_object_mut()) {
+            args.insert("_caller_plugin".into(), json!(plugin));
+        }
+        if user {
+            body.face = awm_proto::mesh::Face::User;
+        }
+        // Held to the call's end: the token dies when the call returns.
+        let minted = self.wants_identity(tool, verb, user).then(|| {
+            let holder = self.hub.plugin_of(&service).unwrap_or_else(|| service.clone());
+            self.identities.mint(&self.node, &holder, ctx)
+        });
+        body.token = minted.as_ref().map(|m| m.token.clone());
+        let (value, experimental) = self.dial(&service, &body, Duration::from_secs_f64(timeout)).await?;
+        drop(minted);
+        if experimental {
+            EXPERIMENTAL.try_with(|e| e.set(true)).ok();
+        }
         Ok(render(&value))
     }
+
+    /// Call a local service over its socket. Returns the result and the chain's experimental bit.
+    /// `service` is a service name or one build's instance key. The experimental build answers
+    /// when it is up, unless the call says `stable` and a stable build is up.
+    pub async fn dial(&self, service: &str, body: &CallBody, timeout: Duration) -> Result<(Value, bool), CallError> {
+        use awm_proto::mesh::{instance, instance_parts, Build};
+        let service = instance_parts(service).0;
+        let up = |build| self.hub.socket_of(&instance(service, build)).map(|socket| (socket, build));
+        let chosen = if body.stable { up(Build::Stable) } else { up(Build::Experimental).or_else(|| up(Build::Stable)) };
+        let (socket, build) = match chosen {
+            Some(found) => found,
+            None if body.stable && up(Build::Experimental).is_some() => {
+                return Err(CallError::Refused { status: 503, error: self.no_stable_build(service) });
+            }
+            None => return Err(CallError::NotUp(service.into())),
+        };
+        let target = crate::meshcall::Target::Local(Path::new(&socket));
+        let failed = |_: &crate::meshcall::DialError| self.hub.plugin_of(&instance(service, build)).into_iter().for_each(|p| self.builds.failed(&p, build));
+        let reply = crate::meshcall::call(&target, &self.catalogue.key, &self.node, service, body, timeout).await.inspect_err(failed).map_err(|e| match e {
+            crate::meshcall::DialError::Timeout(secs) => CallError::Timeout { service: service.into(), function: body.verb.clone(), secs },
+            crate::meshcall::DialError::Closed => CallError::Closed(service.into()),
+            _ => CallError::NotUp(service.into()),
+        })?;
+        match reply {
+            r if r.ok => Ok((r.result, r.experimental)),
+            r => Err(match r.status {
+                Some(status) if status != 500 => CallError::Refused { status, error: r.error.unwrap_or_default() },
+                _ => CallError::Remote { error: r.error.unwrap_or_else(|| "call failed".into()), error_class: r.error_class },
+            }),
+        }
+    }
+
+    /// Rebuild this node's catalogue from the loaded plugins and their registered services.
+    pub fn refresh_catalogue(&self) {
+        let sdk_of = |service: &str| {
+            let found = self.hub.services().into_iter().find(|s| awm_proto::mesh::instance_parts(&s.name).0 == service);
+            found.map(|s| (s.sdk, self.hub.api_of(&s.name))).unwrap_or_default()
+        };
+        self.catalogue.refresh(&self.read_load().plugins, &self.hub.services(), &self.hub.verbs(), &sdk_of);
+    }
+
+    /// Run a user verb of `tool` on `node`, which serves it: the gateway dials the host's socket
+    /// through the edge, as plugin `gateway` (mesh-wire § Faces).
+    /// The edge socket, the build's socket name and the wake flag for a call to `entry` on `node`.
+    /// Only an agent's MCP or CLI call wakes a sleeping node.
+    pub(crate) fn edge_target(&self, node: &str, entry: &awm_proto::mesh::Entry, ctx: &CallContext) -> Result<(PathBuf, String, bool), ApiError> {
+        let build = match entry.dial_build(ctx.stable) {
+            Some(b) => b.build,
+            None if ctx.stable && entry.builds.iter().any(|b| b.up) => {
+                return Err(ApiError::new(503, format!("{} on {node}: {}", entry.service, self.no_stable_build(&entry.service))));
+            }
+            // A sleeping node lists no build up: the wake dials its first.
+            None => entry.builds.first().map(|b| b.build).unwrap_or_default(),
+        };
+        let wake = matches!(ctx.surface, Surface::Mcp | Surface::Cli);
+        Ok((self.catalogue.paths.edge(node), awm_proto::mesh::socket_name(&entry.service, build), wake))
+    }
+
+    /// Why a `stable` call to `service` is refused: only its experimental build is up.
+    fn no_stable_build(&self, service: &str) -> String {
+        let exclusive = self.read_load().plugins.iter().find(|p| p.services.iter().any(|s| s.name == service)).filter(|p| p.exclusive).map(|p| p.name.clone());
+        match exclusive {
+            Some(plugin) => format!("{service} runs only its experimental build while on trial, and a `stable` call runs only stable builds. `awm gateway stable --name {plugin}` switches it to its stable build for every caller; ask Tony first"),
+            None => format!("{service} has no stable build up, and a `stable` call runs only stable builds. Call again without `stable`"),
+        }
+    }
+
+    pub async fn remote_call(&self, node: &str, tool: &str, verb: &str, mut args: Value, ctx: &CallContext) -> Result<String, ApiError> {
+        let peers = self.catalogue.peers();
+        let entry = peers.get(node).and_then(|c| c.entry(tool)).ok_or_else(|| ApiError::not_installed(tool))?;
+        let Some(found) = entry.verb(verb).filter(|v| v.user) else {
+            return Err(ApiError::new(404, format!("Unknown verb {verb:?} for domain {tool:?}")));
+        };
+        crate::files::upload(&mut args, &found.files).map_err(|e| ApiError::new(400, e))?;
+        let (edge, socket, wake) = self.edge_target(node, entry, ctx)?;
+        let target = crate::meshcall::Target::Edge { edge: &edge, socket, wake };
+        let mut body = CallBody { face: awm_proto::mesh::Face::User, ..call_body(tool, verb, strip_stamps(&args), &ctx.caller, ctx.stable) };
+        // The host reads the caller only from the token's chain (mesh-wire § Faces): held to the call's end.
+        body.caller = None;
+        let minted = self.identities.mint(&self.node, GATEWAY_PLUGIN, ctx);
+        let chain = self.identities.link(&self.catalogue.key, &self.catalogue.node_keys(), &self.node, &minted.token, vec![], GATEWAY_PLUGIN, &entry.plugin, node);
+        body.chain = chain.map_err(|e| ApiError::new(500, e.to_string()))?;
+        body.token = Some(minted.token.clone());
+        let timeout = Duration::from_secs_f64(DEFAULT_CALL_TIMEOUT_S);
+        let reply = crate::meshcall::call(&target, &self.catalogue.key, &self.node, &entry.service, &body, timeout)
+            .await
+            .map_err(|e| ApiError::new(502, format!("{tool} on {node}: {e}")))?;
+        if reply.experimental {
+            EXPERIMENTAL.try_with(|e| e.set(true)).ok();
+        }
+        if reply.ok {
+            return Ok(render(&reply.result));
+        }
+        Err(match reply.status {
+            Some(status) if status != 500 => ApiError::new(status, reply.error.unwrap_or_default()),
+            _ => ApiError { status: 500, detail: json!({"error": reply.error, "error_class": reply.error_class}) },
+        })
+    }
+
+    /// Whether an agent call to `tool`'s `verb` carries an identity token: its manifest says
+    /// `identity = true` on the service verb.
+    fn wants_identity(&self, tool: &str, verb: &str, user: bool) -> bool {
+        let load = self.read_load();
+        let Some(decl) = load.plugins.iter().flat_map(|p| &p.tools).find(|t| t.name == tool).map(|t| &t.decl) else { return false };
+        let of = if user { decl.user_verbs().find(|u| u.name == verb).map(|u| u.of) } else { Some(verb) };
+        of.and_then(|v| decl.verb.get(v)).is_some_and(|d| d.identity)
+    }
+
+    /// Count the answer to `function` that the build `instance` reports, and promote the
+    /// experimental build when it is due.
+    pub fn answered(&self, instance: &str, function: &str) {
+        let Some(plugin) = self.hub.plugin_of(instance) else { return };
+        if !self.builds.answered(&plugin, function, awm_proto::mesh::instance_parts(instance).1) {
+            return;
+        }
+        let Some(gw) = self.me.upgrade() else { return };
+        let plugin = plugin.to_string();
+        tokio::spawn(async move {
+            if let Err(e) = gw.builds.promote(&plugin) {
+                tracing::error!("promoting {plugin}: {e}");
+                return;
+            }
+            tracing::info!("{plugin}: the experimental build is now stable");
+            if let Err(e) = gw.reload(&ReloadRequest { restart: vec![plugin.clone()], force: false }).await {
+                tracing::error!("reload after promoting {plugin}: {}", e.detail);
+            }
+        });
+    }
+
+    /// `gateway swap` and `gateway stable`: change a plugin's builds, then restart it.
+    pub async fn set_build(&self, verb: &str, plugin: &str, version: Option<&str>) -> Result<Value, ApiError> {
+        let changed = match (verb, version) {
+            ("swap", Some(v)) => self.builds.swap(plugin, v),
+            ("swap", None) => Err("swap needs `version`".into()),
+            _ => self.builds.pin_stable(plugin),
+        };
+        changed.map_err(|e| ApiError::new(400, e))?;
+        let report = self.reload(&ReloadRequest { restart: vec![plugin.to_string()], force: false }).await?;
+        Ok(json!({"plugin": plugin, "builds": self.builds.get(plugin), "reload": report}))
+    }
+
+    /// A peer's catalogue changed what it serves: reload the faces and the calls that need them.
+    pub fn reload_faces(self: &Arc<Self>) {
+        let gw = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = gw.reload_needs().await {
+                tracing::warn!("faces after a peer's catalogue: {}", e.detail);
+            }
+        });
+    }
+
+    /// `POST /invoke` with the chain's experimental bit: true when any build the call reached
+    /// was experimental.
+    pub async fn invoke_marked(&self, name: &str, args: Value, ctx: &CallContext) -> Result<Invoked, ApiError> {
+        let mark = std::cell::Cell::new(false);
+        let text = EXPERIMENTAL.scope(mark, async { (self.invoke(name, args, ctx).await, EXPERIMENTAL.with(|e| e.get())) }).await;
+        let (text, experimental) = text;
+        Ok(Invoked { text: text?, experimental })
+    }
+}
+
+tokio::task_local! {
+    /// Set when a call reached an experimental build, for [`Gateway::invoke_marked`].
+    static EXPERIMENTAL: std::cell::Cell<bool>;
+}
+
+/// An `/invoke` answer: the rendered result and the chain's experimental bit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invoked {
+    pub text: String,
+    pub experimental: bool,
+}
+
+/// A call body as the gateway sends it, with the agent behind it.
+fn call_body(tool: &str, verb: &str, args: Value, caller: &Caller, stable: bool) -> CallBody {
+    CallBody { tool: tool.into(), verb: verb.into(), args, stable, caller: Some(caller.clone()), ..CallBody::default() }
 }
 
 /// A result as `/invoke` returns it: a string verbatim, anything else as indented JSON.
@@ -1464,43 +1486,32 @@ pub fn render(v: &Value) -> String {
     }
 }
 
-/// One `{verb, args, peer}` tool of the MCP list. `verbs` is None while a door's list is unread:
-/// the verb is then left open, so a call still reaches the door.
-fn domain_tool(name: &str, verbs: Option<Vec<VerbLine>>, runs: &str, peer: Option<Value>) -> Value {
-    let mut lines: Vec<String> = verbs
+/// One `{verb, args}` tool of the MCP list.
+fn domain_tool(name: &str, verbs: Vec<VerbLine>, runs: &str) -> Value {
+    let lines: Vec<String> = verbs
         .iter()
-        .flatten()
         .map(|(v, s, args)| {
             let args: Vec<String> = args.iter().map(|(n, r)| if *r { n.clone() } else { format!("{n}?") }).collect();
             format!("- {v}({}): {}", args.join(", "), one_line(s))
         })
         .collect();
-    if lines.is_empty() {
-        lines.push("- (its verbs are not read yet; call verb='describe' for them)".into());
-    }
-    let mut verb = json!({"type": "string",
-                          "description": "The operation to run. verb='describe' (optionally args={verbs:[<name>, ...]}) returns parameter schemas."});
-    if let Some(verbs) = &verbs {
-        let mut names: Vec<&str> = verbs.iter().map(|(v, _, _)| v.as_str()).collect();
-        if !names.contains(&DESCRIBE) {
-            names.push(DESCRIBE);
-        }
-        verb["enum"] = json!(names);
-    }
-    let mut properties = json!({
-        "verb": verb,
-        "args": {"type": "object",
-                 "description": "Arguments for the chosen verb. An unknown argument is an error that returns the verb's schema."},
-    });
-    if let Some(peer) = peer {
-        properties["peer"] = peer;
+    let mut names: Vec<&str> = verbs.iter().map(|(v, _, _)| v.as_str()).collect();
+    if !names.contains(&DESCRIBE) {
+        names.push(DESCRIBE);
     }
     json!({
         "name": name,
         "description": format!(
             "The '{name}' tool. Call with {{verb, args}}; verb='describe' (optionally args={{verbs:[<name>, ...]}}) returns full parameter schemas. Verbs, with arguments (? marks optional):\n{}\n{runs}",
             lines.join("\n")),
-        "inputSchema": {"type": "object", "properties": properties, "required": ["verb"]},
+        "inputSchema": {"type": "object", "properties": {
+            "verb": {"type": "string", "enum": names,
+                     "description": "The operation to run. verb='describe' (optionally args={verbs:[<name>, ...]}) returns parameter schemas."},
+            "args": {"type": "object",
+                     "description": "Arguments for the chosen verb. An unknown argument is an error that returns the verb's schema."},
+            "stable": {"type": "boolean",
+                       "description": "Optional. Run only stable builds along the whole call, with no experimental notice."},
+        }, "required": ["verb"]},
     })
 }
 
@@ -1513,7 +1524,7 @@ fn desktop_named<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
 }
 
 /// Whether `tool`'s describe offers desktop seats to this caller: a session above untrusted,
-/// asking its own gateway. A describe through a singleton door feeds every caller's MCP list,
+/// asking its own gateway. A describe that arrives from another node feeds that node's MCP list,
 /// so the host leaves the desktop lines out of it.
 fn offers_desktop(tool: &str, ctx: &CallContext) -> bool {
     tool == DESKTOP.0
@@ -1541,20 +1552,6 @@ fn describe_desktop(answer: &mut Value, filter: Option<&Value>) {
         verbs.push(json!({"verb": "download", "description": "On a desktop seat: fetch a file with Tony's cookies, as his Chrome does, and save it on this node. The answer names the path. With no url, the tab's own address, such as a PDF it shows.",
             "params": [p("seat", true, "A desktop seat."), p("tab", true, "A tab of the seat."), p("url", false, "The file's URL."), p("name", false, "The file name to save as.")]}));
     }
-}
-
-fn described_verbs(answer: &Value) -> Vec<VerbLine> {
-    answer
-        .get("verbs")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|v| on_mcp(v))
-        .filter_map(|v| {
-            let name = v.get("verb").and_then(Value::as_str)?.to_string();
-            Some((name, summary(v), args(v)))
-        })
-        .collect()
 }
 
 /// Whether a verb lists on MCP: a manifest `surfaces` list that leaves out `mcp` hides it.
@@ -1649,13 +1646,13 @@ fn strip_stamps(args: &Value) -> Value {
 fn check_arguments(tool: &str, verb: &str, spec: &Value, args: &Value) -> Result<(), ApiError> {
     let Some(params) = spec.get("params").and_then(Value::as_array) else { return Ok(()) };
     let known: Vec<&str> = params.iter().filter_map(|p| p.get("name").and_then(Value::as_str)).collect();
-    // The stamp replaces or drops these, so a caller that sends one is not refused for it.
-    let restamped = [crate::caller::PID_KEY, crate::caller::CLAIM_KEY, crate::caller::PLUGIN_KEY];
+    // The stamp drops these, so a caller that sends one is not refused for it. A forged `_caller_trust` is.
+    let dropped = ["_caller_pid", "_caller_session", "_caller_plugin"];
     let unknown: Vec<&String> = args
         .as_object()
         .into_iter()
         .flat_map(|m| m.keys())
-        .filter(|k| !known.contains(&k.as_str()) && !restamped.contains(&k.as_str()))
+        .filter(|k| !known.contains(&k.as_str()) && !dropped.contains(&k.as_str()))
         .collect();
     if unknown.is_empty() {
         return Ok(());
@@ -1669,40 +1666,14 @@ fn check_arguments(tool: &str, verb: &str, spec: &Value, args: &Value) -> Result
     })
 }
 
-const PEER_CACHE: &str = "peer-tools.json";
-
-/// The last tables the current peers gave, from `peer-tools.json`.
-fn cached_peer_tools(state: &Path, peers: &[String]) -> BTreeMap<String, Vec<RemoteTool>> {
-    let mut known: BTreeMap<String, Vec<RemoteTool>> =
-        std::fs::read_to_string(state.join(PEER_CACHE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    known.retain(|p, _| peers.contains(p));
-    known
-}
-
-fn save_peer_cache(state: &Path, known: &BTreeMap<String, Vec<RemoteTool>>) {
-    let Ok(text) = serde_json::to_string_pretty(known) else { return };
-    let tmp = state.join(format!("{PEER_CACHE}.tmp"));
-    if std::fs::write(&tmp, text).is_ok() {
-        let _ = std::fs::rename(&tmp, state.join(PEER_CACHE));
-    }
-}
-
-/// The peers' tables less every singleton: no edge carries a singleton (fleet.md R89).
-fn edge_tools(peers: &BTreeMap<String, Vec<RemoteTool>>, edges: &EdgeList) -> BTreeMap<String, Vec<RemoteTool>> {
-    peers
-        .iter()
-        .map(|(peer, tools)| (peer.clone(), tools.iter().filter(|t| edges.singleton(&t.name).is_none()).cloned().collect()))
-        .collect()
-}
-
 fn load_plugins(
     state: &Path,
     cfg: &Config,
-    peer_tools: &BTreeMap<String, Vec<RemoteTool>>,
-    edges: &EdgeList,
-    node: &str,
+    peers: &BTreeMap<String, awm_proto::mesh::NodeCatalogue>,
+    builds: &crate::builds::Builds,
     failed_installs: &BTreeMap<String, (String, String)>,
 ) -> LoadResult {
+    let peer_tools = &crate::faces::peer_tools(peers);
     let enabled: HashMap<String, bool> = std::fs::read_to_string(state.join("enabled.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -1713,10 +1684,6 @@ fn load_plugins(
     let core_roots = cfg.core_root_dirs(state);
     let mut plugin_roots = cfg.plugin_roots.clone();
     plugin_roots.push(crate::install::installed_root(state));
-    let peer_tools = &edge_tools(peer_tools, edges);
-    let doors: Vec<String> = edges.door_singletons(node).iter().map(|s| s.tool.clone()).collect();
-    let elsewhere: BTreeMap<String, String> =
-        edges.singletons.iter().filter(|s| s.host != node).map(|s| (s.tool.clone(), s.host.clone())).collect();
     let mut load = loader::load(&loader::LoadInput {
         wants: &wants,
         wants_service: &wants_service,
@@ -1726,11 +1693,12 @@ fn load_plugins(
         reserved: &reserved,
         enabled: &enabled,
         peer_tools,
-        doors: &doors,
-        elsewhere: &elsewhere,
         failed_installs,
     });
-    crate::lifecycle::stamp_all(&mut load, &core_roots, &cfg.workspace_dir(state).join(PLUGIN_PINS));
+    let pins = cfg.workspace_dir(state).join(PLUGIN_PINS);
+    crate::lifecycle::stamp_all(&mut load, &core_roots, &pins);
+    builds.add_twins(&mut load, &pins);
+    crate::faces::add(&mut load, peers, &awm_proto::mesh::Paths::new(state).faces());
     load
 }
 
@@ -1767,7 +1735,7 @@ mod tests {
         ];
         for (summary, args, want) in rows {
             let args = args.iter().map(|(n, r)| (n.to_string(), *r)).collect();
-            let tool = domain_tool("t", Some(vec![("v".into(), summary.into(), args)]), "", None);
+            let tool = domain_tool("t", vec![("v".into(), summary.into(), args)], "");
             let desc = tool["description"].as_str().unwrap();
             assert!(desc.lines().any(|l| l == want), "{want:?} not in {desc}");
         }

@@ -24,8 +24,8 @@ pub fn names(row: &Value, reference: &str) -> bool {
 pub fn hint_text(found: &[String]) -> String {
     match found {
         [] => String::new(),
-        [one] => format!(". It runs on {one}: call again with peer={}", str_repr(one)),
-        many => format!(". Sessions on {} answer to it: call again with peer=<one of them> and to: {{id}}", many.join(", ")),
+        [one] => format!(". It runs on {one}: call again with node={}", str_repr(one)),
+        many => format!(". Sessions on {} answer to it: call again with node=<one of them> and to: {{id}}", many.join(", ")),
     }
 }
 
@@ -39,7 +39,7 @@ impl<G: Gateway> App<G> {
     }
 
     async fn ask_peer(&self, peer: &str, verb: &str, args: Value, timeout: Duration) -> Result<Value, String> {
-        self.gw.call(Call::new("reflection", verb, args, timeout).peer(Some(peer))).await.map_err(|e| e.to_string())
+        self.gw.call(Call::new("reflection", verb, args, timeout).node(Some(peer))).await.map_err(|e| e.to_string())
     }
 
     /// The peers whose session list names `reference`, sorted. A peer that does not answer is
@@ -116,7 +116,7 @@ impl<G: Gateway> App<G> {
     /// does not, else None.
     pub async fn session_state(&self, session_id: &str) -> Option<String> {
         let p = self.for_platform(crate::providers::platform_of(session_id)).await.ok()?;
-        let out = self.harness_call(&p, "status", json!({"session_id": session_id}), None).await.ok()?;
+        let out = self.harness_call(&p, "status", json!({"session_id": session_id})).await.ok()?;
         if is_false(&out, "ok") {
             return truthy(out.get("unknown_ref")).then(|| "gone".into());
         }

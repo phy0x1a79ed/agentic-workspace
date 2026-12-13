@@ -51,8 +51,8 @@ impl Source for Transcripts {
         index::SOURCE
     }
 
-    fn default(&self) -> bool {
-        false
+    fn default(&self) -> Option<Value> {
+        None
     }
 
     fn fields(&self) -> (&Fields, &[String]) {

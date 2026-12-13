@@ -1,36 +1,15 @@
 //! The gateway's runtime against real spawned services: calls to absent and starting tools,
-//! install hooks, the stale-env report, the needs-only peer notice and a forced restart.
+//! install hooks, the stale-env report, a peer's catalogue change and a forced restart.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use awm_gateway::config::Config;
 use awm_gateway::gateway::ReloadRequest;
-use awm_gateway::peer::{BoxFuture, PeerError, PeerTransport};
 use awm_gateway::Gateway;
 use awm_proto::{CallContext, Caller, Lane, Surface};
 use serde_json::{json, Value};
-
-/// One peer, `far`, whose table a test changes.
-#[derive(Clone, Default)]
-struct OnePeer(Arc<Mutex<Value>>);
-
-impl PeerTransport for OnePeer {
-    fn peers(&self) -> Vec<String> {
-        vec!["far".into()]
-    }
-
-    fn invoke<'a>(&'a self, peer: &'a str, _: &'a str, _: Value, _: &'a CallContext) -> BoxFuture<'a, Result<String, PeerError>> {
-        Box::pin(async move { Err(PeerError::Unreachable { peer: peer.into(), reason: "test".into() }) })
-    }
-
-    fn tools<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Value, PeerError>> {
-        let table = self.0.lock().unwrap().clone();
-        Box::pin(async move { Ok(table) })
-    }
-}
 
 struct Node {
     _dir: tempfile::TempDir,
@@ -92,13 +71,9 @@ impl Node {
         }
     }
 
-    async fn open(&self, peers: Arc<dyn PeerTransport>) -> Arc<Gateway> {
-        Gateway::open_with(&self.state, Config::load(&self.state).unwrap(), peers).await.unwrap()
+    async fn open(&self) -> Arc<Gateway> {
+        Gateway::open_with(&self.state, Config::load(&self.state).unwrap(), Arc::new(awm_gateway::peer::NoEdges)).await.unwrap()
     }
-}
-
-fn no_peers() -> Arc<dyn PeerTransport> {
-    Arc::new(awm_gateway::peer::HttpPeers::new(BTreeMap::new()))
 }
 
 fn plugin_ctx(node: &str, plugin: &str) -> CallContext {
@@ -140,7 +115,7 @@ async fn an_absent_tool_fails_at_once_and_a_starting_one_waits() {
     let node = Node::new();
     node.plugin("slow", "", "");
     node.plugin("caller", "", "");
-    let gw = node.open(no_peers()).await;
+    let gw = node.open().await;
     let ctx = plugin_ctx(&gw.node, "caller");
 
     let started = Instant::now();
@@ -169,7 +144,7 @@ async fn the_install_hook_runs_when_the_stamp_moves() {
     .unwrap();
     let plain = node.plugin("plain", "", "");
     std::fs::write(plain.join("install.sh"), "touch \"$AWM_DIR/plain-ran\"\n").unwrap();
-    let gw = node.open(no_peers()).await;
+    let gw = node.open().await;
     awm_gateway::supervisor::start_all(&gw, false).await;
 
     let runs = || std::fs::read_to_string(node.state.join("hook.log")).unwrap_or_default().lines().count();
@@ -202,7 +177,7 @@ async fn the_install_hook_runs_when_the_stamp_moves() {
 async fn a_reload_that_makes_a_service_external_stops_its_child() {
     let node = Node::new();
     node.plugin("moving", "", "");
-    let gw = node.open(no_peers()).await;
+    let gw = node.open().await;
     awm_gateway::supervisor::start_all(&gw, false).await;
     let pid = until("the spawn", || pid_of(&gw, "moving")).await;
 
@@ -225,8 +200,8 @@ async fn an_external_plugins_hook_runs_in_the_gateway_then_restarts_it() {
     let dir = node.plugin("ext", "install = 'install.sh'\n", "");
     std::fs::write(dir.join("install.sh"), "sleep 0.3\necho ran >> \"$AWM_DIR/hook.log\"\n").unwrap();
     node.config("[[external]]\nservice = \"ext\"\n");
-    let gw = node.open(no_peers()).await;
-    let id = gw.hub.register("ext", "ext", None, None).unwrap();
+    let gw = node.open().await;
+    let id = gw.hub.register("ext", "ext", None, None, Default::default()).unwrap();
     let awm_gateway::hub::Claim::Claimed { mut rx, .. } = gw.hub.claim(&id) else { panic!("claim") };
     let runs = || std::fs::read_to_string(node.state.join("hook.log")).unwrap_or_default().lines().count();
     let shutdowns = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>| {
@@ -273,7 +248,7 @@ async fn a_failed_install_hook_refuses_its_plugin_and_dependents() {
     // It starts before the hook failure refuses it, then is stopped; exiting at once spares the grace wait.
     std::fs::write(dependent.join("run.sh"), "exit 0\n").unwrap();
     node.plugin("bystander", "", "");
-    let gw = node.open(no_peers()).await;
+    let gw = node.open().await;
     awm_gateway::supervisor::start_all(&gw, false).await;
 
     let reason = until("the refusal", || refusal(&gw, "broken")).await;
@@ -301,7 +276,7 @@ async fn stale_env_judges_spawned_and_adopted_plugins() {
     let node = Node::new();
     node.config("[env]\nFLAVOUR = \"one\"\n");
     node.plugin("idle", "", "");
-    let gw = node.open(no_peers()).await;
+    let gw = node.open().await;
     awm_gateway::supervisor::start_all(&gw, false).await;
     let pid = until("the spawn", || pid_of(&gw, "idle")).await;
 
@@ -314,7 +289,7 @@ async fn stale_env_judges_spawned_and_adopted_plugins() {
     // A gateway restart: the service runs on, and the next gateway adopts it.
     awm_gateway::supervisor::leave_running(&gw);
     node.config("[env]\nFLAVOUR = \"one\"\n");
-    let next = node.open(no_peers()).await;
+    let next = node.open().await;
     awm_gateway::supervisor::start_all(&next, false).await;
     assert_eq!(pid_of(&next, "idle"), Some(pid), "the live process is adopted");
     until("the adopted env", || next.supervisor.env_of_running().contains_key("idle").then_some(())).await;
@@ -338,7 +313,7 @@ async fn adoption_keeps_the_egress_port() {
     };
     let node = Node::new();
     node.plugin("idle", "", "");
-    let gw = node.open(no_peers()).await;
+    let gw = node.open().await;
     awm_gateway::supervisor::start_all(&gw, false).await;
     let pid = until("the spawn", || pid_of(&gw, "idle")).await;
     let proxy = proxy_of(pid);
@@ -346,7 +321,7 @@ async fn adoption_keeps_the_egress_port() {
 
     awm_gateway::supervisor::leave_running(&gw);
     until("the old proxy closed", || std::net::TcpListener::bind(addr).ok().map(drop)).await;
-    let next = node.open(no_peers()).await;
+    let next = node.open().await;
     awm_gateway::supervisor::start_all(&next, false).await;
     assert_eq!(pid_of(&next, "idle"), Some(pid), "the live process is adopted");
     assert_eq!(next.egress.port_of("idle"), Some(proxy), "the adopting gateway serves the spawn's port");
@@ -356,7 +331,7 @@ async fn adoption_keeps_the_egress_port() {
     // process whose proxy it cannot serve.
     awm_gateway::supervisor::leave_running(&next);
     let squatter = until("the port free to squat", || std::net::TcpListener::bind(addr).ok()).await;
-    let last = node.open(no_peers()).await;
+    let last = node.open().await;
     awm_gateway::supervisor::start_all(&last, false).await;
     let respawned = until("the respawn", || pid_of(&last, "idle").filter(|p| *p != pid)).await;
     assert_ne!(proxy_of(respawned), proxy, "the respawn gets a port this gateway serves");
@@ -365,26 +340,24 @@ async fn adoption_keeps_the_egress_port() {
     awm_gateway::supervisor::stop_all(&last).await;
 }
 
-/// A peer's notice starts the plugins whose needs now resolve and stops those whose needs broke.
-/// It reads no config and no new folder, and restarts nothing else.
+/// A peer's catalogue starts the plugins whose calls now resolve and stops those whose calls
+/// broke. It reads no config and no new folder, and restarts nothing else.
 #[tokio::test]
-async fn a_peer_notice_re_resolves_needs_only() {
+async fn a_peer_catalogue_re_resolves_calls_only() {
     let node = Node::new();
     node.plugin("dep", "", "[[calls]]\ntool = 'remote'\nverbs = ['get']\n");
     node.plugin("steady", "", "");
-    let peer = OnePeer::default();
-    *peer.0.lock().unwrap() = json!([]);
-    // The cached table matches the peer's, so opening runs no reload of its own.
-    std::fs::write(node.state.join("peer-tools.json"), json!({"far": []}).to_string()).unwrap();
-    let gw = node.open(Arc::new(peer.clone())).await;
+    let gw = node.open().await;
     awm_gateway::supervisor::start_all(&gw, false).await;
     let steady = until("steady", || pid_of(&gw, "steady")).await;
     assert!(refusal(&gw, "dep").is_some_and(|r| r.contains("\"remote\"")));
 
     node.plugin("fresh", "", "");
     node.config("[env]\nUNREAD = \"yes\"\n");
-    *peer.0.lock().unwrap() = json!([{"name": "remote", "major": 1, "plugin": "remote"}]);
-    assert!(gw.refresh_peer("far").await);
+    let far = |tools: Value| serde_json::from_value(json!({"node": "far", "connected": true, "entries": tools})).unwrap();
+    let remote = json!([{"tool": "remote", "plugin": "remote", "service": "remote",
+                         "verbs": [{"name": "get", "level": "public"}], "builds": []}]);
+    assert!(gw.catalogue.set_peer("far", far(remote)));
     let report = gw.reload_needs().await.unwrap();
     assert_eq!(report["started"], json!(["dep"]), "{report}");
     until("dep", || pid_of(&gw, "dep")).await;
@@ -393,8 +366,7 @@ async fn a_peer_notice_re_resolves_needs_only() {
     assert_eq!(pid_of(&gw, "steady"), Some(steady), "steady keeps its process");
 
     node.release(&["dep"]);
-    *peer.0.lock().unwrap() = json!([]);
-    assert!(gw.refresh_peer("far").await);
+    assert!(gw.catalogue.set_peer("far", far(json!([]))));
     let report = gw.reload_needs().await.unwrap();
     assert_eq!(report["stopped"], json!(["dep"]), "{report}");
     assert!(refusal(&gw, "dep").is_some());
@@ -414,7 +386,7 @@ async fn a_forced_restart_passes_a_tripped_breaker() {
         json!({"boot_id": boot.trim(), "services": {"crashy": {"tripped": true, "exits": []}}}).to_string(),
     )
     .unwrap();
-    let gw = node.open(no_peers()).await;
+    let gw = node.open().await;
     awm_gateway::supervisor::start_all(&gw, false).await;
     assert!(gw.supervisor.failed().contains(&"crashy".to_string()));
 
@@ -465,8 +437,8 @@ async fn a_mount_streams_its_response() {
     tokio::spawn(async move { axum::serve(listener, upstream).await });
 
     let node = Node::new();
-    let gw = node.open(no_peers()).await;
-    let id = gw.hub.register("sse", "sse", None, Some(mount)).unwrap();
+    let gw = node.open().await;
+    let id = gw.hub.register("sse", "sse", None, Some(mount), Default::default()).unwrap();
     let _claim = gw.hub.claim(&id);
     gw.hub.ready("sse", &json!({"functions": []}), &["sse".to_string()]);
     tokio::spawn(awm_gateway::server::serve(gw.clone()));
@@ -492,7 +464,7 @@ async fn another_account_is_refused_unless_a_service_proves_itself() {
     let token_file = node.state.join("ext.token");
     std::fs::write(&token_file, "s3cret\n").unwrap();
     node.config(&format!("[[external]]\nservice = \"ext\"\ntoken_file = {token_file:?}\n"));
-    let gw = node.open(no_peers()).await;
+    let gw = node.open().await;
     let app = awm_gateway::server::router(gw.clone()).layer(MockConnectInfo(Peer { uid: Some(own_uid() + 1) }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());

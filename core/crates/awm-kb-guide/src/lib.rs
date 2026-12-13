@@ -1,5 +1,6 @@
-//! guide, the source inside kb that answers how to use awm. It is listed with `default: false`,
-//! so a query reaches it only by naming it. It holds the workspace docs and awm's `docs/`, each
+//! guide, the source inside kb that answers how to use awm. A query that names no source asks
+//! only its tool rows, so a search finds the tool to load; its docs rows answer a query that
+//! names it. It holds the workspace docs and awm's `docs/`, each
 //! installed plugin's `README.md`, `INSTALL.md` and shipped skills, and each tool's describe,
 //! in its own LanceDB at `<AWM_DIR>/services/kb/lance/guide/`.
 //!
@@ -490,7 +491,7 @@ impl Guide {
         let mut backoff = Duration::from_secs(2);
         let mut reconciled = false;
         loop {
-            match hub.subscribe("awm", topic, None, None).await {
+            match hub.subscribe("gateway", &format!("awm/{topic}"), None).await {
                 Ok(mut sub) => {
                     backoff = Duration::from_secs(2);
                     if topic == "plugins" {
@@ -523,9 +524,8 @@ impl Guide {
         }
     }
 
-    /// The caller's filter with the masked plugins left out, and for a caller on another node,
-    /// the singleton tools, which it may reach only through their host's door.
-    async fn scoped(&self, filter: &Map<String, Value>, veil: &Veil) -> Map<String, Value> {
+    /// The caller's filter with the masked plugins left out.
+    async fn scoped(&self, filter: &Map<String, Value>) -> Map<String, Value> {
         let mut parts: Vec<Value> = Vec::new();
         if !filter.is_empty() {
             parts.push(Value::Object(filter.clone()));
@@ -533,13 +533,6 @@ impl Guide {
         let masked: Vec<String> = self.masks.read().unwrap().iter().cloned().collect();
         if !masked.is_empty() {
             parts.push(json!({"plugin": {"$nin": masked}}));
-        }
-        if *veil != Veil::None {
-            let edges = awm_plugin_sdk::config::edges().unwrap_or_default();
-            let singletons: Vec<String> = edges.singletons.iter().map(|s| s.tool.clone()).collect();
-            if !singletons.is_empty() {
-                parts.push(json!({"tool": {"$nin": singletons}}));
-            }
         }
         match parts.len() {
             0 => Map::new(),
@@ -554,8 +547,8 @@ impl Source for Guide {
         NAME
     }
 
-    fn default(&self) -> bool {
-        false
+    fn default(&self) -> Option<Value> {
+        Some(json!({"section": "tools"}))
     }
 
     fn fields(&self) -> (&Fields, &[String]) {
@@ -568,7 +561,7 @@ impl Source for Guide {
 
     fn query(&self, ask: Ask) -> BoxFuture<'_, Result<Value, SourceError>> {
         Box::pin(async move {
-            let filter = self.scoped(&ask.source.filter, &ask.veil).await;
+            let filter = self.scoped(&ask.source.filter).await;
             let source = SourceFilter { filter, sort: ask.source.sort.clone() };
             let ask = awm_index::Ask::new(&self.fields, ask.text.as_ref(), &source, &ask.veil, ask.max, ask.vector).map_err(SourceError::of)?;
             let mut out = self.index.answer(&ask).await.map_err(SourceError::of)?.to_json();
@@ -577,9 +570,9 @@ impl Source for Guide {
         })
     }
 
-    fn get<'a>(&'a self, id: &'a str, veil: &'a Veil, _session: Option<&'a str>) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>> {
+    fn get<'a>(&'a self, id: &'a str, _veil: &'a Veil, _session: Option<&'a str>) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>> {
         Box::pin(async move {
-            let filter = self.scoped(&Map::new(), veil).await;
+            let filter = self.scoped(&Map::new()).await;
             let cond = awm_index::sql::filter_sql(&self.fields, &filter).map_err(SourceError::of)?;
             self.index.document(id, &cond).await.map_err(SourceError::of)
         })
@@ -587,7 +580,7 @@ impl Source for Guide {
 
     fn status(&self) -> BoxFuture<'_, Value> {
         Box::pin(async move {
-            let filter = self.scoped(&Map::new(), &Veil::None).await;
+            let filter = self.scoped(&Map::new()).await;
             let cond = awm_index::sql::filter_sql(&self.fields, &filter).unwrap_or_else(|_| "true".into());
             let units = self.state.try_lock().ok().map(|s| s.units.len());
             let masked: Vec<String> = self.masks.read().unwrap().iter().cloned().collect();

@@ -71,7 +71,7 @@ fn pick<'a>(seats: &'a [Seat], channel: &str, latest: Option<&store::Latest>) ->
 
 impl App {
     async fn agent_seats(&self, call: &Call) -> Result<(String, Vec<Seat>), VerbError> {
-        let who = holders::caller(call, "a seat").await?;
+        let who = holders::caller(call, "a seat")?;
         let seats = self.seats.store.of_session(&who.session).await;
         if seats.is_empty() {
             return Err(VerbError::new("HolderError", "this session is no seat's agent on this node"));
@@ -79,8 +79,9 @@ impl App {
         Ok((who.session, seats))
     }
 
-    async fn send(&self, call: Call) -> Result<Value, VerbError> {
+    async fn send(&self, mut call: Call) -> Result<Value, VerbError> {
         let (session, seats) = self.agent_seats(&call).await?;
+        awm_plugin_sdk::files::inline(&mut call.args)?;
         let latest = self.seats.store.line(&session).await;
         let seat = pick(&seats, &s(&call.args, "channel"), latest.as_ref())?;
         let text = s(&call.args, "text");
@@ -191,9 +192,9 @@ impl App {
         if call.level() < wanted {
             return Err(VerbError::permission(format!("seats wake: a {} call writes into no seat above its own level, and this seat is {}", call.level().as_str(), wanted.as_str())));
         }
-        let sender = match holders::caller(&call, "a seat line").await {
+        let sender = match holders::caller(&call, "a seat line") {
             Ok(h) => format!("{}@{}, {}, session {}", if h.name.is_empty() { "agent" } else { &h.name }, h.node, call.level().as_str(), h.session),
-            Err(_) => format!("unknown@{}, {}", call.peer_node().unwrap_or(&call.ctx.env().node), call.level().as_str()),
+            Err(_) => format!("unknown@{}, {}", call.caller_node(), call.level().as_str()),
         };
         self.seats.take_line(&seat.key(), &format!("[agent/{sender}] {text}")).await;
         Ok(json!({"ok": true, "seat": self.public(&seat).await}))

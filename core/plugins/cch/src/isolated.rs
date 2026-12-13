@@ -1328,9 +1328,9 @@ mod tests {
     #[tokio::test]
     async fn test_a_peer_that_is_not_domestic_cannot_start_one() {
         let h = host();
-        let refusal = crate::app::caller_refusal(Some("peer"), || unreachable!("a bare peer names no node"));
+        let refusal = crate::app::caller_refusal(Some("far"), || Ok(Default::default()));
         let out = start(&h, "x", "", refusal).await;
-        assert!(out["ok"] == false && out["reason"].as_str().unwrap().contains("unverified"), "{out}");
+        assert!(out["ok"] == false && out["reason"].as_str().unwrap().contains("holds no edge"), "{out}");
         assert!(h.docker.verbs().is_empty());
     }
 

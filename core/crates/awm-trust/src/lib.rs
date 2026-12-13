@@ -1,11 +1,12 @@
-//! The fleet's edge list, trust per session, grant checks and the service door.
+//! The fleet's edge list, trust per session, grant checks and the private marks.
 //!
 //! The Python twin is `awm.config.edges` plus `awm.trustpolicy`. Both read the
 //! same `edges.yml` and the same grant envelope, so they must agree byte for byte.
 
 pub mod edges;
 pub mod grant;
-pub mod port;
+pub mod mesh;
+pub mod privacy;
 pub mod requests;
 pub mod session_grant;
 pub mod trust;

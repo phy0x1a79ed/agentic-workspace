@@ -11,7 +11,7 @@ use crate::common::*;
 use serde_json::{json, Value};
 
 async fn hits(r: &Rig, words: &str) -> Vec<String> {
-    let out = r.app.query(&json!({"query": words}), None).await.unwrap();
+    let out = r.app.query(&json!({"query": words}), false).await.unwrap();
     let mut v: Vec<String> = out["hits"].as_array().unwrap().iter().map(|h| h["id"].as_str().unwrap().to_string()).collect();
     v.sort();
     v
@@ -24,12 +24,12 @@ async fn a_sweep_indexes_what_it_archived() {
     let p = r.projects().join("proj");
     write(&p.join("sess.jsonl"), &msgs(&["swept words here", "second line"]), 30.0);
     write(&p.join("fresh.jsonl"), &msgs(&["swept words, but live"]), 0.0);
-    let out = r.app.sweep(&json!({}), None, "manual").await.unwrap();
+    let out = r.app.sweep(&json!({}), false, "manual").await.unwrap();
     assert_eq!(out["sessions"], 1);
     assert_eq!(hits(&r, "swept words").await, ["fresh:1", "sess:1"], "the live session is caught up by the query");
     let rec = r.app.ix().unwrap().record("proj", "sess").unwrap();
     assert_eq!((rec.rows, rec.lines, rec.error), (2, 2, None));
-    let dry = r.app.sweep(&json!({"dry_run": true}), None, "manual").await.unwrap();
+    let dry = r.app.sweep(&json!({"dry_run": true}), false, "manual").await.unwrap();
     assert_eq!(dry["sessions"], 0);
 }
 
@@ -40,14 +40,14 @@ async fn a_prune_forgets_what_it_deleted_and_a_restore_keeps_it() {
     write_gz(&r.archive().join("proj/new.jsonl.gz"), &msgs(&["kept words"]), 30.0);
     r.indexed().await;
     assert_eq!(hits(&r, "words").await, ["new:1", "old:1"]);
-    r.app.prune(&json!({"days": 365}), None).await.unwrap();
+    r.app.prune(&json!({"days": 365}), false).await.unwrap();
     assert_eq!(hits(&r, "words").await, ["new:1", "old:1"], "a dry run deletes nothing");
-    let out = r.app.prune(&json!({"days": 365, "dry_run": false}), None).await.unwrap();
+    let out = r.app.prune(&json!({"days": 365, "dry_run": false}), false).await.unwrap();
     assert_eq!(out["sessions"], 1);
     assert_eq!(hits(&r, "words").await, ["new:1"]);
     assert!(r.app.ix().unwrap().record("proj", "old").is_none());
     // A restore copies the session out and keeps the archived copy, so its rows stay.
-    r.app.restore(&json!({"project": "proj", "session": "new"}), None).await.unwrap();
+    r.app.restore(&json!({"project": "proj", "session": "new"}), false).await.unwrap();
     assert!(r.archive().join("proj/new.jsonl.gz").exists());
     assert_eq!(hits(&r, "kept").await, ["new:1"]);
 }
@@ -103,7 +103,7 @@ async fn the_source_answers_from_the_index() {
     write_gz(&r.archive().join("-home-b/s2.jsonl.gz"), &line("2026-01-01T00:00:00Z", "a sink in the kitchen"), 30.0);
     r.indexed().await;
     let src = Transcripts::new(Arc::new(r.app));
-    assert_eq!((src.name(), src.default(), src.takes_vectors()), ("transcripts", false, false));
+    assert_eq!((src.name(), src.default().is_some(), src.takes_vectors()), ("transcripts", false, false));
     assert_eq!(src.fields().1, ["title", "ts"]);
 
     let out = src.query(ask(json!({"$contains": "kitchen sink"}), json!({}), Veil::None, 10)).await.unwrap();

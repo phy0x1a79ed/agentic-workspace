@@ -9,7 +9,8 @@ requires-python = ">=3.11"
 description = "AWM claude-science service: supervise the Claude Science workbench daemon (adopt-don't-own), declare its UI and preview origins as auth fronts, and bridge a curated slice of awm's tool surface to it as an MCP connector."
 dependencies = [
     "awm-config",
-    "awm-gatewayclient==0.2.0",
+    "awm-gatewayclient==0.3.1",
+    "cryptography>=42",
     "starlette",
     "uvicorn",
 ]

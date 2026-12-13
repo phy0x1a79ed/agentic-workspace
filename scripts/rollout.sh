@@ -12,8 +12,4 @@ fi
 export AWM_WORKSPACE=$ws
 bin=${AWM_BIN:-$HOME/.local/bin/awm}
 [ -x "$bin" ] || { echo "rollout.sh: no awm binary at $bin. Set AWM_BIN" >&2; exit 1; }
-# A deploy older than `awm rollout` still rolls out through routine. Wave C deletes this with routine.
-if ! "$bin" rollout --help >/dev/null 2>&1; then
-    exec "${AWM_DIR:-$ws/.awm}/bin/routine" rollout "$@"
-fi
 exec "$bin" rollout "$@"

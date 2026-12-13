@@ -608,7 +608,7 @@ pub async fn sync_verb(desk: &Desk, swarm: Option<&str>, c: &Call) -> Result<Val
 
 /// The `metrics` verb: for a plugin on this node, as operations serves the page.
 pub async fn ask_verb(desk: &Desk, c: &Call) -> Result<Value, VerbError> {
-    if c.caller.node != c.ctx.env().node || c.as_.is_some() {
+    if c.caller.node != c.ctx.env().node || c.remote() {
         return Err(VerbError::permission("metrics answers this node's own plugins only"));
     }
     let Some(node) = c.arg::<String>("node")? else { return Ok(desk.ask_all()) };

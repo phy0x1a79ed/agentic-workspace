@@ -23,6 +23,33 @@ major = 1
 service = "channel"
 verbs = ["attach", "close", "drain", "encrypt", "join", "open", "send", "status", "write"]
 
+[tool.verb.attach]
+identity = true
+
+[tool.verb.close]
+identity = true
+
+[tool.verb.drain]
+identity = true
+
+[tool.verb.encrypt]
+identity = true
+
+[tool.verb.join]
+identity = true
+
+[tool.verb.open]
+identity = true
+
+[tool.verb.send]
+identity = true
+
+[tool.verb.status]
+identity = true
+
+[tool.verb.write]
+identity = true
+
 # Callers name the singleton `relay` in edges.yml, so the tool keeps its name.
 [[tool]]
 name = "relay"

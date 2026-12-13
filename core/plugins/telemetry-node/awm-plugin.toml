@@ -3,6 +3,7 @@
 [plugin]
 name = "telemetry-node"
 version = "0.1.0"
+exclusive = true
 
 [[service]]
 name = "telemetry-node"
@@ -14,6 +15,7 @@ platform = ["linux"]
 
 [[calls]]
 tool = "reflection"
+emits = ["sessions"]
 verbs = ["list_other"]
 
 [[calls]]
@@ -34,4 +36,9 @@ soft = true
 [[calls]]
 tool = "ssh"
 verbs = ["status"]
+soft = true
+
+[[calls]]
+tool = "gateway"
+emits = ["awm/plugins", "awm/services", "awm/usage"]
 soft = true

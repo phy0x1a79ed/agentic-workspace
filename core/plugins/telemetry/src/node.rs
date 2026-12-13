@@ -25,7 +25,7 @@ pub const RESYNC_BEATS: u32 = 5;
 const OWN_PLUGINS: [&str; 2] = ["telemetry", "telemetry-node"];
 
 /// The topics the node part follows on its own gateway: `(service, topic)`.
-pub const TOPICS: [(&str, &str); 4] = [("reflection", "sessions"), ("awm", "services"), ("awm", "usage"), ("awm", "plugins")];
+pub const TOPICS: [(&str, &str); 4] = [("reflection", "sessions"), ("gateway", "awm/services"), ("gateway", "awm/usage"), ("gateway", "awm/plugins")];
 
 pub enum Msg {
     Item(Box<Item>),
@@ -68,13 +68,13 @@ pub fn message(service: &str, topic: &str, payload: &Value, here: &str) -> Optio
             }
             Some(Msg::Item(Box::new(Item::Session { event, session, ts: parse_ts(payload.get("ts")) })))
         }
-        ("awm", "services") => Some(Msg::Item(Box::new(Item::Service {
+        ("gateway", "awm/services") => Some(Msg::Item(Box::new(Item::Service {
             service: s("service")?,
             plugin: s("plugin"),
             up: s("event")? == "up",
             ts: parse_ts(payload.get("ts")),
         }))),
-        ("awm", "usage") => {
+        ("gateway", "awm/usage") => {
             let tool = s("tool")?;
             if tool == crate::verbs::TOOL || s("plugin").is_some_and(|p| OWN_PLUGINS.contains(&p.as_str())) {
                 return None;
@@ -82,7 +82,7 @@ pub fn message(service: &str, topic: &str, payload: &Value, here: &str) -> Optio
             let ok = payload.get("ok").and_then(Value::as_bool).unwrap_or(true);
             Some(Msg::Usage { tool, ts: parse_ts(payload.get("ts")).unwrap_or_else(Utc::now), ok })
         }
-        ("awm", "plugins") => Some(Msg::Refresh),
+        ("gateway", "awm/plugins") => Some(Msg::Refresh),
         _ => None,
     }
 }
@@ -192,7 +192,7 @@ pub fn start(hub: Hub, node: String, swarm: String, probe: Arc<dyn Probe>, forwa
                 move || {
                     let (hub, seen, tx) = (hub.clone(), seen.clone(), tx_c.clone());
                     async move {
-                        let stream = hub.subscribe(service, topic, None, None).await?;
+                        let stream = hub.subscribe(service, topic, None).await?;
                         if missed_events(seen.get()) {
                             let _ = tx.send(Msg::Resync);
                         }
@@ -229,23 +229,26 @@ pub fn forward_through(hub: Hub) -> Forward {
 }
 
 /// The probe of a running node: reflection's `list_other`, the gateway's `/hub/table` and
-/// `/hub/plugins`, and the edge list.
+/// `/hub/plugins`, and the catalogue.
 pub struct GatewayProbe {
     pub hub: Hub,
     pub node: String,
+    /// The gateway's HTTP base and the service token file, from the spawn environment.
+    base: String,
+    token_file: Option<std::path::PathBuf>,
     http: reqwest::Client,
 }
 
 impl GatewayProbe {
-    pub fn new(hub: Hub, node: String) -> Self {
+    pub fn new(hub: Hub, node: String, env: &awm_plugin_sdk::Env) -> Self {
         let http = reqwest::Client::builder().no_proxy().build().expect("reqwest client builds");
-        Self { hub, node, http }
+        Self { hub, node, base: env.hub_url.clone(), token_file: env.token_file.clone(), http }
     }
 
     async fn get(&self, path: &str) -> anyhow::Result<Value> {
-        let mut req = self.http.get(format!("{}{path}", self.hub.base_url())).timeout(Duration::from_secs(10));
-        if let Some(t) = self.hub.token() {
-            req = req.header("X-Awm-Service-Token", t);
+        let mut req = self.http.get(format!("{}{path}", self.base)).timeout(Duration::from_secs(10));
+        if let Some(t) = self.token_file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()) {
+            req = req.header("X-Awm-Service-Token", t.trim());
         }
         let resp = req.send().await?.error_for_status()?;
         Ok(resp.json().await?)
@@ -254,13 +257,22 @@ impl GatewayProbe {
     async fn read_tools(&self) -> anyhow::Result<(Vec<ServiceRow>, Vec<ToolRow>, Vec<PluginRow>)> {
         let table = self.get("/hub/table").await?;
         let plugins = self.get("/hub/plugins").await?;
-        let edges = config::edges().unwrap_or_default();
-        Ok(services_and_tools(&table, &plugins, &edges.door_singletons(&self.node).iter().map(|s| (s.tool.clone(), s.host.clone())).collect::<Vec<_>>()))
+        let cat = self.hub.catalogue();
+        let here = cat.local().map(|n| n.entries.iter().map(|e| e.tool.as_str()).collect::<Vec<_>>()).unwrap_or_default();
+        let mut doors: Vec<(String, String)> = Vec::new();
+        for n in cat.nodes.values().filter(|n| n.node != cat.node && n.connected) {
+            for e in n.entries.iter().filter(|e| !here.contains(&e.tool.as_str())) {
+                if !doors.iter().any(|(t, _)| *t == e.tool) {
+                    doors.push((e.tool.clone(), n.node.clone()));
+                }
+            }
+        }
+        Ok(services_and_tools(&table, &plugins, &doors))
     }
 }
 
 /// The node's services, up when enabled and in the live table, and the tools it can use: its
-/// own and the singletons behind other hosts' doors.
+/// own and each peer's tool this node does not serve, with its host.
 pub fn services_and_tools(table: &Value, plugins: &Value, doors: &[(String, String)]) -> (Vec<ServiceRow>, Vec<ToolRow>, Vec<PluginRow>) {
     let rows = table.as_array().cloned().unwrap_or_default();
     let live_plugins: Vec<&str> = rows.iter().filter_map(|t| t.get("plugin").and_then(Value::as_str)).collect();
@@ -377,13 +389,13 @@ mod tests {
         assert!(message("reflection", "sessions", &ev, "lyra").is_none(), "another node's session is not ours to report");
 
         let up = json!({"service": "social", "plugin": "social", "event": "down", "pid": 9, "ts": 1});
-        assert!(matches!(message("awm", "services", &up, "m"), Some(Msg::Item(i)) if matches!(*i, Item::Service { up: false, .. })));
+        assert!(matches!(message("gateway", "awm/services", &up, "m"), Some(Msg::Item(i)) if matches!(*i, Item::Service { up: false, .. })));
 
         let own = json!({"plugin": "telemetry-node", "surface": "plugin", "tool": "telemetry", "verb": "report", "ok": true});
-        assert!(message("awm", "usage", &own, "m").is_none(), "a report never reports itself");
+        assert!(message("gateway", "awm/usage", &own, "m").is_none(), "a report never reports itself");
         let used = json!({"plugin": "journal", "surface": "mcp", "tool": "journal", "verb": "post", "ok": false, "ts": "2026-11-07T10:00:00Z"});
-        assert!(matches!(message("awm", "usage", &used, "m"), Some(Msg::Usage { ok: false, .. })));
-        assert!(matches!(message("awm", "plugins", &json!({"plugin": "kb", "event": "updated"}), "m"), Some(Msg::Refresh)));
+        assert!(matches!(message("gateway", "awm/usage", &used, "m"), Some(Msg::Usage { ok: false, .. })));
+        assert!(matches!(message("gateway", "awm/plugins", &json!({"plugin": "kb", "event": "updated"}), "m"), Some(Msg::Refresh)));
     }
 
     #[test]

@@ -189,13 +189,8 @@ class TwoFAService:
         """
         from awm import gatewayclient
 
-        def _stream():
-            # peer selector read per connection, so a re-home takes effect on
-            # the next reconnect without a restart.
-            return gatewayclient.subscribe("social", "command")
-
         self._social_sub = gatewayclient.SupervisedSubscription(
-            "2fa/social.command", _stream, self._handle_social_command)
+            "2fa/social.command", lambda: gatewayclient.subscribe("social", "command"), self._handle_social_command)
         await self._social_sub.run()
 
     async def _handle_social_command(self, ev: Any) -> None:

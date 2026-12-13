@@ -3,14 +3,20 @@ name = "routine"
 version = "0.2.0"
 # No refresh hook: the land batch that refreshes a node runs outside this service, and a
 # hook that restarted it mid-batch would kill the run that called it.
+exclusive = true
 
 [[service]]
 name = "routine"
 
 [[tool]]
 name = "routine"
+node = true
 major = 1
 verbs = ["cancel", "install", "list", "runs", "schedule", "trigger", "uninstall", "unschedule"]
+
+# Another node lists its routines through `node`.
+[tool.verb.list]
+level = "public"
 
 # Every call is soft: a failed run falls back from the fixer (reflection) to the notice
 # (social), then to the log.

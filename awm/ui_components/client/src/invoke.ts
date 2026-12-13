@@ -14,8 +14,8 @@
 import { apiFetch, HttpError } from './auth';
 
 export interface CallOpts {
-  /** Run the verb on another node. */
-  peer?: string;
+  /** Run the verb on another node, for a tool that takes `node`. */
+  node?: string;
 }
 
 export interface ToolClient {
@@ -29,8 +29,7 @@ export async function invoke<T = unknown>(
   args: Record<string, unknown> = {},
   opts: CallOpts = {},
 ): Promise<T> {
-  const envelope: Record<string, unknown> = { verb, args };
-  if (opts.peer) envelope.peer = opts.peer;
+  const envelope: Record<string, unknown> = { verb, args: opts.node ? { ...args, node: opts.node } : args };
   let reply: { result?: unknown };
   try {
     reply = await apiFetch<{ result?: unknown }>('/invoke', {
@@ -75,7 +74,7 @@ export function openSession(
 ): WebSocket {
   const path = `/hub/session/${encodeURIComponent(service)}/${encodeURIComponent(kind)}`;
   const u = new URL(toWsUrl(path));
-  if (opts.peer) u.searchParams.set('peer', opts.peer);
+  if (opts.node) u.searchParams.set('node', opts.node);
   const ws = opts.protocols !== undefined
     ? new WebSocket(u.toString(), opts.protocols)
     : new WebSocket(u.toString());

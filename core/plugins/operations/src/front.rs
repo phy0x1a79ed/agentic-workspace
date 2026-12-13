@@ -17,8 +17,6 @@ use crate::relay::{async_trait_free::BoxFut, ClientError, Relay};
 /// What the front asks of other plugins. Each degrades: a missing answer is no session or no
 /// notice, never a failed call.
 pub trait Outside: Send + Sync {
-    /// The session behind a pid on this node: `{session_id, name}`.
-    fn session_of(&self, pid: u32) -> BoxFut<'_, Option<Value>>;
     /// One line to Tony's notifications channel.
     fn dm<'a>(&'a self, text: &'a str) -> BoxFut<'a, bool>;
 }
@@ -31,20 +29,18 @@ fn attach_name(session: &str) -> Option<String> {
 /// Who is calling, from the gateway's stamps.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stamp {
-    pub pid: Option<u32>,
-    /// `_caller_session_id`: the R9 id of an isolated session.
+    /// The R9 id of the calling session, from its token or the gateway.
     pub session_id: Option<String>,
-    /// `_caller_session`: the claim of a session on another node.
-    pub claim: Option<Value>,
-    /// The node a call from another node's service came from, by its `as` stamp.
-    pub peer: Option<String>,
+    pub name: Option<String>,
+    /// The node the calling session runs on, or the node a service's call came from.
+    pub node: Option<String>,
     /// The plugin of this node that made the call, as the gateway's frame names it.
     pub plugin: Option<String>,
 }
 
 impl Stamp {
     pub fn is_session(&self) -> bool {
-        self.pid.is_some() || self.session_id.is_some() || self.claim.is_some()
+        self.session_id.is_some()
     }
 }
 
@@ -112,21 +108,7 @@ impl Front {
     // -- who is calling ----------------------------------------------------------------
 
     async fn identify(&self, stamp: &Stamp) -> Caller {
-        if let Some(s) = &stamp.session_id {
-            return Caller { session_id: Some(norm(s)), ..Caller::default() };
-        }
-        if let Some(c) = stamp.claim.as_ref().filter(|c| str_of(c, "session_id").is_some()) {
-            let node = str_of(c, "node");
-            return Caller {
-                session_id: str_of(c, "session_id").map(|s| norm(&s)),
-                name: str_of(c, "name"),
-                node: node.filter(|n| *n != self.node),
-            };
-        }
-        let service = || Caller { node: stamp.peer.clone().filter(|n| *n != self.node), ..Caller::default() };
-        let Some(pid) = stamp.pid else { return service() };
-        let Some(rec) = self.outside.session_of(pid).await else { return service() };
-        Caller { session_id: str_of(&rec, "session_id").map(|s| norm(&s)), name: str_of(&rec, "name"), node: None }
+        Caller { session_id: stamp.session_id.as_deref().map(norm), name: stamp.name.clone(), node: stamp.node.clone().filter(|n| *n != self.node) }
     }
 
     async fn session(&self, args: &Value, stamp: &Stamp, required: bool) -> Result<(Option<String>, Caller), String> {

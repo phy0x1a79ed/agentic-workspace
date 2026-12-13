@@ -1,65 +1,28 @@
-//! The node part and the roster end to end, against a fake gateway that serves the emit topics
+//! The node part and the roster end to end, against a stub mesh that serves the emit topics
 //! the contract names. The test pushes each event; nothing in the plugin waits on a clock.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use awm_plugin_sdk::axum::extract::ws::{Message, WebSocketUpgrade};
-use awm_plugin_sdk::axum::extract::{Path, State};
-use awm_plugin_sdk::axum::routing::get;
-use awm_plugin_sdk::axum::Router;
 use awm_plugin_sdk::config::EdgeList;
-use awm_plugin_sdk::{Caller, Env, Hub, Service, TestService};
-use awm_plugin_telemetry::alcor::{self, RosterPart};
+use awm_plugin_sdk::testing::StubMesh;
+use awm_plugin_sdk::{Caller, Env, Service, TestService};
+use awm_plugin_telemetry::alcor::{self, Fleet, RosterPart};
 use awm_plugin_telemetry::node::{self, Forward, Probe};
 use awm_plugin_telemetry::roster::{Item, ServiceRow, Session, ToolRow};
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
-use tokio::sync::broadcast;
 
-/// A gateway that serves `/hub/emit/<service>/<topic>` and nothing else.
-#[derive(Clone, Default)]
-struct FakeEmitter {
-    topics: Arc<Mutex<HashMap<String, broadcast::Sender<String>>>>,
-    subscribers: Arc<Mutex<HashMap<String, usize>>>,
-}
+/// The mesh mizar's node part subscribes on: reflection's topics, and the gateway's.
+struct FakeEmitter(StubMesh);
 
 impl FakeEmitter {
-    fn channel(&self, key: &str) -> broadcast::Sender<String> {
-        self.topics.lock().unwrap().entry(key.into()).or_insert_with(|| broadcast::channel(64).0).clone()
-    }
-
     fn emit(&self, service: &str, topic: &str, payload: Value) {
-        self.channel(&format!("{service}/{topic}")).send(payload.to_string()).expect("a subscriber");
+        assert!(self.0.emit(service, topic, &payload) > 0, "{service}/{topic} has a subscriber");
     }
 
-    fn subscribed(&self, key: &str) -> bool {
-        self.subscribers.lock().unwrap().get(key).copied().unwrap_or(0) > 0
-    }
-
-    async fn serve(self) -> String {
-        let app = Router::new()
-            .route(
-                "/hub/emit/{service}/{topic}",
-                get(|State(me): State<FakeEmitter>, Path((service, topic)): Path<(String, String)>, ws: WebSocketUpgrade| async move {
-                    let key = format!("{service}/{topic}");
-                    let mut rx = me.channel(&key).subscribe();
-                    *me.subscribers.lock().unwrap().entry(key).or_default() += 1;
-                    ws.on_upgrade(move |mut socket| async move {
-                        while let Ok(text) = rx.recv().await {
-                            if socket.send(Message::Text(text.into())).await.is_err() {
-                                break;
-                            }
-                        }
-                    })
-                }),
-            )
-            .with_state(self);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { awm_plugin_sdk::axum::serve(listener, app).await.unwrap() });
-        format!("http://{addr}")
+    fn subscribed(&self, service: &str, topic: &str) -> bool {
+        self.0.subscribers(service, topic) > 0
     }
 }
 
@@ -86,7 +49,7 @@ impl Probe for FakeProbe {
 }
 
 fn env(dir: &std::path::Path) -> Env {
-    Env { hub_url: "http://127.0.0.1:1".into(), service: "telemetry".into(), plugin: "telemetry".into(), node: "alcor".into(), awm_dir: dir.into(), token_file: None }
+    Env::new("http://127.0.0.1:1", "telemetry", "alcor", dir)
 }
 
 type Roster = Arc<tokio::sync::Mutex<TestService>>;
@@ -97,7 +60,7 @@ fn forward_to(roster: Roster) -> Forward {
         let roster = roster.clone();
         Box::pin(async move {
             let caller = Caller { node: "mizar".into(), ..Caller::default() };
-            roster.lock().await.call_as("report", args, caller, Some("peer:mizar")).await.map_err(|e| anyhow::anyhow!("{e}"))
+            roster.lock().await.call_as("report", args, caller, None).await.map_err(|e| anyhow::anyhow!("{e}"))
         })
     })
 }
@@ -127,14 +90,16 @@ fn topics(frames: &[Value]) -> Vec<(String, String)> {
 #[tokio::test]
 async fn a_session_start_and_stop_reach_the_roster_within_seconds() {
     let tmp = tempfile::tempdir().unwrap();
-    let part = RosterPart::load(tmp.path().join("state"), Some("tony".into()), Arc::new(|| {
-        EdgeList::parse("nodes: {alcor: {role: homebase}}\nsingleton_doors: {alcor: {port: 2201, network: tailscale}}\nsingletons: [{tool: social, host: alcor, callers: []}]\n").unwrap()
-    })).unwrap();
+    let part = RosterPart::load(tmp.path().join("state"), Some("tony".into()), Arc::new(|| Fleet {
+        edges: EdgeList::parse("nodes: {alcor: {role: homebase}}\n").unwrap(),
+        singles: vec![("social".into(), "alcor".into())],
+    }))
+    .unwrap();
     let roster: Roster = Arc::new(tokio::sync::Mutex::new(alcor::service(Service::new(env(tmp.path())), part).into_test().await.unwrap()));
 
-    let fake = FakeEmitter::default();
-    let base = fake.clone().serve().await;
-    let hub = Hub::new(&base, None);
+    let mesh = StubMesh::new(&tmp.path().join("mizar"), "mizar");
+    mesh.tool("reflection", "mizar", &[], |_| Ok(json!({}))).tool("gateway", "mizar", &[], |_| Ok(json!({})));
+    let (fake, hub) = (FakeEmitter(mesh.clone()), mesh.hub("telemetry-node"));
     let _part = node::start(hub, "mizar".into(), "tony".into(), Arc::new(FakeProbe), forward_to(roster.clone()));
 
     // Each subscription's first connect sends the hello read at connect.
@@ -142,10 +107,9 @@ async fn a_session_start_and_stop_reach_the_roster_within_seconds() {
     assert_eq!(v["nodes"][0]["role"], "home");
     assert_eq!(v["nodes"][0]["sessions"][0]["link"], "https://claude.ai/code/boot");
     for (service, topic) in node::TOPICS {
-        let key = format!("{service}/{topic}");
         let start = Instant::now();
-        while !fake.subscribed(&key) {
-            assert!(start.elapsed() < Duration::from_secs(5), "{key} never subscribed");
+        while !fake.subscribed(service, topic) {
+            assert!(start.elapsed() < Duration::from_secs(5), "{service}/{topic} never subscribed");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
@@ -181,9 +145,9 @@ async fn a_session_start_and_stop_reach_the_roster_within_seconds() {
     assert_eq!(topics(&frames), [("roster".into(), "".into())]);
 
     // A service going down, and a use of a singleton from mizar.
-    fake.emit("awm", "services", json!({"service": "journal", "plugin": "journal", "event": "down", "pid": 7, "ts": "2026-11-07T10:02:00Z"}));
-    fake.emit("awm", "usage", json!({"v": 1, "ts": "2026-11-07T10:03:00Z", "plugin": "social", "surface": "mcp", "tool": "social", "verb": "seats", "ok": true}));
-    fake.emit("awm", "usage", json!({"v": 1, "ts": "2026-11-07T10:04:00Z", "plugin": "telemetry-node", "surface": "plugin", "tool": "telemetry", "verb": "report", "ok": true}));
+    fake.emit("gateway", "awm/services", json!({"service": "journal", "plugin": "journal", "event": "down", "pid": 7, "ts": "2026-11-07T10:02:00Z"}));
+    fake.emit("gateway", "awm/usage", json!({"v": 1, "ts": "2026-11-07T10:03:00Z", "plugin": "social", "surface": "mcp", "tool": "social", "verb": "seats", "ok": true}));
+    fake.emit("gateway", "awm/usage", json!({"v": 1, "ts": "2026-11-07T10:04:00Z", "plugin": "telemetry-node", "surface": "plugin", "tool": "telemetry", "verb": "report", "ok": true}));
     let (v, _) = until(&roster, "service and usage", |v| {
         let n = &v["nodes"][0];
         n["services"][0]["up"] == false && n["uses"].as_array().unwrap().iter().any(|u| u["tool"] == "social" && u["last_used"] == "2026-11-07T10:03:00Z")
@@ -195,6 +159,6 @@ async fn a_session_start_and_stop_reach_the_roster_within_seconds() {
     assert_eq!(services["services"][0]["last_used"], "2026-11-07T10:03:00Z");
 
     // A plugin change reads the node's tools again.
-    fake.emit("awm", "plugins", json!({"plugin": "kb", "event": "removed", "version": "x", "root": "core"}));
+    fake.emit("gateway", "awm/plugins", json!({"plugin": "kb", "event": "removed", "version": "x", "root": "core"}));
     until(&roster, "refresh", |v| v["nodes"][0]["uses"].as_array().unwrap().iter().any(|u| u["tool"] == "social" && u["listed"] == false)).await;
 }

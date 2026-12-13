@@ -385,7 +385,7 @@ pub fn mount(mut service: Service, dvc: Arc<Dvc>) -> Service {
             .verb(TOOL, name, v.description, v.params, move |call: Call| {
                 let d = d.clone();
                 async move {
-                    let peer = call.from_peer();
+                    let peer = call.remote();
                     d.handle(name, call.declared_args(), peer).await
                 }
             })

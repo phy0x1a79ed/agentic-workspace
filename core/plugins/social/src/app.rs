@@ -54,6 +54,20 @@ pub(crate) fn switch_caller(plugin: Option<&str>, from_peer: bool) -> bool {
     plugin == Some("operations") && !from_peer
 }
 
+/// A `files` entry: a path on this node, which the SDK wrote for a caller on another node, or
+/// an entry with its bytes inline.
+fn local_file(v: &Value) -> Result<OutFile, VerbError> {
+    let Some(path) = v.as_str() else { return OutFile::from_value(v) };
+    let p = Path::new(path);
+    if p.is_dir() {
+        return Err(VerbError::value(format!("send attaches files, and {path:?} is a folder")));
+    }
+    if !p.is_file() {
+        return Err(VerbError::new("FileNotFoundError", format!("send: no local file {path:?}")));
+    }
+    Ok(OutFile { filename: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), body: connectors::FileBody::Path(p.into()) })
+}
+
 fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
@@ -81,15 +95,6 @@ fn log_freed(freed: &[Mount]) {
 fn holder_label(m: &Mount) -> String {
     let name = if m.session_name.is_empty() { String::new() } else { format!(" ({})", m.session_name) };
     format!("{}@{}{name}", m.session_id, m.node)
-}
-
-fn level_of(call: &Call) -> Level {
-    let level = call.level();
-    let claimed = call.caller_claim().and_then(|c| c.get("trust")).and_then(Value::as_str).and_then(|t| t.parse::<Level>().ok());
-    match claimed {
-        Some(c) => level.min(c),
-        None => level,
-    }
 }
 
 impl Social {
@@ -194,7 +199,7 @@ impl Social {
 
     /// The calling session as a holder.
     async fn holder(&self, call: &Call) -> Result<Holder, holders::HolderError> {
-        holders::caller(call, "a seat").await
+        holders::caller(call, "a seat")
     }
 
     /// The chats of `account` the caller may read and answer, or None for no bound.
@@ -278,7 +283,7 @@ impl Social {
 
     /// Refuse a caller below trusted on a chat it does not hold.
     async fn held_only(&self, call: &Call, who: &Result<Holder, holders::HolderError>, account: &str, channel: &str) -> Result<(), VerbError> {
-        let level = level_of(call);
+        let level = call.level();
         if level == Level::Trusted {
             return Ok(());
         }
@@ -300,21 +305,12 @@ impl Social {
         let (account, channel, thread, _) = self.defaults(&call, who.as_ref().ok(), false).await?;
         self.held_only(&call, &who, &account, &channel).await?;
         let conn = self.conn(&account)?;
-        let mut files: Vec<OutFile> = match call.args.get("files") {
-            Some(Value::Array(a)) => a.iter().map(OutFile::from_value).collect::<Result<_, _>>()?,
+        let listed = match call.args.get("files") {
+            Some(Value::Array(a)) => a.clone(),
             _ => vec![],
         };
-        let path = s(&call.args, "file");
-        if !path.is_empty() {
-            let p = Path::new(&path);
-            if p.is_dir() {
-                return Err(VerbError::value(format!("send attaches one file, and {path:?} is a folder")));
-            }
-            if !p.is_file() {
-                return Err(VerbError::new("FileNotFoundError", format!("send: no local file {path:?}")));
-            }
-            files.push(OutFile { filename: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), body: connectors::FileBody::Path(p.into()) });
-        }
+        let path = Some(s(&call.args, "file")).filter(|p| !p.is_empty()).map(Value::String);
+        let files: Vec<OutFile> = listed.iter().chain(path.as_ref()).map(local_file).collect::<Result<_, _>>()?;
         let text = s(&call.args, "text");
         if text.is_empty() && files.is_empty() {
             return Err(VerbError::value("send needs text, a file, or both"));
@@ -374,7 +370,7 @@ impl Social {
             return Err(VerbError::runtime(format!("account {account:?} keeps no history; use fetch")));
         }
         let who = self.holder(&call).await.ok();
-        let allowed = self.chat_bound(&account, who.as_ref(), level_of(&call)).await;
+        let allowed = self.chat_bound(&account, who.as_ref(), call.level()).await;
         let channel = Some(s(&call.args, "channel")).filter(|c| !c.is_empty());
         if let (Some(a), Some(c)) = (&allowed, &channel) {
             if !a.contains(c) {
@@ -532,8 +528,7 @@ impl Social {
     }
 
     async fn parent_session(&self, node: &str, session: &str) -> Result<Option<String>, String> {
-        let peer = (node != self.here).then(|| node.to_string());
-        let opts = CallOpts { peer, timeout: Duration::from_secs(30), ..CallOpts::default() };
+        let opts = CallOpts { node: Some(node.to_string()), timeout: Duration::from_secs(30) };
         let out = self.hub.call_with("reflection", "list_other", json!({}), &opts).await.map_err(|e| e.to_string())?;
         for row in out.get("sessions").and_then(Value::as_array).into_iter().flatten() {
             if s(row, "session_id") == session {
@@ -566,7 +561,7 @@ impl Social {
                 return Ok(json!({"ok": false, "error": format!("{label} is held by {} since {}. Pass force=true to take it.", holder_label(e), e.mounted_at), "holder": e.holder()}));
             }
         }
-        if let Some(why) = self.mount_refusal(level_of(&call), &account, &seat.id, &who, evicted.as_ref()).await {
+        if let Some(why) = self.mount_refusal(call.level(), &account, &seat.id, &who, evicted.as_ref()).await {
             return Ok(json!({"ok": false, "error": format!("{label}: {why}")}));
         }
         let row = self.db.mount(Mount { account: account.clone(), channel_id: seat.id.clone(), channel_name: seat.name.clone(), node: who.node.clone(), session_id: who.session.clone(), session_name: who.name.clone(), mounted_at: String::new() }).await.map_err(|e| VerbError::runtime(e.to_string()))?;
@@ -626,7 +621,7 @@ impl Social {
             return Err(VerbError::value("forward: no pushed line names a chat for this session"));
         };
         let message_id = Some(s(&call.args, "message_id")).filter(|m| !m.is_empty()).unwrap_or(last_id);
-        let level = level_of(&call);
+        let level = call.level();
         self.held_only(&call, &Ok(who.clone()), &src_account, &src_channel).await?;
         let account = Some(s(&call.args, "account")).filter(|a| !a.is_empty()).unwrap_or_else(|| src_account.clone());
         let target_ref = s(&call.args, "channel");
@@ -654,7 +649,7 @@ impl Social {
 
     /// The seat an Ops switch names, for operations on this node only.
     async fn ops_seat(&self, call: &Call) -> Result<crate::seats::store::Seat, VerbError> {
-        if !switch_caller(call.plugin.as_deref(), call.from_peer()) {
+        if !switch_caller(call.caller_plugin(), call.remote()) {
             return Err(VerbError::permission(format!("{}: only operations on this node runs this", call.verb)));
         }
         let seat = s(&call.args, "seat");
@@ -689,10 +684,10 @@ impl Social {
 
     /// The node a seat host's call speaks for: the door's stamp, and no session's word.
     fn seat_host(&self, call: &Call) -> Result<String, VerbError> {
-        if call.caller_claim().is_some() || call.caller_session_id().is_some() {
+        if call.caller_session().is_some() {
             return Err(VerbError::permission(format!("{}: only a node's seats plugin calls this", call.verb)));
         }
-        Ok(call.peer_node().unwrap_or(&self.here).to_string())
+        Ok(call.caller.node.clone())
     }
 
     pub async fn seat_pull(&self, call: Call) -> Result<Value, VerbError> {

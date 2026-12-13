@@ -3,6 +3,7 @@ name = "rlm-factorio"
 # Restarts this plugin alone after a deploy (routines.md R33).
 refresh = "awm gateway service-restart --name rlm-factorio"
 version = "0.1.0"
+exclusive = true
 
 [[service]]
 name = "rlm-factorio"
@@ -20,6 +21,10 @@ verbs = [
     "tool", "tool_list", "tool_sync", "wait", "wait_until", "walk", "world_load", "world_new",
     "world_save",
 ]
+
+# The seat's owner is the calling session, which a call from another node names only with its token.
+[tool.verb.join]
+identity = true
 
 [needs]
 secrets = ["RLM_FACTORIO_ADMIN_TOKEN_FILE"]

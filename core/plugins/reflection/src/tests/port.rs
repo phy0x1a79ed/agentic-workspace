@@ -51,7 +51,7 @@ const SELF_ACTING: [&str; 14] = [
 ];
 
 /// Every self-acting verb either takes no `to` or defaults it to the caller, and each one finds
-/// the caller through the one helper: the provider sees the caller's own pid.
+/// the caller through the one helper: the provider sees the caller's own session id.
 #[tokio::test]
 async fn every_self_acting_verb_defaults_to_or_takes_none() {
     let table = specs();
@@ -61,15 +61,13 @@ async fn every_self_acting_verb_defaults_to_or_takes_none() {
         assert!(to.is_none_or(|j| j.get("required") != Some(&json!(true))), "{verb} requires to");
 
         let fx = Fx::new();
-        let args = crate::app::merged(&json!({"_caller_pid": ME}), &needs(verb));
-        let out = fx.run(verb, args).await;
+        let out = fx.run_me(verb, needs(verb)).await;
         assert!(!out.to_string().contains("to is required"), "{verb}: {out}");
-        assert!(fx.cc().calls_of("resolve").contains(&json!({"pid": ME})), "{verb} did not resolve the caller");
+        assert!(fx.cc().calls_of("status").contains(&json!({"session_id": my_id()})), "{verb} did not resolve the caller");
         let acted: Vec<(String, Value)> =
             fx.cc().calls.lock().unwrap().iter().filter(|(v, _)| !["resolve", "find", "status"].contains(&v.as_str())).cloned().collect();
         for (sent, a) in &acted {
-            let mine = a["pid"] == json!(ME) || a["ref"] == "j1" || a["session_id"] == json!(my_id());
-            assert!(mine, "{verb} sent {sent} for someone else: {a}");
+            assert!(a["session_id"] == json!(my_id()), "{verb} sent {sent} for someone else: {a}");
         }
         fx.app.settle().await;
     }
@@ -78,25 +76,16 @@ async fn every_self_acting_verb_defaults_to_or_takes_none() {
 #[tokio::test]
 async fn stop_with_no_to_is_the_callers_own_session_and_needs_confirm() {
     let fx = Fx::new();
-    let out = fx.run("stop", json!({"_caller_pid": ME})).await;
+    let out = fx.run_me("stop", json!({})).await;
     assert_eq!(out["kind"], "self", "{out}");
     assert_eq!(out["reason"], "that is your own session; stopping it ends this conversation. Pass confirm=true to proceed.");
     assert!(fx.cc().calls_of("stop").is_empty());
 
     fx.cc().answer("stop", json!({"ok": true, "session_id": my_id()}));
-    let out = fx.run("stop", json!({"_caller_pid": ME, "confirm": true})).await;
+    let out = fx.run_me("stop", json!({"confirm": true})).await;
     assert!(ok(&out), "{out}");
-    assert_eq!(fx.cc().calls_of("stop"), [json!({"session_id": my_id(), "pid": ME, "keep": false, "confirm": true})]);
-    assert!(fx.asked().is_empty(), "a self-stop asks no steer policy");
-    fx.app.settle().await;
-}
-
-#[tokio::test]
-async fn an_isolated_caller_stops_itself_by_its_session_id() {
-    let fx = Fx::new();
-    assert_eq!(fx.run("stop", json!({"_caller_session_id": my_id()})).await["kind"], "self");
-    fx.run("stop", json!({"_caller_session_id": my_id(), "confirm": true})).await;
     assert_eq!(fx.cc().calls_of("stop"), [json!({"session_id": my_id(), "keep": false, "confirm": true})]);
+    assert!(fx.asked().is_empty(), "a self-stop asks no steer policy");
     fx.app.settle().await;
 }
 
@@ -121,7 +110,7 @@ async fn a_claim_that_calls_back_into_reflection_does_not_hang() {
         })
     });
     *fx.gw().on_claim.lock().unwrap() = Some(reentered);
-    let start = fx.run("start_other", json!({"_caller_pid": ME, "project": "awm", "scope": "x"}));
+    let start = fx.run_me("start_other", json!({"project": "awm", "scope": "x"}));
     let out = tokio::time::timeout(Duration::from_secs(10), start).await.expect("the start hung on its own claim");
     assert!(ok(&out) && out["claim"]["claimed"] == true, "{out}");
     assert_eq!(fx.trust_file().await[third()]["level"], "cooperative");
@@ -143,7 +132,7 @@ async fn a_stop_tells_each_peer_that_the_session_retired() {
     fx.set_peers(&["altair", "alcor"]);
     fx.cc().set("j2", peer_row());
     fx.cc().answer("stop", json!({"ok": true, "session_id": other()}));
-    assert!(ok(&fx.run("stop_other", json!({"_caller_pid": ME, "to": {"id": other()}})).await));
+    assert!(ok(&fx.run_me("stop_other", json!({"to": {"id": other()}})).await));
     fx.app.settle().await;
     let told: Vec<(String, String)> = fx.gw().peer_calls().into_iter().filter(|(_, v, _)| v == "retired").map(|(p, _, a)| (p, a["session_id"].as_str().unwrap().into())).collect();
     assert_eq!(told, [("altair".to_string(), other()), ("alcor".to_string(), other())]);
@@ -195,11 +184,11 @@ async fn list_other_names_each_failing_provider_and_fills_every_row_key() {
 #[tokio::test]
 async fn a_message_to_a_gone_session_says_so_in_its_code() {
     let fx = Fx::new();
-    let out = fx.run("message", json!({"_caller_pid": ME, "to": {"name": "nobody"}, "text": "hi"})).await;
+    let out = fx.run_me("message", json!({"to": {"name": "nobody"}, "text": "hi"})).await;
     assert!(refused(&out) && out["code"] == "gone", "{out}");
     fx.cc().set("j2", peer_row());
     fx.cc().answer("send", json!({"ok": false, "unknown_ref": true, "reason": "j2 ended"}));
-    let out = fx.run("message", json!({"_caller_pid": ME, "to": {"id": other()}, "text": "hi"})).await;
+    let out = fx.run_me("message", json!({"to": {"id": other()}, "text": "hi"})).await;
     assert_eq!(out["code"], "gone", "{out}");
 }
 
@@ -207,7 +196,7 @@ async fn a_message_to_a_gone_session_says_so_in_its_code() {
 async fn a_start_refusal_keeps_the_providers_code() {
     let fx = Fx::new();
     fx.cc().answer("start", json!({"ok": false, "code": "no_seat", "reason": "no seat is free"}));
-    let out = fx.run("start_other", json!({"_caller_pid": ME, "project": "awm", "scope": "x"})).await;
+    let out = fx.run_me("start_other", json!({"project": "awm", "scope": "x"})).await;
     assert_eq!((&out["ok"], &out["code"]), (&json!(false), &json!("no_seat")), "{out}");
 }
 
@@ -220,19 +209,19 @@ async fn typed(fx: &Fx, frame: Frame, text: &str) -> String {
 }
 
 #[tokio::test]
-async fn the_sender_prefix_comes_from_the_stamps_only() {
+async fn the_sender_prefix_comes_from_the_frame_only() {
     let fx = Fx::new();
     fx.cc().set("j2", peer_row());
-    let claim = |c: Value| Frame::from_args(&json!({"_caller_session": c}), Some("peer:far"), None);
-    let me = |text: &str| format!("from me@here [{}]: {text}", my_id());
+    let far = |name: Option<&str>| Frame { session_id: Some("cc12".into()), name: name.map(str::to_string), node: Some("far".into()), remote: true, ..Frame::default() };
+    let mine = |text: &str| format!("from me@here [{}]: {text}", my_id());
     let cases = [
-        (Frame::from_args(&json!({"_caller_pid": ME}), None, None), "hi", me("hi")),
-        (Frame::from_args(&json!({"_caller_pid": ME}), None, None), "from tony@x: hi", me("from tony@x: hi")),
-        (claim(json!({"session_id": "cc12", "node": "far", "name": "one"})), "hi", "from one@far [cc12]: hi".to_string()),
-        (claim(json!({"session_id": "cc12", "node": "far"})), "hi", "from cc12@far: hi".to_string()),
-        (Frame::from_args(&json!({}), None, Some("social")), "hi", "from social@here: hi".to_string()),
-        (Frame::from_args(&json!({"_caller_plugin": "forged", "name": "forged"}), None, None), "hi", "from shell@here: hi".to_string()),
-        (Frame::from_args(&json!({"_caller_pid": ME}), None, None), "/clear", "/clear".to_string()),
+        (me(), "hi", mine("hi")),
+        (me(), "from tony@x: hi", mine("from tony@x: hi")),
+        (far(Some("one")), "hi", "from one@far [cc12]: hi".to_string()),
+        (far(None), "hi", "from cc12@far: hi".to_string()),
+        (Frame::service("social"), "hi", "from social@here: hi".to_string()),
+        (Frame::default(), "hi", "from shell@here: hi".to_string()),
+        (me(), "/clear", "/clear".to_string()),
     ];
     for (frame, text, want) in cases {
         assert_eq!(typed(&fx, frame, text).await, want);

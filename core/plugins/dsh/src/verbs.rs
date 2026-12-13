@@ -207,7 +207,7 @@ impl App {
             "platform" => Ok(contract::platform(PLATFORM, NAME, &[])),
             "resolve" => Ok(s.resolve(pid_arg(args.get("pid")), fork_pid).await),
             "find" => Ok(json!({"ok": true, "sessions": s.named(&text(args.get("name")).unwrap_or_default()).await?})),
-            "status" => match s.target(args, fork_pid).await {
+            "status" => match s.target(args).await {
                 Ok(row) => Ok(with_ok(row)),
                 Err(_) if !listening(s.fork.port).await => Ok(json!({"ok": true, "live": false, "state": "stopped"})),
                 Err(e) => Ok(json!({"ok": false, "error": e.0,
@@ -230,21 +230,21 @@ impl App {
                 let Some(body) = args.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string) else {
                     return Ok(contract::refusal("send needs text"));
                 };
-                s.send(&s.target(args, fork_pid).await?, &body).await
+                s.send(&s.target(args).await?, &body).await
             }
-            "interrupt" => s.interrupt(&s.target(args, fork_pid).await?).await,
+            "interrupt" => s.interrupt(&s.target(args).await?).await,
             "start" => s.start(args, &self.workspace, self.provider()).await,
-            "stop" => s.stop(&s.target(args, fork_pid).await?).await,
+            "stop" => s.stop(&s.target(args).await?).await,
             "resume" => {
                 let prompt = args.get("prompt").and_then(Value::as_str);
-                s.resume(&s.target(args, fork_pid).await?, prompt).await
+                s.resume(&s.target(args).await?, prompt).await
             }
             "set" => {
-                let row = s.target(args, fork_pid).await?;
+                let row = s.target(args).await?;
                 s.set(&row, args, self.provider()).await
             }
             "compact" => {
-                let row = s.target(args, fork_pid).await?;
+                let row = s.target(args).await?;
                 let followup = args.get("followup").and_then(Value::as_str).map(str::to_string);
                 let (out, watch) = s.compact(&row, followup.as_deref()).await?;
                 if let (Some((ticket, since)), Some(followup)) = (watch, followup) {
@@ -296,7 +296,7 @@ mod tests {
             sup: Supervisor::new(paths.clone()),
             sessions: Sessions { fork: Fork::new(fork_port), procs: Box::new(FakeProcs::default()), reporter, lifecycle: Lifecycle::new().0, compact_wait: COMPACT_WAIT, poll: POLL },
             settings: Settings::new(paths.settings_file()),
-            hub: Hub::new(&format!("http://127.0.0.1:{}", stub::dead_port().await), None),
+            hub: Hub::new(dir, "test", "dsh", dir.join("dsh.key")),
             workspace: paths.workspace.clone(),
         })
     }

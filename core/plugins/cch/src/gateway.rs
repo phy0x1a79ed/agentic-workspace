@@ -7,20 +7,20 @@ use std::time::Duration;
 use awm_plugin_sdk::{CallOpts, Hub};
 use serde_json::Value;
 
-/// One call through the gateway: `<tool> <verb>` with `args`, on `peer` when set.
+/// One call over the mesh: `<tool> <verb>` with `args`, on `node` when set.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Call {
     pub tool: String,
     pub verb: String,
     pub args: Value,
-    pub peer: Option<String>,
+    pub node: Option<String>,
     pub timeout: Option<Duration>,
 }
 
 impl Call {
     /// A local call with the gateway's default timeout.
     pub fn new(tool: &str, verb: &str, args: Value) -> Self {
-        Self { tool: tool.into(), verb: verb.into(), args, peer: None, timeout: None }
+        Self { tool: tool.into(), verb: verb.into(), args, node: None, timeout: None }
     }
 
     /// The same call with a timeout.
@@ -29,9 +29,9 @@ impl Call {
         self
     }
 
-    /// The same call on `peer`.
-    pub fn peer(mut self, peer: Option<String>) -> Self {
-        self.peer = peer;
+    /// The same call on `node`.
+    pub fn node(mut self, node: Option<String>) -> Self {
+        self.node = node;
         self
     }
 }
@@ -43,7 +43,7 @@ pub trait Gateway: Send + Sync {
 
 impl Gateway for Hub {
     async fn call(&self, call: Call) -> Result<Value, String> {
-        let mut opts = CallOpts { peer: call.peer, ..CallOpts::default() };
+        let mut opts = CallOpts { node: call.node, ..CallOpts::default() };
         if let Some(timeout) = call.timeout {
             opts.timeout = timeout;
         }

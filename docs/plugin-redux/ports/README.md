@@ -15,7 +15,7 @@ Delete a plan once its port has landed and its crate's own README carries what s
 
 The ops group's plans (task CWPYAtyb) were approved on 2026-11-06. Order: awm-trust, awm-statecheck, awm-dvcdata, fileviewer, dashboard, routine, dvc, auth, operations. These rules hold for every port of the group.
 
-- **Layout.** A port commit adds `core/plugins/<name>/`. It holds the manifest, `state.toml` (T14), a one-line `run.sh` that execs `$AWM_DIR/bin/<name>`, and the crate `awm-plugin-<name>`. The same commit:
+- **Layout.** A port commit adds `core/plugins/<name>/`. It holds the manifest, `state.toml` (T14), a one-line `run.sh` that execs `$AWM_BIN_DIR/<name>`, and the crate `awm-plugin-<name>`. The same commit:
   - adds the pin to `deploy.toml` `pins`;
   - removes the plugin's `scripts/run-tests.sh` rows;
   - deletes the Python folder.

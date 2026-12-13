@@ -15,6 +15,8 @@ use crate::loader::ServiceSpec;
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(10);
 /// The contract every machine backend implements (docs/contracts/machines.md).
 pub const MACHINES_CONTRACT: (&str, u32) = ("machines", 1);
+/// The tool that holds the swarm's roster and machine samples, on alcor.
+const ROSTER: &str = "telemetry";
 
 /// Where a native verb lists. Every native verb runs on every surface; this only says which
 /// lists show it.
@@ -32,10 +34,11 @@ enum Shown {
 type NativeVerb = (&'static str, &'static str, &'static [(&'static str, bool)], bool, Shown);
 
 const NAME: &[(&str, bool)] = &[("name", true)];
+const GRANT: &[(&str, bool)] = &[("tool", true), ("node", true), ("verbs", false), ("plugin", false)];
 const MACHINE: &[(&str, bool)] = &[("name", true), ("confirm", false)];
 
-const GATEWAY_VERBS: [NativeVerb; 22] = [
-    ("status", "The gateway's status: node, uptime, plugins and services.", &[], false, Shown::Everywhere),
+const GATEWAY_VERBS: [NativeVerb; 28] = [
+    ("status", "The gateway's status: node, uptime, plugins and services, each peer link, and whether each singleton this node reaches is up on its host.", &[], false, Shown::Everywhere),
     ("plugins", "Every plugin the loader read: loaded, refused with the reason, and skipped.", &[], false, Shown::Everywhere),
     ("services", "Every service of the loaded plugins and every one the hub knows: status, pid, enabled, tools and mount.", &[], false, Shown::Everywhere),
     ("service_start", "Start the service `name` and clear its crash breaker.", NAME, true, Shown::Everywhere),
@@ -52,6 +55,12 @@ const GATEWAY_VERBS: [NativeVerb; 22] = [
     ("stop", "Stop the machine `name` through the backend that owns it. A guarded machine refuses until you ask Tony, then takes `confirm`=true.", MACHINE, true, Shown::Machines),
     ("create", "Create the machine `name` on `backend`, which must offer create. Any other argument goes to the backend as is.", &[("name", true), ("backend", false)], true, Shown::Machines),
     ("destroy", "Destroy the machine `name` through the backend that owns it, where it offers destroy.", MACHINE, true, Shown::Machines),
+    ("nodes", "The swarm's roster, from telemetry on alcor: each node's role, last report, live sessions, services and the tools it can use. `node` cuts it to one node.", &[("node", false)], false, Shown::Everywhere),
+    ("samples", "Machine samples from telemetry on alcor: `node`'s after `after` (epoch seconds), waiting up to `wait_s` for the first, or every node's held samples at once.", &[("node", false), ("after", false), ("wait_s", false)], false, Shown::Everywhere),
+    ("swap", "Make `version` the stable build of the plugin `name`, and restart it. The experimental build's version promotes it now; the stable build's version starts its trial again and lifts a hold.", &[("name", true), ("version", true)], true, Shown::NotMcp),
+    ("stable", "Hold the promotion of the plugin `name`, run its stable build for every caller when it is exclusive, and restart it. Ask Tony first.", NAME, true, Shown::NotMcp),
+    ("grant", "Let `node`, or one `plugin` there, call the private `verbs` of `tool` on this node: every private verb when `verbs` is absent. Writes policy.toml.", GRANT, true, Shown::NotMcp),
+    ("revoke", "Take back each grant on this node that names `tool` and `node`, and `plugin` when given. Writes policy.toml.", GRANT, true, Shown::NotMcp),
     ("table", "The live name table: each tool's owner plugin and node, and each contract's providers.", &[], false, Shown::NotMcp),
     ("config_contracts", "Every service config contract a service's ready api opts into, with its live values, for the settings page.", &[], false, Shown::NotMcp),
     ("config_set", "Save `values` to the config contract `key`, through its service's config_set.", &[("key", true), ("values", true)], true, Shown::NotMcp),
@@ -119,7 +128,9 @@ impl Gateway {
                 let days = args.get("days").and_then(Value::as_i64).unwrap_or(crate::usage::WINDOW_DAYS);
                 Ok(json!(self.usage.tally(days)))
             }
-            "table" => Ok(self.table_view(&ctx.caller)),
+            "table" => Ok(self.table_view()),
+            "grant" | "revoke" => self.policy_change(verb == "grant", args),
+            "swap" | "stable" => self.set_build(verb, &named()?, args.get("version").and_then(Value::as_str)).await,
             "config_contracts" => Ok(self.config_contracts().await),
             "config_set" => {
                 let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
@@ -137,6 +148,8 @@ impl Gateway {
             "drain" => self.drain(),
             "hold_leave" => self.hold_leave(),
             "machines" => Ok(self.machines().await),
+            "nodes" => self.backend_call(ROSTER, "nodes", args.clone()).await,
+            "samples" => self.backend_call(ROSTER, "metrics", args.clone()).await,
             _ => self.machine(verb, &named()?, args).await,
         }
     }
@@ -161,6 +174,22 @@ impl Gateway {
             }
         }
         Ok(json!({"tool": name, "listed": verb == native::LOAD}))
+    }
+
+    /// `grant` and `revoke`: change policy.toml, then republish the catalogue and caller lists.
+    fn policy_change(&self, grant: bool, args: &Value) -> Result<Value, ApiError> {
+        let text = |k: &str| args.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+        let (Some(tool), Some(node)) = (text("tool"), text("node")) else { return Err(ApiError::new(400, "needs `tool` and `node`")) };
+        let plugin = text("plugin");
+        let mut policy = self.catalogue.policy();
+        if grant {
+            let verbs = args.get("verbs").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+            policy.grant.push(crate::catalogue::Grant { tool, verbs, node, plugin });
+        } else {
+            policy.grant.retain(|g| !(g.tool == tool && g.node == node && (plugin.is_none() || g.plugin == plugin)));
+        }
+        self.catalogue.set_policy(policy.clone()).map_err(|e| ApiError::new(500, format!("policy.toml: {e}")))?;
+        Ok(json!(policy))
     }
 
     /// The gateway's own context for a call to a machines backend: a plugin call, trusted.
@@ -351,7 +380,8 @@ impl Gateway {
 
     async fn config_call(&self, service: &str, function: &str, args: Value) -> Result<Value, ApiError> {
         let caller = Caller { node: self.node.clone(), lane: Lane::Service, trust: Some(crate::caller::TRUSTED.into()), ..Default::default() };
-        let v = self.hub.call(service, function, args, None, None, &caller, CONFIG_TIMEOUT).await?;
+        let body = awm_proto::mesh::CallBody { function: Some(function.into()), args, caller: Some(caller), ..Default::default() };
+        let (v, _) = self.dial(service, &body, CONFIG_TIMEOUT).await?;
         Ok(match v {
             Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
             other => other,

@@ -18,12 +18,12 @@ fn auth() -> (tempfile::TempDir, AuthStore) {
     (dir, store)
 }
 
-fn edge(as_: &str) -> Caller<'_> {
-    Caller { as_: Some(as_), plugin: None }
+fn edge() -> Caller<'static> {
+    Caller { remote: true, plugin: None }
 }
 
 fn plugin(p: &str) -> Caller<'_> {
-    Caller { as_: None, plugin: Some(p) }
+    Caller { remote: false, plugin: Some(p) }
 }
 
 fn mint(store: &AuthStore, label: &str, caller: Caller<'_>) -> Result<Value, VerbError> {
@@ -184,19 +184,17 @@ fn edge_material_fails_closed_without_a_secret() {
 // -- who may manage tokens ---------------------------------------------------------------------
 
 #[test]
-fn test_every_caller_across_an_edge_manages_nothing() {
-    for as_ in ["user:tony", "peer", "peer:mira", "user:operator", "operator", "agent-slug", "user:Not A Name", ""] {
-        let (_d, store) = auth();
-        let out = minted(&store, "kiosk");
-        assert_err(mint(&store, "kiosk", edge(as_)), "PermissionError", "device_mint is an operator verb");
-        assert_err(verbs::device_list(&store, edge(as_)), "PermissionError", "device_list is an operator verb");
-        assert_err(
-            verbs::device_revoke(&store, &json!({"id": out["id"]}), edge(as_), now()),
-            "PermissionError",
-            "device_revoke is an operator verb: run it on the host, not through an edge",
-        );
-        assert!(live(&store).contains_key(&id(&out)), "{as_:?}");
-    }
+fn test_a_caller_across_an_edge_manages_nothing() {
+    let (_d, store) = auth();
+    let out = minted(&store, "kiosk");
+    assert_err(mint(&store, "kiosk", edge()), "PermissionError", "device_mint is an operator verb");
+    assert_err(verbs::device_list(&store, edge()), "PermissionError", "device_list is an operator verb");
+    assert_err(
+        verbs::device_revoke(&store, &json!({"id": out["id"]}), edge(), now()),
+        "PermissionError",
+        "device_revoke is an operator verb: run it on the host, not through an edge",
+    );
+    assert!(live(&store).contains_key(&id(&out)));
 }
 
 #[test]
@@ -238,7 +236,7 @@ fn test_no_plugin_reads_edge_material() {
         assert_err(verbs::edge_material(&store, &json!({}), plugin(p)), "PermissionError", &format!("edge_material is not open to plugin '{p}'"));
     }
     assert!(verbs::edge_material(&store, &json!({}), Caller::OPERATOR).unwrap().get("secret").is_some());
-    let edge = Caller { as_: Some("user:tony"), plugin: None };
+    let edge = edge();
     assert_err(verbs::edge_material(&store, &json!({}), edge), "PermissionError", "operator verb");
 }
 

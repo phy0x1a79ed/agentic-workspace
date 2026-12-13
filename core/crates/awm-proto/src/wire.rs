@@ -47,6 +47,11 @@ impl Caller {
         std::iter::once(self.node.as_str()).chain(self.origin.as_deref()).filter(move |n| *n != here)
     }
 
+    /// Whether the call comes from another node: over an edge, or relayed by a plugin here.
+    pub fn off_node(&self) -> bool {
+        self.lane == Lane::Edge || self.origin.is_some()
+    }
+
     /// The origin a call carries on when this node relays it: its own, or the node it came from.
     pub fn relayed_origin(&self, here: &str) -> Option<String> {
         self.origin.clone().or_else(|| (self.node != here).then(|| self.node.clone()))
@@ -67,6 +72,8 @@ pub struct CallContext {
     pub mode: Option<String>,
     /// The pid of the calling session on this node, which a service reads as `_caller_pid`.
     pub pid: Option<u32>,
+    /// Dial only stable builds, along the whole chain (sdk-cutover).
+    pub stable: bool,
 }
 
 impl CallContext {
@@ -78,6 +85,7 @@ impl CallContext {
             plugin: None,
             mode: None,
             pid: None,
+            stable: false,
         }
     }
 }

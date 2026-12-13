@@ -8,14 +8,7 @@ use serde_json::{json, Value};
 #[test]
 fn describe_matches_the_baseline() {
     let r = crate::common::rig();
-    let env = Env {
-        hub_url: "http://127.0.0.1:1".into(),
-        service: "transcripts".into(),
-        plugin: "transcripts".into(),
-        node: "here".into(),
-        awm_dir: r.dir.path().into(),
-        token_file: None,
-    };
+    let env = Env::new("http://127.0.0.1:1", "transcripts", "here", r.dir.path());
     let api = awm_kb_transcripts::register(Service::new(env), Arc::new(r.app)).manifest();
     let mut verbs: Vec<Value> = api["functions"]
         .as_array()

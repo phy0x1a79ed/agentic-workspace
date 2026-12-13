@@ -1,6 +1,5 @@
 //! mic's describe equals the baseline captured from the Python at release 49232bf9.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use awm_plugin_mic::audio::Audio;
@@ -10,7 +9,7 @@ use serde_json::{json, Value};
 
 #[test]
 fn describe_matches_the_baseline() {
-    let env = Env { hub_url: "http://127.0.0.1:1".into(), service: "mic".into(), plugin: "mic".into(), node: "here".into(), awm_dir: PathBuf::from("/nonexistent"), token_file: None };
+    let env = Env::new("http://127.0.0.1:1", "mic", "here", "/nonexistent");
     let mic = Arc::new(Mic::new(Arc::new(Audio::system()), "virtmic"));
     let api = awm_plugin_mic::service(Service::new(env), mic).manifest();
     let mut verbs: Vec<Value> = api["functions"]

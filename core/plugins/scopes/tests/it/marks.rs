@@ -89,11 +89,9 @@ fn a_peer_search_lists_no_private_scope_or_project() {
         assert_eq!(common::pairs(&search(&r, json!({"query": "scope"}), Some(as_))), [("proj-a".to_string(), "scope-2".to_string())]);
         assert!(!search(&r, json!({"query": "proj-b"}), Some(as_)).to_string().contains("proj-b"));
     }
-    for as_ in [None, Some("user:tony")] {
-        let out = search(&r, json!({}), as_);
-        assert_eq!(out["scopes"].as_array().unwrap().len(), 3);
-        assert_eq!(out["projects"].as_array().unwrap().len(), 3);
-    }
+    let out = search(&r, json!({}), None);
+    assert_eq!(out["scopes"].as_array().unwrap().len(), 3);
+    assert_eq!(out["projects"].as_array().unwrap().len(), 3);
 }
 
 #[test]
@@ -153,9 +151,7 @@ fn a_peer_cannot_set_or_clear_a_mark() {
         }
     }
     assert_eq!(privacy::marks().unwrap(), before);
-    for as_ in [None, Some("user:tony"), Some("agent:x")] {
-        assert_eq!(r.call("private", json!({"project": "proj-a", "private": true}), as_).unwrap()["private"], json!(true));
-    }
+    assert_eq!(r.call("private", json!({"project": "proj-a", "private": true}), None).unwrap()["private"], json!(true));
 }
 
 #[test]

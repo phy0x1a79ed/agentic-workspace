@@ -38,7 +38,7 @@ const POSTS_EMITTER: &str =
 
 /// The edge-stamped peer identity, stored as an author or an editor.
 fn edge_origin(who: &Who) -> Option<String> {
-    who.peer().then(|| who.as_.clone()).flatten()
+    who.principal()
 }
 
 fn req_str(a: &Value, key: &str) -> String {
@@ -46,8 +46,8 @@ fn req_str(a: &Value, key: &str) -> String {
 }
 
 /// The caller's veil for an answer of the search source.
-pub fn veil_of(as_: Option<&str>) -> Veil {
-    if !privacy::from_peer(as_) {
+pub fn veil_of(remote: bool) -> Veil {
+    if !remote {
         return Veil::None;
     }
     match privacy::marks() {
@@ -102,7 +102,7 @@ impl Journals {
             return Err(Fail::value("a post needs project and scope, or a reply_to to comment on"));
         }
         self.check_write(&self.bound(who)?, &project, &scope)?;
-        if hides(who.as_(), &project, &scope) {
+        if hides(who.peer(), &project, &scope) {
             return Err(Fail::value(format!("no scope {project}/{scope}")));
         }
         let post = self
@@ -175,7 +175,7 @@ impl Journals {
             offset: int_arg(a, "offset", 0)?.max(0) as usize,
             before_ts: opt_str(a, "before_ts"),
             order,
-            exclude: Some(Exclusion::of(who.as_())),
+            exclude: Some(Exclusion::of(who.peer())),
             tags,
         };
         let (mut posts, degraded, semantic) = if query.is_some() {
@@ -247,7 +247,7 @@ impl Journals {
     pub async fn h_inbox(&self, a: &Value, who: &Who) -> Result<Value> {
         let (project, scope) = (req_str(a, "project"), req_str(a, "scope"));
         self.check_read(&self.bound(who)?, &project, &scope)?;
-        if who.peer() || hides(who.as_(), &project, &scope) {
+        if who.peer() || hides(who.peer(), &project, &scope) {
             return Err(Fail::value(format!("no scope {project}/{scope}")));
         }
         self.require_scope(&project, &scope).await?;
@@ -257,23 +257,23 @@ impl Journals {
         };
         let all = matches!(a.get("all"), Some(Value::Bool(true))) || matches!(a.get("all"), Some(Value::String(s)) if s == "true" || s == "True" || s == "1")
             || a.get("all").and_then(Value::as_i64) == Some(1);
-        self.digest(&project, &scope, a.get("tags"), limit, all, &Exclusion::of(who.as_())).await
+        self.digest(&project, &scope, a.get("tags"), limit, all, &Exclusion::of(who.peer())).await
     }
 
     pub async fn h_ack(&self, a: &Value, who: &Who) -> Result<Value> {
         let (project, scope) = (req_str(a, "project"), req_str(a, "scope"));
         self.check_write(&self.bound(who)?, &project, &scope)?;
-        if who.peer() || hides(who.as_(), &project, &scope) {
+        if who.peer() || hides(who.peer(), &project, &scope) {
             return Err(Fail::value(format!("no scope {project}/{scope}")));
         }
         self.require_scope(&project, &scope).await?;
-        let by = who.session.clone().or(who.as_.clone());
+        let by = who.session.clone().or(who.principal());
         self.ack(&project, &scope, truthy_str(a, "through").as_deref(), by.as_deref()).await
     }
 
     async fn post_for_write(&self, a: &Value, who: &Who) -> Result<Post> {
         let id = req_str(a, "post_id");
-        let p = self.get_post(&id).await?.filter(|p| !hides(who.as_(), &p.project, &p.scope));
+        let p = self.get_post(&id).await?.filter(|p| !hides(who.peer(), &p.project, &p.scope));
         let p = p.ok_or_else(|| Fail::value(format!("no post {id}")))?;
         self.check_write(&self.bound(who)?, &p.project, &p.scope)?;
         Ok(p)
@@ -291,7 +291,7 @@ impl Journals {
 
     pub async fn h_history(&self, a: &Value, who: &Who) -> Result<Value> {
         let id = req_str(a, "post_id");
-        let p = self.get_post(&id).await?.filter(|p| !hides(who.as_(), &p.project, &p.scope));
+        let p = self.get_post(&id).await?.filter(|p| !hides(who.peer(), &p.project, &p.scope));
         let p = p.ok_or_else(|| Fail::value(format!("no post {id}")))?;
         self.check_read(&self.bound(who)?, &p.project, &p.scope)?;
         self.history(&id).await
@@ -299,7 +299,7 @@ impl Journals {
 
     pub async fn h_addenda(&self, a: &Value, who: &Who) -> Result<Value> {
         let bound = self.bound(who)?;
-        if bound.write_scope.is_some() || who.as_.is_some() {
+        if bound.write_scope.is_some() || who.peer() {
             return Err(Fail::refused("only a trusted session on this node sweeps the addenda"));
         }
         self.sweep(truthy_str(a, "project").as_deref(), truthy_str(a, "scope").as_deref(), a.get("apply").is_some_and(truthy), &Self::editor(who)).await
@@ -315,14 +315,14 @@ impl Journals {
     pub async fn h_tag_add(&self, a: &Value, who: &Who) -> Result<Value> {
         self.trusted_only(who)?;
         let desc = truthy_str(a, "description").unwrap_or_default();
-        let tag = self.tag_add(a.get("name").unwrap_or(&Value::Null), &desc, who.as_().unwrap_or(""), None).await?;
+        let tag = self.tag_add(a.get("name").unwrap_or(&Value::Null), &desc, who.principal().as_deref().unwrap_or(""), None).await?;
         Ok(json!({"tag": tag.to_dict()}))
     }
 
     pub async fn h_tag_edit(&self, a: &Value, who: &Who) -> Result<Value> {
         self.trusted_only(who)?;
         let desc = opt_str(a, "description");
-        let tag = self.tag_edit(&req_str(a, "tag"), a.get("name"), desc.as_deref(), who.as_().unwrap_or("")).await?;
+        let tag = self.tag_edit(&req_str(a, "tag"), a.get("name"), desc.as_deref(), who.principal().as_deref().unwrap_or("")).await?;
         Ok(json!({"tag": tag.to_dict()}))
     }
 
@@ -352,7 +352,7 @@ impl Journals {
         self.trusted_only(who)?;
         let id = req_str(a, "post_id");
         let names = self.tag_names()?;
-        let p = self.get_post(&id).await?.filter(|p| !hides_post(who.as_(), p, &names));
+        let p = self.get_post(&id).await?.filter(|p| !hides_post(who.peer(), p, &names));
         let p = p.ok_or_else(|| Fail::value(format!("no post {id}")))?;
         let after = self.set_tags(&p.id, a.get("add"), a.get("remove")).await?;
         Ok(json!({"post": after.to_dict(&self.tag_names()?)}))
@@ -366,7 +366,7 @@ impl Journals {
         } else {
             self.check_read(&bound, &project, &scope)?;
         }
-        if hides(who.as_(), &project, &scope) {
+        if hides(who.peer(), &project, &scope) {
             return Err(Fail::value(format!("no scope {project}/{scope}")));
         }
         Ok((project, scope))
@@ -433,13 +433,13 @@ impl Journals {
 
     pub async fn h_journal_query(&self, a: &Value, who: &Who) -> Result<Value> {
         self.refuse_clashed(who)?;
-        self.query_verb(a, &veil_of(who.as_())).await
+        self.query_verb(a, &veil_of(who.peer())).await
     }
 
     pub async fn h_journal_get(&self, a: &Value, who: &Who) -> Result<Value> {
         self.refuse_clashed(who)?;
         let id = req_str(a, "id");
-        match self.document(&id, &veil_of(who.as_()), who.session.as_deref()).await? {
+        match self.document(&id, &veil_of(who.peer()), who.session.as_deref()).await? {
             Some(d) => Ok(json!({"document": d, "veiled": true})),
             None => Err(Fail::value(format!("no document journals:{id}"))),
         }
@@ -461,12 +461,12 @@ impl Journals {
             "tag_edit" => self.h_tag_edit(a, who).await,
             "tag_list" => self.h_tag_list(a, who).await,
             "retag" => self.h_retag(a, who).await,
-            "tag_receive" => self.receive_tags(a.get("tags").unwrap_or(&Value::Null), who.as_()).await,
+            "tag_receive" => self.receive_tags(a.get("tags").unwrap_or(&Value::Null), who.remote.as_deref()).await,
             "brief_read" => self.h_brief_read(a, who).await,
             "brief_history" => self.h_brief_history(a, who).await,
             "brief_set" => self.h_brief_set(a, who).await,
             "brief_edit" => self.h_brief_edit(a, who).await,
-            "render" => self.render(a.get("project").unwrap_or(&Value::Null), a.get("scope").unwrap_or(&Value::Null), who.as_()).await,
+            "render" => self.render(a.get("project").unwrap_or(&Value::Null), a.get("scope").unwrap_or(&Value::Null), who.peer()).await,
             "precedent_import" => self.h_precedent_import(a).await,
             "lineage" => self.h_lineage(a, who).await,
             "session_parent" => self.h_session_parent(a, who).await,

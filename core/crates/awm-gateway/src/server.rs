@@ -41,13 +41,12 @@ pub fn router(gw: Arc<Gateway>) -> Router {
         .route("/usage", get(usage_get).post(usage_post))
         .route("/hub/service/register", post(register))
         .route("/hub/service/control/{id}", get(control))
-        .route("/hub/service/bridge/{id}/{bridge}", get(bridge))
+        .route("/hub/edge/{node}", get(edge_link))
         .route("/hub/emit/{service}/{topic}", get(stream))
         .route("/hub/session/{service}/{kind}", get(stream))
         .route("/s/{service}", any(crate::mount::handle))
         .route("/s/{service}/{*rest}", any(crate::mount::handle))
         .route("/hub/table", get(table))
-        .route("/hub/table/changed", post(table_changed))
         .route("/hub/tool/{name}", get(tool_owner))
         .route("/hub/contract/{contract}", get(contract_providers))
         .route("/hub/plugins", get(plugins))
@@ -57,7 +56,7 @@ pub fn router(gw: Arc<Gateway>) -> Router {
         .route("/p/{plugin}/{page}", get(page_root))
         .route("/p/{plugin}/{page}/", get(page_root))
         .route("/p/{plugin}/{page}/{*path}", get(page_file))
-        // A call can carry a file inline (`files.rs`), and a door host receives it here.
+        // A call can carry a file inline (`files.rs`).
         .layer(DefaultBodyLimit::max(crate::files::MAX_REQUEST_BYTES))
         .layer(axum::middleware::from_fn_with_state(gw.clone(), admit))
         .with_state(gw)
@@ -165,7 +164,7 @@ async fn report_hold(gw: Arc<Gateway>, starts: usize) {
         crate::survival::START_WINDOW_S / 60
     );
     let caller = Caller { node: gw.node.clone(), lane: Lane::Service, trust: Some(crate::caller::TRUSTED.into()), ..Default::default() };
-    let ctx = CallContext { caller, as_: None, surface: Surface::Http, plugin: None, mode: None, pid: None };
+    let ctx = CallContext { caller, as_: None, surface: Surface::Http, plugin: None, mode: None, pid: None, stable: false };
     for _ in 0..12 {
         tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         if gw.stopping() {
@@ -195,9 +194,8 @@ fn header<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
     h.get(name).and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// The caller context of an inbound request. `X-Awm-Trust` and `X-Awm-Lane` are never read.
-/// `X-Awm-Caller` counts only with the edge token, which only `awm edge-serve` can read.
-/// A local request gets the id, trust level, mode and scope of the session its pid header
+/// The caller context of an inbound request. `X-Awm-Trust`, `X-Awm-Lane` and `X-Awm-Caller`
+/// are never read: another node's calls arrive over the socket protocol. A local request gets the id, trust level, mode and scope of the session its pid header
 /// leads to (`caller.rs`).
 async fn context(gw: &Gateway, h: &HeaderMap, default: Surface) -> Result<CallContext, ApiError> {
     // A service names itself by the token its spawn was given. A wrong token is refused,
@@ -220,26 +218,14 @@ async fn context(gw: &Gateway, h: &HeaderMap, default: Surface) -> Result<CallCo
         header(h, "x-awm-surface").and_then(Surface::parse).unwrap_or(default)
     };
     let mut caller = Caller { node: gw.node.clone(), lane: Lane::Local, ..Caller::default() };
-    let mut edge = false;
-    if let (Some(raw), Some(token)) = (header(h, "x-awm-caller"), header(h, "x-awm-edge-token")) {
-        let expected = std::fs::read_to_string(gw.state.join("edge.token")).unwrap_or_default();
-        if !expected.is_empty() && expected.trim() == token {
-            if let Ok(c) = serde_json::from_str::<Caller>(raw) {
-                caller = c;
-                edge = true;
-            }
-        } else {
-            tracing::warn!("X-Awm-Caller with a wrong edge token; ignored");
-        }
-    }
     let mut mode = None;
     let mut session_pid = None;
     let pid = header(h, "x-awm-session-pid").or_else(|| header(h, "x-awm-caller-pid"));
-    if !edge && service.is_some() && pid.is_none() {
+    if service.is_some() && pid.is_none() {
         // A service acting on its own account: trusted, on the service lane.
         caller.lane = Lane::Service;
         caller.trust = Some(crate::caller::TRUSTED.into());
-    } else if !edge {
+    } else {
         // A local request with no pid comes from no session: a user's tool on this node.
         // A service that forwards a session's pid acts for that session.
         let lookup = match pid.map(str::parse::<u32>) {
@@ -252,13 +238,8 @@ async fn context(gw: &Gateway, h: &HeaderMap, default: Surface) -> Result<CallCo
         }
         mode = crate::caller::fill(&mut caller, &lookup, &gw.projects_dir());
     }
-    let mut as_ = header(h, "x-awm-as").map(str::to_string);
-    // A call from another node names that node as the stamp a service reads, since a Python
-    // handler sees `as_` and not `caller`, and hides what the private marks cover from it.
-    if edge && as_.is_none() && caller.node != gw.node {
-        as_ = Some(format!("peer:{}", caller.node));
-    }
-    Ok(CallContext { caller, as_, surface, plugin, mode, pid: session_pid })
+    let as_ = header(h, "x-awm-as").map(str::to_string);
+    Ok(CallContext { caller, as_, surface, plugin, mode, pid: session_pid, stable: false })
 }
 
 /// The plugin whose page sent a request, from its Referer `<origin>/p/<plugin>/<page>/...`.
@@ -313,14 +294,12 @@ async fn invoke(State(gw): Gw, h: HeaderMap, body: Option<Json<Value>>) -> Resul
         return Err(ApiError::new(400, "missing 'name' in payload"));
     };
     let args = body.get("args").cloned().filter(|a| !a.is_null()).unwrap_or_else(|| json!({}));
-    let ctx = context(&gw, &h, Surface::Http).await?;
+    let mut ctx = context(&gw, &h, Surface::Http).await?;
+    ctx.stable = body.get("stable").and_then(Value::as_bool).unwrap_or(false);
     let session = ctx.caller.lane == Lane::Local && matches!(ctx.surface, Surface::Mcp | Surface::Cli);
-    let mut args = args;
-    if session {
-        crate::files::inline_file_arg(name, &mut args).map_err(|e| ApiError::new(400, e))?;
-    }
     let again = session.then(|| args.clone());
-    let mut result = gw.invoke(name, args, &ctx).await?;
+    let invoked = gw.invoke_marked(name, args, &ctx).await?;
+    let mut result = invoked.text;
     // The session's node is where inline file content lands; a plugin or a peer takes it as sent.
     // Each further piece is the session's own call again, through every gate.
     if let Some(args) = &again {
@@ -328,7 +307,12 @@ async fn invoke(State(gw): Gw, h: HeaderMap, body: Option<Json<Value>>) -> Resul
         let more = |overlay: Value| async move { gw.invoke(name, crate::files::with_more(args, &overlay), ctx).await.map_err(|e| e.detail.to_string()) };
         result = crate::files::localize(&result, &gw.node, more).await;
     }
-    Ok(Json(json!({"result": result})))
+    let mut reply = json!({"result": result});
+    if invoked.experimental {
+        reply["experimental"] = json!(true);
+        reply["notice"] = json!(gw.notices.first(ctx.caller.session.as_deref(), name));
+    }
+    Ok(Json(reply))
 }
 
 #[derive(Deserialize)]
@@ -358,16 +342,28 @@ struct RegisterReq {
     /// The loopback URL of the service's own HTTP server, served at `/s/<name>/`.
     #[serde(default)]
     mount: Option<String>,
+    /// Its mesh socket, public key, build and SDK version (mesh-wire § A service's start).
+    #[serde(default)]
+    socket: Option<String>,
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    build: Option<String>,
+    #[serde(default)]
+    sdk: Option<String>,
 }
 
 async fn register(State(gw): Gw, h: HeaderMap, Json(req): Json<RegisterReq>) -> Result<Json<Value>, ApiError> {
     if req.overlay {
         return Err(ApiError::new(409, "the Rust gateway does not run shadow overlays"));
     }
+    // Each build of a service registers under its own key and proves its own token.
+    let build = crate::catalogue::build_of(req.build.as_deref());
+    let key = awm_proto::mesh::instance(&req.name, build);
     // A token that is not this service's is refused, so one service cannot register as another.
     let sent = header(&h, SERVICE_TOKEN_HEADER);
-    let must_prove = sent.is_some() || gw.token_file_of(&req.name).is_some();
-    if must_prove && !gw.token_matches(&req.name, sent.unwrap_or_default()) {
+    let must_prove = sent.is_some() || gw.token_file_of(&key).is_some();
+    if must_prove && !gw.token_matches(&key, sent.unwrap_or_default()) {
         tracing::warn!("service {}: register without its service token; refused", req.name);
         return Err(ApiError::new(403, format!("service {:?} needs its service token", req.name)));
     }
@@ -375,18 +371,24 @@ async fn register(State(gw): Gw, h: HeaderMap, Json(req): Json<RegisterReq>) -> 
         return Err(ApiError::new(400, format!("mount {m:?} is not a loopback http URL")));
     }
     let plugin = gw.plugin_of_service(&req.name);
-    let Ok(id) = gw.hub.register(&req.name, &plugin, req.pid, req.mount.clone()) else {
+    let mesh = crate::hub::MeshReg {
+        socket: req.socket.clone(),
+        key: req.key.clone(),
+        build,
+        sdk: req.sdk.clone().unwrap_or_default(),
+    };
+    let Ok(id) = gw.hub.register(&key, &plugin, req.pid, req.mount.clone(), mesh) else {
         return Err(ApiError::new(409, format!("service {:?} already has a live instance connected", req.name)));
     };
-    tracing::info!("registered service {} (plugin {plugin}) pid {:?}", req.name, req.pid);
-    gw.supervisor.journal.update_existing(&req.name, |e| e.service_id = Some(id.clone()));
-    gw.publish_service_event(&req.name, &plugin, req.pid, crate::telemetry::ServiceEvent::Up);
+    tracing::info!("registered service {key} (plugin {plugin}) pid {:?}", req.pid);
+    gw.supervisor.journal.update_existing(&key, |e| e.service_id = Some(id.clone()));
+    gw.publish_service_event(&key, &plugin, req.pid, crate::telemetry::ServiceEvent::Up);
+    gw.refresh_catalogue();
     let workspace = gw.cfg().workspace.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
     Ok(Json(json!({
         "service_id": id,
         "name": req.name,
         "control_ws_path": format!("/hub/service/control/{id}"),
-        "bridge_ws_base": format!("/hub/service/bridge/{id}"),
         "canonical_workspace": workspace,
     })))
 }
@@ -426,7 +428,7 @@ async fn control_socket(gw: Arc<Gateway>, id: String, socket: WebSocket) {
         }
         let _ = sink.close().await;
     });
-    let bindings = gw.bindings(&name);
+    let bindings = gw.bindings(awm_proto::mesh::instance_parts(&name).0);
     while let Some(Ok(msg)) = stream.next().await {
         let text = match msg {
             Message::Text(t) => t.to_string(),
@@ -435,14 +437,10 @@ async fn control_socket(gw: Arc<Gateway>, id: String, socket: WebSocket) {
         };
         let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue };
         match frame.get("kind").and_then(Value::as_str) {
-            Some("ready") => gw.hub.ready(&name, frame.get("api").unwrap_or(&Value::Null), &bindings),
-            Some("reply") => gw.hub.reply(&name, &frame),
-            Some("emit") => {
-                if let Some(topic) = frame.get("topic").and_then(Value::as_str) {
-                    gw.topics.publish(&gw, &name, topic, frame.get("payload").unwrap_or(&Value::Null));
-                }
+            Some("ready") => {
+                gw.hub.ready(&name, frame.get("api").unwrap_or(&Value::Null), &bindings);
+                gw.refresh_catalogue();
             }
-            Some("session.opened") => gw.stream_sessions.opened(&name, &frame),
             Some("usage") => {
                 let mut f = frame.clone();
                 f["plugin"] = json!(gw.plugin_of_service(&name));
@@ -451,76 +449,74 @@ async fn control_socket(gw: Arc<Gateway>, id: String, socket: WebSocket) {
                     Err(e) => tracing::warn!("{name}: bad usage frame: {e}"),
                 }
             }
+            Some("answered") => gw.answered(&name, frame["function"].as_str().unwrap_or_default()),
             Some(other) => tracing::debug!("{name}: ignored frame kind {other}"),
             None => {}
         }
     }
     if let Some((plugin, pid)) = gw.hub.disconnected(&name, &id) {
         gw.publish_service_event(&name, &plugin, pid, crate::telemetry::ServiceEvent::Down);
+        gw.refresh_catalogue();
     }
     writer.abort();
     tracing::info!("control WS closed for {name}");
 }
 
+/// `GET /hub/emit/<service>/<topic>` and `GET /hub/session/<service>/<kind>` (`streams.rs`).
 #[derive(Deserialize)]
 struct StreamQuery {
-    peer: Option<String>,
+    /// Open the stream on this peer's socket.
+    node: Option<String>,
 }
 
-/// `GET /hub/emit/<service>/<topic>` and `GET /hub/session/<service>/<kind>` (`streams.rs`).
-async fn stream(
-    State(gw): Gw,
-    h: HeaderMap,
-    uri: axum::http::Uri,
-    Query(q): Query<StreamQuery>,
-    ws: WebSocketUpgrade,
-) -> Result<Response, ApiError> {
+async fn stream(State(gw): Gw, h: HeaderMap, uri: axum::http::Uri, Query(q): Query<StreamQuery>, ws: WebSocketUpgrade) -> Result<Response, ApiError> {
     refuse_token(&h)?;
     let ctx = context(&gw, &h, Surface::Http).await?;
     if crate::modes::is_restricted(ctx.mode.as_deref()) {
         return Err(ApiError::new(403, format!("mode {:?} may not open a stream", ctx.mode.as_deref().unwrap_or_default())));
     }
-    let path = uri.path().to_string();
-    let pipe = match q.peer.filter(|p| p != "local" && *p != gw.node) {
-        Some(peer) => {
-            if ctx.caller.lane == Lane::Edge {
-                return Err(ApiError::new(403, "a stream from another node may not hop on"));
-            }
-            gw.peers.open_ws(&peer, &path, &ctx).await?
-        }
-        None => gw.open_local(&path, &ctx)?,
-    };
+    let pipe = gw.open_stream(uri.path(), q.node.as_deref(), &ctx)?;
     Ok(sized(ws).on_upgrade(move |socket| crate::streams::relay(socket, pipe)))
 }
 
-/// `GET /hub/service/bridge/<service_id>/<bridge_id>`: a service's end of a direct session.
-async fn bridge(State(gw): Gw, Path((id, bridge)): Path<(String, String)>, ws: WebSocketUpgrade) -> Response {
-    let Some(service) = gw.hub.name_of_id(&id) else { return (StatusCode::FORBIDDEN, "unknown service").into_response() };
-    if !gw.stream_sessions.expects_bridge(&service, &bridge) {
-        return (StatusCode::NOT_FOUND, "no session waits for this bridge").into_response();
+/// `GET /hub/edge/<node>`: the far end of `node`'s catalogue link, opened by `awm edge-serve`
+/// with the edge token. It sends the catalogue cut for `node` on open and on each change, and
+/// takes the callers `node` announces.
+async fn edge_link(State(gw): Gw, Path(node): Path<String>, h: HeaderMap, ws: WebSocketUpgrade) -> Result<Response, ApiError> {
+    let expected = std::fs::read_to_string(gw.state.join(crate::peer::EDGE_TOKEN)).unwrap_or_default();
+    if expected.trim().is_empty() || header(&h, crate::peer::EDGE_TOKEN_HEADER) != Some(expected.trim()) {
+        return Err(ApiError::new(403, "only awm edge-serve opens an edge link"));
     }
-    sized(ws).on_upgrade(move |socket| async move { gw.stream_sessions.bridge(&service, &bridge, socket) })
+    Ok(sized(ws).on_upgrade(move |mut socket| async move {
+        let mut changed = gw.catalogue.changed.subscribe();
+        let cut = |gw: &Gateway| Message::Text(serde_json::to_string(&gw.catalogue.cut_for(&node)).expect("json").into());
+        if socket.send(cut(&gw)).await.is_err() {
+            return;
+        }
+        loop {
+            tokio::select! {
+                inc = socket.recv() => match inc {
+                    Some(Ok(Message::Text(t))) => match serde_json::from_str::<crate::catalogue::PeerCallers>(&t) {
+                        Ok(callers) if callers.node == node => gw.catalogue.set_callers(callers),
+                        Ok(callers) => tracing::warn!("edge {node}: callers named {:?}; ignored", callers.node),
+                        Err(e) => tracing::warn!("edge {node}: bad callers: {e}"),
+                    },
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(_)) => {}
+                },
+                c = changed.changed() => {
+                    if c.is_err() || socket.send(cut(&gw)).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }))
 }
 
-/// This node's tools, for a peer's name table, less the singletons that leave the peer out.
-async fn table(State(gw): Gw, h: HeaderMap) -> Result<Json<Value>, ApiError> {
-    let ctx = context(&gw, &h, Surface::Http).await?;
-    Ok(Json(json!(gw.local_table(&ctx.caller))))
-}
-
-#[derive(Deserialize)]
-struct TableChanged {
-    node: String,
-}
-
-/// A peer says its table changed: read it again and re-resolve `needs`. A full reload would
-/// change plugins on this node's own disk, and a peer's notice must not.
-async fn table_changed(State(gw): Gw, h: HeaderMap, Json(body): Json<TableChanged>) -> Result<Json<Value>, ApiError> {
-    refuse_token(&h)?;
-    if !gw.refresh_peer(&body.node).await {
-        return Err(ApiError::new(404, format!("{:?} is not a peer of this node", body.node)));
-    }
-    gw.reload_needs().await.map(Json)
+/// This node's tools.
+async fn table(State(gw): Gw) -> Json<Value> {
+    Json(json!(gw.local_table()))
 }
 
 /// The owner of a tool name, looked up now.

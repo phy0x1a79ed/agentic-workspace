@@ -125,8 +125,8 @@ impl Op {
 
     /// `ScopeListResponse` as the handler dumps it: `degraded`, `projects` and `tags` only
     /// when set.
-    pub fn search_scopes(&self, ask: &Ask, as_: Option<&str>) -> Result<Value, Fail> {
-        let peer = privacy::from_peer(as_);
+    pub fn search_scopes(&self, ask: &Ask, remote: bool) -> Result<Value, Fail> {
+        let peer = remote;
         let project = ask.project.as_deref().filter(|p| !p.is_empty());
         let table = self.load_tags(project)?;
         let tag = match &ask.tag {

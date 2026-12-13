@@ -53,8 +53,8 @@ async def test_take_starts_a_briefed_remote_control_session(alcor_cfg, store, gw
     out = await standby.take(alcor_cfg, store, gw, down="mizar", reason="kernel update",
                              now=Now())
     assert out["ok"] and out["session_id"] == "cc" + "a" * 32 and not out["reused"]
-    _, verb, args, peer = gw.calls[0]
-    assert verb == "start_other" and peer is None
+    _, verb, args, node = gw.calls[0]
+    assert verb == "start_other" and node is None
     assert args["remote_control"] is True and args["name"] == "standby-for-mizar"
     assert "kernel update" in args["prompt"] and "reflection stop" in args["prompt"]
 

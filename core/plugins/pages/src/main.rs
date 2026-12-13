@@ -39,8 +39,10 @@ impl App {
         let mut store = self.store.lock().expect("no verb panics with the store");
         match call.verb.as_str() {
             "post" => {
-                let file = call.args.pointer("/files/0").ok_or_else(|| refuse("`file` is the HTML file's absolute path on your node"))?;
-                let b64 = file["b64"].as_str().ok_or_else(|| refuse("your gateway did not read `file`; call pages from a session"))?;
+                let mut args = json!({"file": call.args.get("file")});
+                awm_plugin_sdk::files::inline(&mut args)?;
+                let file = args.pointer("/files/0").ok_or_else(|| refuse("`file` is the HTML file's absolute path on your node"))?;
+                let b64 = file["b64"].as_str().unwrap_or_default();
                 let html = base64::engine::general_purpose::STANDARD.decode(b64).map_err(refuse)?;
                 let html = String::from_utf8(html).map_err(|_| refuse("the file is not UTF-8 HTML"))?;
                 let name = file["filename"].as_str().unwrap_or("page");
@@ -61,7 +63,7 @@ impl App {
 }
 
 const VERBS: &[(&str, &str, &str)] = &[
-    ("post", "Put an HTML file on the public web at a random link, which anyone who has it can open. Answers with the link, whose part after # is the key that opens a page with no password. Give `id` to replace a page at the same link.", r#"[{"name": "file", "type": "string", "description": "Required: the HTML file's absolute path on your node. One self-contained file, at most 24 MB."}, {"name": "title", "type": "string", "description": "What `list` calls the page. Visitors do not see it. Default the file's name."}, {"name": "password", "type": "string", "description": "Visitors must type this to read the page. Make it long: anyone with the link can guess at it offline. Nothing keeps a copy."}, {"name": "id", "type": "string", "description": "The page to replace."}, {"name": "files", "type": "array", "description": "Your gateway fills this from `file`. Leave it out."}]"#),
+    ("post", "Put an HTML file on the public web at a random link, which anyone who has it can open. Answers with the link, whose part after # is the key that opens a page with no password. Give `id` to replace a page at the same link.", r#"[{"name": "file", "type": "string", "description": "Required: the HTML file's absolute path on your node. One self-contained file, at most 24 MB."}, {"name": "title", "type": "string", "description": "What `list` calls the page. Visitors do not see it. Default the file's name."}, {"name": "password", "type": "string", "description": "Visitors must type this to read the page. Make it long: anyone with the link can guess at it offline. Nothing keeps a copy."}, {"name": "id", "type": "string", "description": "The page to replace."}]"#),
     ("list", "Every posted page with its link.", r#"[]"#),
     ("remove", "Take a page down. Its link stops working.", r#"[{"name": "id", "type": "string", "required": true, "description": "The page's id."}]"#),
 ];
@@ -90,15 +92,4 @@ async fn main() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    /// The gateway rewrites `file` into `files` before the gateway and the SDK check the
-    /// arguments, so `post` declares both and requires neither.
-    #[test]
-    fn post_takes_the_files_the_gateway_inlines() {
-        let params: serde_json::Value = serde_json::from_str(super::VERBS[0].2).unwrap();
-        let declared = |name: &str| params.as_array().unwrap().iter().find(|p| p["name"] == name).cloned();
-        for name in ["file", "files"] {
-            let p = declared(name).unwrap_or_else(|| panic!("post does not declare {name}"));
-            assert_ne!(p["required"], true, "the SDK refuses a post whose {name} the gateway moved");
-        }
-    }
 }

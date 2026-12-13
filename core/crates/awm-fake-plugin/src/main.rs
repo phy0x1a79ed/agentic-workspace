@@ -1,27 +1,28 @@
-//! A test service that speaks the contract's wire protocol through `awm-plugin-sdk`, as a
-//! Rust core plugin does.
+//! A test service that serves the mesh through `awm-plugin-sdk`, as a Rust core plugin does.
 //!
 //! It publishes, under the tool `FAKE_TOOL` (default: the service name):
-//! `echo(text)`, `add(a, b)`, `whoami()` (returns the `caller` frame the gateway stamped),
-//! `run_job(job)` (reports a background run), and `call_needed(verb, args)` (calls the first
-//! `[[calls]]` tool of its own `awm-plugin.toml` through `/invoke`, with its service token). As a fake harness plugin it also answers
+//! `echo(text)`, `add(a, b)`, `whoami()` (returns the caller, the calling plugin, the caller
+//! arguments and the token's identity), `run_job(job)` (reports a background run), and
+//! `call_needed(verb, args)` (calls the first `[[calls]]` tool of its own `awm-plugin.toml`, in
+//! `AWM_PLUGIN_DIR` else the working directory, over the mesh). As a fake harness plugin it also answers
 //! `caller_of_token(token)` from the JSON map in `FAKE_TOKENS`, and `scoped(project?, scope?)`
 //! returns the args it got. `env(name)` returns one variable of its environment.
 //! As a fake reflection it answers `session_of(pid)` from the JSON map in the file at
 //! `FAKE_SESSIONS_FILE`, read on each call. As a fake approver, `approval_request` writes its
 //! request to the file at `FAKE_APPROVAL_FILE` and `approval_get` answers that file.
-//! `emit(topic, payload)` sends one emit frame. It serves the direct session kind `echo`:
+//! `emit(topic, payload)` publishes one payload. It serves the direct session kind `echo`:
 //! its bridge sends `{"init": <init>}` first, then echoes each message. With `FAKE_MOUNT` set
 //! it registers an HTTP mount that answers `mount <method> <path>`. With `FAKE_SUBSCRIBE` set to
 //! `<service>/<topic>` it subscribes once ready, and `heard()` answers
 //! `{"subscribed": bool, "payloads": [...]}`. As a fake machines backend it answers `list` with
 //! the machines in the JSON list `FAKE_MACHINES`, and `start` and `stop` as the machines contract
-//! says: a guarded machine refuses without `confirm`.
+//! says: a guarded machine refuses without `confirm`. As a fake telemetry, `nodes` and `metrics`
+//! answer their verb and arguments.
 
 use std::sync::{Arc, Mutex};
 
 use awm_plugin_sdk::axum::{http::Method, http::Uri, Router};
-use awm_plugin_sdk::{Call, CallOpts, Service, Session, VerbError, WsMsg};
+use awm_plugin_sdk::{Call, Service, Session, VerbError, WsMsg};
 use serde_json::{json, Value};
 
 type Reply = Result<Value, VerbError>;
@@ -49,10 +50,10 @@ async fn main() -> anyhow::Result<()> {
                     _ => Err(VerbError::value("add needs numbers a and b")),
                 }
             })
-        .verb(t, "whoami", "The caller the gateway stamped.", json!([]), |c: Call| async move {
+        .verb(t, "whoami", "The caller as the mesh stamped it.", json!([]), |c: Call| async move {
             let a = &c.args;
-            Reply::Ok(json!({"caller": c.caller, "as": c.as_, "plugin": c.plugin, "trust": a["_caller_trust"], "scope": a["_caller_scope"],
-                "session_id": a["_caller_session_id"], "pid": a["_caller_pid"], "claim": a["_caller_session"]}))
+            Reply::Ok(json!({"caller": c.caller, "plugin": c.plugin, "trust": a["_caller_trust"], "scope": a["_caller_scope"],
+                "caller_plugin": a["_caller_plugin"], "identity": c.identity}))
         })
         // A hook-only verb: off the MCP surface, on the CLI and HTTP.
         .verb(t, "run_job", "Report one background run.", json!([{"name": "job", "type": "string", "required": true}]), |c: Call| async move {
@@ -113,11 +114,13 @@ async fn main() -> anyhow::Result<()> {
         .verb(t, "list", "The FAKE_MACHINES machines.", json!([]), |_c: Call| async move { Reply::Ok(json!({"machines": fake_machines()})) })
         .verb(t, "start", "Start a fake machine.", json!([{"name": "name", "required": true}, {"name": "confirm", "type": "boolean"}]), |c: Call| async move { machine("start", &c.args) })
         .verb(t, "stop", "Stop a fake machine.", json!([{"name": "name", "required": true}, {"name": "confirm", "type": "boolean"}]), |c: Call| async move { machine("stop", &c.args) })
+        .verb(t, "nodes", "Answer the roster call with its arguments.", json!([{"name": "node"}]), |c: Call| async move { Reply::Ok(json!({"verb": "nodes", "args": c.args})) })
+        .verb(t, "metrics", "Answer the samples call with its arguments.", json!([{"name": "node"}, {"name": "after", "type": "number"}, {"name": "wait_s", "type": "number"}]), |c: Call| async move { Reply::Ok(json!({"verb": "metrics", "args": c.args})) })
         .session("echo", echo_session);
     if let Some((service, topic)) = subscribe {
         svc = svc.on_ready(async move {
             loop {
-                match hub.subscribe(&service, &topic, None, None).await {
+                match hub.subscribe(&service, &topic, None).await {
                     Ok(mut sub) => {
                         heard.lock().unwrap().get_or_insert_with(Vec::new);
                         while let Some(payload) = sub.next().await {
@@ -149,9 +152,10 @@ async fn echo_session(session: Session) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Calls the tool of the first `[[calls]]` and answers the gateway's reply body as it came, error or not.
+/// Calls the tool of the first `[[calls]]` and answers the callee's reply as it came, error or not.
 async fn call_needed(c: Call) -> Reply {
-    let text = std::fs::read_to_string("awm-plugin.toml").map_err(|e| VerbError::value(format!("awm-plugin.toml: {e}")))?;
+    let dir = c.ctx.env().plugin_dir.clone().unwrap_or_default();
+    let text = std::fs::read_to_string(dir.join("awm-plugin.toml")).map_err(|e| VerbError::value(format!("awm-plugin.toml: {e}")))?;
     let manifest: toml::Value = toml::from_str(&text).map_err(|e| VerbError::value(e.to_string()))?;
     let tool = manifest
         .get("calls")
@@ -160,9 +164,11 @@ async fn call_needed(c: Call) -> Reply {
         .and_then(|n| n.as_str())
         .ok_or_else(|| VerbError::value("the manifest calls no tool"))?
         .to_string();
-    let body = json!({"name": tool, "args": {"verb": c.args["verb"], "args": c.args.get("args").cloned().unwrap_or(json!({}))}});
-    let (_, reply) = c.hub().invoke_raw(&body, &CallOpts::default()).await.map_err(|e| VerbError::value(e.to_string()))?;
-    Ok(reply)
+    let verb = c.str_arg("verb").unwrap_or_default();
+    Ok(match c.hub().call(&tool, verb, c.args.get("args").cloned().unwrap_or(json!({})), None).await {
+        Ok(result) => json!({"ok": true, "result": result}),
+        Err(e) => e.body().cloned().unwrap_or_else(|| json!({"ok": false, "error": e.to_string()})),
+    })
 }
 
 fn fake_machines() -> Vec<Value> {

@@ -2,7 +2,7 @@
 
 ## Purpose & Contents
 
-This file covers what the `routine` binary runs, the state it keeps, and how to check it on a node. The plugin is one static binary, `routine`, which the deploy places at `<AWM_DIR>/bin/routine`. It needs no install step. The binary serves three things: the `routine` service, node rollout (`routine rollout`, the `awm-rollout` crate that `awm rollout` also runs), and the pre-redux state check (`routine state`). `scripts/rollout.sh` runs `awm rollout`, and falls back to `routine rollout` only on a node whose awm binary predates it.
+This file covers what the `routine` binary runs, the state it keeps, and how to check it on a node. The plugin is one static binary, `routine`, which the deploy places at `<AWM_DIR>/bin/routine`. It needs no install step. The binary serves three things: the `routine` service, node rollout (`routine rollout`, the `awm-rollout` crate that `awm rollout` also runs), and the pre-redux state check (`routine state`). `scripts/rollout.sh` runs `awm rollout`.
 
 ## State
 
