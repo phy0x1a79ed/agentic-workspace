@@ -450,9 +450,10 @@ impl Gateway {
 
     /// Fetch each source and load them as one change. A plugin the loader refuses rolls the
     /// whole change back. A change from a git source loads only on Tony's passkey approval of
-    /// its commits (R116 item 2): without `approval` the install asks for one and loads nothing;
-    /// with the request id, it loads once the grant names exactly the change's commits.
-    pub async fn install(&self, sources: &[String], approval: Option<&str>) -> Result<Value, ApiError> {
+    /// its commits (R116 item 2): without `approval` the install asks for one, loads nothing,
+    /// and finishes on Tony's answer, telling the `waiting` session. With the request id, it
+    /// loads once the grant names exactly the change's commits.
+    pub async fn install(&self, sources: &[String], approval: Option<&str>, waiting: Option<&str>) -> Result<Value, ApiError> {
         use crate::install::{installed_root, source_of, Pending, Pin, Pins};
         if sources.is_empty() {
             return Err(ApiError::new(400, "install needs `source` or `sources`"));
@@ -503,6 +504,10 @@ impl Gateway {
             let approved = self.approve(&change, approval).await;
             if !matches!(approved, Ok(None)) {
                 cleanup(&stage);
+                if let Ok(Some(asked)) = &approved {
+                    let id = asked["approval"]["request_id"].as_str().unwrap_or_default();
+                    self.finish_on_approval(sources.to_vec(), id.to_string(), waiting.map(str::to_string));
+                }
                 return approved.map(|asked| asked.unwrap_or_default());
             }
         }
@@ -585,13 +590,54 @@ impl Gateway {
             let id = asked.get("request_id").cloned().unwrap_or(Value::Null);
             return Ok(Some(json!({
                 "installed": [], "approval": asked, "commits": commits_of(change),
-                "next": format!("Approve request {} on the passkey panel, then run the same install again with approval={}",
-                                id.as_str().unwrap_or("?"), id.as_str().unwrap_or("<request_id>")),
+                "next": format!("Tony approves request {} on the passkey panel. The gateway then finishes this install, and its outcome arrives in this session as a line",
+                                id.as_str().unwrap_or("?")),
             })));
         };
         let answer = call("approval_get", json!({"request_id": request_id})).await?;
         check_grant(change, &answer, &key, &self.node, chrono::Utc::now().timestamp()).map_err(|e| ApiError::new(403, format!("request {request_id}: {e}")))?;
         Ok(None)
+    }
+
+    /// Wait for Tony's answer to `request_id`, then run the install again with it, so the
+    /// gateway checks the grant and loads the whole change or none of it. The outcome goes to
+    /// the `waiting` session as one line. Nothing is staged while the request waits.
+    fn finish_on_approval(&self, sources: Vec<String>, request_id: String, waiting: Option<String>) {
+        const WAIT_UP_TO: Duration = Duration::from_secs(24 * 3600);
+        let (Some(gw), false) = (self.me.upgrade(), request_id.is_empty()) else { return };
+        tokio::spawn(async move {
+            let ctx = CallContext { plugin: Some(native::GATEWAY.into()), ..CallContext::local(gw.node.clone(), Surface::Plugin) };
+            let started = Instant::now();
+            let status = loop {
+                let asked = json!({"verb": "approval_wait", "args": {"request_id": request_id, "wait_s": 55}});
+                let answer = Box::pin(gw.invoke(crate::install::APPROVER_TOOL, asked, &ctx)).await;
+                let status = answer.ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|a| a["status"].as_str().map(str::to_string));
+                match status {
+                    Some(s) if s != "pending" => break s,
+                    // An approver that did not answer is asked again, after a pause.
+                    None => tokio::time::sleep(Duration::from_secs(5)).await,
+                    Some(_) => {}
+                }
+                if gw.stopping() || started.elapsed() > WAIT_UP_TO {
+                    break "unanswered".to_string();
+                }
+            };
+            let line = if status == "approved" {
+                match Box::pin(gw.install(&sources, Some(&request_id), None)).await {
+                    Ok(out) => format!("Tony approved request {request_id}: the gateway on {} installed {}.", gw.node, out["installed"]),
+                    Err(e) => format!("Tony approved request {request_id}, but the install on {} refused it, and nothing changed: {}", gw.node, e.detail),
+                }
+            } else {
+                format!("Request {request_id} for the install on {} is {status}, so nothing was installed.", gw.node)
+            };
+            tracing::info!("install: {line}");
+            if let Some(session) = waiting {
+                let deliver = json!({"verb": "deliver", "args": {"to": session, "text": line, "from": {"name": "gateway", "node": gw.node}}});
+                if let Err(e) = Box::pin(gw.invoke("channel", deliver, &ctx)).await {
+                    tracing::warn!("install: the line for {session} was not delivered: {}", e.detail);
+                }
+            }
+        });
     }
 
     /// Remove an installed plugin: its folder, its pin and its services.

@@ -34,7 +34,7 @@ fn write(path: &Path, text: &str) {
 }
 
 /// Every verb the fake plugin publishes.
-const FAKE_VERBS: &str = r#"["echo", "add", "whoami", "run_job", "call_needed", "caller_of_token", "scoped", "env", "session_of", "approval_request", "approval_get", "emit", "heard", "list", "start", "stop", "nodes", "metrics", "jobs", "runs", "run", "schedule", "gc", "coverage", "sync", "task", "start_other", "message", "revive_report"]"#;
+const FAKE_VERBS: &str = r#"["echo", "add", "whoami", "run_job", "call_needed", "caller_of_token", "scoped", "env", "session_of", "approval_request", "approval_get", "emit", "heard", "list", "start", "stop", "nodes", "metrics", "jobs", "runs", "run", "schedule", "gc", "coverage", "sync", "task", "start_other", "message", "revive_report", "approval_wait", "deliver"]"#;
 
 /// The manifest of a one-service plugin that runs the fake under `tool`, with `extra` after it.
 fn fake_manifest(plugin: &str, service: &str, tool: &str, extra: &str) -> String {
@@ -78,6 +78,12 @@ network = ["egress-ok.invalid"]
     write(
         &core.join("operations/run.sh"),
         &format!("export FAKE_TOOL=operations FAKE_APPROVAL_FILE='{}'\nexec '{}'\n", state.join("approval.json").display(), fake.display()),
+    );
+    // channel is the fake too: it records each line it delivers in delivered.jsonl.
+    write(&core.join("channel/awm-plugin.toml"), &fake_manifest("channel", "channel", "channel", ""));
+    write(
+        &core.join("channel/run.sh"),
+        &format!("export FAKE_TOOL=channel FAKE_DELIVERED_FILE='{}'\nexec '{}'\n", state.join("delivered.jsonl").display(), fake.display()),
     );
     write(&core.join("fake/ui/index.html"), "<html><body>fake-ui-marker</body></html>\n");
 
@@ -801,6 +807,24 @@ fn gateway_end_to_end() {
     let pins = std::fs::read_to_string(node.state.join("installed.toml")).unwrap();
     assert!(pins.contains(&format!("commit = \"{sha}\"")) && pins.contains("source = \"git:"), "{pins}");
     assert!(!node.state.join("installed/gitted/.git").exists());
+    let (code, out, errout) = cli(&url, &["uninstall", "gitted"]);
+    assert_eq!(code, 0, "{out} {errout}");
+    // From a session, the install finishes on Tony's approval with no second call, and tells it.
+    write(&node.state.join("sessions.json"), &json!({"4242": {"ok": true, "known": true, "session_id": r9, "trust": "trusted", "mode": null, "cwd": "/"}}).to_string());
+    let asked: Value = http().post(format!("{url}/invoke")).header("X-Awm-Session-Pid", "4242")
+        .json(&json!({"name": "gateway", "args": {"verb": "install", "args": {"source": source}}})).send().unwrap().json().unwrap();
+    assert!(asked.to_string().contains("qfake") && asked.to_string().contains("finishes this install"), "{asked}");
+    write(&node.state.join("approval.json"), &grant(sha.as_str(), &signer).to_string());
+    let (code, out, _) = cli_until(&url, &["gitted", "echo", "--text", "approved"], |code, _, _| code == 0);
+    assert!(code == 0 && out.contains("approved"), "{out}");
+    let delivered = || std::fs::read_to_string(node.state.join("delivered.jsonl")).unwrap_or_default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !delivered().contains("installed") && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let line: Value = serde_json::from_str(delivered().lines().last().unwrap_or("{}")).unwrap();
+    assert_eq!(line["to"], json!(r9), "{line}");
+    assert!(line["text"].as_str().unwrap_or_default().contains("Tony approved request qfake"), "{line}");
     let (code, out, errout) = cli(&url, &["uninstall", "gitted"]);
     assert_eq!(code, 0, "{out} {errout}");
 

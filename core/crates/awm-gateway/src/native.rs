@@ -190,7 +190,7 @@ impl Gateway {
                 let mut sources: Vec<String> =
                     args.get("sources").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
                 sources.extend(args.get("source").and_then(Value::as_str).map(str::to_string));
-                self.install(&sources, args.get("approval").and_then(Value::as_str)).await
+                self.install(&sources, args.get("approval").and_then(Value::as_str), ctx.caller.session.as_deref()).await
             }
             "uninstall" => self.uninstall(&named()?).await,
             "drain" => self.drain(),
@@ -248,9 +248,13 @@ impl Gateway {
     /// Call a service verb of `backend`: on this node when a plugin here serves it, else on the
     /// first linked peer whose catalogue holds it.
     pub(crate) async fn backend_call(&self, backend: &str, verb: &str, args: Value) -> Result<Value, ApiError> {
-        let here = self.read_load().plugins.iter().any(|p| p.face.is_none() && p.tools.iter().any(|t| t.name == backend));
-        let host = if here { None } else { self.catalogue.peers().into_iter().find(|(_, c)| c.connected && c.entry(backend).is_some()).map(|(n, _)| n) };
+        let host = if self.runs_here(backend) { None } else { self.catalogue.peers().into_iter().find(|(_, c)| c.connected && c.entry(backend).is_some()).map(|(n, _)| n) };
         self.backend_call_on(host.as_deref(), backend, verb, args).await
+    }
+
+    /// Whether a plugin on this node serves `tool`, rather than a face for another node's.
+    fn runs_here(&self, tool: &str) -> bool {
+        self.read_load().plugins.iter().any(|p| p.face.is_none() && p.tools.iter().any(|t| t.name == tool))
     }
 
     /// Call a service verb of `backend` on `host`, or on this node for `None`.
@@ -266,8 +270,7 @@ impl Gateway {
     /// Refuse a backup verb on a node whose dvc is another node's, reached through a face: a
     /// backup is of the data on the node it runs on.
     fn own_backups(&self, verb: &str) -> Result<(), ApiError> {
-        let load = self.read_load();
-        if load.plugins.iter().any(|p| p.face.is_none() && p.tools.iter().any(|t| t.name == BACKUPS)) {
+        if self.runs_here(BACKUPS) {
             return Ok(());
         }
         Err(ApiError::new(503, format!("{} runs no {BACKUPS}, so it holds no backups. Run `gateway {verb}` on the node that holds the data", self.node)))
