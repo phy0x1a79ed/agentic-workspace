@@ -134,8 +134,10 @@ health_problems() {
     python3 -I -c '
 import json, sys
 services, plugins = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+# A service is up when any of its builds is: an idle stable twin beside a ready experimental is not down.
+ready = {s.get("name", "").split(".")[0] for s in services if s.get("status") == "ready"}
 bad = ["{} ({})".format(s.get("name"), s.get("status")) for s in services
-       if s.get("enabled") and not s.get("external") and s.get("status") != "ready"]
+       if s.get("enabled") and not s.get("external") and s.get("name", "").split(".")[0] not in ready]
 bad += ["refused plugin {}: {}".format(r.get("plugin"), r.get("reason"))
         for r in plugins.get("refused") or []]
 print(", ".join(bad))
