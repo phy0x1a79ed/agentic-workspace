@@ -16,15 +16,49 @@ use super::records::{
 };
 use super::ClaudeHome;
 
-/// Remote Control names a session `cse_<id>` in the job record and serves it at
-/// `APP_SESSION_URL<id>`.
+/// Remote Control names a session `cse_<id>` in the job record and `session_<id>` in the session
+/// record, and serves it at `APP_SESSION_URL<id>`.
 pub const APP_SESSION_URL: &str = "https://claude.ai/code/session_";
-const BRIDGE_PREFIX: &str = "cse_";
+const BRIDGE_PREFIXES: [&str; 2] = ["cse_", "session_"];
 
 /// The app URL of a Remote Control session, or None when there is none.
 pub fn bridge_link(bridge_session_id: Option<&str>) -> Option<String> {
-    let ident = bridge_session_id?.strip_prefix(BRIDGE_PREFIX)?;
+    let id = bridge_session_id?;
+    let ident = BRIDGE_PREFIXES.iter().find_map(|p| id.strip_prefix(p))?;
     (!ident.is_empty()).then(|| format!("{APP_SESSION_URL}{ident}"))
+}
+
+/// A job's Remote Control, as its job record and its live session record tell it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bridge {
+    On(String),
+    Off,
+    /// The server dropped the bridge (close code 4090): the CLI cleared the session record's id
+    /// and left the job record's.
+    Dropped,
+}
+
+impl Bridge {
+    /// The live record decides when it carries the key, since a reconnect after a drop writes
+    /// only that record. A deliberate off clears both.
+    pub fn read(state: &Object, live: Option<&Object>) -> Self {
+        let kept = py_truthy_str(state.get("bridgeSessionId"));
+        let Some(now) = live.and_then(|r| r.get("bridgeSessionId")) else {
+            return kept.map_or(Self::Off, Self::On);
+        };
+        match (py_truthy_str(Some(now)), kept) {
+            (Some(id), _) => Self::On(id),
+            (None, Some(_)) => Self::Dropped,
+            (None, None) => Self::Off,
+        }
+    }
+
+    pub fn id(&self) -> Option<&str> {
+        match self {
+            Self::On(id) => Some(id),
+            Self::Off | Self::Dropped => None,
+        }
+    }
 }
 
 /// A Claude Code background job's short id: eight lowercase hex digits.
@@ -138,7 +172,7 @@ pub struct Job {
     pub session_id: Option<String>,
     pub source: Option<String>,
     pub seed_name: Option<String>,
-    /// Present once Remote Control has connected, gone once it is turned off.
+    /// Present once Remote Control has connected, gone once it is turned off or dropped.
     pub bridge_session_id: Option<String>,
 }
 
@@ -172,11 +206,25 @@ fn int_items(v: Option<&Value>) -> Vec<i64> {
 }
 
 impl Job {
+    /// The canonical id of the job's current session.
+    pub fn canonical(&self) -> Option<String> {
+        awm_plugin_sdk::ids::SessionId::canonical_of_native(awm_plugin_sdk::ids::Platform::Claude, self.session_id.as_deref()?)
+    }
+
+    /// Whether the job was launched as, or now carries, the name `name`. A launch finds its new job
+    /// this way: `claude --bg` picks the session id itself and ignores `--session-id`.
+    pub fn named(&self, name: &str) -> bool {
+        self.seed_name.as_deref() == Some(name) || self.name == name
+    }
+
     /// The job `short`, from its roster entry `worker` joined to its own record under `home`.
+    /// Its session id is its live process's: the roster keeps the first one through a `/clear`.
     pub fn from_worker(short: &str, worker: &Value, home: &ClaudeHome) -> Self {
         let st = read_json(&home.job_state(short));
         let empty = Object::new();
         let w = worker.as_object().unwrap_or(&empty);
+        let repl_pid = as_pid(w.get("replPid"));
+        let live = repl_pid.map(|pid| read_json(&home.session_record(pid))).filter(|r| as_pid(r.get("pid")) == repl_pid);
         let dispatch = object(w.get("dispatch")).unwrap_or(&empty);
         let seed = object(dispatch.get("seed")).unwrap_or(&empty);
         Self {
@@ -189,17 +237,21 @@ impl Job {
             origin_cwd: py_opt_str(st.get("originCwd")),
             cwd: py_opt_str(st.get("cwd")),
             first_terminal_at: py_opt_str(st.get("firstTerminalAt")),
-            repl_pid: as_pid(w.get("replPid")),
+            repl_pid,
             repl_proc_start: py_opt_str(w.get("replProcStart")),
             started_at_ms: millis(w.get("startedAt")),
             cli_version: py_opt_str(w.get("cliVersion")),
             pty_sock: py_opt_str(w.get("ptySock")),
             pty_auth: py_opt_str(w.get("ptyAuth")),
             dec_modes: int_items(w.get("decModes")),
-            session_id: py_opt_str(w.get("sessionId")),
+            session_id: live
+                .as_ref()
+                .and_then(|r| py_opt_str(r.get("sessionId")))
+                .or_else(|| py_opt_str(w.get("sessionId")))
+                .or_else(|| py_opt_str(st.get("sessionId"))),
             source: py_opt_str(dispatch.get("source")),
             seed_name: py_opt_str(seed.get("name")),
-            bridge_session_id: py_truthy_str(st.get("bridgeSessionId")),
+            bridge_session_id: Bridge::read(&st, live.as_ref()).id().map(str::to_owned),
         }
     }
 
@@ -226,6 +278,21 @@ pub fn load(home: &ClaudeHome) -> Vec<Job> {
     jobs
 }
 
+/// Every job whose directory and record remain under `jobs/` after the roster dropped it: one the
+/// daemon retired for idling, or one whose process died with the host. None of them has a
+/// process. Its session id is the one its record last saw.
+pub fn unlisted(home: &ClaudeHome) -> Vec<Job> {
+    let listed = RosterFile::read(home).workers;
+    let Ok(dirs) = std::fs::read_dir(home.jobs()) else { return Vec::new() };
+    dirs.flatten()
+        .filter(|d| d.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|d| d.file_name().into_string().ok())
+        .filter(|short| !listed.contains_key(short))
+        .map(|short| Job::from_worker(&short, &Value::Null, home))
+        .filter(|j| j.has_record)
+        .collect()
+}
+
 /// The pid of the running Claude Code daemon, or None when there is none.
 ///
 /// The precondition on launching: whichever process first launches a background job after a
@@ -235,9 +302,10 @@ pub fn daemon_pid(home: &ClaudeHome) -> Option<u32> {
     RosterFile::read(home).supervisor_pid.filter(|pid| procfs::start_ticks(*pid).is_some())
 }
 
-/// The Remote Control session id in job `short`'s own record, or None when it is off.
+/// Job `short`'s Remote Control session id, or None when it is off or dropped.
 pub fn job_bridge_id(home: &ClaudeHome, short: &str) -> Option<String> {
-    py_truthy_str(read_json(&home.job_state(short)).get("bridgeSessionId"))
+    let worker = RosterFile::read(home).workers.remove(short).unwrap_or(Value::Null);
+    Job::from_worker(short, &worker, home).bridge_session_id
 }
 
 /// The version directory the `claude` binary resolves to, such as `2.1.268`, read off the
@@ -271,7 +339,7 @@ mod tests {
             &h,
             json!({
                 "newer": {"replPid": 7, "startedAt": 2000, "cliVersion": "2.1.1", "sessionId": "s2",
-                          "decModes": [1, "x", 2], "dispatch": {"source": "cli", "seed": {"name": "<warm a>"}}},
+                          "decModes": [1, "x", 2], "dispatch": {"source": "cli", "seed": {"name": "a"}}},
                 "older": {"replPid": 8, "startedAt": 1000},
             }),
             None,
@@ -280,12 +348,16 @@ mod tests {
         let got = load(&h);
         assert_eq!(got.iter().map(|j| j.short.as_str()).collect::<Vec<_>>(), ["older", "newer"]);
         let newer = &got[1];
-        assert_eq!((newer.name.as_str(), newer.tokens, newer.seed_name.as_deref()), ("renamed", 5, Some("<warm a>")));
+        assert_eq!((newer.name.as_str(), newer.tokens, newer.seed_name.as_deref()), ("renamed", 5, Some("a")));
         assert_eq!(newer.dec_modes, [1, 2]);
         assert_eq!((newer.repl_pid, newer.source.as_deref(), newer.cwd.as_deref()), (Some(7), Some("cli"), Some("/w")));
         assert_eq!(newer.needs, None);
         assert!(newer.has_record);
         assert!(!got[0].has_record && got[0].name.is_empty());
+        assert_eq!(newer.session_id.as_deref(), Some("s2"));
+        std::fs::create_dir_all(h.sessions()).unwrap();
+        std::fs::write(h.session_record(7), json!({"pid": 7, "sessionId": "s3"}).to_string()).unwrap();
+        assert_eq!(load(&h)[1].session_id.as_deref(), Some("s3"), "a /clear's new id, from the live session record");
 
         write_roster(&h, json!({"ab12cd34": {"replProcStart": 4242, "cliVersion": true, "decModes": [true, 3.5]}}), None);
         write_job(&h, "ab12cd34", json!({"name": true, "tokens": "12", "intent": 0, "needs": 3}));
@@ -317,25 +389,57 @@ mod tests {
     }
 
     #[test]
+    fn unlisted_holds_the_job_records_the_roster_dropped() {
+        let (_d, h) = home();
+        write_roster(&h, json!({"listed": {"replPid": 7}}), None);
+        write_job(&h, "listed", json!({"name": "a"}));
+        write_job(&h, "dropped", json!({"name": "b", "sessionId": "s9"}));
+        std::fs::create_dir_all(h.jobs().join("bare")).unwrap();
+        std::fs::write(h.jobs().join("pins.json"), "[]").unwrap();
+        let got = unlisted(&h);
+        assert_eq!(got.iter().map(|j| j.short.as_str()).collect::<Vec<_>>(), ["dropped"]);
+        assert_eq!((got[0].session_id.as_deref(), got[0].repl_pid), (Some("s9"), None));
+    }
+
+    #[test]
     fn a_bridge_id_makes_a_job_live_with_an_app_link() {
         assert_eq!(
             bridge_link(Some("cse_01GVs3xRsnepMP5feSRbjqA8")).as_deref(),
             Some("https://claude.ai/code/session_01GVs3xRsnepMP5feSRbjqA8")
         );
-        for bridge in [None, Some(""), Some("cse_"), Some("session_01A"), Some("01A")] {
+        assert_eq!(bridge_link(Some("session_01A")).as_deref(), Some("https://claude.ai/code/session_01A"));
+        for bridge in [None, Some(""), Some("cse_"), Some("session_"), Some("01A")] {
             assert_eq!(bridge_link(bridge), None, "{bridge:?}");
         }
+
+        let obj = |v: Value| v.as_object().unwrap().clone();
+        let kept = obj(json!({"bridgeSessionId": "cse_01D"}));
+        let cleared = obj(json!({"bridgeSessionId": null}));
+        for (state, live, want) in [
+            (&kept, None, Bridge::On("cse_01D".into())),
+            (&kept, Some(obj(json!({"pid": 1}))), Bridge::On("cse_01D".into())),
+            (&kept, Some(cleared.clone()), Bridge::Dropped),
+            (&cleared, Some(cleared.clone()), Bridge::Off),
+            (&kept, Some(obj(json!({"bridgeSessionId": "session_01N"}))), Bridge::On("session_01N".into())),
+        ] {
+            assert_eq!(Bridge::read(state, live.as_ref()), want, "{state:?} {live:?}");
+        }
+
         let (_d, h) = home();
-        write_roster(&h, json!({"on": {"replPid": 7}, "off": {"replPid": 8}}), None);
+        write_roster(&h, json!({"on": {"replPid": 7}, "off": {"replPid": 8}, "dropped": {"replPid": 9}}), None);
         write_job(&h, "on", json!({"name": "a", "bridgeSessionId": "cse_01X"}));
         write_job(&h, "off", json!({"name": "b", "bridgeSessionId": ""}));
+        write_job(&h, "dropped", json!({"name": "c", "bridgeSessionId": "cse_01D"}));
+        std::fs::write(h.session_record(9), json!({"pid": 9, "bridgeSessionId": null}).to_string()).unwrap();
         let jobs = load(&h);
-        let on = jobs.iter().find(|j| j.short == "on").unwrap();
-        let off = jobs.iter().find(|j| j.short == "off").unwrap();
-        assert!(on.remote_control());
-        assert_eq!(on.link().as_deref(), Some("https://claude.ai/code/session_01X"));
-        assert!(!off.remote_control() && off.link().is_none());
+        let job = |short: &str| jobs.iter().find(|j| j.short == short).unwrap();
+        assert!(job("on").remote_control());
+        assert_eq!(job("on").link().as_deref(), Some("https://claude.ai/code/session_01X"));
+        assert!(!job("off").remote_control() && job("off").link().is_none());
+        assert!(!job("dropped").remote_control() && job("dropped").link().is_none(), "a 4090 drop reads as off");
         assert_eq!(job_bridge_id(&h, "off"), None, "a cleared bridge id reads as off");
+        assert_eq!(job_bridge_id(&h, "dropped"), None);
+        assert_eq!(job_bridge_id(&h, "on").as_deref(), Some("cse_01X"));
         assert_eq!(job_bridge_id(&h, "missing"), None);
     }
 

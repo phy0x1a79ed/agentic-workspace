@@ -48,11 +48,11 @@ fn refused(r: Result<Value, ClientError>, needle: &str) {
 async fn a_call_crosses_the_door_with_its_node() {
     let sv = served().await;
     let client = locked(&sv.path, "mizar");
-    let args = json!({"title": "from mizar", "session_id": ME, "node": "alcor", "op_id": "mizar:1"});
-    let out = client.call("task_open", args.clone()).await.unwrap();
-    let card = sv.env.store.task_get(&s(&out["task_id"])).unwrap();
-    assert_eq!(card["sessions"][0]["node"], "mizar", "the door's key names the node, not the args");
-    let again = client.call("task_open", args).await.unwrap();
+    let args = json!({"session_id": ME, "kind": "blocked", "reason": "from mizar", "node": "alcor", "op_id": "mizar:1"});
+    let out = client.call("card_ask", args.clone()).await.unwrap();
+    let card = sv.env.store.card_get(&s(&out["card_id"])).unwrap();
+    assert_eq!(card["node"], "mizar", "the door's key names the node, not the args");
+    let again = client.call("card_ask", args).await.unwrap();
     assert_eq!(again, out, "the op_id makes the replay a no-op");
 }
 
@@ -61,7 +61,8 @@ async fn the_door_refuses_what_is_not_a_home_verb() {
     let sv = served().await;
     refused(locked(&sv.path, "mizar").call("card_action", json!({"action": "close"})).await, "does not take");
     refused(locked(&sv.path, "mizar").call("devices", json!({})).await, "does not take");
-    refused(locked(&sv.path, "mizar").call("task_report", json!({"task_id": "nosuchid", "state": "done"})).await, "nosuchid");
+    refused(locked(&sv.path, "mizar").call("task_report", json!({"task_id": "nosuchid", "state": "done"})).await, "does not take");
+    refused(locked(&sv.path, "mizar").call("card_get", json!({"session_id": "nosuchid"})).await, "nosuchid");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -100,7 +101,7 @@ async fn an_operator_command_runs_for_the_services_own_user() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_pulls_only_its_own_orders() {
     let sv = served().await;
-    sv.env.ap.issue_order("agent", "mizar", json!({"task_id": "ABEiM0RV", "node": "mizar"})).unwrap();
+    sv.env.ap.issue_order("agent", "mizar", json!({"node": "mizar"})).unwrap();
     refused(locked(&sv.path, "deneb").call("order_pull", json!({"node": "mizar"})).await, "only its own orders");
     assert_eq!(locked(&sv.path, "deneb").call("order_pull", json!({})).await.unwrap(), json!([]));
     let mine = locked(&sv.path, "mizar").call("order_pull", json!({})).await.unwrap();

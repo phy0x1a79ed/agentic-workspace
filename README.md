@@ -40,7 +40,7 @@ awm/setup.sh
 systemctl --user enable --now awm
 ```
 
-`setup.sh` creates or updates the `awm` mamba env, builds the static core binary in the Rust container (`scripts/rust-build.sh`), and runs `awm/install.sh`. That installs the shared libraries and runs every plugin's own `install.sh`, then places the binary at `~/.local/bin/awm`. `setup.sh` then writes `.awm/config.toml` with `awm bootstrap` and installs the `awm` user unit from `core/deploy/awm.service`. Set `AWM_BIN` to a built binary to skip the build.
+`setup.sh` creates or updates the `awm` mamba env, builds the static core binary in the Rust container (`scripts/rust-build.sh`), and places the binary at `~/.local/bin/awm`. `setup.sh` then writes `.awm/config.toml` with `awm bootstrap` and installs the `awm` user unit from `core/deploy/awm.service`. Set `AWM_BIN` to a built binary to skip the build.
 
 awm needs no sudo. The unit and the workspace `.mcp.json` name `~/.local/bin/awm` by absolute path.
 
@@ -77,10 +77,10 @@ A **plugin** is a folder under `awm/services/` or `awm/plugins/` with an `awm-pl
 
 | File | Required? | Purpose |
 |---|---|---|
-| `awm-plugin.toml` | **yes** | The manifest: its services, the tools it publishes with major and tier (`on` or `off`), its pages, its `[needs]`, and `[[service.archive]]` tables that plug it into `search`. Every function a service registers is published as `<tool>_<verb>`. The format is `docs/redux/drafts/plugin-contract.md`. |
+| `awm-plugin.toml` | **yes** | The manifest: its services, the tools it publishes with major and tier (`on` or `off`), its pages and its `[needs]`. Every function a service registers is published as `<tool>_<verb>`. The format is `docs/redux/drafts/plugin-contract.md`. |
 | `run.sh` | **yes**, executable | The only thing the gateway runs to start the service: `bash run.sh`. It must launch the process with no arguments. |
 | `INSTALL.md` | **yes** | Install notes: deps, env, anything an operator needs. |
-| `install.sh` | optional | Editable-installs the service's deps and writes the `.runtime-env` sidecar. `awm/install.sh` runs it. |
+| `install.sh` | optional | Editable-installs the service's deps and writes the `.runtime-env` sidecar. The manifest's `install` names it. |
 
 ### What the gateway hands a service
 
@@ -148,6 +148,12 @@ awm/ui_components/<name>/          shared Svelte library, imported as @awm/<name
 |---|---|
 | Component | `src/index.ts`, a barrel that re-exports each public component, plus the `.svelte`, `.ts` and `.css` files it ships. |
 | Page | `index.html`, `src/main.ts` (the entry, which calls `mount(App, …)`), `src/App.svelte`, plus any page-local code under `src/lib/`. |
+
+The landing page at the node's root lists one card per `[[page]]`, and the card's default label is the page name.
+
+- Declare one `[[page]]` for each destination you want as its own card.
+- Name a plugin's main page after the plugin, such as `music`, not a generic `home`.
+- Serve sub-views, such as one view per item, as paths inside that page: `/p/<plugin>/<page>/<item>/`. A path with no extension falls back to the page's `index.html`.
 
 The single root `awm/vite.config.ts` resolves `@awm/<name>` and subpaths such as `@awm/primitives/style.css` to component source. Third-party deps such as svelte, vite and `bits-ui` go once in the root `awm/package.json`.
 
@@ -256,7 +262,7 @@ decision stays visible.
 core/                         # the Rust core: cargo workspace of crates, built into ~/.local/bin/awm
   deploy/awm.service          # the user unit
 awm/
-  install.sh  setup.sh  environment.yml
+  setup.sh  environment.yml
   service_components/         # shared Python libraries (config, persistence, gatewayclient, ...)
   services/<name>/            # plugins: awm-plugin.toml, run.sh, INSTALL.md, pages/
   plugins/<name>/             # plugins, same shape

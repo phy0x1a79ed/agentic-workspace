@@ -203,7 +203,7 @@ fn a_clean_merged_scope_deletes_and_ignored_files_never_block() {
 fn a_live_claim_blocks_even_with_force_until_released() {
     let r = common::rig();
     let s = origin_scope(&r);
-    r.op.claim(P, "s", "cc".repeat(17).as_str(), Some(std::process::id() as i64), Some("abcd1234"), false, false).unwrap();
+    r.op.claim(P, "s", "cc".repeat(17).as_str(), Some(std::process::id() as i64), false, false).unwrap();
     let e = r.op.delete_scope(P, "s", true, false).unwrap_err();
     assert!(e.class == "RuntimeError" && e.message.contains("force does not override"));
     assert!(s.exists());
@@ -346,6 +346,20 @@ fn hub(r: &Rig) -> (PathBuf, PathBuf, PathBuf) {
         r.call("ensure", json!({"project": "fan", "scope": p, "worktree": proj.join(p).to_string_lossy(), "status": "active"}), None).unwrap();
     }
     (proj.join("dev"), proj.join("p1"), proj.join("p2"))
+}
+
+#[test]
+fn ensure_keeps_worktrees_in_the_project_folder() {
+    let r = common::rig();
+    let (dev, _, _) = hub(&r);
+    let again = r.call("ensure", json!({"project": "fan", "scope": "dev", "worktree": dev.to_string_lossy(), "status": "completed"}), None).unwrap();
+    assert_eq!((again["created"].clone(), again["status"].clone()), (json!(false), json!("active")));
+    for outside in [r.projects.join("other/x"), r.projects.join("fan/../other/x")] {
+        let e = r.call("ensure", json!({"project": "fan", "scope": "x", "worktree": outside.to_string_lossy()}), None).unwrap_err();
+        assert!(e.message.contains("must be in its project's folder"), "{e:?}");
+    }
+    let e = r.call("create", json!({"project": "fan", "scope": "dev"}), None).unwrap_err();
+    assert!(e.message.starts_with("Scope 'dev' already exists in project 'fan' (status active, worktree "), "{e:?}");
 }
 
 fn by_scope(v: &Value) -> std::collections::BTreeMap<String, Value> {

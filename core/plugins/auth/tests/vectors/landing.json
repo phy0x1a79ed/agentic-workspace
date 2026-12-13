@@ -1,5 +1,5 @@
 {
- "schema_version": 2,
+ "schema_version": 3,
  "schema_sql": "CREATE TABLE IF NOT EXISTS page_tags (\n    page TEXT NOT NULL,\n    tag  TEXT NOT NULL,\n    PRIMARY KEY (page, tag)\n);\nCREATE TABLE IF NOT EXISTS selected_tags (\n    tag TEXT PRIMARY KEY\n);\nCREATE TABLE IF NOT EXISTS page_names (\n    page         TEXT PRIMARY KEY,\n    display_name TEXT NOT NULL\n);\n",
  "sqlite_master": [
   [
@@ -47,7 +47,7 @@
  ],
  "version_rows": [
   [
-   2
+   3
   ]
  ],
  "script": [

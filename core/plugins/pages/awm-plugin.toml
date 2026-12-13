@@ -1,0 +1,17 @@
+# Unlisted public web pages. A singleton on the node whose web server serves PAGES_ROOT.
+[plugin]
+name = "pages"
+version = "0.1.0"
+
+[[service]]
+name = "pages"
+run = "run.sh"
+
+[[tool]]
+name = "pages"
+major = 1
+service = "pages"
+tier = "on"
+
+[needs]
+platform = ["linux"]

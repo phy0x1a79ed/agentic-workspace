@@ -10,9 +10,9 @@ use serde_json::{json, Value};
 
 pub const INSTALLED_DIR: &str = "installed";
 pub const PINS_FILE: &str = "installed.toml";
-/// The tool that takes Tony's passkey approval, and the request kind for plugin commits.
+/// The tool that takes Tony's passkey approval, and the gate a plugin-commits window names.
 pub const APPROVER_TOOL: &str = "operations";
-pub const COMMITS_KIND: &str = "plugin_commits";
+pub const COMMITS_GATE: &str = "plugin_commits";
 
 /// What a source fetched into the staging folder.
 #[derive(Debug, Clone)]
@@ -50,9 +50,9 @@ pub fn commits_of(change: &[Pending]) -> Vec<String> {
     out
 }
 
-/// The `plugin_commits` payload for one change. One request approves all of it.
+/// The window payload for one change. One request approves all of it.
 pub fn request_payload(change: &[Pending]) -> Value {
-    json!({"change": commits_of(change).join(","), "plugins": change})
+    json!({"gate": COMMITS_GATE, "change": commits_of(change).join(","), "plugins": change})
 }
 
 /// The approver's grant key, base64url: a node secret or the gateway's own environment,
@@ -67,7 +67,7 @@ pub fn grant_key(secrets_file: &Path, config_env: &std::collections::BTreeMap<St
 
 /// Whether an `approval_get` answer approves exactly this change on `node`, now. The
 /// gateway checks the signature itself, so the approver tool's word alone approves nothing.
-/// The grant must name every commit of the change and no other, so an approval of one
+/// The grant's payload names every commit of the change and no other, so an approval of one
 /// change never passes another.
 pub fn check_grant(change: &[Pending], answer: &Value, key: &[u8; 32], node: &str, now: i64) -> Result<(), String> {
     use awm_trust::grant::{verify_grant, Expect, GrantError};
@@ -77,19 +77,11 @@ pub fn check_grant(change: &[Pending], answer: &Value, key: &[u8; 32], node: &st
     }
     let envelope = answer.get("grant").ok_or("the approval carries no grant")?;
     let payload = request_payload(change);
-    let expect = Expect { kind: Some(COMMITS_KIND), node: Some(node), payload: Some(&payload), ..Default::default() };
+    let expect = Expect { kind: Some("window"), node: Some(node), payload: Some(&payload), ..Default::default() };
     verify_grant(envelope, key, &expect, now).map_err(|e| match e {
         GrantError::Expired | GrantError::NotYetValid => "the grant is outside its window; ask for a new approval".to_string(),
         e => e.to_string(),
     })?;
-    let named: Vec<String> = envelope
-        .pointer("/grant/commits")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-        .unwrap_or_default();
-    if named != commits_of(change) {
-        return Err(format!("the grant approves {named:?}, not this change {:?}", commits_of(change)));
-    }
     Ok(())
 }
 
@@ -350,23 +342,23 @@ mod tests {
         assert_eq!(both, vec![format!("engcyc@{a}"), format!("zotero@{b}")]);
         let sk = SigningKey::from_bytes(&[7; 32]);
         let pk = sk.verifying_key().to_bytes();
-        let signed = |status: &str, commits: &[String], node: &str| {
-            let grant = json!({"grant_id": "g1", "request_id": "q1", "kind": "plugin_commits", "node": node, "subject": "tony",
-                "payload_sha256": awm_trust::grant::payload_digest(&payload), "not_before": 100, "not_after": 200,
-                "approved_by_device": "d", "commits": commits});
+        let signed = |status: &str, change: &[Pending], node: &str| {
+            let grant = json!({"grant_id": "g1", "request_id": "q1", "kind": "window", "node": node, "subject": "tony",
+                "payload_sha256": awm_trust::grant::payload_digest(&request_payload(change)), "not_before": 100, "not_after": 200,
+                "approved_by_device": "d"});
             let sig = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sk.sign(&awm_trust::grant::canonical(&grant)).to_bytes());
             json!({"status": status, "grant": {"grant": grant, "sig": sig, "key_id": awm_trust::grant::key_id(&pk)}})
         };
-        assert!(check_grant(&change, &signed("approved", &both, "home"), &pk, "home", 150).is_ok());
-        assert!(check_grant(&change, &signed("pending", &both, "home"), &pk, "home", 150).unwrap_err().contains("pending"));
-        assert!(check_grant(&change, &signed("approved", &both[..1], "home"), &pk, "home", 150).unwrap_err().contains("not this change"));
-        assert!(check_grant(&change, &signed("approved", &both, "home"), &pk, "home", 200).unwrap_err().contains("window"));
-        assert!(check_grant(&change, &signed("approved", &both, "work"), &pk, "home", 150).unwrap_err().contains("node"));
-        let mut forged = signed("approved", &both, "home");
+        assert!(check_grant(&change, &signed("approved", &change, "home"), &pk, "home", 150).is_ok());
+        assert!(check_grant(&change, &signed("pending", &change, "home"), &pk, "home", 150).unwrap_err().contains("pending"));
+        assert_eq!(check_grant(&change, &signed("approved", &change[..1], "home"), &pk, "home", 150).unwrap_err(), awm_trust::grant::GrantError::WrongPayload.to_string());
+        assert!(check_grant(&change, &signed("approved", &change, "home"), &pk, "home", 200).unwrap_err().contains("window"));
+        assert!(check_grant(&change, &signed("approved", &change, "work"), &pk, "home", 150).unwrap_err().contains("node"));
+        let mut forged = signed("approved", &change, "home");
         forged["grant"]["grant"]["not_after"] = json!(900);
         assert!(check_grant(&change, &forged, &pk, "home", 150).unwrap_err().contains("does not verify"));
         let other = SigningKey::from_bytes(&[8; 32]).verifying_key().to_bytes();
-        assert!(check_grant(&change, &signed("approved", &both, "home"), &other, "home", 150).is_err());
+        assert!(check_grant(&change, &signed("approved", &change, "home"), &other, "home", 150).is_err());
         let t = tempfile::tempdir().unwrap();
         let secrets = t.path().join("secrets.env");
         let none = std::collections::BTreeMap::new();

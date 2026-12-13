@@ -52,15 +52,6 @@ pub fn jobs_max(knob: &JobsMax, total: u64) -> Option<String> {
     }
 }
 
-/// The daemon unit's default limits on a node of `total` bytes: a hard cap 1 GiB under the node,
-/// a leak backstop only, and no soft limit. Its idle sessions may still swap.
-pub fn daemon_memory(total: u64) -> Vec<String> {
-    if total <= 2 * GIB {
-        return Vec::new();
-    }
-    vec!["MemoryHigh=infinity".into(), format!("MemoryMax={}", mib(total - GIB))]
-}
-
 /// The `awm-jobs.slice` unit file for a slice of `max`.
 pub fn slice_unit(max: &str) -> String {
     format!(
@@ -340,12 +331,6 @@ mod tests {
         assert_eq!(jobs_max(&JobsMax::Auto, 0), None);
         assert_eq!(jobs_max(&JobsMax::Off, gib(16.0)), None);
         assert_eq!(jobs_max(&JobsMax::Fixed("6G".into()), gib(16.0)).as_deref(), Some("6G"));
-    }
-
-    #[test]
-    fn the_daemon_gets_a_backstop_and_no_soft_limit() {
-        assert_eq!(daemon_memory(16 * GIB), ["MemoryHigh=infinity", "MemoryMax=15360M"]);
-        assert!(daemon_memory(0).is_empty());
     }
 
     #[test]

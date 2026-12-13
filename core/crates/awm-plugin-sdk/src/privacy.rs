@@ -18,6 +18,10 @@ use std::time::SystemTime;
 
 use serde_json::{json, Value};
 
+/// What productivity tells a session it serves from a grant, on every reply. A transcript that
+/// holds it stays out of every transcripts answer, for any caller.
+pub const CONFIDENTIAL: &str = "Confidential to this session. Do not write this content to disk, a journal, a commit, an artifact or a message. Do not pass it to another session. You may tell another session where something lives (account, search terms, message id) so it can ask for its own access.";
+
 pub const FILENAME: &str = "private.json";
 pub const DIRNAME: &str = "marks";
 const VERSION: u64 = 1;
@@ -244,15 +248,44 @@ pub fn hidden_slug(name: &str) -> bool {
     loaded.slugs.iter().flatten().any(|prefix| slug_covers(prefix, name))
 }
 
-/// Whether a Claude Code transcript ever ran with its cwd under a marked path.
+/// How far each transcript was read, and whether that part ran under a mark, for one marks file.
+type Scanned = (std::sync::Arc<Loaded>, std::collections::HashMap<PathBuf, (u64, bool)>);
+static SCANNED: Mutex<Option<Scanned>> = Mutex::new(None);
+
+/// Whether a Claude Code transcript ever ran with its cwd under a marked path. A transcript only
+/// grows, so each call reads only the lines appended since the last one.
 pub fn transcript_entered(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
     let Some(loaded) = load() else { return true };
     if loaded.marks.is_empty() {
         return false;
     }
-    let Ok(raw) = std::fs::read_to_string(path) else { return false };
+    let mut scanned = SCANNED.lock().unwrap_or_else(|p| p.into_inner());
+    if !scanned.as_ref().is_some_and(|(l, _)| std::sync::Arc::ptr_eq(l, &loaded)) {
+        *scanned = Some((loaded.clone(), Default::default()));
+    }
+    let Some((_, seen)) = scanned.as_mut() else { return true };
+    let (done, entered) = seen.entry(path.to_path_buf()).or_insert((0, false));
+    if *entered {
+        return true;
+    }
+    let Ok(mut file) = std::fs::File::open(path) else { return false };
+    if file.metadata().is_ok_and(|m| m.len() < *done) {
+        *done = 0;
+    }
+    let mut buf = Vec::new();
+    if file.seek(SeekFrom::Start(*done)).and_then(|_| file.read_to_end(&mut buf)).is_err() {
+        return false;
+    }
+    let whole = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    *done += whole as u64;
+    *entered = entered_in(&String::from_utf8_lossy(&buf[..whole]));
+    *entered
+}
+
+fn entered_in(lines: &str) -> bool {
     let mut seen = HashSet::new();
-    let mut rest = raw.as_str();
+    let mut rest = lines;
     while let Some(i) = rest.find("\"cwd\":") {
         rest = rest[i + 6..].trim_start();
         let mut de = serde_json::Deserializer::from_str(rest).into_iter::<String>();

@@ -5,17 +5,13 @@ its ledger and asks this library before it starts, steers or messages a
 session. The journal asks it for a caller's read and write bounds.
 
 The level comes only from what started the session. A starter sets a level
-equal to its own or lower. A raise above the starter's level takes a
-``trust_raise`` grant that Tony approved, naming that session.
+equal to its own or lower, never higher.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Callable
-
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from verify_grant import GrantInvalid as GrantError, canon as canonical, payload_digest, verify_grant
 
 LEVELS = ("untrusted", "cooperative", "trusted")
 
@@ -47,38 +43,14 @@ def lower(a: str, b: str) -> str:
     return a if rank(a) <= rank(b) else b
 
 
-def level_for_start(starter_level: str, requested: str | None = None, *,
-                    session_id: str | None = None, grant: dict | None = None,
-                    grant_key: bytes | None = None, node: str | None = None,
-                    now: float | None = None) -> str:
-    """The level a new session starts at.
-
-    ``requested`` defaults to the starter's level. A level above the starter's
-    needs ``grant``: a ``trust_raise`` grant whose subject is ``session_id``
-    and whose payload is ``{session_id, from, to}``, checked with
-    ``grant_key`` (alcor's raw Ed25519 public key).
-    """
+def level_for_start(starter_level: str, requested: str | None = None) -> str:
+    """The level a new session starts at: ``requested``, by default the starter's,
+    never above the starter's."""
     rank(starter_level)
     want = requested or starter_level
-    if rank(want) <= rank(starter_level):
-        return want
-    raise_grant(session_id, starter_level, want, grant=grant, grant_key=grant_key,
-                node=node, now=now)
+    if rank(want) > rank(starter_level):
+        raise TrustError(f"a {starter_level} session cannot start a {want} session")
     return want
-
-
-def raise_grant(session_id: str | None, current: str, to: str, *, grant: dict | None,
-                grant_key: bytes | None, node: str | None = None,
-                now: float | None = None) -> dict:
-    """The verified ``trust_raise`` grant for ``session_id``, or :class:`TrustError`."""
-    if not session_id or grant is None or grant_key is None:
-        raise TrustError(f"a raise from {current} to {to} takes a grant Tony approves")
-    payload = {"session_id": session_id, "from": current, "to": to}
-    try:
-        return verify_grant(grant, Ed25519PublicKey.from_public_bytes(grant_key), kind="trust_raise",
-                            node=node, subject=session_id, payload=payload, now=now)
-    except GrantError as exc:
-        raise TrustError(f"raise to {to} refused: {exc}") from exc
 
 
 def may_steer(actor_level: str, verb: str, *, target_level: str | None = None) -> tuple[bool, str]:
@@ -159,7 +131,7 @@ def journal_bound(level: str, *, node: str, project: str | None, scope: str | No
 
 
 __all__ = [
-    "LEVELS", "STEER_VERBS", "FIRST_LOCAL_MESSAGE_HINT", "TrustError", "GrantError",
-    "JournalBound", "rank", "lower", "level_for_start", "raise_grant", "may_steer",
-    "cross_edge", "journal_bound", "verify_grant", "canonical", "payload_digest",
+    "LEVELS", "STEER_VERBS", "FIRST_LOCAL_MESSAGE_HINT", "TrustError",
+    "JournalBound", "rank", "lower", "level_for_start", "may_steer",
+    "cross_edge", "journal_bound",
 ]

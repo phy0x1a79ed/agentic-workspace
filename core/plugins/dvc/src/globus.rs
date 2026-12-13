@@ -331,7 +331,7 @@ impl TokenStore {
             Some(s) => req = req.basic_auth(&t.client_id, Some(s)),
             None => form.push(("client_id", &t.client_id)),
         }
-        let resp = req.form(&form).send().map_err(|e| gerr(format!("Globus auth: {e}")))?;
+        let resp = req.form(&form).send().map_err(|e| gerr(format!("Globus auth: {:#}", anyhow::Error::new(e))))?;
         let status = resp.status();
         let body: Value = resp.json().unwrap_or(Value::Null);
         if !status.is_success() {
@@ -420,7 +420,7 @@ impl Native {
             if let Some(b) = body {
                 req = req.json(b);
             }
-            let resp = req.send().map_err(|e| gerr(format!("Globus {method} {path}: {e}")))?;
+            let resp = req.send().map_err(|e| gerr(format!("Globus {method} {path}: {:#}", anyhow::Error::new(e))))?;
             let status = resp.status();
             if status.as_u16() == 401 && attempt == 0 {
                 continue;

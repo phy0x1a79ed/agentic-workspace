@@ -1,0 +1,5 @@
+# The seats core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/seats.
+# Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
+version=seats-402b07912bc3
+file=awm-plugin-seats-402b07912bc3-linux-x86_64-musl
+sha256=5da36d9770a87f34b596dd09d83c1a1ef7304349c4db62b9d1f25606e7d78c88

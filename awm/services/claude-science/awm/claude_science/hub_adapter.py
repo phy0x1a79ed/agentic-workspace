@@ -35,13 +35,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import shutil
 import time
 from typing import Any
 
 from awm.gatewayclient import ServiceAdapter, call, spawn_supervised
 
-from awm.claude_science import (api, conversations, daemon, mcp_bridge, outputs,
-                                signin)
+from awm.claude_science import (api, conversations, daemon, ledger, mcp_bridge,
+                                outputs, signin)
 
 log = logging.getLogger("awm.claude_science.hub_adapter")
 
@@ -59,6 +61,9 @@ SUPERVISOR = daemon.Supervisor(
 #: ``surfaces``.
 #: Where `new` opens a conversation when the caller names no project.
 DEFAULT_PROJECT = "Agents"
+
+#: Seconds a finished conversation may sit before ``status`` lists it as stale.
+STALE_S = float(os.environ.get("CLAUDE_SCIENCE_STALE_S", "86400"))
 
 API_MANIFEST: dict[str, Any] = {
     "functions": [
@@ -134,6 +139,7 @@ API_MANIFEST: dict[str, Any] = {
                 "awm session, prefer signin_url."
             ),
             "params": [],
+            "timeout": 240,
         },
         {
             "name": "signin_url",
@@ -181,20 +187,25 @@ API_MANIFEST: dict[str, Any] = {
             "tool": "science_grants",
             "description": (
                 "The host directories Claude may read or write inside the "
-                "workbench's sandbox. With no arguments, list them. Given a "
-                "path, grant it — idempotent. Symlinks are refused, as is a "
-                "read-only grant nested under an existing read-write one, a "
-                "read-write grant overlapping a read-only one, and a "
-                "read-write grant too large for the daemon's credential scan: "
-                "either would stall every conversation on an approval."
+                "workbench's sandbox, shared by every conversation on the "
+                "node. With no arguments, list them. Given a path, grant it, "
+                "or switch an existing grant to mode — idempotent; with "
+                "remove, revoke it. Read-only may be anything; keep "
+                "read-write small and local. Refused: symlinks, a read-only "
+                "grant nested under a read-write one, and a read-write grant "
+                "that overlaps a read-only one, sits on a WSL drive (/mnt/) "
+                "or is too large for the daemon's credential scan — each "
+                "would stall every conversation on an approval."
             ),
             "params": [
                 {"name": "path", "type": "string",
                  "description": "Absolute host path. Omit to list."},
                 {"name": "mode", "type": "string",
                  "description": "'ro' (default) or 'rw'."},
+                {"name": "remove", "type": "boolean",
+                 "description": "Revoke the grant at path."},
             ],
-            "timeout": 120,
+            "timeout": 240,
         },
         {
             "name": "message",
@@ -214,7 +225,7 @@ API_MANIFEST: dict[str, Any] = {
                  "description": "Conversation id, id prefix or name. Omit for "
                                 "the latest."},
             ],
-            "timeout": 120,
+            "timeout": 240,
         },
         {
             "name": "new",
@@ -222,9 +233,15 @@ API_MANIFEST: dict[str, Any] = {
             "description": (
                 "Start a new Claude Science conversation with text as its "
                 "first turn, in a project named by name (found or created). "
-                "Returns the conversation id, its output folder on the host "
-                "and a cursor: read from it to follow the reply. Never retry a "
-                "failed call blindly; it may have started the conversation."
+                "The agent sees only its output folder and what you hand it: "
+                "inputs are copied into the folder's in/ (small files, "
+                "200 MB total), mounts are granted read-only (large data; "
+                "every conversation on the node sees them until `done`). A "
+                "refused input or mount fails the call before the "
+                "conversation opens. Returns the conversation id, its output "
+                "folder and a cursor to read from. Call `done` when finished. "
+                "Never retry a failed call blindly; it may have started the "
+                "conversation."
             ),
             "params": [
                 {"name": "text", "type": "string", "required": True,
@@ -235,8 +252,14 @@ API_MANIFEST: dict[str, Any] = {
                  "description": "Model id. Omit for the workbench default."},
                 {"name": "effort", "type": "string",
                  "description": "Effort level. Omit for the workbench default."},
+                {"name": "inputs", "type": "array",
+                 "description": "Host files or folders to copy into the "
+                                "output folder's in/."},
+                {"name": "mounts", "type": "array",
+                 "description": "Host folders to grant first: \"path\", "
+                                "\"path:ro\" or \"path:rw\" (default ro)."},
             ],
-            "timeout": 120,
+            "timeout": 240,
         },
         {
             "name": "read",
@@ -247,7 +270,9 @@ API_MANIFEST: dict[str, Any] = {
                 "('processing' means a reply is still coming) and the next "
                 "cursor to pass as since. With no since, returns the tail. A "
                 "conversation blocked on an approval or a question carries "
-                "pending_approval {kind, summary}."
+                "pending_approval {kind, summary}. A finished conversation "
+                "carries a cleanup line: copy out what to keep, then call "
+                "`done`."
             ),
             "params": [
                 {"name": "conversation", "type": "string",
@@ -263,7 +288,24 @@ API_MANIFEST: dict[str, Any] = {
                  "description": "Keep messages that carry no text, such as "
                                 "tool results. Default false."},
             ],
-            "timeout": 120,
+            "timeout": 240,
+        },
+        {
+            "name": "done",
+            "tool": "science_done",
+            "description": (
+                "Close a finished Claude Science conversation: delete it in "
+                "the workbench, delete its output folder, and revoke the "
+                "mounts `new` added for it that no other open conversation "
+                "uses. Copy out anything worth keeping first; the folder is "
+                "gone after this. Refused while the conversation is "
+                "processing."
+            ),
+            "params": [
+                {"name": "conversation", "type": "string", "required": True,
+                 "description": "Conversation id or id prefix."},
+            ],
+            "timeout": 240,
         },
         {
             "name": "update_check",
@@ -292,7 +334,16 @@ API_MANIFEST: dict[str, Any] = {
 def _active() -> dict:
     try:
         with api.connect(SUPERVISOR.login_url()) as owner:
-            return {"conversations": conversations.active(owner)}
+            rows = ledger.load()
+            stale = conversations.stale(owner, list(rows), older_than_s=STALE_S,
+                                        now=time.time())
+            folders = outputs.conversation_folders(outputs.OUTPUTS_ROOT)
+            for row in stale:
+                row["mounts"] = rows[row["id"]].get("mounts", [])
+                folder = folders.get(row["id"][:8])
+                row["folder"] = folder and str(folder)
+            return {"conversations": conversations.active(owner),
+                    "stale": stale}
     except Exception as exc:  # noqa: BLE001 — status reports, never fails
         return {"error": str(exc)}
 
@@ -385,23 +436,47 @@ def _connector(args: dict) -> dict:
                                   f"{api.LOCAL_ID_PREFIX}{name}")}
 
 
+def _grant(owner: api.Owner, grants: list[dict], path: str, mode: str) -> bool:
+    """Add ``path`` in ``mode``, or switch an existing grant of it to ``mode``.
+    True when the grant is new."""
+    if mode not in ("ro", "rw"):
+        raise ValueError(f"mode must be 'ro' or 'rw', not {mode!r}")
+    have = next((g for g in grants
+                 if path in (g.get("hostPath"), g.get("id"))), None)
+    if mode == "rw":
+        outputs.check_writable_grant(path, [g for g in grants if g is not have])
+    if have is None:
+        api.add_grant(owner, path=path, mode=mode)
+    elif have.get("mode") != mode:
+        api.set_grant_mode(owner, path=path, mode=mode)
+    return have is None
+
+
 def _grants(args: dict) -> dict:
-    """List or add a host grant. Runs on a worker thread."""
+    """List, add, re-mode or remove a host grant. Runs on a worker thread."""
     SUPERVISOR.ensure_running()
     with api.connect(SUPERVISOR.login_url()) as owner:
         before = api.list_grants(owner)
         path = (args.get("path") or "").strip()
         if not path:
             return {"grants": before}
-
-        mode = (args.get("mode") or "ro").strip()
-        if mode not in ("ro", "rw"):
-            raise ValueError(f"mode must be 'ro' or 'rw', not {mode!r}")
-        if mode == "rw":
-            outputs.check_writable_grant(path, before)
-        api.add_grant(owner, path=path, mode=mode)
+        if args.get("remove"):
+            api.remove_grant(owner, path=path)
+        else:
+            _grant(owner, before, path, (args.get("mode") or "ro").strip())
         after = api.list_grants(owner)
         return {"grants": after, "changed": after != before}
+
+
+def _mounts(specs: list[str]) -> list[tuple[str, str]]:
+    """``"path"``, ``"path:ro"`` or ``"path:rw"`` as ``(path, mode)``."""
+    out = []
+    for spec in specs:
+        path, _, mode = spec.strip().rpartition(":")
+        if mode not in ("ro", "rw"):
+            path, mode = spec.strip(), "ro"
+        out.append((path, mode))
+    return out
 
 
 async def _h_connector(args: dict) -> dict:
@@ -430,12 +505,53 @@ def _new(args: dict) -> dict:
     text = (args.get("text") or "").strip()
     if not text:
         raise ValueError("text is required")
+    mounts = _mounts(args.get("mounts") or [])
+    inputs = outputs.check_inputs(args.get("inputs") or [])
     SUPERVISOR.ensure_running()
     with api.connect(SUPERVISOR.login_url()) as owner:
-        return conversations.open_conversation(
+        grants = api.list_grants(owner)
+        added = [path for path, mode in mounts
+                 if _grant(owner, grants, path, mode)]
+        out = conversations.open_conversation(
             owner, text,
             project=(args.get("project") or "").strip() or DEFAULT_PROJECT,
-            model=args.get("model"), effort=args.get("effort"))
+            model=args.get("model"), effort=args.get("effort"), inputs=inputs)
+        ledger.add(out["conversation"]["id"], added)
+        return out
+
+
+def _done(args: dict) -> dict:
+    """Close a conversation. Runs on a worker thread."""
+    ref = (args.get("conversation") or "").strip().lower()
+    if not ref:
+        raise ValueError("conversation is required")
+    SUPERVISOR.ensure_running()
+    with api.connect(SUPERVISOR.login_url()) as owner:
+        live = {r["id"]: r for r in conversations.list_conversations(owner)}
+        # The ledger keeps a conversation deleted in the GUI closable.
+        hits = sorted({c for c in [*live, *ledger.load()]
+                       if c.lower().startswith(ref)})
+        if len(hits) != 1:
+            raise ValueError(f"{ref!r} matches {len(hits)} conversation ids; "
+                             f"name the conversation by id")
+        cid = hits[0]
+        if cid in live:
+            if live[cid].get("status") == "processing":
+                raise ValueError(f"conversation {cid[:8]} is still processing")
+            conversations.delete_conversation(owner, cid)
+        folder = outputs.conversation_folders(outputs.OUTPUTS_ROOT).get(cid[:8])
+        if folder is not None:
+            shutil.rmtree(folder)
+        revoked = ledger.own_mounts(cid)
+        if revoked:
+            granted = {g.get("hostPath") for g in api.list_grants(owner)}
+            for path in revoked:
+                if path in granted:
+                    api.remove_grant(owner, path=path)
+        ledger.forget(cid)
+        return {"deleted": cid,
+                "folder": folder and str(folder),
+                "mounts_revoked": revoked}
 
 
 def _read(args: dict) -> dict:
@@ -465,6 +581,10 @@ async def _h_read(args: dict) -> dict:
     return await asyncio.to_thread(_read, args)
 
 
+async def _h_done(args: dict) -> dict:
+    return await asyncio.to_thread(_done, args)
+
+
 async def _h_update_check(args: dict) -> dict:
     return await asyncio.to_thread(SUPERVISOR.update_check)
 
@@ -482,6 +602,7 @@ HANDLERS = {
     "message": _h_message,
     "new": _h_new,
     "read": _h_read,
+    "done": _h_done,
     "update_check": _h_update_check,
 }
 

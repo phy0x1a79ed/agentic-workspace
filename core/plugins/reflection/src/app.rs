@@ -29,12 +29,16 @@ pub struct App<G: Gateway> {
     pub store: Store,
     pub(crate) table: Table,
     pub(crate) sweeping: AtomicBool,
+    /// A report of the live sessions is due, with the sessions that stopped since the last one.
+    pub(crate) report_due: Mutex<Option<Vec<String>>>,
+    /// Held while a report runs, so a stale list never lands after a newer one.
+    pub(crate) reporting: tokio::sync::Mutex<()>,
     background: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 impl<G: Gateway> App<G> {
     pub fn new(gw: G, node: Arc<dyn Node>, policy: Arc<dyn TrustLib>, store: Store) -> Self {
-        Self { gw, node, policy, store, table: Table::default(), sweeping: AtomicBool::new(false), background: Mutex::default() }
+        Self { gw, node, policy, store, table: Table::default(), sweeping: AtomicBool::new(false), report_due: Mutex::default(), reporting: tokio::sync::Mutex::default(), background: Mutex::default() }
     }
 
     /// Run `work` detached from the verb that started it, such as a retire's notices to peers.
@@ -60,14 +64,7 @@ impl<G: Gateway> App<G> {
 
 /// Python's truthiness of an argument or a field.
 pub fn truthy(v: Option<&Value>) -> bool {
-    match v {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Array(a)) => !a.is_empty(),
-        Some(Value::Object(m)) => !m.is_empty(),
-    }
+    v.is_some_and(awm_pycompat::repr::truthy)
 }
 
 /// `out.get("ok")`: false unless the answer says ok.

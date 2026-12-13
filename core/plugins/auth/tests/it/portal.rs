@@ -134,7 +134,7 @@ fn test_a_grant_for_anything_else_is_refused() {
         grant(&f.key, G { node: "capella", ..G::default() }),
         grant(&f.key, G { host: "other.example", ..G::default() }),
         grant(&f.key, G { path: "/elsewhere", ..G::default() }),
-        grant(&f.key, G { kind: "admin_ssh", ..G::default() }),
+        grant(&f.key, G { kind: "credential", ..G::default() }),
         grant(&other, G::default()),
         grant(&f.key, G { ttl: -1, ..G::default() }),
     ];

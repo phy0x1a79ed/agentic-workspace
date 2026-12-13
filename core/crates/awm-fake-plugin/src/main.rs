@@ -87,10 +87,10 @@ async fn main() -> anyhow::Result<()> {
             )
         })
         .verb(t, "approval_request", "Record an approval request.",
-            json!([{"name": "kind", "required": true}, {"name": "node"}, {"name": "reason"}, {"name": "payload", "type": "object"}]),
+            json!([{"name": "type", "required": true}, {"name": "node"}, {"name": "reason"}, {"name": "payload", "type": "object"}]),
             |c: Call| async move {
                 let a = &c.args;
-                let asked = json!({"request_id": "qfake", "status": "pending", "kind": a["kind"], "node": a["node"], "payload": a["payload"]});
+                let asked = json!({"request_id": "qfake", "status": "pending", "type": a["type"], "node": a["node"], "payload": a["payload"]});
                 let file = std::env::var("FAKE_APPROVAL_FILE").map_err(|e| VerbError::value(e.to_string()))?;
                 std::fs::write(file, asked.to_string()).map_err(|e| VerbError::value(e.to_string()))?;
                 Reply::Ok(json!({"request_id": "qfake", "task_id": "t1"}))

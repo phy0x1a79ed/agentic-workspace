@@ -22,7 +22,10 @@ const LANDING_JS: &str = include_str!("../assets/landing.js");
 /// One page the gateway's plugins serve, as the landing page lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageEntry {
-    /// The page's own name: the key its tags and display name are kept under.
+    /// `<plugin>/<page>`, each part percent-quoted: the key its tags and display name are kept
+    /// under. Page names repeat across plugins, so the bare name cannot be the key.
+    pub key: String,
+    /// The page's own name: its label until a display name overrides it.
     pub name: String,
     pub href: String,
 }
@@ -120,8 +123,9 @@ fn entries_or_raise(snapshot: &Value) -> Option<Vec<PageEntry>> {
             let page = mapping(&page)?;
             let name = py_str(page.and_then(|p| p.get("name")));
             if !pname.is_empty() && !name.is_empty() {
-                let href = format!("/p/{}/{}/", quote(&pname), quote(&name));
-                out.push(PageEntry { name, href });
+                let key = format!("{}/{}", quote(&pname), quote(&name));
+                let href = format!("/p/{key}/");
+                out.push(PageEntry { key, name, href });
             }
         }
     }
@@ -135,7 +139,7 @@ pub struct LandingView {
     /// Every tag and how many pages carry it, in the store's order.
     pub tag_counts: Vec<(String, i64)>,
     pub selected_tags: Vec<String>,
-    /// Cosmetic label overrides keyed by page name, in the store's order.
+    /// Cosmetic label overrides keyed by [`PageEntry::key`], in the store's order.
     pub display_names: Vec<(String, String)>,
 }
 
@@ -147,7 +151,7 @@ fn lookup<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
 ///
 /// A display name changes a card's label only, never its `href` or `data-page`.
 pub fn landing_page(entries: &[PageEntry], view: &LandingView, peer_name: &str) -> String {
-    let label = |e: &PageEntry| lookup(&view.display_names, &e.name).filter(|s| !s.is_empty()).unwrap_or(&e.name).to_string();
+    let label = |e: &PageEntry| lookup(&view.display_names, &e.key).filter(|s| !s.is_empty()).unwrap_or(&e.name).to_string();
     let mut pages: Vec<&PageEntry> = entries.iter().collect();
     pages.sort_by_key(|e| label(e));
 
@@ -157,9 +161,8 @@ pub fn landing_page(entries: &[PageEntry], view: &LandingView, peer_name: &str) 
         let cards: Vec<String> = pages
             .iter()
             .map(|s| {
-                let name = &s.name;
-                let page_tags = view.tags_by_page.get(name).cloned().unwrap_or_default();
-                let ename = escape(name);
+                let page_tags = view.tags_by_page.get(&s.key).cloned().unwrap_or_default();
+                let ename = escape(&s.key);
                 let tag_chips: Vec<String> = page_tags
                     .iter()
                     .map(|t| {
@@ -171,7 +174,8 @@ pub fn landing_page(entries: &[PageEntry], view: &LandingView, peer_name: &str) 
                     })
                     .collect();
                 format!(
-                    "  <li class=\"card\" data-page=\"{ename}\" data-tags=\"{}\">\n    <a class=\"pagelink\" href=\"{}\">{}</a>\n    <div class=\"cardfoot\">\n      <span class=\"cardtags\">\n{}\n      </span>\n      <button class=\"dots\" type=\"button\" onclick=\"toggleTagMenu(this,'{ename}')\">&#8942;</button>\n      <div class=\"tagmenu\"></div>\n    </div>\n  </li>",
+                    "  <li class=\"card\" data-page=\"{ename}\" data-name=\"{}\" data-tags=\"{}\">\n    <a class=\"pagelink\" href=\"{}\">{}</a>\n    <div class=\"cardfoot\">\n      <span class=\"cardtags\">\n{}\n      </span>\n      <button class=\"dots\" type=\"button\" onclick=\"toggleTagMenu(this,'{ename}')\">&#8942;</button>\n      <div class=\"tagmenu\"></div>\n    </div>\n  </li>",
+                    escape(&s.name),
                     escape(&page_tags.join(",")),
                     escape(&s.href),
                     escape(&label(s)),

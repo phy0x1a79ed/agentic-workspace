@@ -4,7 +4,8 @@
 //!
 //! `prune` is the one verb that destroys data, so it stays off the MCP surface and dry-runs
 //! unless told otherwise. A peer may not sweep or prune, and sees nothing of a privately
-//! marked project, nor of a session that ever worked under a marked path.
+//! marked project, nor of a session that ever worked under a marked path. No caller sees a
+//! session that productivity served from a grant (its transcript holds `privacy::CONFIDENTIAL`).
 
 pub mod daily;
 pub mod index;
@@ -272,9 +273,19 @@ impl App {
         self.index.get().ok_or_else(|| Fail::new("RuntimeError", "the transcripts index is not open yet"))
     }
 
-    /// Level the index with the archive, reading on `reader`.
+    /// Level the index with the archive and the live tree, reading the archive on `reader`.
     pub async fn reconcile(&self, reader: impl Fn(Box<dyn FnOnce() + Send>) + Send + Sync) -> Result<Value, Fail> {
-        Ok(self.ix()?.reconcile(&self.tree.archive, reader).await?)
+        Ok(self.ix()?.reconcile(&self.tree.archive, &self.tree.projects, reader).await?)
+    }
+
+    /// Index what the live transcripts gained, unless the start's reconcile is still running:
+    /// it catches the live tree up when it ends.
+    pub async fn catch_up(&self) -> Result<usize, Fail> {
+        let ix = self.ix()?;
+        if ix.progress.running.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(0);
+        }
+        Ok(ix.catch_up(&self.tree.projects).await?)
     }
 
     /// Index the sessions a sweep archived. A failure is logged: the next start's reconcile
@@ -356,7 +367,7 @@ impl App {
         let rx = search::compile(&pattern).map_err(|e| Fail::new("error", e))?;
         let (project, limit) = (str_arg(a, "project"), int_or(a, "limit", search::MAX_HITS)?);
         let ix = self.ix()?;
-        let Some(cond) = ix.narrow(project.as_deref(), privacy::from_peer(as_)) else {
+        let Some(cond) = ix.narrow(project.as_deref(), privacy::from_peer(as_)).await? else {
             return Ok(json!({"pattern": pattern, "hits": [], "truncated": false}));
         };
         let (lines, truncated) = ix.scan(Arc::new(rx), &cond, limit.max(0) as usize).await?;
@@ -371,8 +382,9 @@ impl App {
         let (project, limit) = (str_arg(a, "project"), int_or(a, "limit", search::QUERY_MAX_HITS)?);
         let words = awm_pycompat::pystr::strip(&query);
         let literal = search::compile(&format!("(?i){}", regex::escape(words))).map_err(|e| Fail::new("error", e))?;
+        self.catch_up().await?;
         let ix = self.ix()?;
-        let Some(cond) = ix.narrow(project.as_deref(), privacy::from_peer(as_)) else {
+        let Some(cond) = ix.narrow(project.as_deref(), privacy::from_peer(as_)).await? else {
             return Ok(json!({"hits": [], "truncated": false}));
         };
         let room = limit.max(0) as usize;

@@ -207,7 +207,15 @@ fn ensure(op: &Op, a: &Value) -> Result<Value, Fail> {
     let status = str_or_none(a, "status").unwrap_or_else(|| "allocated".into());
     let display = opt_str(a, "display_name");
     let new_project = flag(a, "new_project");
-    op.write(|c| {
+    if !worktree.is_empty() {
+        let home = op.paths.projects.join(&project);
+        let given = op.resolve_worktree(&project, &scope, Some(&worktree));
+        let climbs = given.components().any(|c| c == std::path::Component::ParentDir);
+        if climbs || !crate::lifecycle::resolve(&given).starts_with(crate::lifecycle::resolve(&home)) {
+            return Err(Fail::value(format!("worktree {} lies outside {}: a scope's worktree must be in its project's folder", given.display(), home.display())));
+        }
+    }
+    let (status, created) = op.write(|c| {
         if db::project_id(c, &project)?.is_none() {
             if !new_project {
                 return Err(Fail::key(&format!("project {} not found — pass new_project=true to create it", awm_pycompat::repr::str_repr(&project))));
@@ -222,9 +230,13 @@ fn ensure(op: &Op, a: &Value) -> Result<Value, Fail> {
             is_vagrant: flag(a, "is_vagrant"),
             display_name: display.as_deref(),
         };
-        db::ensure_agent(c, &project, &scope, &new)
+        if let Some(rec) = db::agent_record(c, &project, &scope, true)? {
+            return Ok((rec.status, false));
+        }
+        db::ensure_agent(c, &project, &scope, &new)?;
+        Ok((status.clone(), true))
     })?;
-    Ok(json!({"project": project, "scope": scope}))
+    Ok(json!({"project": project, "scope": scope, "created": created, "status": status}))
 }
 
 /// scopes' verbs on `svc`.
@@ -258,7 +270,7 @@ pub fn service(svc: Service, app: Arc<App>) -> Service {
         Ok(json!({"project": name}))
     })
     .hidden();
-    let svc = verb!(svc, app, "ensure", "Idempotent get-or-create of an agent/scope record. An unknown project is refused unless new_project=true, which registers the project too. Returns {project, scope}.", json!([p("project", "string", true, ""), p("scope", "string", true, ""), p("branch", "string", false, ""), p("worktree", "string", false, ""), p("agent_cli", "string", false, ""), p("status", "string", false, ""), p("is_vagrant", "boolean", false, ""), p("display_name", "string", false, ""), p("new_project", "boolean", false, "Register the project when it does not exist. Default false: an unknown project is an error.")]), |op, a, as_| ensure(op, a));
+    let svc = verb!(svc, app, "ensure", "Idempotent get-or-create of an agent/scope record. A worktree outside projects/<project>/ is refused. An unknown project is refused unless new_project=true, which registers the project too. An existing active record is returned unchanged, whatever the other fields say. Returns {project, scope, created, status}.", json!([p("project", "string", true, ""), p("scope", "string", true, ""), p("branch", "string", false, ""), p("worktree", "string", false, ""), p("agent_cli", "string", false, ""), p("status", "string", false, ""), p("is_vagrant", "boolean", false, ""), p("display_name", "string", false, ""), p("new_project", "boolean", false, "Register the project when it does not exist. Default false: an unknown project is an error.")]), |op, a, as_| ensure(op, a));
     let svc = verb!(svc, app, "create", &create_description(), json!([p("project", "string", true, "Name of the project, the directory under projects/ (e.g. 'awm'); it must exist unless new_project is true. Not the workspace or the MCP namespace."), p("scope", "string", false, "Name for the new scope, unique within the project (e.g. 'svc-diplomacy', or 'engine/presentation' to place it in the engine group). Becomes the worktree path under the project. Required, except with new_project to create the project alone."), p("from_branch", "string", false, "Start point of a new branch. Default: the project's default branch. For a branch that already exists, only '<remote>/<branch>' is accepted, and it sets the upstream."), p("branch_name", "string", false, "Branch to check out. Default feat/<scope>. It may already exist locally or on a remote."), p("context", "string", false, "The scope brief: what the scope is for, in at most two sentences and 400 characters. It goes to the journal as brief_set would write it; see brief_set for what it holds."), p("new_project", "boolean", false, "Create the project first when it does not exist. Default false: an unknown project is an error."), p("clone_url", "string", false, "With new_project: clone this remote as the project's bare repo."), p("fork_url", "string", false, "With new_project: fork this GitHub repo and clone the fork."), p("tags", "array", false, "Tags for the new scope, or for the project when it is created alone (see scope tag).")]), |op, a, as_| create(op, a)).timeout(Duration::from_secs(1800));
     let svc = verb!(svc, app, "search", "Search scopes: name matches first, then scopes ranked by the meaning of their brief and context. Each project's main checkout is a scope named for its default branch. Defaults to status='active'; pass status='all' for the full history. With no project, the reply also lists every project, matched and ranked by the same query, with its scope counts per status, and every tag in use with the number of scopes carrying it. Each scope and project carries its effective tags (see scope tag).", json!([p("query", "string", false, ""), p("status", "string", false, ""), p("project", "string", false, "Only this project's scopes. Omit to search every project and list the projects."), p("limit", "integer", false, ""), p("offset", "integer", false, "Skips scopes only; the project list is never paged."), p("tag", "string", false, "Only scopes whose effective tags hold this tag.")]), |op, a, as_| search(op, a, as_));
     let svc = verb!(svc, app, "complete", "Complete (retire) a scope. Optionally merge, and remove the worktree with cleanup=true. The branch stays unless delete_branch=true, which needs cleanup=true. The reply then names the branch and its last SHA. cleanup refuses as scope_delete does; force=true discards and lists what it threw away.", json!([p("project", "string", true, ""), p("scope", "string", true, ""), p("merge", "boolean", false, ""), p("cleanup", "boolean", false, ""), p("force", "boolean", false, ""), p("delete_branch", "boolean", false, "Also delete the scope's git branch. Default false: the branch is kept.")]), |op, a, as_| {
@@ -297,9 +309,8 @@ pub fn service(svc: Service, app: Arc<App>) -> Service {
         op.scatter(&req_str(a, "project")?, &req_str(a, "hub")?, &peripherals, &strategy)
     })
     .timeout(Duration::from_secs(900));
-    let svc = verb!(svc, app, "claim", "Claim a scope for a live session (scopes.md R3, R42). reflection cd calls this before it moves a session; agents use cd, not this verb. A scope holds at most one live session, and the claim ends when the session's process ends, unless the session waits on other sessions. A held scope answers ok=false with its holder. queue=true joins the scope's first-come queue and returns queued_position. A terminal session (terminal=true) is warned and never blocked.", json!([p("project", "string", true, ""), p("scope", "string", true, ""), p("session_id", "string", true, "The session's id in R9 form (`cc` + hex of its Claude session UUID)."), p("pid", "integer", false, "The session's process id on this node. Default: the calling process."), p("job", "string", false, "The session's background job, which the queue notifies when the scope frees."), p("queue", "boolean", false, ""), p("terminal", "boolean", false, "")]), |op, a, as_| {
-        let job = str_or_none(a, "job");
-        op.claim(&req_str(a, "project")?, &req_str(a, "scope")?, &req_str(a, "session_id")?, pid_arg(a), job.as_deref(), flag(a, "queue"), flag(a, "terminal"))
+    let svc = verb!(svc, app, "claim", "Claim a scope for a live session (scopes.md R3, R42). reflection cd calls this before it moves a session; agents use cd, not this verb. A scope holds at most one live session, and the claim ends when the session's process ends, unless the session waits on other sessions. A held scope answers ok=false with its holder. queue=true joins the scope's first-come queue and returns queued_position. A terminal session (terminal=true) is warned and never blocked.", json!([p("project", "string", true, ""), p("scope", "string", true, ""), p("session_id", "string", true, "The session's id in R9 form (`cc` + hex of its Claude session UUID)."), p("pid", "integer", false, "The session's process id on this node. Default: the calling process."), p("queue", "boolean", false, ""), p("terminal", "boolean", false, "")]), |op, a, as_| {
+        op.claim(&req_str(a, "project")?, &req_str(a, "scope")?, &req_str(a, "session_id")?, pid_arg(a), flag(a, "queue"), flag(a, "terminal"))
     })
     .hidden();
     let svc = verb!(svc, app, "release", "End a session's claim on a scope and notify the first session in its queue.", json!([p("project", "string", true, ""), p("scope", "string", true, ""), p("session_id", "string", true, "The session's id in R9 form (`cc` + hex of its Claude session UUID).")]), |op, a, as_| op.release(&req_str(a, "project")?, &req_str(a, "scope")?, &req_str(a, "session_id")?)).hidden();

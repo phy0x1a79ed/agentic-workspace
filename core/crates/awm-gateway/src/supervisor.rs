@@ -112,6 +112,7 @@ pub async fn start_all(gw: &Arc<Gateway>, hold: bool) {
 /// gateway does not run is stood down.
 async fn rehydrate(gw: &Arc<Gateway>, specs: &[ServiceSpec]) -> HashMap<String, Adopted> {
     let mut out = HashMap::new();
+    let mut stand_down = Vec::new();
     for (name, e) in gw.supervisor.journal.snapshot() {
         let (Some(pid), Some(start)) = (e.pid, e.start_time) else { continue };
         let pgid = e.pgid.unwrap_or(pid);
@@ -119,7 +120,7 @@ async fn rehydrate(gw: &Arc<Gateway>, specs: &[ServiceSpec]) -> HashMap<String, 
             tracing::info!("service {name}: journaled pid {pid} is gone");
             if survival::group_alive(pgid) && survival::group_is_ours(pgid, start) {
                 tracing::warn!("service {name}: its leader is gone but its group {pgid} is not; standing the group down");
-                clear_group(pgid).await;
+                stand_down.push(pgid);
             }
             gw.supervisor.journal.update_existing(&name, |e| (e.pid, e.pgid, e.start_time, e.service_id) = (None, None, None, None));
             continue;
@@ -127,6 +128,16 @@ async fn rehydrate(gw: &Arc<Gateway>, specs: &[ServiceSpec]) -> HashMap<String, 
         let wanted = specs.iter().find(|s| s.name == name).filter(|s| s.enabled && gw.cfg().external(&s.name).is_none());
         match wanted {
             Some(spec) => {
+                let claimed = match e.egress_port {
+                    Some(port) => gw.egress.claim(gw.weak(), &spec.plugin, port).await.map_err(|err| format!("its egress port {port}: {err}")),
+                    None => Err("no egress port was journaled".to_string()),
+                };
+                if let Err(why) = claimed {
+                    tracing::warn!("service {name}: cannot adopt pid {pid} ({why}); standing it down to respawn");
+                    gw.supervisor.journal.update_existing(&name, |e| (e.pid, e.pgid, e.start_time, e.service_id) = (None, None, None, None));
+                    stand_down.push(pgid);
+                    continue;
+                }
                 tracing::info!("service {name}: adopting pid {pid}");
                 gw.hub.rehydrate(&name, &spec.plugin, Some(pid as i64));
                 if let Some(env) = e.env.clone() {
@@ -137,10 +148,11 @@ async fn rehydrate(gw: &Arc<Gateway>, specs: &[ServiceSpec]) -> HashMap<String, 
             None => {
                 tracing::warn!("service {name}: journaled pid {pid} is alive but the service is not wanted; standing it down");
                 gw.supervisor.journal.remove(&name);
-                clear_group(pgid).await;
+                stand_down.push(pgid);
             }
         }
     }
+    futures_util::future::join_all(stand_down.into_iter().map(clear_group)).await;
     out
 }
 
@@ -183,7 +195,7 @@ fn start_inner(gw: &Arc<Gateway>, spec: ServiceSpec, adopted: Option<Adopted>, f
         return;
     }
     if gw.cfg().external(&spec.name).is_some() {
-        tracing::info!("service {}: external, waiting for it to register", spec.name);
+        install_external(gw, &spec.plugin, false);
         return;
     }
     let mut tasks = gw.supervisor.tasks();
@@ -206,6 +218,43 @@ fn start_inner(gw: &Arc<Gateway>, spec: ServiceSpec, adopted: Option<Adopted>, f
     let name = spec.name.clone();
     let (gw2, flag) = (gw.clone(), retired.clone());
     tasks.insert(name, (retired, tokio::spawn(async move { run_service(gw2, spec, flag, adopted).await })));
+}
+
+/// Run the install hooks of an external plugin, whose own unit runs its services. The old
+/// process keeps serving meanwhile. When the hooks ran, or `restart` asks, each of the plugin's
+/// external services hears `shutdown`, and its unit respawns it on the new install.
+pub fn install_external(gw: &Arc<Gateway>, plugin: &str, restart: bool) {
+    let Some(installing) = crate::hooks::Installing::begin(gw, plugin) else { return };
+    let (gw, plugin) = (gw.clone(), plugin.to_string());
+    tokio::spawn(async move {
+        let _installing = installing;
+        match crate::hooks::ensure(&gw, &plugin).await {
+            Ok(ran) if ran || restart => {
+                let cfg = gw.cfg();
+                let load = gw.read_load();
+                let names = load.plugins.iter().filter(|p| p.name == plugin).flat_map(|p| p.services.iter());
+                for s in names.filter(|s| s.enabled && cfg.external(&s.name).is_some()) {
+                    if !gw.hub.send(&s.name, &json!({"kind": "shutdown"})) {
+                        tracing::warn!("service {}: not registered, so it did not hear shutdown", s.name);
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(why) => refuse(&gw, &plugin, &why),
+        }
+    });
+}
+
+/// Refuse a plugin whose install hook failed. Its own task reloads, so a caller inside a
+/// reload never waits on itself.
+fn refuse(gw: &Arc<Gateway>, plugin: &str, why: &str) {
+    tracing::error!("plugin {plugin}: refused: {why}");
+    let gw = gw.clone();
+    tokio::spawn(async move {
+        if let Err(e) = gw.reload_needs().await {
+            tracing::warn!("reload after a failed install hook: {}", e.detail);
+        }
+    });
 }
 
 /// Stand some services down for a plugin change: `shutdown`, a grace period, then signals.
@@ -263,14 +312,7 @@ async fn run_service(gw: Arc<Gateway>, spec: ServiceSpec, retired: Arc<AtomicBoo
             }
             None => {
                 if let Err(why) = crate::hooks::ensure(&gw, &spec.plugin).await {
-                    tracing::error!("plugin {}: refused: {why}", spec.plugin);
-                    // Its own task stands this one down, so the reload never waits on itself.
-                    let gw = gw.clone();
-                    tokio::spawn(async move {
-                        if let Err(e) = gw.reload_needs().await {
-                            tracing::warn!("reload after a failed install hook: {}", e.detail);
-                        }
-                    });
+                    refuse(&gw, &spec.plugin, &why);
                     break;
                 }
                 if done() {
@@ -296,6 +338,7 @@ async fn run_service(gw: Arc<Gateway>, spec: ServiceSpec, retired: Arc<AtomicBoo
                         e.start_time = start;
                         e.service_id = None;
                         e.env = Some(env);
+                        e.egress_port = gw.egress.port_of(&spec.plugin);
                     });
                 }
                 tracing::info!("service {} started, pid {:?}", spec.name, pid);
@@ -428,9 +471,7 @@ fn spawn(gw: &Gateway, spec: &ServiceSpec, env: &BTreeMap<String, String>) -> st
     if let Some(port) = gw.hub_url().rsplit(':').next() {
         cmd.env("AWM_PORT", port);
     }
-    if let Some(ws) = &gw.cfg().workspace {
-        cmd.env("AWM_WORKSPACE", ws);
-    }
+    cmd.env("AWM_WORKSPACE", gw.cfg().workspace_dir(&gw.state));
     {
         let port = gw.egress.port_for(gw.weak(), &spec.plugin)?;
         let exempt = crate::egress::exempt_hosts(&gw.cfg().edges_path(&gw.state), &gw.hub_url());
@@ -518,5 +559,6 @@ pub async fn stop_all(gw: &Arc<Gateway>) {
 /// adopt. Their journal stays as it is.
 pub fn leave_running(gw: &Arc<Gateway>) {
     gw.stopping.store(true, Ordering::SeqCst);
+    gw.egress.close();
     tracing::info!("stopping: {} services left running for the next gateway", gw.supervisor.groups().len());
 }

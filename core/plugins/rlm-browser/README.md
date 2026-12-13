@@ -19,8 +19,6 @@ This file holds what the code does not show about the rlm-browser realm: its run
 | `RLM_BROWSER_SHM` | `2g` | The docker backend's `--shm-size`. The 64 MB default crashes tabs. |
 | `AWM_RLM_BROWSER_ATTACH_PEER` | unset | On a node that borrows the attached Chrome, the peer that owns it. |
 
-**CAUTION** `RLM_ATTACH_CDP_URL` names the same Chrome the `chrome-devtools` MCP server targets (`<workspace>/.mcp.json` `--browserUrl`). Update both when that port moves.
-
 ## The guest window
 
 An attached Chrome is Tony's, logged in. A session below trusted gets a fresh browser context in it (fleet.md R102 item 6): its own tabs only, page-level CDP methods only, and no `__browser__` target. The context id is stored with the session row, so the confinement survives a restart. A forwarding node passes its caller's level as `opts.level`, which lowers the level the owning peer applies and never raises it.

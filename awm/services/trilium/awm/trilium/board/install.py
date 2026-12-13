@@ -1,8 +1,8 @@
-"""The pages of the board and of Ops, as notes in the vault (queue.md R61, fleet.md R147).
+"""The Control panel, Fleet status and the bot button, as notes in the vault (queue.md R61, fleet.md R147).
 
 ``install`` is idempotent and writes only what differs, so the writer runs it at each start and
-``awm trilium board_install`` runs it by hand. The pages are code notes the vault executes: a
-render note names its page in a ``renderNote`` relation, the page holds a frontend script, and one
+``awm trilium board_install`` runs it by hand. The page is a code note the vault executes: the
+render note names it in a ``renderNote`` relation, the page holds a frontend script, and one
 script note with ``#run=frontendStartup`` adds the bot button to every ordinary note.
 """
 
@@ -15,6 +15,7 @@ from typing import Any
 
 from awm.trilium.board import ids
 from awm.trilium.board.fence import Fence
+from awm.trilium.board.writer import MARK
 
 DEFAULT_ALCOR_ORIGIN = "https://auth.tony-xy-liu.com"
 ASSETS = resources.files("awm.trilium.board") / "assets"
@@ -53,32 +54,50 @@ def _render_note(fence: Fence, parent: str, note_id: str, title: str,
 
 
 def ensure_tasks(fence: Fence, parent: str = ids.BOOK_ID) -> None:
-    """The tasks book and one folder per column. They are read-only to Tony in the vault."""
+    """The tasks book and one folder per section. They are read-only to Tony in the vault."""
     if fence.note(ids.TASKS_ID) is None:
         fence.create(parent, "tasks", "book", note_id=ids.TASKS_ID,
                      labels={**ids.MANAGED, "swarmTasks": ""})
+    else:
+        fence.place_root(ids.TASKS_ID, parent)
     for section, note_id, title in ids.COLUMNS:
         if fence.note(note_id) is None:
             fence.create(ids.TASKS_ID, title, "book", note_id=note_id,
                          labels={**ids.MANAGED, "swarmColumn": section})
+    if fence.note(ids.STATE_ID) is None:
+        fence.create(ids.TASKS_ID, "live cards", "code", "{}", note_id=ids.STATE_ID,
+                     mime="application/json", labels={**ids.MANAGED, "swarmState": ""})
+
+
+def _heal_mark(fence: Fence) -> None:
+    """With no live card in the package, alcor resends every card from the start, which fills
+    the package and any empty card folder."""
+    state = fence.note(ids.STATE_ID) or {}
+    if not any(a.get("name", "").startswith("card_") for a in state.get("attributes") or []):
+        fence.update(ids.TASKS_ID, labels={MARK: "0"})
 
 
 def install(fence: Fence, parent: str = ids.BOOK_ID) -> dict[str, Any]:
-    """Create or update the board page, the Ops page and the bot button script."""
+    """Create or update the Control panel, Fleet status, their data folders and the bot button
+    and shell scripts."""
     origin = alcor_origin()
     labels = {"alcorOrigin": origin, "approverOrigin": None}
-    _render_note(fence, parent, ids.ROOT_ID, "Swarm board", {"swarmBoard": "", **labels})
-    _code(fence, ids.ROOT_ID, ids.PAGE_ID, "board page", "text/html", _asset("board.html"))
+    _render_note(fence, parent, ids.ROOT_ID, "Control panel", {"swarmBoard": "", **labels})
+    _code(fence, ids.ROOT_ID, ids.PAGE_ID, "control panel page", "text/html", _asset("board.html"))
     _code(fence, ids.PAGE_ID, ids.SCRIPT_ID, "board.js", ids.FRONTEND_JS, _asset("board.js"))
     fence.relation(ids.ROOT_ID, "renderNote", ids.PAGE_ID)
+    _render_note(fence, parent, ids.FLEET_ID, "Fleet status", {"swarmFleet": ""})
+    fence.place_root(ids.FLEET_ID, parent)
+    _code(fence, ids.FLEET_ID, ids.FLEET_PAGE_ID, "fleet status page", "text/html", _asset("fleet.html"))
+    _code(fence, ids.FLEET_PAGE_ID, ids.FLEET_SCRIPT_ID, "fleet.js", ids.FRONTEND_JS, _asset("fleet.js"))
+    fence.relation(ids.FLEET_ID, "renderNote", ids.FLEET_PAGE_ID)
     _code(fence, ids.ROOT_ID, ids.BOT_SCRIPT_ID, "bot button.js", ids.FRONTEND_JS,
           _asset("bot.js"), labels={"run": "frontendStartup", "swarmBot": ""})
-
-    _render_note(fence, parent, ids.OPS_ID, "Ops", {"swarmOps": "", **labels})
-    _code(fence, ids.OPS_ID, ids.OPS_PAGE_ID, "ops page", "text/html", _asset("ops.html"),
-          labels=ids.MANAGED)
-    _code(fence, ids.OPS_PAGE_ID, ids.OPS_SCRIPT_ID, "ops.js", ids.FRONTEND_JS, _asset("ops.js"))
-    fence.relation(ids.OPS_ID, "renderNote", ids.OPS_PAGE_ID)
-    ensure_tasks(fence, parent)
-    return {"board": ids.ROOT_ID, "ops": ids.OPS_ID, "tasks": ids.TASKS_ID,
-            "bot": ids.BOT_SCRIPT_ID, "alcor_origin": origin}
+    _code(fence, ids.ROOT_ID, ids.SHELL_SCRIPT_ID, "shell.js", ids.FRONTEND_JS,
+          (ASSETS / "shell.js").read_text(), labels={"run": "frontendStartup", "swarmShell": ""})
+    if fence.note(ids.OPS_ID) is None:
+        fence.create(ids.ROOT_ID, "Ops data", "book", note_id=ids.OPS_ID, labels=ids.MANAGED)
+    ensure_tasks(fence, ids.ROOT_ID)
+    _heal_mark(fence)
+    return {"board": ids.ROOT_ID, "fleet": ids.FLEET_ID, "ops": ids.OPS_ID, "tasks": ids.TASKS_ID,
+            "bot": ids.BOT_SCRIPT_ID, "shell": ids.SHELL_SCRIPT_ID, "alcor_origin": origin}

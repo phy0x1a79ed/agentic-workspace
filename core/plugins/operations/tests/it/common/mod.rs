@@ -103,7 +103,7 @@ pub fn approver(dir: &Path, store: Arc<Store>, clock: Clock) -> Approver {
     let keys = Keys::generate(&dir.join("keys")).unwrap();
     let cfg = Config {
         origin: ORIGIN.into(),
-        allowed_orders: HashMap::from([("agent".to_string(), vec!["*".to_string()])]),
+        allowed_orders: HashMap::from([("agent".to_string(), vec!["*".to_string()]), ("retire".to_string(), vec!["*".to_string()]), ("service".to_string(), vec!["*".to_string()])]),
         rate_max: 30,
         portals: HashMap::new(),
     };
@@ -154,29 +154,25 @@ impl StoreClient for Flaky {
     }
 }
 
-/// The front's ways out: a pid table, and every line told and DM sent.
+/// The front's ways out: a pid table, and every DM sent.
 pub struct FakeOutside {
     pub pids: Mutex<HashMap<u32, Value>>,
-    pub told: Mutex<Vec<(Option<String>, String, String)>>,
     pub dms: Mutex<Vec<String>>,
+    pub dm_fails: Mutex<bool>,
 }
 
 impl FakeOutside {
-    /// pid 11 is session A (job-a, fix-tunnel); pid 22 is session B (job-b, other).
+    /// pid 11 is session A (fix-tunnel); pid 22 is session B (other).
     pub fn new() -> Arc<FakeOutside> {
         let pids = HashMap::from([
-            (11, json!({"ok": true, "session_id": A, "job": "job-a", "name": "fix-tunnel"})),
-            (22, json!({"ok": true, "session_id": B, "job": "job-b", "name": "other"})),
+            (11, json!({"ok": true, "session_id": A, "name": "fix-tunnel"})),
+            (22, json!({"ok": true, "session_id": B, "name": "other"})),
         ]);
-        Arc::new(FakeOutside { pids: Mutex::new(pids), told: Mutex::new(vec![]), dms: Mutex::new(vec![]) })
+        Arc::new(FakeOutside { pids: Mutex::new(pids), dms: Mutex::new(vec![]), dm_fails: Mutex::new(false) })
     }
 
     pub fn dms(&self) -> Vec<String> {
         self.dms.lock().unwrap().clone()
-    }
-
-    pub fn told(&self) -> Vec<(Option<String>, String, String)> {
-        self.told.lock().unwrap().clone()
     }
 }
 
@@ -186,44 +182,33 @@ impl Outside for FakeOutside {
         Box::pin(async move { rec })
     }
 
-    fn tell<'a>(&'a self, peer: Option<&'a str>, job: &'a str, text: &'a str) -> BoxFut<'a, bool> {
-        Box::pin(async move {
-            self.told.lock().unwrap().push((peer.map(str::to_string), job.to_string(), text.to_string()));
-            true
-        })
-    }
-
     fn dm<'a>(&'a self, text: &'a str) -> BoxFut<'a, bool> {
         Box::pin(async move {
             self.dms.lock().unwrap().push(text.to_string());
-            true
+            !*self.dm_fails.lock().unwrap()
         })
     }
 }
 
-/// Arbutus's ways out: each Slack post, approve-script run and session line.
+/// Arbutus's ways out: each Slack post and session line recorded, and decisions made on a
+/// real approver, which holds the check that matters.
 pub struct FakeArbutus {
-    pub rc: i32,
+    pub ap: Arc<Approver>,
     pub posts: Mutex<Vec<(String, String, String, String)>>,
     pub quiet: Mutex<Vec<bool>>,
-    pub runs: Mutex<Vec<(String, PathBuf, String)>>,
-    pub lines: Mutex<Vec<(String, String)>>,
+    pub lines: Mutex<Vec<(String, String, String)>>,
 }
 
 impl FakeArbutus {
-    pub fn new(rc: i32) -> Arc<FakeArbutus> {
-        Arc::new(FakeArbutus { rc, posts: Mutex::new(vec![]), quiet: Mutex::new(vec![]), runs: Mutex::new(vec![]), lines: Mutex::new(vec![]) })
+    pub fn new(ap: Arc<Approver>) -> Arc<FakeArbutus> {
+        Arc::new(FakeArbutus { ap, posts: Mutex::new(vec![]), quiet: Mutex::new(vec![]), lines: Mutex::new(vec![]) })
     }
 
     pub fn posts(&self) -> Vec<(String, String, String, String)> {
         self.posts.lock().unwrap().clone()
     }
 
-    pub fn runs(&self) -> Vec<(String, PathBuf, String)> {
-        self.runs.lock().unwrap().clone()
-    }
-
-    pub fn lines(&self) -> Vec<(String, String)> {
+    pub fn lines(&self) -> Vec<(String, String, String)> {
         self.lines.lock().unwrap().clone()
     }
 }
@@ -237,25 +222,26 @@ impl ArbutusIo for FakeArbutus {
         })
     }
 
-    fn run<'a>(&'a self, name: &'a str, bundles: &'a Path, approved_by: &'a str) -> BoxFut<'a, (i32, String)> {
-        Box::pin(async move {
-            self.runs.lock().unwrap().push((name.into(), bundles.to_path_buf(), approved_by.into()));
-            (self.rc, "Approved grow for 60 minutes".into())
-        })
+    fn request<'a>(&'a self, request_id: &'a str) -> BoxFut<'a, Result<Value, String>> {
+        Box::pin(async move { self.ap.approval_get(request_id).map_err(|e| e.message) })
     }
 
-    fn tell<'a>(&'a self, job: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>> {
+    fn decide<'a>(&'a self, request_id: &'a str, admin: &'a str, approve: bool) -> BoxFut<'a, Result<Value, String>> {
+        Box::pin(async move { self.ap.decide_by_admin(request_id, admin, approve).await.map_err(|e| e.message) })
+    }
+
+    fn tell<'a>(&'a self, node: &'a str, session: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>> {
         Box::pin(async move {
-            self.lines.lock().unwrap().push((job.into(), line.into()));
+            self.lines.lock().unwrap().push((node.into(), session.into(), line.into()));
             Ok(())
         })
     }
 }
 
-/// The number of rows in one table of the store's database, read on a second connection.
-pub fn count(store: &Store, table: &str) -> i64 {
-    let db = rusqlite::Connection::open(store.path()).unwrap();
-    db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+/// One OpenSSH public key line, as a session's admin key.
+pub fn ssh_pubkey() -> String {
+    let k = ssh_key::PrivateKey::random(&mut rand::rngs::OsRng, ssh_key::Algorithm::Ed25519).unwrap();
+    format!("{} user@laptop", k.public_key().to_openssh().unwrap())
 }
 
 pub fn s(v: &Value) -> String {

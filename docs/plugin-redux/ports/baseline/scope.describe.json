@@ -189,7 +189,7 @@
       "verb": "delete"
     },
     {
-      "description": "Idempotent get-or-create of an agent/scope record. An unknown project is refused unless new_project=true, which registers the project too. Returns {project, scope}.",
+      "description": "Idempotent get-or-create of an agent/scope record. A worktree outside projects/<project>/ is refused. An unknown project is refused unless new_project=true, which registers the project too. An existing active record is returned unchanged, whatever the other fields say. Returns {project, scope, created, status}.",
       "params": [
         {
           "name": "project",

@@ -23,7 +23,7 @@ pub const NATIVE_TOOL: &str = "awm";
 const NATIVE_VERBS: [(&str, &str); 17] = [
     ("status", "The gateway's status: node, uptime, plugins and services."),
     ("plugins", "Every plugin the loader read: loaded, refused with the reason, and skipped."),
-    ("services", "Every service of the loaded plugins and every one the hub knows: status, pid, enabled, tools, mount and archive tables."),
+    ("services", "Every service of the loaded plugins and every one the hub knows: status, pid, enabled, tools and mount."),
     ("start", "Start the service `name` (a trusted caller on this node)."),
     ("stop", "Stop the service `name` until it is started again or the gateway restarts."),
     ("restart", "Restart the service `name`: its plugin's refresh hook (routines.md R33) and an operator both use it."),
@@ -42,6 +42,10 @@ const NATIVE_VERBS: [(&str, &str); 17] = [
 const DEFAULT_CALL_TIMEOUT_S: f64 = 120.0;
 /// Where the workspace keeps each core plugin's pin (plugin-contract § Runtime).
 const PLUGIN_PINS: &str = "scripts/plugins";
+/// The singleton whose seats may also live on a desktop, and the contract each desktop's
+/// provider implements. A call that names a desktop goes to that provider over an edge, never
+/// the door.
+const DESKTOP: (&str, &str, u32) = ("browser", "browser-desktop", 1);
 /// Verbs that drive the calling session's own process. Sent to a peer, one would find no
 /// calling session there, so the call is refused before it leaves the node. A singleton's verb
 /// that acts on the session goes through the door, which carries the session's identity.
@@ -54,8 +58,8 @@ const NATIVE_WRITES: [&str; 11] =
 const DOOR_VERBS_TTL: Duration = Duration::from_secs(600);
 const DOOR_VERBS_RETRY: Duration = Duration::from_secs(60);
 
-/// One verb as the MCP list shows it: name, summary and required arguments.
-type VerbLine = (String, String, Vec<String>);
+/// One verb as the MCP list shows it: name, summary, and each argument with whether it is required.
+type VerbLine = (String, String, Vec<(String, bool)>);
 
 /// A singleton's verbs as its host's door last described them.
 #[derive(Default)]
@@ -279,17 +283,25 @@ impl Gateway {
         }
     }
 
+    /// Whether `token` is the one `service` proves itself with.
+    pub fn token_matches(&self, service: &str, token: &str) -> bool {
+        let token = token.trim();
+        !token.is_empty()
+            && self
+                .token_file_of(service)
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .is_some_and(|expected| expected.trim() == token)
+    }
+
     /// The registered service whose token is `token`, if any.
     pub fn service_of_token(&self, token: &str) -> Option<String> {
-        let token = token.trim();
-        if token.is_empty() {
-            return None;
-        }
-        self.hub.services().into_iter().map(|s| s.name).find(|name| {
-            self.token_file_of(name)
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .is_some_and(|expected| !expected.trim().is_empty() && expected.trim() == token)
-        })
+        self.hub.services().into_iter().map(|s| s.name).find(|name| self.token_matches(name, token))
+    }
+
+    /// Whether `token` names a registered service, or an `[[external]]` one that may register.
+    pub fn knows_token(&self, token: &str) -> bool {
+        let externals = self.cfg().external.iter().map(|e| e.service.clone()).collect::<Vec<_>>();
+        self.hub.services().into_iter().map(|s| s.name).chain(externals).any(|name| self.token_matches(&name, token))
     }
 
     pub fn plugin_of_service(&self, service: &str) -> String {
@@ -385,6 +397,19 @@ impl Gateway {
         Ok(Some(crate::door::DoorRoute { tool: tool.into(), host: s.host.clone(), address, port, user }))
     }
 
+    /// The provider and node a desktop call runs on: the desktop that `desktop` names, or that
+    /// prefixes a seat id as `<node>:`. A desktop this node reaches no provider on is refused.
+    fn desktop_route(&self, tool: &str, args: &Value) -> Result<Option<(String, String)>, ApiError> {
+        let (_, contract, major) = DESKTOP;
+        let Some(desktop) = desktop_named(tool, args) else { return Ok(None) };
+        let found = self.providers(contract, major).into_iter().find(|o| o.peer.as_deref().unwrap_or(&self.node) == desktop);
+        match found {
+            Some(o) => Ok(Some((o.name, desktop.to_string()))),
+            None => Err(ApiError::new(400, format!(
+                "{tool}: {desktop} serves this node no desktop seats. The desktop needs the {contract} plugin, and this node an edge to it."))),
+        }
+    }
+
     /// Who owns a tool name right now (R117 item 3).
     pub fn owner(&self, name: &str) -> Option<Owner> {
         loader::owner(&self.name_table(), name).cloned()
@@ -392,7 +417,10 @@ impl Gateway {
 
     /// Every provider of a contract at a major right now (R117 item 4).
     pub fn providers(&self, contract: &str, major: u32) -> Vec<Owner> {
-        loader::providers(&self.name_table(), contract, major)
+        let enabled = self.tools();
+        let mut owners = loader::providers(&self.name_table(), contract, major);
+        owners.retain(|o| o.peer.is_some() || enabled.contains_key(&o.name));
+        owners
     }
 
     /// The live table as `awm table` shows it to `caller`.
@@ -634,10 +662,10 @@ impl Gateway {
         Ok(json!({"installed": moved.iter().map(|(n, ..)| n).collect::<Vec<_>>(), "reload": report}))
     }
 
-    /// `Ok(None)` when `approval` approves `change`. Without one, file a `plugin_commits`
-    /// request and answer what to do next.
+    /// `Ok(None)` when `approval` approves `change`. Without one, file a window request for
+    /// its commits and answer what to do next.
     async fn approve(&self, change: &[crate::install::Pending], approval: Option<&str>) -> Result<Option<Value>, ApiError> {
-        use crate::install::{check_grant, commits_of, grant_key, request_payload, APPROVER_TOOL, COMMITS_KIND};
+        use crate::install::{check_grant, commits_of, grant_key, request_payload, APPROVER_TOOL};
         let cfg = self.cfg();
         let key = grant_key(&cfg.secrets_path(&self.state), &cfg.env).map_err(|e| ApiError::new(403, e))?;
         let ctx = CallContext { plugin: Some(NATIVE_TOOL.into()), ..CallContext::local(self.node.clone(), Surface::Plugin) };
@@ -654,7 +682,7 @@ impl Gateway {
         let Some(request_id) = approval else {
             let names: Vec<&str> = change.iter().map(|p| p.plugin.as_str()).collect();
             let asked = call("approval_request", json!({
-                "kind": COMMITS_KIND, "node": self.node, "reason": format!("install {} on {}", names.join(", "), self.node),
+                "type": "window", "node": self.node, "reason": format!("install {} on {}", names.join(", "), self.node),
                 "payload": request_payload(change)})).await?;
             let id = asked.get("request_id").cloned().unwrap_or(Value::Null);
             return Ok(Some(json!({
@@ -760,9 +788,10 @@ impl Gateway {
         let (was, now) = (services(&old_refs, &old_cfg), services(&fresh, &cfg));
         let restarting: BTreeSet<&str> =
             restarted.iter().flat_map(|n| old[n].services.iter().map(|s| s.name.as_str())).collect();
+        // An external service restarts after its plugin's install hooks, in `install_external`.
         let stopping: Vec<String> = was
             .iter()
-            .filter(|(n, was_on)| restarting.contains(n.as_str()) || (**was_on && now.get(*n) != Some(&true)))
+            .filter(|(n, was_on)| (restarting.contains(n.as_str()) && cfg.external(n).is_none()) || (**was_on && now.get(*n) != Some(&true)))
             .map(|(n, _)| n.clone())
             .collect();
         let starting: Vec<loader::ServiceSpec> = fresh
@@ -772,6 +801,11 @@ impl Gateway {
             .cloned()
             .collect();
 
+        let externals: Vec<String> = fresh
+            .values()
+            .filter(|p| p.services.iter().any(|s| s.enabled && cfg.external(&s.name).is_some()))
+            .map(|p| p.name.clone())
+            .collect();
         if !request.restart.is_empty() || !stopping.is_empty() || !starting.is_empty() {
             tracing::info!(
                 "reload: restart {:?} (force {}), stop {stopping:?}, start {:?}",
@@ -795,6 +829,9 @@ impl Gateway {
             changes
         };
         self.hub.changed.notify_waiters();
+        for p in &externals {
+            crate::supervisor::install_external(&gw, p, restarted.contains(p));
+        }
         for spec in starting.clone() {
             if request.force && restarting.contains(spec.name.as_str()) {
                 crate::supervisor::force_start(&gw, spec);
@@ -882,11 +919,11 @@ impl Gateway {
         v
     }
 
-    /// Each verb with its summary and required arguments. On `mcp`, a verb whose `surfaces`
+    /// Each verb with its summary and arguments. On `mcp`, a verb whose `surfaces`
     /// leaves out `mcp`, such as a hook's, is left out. The CLI and HTTP keep every verb.
-    fn verb_names(&self, entry: &ToolEntry, mcp: bool) -> Vec<(String, String, Vec<String>)> {
+    fn verb_names(&self, entry: &ToolEntry, mcp: bool) -> Vec<VerbLine> {
         let listed = entry.verbs.iter().filter(|(_, vb)| !mcp || on_mcp(&vb.spec));
-        let own = listed.map(|(_, vb)| (vb.verb.clone(), summary(&vb.spec), required(&vb.spec)));
+        let own = listed.map(|(_, vb)| (vb.verb.clone(), summary(&vb.spec), args(&vb.spec)));
         if entry.name == NATIVE_TOOL {
             let mut v: Vec<_> = NATIVE_VERBS.iter().map(|(n, d)| (n.to_string(), d.to_string(), vec![])).collect();
             v.extend(own);
@@ -1034,7 +1071,10 @@ impl Gateway {
             .filter(|e| !self.singleton_refuses(&e.name, caller))
             .map(|e| {
                 json!({"tool": e.name, "plugin": e.plugin, "tier": if e.tier == Tier::On {"on"} else {"off"},
-                       "verbs": self.verb_names(e, mcp).into_iter().map(|(v, s, r)| json!({"verb": v, "summary": one_line(&s), "required": r})).collect::<Vec<_>>()})
+                       "verbs": self.verb_names(e, mcp).into_iter().map(|(v, s, a)| {
+                           let pick = |want| a.iter().filter(|(_, r)| *r == want).map(|(n, _)| n).collect::<Vec<_>>();
+                           json!({"verb": v, "summary": one_line(&s), "required": pick(true), "optional": pick(false)})
+                       }).collect::<Vec<_>>()})
             })
             .collect();
         json!({"node": self.node, "tools": tools,
@@ -1173,6 +1213,17 @@ impl Gateway {
         if !inner.is_object() {
             return Err(ApiError::new(400, "'args' must be an object"));
         }
+        if verb == "desktop_tabs" && tool == DESKTOP.0 && desktop_named(&tool, &inner).is_none() {
+            return Err(ApiError::new(400, format!("{tool}.desktop_tabs: name a desktop with desktop=<node>")));
+        }
+        let (tool, inner, peer) = match self.desktop_route(&tool, &inner)? {
+            Some((provider, at)) => {
+                let mut inner = inner;
+                inner.as_object_mut().expect("checked above").remove("desktop");
+                (provider, inner, Some(at))
+            }
+            None => (tool, inner, peer),
+        };
         // Checked before the call is relayed, so a node carries no call its origin may not make.
         if self.singleton_refuses(&tool, &ctx.caller) {
             tracing::info!("singleton gate: refused {tool}.{verb} to {:?}", ctx.caller.nodes_behind(&self.node).collect::<Vec<_>>());
@@ -1194,25 +1245,37 @@ impl Gateway {
             tracing::info!("level gate: refused {tool}.{verb}: {why}");
             return Err(ApiError::new(403, why));
         }
-        if let Some(peer) = peer.filter(|p| p != "local" && *p != self.node) {
-            if SESSION_BOUND.iter().any(|(t, vs)| *t == tool && vs.contains(&verb.as_str())) {
-                return Err(ApiError::new(400, format!(
-                    "{tool}.{verb} acts on your own session on this node, so it cannot run on peer {peer:?}; call it without peer")));
-            }
-            // The far node takes a session claim in the args as this node's word, so a
-            // session's own call carries none: its identity rides in the caller this node stamps.
-            let from_session = ctx.caller.lane == Lane::Local && ctx.caller.session.is_some();
-            let envelope = json!({"verb": verb, "args": if from_session { strip_stamps(&inner) } else { inner }});
-            if let Some(route) = door {
-                let request = crate::door::request(tool, envelope, &ctx.caller, &self.node);
-                return Ok(crate::door::call(&route, &request).await?);
-            }
-            return Ok(self.peers.invoke(&peer, &tool, envelope, ctx).await?);
-        }
-
         let started = Instant::now();
-        let result = self.invoke_local(&tool, &verb, inner, ctx, &tools).await;
-        self.record_call(&tools, &tool, &verb, ctx, result.is_ok(), started);
+        let routed = peer.filter(|p| p != "local" && *p != self.node);
+        // A routed call names no local plugin, so its tool stands in.
+        let plugin = if routed.is_some() { Some(tool.clone()) } else { tools.get(&tool).map(|e| e.plugin.clone()) };
+        let result = match routed {
+            Some(peer) => {
+                if SESSION_BOUND.iter().any(|(t, vs)| *t == tool && vs.contains(&verb.as_str())) {
+                    return Err(ApiError::new(400, format!(
+                        "{tool}.{verb} acts on your own session on this node, so it cannot run on peer {peer:?}; call it without peer")));
+                }
+                let envelope = json!({"verb": verb, "args": strip_stamps(&inner)});
+                match door {
+                    Some(route) => {
+                        let filter = envelope["args"].get("verbs").cloned();
+                        let request = crate::door::request(tool.clone(), envelope, &ctx.caller, &self.node);
+                        let text = crate::door::call(&route, &request).await.map_err(ApiError::from);
+                        match text {
+                            Ok(text) if verb == DESCRIBE && offers_desktop(&tool, ctx) => {
+                                let mut answer: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+                                describe_desktop(&mut answer, filter.as_ref());
+                                Ok(render(&answer))
+                            }
+                            other => other,
+                        }
+                    }
+                    None => self.peers.invoke(&peer, &tool, envelope, ctx).await.map_err(ApiError::from),
+                }
+            }
+            None => self.invoke_local(&tool, &verb, inner, ctx, &tools).await,
+        };
+        self.record_call(plugin, &tool, &verb, ctx, result.is_ok(), started);
         result
     }
 
@@ -1221,7 +1284,7 @@ impl Gateway {
         let level = awm_trust::stamped_level(ctx.caller.trust.as_deref(), ctx.caller.lane != Lane::Edge);
         let (contract, major) = crate::isolated::HARNESS_CONTRACT;
         let harness = self.providers(contract, major).iter().any(|o| o.name == tool);
-        let names_other = args.get("job").and_then(Value::as_str).is_some_and(|j| !j.is_empty());
+        let names_other = awm_trust::Call::names_other(args);
         awm_trust::call_refusal(level, &awm_trust::Call { tool, verb, harness, names_other })
     }
 
@@ -1238,8 +1301,8 @@ impl Gateway {
         self.topics.publish(self, crate::telemetry::SERVICE, crate::telemetry::SERVICES_TOPIC, &payload);
     }
 
-    fn record_call(&self, tools: &BTreeMap<String, ToolEntry>, tool: &str, verb: &str, ctx: &CallContext, ok: bool, started: Instant) {
-        let Some(plugin) = tools.get(tool).map(|e| e.plugin.clone()).filter(|_| verb != DESCRIBE) else { return };
+    fn record_call(&self, plugin: Option<String>, tool: &str, verb: &str, ctx: &CallContext, ok: bool, started: Instant) {
+        let Some(plugin) = plugin.filter(|_| verb != DESCRIBE) else { return };
         let mut ev = UsageEvent::new(plugin, ctx.surface);
         ev.tool = Some(tool.to_string());
         ev.verb = Some(verb.to_string());
@@ -1297,6 +1360,9 @@ impl Gateway {
             return Err(refuse(format!("tool {tool:?} is not on this isolated session's whitelist")));
         }
         let mut inner = envelope.get("args").cloned().filter(|a| !a.is_null()).unwrap_or_else(|| json!({}));
+        if desktop_named(tool, &inner).is_some() {
+            return Err(refuse("an isolated session gets no desktop seat".into()));
+        }
         let tools = self.tools();
         let ctx = CallContext {
             caller: holder.caller(&self.node),
@@ -1339,7 +1405,7 @@ impl Gateway {
             Ok::<_, ApiError>(render(&value))
         }
         .await;
-        self.record_call(&tools, tool, verb, &ctx, result.is_ok(), started);
+        self.record_call(tools.get(tool).map(|e| e.plugin.clone()), tool, verb, &ctx, result.is_ok(), started);
         result
     }
 
@@ -1360,11 +1426,14 @@ impl Gateway {
             } else {
                 entry.clone()
             };
-            let answer = if tool == NATIVE_TOOL && inner.get("verbs").is_none() {
+            let mut answer = if tool == NATIVE_TOOL && inner.get("verbs").is_none() {
                 self.overview(ctx.surface == Surface::Mcp, &ctx.caller)
             } else {
                 self.describe(&entry, inner.get("verbs"), ctx.surface == Surface::Mcp)
             };
+            if offers_desktop(tool, ctx) {
+                describe_desktop(&mut answer, inner.get("verbs"));
+            }
             return Ok(render(&answer));
         }
         if tool == NATIVE_TOOL && NATIVE_VERBS.iter().any(|(v, _)| *v == verb) {
@@ -1401,7 +1470,10 @@ fn domain_tool(name: &str, verbs: Option<Vec<VerbLine>>, runs: &str, peer: Optio
     let mut lines: Vec<String> = verbs
         .iter()
         .flatten()
-        .map(|(v, s, req)| format!("- {v}({}): {}", req.join(", "), one_line(s)))
+        .map(|(v, s, args)| {
+            let args: Vec<String> = args.iter().map(|(n, r)| if *r { n.clone() } else { format!("{n}?") }).collect();
+            format!("- {v}({}): {}", args.join(", "), one_line(s))
+        })
         .collect();
     if lines.is_empty() {
         lines.push("- (its verbs are not read yet; call verb='describe' for them)".into());
@@ -1424,13 +1496,51 @@ fn domain_tool(name: &str, verbs: Option<Vec<VerbLine>>, runs: &str, peer: Optio
     json!({
         "name": name,
         "description": format!(
-            "The '{name}' tool. Call with {{verb, args}}; verb='describe' (optionally args={{verbs:[<name>, ...]}}) returns full parameter schemas. Verbs, with required arguments:\n{}\n{runs}",
+            "The '{name}' tool. Call with {{verb, args}}; verb='describe' (optionally args={{verbs:[<name>, ...]}}) returns full parameter schemas. Verbs, with arguments (? marks optional):\n{}\n{runs}",
             lines.join("\n")),
         "inputSchema": {"type": "object", "properties": properties, "required": ["verb"]},
     })
 }
 
-/// The MCP verbs of a `describe` answer: each verb its `surfaces` lets onto MCP.
+/// The desktop a call of `tool` names: its `desktop`, or the node that prefixes its seat id as
+/// `<node>:`. Only the desktop singleton's calls name one.
+fn desktop_named<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
+    let named = args.get("desktop").and_then(Value::as_str).filter(|d| !d.is_empty());
+    let prefixed = || args.get("seat").and_then(Value::as_str).and_then(|s| s.split_once(':')).map(|(n, _)| n);
+    (tool == DESKTOP.0).then(|| named.or_else(prefixed)).flatten()
+}
+
+/// Whether `tool`'s describe offers desktop seats to this caller: a session above untrusted,
+/// asking its own gateway. A describe through a singleton door feeds every caller's MCP list,
+/// so the host leaves the desktop lines out of it.
+fn offers_desktop(tool: &str, ctx: &CallContext) -> bool {
+    tool == DESKTOP.0
+        && ctx.caller.lane != Lane::Service
+        && awm_trust::stamped_level(ctx.caller.trust.as_deref(), ctx.caller.lane != Lane::Edge) != awm_trust::Level::Untrusted
+}
+
+/// Add the desktop seats to the desktop singleton's description. Only a caller who may use
+/// them reads this, so an untrusted session never learns they exist.
+fn describe_desktop(answer: &mut Value, filter: Option<&Value>) {
+    let Some(verbs) = answer.get_mut("verbs").and_then(Value::as_array_mut) else { return };
+    let p = |name: &str, required: bool, description: &str| json!({"name": name, "required": required, "description": description});
+    let desktop = |required: bool| p("desktop", required, "A desktop node, such as lyra or capella, to use Tony's own Chrome there.");
+    let wanted = |verb: &str| filter.and_then(Value::as_array).is_none_or(|w| w.iter().any(|x| x == verb));
+    for v in verbs.iter_mut().filter(|v| v["verb"] == "seat_open") {
+        if let Some(params) = v["params"].as_array_mut() {
+            params.push(desktop(false));
+            params.push(p("tab", false, "With desktop: the tab to attach to, by its id from desktop_tabs or its URL. Ask Tony to confirm it first: \"to confirm, you mean the tab opened to <url>, correct?\". It joins a new tab group, the seat, or reconnects to the closed seat's group it is already in. Every other verb then takes the seat id and reaches only that group's tabs. seat_close detaches and leaves the group open."));
+        }
+    }
+    if wanted("desktop_tabs") {
+        verbs.push(json!({"verb": "desktop_tabs", "description": "Every tab of Tony's own Chrome on a desktop, with its group's name, to confirm with Tony the tab you mean before seat_open with desktop.", "params": [desktop(true)]}));
+    }
+    if wanted("download") {
+        verbs.push(json!({"verb": "download", "description": "On a desktop seat: fetch a file with Tony's cookies, as his Chrome does, and save it on this node. The answer names the path. With no url, the tab's own address, such as a PDF it shows.",
+            "params": [p("seat", true, "A desktop seat."), p("tab", true, "A tab of the seat."), p("url", false, "The file's URL."), p("name", false, "The file name to save as.")]}));
+    }
+}
+
 fn described_verbs(answer: &Value) -> Vec<VerbLine> {
     answer
         .get("verbs")
@@ -1440,7 +1550,7 @@ fn described_verbs(answer: &Value) -> Vec<VerbLine> {
         .filter(|v| on_mcp(v))
         .filter_map(|v| {
             let name = v.get("verb").and_then(Value::as_str)?.to_string();
-            Some((name, summary(v), required(v)))
+            Some((name, summary(v), args(v)))
         })
         .collect()
 }
@@ -1454,25 +1564,36 @@ fn summary(spec: &Value) -> String {
     spec.get("description").and_then(Value::as_str).unwrap_or("").to_string()
 }
 
+/// The first sentence of the first line, cut at a word boundary past 160 characters.
 fn one_line(s: &str) -> String {
-    let first = s.lines().next().unwrap_or("").trim();
-    if first.chars().count() > 100 {
-        format!("{}...", first.chars().take(97).collect::<String>())
-    } else {
-        first.to_string()
+    const CAP: usize = 160;
+    let line = s.lines().next().unwrap_or("").trim();
+    let end = line.match_indices(". ").map(|(i, _)| i).find(|&i| ends_sentence(&line[..i])).map_or(line.len(), |i| i + 1);
+    let sentence = &line[..end];
+    if sentence.chars().count() <= CAP {
+        return sentence.to_string();
     }
+    let head: String = sentence.chars().take(CAP).collect();
+    let cut = head.rfind(' ').unwrap_or(head.len());
+    format!("{}...", head[..cut].trim_end_matches([',', ';', ':']))
 }
 
-fn required(spec: &Value) -> Vec<String> {
+/// Whether a period after `before` ends a sentence: not after a one-letter word, as in "e.g.".
+fn ends_sentence(before: &str) -> bool {
+    before.rsplit([' ', '.', '(']).next().is_none_or(|w| w.chars().count() > 1)
+}
+
+/// Each param in declared order, with whether it is required.
+fn args(spec: &Value) -> Vec<(String, bool)> {
     spec.get("params")
         .and_then(Value::as_array)
-        .map(|ps| {
-            ps.iter()
-                .filter(|p| p.get("required").and_then(Value::as_bool).unwrap_or(false))
-                .filter_map(|p| p.get("name").and_then(Value::as_str).map(str::to_string))
-                .collect()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let name = p.get("name").and_then(Value::as_str)?.to_string();
+            Some((name, p.get("required").and_then(Value::as_bool).unwrap_or(false)))
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 /// A manifest's type name as a JSON Schema type.
@@ -1609,4 +1730,44 @@ fn load_plugins(
     });
     crate::lifecycle::stamp_all(&mut load, &core_roots, &cfg.workspace_dir(state).join(PLUGIN_PINS));
     load
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_seats_are_offered_above_untrusted_and_never_through_a_door() {
+        let rows = [
+            ("browser", Lane::Local, Some("trusted"), true),
+            ("browser", Lane::Local, Some("cooperative"), true),
+            ("browser", Lane::Local, Some("untrusted"), false),
+            ("browser", Lane::Service, Some("trusted"), false),
+            ("journal", Lane::Local, Some("trusted"), false),
+        ];
+        for (tool, lane, trust, want) in rows {
+            let mut ctx = CallContext::local("mizar", Surface::Mcp);
+            ctx.caller.lane = lane;
+            ctx.caller.trust = trust.map(str::to_string);
+            assert_eq!(offers_desktop(tool, &ctx), want, "{tool} {lane:?} {trust:?}");
+        }
+    }
+
+    #[test]
+    fn domain_tool_verb_lines() {
+        let long = format!("{} tail. More.", "word ".repeat(40));
+        let rows: [(&str, &[(&str, bool)], &str); 5] = [
+            ("Rank hits. Open one with get.", &[("query", true), ("max", false)], "- v(query, max?): Rank hits."),
+            ("No arguments.", &[], "- v(): No arguments."),
+            ("Find items, e.g. notes. Then more.\nSecond line.", &[], "- v(): Find items, e.g. notes."),
+            ("Ends without a period", &[("a", false)], "- v(a?): Ends without a period"),
+            (&long, &[], &format!("- v(): {}...", "word ".repeat(32).trim_end())),
+        ];
+        for (summary, args, want) in rows {
+            let args = args.iter().map(|(n, r)| (n.to_string(), *r)).collect();
+            let tool = domain_tool("t", Some(vec![("v".into(), summary.into(), args)]), "", None);
+            let desc = tool["description"].as_str().unwrap();
+            assert!(desc.lines().any(|l| l == want), "{want:?} not in {desc}");
+        }
+    }
 }

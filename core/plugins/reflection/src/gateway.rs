@@ -58,8 +58,8 @@ pub enum CallError {
 
 /// The gateway, as reflection calls it.
 pub trait Gateway: Send + Sync + 'static {
-    /// `GET /hub/contract/harness@1`: each provider's `{name, major, plugin, peer}`.
-    fn contract_rows(&self) -> impl Future<Output = Result<Vec<Value>, String>> + Send;
+    /// `GET /hub/contract/<contract>@<major>`: each provider's `{name, major, plugin, peer}`.
+    fn contract_rows(&self, contract: &str, major: u32) -> impl Future<Output = Result<Vec<Value>, String>> + Send;
 
     /// One call. A null result reads as `{}`.
     fn call(&self, call: Call) -> impl Future<Output = Result<Value, CallError>> + Send;
@@ -83,8 +83,8 @@ pub fn classify(call: &Call, e: &HubError) -> CallError {
 }
 
 impl Gateway for Hub {
-    async fn contract_rows(&self) -> Result<Vec<Value>, String> {
-        self.providers("harness", 1).await.map_err(|e| e.to_string())
+    async fn contract_rows(&self, contract: &str, major: u32) -> Result<Vec<Value>, String> {
+        self.providers(contract, major).await.map_err(|e| e.to_string())
     }
 
     async fn call(&self, call: Call) -> Result<Value, CallError> {

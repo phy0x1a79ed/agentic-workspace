@@ -43,6 +43,10 @@ pub struct Entry {
     /// judged by `stale_env` like a spawned one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<BTreeMap<String, String>>,
+    /// The egress proxy port the process was spawned with. An adopting gateway must serve the
+    /// same port, since the process's `HTTPS_PROXY` cannot change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_port: Option<u16>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

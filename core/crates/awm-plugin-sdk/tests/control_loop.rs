@@ -32,7 +32,7 @@ async fn calls_cancel_and_shutdown() {
         }))
         .route("/hub/service/control/s1", get(move |ws: WebSocketUpgrade| {
             let (to_test, from_test) = (to_test.clone(), from_test.clone());
-            async move { ws.on_upgrade(move |socket| relay(socket, to_test, from_test)) }
+            async move { ws.max_message_size(awm_proto::CONTROL_WS_BYTES).max_frame_size(awm_proto::CONTROL_WS_BYTES).on_upgrade(move |socket| relay(socket, to_test, from_test)) }
         }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -47,6 +47,10 @@ async fn calls_cancel_and_shutdown() {
             c.ctx.usage("job", true, 3);
             Ok::<_, VerbError>(json!({"text": c.args["text"], "as": c.as_, "node": c.caller.node}))
         })
+        .verb("svc", "size", "", json!([{"name": "b64", "required": true}]), |c: Call| async move {
+            let n = c.args["b64"].as_str().unwrap_or_default().len();
+            Ok::<_, VerbError>(json!({"got": n, "b64": "A".repeat(n)}))
+        })
         .verb("svc", "slow", "", json!([]), move |c: Call| {
             let guard = DropFlag(flag.clone());
             async move {
@@ -60,7 +64,14 @@ async fn calls_cancel_and_shutdown() {
     let ready = recv(&mut from_gw).await;
     assert_eq!(ready["kind"], "ready");
     let tools: Vec<&str> = ready["api"]["functions"].as_array().unwrap().iter().filter_map(|f| f["tool"].as_str()).collect();
-    assert_eq!(tools, ["svc_echo", "svc_slow"]);
+    assert_eq!(tools, ["svc_echo", "svc_size", "svc_slow"]);
+
+    // A full inline file crosses the socket as one frame each way.
+    let piece = "A".repeat((24 << 20) / 3 * 4);
+    to_gw.send(json!({"kind": "call", "id": "big", "fn": "size", "args": {"b64": piece}, "caller": {}})).unwrap();
+    let big = recv(&mut from_gw).await;
+    assert_eq!((big["id"].as_str(), big["result"]["got"].as_u64()), (Some("big"), Some(piece.len() as u64)));
+    assert_eq!(big["result"]["b64"].as_str().map(str::len), Some(piece.len()));
 
     to_gw.send(json!({"kind": "call", "id": "a", "fn": "slow", "args": {}, "caller": {"node": "n", "lane": "local"}})).unwrap();
     to_gw.send(json!({"kind": "call", "id": "b", "fn": "echo", "args": {"text": "hi"}, "as": "tony", "caller": {"node": "far", "lane": "edge"}})).unwrap();
