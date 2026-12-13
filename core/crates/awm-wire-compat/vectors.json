@@ -1,0 +1,103 @@
+{
+  "newer": ["origin"],
+  "keys": {
+    "plugin": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+    "mizar": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+    "altair": "AgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICE"
+  },
+  "hello": {
+    "node": "mizar", "plugin": "search", "to": "journal", "op": "call", "ts": 1765500000,
+    "nonce": "ZGVmZ2hpamtsbW5vcHFycw",
+    "body": "{\"tool\":\"journal\",\"verb\":\"get\",\"args\":{\"id\":7,\"note\":\"café\"}}"
+  },
+  "chain": {
+    "links": [
+      {
+        "token": "awmid1.mizar.ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8", "prev": null,
+        "signer": "mizar", "holder": "mizar/scope", "audience": "scope", "audience_node": "altair",
+        "identity": {"node": "mizar", "session": "cc00", "trust": "trusted", "name": "café/x", "holder": "scope", "via": [], "expires": 1765500300},
+        "iat": 1765500000, "exp": 1765500300, "sig": ""
+      },
+      {
+        "token": "awmid1.mizar.ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8", "prev": null,
+        "signer": "altair", "holder": "altair/scope", "audience": "journal", "audience_node": "alcor",
+        "identity": {"node": "mizar", "session": "cc00", "trust": "trusted", "name": "café/x", "holder": "scope", "via": ["altair/scope"], "expires": 1765500300},
+        "iat": 1765500010, "exp": 1765500200, "sig": ""
+      }
+    ],
+    "from_node": "altair", "caller": "altair/scope", "callee": "alcor/journal", "now": 1765500100
+  },
+  "sockets": {
+    "services": ["journal", "telemetry-node", "kb.search"],
+    "bad": ["x.sock", "x.beta.sock", "journal.stable", "journal"]
+  },
+  "types": {
+    "Hello": [
+      {"mesh": 1, "node": "mizar", "plugin": "search", "to": "journal", "op": "session", "ts": 1765500000, "nonce": "bm9uY2U", "sig": "c2ln"}
+    ],
+    "CallBody": [
+      {"tool": "journal", "verb": "get", "args": {"id": 7}},
+      {"tool": "", "verb": "", "args": null, "fn": "config_get"},
+      {
+        "tool": "journal", "verb": "post", "args": {"body": "café"}, "face": "user", "stable": true,
+        "token": "awmid1.mizar.x",
+        "chain": [{"token": "awmid1.mizar.x", "prev": null, "signer": "mizar", "holder": "mizar/scope", "audience": "journal", "audience_node": "altair", "identity": {"node": "mizar"}, "iat": 1, "exp": 2, "sig": "c2ln"}],
+        "caller": {"node": "altair", "lane": "edge", "session": "s1", "trust": "trusted", "scope": "awm/x", "origin": "alcor", "name": "x", "kind": "bg"},
+        "origin": "alcor"
+      }
+    ],
+    "SessionBody": [
+      {"kind": "tail", "init": {"from": 0}},
+      {"kind": "tail", "init": null, "token": "awmid1.mizar.x", "caller": {"node": "mizar", "lane": "local", "session": null, "trust": null, "scope": null}, "origin": "alcor"}
+    ],
+    "EmitBody": [{"topic": "news"}],
+    "Reply": [
+      {"ok": true, "result": {"n": 1}},
+      {"ok": false, "error": "no", "error_class": "refused", "status": 403, "experimental": true}
+    ],
+    "Link": [
+      {"token": "awmid1.mizar.x", "prev": "ab12", "signer": "altair", "holder": "altair/scope", "audience": "journal", "audience_node": "alcor", "identity": {"node": "mizar", "via": ["altair/scope"]}, "iat": 1, "exp": 2, "sig": "c2ln"}
+    ],
+    "Identity": [
+      {"node": "mizar", "session": "s1", "name": "x", "kind": "bg", "scope": "awm/x", "trust": "trusted", "mode": "write", "surface": "mcp", "holder": "scope", "via": ["altair/scope"], "expires": 1765500300},
+      {"node": "mizar", "session": null, "name": null, "kind": null, "scope": null, "trust": null, "mode": null, "surface": null, "holder": "", "via": [], "expires": 0}
+    ],
+    "Caller": [
+      {"node": "mizar", "lane": "service", "session": null, "trust": null, "scope": null},
+      {"node": "altair", "lane": "edge", "session": "s1", "trust": "trusted", "scope": "awm/x", "origin": "alcor", "name": "x", "kind": "bg"}
+    ],
+    "CallerList": [
+      {"service": "journal", "callers": [{"node": "mizar", "plugin": "search", "key": "a2V5", "verbs": ["get"], "user": ["*"], "emits": ["news"], "sessions": []}]}
+    ],
+    "BuildState": [
+      {"build": "stable", "version": "0.1.0", "up": true},
+      {"build": "experimental", "version": "0.2.0", "up": false, "socket": "/a/run/sock/journal.experimental.sock"}
+    ],
+    "Entry": [
+      {
+        "tool": "journal", "major": 1, "plugin": "kb", "service": "kb", "sdk": "0.3.0", "manifest_hash": "ab", "key": "a2V5",
+        "verbs": [{"name": "get", "level": "public"}],
+        "builds": [{"build": "stable", "version": "0.1.0", "up": true}]
+      },
+      {
+        "tool": "journal", "major": 2, "plugin": "kb", "service": "kb", "sdk": "0.3.0", "manifest_hash": "ab", "implements": ["config"], "key": "a2V5",
+        "verbs": [
+          {"name": "get", "level": "private", "identity": true, "files": ["path"]},
+          {"name": "read", "level": "local", "user": true, "of": "get", "spec": {"description": "Read a post.", "params": {}}}
+        ],
+        "calls": [{"tool": "search", "verbs": ["query"], "emits": ["news"], "sessions": ["tail"]}, {"contract": "config", "verbs": ["*"]}],
+        "emits": ["news"], "sessions": ["tail"], "node_arg": true,
+        "builds": [{"build": "stable", "version": "0.1.0", "up": true}, {"build": "experimental", "version": "0.2.0", "up": true, "socket": "/a/s.sock"}]
+      }
+    ],
+    "NodeCatalogue": [
+      {"node": "altair", "connected": true, "key": "a2V5", "entries": [{"tool": "t", "major": 1, "plugin": "t", "service": "t", "sdk": "", "manifest_hash": "", "key": "", "verbs": [], "builds": []}]}
+    ],
+    "Catalogue": [
+      {"node": "mizar", "nodes": {
+        "mizar": {"node": "mizar", "connected": true, "key": "a2V5", "entries": []},
+        "altair": {"node": "altair", "connected": false, "key": "", "entries": [{"tool": "t", "major": 1, "plugin": "t", "service": "t", "sdk": "0.3.0", "manifest_hash": "", "key": "", "verbs": [{"name": "v", "level": "public"}], "builds": [{"build": "stable", "version": "1", "up": true}]}]}
+      }}
+    ]
+  }
+}
