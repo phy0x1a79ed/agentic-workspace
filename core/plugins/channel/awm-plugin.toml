@@ -26,7 +26,7 @@ major = 1
 service = "channel"
 level = "public"
 node = true
-verbs = ["attach", "close", "deliver", "get", "list", "open", "patch", "post"]
+verbs = ["attach", "close", "deliver", "get", "list", "open", "patch", "post", "seat_admin"]
 
 [tool.verb.open]
 identity = true
@@ -55,6 +55,11 @@ user = false
 [tool.verb.deliver]
 user = false
 
+# A seat's upkeep: wake, reset, admit. Trusted callers only, checked in the verb.
+[tool.verb.seat_admin]
+identity = true
+user = false
+
 # Callers name the singleton `relay` in edges.yml, so the tool keeps its name.
 [[tool]]
 name = "relay"
@@ -72,15 +77,27 @@ secrets = ["AWM_TETHER_ISSUE_TOKEN"]
 network = ["nexus.tony-xy-liu.com", "github.com", "*.githubusercontent.com"]
 platform = ["linux"]
 
+# The seat engine starts, stops, renames, re-levels and moves its agents.
 [[calls]]
 tool = "reflection"
-verbs = ["list_other", "message", "session_of"]
+verbs = [
+    "cd", "list_other", "message", "remote_control", "rename", "resume_other", "session_of",
+    "start_other", "stop_other", "trust_set",
+]
+soft = true
+
+[[calls]]
+tool = "scope"
+verbs = ["resolve"]
 soft = true
 
 # A bot chat is social's: it holds the accounts and enforces each chat's level.
 [[calls]]
 tool = "social"
-verbs = ["accounts", "chat_patch", "download_attachments", "fetch", "forward", "history", "mount", "react", "seats", "send", "unmount"]
+verbs = [
+    "accounts", "chat_patch", "download_attachments", "fetch", "forward", "history", "mount", "react",
+    "seat_act", "seat_pull", "seat_report", "seats", "send", "unmount",
+]
 soft = true
 
 # A peer's line, and a list or claim on another node, go to that node's channel.

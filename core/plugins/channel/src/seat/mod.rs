@@ -50,10 +50,15 @@ pub fn db_path() -> std::path::PathBuf {
     awm_plugin_sdk::config::service_dir("seats").join("seats.db")
 }
 
-/// Whether the seats plugin runs on this node, by the gateway's catalogue.
+/// Whether the seats plugin may run on this node, by the gateway's catalogue. A catalogue
+/// with no entry for this node counts as up, so the engine never starts on a guess.
 fn seats_up(hub: &Hub) -> bool {
-    hub.catalogue().local().is_some_and(|n| n.entries.iter().any(|e| e.plugin == "seats" && e.builds.iter().any(|b| b.up)))
+    hub.catalogue().local().is_none_or(|n| n.entries.iter().any(|e| e.plugin == "seats" && e.builds.iter().any(|b| b.up)))
 }
+
+/// The longest the guard trusts one event: the catalogue file can land after the event that
+/// announced it.
+const GUARD_RECHECK: Duration = Duration::from_secs(60);
 
 impl Host {
     /// This node's seat engine, when it hosts seats.
@@ -114,7 +119,7 @@ impl Host {
                     tracing::warn!("the seats service runs on this node, so channel's seat engine waits for it to stop");
                     told = true;
                 }
-                changed.notified().await;
+                let _ = tokio::time::timeout(GUARD_RECHECK, changed.notified()).await;
             }
             drop(watch);
             me.run(hub).await;
