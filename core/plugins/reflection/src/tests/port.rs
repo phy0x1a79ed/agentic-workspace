@@ -167,6 +167,8 @@ async fn a_ticket_that_names_a_path_writes_nothing_outside_tickets() {
 #[tokio::test]
 async fn list_other_names_each_failing_provider_and_fills_every_row_key() {
     let fx = Fx::new();
+    let ds_on = |node: &str| Some(Ok(vec![json!({"name": "harness-cc", "major": 1}), json!({"name": "harness-ds", "major": 1, "node": node})]));
+    *fx.gw().rows.lock().unwrap() = ds_on("lyra");
     fx.ds().down.store(true, std::sync::atomic::Ordering::SeqCst);
     let out = fx.run("list_other", json!({})).await;
     assert!(ok(&out), "{out}");
@@ -178,7 +180,14 @@ async fn list_other_names_each_failing_provider_and_fills_every_row_key() {
     }
     let again = fx.run("list_other", json!({})).await;
     assert!(again["errors"][0]["error"].as_str().unwrap().contains("skipped"), "{again}");
-    assert_eq!(fx.ds().calls_of("list").len(), 1, "a provider marked down is not asked again");
+    assert_eq!(fx.ds().calls_of("list").len(), 1, "a provider on another node marked down is not asked again");
+
+    // A local harness mid-restart is asked again at once, so no session here reads as mode unknown.
+    *fx.gw().rows.lock().unwrap() = ds_on("here");
+    *fx.app.table.rows.lock().unwrap() = None;
+    fx.run("list_other", json!({})).await;
+    fx.run("list_other", json!({})).await;
+    assert_eq!(fx.ds().calls_of("list").len(), 3, "a local provider is never marked down");
 }
 
 #[tokio::test]
