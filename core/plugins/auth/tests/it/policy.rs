@@ -145,14 +145,14 @@ fn public_invoke_admits_only_the_trilium_read_verbs() {
     for verb in policy::TRILIUM_OPEN_FNS {
         assert!(policy::invoke_allows(call(verb).to_string().as_bytes()), "{verb}");
     }
-    let mut with_peer = call("status");
+    let mut with_peer = call("snapshots");
     with_peer["args"]["peer"] = json!("mira");
     let bodies = [
-        call("restore"), call("stop"), call("export"), call("slice_resolve"), with_peer,
-        json!({"name": "journal", "args": {"verb": "status", "args": {}}}),
-        json!({"name": "trilium", "args": {"verb": "status", "args": []}}),
-        json!({"name": "trilium", "args": {"verb": "status"}, "peer": "mira"}),
-        json!([]), json!("status"),
+        call("status"), call("url"), call("restore"), call("stop"), call("export"), call("slice_resolve"), with_peer,
+        json!({"name": "journal", "args": {"verb": "snapshots", "args": {}}}),
+        json!({"name": "trilium", "args": {"verb": "snapshots", "args": []}}),
+        json!({"name": "trilium", "args": {"verb": "snapshots"}, "peer": "mira"}),
+        json!([]), json!("snapshots"),
     ];
     for body in bodies {
         assert!(!policy::invoke_allows(body.to_string().as_bytes()), "{body}");

@@ -127,11 +127,17 @@ pub struct Fake {
     pub fields: Fields,
     pub hit: Vec<String>,
     pub asked: Mutex<Vec<Ask>>,
+    pub trusted_only: bool,
 }
 
 impl Fake {
     pub fn new(name: &str, act: Act) -> Arc<Fake> {
-        Arc::new(Fake { name: name.into(), act, fields: journal_fields(), hit: hit(), asked: Mutex::new(vec![]) })
+        Arc::new(Fake { name: name.into(), act, fields: journal_fields(), hit: hit(), asked: Mutex::new(vec![]), trusted_only: false })
+    }
+
+    /// A fake that search asks only for a trusted caller on this node.
+    pub fn trusted(name: &str, act: Act) -> Arc<Fake> {
+        Arc::new(Fake { name: name.into(), act, fields: journal_fields(), hit: hit(), asked: Mutex::new(vec![]), trusted_only: true })
     }
 }
 
@@ -147,6 +153,9 @@ impl Source for Fake {
     }
     fn takes_vectors(&self) -> bool {
         false
+    }
+    fn trusted_only(&self) -> bool {
+        self.trusted_only
     }
     fn query(&self, ask: Ask) -> BoxFuture<'_, Result<Value, SourceError>> {
         self.asked.lock().unwrap().push(ask);

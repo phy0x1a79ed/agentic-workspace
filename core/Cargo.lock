@@ -883,6 +883,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "awm-kb-trilium"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "awm-embed",
+ "awm-index",
+ "awm-kb-source",
+ "awm-plugin-sdk 0.3.1",
+ "awm-pycompat",
+ "futures-util",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "awm-mcp"
 version = "0.1.0"
 dependencies = [
@@ -1148,6 +1166,7 @@ dependencies = [
  "awm-kb-search",
  "awm-kb-source",
  "awm-kb-transcripts",
+ "awm-kb-trilium",
  "awm-plugin-sdk 0.3.1",
  "awm-statecheck",
  "clap",

@@ -53,6 +53,11 @@ pub trait Source: Send + Sync {
     fn fields(&self) -> (&Fields, &[String]);
     /// Whether the source ranks by vectors, so search embeds the text for it.
     fn takes_vectors(&self) -> bool;
+    /// Whether search asks the source only for a trusted caller on this node, as for a tool
+    /// the trust gate refuses whole below trusted.
+    fn trusted_only(&self) -> bool {
+        false
+    }
     /// `{exact, related?}` for one ask.
     fn query(&self, ask: Ask) -> BoxFuture<'_, Result<Value, SourceError>>;
     /// One document whole, or `None` when it is absent or the veil covers it.

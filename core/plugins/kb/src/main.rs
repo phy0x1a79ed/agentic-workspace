@@ -1,5 +1,6 @@
 //! kb: awm's knowledge base. One process serves the `journal`, `search` and `transcripts` tools.
 //! A node with a papers generation also serves the `papers` source, which ranks by its own model.
+//! The `trilium` source reads the vault on this node, for trusted callers here only.
 //! Each search source keeps its own LanceDB database under `services/kb/lance/<source>/`, and
 //! search federates them in-process and asks peers over the hub. The model loads once here.
 
@@ -111,7 +112,9 @@ async fn run(awm_dir: &Path) -> anyhow::Result<()> {
     let workspace = awm_plugin_sdk::config::workspace_root();
     let guide = awm_kb_guide::Guide::open(awm_dir, &workspace, model.clone(), Arc::new(awm_kb_guide::HubGuide(hub.clone()))).await?;
     let transcripts = awm_kb_transcripts::open(awm_dir, &services.join("transcripts"), ctx.clone())?;
-    let mut sources: Vec<Arc<dyn Source>> = vec![journals.clone(), guide.clone(), Arc::new(awm_kb_transcripts::source::Transcripts::new(transcripts.clone()))];
+    let trilium = awm_kb_trilium::Trilium::open(awm_dir, model.clone(), Arc::new(awm_kb_trilium::HubVault(hub.clone()))).await?;
+    let mut sources: Vec<Arc<dyn Source>> =
+        vec![journals.clone(), guide.clone(), Arc::new(awm_kb_transcripts::source::Transcripts::new(transcripts.clone())), trilium.clone()];
     let papers = awm_kb_papers::Papers::open(awm_dir).await.unwrap_or_else(|e| {
         tracing::error!("kb: the papers generation did not open, serving no papers: {e:#}");
         None
@@ -140,6 +143,7 @@ async fn run(awm_dir: &Path) -> anyhow::Result<()> {
         }
         journals.start(ctx);
         guide.follow(hub);
+        trilium.start();
     })
         .run()
         .await

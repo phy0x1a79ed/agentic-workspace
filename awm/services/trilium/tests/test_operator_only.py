@@ -53,7 +53,7 @@ CALLERS = {
     "peer_agent": {"node": "mizar", "lane": "edge", "session": "s"},
 }
 
-PUBLIC = ["status", "snapshots", "url"]
+PUBLIC = ["status", "snapshots"]
 LIFECYCLE = ["start", "stop", "restart", "init", "logs", "board_install",
              "snapshot", "export", "restore", "slice_resolve"]
 VAULT = ["note_upsert", "note_get", "note_children", "note_search",

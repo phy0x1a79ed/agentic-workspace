@@ -67,7 +67,7 @@ pub const INVOKE_BODY_CAP: usize = 16 * 1024;
 
 /// The vault's own verbs a public `/invoke` may call. An allow-list, because most of the
 /// surface is destructive and shared. Defence in depth: the trilium service gates them too.
-pub const TRILIUM_OPEN_FNS: &[&str] = &["status", "snapshots", "url"];
+pub const TRILIUM_OPEN_FNS: &[&str] = &["snapshots"];
 
 /// Python's `re.match` with a trailing `$` matches before a final `\n` too: `\n?\z` here.
 static FILES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^/s/fileviewer/projects/userdata/([^/]+)(?:/.*)?\n?\z").unwrap());

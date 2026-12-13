@@ -132,8 +132,8 @@ holds the table.
 | Kind | Arrives as | Reaches |
 |---|---|---|
 | host | this node, no session: the host's shell and services, the auth front's `slice_resolve` | every verb but the two push verbs |
-| host session | this node, from a session | `status`, `snapshots`, `url` |
-| peer service | the `edge` lane, no session | those three, the note API and slices |
+| host session | this node, from a session | `status`, `snapshots` |
+| peer service | the `edge` lane, no session | those two, the note API and slices |
 | alcor service | the `edge` lane from alcor, no session | the same, and the two push verbs |
 | peer agent | the `edge` lane with the calling session | the same, with writes gated (below) |
 
@@ -774,7 +774,8 @@ without a server and says so. `TRILIUM_REQUIRE_SERVER=1` makes that fatal.
 5. Deploy awm. Before a push node refreshes, the deploy pushes the tarball into
    the node's artifact store, when the install config names one
    (`FEDERATION.md` § Deploy). The node never fetches it.
-6. Check `awm trilium status` on the node: `source.current` must be true.
+6. Read the vault's live check on the node, the Trilium site's state in
+   `awm channel get`: `source.current` must be true.
 
 A change made as a note, such as the board page, a widget or a script, needs none
 of this. It goes live through the `trilium` tool.
@@ -817,11 +818,11 @@ address resolves nowhere off the mesh.
 
 ```
 awm gateway services | grep trilium
-awm trilium status
 awm trilium snapshots
 ```
 
-`status` answers four separate questions — is the process up, did it bind, does
+The live check is the service verb `status`. No agent calls it: channel reads it
+for the Trilium site, and `awm channel get` on that site shows it. It answers four separate questions — is the process up, did it bind, does
 it have a database, and is there a pinned snapshot — plus which bundle is being
 served and whether it matches the revision on disk. Asked through an edge it
 answers the first four and omits the pids and paths.
@@ -850,11 +851,10 @@ nothing. That is the expected answer there, not a failure.
 The replication link, on a spoke:
 
 ```
-awm trilium status | python3 -c 'import json,sys; print(json.load(sys.stdin)["sync"])'
 curl -s localhost:12511/api/sync/stats
 ```
 
-`status` reports the role, the hub, whether the forward is up and what the vault
+The live check's `sync` field reports the role, the hub, whether the forward is up and what the vault
 child was told its upstream is. `outstandingPullCount` of zero means this node
 has caught up. The check that proves the whole thing is still a person's: write a
 note on one machine and watch it appear on the other two within two minutes, then
