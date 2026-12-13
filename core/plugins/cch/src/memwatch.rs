@@ -34,6 +34,8 @@ pub struct Hog {
     pub command: String,
     pub job: Option<String>,
     pub session: Option<String>,
+    /// True when it runs in a job scope, which its slice's limit kills on its own.
+    pub in_jobs: bool,
 }
 
 /// When memory went low, when the operator was last told, and when each session was last warned.
@@ -170,7 +172,9 @@ pub fn top_hogs(home: &ClaudeHome, n: usize) -> Vec<Hog> {
         .take(n)
         .map(|(rss_kb, pid)| {
             let (job, session) = owner(home, pid);
-            Hog { pid, rss_kb, command: command(pid), job, session }
+            let in_jobs = std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
+                .is_ok_and(|c| c.contains(&format!("/{}/", crate::jobs::SLICE)));
+            Hog { pid, rss_kb, command: command(pid), job, session, in_jobs }
         })
         .collect()
 }
@@ -199,10 +203,15 @@ pub fn render(node: &str, total_kb: u64, available_kb: u64, hogs: &[Hog]) -> Str
 
 /// The warning sent into the session that owns `hog`.
 pub fn session_warning(node: &str, hog: &Hog, available_kb: u64) -> String {
+    let advice = if hog.in_jobs {
+        "It runs in the job memory, so it is killed when it passes that limit, not another session. \
+         Shrink it, stream it, or move the work to a bigger node."
+    } else {
+        "It runs outside the job memory, so when the node runs out the kernel kills a process, \
+         possibly another session. Stop it, run it as a Bash command, or move the work to a bigger node."
+    };
     format!(
-        "keep on {node} (an automatic notice): your process {} holds {}, and the node has {} left. \
-         When it runs out, the kernel kills a process, possibly another session. Stop it, cap it \
-         (`systemd-run --user --scope -p MemoryMax=<n>G ...`), or move the work to an HPC host.",
+        "keep on {node} (an automatic notice): your process {} holds {}, and the node has {} left. {advice}",
         hog.pid,
         gb(hog.rss_kb),
         gb(available_kb)
@@ -285,7 +294,14 @@ mod tests {
     const T0: f64 = 1_792_000_000.0;
 
     fn hog(pid: u32, rss_kb: u64, command: &str, job: Option<&str>, session: Option<&str>) -> Hog {
-        Hog { pid, rss_kb, command: command.into(), job: job.map(String::from), session: session.map(String::from) }
+        Hog {
+            pid,
+            rss_kb,
+            command: command.into(),
+            job: job.map(String::from),
+            session: session.map(String::from),
+            in_jobs: false,
+        }
     }
 
     #[test]
@@ -327,6 +343,14 @@ mod tests {
         assert_eq!(messaged.len(), 1);
         assert_eq!((messaged[0].tool.as_str(), messaged[0].verb.as_str()), ("reflection", "message"));
         assert_eq!(messaged[0].args["to"], "0000aaaa");
+    }
+
+    #[test]
+    fn the_warning_says_whether_the_job_memory_limits_the_hog() {
+        let outside = hog(7, 5 * GB, "python big.py", Some("j"), None);
+        let inside = Hog { in_jobs: true, ..outside.clone() };
+        assert!(session_warning("n", &outside, GB).contains("outside the job memory"));
+        assert!(session_warning("n", &inside, GB).contains("killed when it passes that limit"));
     }
 
 }

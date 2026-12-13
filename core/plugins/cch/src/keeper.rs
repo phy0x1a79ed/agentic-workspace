@@ -100,12 +100,17 @@ pub fn orphan_env() -> Vec<(String, String)> {
     vec![("CLAUDE_PTY_ORPHAN_CHECK_MS".into(), check_ms.to_string())]
 }
 
-/// The unit's memory limits, from `AWM_KEEP_MEMORY_HIGH` and `AWM_KEEP_MEMORY_MAX`.
-pub fn memory_properties(knobs: &KeepKnobs) -> Vec<String> {
-    [("MemoryHigh", &knobs.memory_high), ("MemoryMax", &knobs.memory_max)]
-        .into_iter()
-        .filter_map(|(prop, value)| value.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(|v| format!("{prop}={v}")))
-        .collect()
+/// The unit's memory limits on a node of `total` bytes: [`crate::jobs::daemon_memory`], with
+/// `AWM_KEEP_MEMORY_HIGH` and `AWM_KEEP_MEMORY_MAX` overriding their own property.
+pub fn memory_properties(knobs: &KeepKnobs, total: u64) -> Vec<String> {
+    let mut props = crate::jobs::daemon_memory(total);
+    for (prop, value) in [("MemoryHigh", &knobs.memory_high), ("MemoryMax", &knobs.memory_max)] {
+        if let Some(v) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            props.retain(|p| !p.starts_with(&format!("{prop}=")));
+            props.push(format!("{prop}={v}"));
+        }
+    }
+    props
 }
 
 /// The system directories every session's `PATH` ends with.
@@ -606,6 +611,8 @@ pub struct Keeper<H: Host = SystemHost> {
     pub host: H,
     knobs: KeepKnobs,
     user_home: PathBuf,
+    /// The node's RAM in bytes, 0 when unknown, for the unit's default memory limits.
+    mem_total: u64,
     state: Mutex<State>,
     report: SyncMutex<Report>,
 }
@@ -614,7 +621,8 @@ impl Keeper<SystemHost> {
     /// The keeper of this node's daemon, for cch's `paths`.
     pub fn system(paths: &Paths) -> Self {
         let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map_or_else(|| PathBuf::from("/"), PathBuf::from);
-        Keeper::new(SystemHost::new(paths), paths.keep.clone(), home)
+        let (total_kb, _) = std::fs::read_to_string("/proc/meminfo").map_or((0, 0), |t| crate::memwatch::parse_meminfo(&t));
+        Keeper { mem_total: total_kb * 1024, ..Keeper::new(SystemHost::new(paths), paths.keep.clone(), home) }
     }
 }
 
@@ -625,6 +633,7 @@ impl<H: Host> Keeper<H> {
             host,
             knobs,
             user_home,
+            mem_total: 0,
             state: Mutex::new(State::default()),
             report: SyncMutex::new(Report { last_tick: None, last: json!({}) }),
         }
@@ -767,7 +776,7 @@ impl<H: Host> Keeper<H> {
 
     async fn launch(&self, state: &mut State, bus: &[(String, String)], unit: &UnitState, reason: &str) -> Value {
         let unit_name = self.unit_name();
-        let memory = memory_properties(&self.knobs);
+        let memory = memory_properties(&self.knobs, self.mem_total);
         let proc = if unit.load_state.as_deref() == Some("loaded") {
             // A dead unit whose sessions still run stays loaded, and its name cannot be reused, so
             // it is started again in place.
@@ -1178,6 +1187,14 @@ mod tests {
             assert!(argv.contains(&format!("--property={prop}")), "{prop}");
         }
         assert_eq!(argv[argv.len() - 4..], call(&["daemon", "run", "--origin", "service"]));
+    }
+
+    #[test]
+    fn a_memory_knob_overrides_only_its_own_default() {
+        let total = 16 << 30;
+        assert_eq!(memory_properties(&knobs(), total), ["MemoryHigh=infinity", "MemoryMax=15360M", "MemorySwapMax=512M"]);
+        let knobs = KeepKnobs { memory_max: Some(" 10G ".into()), ..knobs() };
+        assert_eq!(memory_properties(&knobs, total), ["MemoryHigh=infinity", "MemorySwapMax=512M", "MemoryMax=10G"]);
     }
 
     #[tokio::test]

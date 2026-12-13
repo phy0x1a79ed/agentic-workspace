@@ -26,6 +26,7 @@ pub mod migrate;
 pub mod snapshot;
 
 pub mod lifecycle;
+pub mod jobs;
 pub mod keeper;
 pub mod memwatch;
 pub mod isolated;

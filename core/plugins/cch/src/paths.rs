@@ -99,6 +99,36 @@ pub struct KeepKnobs {
     pub session_path: Option<Vec<String>>,
     /// `AWM_WORKSPACE` and `CLAUDE_CONFIG_DIR` as this process sees them, passed to the daemon.
     pub passed_env: Vec<(String, String)>,
+    /// `AWM_KEEP_JOBS_MAX`: the job slice's `MemoryMax`, `off`, or sized to the node when unset.
+    pub jobs_max: JobsMax,
+    /// `AWM_KEEP_JOBS_PRESSURE`, else 10: the job slice's `full avg60` memory stall, in percent,
+    /// that counts as thrashing.
+    pub jobs_pressure: f64,
+    /// `~/.local/bin/awm-job`, the wrapper every session command runs through.
+    pub wrapper: PathBuf,
+    /// `~/.config/systemd/user`, where the job slice's unit file goes.
+    pub unit_dir: PathBuf,
+}
+
+/// The job slice's size knob.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobsMax {
+    /// Sized to the node by [`crate::jobs::jobs_max`].
+    Auto,
+    /// No slice and no prefix: commands run in the session's own group.
+    Off,
+    /// A size as systemd takes it, such as `6G`.
+    Fixed(String),
+}
+
+impl JobsMax {
+    fn parse(raw: Option<String>) -> Self {
+        match raw.as_deref().map(str::trim) {
+            None | Some("") => Self::Auto,
+            Some("off") => Self::Off,
+            Some(size) => Self::Fixed(size.to_string()),
+        }
+    }
 }
 
 /// The isolated sessions' knobs.
@@ -216,6 +246,10 @@ impl Paths {
                     .into_iter()
                     .filter_map(|k| var(k).map(|v| (k.to_string(), v)))
                     .collect(),
+                jobs_max: JobsMax::parse(var("AWM_KEEP_JOBS_MAX")),
+                jobs_pressure: seconds(var("AWM_KEEP_JOBS_PRESSURE"), 10.0),
+                wrapper: user.join(".local").join("bin").join("awm-job"),
+                unit_dir: user.join(".config").join("systemd").join("user"),
             },
             isolated: IsolatedKnobs {
                 dir: path("AWM_ISOLATED_DIR").unwrap_or_else(|| awm_dir.join("services").join("cch").join("isolated")),
@@ -269,6 +303,10 @@ impl Paths {
                 memory_max: None,
                 session_path: None,
                 passed_env: Vec::new(),
+                jobs_max: JobsMax::Auto,
+                jobs_pressure: 10.0,
+                wrapper: root.join(".local").join("bin").join("awm-job"),
+                unit_dir: root.join(".config").join("systemd").join("user"),
             },
             isolated: IsolatedKnobs {
                 dir: awm_dir.join("services").join("cch").join("isolated"),
@@ -425,6 +463,7 @@ mod tests {
             ("AWM_CX_ROTATE_AGE_S", "60"),
             ("AWM_CX_LOOP", "0"),
             ("AWM_CX_PREFIX", ""),
+            ("AWM_KEEP_JOBS_MAX", "off"),
             ("HOME", "/u"),
         ]
         .into();
@@ -434,6 +473,7 @@ mod tests {
         assert_eq!(p.starts_dir(), Path::new("/t/st/starts"));
         assert_eq!(p.home, ClaudeHome::at("/c", "/t/trust.json"));
         assert_eq!(p.claude_bin, Path::new("/t/claude"));
+        assert_eq!((&p.keep.jobs_max, p.keep.wrapper.as_path()), (&JobsMax::Off, Path::new("/u/.local/bin/awm-job")));
         assert_eq!((p.rotate_age_s, p.loop_enabled, p.name_prefix.as_str()), (60.0, false, "<warm "));
         assert_eq!(p.service_dir, Path::new("/a/services/cch"));
         assert_eq!((p.seed_dir.as_path(), p.lobby_dir.as_path()), (Path::new("/u/.local/state/awm/seed"), Path::new("/u/.local/state/awm/lobby")));
