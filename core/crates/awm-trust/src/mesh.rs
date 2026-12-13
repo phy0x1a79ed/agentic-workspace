@@ -228,6 +228,7 @@ mod tests {
                 verbs: verbs.iter().map(|v| v.to_string()).collect(),
                 ..Default::default()
             }],
+            ..Default::default()
         }
     }
 

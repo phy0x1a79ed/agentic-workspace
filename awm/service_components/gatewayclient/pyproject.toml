@@ -8,6 +8,7 @@ version = "0.1.0"
 requires-python = ">=3.11"
 description = "AWM plugin SDK for Python: the mesh socket a service serves on, and its calls, streams and sessions to other plugins over the mesh."
 dependencies = [
+    "awm-config",
     "cryptography>=42",
     "httpx",
     "websockets",

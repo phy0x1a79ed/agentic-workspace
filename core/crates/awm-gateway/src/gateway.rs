@@ -1256,7 +1256,7 @@ impl Gateway {
             return self.remote_call(&host, tool, verb, inner, ctx).await;
         }
         let mut inner = inner;
-        crate::caller::stamp(&mut inner, &ctx.caller, ctx.pid, &self.node);
+        crate::caller::stamp(&mut inner, &ctx.caller);
         let timeout = found.spec.get("timeout").and_then(Value::as_f64).unwrap_or(DEFAULT_CALL_TIMEOUT_S);
         let mut body = call_body(tool, verb, inner, &ctx.caller, ctx.stable);
         // A page calls through the gateway, and the callee reads the page's plugin as its caller.
@@ -1338,13 +1338,13 @@ impl Gateway {
         crate::files::upload(&mut args, &found.files).map_err(|e| ApiError::new(400, e))?;
         let (edge, socket, wake) = self.edge_target(node, entry, ctx);
         let target = crate::meshcall::Target::Edge { edge: &edge, socket, wake };
-        let mut body = CallBody { face: awm_proto::mesh::Face::User, ..call_body(tool, verb, args, &ctx.caller, ctx.stable) };
-        let minted = found.identity.then(|| self.identities.mint(&self.node, GATEWAY_PLUGIN, ctx));
-        if let Some(m) = &minted {
-            let chain = self.identities.link(&self.catalogue.key, &self.node, &m.token, vec![], GATEWAY_PLUGIN, &entry.plugin, node);
-            body.chain = chain.map_err(|e| ApiError::new(500, e.to_string()))?;
-            body.token = Some(m.token.clone());
-        }
+        let mut body = CallBody { face: awm_proto::mesh::Face::User, ..call_body(tool, verb, strip_stamps(&args), &ctx.caller, ctx.stable) };
+        // The host reads the caller only from the token's chain (mesh-wire § Faces): held to the call's end.
+        body.caller = None;
+        let minted = self.identities.mint(&self.node, GATEWAY_PLUGIN, ctx);
+        let chain = self.identities.link(&self.catalogue.key, &self.node, &minted.token, vec![], GATEWAY_PLUGIN, &entry.plugin, node);
+        body.chain = chain.map_err(|e| ApiError::new(500, e.to_string()))?;
+        body.token = Some(minted.token.clone());
         let timeout = Duration::from_secs_f64(DEFAULT_CALL_TIMEOUT_S);
         let reply = crate::meshcall::call(&target, &self.catalogue.key, &self.node, &entry.service, &body, timeout)
             .await
@@ -1609,13 +1609,12 @@ fn strip_stamps(args: &Value) -> Value {
 fn check_arguments(tool: &str, verb: &str, spec: &Value, args: &Value) -> Result<(), ApiError> {
     let Some(params) = spec.get("params").and_then(Value::as_array) else { return Ok(()) };
     let known: Vec<&str> = params.iter().filter_map(|p| p.get("name").and_then(Value::as_str)).collect();
-    // The stamp replaces or drops these, so a caller that sends one is not refused for it.
-    let restamped = [crate::caller::PID_KEY, crate::caller::CLAIM_KEY, crate::caller::PLUGIN_KEY];
+    // The stamp replaces or drops every `_caller_*` key, so a caller that sends one is not refused for it.
     let unknown: Vec<&String> = args
         .as_object()
         .into_iter()
         .flat_map(|m| m.keys())
-        .filter(|k| !known.contains(&k.as_str()) && !restamped.contains(&k.as_str()))
+        .filter(|k| !known.contains(&k.as_str()) && !k.starts_with("_caller"))
         .collect();
     if unknown.is_empty() {
         return Ok(());

@@ -121,10 +121,17 @@ async fn identity(shared: &Shared, hello: &Hello, token: Option<&str>, chain: &[
     Ok(Some(id))
 }
 
+/// Whether the exchange comes from this node's own gateway, the one caller whose `caller` frame
+/// and `_caller_*` arguments stand.
+fn from_gateway(shared: &Shared, hello: &Hello) -> bool {
+    hello.plugin == GATEWAY_PLUGIN && !from_edge(shared, hello)
+}
+
 /// The caller a handler reads (mesh-wire § The socket protocol, caller arguments). The call
-/// started at its token's minting node, else at the origin the sender names.
+/// started at its token's minting node, else at the origin the sender names. Another node's
+/// gateway, serving a face, is believed only through its token's chain.
 fn caller_of(shared: &Shared, hello: &Hello, sent: Option<Caller>, origin: Option<String>, identity: Option<&Identity>) -> Caller {
-    let gateway = hello.plugin == GATEWAY_PLUGIN;
+    let gateway = from_gateway(shared, hello);
     let mut c = sent.filter(|_| gateway).unwrap_or_default();
     c.lane = if from_edge(shared, hello) {
         Lane::Edge
@@ -136,7 +143,7 @@ fn caller_of(shared: &Shared, hello: &Hello, sent: Option<Caller>, origin: Optio
     c.node = hello.node.clone();
     match identity {
         Some(id) => (c.session, c.name, c.kind, c.trust, c.scope) = (id.session.clone(), id.name.clone(), id.kind.clone(), id.trust.clone(), id.scope.clone()),
-        None if !gateway => c.trust = Some("trusted".into()),
+        None if hello.plugin != GATEWAY_PLUGIN => c.trust = Some("trusted".into()),
         None => {}
     }
     let started = identity.map(|id| id.node.clone()).or(origin).or(c.origin.take());
@@ -144,12 +151,11 @@ fn caller_of(shared: &Shared, hello: &Hello, sent: Option<Caller>, origin: Optio
     c
 }
 
-fn stamp(mut args: Value, hello: &Hello, caller: &Caller, identity: bool) -> Value {
+fn stamp(mut args: Value, gateway: bool, hello: &Hello, caller: &Caller, identity: bool) -> Value {
     if !args.is_object() {
         args = json!({});
     }
     let m = args.as_object_mut().expect("an object");
-    let gateway = hello.plugin == GATEWAY_PLUGIN;
     if !gateway {
         m.retain(|k, _| !k.starts_with(CALLER_PREFIX));
     }
@@ -177,14 +183,23 @@ struct Prepared {
 
 async fn prepare(shared: &Shared, hello: &Hello, line: &str) -> Result<Prepared, Reply> {
     let mut body: CallBody = serde_json::from_str(line).map_err(|e| Reply::refused(400, format!("call: {e}")))?;
-    if body.function.is_some() && hello.plugin != GATEWAY_PLUGIN {
+    if body.function.is_some() && !from_gateway(shared, hello) {
         return Err(Reply::refused(403, "only the gateway calls a function by name"));
     }
-    let name = body.function.as_deref().unwrap_or(&body.verb);
-    admit(shared, hello, line, if body.face == Face::User { Asked::UserVerb(name) } else { Asked::Verb(name) })?;
+    let name = body.function.clone().unwrap_or_else(|| body.verb.clone());
+    let asked = if body.face == Face::User { Asked::UserVerb(&name) } else { Asked::Verb(&name) };
+    admit(shared, hello, line, asked)?;
     let identity = identity(shared, hello, body.token.as_deref(), &body.chain).await?;
     let caller = caller_of(shared, hello, body.caller.take(), body.origin.take(), identity.as_ref());
-    body.args = stamp(std::mem::take(&mut body.args), hello, &caller, identity.is_some());
+    // A node tool's relay reaches only what the node it started at may call here directly.
+    let env = shared.ctx.env();
+    let relay = hello.plugin == env.plugin && from_edge(shared, hello);
+    if let Some(origin) = caller.origin.as_deref().filter(|o| relay && *o != env.node) {
+        if !shared.callers.get().admits_relayed(origin, asked) {
+            return Err(Reply::refused(403, format!("a call from {origin} may not reach {name} here")));
+        }
+    }
+    body.args = stamp(std::mem::take(&mut body.args), from_gateway(shared, hello), hello, &caller, identity.is_some());
     Ok(Prepared { body, caller, identity })
 }
 

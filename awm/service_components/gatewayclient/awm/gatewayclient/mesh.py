@@ -187,6 +187,12 @@ def admit(h: dict, body_line: str, service: str, callers: dict, asked: tuple[str
         raise Refused("the hello's nonce was already used")
 
 
+def admits_relayed(callers: dict, origin: str, asked: tuple[str, str]) -> bool:
+    """Whether a call a node tool relays, which started at ``origin``, may reach what is asked."""
+    return asked[0] in ("verbs", "user") and any(
+        r.get("node") in ("*", origin) and asked[1] in (r.get(asked[0]) or []) for r in callers.get("relayed") or [])
+
+
 def link_text(link: dict) -> str:
     """The text a link's signer signs: every field but ``sig``, in a fixed order."""
     return "\n".join(["awm-link/1", link["token"], link.get("prev") or "", link["signer"], link["holder"],

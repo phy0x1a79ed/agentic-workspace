@@ -46,7 +46,7 @@ impl Gateway {
                 sessions: vec![],
             })
             .collect();
-        CallerList { service: GATEWAY_PLUGIN.into(), callers }
+        CallerList { service: GATEWAY_PLUGIN.into(), callers, ..CallerList::default() }
     }
 
     async fn gateway_conn(&self, stream: UnixStream, nonces: &Nonces) {
