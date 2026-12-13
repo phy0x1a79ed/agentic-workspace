@@ -1032,6 +1032,13 @@ impl Gateway {
         if !inner.is_object() {
             return Err(ApiError::new(400, "'args' must be an object"));
         }
+        if tool == crate::caller::LOOKUP_TOOL && verb == crate::caller::HARNESS_EVENT {
+            // The event may move the caller's pid to a new session, as a clear does: the next
+            // call asks reflection again rather than reading the old session from the cache.
+            if let Some(pid) = ctx.pid {
+                self.sessions.lock().unwrap_or_else(|p| p.into_inner()).remove(&pid);
+            }
+        }
         if verb == "desktop_tabs" && tool == DESKTOP.0 && desktop_named(&tool, &inner).is_none() {
             return Err(ApiError::new(400, format!("{tool}.desktop_tabs: name a desktop with desktop=<node>")));
         }
