@@ -42,10 +42,25 @@ class Standby:
 
 
 @dataclass(frozen=True)
+class Machine:
+    """A machine this node's machines backend starts and stops (docs/contracts/machines.md)."""
+    name: str
+    probe_host: str
+    probe_port: int = 22
+    #: The ssh host that takes the stop command. None: the machine has no stop.
+    ssh: str | None = None
+    stop_command: str | None = None
+    #: A start or stop needs Tony's word, given as ``confirm``.
+    guard: bool = True
+    note: str | None = None
+
+
+@dataclass(frozen=True)
 class WakeConfig:
     node: str
     targets: dict[str, Target] = field(default_factory=dict)
     standby: Standby = field(default_factory=Standby)
+    machines: dict[str, Machine] = field(default_factory=dict)
 
     def target(self, name: str) -> Target:
         try:
@@ -115,4 +130,13 @@ def parse(raw: dict) -> WakeConfig:
         session_scope=str(s.get("session_scope", "standby")))
     if standby.partner and standby.partner not in targets:
         raise ConfigError(f"standby partner {standby.partner} has no wake target entry")
-    return WakeConfig(node=str(node), targets=targets, standby=standby)
+    machines = {}
+    for name, m in (raw.get("machines") or {}).items():
+        probe = m.get("probe_host") or (targets[name].probe_host if name in targets else None)
+        if not probe:
+            raise ConfigError(f"machine {name} needs `probe_host` or a wake target entry")
+        machines[name] = Machine(
+            name=name, probe_host=str(probe), probe_port=int(m.get("probe_port", 22)),
+            ssh=m.get("ssh"), stop_command=m.get("stop_command"),
+            guard=bool(m.get("guard", True)), note=m.get("note"))
+    return WakeConfig(node=str(node), targets=targets, standby=standby, machines=machines)

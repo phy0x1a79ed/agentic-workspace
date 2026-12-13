@@ -1,4 +1,5 @@
-"""The wake plugin's service: Wake-on-LAN and the standby pairing (fleet.md R139).
+"""The wake plugin's service: Wake-on-LAN, the standby pairing (fleet.md R139) and the
+``machines@1`` backend for this node's home machines.
 
 Run by ``run.sh`` as ``python -m awm.wake.hub_adapter``.
 """
@@ -10,7 +11,7 @@ import logging
 from typing import Any
 
 from awm.gatewayclient import ServiceAdapter
-from awm.wake import boot, config, magic, standby
+from awm.wake import boot, config, machines, magic, standby
 from awm.wake.gateway import Gateway
 
 log = logging.getLogger("awm.wake")
@@ -71,6 +72,20 @@ API_MANIFEST: dict[str, Any] = {
                          "through the harness, then release the partner's hold. The boot "
                          "unit runs the same routine once per boot."),
          "params": [], "timeout": 300},
+        {"name": "list", "tool": "wake_list",
+         "description": "machines@1: this node's machines, up or down, with what each can do. Wakes nothing.",
+         "params": []},
+        {"name": "start", "tool": "wake_start",
+         "description": "machines@1: send the machine `name` a Wake-on-LAN packet. A guarded machine takes `confirm`.",
+         "params": [{"name": "name", "type": "string", "required": True, "description": "The machine."},
+                    {"name": "confirm", "type": "boolean", "required": False,
+                     "description": "Tony said yes to this start."}]},
+        {"name": "stop", "tool": "wake_stop",
+         "description": "machines@1: suspend the machine `name` over ssh. A guarded machine takes `confirm`.",
+         "params": [{"name": "name", "type": "string", "required": True, "description": "The machine."},
+                    {"name": "confirm", "type": "boolean", "required": False,
+                     "description": "Tony said yes to this stop."}],
+         "timeout": 60},
     ],
     "emitters": [],
     "sessions": [],
@@ -140,7 +155,24 @@ async def _boot(args: dict) -> dict:
     return await boot.run(_cfg(), _gw, gateway_wait_s=30)
 
 
-HANDLERS = {"wake": _wake, "status": _status, "nodes": _nodes, "handover": _handover,
+def _confirmed(args: dict) -> bool:
+    return args.get("confirm") in (True, "true")
+
+
+async def _list(args: dict) -> dict:
+    return await machines.list_rows(_cfg())
+
+
+async def _start(args: dict) -> dict:
+    return await machines.start(_cfg(), str(args["name"]), confirm=_confirmed(args))
+
+
+async def _stop(args: dict) -> dict:
+    return await machines.stop(_cfg(), str(args["name"]), confirm=_confirmed(args))
+
+
+HANDLERS = {"list": _list, "start": _start, "stop": _stop,
+            "wake": _wake, "status": _status, "nodes": _nodes, "handover": _handover,
             "standby_take": _take, "standby_release": _release,
             "standby_status": _standby_status, "boot": _boot}
 
