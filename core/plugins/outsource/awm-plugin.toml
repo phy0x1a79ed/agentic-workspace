@@ -12,9 +12,11 @@ name = "outsource"
 name = "outsource"
 major = 1
 level = "public"
+# `node` posts at that node's entry, so its paths are read there.
+node = true
 verbs = [
-    "cancel", "dispose", "import", "offer", "prep", "properties", "property_add", "providers",
-    "review", "status",
+    "cancel", "dispose", "import", "offer", "prep", "preset_add", "properties", "property_add",
+    "providers", "review", "status",
 ]
 
 [needs]
