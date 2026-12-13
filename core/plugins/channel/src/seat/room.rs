@@ -1,8 +1,6 @@
 //! Each room seat's channel room, held in process.
 //!
-//! The holder is `service:seats/<project>/<scope>`, the one the seats plugin's socket used, so
-//! a room it held stays held across the move, and the seats build can hold it again on a
-//! rollback. A guest's message waits in the room's inbox file until the seat queued it as a
+//! The holder is `service:seats/<project>/<scope>`. A guest's message waits in the room's inbox file until the seat queued it as a
 //! line, and the ack cursor (`log_cursor`) moves only then, so a restart replays none and loses
 //! none. Only `open create`, and `open start` on a seat whose room ended, mint a room (F13).
 
@@ -122,13 +120,6 @@ impl Rooms {
             t.abort();
         }
         Some(row.link)
-    }
-
-    /// Stop following every room. Each room stays open and held.
-    pub fn halt(&self) {
-        for (_, t) in self.following.lock().unwrap_or_else(|p| p.into_inner()).drain() {
-            t.abort();
-        }
     }
 
     fn open_row(&self, seat: &Seat) -> Result<Row, awm_plugin_sdk::VerbError> {

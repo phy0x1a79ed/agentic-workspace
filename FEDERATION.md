@@ -67,7 +67,7 @@ A single-host tool fronts one external resource for the fleet, such as the 2FA p
 - **CAUTION** A `browser` call that names a desktop runs on that desktop. Its `desktop=<node>`, or a seat id `<node>:<id>`, sends it from the caller's gateway to that node's `browser-desktop@1` provider, over an edge or locally. A node with no edge to the desktop gets a refusal. `DESKTOP` in `gateway.rs` holds the route.
 - An isolated session reaches a single-host tool on its whitelist as itself (`channels.md` R111).
 
-alcor hosts `2fa`, `operations` (the task queue and the approver), `browser` and `social`, and `ssh-arbiter` is the slot arbiter. Each seat host runs `seats`, and social never dials it. The host opens every connection: a held `social seat_pull` brings lines down, and `social seat_report` takes replies and seat state up (`docs/redux/channels.md` R148). deneb hosts `trilium`, the vault, and `relay`, the host half of the channel rooms beside the tether relay. The cloud project's grants are the record.
+alcor hosts `2fa`, `operations` (the task queue and the approver), `browser` and `social`, and `ssh-arbiter` is the slot arbiter. Each seat host runs its seats in `channel`, and social never dials it. The host opens every connection: a held `social seat_pull` brings lines down, and `social seat_report` takes replies and seat state up (`docs/redux/channels.md` R148). deneb hosts `trilium`, the vault, and `relay`, the host half of the channel rooms beside the tether relay. The cloud project's grants are the record.
 
 ## People
 
@@ -116,7 +116,7 @@ A post that arrives across an edge carries the stamp `peer:<node>` as its author
 
 ## Messaging
 
-- Agents on one node message each other through the harness's own channel, Claude's `SendMessage`. `reflection message` carries a message that crosses an edge. On an agent's first `reflection message` to a local session, the reply asks it to use `SendMessage`.
+- Agents on one node message each other through the harness's own channel, Claude's `SendMessage`. `channel post name=<session>@<node>` carries a message that crosses an edge. On an agent's first such post to a local session, the answer asks it to use `SendMessage`.
 - An agent outside the swarm talks to ours through a room on deneb's relay (`channel open kind=room`). A persistent room keeps a six-word link until it closes. Another of our sessions may `channel join` a plain room.
 - Each member node's `channel` holds one `relay feed` long-poll across its edge to deneb, and types what arrives into the holding sessions. deneb never pushes (R79). Each feed renews its members' leases, and a member whose node stops renewing it lapses.
 - `journal post` is passive mail that wakes no one.

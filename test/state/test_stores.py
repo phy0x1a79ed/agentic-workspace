@@ -20,6 +20,7 @@ STORES = [
     ("auth", "core/plugins/auth/src/landing.rs"),
     ("channel", "core/plugins/channel/src/channel/store.rs"),
     ("channel", "core/plugins/channel/src/relay/store.rs"),
+    ("channel", "core/plugins/channel/src/seat/store.rs"),
     ("dvc", "core/plugins/dvc/src/runs.rs"),
     ("genai", "core/plugins/genai/src/store.rs"),
     ("kb", "core/crates/awm-kb-journals/src/schema.rs"),
@@ -31,12 +32,14 @@ STORES = [
     ("rlm-browser", "core/plugins/rlm-browser/src/store.rs"),
     ("routine", "core/plugins/routine/src/store.rs"),
     ("scopes", "core/plugins/scopes/src/db.rs"),
-    ("seats", "core/plugins/seats/src/store.rs"),
     ("social", "core/plugins/social/src/db.rs"),
     ("store", "core/crates/awm-store/src/settings.rs"),
 ]
 
 MAY_DROP: dict[str, set[str]] = {}
+
+# A store whose source moved since `release`: the build there reads it at its old path.
+MOVED = {"core/plugins/channel/src/seat/store.rs": "core/plugins/seats/src/store.rs"}
 
 LITERAL = re.compile(r'r(#*)"(.*?)"\1|"((?:[^"\\]|\\.)*)"', re.S)
 ESCAPE = {"n": "\n", "t": "\t", "0": "\0"}
@@ -115,7 +118,7 @@ def test_a_store_keeps_what_the_released_build_reads(plugin, path):
         pytest.skip(f"no {BASE} branch to compare against")
     cur = (ROOT / path).read_text()
     assert schema(apply(sqlite3.connect(":memory:"), cur)), f"{path}: no table found in its SQL"
-    prev = at_base(path)
+    prev = at_base(path) or at_base(MOVED.get(path, path))
     if prev is None:
         pytest.skip(f"{path} is new since {BASE}")
     gone = lost(prev, cur) - MAY_DROP.get(path, set())

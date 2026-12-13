@@ -461,9 +461,9 @@ impl Social {
         }
         let dms = conn.list_channels(true).await.unwrap_or_default();
         if r.starts_with("dm:") || dms.iter().any(|c| c.kind == "dm" && (c.id == r || c.name.to_lowercase() == name)) {
-            return Err(format!("{} DMs are reserved for notifications and cannot be mounted, except an operator's DM, which `seats` lists", conn.platform()));
+            return Err(format!("{} DMs are reserved for notifications and cannot be mounted, except an operator's DM, which `channel list kind=bot` lists", conn.platform()));
         }
-        Err(format!("account {:?} is not in {r:?}. `seats` lists the chats it is in; invite the bot to add one", conn.account().name))
+        Err(format!("account {:?} is not in {r:?}. `channel list kind=bot` lists the chats it is in; invite the bot to add one", conn.account().name))
     }
 
     pub fn place(&self, account: &str, c: &Channel) -> Place {
@@ -552,7 +552,7 @@ impl Social {
         let label = if seat.name.is_empty() { seat.id.clone() } else { seat.name.clone() };
         let place = self.place(&account, &seat);
         if let Some(st) = self.seats.declared(&account, &seat.id, &place).await {
-            return Ok(json!({"ok": false, "error": format!("{label} is a seat on {}: run `seats adopt account={account} channel={} session_id=<session id>` there", st.node, seat.id)}));
+            return Ok(json!({"ok": false, "error": format!("{label} is a seat on {}: run `channel open kind=seat name={account}/{} action=claim session=<session id>` there", st.node, seat.id)}));
         }
         let prev = self.db.holder(&account, &seat.id).await;
         let evicted = prev.filter(|p| (p.node.as_str(), p.session_id.as_str()) != (who.node.as_str(), who.session.as_str()));
@@ -654,7 +654,7 @@ impl Social {
         }
         let seat = s(&call.args, "seat");
         let (account, channel) = seat.split_once('/').filter(|(a, c)| !a.is_empty() && !c.is_empty()).ok_or_else(|| VerbError::value(format!("seat {seat:?} is not <account>/<channel_id>")))?;
-        self.seats.store.get(account, channel).await.ok_or_else(|| VerbError::value(format!("{seat} is no seat social has seen; `seats` lists them")))
+        self.seats.store.get(account, channel).await.ok_or_else(|| VerbError::value(format!("{seat} is no seat social has seen; `channel list kind=seat` lists them")))
     }
 
     /// The Remote Control switch on Ops: operations on this node is the one caller.
@@ -685,7 +685,7 @@ impl Social {
     /// The node a seat host's call speaks for: the door's stamp, and no session's word.
     fn seat_host(&self, call: &Call) -> Result<String, VerbError> {
         if call.caller_session().is_some() {
-            return Err(VerbError::permission(format!("{}: only a node's seats plugin calls this", call.verb)));
+            return Err(VerbError::permission(format!("{}: only a seat host's channel service calls this", call.verb)));
         }
         Ok(call.caller.node.clone())
     }

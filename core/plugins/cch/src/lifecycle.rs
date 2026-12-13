@@ -106,7 +106,7 @@ pub const HINT_SUGGEST: &str =
     "Your starter suggests {project}/{scope}. Take it when the work fits there. Choose another scope when it does not. ";
 pub const HINT_PROJECT: &str = "Your starter suggests the project {project}. ";
 
-pub const REPORT_TO_PARENT: &str = r#"to the session that started you: `SendMessage` it when `ListAgents` lists it, else `reflection(verb="message", args={{to:{{id:"{target}"}}, text:…}})`"#;
+pub const REPORT_TO_PARENT: &str = r#"to the session that started you: `SendMessage` it when `ListAgents` lists it, else `channel(verb="post", args={{kind:"peer", name:"{target}", text:…}})`"#;
 pub const REPORT_TO_PROMPT: &str =
     "where your first prompt asks. When it names no place, your debrief journal is the report";
 
@@ -787,7 +787,11 @@ fn starter(spec: &Spec, who: &Who) -> (String, String) {
         let name = py_strip(who.name.as_deref().unwrap_or_default()).to_string();
         let started_by =
             if name.is_empty() { format!("the session {parent}") } else { format!("the session {name} ({parent})") };
-        return (started_by, fill(REPORT_TO_PARENT, &[("target", &parent)]));
+        let target = match &who.peer {
+            Some(node) => format!("{parent}@{node}"),
+            None => parent.clone(),
+        };
+        return (started_by, fill(REPORT_TO_PARENT, &[("target", &target)]));
     }
     (spec.started_by.clone().unwrap_or_else(|| "an awm service".into()), REPORT_TO_PROMPT.to_string())
 }

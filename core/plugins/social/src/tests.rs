@@ -143,7 +143,7 @@ mod verbs {
     async fn mounting_a_declared_seat_names_seats_adopt_and_its_agent_sends_to_the_latest_line() {
         let r = rig().await;
         let out = r.call("mount", "j1", "cooperative", json!({"account": "opal", "channel": "D0TEST"})).await.unwrap();
-        assert!(out["error"].as_str().unwrap().contains("a seat on altair: run `seats adopt account=opal channel=D0TEST session_id=<session id>` there"), "{out}");
+        assert!(out["error"].as_str().unwrap().contains("a seat on altair: run `channel open kind=seat name=opal/D0TEST action=claim session=<session id>` there"), "{out}");
         assert!(r.app.db.holder("opal", "D0TEST").await.is_none());
         assert!(r.app.seats.store.waiting("altair", 10).await.iter().all(|row| row.kind != "adopt"));
         bind(&r, "D0TEST", "j1").await;
@@ -159,6 +159,16 @@ mod verbs {
     /// Bind `session` on altair to the chat, as the seats host does for the agent it starts.
     async fn bind(r: &Rig, channel: &str, session: &str) {
         r.app.db.mount(crate::db::Mount { account: "opal".into(), channel_id: channel.into(), node: "altair".into(), session_id: session.into(), ..Default::default() }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_lookup_or_a_new_dm_takes_a_trusted_session() {
+        let r = rig().await;
+        for verb in ["lookup", "open_dm", "list_operators", "channels"] {
+            let e = r.call(verb, "j1", "cooperative", json!({"account": "opal", "platform": "slack", "platform_user_id": "U1", "user": "U1"})).await.unwrap_err();
+            assert_eq!(e.error_class, "PermissionError", "{verb}");
+        }
+        r.call("lookup", "j1", "trusted", json!({"platform": "slack", "platform_user_id": "U1"})).await.unwrap();
     }
 
     #[tokio::test]

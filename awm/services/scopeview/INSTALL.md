@@ -43,7 +43,7 @@ An old ref reads text with git and data by the md5 its pins name, straight from 
 
 ## The chat
 
-The chat is a room seat (`docs/redux/sessions.md` R149 item 7). The `chat` and `say` verbs call `seats room` on the scope's node. That call declares the seat the first time and returns the room's link. scopeview is a guest over the relay's HTTPS API, so the relay keeps the messages and scopeview keeps only the link.
+The chat is a room seat (`docs/redux/sessions.md` R149 item 7). The `chat` and `say` verbs find the seat `<project>/<scope>` in `channel list kind=seat` on the scope's node, and make it with `channel open kind=seat action=create` the first time. Either answer carries the room's link. scopeview is a guest over the relay's HTTPS API, so the relay keeps the messages and scopeview keeps only the link.
 
 ## Placement
 

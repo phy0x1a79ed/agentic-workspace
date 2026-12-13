@@ -17,9 +17,8 @@ use serde_json::Value;
 
 use crate::channel::{self, Holder};
 
-/// The plugin services that may hold rooms themselves: genai for the Muse link, and the seats
-/// plugin's room seats while it is the rollback build.
-const SERVICE_HOLDERS: [&str; 2] = ["genai", "seats"];
+/// The plugin services that may hold rooms themselves: genai, for the Muse link.
+const SERVICE_HOLDERS: [&str; 1] = ["genai"];
 
 /// A plugin service on this node, with no session behind the call, that may hold a room.
 /// Its `key` names one of several rooms it holds: holder `service:<plugin>/<key>`.

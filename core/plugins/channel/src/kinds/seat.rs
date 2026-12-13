@@ -265,9 +265,6 @@ impl Kind for SeatKind {
             return Ok(out);
         };
         let host = self.host()?.clone();
-        if ask.verb != "get" && !host.running() {
-            return Err(refuse(format!("the seat engine on {} waits while the seats service may run there, so seat {} takes no {} yet", host.here, seat.name(), ask.verb)));
-        }
         match (ask.verb.as_str(), ask.action.as_str()) {
             ("patch", "wake" | "reset" | "admit") => upkeep(&host, seat, &ask).await,
             ("open", "start") => self.start(&ask, &host, seat).await,
@@ -284,9 +281,6 @@ impl Kind for SeatKind {
 impl SeatKind {
     async fn create(&self, ask: &Ask, name: &str) -> Result<Value, VerbError> {
         let host = self.host()?.clone();
-        if !host.running() {
-            return Err(refuse(format!("the seat engine on {} waits while the seats service may run there, so it makes no seat yet", host.here)));
-        }
         let (project, scope) = name.split_once('/').filter(|(p, s)| !p.is_empty() && !s.is_empty()).ok_or_else(|| refuse(format!("a room seat is named <project>/<scope>, not {name:?}")))?;
         let plain = |v: &str| v.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c)) && !v.starts_with(['/', '.']);
         if !plain(project) || !plain(scope) {
