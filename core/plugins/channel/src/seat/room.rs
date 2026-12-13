@@ -124,6 +124,13 @@ impl Rooms {
         Some(row.link)
     }
 
+    /// Stop following every room. Each room stays open and held.
+    pub fn halt(&self) {
+        for (_, t) in self.following.lock().unwrap_or_else(|p| p.into_inner()).drain() {
+            t.abort();
+        }
+    }
+
     fn open_row(&self, seat: &Seat) -> Result<Row, awm_plugin_sdk::VerbError> {
         self.row(seat).ok_or_else(|| crate::frame::refuse("the seat's room has ended; `open start` opens a fresh one for it"))
     }

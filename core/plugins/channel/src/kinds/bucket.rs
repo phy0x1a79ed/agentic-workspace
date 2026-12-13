@@ -84,6 +84,8 @@ const DRIVE: &[Action] = &[
 ];
 
 /// social's rows of one listing, kept a while so a name resolves without a call each time.
+/// Only a trusted caller's rows are kept: social shows a lower caller fewer, and those would
+/// hide the rest from the next trusted call.
 #[derive(Default)]
 struct Names {
     rows: Mutex<Option<(Instant, Vec<Value>)>>,
@@ -91,12 +93,13 @@ struct Names {
 
 impl Names {
     async fn get(&self, call: &Call, verb: &str, key: &str) -> Vec<Value> {
-        if let Some((_, rows)) = self.rows.lock().unwrap_or_else(|p| p.into_inner()).as_ref().filter(|(at, _)| at.elapsed() < NAMES_FOR) {
+        let trusted = call.level() >= Level::Trusted;
+        if let Some((_, rows)) = self.rows.lock().unwrap_or_else(|p| p.into_inner()).as_ref().filter(|(at, _)| trusted && at.elapsed() < NAMES_FOR) {
             return rows.clone();
         }
         let Ok(out) = backend(call, "social", verb, json!({"probe": false}), None, 30).await else { return vec![] };
         let rows: Vec<Value> = out[key].as_array().cloned().unwrap_or_default();
-        if !rows.is_empty() {
+        if trusted && !rows.is_empty() {
             *self.rows.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), rows.clone()));
         }
         rows
@@ -150,8 +153,10 @@ impl Kind for Inbox {
         INBOX
     }
 
+    /// Below trusted, `tony_accounts` files a grant request with Tony, so a name lookup skips
+    /// the inbox and such a caller names `kind=inbox`.
     async fn owns(&self, call: &Call, name: &str) -> bool {
-        self.names.find(call, "tony_accounts", "accounts", name).await.is_some()
+        call.level() >= Level::Trusted && self.names.find(call, "tony_accounts", "accounts", name).await.is_some()
     }
 
     async fn list(&self, call: &Call) -> Vec<Value> {

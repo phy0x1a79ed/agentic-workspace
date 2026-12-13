@@ -110,6 +110,22 @@ impl World for Live {
         acked(self.hub.call_with("reflection", "rename", json!({"to": {"id": session}, "name": name}), &opts(60)).await).map(drop)
     }
 
+    async fn sessions(&self) -> Option<Vec<Value>> {
+        awm_plugin_sdk::holders::session_rows(&self.hub, false).await
+    }
+
+    async fn trust_set(&self, session: &str, level: &str) -> Result<(), String> {
+        acked(self.hub.call_with("reflection", "trust_set", json!({"to": {"id": session}, "level": level}), &opts(60)).await).map(drop)
+    }
+
+    async fn cd(&self, session: &str, project: &str, scope: &str) -> Result<(), String> {
+        let path = awm_plugin_sdk::config::workspace_root().join("projects").join(project).join(scope);
+        if !path.is_dir() {
+            return Ok(());
+        }
+        acked(self.hub.call_with("reflection", "cd", json!({"to": {"id": session}, "path": path.display().to_string()}), &opts(60)).await).map(drop)
+    }
+
     fn hand(&self, session: &str, line: &str) {
         self.pusher.push(&self.here, session, line);
     }

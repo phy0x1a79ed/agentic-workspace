@@ -1173,3 +1173,54 @@ async fn a_site_is_bound_listed_replaced_and_closed_through_the_six_verbs() {
     let low = svc.call_as("open", json!({"kind": "site", "name": "x", "file": page.display().to_string(), "_caller_trust": "untrusted"}), caller.clone(), None).await.unwrap_err();
     assert!(low.message.contains("may not open bind on a site"), "{low}");
 }
+
+// -- name resolution ----------------------------------------------------------
+
+/// A name with no `kind` is asked of every kind in registry order. The lookup never reaches
+/// `tony_accounts` below trusted, where social would file a grant request with Tony, and a
+/// cooperative caller's narrower view of the drives never hides one from a trusted caller.
+#[tokio::test]
+async fn a_name_resolves_across_the_kinds_without_asking_tony() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let tmp = tempfile::tempdir().unwrap();
+    let awm = tmp.path().join("awm");
+    let mesh = awm_plugin_sdk::testing::StubMesh::new(&awm, NODE);
+    let lab_only = Arc::new(AtomicBool::new(true));
+    let lab = lab_only.clone();
+    let row = |name: &str| json!({"name": name, "kind": "onedrive", "root": "/"});
+    mesh.tool("social", NODE, &["accounts", "tony_accounts", "tony_fetch", "buckets", "bucket_ls"], move |seen| Ok(match seen.verb.as_str() {
+        "tony_accounts" => json!({"accounts": [{"name": "tony-gmail", "platform": "gmail", "via": "imap"}]}),
+        "buckets" if lab.load(Ordering::SeqCst) => json!({"buckets": [row("hallamlab")]}),
+        "buckets" => json!({"buckets": [row("hallamlab"), row("gdrive-phyberosis")]}),
+        "bucket_ls" => json!({"listed": seen.args["bucket"]}),
+        "tony_fetch" => json!({"fetched": seen.args["account"]}),
+        _ => json!({"accounts": []}),
+    }));
+    let node = MemberNode::new(tmp.path(), NODE, Arc::new(|_, _, _| Box::pin(async { Err("no relay".to_string()) })), Captured::default(), Sessions::default());
+    let mut e = awm_plugin_sdk::Env::new("http://127.0.0.1:1", "channel", NODE, &awm);
+    e.plugin = "channel".into();
+    let svc = crate::channel_service(awm_plugin_sdk::Service::new(e), node.ch.clone(), None).into_test().await.unwrap();
+    let get = |trust: &'static str, name: &'static str| {
+        let action = if name.contains("gmail") { "fetch" } else { "ls" };
+        let caller = awm_plugin_sdk::Caller { node: NODE.into(), session: Some(format!("cc{}", "b".repeat(32))), ..Default::default() };
+        let id = awm_plugin_sdk::Identity { node: NODE.into(), session: caller.session.clone(), trust: Some(trust.into()), holder: "channel".into(), ..Default::default() };
+        let svc = &svc;
+        async move { svc.call_as("get", json!({"name": name, "action": action, "_caller_trust": trust}), caller, Some(id)).await }
+    };
+    let asked_tony = || mesh.calls().iter().filter(|c| c.verb == "tony_accounts").count();
+
+    assert_eq!(get("cooperative", "hallamlab").await.unwrap()["listed"], "hallamlab");
+    let site = get("cooperative", "report").await.unwrap_err();
+    assert!(site.message.contains("no channel you hold or can reach"), "{site}");
+    assert!(get("cooperative", "tony-gmail").await.is_err(), "below trusted an inbox is named by kind");
+    assert_eq!(asked_tony(), 0, "a cooperative lookup files no request with Tony");
+
+    lab_only.store(false, Ordering::SeqCst);
+    assert_eq!(get("trusted", "gdrive-phyberosis").await.unwrap()["listed"], "gdrive-phyberosis", "the cooperative view was not kept");
+    assert_eq!(get("trusted", "tony-gmail").await.unwrap()["fetched"], "tony-gmail", "a trusted caller resolves the inbox by name");
+
+    mesh.tool("browser", "lyra", &["get", "list"], |_| Ok(json!({"browsers": []})));
+    assert_eq!(get("trusted", "hallamlab").await.unwrap()["listed"], "hallamlab", "a browser host claims no bucket's name");
+    let browser = get("trusted", "lyra:anchor").await.unwrap_err();
+    assert!(browser.message.contains("on a browser"), "a <node>:<word> name on a browser host is the browser's: {browser}");
+}

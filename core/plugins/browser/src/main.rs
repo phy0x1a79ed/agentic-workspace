@@ -37,8 +37,6 @@ struct Settings {
     service_sites: Vec<(String, String)>,
     seat_image: String,
     tony_profile: Option<PathBuf>,
-    /// The nodes whose trusted sessions may act as Tony. Empty: any node's.
-    profile_nodes: Vec<String>,
     /// alcor's shared Chrome. None on a desktop.
     chrome: Option<chrome::Run>,
 }
@@ -57,25 +55,22 @@ impl Settings {
             service_sites: sites,
             seat_image: s("seat_image", "awm-browser-seat:latest"),
             tony_profile: cfg.get("tony_profile").and_then(Value::as_str).filter(|p| !p.is_empty()).map(PathBuf::from),
-            profile_nodes: cfg.get("profile_nodes").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
             chrome: cfg.get("chrome").and_then(chrome::Run::from_json),
         })
     }
 }
 
 /// The calling session, from its token. Only a call that carries one reaches a browser, so a
-/// plugin cannot act for a session it does not serve. A trusted session acts as Tony only when
-/// every node behind the call is in `profile_nodes`, when that list is set.
-fn who(call: &Call, profile_nodes: &[String]) -> Result<Who, BookError> {
+/// plugin cannot act for a session it does not serve. Any trusted session, on any node, acts as
+/// Tony (DECISIONS § Access).
+fn who(call: &Call) -> Result<Who, BookError> {
     let Some(id) = &call.identity else {
         return Err(BookError::Usage("a browser call carries the calling session's identity: reach it through channel".into()));
     };
     let session = call.caller_session().ok_or_else(|| BookError::Seat("a browser channel belongs to a session: this call has none".into()))?;
     let node = call.caller_node();
     let level = call.level();
-    let c = &call.caller;
-    let listed = profile_nodes.is_empty() || std::iter::once(c.node.as_str()).chain(c.origin.as_deref()).all(|n| profile_nodes.iter().any(|x| x == n));
-    Ok(Who { key: format!("{node}/{session}"), label: format!("{}@{node}", id.name.as_deref().unwrap_or(session)), level, tony: level == Level::Trusted && listed })
+    Ok(Who { key: format!("{node}/{session}"), label: format!("{}@{node}", id.name.as_deref().unwrap_or(session)), level, tony: level == Level::Trusted })
 }
 
 fn p(name: &str, ty: &str, required: bool, desc: &str) -> Value {
@@ -123,14 +118,14 @@ impl Host {
     }
 
     async fn open(&self, call: &Call) -> Result<Value, BookError> {
-        let who = who(call, &self.settings.profile_nodes)?;
+        let who = who(call)?;
         let opt = |k: &str| call.str_arg(k).filter(|v| !v.is_empty()).map(str::to_string);
         let ask = OpenAsk { tab: opt("tab"), group: opt("group"), blank: yes(call, "blank"), container: yes(call, "container") };
         self.book.open(&who, &ask).await
     }
 
     async fn post(&self, call: &Call) -> Result<Value, BookError> {
-        let who = who(call, &self.settings.profile_nodes)?;
+        let who = who(call)?;
         let (name, s) = (need(call, "name")?, who.key.as_str());
         let tab = self.tab(call);
         let b = &self.book;
@@ -166,7 +161,7 @@ impl Host {
     }
 
     async fn get(&self, call: &Call) -> Result<Value, BookError> {
-        let who = who(call, &self.settings.profile_nodes)?;
+        let who = who(call)?;
         let (name, s) = (need(call, "name")?, who.key.as_str());
         let tab = self.tab(call);
         let b = &self.book;
@@ -279,11 +274,11 @@ fn service(svc: Service, host: H, colors: Arc<Colors>) -> Service {
                p("blank", "boolean", false, "A fresh container with a blank profile."), p("container", "boolean", false, "A fresh container with a copy of Tony's profile.")]),
         |h, call| async move { h.open(&call).await });
     let svc = verb(svc, &host, "close", "Close a browser channel: its tab group's tabs close.", json!([name()]), |h, call| async move {
-        let who = who(&call, &h.settings.profile_nodes)?;
+        let who = who(&call)?;
         h.book.close(&need(&call, "name")?, &who.key).await
     });
     let svc = verb(svc, &host, "list", "Each browser here the caller can reach, with its tab groups and the session holding each, or nobody.", json!([]), |h, call| async move {
-        let who = who(&call, &h.settings.profile_nodes)?;
+        let who = who(&call)?;
         Ok(json!({"browsers": h.book.list(&who).await}))
     });
     let svc = verb(svc, &host, "post", "Act on a channel's tab: navigate, click, type, key, cdp, tab_open, tab_close, tab_activate, publish, pick_login, signin.",

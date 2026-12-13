@@ -63,6 +63,12 @@ pub trait World: Send + Sync {
     async fn remote_control(&self, session: &str, on: bool, name: &str) -> Result<(), String>;
     /// `reflection rename` on `session`, or why it failed.
     async fn rename(&self, session: &str, name: &str) -> Result<(), String>;
+    /// This node's sessions as `reflection list_other` gives them, or None when it cannot tell.
+    async fn sessions(&self) -> Option<Vec<Value>>;
+    /// `reflection trust_set` on `session`, or why it failed.
+    async fn trust_set(&self, session: &str, level: &str) -> Result<(), String>;
+    /// `reflection cd` on `session` into the scope's worktree, when it exists here.
+    async fn cd(&self, session: &str, project: &str, scope: &str) -> Result<(), String>;
     /// Type one line into a hand-mounted chat's holder.
     fn hand(&self, session: &str, line: &str);
     /// Queue one row for social.
@@ -148,6 +154,13 @@ pub struct Agent {
 
 /// Each live session here.
 pub type Agents = HashMap<String, Agent>;
+
+/// What a claim did: the seats the session let go of, and the occupant it stopped.
+#[derive(Debug, PartialEq)]
+pub struct Claimed {
+    pub released: Vec<String>,
+    pub stopped: Option<String>,
+}
 
 /// Take the seat's Remote Control state from its live session. True when that changed the seat.
 fn sync_rc(seat: &mut Seat, live: Option<&Agents>) -> bool {
@@ -382,7 +395,7 @@ impl Seats {
         if !m.outside.is_empty() && seat.held != "admitted" && !seat.held.starts_with("outside") {
             seat.held = format!("outside:{}", m.outside);
             self.save(&seat).await;
-            self.ask("blocked", &format!("A sender outside the lab wrote in the seat {}. Its messages wait until `channel seat_admin action=admit name={}/{}` on {}.", label(&seat), seat.account(), seat.channel(), seat.decl.node)).await;
+            self.ask("blocked", &format!("A sender outside the lab wrote in the seat {}. Its messages wait until `channel patch kind=seat name={} action=admit` on {}.", label(&seat), seat.name(), seat.decl.node)).await;
             return;
         }
         if m.new {
@@ -669,7 +682,7 @@ impl Seats {
         seat.previous.stopped = false;
         let failure = seat.breaker.fail(now);
         self.save(&seat).await;
-        let reset = format!("`channel seat_admin action=reset name={}/{}` on {}", seat.account(), seat.channel(), seat.decl.node);
+        let reset = format!("`channel patch kind=seat name={} action=reset` on {}", seat.name(), seat.decl.node);
         match failure {
             Failure::Tripped => {
                 self.notice(&format!("the seat {} could not start an agent 4 times in an hour ({why}). It holds its messages for 6 hours, or until {reset}.", label(&seat))).await;
@@ -692,7 +705,7 @@ impl Seats {
             if seat.held != "scope" {
                 seat.held = "scope".into();
                 self.save(&seat).await;
-                self.ask("blocked", &format!("The seat {} has no scope {}/{} on {}. Create it, then run `channel seat_admin action=reset name={}/{}` there.", label(&seat), project, seat.decl.scope, seat.decl.node, seat.account(), seat.channel())).await;
+                self.ask("blocked", &format!("The seat {} has no scope {}/{} on {}. Create it, then run `channel patch kind=seat name={} action=reset` there.", label(&seat), project, seat.decl.scope, seat.decl.node, seat.name())).await;
             }
             return;
         }
@@ -1080,9 +1093,48 @@ impl Seats {
         brief::brief(&facts, &[])
     }
 
-    /// The project a seat's agent runs in.
-    pub fn project_of(&self, seat: &Seat) -> String {
-        self.project(seat)
+    /// This node's sessions, or None when reflection cannot tell.
+    pub async fn sessions(&self) -> Option<Vec<Value>> {
+        self.world.sessions().await
+    }
+
+    /// Make `session` the seat's agent, keeping its conversation (DECISIONS § Seats, claim).
+    /// Refused while another session holds the seat, unless `replace`. The session lets go of
+    /// its other seats first, and the new occupant is recorded before the old one stops, so a
+    /// crash leaves one agent.
+    pub async fn claim(&self, key: &Key, session: &str, replace: bool) -> Result<Claimed, String> {
+        let seat = self.store.get(&key.0, &key.1).await.ok_or_else(|| format!("no seat {}/{}", key.0, key.1))?;
+        let occupant = (seat.state != State::Empty && !seat.session_id.is_empty() && seat.session_id != session).then(|| seat.session_id.clone());
+        if let (Some(old), false) = (&occupant, replace) {
+            let rows = self.world.sessions().await.unwrap_or_default();
+            let since = rows.iter().find(|r| r["session_id"] == json!(old)).and_then(|r| r["started_at"].as_str()).unwrap_or("an unknown time").to_string();
+            return Err(format!("seat {} is held by session {old} on {}, running since {since}; claim with `replace: true` to move it, which tells and stops that session", seat.name(), seat.decl.node));
+        }
+        let mut released = vec![];
+        for other in self.store.of_session(session).await.into_iter().filter(|o| o.key() != *key) {
+            self.release(&other.key()).await;
+            released.push(other.name());
+        }
+        let seat = self.adopt(&seat.decl, session).await;
+        let d = &seat.decl;
+        let steps = [
+            ("rename", self.world.rename(session, &d.name).await),
+            ("trust_set", self.world.trust_set(session, &d.level).await),
+            ("cd", self.world.cd(session, &self.project(&seat), &d.scope).await),
+        ];
+        for (step, why) in steps.iter().filter_map(|(s, r)| r.as_ref().err().map(|e| (s, e))) {
+            tracing::info!("seat {}: {step} for the claiming {session} failed: {why}", label(&seat));
+        }
+        self.world.push(session, &self.claim_brief(&seat)).await;
+        if let Some(old) = &occupant {
+            let notice = format!("[seat {}] session {session} claimed this seat, so you no longer answer it. Stop answering its chat.", seat.name());
+            self.world.push(old, &notice).await;
+            if let Err(why) = self.world.stop(old).await {
+                tracing::info!("seat {}: stopping the replaced {old} failed: {why}", label(&seat));
+            }
+        }
+        self.wake();
+        Ok(Claimed { released, stopped: occupant })
     }
 
     /// The pending lines of a seat.

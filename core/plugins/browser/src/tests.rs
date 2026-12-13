@@ -130,7 +130,7 @@ impl Fx {
         let colors = Arc::new(Colors::new(tmp.join("settings.json")));
         std::fs::create_dir_all(&tmp).unwrap();
         let chrome = alcor.then(|| Arc::new(Chrome::new(None, node, links.clone(), &tmp, "", None)));
-        let settings = Settings { viewer: "https://viewer".into(), service_sites: vec![("teams".into(), "https://teams.example/".into())], profile_nodes: if alcor { vec!["mizar".into()] } else { vec![] }, ..Settings::default() };
+        let settings = Settings { viewer: "https://viewer".into(), service_sites: vec![("teams".into(), "https://teams.example/".into())], ..Settings::default() };
         let host: H = Arc::new(Host { book: SeatBook::new(node, links.clone(), chrome.clone(), colors.clone()), settings, chrome });
         tokio::spawn(follow(host.clone(), rx));
         let env = Env::new("http://127.0.0.1:1", TOOL, node, "/nonexistent");
@@ -316,7 +316,7 @@ async fn a_desktop_seat_is_a_group_its_session_drives_and_closes_with_it() {
 }
 
 #[tokio::test]
-async fn alcors_shared_chrome_serves_listed_trusted_sessions_and_the_service_window() {
+async fn alcors_shared_chrome_serves_trusted_sessions_on_every_node_and_the_service_window() {
     let fx = Fx::new("alcor", true).await;
     let sock = std::env::temp_dir().join(format!("browser-test-{}-{}.sock", std::process::id(), uuid::Uuid::new_v4().simple()));
     fx.connect("alcor", Some(&sock)).await;
@@ -326,13 +326,16 @@ async fn alcors_shared_chrome_serves_listed_trusted_sessions_and_the_service_win
     let name = seat["name"].as_str().unwrap();
     let refused = fx.call("post", json!({"name": name, "action": "publish"}), me()).await.unwrap();
     assert!(refused["error"].as_str().unwrap().contains("not his desktop"), "{refused}");
-    for c in [who("altair", "sess-c", "trusted"), who("mizar", "sess-d", "cooperative")] {
-        let out = fx.call("open", json!({"tab": "1"}), c).await.unwrap_err();
-        assert!(out.message.contains("no open tab or group to join"), "a session that may not act as Tony gets only a fresh browser: {out:?}");
+    // Trust alone decides: a trusted session on any node, altair and shogun included, gets Tony's Chrome.
+    for (node, tab) in [("altair", "1"), ("shogun", "2")] {
+        let theirs = fx.call("open", json!({"tab": tab}), who(node, "sess-t", "trusted")).await.unwrap();
+        assert_eq!((theirs["browser"].as_str(), theirs.get("error")), (Some("alcor"), None), "{node}: {theirs}");
     }
-    let theirs = fx.call("list", json!({}), who("altair", "sess-c", "trusted")).await.unwrap();
-    assert_eq!(theirs["browsers"][0]["groups"], json!([]), "a node outside profile_nodes sees none of Tony's groups: {theirs}");
-    assert!(theirs["browsers"][0]["note"].as_str().unwrap().contains("blank"));
+    let out = fx.call("open", json!({"tab": "2"}), who("mizar", "sess-d", "cooperative")).await.unwrap_err();
+    assert!(out.message.contains("no open tab or group to join"), "a cooperative session gets only a fresh browser: {out:?}");
+    let coop = fx.call("list", json!({}), who("mizar", "sess-d", "cooperative")).await.unwrap();
+    assert_eq!(coop["browsers"][0]["groups"], json!([]), "a cooperative session sees none of Tony's groups: {coop}");
+    assert!(coop["browsers"][0]["note"].as_str().unwrap().contains("blank"));
 
     let svc = |verb: &'static str, args: Value| {
         let c = Caller { node: "alcor".into(), lane: awm_plugin_sdk::Lane::Service, ..Caller::default() };
