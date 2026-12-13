@@ -241,8 +241,8 @@ Operational notes:
 ## Off-site backup
 
 Chinook is the remote for the cache the way GitHub is the remote for the code.
-A daily routine timer runs `dvc run-job`, which pushes `data/.dvc_cache` to the
-chinook Globus collection and blocks until the transfer reaches a terminal state. It is
+dvc's daily timer submits the `cache_sync` job, which pushes `data/.dvc_cache` to the
+chinook Globus collection, and dvc's watcher follows the transfer to a terminal state. It is
 **append-only**: nothing this service does deletes on the remote, which is what
 makes a local `dvc gc` recoverable rather than permanent.
 

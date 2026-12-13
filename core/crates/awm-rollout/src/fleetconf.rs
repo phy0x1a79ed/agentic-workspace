@@ -22,11 +22,10 @@
 //!
 //! Before a node refreshes, the node running the rollout pushes the new release into its repo
 //! as `refs/<rolling node>/release`, fast-forward only, when the node names a url, and the
-//! files the release pins when it names `artifacts`. A push node needs no routine plugin: home
-//! refreshes it by running its `refresh` command, an ssh into the node, with
-//! `AWM_REFRESH_NODE`, `AWM_REFRESH_TO`, `AWM_NODE_NAME` and `AWM_REFRESH_RESTART` set. A
-//! sleeper that does not answer is skipped and reported, and the
-//! rollout goes on. An absent file or table is a fleet of this node alone.
+//! files the release pins when it names `artifacts`. Home refreshes a push node by running its
+//! `refresh` command, an ssh into the node, with `AWM_REFRESH_NODE`, `AWM_REFRESH_TO`,
+//! `AWM_NODE_NAME` and `AWM_REFRESH_RESTART` set. A sleeper that does not answer is skipped and
+//! reported, and the rollout goes on. An absent file or table is a fleet of this node alone.
 
 use std::collections::BTreeMap;
 use std::path::Path;
