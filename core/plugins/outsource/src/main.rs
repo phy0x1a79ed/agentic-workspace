@@ -55,11 +55,12 @@ mod awm {
         outsource_proto::Caller { node: c.origin.clone().unwrap_or_else(|| c.node.clone()), session: c.name.clone().or_else(|| c.session.clone()), project, scope }
     }
 
-    /// The caller's args without the gateway's private `_` keys, which outsource's strict args refuse.
+    /// The caller's args without the gateway's private `_` keys and the `node` the SDK routes by,
+    /// which outsource's strict args refuse.
     fn outsource_args(call: &Call) -> Value {
         let mut args = call.args.clone();
         if let Some(obj) = args.as_object_mut() {
-            obj.retain(|k, _| !k.starts_with('_'));
+            obj.retain(|k, _| !k.starts_with('_') && k != "node");
         }
         args
     }
