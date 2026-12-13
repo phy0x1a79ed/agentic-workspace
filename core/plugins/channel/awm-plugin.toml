@@ -32,7 +32,7 @@ major = 1
 service = "channel"
 level = "public"
 node = true
-verbs = ["attach", "close", "deliver", "get", "list", "open", "patch", "post", "seat_admin"]
+verbs = ["attach", "close", "deliver", "get", "list", "open", "patch", "post"]
 
 [tool.verb.open]
 identity = true
@@ -60,11 +60,6 @@ level = "local"
 user = false
 
 [tool.verb.deliver]
-user = false
-
-# A seat's upkeep: wake, reset, admit. Trusted callers only, checked in the verb.
-[tool.verb.seat_admin]
-identity = true
 user = false
 
 # Callers name the singleton `relay` in edges.yml, so the tool keeps its name.
@@ -127,6 +122,13 @@ soft = true
 [[calls]]
 tool = "scope"
 verbs = ["resolve"]
+soft = true
+
+# The seat guard: whether the seats service may run on this node, and when that changes.
+[[calls]]
+tool = "gateway"
+emits = ["awm/services"]
+verbs = ["services"]
 soft = true
 
 # A bot chat and Tony's buckets are social's: it holds the accounts, enforces each chat's level
