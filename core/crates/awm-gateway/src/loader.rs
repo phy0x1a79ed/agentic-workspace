@@ -208,9 +208,6 @@ pub fn load(input: &LoadInput) -> LoadResult {
             out.skipped.push(name);
             continue;
         }
-        if cand.manifest.placement.is_some() {
-            out.warnings.push(format!("plugin {name}: [placement] is ignored, the install config places plugins (fleet.md R140)"));
-        }
         let plugin = match build_plugin(&cand, input, &mut out.warnings) {
             Ok(p) => p,
             Err(reason) => {
@@ -302,10 +299,6 @@ fn build_plugin(cand: &Candidate, input: &LoadInput, warnings: &mut Vec<String>)
         return Err(format!("needs {bad}"));
     }
 
-    let retired = m.retired_keys();
-    if !retired.is_empty() {
-        warnings.push(format!("plugin {name}: retired keys ignored: {}. Declare [[calls]] and each tool's verbs", retired.join(", ")));
-    }
     if !m.needs.platform.is_empty() && !m.needs.platform.iter().any(|p| p == std::env::consts::OS) {
         return Err(format!("needs platform {:?}, this node is {}", m.needs.platform, std::env::consts::OS));
     }
@@ -642,7 +635,7 @@ mod tests {
         plugin(&other, "bad-host", "[plugin]\nname='bad-host'\n[needs]\nnetwork=['https://x.org']\n");
         plugin(&other, "wrong-major", "[plugin]\nname='wrong-major'\n[[calls]]\ntool='prov'\nverbs=['get']\n");
         plugin(&other, "escape", "[plugin]\nname='escape'\n[[service]]\nname='escape'\npath='..'\n");
-        plugin(&other, "elsewhere", "[plugin]\nname='elsewhere'\n[placement]\nnodes=['showtime']\n");
+        plugin(&other, "elsewhere", "[plugin]\nname='elsewhere'\n");
         plugin(&other, "bad-implements", "[plugin]\nname='bad-implements'\n[[service]]\nname='bad-implements'\n[[tool]]\nname='bi'\nimplements=['harness']\n");
         let two = core.join("ops");
         fs::create_dir_all(two.join("board")).unwrap();
@@ -656,7 +649,7 @@ mod tests {
 
         let r = run(&core, &other, "mizar");
         let names: Vec<_> = r.plugins.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["cx", "dependent", "game", "journal", "off-svc", "ops", "provider", "old-shape", "soft-call"]);
+        assert_eq!(names, ["cx", "dependent", "game", "journal", "off-svc", "ops", "provider", "soft-call"]);
         let ops = r.plugins.iter().find(|p| p.name == "ops").unwrap();
         assert_eq!(ops.services.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["board"], "the config leaves reporting off");
         assert_eq!(ops.services[0].tools, ["operations"]);
@@ -666,9 +659,7 @@ mod tests {
         assert!(refused["takes-auth"].contains("reserved"));
         assert!(refused["missing"].contains("\"nobody-serves\""));
         assert!(refused["wrong-major"].contains("major 1"));
-        assert_eq!(r.warnings.iter().filter(|w| w.contains("old-shape")).collect::<Vec<_>>(),
-            ["plugin old-shape: retired keys ignored: tool.tier, needs.tool. Declare [[calls]] and each tool's verbs", "plugin old-shape: tool \"old\" lists no verbs"],
-            "an old manifest warns and refuses nothing, its retired need included");
+        assert!(refused["old-shape"].contains("unknown field `tier`"), "a retired key is refused as any unknown key: {}", refused["old-shape"]);
         assert!(refused["bad-verbs"].contains("tool \"bv\": verb \"a\" is listed twice"), "{}", refused["bad-verbs"]);
         assert!(refused["bad-contract"].contains("<contract>@<major>"));
         assert!(refused["bad-host"].contains("network entry \"https://x.org\""), "{}", refused["bad-host"]);
@@ -693,7 +684,6 @@ mod tests {
 
         let r = run(&core, &other, "altair");
         assert!(r.plugins.iter().any(|p| p.name == "elsewhere"));
-        assert!(r.warnings.iter().any(|w| w.contains("R140")));
     }
 
     #[test]
@@ -815,7 +805,6 @@ mod tests {
         let declares = |t: &awm_proto::manifest::ToolDecl, v: &str| t.verbs.iter().any(|x| x == v) || t.user_verbs().any(|u| u.name == v);
         for m in &manifests {
             let name = &m.plugin.name;
-            assert!(m.retired_keys().is_empty(), "{name}: {:?}", m.retired_keys());
             for t in &m.tool {
                 assert!(!t.verbs.is_empty(), "{name}: tool {} lists no verbs", t.name);
                 t.check_verbs().unwrap_or_else(|e| panic!("{name}: tool {}: {e}", t.name));

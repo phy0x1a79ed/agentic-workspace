@@ -11,9 +11,6 @@ pub const DEFAULT_RUN: &str = "run.sh";
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub plugin: PluginMeta,
-    /// Retired by fleet.md R140: the install config places plugins. Read only to warn.
-    #[serde(default, skip_serializing)]
-    pub placement: Option<toml::Value>,
     #[serde(default)]
     pub service: Vec<ServiceDecl>,
     #[serde(default)]
@@ -188,9 +185,6 @@ pub struct ToolDecl {
     /// Its verbs take a `node` argument, and the SDK relays a call that names another node.
     #[serde(default)]
     pub node: bool,
-    /// Retired: the threshold picks which tools load (surface-model/threshold). Read only to warn.
-    #[serde(default, skip_serializing)]
-    pub tier: Option<toml::Value>,
 }
 
 /// One service verb's exceptions to its tool's defaults, and how its user verb derives from it.
@@ -324,11 +318,6 @@ pub struct Needs {
     /// Whether the plugin needs a GPU. Recorded, not enforced yet.
     #[serde(default)]
     pub gpu: Option<bool>,
-    /// Retired: `[[calls]]` replaces needed tools and contracts. Read only to warn.
-    #[serde(default, skip_serializing)]
-    pub tool: Option<toml::Value>,
-    #[serde(default, skip_serializing)]
-    pub contract: Option<toml::Value>,
 }
 
 /// One callee of a plugin: a tool, or every provider of a contract, and the verbs called on it.
@@ -395,22 +384,6 @@ impl std::fmt::Display for Callee {
 }
 
 impl Manifest {
-    /// The retired keys the manifest still carries, which the loader ignores with a warning,
-    /// so a plugin that predates the per-verb schema still loads.
-    pub fn retired_keys(&self) -> Vec<&'static str> {
-        let mut keys = Vec::new();
-        if self.tool.iter().any(|t| t.tier.is_some()) {
-            keys.push("tool.tier");
-        }
-        if self.needs.tool.is_some() {
-            keys.push("needs.tool");
-        }
-        if self.needs.contract.is_some() {
-            keys.push("needs.contract");
-        }
-        keys
-    }
-
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(text)
     }
@@ -487,7 +460,6 @@ soft = true
         assert_eq!(m.calls[0].callee().unwrap(), Callee::Tool { name: "journal".into(), major: 1 });
         assert_eq!(m.calls[1].callee().unwrap(), Callee::Contract { name: "harness".into(), major: 1 });
         assert!(m.calls[1].soft && !m.calls[0].soft);
-        assert!(m.retired_keys().is_empty());
     }
 
     #[test]
@@ -529,18 +501,6 @@ soft = true
         assert!(call("tool='j'\nemits=['news']\n").unwrap().is_ok(), "a subscription alone is a call");
     }
 
-    /// A manifest written before the per-verb schema still parses, so an external plugin not yet
-    /// converted loads, and names what it carries for the warning.
-    #[test]
-    fn an_old_manifest_parses_with_its_retired_keys() {
-        let m = Manifest::parse(
-            "[plugin]\nname='x'\n[placement]\nnodes=['*']\n[[tool]]\nname='x'\ntier='off'\n[[needs.tool]]\nname='y'\nverbs=['get']\n[[needs.contract]]\nname='z'\noptional=true\n",
-        )
-        .unwrap();
-        assert_eq!(m.retired_keys(), ["tool.tier", "needs.tool", "needs.contract"]);
-        assert!(m.placement.is_some());
-    }
-
     #[test]
     fn a_front_wake_is_a_loopback_url() {
         let front = |wake: &str| format!("[plugin]\nname='x'\n[[service]]\nname='x'\n[[service.front]]\nport=1\nupstream='http://127.0.0.1:2'\n{wake}");
@@ -563,6 +523,10 @@ soft = true
             "[plugin]\nname='x'\n[[tool]]\nname='x'\nlevel='everyone'\n",
             "[plugin]\nname='x'\n[[tool]]\nname='x'\nverbs=['a']\n[tool.verb.a]\ncontext={s='pid'}\n",
             "[plugin]\nname='x'\n[[calls]]\ntool='y'\nverbs=['a']\noptional=true\n",
+            "[plugin]\nname='x'\n[[tool]]\nname='x'\ntier='off'\n",
+            "[plugin]\nname='x'\n[[needs.tool]]\nname='y'\nverbs=['get']\n",
+            "[plugin]\nname='x'\n[[needs.contract]]\nname='z'\n",
+            "[plugin]\nname='x'\n[placement]\nnodes=['*']\n",
         ] {
             assert!(Manifest::parse(text).is_err(), "{text}");
         }
