@@ -242,9 +242,11 @@ impl Catalogue {
                 if !p.services.iter().any(|s| &s.name == service && s.enabled) {
                     continue;
                 }
-                let svc =services.iter().filter(|s| mesh::instance_parts(&s.name).0 == service);
-                // A stable twin lists only the tools its kept build declared.
-                let stable_serves = p.services.iter().any(|s| s.build == mesh::Build::Stable && &s.name == service && s.tools.contains(&t.name));
+                let svc = services.iter().filter(|s| mesh::instance_parts(&s.name).0 == service);
+                // A stable twin lists only the tools its kept build declared. With no twin, a service
+                // registered as stable is the only one: a singleton the host runs from the newest binary.
+                let twin = p.services.iter().find(|s| s.build == mesh::Build::Stable && &s.name == service);
+                let stable_serves = twin.is_none_or(|s| s.tools.contains(&t.name));
                 let builds: Vec<BuildState> = svc
                     .clone()
                     .filter(|s| s.build != mesh::Build::Stable || stable_serves)
