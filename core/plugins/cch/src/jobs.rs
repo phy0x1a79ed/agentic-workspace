@@ -20,7 +20,7 @@ use tokio::io::AsyncWriteExt;
 use crate::keeper::Bus;
 use crate::paths::{JobsMax, KeepKnobs};
 
-/// The slice every wrapped command's scope lives in.
+/// The slice every wrapped command's scope lives in. Its dash nests it under `awm.slice`.
 pub const SLICE: &str = "awm-jobs.slice";
 /// The settings `env` key that points Claude Code at the wrapper.
 pub const PREFIX_KEY: &str = "CLAUDE_CODE_SHELL_PREFIX";
@@ -53,12 +53,12 @@ pub fn jobs_max(knob: &JobsMax, total: u64) -> Option<String> {
 }
 
 /// The daemon unit's default limits on a node of `total` bytes: a hard cap 1 GiB under the node,
-/// a leak backstop only, and no soft limit.
+/// a leak backstop only, and no soft limit. Its idle sessions may still swap.
 pub fn daemon_memory(total: u64) -> Vec<String> {
     if total <= 2 * GIB {
         return Vec::new();
     }
-    vec!["MemoryHigh=infinity".into(), format!("MemoryMax={}", mib(total - GIB)), "MemorySwapMax=512M".into()]
+    vec!["MemoryHigh=infinity".into(), format!("MemoryMax={}", mib(total - GIB))]
 }
 
 /// The `awm-jobs.slice` unit file for a slice of `max`.
@@ -84,7 +84,8 @@ pub struct Layout {
 }
 
 /// Installs the wrapper and the slice for a node of `total` bytes, reloading the user manager
-/// over `bus` when the slice changed. Answers the prefix the settings should carry.
+/// over `bus` when the slice it runs differs. Answers the prefix the settings should carry: none
+/// without a user manager, where every command would only pay for the wrapper's fall-back.
 pub async fn apply(knobs: &KeepKnobs, total: u64, bus: Option<&Bus>) -> Layout {
     let mut out = Layout { jobs_max: jobs_max(&knobs.jobs_max, total), ..Layout::default() };
     let Some(max) = out.jobs_max.clone() else {
@@ -93,11 +94,12 @@ pub async fn apply(knobs: &KeepKnobs, total: u64, bus: Option<&Bus>) -> Layout {
     let slice = knobs.unit_dir.join(SLICE);
     let steps = async {
         out.wrapper_written = write_if_changed(&knobs.wrapper, WRAPPER, 0o755).await?;
-        out.prefix = Some(knobs.wrapper.to_string_lossy().into_owned());
         out.slice_written = write_if_changed(&slice, &slice_unit(&max), 0o644).await?;
-        if out.slice_written {
-            daemon_reload(bus).await?;
+        let Some(bus) = bus else { return io::Result::Ok(()) };
+        if out.slice_written || live_max(bus).await != size_bytes(&max) {
+            systemctl(bus, &["daemon-reload"]).await?;
         }
+        out.prefix = Some(knobs.wrapper.to_string_lossy().into_owned());
         io::Result::Ok(())
     };
     if let Err(e) = steps.await {
@@ -131,15 +133,40 @@ async fn write_if_changed(path: &Path, body: &str, mode: u32) -> io::Result<bool
     result.map(|()| true)
 }
 
-async fn daemon_reload(bus: Option<&Bus>) -> io::Result<()> {
-    let Some(bus) = bus else { return Ok(()) };
+/// A systemd size such as `9523M` or `6G` in bytes, or None for `infinity` and the like.
+pub fn size_bytes(size: &str) -> Option<u64> {
+    let size = size.trim();
+    let (digits, unit) = size.split_at(size.find(|c: char| !c.is_ascii_digit()).unwrap_or(size.len()));
+    let shift = match unit.to_ascii_uppercase().as_str() {
+        "" => 0,
+        "K" => 10,
+        "M" => 20,
+        "G" => 30,
+        "T" => 40,
+        _ => return None,
+    };
+    digits.parse::<u64>().ok().map(|n| n << shift)
+}
+
+/// The `MemoryMax` the user manager runs the slice with, in bytes.
+async fn live_max(bus: &Bus) -> Option<u64> {
+    let out = command(bus, &["show", "-P", "MemoryMax", SLICE]).output();
+    let out = tokio::time::timeout(Duration::from_secs(30), out).await.ok()?.ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+fn command(bus: &Bus, args: &[&str]) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new("systemctl");
-    cmd.args(["--user", "daemon-reload"]).envs(bus.iter().cloned()).kill_on_drop(true);
-    match tokio::time::timeout(Duration::from_secs(30), cmd.status()).await {
+    cmd.arg("--user").args(args).envs(bus.iter().cloned()).kill_on_drop(true);
+    cmd
+}
+
+async fn systemctl(bus: &Bus, args: &[&str]) -> io::Result<()> {
+    match tokio::time::timeout(Duration::from_secs(30), command(bus, args).status()).await {
         Ok(Ok(s)) if s.success() => Ok(()),
-        Ok(Ok(s)) => Err(io::Error::other(format!("systemctl --user daemon-reload exited {s}"))),
+        Ok(Ok(s)) => Err(io::Error::other(format!("systemctl --user {} exited {s}", args.join(" ")))),
         Ok(Err(e)) => Err(e),
-        Err(_) => Err(io::Error::other("systemctl --user daemon-reload timed out")),
+        Err(_) => Err(io::Error::other(format!("systemctl --user {} timed out", args.join(" ")))),
     }
 }
 
@@ -158,26 +185,37 @@ impl JobDirs {
         let runtime =
             std::env::var("XDG_RUNTIME_DIR").ok().filter(|r| !r.is_empty()).unwrap_or_else(|| format!("/run/user/{uid}"));
         Self {
-            cgroup: PathBuf::from(format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/{SLICE}")),
+            cgroup: PathBuf::from(format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/awm.slice/{SLICE}")),
             marks: Path::new(&runtime).join("awm-job"),
         }
     }
 }
 
-/// `full avg60` of a cgroup's `memory.pressure`: the share of the last minute that every task in
-/// it stalled on memory.
-pub fn full_avg60(pressure: &str) -> Option<f64> {
+/// `full avg10` and `full avg60` of a cgroup's `memory.pressure`: the share of the last 10 s and
+/// minute that every task in it stalled on memory.
+pub fn full_stall(pressure: &str) -> Option<(f64, f64)> {
     let line = pressure.lines().find(|l| l.starts_with("full "))?;
-    line.split_whitespace().find_map(|f| f.strip_prefix("avg60="))?.parse().ok()
+    let avg = |key: &str| line.split_whitespace().find_map(|f| f.strip_prefix(key))?.parse().ok();
+    Some((avg("avg10=")?, avg("avg60=")?))
+}
+
+fn read(dir: &Path, file: &str) -> Option<String> {
+    std::fs::read_to_string(dir.join(file)).ok()
+}
+
+fn read_u64(dir: &Path, file: &str) -> Option<u64> {
+    read(dir, file)?.trim().parse().ok()
 }
 
 /// One wrapped command's scope: `awm-job-<wrapper pid>-<n>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Scope {
     pub id: String,
     pub dir: PathBuf,
     pub wrapper: u32,
     pub memory: u64,
+    /// Its own `full avg60` memory stall.
+    pub stall: f64,
 }
 
 /// Every `awm-job-*.scope` under `cgroup`, nested test slices included.
@@ -199,8 +237,9 @@ pub fn scopes(cgroup: &Path) -> Vec<Scope> {
         let Some(wrapper) = id.split('-').nth(2).and_then(|p| p.parse().ok()) else {
             continue;
         };
-        let memory = std::fs::read_to_string(dir.join("memory.current")).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
-        out.push(Scope { id: id.to_string(), dir, wrapper, memory });
+        let memory = read_u64(&dir, "memory.current").unwrap_or(0);
+        let stall = read(&dir, "memory.pressure").as_deref().and_then(full_stall).map_or(0.0, |(_, avg60)| avg60);
+        out.push(Scope { id: id.to_string(), dir, wrapper, memory, stall });
     }
     out
 }
@@ -248,20 +287,28 @@ impl JobWatch {
                 out.orphans.push(scope.id.clone());
             }
         }
-        let pressure = std::fs::read_to_string(self.dirs.cgroup.join("memory.pressure")).ok();
-        let stalled = pressure.as_deref().and_then(full_avg60).is_some_and(|p| p >= self.threshold);
-        self.strikes = if stalled { self.strikes + 1 } else { 0 };
+        self.strikes = if self.stalled() { self.strikes + 1 } else { 0 };
         if self.strikes >= PRESSURE_STRIKES {
             self.strikes = 0;
-            if let Some(big) = all.iter().filter(|s| !out.orphans.contains(&s.id)).max_by_key(|s| s.memory) {
+            let live = all.iter().filter(|s| !out.orphans.contains(&s.id));
+            if let Some(worst) = live.max_by(|a, b| a.stall.total_cmp(&b.stall).then(a.memory.cmp(&b.memory))) {
                 let _ = std::fs::create_dir_all(&self.dirs.marks);
-                if std::fs::write(mark(&big.id, "pressure"), "").is_ok() && kill(big).is_ok() {
-                    out.thrashed = Some(big.id.clone());
+                if std::fs::write(mark(&worst.id, "pressure"), "").is_ok() && kill(worst).is_ok() {
+                    out.thrashed = Some(worst.id.clone());
                 }
             }
         }
-        self.sweep_marks(&all);
+        self.sweep_marks(&scopes(&self.dirs.cgroup));
         out
+    }
+
+    /// True while the slice is full and stalls on memory now and over the last minute. A stall
+    /// that has passed fades from avg10 first, so a kill does not take a second, innocent command.
+    fn stalled(&self) -> bool {
+        let cgroup = &self.dirs.cgroup;
+        let full = read_u64(cgroup, "memory.current").zip(read_u64(cgroup, "memory.max")).is_some_and(|(cur, max)| cur * 10 >= max * 9);
+        let stall = read(cgroup, "memory.pressure").as_deref().and_then(full_stall);
+        full && stall.is_some_and(|(avg10, avg60)| avg10.min(avg60) >= self.threshold)
     }
 
     /// Removes the marks of scopes that are gone.
@@ -297,8 +344,16 @@ mod tests {
 
     #[test]
     fn the_daemon_gets_a_backstop_and_no_soft_limit() {
-        assert_eq!(daemon_memory(16 * GIB), ["MemoryHigh=infinity", "MemoryMax=15360M", "MemorySwapMax=512M"]);
+        assert_eq!(daemon_memory(16 * GIB), ["MemoryHigh=infinity", "MemoryMax=15360M"]);
         assert!(daemon_memory(0).is_empty());
+    }
+
+    #[test]
+    fn sizes_read_as_systemd_reads_them() {
+        assert_eq!(size_bytes("9523M"), Some(9523 << 20));
+        assert_eq!(size_bytes("6G"), Some(6 << 30));
+        assert_eq!(size_bytes("1024"), Some(1024));
+        assert_eq!(size_bytes("infinity"), None);
     }
 
     #[tokio::test]
@@ -308,7 +363,7 @@ mod tests {
         let first = apply(&knobs, 8 * GIB, None).await;
         assert_eq!(first.error, None);
         assert!(first.wrapper_written && first.slice_written);
-        assert_eq!(first.prefix.as_deref(), Some(knobs.wrapper.to_str().unwrap()));
+        assert_eq!(first.prefix, None, "no user manager, no prefix");
         let mode = std::fs::metadata(&knobs.wrapper).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o755);
         let slice = std::fs::read_to_string(knobs.unit_dir.join(SLICE)).unwrap();
@@ -316,7 +371,6 @@ mod tests {
 
         let again = apply(&knobs, 8 * GIB, None).await;
         assert!(!again.wrapper_written && !again.slice_written);
-        assert_eq!(again.prefix, first.prefix);
     }
 
     fn scope_dir(cgroup: &Path, id: &str, memory: u64) -> PathBuf {
@@ -326,19 +380,20 @@ mod tests {
         dir
     }
 
-    fn pressure(cgroup: &Path, avg60: f64) {
-        let text = format!(
-            "some avg10=0.00 avg60={avg60:.2} avg300=0.00 total=1\nfull avg10=0.00 avg60={avg60:.2} avg300=0.00 total=1\n"
-        );
+    fn pressure(cgroup: &Path, avg: f64) {
+        let text = format!("some avg10={avg:.2} avg60={avg:.2} avg300=0.00 total=1\nfull avg10={avg:.2} avg60={avg:.2} avg300=0.00 total=1\n");
         std::fs::write(cgroup.join("memory.pressure"), text).unwrap();
     }
 
     #[test]
-    fn the_watch_kills_the_biggest_after_three_stalled_ticks_and_marks_it() {
+    fn the_watch_kills_the_stalling_command_after_three_full_stalled_ticks_and_marks_it() {
         let dir = tempfile::tempdir().unwrap();
         let dirs = JobDirs { cgroup: dir.path().join(SLICE), marks: dir.path().join("marks") };
-        let small = scope_dir(&dirs.cgroup, "awm-job-10-1", 1 << 20);
-        let big = scope_dir(&dirs.cgroup.join("awm-jobs-test.slice"), "awm-job-11-2", 3 << 30);
+        let big = scope_dir(&dirs.cgroup, "awm-job-10-1", 3 << 30);
+        let thrasher = scope_dir(&dirs.cgroup.join("awm-jobs-test.slice"), "awm-job-11-2", 1 << 30);
+        pressure(&thrasher, 40.0);
+        std::fs::write(dirs.cgroup.join("memory.max"), "4294967296\n").unwrap();
+        std::fs::write(dirs.cgroup.join("memory.current"), "4000000000\n").unwrap();
         let mut watch = JobWatch::new(dirs.clone(), 10.0);
         let alive = |_| true;
         pressure(&dirs.cgroup, 12.0);
@@ -349,8 +404,13 @@ mod tests {
         watch.tick(alive);
         watch.tick(alive);
         assert_eq!(watch.tick(alive).thrashed.as_deref(), Some("awm-job-11-2"));
-        assert_eq!(std::fs::read_to_string(big.join("cgroup.kill")).unwrap(), "1");
-        assert!(!small.join("cgroup.kill").exists());
+        assert_eq!(std::fs::read_to_string(thrasher.join("cgroup.kill")).unwrap(), "1");
+        assert!(!big.join("cgroup.kill").exists(), "the stalling command goes, not the biggest");
+
+        std::fs::write(dirs.cgroup.join("memory.current"), "1000000000\n").unwrap();
+        for _ in 0..PRESSURE_STRIKES {
+            assert_eq!(watch.tick(alive).thrashed, None, "a slice with room is not thrashing");
+        }
         assert!(dirs.marks.join("awm-job-11-2.pressure").exists());
     }
 

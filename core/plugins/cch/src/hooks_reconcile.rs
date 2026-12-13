@@ -193,8 +193,8 @@ fn patch(paths: &Paths, doc: &mut Map<String, Value>) -> Result<(Vec<String>, bo
     Ok((changes, replaced_legacy))
 }
 
-/// Points `env.CLAUDE_CODE_SHELL_PREFIX` at `prefix`, or with None removes it if it names an awm
-/// wrapper. Answers the change, if any.
+/// Points `env.CLAUDE_CODE_SHELL_PREFIX` at `prefix`, or with None removes it, but only where it is
+/// unset or names an awm wrapper: an operator's own prefix stays. Answers the change, if any.
 fn patch_prefix(doc: &mut Map<String, Value>, prefix: Option<&str>) -> Result<Option<String>, String> {
     let key = crate::jobs::PREFIX_KEY;
     if prefix.is_none() && !doc.contains_key("env") {
@@ -204,7 +204,7 @@ fn patch_prefix(doc: &mut Map<String, Value>, prefix: Option<&str>) -> Result<Op
         return Err("settings.json `env` is not an object".into());
     };
     match prefix {
-        Some(p) if env.get(key).and_then(Value::as_str) != Some(p) => {
+        Some(p) if env.get(key).and_then(Value::as_str).is_none_or(|v| v != p && v.ends_with("/awm-job")) => {
             env.insert(key.into(), json!(p));
             Ok(Some(format!("env {key}: set")))
         }
@@ -547,6 +547,7 @@ mod tests {
 
         write(&paths, &json!({"env": {"CLAUDE_CODE_SHELL_PREFIX": "/opt/mine"}}));
         reconcile_at(&paths, None, day(0)).await;
+        reconcile_at(&paths, Some("/u/.local/bin/awm-job"), day(0)).await;
         assert_eq!(read(&paths)["env"]["CLAUDE_CODE_SHELL_PREFIX"], "/opt/mine");
     }
 

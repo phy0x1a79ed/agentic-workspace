@@ -1192,9 +1192,9 @@ mod tests {
     #[test]
     fn a_memory_knob_overrides_only_its_own_default() {
         let total = 16 << 30;
-        assert_eq!(memory_properties(&knobs(), total), ["MemoryHigh=infinity", "MemoryMax=15360M", "MemorySwapMax=512M"]);
+        assert_eq!(memory_properties(&knobs(), total), ["MemoryHigh=infinity", "MemoryMax=15360M"]);
         let knobs = KeepKnobs { memory_max: Some(" 10G ".into()), ..knobs() };
-        assert_eq!(memory_properties(&knobs, total), ["MemoryHigh=infinity", "MemorySwapMax=512M", "MemoryMax=10G"]);
+        assert_eq!(memory_properties(&knobs, total), ["MemoryHigh=infinity", "MemoryMax=10G"]);
     }
 
     #[tokio::test]
