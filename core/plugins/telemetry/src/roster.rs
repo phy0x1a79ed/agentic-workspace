@@ -330,7 +330,7 @@ impl Roster {
         out
     }
 
-    /// Replace the seats with social's roster.
+    /// Replace the seats with the seat hosts' `channel list` rows.
     pub fn set_seats(&mut self, rows: &[Value]) -> Applied {
         let seats: BTreeMap<String, Value> = rows.iter().filter_map(seat_row).collect();
         self.seat_change(seats != self.seats, |s| s.seats = seats)
@@ -473,42 +473,38 @@ impl Roster {
     }
 }
 
-/// One seat in one shape, keyed by its id `<account>/<channel>`. Social reports a seat two ways:
-/// a `social seats` row `{id, name, kind, holder, seat: {state, node, remote_control, session_id,
-/// rc_url, ..} | null}` (tagged with its `account`), and a `social/seats` event
-/// `{seat: "<account>/<channel>", label, state, node, level, scope, remote_control, session_id?, rc_url?, rc_live?,
+/// One seat in one shape, keyed by its id. Two readers report a seat: a `channel list` seat row
+/// `{kind: "seat", id, name, chat, node, level, state, occupant, link, ..}`, and a `social/seats`
+/// event `{seat: "<account>/<channel>", label, state, node, level, scope, remote_control, session_id?, rc_url?, rc_live?,
 /// model, effort, refresh, refresh_live?, held, paused, hold_until, ts}`, where `rc_live` answers a Remote Control flip:
 /// `applied`, `none` or `failed: <why>`, and `refresh_live` a Refresh: `pending` or `kept`. `held` is
 /// `outside:<sender>` or `scope`, and `hold_until` when the start breaker lets the seat start again.
-/// A channel that social.toml does not declare a seat (`seat: null`) has no row.
 fn seat_row(row: &Value) -> Option<(String, Value)> {
     let m = row.as_object()?;
-    let nested = m.get("seat").and_then(Value::as_object);
-    let key = match (m.get("seat"), nested) {
-        (Some(Value::String(id)), _) => id.clone(),
-        (_, Some(n)) => n.get("id").and_then(Value::as_str)?.to_string(),
-        _ => return None,
-    };
-    let src = nested.unwrap_or(m);
-    let text = |o: &serde_json::Map<String, Value>, k: &str| o.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+    let listed = m.get("kind").and_then(Value::as_str) == Some("seat");
+    let key = m.get(if listed { "id" } else { "seat" }).and_then(Value::as_str).filter(|k| !k.is_empty())?.to_string();
+    let text = |k: &str| m.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
     let mut out = json!({
         "seat": key,
-        "label": text(m, "label").or_else(|| text(m, "name")).unwrap_or_default(),
-        "state": text(src, "state").unwrap_or_else(|| "empty".into()),
-        "remote_control": src.get("remote_control").and_then(Value::as_bool).unwrap_or(false),
-        "node": text(src, "node").unwrap_or_default(),
-        "refresh": src.get("refresh").and_then(Value::as_bool).unwrap_or(false),
-        "paused": src.get("paused").and_then(Value::as_bool).unwrap_or(false),
+        "label": text("label").or_else(|| text("name")).unwrap_or_default(),
+        "state": text("state").unwrap_or_else(|| "empty".into()),
+        "remote_control": m.get("remote_control").and_then(Value::as_bool).unwrap_or(false),
+        "node": text("node").unwrap_or_default(),
+        "refresh": m.get("refresh").and_then(Value::as_bool).unwrap_or(false),
+        "paused": m.get("paused").and_then(Value::as_bool).unwrap_or(false),
     });
-    if let Some(until) = src.get("hold_until").or_else(|| src.get("breaker").and_then(|b| b.get("hold_until"))).and_then(Value::as_f64) {
+    if let Some(until) = m.get("hold_until").and_then(Value::as_f64) {
         out["hold_until"] = json!(until);
     }
     for k in ["session_id", "rc_url", "rc_live", "model", "effort", "refresh_live", "level", "scope", "held"] {
-        if let Some(v) = text(src, k) {
+        if let Some(v) = text(k) {
             out[k] = json!(v);
         }
     }
-    if let Some(ts) = text(m, "ts") {
+    if let Some(v) = text("occupant").filter(|_| listed) {
+        out["session_id"] = json!(v);
+    }
+    if let Some(ts) = text("ts") {
         out["ts"] = json!(ts);
     }
     Some((key, out))
@@ -930,16 +926,15 @@ mod tests {
         assert_eq!((&row["held"], &row["paused"], &row["hold_until"]), (&json!("outside:bob"), &json!(true), &json!(1800000000.0)), "and what holds the seat");
         assert!(r.seat_event(&json!({"state": "x", "name": "alice"})).changed.is_empty(), "a row with no seat id is ignored");
 
-        // Real-shaped `social seats` rows (account tagged by the catch-up) land on the same key and shape as events.
+        // A `channel list` seat row lands on the same key and shape as the event for that seat.
         let mut r = Roster::default();
-        let held = json!({"id": "C042", "name": "alice", "kind": "channel", "holder": null, "account": "slack-bot",
-            "seat": {"state": "occupied", "session_id": "cc1", "node": "alcor", "level": "trusted", "scope": "seats/alice", "adopted": false, "queued": 0,
-                     "held": null, "breaker": null, "id": "slack-bot/C042", "remote_control": true, "rc_url": "https://claude.ai/code/s",
-                     "model": "opus", "effort": "high", "refresh": false}});
-        let free = json!({"id": "C043", "name": "bob", "kind": "channel", "holder": null, "seat": null, "account": "slack-bot"});
-        r.set_seats(&[held, free]);
+        let listed = json!({"kind": "seat", "id": "slack-bot/C042", "name": "alice", "chat": "slack-bot/C042", "node": "alcor",
+            "level": "trusted", "scope": "seats/alice", "state": "occupied", "occupant": "cc1", "remote_control": true,
+            "rc_url": "https://claude.ai/code/s", "model": "opus", "effort": "high", "refresh": false});
+        let unnamed = json!({"kind": "room", "name": "r1", "link": "https://relay/r1"});
+        r.set_seats(&[listed, unnamed]);
         let v = r.seats_view();
-        assert_eq!(v["seats"].as_array().unwrap().len(), 1, "a channel with no declared seat has no row");
+        assert_eq!(v["seats"].as_array().unwrap().len(), 1, "a row that is no seat has no seat row");
         assert_eq!(v["seats"][0], json!({"seat": "slack-bot/C042", "label": "alice", "state": "occupied", "remote_control": true, "node": "alcor",
                                          "session_id": "cc1", "rc_url": "https://claude.ai/code/s", "model": "opus", "effort": "high", "refresh": false,
                                          "level": "trusted", "scope": "seats/alice", "paused": false}));

@@ -39,11 +39,6 @@
       "verb": "report"
     },
     {
-      "description": "Every seat on social's roster, as social last reported it: its state, node, Remote Control switch and claude.ai link.",
-      "params": [],
-      "verb": "seats"
-    },
-    {
       "description": "Each singleton service of the edge list, with its host node, its health there (up, down, or unknown while the host has not reported it), when its host last answered a call to it, and when any node last used it.",
       "params": [],
       "verb": "services"

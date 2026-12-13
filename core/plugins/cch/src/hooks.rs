@@ -319,8 +319,8 @@ pub fn brief(input: &[u8], hub: &dyn Hub, seen: &Path, claude_pid: impl FnOnce()
             if let (true, Some(id), Some(parent)) = (cleared, ledger::key(sid), ledger::key(&before)) {
                 let args = json!({"session_id": id, "kind": "clear", "parent": parent});
                 let _ = hub.invoke("reflection_harness_event", &args, parent_pid(), CLEAR_TIMEOUT);
-                let ops = json!({"session_id": id, "parent": parent});
-                let _ = hub.invoke("operations_hook_session_clear", &ops, parent_pid(), CLEAR_TIMEOUT);
+                // operations reads the new id from the caller's identity, and refuses any other argument.
+                let _ = hub.invoke("operations_hook_session_clear", &json!({"parent": parent}), parent_pid(), CLEAR_TIMEOUT);
             }
         }
     }
@@ -824,6 +824,8 @@ mod tests {
         let parent = "cc00000000000040008000000000000001";
         assert_eq!(clears(&hub), vec![json!({"session_id": "cc00000000000040008000000000000002", "kind": "clear", "parent": parent})]);
         assert_eq!(hub.calls.borrow()[0].3, CLEAR_TIMEOUT);
+        let ops: Vec<Value> = hub.calls.borrow().iter().filter(|c| c.0 == "operations_hook_session_clear").map(|c| c.1.clone()).collect();
+        assert_eq!(ops, vec![json!({"parent": parent})], "the verb takes parent alone: the caller's identity names the new id");
     }
 
     fn payload(over: Value) -> Map<String, Value> {

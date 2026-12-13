@@ -50,12 +50,13 @@ identity = true
 [tool.verb.write]
 identity = true
 
-# Callers name the singleton `relay` in edges.yml, so the tool keeps its name.
+# channel's room backend on the public host: it has no user verbs.
 [[tool]]
 name = "relay"
 major = 1
 service = "relay"
 level = "private"
+user = false
 verbs = ["close", "feed", "issue", "join", "open", "status", "tether", "write"]
 
 # Every call is soft: the public host has no reflection (fleet.md R79), and a call that gated
