@@ -68,6 +68,8 @@ fn registry(ch: &Arc<Channels>) -> frame::Registry {
         .with(Arc::new(kinds::machine::Machine { ch: ch.clone() }))
         .with(Arc::new(kinds::bot::Bot::default()))
         .with(Arc::new(kinds::peer::Peer { ch: ch.clone() }))
+        .with(Arc::new(kinds::bucket::Inbox::default()))
+        .with(Arc::new(kinds::bucket::Drive::default()))
 }
 
 const ATTACH: &str = r#"For a plugin service that holds a persistent room: its room, opened the first time, and the loopback `port` and one-use `token` of channel's direct socket. The service then holds that socket, and the room's messages and its writes cross it, never the gateway. The room outlives the socket. A service that holds several rooms names each with `key`."#;

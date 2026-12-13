@@ -77,10 +77,17 @@ tool = "reflection"
 verbs = ["list_other", "message", "session_of"]
 soft = true
 
-# A bot chat is social's: it holds the accounts and enforces each chat's level.
+# A bot chat and Tony's buckets are social's: it holds the accounts, enforces each chat's level
+# and admits each caller to Tony's own.
 [[calls]]
 tool = "social"
-verbs = ["accounts", "chat_patch", "download_attachments", "fetch", "forward", "history", "mount", "react", "seats", "send", "unmount"]
+verbs = [
+    "accounts", "bucket_cp", "bucket_get", "bucket_ls", "bucket_mkdir", "bucket_mv", "bucket_put",
+    "bucket_rm", "bucket_search", "bucket_stat", "buckets", "chat_patch", "download_attachments",
+    "fetch", "forward", "history", "mount", "react", "seats", "send", "tony_accounts",
+    "tony_channels", "tony_chat_download", "tony_chat_read", "tony_chat_stage", "tony_download",
+    "tony_draft", "tony_fetch", "tony_search", "unmount",
+]
 soft = true
 
 # A peer's line, and a list or claim on another node, go to that node's channel.
