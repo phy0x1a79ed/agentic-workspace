@@ -9,7 +9,10 @@ install = "install.sh"
 
 [[tool]]
 name = "scopeview"
+node = true
 major = 1
+# The page on one node reads and chats with the scopes of another.
+level = "public"
 verbs = [
     "accept", "chat", "check", "graph", "history", "layout", "new", "node", "say", "scopes",
     "trace",

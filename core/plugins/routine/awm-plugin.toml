@@ -10,8 +10,13 @@ name = "routine"
 
 [[tool]]
 name = "routine"
+node = true
 major = 1
 verbs = ["cancel", "install", "list", "runs", "schedule", "trigger", "uninstall", "unschedule"]
+
+# Another node lists its routines through `node`.
+[tool.verb.list]
+level = "public"
 
 # Every call is soft: a failed run falls back from the fixer (reflection) to the notice
 # (social), then to the log.

@@ -95,7 +95,7 @@ impl Gateway {
                 let peers = self.catalogue.peers();
                 let entry = peers.get(node).and_then(|c| c.entries.iter().find(|e| e.service == service));
                 let Some(entry) = entry else { return Err(ApiError::new(404, format!("Unknown service {service:?} on {node}"))) };
-                let (edge, socket, wake) = self.edge_target(node, entry, ctx);
+                let (edge, socket, wake) = self.edge_target(node, entry, ctx)?;
                 At::Edge(edge, socket, wake)
             }
             None => {

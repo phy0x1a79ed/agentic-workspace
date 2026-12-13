@@ -28,17 +28,18 @@ pub fn is_restricted(mode: Option<&str>) -> bool {
     policy(mode).is_some()
 }
 
-/// Why a session in `mode` may not call `tool`'s `verb`, or `None` when it may. `describe`
-/// passes for a tool the mode can use at all. A restricted mode may not name a peer.
-pub fn refusal(mode: Option<&str>, tool: &str, verb: &str, peer: Option<&str>) -> Option<String> {
+/// Why a session in `mode` may not call `tool`'s `verb` on `node`, or `None` when it may.
+/// `describe` passes for a tool the mode can use at all. A restricted mode runs nothing on
+/// another node.
+pub fn refusal(mode: Option<&str>, tool: &str, verb: &str, node: Option<&str>) -> Option<String> {
     let pairs = policy(mode)?;
     let label = match mode {
         Some(UNREACHABLE) => "reflection is unreachable, so this session's mode cannot be read; retry in a few seconds. This session".to_string(),
         Some(UNKNOWN) => "reflection answered but could not tell this session's mode (mode \"unknown\"); this session".to_string(),
         _ => format!("mode {:?}", mode.unwrap_or_default()),
     };
-    if peer.is_some_and(|p| p != "local") {
-        return Some(format!("{label} may not run a verb on a peer"));
+    if let Some(node) = node {
+        return Some(format!("{label} may not run a verb on another node ({node})"));
     }
     if verb == crate::gateway::DESCRIBE {
         return (!pairs.iter().any(|(t, _)| *t == tool)).then(|| format!("{label} may not use the {tool:?} domain"));

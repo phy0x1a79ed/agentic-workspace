@@ -1046,8 +1046,11 @@ impl Gateway {
             }
             None => (tool, inner, None),
         };
-        // A restricted session may not run a verb on another node.
-        let remote = peer.as_deref().filter(|p| *p != "local" && *p != self.node);
+        // A restricted session may not run a verb on another node, by any route: a desktop, a
+        // `node` argument or a face's host.
+        let face_host = tools.get(&tool).and_then(|e| e.verbs.iter().find(|(_, v)| v.verb == verb)).and_then(|(s, _)| s.strip_prefix(crate::faces::FACE_PREFIX));
+        let named = inner.get("node").and_then(Value::as_str);
+        let remote = [peer.as_deref(), named, face_host].into_iter().flatten().find(|n| *n != "local" && *n != self.node);
         if let Some(why) = crate::modes::refusal(ctx.mode.as_deref(), &tool, &verb, remote) {
             tracing::info!("mode gate: refused {tool}.{verb}: {why}");
             return Err(ApiError::new(403, why));
@@ -1208,10 +1211,13 @@ impl Gateway {
             let (service, found) = self.wait_for_verb(tool, verb, true).await?;
             crate::isolated::pin(holder, &found.spec, &mut inner).map_err(refuse)?;
             let declared = strip_stamps(&inner);
+            if declared.get("node").and_then(Value::as_str).is_some_and(|n| n != "local" && n != self.node) {
+                return Err(refuse(format!("an isolated session may not choose the node {tool} runs on")));
+            }
             check_arguments(tool, verb, &found.spec, &declared)?;
             // A tool on one other node is the one remote call an isolated session may make.
             if let Some(host) = service.strip_prefix(crate::faces::FACE_PREFIX) {
-                if host.contains(',') || declared.get("node").is_some() {
+                if host.contains(',') {
                     return Err(refuse(format!("an isolated session may not choose the node {tool} runs on")));
                 }
                 return self.remote_call(host, tool, verb, declared, &ctx).await;
@@ -1305,11 +1311,14 @@ impl Gateway {
         use awm_proto::mesh::{instance, instance_parts, Build};
         let service = instance_parts(service).0;
         let up = |build| self.hub.socket_of(&instance(service, build)).map(|socket| (socket, build));
-        // An exclusive plugin on its experimental build has no stable one to answer `stable`.
-        let (socket, build) = (if body.stable { None } else { up(Build::Experimental) })
-            .or_else(|| up(Build::Stable))
-            .or_else(|| up(Build::Experimental))
-            .ok_or_else(|| CallError::NotUp(service.into()))?;
+        let chosen = if body.stable { up(Build::Stable) } else { up(Build::Experimental).or_else(|| up(Build::Stable)) };
+        let (socket, build) = match chosen {
+            Some(found) => found,
+            None if body.stable && up(Build::Experimental).is_some() => {
+                return Err(CallError::Refused { status: 503, error: self.no_stable_build(service) });
+            }
+            None => return Err(CallError::NotUp(service.into())),
+        };
         let target = crate::meshcall::Target::Local(Path::new(&socket));
         let reply = crate::meshcall::call(&target, &self.catalogue.key, &self.node, service, body, timeout).await.map_err(|e| match e {
             crate::meshcall::DialError::Timeout(secs) => CallError::Timeout { service: service.into(), function: body.verb.clone(), secs },
@@ -1341,10 +1350,26 @@ impl Gateway {
     /// through the edge, as plugin `gateway` (mesh-wire § Faces).
     /// The edge socket, the build's socket name and the wake flag for a call to `entry` on `node`.
     /// Only an agent's MCP or CLI call wakes a sleeping node.
-    pub(crate) fn edge_target(&self, node: &str, entry: &awm_proto::mesh::Entry, ctx: &CallContext) -> (PathBuf, String, bool) {
-        let build = entry.dial_build(ctx.stable).or_else(|| entry.builds.first()).map(|b| b.build).unwrap_or_default();
+    pub(crate) fn edge_target(&self, node: &str, entry: &awm_proto::mesh::Entry, ctx: &CallContext) -> Result<(PathBuf, String, bool), ApiError> {
+        let build = match entry.dial_build(ctx.stable) {
+            Some(b) => b.build,
+            None if ctx.stable && entry.builds.iter().any(|b| b.up) => {
+                return Err(ApiError::new(503, format!("{} on {node}: {}", entry.service, self.no_stable_build(&entry.service))));
+            }
+            // A sleeping node lists no build up: the wake dials its first.
+            None => entry.builds.first().map(|b| b.build).unwrap_or_default(),
+        };
         let wake = matches!(ctx.surface, Surface::Mcp | Surface::Cli);
-        (self.catalogue.paths.edge(node), awm_proto::mesh::socket_name(&entry.service, build), wake)
+        Ok((self.catalogue.paths.edge(node), awm_proto::mesh::socket_name(&entry.service, build), wake))
+    }
+
+    /// Why a `stable` call to `service` is refused: only its experimental build is up.
+    fn no_stable_build(&self, service: &str) -> String {
+        let exclusive = self.read_load().plugins.iter().find(|p| p.services.iter().any(|s| s.name == service)).filter(|p| p.exclusive).map(|p| p.name.clone());
+        match exclusive {
+            Some(plugin) => format!("{service} runs only its experimental build while on trial, and a `stable` call runs only stable builds. `awm gateway stable --name {plugin}` switches it to its stable build for every caller; ask Tony first"),
+            None => format!("{service} has no stable build up, and a `stable` call runs only stable builds. Call again without `stable`"),
+        }
     }
 
     pub async fn remote_call(&self, node: &str, tool: &str, verb: &str, mut args: Value, ctx: &CallContext) -> Result<String, ApiError> {
@@ -1354,7 +1379,7 @@ impl Gateway {
             return Err(ApiError::new(404, format!("Unknown verb {verb:?} for domain {tool:?}")));
         };
         crate::files::upload(&mut args, &found.files).map_err(|e| ApiError::new(400, e))?;
-        let (edge, socket, wake) = self.edge_target(node, entry, ctx);
+        let (edge, socket, wake) = self.edge_target(node, entry, ctx)?;
         let target = crate::meshcall::Target::Edge { edge: &edge, socket, wake };
         let mut body = CallBody { face: awm_proto::mesh::Face::User, ..call_body(tool, verb, args, &ctx.caller, ctx.stable) };
         let minted = found.identity.then(|| self.identities.mint(&self.node, GATEWAY_PLUGIN, ctx));

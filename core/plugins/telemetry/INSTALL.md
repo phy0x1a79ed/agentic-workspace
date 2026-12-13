@@ -12,9 +12,10 @@ This file covers how to place and enable the two telemetry plugins (`fleet.md` R
 
 1. On alcor, load both plugins.
 2. On every other node, add `telemetry` to the install config's `exclude`, beside the other alcor singletons.
-3. List `telemetry` in `edges.yml` `singletons` with host alcor. Its `callers` are every node that reports, stations included, and deneb, which reads the roster.
+3. On alcor, grant each node that reports, stations included, the private verbs it calls. Run `awm gateway grant --tool telemetry --node <node> --verbs '["report", "metrics_sync"]'`.
+4. On alcor, grant deneb `nodes` as well, because it reads the roster.
 
-**CAUTION** A node missing from the `callers` list cannot report. Its reports fail with `telemetry not installed`, and the node part logs a warning per failed report.
+**CAUTION** A node with no grant cannot report. Its reports fail, and the node part logs a warning per failed report.
 
 ## WSL nodes
 

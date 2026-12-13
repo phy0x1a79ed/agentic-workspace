@@ -272,7 +272,7 @@ pub fn specs() -> Vec<Spec> {
         spec(
             "daemon_ensure",
             "Start the Claude Code daemon now if none runs, and wait until it answers. Returns ok=false with \
-             reason=daemon_down when it does not come up in time, is held, or cannot run here. Pass peer=<node> to \
+             reason=daemon_down when it does not come up in time, is held, or cannot run here. Pass node=<node> to \
              bring another node's daemon back with no ssh. When this verb itself does not answer, the node's keep \
              service is down: run `awm gateway service-restart --name cch` on that node.",
             json!([opt("timeout", "number", "Seconds to wait for the daemon. Default 30.")]),

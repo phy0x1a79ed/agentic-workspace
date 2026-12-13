@@ -90,7 +90,7 @@ pub enum Command {
     },
     /// Make each node of the fleet run a release commit, as the release-train skill does.
     Rollout(awm_rollout::RolloutArgs),
-    /// Run a verb of a tool: awm <tool> <verb> [--key value]... [--json '{..}'] [--peer <node>]
+    /// Run a verb of a tool: awm <tool> <verb> [--key value]... [--json '{..}'] [--stable]
     #[command(external_subcommand)]
     Tool(Vec<String>),
 }

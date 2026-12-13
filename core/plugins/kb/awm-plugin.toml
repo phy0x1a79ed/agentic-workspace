@@ -12,6 +12,7 @@ run = "run.sh"
 
 [[tool]]
 name = "journal"
+node = true
 major = 1
 level = "public"
 verbs = [

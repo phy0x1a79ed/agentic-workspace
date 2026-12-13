@@ -9,8 +9,13 @@ install = "install.sh"
 
 [[tool]]
 name = "ssh"
+node = true
 major = 1
 verbs = ["connect", "disconnect", "status"]
+
+# Another node reads this node's connections through `node`.
+[tool.verb.status]
+level = "public"
 
 [needs]
 secrets = []

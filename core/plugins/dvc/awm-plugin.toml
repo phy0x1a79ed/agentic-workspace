@@ -8,11 +8,16 @@ name = "dvc"
 
 [[tool]]
 name = "dvc"
+node = true
 major = 1
 verbs = [
     "coverage", "gc", "jobs", "mount", "pull", "push", "resolve", "run", "runs", "schedule",
     "scope_status", "status", "sync", "task",
 ]
+
+# Another node reads a scope's data state through `node`.
+[tool.verb.scope_status]
+level = "public"
 
 # The routine calls are soft: routine keeps the two backup timers, and a routine outage shows
 # in `jobs` as registered: false.

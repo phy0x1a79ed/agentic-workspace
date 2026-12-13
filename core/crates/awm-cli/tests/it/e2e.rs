@@ -445,6 +445,13 @@ fn gateway_end_to_end() {
     write(&node.state.join("sessions.json"), &at(4242, json!({"ok": true, "known": true, "session_id": r9, "trust": "trusted", "cwd": "/"})));
     let reply = as_session(json!({"verb": "whoami"}));
     assert!(reply.to_string().contains("may not call fake.whoami"), "a session whose mode is unread is gated: {reply}");
+    let reflect = |args: Value| -> Value {
+        http().post(format!("{url}/invoke")).header("X-Awm-Session-Pid", "4242")
+            .json(&json!({"name": "reflection", "args": {"verb": "whoami", "args": args}})).send().unwrap().json().unwrap()
+    };
+    assert!(reflect(json!({})).get("result").is_some(), "the mode may ask who it is here");
+    let far = reflect(json!({"node": "alcor"}));
+    assert!(far.to_string().contains("may not run a verb on another node (alcor)"), "a `node` argument is gated too: {far}");
     write(&node.state.join("sessions.json"), "{}");
 
     // A plugin gets the secrets its manifest lists, and nothing else of the node's (R116 item 1).
@@ -707,20 +714,21 @@ fn gateway_end_to_end() {
     let builds: Value = serde_json::from_str(&std::fs::read_to_string(node.state.join("builds.json")).unwrap()).unwrap();
     assert!(builds["inst"]["experimental"]["version"].is_string() && builds["inst"]["stable"]["ref"].is_string(), "{builds}");
     let (code, out, err) = cli(&url, &["inst-two", "echo", "--text", "two builds"]);
-    assert!(code == 0 && out.contains("two builds") && err.contains("ran on an experimental build"), "the CLI prints the notice: {out} {err}");
+    assert!(code == 0 && out.contains("two builds") && err.contains("ran on latest experimental"), "the CLI prints the notice: {out} {err}");
     // The experimental build answers by default, with the notice. `stable` reaches the kept build.
     let call = |stable: bool| -> Value {
         http().post(format!("{url}/invoke")).json(&json!({"name": "inst-two", "args": {"verb": "echo", "args": {"text": "hi"}}, "stable": stable})).send().unwrap().json().unwrap()
     };
     let fresh = call(false);
-    assert!(fresh["experimental"] == true && fresh["notice"].as_str().is_some_and(|n| n.contains("inst-two")), "{fresh}");
+    assert!(fresh["experimental"] == true && fresh["notice"].as_str().is_some_and(|n| n.contains("call again using the stable flag")), "{fresh}");
     let kept = call(true);
     assert!(kept["result"] == "hi" && kept.get("experimental").is_none() && kept.get("notice").is_none(), "{kept}");
-    // With the stable build down, a stable call runs the experimental one and says so.
+    // With the stable build down, a stable call is refused: it never runs an experimental build.
     let (code, out, err) = cli(&url, &["gateway", "service-stop", "--name", "inst"]);
     assert_eq!(code, 0, "{out} {err}");
     let alone = call(true);
-    assert!(alone["result"] == "hi" && alone["experimental"] == true && alone["notice"].is_string(), "{alone}");
+    assert!(alone.get("result").is_none() && alone.to_string().contains("no stable build up"), "{alone}");
+    assert_eq!(call(false)["result"], "hi", "a call without stable still answers");
     plugin_at(&src.join("fake"), "fake", "fake-again", "");
     let (code, out, _) = cli(&url, &["install", src.join("fake").to_str().unwrap()]);
     assert!(code != 0 && out.contains("already loaded"), "a core plugin's name must not install: {out}");
@@ -1032,6 +1040,7 @@ fn isolated_door_end_to_end() {
         ("fake", json!({"verb": "add", "args": {"a": 1, "b": 2}}), "whitelist"),
         ("harness-cc", json!({"verb": "caller_of_token", "args": {"token": "good"}}), "whitelist"),
         ("gateway", json!({"verb": "status"}), "whitelist"),
+        ("fake", json!({"verb": "echo", "args": {"text": "x", "node": "alcor"}}), "may not choose the node"),
     ] {
         let (text, err) = door_call(&door, tool, args.clone());
         assert!(err && text.contains("403") && text.contains(why), "{tool} {args}: {text}");

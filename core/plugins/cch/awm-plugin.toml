@@ -8,6 +8,7 @@ name = "cch"
 
 [[tool]]
 name = "harness-cc"
+node = true
 major = 1
 implements = ["harness@1"]
 level = "public"

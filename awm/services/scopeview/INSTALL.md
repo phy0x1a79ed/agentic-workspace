@@ -55,6 +55,6 @@ Run `install.sh`. It installs the service into the awm env. The service needs me
 
 ## Verify
 
-1. Run `awm scopeview check --project cyanoverse --scope engcyc-visualizer --gate --peer altair`. Expect `"ok": true`.
+1. Run `awm scopeview check --project cyanoverse --scope engcyc-visualizer --gate --node altair`. Expect `"ok": true`.
 2. Run `awm scopeview trace` on a figure selection, such as `f-mag-quality?gtdb_phylum=Bacteroidota`. Expect rows with a `total`.
 3. Open https://mizar.tail080e54.ts.net/p/scopeview/scopeview/. Pick altair, then a study scope. Turn trace on, and hover a sentence to see its rows in the info panel.
