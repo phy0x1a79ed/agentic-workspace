@@ -492,7 +492,7 @@ impl Store {
             card.ask_kind = Some(kind.into());
             card.ask_reason = Some(clip(reason, REASON_CHARS));
             let card = tx.save(&before, card, "ask", json!({"session_id": session_id}))?;
-            Ok(json!({"card_id": card.card_id, "section": card.section, "status": card.status}))
+            Ok(json!({"card_id": card.card_id, "section": card.section, "status": card.status, "rc_url": card.rc_url}))
         })
     }
 
