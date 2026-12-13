@@ -24,6 +24,7 @@ pub mod notice;
 pub mod peer;
 pub mod pick;
 pub mod server;
+pub mod standby;
 pub mod streams;
 pub mod tokens;
 pub mod supervisor;

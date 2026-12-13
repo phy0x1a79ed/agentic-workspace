@@ -42,6 +42,7 @@ pub fn router(gw: Arc<Gateway>) -> Router {
         .route("/hub/service/register", post(register))
         .route("/hub/service/control/{id}", get(control))
         .route("/hub/edge/{node}", get(edge_link))
+        .route("/hub/standby/{node}", get(standby_link))
         .route("/hub/emit/{service}/{topic}", get(stream))
         .route("/hub/session/{service}/{kind}", get(stream))
         .route("/s/{service}", any(crate::mount::handle))
@@ -483,10 +484,7 @@ async fn stream(State(gw): Gw, h: HeaderMap, uri: axum::http::Uri, Query(q): Que
 /// with the edge token. It sends the catalogue cut for `node` on open and on each change, and
 /// takes the callers `node` announces.
 async fn edge_link(State(gw): Gw, Path(node): Path<String>, h: HeaderMap, ws: WebSocketUpgrade) -> Result<Response, ApiError> {
-    let expected = std::fs::read_to_string(gw.state.join(crate::peer::EDGE_TOKEN)).unwrap_or_default();
-    if expected.trim().is_empty() || header(&h, crate::peer::EDGE_TOKEN_HEADER) != Some(expected.trim()) {
-        return Err(ApiError::new(403, "only awm edge-serve opens an edge link"));
-    }
+    from_edge_serve(&gw, &h)?;
     Ok(sized(ws).on_upgrade(move |mut socket| async move {
         let mut changed = gw.catalogue.changed.subscribe();
         let cut = |gw: &Gateway| Message::Text(serde_json::to_string(&gw.catalogue.cut_for(&node)).expect("json").into());
@@ -511,6 +509,26 @@ async fn edge_link(State(gw): Gw, Path(node): Path<String>, h: HeaderMap, ws: We
                 }
             }
         }
+    }))
+}
+
+fn from_edge_serve(gw: &Gateway, h: &HeaderMap) -> Result<(), ApiError> {
+    let expected = std::fs::read_to_string(gw.state.join(crate::peer::EDGE_TOKEN)).unwrap_or_default();
+    if expected.trim().is_empty() || header(h, crate::peer::EDGE_TOKEN_HEADER) != Some(expected.trim()) {
+        return Err(ApiError::new(403, "only awm edge-serve opens an edge link"));
+    }
+    Ok(())
+}
+
+/// `GET /hub/standby/<node>`: one `standby_take` or `standby_release` from the partner `node`,
+/// opened by `awm edge-serve` with the edge token. One request in, one answer out.
+async fn standby_link(State(gw): Gw, Path(node): Path<String>, h: HeaderMap, ws: WebSocketUpgrade) -> Result<Response, ApiError> {
+    from_edge_serve(&gw, &h)?;
+    Ok(sized(ws).on_upgrade(move |mut socket| async move {
+        let Some(Ok(Message::Text(t))) = socket.recv().await else { return };
+        let request: Value = serde_json::from_str(&t).unwrap_or_default();
+        let answer = gw.standby_from(&node, &request).await;
+        let _ = socket.send(Message::Text(answer.to_string().into())).await;
     }))
 }
 
