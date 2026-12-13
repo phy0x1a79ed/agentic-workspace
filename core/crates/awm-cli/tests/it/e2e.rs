@@ -1093,6 +1093,11 @@ fn the_gateway_reaches_a_backend_on_its_peer() {
     assert_eq!((code, roster["verb"].clone(), roster["args"]["node"].clone()), (0, json!("nodes"), json!("alcor")), "{out} {err}");
     let (code, _, err) = cli(&mizar.url, &["rack", "list"]);
     assert!(code != 0 && err.contains("list"), "a service verb stays off the user surface: {err}");
+    // The service face needs a service token: a local caller's `plugin` surface header alone
+    // gets the user surface.
+    let forged: Value = http().post(format!("{}/invoke", mizar.url)).header("X-Awm-Surface", "plugin")
+        .json(&json!({"name": "rack", "args": {"verb": "list"}})).send().unwrap().json().unwrap();
+    assert!(forged.get("result").is_none_or(Value::is_null) && forged.to_string().contains("list"), "a plugin header reached a service verb: {forged}");
     drop(mizar);
     drop(deneb);
 }

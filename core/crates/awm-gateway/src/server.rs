@@ -213,10 +213,12 @@ async fn context(gw: &Gateway, h: &HeaderMap, default: Surface) -> Result<CallCo
         Some(name) => Some(gw.plugin_of_service(name)),
         None => header(h, "referer").and_then(page_plugin),
     };
+    // Only a valid service token reaches the service face: a `plugin` surface header without
+    // one reads as the default user surface.
     let surface = if service.is_some() {
         Surface::Plugin
     } else {
-        header(h, "x-awm-surface").and_then(Surface::parse).unwrap_or(default)
+        header(h, "x-awm-surface").and_then(Surface::parse).filter(|s| *s != Surface::Plugin).unwrap_or(default)
     };
     let mut caller = Caller { node: gw.node.clone(), lane: Lane::Local, ..Caller::default() };
     let mut mode = None;

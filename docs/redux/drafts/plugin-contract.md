@@ -352,7 +352,7 @@ Who records each surface:
 
 | Surface | Recorded by |
 |---|---|
-| `mcp`, `cli`, `http`, `plugin` | the gateway, on each `/invoke`, from `X-Awm-Surface` and the service token |
+| `mcp`, `cli`, `http`, `plugin` | the gateway, on each `/invoke`, from `X-Awm-Surface`. Only a valid service token gives `plugin`, the service face. |
 | `page` | the gateway, on each HTML document GET under `/p/<plugin>/<page>/` |
 | `background` | the plugin, as a control-WS frame `{"kind":"usage","surface":"background","name":"<job>","ok":true,"ms":840}` |
 | `code` | the library, as `POST /usage` with the event body, for use straight from another project's code |
