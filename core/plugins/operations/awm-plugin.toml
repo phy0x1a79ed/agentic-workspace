@@ -4,6 +4,7 @@
 [plugin]
 name = "operations"
 version = "0.3.0"
+exclusive = true
 
 [[service]]
 name = "operations"
@@ -12,11 +13,81 @@ name = "operations"
 name = "operations"
 major = 2
 implements = ["operations@2"]
-tier = "on"
+level = "private"
+# Agents see only request_human, approval_request and approval_cancel. Every answer is pushed
+# into the session, so the rest serve plugins: the gateway's install path and awm-trust call
+# approval_get and approval_wait, reflection pulls orders, cch reports the hooks.
+user = false
+verbs = [
+    "approval_cancel", "approval_get", "approval_request", "approval_wait", "hook_plan_approved",
+    "hook_session_clear", "hook_todos", "keys", "ops_post", "order_done", "order_pull",
+    "request_human", "status",
+]
 
-# No needs. reflection, social, 2fa and telemetry are plain calls, and each degrades: no
-# session record, no DM, no 2fa strip, no Stale moves.
+[tool.verb.request_human]
+identity = true
+user = true
+
+[tool.verb.approval_request]
+identity = true
+user = true
+
+[tool.verb.approval_cancel]
+identity = true
+user = true
+
+[tool.verb.approval_get]
+identity = true
+
+[tool.verb.approval_wait]
+identity = true
+
+[tool.verb.hook_plan_approved]
+identity = true
+
+[tool.verb.hook_session_clear]
+identity = true
+
+[tool.verb.hook_todos]
+identity = true
+
+# Every call is soft, and each degrades: no session record, no DM, no pushed line, no 2fa
+# strip, no Stale moves.
 [needs]
 # The door key into alcor's singleton door (fleet.md R98 item 2).
 secrets = ["AWM_OPERATIONS_DOOR_KEY"]
 network = ["alcor"]
+
+[[calls]]
+tool = "trilium"
+verbs = ["board_apply", "ops_render"]
+soft = true
+
+[[calls]]
+tool = "social"
+emits = ["message"]
+verbs = ["send", "seat_refresh", "seat_remote_control"]
+soft = true
+
+# A pushed line: Tony's DM reply, or how a request ended.
+[[calls]]
+tool = "channel"
+verbs = ["deliver"]
+soft = true
+
+# The Control panel's retire, on the session's node.
+[[calls]]
+tool = "reflection"
+verbs = ["stop"]
+soft = true
+
+[[calls]]
+tool = "2fa"
+verbs = ["burst", "devices", "pending"]
+soft = true
+
+[[calls]]
+tool = "telemetry"
+emits = ["roster"]
+verbs = ["metrics", "nodes"]
+soft = true

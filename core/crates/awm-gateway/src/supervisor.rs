@@ -102,7 +102,7 @@ pub async fn start_all(gw: &Arc<Gateway>, hold: bool) {
     let specs: Vec<ServiceSpec> = gw.read_load().plugins.iter().flat_map(|p| p.services.iter().cloned()).collect();
     let mut adopted = rehydrate(gw, &specs).await;
     for spec in specs {
-        let found = adopted.remove(&spec.name);
+        let found = adopted.remove(&spec.instance());
         start_inner(gw, spec, found, false);
     }
 }
@@ -164,7 +164,7 @@ pub fn start(gw: &Arc<Gateway>, spec: ServiceSpec) {
 /// Start a service on an operator's word: clears a tripped breaker, and runs in hold mode too.
 /// The override is logged.
 pub fn force_start(gw: &Arc<Gateway>, spec: ServiceSpec) {
-    let name = spec.name.clone();
+    let name = spec.instance();
     if gw.supervisor.journal.tripped(&name) {
         tracing::warn!("service {name}: forced start; breaker cleared");
     } else if gw.supervisor.held() {
@@ -199,23 +199,23 @@ fn start_inner(gw: &Arc<Gateway>, spec: ServiceSpec, adopted: Option<Adopted>, f
         return;
     }
     let mut tasks = gw.supervisor.tasks();
-    if tasks.get(&spec.name).is_some_and(|(_, h)| !h.is_finished()) {
+    if tasks.get(&spec.instance()).is_some_and(|(_, h)| !h.is_finished()) {
         return;
     }
     if adopted.is_none() && !forced {
-        if gw.supervisor.journal.tripped(&spec.name) {
-            tracing::error!("service {}: breaker tripped; left down until a forced start", spec.name);
-            gw.supervisor.mark_failed(&spec.name);
+        if gw.supervisor.journal.tripped(&spec.instance()) {
+            tracing::error!("service {}: breaker tripped; left down until a forced start", spec.instance());
+            gw.supervisor.mark_failed(&spec.instance());
             return;
         }
         if gw.supervisor.held() {
-            tracing::error!("service {}: hold mode; not spawned", spec.name);
+            tracing::error!("service {}: hold mode; not spawned", spec.instance());
             return;
         }
     }
-    gw.supervisor.failed.lock().unwrap_or_else(|p| p.into_inner()).retain(|n| n != &spec.name);
+    gw.supervisor.failed.lock().unwrap_or_else(|p| p.into_inner()).retain(|n| n != &spec.instance());
     let retired = Arc::new(AtomicBool::new(false));
-    let name = spec.name.clone();
+    let name = spec.instance();
     let (gw2, flag) = (gw.clone(), retired.clone());
     tasks.insert(name, (retired, tokio::spawn(async move { run_service(gw2, spec, flag, adopted).await })));
 }
@@ -304,11 +304,11 @@ async fn run_service(gw: Arc<Gateway>, spec: ServiceSpec, retired: Arc<AtomicBoo
     let done = || gw.stopping() || retired.load(Ordering::SeqCst);
     while !done() {
         let spawned = Instant::now();
-        let group = match adopted.take() {
+        // `silenced`: the supervisor ended it for being off its control connection, not a fault of its build.
+        let (group, silenced) = match adopted.take() {
             Some(a) => {
-                gw.supervisor.groups().insert(spec.name.clone(), a.pgid);
-                watch_adopted(&gw, &spec, a, &done).await;
-                a.pgid
+                gw.supervisor.groups().insert(spec.instance(), a.pgid);
+                (a.pgid, watch_adopted(&gw, &spec, a, &done).await)
             }
             None => {
                 if let Err(why) = crate::hooks::ensure(&gw, &spec.plugin).await {
@@ -322,17 +322,17 @@ async fn run_service(gw: Arc<Gateway>, spec: ServiceSpec, retired: Arc<AtomicBoo
                 let mut child = match spawn(&gw, &spec, &env) {
                     Ok(c) => c,
                     Err(e) => {
-                        tracing::error!("service {}: spawn failed: {e}", spec.name);
+                        tracing::error!("service {}: spawn failed: {e}", spec.instance());
                         tokio::time::sleep(Duration::from_secs(5)).await;
                         continue;
                     }
                 };
                 let pid = child.id().map(|p| p as i32);
                 if let Some(pid) = pid {
-                    gw.supervisor.groups().insert(spec.name.clone(), pid);
-                    gw.supervisor.env.lock().unwrap_or_else(|p| p.into_inner()).insert(spec.name.clone(), env.clone());
+                    gw.supervisor.groups().insert(spec.instance(), pid);
+                    gw.supervisor.env.lock().unwrap_or_else(|p| p.into_inner()).insert(spec.instance(), env.clone());
                     let start = survival::start_time(pid);
-                    gw.supervisor.journal.upsert(&spec.name, |e| {
+                    gw.supervisor.journal.upsert(&spec.instance(), |e| {
                         e.pid = Some(pid);
                         e.pgid = Some(pid);
                         e.start_time = start;
@@ -341,7 +341,7 @@ async fn run_service(gw: Arc<Gateway>, spec: ServiceSpec, retired: Arc<AtomicBoo
                         e.egress_port = gw.egress.port_of(&spec.plugin);
                     });
                 }
-                tracing::info!("service {} started, pid {:?}", spec.name, pid);
+                tracing::info!("service {} started, pid {:?}", spec.instance(), pid);
                 let window = Duration::from_secs_f64(gw.cfg().reconnect_window_s);
                 let mut signalled: Option<Instant> = None;
                 let status = loop {
@@ -350,11 +350,11 @@ async fn run_service(gw: Arc<Gateway>, spec: ServiceSpec, retired: Arc<AtomicBoo
                         _ = tokio::time::sleep(Duration::from_secs(1)) => {
                             // A connection lost before this spawn is the last process's: this one
                             // may still be in a long first start and has not connected yet.
-                            let silent = gw.hub.down_for(&spec.name).is_some_and(|d| d > window && d < spawned.elapsed());
+                            let silent = gw.hub.down_for(&spec.instance()).is_some_and(|d| d > window && d < spawned.elapsed());
                             if !done() && silent {
                                 match (signalled, pid) {
                                     (None, Some(pid)) => {
-                                        tracing::warn!("service {} off its control connection past {:?}; restarting", spec.name, window);
+                                        tracing::warn!("service {} off its control connection past {:?}; restarting", spec.instance(), window);
                                         kill_group(pid, libc::SIGTERM);
                                         signalled = Some(Instant::now());
                                     }
@@ -365,32 +365,35 @@ async fn run_service(gw: Arc<Gateway>, spec: ServiceSpec, retired: Arc<AtomicBoo
                         }
                     }
                 };
-                tracing::info!("service {} exited: {:?}", spec.name, status);
-                pid.unwrap_or(0)
+                tracing::info!("service {} exited: {:?}", spec.instance(), status);
+                (pid.unwrap_or(0), signalled.is_some())
             }
         };
-        gw.supervisor.groups().remove(&spec.name);
-        gw.hub.exited(&spec.name);
+        gw.supervisor.groups().remove(&spec.instance());
+        gw.hub.exited(&spec.instance());
         if group > 0 && survival::group_alive(group) {
             // A respawn never doubles a process: the old group is gone before the next spawn.
             clear_group(group).await;
         }
-        gw.supervisor.journal.update_existing(&spec.name, |e| (e.pid, e.pgid, e.start_time, e.service_id) = (None, None, None, None));
+        gw.supervisor.journal.update_existing(&spec.instance(), |e| (e.pid, e.pgid, e.start_time, e.service_id) = (None, None, None, None));
         if done() {
             break;
         }
+        if !silenced {
+            gw.builds.failed(&spec.plugin, spec.build);
+        }
         if gw.supervisor.held() {
-            tracing::error!("service {} exited in hold mode; left down", spec.name);
+            tracing::error!("service {} exited in hold mode; left down", spec.instance());
             break;
         }
-        if gw.supervisor.journal.record_exit(&spec.name, survival::unix_now()) {
+        if gw.supervisor.journal.record_exit(&spec.instance(), survival::unix_now()) {
             tracing::error!(
                 "service {} exited {} times in {}s; breaker tripped, left down",
-                spec.name,
+                spec.instance(),
                 survival::CRASH_LIMIT,
                 survival::CRASH_WINDOW_S
             );
-            gw.supervisor.mark_failed(&spec.name);
+            gw.supervisor.mark_failed(&spec.instance());
             break;
         }
         if spawned.elapsed() > Duration::from_secs(survival::CRASH_WINDOW_S as u64) {
@@ -402,19 +405,19 @@ async fn run_service(gw: Arc<Gateway>, spec: ServiceSpec, retired: Arc<AtomicBoo
 }
 
 /// Wait for an adopted process to end. It cannot be `wait`ed on, so poll its pid and start time.
-/// One that stays off its control connection past the adoption window is killed by group.
-async fn watch_adopted(gw: &Gateway, spec: &ServiceSpec, a: Adopted, done: &(dyn Fn() -> bool + Sync)) {
+/// One that stays off its control connection past the adoption window is killed by group. True when it did.
+async fn watch_adopted(gw: &Gateway, spec: &ServiceSpec, a: Adopted, done: &(dyn Fn() -> bool + Sync)) -> bool {
     let window = Duration::from_secs_f64(gw.cfg().adopt_window_s);
     let mut signalled: Option<Instant> = None;
     while survival::alive_as(a.pid, a.start) {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let silent = gw.hub.down_for(&spec.name).is_some_and(|d| d > window);
+        let silent = gw.hub.down_for(&spec.instance()).is_some_and(|d| d > window);
         if done() || !silent {
             continue;
         }
         match signalled {
             None => {
-                tracing::warn!("service {}: adopted pid {} silent past {:?}; killing its group", spec.name, a.pid, window);
+                tracing::warn!("service {}: adopted pid {} silent past {:?}; killing its group", spec.instance(), a.pid, window);
                 kill_group(a.pgid, libc::SIGTERM);
                 signalled = Some(Instant::now());
             }
@@ -422,7 +425,8 @@ async fn watch_adopted(gw: &Gateway, spec: &ServiceSpec, a: Adopted, done: &(dyn
             Some(_) => {}
         }
     }
-    tracing::info!("service {}: adopted pid {} exited", spec.name, a.pid);
+    tracing::info!("service {}: adopted pid {} exited", spec.instance(), a.pid);
+    signalled.is_some()
 }
 
 /// Signal a process group down and wait until none of its processes is left.
@@ -443,8 +447,10 @@ async fn clear_group(pgid: i32) {
 fn spawn(gw: &Gateway, spec: &ServiceSpec, env: &BTreeMap<String, String>) -> std::io::Result<tokio::process::Child> {
     let logs = gw.state.join("logs");
     std::fs::create_dir_all(&logs)?;
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(logs.join(format!("{}.log", spec.name)))?;
-    let token = new_service_token(&gw.state, &spec.name)?;
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(logs.join(format!("{}.log", spec.instance())))?;
+    let token = new_service_token(&gw.state, &spec.instance())?;
+    let paths = &gw.catalogue.paths;
+    std::fs::create_dir_all(paths.socket(&spec.name, spec.build).parent().expect("under run"))?;
     let mut cmd = tokio::process::Command::new("bash");
     cmd.env_clear();
     for name in INHERITED {
@@ -462,6 +468,11 @@ fn spawn(gw: &Gateway, spec: &ServiceSpec, env: &BTreeMap<String, String>) -> st
         .env("AWM_NODE_NAME", &gw.node)
         .env("AWM_DIR", &gw.state)
         .env("AWM_HUB_TOKEN_FILE", token)
+        .env("AWM_BUILD", spec.build.as_str())
+        .env("AWM_SOCKET", paths.socket(&spec.name, spec.build))
+        .env("AWM_PLUGIN_KEY_FILE", paths.plugin_key(&spec.plugin))
+        .env("AWM_PLUGIN_DIR", &spec.plugin_dir)
+        .env("AWM_BIN_DIR", crate::builds::bin_dir(&gw.state, &spec.plugin_dir))
         .env_remove("AWM_SERVICE_ID")
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)

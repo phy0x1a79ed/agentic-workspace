@@ -23,6 +23,11 @@ pub fn my_id() -> String {
     format!("cc{}", "0e38".repeat(8))
 }
 
+/// The frame of a call from the session [`my_id`] on this node.
+pub fn me() -> Frame {
+    Frame { session_id: Some(my_id()), ..Frame::default() }
+}
+
 pub fn new_id() -> String {
     format!("cc{}", "1".repeat(32))
 }
@@ -133,16 +138,9 @@ impl Fake {
                 json!({"ok": true, "session_id": row["session_id"]})
             }
             "status" => {
-                let reference = args.get("session_id").and_then(Value::as_str);
-                let row = match reference {
-                    Some(r) => rows.iter().find(|x| x.get("session_id").and_then(Value::as_str) == Some(r)).cloned(),
-                    None => rows.iter().find(|x| x.get("pid") == args.get("pid")).cloned(),
-                };
-                match row {
-                    None => {
-                        let shown = reference.map(str::to_string).unwrap_or_else(|| args.get("pid").map_or("None".into(), |p| p.to_string()));
-                        json!({"ok": false, "reason": format!("no session {shown}")})
-                    }
+                let reference = args.get("session_id").and_then(Value::as_str).unwrap_or("None");
+                match rows.iter().find(|x| x.get("session_id").and_then(Value::as_str) == Some(reference)).cloned() {
+                    None => json!({"ok": false, "reason": format!("no session {reference}")}),
                     Some(row) => {
                         let mut out = crate::app::merged(&json!({"ok": true, "kind": "bg"}), &row);
                         out["cwd"] = json!("/w/projects/awm/old");
@@ -243,7 +241,7 @@ pub struct FakeGateway {
 
 impl FakeGateway {
     pub fn new() -> Self {
-        let me = json!({"session_id": my_id(), "name": "me", "pid": ME, "hosting": "background", "cwd": "/w/projects/awm/redux-harness"});
+        let me = json!({"session_id": my_id(), "name": "me", "pid": ME, "hosting": "background"});
         let codes = [("harness-cc", "cc"), ("harness-ds", "ds")].into_iter().map(|(t, c)| (t.to_string(), c.to_string())).collect();
         Self {
             cc: Fake::new("harness-cc", vec![("j1", me)]),
@@ -268,12 +266,12 @@ impl FakeGateway {
         lock(&self.others).iter().filter(|c| c.tool == tool).map(|c| (c.verb.clone(), c.args.clone())).collect()
     }
 
-    /// The calls to reflection on a peer, as `(peer, verb, args)`.
+    /// The calls to reflection on a peer, as `(node, verb, args)`.
     pub fn peer_calls(&self) -> Vec<(String, String, Value)> {
         lock(&self.others)
             .iter()
             .filter(|c| c.tool == "reflection")
-            .map(|c| (c.peer.clone().unwrap_or_default(), c.verb.clone(), c.args.clone()))
+            .map(|c| (c.node.clone().unwrap_or_default(), c.verb.clone(), c.args.clone()))
             .collect()
     }
 
@@ -291,12 +289,16 @@ impl FakeGateway {
 }
 
 impl Gateway for FakeGateway {
-    async fn contract_rows(&self, contract: &str, _major: u32) -> Result<Vec<Value>, String> {
-        if contract == "browser-desktop" {
-            return Ok(vec![json!({"name": "browser-desktop", "major": 1, "peer": "lyra"})]);
-        }
+    async fn contract_rows(&self, _contract: &str, _major: u32) -> Result<Vec<Value>, String> {
         self.table_reads.fetch_add(1, Ordering::SeqCst);
         lock(&self.rows).clone().unwrap_or_else(|| Ok(vec![json!({"name": "harness-cc", "major": 1}), json!({"name": "harness-ds", "major": 1})]))
+    }
+
+    fn nodes_with(&self, tool: &str) -> Vec<String> {
+        if tool == "browser" {
+            return vec!["alcor".into(), "lyra".into()];
+        }
+        vec![]
     }
 
     async fn call(&self, call: Call) -> Result<Value, CallError> {
@@ -430,14 +432,14 @@ impl Fx {
         &self.app.gw.ds
     }
 
-    /// Call `verb` as the gateway would, with the stamps in `args`.
+    /// Call `verb` as no session would.
     pub async fn run(&self, verb: &str, args: Value) -> Value {
-        self.run_as(verb, args, None).await
+        self.app.handle(verb, &Frame::default(), &args).await
     }
 
-    pub async fn run_as(&self, verb: &str, args: Value, as_: Option<&str>) -> Value {
-        let frame = Frame::from_args(&args, as_, None);
-        self.app.handle(verb, &frame, &args).await
+    /// Call `verb` as the session [`my_id`].
+    pub async fn run_me(&self, verb: &str, args: Value) -> Value {
+        self.app.handle(verb, &me(), &args).await
     }
 
     /// The journal posts the alarm made.

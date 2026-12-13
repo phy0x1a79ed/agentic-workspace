@@ -229,8 +229,9 @@ impl AuthStore {
         state_dir.join(DB_NAME)
     }
 
-    /// Open auth.db at `path`, migrating an old copy in place. A missing file is refused
-    /// unless `create`, and only a file created here gets a fresh signing secret.
+    /// Open auth.db at `path`, migrating an old copy in place and opening a newer one unchanged.
+    /// A missing file is refused unless `create`, and only a file created here gets a fresh
+    /// signing secret.
     pub fn open(path: impl AsRef<Path>, create: bool) -> Result<AuthStore, AuthStoreError> {
         let path = path.as_ref().to_path_buf();
         let existed = path.exists();

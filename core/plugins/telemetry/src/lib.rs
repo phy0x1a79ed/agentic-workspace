@@ -29,13 +29,13 @@ pub async fn run_roster() -> anyhow::Result<()> {
     let svc = Service::from_env()?;
     let cfg = config::InstallConfig::load()?;
     let (swarm, watched) = (swarm(&cfg), watched(&cfg));
-    let part = alcor::RosterPart::load(svc.context().env().state_dir(), swarm.clone(), alcor::edge_list())?;
+    let part = alcor::RosterPart::load(svc.context().env().state_dir(), swarm.clone(), alcor::edge_list(svc.context().hub().clone()))?;
     let ctx = svc.context();
     let follow = part.clone();
     alcor::service(svc, part)
         .on_ready(async move {
             if swarm.is_some() {
-                if config::edges().is_ok_and(|e| e.singletons.iter().any(|t| t.tool == "trilium")) {
+                if !ctx.hub().nodes_with("trilium").is_empty() {
                     tokio::spawn(follow.clone().push_to_vault(ctx.hub().clone()));
                 }
                 follow.follow_seats(ctx.clone());
@@ -59,7 +59,7 @@ pub async fn run_node() -> anyhow::Result<()> {
     let node = config::label(&ctx.env().node);
     svc.on_ready(async move {
         let hub = ctx.hub().clone();
-        let probe = Arc::new(node::GatewayProbe::new(hub.clone(), node.clone()));
+        let probe = Arc::new(node::GatewayProbe::new(hub.clone(), node.clone(), ctx.env()));
         metrics::start(hub.clone(), node.clone(), swarm.clone());
         let part = node::start(hub.clone(), node, swarm, probe.clone(), node::forward_through(hub));
         let _ = part.tx.send(node::Msg::Resync);

@@ -8,3 +8,5 @@ name = "social"
 [[tool]]
 name = "social"
 major = 1
+level = "public"
+verbs = ["echo", "add", "whoami", "run_job", "call_needed", "caller_of_token", "scoped", "env", "session_of", "approval_request", "approval_get", "emit", "heard"]

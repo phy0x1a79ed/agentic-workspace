@@ -272,7 +272,11 @@ pub fn open_conn(path: &Path) -> anyhow::Result<Connection> {
             11
         }
         None => anyhow::bail!("{}: has tables but no schema_version, so it is not a social.db this build knows", path.display()),
-        Some(v) if v > SCHEMA_VERSION => anyhow::bail!("{}: schema v{v} is newer than this build's v{SCHEMA_VERSION}", path.display()),
+        // A newer build migrated it. Migrations only add (test/state), so this build reads it as it is.
+        Some(v) if v > SCHEMA_VERSION => {
+            tracing::warn!("{}: schema v{v} is newer than this build's v{SCHEMA_VERSION}; opening it unchanged", path.display());
+            return Ok(conn);
+        }
         Some(v) => v,
     };
     for step in from..SCHEMA_VERSION {
@@ -628,6 +632,9 @@ mod tests {
         let fresh = tmp.path().join("fresh.db");
         let c = open_conn(&fresh).unwrap();
         assert_eq!(version(&c).unwrap(), Some(SCHEMA_VERSION));
+        c.execute("UPDATE schema_version SET version = ?1", [SCHEMA_VERSION + 1]).unwrap();
+        drop(c);
+        assert_eq!(version(&open_conn(&fresh).unwrap()).unwrap(), Some(SCHEMA_VERSION + 1), "a newer build's db opens unchanged");
 
         let old = tmp.path().join("old.db");
         {

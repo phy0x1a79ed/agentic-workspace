@@ -36,11 +36,7 @@ use crate::resume::r9;
 /// worker mid-command: the same session comes back under a new pid, and that is neither a stop
 /// nor a start.
 pub const SWAP_GRACE: Duration = Duration::from_secs(3);
-/// The `harness_event` param that marks a reflection taking these events. Python reflection's
-/// `harness_event` has none and writes any kind but `clear` into its ledger, so nothing is sent
-/// until reflection's describe lists it.
-pub const GATE_PARAM: &str = "session_kind";
-/// How long one `harness_event` or `describe` call may take.
+/// How long one `harness_event` call may take.
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// The longest wait before `docker events` is started again after it ends.
 pub const DOCKER_RETRY_MAX: Duration = Duration::from_secs(300);
@@ -203,39 +199,9 @@ fn event(kind: &str, claude_session_id: &str, f: &Facts) -> Value {
     out
 }
 
-/// Whether a reflection `describe` answer lists the verb `harness_event` with a param named
-/// [`GATE_PARAM`].
-pub fn takes_session_events(describe: &Value) -> bool {
-    let verbs = describe.get("verbs").and_then(Value::as_array).into_iter().flatten();
-    verbs.filter(|v| v.get("verb").and_then(Value::as_str) == Some("harness_event")).any(|v| {
-        let params = v.get("params").and_then(Value::as_array).into_iter().flatten();
-        params.into_iter().any(|p| p.get("name").and_then(Value::as_str) == Some(GATE_PARAM))
-    })
-}
-
-async fn gate<G: Gateway>(gw: &G) -> bool {
-    let args = json!({"verbs": ["harness_event"]});
-    match gw.call(Call::new("reflection", "describe", args).timeout(SEND_TIMEOUT)).await {
-        Ok(answer) => takes_session_events(&answer),
-        Err(e) => {
-            tracing::debug!("cch: session events: reflection describe failed: {e}");
-            false
-        }
-    }
-}
-
-/// Sends each event in order while the gate is open. A failed send is dropped, never retried.
+/// Sends each event in order. A failed send is dropped, never retried.
 async fn report<G: Gateway>(gw: Arc<G>, mut events: mpsc::UnboundedReceiver<Value>) {
-    let mut open = gate(&*gw).await;
     while let Some(ev) = events.recv().await {
-        // A closed gate is read again before each event, else a reflection that gains the param
-        // after cch booted would never be sent to.
-        if !open {
-            open = gate(&*gw).await;
-            if !open {
-                continue;
-            }
-        }
         let kind = ev.get("kind").and_then(Value::as_str).unwrap_or_default().to_string();
         let failed = match gw.call(Call::new("reflection", "harness_event", ev).timeout(SEND_TIMEOUT)).await {
             Ok(answer) if answer.get("ok") == Some(&json!(false)) => Some(answer.to_string()),
@@ -244,7 +210,6 @@ async fn report<G: Gateway>(gw: Arc<G>, mut events: mpsc::UnboundedReceiver<Valu
         };
         if let Some(why) = failed {
             tracing::debug!("cch: session event {kind} dropped: {why}");
-            open = gate(&*gw).await;
         }
     }
 }
@@ -827,13 +792,6 @@ mod tests {
             }
         }
 
-        /// A world whose reflection takes session events.
-        fn open() -> Self {
-            let w = Self::new();
-            w.gw.answer("reflection", "describe", Ok(describe_with(&["session_id", "kind", GATE_PARAM])));
-            w
-        }
-
         fn interactive(&self, pid: u32, sid: &str, name: &str, bridge: Option<&str>) {
             self.alive.lock().unwrap().insert(pid);
             let mut rec = json!({"pid": pid, "sessionId": sid, "cwd": "/work/alpha", "kind": "interactive",
@@ -898,21 +856,13 @@ mod tests {
         }
     }
 
-    /// A reflection describe answer whose `harness_event` takes `params`.
-    fn describe_with(params: &[&str]) -> Value {
-        let params: Vec<Value> = params.iter().map(|p| json!({"name": p, "required": false})).collect();
-        json!({"tool": "reflection", "plugin": "reflection", "verbs": [
-            {"verb": "harness_event", "description": "A provider reports an event.", "params": params},
-        ]})
-    }
-
     fn kinds(events: &[Value]) -> Vec<&str> {
         events.iter().map(|e| e["kind"].as_str().unwrap()).collect()
     }
 
     #[tokio::test(start_paused = true)]
     async fn the_state_on_disk_at_boot_sends_nothing() {
-        let mut w = World::open();
+        let mut w = World::new();
         w.interactive(101, SID_A, "first", Some("cse_01Boot"));
         w.background(102, SID_B, JOB);
         w.job_state(JOB, "worker", None);
@@ -924,7 +874,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_new_session_file_is_started() {
-        let mut w = World::open();
+        let mut w = World::new();
         w.start().await;
         w.interactive(101, SID_A, "first", None);
         w.push(Change::Session(101));
@@ -939,7 +889,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_background_start_carries_its_job_name() {
-        let mut w = World::open();
+        let mut w = World::new();
         w.start().await;
         w.job_state(JOB, "worker", Some("cse_01Job"));
         w.background(102, SID_B, JOB);
@@ -953,7 +903,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_worker_swap_inside_the_grace_window_is_neither_stopped_nor_started() {
-        let mut w = World::open();
+        let mut w = World::new();
         w.background(102, SID_B, JOB);
         w.job_state(JOB, "worker", None);
         w.start().await;
@@ -971,7 +921,7 @@ mod tests {
     /// dropping it. A job's first pid is a start, not a relaunch.
     #[tokio::test(start_paused = true)]
     async fn a_job_back_under_a_new_pid_is_a_relaunch() {
-        let mut w = World::open();
+        let mut w = World::new();
         w.background(102, SID_B, JOB);
         w.job_state(JOB, "worker", None);
         w.start().await;
@@ -1006,7 +956,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_clear_stops_the_old_id_and_starts_the_new_one_on_the_same_pid() {
-        let mut w = World::open();
+        let mut w = World::new();
         w.interactive(101, SID_A, "first", None);
         w.start().await;
         w.interactive(101, SID_B, "first", None);
@@ -1020,7 +970,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_job_state_change_is_sent_once_and_a_retire_marks_its_stop() {
-        let mut w = World::open();
+        let mut w = World::new();
         w.background(102, SID_B, JOB);
         w.job_record(JOB, json!({"name": "worker", "state": "working", "needs": "approve plan"}), None);
         w.start().await;

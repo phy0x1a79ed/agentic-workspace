@@ -1,111 +1,106 @@
-//! Browser seats (fleet.md R102): each attached session drives its own window.
+//! Browser seats: each one is a tab group in one Chrome that one session drives.
 //!
-//! A seat opens, switches and closes the tabs of its own window and nothing else. No seat
-//! reaches the raw debug port: `cdp` runs a page-level method on a tab the seat owns, from an
-//! allow-list. The trust level decides the profile (item 6).
+//! The group is the confinement. Every call reads the group's tabs from Chrome again, so a tab
+//! Tony drags in or out, or closes, counts from the next call. A seat lives as long as its
+//! browser's extension connection: a Chrome or service restart ends it, and its group stays
+//! open as nobody's. Closing a seat closes its group's tabs, and the session's end closes it.
 
-use std::collections::HashSet;
-use std::future::Future;
-use std::path::PathBuf;
-use std::pin::Pin;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use awm_cdp::page::FlatPage;
-pub use awm_cdp::seat::{BookError, Cdp, CdpFuture};
+use awm_cdp::page::Page;
+use awm_cdp::seat::{BookError, CdpFuture};
 use awm_plugin_sdk::Level;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
 use crate::chrome::Chrome;
+use crate::link::Links;
+use crate::settings::Settings;
 
-pub const PROFILES: [&str; 2] = ["tony", "blank"];
-
-pub use awm_cdp::page_method_allowed as seat_may_run;
-
-fn seat_err(msg: &str) -> BookError {
-    BookError::Seat(msg.to_string())
+/// The calling session, as the browser host reads it from the token.
+#[derive(Debug, Clone)]
+pub struct Who {
+    /// `<node>/<session>`: a seat's owner.
+    pub key: String,
+    /// The session's name and node, for `list`'s holders.
+    pub label: String,
+    pub level: Level,
+    /// May act as Tony: his profile on alcor, his own Chrome on a desktop.
+    pub tony: bool,
 }
 
-pub type LaunchFuture = Pin<Box<dyn Future<Output = anyhow::Result<(String, u16)>> + Send>>;
-
-/// Runs a seat in its own container.
-pub trait Launcher: Send + Sync {
-    /// Start a container for `seat_id` with `profile`: its name and its loopback debug port.
-    fn launch(&self, seat_id: &str, profile: &str) -> LaunchFuture;
-    fn stop(&self, name: &str) -> Pin<Box<dyn Future<Output = ()> + Send>>;
-    /// The endpoint of a container's debug port.
-    fn connect(&self, port: u16) -> Arc<dyn Cdp>;
-    /// Delete what a seat left on disk.
-    fn forget(&self, _seat_id: &str) {}
+/// What an `open` asks for.
+#[derive(Debug, Clone, Default)]
+pub struct OpenAsk {
+    pub tab: Option<String>,
+    pub group: Option<String>,
+    pub blank: bool,
+    pub container: bool,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 pub struct Seat {
-    pub seat: String,
+    /// The handle: `<node>:<word>`.
+    pub name: String,
     pub session: String,
-    pub level: String,
-    pub profile: String,
-    /// A blank browser context. None is Tony's default profile.
-    pub context: Option<String>,
-    pub container: Option<String>,
-    #[serde(default)]
-    pub port: Option<u16>,
-    pub window: Option<i64>,
-    /// Target ids in opening order.
-    pub tabs: Vec<String>,
-    #[serde(skip)]
-    flat: Vec<(String, String)>,
-    #[serde(skip)]
-    generation: Option<u64>,
-    #[serde(skip)]
-    cdp: Option<Arc<dyn Cdp>>,
+    pub label: String,
+    pub browser: String,
+    pub group: i64,
+    pub title: String,
+    generation: u64,
+    attached: HashSet<i64>,
 }
 
-impl Seat {
-    pub fn view(&self) -> Value {
-        let mut tabs = self.tabs.clone();
-        tabs.sort();
-        json!({"seat": self.seat, "level": self.level, "profile": self.profile, "container": self.container, "window": self.window, "tabs": tabs})
-    }
-
-    fn cdp(&self) -> Arc<dyn Cdp> {
-        self.cdp.clone().expect("a seat in the book has its endpoint")
-    }
-
-    fn flat(&self, target: &str) -> Option<&str> {
-        self.flat.iter().find(|(t, _)| t == target).map(|(_, s)| s.as_str())
-    }
+/// A fresh container's Chrome, which lives as long as its one seat.
+struct Fresh {
+    container: String,
+    short: String,
+    serving: tokio::task::JoinHandle<()>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
-struct Saved {
-    seats: Vec<Seat>,
-}
-
+/// The service window's tabs on alcor's shared Chrome, valid for one connection.
 #[derive(Default)]
-struct State {
-    seats: Vec<Seat>,
-    service_window: Option<i64>,
-    /// Site, target and flat session, valid for `service_generation`'s connection.
-    service_tabs: Vec<(String, String, String)>,
-    service_generation: Option<u64>,
+struct ServiceTabs {
+    generation: Option<u64>,
+    /// Site and tab id.
+    tabs: Vec<(String, i64)>,
+    attached: HashSet<i64>,
 }
 
-/// Every seat on the shared Chrome and in the seats' own containers.
 pub struct SeatBook {
-    shared: Arc<dyn Cdp>,
-    launcher: Option<Arc<dyn Launcher>>,
-    store: Option<PathBuf>,
-    state: Mutex<State>,
-    /// Started again when a seat on the shared Chrome is used while it is down.
-    chrome: Option<Arc<Chrome>>,
+    pub node: String,
+    links: Arc<Links>,
+    /// alcor's Chromes. None on a desktop, whose one browser is Tony's own Chrome.
+    alcor: Option<Arc<Chrome>>,
+    settings: Arc<Settings>,
+    seats: Mutex<Vec<Seat>>,
+    boxes: Mutex<HashMap<String, Fresh>>,
+    /// The open that drew a session's second-attach notice, by session and browser.
+    notices: Mutex<HashMap<(String, String), String>>,
+    service: Mutex<ServiceTabs>,
 }
 
-fn new_seat_id() -> String {
-    use base64::Engine;
-    let bytes = uuid::Uuid::new_v4().into_bytes();
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&bytes[..12])
+/// The New Tab page, which no extension may attach to: a seat starts it as a blank page.
+const NEW_TAB: [&str; 2] = ["chrome://newtab", "chrome://new-tab-page"];
+const WHEN_DONE: &str = "Close this channel when you are done: its tab group and tabs close. They also close when this session ends.";
+
+fn fresh_name(taken: &[String]) -> String {
+    let free: Vec<&str> = crate::words::WORDS.iter().copied().filter(|w| !taken.iter().any(|t| t == w)).collect();
+    let pick = uuid::Uuid::new_v4().as_u128() as usize % free.len().max(1);
+    free.get(pick).unwrap_or(&"seat").to_string()
+}
+
+fn seat_err(msg: impl Into<String>) -> BookError {
+    BookError::Seat(msg.into())
+}
+
+fn tab_id(tab: &str) -> Result<i64, BookError> {
+    tab.parse().map_err(|_| BookError::Usage(format!("tab {tab:?} is not a tab id: take one from get tabs")))
+}
+
+fn row(t: &Value) -> Value {
+    json!({"tab": t["id"].as_i64().map(|i| i.to_string()), "url": t["url"], "title": t["title"], "active": t["active"]})
 }
 
 fn origin(url: &str) -> &str {
@@ -114,430 +109,512 @@ fn origin(url: &str) -> &str {
     &url[..end]
 }
 
+/// A tab, driven through its browser's extension debugger.
+pub struct TabPage {
+    links: Arc<Links>,
+    browser: String,
+    pub tab: i64,
+}
+
+impl Page for TabPage {
+    fn send<'a>(&'a self, method: &'a str, params: Value) -> CdpFuture<'a> {
+        Box::pin(self.links.call(&self.browser, "send", json!({"tabId": self.tab, "method": method, "params": params})))
+    }
+}
+
 impl SeatBook {
-    pub fn new(shared: Arc<dyn Cdp>, launcher: Option<Arc<dyn Launcher>>, store: Option<PathBuf>) -> Self {
-        SeatBook { shared, launcher, store, state: Mutex::new(State::default()), chrome: None }
+    pub fn new(node: &str, links: Arc<Links>, alcor: Option<Arc<Chrome>>, settings: Arc<Settings>) -> Self {
+        SeatBook { node: node.into(), links, alcor, settings, seats: Mutex::default(), boxes: Mutex::default(), notices: Mutex::default(), service: Mutex::default() }
     }
 
-    pub fn with_chrome(mut self, chrome: Arc<Chrome>) -> Self {
-        self.chrome = Some(chrome);
-        self
+    /// Whether this host is a desktop: one Chrome, Tony's own, where publish works.
+    pub fn desktop(&self) -> bool {
+        self.alcor.is_none()
     }
 
-    /// Read the seats a previous run recorded. Each is checked against Chrome on first use.
-    pub async fn load(&self) -> anyhow::Result<usize> {
-        let Some(path) = &self.store else { return Ok(0) };
-        let saved: Saved = match std::fs::read(path) {
-            Ok(b) => serde_json::from_slice(&b)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-            Err(e) => return Err(e.into()),
-        };
-        let mut st = self.state.lock().await;
-        for mut seat in saved.seats {
-            seat.cdp = Some(match (seat.port, &self.launcher) {
-                (Some(port), Some(l)) => l.connect(port),
-                _ => self.shared.clone(),
-            });
-            seat.generation = None;
-            st.seats.push(seat);
+    pub fn links(&self) -> &Arc<Links> {
+        &self.links
+    }
+
+    async fn tabs(&self, browser: &str, group: Option<i64>) -> Result<Vec<Value>, BookError> {
+        let args = group.map_or(json!({}), |g| json!({"groupId": g}));
+        Ok(self.links.call(browser, "tabs", args).await?.as_array().cloned().unwrap_or_default())
+    }
+
+    /// Each tab group's id and title.
+    async fn groups(&self, browser: &str) -> Result<Vec<(i64, String)>, BookError> {
+        let groups = self.links.call(browser, "groups", json!({})).await?;
+        Ok(groups.as_array().into_iter().flatten().map(|g| (g["id"].as_i64().unwrap_or(-1), g["title"].as_str().unwrap_or("").to_string())).collect())
+    }
+
+    async fn ensure(&self, browser: &str) -> Result<(), BookError> {
+        if let Some(c) = self.alcor.as_ref().filter(|_| browser == self.node) {
+            c.ensure().await?;
         }
-        Ok(st.seats.len())
-    }
-
-    fn save(&self, st: &State) {
-        let Some(path) = &self.store else { return };
-        let body = serde_json::to_vec_pretty(&json!({"seats": st.seats})).expect("seats serialise");
-        let tmp = path.with_extension("json.tmp");
-        let write = || -> std::io::Result<()> {
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-            std::io::Write::write_all(&mut f, &body)?;
-            std::fs::rename(&tmp, path)
-        };
-        if let Err(e) = write() {
-            tracing::warn!(error = %e, path = %path.display(), "could not record the seats");
-        }
-    }
-
-    /// The seat ids and container names the book holds.
-    pub async fn recorded(&self) -> (Vec<String>, Vec<String>) {
-        let st = self.state.lock().await;
-        (st.seats.iter().map(|s| s.seat.clone()).collect(), st.seats.iter().filter_map(|s| s.container.clone()).collect())
+        Ok(())
     }
 
     // -- opening and closing ------------------------------------------------
 
-    pub async fn open(&self, session: &str, level: &str, profile: Option<&str>, own_container: bool) -> Result<Seat, BookError> {
-        let lvl: Level = level.parse().map_err(|_| BookError::Usage(format!("unknown trust level {level:?}")))?;
-        if lvl == Level::Untrusted {
-            return Err(seat_err("an untrusted session gets no browser seat"));
+    /// Open a seat: a new group around a new tab, Tony's tab `tab`, or the group `group` that
+    /// nobody holds. A trusted session that may act as Tony gets his browser unless it asks
+    /// for a fresh one; any other gets a fresh container, which alcor alone runs.
+    pub async fn open(&self, who: &Who, ask: &OpenAsk) -> Result<Value, BookError> {
+        if who.level == Level::Untrusted {
+            return Err(seat_err("an untrusted session gets no browser"));
         }
-        let profile = profile.filter(|p| !p.is_empty()).unwrap_or(if lvl == Level::Trusted { "tony" } else { "blank" });
-        if !PROFILES.contains(&profile) {
-            return Err(BookError::Usage("profile is one of ('tony', 'blank')".into()));
+        let fresh = ask.blank || ask.container || !who.tony;
+        if fresh && self.alcor.is_none() {
+            return Err(seat_err(if who.tony {
+                format!("{}'s browser is Tony's own Chrome: it runs no fresh containers", self.node)
+            } else {
+                format!("only a trusted session drives Tony's Chrome on {}", self.node)
+            }));
         }
-        if profile == "tony" && lvl != Level::Trusted {
-            return Err(BookError::Seat(format!("this session is {}, and only a trusted session gets Tony's profile", lvl.as_str())));
+        if fresh && (ask.tab.is_some() || ask.group.is_some()) {
+            return Err(BookError::Usage("a fresh browser has no open tab or group to join: leave out tab and group, or open Tony's browser".into()));
         }
-        if session.is_empty() {
+        let target = if fresh { format!("{}/new", self.node) } else { self.node.clone() };
+        if let Some(notice) = self.repeat(who, ask, &target, fresh).await {
+            return Ok(notice);
+        }
+        let mut taken: Vec<String> = self.seats.lock().await.iter().filter_map(|s| s.name.split_once(':').map(|(_, w)| w.to_string())).collect();
+        let (browser, mut view) = if fresh {
+            let word = fresh_name(&taken);
+            let browser = format!("{}/{word}", self.node);
+            let chrome = self.alcor.as_ref().expect("fresh needs alcor");
+            let short = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+            let (container, serving) = chrome.launch(&short, &browser, who.tony && !ask.blank).await?;
+            self.boxes.lock().await.insert(browser.clone(), Fresh { container, short, serving });
+            let first = self.tabs(&browser, None).await?.into_iter().next().ok_or_else(|| seat_err("the fresh browser opened no tab"))?;
+            match self.seat_on(who, &browser, &word, first, None).await {
+                Ok(v) => (browser, v),
+                Err(e) => {
+                    self.stop_box(&browser).await;
+                    return Err(e);
+                }
+            }
+        } else {
+            self.ensure(&self.node).await?;
+            let browser = self.node.clone();
+            taken.extend(self.groups(&browser).await?.into_iter().map(|(_, t)| t));
+            let word = fresh_name(&taken);
+            let v = match (&ask.group, &ask.tab) {
+                (Some(g), _) => {
+                    let (id, title) = self.nobodys_group(&browser, g).await?;
+                    let first = self.tabs(&browser, Some(id)).await?.into_iter().next().ok_or_else(|| seat_err(format!("the group {title:?} has no tabs")))?;
+                    self.seat_on(who, &browser, &word, first, Some((id, title))).await?
+                }
+                (None, Some(t)) => {
+                    let tab = self.find(&browser, t).await?;
+                    self.seat_on(who, &browser, &word, tab, None).await?
+                }
+                (None, None) => {
+                    let op = if self.desktop() { "create" } else { "window" };
+                    let tab = self.links.call(&browser, op, json!({"url": "about:blank"})).await?;
+                    let mut v = self.seat_on(who, &browser, &word, tab, None).await?;
+                    v["tonys_tabs"] = json!(self.tonys_tabs(&browser).await?);
+                    v
+                }
+            };
+            (browser, v)
+        };
+        view["browser"] = json!(browser);
+        view["when_done"] = json!(WHEN_DONE);
+        Ok(view)
+    }
+
+    /// The second-attach notice: a session that already holds `target` gets one notice per
+    /// distinct open, and the same open sent again goes through.
+    async fn repeat(&self, who: &Who, ask: &OpenAsk, target: &str, fresh: bool) -> Option<Value> {
+        let held = {
+            let seats = self.seats.lock().await;
+            seats.iter().find(|s| s.session == who.key && (if fresh { s.browser.contains('/') } else { s.browser == target })).map(|s| s.name.clone())?
+        };
+        let asked = format!("{:?}", (&ask.tab, &ask.group, ask.blank, ask.container));
+        let mut notices = self.notices.lock().await;
+        let key = (who.key.clone(), target.to_string());
+        if notices.get(&key) == Some(&asked) {
+            notices.remove(&key);
+            return None;
+        }
+        notices.insert(key, asked);
+        let what = if fresh { "a fresh browser" } else { "this browser" };
+        Some(json!({"notice": format!("This session already holds {what} as {held}: use that channel. To open a second one anyway, send the same open again."), "name": held}))
+    }
+
+    /// The group `group`, by its title or id, when no seat holds it.
+    async fn nobodys_group(&self, browser: &str, group: &str) -> Result<(i64, String), BookError> {
+        let groups = self.groups(browser).await?;
+        let hits: Vec<(i64, String)> = groups.into_iter().filter(|(id, title)| title == group || id.to_string() == group).collect();
+        let (id, title) = match hits.as_slice() {
+            [one] => one.clone(),
+            [] => return Err(seat_err(format!("no tab group named {group:?} is open: channel list shows them"))),
+            _ => return Err(seat_err(format!("several tab groups are named {group:?}: name one by its id"))),
+        };
+        if self.seats.lock().await.iter().any(|s| s.browser == browser && s.group == id) {
+            return Err(seat_err(format!("the group {title:?} is another session's")));
+        }
+        Ok((id, title))
+    }
+
+    /// The tabs of Tony's browser that no seat holds, for an open that named no tab.
+    async fn tonys_tabs(&self, browser: &str) -> Result<Value, BookError> {
+        let held: Vec<i64> = self.seats.lock().await.iter().filter(|s| s.browser == browser).map(|s| s.group).collect();
+        let free: Vec<String> = self
+            .tabs(browser, None)
+            .await?
+            .iter()
+            .filter(|t| !t["groupId"].as_i64().is_some_and(|g| held.contains(&g)))
+            .filter(|t| !t["url"].as_str().unwrap_or("").starts_with("about:blank"))
+            .take(20)
+            .map(|t| format!("{}: {}", t["id"], t["title"].as_str().unwrap_or("")))
+            .collect();
+        Ok(json!({"note": "This opened a new tab. If Tony asked you to join one of his open tabs instead, close this and open again with `tab` set to its id.", "tabs": free}))
+    }
+
+    /// Make the seat around `tab`: in `group` when joining one, else in a new group named `word`.
+    async fn seat_on(&self, who: &Who, browser: &str, word: &str, tab: Value, group: Option<(i64, String)>) -> Result<Value, BookError> {
+        if who.key.is_empty() {
             return Err(seat_err("a seat belongs to a session: no calling session reached the browser"));
         }
-        let seat_id = new_seat_id();
-        let (cdp, container, port, context) = if own_container {
-            let launcher = self.launcher.clone().ok_or_else(|| seat_err("this browser runs no per-seat containers"))?;
-            let (name, port) = launcher.launch(&seat_id, profile).await?;
-            (launcher.connect(port), Some(name), Some(port), None)
-        } else if profile == "tony" {
-            (self.shared.clone(), None, None, None)
-        } else {
-            let ctx = self.shared.send("Target.createBrowserContext", json!({"disposeOnDetach": false}), None).await?;
-            (self.shared.clone(), None, None, ctx["browserContextId"].as_str().map(str::to_string))
+        let id = tab["id"].as_i64().unwrap_or_default();
+        let in_group = tab["groupId"].as_i64().filter(|g| *g >= 0);
+        let held = self.seats.lock().await.iter().any(|s| s.browser == browser && in_group == Some(s.group));
+        if group.is_none() && held {
+            return Err(seat_err("that tab is in another session's group"));
+        }
+        let url = tab["url"].as_str().unwrap_or_default();
+        if NEW_TAB.iter().any(|p| url.starts_with(p)) {
+            self.links.call(browser, "blank", json!({"tabId": id})).await?;
+        } else if url.starts_with("chrome") {
+            return Err(seat_err(format!("Chrome lets no extension drive {url}: pick a web page or a New Tab")));
+        }
+        let generation = self.links.generation(browser).ok_or(BookError::Cdp(awm_cdp::CdpError::Closed))?;
+        let (group, title) = match group {
+            Some(g) => g,
+            None => (self.links.call(browser, "group", json!({"tabIds": [id], "title": word, "color": self.settings.color()})).await?.as_i64().unwrap_or_default(), word.to_string()),
         };
-        let generation = Some(cdp.generation());
+        self.links.call(browser, "attach", json!({"tabId": id})).await?;
         let seat = Seat {
-            seat: seat_id.clone(),
-            session: session.into(),
-            level: lvl.as_str().into(),
-            profile: profile.into(),
-            context,
-            container,
-            port,
-            window: None,
-            tabs: vec![],
-            flat: vec![],
+            name: format!("{}:{word}", self.node),
+            session: who.key.clone(),
+            label: who.label.clone(),
+            browser: browser.into(),
+            group,
+            title: title.clone(),
             generation,
-            cdp: Some(cdp),
+            attached: HashSet::from([id]),
         };
-        {
-            let mut st = self.state.lock().await;
-            st.seats.push(seat);
-            self.save(&st);
-        }
-        self.tab_open_in(&seat_id, session, "about:blank", true).await?;
-        let st = self.state.lock().await;
-        Ok(st.seats.iter().find(|s| s.seat == seat_id).cloned().expect("the seat just opened"))
+        let view = json!({"name": seat.name, "group": title, "tab": id.to_string()});
+        self.seats.lock().await.push(seat);
+        Ok(view)
     }
 
-    pub async fn close(&self, seat_id: &str, session: &str) -> Result<(), BookError> {
-        let seat = {
-            let mut st = self.state.lock().await;
-            self.fresh(&mut st, seat_id, session).await?;
-            let i = st.seats.iter().position(|s| s.seat == seat_id).expect("fresh found it");
-            st.seats.remove(i)
-        };
-        let cdp = seat.cdp();
-        for target in &seat.tabs {
-            cdp.send("Target.closeTarget", json!({"targetId": target}), None).await?;
+    /// The row of `tab`, a tab id or a URL that names one tab.
+    async fn find(&self, browser: &str, tab: &str) -> Result<Value, BookError> {
+        let tabs = self.tabs(browser, None).await?;
+        if let Ok(id) = tab.parse::<i64>() {
+            return tabs.into_iter().find(|t| t["id"] == id).ok_or_else(|| seat_err(format!("no tab {id} is open in this Chrome")));
         }
-        if let Some(ctx) = &seat.context {
-            cdp.send("Target.disposeBrowserContext", json!({"browserContextId": ctx}), None).await?;
+        let url = |t: &&Value| t["url"].as_str().unwrap_or("").to_string();
+        let exact: Vec<&Value> = tabs.iter().filter(|t| url(t) == tab).collect();
+        let hits = if exact.is_empty() { tabs.iter().filter(|t| url(t).starts_with(tab)).collect() } else { exact };
+        match hits.as_slice() {
+            [one] => Ok((*one).clone()),
+            [] => Err(seat_err(format!("no tab is open to {tab}"))),
+            many => Err(seat_err(format!("{} tabs are open to {tab}: name one by its id", many.len()))),
         }
-        if let (Some(name), Some(l)) = (&seat.container, &self.launcher) {
-            l.stop(name).await;
-            l.forget(&seat.seat);
-        }
-        self.save(&*self.state.lock().await);
-        Ok(())
     }
 
-    /// Close each seat on `node` whose session is not in `live`, and return the closed seat ids.
+    /// The seat and its group's tabs as Chrome holds them now. A seat whose connection or
+    /// group is gone ends here.
+    async fn fresh(&self, name: &str, session: &str) -> Result<(Seat, Vec<Value>), BookError> {
+        let seat = self.seats.lock().await.iter().find(|s| s.name == name && s.session == session).cloned().ok_or_else(|| seat_err(format!("this session holds no browser channel {name}")))?;
+        if self.links.generation(&seat.browser) != Some(seat.generation) {
+            self.forget(name).await;
+            return Err(seat_err("this channel ended when its Chrome or its awm extension restarted: open a new one"));
+        }
+        let tabs = self.tabs(&seat.browser, Some(seat.group)).await?;
+        if tabs.is_empty() {
+            self.forget(name).await;
+            return Err(seat_err("this channel's tab group is gone: open a new one"));
+        }
+        Ok((seat, tabs))
+    }
+
+    async fn forget(&self, name: &str) -> Option<Seat> {
+        let gone = {
+            let mut seats = self.seats.lock().await;
+            let i = seats.iter().position(|s| s.name == name)?;
+            seats.remove(i)
+        };
+        if gone.browser.contains('/') {
+            self.stop_box(&gone.browser).await;
+        }
+        Some(gone)
+    }
+
+    async fn stop_box(&self, browser: &str) {
+        let Some(b) = self.boxes.lock().await.remove(browser) else { return };
+        if let Some(c) = &self.alcor {
+            c.stop_seat(&b.container, &b.short, browser, b.serving).await;
+        }
+    }
+
+    /// The tab `tab` names in the seat's group, or with none the group's active tab.
+    async fn in_group(&self, name: &str, session: &str, tab: Option<&str>) -> Result<(Seat, i64, Value), BookError> {
+        let (seat, tabs) = self.fresh(name, session).await?;
+        let row = match tab {
+            Some(t) => {
+                let id = tab_id(t)?;
+                tabs.into_iter().find(|t| t["id"] == id).ok_or_else(|| seat_err("that tab is not in this channel's group"))?
+            }
+            None => tabs.iter().find(|t| t["active"] == json!(true)).cloned().unwrap_or_else(|| tabs[0].clone()),
+        };
+        let id = row["id"].as_i64().unwrap_or_default();
+        Ok((seat, id, row))
+    }
+
+    /// The address a tab of the seat shows.
+    pub async fn tab_url(&self, name: &str, session: &str, tab: Option<&str>) -> Result<String, BookError> {
+        let (_, _, row) = self.in_group(name, session, tab).await?;
+        Ok(row["url"].as_str().unwrap_or_default().to_string())
+    }
+
+    /// The browser a seat lives in.
+    pub async fn browser_of(&self, name: &str, session: &str) -> Result<String, BookError> {
+        Ok(self.fresh(name, session).await?.0.browser)
+    }
+
+    /// A tab of the seat for the page driver, attached on first use, its frame showing.
+    pub async fn page(&self, name: &str, session: &str, tab: Option<&str>) -> Result<TabPage, BookError> {
+        let (seat, id, _) = self.in_group(name, session, tab).await?;
+        if !seat.attached.contains(&id) {
+            self.links.call(&seat.browser, "attach", json!({"tabId": id})).await?;
+            if let Some(s) = self.seats.lock().await.iter_mut().find(|s| s.name == name) {
+                s.attached.insert(id);
+            }
+        }
+        let pg = TabPage { links: self.links.clone(), browser: seat.browser, tab: id };
+        crate::cue::pulse(&pg, &self.settings.cue_color()).await;
+        Ok(pg)
+    }
+
+    /// Box element `r` of a seat's tab before `action` hits it.
+    pub async fn target(&self, pg: &TabPage, r: u64, action: &str) {
+        crate::cue::target(pg, &self.settings.cue_color(), r, action).await
+    }
+
+    pub async fn tab_list(&self, name: &str, session: &str) -> Result<Value, BookError> {
+        let (_, tabs) = self.fresh(name, session).await?;
+        Ok(json!({"tabs": tabs.iter().map(row).collect::<Vec<_>>()}))
+    }
+
+    pub async fn tab_open(&self, name: &str, session: &str, url: &str) -> Result<Value, BookError> {
+        let (seat, _) = self.fresh(name, session).await?;
+        let t = self.links.call(&seat.browser, "create", json!({"url": url, "groupId": seat.group})).await?;
+        Ok(json!({"tab": t["id"].as_i64().unwrap_or_default().to_string()}))
+    }
+
+    pub async fn tab_close(&self, name: &str, session: &str, tab: Option<&str>) -> Result<Value, BookError> {
+        let (seat, id, _) = self.in_group(name, session, tab).await?;
+        self.links.call(&seat.browser, "close", json!({"tabId": id})).await?;
+        if let Some(s) = self.seats.lock().await.iter_mut().find(|s| s.name == name) {
+            s.attached.remove(&id);
+        }
+        Ok(json!({"closed": id.to_string()}))
+    }
+
+    pub async fn tab_activate(&self, name: &str, session: &str, tab: Option<&str>) -> Result<Value, BookError> {
+        let (seat, id, _) = self.in_group(name, session, tab).await?;
+        self.links.call(&seat.browser, "activate", json!({"tabId": id})).await?;
+        Ok(json!({"active": id.to_string()}))
+    }
+
+    /// Bring a seat's tab and window to the front, as for Tony in the viewer.
+    pub async fn raise(&self, name: &str, session: &str, tab: Option<&str>) -> Result<(String, i64), BookError> {
+        let (seat, id, _) = self.in_group(name, session, tab).await?;
+        self.links.call(&seat.browser, "raise", json!({"tabId": id})).await?;
+        Ok((seat.browser, id))
+    }
+
+    /// Hand a tab to Tony, on a desktop: it leaves the group and the seat, and stays open.
+    pub async fn publish(&self, name: &str, session: &str, tab: Option<&str>) -> Result<Value, BookError> {
+        if !self.desktop() {
+            return Err(seat_err(format!("publish hands a tab to Tony in his own Chrome, and {}'s browser is not his desktop", self.node)));
+        }
+        let (seat, id, row) = self.in_group(name, session, tab).await?;
+        self.links.call(&seat.browser, "detach", json!({"tabId": id})).await?;
+        self.links.call(&seat.browser, "ungroup", json!({"tabIds": [id]})).await?;
+        if let Some(s) = self.seats.lock().await.iter_mut().find(|s| s.name == name) {
+            s.attached.remove(&id);
+        }
+        Ok(json!({"published": id.to_string(), "url": row["url"], "title": row["title"]}))
+    }
+
+    /// Close the seat: its group's tabs, and its container when it has one.
+    pub async fn close(&self, name: &str, session: &str) -> Result<Value, BookError> {
+        let seat = self.seats.lock().await.iter().find(|s| s.name == name && s.session == session).cloned().ok_or_else(|| seat_err(format!("this session holds no browser channel {name}")))?;
+        self.forget(name).await;
+        if self.links.generation(&seat.browser) == Some(seat.generation) && !seat.browser.contains('/') {
+            let ids: Vec<i64> = self.tabs(&seat.browser, Some(seat.group)).await?.iter().filter_map(|t| t["id"].as_i64()).collect();
+            if !ids.is_empty() {
+                self.links.call(&seat.browser, "close", json!({"tabIds": ids})).await?;
+            }
+        }
+        Ok(json!({"closed": name}))
+    }
+
+    /// Close each seat on `node` whose session is not in `live`, and return their names.
     pub async fn close_orphans(&self, node: &str, live: &HashSet<String>) -> Vec<String> {
         let orphans: Vec<(String, String)> = {
-            let st = self.state.lock().await;
-            st.seats
-                .iter()
-                .filter(|s| s.session.split_once('/').is_some_and(|(n, id)| n == node && !live.contains(id)))
-                .map(|s| (s.seat.clone(), s.session.clone()))
-                .collect()
+            let seats = self.seats.lock().await;
+            seats.iter().filter(|s| s.session.split_once('/').is_some_and(|(n, id)| n == node && !live.contains(id))).map(|s| (s.name.clone(), s.session.clone())).collect()
         };
         let mut closed = vec![];
-        for (seat, session) in orphans {
-            match self.close(&seat, &session).await {
-                Ok(()) | Err(BookError::Seat(_)) => closed.push(seat),
-                Err(e) => tracing::warn!(%seat, %session, error = ?e, "could not close the seat of a retired session"),
+        for (name, session) in orphans {
+            if let Err(e) = self.close(&name, &session).await {
+                tracing::warn!(%name, %session, error = ?e, "could not close the browser channel of a retired session");
             }
+            closed.push(name);
         }
         closed
     }
 
-    /// The seat, checked against its owner, with its tabs attached on the current connection.
-    async fn fresh<'s>(&self, st: &'s mut State, seat_id: &str, session: &str) -> Result<&'s mut Seat, BookError> {
-        let i = st.seats.iter().position(|s| s.seat == seat_id && s.session == session).ok_or_else(|| seat_err("no such seat for this session"))?;
-        if let (None, Some(chrome)) = (&st.seats[i].container, &self.chrome) {
-            chrome.ensure().await?;
-        }
-        let seat = &mut st.seats[i];
-        let cdp = seat.cdp();
-        if seat.generation == Some(cdp.generation()) {
-            return Ok(&mut st.seats[i]);
-        }
-        let infos = cdp.send("Target.getTargets", json!({}), None).await?;
-        let alive: Vec<String> = infos["targetInfos"].as_array().into_iter().flatten().filter_map(|t| t["targetId"].as_str().map(str::to_string)).collect();
-        seat.tabs.retain(|t| alive.contains(t));
-        seat.flat.clear();
-        for t in seat.tabs.clone() {
-            let flat = cdp.send("Target.attachToTarget", json!({"targetId": t, "flatten": true}), None).await?;
-            seat.flat.push((t, flat["sessionId"].as_str().unwrap_or_default().to_string()));
-        }
-        seat.generation = Some(cdp.generation());
-        if seat.tabs.is_empty() {
-            let gone = st.seats.remove(i);
-            tracing::info!(seat = %gone.seat, "a recorded seat has no tabs left: forgetting it");
-            if let (Some(name), Some(l)) = (&gone.container, &self.launcher) {
-                l.stop(name).await;
-                l.forget(&gone.seat);
-            }
-            self.save(st);
-            return Err(seat_err("this seat's window is gone, as after a Chrome restart: call seat_open for a new one"));
-        }
-        self.save(st);
-        Ok(&mut st.seats[i])
-    }
-
-    /// Check every recorded seat against Chrome, dropping those whose window is gone.
-    pub async fn verify(&self) -> Result<(), BookError> {
-        let ids: Vec<(String, String)> = self.state.lock().await.seats.iter().map(|s| (s.seat.clone(), s.session.clone())).collect();
-        for (id, session) in ids {
-            let mut st = self.state.lock().await;
-            match self.fresh(&mut st, &id, &session).await {
-                Ok(_) | Err(BookError::Seat(_)) => {}
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
-    }
-
-    // -- tabs ---------------------------------------------------------------
-
-    pub async fn tab_open(&self, seat_id: &str, session: &str, url: &str) -> Result<String, BookError> {
-        self.tab_open_in(seat_id, session, url, false).await
-    }
-
-    async fn tab_open_in(&self, seat_id: &str, session: &str, url: &str, new_window: bool) -> Result<String, BookError> {
-        let mut st = self.state.lock().await;
-        let seat = self.fresh_or_new(&mut st, seat_id, session).await?;
-        let cdp = seat.cdp();
-        let mut params = json!({"url": url});
-        if let Some(ctx) = &seat.context {
-            params["browserContextId"] = json!(ctx);
-        }
-        if new_window || seat.tabs.is_empty() {
-            params["newWindow"] = json!(true);
-        } else {
-            // A new tab lands in the focused window, so focus this seat's first.
-            cdp.send("Target.activateTarget", json!({"targetId": seat.tabs[0]}), None).await?;
-        }
-        let target = cdp.send("Target.createTarget", params, None).await?["targetId"].as_str().unwrap_or_default().to_string();
-        let window = cdp.send("Browser.getWindowForTarget", json!({"targetId": target}), None).await?["windowId"].as_i64();
-        if seat.window.is_some() && window != seat.window {
-            cdp.send("Target.closeTarget", json!({"targetId": target}), None).await?;
-            return Err(seat_err("the tab opened outside this seat's window; try again"));
-        }
-        seat.window = window;
-        let flat = cdp.send("Target.attachToTarget", json!({"targetId": target, "flatten": true}), None).await?["sessionId"].as_str().unwrap_or_default().to_string();
-        seat.tabs.push(target.clone());
-        seat.flat.push((target.clone(), flat));
-        self.save(&st);
-        Ok(target)
-    }
-
-    /// A seat that just opened has no tabs yet, so it skips the stale-tab check.
-    async fn fresh_or_new<'s>(&self, st: &'s mut State, seat_id: &str, session: &str) -> Result<&'s mut Seat, BookError> {
-        let i = st.seats.iter().position(|s| s.seat == seat_id && s.session == session).ok_or_else(|| seat_err("no such seat for this session"))?;
-        if st.seats[i].tabs.is_empty() {
-            return Ok(&mut st.seats[i]);
-        }
-        self.fresh(st, seat_id, session).await
-    }
-
-    pub async fn tab_close(&self, seat_id: &str, session: &str, target: &str) -> Result<(), BookError> {
-        let mut st = self.state.lock().await;
-        let seat = self.fresh(&mut st, seat_id, session).await?;
-        if !seat.tabs.iter().any(|t| t == target) {
-            return Err(seat_err("that tab is not in this seat's window"));
-        }
-        seat.cdp().send("Target.closeTarget", json!({"targetId": target}), None).await?;
-        seat.tabs.retain(|t| t != target);
-        seat.flat.retain(|(t, _)| t != target);
-        self.save(&st);
-        Ok(())
-    }
-
-    pub async fn tab_activate(&self, seat_id: &str, session: &str, target: &str) -> Result<(), BookError> {
-        let mut st = self.state.lock().await;
-        let seat = self.fresh(&mut st, seat_id, session).await?;
-        if !seat.tabs.iter().any(|t| t == target) {
-            return Err(seat_err("that tab is not in this seat's window"));
-        }
-        seat.cdp().send("Target.activateTarget", json!({"targetId": target}), None).await?;
-        Ok(())
-    }
-
-    pub async fn tab_list(&self, seat_id: &str, session: &str) -> Result<Value, BookError> {
-        let (cdp, tabs) = {
-            let mut st = self.state.lock().await;
-            let seat = self.fresh(&mut st, seat_id, session).await?;
-            (seat.cdp(), seat.tabs.clone())
-        };
-        let infos = cdp.send("Target.getTargets", json!({}), None).await?;
-        let rows: Vec<Value> = infos["targetInfos"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|t| t["targetId"].as_str().is_some_and(|id| tabs.iter().any(|x| x == id)))
-            .map(|t| json!({"tab": t["targetId"], "url": t.get("url"), "title": t.get("title")}))
-            .collect();
-        Ok(Value::Array(rows))
-    }
-
-    /// A tab of the seat, for the page driver.
-    pub async fn page(&self, seat_id: &str, session: &str, target: &str) -> Result<FlatPage, BookError> {
-        let mut st = self.state.lock().await;
-        let seat = self.fresh(&mut st, seat_id, session).await?;
-        let flat = seat.flat(target).ok_or_else(|| seat_err("that tab is not in this seat's window"))?.to_string();
-        Ok(FlatPage { cdp: seat.cdp(), session: flat })
-    }
-
-    pub async fn cdp(&self, seat_id: &str, session: &str, target: &str, method: &str, params: Value) -> Result<Value, BookError> {
-        let page = self.page(seat_id, session, target).await?;
-        if !seat_may_run(method) {
-            return Err(BookError::Seat(format!("{method} is not open to a seat")));
-        }
-        let params = if params.is_null() { json!({}) } else { params };
-        Ok(page.cdp.send(method, params, Some(&page.session)).await?)
-    }
-
-    pub async fn navigate(&self, seat_id: &str, session: &str, target: &str, url: &str) -> Result<Value, BookError> {
-        self.cdp(seat_id, session, target, "Page.navigate", json!({"url": url})).await
-    }
-
-    /// Bring a seat's window to the front of the one viewer (item 3).
-    pub async fn raise_window(&self, seat_id: &str, session: &str) -> Result<(), BookError> {
-        let mut st = self.state.lock().await;
-        let seat = self.fresh(&mut st, seat_id, session).await?;
-        let cdp = seat.cdp();
-        if let Some(w) = seat.window {
-            cdp.send("Browser.setWindowBounds", json!({"windowId": w, "bounds": {"windowState": "maximized"}}), None).await?;
-        }
-        if let Some(t) = seat.tabs.first() {
-            cdp.send("Target.activateTarget", json!({"targetId": t}), None).await?;
-        }
-        Ok(())
-    }
-
-    /// Bring a tab to the front and find where the element `selector` matches sits on the
-    /// display: the seat's container (None for the shared Chrome) and the element's centre.
-    pub async fn screen_point(&self, seat_id: &str, session: &str, target: &str, selector: &str) -> Result<(Option<String>, i64, i64), BookError> {
-        let (cdp, flat, container) = {
-            let mut st = self.state.lock().await;
-            let seat = self.fresh(&mut st, seat_id, session).await?;
-            let flat = seat.flat(target).ok_or_else(|| seat_err("that tab is not in this seat's window"))?.to_string();
-            (seat.cdp(), flat, seat.container.clone())
-        };
-        cdp.send("Target.activateTarget", json!({"targetId": target}), None).await?;
-        let sel = serde_json::to_string(selector).unwrap_or_default();
-        let expression = format!(
-            "(() => {{ const e = document.querySelector({sel}); if (!e) return null; e.scrollIntoView({{block: 'center'}}); const r = e.getBoundingClientRect(); \
-             return [Math.round(screenX + outerWidth - innerWidth + r.x + r.width / 2), Math.round(screenY + outerHeight - innerHeight + r.y + r.height / 2)]; }})()"
-        );
-        let out = cdp.send("Runtime.evaluate", json!({"expression": expression, "returnByValue": true}), Some(&flat)).await?;
-        let xy = &out["result"]["value"];
-        match (xy[0].as_i64(), xy[1].as_i64()) {
-            (Some(x), Some(y)) => Ok((container, x, y)),
-            _ => Err(seat_err("no element on that tab matches the selector")),
+    /// Chrome dropped the debugger on `tab`. When Tony cancelled it from Chrome's bar, the seat
+    /// that held the tab ends and its group stays, as nobody's.
+    pub async fn detached(&self, browser: &str, tab: i64, reason: &str) {
+        let mut seats = self.seats.lock().await;
+        let Some(i) = seats.iter().position(|s| s.browser == browser && s.attached.contains(&tab)) else { return };
+        seats[i].attached.remove(&tab);
+        if reason == "canceled_by_user" {
+            let gone = seats.remove(i);
+            tracing::info!(seat = %gone.name, "Tony cancelled the debugger: the channel ends");
         }
     }
 
-    pub async fn seat_exists(&self, seat_id: &str, session: &str) -> Result<(), BookError> {
-        let mut st = self.state.lock().await;
-        self.fresh(&mut st, seat_id, session).await.map(|_| ())
+    /// How many seats live on alcor's shared Chrome.
+    pub async fn shared_seats(&self) -> usize {
+        self.seats.lock().await.iter().filter(|s| s.browser == self.node).count()
     }
 
-    // -- the service window (item 4) ----------------------------------------
+    /// The container a seat's display belongs to: None for the shared Chrome.
+    pub async fn container_of(&self, browser: &str) -> Option<String> {
+        self.boxes.lock().await.get(browser).map(|b| b.container.clone())
+    }
 
-    /// The site's tab in the service window, driven only by the singleton, with its flat
-    /// session. A tab already open on the site's origin is adopted, so a restart opens no
-    /// second one.
-    async fn service_tab(&self, site: &str, url: &str) -> Result<(String, String), BookError> {
-        let mut st = self.state.lock().await;
-        let cdp = self.shared.clone();
-        // Asked first, so a Chrome restart has redialled before the generation is read.
-        let infos = cdp.send("Target.getTargets", json!({}), None).await?;
-        let live = |id: &str| infos["targetInfos"].as_array().into_iter().flatten().any(|t| t["targetId"] == id);
-        if st.service_generation != Some(cdp.generation()) {
-            st.service_tabs.clear();
-            st.service_window = None;
+    /// Every browser `who` can reach here, with its open tab groups and their holders. Tony's
+    /// browser shows all its groups to a session that may act as Tony, and only its own to any
+    /// other. A fresh browser shows to its holder.
+    pub async fn list(&self, who: &Who) -> Vec<Value> {
+        if who.level == Level::Untrusted || (self.desktop() && !who.tony) {
+            return vec![];
         }
-        st.service_tabs.retain(|(_, t, _)| live(t));
-        if st.service_tabs.is_empty() {
-            st.service_window = None;
-        }
-        if let Some((_, t, f)) = st.service_tabs.iter().find(|(s, _, _)| s == site) {
-            return Ok((t.clone(), f.clone()));
-        }
-        let seat_tabs: Vec<&String> = st.seats.iter().flat_map(|s| s.tabs.iter()).collect();
-        let found = infos["targetInfos"].as_array().into_iter().flatten().find(|t| {
-            t["type"].as_str().unwrap_or("page") == "page"
-                && t["url"].as_str().is_some_and(|u| origin(u) == origin(url))
-                && t["targetId"].as_str().is_some_and(|id| !seat_tabs.iter().any(|x| *x == id))
-        });
-        let target = match found.and_then(|t| t["targetId"].as_str()) {
-            Some(t) => t.to_string(),
-            None => {
-                let params = json!({"url": url, "newWindow": st.service_window.is_none()});
-                if st.service_window.is_some() {
-                    if let Some((_, first, _)) = st.service_tabs.first() {
-                        cdp.send("Target.activateTarget", json!({"targetId": first}), None).await?;
-                    }
+        let seats = self.seats.lock().await.clone();
+        let mut browsers = vec![self.node.clone()];
+        browsers.extend(self.boxes.lock().await.keys().filter(|b| who.tony || seats.iter().any(|s| &s.browser == *b && s.session == who.key)).cloned());
+        let mut rows = vec![];
+        for b in browsers {
+            let connected = self.links.generation(&b).is_some();
+            let mut groups = vec![];
+            for (id, title) in if connected { self.groups(&b).await.unwrap_or_default() } else { vec![] } {
+                let seat = seats.iter().find(|s| s.browser == b && s.group == id);
+                if !who.tony && seat.is_none_or(|s| s.session != who.key) {
+                    continue;
                 }
-                cdp.send("Target.createTarget", params, None).await?["targetId"].as_str().unwrap_or_default().to_string()
+                let tabs = self.tabs(&b, Some(id)).await.map(|t| t.len()).unwrap_or(0);
+                let mut g = json!({"group": title, "id": id, "tabs": tabs, "holder": seat.map_or("nobody", |s| s.label.as_str())});
+                if let Some(s) = seat.filter(|s| s.session == who.key) {
+                    g["name"] = json!(s.name);
+                }
+                groups.push(g);
+            }
+            let mut r = json!({"name": b, "node": self.node, "connected": connected, "groups": groups});
+            if b == self.node {
+                r["tony"] = json!(true);
+                if self.alcor.is_some() {
+                    r["note"] = json!("open with blank for a fresh container with a blank profile");
+                }
+            }
+            if self.links.stale(&b) {
+                r["extension"] = json!("stale: its folder holds older code than this service");
+            }
+            rows.push(r);
+        }
+        rows
+    }
+
+    // -- the service window (fleet.md R102 item 4) -----------------------------
+
+    /// The site's tab in alcor's service window, attached. A tab already open on the site's
+    /// origin outside every group is adopted, so a restart opens no second one.
+    async fn service_tab(&self, site: &str, url: &str) -> Result<i64, BookError> {
+        self.ensure(&self.node).await?;
+        let browser = self.node.clone();
+        let mut st = self.service.lock().await;
+        let all = self.tabs(&browser, None).await?;
+        let generation = self.links.generation(&browser);
+        if st.generation != generation {
+            *st = ServiceTabs { generation, ..ServiceTabs::default() };
+        }
+        let live = |id: i64| all.iter().any(|t| t["id"] == id);
+        st.tabs.retain(|(_, t)| live(*t));
+        let tab = match st.tabs.iter().find(|(s, _)| s == site) {
+            Some((_, t)) => *t,
+            None => {
+                let ours: Vec<i64> = st.tabs.iter().map(|(_, t)| *t).collect();
+                let found = all.iter().find(|t| t["groupId"].as_i64().unwrap_or(-1) < 0 && t["url"].as_str().is_some_and(|u| origin(u) == origin(url)) && t["id"].as_i64().is_some_and(|id| !ours.contains(&id)));
+                let tab = match found {
+                    Some(t) => t["id"].as_i64().unwrap_or_default(),
+                    None => {
+                        let window = st.tabs.first().and_then(|(_, first)| all.iter().find(|t| t["id"] == *first)).and_then(|t| t["windowId"].as_i64());
+                        let made = match window {
+                            Some(w) => self.links.call(&browser, "create", json!({"url": url, "windowId": w})).await?,
+                            None => self.links.call(&browser, "window", json!({"url": url})).await?,
+                        };
+                        made["id"].as_i64().unwrap_or_default()
+                    }
+                };
+                st.tabs.push((site.into(), tab));
+                tab
             }
         };
-        st.service_window = cdp.send("Browser.getWindowForTarget", json!({"targetId": target}), None).await?["windowId"].as_i64();
-        let flat = cdp.send("Target.attachToTarget", json!({"targetId": target, "flatten": true}), None).await?["sessionId"].as_str().unwrap_or_default().to_string();
-        st.service_tabs.push((site.into(), target.clone(), flat.clone()));
-        st.service_generation = Some(cdp.generation());
-        Ok((target, flat))
+        if st.attached.insert(tab) {
+            if let Err(e) = self.links.call(&browser, "attach", json!({"tabId": tab})).await {
+                st.attached.remove(&tab);
+                return Err(e.into());
+            }
+        }
+        Ok(tab)
     }
 
     /// Run a page-level method on the site's service tab, opening the tab first.
     pub async fn service_send(&self, site: &str, url: &str, method: &str, params: Value) -> Result<Value, BookError> {
-        if !seat_may_run(method) {
-            return Err(BookError::Seat(format!("{method} is not open on a service tab")));
+        if !awm_cdp::page_method_allowed(method) {
+            return Err(seat_err(format!("{method} is not open on a service tab")));
         }
-        let (_, flat) = self.service_tab(site, url).await?;
+        let tab = self.service_tab(site, url).await?;
         let params = if params.is_null() { json!({}) } else { params };
-        Ok(self.shared.send(method, params, Some(&flat)).await?)
+        Ok(self.links.call(&self.node, "send", json!({"tabId": tab, "method": method, "params": params})).await?)
     }
 
-    /// The cookies the site's service tab sends to its own URL, so productivity can fetch from
-    /// that origin directly. The one place cookies leave Chrome.
+    /// The cookies the site's service tab sends to its own URL, through the page's own
+    /// DevTools, so social can fetch from that origin directly. The one place cookies leave Chrome.
     pub async fn service_cookies(&self, site: &str, url: &str) -> Result<Value, BookError> {
-        let (_, flat) = self.service_tab(site, url).await?;
-        Ok(self.shared.send("Network.getCookies", json!({"urls": [url]}), Some(&flat)).await?)
+        let tab = self.service_tab(site, url).await?;
+        Ok(self.links.call(&self.node, "send", json!({"tabId": tab, "method": "Network.getCookies", "params": {"urls": [url]}})).await?)
     }
 
     /// Close the site's service tab, if open.
     pub async fn service_close(&self, site: &str) -> Result<bool, BookError> {
-        let mut st = self.state.lock().await;
-        let Some(i) = st.service_tabs.iter().position(|(s, _, _)| s == site) else { return Ok(false) };
-        let (_, target, _) = st.service_tabs.remove(i);
-        if st.service_generation == Some(self.shared.generation()) {
-            self.shared.send("Target.closeTarget", json!({"targetId": target}), None).await?;
+        let mut st = self.service.lock().await;
+        let Some(i) = st.tabs.iter().position(|(s, _)| s == site) else { return Ok(false) };
+        let (_, tab) = st.tabs.remove(i);
+        st.attached.remove(&tab);
+        if st.generation.is_some() && st.generation == self.links.generation(&self.node) {
+            self.links.call(&self.node, "close", json!({"tabId": tab})).await?;
         }
         Ok(true)
     }
-
-    /// How many seats live on the shared Chrome rather than in their own containers.
-    pub async fn shared_seats(&self) -> usize {
-        self.state.lock().await.seats.iter().filter(|s| s.container.is_none()).count()
-    }
-
-    pub async fn list(&self, session: Option<&str>) -> Vec<Value> {
-        let st = self.state.lock().await;
-        st.seats.iter().filter(|s| session.is_none_or(|x| s.session == x)).map(Seat::view).collect()
-    }
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

@@ -3,6 +3,7 @@
 [plugin]
 name = "auth"
 version = "0.2.0"
+exclusive = true
 
 [[service]]
 name = "auth"
@@ -10,17 +11,41 @@ name = "auth"
 [[tool]]
 name = "auth"
 major = 1
-tier = "on"
+verbs = [
+    "config_get", "config_set", "device_list", "device_mint", "device_revoke", "edge_material",
+    "front", "landing", "status",
+]
+
+# The landing cards, for channel's sites list.
+[tool.verb.landing]
+user = false
 
 [[tool]]
 name = "httpsfront"
 major = 1
-tier = "off"
+verbs = ["status"]
 
-# No needs. The edge reads the credential store in process, and a slice path answers 404 while
-# trilium is absent.
+# Every call is soft. The edge reads the credential store in process, and a slice path answers
+# 404 while trilium is absent.
 [needs]
 # Alcor's grant key, for the passkey sign-in (fleet.md R84).
 secrets = ["AWM_APPROVER_GRANT_PUBKEY"]
 network = []
 platform = ["linux"]
+
+[[calls]]
+tool = "trilium"
+verbs = ["slice_resolve"]
+soft = true
+
+[[calls]]
+tool = "browser"
+verbs = ["viewer"]
+soft = true
+
+# The fronts each service declares.
+[[calls]]
+tool = "gateway"
+emits = ["awm/services"]
+verbs = ["services"]
+soft = true

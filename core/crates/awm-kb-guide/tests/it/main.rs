@@ -120,6 +120,11 @@ async fn install_update_disable_enable_and_uninstall() {
     assert_eq!(r.found("zebra ledger").await, ids(&["doc:alpha/plugins/alpha/README.md#alpha", "doc:alpha/plugins/alpha/skills/ledger/SKILL.md#ledger-skill"]));
     assert_eq!(r.found("yak key").await, ids(&["doc:alpha/plugins/alpha/INSTALL.md#install"]));
     assert_eq!(r.found("count the zebras").await, ids(&["tool:alphatool.count"]));
+    // A query that names no source asks the tool rows alone.
+    let default = r.guide.default().expect("a default search asks the guide");
+    let found = |hits: Value| -> BTreeSet<String> { hits["exact"].as_array().unwrap().iter().map(|h| h["id"].as_str().unwrap().to_string()).collect() };
+    assert_eq!(found(r.ask(json!({"$contains": "count the zebras"}), default.clone(), Veil::None).await), ids(&["tool:alphatool.count"]));
+    assert!(found(r.ask(json!({"$contains": "zebra ledger"}), default, Veil::None).await).is_empty(), "docs rows answer only a query that names the guide");
     let tool = r.guide.get("tool:alphatool.count", &Veil::None, None).await.unwrap().unwrap();
     assert_eq!(tool["title"], "alphatool count: Count the zebras.");
     assert_eq!(tool["text"], "Count the zebras.\nSecond line.\n\nParams:\n- herd (required): Which herd.\n- max (integer)");
@@ -185,14 +190,8 @@ async fn a_reconcile_catches_what_a_dropped_socket_missed() {
 }
 
 #[tokio::test]
-async fn a_peer_query_is_veiled_and_finds_no_singleton() {
+async fn a_peer_query_is_veiled_and_finds_every_tool() {
     let r = rig().await;
-    std::fs::write(
-        r.dir.path().join("awm").join("edges.yml"),
-        "nodes: {local: {role: homebase}, hub: {role: homebase}}\nedges: {}\nsingleton_doors: {hub: {port: 9000, network: lan}}\nsingletons: [{tool: alphatool, host: hub, callers: []}]\n",
-    )
-    .unwrap();
-    std::env::set_var("AWM_EDGES_FILE", r.dir.path().join("awm").join("edges.yml"));
     r.hub.tools.lock().unwrap().insert("alphatool".into(), json!({"verbs": [{"verb": "graze", "description": "Graze the yaks."}]}));
     r.write(&r.plugin_dir("alpha").join("README.md"), "# Alpha\n\nAlpha grazes yaks too.\n");
     r.set(&["alpha"], &[]);
@@ -201,7 +200,6 @@ async fn a_peer_query_is_veiled_and_finds_no_singleton() {
     assert_eq!(local["exact"].as_array().unwrap().len(), 2);
     let peer = r.ask(json!({"$contains": "yaks"}), json!({"plugin": "alpha"}), Veil::Marks { marks: vec![], tags: None }).await;
     assert_eq!(peer["veiled"], true);
-    assert_eq!(peer["exact"].as_array().unwrap().iter().map(|h| h["id"].as_str().unwrap()).collect::<Vec<_>>(), ["doc:alpha/plugins/alpha/README.md#alpha"]);
-    assert!(r.guide.get("tool:alphatool.graze", &Veil::Unreadable, None).await.unwrap().is_none());
-    std::env::remove_var("AWM_EDGES_FILE");
+    assert_eq!(peer["exact"].as_array().unwrap().len(), 2);
+    assert!(r.guide.get("tool:alphatool.graze", &Veil::Unreadable, None).await.unwrap().is_some());
 }

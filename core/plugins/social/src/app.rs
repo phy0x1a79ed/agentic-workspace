@@ -54,6 +54,20 @@ pub(crate) fn switch_caller(plugin: Option<&str>, from_peer: bool) -> bool {
     plugin == Some("operations") && !from_peer
 }
 
+/// A `files` entry: a path on this node, which the SDK wrote for a caller on another node, or
+/// an entry with its bytes inline.
+fn local_file(v: &Value) -> Result<OutFile, VerbError> {
+    let Some(path) = v.as_str() else { return OutFile::from_value(v) };
+    let p = Path::new(path);
+    if p.is_dir() {
+        return Err(VerbError::value(format!("send attaches files, and {path:?} is a folder")));
+    }
+    if !p.is_file() {
+        return Err(VerbError::new("FileNotFoundError", format!("send: no local file {path:?}")));
+    }
+    Ok(OutFile { filename: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), body: connectors::FileBody::Path(p.into()) })
+}
+
 fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
@@ -81,15 +95,6 @@ fn log_freed(freed: &[Mount]) {
 fn holder_label(m: &Mount) -> String {
     let name = if m.session_name.is_empty() { String::new() } else { format!(" ({})", m.session_name) };
     format!("{}@{}{name}", m.session_id, m.node)
-}
-
-fn level_of(call: &Call) -> Level {
-    let level = call.level();
-    let claimed = call.caller_claim().and_then(|c| c.get("trust")).and_then(Value::as_str).and_then(|t| t.parse::<Level>().ok());
-    match claimed {
-        Some(c) => level.min(c),
-        None => level,
-    }
 }
 
 impl Social {
@@ -194,7 +199,7 @@ impl Social {
 
     /// The calling session as a holder.
     async fn holder(&self, call: &Call) -> Result<Holder, holders::HolderError> {
-        holders::caller(call, "a seat").await
+        holders::caller(call, "a seat")
     }
 
     /// The chats of `account` the caller may read and answer, or None for no bound.
@@ -278,7 +283,7 @@ impl Social {
 
     /// Refuse a caller below trusted on a chat it does not hold.
     async fn held_only(&self, call: &Call, who: &Result<Holder, holders::HolderError>, account: &str, channel: &str) -> Result<(), VerbError> {
-        let level = level_of(call);
+        let level = call.level();
         if level == Level::Trusted {
             return Ok(());
         }
@@ -300,21 +305,12 @@ impl Social {
         let (account, channel, thread, _) = self.defaults(&call, who.as_ref().ok(), false).await?;
         self.held_only(&call, &who, &account, &channel).await?;
         let conn = self.conn(&account)?;
-        let mut files: Vec<OutFile> = match call.args.get("files") {
-            Some(Value::Array(a)) => a.iter().map(OutFile::from_value).collect::<Result<_, _>>()?,
+        let listed = match call.args.get("files") {
+            Some(Value::Array(a)) => a.clone(),
             _ => vec![],
         };
-        let path = s(&call.args, "file");
-        if !path.is_empty() {
-            let p = Path::new(&path);
-            if p.is_dir() {
-                return Err(VerbError::value(format!("send attaches one file, and {path:?} is a folder")));
-            }
-            if !p.is_file() {
-                return Err(VerbError::new("FileNotFoundError", format!("send: no local file {path:?}")));
-            }
-            files.push(OutFile { filename: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), body: connectors::FileBody::Path(p.into()) });
-        }
+        let path = Some(s(&call.args, "file")).filter(|p| !p.is_empty()).map(Value::String);
+        let files: Vec<OutFile> = listed.iter().chain(path.as_ref()).map(local_file).collect::<Result<_, _>>()?;
         let text = s(&call.args, "text");
         if text.is_empty() && files.is_empty() {
             return Err(VerbError::value("send needs text, a file, or both"));
@@ -374,7 +370,7 @@ impl Social {
             return Err(VerbError::runtime(format!("account {account:?} keeps no history; use fetch")));
         }
         let who = self.holder(&call).await.ok();
-        let allowed = self.chat_bound(&account, who.as_ref(), level_of(&call)).await;
+        let allowed = self.chat_bound(&account, who.as_ref(), call.level()).await;
         let channel = Some(s(&call.args, "channel")).filter(|c| !c.is_empty());
         if let (Some(a), Some(c)) = (&allowed, &channel) {
             if !a.contains(c) {
@@ -425,14 +421,17 @@ impl Social {
         awm_chat::inline_files(&self.conn(account)?.download_attachments(channel, message, idx).await?, &self.here)
     }
 
-    pub async fn accounts(&self, _call: Call) -> Result<Value, VerbError> {
+    /// Each bot account. A caller below trusted gets only its name and platform.
+    pub async fn accounts(&self, call: Call) -> Result<Value, VerbError> {
+        let trusted = call.trusted();
         let live = self.conns.read().unwrap().iter().map(|(n, c)| (n.clone(), c.live())).collect::<HashMap<_, _>>();
         let out: Vec<Value> = self
             .accounts
             .iter()
-            .map(|a| {
-                json!({"name": a.name, "platform": a.platform, "kind": "bot", "display_name": a.display_name.clone().unwrap_or_default(),
-                    "enabled": a.enabled, "live": live.get(&a.name).copied().unwrap_or(false), "singleton": a.singleton, "owner": "local"})
+            .map(|a| match trusted {
+                true => json!({"name": a.name, "platform": a.platform, "kind": "bot", "display_name": a.display_name.clone().unwrap_or_default(),
+                    "enabled": a.enabled, "live": live.get(&a.name).copied().unwrap_or(false), "singleton": a.singleton, "owner": "local"}),
+                false => json!({"name": a.name, "platform": a.platform}),
             })
             .collect();
         Ok(json!({"accounts": out}))
@@ -465,9 +464,9 @@ impl Social {
         }
         let dms = conn.list_channels(true).await.unwrap_or_default();
         if r.starts_with("dm:") || dms.iter().any(|c| c.kind == "dm" && (c.id == r || c.name.to_lowercase() == name)) {
-            return Err(format!("{} DMs are reserved for notifications and cannot be mounted, except an operator's DM, which `seats` lists", conn.platform()));
+            return Err(format!("{} DMs are reserved for notifications and cannot be mounted, except an operator's DM, which `channel list kind=bot` lists", conn.platform()));
         }
-        Err(format!("account {:?} is not in {r:?}. `seats` lists the chats it is in; invite the bot to add one", conn.account().name))
+        Err(format!("account {:?} is not in {r:?}. `channel list kind=bot` lists the chats it is in; invite the bot to add one", conn.account().name))
     }
 
     pub fn place(&self, account: &str, c: &Channel) -> Place {
@@ -485,16 +484,31 @@ impl Social {
         Place { platform, server: server.into(), kind, chat_name: chat.into(), person: String::new() }
     }
 
+    /// The account's chats and seats. A caller below trusted gets only the chats it holds or
+    /// reads, with no seat's session or Remote Control link.
     pub async fn seats_verb(&self, call: Call) -> Result<Value, VerbError> {
         let account = s(&call.args, "account");
+        let level = call.level();
+        let bound = match (level, self.holder(&call).await) {
+            (Level::Trusted, _) => None,
+            (_, Ok(h)) => Some(self.chat_bound(&account, Some(&h), level).await.unwrap_or_default()),
+            (_, Err(_)) => Some(HashSet::new()),
+        };
         let listed = if account == ROOM { vec![] } else { self.conn(&account)?.list_seats().await? };
         let held: HashMap<String, Mount> = self.db.mounts(Some(&account)).await.into_iter().map(|m| (m.channel_id.clone(), m)).collect();
         let mut stored: BTreeMap<String, Seat> = self.seats.store.all().await.into_iter().filter(|st| st.account == account).map(|st| (st.channel_id.clone(), st)).collect();
         let mut out = vec![];
         let mut add = |c: &Channel, seat: Option<Seat>| {
+            if bound.as_ref().is_some_and(|b| !b.contains(&c.id)) {
+                return;
+            }
             let mut row = chan(c);
             row["holder"] = held.get(&c.id).map_or(Value::Null, Mount::holder);
             row["seat"] = seat.as_ref().map_or(Value::Null, Seat::public);
+            if bound.is_some() && row["seat"].is_object() {
+                row["seat"]["session_id"] = Value::Null;
+                row["seat"]["rc_url"] = Value::Null;
+            }
             if let Some(st) = seat {
                 row["label"] = json!(self.seats.name(&st));
             }
@@ -532,8 +546,7 @@ impl Social {
     }
 
     async fn parent_session(&self, node: &str, session: &str) -> Result<Option<String>, String> {
-        let peer = (node != self.here).then(|| node.to_string());
-        let opts = CallOpts { peer, timeout: Duration::from_secs(30), ..CallOpts::default() };
+        let opts = CallOpts { node: Some(node.to_string()), timeout: Duration::from_secs(30) };
         let out = self.hub.call_with("reflection", "list_other", json!({}), &opts).await.map_err(|e| e.to_string())?;
         for row in out.get("sessions").and_then(Value::as_array).into_iter().flatten() {
             if s(row, "session_id") == session {
@@ -557,7 +570,7 @@ impl Social {
         let label = if seat.name.is_empty() { seat.id.clone() } else { seat.name.clone() };
         let place = self.place(&account, &seat);
         if let Some(st) = self.seats.declared(&account, &seat.id, &place).await {
-            return Ok(json!({"ok": false, "error": format!("{label} is a seat on {}: run `seats adopt account={account} channel={} session_id=<session id>` there", st.node, seat.id)}));
+            return Ok(json!({"ok": false, "error": format!("{label} is a seat on {}: run `channel open kind=seat name={account}/{} action=claim session=<session id>` there", st.node, seat.id)}));
         }
         let prev = self.db.holder(&account, &seat.id).await;
         let evicted = prev.filter(|p| (p.node.as_str(), p.session_id.as_str()) != (who.node.as_str(), who.session.as_str()));
@@ -566,7 +579,7 @@ impl Social {
                 return Ok(json!({"ok": false, "error": format!("{label} is held by {} since {}. Pass force=true to take it.", holder_label(e), e.mounted_at), "holder": e.holder()}));
             }
         }
-        if let Some(why) = self.mount_refusal(level_of(&call), &account, &seat.id, &who, evicted.as_ref()).await {
+        if let Some(why) = self.mount_refusal(call.level(), &account, &seat.id, &who, evicted.as_ref()).await {
             return Ok(json!({"ok": false, "error": format!("{label}: {why}")}));
         }
         let row = self.db.mount(Mount { account: account.clone(), channel_id: seat.id.clone(), channel_name: seat.name.clone(), node: who.node.clone(), session_id: who.session.clone(), session_name: who.name.clone(), mounted_at: String::new() }).await.map_err(|e| VerbError::runtime(e.to_string()))?;
@@ -626,7 +639,7 @@ impl Social {
             return Err(VerbError::value("forward: no pushed line names a chat for this session"));
         };
         let message_id = Some(s(&call.args, "message_id")).filter(|m| !m.is_empty()).unwrap_or(last_id);
-        let level = level_of(&call);
+        let level = call.level();
         self.held_only(&call, &Ok(who.clone()), &src_account, &src_channel).await?;
         let account = Some(s(&call.args, "account")).filter(|a| !a.is_empty()).unwrap_or_else(|| src_account.clone());
         let target_ref = s(&call.args, "channel");
@@ -654,12 +667,12 @@ impl Social {
 
     /// The seat an Ops switch names, for operations on this node only.
     async fn ops_seat(&self, call: &Call) -> Result<crate::seats::store::Seat, VerbError> {
-        if !switch_caller(call.plugin.as_deref(), call.from_peer()) {
+        if !switch_caller(call.caller_plugin(), call.remote()) {
             return Err(VerbError::permission(format!("{}: only operations on this node runs this", call.verb)));
         }
         let seat = s(&call.args, "seat");
         let (account, channel) = seat.split_once('/').filter(|(a, c)| !a.is_empty() && !c.is_empty()).ok_or_else(|| VerbError::value(format!("seat {seat:?} is not <account>/<channel_id>")))?;
-        self.seats.store.get(account, channel).await.ok_or_else(|| VerbError::value(format!("{seat} is no seat social has seen; `seats` lists them")))
+        self.seats.store.get(account, channel).await.ok_or_else(|| VerbError::value(format!("{seat} is no seat social has seen; `channel list kind=seat` lists them")))
     }
 
     /// The Remote Control switch on Ops: operations on this node is the one caller.
@@ -689,10 +702,10 @@ impl Social {
 
     /// The node a seat host's call speaks for: the door's stamp, and no session's word.
     fn seat_host(&self, call: &Call) -> Result<String, VerbError> {
-        if call.caller_claim().is_some() || call.caller_session_id().is_some() {
-            return Err(VerbError::permission(format!("{}: only a node's seats plugin calls this", call.verb)));
+        if call.caller_session().is_some() {
+            return Err(VerbError::permission(format!("{}: only a seat host's channel service calls this", call.verb)));
         }
-        Ok(call.peer_node().unwrap_or(&self.here).to_string())
+        Ok(call.caller.node.clone())
     }
 
     pub async fn seat_pull(&self, call: Call) -> Result<Value, VerbError> {
@@ -725,12 +738,31 @@ impl Social {
         match s(&call.args, "action").as_str() {
             "react" => self.react_to(&account, &channel, &message, &call.args).await,
             "download" => self.inline_files(&account, &channel, &message, idx(&call.args)).await,
-            "delete" => {
-                self.conn(&account)?.edit(&channel, &message, &format!("deleted: {}", s(&call.args, "reason"))).await?;
-                Ok(json!({"ok": true, "message_id": message}))
-            }
-            other => Err(VerbError::value(format!("seat_act: action is react, download or delete, not {other:?}"))),
+            "edit" | "delete" => self.patch_message(&account, &channel, &message, &call.args).await,
+            other => Err(VerbError::value(format!("seat_act: action is react, download, edit or delete, not {other:?}"))),
         }
+    }
+
+    /// Edit or take back a message the bot sent, in a chat the caller holds.
+    pub async fn chat_patch(&self, call: Call) -> Result<Value, VerbError> {
+        let who = self.holder(&call).await;
+        let (account, channel) = (s(&call.args, "account"), s(&call.args, "channel"));
+        self.held_only(&call, &who, &account, &channel).await?;
+        self.patch_message(&account, &channel, &s(&call.args, "message_id"), &call.args).await
+    }
+
+    /// Rewrite one of the bot's messages: to `text` on `edit`, to `deleted: <reason>` on `delete`.
+    async fn patch_message(&self, account: &str, channel: &str, message: &str, args: &Value) -> Result<Value, VerbError> {
+        if message.is_empty() {
+            return Err(VerbError::value("a patch names the bot's message by `message_id`"));
+        }
+        let text = match s(args, "action").as_str() {
+            "edit" => Some(s(args, "text")).filter(|t| !t.is_empty()).ok_or_else(|| VerbError::value("edit gives the new `text`"))?,
+            "delete" => format!("deleted: {}", s(args, "reason")),
+            other => return Err(VerbError::value(format!("a patch's action is edit or delete, not {other:?}"))),
+        };
+        self.conn(account)?.edit(channel, message, &text).await?;
+        Ok(json!({"ok": true, "message_id": message}))
     }
 
     /// Whether `node` hosts this chat's seat or holds it by hand.

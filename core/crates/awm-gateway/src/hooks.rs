@@ -73,6 +73,20 @@ async fn stamp_of(dir: &Path) -> String {
     tokio::task::spawn_blocking(move || stamp(&dir)).await.unwrap_or_default()
 }
 
+/// The stamps of the SDK folders `p`'s install hooks name (`core/sdk/<version>/<package>`), which
+/// lie outside the plugin's folder: a hook reruns when its pinned SDK changes.
+fn sdk_stamp(p: &Plugin, workspace: &Path) -> String {
+    let mut dirs: Vec<String> = p
+        .install
+        .iter()
+        .filter_map(|hook| std::fs::read_to_string(hook).ok())
+        .flat_map(|text| text.match_indices("core/sdk/").map(|(at, _)| text[at..].split(|c: char| c.is_whitespace() || "\"'`;)".contains(c)).next().unwrap_or_default().to_string()).collect::<Vec<_>>())
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    dirs.iter().map(|d| workspace.join(d)).filter(|d| d.is_dir()).map(|d| format!(" {}", stamp(&d))).collect()
+}
+
 /// Run `plugin`'s install hooks unless its stamp matches the last success. A failure is kept,
 /// so the loader refuses the plugin until its folder changes; the error names the hook's last
 /// output lines. `Ok(true)` when the hooks ran.
@@ -85,7 +99,8 @@ pub async fn ensure(gw: &Gateway, plugin: &str) -> Result<bool, String> {
     let _one_at_a_time = gw.hooks.running.lock().await;
     let path = stamp_path(&gw.state, plugin);
     let before = stamp_of(&p.dir).await;
-    if std::fs::read_to_string(&path).is_ok_and(|s| s.trim() == before) {
+    let sdk = sdk_stamp(&p, &gw.cfg().workspace_dir(&gw.state));
+    if std::fs::read_to_string(&path).is_ok_and(|s| s.trim() == format!("{before}{sdk}")) {
         return Ok(false);
     }
     if let Some((_, reason)) = gw.hooks.failed().get(plugin).filter(|(at, _)| *at == before) {
@@ -104,7 +119,7 @@ pub async fn ensure(gw: &Gateway, plugin: &str) -> Result<bool, String> {
     // Taken after the hooks, which may write into the folder, such as an editable install.
     let after = stamp_of(&p.dir).await;
     std::fs::create_dir_all(plugin_state(&gw.state, plugin)).map_err(|e| e.to_string())?;
-    crate::survival::write_atomic(&path, &after).map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::survival::write_atomic(&path, &format!("{after}{sdk}")).map_err(|e| format!("{}: {e}", path.display()))?;
     tracing::info!("plugin {plugin}: installed");
     // The loader resolved the pages before the hooks ran, and a hook may build or rebuild one.
     match crate::loader::pages_now(&p) {

@@ -203,10 +203,14 @@ mod tests {
                     diffs.push((tool.into(), spec.verb.into(), "surfaces".into()));
                 }
                 let (bp, op) = (b["params"].as_array().unwrap(), spec.params.as_array().unwrap());
-                if bp.len() != op.len() {
-                    diffs.push((tool.into(), spec.verb.into(), "param count".into()));
+                for got in op.iter().filter(|g| !bp.iter().any(|w| w["name"] == g["name"])) {
+                    diffs.push((tool.into(), spec.verb.into(), format!("adds param {}", got["name"].as_str().unwrap())));
                 }
-                for (want, got) in bp.iter().zip(op) {
+                for want in bp {
+                    let Some(got) = op.iter().find(|g| g["name"] == want["name"]) else {
+                        diffs.push((tool.into(), spec.verb.into(), format!("drops param {}", want["name"].as_str().unwrap())));
+                        continue;
+                    };
                     let mut got = as_described(got);
                     if got == *want {
                         continue;
@@ -225,7 +229,7 @@ mod tests {
         let target_verbs = ["compact", "interrupt", "resume", "send", "set", "status", "stop"];
         let mut want: Vec<(String, String, String)> = target_verbs
             .iter()
-            .flat_map(|v| ["session_id", "pid"].map(|p| (HARNESS_TOOL.to_string(), v.to_string(), format!("{p} description added"))))
+            .flat_map(|v| ["session_id description added", "drops param pid"].map(|d| (HARNESS_TOOL.to_string(), v.to_string(), d.to_string())))
             .collect();
         let mut got = differences();
         want.sort();
@@ -255,7 +259,7 @@ mod tests {
             sup: Supervisor::new(paths.clone()),
             sessions: Sessions { fork: fork::Fork::new(port), procs: Box::new(FakeProcs::default()), reporter, lifecycle: Lifecycle::new().0, compact_wait: COMPACT_WAIT, poll: POLL },
             settings: Settings::new(paths.settings_file()),
-            hub: awm_plugin_sdk::Hub::new(&format!("http://127.0.0.1:{port}"), None),
+            hub: awm_plugin_sdk::Hub::new(dir.path(), "test", "dsh", dir.path().join("dsh.key")),
             workspace: paths.workspace.clone(),
         });
         app.boot().await;

@@ -1,4 +1,4 @@
-//! What social knows of the seats. A seat runs on its host's `seats` plugin. Social owns which
+//! What social knows of the seats. A seat runs in its host's channel service. Social owns which
 //! node each seated chat belongs to, and a durable queue per host that the host pulls and acks.
 //! alcor has no route to a seat host, so the host opens every connection.
 

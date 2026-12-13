@@ -1,38 +1,46 @@
-//! The gateway serves from its cached peer tables while a slow or dead peer is still asked.
+//! The gateway serves from the last catalogue each peer sent while a slow or dead edge is
+//! still dialed.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use awm_gateway::config::Config;
-use awm_gateway::peer::{BoxFuture, PeerError, PeerTransport};
+use awm_gateway::peer::{BoxFuture, EdgeOpener, WsPipe};
 use awm_gateway::Gateway;
-use awm_proto::CallContext;
+use awm_proto::WsMsg;
 use serde_json::{json, Value};
 
-/// Each peer answers `tools` with its table after its delay.
-struct DelayedPeers(BTreeMap<String, (Duration, Value)>);
+/// Each peer's catalogue link sends its catalogue after its delay. `None` never answers.
+struct DelayedEdges(BTreeMap<String, Option<(Duration, Value)>>);
 
-impl PeerTransport for DelayedPeers {
+impl EdgeOpener for DelayedEdges {
     fn peers(&self) -> Vec<String> {
         self.0.keys().cloned().collect()
     }
 
-    fn invoke<'a>(&'a self, peer: &'a str, _: &'a str, _: Value, _: &'a CallContext) -> BoxFuture<'a, Result<String, PeerError>> {
-        Box::pin(async move { Err(PeerError::Unreachable { peer: peer.into(), reason: "test".into() }) })
-    }
-
-    fn tools<'a>(&'a self, peer: &'a str) -> BoxFuture<'a, Result<Value, PeerError>> {
+    fn open<'a>(&'a self, peer: &'a str, _path: &'a str, _wake: bool) -> BoxFuture<'a, Result<WsPipe, String>> {
         Box::pin(async move {
-            let (delay, table) = self.0[peer].clone();
-            tokio::time::sleep(delay).await;
-            Ok(table)
+            let Some((delay, cat)) = self.0[peer].clone() else { return std::future::pending().await };
+            let (mine, theirs) = WsPipe::pair();
+            tokio::spawn(async move {
+                let WsPipe { tx, mut rx } = theirs;
+                tokio::time::sleep(delay).await;
+                let _ = tx.send(WsMsg::Text(cat.to_string()));
+                while rx.recv().await.is_some() {}
+            });
+            Ok(mine)
         })
     }
 }
 
-fn table(tool: &str) -> Value {
-    json!([{"name": tool, "major": 1, "plugin": tool}])
+/// A node's catalogue holding one tool with one public verb.
+pub fn catalogue(node: &str, tool: &str) -> Value {
+    json!({"node": node, "connected": true, "entries": [{
+        "tool": tool, "plugin": tool, "service": tool,
+        "verbs": [{"name": "get", "level": "public", "user": true}],
+        "builds": [{"build": "stable", "version": "1", "up": true}],
+    }]})
 }
 
 async fn owner_peer(url: &str, tool: &str) -> Option<String> {
@@ -45,30 +53,28 @@ async fn a_dead_peer_does_not_hold_up_serving() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join(".awm");
     let roots = dir.path().join("roots");
-    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(state.join("run")).unwrap();
     std::fs::create_dir_all(&roots).unwrap();
     std::fs::write(
         state.join("config.toml"),
         format!("node = \"here\"\nlisten = \"127.0.0.1:0\"\nworkspace = {:?}\ncore_roots = [{:?}]\n", dir.path(), roots),
     )
     .unwrap();
-    std::fs::write(
-        state.join("peer-tools.json"),
-        json!({"dead": table("dead_tool"), "gone": table("gone_tool")}).to_string(),
-    )
-    .unwrap();
-    let peers = DelayedPeers(BTreeMap::from([
-        ("dead".to_string(), (Duration::from_secs(3600), table("never_tool"))),
-        ("late".to_string(), (Duration::from_millis(300), table("late_tool"))),
+    let last = json!({"node": "here", "nodes": {"dead": catalogue("dead", "dead_tool"), "gone": catalogue("gone", "gone_tool")}});
+    std::fs::write(state.join("run/catalogue.json"), last.to_string()).unwrap();
+    let edges = DelayedEdges(BTreeMap::from([
+        ("dead".to_string(), None),
+        ("late".to_string(), Some((Duration::from_millis(300), catalogue("late", "late_tool")))),
     ]));
     let cfg = Config::load(&state).unwrap();
 
-    let gw = tokio::time::timeout(Duration::from_secs(2), Gateway::open_with(&state, cfg, Arc::new(peers)))
+    let gw = tokio::time::timeout(Duration::from_secs(2), Gateway::open_with(&state, cfg, Arc::new(edges)))
         .await
         .expect("open_with waited on a peer")
         .unwrap();
-    assert_eq!(gw.owner("dead_tool").and_then(|o| o.peer).as_deref(), Some("dead"), "the cached table loads");
-    assert!(gw.owner("gone_tool").is_none(), "a node that is no longer a peer is dropped from the cache");
+    assert_eq!(gw.owner("dead_tool").and_then(|o| o.peer).as_deref(), Some("dead"), "the last catalogue loads");
+    assert!(!gw.catalogue.peers()["dead"].connected, "marked down until its edge comes up");
+    assert!(gw.owner("gone_tool").is_none(), "a node this one no longer dials is dropped");
     assert!(gw.owner("late_tool").is_none());
 
     tokio::spawn(awm_gateway::server::serve(gw.clone()));
@@ -93,11 +99,18 @@ async fn a_dead_peer_does_not_hold_up_serving() {
         }
     })
     .await
-    .expect("the late peer's table never arrived");
+    .expect("the late peer's catalogue never arrived");
     assert_eq!(late, "late");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !gw.tools().contains_key("late_tool") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("no face for the late peer's tool");
 
-    let cache: Value = serde_json::from_str(&std::fs::read_to_string(state.join("peer-tools.json")).unwrap()).unwrap();
-    assert_eq!(cache["late"][0]["name"], "late_tool");
-    assert_eq!(cache["dead"][0]["name"], "dead_tool");
-    assert!(cache.get("gone").is_none());
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(state.join("run/catalogue.json")).unwrap()).unwrap();
+    assert_eq!(written["nodes"]["late"]["entries"][0]["tool"], "late_tool");
+    assert_eq!(written["nodes"]["dead"]["entries"][0]["tool"], "dead_tool");
+    assert!(written["nodes"].get("gone").is_none());
 }

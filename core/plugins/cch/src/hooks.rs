@@ -78,6 +78,10 @@ impl std::fmt::Display for PostError {
 pub trait Hub {
     /// POSTs `{name, args}` with `X-Awm-Caller-Pid: caller_pid`, and answers the response body.
     fn invoke(&self, name: &str, args: &Value, caller_pid: u32, timeout: Duration) -> Result<Value, PostError>;
+
+    /// Calls `tool`'s `verb` as the cch plugin over the mesh, and answers the verb's result: the
+    /// route to a verb that faces plugins, such as operations' hooks.
+    fn call_as_plugin(&self, tool: &str, verb: &str, args: &Value, timeout: Duration) -> Result<Value, PostError>;
 }
 
 /// [`Hub`] over a raw HTTP/1.1 POST on a blocking `TcpStream`.
@@ -194,7 +198,22 @@ impl Hub for HttpHub {
         }
         parse_response(&raw)
     }
+
+    fn call_as_plugin(&self, tool: &str, verb: &str, args: &Value, timeout: Duration) -> Result<Value, PostError> {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(io_error)?;
+        let opts = awm_plugin_sdk::CallOpts { timeout, ..awm_plugin_sdk::CallOpts::default() };
+        runtime.block_on(mesh().call_with(tool, verb, args.clone(), &opts)).map_err(|e| PostError::Failed(e.to_string()))
+    }
 }
+
+/// cch on this node's mesh, signing with its plugin key.
+fn mesh() -> awm_plugin_sdk::Hub {
+    let awm_dir = awm_plugin_sdk::config::awm_dir();
+    let key = awm_proto::mesh::Paths::new(&awm_dir).plugin_key(PLUGIN);
+    awm_plugin_sdk::Hub::new(awm_dir, &awm_plugin_sdk::config::node_name(), PLUGIN, key)
+}
+
+const PLUGIN: &str = "cch";
 
 /// The `result` of an `/invoke` answer, parsed once more when the gateway sent it as a string.
 pub(crate) fn result_of(payload: &Value) -> Option<Value> {
@@ -319,8 +338,8 @@ pub fn brief(input: &[u8], hub: &dyn Hub, seen: &Path, claude_pid: impl FnOnce()
             if let (true, Some(id), Some(parent)) = (cleared, ledger::key(sid), ledger::key(&before)) {
                 let args = json!({"session_id": id, "kind": "clear", "parent": parent});
                 let _ = hub.invoke("reflection_harness_event", &args, parent_pid(), CLEAR_TIMEOUT);
-                let ops = json!({"session_id": id, "parent": parent});
-                let _ = hub.invoke("operations_hook_session_clear", &ops, parent_pid(), CLEAR_TIMEOUT);
+                // The hook verbs face plugins, and a plugin's call carries no session: name the new id.
+                let _ = hub.call_as_plugin("operations", "hook_session_clear", &json!({"session_id": id, "parent": parent}), CLEAR_TIMEOUT);
             }
         }
     }
@@ -731,6 +750,13 @@ mod tests {
             self.calls.borrow_mut().push((name.into(), args.clone(), caller_pid, timeout));
             (self.answer)(name, args)
         }
+
+        /// Recorded as `tool.verb`, apart from the agent route's `tool_verb`.
+        fn call_as_plugin(&self, tool: &str, verb: &str, args: &Value, timeout: Duration) -> Result<Value, PostError> {
+            let name = format!("{tool}.{verb}");
+            self.calls.borrow_mut().push((name.clone(), args.clone(), 0, timeout));
+            (self.answer)(&name, args)
+        }
     }
 
     /// A gateway on a local port that answers one request with `response` and hands back what it got.
@@ -824,6 +850,9 @@ mod tests {
         let parent = "cc00000000000040008000000000000001";
         assert_eq!(clears(&hub), vec![json!({"session_id": "cc00000000000040008000000000000002", "kind": "clear", "parent": parent})]);
         assert_eq!(hub.calls.borrow()[0].3, CLEAR_TIMEOUT);
+        let ops: Vec<Value> = hub.calls.borrow().iter().filter(|c| c.0 == "operations.hook_session_clear").map(|c| c.1.clone()).collect();
+        assert_eq!(ops, vec![json!({"session_id": "cc00000000000040008000000000000002", "parent": parent})], "a plugin's call names the new id beside parent");
+        assert!(hub.calls.borrow().iter().all(|c| !c.0.starts_with("operations_")), "no hook verb takes the agent route");
     }
 
     fn payload(over: Value) -> Map<String, Value> {

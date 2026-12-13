@@ -52,8 +52,8 @@ def _lease_from(monkeypatch, status="granted") -> list:
 
     _Lease.status = status
 
-    async def _acquire(service, host, *, peer, node):
-        assert (service, peer) == ("ssh-arbiter", "alcor")
+    async def _acquire(service, host, *, node, requester):
+        assert (service, node) == ("ssh-arbiter", "alcor")
         return _Lease()
 
     monkeypatch.setenv("AWM_SSH_SLOT_PEER", "alcor")
@@ -95,7 +95,7 @@ def _no_live_gateway(monkeypatch):
     async def _refuse(*_a, **_kw):
         raise RuntimeError("test tried to reach the live gateway")
 
-    monkeypatch.setattr(ssh_service.gatewayclient, "call", lambda tool, verb, args=None, *, peer=None, **kw: (_refuse)(peer, tool, verb, args, **kw))
+    monkeypatch.setattr(ssh_service.gatewayclient, "call", lambda tool, verb, args=None, *, node=None, **kw: (_refuse)(node, tool, verb, args, **kw))
     monkeypatch.setattr(ssh_service.gatewayclient, "call", _refuse)
 
 
@@ -400,6 +400,29 @@ class TestStateMachine:
         assert (await svc.status())["connections"]["fir"]["status"] == "disconnected"
         assert svc._host("fir").state == ConnState.DISCONNECTED
 
+    async def test_status_carries_the_arbiter_and_survives_its_outage(
+            self, isolated_dirs, monkeypatch) -> None:
+        from awm import gatewayclient
+        monkeypatch.setenv("AWM_SSH_SLOT_PEER", "alcor")
+        calls = []
+
+        async def _answer(tool, verb, args, node=None, timeout=None):
+            calls.append((tool, verb, node))
+            return {"held": {}, "leases": []}
+
+        monkeypatch.setattr(gatewayclient, "call", _answer)
+        out = await SSHService().status()
+        assert out["arbiter"] == {"node": "alcor", "held": {}, "leases": []}
+        assert calls == [("ssh-arbiter", "status", "alcor")]
+
+        async def _down(*_a, **_k):
+            raise ConnectionError("edge down")
+
+        monkeypatch.setattr(gatewayclient, "call", _down)
+        out = await SSHService().status()
+        assert out["arbiter"]["error"] == "ssh-arbiter@alcor did not answer: edge down"
+        assert "fir" in out["connections"]
+
     async def test_do_connect_raise_does_not_strand_authenticating(
             self, isolated_dirs, monkeypatch) -> None:
         svc = SSHService()
@@ -645,7 +668,7 @@ class TestNothingWasSpent:
                 return {} if seen is None else {"transactions_seen": seen}
             return {}
 
-        monkeypatch.setattr(ssh_service.gatewayclient, "call", lambda tool, verb, args=None, *, peer=None, **kw: (_call)(peer, tool, verb, args, **kw))
+        monkeypatch.setattr(ssh_service.gatewayclient, "call", lambda tool, verb, args=None, *, node=None, **kw: (_call)(node, tool, verb, args, **kw))
 
     async def _saw_nothing(self, monkeypatch, *, armed, now):
         svc = SSHService()
@@ -674,7 +697,7 @@ class TestNothingWasSpent:
         async def _boom(*a, **k):
             raise RuntimeError("2fa unreachable")
 
-        monkeypatch.setattr(ssh_service.gatewayclient, "call", lambda tool, verb, args=None, *, peer=None, **kw: (_boom)(peer, tool, verb, args, **kw))
+        monkeypatch.setattr(ssh_service.gatewayclient, "call", lambda tool, verb, args=None, *, node=None, **kw: (_boom)(node, tool, verb, args, **kw))
         svc = SSHService()
         rec = ssh_service._AttemptRecord(spawned=True, twofa_seen_at_arm=7)
         assert await svc._duo_saw_nothing(resolve_host("fir"), rec) is False
@@ -724,7 +747,7 @@ class TestDependenciesBeforeTheLogin:
             raise AssertionError("no push may fire without the approver")
 
         monkeypatch.setattr(ssh_service.gatewayclient, "call",
-                            lambda tool, verb, args=None, *, peer=None, **kw: (_mira_restarting)(peer, tool, verb, args, **kw))
+                            lambda tool, verb, args=None, *, node=None, **kw: (_mira_restarting)(node, tool, verb, args, **kw))
         monkeypatch.setattr(ssh_service.asyncio, "create_subprocess_exec", _spawn)
         monkeypatch.setattr(svc, "_check_master", _false)
 

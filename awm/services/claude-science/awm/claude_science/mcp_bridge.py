@@ -3,12 +3,12 @@
 The gateway's own ``/mcp`` serves every tool to a caller on this node. This
 module serves the remote claude-science client only an allowlisted slice: a
 minimal JSON-RPC endpoint speaking MCP's ``initialize`` /
-``tools/list`` / ``tools/call``, translating each call into the gateway's own
-``GET /tools`` and ``POST /invoke``. Its loopback listener is the service's
+``tools/list`` / ``tools/call``. It lists from the gateway's ``GET /tools`` and calls each verb
+over the mesh. Its loopback listener is the service's
 ``mount``, which the gateway serves at ``/s/claude-science/``, so httpsfront
 gives it TLS and the edge session and there is no second listener to secure.
-Each call carries the service token, so the gateway stamps this plugin as its
-caller. The allowlist is the only check on which verbs it reaches.
+Each call is signed as this plugin, so a callee's caller list holds it to the
+``[[calls]]`` of its manifest. The allowlist narrows that further.
 
 **This is not the Claude Science workbench's connector, and cannot be.** It was
 built to be one, on the reasoning that a *remote* connector is called by the app
@@ -48,7 +48,8 @@ from typing import Any
 
 import httpx
 
-from awm.gatewayclient import hub_base_url, service_token
+from awm import gatewayclient
+from awm.gatewayclient import hub_base_url
 
 log = logging.getLogger("awm.claude_science.mcp_bridge")
 
@@ -74,12 +75,14 @@ PROTOCOL_VERSION = "2025-06-18"
 #: verbs are marked that way. Allowlisting a domain here therefore grants more
 #: than the same domain grants over MCP.
 #:   scope write                — mutates branches
-#:   services / gateway control — can stop the very service serving this
+#:   services / gateway control — can stop the very service serving this.
+#:     ``gateway coverage`` is the one gateway verb listed: it only reads.
 DEFAULT_ALLOWLIST: dict[str, tuple[str, ...]] = {
     "scope": ("search", "resolve"),
     "journal": ("fetch",),
     "search": ("query", "get"),
-    "dvc": ("coverage", "scope_status"),
+    "gateway": ("coverage",),
+    "dvc": ("scope_status",),
 }
 
 
@@ -125,11 +128,6 @@ def is_allowed(domain: str, verb: str) -> bool:
     return verb in ALLOW.get(domain, ())
 
 
-def _headers() -> dict[str, str]:
-    token = service_token()
-    return {"X-Awm-Service-Token": token} if token else {}
-
-
 async def _catalog(client: httpx.AsyncClient) -> list[dict[str, Any]]:
     """The allowlisted verbs, described from the gateway's live catalog.
 
@@ -139,7 +137,7 @@ async def _catalog(client: httpx.AsyncClient) -> list[dict[str, Any]]:
     allowlist entry for a domain that is not running should be invisible, not a
     tool that always errors.
     """
-    resp = await client.get(f"{hub_base_url()}/tools", headers=_headers(), timeout=30.0)
+    resp = await client.get(f"{hub_base_url()}/tools", timeout=30.0)
     resp.raise_for_status()
     payload = resp.json()
     entries = payload.get("tools") if isinstance(payload, dict) else payload
@@ -163,19 +161,6 @@ async def _catalog(client: httpx.AsyncClient) -> list[dict[str, Any]]:
                 or {"type": "object", "properties": {}},
             })
     return tools
-
-
-async def _invoke(client: httpx.AsyncClient, domain: str, verb: str,
-                  args: dict[str, Any]) -> Any:
-    resp = await client.post(
-        f"{hub_base_url()}/invoke",
-        json={"name": f"{domain}_{verb}", "args": args or {}},
-        headers=_headers(),
-        timeout=300.0,
-    )
-    resp.raise_for_status()
-    body = resp.json()
-    return body.get("result", body)
 
 
 def _rpc_error(req_id: Any, code: int, message: str) -> dict[str, Any]:
@@ -229,8 +214,7 @@ async def handle_rpc(message: dict[str, Any],
                 f"{domain}.{verb} is not on this connector's allowlist",
             )
         try:
-            result = await _invoke(client, domain, verb,
-                                   params.get("arguments") or {})
+            result = await gatewayclient.call(domain, verb, params.get("arguments") or {}, timeout=300.0)
         except Exception as exc:  # noqa: BLE001 — surface, never crash the bridge
             log.warning("tools/call %s.%s failed: %s", domain, verb, exc)
             return _rpc_ok(req_id, {

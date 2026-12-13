@@ -23,7 +23,7 @@ outlives us. Stopping the service does not stop the workbench; ``stop`` is an
 explicit verb for when you mean it.
 
 What that buys, versus the hand-rolled systemd unit this replaces: the daemon
-is visible in ``awm services list``, its health is a verb rather than a
+is visible in ``awm gateway services``, its health is a verb rather than a
 ``systemctl status``, and starting/stopping/restarting it is reachable from any
 node in the fleet.
 

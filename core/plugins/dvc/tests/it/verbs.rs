@@ -48,12 +48,17 @@ fn the_verb_table_is_the_wire_contract() {
 }
 
 #[test]
-fn the_plugin_manifest_names_the_tool_and_turns_it_on() {
+fn the_plugin_manifest_lists_every_verb_the_service_publishes() {
     let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("awm-plugin.toml")).unwrap();
     let doc: toml::Table = text.parse().unwrap();
-    let tools: Vec<(String, String)> =
-        doc["tool"].as_array().unwrap().iter().map(|t| (t["name"].as_str().unwrap().to_string(), t["tier"].as_str().unwrap().to_string())).collect();
-    assert_eq!(tools, [("dvc".to_string(), "on".to_string())]);
+    let tools = doc["tool"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"].as_str(), Some("dvc"));
+    let mut listed: Vec<&str> = tools[0]["verbs"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    let mut published: Vec<&str> = verbs().iter().map(|v| v.name).collect();
+    listed.sort();
+    published.sort();
+    assert_eq!(listed, published);
 }
 
 #[tokio::test]
@@ -65,7 +70,8 @@ async fn every_declared_verb_has_a_handler() {
         api: common::FakeApi::new(|m, p, _| Err(awm_plugin_dvc::globus::GlobusError(format!("offline: {m} {p}")))),
         watcher: None,
         hub: None,
-        plugin_dir: w.root.join("plugin"),
+        unit_dir: w.root.join("units"),
+        systemctl: |_| Ok(()),
         hook_bin: "/bin/true".into(),
     });
     for v in verbs() {

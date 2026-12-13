@@ -77,7 +77,7 @@ A **plugin** is a folder under `awm/services/` or `awm/plugins/` with an `awm-pl
 
 | File | Required? | Purpose |
 |---|---|---|
-| `awm-plugin.toml` | **yes** | The manifest: its services, the tools it publishes with major and tier (`on` or `off`), its pages and its `[needs]`. Every function a service registers is published as `<tool>_<verb>`. The format is `docs/redux/drafts/plugin-contract.md`. |
+| `awm-plugin.toml` | **yes** | The manifest: its services, the tools it publishes with major and verbs, its pages, its `[needs]` and its `[[calls]]`. Every function a service registers is published as `<tool>_<verb>`. The format is `docs/redux/drafts/plugin-contract.md`. |
 | `run.sh` | **yes**, executable | The only thing the gateway runs to start the service: `bash run.sh`. It must launch the process with no arguments. |
 | `INSTALL.md` | **yes** | Install notes: deps, env, anything an operator needs. |
 | `install.sh` | optional | Editable-installs the service's deps and writes the `.runtime-env` sidecar. The manifest's `install` names it. |
@@ -117,12 +117,12 @@ A **non-Python service** execs its binary. The binary reads the variables above,
 ### Controlling a service
 
 ```bash
-awm services list                 # each service: status, pid, enabled, tools
-awm services start <name>         # start one, and clear its crash-loop breaker
-awm services stop <name>
-awm services restart <name>
-awm services enable <name>        # writes .awm/enabled.json, then starts it
-awm services disable <name>       # stops it and keeps it down across restarts
+awm gateway services                         # each service: status, pid, enabled, tools
+awm gateway service-start --name <name>      # start one, and clear its crash-loop breaker
+awm gateway service-stop --name <name>
+awm gateway service-restart --name <name>
+awm gateway enable --name <name>             # writes .awm/enabled.json, then starts it
+awm gateway disable --name <name>            # stops it and keeps it down across restarts
 awm plugins                       # what loaded, what was refused and why
 awm reload [--restart a,b]        # start added plugins, stop removed ones; restart only the named
 awm restart <plugin> [--force]    # restart one plugin through the reload path
@@ -190,7 +190,7 @@ The gateway reads its configuration from `.awm/config.toml` only. Put an environ
 
 ### The CLI
 
-`awm --help` lists the core commands. Any other first word names a tool: `awm <tool> <verb> [--key value]… [--json '{…}'] [--peer <node>]` runs one verb through the same catalog as MCP, hidden verbs included. `awm <tool> --help` lists a tool's verbs, and `awm <tool> <verb> --help` shows one verb's parameters. MCP folds each tool into one `{verb, args, peer}` call, and leaves out the tools whose tier is `off`.
+`awm --help` lists the core commands. Any other first word names a tool: `awm <tool> <verb> [--key value]… [--json '{…}'] [--stable]` runs one verb through the same catalog as MCP, hidden verbs included. A tool that takes `node` runs on another node with `--node <node>`. `awm <tool> --help` lists a tool's verbs, and `awm <tool> <verb> --help` shows one verb's parameters. MCP folds each tool into one `{verb, args, stable}` call, and lists only `gateway`, `tools`, the node's pick and what the session loaded.
 
 ## Project data — versioning and concurrency
 
@@ -241,8 +241,8 @@ Operational notes:
 ## Off-site backup
 
 Chinook is the remote for the cache the way GitHub is the remote for the code.
-A daily routine timer runs `dvc run-job`, which pushes `data/.dvc_cache` to the
-chinook Globus collection and blocks until the transfer reaches a terminal state. It is
+dvc's daily timer submits the `cache_sync` job, which pushes `data/.dvc_cache` to the
+chinook Globus collection, and dvc's watcher follows the transfer to a terminal state. It is
 **append-only**: nothing this service does deletes on the remote, which is what
 makes a local `dvc gc` recoverable rather than permanent.
 
@@ -284,7 +284,7 @@ test/                         # contract/ (manifest and call checks), install/ (
 
 **Gateway won't start**: Read `.awm/awm.log`. Run `awm plugins` once it is up, for any plugin the loader refused.
 
-**A service is down**: `awm services list` shows its status. A `failed` service tripped its crash-loop breaker. Read `.awm/logs/<service>.log`, fix the cause, then run `awm services start <name>`.
+**A service is down**: `awm gateway services` shows its status. A `failed` service tripped its crash-loop breaker. Read `.awm/logs/<service>.log`, fix the cause, then run `awm gateway service-start --name <name>`.
 
 **Database issues**: Each plugin owns its DB under `.awm/services/<svc>/<svc>.db`. Delete the offending one and restart the service, which seeds it again.
 

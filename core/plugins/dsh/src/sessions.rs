@@ -196,25 +196,12 @@ impl Sessions {
                                  and {why}, so dsh cannot tell which session called")})
     }
 
-    /// The row a verb names by `session_id`, `ref` or the caller's `pid`.
-    pub async fn target(&self, args: &Value, fork_pid: Option<u32>) -> Result<Value, ForkError> {
-        let reference = contract::args::text(args.get("session_id"));
-        let row = if let Some(r) = &reference {
-            self.by_id(r).await?
-        } else if truthy(args.get("pid")) {
-            let who = self.resolve(pid_arg(args.get("pid")), fork_pid).await;
-            let Some(sid) = who.get("session_id").and_then(Value::as_str) else {
-                let why = who.get("error").and_then(Value::as_str).unwrap_or("the caller is no DeepSeek harness session");
-                return Err(ForkError(why.to_string()));
-            };
-            self.by_id(sid).await?
-        } else {
+    /// The row a verb names by `session_id`.
+    pub async fn target(&self, args: &Value) -> Result<Value, ForkError> {
+        let Some(reference) = contract::args::text(args.get("session_id")) else {
             return Err(ForkError("name a session with session_id".into()));
         };
-        row.ok_or_else(|| {
-            let shown = reference.as_deref().map(repr).unwrap_or_else(|| "None".into());
-            ForkError(format!("no DeepSeek harness session matches {shown}"))
-        })
+        self.by_id(&reference).await?.ok_or_else(|| ForkError(format!("no DeepSeek harness session matches {}", repr(&reference))))
     }
 
     pub async fn send(&self, row: &Value, text: &str) -> Result<Value, ForkError> {

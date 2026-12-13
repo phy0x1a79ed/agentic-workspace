@@ -6,7 +6,8 @@ AWM="${AWM_ROOT:-$(git -C "$HERE" rev-parse --show-toplevel)/awm}"
 ENV="${AWM_ENV:-awm-wake}"
 
 . "$AWM/plugin-env.sh"
-run "$AWM/service_components/gatewayclient" --no-deps
+run "$AWM/service_components/config" --no-deps
+run "$AWM/../core/sdk/0.3.2/gatewayclient" --no-deps
 run "$HERE"
 
 bake_runtime_env

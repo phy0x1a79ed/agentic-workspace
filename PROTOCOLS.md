@@ -171,12 +171,13 @@ Nothing in the workspace consumes a submodule. If one must, two facts apply that
 
 ## CLI
 
-The CLI reaches every verb, hidden verbs included. A first word that is not a core command names a tool: `awm <tool> <verb> [--key value]... [--json '{..}'] [--peer <node>]` runs the verb through the same catalog as the MCP surface. A hyphen in a verb stands for an underscore. Run `awm <tool> --help` for a tool's verbs and `awm <tool> <verb> --help` for one verb's parameters. Run `awm --help` for the core commands.
+The CLI reaches every verb, hidden verbs included. A first word that is not a core command names a tool: `awm <tool> <verb> [--key value]... [--json '{..}'] [--node <node>] [--stable]` runs the verb through the same catalog as the MCP surface. A hyphen in a verb stands for an underscore. Run `awm <tool> --help` for a tool's verbs and `awm <tool> <verb> --help` for one verb's parameters. Run `awm --help` for the core commands.
 
 | Command | Purpose |
 |---|---|
 | `awm status / plugins / reload` | Gateway health, what the loader loaded and refused, a reload with no restart |
-| `awm services [list\|start\|stop\|restart\|enable\|disable] [name]` | Service lifecycle |
+| `awm gateway services / service-start / service-stop / service-restart / enable / disable --name <name>` | Service lifecycle |
+| `awm gateway drain / hold-leave` | Stand every service down and end the gateway, or leave hold mode |
 | `awm deploy [--dry-run]` | This node's refresh from its checkout, `FEDERATION.md` § *Deploy* |
 | `awm scope create --project <name> --new-project` | Create a project |
 | `awm scope create / search / complete` | Scope worktree management. `search` with no project lists every project |

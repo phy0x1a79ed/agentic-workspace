@@ -6,6 +6,9 @@
 //! `session_id` instead, except where only the session itself may act: an approval request
 //! records the calling session, and only that session cancels it (fleet.md R97 item 1).
 //! Every write goes through the relay, so it waits in the outbox while alcor is away.
+//!
+//! Each DM to Tony about a session is kept as a relay mark, so his reply in that chat is
+//! pushed into the session as one line and no session polls for it.
 
 use std::sync::Arc;
 
@@ -17,11 +20,14 @@ use crate::relay::{async_trait_free::BoxFut, ClientError, Relay};
 /// What the front asks of other plugins. Each degrades: a missing answer is no session or no
 /// notice, never a failed call.
 pub trait Outside: Send + Sync {
-    /// The session behind a pid on this node: `{session_id, name}`.
-    fn session_of(&self, pid: u32) -> BoxFut<'_, Option<Value>>;
-    /// One line to Tony's notifications channel.
-    fn dm<'a>(&'a self, text: &'a str) -> BoxFut<'a, bool>;
+    /// One message to Tony's DM: `{account, channel_id, message_id?, ts?}` once it went out.
+    fn dm<'a>(&'a self, text: &'a str) -> BoxFut<'a, Option<Value>>;
+    /// Push one line into `session` on `node`. True once it was delivered.
+    fn tell<'a>(&'a self, node: &'a str, session: &'a str, line: &'a str) -> BoxFut<'a, bool>;
 }
+
+/// How long a DM to Tony takes his reply.
+pub const DM_REPLY_S: f64 = 24.0 * 3600.0;
 
 /// The name `claude attach` takes for a session, when it is a Claude Code one.
 fn attach_name(session: &str) -> Option<String> {
@@ -31,20 +37,18 @@ fn attach_name(session: &str) -> Option<String> {
 /// Who is calling, from the gateway's stamps.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stamp {
-    pub pid: Option<u32>,
-    /// `_caller_session_id`: the R9 id of an isolated session.
+    /// The R9 id of the calling session, from its token or the gateway.
     pub session_id: Option<String>,
-    /// `_caller_session`: the claim of a session on another node.
-    pub claim: Option<Value>,
-    /// The node a call from another node's service came from, by its `as` stamp.
-    pub peer: Option<String>,
+    pub name: Option<String>,
+    /// The node the calling session runs on, or the node a service's call came from.
+    pub node: Option<String>,
     /// The plugin of this node that made the call, as the gateway's frame names it.
     pub plugin: Option<String>,
 }
 
 impl Stamp {
     pub fn is_session(&self) -> bool {
-        self.pid.is_some() || self.session_id.is_some() || self.claim.is_some()
+        self.session_id.is_some()
     }
 }
 
@@ -103,30 +107,11 @@ pub struct Front {
     pub clock: crate::store::Clock,
 }
 
-pub const VERBS: [&str; 12] = [
-    "request_human", "hook_plan_approved", "hook_todos", "hook_session_clear", "approval_request", "approval_get",
-    "approval_wait", "approval_cancel", "order_pull", "order_done", "keys", "status",
-];
-
 impl Front {
     // -- who is calling ----------------------------------------------------------------
 
     async fn identify(&self, stamp: &Stamp) -> Caller {
-        if let Some(s) = &stamp.session_id {
-            return Caller { session_id: Some(norm(s)), ..Caller::default() };
-        }
-        if let Some(c) = stamp.claim.as_ref().filter(|c| str_of(c, "session_id").is_some()) {
-            let node = str_of(c, "node");
-            return Caller {
-                session_id: str_of(c, "session_id").map(|s| norm(&s)),
-                name: str_of(c, "name"),
-                node: node.filter(|n| *n != self.node),
-            };
-        }
-        let service = || Caller { node: stamp.peer.clone().filter(|n| *n != self.node), ..Caller::default() };
-        let Some(pid) = stamp.pid else { return service() };
-        let Some(rec) = self.outside.session_of(pid).await else { return service() };
-        Caller { session_id: str_of(&rec, "session_id").map(|s| norm(&s)), name: str_of(&rec, "name"), node: None }
+        Caller { session_id: stamp.session_id.as_deref().map(norm), name: stamp.name.clone(), node: stamp.node.clone().filter(|n| *n != self.node) }
     }
 
     async fn session(&self, args: &Value, stamp: &Stamp, required: bool) -> Result<(Option<String>, Caller), String> {
@@ -161,7 +146,7 @@ impl Front {
     // -- Tony (queue.md R61 item 2) --------------------------------------------------------
 
     /// Tell Tony you need him: blocked, review, or an Arbutus admin approval in Slack. The
-    /// session's card waits in Needs you. A service with no session reaches him by DM.
+    /// session's card waits in Needs you, and Tony's DM names it, so his reply finds it.
     pub async fn request_human(&self, a: &Value, st: &Stamp) -> Answer {
         let kind = match str_of(a, "kind").map(|k| k.trim().to_string()).filter(|k| !k.is_empty()) {
             Some(k) => k,
@@ -181,23 +166,69 @@ impl Front {
             return Err(if kind == "blocked" { "reason is required" } else { "summary is required" }.into());
         }
         let node = c.node.clone().unwrap_or_else(|| self.node.clone());
+        let need = if kind == "review" { "has something for you to review" } else { "needs you" };
         let Some(session) = session else {
-            let need = if kind == "review" { "has something for you to review" } else { "needs you" };
-            if !self.outside.dm(&format!("**A service** on **{node}** {need}.\n{text}")).await {
-                return Err("no calling session, and the DM to Tony did not go out: try again".into());
+            if self.outside.dm(&format!("**A service** on **{node}** {need}.\n{text}")).await.is_none() {
+                return Err("no calling session, and the DM to Tony did not go out".into());
             }
             return Ok(json!({"ok": true, "notified": true}));
         };
         let mut out = self.card_write("card_ask", &session, &c, json!({"kind": kind, "reason": text})).await?;
+        let who = c.name.clone().unwrap_or_else(|| session.clone());
+        let attach = attach_name(&session).or_else(|| c.name.clone()).unwrap_or_else(|| "<session>".into());
+        let message = format!("**{who}** on **{node}** {need}.\n{text}\nReply here to answer it. Attach: `claude attach {attach}` on {node}");
+        out["notified"] = json!(self.dm_about(&message, &session, &node).await);
         if kind == "blocked" && a.get("urgent") == Some(&json!(true)) {
             let card = out["card_id"].as_str().unwrap_or(&session).to_string();
-            let who = c.name.clone().unwrap_or_else(|| session.clone());
-            let attach = attach_name(&session).or_else(|| c.name.clone()).unwrap_or_else(|| "<session>".into());
-            let message = format!("**{who}** on **{node}** needs you.\n{text}\nAttach: `claude attach {attach}` on {node}");
-            out["notified"] = json!(self.outside.dm(&message).await);
-            self.relay.set_mark(&format!("remind:{card}"), &json!({"due": (self.clock)() + self.remind_s, "text": message}).to_string());
+            let remind = json!({"due": (self.clock)() + self.remind_s, "text": message, "session": session, "node": node});
+            self.relay.set_mark(&format!("remind:{card}"), &remind.to_string());
         }
         Ok(out)
+    }
+
+    /// DM Tony about `session`, and keep the DM so that his reply finds the session.
+    async fn dm_about(&self, text: &str, session: &str, node: &str) -> bool {
+        let Some(sent) = self.outside.dm(text).await else { return false };
+        if let Some(id) = str_of(&sent, "message_id").or_else(|| str_of(&sent, "ts")) {
+            let rec = json!({"session": session, "node": node, "account": sent["account"], "channel": sent["channel_id"], "message_id": id, "at": (self.clock)()});
+            self.relay.set_mark(&format!("dm:{id}"), &rec.to_string());
+        }
+        true
+    }
+
+    /// One message in Tony's DM: pushed as a line into the session of the DM it answers. That is
+    /// the DM the message replies to when the platform names one, else the newest DM in that
+    /// chat. A DM older than `DM_REPLY_S` takes no reply. True once the line was delivered.
+    pub async fn dm_reply(&self, event: &Value) -> bool {
+        if event.get("sender_bot") == Some(&json!(true)) || event.get("relayed") == Some(&json!(true)) {
+            return false;
+        }
+        let Some(text) = str_of(event, "text").filter(|t| !t.trim().is_empty()) else { return false };
+        let cutoff = (self.clock)() - DM_REPLY_S;
+        let mut chat = vec![];
+        for (key, value) in self.relay.marks("dm:") {
+            match serde_json::from_str::<Value>(&value) {
+                Ok(r) if r["at"].as_f64().unwrap_or(0.0) > cutoff => {
+                    if r["account"] == event["account"] && r["channel"] == event["channel_id"] {
+                        chat.push(r);
+                    }
+                }
+                _ => self.relay.clear_mark(&key),
+            }
+        }
+        let named = str_of(event, "thread_id").and_then(|t| chat.iter().find(|r| r["message_id"] == t.as_str()));
+        let newest = || chat.iter().max_by(|a, b| a["at"].as_f64().partial_cmp(&b["at"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
+        let Some(rec) = named.or_else(newest) else { return false };
+        let (node, session) = (rec["node"].as_str().unwrap_or(&self.node), rec["session"].as_str().unwrap_or_default());
+        self.outside.tell(node, session, &format!("Tony replied in his DM: {text}")).await
+    }
+
+    /// One social message event: an Arbutus admin's decision, or Tony's reply in his DM.
+    pub async fn heard(&self, event: &Value) {
+        if let Some(arb) = &self.arbutus {
+            arb.handle(event).await;
+        }
+        self.dm_reply(event).await;
     }
 
     /// Send the one reminder of each urgent block that is still blocked. Answers how many went.
@@ -219,7 +250,8 @@ impl Front {
             match card {
                 Some(c) if c["section"] == "needs_you" && c["status"] == "blocked" => {
                     let text = format!("Still waiting: {}", due.get("text").and_then(Value::as_str).unwrap_or(&card_id));
-                    if !self.outside.dm(&text).await {
+                    let (session, node) = (str_of(&due, "session").unwrap_or_else(|| card_id.clone()), str_of(&due, "node").unwrap_or_else(|| self.node.clone()));
+                    if !self.dm_about(&text, &session, &node).await {
                         continue;
                     }
                     sent += 1;
@@ -257,10 +289,15 @@ impl Front {
     }
 
     /// A /clear gave a session a new id. The card of `parent`, the id before the clear, follows it.
+    /// A plugin's call (cch's hook) carries no session, so it names the new id as `session_id`.
     pub async fn hook_session_clear(&self, a: &Value, st: &Stamp) -> Answer {
         let c = self.identify(st).await;
-        let (Some(sid), Some(parent)) = (&c.session_id, str_of(a, "parent")) else { return Ok(json!({"ok": true, "card_id": null})) };
-        let (new, old) = (norm_arg(sid)?, norm_arg(&parent)?);
+        let sid = match &st.plugin {
+            Some(_) => str_of(a, "session_id"),
+            None => c.session_id.clone(),
+        };
+        let (Some(sid), Some(parent)) = (sid, str_of(a, "parent")) else { return Ok(json!({"ok": true, "card_id": null})) };
+        let (new, old) = (norm_arg(&sid)?, norm_arg(&parent)?);
         if new == old {
             return Ok(json!({"ok": true, "card_id": null}));
         }
@@ -269,16 +306,31 @@ impl Front {
 
     // -- approvals (fleet.md R97) -----------------------------------------------------------
 
+    /// File a request, and DM Tony its modal. The session that made it hears the decision.
     pub async fn approval_request(&self, a: &Value, st: &Stamp) -> Answer {
+        let c = self.identify(st).await;
         let session = match (&st.plugin, str_of(a, "session_id")) {
             (Some(_), Some(s)) => Some(norm_arg(&s)?),
-            _ => self.identify(st).await.session_id,
+            _ => c.session_id.clone(),
         };
+        let node = st.node.clone().unwrap_or_else(|| self.node.clone());
+        let reason = str_of(a, "reason").unwrap_or_default();
         let out = self.relay.write("approval_request", json!({
-            "type": a.get("type"), "node": a.get("node"), "reason": a.get("reason").cloned().unwrap_or(json!("")),
-            "minutes": a.get("minutes").cloned().unwrap_or(json!(15)), "payload": a.get("payload"), "session_id": session,
+            "type": a.get("type"), "node": a.get("node"), "reason": reason,
+            "minutes": a.get("minutes").cloned().unwrap_or(json!(15)), "payload": a.get("payload"), "session_id": session, "requester_node": node,
         })).await.map_err(err)?;
         let modal = out.get("request_id").and_then(Value::as_str).map(|r| format!("{}/modal/approve/{r}", self.approver_origin.trim_end_matches('/')));
+        if let Some(url) = &modal {
+            let who = c.name.clone().or_else(|| session.clone()).or_else(|| st.plugin.clone()).unwrap_or_else(|| "A service".into());
+            let message = format!("**{who}** on **{node}** asks: {reason}\nOpen: {url}");
+            let notified = match &session {
+                Some(s) => self.dm_about(&message, s, &node).await,
+                None => self.outside.dm(&message).await.is_some(),
+            };
+            if !notified {
+                tracing::warn!("operations: the DM for request {url} did not go out");
+            }
+        }
         Ok(merge(merge(json!({"ok": true}), out), json!({"modal_url": modal})))
     }
 

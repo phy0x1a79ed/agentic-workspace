@@ -1,16 +1,14 @@
-//! The service registry and the call path over each service's control WebSocket.
-//!
-//! The protocol is today's Python gateway protocol (contract § Service wire protocol), so a
-//! `ServiceAdapter` service runs here unchanged.
+//! The service registry: each service's control WebSocket, its published verbs and its mesh
+//! socket. Calls go to the socket (`meshcall.rs`), never down the control WebSocket.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use awm_proto::Caller;
+use awm_proto::mesh::Build;
 use serde::Serialize;
-use serde_json::{json, Value};
-use tokio::sync::{mpsc, oneshot, Notify};
+use serde_json::Value;
+use tokio::sync::{mpsc, Notify};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -40,7 +38,7 @@ struct Svc {
     verbs: Vec<Verb>,
     refusal: Option<String>,
     tx: Option<mpsc::UnboundedSender<String>>,
-    pending: HashMap<String, oneshot::Sender<Reply>>,
+    mesh: MeshReg,
     /// When the control WebSocket last closed, for the respawn watchdog.
     down_since: Option<Instant>,
     /// The `api` of its last `ready` frame: its functions, session kinds and config block.
@@ -49,12 +47,13 @@ struct Svc {
     mount: Option<String>,
 }
 
-#[derive(Debug)]
-struct Reply {
-    ok: bool,
-    result: Value,
-    error: String,
-    error_class: Option<String>,
+/// What a service's register tells the mesh: where it listens, its key, build and SDK.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MeshReg {
+    pub socket: Option<String>,
+    pub key: Option<String>,
+    pub build: Build,
+    pub sdk: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -65,7 +64,9 @@ pub enum CallError {
     Timeout { service: String, function: String, secs: f64 },
     #[error("{error}")]
     Remote { error: String, error_class: Option<String> },
-    #[error("service {0:?} closed its control connection during the call")]
+    #[error("{error}")]
+    Refused { status: u16, error: String },
+    #[error("service {0:?} closed the call's connection before answering")]
     Closed(String),
 }
 
@@ -79,6 +80,10 @@ pub struct ServiceView {
     pub verbs: usize,
     pub refusal: Option<String>,
     pub mount: Option<String>,
+    pub socket: Option<String>,
+    pub key: Option<String>,
+    pub build: Build,
+    pub sdk: String,
 }
 
 #[derive(Default)]
@@ -103,7 +108,7 @@ impl Hub {
     }
 
     /// `POST /hub/service/register`: a fresh service id, unless a live instance holds the name.
-    pub fn register(&self, name: &str, plugin: &str, pid: Option<i64>, mount: Option<String>) -> Result<String, NameHeld> {
+    pub fn register(&self, name: &str, plugin: &str, pid: Option<i64>, mount: Option<String>, mesh: MeshReg) -> Result<String, NameHeld> {
         let mut map = self.lock();
         if let Some(old) = map.get(name) {
             if old.tx.is_some() {
@@ -111,7 +116,6 @@ impl Hub {
             }
         }
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let pending = map.remove(name).map(|s| s.pending).unwrap_or_default();
         map.insert(
             name.to_string(),
             Svc {
@@ -122,7 +126,7 @@ impl Hub {
                 verbs: vec![],
                 refusal: None,
                 tx: None,
-                pending,
+                mesh,
                 down_since: Some(Instant::now()),
                 api: Value::Null,
                 mount,
@@ -143,7 +147,7 @@ impl Hub {
             verbs: vec![],
             refusal: None,
             tx: None,
-            pending: HashMap::new(),
+            mesh: MeshReg::default(),
             down_since: Some(Instant::now()),
             api: Value::Null,
             mount: None,
@@ -164,13 +168,15 @@ impl Hub {
     }
 
     /// The `ready` frame: bind each published function to one of the service's tools and a verb.
-    pub fn ready(&self, name: &str, api: &Value, tools: &[String]) {
+    /// With `drop_unbound`, a function under no tool of `tools` is left out, not refused.
+    pub fn ready(&self, name: &str, api: &Value, tools: &[String], drop_unbound: bool) {
         let functions = api.get("functions").and_then(Value::as_array).cloned().unwrap_or_default();
+        let service = awm_proto::mesh::instance_parts(name).0;
         let mut verbs = Vec::new();
         let mut problems = Vec::new();
         for f in &functions {
             let Some(fname) = f.get("name").and_then(Value::as_str) else { continue };
-            let published = f.get("tool").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("{name}_{fname}"));
+            let published = f.get("tool").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("{service}_{fname}"));
             let bound = tools
                 .iter()
                 .filter_map(|t| published.strip_prefix(&format!("{t}_")).map(|v| (t, v)))
@@ -182,12 +188,14 @@ impl Hub {
                     }
                     verbs.push(Verb { tool: tool.clone(), verb: verb.to_string(), function: fname.to_string(), spec: f.clone() })
                 }
+                _ if drop_unbound => {}
                 _ => problems.push(format!("{published:?} (function {fname:?}) is not named '<tool>_<verb>' for a tool of {name:?}")),
             }
         }
         let mut map = self.lock();
         for (other, svc) in map.iter() {
-            if other == name || svc.status != Status::Ready {
+            // The other build of this service publishes the same verbs.
+            if awm_proto::mesh::instance_parts(other).0 == service || svc.status != Status::Ready {
                 continue;
             }
             for v in &verbs {
@@ -214,20 +222,7 @@ impl Hub {
         self.changed.notify_waiters();
     }
 
-    pub fn reply(&self, name: &str, frame: &Value) {
-        let Some(id) = frame.get("id").and_then(Value::as_str) else { return };
-        let tx = self.lock().get_mut(name).and_then(|s| s.pending.remove(id));
-        if let Some(tx) = tx {
-            let _ = tx.send(Reply {
-                ok: frame.get("ok").and_then(Value::as_bool).unwrap_or(false),
-                result: frame.get("result").cloned().unwrap_or(Value::Null),
-                error: frame.get("error").and_then(Value::as_str).unwrap_or("call failed").to_string(),
-                error_class: frame.get("error_class").and_then(Value::as_str).map(str::to_string),
-            });
-        }
-    }
-
-    /// The control WebSocket of service `id` closed. Pending calls fail at once. A socket of an
+    /// The control WebSocket of service `id` closed. A socket of an
     /// older instance that closes after a restart under the same name touches nothing.
     /// Returns the service's plugin and pid when this socket was the live one, else None.
     pub fn disconnected(&self, name: &str, id: &str) -> Option<(String, Option<i64>)> {
@@ -237,7 +232,6 @@ impl Hub {
             svc.tx = None;
             svc.status = Status::Down;
             svc.down_since = Some(Instant::now());
-            svc.pending.clear();
             was = Some((svc.plugin.clone(), svc.pid));
         }
         drop(map);
@@ -279,6 +273,11 @@ impl Hub {
         self.lock().get(name).filter(|s| s.status == Status::Ready).and_then(|s| s.mount.clone())
     }
 
+    /// The socket a ready service listens on.
+    pub fn socket_of(&self, name: &str) -> Option<String> {
+        self.lock().get(name).filter(|s| s.status == Status::Ready).and_then(|s| s.mesh.socket.clone())
+    }
+
     pub fn plugin_of(&self, name: &str) -> Option<String> {
         self.lock().get(name).map(|s| s.plugin.clone())
     }
@@ -300,6 +299,10 @@ impl Hub {
                 verbs: s.verbs.len(),
                 refusal: s.refusal.clone(),
                 mount: s.mount.clone(),
+                socket: s.mesh.socket.clone(),
+                key: s.mesh.key.clone(),
+                build: s.mesh.build,
+                sdk: s.mesh.sdk.clone(),
             })
             .collect();
         v.sort_by(|a, b| a.name.cmp(&b.name));
@@ -342,118 +345,45 @@ impl Hub {
     pub fn connected(&self) -> usize {
         self.lock().values().filter(|s| s.tx.is_some()).count()
     }
-
-    /// Call `function` on `service`. `plugin` is the calling plugin, when the gateway knows it.
-    /// Dropping the future sends `cancel` to the service.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn call(
-        &self,
-        service: &str,
-        function: &str,
-        args: Value,
-        as_: Option<&str>,
-        plugin: Option<&str>,
-        caller: &Caller,
-        timeout: Duration,
-    ) -> Result<Value, CallError> {
-        let id = uuid::Uuid::new_v4().simple().to_string();
-        let (tx, rx) = oneshot::channel();
-        let mut frame = json!({"kind": "call", "id": id, "fn": function, "args": args, "caller": caller});
-        if let Some(as_) = as_ {
-            frame["as"] = json!(as_);
-        }
-        if let Some(plugin) = plugin {
-            frame["plugin"] = json!(plugin);
-        }
-        let ctl = {
-            let mut map = self.lock();
-            let svc = map.get_mut(service).filter(|s| s.status == Status::Ready && s.tx.is_some());
-            let Some(svc) = svc else { return Err(CallError::NotUp(service.into())) };
-            svc.pending.insert(id.clone(), tx);
-            svc.tx.clone().expect("checked above")
-        };
-        if ctl.send(frame.to_string()).is_err() {
-            return Err(CallError::NotUp(service.into()));
-        }
-        let mut guard = CancelOnDrop { hub: self, service, id: &id, ctl: &ctl, armed: true };
-        let outcome = tokio::time::timeout(timeout, rx).await;
-        guard.armed = false;
-        match outcome {
-            Err(_) => {
-                self.lock().get_mut(service).map(|s| s.pending.remove(&id));
-                Err(CallError::Timeout { service: service.into(), function: function.into(), secs: timeout.as_secs_f64() })
-            }
-            Ok(Err(_)) => Err(CallError::Closed(service.into())),
-            Ok(Ok(r)) if r.ok => Ok(r.result),
-            Ok(Ok(r)) => Err(CallError::Remote { error: r.error, error_class: r.error_class }),
-        }
-    }
-}
-
-struct CancelOnDrop<'a> {
-    hub: &'a Hub,
-    service: &'a str,
-    id: &'a str,
-    ctl: &'a mpsc::UnboundedSender<String>,
-    armed: bool,
-}
-
-impl Drop for CancelOnDrop<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.hub.lock().get_mut(self.service).map(|s| s.pending.remove(self.id));
-            let _ = self.ctl.send(json!({"kind": "cancel", "id": self.id}).to_string());
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[tokio::test]
     async fn register_claim_ready_call() {
         let hub = Hub::default();
-        let id = hub.register("journal", "journal", Some(1), None).unwrap();
-        let Claim::Claimed { mut rx, .. } = hub.claim(&id) else { panic!() };
+        let id = hub.register("journal", "journal", Some(1), None, MeshReg::default()).unwrap();
+        let Claim::Claimed { .. } = hub.claim(&id) else { panic!() };
         assert!(matches!(hub.claim(&id), Claim::Held));
-        assert!(hub.register("journal", "journal", None, None).is_err());
+        assert!(hub.register("journal", "journal", None, None, MeshReg::default()).is_err());
         let bind = ["journal".to_string()];
-        hub.ready("journal", &json!({"functions": [{"name": "post"}, {"name": "x", "tool": "journal_fetch"}]}), &bind);
+        hub.ready("journal", &json!({"functions": [{"name": "post"}, {"name": "x", "tool": "journal_fetch"}]}), &bind, false);
         assert_eq!(hub.status("journal"), Some(Status::Ready));
         let verbs: Vec<_> = hub.verbs().into_iter().map(|(_, v)| v.verb).collect();
         assert!(verbs.contains(&"post".to_string()) && verbs.contains(&"fetch".to_string()));
 
-        let caller = Caller::default();
-        let call = hub.call("journal", "post", json!({"body": "hi"}), None, Some("search"), &caller, Duration::from_secs(5));
-        let answer = async {
-            let frame: Value = serde_json::from_str(&rx.recv().await.unwrap()).unwrap();
-            assert_eq!(frame["kind"], "call");
-            assert_eq!(frame["plugin"], "search", "the frame names the calling plugin");
-            hub.reply("journal", &json!({"kind": "reply", "id": frame["id"], "ok": true, "result": {"id": 7}}));
-        };
-        let (res, _) = tokio::join!(call, answer);
-        assert_eq!(res.unwrap()["id"], 7);
-
-        let id2 = hub.register("journal2", "journal2", None, None).unwrap();
+        let id2 = hub.register("journal2", "journal2", None, None, MeshReg::default()).unwrap();
         let _c = hub.claim(&id2);
-        hub.ready("journal2", &json!({"functions": [{"name": "post", "tool": "journal_post"}]}), &bind);
+        hub.ready("journal2", &json!({"functions": [{"name": "post", "tool": "journal_post"}]}), &bind, false);
         assert_eq!(hub.status("journal2"), Some(Status::Refused));
 
-        hub.ready("journal", &json!({"functions": [{"name": "post", "tool": "other_post"}]}), &bind);
+        hub.ready("journal", &json!({"functions": [{"name": "post", "tool": "other_post"}]}), &bind, false);
         assert_eq!(hub.status("journal"), Some(Status::Refused));
         hub.disconnected("journal", "not-its-id");
         assert_eq!(hub.status("journal"), Some(Status::Refused), "a stale socket must not take a service down");
         hub.disconnected("journal", &id);
         assert!(hub.down_for("journal").is_some());
-        let id3 = hub.register("early", "early", None, None).unwrap();
+        let id3 = hub.register("early", "early", None, None, MeshReg::default()).unwrap();
         let Claim::Claimed { .. } = hub.claim(&id3) else { panic!() };
         hub.disconnected("early", &id3);
         assert_eq!(hub.status("early"), Some(Status::Down), "closing before ready leaves no starting row");
-        hub.register("never", "never", None, None).unwrap();
+        hub.register("never", "never", None, None, MeshReg::default()).unwrap();
         hub.exited("never");
         assert_eq!(hub.status("never"), Some(Status::Down), "an exit before connecting leaves no starting row");
-        assert!(hub.register("journal", "journal", None, None).is_ok());
+        assert!(hub.register("journal", "journal", None, None, MeshReg::default()).is_ok());
         hub.forget("journal");
         assert_eq!(hub.status("journal"), None);
     }
@@ -465,9 +395,9 @@ mod tests {
         assert_eq!(hub.status("journal"), Some(Status::Down));
         assert!(hub.down_for("journal").is_some());
         assert!(hub.verbs().is_empty());
-        let id = hub.register("journal", "journal", Some(9), None).expect("no live lease holds the record");
+        let id = hub.register("journal", "journal", Some(9), None, MeshReg::default()).expect("no live lease holds the record");
         assert!(matches!(hub.claim(&id), Claim::Claimed { .. }));
-        assert!(hub.register("journal", "journal", Some(9), None).is_err(), "a live lease still gets the 409");
+        assert!(hub.register("journal", "journal", Some(9), None, MeshReg::default()).is_err(), "a live lease still gets the 409");
     }
 
 }

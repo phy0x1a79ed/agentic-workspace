@@ -2,7 +2,7 @@
 
 ## Purpose & Contents
 
-This file covers what the `operations` binary runs, the state it keeps, how alcor's approver is set up, and how to check it and roll it back. The deploy places the static binary at `<AWM_DIR>/bin/operations`. The binary serves the `operations` service, the singleton door's locked command (`operations door --node <n>`), the operator's commands (`enrol-link`, `devices`), the Claude Code hook (`operations hook`), the credential check (`check-state`) and the pre-redux state check (`state`).
+This file covers what the `operations` binary runs, the state it keeps, how alcor's approver is set up, and how to check it and roll it back. The deploy places the static binary at `<AWM_DIR>/bin/operations`. The binary serves the `operations` service, the singleton door's locked command (`operations door --node <n>`), the operator's commands (`enrol-link`, `enrol-approve`, `devices`), the Claude Code hook (`operations hook`), the credential check (`check-state`) and the pre-redux state check (`state`).
 
 operations runs on alcor only, as the `operations` singleton of `edges.yml`. Every other node excludes it, and its sessions reach it through alcor's door.
 
@@ -27,7 +27,7 @@ On alcor `HOME` is `/var/lib/awm/operations` and `AWM_APPROVER_DIR` is `/var/lib
 - `board_origins`: the vault's origins. Only these and the approver's own origin may call `/api/*`, and only these may frame the modal and the sign-in.
 - `portals`: `{host: node}` for every surface the sign-in lists and grants into.
 - `allowed_orders.agent`: the nodes an `agent` order may go to. The default is alcor alone, because only a node that runs the relay pulls its orders.
-- `allowed_orders.retire` and `allowed_orders.service`: the nodes the Control panel may retire a session on or switch a service on. Each defaults to every node.
+- `allowed_orders.service`: the nodes the Control panel may switch a service on. It defaults to every node. The panel's retire signs no order: operations calls reflection's own `stop` on the session's node.
 - `card_url`: the board's link to one card, with `{task_id}` in it. Without it, `card_url` answers null.
 - `rate_max`: the everyday actions one device may take in a minute.
 

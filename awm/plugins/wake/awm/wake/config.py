@@ -1,7 +1,9 @@
-"""The node's wake table, read from ``$AWM_DIR/wake.toml``.
+"""The node's wake table, read from ``$AWM_DIR/wake.toml``: the Wake-on-LAN targets and the
+``[machines]`` this backend serves.
 
 The fleet's Ansible renders the file from its inventory (role ``wake_node``),
-so the plugin carries no MAC, address or node name of its own.
+so the plugin carries no MAC, address or node name of its own. The gateway reads the same
+file's ``[standby]`` table for the standby pairing.
 """
 
 from __future__ import annotations
@@ -31,21 +33,24 @@ class Target:
 
 
 @dataclass(frozen=True)
-class Standby:
-    partner: str | None = None
-    deadline_s: float = 300.0
-    rewake_every_s: float = 120.0
-    rewake_max: int = 3
-    reboot_command: tuple[str, ...] = ("systemctl", "reboot")
-    session_project: str = "awm"
-    session_scope: str = "standby"
+class Machine:
+    """A machine this node's machines backend starts and stops (docs/contracts/machines.md)."""
+    name: str
+    probe_host: str
+    probe_port: int = 22
+    #: The ssh host that takes the stop command. None: the machine has no stop.
+    ssh: str | None = None
+    stop_command: str | None = None
+    #: A start or stop needs Tony's word, given as ``confirm``.
+    guard: bool = True
+    note: str | None = None
 
 
 @dataclass(frozen=True)
 class WakeConfig:
     node: str
     targets: dict[str, Target] = field(default_factory=dict)
-    standby: Standby = field(default_factory=Standby)
+    machines: dict[str, Machine] = field(default_factory=dict)
 
     def target(self, name: str) -> Target:
         try:
@@ -104,15 +109,13 @@ def parse(raw: dict) -> WakeConfig:
             probe_port=int(t.get("probe_port", 22)),
             wakers=tuple(t.get("wakers", ())),
             wake_budget_s=float(t.get("wake_budget_s", 180)))
-    s = raw.get("standby") or {}
-    standby = Standby(
-        partner=s.get("partner"),
-        deadline_s=float(s.get("deadline_s", 300)),
-        rewake_every_s=float(s.get("rewake_every_s", 120)),
-        rewake_max=int(s.get("rewake_max", 3)),
-        reboot_command=tuple(s.get("reboot_command", ("systemctl", "reboot"))),
-        session_project=str(s.get("session_project", "awm")),
-        session_scope=str(s.get("session_scope", "standby")))
-    if standby.partner and standby.partner not in targets:
-        raise ConfigError(f"standby partner {standby.partner} has no wake target entry")
-    return WakeConfig(node=str(node), targets=targets, standby=standby)
+    machines = {}
+    for name, m in (raw.get("machines") or {}).items():
+        probe = m.get("probe_host") or (targets[name].probe_host if name in targets else None)
+        if not probe:
+            raise ConfigError(f"machine {name} needs `probe_host` or a wake target entry")
+        machines[name] = Machine(
+            name=name, probe_host=str(probe), probe_port=int(m.get("probe_port", 22)),
+            ssh=m.get("ssh"), stop_command=m.get("stop_command"),
+            guard=bool(m.get("guard", True)), note=m.get("note"))
+    return WakeConfig(node=str(node), targets=targets, machines=machines)

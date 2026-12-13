@@ -132,16 +132,17 @@ fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
         "stop: drops param job",
         "stop_other: adds param to",
         "stop_other: drops param job",
+        "trust_set: new verb",
     ];
     let mut got = differences();
     got.sort();
     assert_eq!(got, want);
 }
 
-/// `surface.FUNCTIONS` timeouts in the Python reflection, plus `probe`.
+/// `surface.FUNCTIONS` timeouts in the Python reflection, plus `probe` and `trust_set`.
 #[test]
 fn the_timeouts_match_the_python_verb_table() {
-    let want: [(&str, Option<u64>); 27] = [
+    let want: [(&str, Option<u64>); 28] = [
         ("message_self", Some(60)),
         ("compact", Some(60)),
         ("mode", Some(60)),
@@ -169,6 +170,7 @@ fn the_timeouts_match_the_python_verb_table() {
         ("waits", None),
         ("retired", None),
         ("retired_among", None),
+        ("trust_set", None),
     ];
     let mut got: Vec<(String, Option<u64>)> = specs().into_iter().map(|s| (s.verb, s.timeout)).collect();
     let mut want: Vec<(String, Option<u64>)> = want.iter().map(|(v, t)| (v.to_string(), *t)).collect();
@@ -185,15 +187,22 @@ fn every_verb_folds_into_the_reflection_tool() {
     }
 }
 
-/// D1: a per-verb needs guard refused `scope claims`. The manifest declares one need, the harness
-/// contract, and no tool list for a guard to read.
+/// D1: a per-verb needs guard refused `scope claims`. Only the harness contract gates the
+/// manifest's install; every other call is soft.
 #[test]
-fn the_manifest_needs_only_the_harness_contract() {
+fn only_the_harness_contract_gates_install() {
     let toml = std::fs::read_to_string(plugin_dir().join("awm-plugin.toml")).unwrap();
+    let doc: toml::Table = toml.parse().unwrap();
+    let gating: Vec<&str> = doc["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c.get("soft").and_then(|s| s.as_bool()) != Some(true))
+        .map(|c| c.get("contract").or(c.get("tool")).and_then(|n| n.as_str()).unwrap())
+        .collect();
+    assert_eq!(gating, ["harness@1"], "{toml}");
     let lines: Vec<&str> = toml.lines().map(str::trim).filter(|l| !l.starts_with('#') && !l.is_empty()).collect();
-    assert_eq!(toml.matches("[[needs.contract]]").count(), 1, "{toml}");
-    assert!(lines.contains(&r#"name = "harness""#) && lines.contains(&"major = 1"), "{toml}");
-    for gone in ["[[needs.tool]]", "tools =", "path =", "run ="] {
+    for gone in ["[[needs.", "tools =", "path =", "run ="] {
         assert!(!lines.iter().any(|l| l.starts_with(gone)), "{gone} in {toml}");
     }
     let tool = toml.split("[[tool]]").nth(1).unwrap();

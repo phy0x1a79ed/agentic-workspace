@@ -45,11 +45,22 @@ mod awm {
         Value::Array(list)
     }
 
-    /// The caller's args without the gateway's private `_` keys, which outsource's strict args refuse.
+    /// The session that made the call, as the gateway stamped it, for the promise's record.
+    fn caller(call: &Call) -> outsource_proto::Caller {
+        let c = &call.caller;
+        let (project, scope) = match c.scope.as_deref().and_then(|s| s.split_once('/')) {
+            Some((p, s)) => (Some(p.to_string()), Some(s.to_string())),
+            None => (None, c.scope.clone()),
+        };
+        outsource_proto::Caller { node: c.origin.clone().unwrap_or_else(|| c.node.clone()), session: c.name.clone().or_else(|| c.session.clone()), project, scope }
+    }
+
+    /// The caller's args without the gateway's private `_` keys and the `node` the SDK routes by,
+    /// which outsource's strict args refuse.
     fn outsource_args(call: &Call) -> Value {
         let mut args = call.args.clone();
         if let Some(obj) = args.as_object_mut() {
-            obj.retain(|k, _| !k.starts_with('_'));
+            obj.retain(|k, _| !k.starts_with('_') && k != "node");
         }
         args
     }
@@ -79,6 +90,9 @@ mod awm {
     pub async fn run() -> anyhow::Result<()> {
         awm_plugin_sdk::telemetry::init();
         let market = outsource_market::Market::new(&config::here());
+        if let Err(e) = market.keep(roles::outsource_dir().join("market.json")) {
+            tracing::error!("outsource: reliability and bias start empty and stay in memory: {e:#}");
+        }
         let client = Arc::new(roles::local_client(&market, "awm"));
         let mut svc = Service::from_env()?.emitter("promise", Some("A outsource promise changed phase."));
         for v in surfaces::remote_verbs() {
@@ -86,7 +100,7 @@ mod awm {
             svc = svc.verb("outsource", v.name, v.summary, params(v.schema), move |call: Call| {
                 let client = client.clone();
                 async move {
-                    surfaces::invoke(&client, verb, outsource_args(&call), &offer::Site::here()).await.map_err(|e| {
+                    surfaces::invoke(&client, verb, outsource_args(&call), &offer::Site::here(), Some(caller(&call))).await.map_err(|e| {
                         let name = e["args"]["name"].as_str().unwrap_or("doesNotUnderstand").to_string();
                         VerbError::new(name, e.to_string())
                     })

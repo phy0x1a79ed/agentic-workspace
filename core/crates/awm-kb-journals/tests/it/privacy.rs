@@ -27,21 +27,17 @@ async fn a_peer_reads_no_marked_channel_and_a_local_caller_reads_all() {
     let r = rig().await;
     let ids = seeded(&r).await;
 
-    for as_ in ["peer", "peer:altair"] {
-        let who = Who::trusted().with_as(Some(as_));
-        assert_eq!(r.owners(json!({"tags": "journal"}), &who).await, open_channel(), "{as_} all channels");
-        assert_eq!(r.owners(json!({"tags": "journal", "query": "entry"}), &who).await, open_channel(), "{as_} search");
-        for (project, scope) in [("avatar", "Avatar"), ("awm", "secret/sub")] {
-            assert!(r.owners(json!({"project": project, "scope": scope}), &who).await.is_empty(), "{as_} {project}/{scope}");
-        }
-        assert!(r.owners(json!({"post_id": ids[0]}), &who).await.is_empty(), "{as_} by id");
-        assert_eq!(r.owners(json!({"post_id": ids[2]}), &who).await, open_channel(), "{as_} open post by id");
+    let who = Who::trusted().from_node(Some("altair"));
+    assert_eq!(r.owners(json!({"tags": "journal"}), &who).await, open_channel(), "all channels");
+    assert_eq!(r.owners(json!({"tags": "journal", "query": "entry"}), &who).await, open_channel(), "search");
+    for (project, scope) in [("avatar", "Avatar"), ("awm", "secret/sub")] {
+        assert!(r.owners(json!({"project": project, "scope": scope}), &who).await.is_empty(), "{project}/{scope}");
     }
-    for as_ in [None, Some("user:tony"), Some("agent:awm/dev")] {
-        let who = Who::trusted().with_as(as_);
-        assert_eq!(r.owners(json!({"tags": "journal"}), &who).await.len(), 5, "{as_:?}");
-        assert_eq!(r.owners(json!({"post_id": ids[0]}), &who).await.len(), 1);
-    }
+    assert!(r.owners(json!({"post_id": ids[0]}), &who).await.is_empty(), "by id");
+    assert_eq!(r.owners(json!({"post_id": ids[2]}), &who).await, open_channel(), "open post by id");
+    let local = Who::trusted();
+    assert_eq!(r.owners(json!({"tags": "journal"}), &local).await.len(), 5);
+    assert_eq!(r.owners(json!({"post_id": ids[0]}), &local).await.len(), 1);
 }
 
 #[tokio::test]
@@ -124,10 +120,8 @@ async fn the_search_source_veils_marked_posts_from_a_peer() {
 async fn tag_receive_takes_tags_only_from_an_edge_stamped_peer() {
     let r = rig().await;
     let tags = json!([remote(&"b".repeat(32), "from-altair", 10, 1, "altair")]);
-    for as_ in [None, Some("peer"), Some("peer:"), Some("user:tony"), Some("agent:awm/dev")] {
-        let got = r.call_as("tag_receive", json!({"tags": tags}), &Who::trusted().with_as(as_)).await;
-        assert_eq!(got.err().map(|e| e.class), Some("PermissionError"), "{as_:?}");
-    }
+    let got = r.call_as("tag_receive", json!({"tags": tags}), &Who::trusted()).await;
+    assert_eq!(got.err().map(|e| e.class), Some("PermissionError"));
     assert!(r.j.tag_by_name("from-altair").unwrap().is_none());
     let got = r.call_as("tag_receive", json!({"tags": tags}), &peer("altair")).await.unwrap();
     assert_eq!(got["added"], json!(1));

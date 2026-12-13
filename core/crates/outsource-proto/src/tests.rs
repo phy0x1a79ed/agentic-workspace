@@ -26,8 +26,14 @@ fn build_set() -> OfferSet {
 fn every_msg_round_trips() {
     let set = build_set();
     let msgs = vec![
-        Msg::Offer(OfferArgs { set: set.clone(), promise: None, inbound: vec![] }),
-        Msg::Offer(OfferArgs { set: set.clone(), promise: Some("p1".into()), inbound: vec!["mizar".into()] }),
+        Msg::Offer(OfferArgs { set: set.clone(), promise: None, inbound: vec![], caller: None }),
+        Msg::Offer(OfferArgs { set: set.clone(), promise: Some("p1".into()), inbound: vec!["mizar".into()], caller: None }),
+        Msg::Offer(OfferArgs {
+            set: set.clone(),
+            promise: None,
+            inbound: vec![],
+            caller: Some(Caller { node: "mizar".into(), session: Some("s1".into()), project: Some("awm".into()), scope: Some("outsource".into()) }),
+        }),
         Msg::Status(PromiseRef { promise: "p1".into() }),
         Msg::Cancel(PromiseRef { promise: "p1".into() }),
         Msg::Dispose(DisposeArgs { ids: vec!["i1".into()], holder: Some("capella".into()) }),
@@ -56,7 +62,7 @@ fn every_msg_round_trips() {
         Msg::Bid(BidArgs {
             promise: "p1".into(),
             provider: "capella".into(),
-            values: Some([("time".into(), 3.0)].into()),
+            values: Some([("stage".into(), 1.0), ("exec".into(), 3.0), ("return".into(), 0.5), ("utilization".into(), 1.0)].into()),
             hit: Some(Hit::InFlight),
             reason: None,
         }),
@@ -69,7 +75,8 @@ fn every_msg_round_trips() {
                 facts: vec![Fact::at("i1", "capella")],
                 sizes: [("i1".into(), 42)].into(),
                 listing: [("i1".into(), vec!["a.faa".into()])].into(),
-                stats: Some(RunStats { max_rss_kb: Some(2048), cpu_s: Some(1.5), wall_s: None }),
+                stats: Some(RunStats { max_rss_kb: Some(2048), cpu_s: Some(1.5), wall_s: None, stage_s: Some(0.2), exec_s: Some(9.0), return_s: Some(0.1) }),
+                error: Some("task exited 1: no scipy".into()),
             },
         }),
         Msg::PropertyAdd(PropertyAddArgs { name: "db".into(), description: "database".into(), values: Some(vec!["nr".into()]), consumable: false }),
@@ -77,10 +84,12 @@ fn every_msg_round_trips() {
         Msg::Vocab(VocabArgs {
             properties: [("db".into(), vocab::Property { description: "database".into(), values: Some(vec!["nr".into()]), updated: 7 })].into(),
             consumables: ["fpga".to_string()].into(),
+            presets: [("overnight".to_string(), vocab::Preset { description: "long".into(), weights: [("time".into(), 0.5)].into(), updated: 3 })].into(),
         }),
         Msg::Settle(SettleArgs { promise: "p1".into(), provider: "capella".into(), outcome: Outcome::Broken { message: "exit 1".into() } }),
         Msg::Award(AwardArgs { promise: "p1".into(), set }),
-        Msg::Event(PromiseStatus { promise: "p1".into(), phase: Phase::Awarded { provider: "capella".into() }, life: None }),
+        Msg::Event(PromiseStatus { promise: "p1".into(), phase: Phase::Awarded { provider: "capella".into() }, life: None, caller: None }),
+        Msg::PresetAdd(PresetAddArgs { name: "overnight".into(), description: "long jobs".into(), weights: [("reliability".into(), 4.0)].into() }),
         Msg::Return(json!({"promise": "p1"})),
         raise_msg(raise::NO_BIDS, "nobody bid"),
         Msg::DoesNotUnderstand(DnuArgs { selector: "frob".into() }),
@@ -108,7 +117,7 @@ fn refusal_table() {
     let env = Envelope::decode(&with(&|v| v["args"]["extra"] = json!(1))).unwrap();
     assert!(matches!(env.msg(), Err(Refusal::BadArgs(_))));
     // An unknown key deep in an offer set is refused.
-    let mut offer = serde_json::to_value(Envelope::new("c", "m", &Msg::Offer(OfferArgs { set: build_set(), promise: None, inbound: vec![] }))).unwrap();
+    let mut offer = serde_json::to_value(Envelope::new("c", "m", &Msg::Offer(OfferArgs { set: build_set(), promise: None, inbound: vec![], caller: None }))).unwrap();
     offer["args"]["set"]["steps"][0]["bogus"] = json!(true);
     assert!(matches!(Envelope::decode(&offer.to_string()).unwrap().msg(), Err(Refusal::BadArgs(_))));
     // An unknown selector is doesNotUnderstand.
@@ -141,9 +150,13 @@ fn reply_answers_its_ask() {
 #[test]
 fn offer_set_defaults() {
     let set: OfferSet = serde_json::from_value(json!({"steps": [{"op": "task"}]})).unwrap();
-    assert_eq!(set.picker, "robust-z");
-    assert_eq!(set.axes[0].name, TIME_AXIS);
+    assert_eq!((set.scoring, set.est_s), (Scoring::Preset("balanced".into()), DEFAULT_EST_S));
     assert!(set.window_ms < 1000);
+    let ranged: Resources = serde_json::from_value(json!({"cpus": {"min": 2, "max": 8}})).unwrap();
+    assert_eq!((ranged.cpus(), ranged.count("cpus").max(), ranged.granted(6).count("cpus")), (2, 8, Count::Exact(6)));
+    let weighted: OfferSet = serde_json::from_value(json!({"steps": [], "scoring": {"time": 1, "utilization": 2}})).unwrap();
+    assert_eq!(weighted.scoring, Scoring::Weights([("time".into(), 1.0), ("utilization".into(), 2.0)].into()));
+    assert!(serde_json::from_value::<OfferSet>(json!({"steps": [], "axes": []})).is_err(), "v2 axes are gone from the wire");
     assert_eq!((set.resources.cpus(), set.resources.mem_mb(), set.clearance, set.internet), (1, 2048, 0, false));
     let part: Resources = serde_json::from_value(json!({"cpus": 2, "gpu": 1})).unwrap();
     assert_eq!((part.cpus(), part.mem_mb(), part.get("gpu"), part.get("tpu")), (2, 2048, 1, 0));
@@ -218,7 +231,7 @@ fn at_fact() {
 #[test]
 fn catalog_keeps_watch_off_mcp_and_http() {
     let names: Vec<_> = CALLER_VERBS.iter().map(|v| v.name).collect();
-    assert_eq!(names, ["offer", "prep", "import", "property_add", "properties", "status", "cancel", "dispose", "review", "watch"]);
+    assert_eq!(names, ["offer", "prep", "import", "property_add", "preset_add", "properties", "status", "cancel", "dispose", "review", "watch"]);
     assert!(CALLER_VERBS.iter().all(|v| v.cli_only == (v.name == "watch")));
     for v in CALLER_VERBS {
         serde_json::from_str::<Value>(v.schema).unwrap();
@@ -242,7 +255,7 @@ fn vocab_merges_by_union_closing_open_keys_and_keeping_the_newer_description() {
         ("lab".to_string(), prop("the lab", None, 1)),
     ]
     .into();
-    let theirs = VocabArgs { properties: theirs, consumables: ["lab".to_string()].into() };
+    let theirs = VocabArgs { properties: theirs, consumables: ["lab".to_string()].into(), presets: Default::default() };
     assert!(v.merge(&theirs).unwrap());
     assert!(!v.merge(&theirs).unwrap(), "a merge is idempotent");
     assert!(v.is_consumable("lab") && v.is_consumable("gpu") && !v.is_consumable("db"));
@@ -276,6 +289,41 @@ fn stored_vocabulary_stays_readable_by_every_build() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Presets: the four seeds are always there and cannot be replaced; an added one persists in its
+/// own file, travels in the vocabulary, and the newer copy wins a merge. Weights name only axes.
+#[test]
+fn presets_seed_persist_and_merge() {
+    let dir = std::env::temp_dir().join(format!("presets-{}", new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("vocab.json");
+    let mut v = vocab::Vocab::seeded();
+    v.keep(file.clone()).unwrap();
+    assert_eq!(v.preset("balanced").unwrap(), [("time".into(), 1.0), ("reliability".into(), 1.0), ("utilization".into(), 0.5)].into());
+    assert!(v.preset("frugal").is_some() && v.preset("nope").is_none());
+    assert!(v.add_preset("fast", "mine", [("time".into(), 2.0)].into()).unwrap_err().contains("seeded"));
+    assert!(v.add_preset("odd", "x", [("cost".into(), 1.0)].into()).unwrap_err().contains("unknown scoring axis"));
+    v.add_preset("overnight", "long jobs", [("reliability".into(), 4.0)].into()).unwrap();
+    let mut again = vocab::Vocab::seeded();
+    again.keep(file).unwrap();
+    assert_eq!(again.preset("overnight").unwrap()["reliability"], 4.0);
+    let mut other = vocab::Vocab::seeded();
+    assert!(other.merge(&again.args()).unwrap());
+    assert!(other.list()["presets"]["overnight"].is_object() && other.list()["presets"]["safe"].is_object());
+    let mut stale = again.args();
+    stale.presets.get_mut("overnight").unwrap().updated = 1;
+    stale.presets.get_mut("overnight").unwrap().weights = [("time".into(), 9.0)].into();
+    assert!(!other.merge(&stale).unwrap(), "an older copy loses");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn durations_parse() {
+    for (s, secs) in [("90", 90.0), ("90s", 90.0), ("40m", 2400.0), ("2h", 7200.0), ("1.5d", 129600.0)] {
+        assert_eq!(parse_duration(s).unwrap(), secs, "{s}");
+    }
+    assert!(parse_duration("3w").is_err() && parse_duration("-1m").is_err() && parse_duration("m").is_err());
+}
+
 /// The handshake reads at any version, so a party on another contract registers and is left out
 /// by its range instead of refused; every other selector outside the range is refused.
 #[test]
@@ -285,7 +333,7 @@ fn handshake_reads_at_any_version() {
     let env = Envelope::decode(&old_register.to_string()).unwrap();
     assert!(!env.supported());
     assert!(matches!(env.msg(), Ok(Msg::Register(RegisterArgs { versions: [1, 1], .. }))));
-    let mut old_offer = Envelope::new("c", "m", &Msg::Offer(OfferArgs { set: build_set(), promise: None, inbound: vec![] }));
+    let mut old_offer = Envelope::new("c", "m", &Msg::Offer(OfferArgs { set: build_set(), promise: None, inbound: vec![], caller: None }));
     old_offer.v = 1;
     assert_eq!(old_offer.msg().unwrap_err(), Refusal::UnsupportedVersion);
 }

@@ -1,15 +1,16 @@
 //! Slurm backend run off-cluster: every cluster call is one shell script over the provider's
 //! `Host` (a one-shot ssh) and passes one per-cluster gate. Queries are cached, launched jobs are
 //! batched into job arrays, and completion is read from `exit` files in the gated tick. Nothing
-//! outsource runs on the cluster but the job scripts.
+//! outsource runs on the cluster but the job scripts. What `sbatch` is asked for comes from the
+//! config's templates; the code adds only the array, the job name and the output path.
 
 use async_trait::async_trait;
 use outsource_proto::{PromiseId, Resources};
-use outsource_provider::backend::{Backend, DoneTx, JobSpec, RUN_JOB};
+use outsource_provider::backend::{fill, run_line, template_vars, Backend, DoneTx, JobSpec};
 use outsource_provider::{q, Host};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,8 +26,6 @@ const HOLD: Duration = Duration::from_secs(2);
 const MISSING_GRACE: Duration = Duration::from_secs(150);
 /// Queue wait at fair-share factor 0; the wait scales with `(1 - factor)^2`.
 const MAX_QUEUE_WAIT: f64 = 3600.0;
-/// Extra wait per own task already pending.
-const PER_PENDING: f64 = 5.0;
 /// Fair-share factor assumed before the first `sshare` answer.
 const DEFAULT_SHARE: f64 = 0.5;
 /// Walltime as a multiple of the estimate.
@@ -35,25 +34,32 @@ const WALLTIME_FACTOR: f64 = 2.0;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SlurmConfig {
     pub account: String,
-    #[serde(default)]
-    pub partition: Option<String>,
-    /// Longest `--time` an array gets, e.g. `02:00:00`; also the walltime of a job with no estimate.
+    /// Longest `--time` an array gets, e.g. `02:00:00`.
     pub walltime: String,
+    /// The `sbatch` options of every array, filled per job: `{cpus}`, `{mem_mb}` and any other
+    /// consumable the job counts, `{time}` and `{account}`. A whole-node cluster names no cpus or memory.
+    #[serde(default = "default_flags")]
+    pub flags: String,
+    /// Options added for a job that counts a consumable, by name, e.g. `gpu = "--gres=gpu:{gpu}"`.
+    #[serde(default)]
+    pub consumables: BTreeMap<String, String>,
     /// On the cluster: holds each batch's list file and task script, and every call runs from it.
     pub scratch: PathBuf,
     /// Directory of the Slurm binaries; the plain command names on `PATH` when `None`.
     #[serde(default)]
     pub bin_dir: Option<PathBuf>,
-    /// The cluster schedules whole nodes and refuses `--mem` (trillium), so arrays name no CPU or memory.
-    #[serde(default)]
-    pub whole_node: bool,
-    /// Cores of a whole node: what a job is allocated there, for the `waste` bid axis.
+    /// Cores of a whole node, on a cluster that allocates whole nodes: what a job gets there, for
+    /// the `utilization` bid axis.
     #[serde(default)]
     pub node_cpus: Option<u32>,
 }
 
-/// What one array shares: cpus, memory and `--time`.
-type Profile = (u32, u64, String);
+fn default_flags() -> String {
+    "--nodes=1 --cpus-per-task={cpus} --mem={mem_mb}M --account={account} --time={time}".into()
+}
+
+/// What one array shares: its filled `sbatch` options and the command its tasks run.
+type Profile = (Vec<String>, String);
 
 enum Slot {
     Queued,
@@ -277,18 +283,25 @@ impl Inner {
         std::iter::once(q(&prog)).chain(args.iter().map(|a| q(a))).collect::<Vec<_>>().join(" ")
     }
 
-    /// `--time` for a job: twice its estimate rounded up to whole hours, never past the cluster
-    /// cap; the cap itself when there is no estimate.
-    fn walltime(&self, est_s: Option<f64>) -> String {
-        let cap = limit_secs(&self.cfg.walltime);
-        let (Some(e), Some(cap)) = (est_s.filter(|e| *e > 0.0), cap) else { return self.cfg.walltime.clone() };
-        let hours = (WALLTIME_FACTOR * e / 3600.0).ceil().max(1.0) as u64;
+    /// `--time` for a job: twice its expected run rounded up to whole hours, never past the cluster cap.
+    fn walltime(&self, runtime_s: f64) -> String {
+        let Some(cap) = limit_secs(&self.cfg.walltime).filter(|_| runtime_s > 0.0) else { return self.cfg.walltime.clone() };
+        let hours = (WALLTIME_FACTOR * runtime_s / 3600.0).ceil().max(1.0) as u64;
         if hours * 3600 < cap { format!("{hours}:00:00") } else { self.cfg.walltime.clone() }
     }
 
-    fn profile(&self, job: &JobSpec) -> Profile {
-        let (cpus, mem) = if self.cfg.whole_node { (0, 0) } else { (job.res.cpus(), job.res.mem_mb()) };
-        (cpus, mem, self.walltime(job.est_s))
+    /// The job's `sbatch` options: `flags`, then each consumable option the job counts.
+    fn profile(&self, job: &JobSpec) -> Result<Profile, String> {
+        let mut vars = template_vars(&job.res);
+        vars.insert("time".into(), self.walltime(job.runtime_s));
+        vars.insert("account".into(), self.cfg.account.clone());
+        let mut flags: Vec<String> = fill(&self.cfg.flags, &vars)?.split_whitespace().map(String::from).collect();
+        for (name, _) in job.res.asked() {
+            if let Some(t) = self.cfg.consumables.get(name) {
+                flags.extend(fill(t, &vars)?.split_whitespace().map(String::from));
+            }
+        }
+        Ok((flags, job.cmd.clone()))
     }
 
     /// The script for one array: its files, then one `sbatch` answering `#sbatch <key> <answer>`.
@@ -298,10 +311,11 @@ impl Inner {
         let list_path = dir.join("workdirs");
         // A task whose work dir already holds `exit` (resubmitted
         // after a restart) keeps it rather than running again.
+        let (flags, cmd) = &queue.profile;
         let task = format!(
             "#!/bin/sh\nd=$(sed -n \"$((SLURM_ARRAY_TASK_ID + 1))p\" {})\ncd \"$d\" || exit 1\n[ -f exit ] && exit 0\n{}\n",
             q(&list_path.to_string_lossy()),
-            RUN_JOB
+            run_line(cmd)
         );
         let script_path = dir.join("task.sh");
         let write = |path: &Path, text: &str| format!("printf '%s' {} > {}\n", q(text), q(&path.to_string_lossy()));
@@ -312,21 +326,9 @@ impl Inner {
         }
         body += &write(&list_path, &list);
         body += &write(&script_path, &task);
-        let (cpus, mem, time) = &queue.profile;
-        let mut args = vec![format!("--array=0-{}", queue.jobs.len() - 1), "--nodes=1".into()];
-        if !self.cfg.whole_node {
-            args.extend([format!("--cpus-per-task={cpus}"), format!("--mem={mem}M")]);
-        }
-        args.extend([
-            format!("--account={}", self.cfg.account),
-            format!("--time={time}"),
-            "--job-name=outsource".into(),
-            format!("--output={}/slurm-%A_%a.out", dir.display()),
-        ]);
-        if let Some(p) = &self.cfg.partition {
-            args.push(format!("--partition={p}"));
-        }
-        args.push(script_path.display().to_string());
+        let mut args = vec![format!("--array=0-{}", queue.jobs.len() - 1)];
+        args.extend(flags.iter().cloned());
+        args.extend(["--job-name=outsource".into(), format!("--output={}/slurm-%A_%a.out", dir.display()), script_path.display().to_string()]);
         body + &format!("r=$({} 2>&1 | tr '\\n' ' ')\necho \"#sbatch {key} $r\"\n", self.cmd("sbatch", &args))
     }
 
@@ -491,19 +493,15 @@ fn submitted(ans: &str) -> Option<u64> {
 #[async_trait]
 impl Backend for SlurmBackend {
     /// Queue wait plus batching wait, from the caches only. Queue wait is
-    /// `MAX_QUEUE_WAIT * (1 - fair-share)^2` plus `PER_PENDING` per own pending task. Batching
-    /// wait is the time to the next slot: the hold of the oldest queued launch, or the gate.
+    /// `MAX_QUEUE_WAIT * (1 - fair-share)^2`; the provider adds the load of the jobs it has won.
+    /// Batching wait is the time to the next slot: the hold of the oldest queued launch, or the gate.
     async fn start_eta(&self, _res: &Resources) -> f64 {
         let now = Instant::now();
         let (queue_wait, batch_wait, want) = {
             let mut st = self.inner.st.lock().unwrap();
             let want = st.touch(now);
             let share = st.share.map_or(DEFAULT_SHARE, |c| c.1);
-            let pending = st
-                .squeue
-                .as_ref()
-                .map_or(0, |c| c.1.values().filter(|s| *s == "PENDING").count());
-            let queue_wait = MAX_QUEUE_WAIT * (1.0 - share).powi(2) + PER_PENDING * pending as f64;
+            let queue_wait = MAX_QUEUE_WAIT * (1.0 - share).powi(2);
             let ready = st.queues.iter().map(|q| q.since).min().unwrap_or(now) + HOLD;
             let slot = ready.max(st.next_ok.unwrap_or(now));
             (queue_wait, (slot - now).as_secs_f64(), want)
@@ -515,11 +513,15 @@ impl Backend for SlurmBackend {
     }
 
     /// Whole-node clusters allocate `node_cpus` whatever the job asks for.
-    fn waste(&self, res: &Resources) -> f64 {
-        match self.inner.cfg.node_cpus.filter(|_| self.inner.cfg.whole_node) {
-            Some(node) => (1.0 - res.cpus() as f64 / node as f64).clamp(0.0, 1.0),
-            None => 0.0,
+    fn utilization(&self, res: &Resources) -> f64 {
+        match self.inner.cfg.node_cpus {
+            Some(node) => (res.cpus() as f64 / node as f64).clamp(0.0, 1.0),
+            None => 1.0,
         }
+    }
+
+    fn pooled(&self) -> bool {
+        false
     }
 
     /// A promise already submitted (recovered from `jobs.json`) is left to the next slot.
@@ -529,8 +531,8 @@ impl Backend for SlurmBackend {
             if matches!(st.jobs.get(&job.promise), Some((_, Slot::Sent(_)))) {
                 return Ok(());
             }
+            let p = self.inner.profile(&job).map_err(|e| anyhow::anyhow!("sbatch options: {e}"))?;
             st.jobs.insert(job.promise.clone(), (job.workdir.clone(), Slot::Queued));
-            let p = self.inner.profile(&job);
             match st.queues.iter_mut().find(|q| q.profile == p) {
                 Some(q) => q.jobs.push(job),
                 None => st.queues.push(Queue { profile: p, since: Instant::now(), jobs: vec![job] }),

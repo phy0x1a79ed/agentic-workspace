@@ -12,8 +12,8 @@ Keep what the code cannot show: why a shape was chosen, which two things must ag
 
 awm is one Rust binary, `awm`, plus a set of out-of-process **plugins**. The binary is the only gateway. It serves the CLI, HTTP and MCP, loads and supervises the plugins, and owns no tables. Feature surfaces appear as plugins register.
 
-- **Core** — `core/crates/`, built into `~/.local/bin/awm`. `awm-gateway` is the gateway, `awm-cli` the command tree, `awm-mcp` the stdio MCP server, `awm-edge` the ssh transport between nodes, `awm-trust` the edge list, trust levels and the service door, and `awm-proto` the manifest and wire types.
-- **Plugins** — each folder under `core/plugins/`, `awm/services/` and `awm/plugins/` with an `awm-plugin.toml`. A plugin under `core/plugins/` is a static Rust binary that the deploy places at `<AWM_DIR>/bin/<name>`. `awm services list` reports the live set. Each folder's `INSTALL.md` is its contract.
+- **Core** — `core/crates/`, built into `~/.local/bin/awm`. `awm-gateway` is the gateway, `awm-cli` the command tree, `awm-mcp` the stdio MCP server, `awm-edge` the ssh transport between nodes, `awm-trust` the edge list and trust levels, and `awm-proto` the manifest and wire types.
+- **Plugins** — each folder under `core/plugins/`, `awm/services/` and `awm/plugins/` with an `awm-plugin.toml`. A plugin under `core/plugins/` is a static Rust binary that the deploy places at `<AWM_DIR>/bin/<name>`. `awm gateway services` reports the live set. Each folder's `INSTALL.md` is its contract.
 - **Shared Python components** — `awm/service_components/`: `awm.config`, `awm.persistence`, `awm.gatewayclient`, `awm.trustpolicy`, `awm.usage` and `grantlib`. They are libraries, not plugins. A plugin imports a library, never another plugin's code.
 - **Frontend source** — `awm/ui_components/` and each plugin's `pages/`. See § *Frontend*.
 
@@ -33,11 +33,11 @@ A plugin keeps its state in SQLite, so the gateway's respawn brings it back whol
 
 1. `cch`'s keep unit holds the daemon in its own user unit, outside awm's control group and outside every terminal (`core/plugins/cch/src/keeper.rs`).
 2. `cch`'s session layer ensures the daemon before a start, resume or stop. It refuses with `code: "daemon_down"` only when that fails. It revives pinned jobs once per boot.
-3. The `seats` plugin on each seat host holds the keeper policy: the restart record, the decision (wait, resume, start fresh, give up) and the breaker.
+3. The seat engine in `channel` on each seat host holds the keeper policy: the restart record, the decision (wait, resume, start fresh, give up) and the breaker.
 
 **CAUTION** A keeper must read `daemon_down` and `daemon.state` as "wait", never as "the session is gone". Stopping a pinned job runs `claude rm` and loses its conversation. That reading is what destroyed a seat on 2026-10-20.
 
-The gateway's crash-loop breaker persists in `<AWM_DIR>/services.json`, because a gateway restart must not reset a crash-looping plugin's budget. `awm services start` is the operator's way back. A keeper's breaker persists in its plugin's DB for the same reason.
+The gateway's crash-loop breaker persists in `<AWM_DIR>/services.json`, because a gateway restart must not reset a crash-looping plugin's budget. `awm gateway service-start` is the operator's way back. A keeper's breaker persists in its plugin's DB for the same reason.
 
 ### The journal is the channel
 
@@ -62,8 +62,9 @@ A post that arrives through the edge takes its author from the gateway's `peer:<
 The routes are in `server.rs` `router()`. Their roles:
 
 - `POST /invoke` runs one verb. `GET /tools` lists the catalog. `/mcp` is MCP over HTTP.
-- `/hub/service/*` is the plugin control plane: register, the control WebSocket and the bridge.
-- `/hub/emit/<service>/<topic>` and `/hub/session/<service>/<kind>` are the WebSocket streams. A session sends its `init` as the first frame. `?peer=<node>` opens either across an edge.
+- `/hub/service/*` is the plugin control plane: register and the control WebSocket.
+- `/hub/edge/<node>` is the catalogue link that `awm edge-serve` relays from the node across an edge.
+- `/hub/emit/<service>/<topic>` and `/hub/session/<service>/<kind>` are the WebSocket streams. A session sends its `init` as the first frame. Each opens on a local plugin's socket.
 - `/s/<service>/…` proxies to a plugin's own loopback HTTP listener, its `mount`. A mount answers only while its service is ready.
 - `/p/<plugin>/<page>/` serves a built page.
 - `/hub/table`, `/hub/tool/<name>` and `/hub/contract/<c>` answer which node and plugin serve a name.
@@ -76,11 +77,11 @@ The control plane binds loopback only. A plugin proves itself with its service t
 
 ### The manifest
 
-Each plugin folder declares itself in `awm-plugin.toml`: its services, the tools it publishes by unique name with major and tier, its pages, and what it needs (secrets, network, platform, the tools and contracts it calls). The plugin contract defines the format (`docs/redux/drafts/plugin-contract.md`). A manifest names no host. The install config places plugins on nodes.
+Each plugin folder declares itself in `awm-plugin.toml`: its services, the tools it publishes by unique name with major and each tool's verbs, its pages, what it needs (secrets, network, platform), and the verbs of other tools and contracts it calls. The plugin contract defines the format (`docs/redux/drafts/plugin-contract.md`). A manifest names no host. The install config places plugins on nodes.
 
 The loader (`loader.rs`) scans the core roots first, then the plugin roots, then `<AWM_DIR>/installed/`. The core roots default to the tree's `core/plugins`, `awm/services` and `awm/plugins` under the workspace (`config.rs` `TREE_ROOTS`), so a node's `config.toml` names only the roots outside the tree. The first root that holds a name wins, and a later folder of that name is reported as shadowed. It refuses a plugin for bad TOML or an unknown key, a path outside its folder, a missing `run.sh`, a wrong platform, a tool another plugin serves, a reserved name outside a core root, or a need nothing satisfies. A refusal cascades to every plugin that needs the refused one. `awm plugins` lists what loaded, what was refused and why.
 
-- **Reserved names.** `config.rs` `DEFAULT_RESERVED` plus every singleton tool in the edge list. A node that does not host a singleton can therefore never serve it locally.
+- **Reserved names.** `config.rs` `DEFAULT_RESERVED`.
 - **Enable state.** `<AWM_DIR>/enabled.json` maps a service to true or false and overrides its profile. A service absent from it follows its profile. A disabled service's tools leave the catalog.
 - **The guard.** `test/contract/test_plugin_contract.py` walks the tree and fails a manifest that breaks the contract, a secret the code reads but `[needs]` does not declare, and an import of another plugin's code.
 
@@ -102,7 +103,7 @@ The owning repo provides the rest of the contract. A Python plugin ships an `ins
 
 ### Installed plugins
 
-`awm install <source>…` installs or updates plugins as one change. A source is a folder or `git:<url>@<40-hex commit>`. A git source needs a passkey grant: an `operations approval_request` of type `window` whose payload names the gate `plugin_commits` and every commit, which the gateway checks against `AWM_APPROVER_GRANT_PUBKEY`. The plugins land in `<AWM_DIR>/installed/<name>`, pinned in `installed.toml`. When the reload refuses any of them, the whole change rolls back. `awm reload` applies a changed tree with no gateway restart and restarts only the plugins the caller names, and `install` names the plugins it replaced. `awm deploy --reload-restart <names>` hands its names to `awm reload --restart`. When the unit restarts too, the names restart after the new gateway answers.
+`awm install <source>…` installs or updates plugins as one change. A source is a folder or `git:<url>@<40-hex commit>`. A git source needs a passkey grant: an `operations approval_request` of type `window` whose payload names the gate `plugin_commits` and every commit, which the gateway checks against `AWM_APPROVER_GRANT_PUBKEY`. The install files the request, stages nothing, and waits on `approval_wait`. On Tony's answer it runs the install again with the grant and sends the outcome to the calling session through `channel deliver`. A gateway restart drops the wait, and `install` with `approval=<request id>` finishes it by hand. The plugins land in `<AWM_DIR>/installed/<name>`, pinned in `installed.toml`. When the reload refuses any of them, the whole change rolls back. `awm reload` applies a changed tree with no gateway restart and restarts only the plugins the caller names, and `install` names the plugins it replaced. `awm deploy --reload-restart <names>` hands its names to `awm reload --restart`. When the unit restarts too, the names restart after the new gateway answers.
 
 ### Build closures
 
@@ -114,11 +115,11 @@ A core plugin's pin covers its folder, the local crates it builds from, and its 
 
 ### The service contract
 
-The gateway starts each service as `bash run.sh` with a cleared environment. It passes an allow-list of inherited variables, `config.toml` `[env]`, the secrets the manifest declares, the proxy variables of § *Egress*, and these: `AWM_HUB_URL`, `AWM_SERVICE_NAME`, `AWM_PLUGIN`, `AWM_NODE_NAME`, `AWM_DIR`, `AWM_PORT`, `AWM_WORKSPACE` and `AWM_HUB_TOKEN_FILE`. `supervisor.rs` `spawn` is the list.
+The gateway starts each service as `bash run.sh` with a cleared environment. It passes an allow-list of inherited variables, `config.toml` `[env]`, the secrets the manifest declares, the proxy variables of § *Egress*, and these: `AWM_HUB_URL`, `AWM_SERVICE_NAME`, `AWM_PLUGIN`, `AWM_NODE_NAME`, `AWM_DIR`, `AWM_PORT`, `AWM_WORKSPACE`, `AWM_HUB_TOKEN_FILE`, `AWM_BUILD`, `AWM_SOCKET`, `AWM_PLUGIN_KEY_FILE` and `AWM_PLUGIN_DIR`. `supervisor.rs` `spawn` is the list.
 
-`AWM_HUB_TOKEN_FILE` names a fresh service token per spawn, at `<AWM_DIR>/tokens/<service>.token`. An adopted service (§ *Service lifecycle*) keeps the token of its spawn. The service registers with it as `X-Awm-Service-Token`, opens its control WebSocket and sends `ready` with its API manifest. Every call it makes to `/invoke` carries the same token, which tells the gateway which plugin is calling.
+`AWM_HUB_TOKEN_FILE` names a fresh service token per spawn, at `<AWM_DIR>/tokens/<service>.token`. An adopted service (§ *Service lifecycle*) keeps the token of its spawn. The service registers with it as `X-Awm-Service-Token`, opens its control WebSocket and sends `ready` with its API manifest. It serves its verbs on `AWM_SOCKET`. It calls another plugin on that plugin's socket, with a hello signed by the key in `AWM_PLUGIN_KEY_FILE` (§ *Federation*).
 
-- **Python services** build on `awm.gatewayclient.ServiceAdapter`, which handles register, ready, dispatch and reconnect. `call`, `subscribe` and `acquire_lease` take `peer=<node>` to run across an edge.
+- **Python services** build on `awm.gatewayclient.ServiceAdapter`, which handles register, ready, dispatch and reconnect. `call`, `subscribe` and `acquire_lease` take `node=<node>` to run across an edge.
 - **Per-service DBs.** `awm.persistence.databases` gives each service a DB at `<AWM_DIR>/services/<svc>/<svc>.db`. Each service seeds itself through its own `seed.py`.
 - **Install.** Install each plugin through its own `install.sh`, never with hand-rolled `pip`. `awm/install.sh` installs the libraries, then runs every plugin's `install.sh`. Set `AWM_ENV` to change the target env.
 
@@ -137,13 +138,16 @@ A manifest function may carry these keys:
 
 ### The MCP view
 
-`GET /tools` lists one entry per verb. `GET /tools?view=domains` folds the same catalog into one `{verb, args, peer}` tool per published tool, which `awm mcp` lists. Every MCP client therefore carries the small surface, while the CLI and HTTP reach every verb. A tool with `tier = "off"` leaves the folded view and stays in the flat one.
+`GET /tools` lists one entry per verb, for the CLI. `GET /tools?view=session` folds the catalog into one `{verb, args, stable}` tool per tool on one session's list, which `awm mcp` lists. The proxy passes the loads it holds in `load` and `hide`. Every MCP client therefore carries a short surface, while the CLI and HTTP reach every verb.
 
-- **describe.** `describe` is reserved on every tool and answered from the catalog with no service round trip. `awm(verb="describe")` returns every tool with its verbs, each verb's first sentence, and its `required` and `optional` arguments. The MCP description lists the same arguments, with `?` on an optional one. `describe` on a tool lists its verbs and params, and takes `verbs` as a filter.
+- **A session's list.** It holds `gateway`, `tools`, the node's pick, and the tools the session loaded, less the picked tools it unloaded. Only the session's MCP proxy holds the loads, so they end with it: a resumed session and a seat start from the pick again. The gateway checks a load and stores nothing. After a load the proxy sends `list_changed` and holds the answer until the client lists again, since Claude Code refuses an unlisted tool before the call reaches awm.
+- **The pick.** `pick.rs` makes it at each local 03:00 from the 31-day usage log, so the list changes while agents are least likely to be at work, and `<AWM_DIR>/pick.json` keeps it across a restart (DECISIONS § surface-model/threshold). Only a call a session made counts: the gateway marks each usage line with the caller's session. `awm pick` prints today's ranking and pick, and changes nothing.
+- **describe.** `describe` is reserved on every tool and answered from the catalog with no service round trip. `tools(verb="describe")` returns every tool with its verbs, each verb's first sentence, and its `required` and `optional` arguments. With `name` it gives one tool's params, listed or not. The MCP description lists the same arguments, with `?` on an optional one. `describe` on a tool lists its verbs and params, and takes `verbs` as a filter.
 - **Strict arguments.** The gateway refuses an argument the verb's `params` do not declare, with 400 and the verb's schema. Names that start with an underscore belong to the gateway.
-- **The `peer` key.** Its enum lists `local` and the nodes across this node's edges, and its description names this node as the default. A call with no `peer` to a tool no local plugin serves runs where `/hub/table` says it lives.
+- **Stable and the notice.** `stable` rides beside a call on every surface, and the call runs only stable builds along its chain. When some build in the chain ran experimental, the `/invoke` reply carries `experimental` and, the first time a session calls that tool, a `notice`. `notice.rs` keeps which session saw it, in memory. `awm mcp` appends the notice to the result, and the CLI prints it to stderr.
+- **The `node` key.** A face of a tool that several peers serve takes a required `node`. A tool that declares `node = true` takes an optional one. Its enum lists the nodes whose catalogue holds the tool.
 
-**CAUTION** Tool schemas freeze when a session starts, so the `peer` enum is as of launch. The enum is discovery, not enforcement: dispatch checks against the live table.
+**CAUTION** Tool schemas freeze when a session starts, so the `node` enum is as of launch. The enum is discovery, not enforcement: dispatch checks against the live catalogue.
 
 ## The timeout ladder
 
@@ -158,11 +162,12 @@ A cancel travels one hop at a time. When the gateway drops a call, it sends `{ki
 
 ## Verb gating
 
-`Gateway::dispatch` (`gateway.rs`) applies three gates, in this order, to every call:
+`Gateway::dispatch` (`gateway.rs`) applies two gates, in this order, to every call:
 
-1. **Mode.** A session that cch started carries a mode, and `modes.rs` lists what each mode may call. The one restricted mode is `unknown`: it may run `reflection compact` and `whoami`, name no `peer` and open no stream. Every other mode, `worker` included, is unrestricted.
+1. **Mode.** A session that cch started carries a mode, and `modes.rs` lists what each mode may call. The one restricted mode is `unknown`: it may run `reflection compact` and `whoami`, name no other node and open no stream. Every other mode, `worker` included, is unrestricted.
 2. **Level.** `awm_trust::call_refusal` (`core/crates/awm-trust/src/trust.rs`) holds a cooperative or untrusted caller to its list (`docs/redux/channels.md` R125). A trusted caller passes.
-3. **Private marks.** `privacy.rs` refuses a call from another node that names a project, scope or path this node marks private (`FEDERATION.md` § *Private projects*). It filters emits and session init frames the same way.
+
+A third gate runs in the callee's SDK, since a call from another node never passes the callee's gateway. **Private marks**: `awm_trust::privacy` and `awm.config.privacy` refuse an edge-lane call that names a project, scope or path this node marks private (`FEDERATION.md` § *Private projects*). They filter emits and session init frames the same way.
 
 The native writes (`reload`, `install`, `uninstall`, the service lifecycle and `config_set`) also need a trusted caller on this node.
 
@@ -170,7 +175,7 @@ The gateway finds the caller through a pid: `X-Awm-Session-Pid` from `awm mcp`, 
 
 **CAUTION** The mode gate is a guardrail on the agent-facing doors, not a trust boundary. The loopback gateway is open, and a request with no pid header carries no mode. A new restricted mode holds only while its session cannot make a raw HTTP request, so its launch must withhold Bash and WebFetch. The gate cannot cover Claude's built-in tools either.
 
-Two gates sit outside the gateway. `awm edge-serve` admits a call only along an edge, and `awm port` runs only the tools of this host's singleton door (`FEDERATION.md`).
+Two gates sit outside the gateway. `awm edge-serve` admits a login only along an edge, and the callee's SDK admits a call only from its caller list (`FEDERATION.md` § *Who may call what*).
 
 ### Approval types
 
@@ -184,7 +189,7 @@ An `operations approval_request` has one of three types, named for what approvin
 
 ## The isolated door
 
-A session in a container (`docs/redux/fleet.md` R109) reaches the gateway only through `/mcp` with `X-Awm-Caller-Token`, on `isolated_listen` or the main port. `isolated.rs` asks each local `harness@1` provider which session holds the token, and that session's whitelist bounds both `tools/list` and `tools/call`. A hard ceiling sits over every whitelist: no `ssh`, no harness tool, only reflection's own-session verbs, and no call to another node. The door pins `project`, `scope` and `to_scope` to the session's own. The token works at that door and nowhere else.
+A session in a container (`docs/redux/fleet.md` R109) reaches the gateway only through `/mcp` with `X-Awm-Caller-Token`, on `isolated_listen` or the main port. `isolated.rs` asks each local `harness@1` provider which session holds the token, and that session's whitelist bounds both `tools/list` and `tools/call`. A hard ceiling sits over every whitelist: no `ssh`, no harness tool, only reflection's own-session verbs, and no call to another node but the one host of a single-host tool. The door pins `project`, `scope` and `to_scope` to the session's own. The token works at that door and nowhere else.
 
 ## Egress
 
@@ -192,9 +197,18 @@ Each plugin gets its own loopback proxy port, and the gateway points the plugin'
 
 **CAUTION** The proxy holds only a client that honours the proxy variables. A client that opens its own sockets reaches the network unchecked.
 
-## The native tool
+## The native tools
 
-The gateway serves the `awm` tool itself: `status`, `plugins`, `services`, the service lifecycle, `reload`, `install`, `uninstall`, `usage`, `table` and the config verbs. `native.rs` and `NATIVE_VERBS` in `gateway.rs` hold them. The CLI's core commands are thin calls to the same verbs. Run `awm --help` for the command tree.
+The gateway serves two tools itself, and `native.rs` holds their verb tables. `gateway` runs the node: status, plugins, services and their lifecycle, reload, install, usage, and the machine, roster, backup and standby verbs. `tools` runs the calling session's list: describe, load and unload. A verb the table marks for plugins or the CLI stays off the MCP list. Run `awm gateway --help` and `awm --help` for the command tree.
+
+- **Machines.** `machines`, `start`, `stop`, `create` and `destroy` route to the plugin that implements `machines@1` and lists the machine (`docs/contracts/machines.md`). The backend holds the guard, and the gateway passes `confirm` through. The verbs list only while a backend is reachable.
+- **Backends on other nodes.** A machine verb or a roster read whose backend runs on a peer calls the backend's service verbs across the edge, so the backend needs no user verbs and no face. `native::backend_calls` names those service verbs. The gateway announces them over each edge with its plugins' calls, and the host admits them at their levels.
+- **Backups.** `backups`, `backup_run`, `backup_schedule`, `gc`, `coverage`, `sync` and `task` route to this node's own dvc. A node whose dvc is only a face refuses them.
+- **Standby.** `handover`, `standby_take`, `standby_release`, `standby_status` and `boot` (`standby.rs`) pair the two nodes that `<AWM_DIR>/wake.toml` names. A gateway asks its partner over the edge path `/hub/standby`, which takes only a take or a release for the asking node. With a partner set, the gateway watches it and runs the boot routine once per boot, marked in `<AWM_DIR>/wake/boot_id`.
+  **CAUTION** Each node of the pair needs an edge to the other: the handover goes one way and the boot routine's release the other. A handover with no way to the partner refuses and reboots nothing.
+- **Rollout.** `awm rollout` runs the `awm-rollout` crate, which `scripts/rollout.sh` calls.
+
+**CAUTION** The gateway's emit topics stay `awm/plugins`, `awm/services` and `awm/usage`: they name the platform, not a tool. telemetry, kb's guide and auth subscribe to them by that name.
 
 ## Usage per plugin
 
@@ -216,7 +230,7 @@ The `kb` plugin serves the `search` tool (`core/crates/awm-kb-search`). Agents g
 - **kb's sources.** journals, guide, transcripts and papers answer in-process through `awm_kb_source::Source`. Each owns its LanceDB store under `services/kb/lance/<source>`, through `awm-index`, and applies the caller's veil itself. No caller sees a row a mark covers.
 - **Declared fields.** Each source declares its fields with a class and the fields a hit shows. The declaration is the query schema, so a new field needs no code in search. kb hands search the declaration of every source it is built with, open or not, so a node without papers still checks a `papers@altair` filter before it asks altair.
 - **Sources on peers.** A bare kind this node does not serve goes to the first peer, in edge-list order, whose `search sources` lists it. Search keeps one snapshot of every peer's kinds for five minutes, failures included, so a down peer costs one timeout per period, not one per query. `FEDERATION.md` § *Search across nodes* covers the wire.
-- **The guide source.** It indexes this node's tools, one entry per verb, so an agent finds a verb by what it does. It follows the gateway's `plugins` and `services` topics, so a new plugin's verbs appear with no timer.
+- **The guide source.** It indexes this node's tools, one entry per verb, so an agent finds a verb by what it does. A search that names no source asks its tool rows, and its docs rows only when the query names `guide`. It follows the gateway's `plugins` and `services` topics, so a new plugin's verbs appear with no timer.
 - **One store per source.** Each source answers apart, so no score has to compare across sources. A source's `$about` ranking fuses its own vector and keyword lists by score.
 - **Maintenance.** Each write counts the rows it leaves outside the indexes. The count starts maintenance, not a clock.
 
@@ -230,22 +244,20 @@ The `genai` plugin (`core/plugins/genai`) makes media in named styles over provi
 - **Styles live in Trilium.** A style is a note under the `#genaiStyles` folder. Its labels name the provider and size, its body is the style text, and its image attachments are the references. genai reads the note at job time, so Tony's edits in Trilium apply to the next job with no deploy.
 - **The Muse room is channel's, and genai attaches to it.** `channel` keeps genai's persistent room across restarts of either side (`docs/redux/channels.md` R72.5), so Muse gets the link once. genai calls `channel attach` once per connection, then holds a websocket straight to `channel` on loopback. Room traffic never crosses the gateway. While the socket is down, jobs stay queued and Muse's replies wait at `channel`. A job a restart left running takes its reply when genai attaches again. The first `attach` opens the room, and genai logs its link for an agent to paste into Muse's "awm genai link" side chat.
 - **Muse's replies are data.** genai reads only the job id, the status and the saved file from an inbox entry. The inbox holds JSON entries apart from the transcript, because Muse's free text could forge a transcript header.
-- **Placement.** genai is a singleton. The fleet's `edges.yml` names its host and its callers, and no other node may call it. It runs sandboxed as its own user, so it moves files to and from `channel` as bytes, never as paths. Leave its tool tier `on`.
-
-**CAUTION** A tool tier of `off` hides the tool from every MCP tool list. Use it to hide a tool, never to place one.
+- **Placement.** genai runs on one host, and its verbs are private. The host's `policy.toml` grants its callers, and no other node may call it. It runs sandboxed as its own user, so it moves files to and from `channel` as bytes, never as paths.
 
 ## Service lifecycle
 
 `supervisor.rs` starts every enabled service once the gateway binds, and holds it up. `survival.rs` holds what lets a service outlive the gateway.
 
-A gateway restart is not a stop. `awm.service` sets `KillMode=process`, SIGTERM ends only the gateway, and the services keep running. `awm stop` is the one deliberate stop. It calls the `drain` verb, which stands every service down, empties the journal and ends the gateway. A plain `systemctl stop awm` therefore leaves the services running too, and each exits on its own after the adapter's deadline.
+A gateway restart is not a stop. `awm.service` sets `KillMode=process`, SIGTERM ends only the gateway, and the services keep running. `awm gateway drain` is the one deliberate stop. It calls the `drain` verb, which stands every service down, empties the journal and ends the gateway. A plain `systemctl stop awm` therefore leaves the services running too, and each exits on its own after the adapter's deadline.
 
 - **The journal.** `<AWM_DIR>/services.json` holds, per service, its pid, process group, process start time (`/proc/<pid>/stat` field 22, which guards against pid reuse), service id and breaker state. The supervisor writes it on spawn and on register. A deliberate stop removes the entry before it signals anything. Teardown writes use update-if-exists, so a loop that reports its exit late cannot bring a removed entry back.
 - **Adoption.** Before it spawns anything, the gateway matches each journaled pid and start time against `/proc`. A live match becomes a hub record with no lease and keeps its token file. The service's own register, with the correct token, takes the record over. A 409 answers only while a live control socket holds the name. An adopted pid cannot be waited on, so the supervisor polls `/proc`. An adopted process keeps the `HTTPS_PROXY` it was spawned with, so the journal records its egress port. The new gateway binds that same port, or stands the process down and respawns it. A service with no live journal entry spawns fresh. A journaled pid is never spawned a second time.
 - **Silence.** An adopted service off its control socket past `adopt_window_s` gets its process group SIGTERM, then SIGKILL, and the supervisor waits until the group is gone. Only then does it respawn. Any respawn clears the old group first, so a leftover child cannot double.
 - **Respawn.** A service that exits restarts after a backoff that starts at 1 s and doubles up to 30 s. A spawned service off its control socket past `reconnect_window_s` gets SIGTERM, then restarts.
-- **The breaker.** Five exits inside 60 s trip the service. It stays down, shown as `failed` and `tripped` in `awm services list`, and the trip survives a gateway restart. A stop that names the service, `awm services start` and `awm services restart` clear it. Each is a deliberate act.
-- **Hold mode.** The gateway logs each start in `<AWM_DIR>/gateway-starts.log`. The fourth start inside 10 minutes comes up in hold mode: it adopts live services and spawns none, and it posts a blocked card through `operations request_human` once that tool is up. `awm hold` shows the flag and `awm hold leave` ends it, clears the log and starts the services that are down. `StartLimitBurst` on the unit is the outer backstop. `awm stop` clears the log.
+- **The breaker.** Five exits inside 60 s trip the service. It stays down, shown as `failed` and `tripped` in `awm gateway services`, and the trip survives a gateway restart. A stop that names the service, `awm gateway service-start` and `service-restart` clear it. Each is a deliberate act.
+- **Hold mode.** The gateway logs each start in `<AWM_DIR>/gateway-starts.log`. The fourth start inside 10 minutes comes up in hold mode: it adopts live services and spawns none, and it posts a blocked card through `operations request_human` once that tool is up. `awm gateway status` shows the flag and `awm gateway hold-leave` ends it, clears the log and starts the services that are down. `StartLimitBurst` on the unit is the outer backstop. `awm gateway drain` clears the log.
 - **One gateway per state dir.** `<AWM_DIR>/gateway.lock` is an exclusive lock opened close-on-exec, so a service never inherits it. A second gateway on the same dir refuses to start.
 - **Duplicates.** A register under a name whose instance is live gets 409. A second socket on a held control channel closes with 4409, and an unknown id with 4404.
 - **Teardown.** On `drain` the gateway sends `{"kind":"shutdown"}` on every control socket, waits 8 s, sends SIGTERM to each service's process group, waits 2 s, then sends SIGKILL.
@@ -270,7 +282,7 @@ A Python service registers and sends `ready` before `on_start` runs, then finish
 
 - **Use `gatewayclient.SupervisedSubscription` for every emit subscription.** When an emitter restarts, its subscribers' streams can stay open on a connection whose keepalives still pass, because they only prove the gateway is alive. Three services once shipped the same naive loop and went deaf together. The helper reconnects, bounds staleness with a jittered idle deadline and reports `healthy`. Show `healthy` in the service's `status`.
 - **Use `gatewayclient.spawn_supervised` for every long-lived background task.** A bare `asyncio.create_task` whose handle nobody reads leaves the service looking healthy with that capability gone if the task raised on its first line. The wrapper logs at ERROR and respawns. It treats a return as a defect, so a supervised loop must never exit. Check the shutdown flag and skip the tick.
-- **A child that must outlive a drain or a reboot needs its own cgroup.** `KillMode=process` spares a restart, but `awm stop`'s process-group kill does not spare a child in the service's group, and every descendant inherits the cgroup however it forks or `setsid`s. Place a survivor outside the `awm` unit with `systemd-run --user` in a transient unit, as `claude-science` does. The inverse trap is the Claude daemon: a background session inherits the cgroup and environment of whichever process first started the node's `claude daemon`. `cch` refuses to start a session unless its keep unit's daemon runs. Either failure is invisible in dev: the process is simply gone after the next drain.
+- **A child that must outlive a drain or a reboot needs its own cgroup.** `KillMode=process` spares a restart, but `awm gateway drain`'s process-group kill does not spare a child in the service's group, and every descendant inherits the cgroup however it forks or `setsid`s. Place a survivor outside the `awm` unit with `systemd-run --user` in a transient unit, as `claude-science` does. The inverse trap is the Claude daemon: a background session inherits the cgroup and environment of whichever process first started the node's `claude daemon`. `cch` refuses to start a session unless its keep unit's daemon runs. Either failure is invisible in dev: the process is simply gone after the next drain.
 - **One gateway per port.** Sandboxes run in parallel on distinct ports.
 
 ## Dev sandboxes
@@ -333,12 +345,12 @@ A page reaches the gateway through `@awm/client`: `tool(name).call(verb, args)` 
 
 ## Federation
 
-Read `FEDERATION.md` before you touch anything cross-node. The loopback gateway admits only its own Unix account and the services that send a token (`docs/redux/drafts/plugin-contract.md` § Who reaches the gateway). Within that account it authenticates nothing. A call to another node goes from the local gateway down an ssh channel to that node's loopback gateway (`core/crates/awm-edge`). The edge list (`awm.config.edges`, `awm_trust::edges`) is the only record of who reaches whom.
+Read `FEDERATION.md` before you touch anything cross-node. The loopback gateway admits only its own Unix account and the services that send a token (`docs/redux/drafts/plugin-contract.md` § Who reaches the gateway). Within that account it authenticates nothing. Plugins call each other over sockets under `<AWM_DIR>/run`, and a call to another node goes down a line tunnel to the plugin's socket there (`docs/mcp-curation/mesh-wire.md`). The edge list (`awm.config.edges`, `awm_trust::edges`) records who reaches whom. Each host's `policy.toml` records who may call its private verbs.
 
 - This is not the retired federations: neither the v0 one (cr-sqlite replication, leader election, a `peers` registry) nor the peer book with node tokens and a private CA. The git history of their deletion is not a guide to the current system.
-- The gateway trusts `X-Awm-Caller` from `awm edge-serve` only beside the edge token in `<AWM_DIR>/edge.token`, which it rewrites at each start. It trusts `X-Awm-As` because the edge (`auth`) strips every inbound caller header (`X-Awm-As`, `X-Awm-Caller-Pid`, `X-Awm-Session-Pid`) and stamps its own. A new edge mount must do the same.
-- A cross-node call from a service passes `peer=<node>` to `awm.gatewayclient`. A hand-rolled local POST skips that branch, and the call silently runs on the wrong node.
-- A reload that adds, removes or restarts a plugin sends `_table_changed` across each edge, so the other nodes refetch this node's table. They cache it in `<AWM_DIR>/peer-tools.json`. A peer that gets the notice re-resolves `needs` only: it starts the plugins whose `needs` now resolve and stops those whose `needs` no longer do. It never runs a full reload and never forwards the notice.
+- The gateway admits the catalogue link from `awm edge-serve` only beside the edge token in `<AWM_DIR>/edge.token`, which it rewrites at each start. HTTP never reads `X-Awm-Caller`. The gateway trusts `X-Awm-As` because the edge (`auth`) strips every inbound caller header (`X-Awm-As`, `X-Awm-Caller-Pid`, `X-Awm-Session-Pid`) and stamps its own. A new edge mount must do the same.
+- The callee's SDK, not the gateway, admits a call. It checks the signed hello against `<AWM_DIR>/run/callers/<service>.json`, which its gateway writes. A plugin that skips the SDK skips the check.
+- A gateway sends its catalogue again across each edge whenever it changes. The near node keeps it in `<AWM_DIR>/run/catalogue.json` and re-resolves `needs` and faces only: it starts the plugins whose `needs` now resolve and stops those whose `needs` no longer do. It never runs a full reload and never forwards the catalogue.
 
 ## File map
 
@@ -349,8 +361,8 @@ Paths are under `core/crates/`.
 - **Plugin control plane** — `awm-gateway/src/hub.rs`: register, ready and the tool rule, calls and cancels.
 - **Loader and config** — `awm-gateway/src/loader.rs`, `config.rs`. Installs in `install.rs`.
 - **Supervisor** — `awm-gateway/src/supervisor.rs`.
-- **Callers and gates** — `awm-gateway/src/caller.rs`, `modes.rs`, `privacy.rs`, `isolated.rs`, `egress.rs`. Levels in `awm-trust/src/trust.rs`.
-- **Edges** — `awm-trust/src/edges.rs` reads the edge list, `awm-gateway/src/peer.rs` routes a call to another node, `awm-edge` carries it, and `awm-cli/src/edge.rs` serves `awm edge-serve` and `awm port`.
+- **Callers and gates** — `awm-gateway/src/caller.rs`, `modes.rs`, `isolated.rs`, `egress.rs`. Levels in `awm-trust/src/trust.rs`, marks in `awm-trust/src/privacy.rs`.
+- **Edges** — `awm-trust/src/edges.rs` reads the edge list, `awm-gateway/src/peer.rs` keeps the links and tunnels, `catalogue.rs` and `faces.rs` hold what the peers serve, `awm-edge` carries it, and `awm-cli/src/edge.rs` serves `awm edge-serve`.
 - **CLI and MCP** — `awm-cli/src/lib.rs`, `deploy.rs`, `bootstrap.rs`. `awm-mcp/src/lib.rs`.
 - **Wire and manifest types** — `awm-proto`.
 - **Search archive** — `awm-kb-search`. `request.rs` places each source on a node and `federation.rs` asks each other node across its edge. `awm-index` is the engine each source links.

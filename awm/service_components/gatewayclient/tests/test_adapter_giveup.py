@@ -150,6 +150,18 @@ def test_register_carries_the_mount_only_when_set(monkeypatch):
     assert client.payload["mount"] == "http://127.0.0.1:4321"
 
 
+def test_register_names_the_socket_key_build_and_sdk(monkeypatch, awm_dir):
+    client = FakeClient(FakeResp(200, payload={"service_id": "sid-9"}))
+    monkeypatch.setattr(adapter_mod.httpx, "AsyncClient", lambda *a, **k: client)
+    monkeypatch.setenv("AWM_BUILD", "experimental")
+    monkeypatch.setenv("AWM_PLUGIN_KEY_FILE", str(awm_dir / "k.key"))
+    asyncio.run(_register(_adapter(), "http://hub"))
+    p = client.payload
+    assert p["socket"] == str(awm_dir / "run" / "sock" / "svc-x.experimental.sock")
+    assert p["build"] == "experimental" and p["sdk"]
+    assert p["key"] == adapter_mod.mesh.Key.load_or_create(awm_dir / "k.key").public()
+
+
 def test_register_500_is_retryable_not_giveup(monkeypatch):
     monkeypatch.setattr(adapter_mod.httpx, "AsyncClient",
                         lambda *a, **k: FakeClient(FakeResp(500)))

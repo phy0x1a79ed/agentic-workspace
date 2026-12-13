@@ -63,6 +63,9 @@ pub struct UsageEvent {
     /// The calls this line stands for, itself included, when above 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub n: Option<u64>,
+    /// The session on this node whose call this was: the caller's pid resolved to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 fn v1() -> u32 {
@@ -82,6 +85,7 @@ impl UsageEvent {
             ok: None,
             ms: None,
             n: None,
+            session: None,
         }
     }
 

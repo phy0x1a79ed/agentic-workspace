@@ -14,11 +14,6 @@ pub enum ServiceEvent {
     Down,
 }
 
-/// Whether a peer may not subscribe to `topic` of the gateway's own topics.
-pub fn is_local_only(topic: &str) -> bool {
-    topic == SERVICES_TOPIC || topic == USAGE_TOPIC
-}
-
 pub fn service_payload(service: &str, plugin: &str, pid: Option<i64>, event: ServiceEvent) -> Value {
     json!({
         "service": service,

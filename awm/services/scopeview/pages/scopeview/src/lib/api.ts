@@ -145,7 +145,7 @@ export interface Ctx {
   ref: string;
 }
 
-const opts = (c: { peer: string }): CallOpts => (c.peer && c.peer !== 'local' ? { peer: c.peer } : {});
+const opts = (c: { peer: string }): CallOpts => (c.peer && c.peer !== 'local' ? { node: c.peer } : {});
 const at = (c: Ctx) => ({ project: c.project, scope: c.scope, ...(c.ref ? { ref: c.ref } : {}) });
 
 export const scopes = (peer: string) =>

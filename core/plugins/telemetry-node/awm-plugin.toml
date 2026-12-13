@@ -3,6 +3,7 @@
 [plugin]
 name = "telemetry-node"
 version = "0.1.0"
+exclusive = true
 
 [[service]]
 name = "telemetry-node"
@@ -12,6 +13,32 @@ secrets = []
 network = []
 platform = ["linux"]
 
-[[needs.tool]]   # list_other, the node's sessions at connect
-name = "reflection"
-major = 1
+[[calls]]
+tool = "reflection"
+emits = ["sessions"]
+verbs = ["list_other"]
+
+[[calls]]
+tool = "telemetry"
+verbs = ["metrics_sync", "report"]
+soft = true
+
+[[calls]]
+tool = "harness-cc"
+verbs = ["revive_report"]
+soft = true
+
+[[calls]]
+tool = "outsource"
+verbs = ["providers"]
+soft = true
+
+[[calls]]
+tool = "ssh"
+verbs = ["status"]
+soft = true
+
+[[calls]]
+tool = "gateway"
+emits = ["awm/plugins", "awm/services", "awm/usage"]
+soft = true

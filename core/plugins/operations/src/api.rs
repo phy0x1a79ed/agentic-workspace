@@ -4,8 +4,8 @@ use serde_json::{json, Value};
 
 pub const TOOL: &str = "operations";
 
-pub const DESCRIPTION: &str = "Reach Tony: request_human when you need him, and his passkey approvals (queue.md, fleet.md R97, R106). \
-Tony answers in your session.";
+pub const DESCRIPTION: &str = "Reach Tony: request_human for a problem only a human can solve, and his passkey approvals (queue.md, fleet.md R97, R106). \
+Each answer arrives in your session as a line.";
 
 fn p(name: &str, ty: &str, required: bool, desc: &str) -> Value {
     json!({"name": name, "type": ty, "required": required, "description": desc})
@@ -54,19 +54,22 @@ fn h(name: &'static str, description: &str, params: Value) -> VerbSpec {
 /// Every verb, in Python's order, with the port's additions at the end.
 pub fn verbs() -> Vec<VerbSpec> {
     vec![
-        v("request_human", "Tell Tony you need him: kind blocked with a reason, or review with a summary. Tony answers in your \
-session, so end your turn after this call. When he might not see it otherwise, it goes to his Discord DM and turns on your Remote \
-Control so he can reach you. If Remote Control was off, its link follows in a second DM when you end your turn. urgent:true on a \
-block also posts to his notifications. kind approval posts your pending admin ssh credential request for shogun alone to Slack, where Tony or Ryan can approve it.",
+        v("request_human", "Ask Tony about a problem you absolutely cannot solve yourself and that needs a human: kind blocked \
+with a reason. Try every other way first. kind review with a summary hands him finished work to look at. It DMs Tony on Discord and \
+puts your card in Needs you. His reply arrives in this session as a line, so end your turn after this call. urgent:true on a block \
+reminds him once if it is still open an hour later. kind approval posts your pending admin ssh credential request for shogun alone \
+to Slack, where Tony or Ryan can approve it.",
           json!([p("kind", "string", false, "blocked, review or approval."), s("reason"), s("summary"),
                  p("urgent", "boolean", false, ""), p("request_id", "string", false, "kind approval: your approval_request's id.")])),
         h("hook_plan_approved", "The ExitPlanMode hook: put the approved plan on the session's card.", json!([sid_req(), s("plan_text")])),
         h("hook_todos", "The task hooks: the session's todo list changed. It shows on the session's card.",
           json!([sid_req(), p("items", "array", true, "The full list, each item {id, subject, status}.")])),
         h("hook_session_clear", "The SessionStart hook on clear: the session keeps the card of `parent`, the session before the clear.",
-          json!([p("parent", "string", false, "The session id from before the clear.")])),
-        v("approval_request", "Ask Tony for something: a task he does himself, or an action he approves with his passkey. It goes on your card. \
-Returns request_id and modal_url. Expires after 24 h. Only your session can cancel it.",
+          json!([p("parent", "string", false, "The session id from before the clear."),
+                 p("session_id", "string", false, "The session id after the clear, when a plugin's hook calls.")])),
+        v("approval_request", "Ask Tony for something: a task he does himself, or an action he approves with his passkey. It goes on your card \
+and DMs him. Returns request_id and modal_url. When he approves or denies it, the answer arrives in this session as a line, with any \
+credential it mints, so end your turn after this call. Expires after 24 h. Only your session can cancel it.",
           json!([p("type", "string", true, TYPE_HELP), s("node"), p("reason", "string", true, "What you need, as Tony reads it on your card."),
                  p("minutes", "integer", false, "Grant length, 15 to 1440. Default 15."), p("payload", "object", false, ""),
                  p("session_id", "string", false, "A plugin of this node filing for a session: that session's R9 id. The request goes on its card. From a session it is ignored.")])),
@@ -80,9 +83,6 @@ Returns request_id and modal_url. Expires after 24 h. Only your session can canc
         v("status", "This node's outbox and how long alcor has been unreachable.", json!([])),
         h("ops_post", "A service's notice in the Ops book, one per kind and node. For this node's services, not for sessions.",
           json!([p("kind", "string", true, ""), p("node", "string", true, ""), p("title", "string", true, ""), p("body", "string", true, "")])),
-        h("devices", "Enrolled devices. On alcor, for its operator only.", json!([])),
-        h("device_revoke", "Revoke a device, its passkey and its sign-ins. On alcor, for its operator only.", json!([p("device_id", "string", true, "")])),
-        h("enrol_approve", "Approve the device enrolment request that shows this code. On alcor, for its operator only.", json!([p("code", "string", true, "the 5-character code the new device shows, in any case")])),
     ]
 }
 

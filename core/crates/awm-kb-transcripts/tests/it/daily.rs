@@ -17,14 +17,7 @@ async fn a_timer_sweep_is_recorded_as_one() {
     let r = rig();
     make_session(&r.projects(), "proj", "sess", 30.0, true, true);
     assert_eq!(runs::last_timer(&r.app.store).await.unwrap(), None);
-    let env = awm_plugin_sdk::Env {
-        hub_url: "http://127.0.0.1:1".into(),
-        service: "transcripts".into(),
-        plugin: "transcripts".into(),
-        node: "here".into(),
-        awm_dir: r.dir.path().into(),
-        token_file: None,
-    };
+    let env = awm_plugin_sdk::Env::new("http://127.0.0.1:1", "transcripts", "here", r.dir.path());
     let svc = awm_plugin_sdk::Service::new(env);
     daily::run_once(&svc.context(), &r.app).await;
     let rows = r.app.runs(&json!({})).await.unwrap()["runs"].clone();

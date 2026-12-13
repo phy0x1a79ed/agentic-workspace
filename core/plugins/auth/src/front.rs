@@ -1,5 +1,5 @@
 //! What the node's edge does with a request before the gateway leg (the port of
-//! `awm.httpsfront.proxy`): the landing page, the vault, slice and tether mounts, and the
+//! `awm.httpsfront.proxy`): the landing page, the vault, slice, tether and sites mounts, and the
 //! public profile's allow-list.
 //!
 //! The slice and tether mounts are answered before authentication. Each decides by the
@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use awm_plugin_sdk::{CallOpts, Hub};
+use awm_plugin_sdk::{CallOpts, Hub, HubError};
 use bytes::{Bytes, BytesMut};
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
@@ -189,22 +189,8 @@ impl Front {
         resp
     }
 
-    /// The pages the gateway's loaded plugins serve. An unreachable gateway gives an empty index.
     async fn page_entries(&self, edge: &Edge) -> Vec<pages::PageEntry> {
-        let fetched = async {
-            let resp = self.plugins.get(format!("{}/hub/plugins", edge.config.upstream)).send().await.ok()?;
-            if resp.status() != 200 {
-                return None;
-            }
-            serde_json::from_slice::<Value>(&resp.bytes().await.ok()?).ok()
-        };
-        match fetched.await {
-            Some(snapshot) => pages::page_entries(&snapshot),
-            None => {
-                tracing::debug!("landing: could not fetch the plugin snapshot");
-                Vec::new()
-            }
-        }
+        plugin_pages(&self.plugins, &edge.config.upstream).await
     }
 
     /// `/__landing/*`: the tag, filter and name edits behind the session.
@@ -300,6 +286,9 @@ impl Front {
                 Some(up) => self.tether_http(edge, req, up).await,
                 None => not_found(),
             };
+        }
+        if verdict == Some(Verdict::Site) {
+            return self.site_http(edge, req).await;
         }
 
         let decision = edge.authenticate(&req, Some(&req.shape(false)));
@@ -402,16 +391,15 @@ impl Front {
                 return info.clone();
             }
         }
-        let call = json!({"name": "trilium", "args": {"verb": "slice_resolve", "args": {"token": token}}});
         let opts = CallOpts { timeout: Duration::from_secs(5), ..CallOpts::default() };
-        let (status, body) = match self.hub.invoke_raw(&call, &opts).await {
-            Ok(answer) => answer,
-            Err(e) => {
+        let info = match self.hub.call_with("trilium", "slice_resolve", json!({"token": token}), &opts).await {
+            Ok(result) => slice_of(&result).map(Arc::new),
+            Err(e @ HubError::Transport { .. }) => {
                 tracing::debug!("slice resolve failed: {e}");
                 return None;
             }
+            Err(_) => None,
         };
-        let info = (status == 200).then(|| slice_of(body.get("result")?)).flatten().map(Arc::new);
         let mut cache = self.slices.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         if cache.len() >= SLICE_CACHE_SWEEP {
@@ -438,6 +426,29 @@ impl Front {
         // The relay answers 404 to everything it declines, so a relay that is down and a slot
         // that never existed are one reply.
         edge.send(&method, uri, headers, body).await.unwrap_or_else(|_| not_found())
+    }
+
+    // -- the sites mount -----------------------------------------------------------------
+
+    /// A site on the public front, forwarded to the gateway's sites mount as the signed-in user,
+    /// or as no one. The sites service gates each site, and its 401 becomes the passkey sign-in.
+    async fn site_http(&self, edge: &Edge, req: Req) -> Response {
+        let decision = edge.authenticate(&req, Some(&req.shape(false)));
+        let (sub, refreshed) = (decision.sub().map(str::to_string), decision.refreshed().map(str::to_string));
+        let Some(uri) = target(&edge.config.upstream, &req.raw, &req.query) else { return not_found() };
+        let (method, headers, sign_in) = (req.parts.method.clone(), edge.upstream_headers(&req, sub.as_deref()), edge.deny(&req));
+        let body = match req.relayed_body().await {
+            Ok(body) => body,
+            Err(refusal) => return refusal,
+        };
+        match edge.send(&method, uri, headers, body).await {
+            Ok(resp) if resp.status() == 401 && sub.is_none() => sign_in,
+            Ok(mut resp) => {
+                edge.refresh_cookie(&mut resp, refreshed.as_deref());
+                resp
+            }
+            Err(_) => not_found(),
+        }
     }
 
     // -- sockets -------------------------------------------------------------------------
@@ -520,6 +531,24 @@ impl Dispatch for Front {
 }
 
 // -- helpers --------------------------------------------------------------------------------
+
+/// The pages the gateway's loaded plugins serve. An unreachable gateway gives an empty index.
+pub async fn plugin_pages(client: &reqwest::Client, gateway: &str) -> Vec<pages::PageEntry> {
+    let fetched = async {
+        let resp = client.get(format!("{gateway}/hub/plugins")).send().await.ok()?;
+        if resp.status() != 200 {
+            return None;
+        }
+        serde_json::from_slice::<Value>(&resp.bytes().await.ok()?).ok()
+    };
+    match fetched.await {
+        Some(snapshot) => pages::page_entries(&snapshot),
+        None => {
+            tracing::debug!("landing: could not fetch the plugin snapshot");
+            Vec::new()
+        }
+    }
+}
 
 /// The slid-cookie token when the session holds, else the sign-in answer.
 fn gate(edge: &Edge, req: &Req) -> Result<Option<String>, Response> {

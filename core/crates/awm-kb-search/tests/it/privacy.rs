@@ -7,19 +7,18 @@ use crate::common::*;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-const PEER: Option<&str> = Some("peer:altair");
-const USER: Option<&str> = Some("user:tony");
+const PEER: Option<&str> = Some("altair");
 
 fn s(v: &[&str]) -> BTreeSet<String> {
     v.iter().map(|x| x.to_string()).collect()
 }
 
-async fn ask(r: &Rig, text: &str, as_: Option<&str>, filter: Value) -> Value {
-    r.ask_as(json!({"query": {"text": text, "journals": filter}, "max": 50}), as_).await.unwrap()
+async fn ask(r: &Rig, text: &str, remote: Option<&str>, filter: Value) -> Value {
+    r.ask_as(json!({"query": {"text": text, "journals": filter}, "max": 50}), remote).await.unwrap()
 }
 
-async fn found(r: &Rig, as_: Option<&str>) -> BTreeSet<String> {
-    every_ids(&ask(r, "kitchen sink", as_, json!({})).await)
+async fn found(r: &Rig, remote: Option<&str>) -> BTreeSet<String> {
+    every_ids(&ask(r, "kitchen sink", remote, json!({})).await)
 }
 
 fn clash(r: &Rig, older: &'static str, newer: &'static str) {
@@ -55,13 +54,9 @@ async fn a_peer_never_sees_what_a_mark_covers() {
     let hidden = s(&["j2", "j6", "j7", "j9", "p2"]);
     let visible: BTreeSet<String> = all.difference(&hidden).cloned().collect();
 
-    // A local or user caller sees everything; a peer, nothing marked, in either section.
-    for as_ in [None, USER, Some("agent:x")] {
-        assert_eq!(found(&r, as_).await, all);
-    }
-    for as_ in [Some("peer"), PEER] {
-        assert_eq!(found(&r, as_).await, visible);
-    }
+    // A local caller sees everything; a peer, nothing marked, in either section.
+    assert_eq!(found(&r, None).await, all);
+    assert_eq!(found(&r, PEER).await, visible);
     let out = ask(&r, "kitchen sink", PEER, json!({})).await;
     assert_eq!(out["journals"].as_object().unwrap().keys().collect::<Vec<_>>(), ["exact", "related"]);
     let listed = r.ask_as(json!({"query": {"text": {"$contains": "kitchen"}, "journals": {}}, "max": 50}), PEER).await.unwrap();
@@ -81,7 +76,6 @@ async fn a_peer_never_sees_what_a_mark_covers() {
         assert_eq!(e.message, format!("no document journals:{id}"));
     }
     assert_eq!(r.search.get(&json!({"source": "journals", "id": "j2"}), None, None).await.unwrap()["document"]["project"], json!(["avatar"]));
-    assert_eq!(r.search.get(&json!({"source": "journals", "id": "j2"}), USER, None).await.unwrap()["document"]["project"], json!(["avatar"]));
     assert_eq!(r.search.get(&json!({"source": "journals", "id": "j1"}), PEER, None).await.unwrap()["document"]["project"], json!(["awm"]));
     assert_eq!(r.search.get(&json!({"source": "journals", "id": "p3"}), PEER, None).await.unwrap()["document"]["title"], "Near tag");
 
@@ -90,7 +84,7 @@ async fn a_peer_never_sees_what_a_mark_covers() {
     assert_eq!((status["sources"]["journals"].clone(), status["documents"].clone()), (Value::Null, Value::Null));
     assert!(status.get("states").is_none());
     assert_eq!(r.search.status(None).await["sources"]["journals"], 10);
-    assert_eq!(r.search.status(USER).await["documents"], 10);
+    assert_eq!(r.search.status(None).await["documents"], 10);
     assert!(r.search.sources(PEER).await["sources"][0]["count"].is_null());
 
     // A peer call never asks another node.
@@ -112,18 +106,18 @@ async fn a_peer_never_sees_what_a_mark_covers() {
     assert!(e.class == "PermissionError" && e.message.contains("tag clash"), "{e:?}");
     let e = r.search.get(&json!({"source": "journals", "id": "j1"}), PEER, None).await.unwrap_err();
     assert!(e.message.contains("tag clash"));
-    assert!(!every(&r.ask_as(json!({"query": "kitchen sink"}), Some("peer:shaula")).await.unwrap()).is_empty());
+    assert!(!every(&r.ask_as(json!({"query": "kitchen sink"}), Some("shaula")).await.unwrap()).is_empty());
     assert!(!every(&r.ask(json!({"query": "kitchen sink"})).await).is_empty());
     privacy::write_marks(&[]).unwrap();
 
     // Unmarking shows everything again, with no rebuild.
-    assert_eq!(found(&r, Some("peer:vega")).await, all);
+    assert_eq!(found(&r, Some("vega")).await, all);
 
     // An unreadable marks file hides every project from a peer.
     std::fs::write(privacy::marks_path(), "{not json").unwrap();
-    assert_eq!(found(&r, Some("peer:vega")).await, s(&["p1"]));
+    assert_eq!(found(&r, Some("vega")).await, s(&["p1"]));
     assert_eq!(found(&r, None).await, all);
-    let e = r.search.get(&json!({"source": "journals", "id": "j1"}), Some("peer:vega"), None).await.unwrap_err();
+    let e = r.search.get(&json!({"source": "journals", "id": "j1"}), Some("vega"), None).await.unwrap_err();
     assert_eq!(e.message, "no document journals:j1");
     privacy::write_marks(&[]).unwrap();
 }
@@ -140,4 +134,32 @@ async fn a_node_an_open_tag_clash_stands_between_is_not_asked() {
     assert_eq!(r.peers.asked(), ["shaula"]);
     let e = r.search.get(&json!({"source": "journals", "id": "r1", "node": "altair"}), None, None).await.unwrap_err();
     assert_eq!(e.class, "PermissionError");
+}
+
+#[tokio::test]
+async fn a_trusted_only_source_answers_a_trusted_caller_on_this_node_alone() {
+    let vault = Fake::trusted("vault", Act::Hits(json!([{"id": "n1", "title": "Tony's note"}])));
+    let r = rig_with(vec![vault.clone()]).await;
+    let asked = |trust: Option<&str>| {
+        let mut args = json!({"query": {"text": "note", "vault": {}}});
+        if let Some(t) = trust {
+            args["_caller_trust"] = json!(t);
+        }
+        args
+    };
+    for trust in [None, Some("untrusted"), Some("cooperative")] {
+        let out = r.search.query(&asked(trust), None, None).await.unwrap();
+        assert_eq!(out["vault"]["exact"], json!([]), "{trust:?}");
+        assert!(out["vault"]["error"].as_str().unwrap().contains("only a trusted caller"), "{trust:?}");
+    }
+    let out = r.search.query(&asked(Some("trusted")), PEER, None).await.unwrap();
+    assert_eq!(out["vault"]["exact"], json!([]), "a peer's call reads trusted on its plugin's account");
+    assert!(vault.asked.lock().unwrap().is_empty(), "the source is never asked for them");
+    let out = r.search.query(&asked(Some("trusted")), None, None).await.unwrap();
+    assert_eq!(ids(&out["vault"]["exact"]), ["n1"]);
+
+    let get = |trust: &str| json!({"source": "vault", "id": "n1", "_caller_trust": trust});
+    assert_eq!(r.search.get(&get("cooperative"), None, None).await.unwrap_err().class, "PermissionError");
+    assert_eq!(r.search.get(&get("trusted"), PEER, None).await.unwrap_err().class, "PermissionError");
+    assert_eq!(r.search.get(&get("trusted"), None, None).await.unwrap()["document"]["title"], "fake");
 }

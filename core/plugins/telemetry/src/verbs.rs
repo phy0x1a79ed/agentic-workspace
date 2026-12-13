@@ -7,7 +7,6 @@ pub const TOOL: &str = "telemetry";
 
 pub const NODES: &str = "Each node of the swarm that reports to this roster: its role, portal link and when it last reported; its live sessions, each with its claude.ai link and task id; its count of sessions in the last 7 days; its services with whether each is up; and the tools it can use, each with when it was last checked and last used.";
 pub const SERVICES: &str = "Each singleton service of the edge list, with its host node, its health there (up, down, or unknown while the host has not reported it), when its host last answered a call to it, and when any node last used it.";
-pub const SEATS: &str = "Every seat on social's roster, as social last reported it: its state, node, Remote Control switch and claude.ai link.";
 pub const REPORT: &str = "Take a batch of facts from one node's telemetry-node part: a hello with its whole state, or session, service, usage and tool changes. Answers resync true when the roster needs a hello first. Only that node may report for itself.";
 
 pub const METRICS_SYNC: &str = "A node's telemetry-node part sends its new machine samples and waits until someone watches it. Answers want and the last sample alcor holds. Only that node may sync for itself.";
@@ -42,7 +41,7 @@ pub fn params(verb: &str) -> Value {
 
 /// The tool's describe, as the baseline file holds it: verbs sorted by name.
 pub fn describe() -> Value {
-    let mut verbs: Vec<(&str, &str)> = vec![("nodes", NODES), ("report", REPORT), ("seats", SEATS), ("services", SERVICES)];
+    let mut verbs: Vec<(&str, &str)> = vec![("nodes", NODES), ("report", REPORT), ("services", SERVICES)];
     verbs.sort();
     json!({
         "plugin": TOOL,

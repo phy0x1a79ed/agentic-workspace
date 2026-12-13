@@ -1,6 +1,6 @@
 [package]
 name = "awm-plugin-social"
-description = "The bot chat accounts and the queue each seat host pulls."
+description = "The platforms backend: the bot chat accounts, the queue each seat host pulls, and Tony's own mail, chats and drives."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,10 +11,10 @@ name = "social"
 path = "src/main.rs"
 
 [dependencies]
-awm-plugin-sdk.workspace = true
-awm-chat = { path = "../../crates/awm-chat" }
+awm-plugin-sdk = { path = "../../sdk/0.3.2/awm-plugin-sdk" }
+awm-chat = { path = "../../sdk/0.3.2/awm-chat" }
 awm-statecheck = { path = "../../crates/awm-statecheck" }
-awm-trust.workspace = true
+awm-trust = { path = "../../sdk/0.3.2/awm-trust" }
 anyhow.workspace = true
 async-trait.workspace = true
 base64.workspace = true
@@ -34,7 +34,17 @@ twilight-http.workspace = true
 twilight-model.workspace = true
 twilight-util.workspace = true
 tokio-rustls.workspace = true
+async-imap.workspace = true
+webpki-roots.workspace = true
+mail-parser.workspace = true
+uuid.workspace = true
+urlencoding.workspace = true
+mime_guess.workspace = true
+sha2.workspace = true
+hex.workspace = true
+rand.workspace = true
+libc.workspace = true
 
 [dev-dependencies]
-urlencoding.workspace = true
+awm-trust = { path = "../../sdk/0.3.2/awm-trust", features = ["testing"] }
 axum.workspace = true

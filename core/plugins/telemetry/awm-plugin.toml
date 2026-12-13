@@ -3,16 +3,39 @@
 [plugin]
 name = "telemetry"
 version = "0.1.0"
+exclusive = true
 
 [[service]]
 name = "telemetry"
 
+# A backend: agents read the roster and the samples through gateway's nodes and samples, and the
+# seats through channel list.
 [[tool]]
 name = "telemetry"
 major = 1
-tier = "off"
+level = "private"
+user = false
+verbs = ["metrics", "metrics_sync", "nodes", "report", "services"]
 
 [needs]
 secrets = []
 network = []
 platform = ["linux"]
+
+[[calls]]
+tool = "trilium"
+verbs = ["ops_render"]
+soft = true
+
+# Each seat change, and the operator's DM.
+[[calls]]
+tool = "social"
+emits = ["seats"]
+verbs = ["send"]
+soft = true
+
+# Every seat host's seats, read after each missed social/seats event.
+[[calls]]
+tool = "channel"
+verbs = ["list"]
+soft = true

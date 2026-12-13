@@ -7,7 +7,7 @@ ENV="${AWM_ENV:-awm-ssh-arbiter}"
 . "$AWM/plugin-env.sh"
 run "$AWM/service_components/config" --no-deps
 run "$AWM/service_components/persistence" --no-deps
-run "$AWM/service_components/gatewayclient" --no-deps
+run "$AWM/../core/sdk/0.3.2/gatewayclient" --no-deps
 run "$AWM/services/ssh" --no-deps
 run "$HERE"
 

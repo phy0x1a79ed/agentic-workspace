@@ -98,26 +98,6 @@ pub fn edges() -> anyhow::Result<EdgeList> {
     EdgeList::load(&awm_trust::edges::edges_path(&awm_dir()))
 }
 
-/// The node in an edge stamp `peer:<node>`, else None.
-pub fn caller_peer(as_: Option<&str>) -> Option<&str> {
-    as_?.strip_prefix("peer:").map(str::trim).filter(|n| !n.is_empty())
-}
-
-/// Whether this node takes a call stamped `as_`: a `peer:<node>` stamp only from a node with
-/// an edge to this one. A bare `peer` fails closed. Any other stamp passes.
-pub fn admits(edges: &EdgeList, as_: Option<&str>) -> bool {
-    let stamp = as_.unwrap_or("").trim();
-    let lower = stamp.to_lowercase();
-    if lower == "peer" {
-        return false;
-    }
-    if !lower.starts_with("peer:") {
-        return true;
-    }
-    let node = label(&stamp[5..]);
-    !node.is_empty() && edges.reaches(&node, &here())
-}
-
 /// The social account and channel that reach this node's operator: `AWM_OPERATOR_DM_ACCOUNT`
 /// and `AWM_OPERATOR_DM_CHANNEL`, unset the bot in unimatrix0#notifications (`awm.config.operator`).
 pub fn operator_dm() -> (String, String) {
@@ -220,7 +200,7 @@ impl InstallConfig {
         self.table.get(key)
     }
 
-    /// The `[fleet]` table, which the routine plugin reads.
+    /// The `[fleet]` table, which `awm rollout` reads.
     pub fn fleet(&self) -> Option<&toml::Table> {
         self.table.get("fleet").and_then(toml::Value::as_table)
     }
@@ -248,13 +228,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stamps_and_labels() {
-        assert_eq!(caller_peer(Some("peer:mira ")), Some("mira"));
-        assert_eq!(caller_peer(Some("tony")), None);
+    fn labels_and_secrets() {
         assert_eq!(label("Mizar.local"), "mizar");
-        let edges = EdgeList::default();
-        assert!(!admits(&edges, Some("peer")) && admits(&edges, Some("user:tony")) && admits(&edges, None));
-        assert!(!admits(&edges, Some("peer:far")));
         let s = parse_secrets("# c\nexport A=\"1\"\nB = two\nbad\n");
         assert_eq!((s["A"].as_str(), s["B"].as_str(), s.len()), ("1", "two", 2));
     }

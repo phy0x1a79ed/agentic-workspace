@@ -11,7 +11,7 @@ use awm_plugin_auth::gate::{AuthGate, Material, MaterialSource, Used};
 use awm_plugin_auth::landing::Landing;
 use awm_plugin_auth::portal::{self, Grants};
 use awm_plugin_auth::tokens;
-use awm_plugin_sdk::Hub;
+use awm_plugin_sdk::testing::StubMesh;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::service::service_fn;
@@ -19,7 +19,7 @@ use hyper_util::rt::TokioIo;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 const SECRET: &str = "edge-test-secret";
 const CA: &str = "-----BEGIN CERTIFICATE-----\ntest-ca\n";
@@ -46,10 +46,11 @@ impl Seen {
 }
 
 /// An upstream that records each request, answers 200, and echoes a WebSocket upgrade.
-async fn upstream() -> (SocketAddr, UnboundedReceiver<Seen>) {
+async fn upstream() -> (SocketAddr, UnboundedSender<Seen>, UnboundedReceiver<Seen>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (tx, rx) = unbounded_channel();
+    let seen = tx.clone();
     tokio::spawn(async move {
         loop {
             let (stream, _) = listener.accept().await.unwrap();
@@ -80,7 +81,7 @@ async fn upstream() -> (SocketAddr, UnboundedReceiver<Seen>) {
             tokio::spawn(hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), svc).with_upgrades());
         }
     });
-    (addr, rx)
+    (addr, seen, rx)
 }
 
 struct Rig {
@@ -89,21 +90,28 @@ struct Rig {
     _dir: tempfile::TempDir,
 }
 
-/// The edge as `service.rs` builds it, with the gateway, the hub and the vault-less front
-/// all pointing at one scratch upstream.
+/// The edge as `service.rs` builds it, with the gateway and the vault-less front pointing at
+/// one scratch upstream, and a mesh whose browser records each call beside the upstream's.
 async fn rig(public: bool) -> Rig {
-    rig_with_hub(public, None).await
+    rig_with_browser(public, true).await
 }
 
-/// [`rig`] with the hub at `hub` instead of the scratch upstream.
-async fn rig_with_hub(public: bool, hub: Option<&str>) -> Rig {
-    let (up, seen) = upstream().await;
+/// [`rig`], with or without a browser plugin on the mesh.
+async fn rig_with_browser(public: bool, browser: bool) -> Rig {
+    let (up, tx, seen) = upstream().await;
     let dir = tempfile::tempdir().unwrap();
+    let mesh = StubMesh::new(&dir.path().join("awm"), "node");
+    if browser {
+        mesh.tool("browser", "node", &["viewer"], move |s| {
+            let _ = tx.send(Seen { target: format!("mesh {}.{}", s.tool, s.verb), headers: vec![], body: vec![] });
+            Ok(serde_json::json!({}))
+        });
+    }
     let ca_path = dir.path().join("ca.pem");
     std::fs::write(&ca_path, CA).unwrap();
     let origin = format!("http://{up}");
     let upstreams = Upstreams { vault: None, tether: None, viewer: Some(origin.clone()) };
-    let front = Front::new(public, upstreams, Hub::new(hub.unwrap_or(&origin), None), Landing::open(&dir.path().join("landing.db")).unwrap());
+    let front = Front::new(public, upstreams, mesh.hub("auth"), Landing::open(&dir.path().join("landing.db")).unwrap());
     let config = EdgeConfig { upstream: origin, ca_path, ca_download: !public, same_site: if public { "strict" } else { "lax" }, behind_proxy: true, identity_cookies: &[] };
     let edge = Arc::new(Edge::new(Arc::new(AuthGate::new(Arc::new(Fixed))), Arc::new(Grants::new(None, "node")), config, Box::new(front)));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -234,7 +242,7 @@ async fn private_profile() {
 }
 
 fn is_wake(seen: &Seen) -> bool {
-    seen.target == "/invoke" && serde_json::from_slice::<serde_json::Value>(&seen.body).ok() == Some(serde_json::json!({"name": "browser", "args": {"verb": "viewer", "args": {}}}))
+    seen.target == "mesh browser.viewer"
 }
 
 fn viewer_socket(cookie: &str) -> String {
@@ -287,7 +295,7 @@ async fn an_open_viewer_socket_keeps_the_browser_awake_until_it_closes() {
 /// A browser service that is down never holds up the viewer.
 #[tokio::test]
 async fn an_unreachable_hub_still_serves_the_viewer() {
-    let mut rig = rig_with_hub(false, Some("http://127.0.0.1:1")).await;
+    let mut rig = rig_with_browser(false, false).await;
     let reply = send(rig.edge, request("GET", "/viewer/vnc.html", &[session("alice").as_str(), "Accept: text/html"]), "").await;
     assert_eq!((reply.status, rig.seen.try_recv().unwrap().target.as_str()), (200, "/vnc.html"));
 }
@@ -351,8 +359,8 @@ async fn websocket_needs_a_session() {
 
 #[tokio::test]
 async fn a_service_front_gates_relays_and_follows_the_table() {
-    let (up, mut seen) = upstream().await;
-    let (signin, mut signin_seen) = upstream().await;
+    let (up, _, mut seen) = upstream().await;
+    let (signin, _, mut signin_seen) = upstream().await;
     let dir = tempfile::tempdir().unwrap();
     let base = Base {
         gate: Arc::new(AuthGate::new(Arc::new(Fixed))),
@@ -424,8 +432,8 @@ async fn a_service_front_gates_relays_and_follows_the_table() {
 
 #[tokio::test]
 async fn a_front_with_wake_wakes_on_authenticated_traffic_and_on_refusal() {
-    let (up, mut seen) = upstream().await;
-    let (wake, mut woken) = upstream().await;
+    let (up, _, mut seen) = upstream().await;
+    let (wake, _, mut woken) = upstream().await;
     let dir = tempfile::tempdir().unwrap();
     let base = Base {
         gate: Arc::new(AuthGate::new(Arc::new(Fixed))),

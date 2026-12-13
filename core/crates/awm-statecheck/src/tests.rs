@@ -205,28 +205,28 @@ fn outside_trees_are_recorded_or_copied_but_never_written() {
     fs::write(big.join("inner/blob"), vec![7u8; 4096]).unwrap();
     let units = t.path().join("units");
     fs::create_dir_all(&units).unwrap();
-    fs::write(units.join("awm-routine-a.timer"), "[Timer]").unwrap();
+    fs::write(units.join("awm-dvc-a.timer"), "[Timer]").unwrap();
     fs::write(units.join("other.timer"), "[Timer]").unwrap();
     let (big_before, units_before) = (tree_hash(&big), tree_hash(&units));
     let mut d = decl(&dir);
     d.size_only.push(big.clone());
     d.size_only.push(dir.join("sub"));
-    d.extra.push(Extra { name: "units".into(), path: units.join("awm-routine-*") });
+    d.extra.push(Extra { name: "units".into(), path: units.join("awm-dvc-*") });
     d.extra.push(Extra { name: "whole".into(), path: units.clone() });
     let out = snapshot_with("svc", &d, &|_| Ok(1_000_000), &mut |_| Ok(())).unwrap();
     assert_eq!(out.taken.len(), 1);
     assert_eq!((tree_hash(&big), tree_hash(&units)), (big_before, units_before));
     let pre = dir.join(PRE_RUST);
     assert!(pre.join("extra/whole/units/other.timer").is_file(), "a directory match copies with its contents");
-    assert!(pre.join("extra/units/awm-routine-a.timer").is_file());
+    assert!(pre.join("extra/units/awm-dvc-a.timer").is_file());
     assert!(!pre.join("extra/units/other.timer").exists());
     assert!(!pre.join("state/sub").exists(), "a size_only path inside a state dir is recorded, not copied");
     let inv = crate::check::read_inventory(&dir).unwrap();
     let rec = inv.size_only.iter().find(|s| s.path == big).unwrap();
     assert_eq!((rec.size, rec.files), (4096, 1));
     assert!(check(&d).unwrap().ok());
-    fs::remove_file(units.join("awm-routine-a.timer")).unwrap();
-    assert!(check(&d).unwrap().lost.iter().any(|l| l.contains("awm-routine-a.timer")));
+    fs::remove_file(units.join("awm-dvc-a.timer")).unwrap();
+    assert!(check(&d).unwrap().lost.iter().any(|l| l.contains("awm-dvc-a.timer")));
 }
 
 #[test]

@@ -1,20 +1,57 @@
-# The browser singleton (fleet.md R102): one Chrome with Tony's profile and the
-# service window, a window per attached session, one viewer for all of them.
-# Which node runs it is node config: edges.yml names the host (R140).
+# The browser backend (DECISIONS § tool-review/channels, § Browsers): every real browser an
+# agent uses, one Chrome each, a tab group per session, driven through extension/. alcor runs
+# a shared Chrome with Tony's profile, the service window and a fresh container per seat that
+# asks; capella and lyra run Tony's own Chrome (under WSL, so platform stays linux). Agents
+# reach it only as channel's browser kind, so no verb is a user verb and no MCP list shows it.
+# Exclusive: one Chrome holds one extension socket on port 17321.
 [plugin]
 name = "browser"
-version = "0.1.0"
+version = "0.2.0"
+exclusive = true
 
 [[service]]
 name = "browser"
 path = "."
 run = "run.sh"
 
+# The seat verbs carry the session's token from channel, and the host admits only trusted
+# sessions to Tony's browsers by it. sessions_live is each node's reflection's.
 [[tool]]
 name = "browser"
 major = 1
 service = "browser"
-tier = "on"
+level = "public"
+user = false
+verbs = [
+    "close", "config_get", "config_set", "get", "list", "open", "post", "service_cdp",
+    "service_close", "service_cookies", "sessions_live", "viewer",
+]
+
+# alcor's service window serves social on its own node, and the viewer serves auth's front.
+[tool.verb.service_cdp]
+level = "local"
+
+[tool.verb.service_close]
+level = "local"
+
+[tool.verb.service_cookies]
+level = "local"
+
+[tool.verb.viewer]
+level = "local"
+
+[tool.verb.config_get]
+level = "local"
+
+[tool.verb.config_set]
+level = "local"
 
 [needs]
 network = ["*"]
+platform = ["linux"]
+
+# A sign-in ask reaches Tony by DM.
+[[calls]]
+tool = "operations"
+verbs = ["request_human"]
+soft = true

@@ -205,7 +205,7 @@ Child of `node-prep`, which closes with it.
 
 **Design.** A cluster provider registers an ingress: the node it runs on and its ssh host (altair, `sockeye`), with no new config. A holder with a route to the ingress node can push to it, streaming through that node's ssh master with no disk write there: `rsync -e 'ssh altair ssh' <src> sockeye:<dest>`, reversed for results. The market only counts a route to the ingress node as inbound and passes the ingress with the transfer. Quote remote paths for the extra shell layer. The same change opens fir, nibi and trillium to mizar.
 
-**Landed.** Not built yet.
+**Landed.** Built in A0 (36b2ad68): `Ingress` on register and transfer, the hop in `copy_line`. Live with the curation cutover. A0 live check: a mizar input staged on sockeye through altair.
 
 ## gate (2026-12-10)
 
@@ -223,7 +223,7 @@ Child of `node-prep`, which closes with it.
 
 The descriptions go in the offer verb's schema and the outsource skill. shogun stops hosting a provider.
 
-**Landed.** Not built yet.
+**Landed.** Built in A0 (36b2ad68): `Facts::admits` and the market pre-filter. The provider configs and shogun's removal ship with the curation cutover.
 
 ## retry-reliability (2026-12-10)
 
@@ -236,7 +236,7 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 - Only a provider that goes down mid-job (no report back) fails the job. The market then re-posts the offer to a fresh round. The provider that died is not excluded. It loses reliability.
 - Reliability = jobs reported back ÷ jobs handed over, per provider. It is an axis, not a filter, and it replaces dividing the time bid by a per-contract success rate. Old scores are discarded: on this definition every provider's history is clean (lyra 36/36, capella 76/76, altair 120/120, fir 27/27, nibi 29/29, trillium 16/16, sockeye 10/10).
 
-**Landed.** Not built yet.
+**Landed.** Built in A2 (11cf512f): `started` marks the handover, `Outcome::Kept.error` carries a failed run, the market `settle`.
 
 ## lyra-skew (2026-12-10)
 
@@ -258,7 +258,7 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 - Presets live in a shared registry, like the property vocabulary, and anyone can add one. Seed set (time / reliability / utilization): `balanced` 1/1/0.5 (default), `fast` 1/0.5/0, `safe` 1/3/0.5, `frugal` 0.5/1/2.
 - Reliability counts (handed over, reported back) persist across restarts, with a prior of 19 in 20. A provider-side cancel counts as a failure. A cancel the offering agent requested does not.
 
-**Landed.** Not built yet.
+**Landed.** Built in A2 (11cf512f): `score.rs` in the market, presets in the vocabulary (`preset_add`), the ledger in `~/.outsource/market.json`. Reliability on log₂ odds favours a provider with a long clean record over a new one by about log₂ of the ratio of their counts, so watch the spread at the acceptance run.
 
 ## fanout (2026-12-10)
 
@@ -268,7 +268,7 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 
 **Design.** On register, a provider also reports its fixed facts: clearance, cpu and memory caps, and whether it has apptainer. The market leaves out any provider that cannot qualify before it sends the offer. This is where the clearance gate lives, and a directed `to` cannot bypass it. Declines that depend on the job, such as "no source for input", stay with the provider.
 
-**Landed.** Not built yet.
+**Landed.** Built in A0 (36b2ad68): facts on register, the pre-filter in `start_round`. A2 adds busy scarce consumables.
 
 ## legs-accuracy (2026-12-10)
 
@@ -282,7 +282,7 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 - Every axis that a bid states and the market measures (time, reviewed quality axes) keeps a bias and a spread of log₂(measured ÷ bid) per provider (exec also per job type). The market adds the bias to the bid; a scoring function may weight the spread as `<axis>.spread`. Exec learns only from exit-0 runs; stage and return learn from every job. The records persist with the reliability counts.
 - The presets do not change. Spread terms have weight 0 unless an offer names them.
 
-**Landed.** Not built yet.
+**Landed.** Built in A2 (11cf512f): legs in `RunStats`, bids by leg, bias and spread in the market ledger. The bias corrects the bid. The provider config keeps its benchmarked `speed` and `bandwidth`.
 
 ## caller (2026-12-10)
 
@@ -292,7 +292,7 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 
 **Design.** The entry records the caller (awm session, project and scope, from the gateway's private `_` keys, which are stripped today) on each promise. It shows in the promise record, the award and settle log lines, and `status`. It is for the record only: nothing scores or gates on it.
 
-**Landed.** Not built yet.
+**Landed.** Built in A2 (11cf512f): the plugin reads the gateway's `Call.caller`.
 
 ## scu (2026-12-10)
 
@@ -306,7 +306,7 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 - A provider's config states `speed` (per core, mizar = 1.0) and `bandwidth`. Run time = est ÷ (speed × granted cores); transfers = bytes ÷ bandwidth, plus the fixed overheads (queue, transfer setup, image pull). The bias correction refines speed and bandwidth from real jobs.
 - The starting `speed` of each provider is benchmarked once, when it is set up. Callers estimate `est` from what they know and never run or time the job first. The offer verb's description and the skill say so in one line.
 
-**Landed.** Not built yet.
+**Landed.** Built in A2 (11cf512f): `est_s`, `Count` ranges, the grant, the thread variables and `taskset`. Benchmarks wait for the cutover.
 
 ## usage-review (2026-12-10)
 
@@ -318,7 +318,7 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 - Log spam: find what still dials the old `outsource provider` links (mizar's stale `~/.outsource/outsource.toml`), remove it, and find why the lyra attach link drops every ~134 s.
 - Pruning: a provider deletes a finished promise (settled or failed) and its work dir 7 days after it ends. Held materials and pulled images stay.
 
-**Landed.** Not built yet.
+**Landed.** Built in A2 (11cf512f). The `outsource provider` dialler stopped with release 4 (2026-11-23). Its lyra link was the one that dropped every 134 s. The spam since then was ssh's own stderr on each redial, now kept to one line per change of state. mizar's stale `~/.outsource/outsource.toml` is deleted at the cutover. Pruning runs at start and after each settle.
 
 ## egress-proxy (2026-12-11)
 
@@ -328,7 +328,7 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 
 **Design.** outsource's manifest takes `network = ["*"]`. Jobs and pulls use the provider's own internet.
 
-**Landed.** Not built yet.
+**Landed.** Built in A0 (1b9ebc7a).
 
 ## omit (2026-12-11)
 
@@ -338,7 +338,7 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 
 **Design.** No provider list in the offer. The offer verb exposes a property filter over provider props: properties a provider must have, and properties it must not have. The market applies it in the `fanout` pre-filter, before it sends the offer. `to` stays, for naming one provider.
 
-**Landed.** Not built yet. Handed to awm/mcp-tool-curation.
+**Landed.** Built in A0 (36b2ad68).
 
 ## verify (2026-12-11)
 

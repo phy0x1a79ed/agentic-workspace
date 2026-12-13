@@ -19,7 +19,7 @@ pub struct Cli {
 /// Each arm is one top-level command. Any other first word is a tool: `awm <tool> <verb> ...`.
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Run the gateway.
+    /// Run the gateway with `serve`, or run a verb of the `gateway` tool: awm gateway <verb> [--key value]...
     Gateway {
         #[command(subcommand)]
         action: GatewayAction,
@@ -53,15 +53,6 @@ pub enum Command {
         #[arg(long)]
         force: bool,
     },
-    /// Stop the gateway and every service it runs. A restart (systemctl restart awm) leaves the
-    /// services running for the next gateway to adopt; only this command stands them down.
-    Stop,
-    /// Show whether the gateway is in hold mode, or `awm hold leave` to end it. The gateway
-    /// holds when it restarts more than 3 times in 10 minutes: it adopts services and spawns none.
-    Hold {
-        /// `leave` ends hold mode and starts the services that are down.
-        action: Option<String>,
-    },
     /// Install or update plugins from folders or git:<url>@<commit>, as one change.
     Install {
         sources: Vec<String>,
@@ -71,27 +62,17 @@ pub enum Command {
     },
     /// Remove an installed plugin.
     Uninstall { name: String },
-    /// List the services, or start, stop, restart, enable or disable one.
-    Services {
-        /// list, start, stop, restart, enable or disable.
-        #[arg(default_value = "list")]
-        action: String,
-        name: Option<String>,
-    },
     /// Print each payload a service emits on a topic, one JSON line each.
     Listen {
         service: String,
         topic: String,
-        /// Listen on another node, over the edge.
-        #[arg(long)]
-        peer: Option<String>,
         /// Print only payloads whose `key` equals `value` (repeatable, all must match).
         #[arg(long = "match", value_name = "KEY=VALUE")]
         matches: Vec<String>,
     },
     /// Refresh this node from its checkout: install the plugins' envs, build the pages, reload.
     Deploy(deploy::Args),
-    /// Serve calls from another node over ssh, as `ssh <node> awm edge-serve --from <caller>`.
+    /// Serve another node's edge over ssh, as `ssh <node> awm edge-serve --from <caller>`.
     EdgeServe {
         /// The calling node. A user key's login names it. A service key's forced command names it.
         #[arg(long)]
@@ -100,13 +81,16 @@ pub enum Command {
         #[arg(long)]
         level: Option<String>,
     },
-    /// One call through the service door: the forced command of a service key.
-    Port {
-        /// The key's name, `awm:<holder>:service`.
-        #[arg(long)]
-        key: String,
+    /// Print the tools this node's pick would list today, with each one's score. It applies nothing:
+    /// the gateway makes and stores the pick itself.
+    Pick {
+        /// The state directory whose usage log and stored pick to read.
+        #[arg(long, env = "AWM_DIR")]
+        state: Option<PathBuf>,
     },
-    /// Run a verb of a tool: awm <tool> <verb> [--key value]... [--json '{..}'] [--peer <node>]
+    /// Make each node of the fleet run a release commit, as the release-train skill does.
+    Rollout(awm_rollout::RolloutArgs),
+    /// Run a verb of a tool: awm <tool> <verb> [--key value]... [--json '{..}'] [--stable]
     #[command(external_subcommand)]
     Tool(Vec<String>),
 }
@@ -119,6 +103,9 @@ pub enum GatewayAction {
         #[arg(long, env = "AWM_DIR")]
         state: PathBuf,
     },
+    /// A verb of the `gateway` tool. `drain` stands every service down, then waits for the gateway to end.
+    #[command(external_subcommand)]
+    Verb(Vec<String>),
 }
 
 /// This node's state directory: `AWM_DIR`, else `<AWM_WORKSPACE>/.awm`, else
@@ -168,8 +155,6 @@ pub async fn run(cli: Cli) -> anyhow::Result<i32> {
         Command::Plugins => get_and_print("/hub/plugins").await,
         Command::Reload { restart, force } => post_and_print("/hub/reload", json!({"restart": restart, "force": force})).await,
         Command::Restart { plugin, force } => post_and_print("/hub/reload", json!({"restart": [plugin], "force": force})).await,
-        Command::Stop => stop().await,
-        Command::Hold { action } => hold(action.as_deref()).await,
         Command::Install { sources, approval } => {
             let sources: Vec<String> = sources
                 .into_iter()
@@ -181,11 +166,12 @@ pub async fn run(cli: Cli) -> anyhow::Result<i32> {
             post_and_print("/hub/install", json!({"sources": sources, "approval": approval})).await
         }
         Command::Uninstall { name } => post_and_print("/hub/uninstall", json!({"name": name})).await,
-        Command::Services { action, name } => services(&action, name).await,
-        Command::Listen { service, topic, peer, matches } => listen(&service, &topic, peer, &matches).await,
+        Command::Listen { service, topic, matches } => listen(&service, &topic, &matches).await,
         Command::Deploy(args) => deploy::run(args).await,
         Command::EdgeServe { from, level } => edge::edge_serve(from.as_deref(), level.as_deref()).await,
-        Command::Port { key } => edge::port(&key).await,
+        Command::Gateway { action: GatewayAction::Verb(words) } => gateway_verb(words).await,
+        Command::Pick { state } => pick(&state.unwrap_or_else(awm_dir)).await,
+        Command::Rollout(args) => Ok(tokio::task::spawn_blocking(move || awm_rollout::main(args)).await?),
         Command::Tool(words) => run_tool(&words).await,
     }
 }
@@ -208,11 +194,13 @@ async fn get_and_print(path: &str) -> anyhow::Result<i32> {
     Ok(if ok { 0 } else { 1 })
 }
 
-/// `awm stop`: ask the gateway to drain, then wait until it has exited.
-async fn stop() -> anyhow::Result<i32> {
-    let body = json!({"name": awm_gateway::gateway::NATIVE_TOOL, "args": {"verb": "drain", "args": {}}});
-    if invoke_and_print(&body).await? != 0 {
-        return Ok(1);
+/// `awm gateway <verb>`. A drain waits until the gateway has exited.
+async fn gateway_verb(words: Vec<String>) -> anyhow::Result<i32> {
+    let drain = words.first().is_some_and(|w| w == "drain");
+    let words: Vec<String> = std::iter::once(awm_proto::native::GATEWAY.to_string()).chain(words).collect();
+    let code = run_tool(&words).await?;
+    if !drain || code != 0 {
+        return Ok(code);
     }
     let marker = awm_dir().join("gateway.json");
     for _ in 0..120 {
@@ -222,50 +210,38 @@ async fn stop() -> anyhow::Result<i32> {
         }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
-    eprintln!("awm stop: the gateway is still draining after 60s");
+    eprintln!("awm gateway drain: the gateway is still draining after 60s");
     Ok(1)
 }
 
-/// `awm hold`: the hold flag from `/status`, or `leave` to end hold mode.
-async fn hold(action: Option<&str>) -> anyhow::Result<i32> {
-    match action {
-        None => {
-            let url = format!("{}/status", gateway_url());
-            let status: Value = reqwest::get(&url).await.map_err(|e| anyhow::anyhow!("awm gateway unreachable at {url}: {e}"))?.json().await?;
-            println!("hold: {}", status["hold"].as_bool().unwrap_or(false));
-            Ok(0)
-        }
-        Some("leave") => invoke_and_print(&json!({"name": awm_gateway::gateway::NATIVE_TOOL, "args": {"verb": "hold_leave", "args": {}}})).await,
-        Some(other) => anyhow::bail!("awm hold: {other:?} is not `leave`"),
-    }
-}
-
-/// `awm services`: the `awm` tool's service verbs.
-async fn services(action: &str, name: Option<String>) -> anyhow::Result<i32> {
-    const ACTIONS: [&str; 6] = ["list", "start", "stop", "restart", "enable", "disable"];
-    if !ACTIONS.contains(&action) {
-        anyhow::bail!("awm services: {action:?} is not one of {}", ACTIONS.join(", "));
-    }
-    let (verb, args) = match (action, name) {
-        ("list", _) => ("services", json!({})),
-        (_, Some(n)) => (action, json!({"name": n})),
-        (_, None) => anyhow::bail!("awm services {action} needs a service name"),
-    };
-    let body = json!({"name": awm_gateway::gateway::NATIVE_TOOL, "args": {"verb": verb, "args": args}});
-    invoke_and_print(&body).await
+/// `awm pick`: today's ranking and pick for this node, from its usage log and stored pick. It
+/// ranks the gateway's local tools.
+async fn pick(state: &Path) -> anyhow::Result<i32> {
+    let cfg = awm_gateway::config::Config::load(state)?;
+    let node = cfg.node_name();
+    let url = format!("{}/hub/table", gateway_url());
+    let table: Value = reqwest::get(&url).await.map_err(|e| anyhow::anyhow!("awm gateway unreachable at {url}: {e}"))?.json().await?;
+    let candidates: std::collections::BTreeSet<String> =
+        table.as_array().into_iter().flatten().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
+    let (ranked, pick) = awm_gateway::pick::today(state, &candidates);
+    let ranking: Vec<Value> =
+        ranked.iter().take(20).enumerate().map(|(i, (t, score))| json!({"rank": i + 1, "tool": t, "score": (score * 10.0).round() / 10.0})).collect();
+    let stored = awm_gateway::pick::Pick::load(state);
+    println!("{}", serde_json::to_string_pretty(&json!({
+        "node": node, "day": pick.day, "pick": pick.tools, "stored": stored.map(|p| json!({"day": p.day, "tools": p.tools})),
+        "marked_since": pick.marked_since, "ranking": ranking,
+    }))?);
+    Ok(0)
 }
 
 /// `awm listen`: one JSON line per payload, until the gateway closes the stream.
-async fn listen(service: &str, topic: &str, peer: Option<String>, matches: &[String]) -> anyhow::Result<i32> {
+async fn listen(service: &str, topic: &str, matches: &[String]) -> anyhow::Result<i32> {
     let mut wanted = Vec::new();
     for m in matches {
         let Some((k, v)) = m.split_once('=') else { anyhow::bail!("--match takes KEY=VALUE, not {m:?}") };
         wanted.push((k.to_string(), v.to_string()));
     }
-    let mut url = format!("{}/hub/emit/{service}/{topic}", gateway_url().replacen("http", "ws", 1));
-    if let Some(p) = peer {
-        url.push_str(&format!("?peer={p}"));
-    }
+    let url = format!("{}/hub/emit/{service}/{topic}", gateway_url().replacen("http", "ws", 1));
     let mut pipe = awm_gateway::peer::connect_ws(&url, &[("x-awm-caller-pid", std::process::id().to_string())])
         .await
         .map_err(|e| anyhow::anyhow!("awm listen {service}/{topic}: {e}"))?;
@@ -306,7 +282,7 @@ pub fn parse_tool_call(words: &[String]) -> anyhow::Result<Value> {
         _ => ("describe", rest),
     };
     let mut args = Map::new();
-    let mut peer = None;
+    let mut stable = false;
     let mut i = 0;
     while i < flags.len() {
         let Some(flag) = flags[i].strip_prefix("--") else {
@@ -325,7 +301,7 @@ pub fn parse_tool_call(words: &[String]) -> anyhow::Result<Value> {
             None => "true".into(),
         };
         match key.as_str() {
-            "peer" => peer = Some(value),
+            "stable" => stable = value != "false",
             "json" => {
                 let Value::Object(m) = serde_json::from_str(&value)? else { anyhow::bail!("--json takes an object") };
                 args.extend(m);
@@ -337,11 +313,7 @@ pub fn parse_tool_call(words: &[String]) -> anyhow::Result<Value> {
         }
         i += 1;
     }
-    let mut envelope = json!({"verb": verb, "args": args});
-    if let Some(p) = peer {
-        envelope["peer"] = json!(p);
-    }
-    Ok(json!({"name": tool, "args": envelope}))
+    Ok(json!({"name": tool, "args": {"verb": verb, "args": args}, "stable": stable}))
 }
 
 async fn run_tool(words: &[String]) -> anyhow::Result<i32> {
@@ -352,7 +324,7 @@ async fn run_tool(words: &[String]) -> anyhow::Result<i32> {
         // `awm <tool> <verb> --help` prints the verb's schema instead of running it.
         let verb = body["args"]["verb"].as_str().unwrap_or(awm_gateway::gateway::DESCRIBE).to_string();
         let filter = if verb == awm_gateway::gateway::DESCRIBE { json!({}) } else { json!({"verbs": [verb]}) };
-        body["args"] = json!({"verb": awm_gateway::gateway::DESCRIBE, "args": filter, "peer": body["args"]["peer"]});
+        body["args"] = json!({"verb": awm_gateway::gateway::DESCRIBE, "args": filter});
     }
     invoke_and_print(&body).await
 }
@@ -370,6 +342,9 @@ async fn invoke_and_print(body: &Value) -> anyhow::Result<i32> {
         .map_err(|e| anyhow::anyhow!("awm gateway unreachable at {url}: {e}"))?;
     let status = resp.status();
     let body: Value = resp.json().await.unwrap_or(Value::Null);
+    if let Some(notice) = body.get("notice").and_then(Value::as_str) {
+        eprintln!("awm: {notice}");
+    }
     if status.is_success() {
         println!("{}", body.get("result").and_then(Value::as_str).unwrap_or_default());
         Ok(0)
@@ -404,13 +379,16 @@ mod tests {
 
     #[test]
     fn parses_tool_calls() {
-        let b = parse_tool_call(&w("journal post --project awm --scope redux-core --limit 5 --dry-run --peer alcor")).unwrap();
+        let b = parse_tool_call(&w("journal post --project awm --scope redux-core --limit 5 --dry-run --node alcor")).unwrap();
         assert_eq!(b["name"], "journal");
         assert_eq!(b["args"]["verb"], "post");
         assert_eq!(b["args"]["args"]["limit"], 5);
         assert_eq!(b["args"]["args"]["dry_run"], true);
         assert_eq!(b["args"]["args"]["project"], "awm");
-        assert_eq!(b["args"]["peer"], "alcor");
+        assert_eq!(b["args"]["args"]["node"], "alcor");
+        assert_eq!(b["stable"], false);
+        let b = parse_tool_call(&w("journal post --stable --limit 5")).unwrap();
+        assert_eq!((b["stable"].clone(), b["args"]["args"].get("stable")), (json!(true), None), "--stable rides beside the call, not in its args");
         let b = parse_tool_call(&w("journal")).unwrap();
         assert_eq!(b["args"]["verb"], "describe");
         let b = parse_tool_call(&["x".into(), "v".into(), "--json".into(), r#"{"a":[1]}"#.into(), "--b=c".into()]).unwrap();
