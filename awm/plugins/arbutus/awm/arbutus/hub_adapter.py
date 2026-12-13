@@ -10,6 +10,7 @@ import logging
 from typing import Any
 
 from awm.arbutus import config
+from awm.arbutus.admin import Admin
 from awm.arbutus.machines import Backend
 from awm.arbutus.openstack import Cloud
 from awm.gatewayclient import ServiceAdapter
@@ -53,7 +54,7 @@ def backend() -> Backend:
     global _backend
     if _backend is None:
         settings = config.load_settings()
-        _backend = Backend(settings, Cloud(config.credential(settings.cloud)))
+        _backend = Backend(settings, Cloud(config.credential(settings.cloud)), Admin(settings))
     return _backend
 
 

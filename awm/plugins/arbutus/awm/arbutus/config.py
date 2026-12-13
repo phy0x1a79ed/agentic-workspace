@@ -1,6 +1,6 @@
-"""The backend's settings, from ``$AWM_DIR/arbutus.toml``, and the credential it names in
-``clouds.yaml``. The cloud project's Ansible writes the TOML; the credential stays where the
-OpenStack CLI keeps it."""
+"""The backend's settings, from ``$AWM_DIR/arbutus.toml``, and the read-only credential it
+names in ``clouds.yaml``. The cloud project's Ansible writes the TOML; the credential stays where
+the OpenStack CLI keeps it. The member credential stays in the admin account (``admin.py``)."""
 
 from __future__ import annotations
 
@@ -27,7 +27,8 @@ class Credential:
 
 @dataclass(frozen=True)
 class Settings:
-    cloud: str = "arbutus"
+    #: The login account's read-only cloud, which lists.
+    cloud: str = "arbutus-readonly"
     #: The server this backend runs on: listed, never stopped from here.
     host: str | None = None
     #: The defaults of a create; a create may name others.
@@ -38,6 +39,12 @@ class Settings:
     security_groups: tuple[str, ...] = ()
     #: Names a create refuses besides every server that exists: Terraform's planned machines.
     reserved: tuple[str, ...] = ()
+    #: The ssh host that reaches the admin account, its user, the key an admin_ssh grant
+    #: certifies, and the member cloud in the admin account's clouds.yaml.
+    admin_host: str = "shogun-admin"
+    admin_user: str = "admin"
+    admin_key: str = "~/.ssh/id_ed25519_admin"
+    admin_cloud: str = "arbutus"
 
 
 def settings_path() -> Path:
@@ -55,10 +62,11 @@ def load_settings(path: Path | None = None) -> Settings:
         raise ConfigError(f"{path} is missing; the cloud project's arbutus_machines role writes it") from None
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"{path}: {exc}") from None
-    return Settings(
-        cloud=str(raw.get("cloud", "arbutus")), host=raw.get("host"), image=raw.get("image"),
-        flavor=raw.get("flavor"), network=raw.get("network"), key_name=raw.get("key_name"),
-        security_groups=tuple(raw.get("security_groups", ())), reserved=tuple(raw.get("reserved", ())))
+    known = {f for f in Settings.__dataclass_fields__}
+    if unknown := sorted(set(raw) - known):
+        raise ConfigError(f"{path}: unknown settings {', '.join(unknown)}")
+    tuples = {"security_groups", "reserved"}
+    return Settings(**{k: tuple(v) if k in tuples else v for k, v in raw.items()})
 
 
 def clouds_paths() -> list[Path]:

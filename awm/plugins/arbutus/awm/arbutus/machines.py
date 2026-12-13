@@ -4,13 +4,15 @@ Two kinds of server share the project. One this backend made carries its tag in 
 metadata: it starts, stops and is destroyed here. Every other one belongs to arbutus-infra's
 Terraform, which keeps its data volume: it starts and stops only with Tony's word, and is never
 destroyed here. A destroy also refuses a server with any volume attached, so no data volume
-goes with it.
+goes with it. The list reads with the login account's read-only cloud. Every change runs in
+shogun's admin account under an admin_ssh grant (``admin.py``).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from awm.arbutus.admin import Admin
 from awm.arbutus.config import Settings
 from awm.arbutus.openstack import Cloud
 
@@ -57,9 +59,10 @@ def row(settings: Settings, server: dict) -> dict[str, Any]:
 
 
 class Backend:
-    def __init__(self, settings: Settings, cloud: Cloud):
+    def __init__(self, settings: Settings, cloud: Cloud, admin: Admin):
         self.settings = settings
         self.cloud = cloud
+        self.admin = admin
 
     async def list(self) -> dict[str, Any]:
         return {"machines": [row(self.settings, s) for s in await self.cloud.servers()]}
@@ -80,14 +83,14 @@ class Backend:
         server = await self._named("start", name, confirm)
         if server.get("status") in UP:
             return {**row(self.settings, server), "note": "already up"}
-        await self.cloud.action(server["id"], "os-start")
+        await self.admin.start(server["id"])
         return {**row(self.settings, server), "note": "start sent"}
 
     async def stop(self, name: str, confirm: bool = False) -> dict[str, Any]:
         server = await self._named("stop", name, confirm)
         if server.get("status") in DOWN:
             return {**row(self.settings, server), "note": "already down"}
-        await self.cloud.action(server["id"], "os-stop")
+        await self.admin.stop(server["id"])
         return {**row(self.settings, server), "note": "stop sent"}
 
     async def destroy(self, name: str, confirm: bool = False) -> dict[str, Any]:
@@ -95,7 +98,7 @@ class Backend:
         if attached := volumes(server):
             raise Refused(f"{name} has volumes attached ({', '.join(attached)}): detach them first, "
                           "so no data volume goes with the server")
-        await self.cloud.delete(server["id"])
+        await self.admin.delete(server["id"])
         return {**row(self.settings, server), "state": "gone", "can": []}
 
     async def create(self, name: str, args: dict) -> dict[str, Any]:
@@ -106,17 +109,7 @@ class Backend:
         pick = {k: args.get(k) or getattr(self.settings, k) for k in ("image", "flavor", "network", "key_name")}
         if missing := [k for k in ("image", "flavor", "network") if not pick[k]]:
             raise Refused(f"create needs {', '.join(missing)}: pass it, or set it in arbutus.toml")
-        server: dict[str, Any] = {
-            "name": name, "imageRef": await self.cloud.image_id(pick["image"]),
-            "flavorRef": await self.cloud.flavor_id(pick["flavor"]),
-            "networks": [{"uuid": await self.cloud.network_id(pick["network"])}],
-            "metadata": {TAG[0]: TAG[1]},
-        }
-        if pick["key_name"]:
-            server["key_name"] = pick["key_name"]
-        groups = args.get("security_groups") or list(self.settings.security_groups)
-        if groups:
-            server["security_groups"] = [{"name": g} for g in groups]
-        made = await self.cloud.create(server)
+        groups = list(args.get("security_groups") or self.settings.security_groups)
+        made = await self.admin.create(name, pick["image"], pick["flavor"], pick["network"], pick["key_name"], groups, TAG)
         return {"name": name, "state": "unknown", "guard": False, "can": ["start", "stop", "destroy"],
-                "note": f"building: server {made['id']}"}
+                "note": f"building: server {made}"}

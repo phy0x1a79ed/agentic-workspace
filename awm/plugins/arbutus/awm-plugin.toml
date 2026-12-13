@@ -1,5 +1,6 @@
 # The machines@1 backend for the Arbutus OpenStack project (docs/contracts/machines.md). The cloud
-# project's install config places it on shogun alone, where the application credential lives.
+# project's install config places it on shogun alone. It lists with the login account's read-only
+# credential, and runs each change in shogun's admin account under an admin_ssh grant.
 [plugin]
 name = "arbutus"
 version = "0.1.0"

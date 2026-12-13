@@ -1,5 +1,6 @@
-"""The few OpenStack calls the backend makes, straight over HTTP: Keystone's application
-credential login, then Nova servers and the lookups a create needs (Glance, Neutron)."""
+"""The one OpenStack read the backend makes, straight over HTTP with the login account's
+read-only application credential: Keystone's login, then Nova's server list. Every change runs
+in the admin account (``admin.py``)."""
 
 from __future__ import annotations
 
@@ -44,47 +45,19 @@ class Cloud:
                 if ep.get("interface") == self.cred.interface and (not self.cred.region or ep.get("region") in (None, self.cred.region)):
                     self._endpoints.setdefault(svc["type"], ep["url"].rstrip("/"))
 
-    async def request(self, method: str, service: str, path: str, json: Any = None, params: dict | None = None) -> Any:
+    async def request(self, method: str, service: str, path: str) -> Any:
         if not self._token or self.clock() >= self._until:
             await self._login()
         base = self._endpoints.get(service)
         if base is None:
             raise OpenStackError(f"the catalog has no {self.cred.interface} {service} endpoint")
-        resp = await self.http.request(method, base + path, json=json, params=params, headers={"X-Auth-Token": self._token or ""})
+        resp = await self.http.request(method, base + path, headers={"X-Auth-Token": self._token or ""})
         if resp.status_code >= 400:
             raise OpenStackError(f"{service} {method} {path}: {resp.status_code} {resp.text[:300]}")
         return resp.json() if resp.content else None
 
     async def servers(self) -> list[dict]:
         return (await self.request("GET", "compute", "/servers/detail"))["servers"]
-
-    async def action(self, server_id: str, action: str) -> None:
-        await self.request("POST", "compute", f"/servers/{server_id}/action", {action: None})
-
-    async def delete(self, server_id: str) -> None:
-        await self.request("DELETE", "compute", f"/servers/{server_id}")
-
-    async def create(self, server: dict) -> dict:
-        return (await self.request("POST", "compute", "/servers", {"server": server}))["server"]
-
-    async def flavor_id(self, name: str) -> str:
-        flavors = (await self.request("GET", "compute", "/flavors"))["flavors"]
-        return _one(flavors, name, "flavor")
-
-    async def image_id(self, name: str) -> str:
-        images = (await self.request("GET", "image", "/v2/images", params={"name": name}))["images"]
-        return _one(images, name, "image")
-
-    async def network_id(self, name: str) -> str:
-        nets = (await self.request("GET", "network", "/v2.0/networks", params={"name": name}))["networks"]
-        return _one(nets, name, "network")
-
-
-def _one(rows: list[dict], name: str, kind: str) -> str:
-    ids = [r["id"] for r in rows if r.get("name") == name]
-    if len(ids) != 1:
-        raise OpenStackError(f"{len(ids)} {kind}s named {name!r}")
-    return ids[0]
 
 
 def _epoch(stamp: str) -> float:
