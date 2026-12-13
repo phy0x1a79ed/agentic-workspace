@@ -1,5 +1,5 @@
 # The operations core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/operations.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=operations-0bd5fb7b33be
-file=awm-plugin-operations-0bd5fb7b33be-linux-x86_64-musl
-sha256=2e80f5fe5d74da7c014a27a14bdd589fbc91e42e5d5629c3b3c48743db9cf734
+version=operations-476e3c2fce72
+file=awm-plugin-operations-476e3c2fce72-linux-x86_64-musl
+sha256=c6a33783d4ac68a08bc2531321b0d61ac786354b7b2fdc668da84655b480b4b3
