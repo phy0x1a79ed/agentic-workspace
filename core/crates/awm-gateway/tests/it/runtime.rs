@@ -52,7 +52,7 @@ impl Node {
         std::fs::write(dir.join("run.sh"), script).unwrap();
         std::fs::write(
             dir.join(awm_proto::MANIFEST_FILE),
-            format!("[plugin]\nname = '{name}'\n[[service]]\nname = '{name}'\n{service_keys}[[tool]]\nname = '{name}'\n{needs}"),
+            format!("[plugin]\nname = '{name}'\n[[service]]\nname = '{name}'\n{service_keys}[[tool]]\nname = '{name}'\nverbs = ['get']\n{needs}"),
         )
         .unwrap();
         dir
