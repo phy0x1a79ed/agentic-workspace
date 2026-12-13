@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 /// The surface changes the port plan lists; every other verb is the Python's byte for byte.
 const REMOVED: [&str; 3] = ["keepers", "keep_reset", "keep_adopt"];
-const ADDED: [&str; 6] = ["forward", "seat_remote_control", "seat_refresh", "seat_pull", "seat_report", "seat_act"];
+const ADDED: [&str; 7] = ["forward", "seat_remote_control", "seat_refresh", "seat_pull", "seat_report", "seat_act", "chat_patch"];
 const REWORDED: [&str; 4] = ["send", "react", "seats", "mount"];
 
 #[test]

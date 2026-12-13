@@ -348,7 +348,8 @@ impl Relay {
             };
             backoff.reset();
             let epoch = batch.get("epoch").and_then(Value::as_i64);
-            if batch.get("cleared") == Some(&json!(true)) {
+            let known = epoch.is_some() && self.store.room(name).is_some_and(|r| r.epoch == epoch);
+            if batch.get("cleared") == Some(&json!(true)) && !known {
                 // The room was cleared, by our `clear` or before a crash cut it short: what we
                 // kept is gone on tether's side too, and its numbers start again.
                 if let Err(e) = self.store.clear_room(name, epoch) {

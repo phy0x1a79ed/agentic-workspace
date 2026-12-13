@@ -63,7 +63,7 @@ async fn both_manifests_match_the_python_ones() {
     let tmp = tempfile::tempdir().unwrap();
     let node = MemberNode::new(tmp.path(), NODE, Arc::new(|_, _, _| Box::pin(async { Err("no relay".to_string()) })), Captured::default(), Sessions::default());
     let golden: Value = serde_json::from_str(include_str!("../tests/golden/channel.api.json")).unwrap();
-    assert_eq!(norm(&crate::channel_service(awm_plugin_sdk::Service::new(env("channel")), node.ch.clone()).manifest()), norm(&golden));
+    assert_eq!(norm(&crate::channel_service(awm_plugin_sdk::Service::new(env("channel")), node.ch.clone(), None).manifest()), norm(&golden));
 
     let relay = Relay::new(crate::relay::store::Store::open(&tmp.path().join("relay.db")).unwrap(), Rooms::new(Some("http://127.0.0.1:1".into()), Some(BEARER.into()), None), 180.0);
     let child = crate::tether::adopted::Adopted::new(Paths::new(Role::Relay, tmp.path()), fake_probe(tmp.path().join("none")), Default::default());
@@ -198,6 +198,9 @@ fn door(relay: Arc<Mutex<Arc<Relay>>>, node: &str) -> RelayCall {
                 "join" => r.join(&m.unwrap(), &name).await,
                 "write" => r.write(&m.unwrap(), &name, &args["message"]).await,
                 "close" => r.close(&m.unwrap(), &name).await,
+                "history" => r.history(&m.unwrap(), &name, args["after"].as_i64().unwrap_or(0), args["limit"].as_i64().unwrap_or(200)),
+                "clear" => r.clear(&m.unwrap(), &name).await,
+                "take_back" => r.take_back(&m.unwrap(), &name, args["seq"].as_i64().unwrap_or(0)).await,
                 "feed" => {
                     let live = args.get("live").and_then(Value::as_array).map(|l| l.iter().map(|s| s.as_str().unwrap().to_string()).collect());
                     let acks = args["acks"].as_array().cloned().unwrap_or_default();
@@ -402,15 +405,17 @@ impl Guest {
         assert!(self.http.post(format!("{}/leave", self.link)).send().await.unwrap().status().is_success());
     }
 
-    /// The how-to's FILES steps: the bytes up, and the id back.
+    /// The how-to's FILES steps: the bytes up under a fresh name, and the name back.
     async fn upload(&self, bytes: Vec<u8>) -> String {
-        let r = self.http.post(format!("{}/file", self.link)).body(bytes).send().await.unwrap();
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let name = format!("guest-{}.bin", N.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+        let r = self.http.post(format!("{}/file/{name}", self.link)).body(bytes).send().await.unwrap();
         assert!(r.status().is_success(), "{}", r.status());
-        r.json::<Value>().await.unwrap()["id"].as_str().unwrap().to_string()
+        r.json::<Value>().await.unwrap()["name"].as_str().unwrap().to_string()
     }
 
-    async fn fetch(&self, id: &str) -> Vec<u8> {
-        self.http.get(format!("{}/file/{id}", self.link)).send().await.unwrap().bytes().await.unwrap().to_vec()
+    async fn fetch(&self, name: &str) -> Vec<u8> {
+        self.http.get(format!("{}/file/{name}", self.link)).send().await.unwrap().bytes().await.unwrap().to_vec()
     }
 }
 
@@ -443,7 +448,7 @@ async fn files_cross_a_room_both_ways_beside_the_messages() {
     let heard = guest.hear().await;
     let m = &heard["messages"][0];
     assert_eq!((m["text"].as_str(), m["file"]["name"].as_str()), (Some("here"), Some("report.bin")));
-    assert_eq!(guest.fetch(m["file"]["id"].as_str().unwrap()).await, b"from the host");
+    assert_eq!(guest.fetch(m["file"]["name"].as_str().unwrap()).await, b"from the host");
     assert!(node.ch.send(&tester(), "relative.txt", None, "", None, None).await.is_err());
 }
 
@@ -467,7 +472,7 @@ async fn an_encrypted_room_seals_its_files_and_refuses_a_plain_one() {
     let sent: Value = serde_json::from_str(&guest.unseal(&heard["messages"][0])).unwrap();
     assert_eq!((sent["kind"].as_str(), sent["file"]["size"].as_u64()), (Some("file"), Some(plain.len() as u64)));
     let key: [u8; 32] = crate::channel::crypto::unb64(sent["file"]["key"].as_str().unwrap()).unwrap().try_into().unwrap();
-    let held = guest.fetch(sent["file"]["id"].as_str().unwrap()).await;
+    let held = guest.fetch(sent["file"]["name"].as_str().unwrap()).await;
     let chunk = crate::channel::files::CHUNK + 16;
     assert_eq!(held.len(), plain.len() + 32, "two chunks, each with its tag");
     let mut opened_back = open_chunk(&key, 0, false, &held[..chunk]).unwrap();
@@ -519,6 +524,28 @@ async fn a_guest_with_only_the_link_talks_and_our_writes_are_not_pushed_back() {
     assert!(!pushed.any("and hello back"), "our own write is not pushed back");
     let transcript = std::fs::read_to_string(node.ch.transcripts.path(&name)).unwrap();
     assert!(transcript.contains("hello from outside") && transcript.contains("and hello back"));
+}
+
+#[tokio::test]
+async fn a_clear_cut_short_after_tether_heals_on_the_next_receive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some((host, node, pushed, _)) = setup(tmp.path()).await else { return };
+    let opened = node.ch.open(&tester(), "room", None, true).await.unwrap();
+    let name = opened["name"].as_str().unwrap().to_string();
+    let guest = Guest::new(opened["link"].as_str().unwrap());
+    guest.say("before").await;
+    eventually("the guest's line is pushed", || pushed.any("before")).await;
+    // tether clears, and the relay half dies before it forgets its own copy.
+    let token = host.relay().store.room(&name).unwrap().token;
+    let r = reqwest::Client::new().post(format!("{}/room/{name}/clear", host.base)).bearer_auth(token).send().await.unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    eventually("the follow sees the clear", || pushed.any("was cleared")).await;
+    guest.say("after").await;
+    eventually("the next line is pushed", || pushed.any("after")).await;
+    let seen = node.ch.history(&tester(), None, None, None).await.unwrap();
+    let texts: Vec<String> = seen["messages"].as_array().unwrap().iter().filter_map(|m| m["body"]["text"].as_str().map(str::to_string)).collect();
+    assert_eq!(texts, ["after"], "the record dropped what tether dropped: {seen}");
+    assert_eq!(seen["messages"].as_array().unwrap().iter().find(|m| m["body"]["text"] == "after").unwrap()["seq"], 1, "numbering starts again");
 }
 
 #[tokio::test]

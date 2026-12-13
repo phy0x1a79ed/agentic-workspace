@@ -174,6 +174,11 @@ impl Channels {
         self.inbox.send_modify(|n| *n += 1);
     }
 
+    /// Bumped on each inbox entry, for a holder in this process.
+    pub fn inbox_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.inbox.subscribe()
+    }
+
     // -- verbs ---------------------------------------------------------------
 
     pub async fn open(self: &Arc<Self>, holder: &Holder, kind: &str, os: Option<&str>, persistent: bool) -> Res<Value> {
