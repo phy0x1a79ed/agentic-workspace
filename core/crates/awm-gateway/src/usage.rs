@@ -206,7 +206,7 @@ mod tests {
         assert_eq!(lines(dir.path()), [(Some(true), Some(5))], "the second count waits to be carried");
         store.flush();
         let tally = store.tally(2);
-        assert_eq!(tally.plugins["seats"][&Surface::Plugin], 7);
-        assert_eq!(tally.calls["channel"]["seats list_other"], 7);
+        assert_eq!(tally.plugins["board"][&Surface::Plugin], 7);
+        assert_eq!(tally.calls["channel"]["board list"], 7);
     }
 }
