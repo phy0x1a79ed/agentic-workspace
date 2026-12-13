@@ -16,7 +16,8 @@ fn the_surface_is_the_python_one_but_the_listed_changes() {
     let names = |v: &Value| v["functions"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect::<BTreeSet<_>>();
     let (g, o) = (names(&golden), names(&ours));
     assert_eq!(g.difference(&o).cloned().collect::<BTreeSet<_>>(), REMOVED.iter().map(|s| s.to_string()).collect());
-    assert_eq!(o.difference(&g).cloned().collect::<BTreeSet<_>>(), ADDED.iter().map(|s| s.to_string()).collect());
+    let tonys: BTreeSet<String> = crate::own::VERBS.iter().map(|s| s.to_string()).collect();
+    assert_eq!(o.difference(&g).cloned().collect::<BTreeSet<_>>().difference(&tonys).cloned().collect::<BTreeSet<_>>(), ADDED.iter().map(|s| s.to_string()).collect());
     let mut emitters = golden["emitters"].as_array().unwrap().clone();
     emitters.push(json!({"topic": "seats"}));
     assert_eq!((ours["emitters"].clone(), ours["sessions"].clone()), (json!(emitters), golden["sessions"].clone()));

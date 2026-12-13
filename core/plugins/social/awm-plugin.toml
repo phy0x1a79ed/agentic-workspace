@@ -1,5 +1,7 @@
-# The bot chat accounts (Slack, Discord) and which node each seated chat belongs to.
-# Each seat host's `seats` plugin pulls its lines.
+# The platforms backend (DECISIONS § tool-review/channels): the bot chat accounts (Slack,
+# Discord) and which node each seated chat belongs to, and Tony's own mail, chats and drives,
+# read, drafted and staged, never sent. Each seat host pulls its lines. channel is the one
+# caller of every chat and bucket verb, with the calling session's token.
 [plugin]
 name = "social"
 exclusive = true
@@ -15,10 +17,13 @@ major = 1
 service = "social"
 level = "private"
 verbs = [
-    "accounts", "channels", "chat_patch", "download_attachments", "emit_probe", "fetch",
-    "forward", "history", "lookup", "mount", "open_dm", "operator_add", "operator_remove",
-    "operators", "react", "seat_act", "seat_pull", "seat_refresh", "seat_remote_control",
-    "seat_report", "seats", "send", "unmount",
+    "accounts", "bucket_cp", "bucket_get", "bucket_ls", "bucket_mkdir", "bucket_mv", "bucket_put",
+    "bucket_rm", "bucket_search", "bucket_stat", "buckets", "channels", "chat_patch",
+    "download_attachments", "emit_probe", "fetch", "forward", "history", "lookup", "mount",
+    "open_dm", "operator_add", "operator_remove", "operators", "react", "seat_act", "seat_pull",
+    "seat_refresh", "seat_remote_control", "seat_report", "seats", "send", "tony_accounts",
+    "tony_channels", "tony_chat_download", "tony_chat_read", "tony_chat_stage", "tony_download",
+    "tony_draft", "tony_fetch", "tony_search", "unmount",
 ]
 
 # The chat verbs are channel's backend (DECISIONS § tool-review/channels): agents reach a bot
@@ -69,8 +74,90 @@ user = false
 [tool.verb.seat_remote_control]
 user = false
 
+
+# Tony's own accounts and drives (`own`): channel's `inbox` and `drive` kinds call them with the
+# session's token, and social admits by its trust.
+[tool.verb.bucket_cp]
+identity = true
+user = false
+
+[tool.verb.bucket_get]
+identity = true
+user = false
+
+[tool.verb.bucket_ls]
+identity = true
+user = false
+
+[tool.verb.bucket_mkdir]
+identity = true
+user = false
+
+[tool.verb.bucket_mv]
+identity = true
+user = false
+
+[tool.verb.bucket_put]
+identity = true
+files = ["file", "files"]
+user = false
+
+[tool.verb.bucket_rm]
+identity = true
+user = false
+
+[tool.verb.bucket_search]
+identity = true
+user = false
+
+[tool.verb.bucket_stat]
+identity = true
+user = false
+
+[tool.verb.buckets]
+identity = true
+user = false
+
+[tool.verb.tony_accounts]
+identity = true
+user = false
+
+[tool.verb.tony_channels]
+identity = true
+user = false
+
+[tool.verb.tony_chat_download]
+identity = true
+user = false
+
+[tool.verb.tony_chat_read]
+identity = true
+user = false
+
+[tool.verb.tony_chat_stage]
+identity = true
+files = ["file", "files"]
+user = false
+
+[tool.verb.tony_download]
+identity = true
+user = false
+
+[tool.verb.tony_draft]
+identity = true
+files = ["file", "files"]
+user = false
+
+[tool.verb.tony_fetch]
+identity = true
+user = false
+
+[tool.verb.tony_search]
+identity = true
+user = false
+
 [needs]
-network = ["slack.com", "*.slack.com", "*.slack-edge.com", "discord.com", "*.discord.com", "*.discord.gg", "*.discordapp.com", "*.discordapp.net"]
+network = ["slack.com", "*.slack.com", "*.slack-edge.com", "discord.com", "*.discord.com", "*.discord.gg", "*.discordapp.com", "*.discordapp.net", "imap.gmail.com:993", "www.googleapis.com", "oauth2.googleapis.com", "*.sharepoint.com"]
 platform = ["linux"]
 
 # A hand mount off the seat hosts is told and checked through reflection.
@@ -80,7 +167,13 @@ verbs = ["list_other", "message", "session_of"]
 
 [[calls]]
 tool = "operations"
-verbs = ["request_human"]
+verbs = ["approval_get", "approval_request", "keys", "request_human"]
+soft = true
+
+# Tony's Slack, Teams and Discord, and SharePoint's file bytes, through alcor's service window.
+[[calls]]
+tool = "browser"
+verbs = ["service_cdp", "service_close", "service_cookies"]
 soft = true
 
 [[calls]]
