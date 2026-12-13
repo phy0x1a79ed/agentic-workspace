@@ -235,7 +235,7 @@ impl Job {
             intent: text_or_empty(st.get("intent")),
             needs: py_opt_str(st.get("needs")),
             origin_cwd: py_opt_str(st.get("originCwd")),
-            cwd: py_opt_str(st.get("cwd")),
+            cwd: py_opt_str(st.get("cwd")).or_else(|| py_opt_str(w.get("cwd"))),
             first_terminal_at: py_opt_str(st.get("firstTerminalAt")),
             repl_pid,
             repl_proc_start: py_opt_str(w.get("replProcStart")),
@@ -340,7 +340,7 @@ mod tests {
             json!({
                 "newer": {"replPid": 7, "startedAt": 2000, "cliVersion": "2.1.1", "sessionId": "s2",
                           "decModes": [1, "x", 2], "dispatch": {"source": "cli", "seed": {"name": "a"}}},
-                "older": {"replPid": 8, "startedAt": 1000},
+                "older": {"replPid": 8, "startedAt": 1000, "cwd": "/launched"},
             }),
             None,
         );
@@ -354,6 +354,7 @@ mod tests {
         assert_eq!(newer.needs, None);
         assert!(newer.has_record);
         assert!(!got[0].has_record && got[0].name.is_empty());
+        assert_eq!(got[0].cwd.as_deref(), Some("/launched"), "a record-less job keeps its launch folder");
         assert_eq!(newer.session_id.as_deref(), Some("s2"));
         std::fs::create_dir_all(h.sessions()).unwrap();
         std::fs::write(h.session_record(7), json!({"pid": 7, "sessionId": "s3"}).to_string()).unwrap();

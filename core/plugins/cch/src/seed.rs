@@ -3,6 +3,7 @@
 //! adds what is particular to the pool: the ledger entry, the directory, and which new session counts.
 
 use std::future::Future;
+use std::path::Path;
 use std::sync::Arc;
 
 use awm_harness::claude::launch::{self, LaunchError, LaunchSpec, ProcessSpawner, SystemHost};
@@ -12,7 +13,7 @@ use awm_harness::claude::ClaudeHome;
 
 use crate::ledger::{self, Stage};
 use crate::lineage::Processes;
-use crate::pool::{Pool, Terminals};
+use crate::pool::{self, Pool, Terminals};
 
 /// Sessions are named so they read as tooling in `claude agents` and nobody deletes one thinking
 /// it is abandoned work.
@@ -114,8 +115,50 @@ fn noun() -> &'static str {
     NOUNS[(uuid::Uuid::new_v4().as_u128() % NOUNS.len() as u128) as usize]
 }
 
-/// Start one warm session and return its canonical session id. [`LaunchError::Refused`] when the
-/// precondition fails, [`LaunchError::Timeout`] when no new claimable session appears.
+/// Ledger as spares the seeds whose launch timed out but which came up anyway, and return the
+/// newest of them that is claimable. Under [`pool::LOCK`]: a claim rewrites the same ledger.
+///
+/// Mirrors the guard of [`Sessions::removable`](crate::sessions::Sessions::removable), not
+/// `is_untouched`: a seed with no job record has no `needs`, and it must still be collected.
+async fn adopt_late_seeds<P, T>(pool: &Pool<P, T>) -> Result<Option<String>, LaunchError>
+where
+    P: Processes + Clone + Send + Sync + 'static,
+    T: Terminals + Clone + Send + Sync + 'static,
+{
+    let _held = pool::LOCK.lock().await;
+    pool.read(|p| {
+        let s = p.sessions();
+        let all = s.load();
+        let mut adopted = Vec::new();
+        for j in &all {
+            let late = j.seed_name.is_some()
+                && j.origin_cwd.is_none()
+                && j.tokens == 0
+                && j.intent.is_empty()
+                && j.cwd.as_deref().map(Path::new) == Some(p.paths.seed_dir.as_path())
+                && !s.was_ours(j);
+            let Some(id) = j.canonical().filter(|_| late) else { continue };
+            ledger::set(&p.paths.ledger_path(), &id, Stage::Spare)
+                .map_err(|e| LaunchError::Refused(format!("cannot write the pool ledger: {e}")))?;
+            tracing::info!("cx: adopted late seed {} as {}", j.name, j.short);
+            adopted.push(id);
+        }
+        if adopted.is_empty() {
+            return Ok(None);
+        }
+        let s = p.sessions();
+        let version = s.binary_version();
+        Ok(pool::warm(all, &s, version.as_deref(), None)
+            .iter()
+            .filter_map(Job::canonical)
+            .find(|id| adopted.contains(id)))
+    })
+    .await
+}
+
+/// Start one warm session and return its canonical session id, unless a late seed adopted first
+/// can be handed out. [`LaunchError::Refused`] when the precondition fails,
+/// [`LaunchError::Timeout`] when no new claimable session appears.
 pub async fn seed_one<P, T>(pool: &Pool<P, T>, launcher: &impl Launcher) -> Result<String, LaunchError>
 where
     P: Processes + Clone + Send + Sync + 'static,
@@ -123,6 +166,9 @@ where
 {
     if let Some(refusal) = precondition(pool, launcher).await {
         return Err(LaunchError::Refused(refusal));
+    }
+    if let Some(id) = adopt_late_seeds(pool).await? {
+        return Ok(id);
     }
     let paths = &*pool.paths;
     if let Err(e) = tokio::fs::create_dir_all(&paths.seed_dir).await {
@@ -217,6 +263,8 @@ pub(crate) mod tests {
         std::fs::write(&b.paths.home.trust_file, r#"{"projects":{}}"#).unwrap();
         let fresh = crate::pool::testing::id_of(0);
         ledger::remove(&b.paths.ledger_path(), &fresh);
+        // Out of the seed directory, so it reads as some other job rather than a late seed.
+        edit_job(&b, "warmfresh", |st| st["cwd"] = "/work/elsewhere".into());
         let seeded = seed_one(&pool, &launcher).await.unwrap();
         let spec = launcher.launched.lock().unwrap()[0].clone();
         assert!(NOUNS.contains(&spec.name.as_str()));
@@ -229,6 +277,44 @@ pub(crate) mod tests {
         assert_eq!(spec.env, b.paths.seed_env());
         let trust = std::fs::read_to_string(&b.paths.home.trust_file).unwrap();
         assert!(trust.contains(b.paths.seed_dir.to_str().unwrap()), "{trust}");
+    }
+
+    fn edit_job(b: &TestBox, short: &str, edit: impl FnOnce(&mut serde_json::Value)) {
+        let path = b.paths.home.job_state(short);
+        let mut st: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        edit(&mut st);
+        std::fs::write(&path, st.to_string()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_seed_whose_launch_timed_out_is_adopted_and_handed_out_instead_of_launching_another() {
+        let b = TestBox::new();
+        let launcher = FakeLauncher::default();
+        let pool = b.pool_with(|p| p.rotate_age_s = 999_999.0);
+        let (fresh, prompted) = (crate::pool::testing::id_of(0), crate::pool::testing::id_of(1));
+        ledger::remove(&b.paths.ledger_path(), &fresh);
+        // Someone's session sitting in the seed directory: prompted, so never the pool's.
+        ledger::remove(&b.paths.ledger_path(), &prompted);
+        let seed = b.paths.seed_dir.to_str().unwrap().to_owned();
+        edit_job(&b, "adopted", |st| {
+            st["cwd"] = seed.into();
+            st["originCwd"] = serde_json::Value::Null;
+        });
+        assert_eq!(seed_one(&pool, &launcher).await.unwrap(), fresh);
+        assert!(launcher.launched.lock().unwrap().is_empty());
+        let held = ledger::load(&b.paths.ledger_path());
+        assert_eq!((held.get(&fresh), held.get(&prompted)), (Some(&Stage::Spare), None));
+    }
+
+    #[tokio::test]
+    async fn a_late_seed_too_old_to_hand_out_is_adopted_for_removal() {
+        let b = TestBox::new();
+        let pool = b.pool_with(|p| p.rotate_age_s = 1.0);
+        let fresh = crate::pool::testing::id_of(0);
+        ledger::remove(&b.paths.ledger_path(), &fresh);
+        assert_eq!(adopt_late_seeds(&pool).await.unwrap(), None);
+        assert_eq!(ledger::load(&b.paths.ledger_path()).get(&fresh), Some(&Stage::Spare));
+        assert!(crate::remove::plan(&pool, None).iter().any(|r| r.short == "warmfresh"));
     }
 
 }
