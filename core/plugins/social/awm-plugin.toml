@@ -15,14 +15,59 @@ major = 1
 service = "social"
 level = "private"
 verbs = [
-    "accounts", "channels", "download_attachments", "emit_probe", "fetch", "forward",
-    "history", "lookup", "mount", "open_dm", "operator_add", "operator_remove", "operators",
-    "react", "seat_act", "seat_pull", "seat_refresh", "seat_remote_control", "seat_report",
-    "seats", "send", "unmount",
+    "accounts", "channels", "chat_patch", "download_attachments", "emit_probe", "fetch",
+    "forward", "history", "lookup", "mount", "open_dm", "operator_add", "operator_remove",
+    "operators", "react", "seat_act", "seat_pull", "seat_refresh", "seat_remote_control",
+    "seat_report", "seats", "send", "unmount",
 ]
 
+# The chat verbs are channel's backend (DECISIONS § tool-review/channels): agents reach a bot
+# chat through `channel`, and operations sends Tony's DM through `send`. Plugins only.
 [tool.verb.send]
 files = ["file", "files"]
+user = false
+
+[tool.verb.chat_patch]
+user = false
+
+[tool.verb.react]
+user = false
+
+[tool.verb.history]
+user = false
+
+[tool.verb.fetch]
+user = false
+
+[tool.verb.download_attachments]
+user = false
+
+[tool.verb.mount]
+user = false
+
+[tool.verb.unmount]
+user = false
+
+[tool.verb.forward]
+user = false
+
+[tool.verb.seats]
+user = false
+
+[tool.verb.seat_act]
+user = false
+
+[tool.verb.seat_pull]
+user = false
+
+[tool.verb.seat_report]
+user = false
+
+[tool.verb.seat_refresh]
+user = false
+
+[tool.verb.seat_remote_control]
+user = false
 
 [needs]
 network = ["slack.com", "*.slack.com", "*.slack-edge.com", "discord.com", "*.discord.com", "*.discord.gg", "*.discordapp.com", "*.discordapp.net"]

@@ -327,6 +327,8 @@ pub mod tether {
     use regex::Regex;
 
     pub const PREFIX: &str = "/tether";
+    /// The longest room file name tether takes, in bytes.
+    const FILE_MAX: usize = 128;
     /// The rooms' mount, forwarded unchanged.
     pub const ROOMS: &str = "/room";
 
@@ -345,6 +347,10 @@ pub mod tether {
         let word = r"[a-z]{3,8}";
         let room = format!(r"{word}(?:-{word}){{2}}(?:(?:-{word}){{3}})?");
         let asset = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}";
+        // tether's `files::parse_name`: folders of letters, digits, . _ -, none `.` or `..`.
+        // Its 128-byte cap is `FILE_MAX`, checked in `owns`.
+        let segment = r"(?:[A-Za-z0-9_-][A-Za-z0-9._-]*|\.[A-Za-z0-9_-][A-Za-z0-9._-]*|\.\.[A-Za-z0-9._-]+)";
+        let file = format!(r"{segment}(?:/{segment})*");
         [
             r"^/tether".to_string(),
             r"^/tether/win".to_string(),
@@ -356,8 +362,8 @@ pub mod tether {
             format!(r"^/tether/release/{slot}/{token}"),
             format!(r"^/tether/hold/{slot}/{token}"),
             format!(r"^/room/{room}"),
-            format!(r"^/room/{room}/(?:send|recv|ws|leave|file)"),
-            format!(r"^/room/{room}/file/{token}"),
+            format!(r"^/room/{room}/(?:send|recv|ws|leave|take-back)"),
+            format!(r"^/room/{room}/file/{file}"),
         ]
         .iter()
         .map(|p| Regex::new(&format!(r"{p}\n?\z")).unwrap())
@@ -366,7 +372,7 @@ pub mod tether {
 
     /// Whether `path` is served by the relay rather than by the gateway.
     pub fn owns(path: &str) -> bool {
-        SHAPES.iter().any(|s| s.is_match(path))
+        SHAPES.iter().any(|s| s.is_match(path)) && !path.split_once("/file/").is_some_and(|(room, file)| room.starts_with("/room/") && file.trim_end_matches('\n').len() > FILE_MAX)
     }
 
     /// Whether `path` is inside the mount but not a shape this mount claims.
