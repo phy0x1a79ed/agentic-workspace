@@ -33,10 +33,10 @@ pub fn user_spec(decl: &ToolDecl, user: &UserVerb, spec: &Value) -> Value {
     spec
 }
 
-/// A tool's verbs as an agent sees them: each user verb under its own name. A tool whose
-/// manifest lists no verbs keeps every verb its services publish.
+/// A tool's verbs as an agent sees them: each user verb under its own name. A tool with no
+/// manifest, a native one, keeps every verb it publishes.
 pub fn user_verbs(decl: Option<&ToolDecl>, verbs: &[(String, Verb)]) -> Vec<(String, Verb)> {
-    let Some(decl) = decl.filter(|d| !d.verbs.is_empty()) else { return verbs.to_vec() };
+    let Some(decl) = decl else { return verbs.to_vec() };
     decl.user_verbs()
         .filter_map(|u| {
             let (service, v) = verbs.iter().find(|(_, v)| v.verb == u.of)?;

@@ -392,7 +392,7 @@ mod tests {
 
     fn folder(dir: &Path, tool: &str, run: &str) {
         std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join(awm_proto::MANIFEST_FILE), format!("[plugin]\nname = \"p\"\n[[service]]\nname = \"p\"\n[[tool]]\nname = \"{tool}\"\n")).unwrap();
+        std::fs::write(dir.join(awm_proto::MANIFEST_FILE), format!("[plugin]\nname = \"p\"\n[[service]]\nname = \"p\"\n[[tool]]\nname = \"{tool}\"\nverbs = [\"get\"]\n")).unwrap();
         std::fs::write(dir.join("run.sh"), run).unwrap();
     }
 

@@ -362,7 +362,7 @@ fn build_plugin(cand: &Candidate, input: &LoadInput, warnings: &mut Vec<String>)
             svc.tools.push(t.name.clone());
         }
         if t.verbs.is_empty() {
-            warnings.push(format!("plugin {name}: tool {:?} lists no verbs", t.name));
+            return Err(format!("tool {:?} lists no verbs", t.name));
         }
         t.check_verbs().map_err(|e| format!("tool {:?}: {e}", t.name))?;
         let mut implements = Vec::new();
@@ -584,7 +584,7 @@ mod tests {
 
     /// A one-service plugin whose tool is `tool`, with extra `[[service]]` keys.
     fn single(root: &Path, name: &str, tool: &str, service_keys: &str) {
-        plugin(root, name, &format!("[plugin]\nname='{name}'\n[[service]]\nname='{name}'\n{service_keys}[[tool]]\nname='{tool}'\n"));
+        plugin(root, name, &format!("[plugin]\nname='{name}'\n[[service]]\nname='{name}'\n{service_keys}[[tool]]\nname='{tool}'\nverbs=['get']\n"));
     }
 
     fn run(core: &Path, other: &Path, node: &str) -> LoadResult {
@@ -621,29 +621,30 @@ mod tests {
         fs::write(core.join("not-a-plugin/run.sh"), "").unwrap();
         fs::write(core.join("not-a-plugin/service.toml"), "tool = 'x'\n").unwrap();
         plugin(&core, "provider",
-            "[plugin]\nname='provider'\n[[service]]\nname='provider'\n[[tool]]\nname='prov'\nmajor=2\nimplements=['harness@1']\n");
+            "[plugin]\nname='provider'\n[[service]]\nname='provider'\n[[tool]]\nname='prov'\nverbs=['get']\nmajor=2\nimplements=['harness@1']\n");
         plugin(&core, "dependent",
             "[plugin]\nname='dependent'\n[[service]]\nname='dependent'\n[[calls]]\ntool='prov'\nmajor=2\nverbs=['get']\n[[calls]]\ncontract='harness@1'\nverbs=['start']\n");
         plugin(&other, "journal", "[plugin]\nname='journal'\n");
-        plugin(&other, "dup-name", "[plugin]\nname='dup-name'\n[[service]]\nname='dup-name'\n[[tool]]\nname='prov'\n");
-        plugin(&other, "takes-auth", "[plugin]\nname='takes-auth'\n[[service]]\nname='takes-auth'\n[[tool]]\nname='auth'\n");
+        plugin(&other, "dup-name", "[plugin]\nname='dup-name'\n[[service]]\nname='dup-name'\n[[tool]]\nname='prov'\nverbs=['get']\n");
+        plugin(&other, "takes-auth", "[plugin]\nname='takes-auth'\n[[service]]\nname='takes-auth'\n[[tool]]\nname='auth'\nverbs=['get']\n");
         plugin(&other, "missing", "[plugin]\nname='missing'\n[[calls]]\ntool='nobody-serves'\nverbs=['get']\n");
-        plugin(&other, "old-shape", "[plugin]\nname='old-shape'\n[[service]]\nname='old-shape'\n[[tool]]\nname='old'\ntier='off'\n[[needs.tool]]\nname='nobody-serves'\nverbs=['get']\n");
+        plugin(&other, "old-shape", "[plugin]\nname='old-shape'\n[[service]]\nname='old-shape'\n[[tool]]\nname='old'\nverbs=['get']\ntier='off'\n[[needs.tool]]\nname='nobody-serves'\nverbs=['get']\n");
         plugin(&other, "soft-call", "[plugin]\nname='soft-call'\n[[calls]]\ntool='nobody-serves'\nverbs=['get']\nsoft=true\n");
         plugin(&other, "bad-verbs", "[plugin]\nname='bad-verbs'\n[[service]]\nname='bad-verbs'\n[[tool]]\nname='bv'\nverbs=['a','a']\n");
+        plugin(&other, "no-verbs", "[plugin]\nname='no-verbs'\n[[service]]\nname='no-verbs'\n[[tool]]\nname='nv'\n");
         plugin(&other, "bad-contract", "[plugin]\nname='bad-contract'\n[[calls]]\ncontract='har.ness@1'\nverbs=['x']\n");
         plugin(&other, "bad-host", "[plugin]\nname='bad-host'\n[needs]\nnetwork=['https://x.org']\n");
         plugin(&other, "wrong-major", "[plugin]\nname='wrong-major'\n[[calls]]\ntool='prov'\nverbs=['get']\n");
         plugin(&other, "escape", "[plugin]\nname='escape'\n[[service]]\nname='escape'\npath='..'\n");
         plugin(&other, "elsewhere", "[plugin]\nname='elsewhere'\n");
-        plugin(&other, "bad-implements", "[plugin]\nname='bad-implements'\n[[service]]\nname='bad-implements'\n[[tool]]\nname='bi'\nimplements=['harness']\n");
+        plugin(&other, "bad-implements", "[plugin]\nname='bad-implements'\n[[service]]\nname='bad-implements'\n[[tool]]\nname='bi'\nverbs=['get']\nimplements=['harness']\n");
         let two = core.join("ops");
         fs::create_dir_all(two.join("board")).unwrap();
         fs::create_dir_all(two.join("reporting")).unwrap();
         fs::write(two.join("board/run.sh"), "").unwrap();
         fs::write(two.join("reporting/run.sh"), "").unwrap();
-        fs::write(two.join(MANIFEST_FILE), "[plugin]\nname='ops'\n[[service]]\nname='board'\npath='board'\n[[service]]\nname='reporting'\npath='reporting'\n[[tool]]\nname='operations'\nservices=['board','reporting']\n[[tool]]\nname='ops-report'\nservice='reporting'\n").unwrap();
-        plugin(&other, "steals-reflection", "[plugin]\nname='steals-reflection'\n[[service]]\nname='steals-reflection'\n[[tool]]\nname='reflection'\n");
+        fs::write(two.join(MANIFEST_FILE), "[plugin]\nname='ops'\n[[service]]\nname='board'\npath='board'\n[[service]]\nname='reporting'\npath='reporting'\n[[tool]]\nname='operations'\nverbs=['get']\nservices=['board','reporting']\n[[tool]]\nname='ops-report'\nverbs=['get']\nservice='reporting'\n").unwrap();
+        plugin(&other, "steals-reflection", "[plugin]\nname='steals-reflection'\n[[service]]\nname='steals-reflection'\n[[tool]]\nname='reflection'\nverbs=['get']\n");
         plugin(&other, "windows-only", "[plugin]\nname='windows-only'\n[needs]\nplatform=['windows']\n");
         plugin(&other, "bad-toml", "[plugin]\nname='bad-toml'\nbogus=1\n");
 
@@ -661,6 +662,7 @@ mod tests {
         assert!(refused["wrong-major"].contains("major 1"));
         assert!(refused["old-shape"].contains("unknown field `tier`"), "a retired key is refused as any unknown key: {}", refused["old-shape"]);
         assert!(refused["bad-verbs"].contains("tool \"bv\": verb \"a\" is listed twice"), "{}", refused["bad-verbs"]);
+        assert!(refused["no-verbs"].contains("tool \"nv\" lists no verbs"), "{}", refused["no-verbs"]);
         assert!(refused["bad-contract"].contains("<contract>@<major>"));
         assert!(refused["bad-host"].contains("network entry \"https://x.org\""), "{}", refused["bad-host"]);
         assert!(refused["escape"].contains("leaves the plugin folder"));
@@ -710,7 +712,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let (core, other) = (t.path().join("core"), t.path().join("other"));
         fs::create_dir_all(&core).unwrap();
-        plugin(&other, "wake", "[plugin]\nname='wake'\n[[service]]\nname='wake'\n[[tool]]\nname='wake'\nimplements=['machines@1']\n");
+        plugin(&other, "wake", "[plugin]\nname='wake'\n[[service]]\nname='wake'\n[[tool]]\nname='wake'\nverbs=['get']\nimplements=['machines@1']\n");
         let peers = BTreeMap::from([(
             "mizar".to_string(),
             vec![RemoteTool { name: "wake".into(), major: 1, plugin: "wake".into(), implements: vec!["machines@1".into()] }],
@@ -749,7 +751,7 @@ mod tests {
         let (core, other) = (t.path().join("core"), t.path().join("other"));
         fs::create_dir_all(&core).unwrap();
         plugin(&other, "reflection", "[plugin]\nname='reflection'\n[[calls]]\ncontract='harness@1'\nverbs=['start']\n");
-        plugin(&other, "channel", "[plugin]\nname='channel'\n[[service]]\nname='channel'\n[[tool]]\nname='channel'\n[[calls]]\ncontract='harness@2'\nverbs=['start']\n");
+        plugin(&other, "channel", "[plugin]\nname='channel'\n[[service]]\nname='channel'\n[[tool]]\nname='channel'\nverbs=['get']\n[[calls]]\ncontract='harness@2'\nverbs=['start']\n");
         let r = run(&core, &other, "mizar");
         let refused: BTreeMap<_, _> = r.refused.iter().map(|x| (x.plugin.as_str(), x.reason.as_str())).collect();
         assert!(refused["reflection"].contains("calls contract \"harness@1\", which no plugin implements"), "{refused:?}");
@@ -842,7 +844,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let (core, other) = (t.path().join("core"), t.path().join("other"));
         fs::create_dir_all(&core).unwrap();
-        plugin(&other, "cch", "[plugin]\nname='cch'\n[[service]]\nname='cch'\n[[tool]]\nname='harness-cc'\nimplements=['harness@1']\n[[calls]]\ntool='gone'\nverbs=['get']\n");
+        plugin(&other, "cch", "[plugin]\nname='cch'\n[[service]]\nname='cch'\n[[tool]]\nname='harness-cc'\nverbs=['get']\nimplements=['harness@1']\n[[calls]]\ntool='gone'\nverbs=['get']\n");
         plugin(&other, "reflection", "[plugin]\nname='reflection'\n[[calls]]\ncontract='harness@1'\nverbs=['start']\n");
         let r = run(&core, &other, "mizar");
         assert!(r.plugins.is_empty(), "{:?}", r.plugins.iter().map(|p| &p.name).collect::<Vec<_>>());
