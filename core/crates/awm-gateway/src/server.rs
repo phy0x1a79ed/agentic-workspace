@@ -429,7 +429,7 @@ async fn control_socket(gw: Arc<Gateway>, id: String, socket: WebSocket) {
         }
         let _ = sink.close().await;
     });
-    let bindings = gw.bindings(awm_proto::mesh::instance_parts(&name).0);
+    let (bindings, drop_unbound) = gw.bindings(&name);
     while let Some(Ok(msg)) = stream.next().await {
         let text = match msg {
             Message::Text(t) => t.to_string(),
@@ -439,7 +439,7 @@ async fn control_socket(gw: Arc<Gateway>, id: String, socket: WebSocket) {
         let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue };
         match frame.get("kind").and_then(Value::as_str) {
             Some("ready") => {
-                gw.hub.ready(&name, frame.get("api").unwrap_or(&Value::Null), &bindings);
+                gw.hub.ready(&name, frame.get("api").unwrap_or(&Value::Null), &bindings, drop_unbound);
                 gw.refresh_catalogue();
             }
             Some("usage") => {
