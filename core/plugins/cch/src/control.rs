@@ -1121,7 +1121,7 @@ async fn remove_job<R: Remover>(remove: &R, job: &str) -> StopOutcome {
 }
 
 /// Stop a background session and remove its job through `remove`, or type `/exit` into a
-/// terminal session.
+/// terminal session. With no `session` it stops the caller's own.
 ///
 /// The caller's own session and every terminal session are refused without `confirm`. The
 /// caller's own background session is stopped after this call has returned.
@@ -1132,10 +1132,7 @@ pub async fn stop<E: Effects, R: Remover>(
     confirm: bool,
     remove: R,
 ) -> Result<Value, ControlError> {
-    let Some(session) = session.filter(|s| !s.is_empty()) else {
-        return Ok(reason("session_id is required: the session to stop"));
-    };
-    let t = resolve(fx, Some(session), caller).await?;
+    let t = resolve(fx, session, caller).await?;
     if let (false, false, Some(job)) = (t.alive, t.is_self, t.job.as_deref()) {
         // A job whose session has exited would otherwise stay in the fleet view as stopped for good.
         let result = remove_job(&remove, job).await;
@@ -2406,7 +2403,7 @@ mod tests {
     async fn test_stop_refuses_the_callers_own_session_without_confirm() {
         let w = World::new();
         let rm = FakeRemover::new(true);
-        let out = stop(&w, Some(sid(SELF_JOB).as_str()), me_(), false, rm.clone()).await.unwrap();
+        let out = stop(&w, None, me_(), false, rm.clone()).await.unwrap();
         assert!(out["ok"] == json!(false) && out["refused"] == json!(true) && out["kind"] == json!("self"));
         assert!(rm.calls().is_empty() && w.spawned_count() == 0);
     }
@@ -2415,7 +2412,7 @@ mod tests {
     async fn test_stop_of_own_session_with_confirm_runs_after_the_call_returns() {
         let w = World::new();
         let rm = FakeRemover::new(true);
-        let out = stop(&w, Some(sid(SELF_JOB).as_str()), me_(), true, rm.clone()).await.unwrap();
+        let out = stop(&w, None, me_(), true, rm.clone()).await.unwrap();
         assert!(ok(&out) && out["stopping"] == json!(true) && rm.calls().is_empty());
         run_spawned(&w).await;
         assert_eq!(rm.calls(), [SELF_JOB]);
