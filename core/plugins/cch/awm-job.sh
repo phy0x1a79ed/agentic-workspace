@@ -10,7 +10,8 @@ cgroup=/sys/fs/cgroup/user.slice/user-$UID.slice/user@$UID.service/awm.slice/$sl
 case $1 in *'/bin/cch" hook '*) exec /bin/bash -c "$1" ;; esac
 if [[ -z $AWM_JOB_TEST_SLICE ]]; then
 	[[ -f ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$slice ]] || exec /bin/bash -c "$1"
-	[[ $(cat "$cgroup/memory.max" 2>/dev/null) != max ]] || exec /bin/bash -c "$1"
+	read -r max 2>/dev/null <"$cgroup/memory.max"
+	[[ $max != max ]] || exec /bin/bash -c "$1"
 else
 	slice=$AWM_JOB_TEST_SLICE
 	cgroup=$cgroup/$slice
@@ -18,11 +19,11 @@ fi
 timeout 2 busctl --user --timeout=1 call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
 	org.freedesktop.DBus.Peer Ping >/dev/null 2>&1 || exec /bin/bash -c "$1"
 
-adj=$(cat /proc/self/oom_score_adj)
+read -r adj </proc/self/oom_score_adj
 ((adj < 500)) && echo 500 >/proc/self/oom_score_adj 2>/dev/null
 
 id=awm-job-$$-$RANDOM
-mkdir -p "$marks" 2>/dev/null
+[[ -d $marks ]] || mkdir -p "$marks" 2>/dev/null
 export AWM_JOB_STARTED=$marks/$id.started
 child=
 signalled=
@@ -30,16 +31,17 @@ forward() {
 	signalled=1
 	systemctl --user kill --signal="$1" "$id.scope" 2>/dev/null || { [[ -n $child ]] && kill -"$1" "$child" 2>/dev/null; }
 }
-trap 'forward TERM' TERM
-trap 'forward INT' INT
-trap 'forward HUP' HUP
+for sig in TERM INT HUP; do trap "forward $sig" "$sig"; done
 
-ooms() { grep -s '^oom_kill ' "$cgroup/memory.events" | cut -d' ' -f2; }
+ooms() { while read -r key n; do [[ $key == oom_kill ]] && echo "$n"; done <"$cgroup/memory.events"; } 2>/dev/null
 before=$(ooms)
-# A background job starts with SIGINT and SIGQUIT ignored; env puts them back for the command.
-# The keeper drops OOMPolicy where systemd is older than 253 and refuses it on a scope.
-systemd-run --user --scope --quiet --unit="$id" --slice="$slice" @OOM_POLICY@ \
-	/bin/bash -c ': >"$AWM_JOB_STARTED"; exec env --default-signal=INT,QUIT /bin/bash -c "$1"' awm-job "$1" <&0 &
+# In the scope: an OOM kills the whole command, not one of its processes, and env puts back the
+# SIGINT and SIGQUIT that bash ignores in a background job.
+systemd-run --user --scope --quiet --unit="$id" --slice="$slice" /bin/bash -c '
+	: >"$AWM_JOB_STARTED"
+	read -r cg </proc/self/cgroup
+	echo 1 2>/dev/null >"/sys/fs/cgroup${cg#0::}/memory.oom.group"
+	exec env --default-signal=INT,QUIT /bin/bash -c "$1"' awm-job "$1" <&0 &
 child=$!
 while :; do
 	wait "$child" 2>/dev/null
@@ -54,8 +56,10 @@ if ! mv -f "$AWM_JOB_STARTED" "$marks/$id.done" 2>/dev/null; then
 fi
 ((rc == 0)) && exit 0
 
-result=$(systemctl --user show -P Result "$id.scope" 2>/dev/null)
-[[ -n $result && $result != success ]] && systemctl --user reset-failed "$id.scope" 2>/dev/null
+if ((rc > 128)); then
+	result=$(systemctl --user show -P Result "$id.scope" 2>/dev/null)
+	[[ -n $result && $result != success ]] && systemctl --user reset-failed "$id.scope" 2>/dev/null
+fi
 if [[ -e $marks/$id.pressure ]]; then
 	why="thrashed for minutes at"
 elif [[ $result == oom-kill || $(ooms) != "$before" ]]; then
