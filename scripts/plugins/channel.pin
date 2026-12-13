@@ -1,5 +1,5 @@
 # The channel core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/channel.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=channel-c4fb2de96505
-file=awm-plugin-channel-c4fb2de96505-linux-x86_64-musl
-sha256=69e70bb54e38bd17254211016f79d661e3464e25c8ed7ff00c2f7d6c5e53b08f
+version=channel-cd06228d87f7
+file=awm-plugin-channel-cd06228d87f7-linux-x86_64-musl
+sha256=c99057ac1f57980c20f6bbf16ce4c226c0714940af7ef1d0ee76d8e9a3b3dba8
