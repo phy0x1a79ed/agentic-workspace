@@ -187,7 +187,7 @@ pub fn check_chain(chain: &[Link], keys: &NodeKeys, from_node: &str, caller: &st
         if link.exp < now {
             return Err(ChainError::Expired);
         }
-        if link.token != first.token {
+        if link.token != first.token || link.identity != first.identity {
             return Err(ChainError::Broken(i));
         }
         match i {
@@ -325,11 +325,13 @@ mod tests {
         let chain = vec![first.clone(), sign_link(&altair, next.clone())];
         assert!(check_chain(&chain, &keys, "altair", "altair/scope", "alcor/journal", now).is_ok());
 
-        // A node that is not the previous audience's may not extend it, nor outlive it.
+        // A node that is not the previous audience's may not extend it, outlive it, nor swap its identity.
         let forged = vec![first.clone(), sign_link(&mizar, Link { signer: "mizar".into(), ..next.clone() })];
         assert_eq!(check_chain(&forged, &keys, "mizar", "altair/scope", "alcor/journal", now), Err(ChainError::Broken(1)));
         let longer = vec![first.clone(), sign_link(&altair, Link { exp: now + 600, ..next.clone() })];
         assert_eq!(check_chain(&longer, &keys, "altair", "altair/scope", "alcor/journal", now), Err(ChainError::Broken(1)));
+        let swapped = vec![first.clone(), sign_link(&altair, Link { identity: serde_json::json!({"session": "s2", "trust": "trusted"}), ..next.clone() })];
+        assert_eq!(check_chain(&swapped, &keys, "altair", "altair/scope", "alcor/journal", now), Err(ChainError::Broken(1)));
 
         // Only the minting node signs the first link.
         let minted_elsewhere = vec![sign_link(&altair, link(token, "altair", "altair/scope", "journal", "alcor", now + 60))];

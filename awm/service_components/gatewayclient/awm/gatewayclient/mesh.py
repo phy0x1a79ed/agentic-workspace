@@ -222,7 +222,7 @@ def check_chain(chain: list[dict], keys: dict[str, str], from_node: str, caller:
                 raise ChainError(f"link {i} is not signed by a known node's key")
             if link["exp"] < now:
                 raise ChainError("the chain expired")
-            if link["token"] != first["token"]:
+            if link["token"] != first["token"] or link.get("identity") != first.get("identity"):
                 raise ChainError(f"link {i} breaks the chain")
             if i == 0:
                 if link["signer"] != minted_on or link.get("prev") is not None:
