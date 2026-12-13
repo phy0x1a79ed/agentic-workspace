@@ -454,7 +454,7 @@ async fn test_session_of_asks_only_this_nodes_harnesses() {
     let fx = Fx::new();
     *fx.gw().rows.lock().unwrap() =
         Some(Ok(vec![json!({"name": "harness-cc", "major": 1, "node": "here"}), json!({"name": "harness-ds", "major": 1, "node": "alcor"})]));
-    let out = fx.run("session_of", json!({"pid": 4242})).await;
+    let out = fx.run("session_of", json!({"pid": 31337})).await;
     assert_eq!(out["known"], false, "{out}");
     assert!(fx.ds().calls_of("resolve").is_empty(), "asked a peer's harness about a local pid");
 }
