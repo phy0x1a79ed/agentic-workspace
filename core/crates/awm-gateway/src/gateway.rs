@@ -269,8 +269,23 @@ impl Gateway {
             .unwrap_or_else(|| service.to_string())
     }
 
-    /// The tools a service may publish verbs under.
-    pub fn bindings(&self, service: &str) -> Vec<String> {
+    /// The tools the service instance `instance` may publish verbs under, and whether a function
+    /// under another tool is dropped instead of refused. That holds for a stable twin, whose kept
+    /// build may still publish a tool the new build dropped, and it binds only the tools its spec
+    /// kept.
+    pub fn bindings(&self, instance: &str) -> (Vec<String>, bool) {
+        use awm_proto::mesh::{instance_parts, Build};
+        let (service, build) = instance_parts(instance);
+        let load = self.read_load();
+        let specs: Vec<_> = load.plugins.iter().flat_map(|p| &p.services).filter(|s| s.name == service).collect();
+        if build == Build::Stable && specs.iter().any(|s| s.build == Build::Experimental) {
+            let twin = specs.iter().find(|s| s.build == Build::Stable).map(|s| s.tools.clone()).unwrap_or_default();
+            return (twin, true);
+        }
+        (self.service_bindings(service), false)
+    }
+
+    fn service_bindings(&self, service: &str) -> Vec<String> {
         let load = self.read_load();
         let mut out: Vec<String> = load
             .plugins
@@ -1323,9 +1338,15 @@ impl Gateway {
         use awm_proto::mesh::{instance, instance_parts, Build};
         let service = instance_parts(service).0;
         let up = |build| self.hub.socket_of(&instance(service, build)).map(|socket| (socket, build));
-        let chosen = if body.stable { up(Build::Stable) } else { up(Build::Experimental).or_else(|| up(Build::Stable)) };
+        // A stable twin serves only the tools its kept build declared.
+        let serving = |build| up(build).filter(|_| build == Build::Experimental || !self.stable_lacks(service, &body.tool));
+        let chosen = if body.stable { serving(Build::Stable) } else { serving(Build::Experimental).or_else(|| serving(Build::Stable)) };
         let (socket, build) = match chosen {
             Some(found) => found,
+            None if body.stable && up(Build::Stable).is_some() => {
+                let error = format!("{} is only in {service}'s experimental build, and a `stable` call runs only stable builds. Call again without `stable`", body.tool);
+                return Err(CallError::Refused { status: 503, error });
+            }
             None if body.stable && up(Build::Experimental).is_some() => {
                 return Err(CallError::Refused { status: 503, error: self.no_stable_build(service) });
             }
@@ -1345,6 +1366,15 @@ impl Gateway {
                 _ => CallError::Remote { error: r.error.unwrap_or_else(|| "call failed".into()), error_class: r.error_class },
             }),
         }
+    }
+
+    /// Whether `service`'s plugin declares `tool` and its stable build does not serve it: a
+    /// stable twin lists only the tools its kept build declared.
+    fn stable_lacks(&self, service: &str, tool: &str) -> bool {
+        let load = self.read_load();
+        let Some(p) = load.plugins.iter().find(|p| p.services.iter().any(|s| s.name == service)) else { return false };
+        let stable_lists = p.services.iter().any(|s| s.build == awm_proto::mesh::Build::Stable && s.name == service && s.tools.iter().any(|t| t == tool));
+        p.tools.iter().any(|t| t.name == tool) && !stable_lists
     }
 
     /// Rebuild this node's catalogue from the loaded plugins and their registered services.

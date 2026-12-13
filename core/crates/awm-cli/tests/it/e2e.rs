@@ -715,14 +715,15 @@ fn gateway_end_to_end() {
     assert!(builds["inst"]["experimental"]["version"].is_string() && builds["inst"]["stable"]["ref"].is_string(), "{builds}");
     let (code, out, err) = cli(&url, &["inst-two", "echo", "--text", "two builds"]);
     assert!(code == 0 && out.contains("two builds") && err.contains("ran on latest experimental"), "the CLI prints the notice: {out} {err}");
-    // The experimental build answers by default, with the notice. `stable` reaches the kept build.
+    // The experimental build answers by default, with the notice. The kept build is still the
+    // first install, from before the rename, so a `stable` call to the new tool refuses, naming it.
     let call = |stable: bool| -> Value {
         http().post(format!("{url}/invoke")).json(&json!({"name": "inst-two", "args": {"verb": "echo", "args": {"text": "hi"}}, "stable": stable})).send().unwrap().json().unwrap()
     };
     let fresh = call(false);
     assert!(fresh["experimental"] == true && fresh["notice"].as_str().is_some_and(|n| n.contains("call again using the stable flag")), "{fresh}");
     let kept = call(true);
-    assert!(kept["result"] == "hi" && kept.get("experimental").is_none() && kept.get("notice").is_none(), "{kept}");
+    assert!(kept.get("result").is_none() && kept.to_string().contains("inst-two is only in inst's experimental build"), "{kept}");
     // With the stable build down, a stable call is refused: it never runs an experimental build.
     let (code, out, err) = cli(&url, &["gateway", "service-stop", "--name", "inst"]);
     assert_eq!(code, 0, "{out} {err}");
@@ -922,13 +923,14 @@ fn a_release_keeps_a_changed_python_plugins_previous_folder_as_stable() {
     };
     std::fs::create_dir_all(&ws).unwrap();
     git(&["init", "-q"]);
-    write(&root.join("py/awm-plugin.toml"), &fake_manifest("py", "py", "py", ""));
-    let release = |n: &str| {
-        write(&root.join("py/run.sh"), &format!("export FAKE_TOOL=py REL={n}\nexec '{}'\n", fake_bin().display()));
+    let release_as = |n: &str, tool: &str| {
+        write(&root.join("py/awm-plugin.toml"), &fake_manifest("py", "py", tool, ""));
+        write(&root.join("py/run.sh"), &format!("export FAKE_TOOL={tool} REL={n}\nexec '{}'\n", fake_bin().display()));
         git(&["add", "-A"]);
         git(&["commit", "-qm", n]);
         git(&["rev-parse", "HEAD:awm/services/py"])
     };
+    let release = |n: &str| release_as(n, "py");
     let first = release("first");
     write(&state.join("config.toml"), &format!(
         "node = \"py\"\nlisten = \"127.0.0.1:0\"\nworkspace = \"{}\"\ncore_roots = [\"{}\"]\ntool_wait_s = 30\n", ws.display(), root.display()));
@@ -953,6 +955,20 @@ fn a_release_keeps_a_changed_python_plugins_previous_folder_as_stable() {
     assert!(kept.contains("first"), "a stable call answers from the previous folder: {kept}");
     let builds: Value = serde_json::from_str(&std::fs::read_to_string(state.join("builds.json")).unwrap()).unwrap();
     assert_eq!((builds["py"]["stable"]["version"].as_str(), builds["py"]["experimental"]["version"].as_str()), (Some(first.as_str()), Some(second.as_str())), "{builds}");
+
+    // A release that changes the tool set keeps the previous build too. A stable call to the
+    // tool only the new build serves refuses, naming it.
+    let third = release_as("third", "py-sites");
+    let (code, out, err) = cli(&gw.url, &["reload", "--restart", "py"]);
+    assert_eq!(code, 0, "{out} {err}");
+    let (code, out, err) = cli_until(&gw.url, &["py-sites", "env", "--name", "REL"], |code, out, _| code == 0 && out.contains("third"));
+    assert!(code == 0 && out.contains("third"), "{out} {err}\n{}", log(&state));
+    let (_, services, _) = cli_until(&gw.url, &["gateway", "services"], |_, out, _| both_up(out));
+    assert!(both_up(&services), "the kept build still runs: {services}");
+    let refused = http().post(format!("{}/invoke", gw.url)).json(&json!({"name": "py-sites", "args": {"verb": "env", "args": {"name": "REL"}}, "stable": true})).send().unwrap().text().unwrap();
+    assert!(refused.contains("py-sites is only in py's experimental build"), "{refused}");
+    let builds: Value = serde_json::from_str(&std::fs::read_to_string(state.join("builds.json")).unwrap()).unwrap();
+    assert_eq!((builds["py"]["stable"]["version"].as_str(), builds["py"]["experimental"]["version"].as_str()), (Some(first.as_str()), Some(third.as_str())), "{builds}");
     assert!(gw.stop().success());
 }
 

@@ -440,7 +440,7 @@ async fn a_mount_streams_its_response() {
     let gw = node.open().await;
     let id = gw.hub.register("sse", "sse", None, Some(mount), Default::default()).unwrap();
     let _claim = gw.hub.claim(&id);
-    gw.hub.ready("sse", &json!({"functions": []}), &["sse".to_string()]);
+    gw.hub.ready("sse", &json!({"functions": []}), &["sse".to_string()], false);
     tokio::spawn(awm_gateway::server::serve(gw.clone()));
     let url = until("the listener", || gw.url.get().cloned()).await;
 
