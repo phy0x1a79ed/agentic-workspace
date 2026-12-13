@@ -55,6 +55,8 @@ pub struct Request {
     pub max: usize,
     pub relayed: bool,
     pub veil: Veil,
+    /// A trusted caller on this node: only it reaches a trusted-only source.
+    pub trusted: bool,
     /// The sources a relayed call named on other nodes, which it does not ask.
     pub elsewhere: Vec<String>,
 }
@@ -300,5 +302,12 @@ pub fn parse(args: &Value, ctx: Context) -> Result<Request, QueryError> {
             remote.entry(label(&s.node)).or_default().push(s);
         }
     }
-    Ok(Request { text, sources: here, remote, max, relayed: ctx.relayed, veil: ctx.veil, elsewhere })
+    let trusted = trusted_here(args, ctx.relayed);
+    Ok(Request { text, sources: here, remote, max, relayed: ctx.relayed, veil: ctx.veil, trusted, elsewhere })
+}
+
+/// Whether the caller of `args` is a trusted caller on this node. A relayed call reads as
+/// trusted on the relaying plugin's account, never its session's, so it is never trusted here.
+pub fn trusted_here(args: &Map<String, Value>, relayed: bool) -> bool {
+    !relayed && args.get(awm_plugin_sdk::service::TRUST_KEY).and_then(Value::as_str) == Some("trusted")
 }

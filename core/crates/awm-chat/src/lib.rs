@@ -1,5 +1,5 @@
-//! The chat types and the Slack Web API client that `social` (the bots) and `productivity`
-//! (Tony's own accounts) share.
+//! The chat types and the Slack Web API client that `social` shares between its bots and
+//! Tony's own accounts.
 
 use std::path::Path;
 

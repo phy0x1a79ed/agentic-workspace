@@ -1,15 +1,21 @@
-//! The channel plugin: private channels to the other side of a room or a machine.
+//! The channel plugin: private channels to the other side of a room or a machine, and the sites
+//! each node serves.
 //!
-//! One binary serves two services and picks one by `AWM_SERVICE_NAME`. `channel` runs on every
+//! One binary serves three services and picks one by `AWM_SERVICE_NAME`. `channel` runs on every
 //! member node, holds its sessions' channels and supervises `tether-operator`. `relay` runs on
 //! the public host, keeps every room and issues every machine slot, and supervises
-//! `tether-relay`. `channel issue` is the operator daemon's slot issuer: the daemon runs it once
-//! per request, with one JSON object on stdin and one on stdout.
+//! `tether-relay`. `sites` runs on every node and serves that node's front. `channel issue` is the
+//! operator daemon's slot issuer: the daemon runs it once per request, with one JSON object on
+//! stdin and one on stdout. `channel sites-import` moves pages' index into the public front.
 
 mod channel;
 mod db;
+mod frame;
+mod kinds;
 mod manifest;
 mod relay;
+mod seat;
+mod site;
 mod tether;
 
 use std::sync::Arc;
@@ -19,7 +25,7 @@ use awm_plugin_sdk::hub::{CallOpts, Hub, HubError};
 use awm_plugin_sdk::{Call, Service, VerbError};
 use serde_json::{json, Value};
 
-use channel::{Channels, Holder, Parts};
+use channel::{Channels, Parts};
 use manifest::VerbSpec;
 use relay::store::Member;
 use relay::Relay;
@@ -58,93 +64,70 @@ where
 
 // -- the channel half --------------------------------------------------------
 
-/// `_number`: absent or empty is None, and anything else must read as a whole number.
-fn number(call: &Call, key: &str) -> Result<Option<i64>, VerbError> {
-    match call.args.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) if s.is_empty() => Ok(None),
-        Some(Value::String(s)) => s.trim().parse().map(Some).map_err(|_| channel::refuse(format!("`{key}` must be a whole number, not '{s}'"))),
-        Some(Value::Bool(b)) => Ok(Some(*b as i64)),
-        Some(Value::Number(n)) => n.as_i64().or_else(|| n.as_f64().map(|f| f.trunc() as i64)).map(Some).ok_or_else(|| channel::refuse(format!("`{key}` must be a whole number, not {n}"))),
-        Some(other) => Err(channel::refuse(format!("`{key}` must be a whole number, not {other}"))),
-    }
+/// Every kind the channel tool serves, in the order a channel's name is matched against them.
+/// A new kind is one more `.with(..)` line here.
+fn registry(ch: &Arc<Channels>, host: Option<Arc<seat::Host>>) -> frame::Registry {
+    frame::Registry::new()
+        .with(Arc::new(kinds::seat::SeatKind::new(host)))
+        .with(Arc::new(kinds::room::Room { ch: ch.clone() }))
+        .with(Arc::new(kinds::machine::Machine { ch: ch.clone() }))
+        .with(Arc::new(kinds::bot::Bot::default()))
+        .with(Arc::new(kinds::peer::Peer { ch: ch.clone() }))
+        .with(Arc::new(kinds::browser::Browser::default()))
+        .with(Arc::new(kinds::bucket::Inbox::default()))
+        .with(Arc::new(kinds::bucket::Drive::default()))
+        .with(Arc::new(kinds::site::Site::new(ch.clone())))
 }
 
-fn yes(call: &Call, key: &str) -> bool {
-    matches!(call.args.get(key), Some(v) if v == &json!(true) || v == &json!("true") || v == &json!("True") || v == &json!("1") || v == &json!(1))
-}
+const ATTACH: &str = r#"For a plugin service that holds a persistent room: its room, opened the first time, and the loopback `port` and one-use `token` of channel's direct socket. The service then holds that socket, and the room's messages and its writes cross it, never the gateway. The room outlives the socket. A service that holds several rooms names each with `key`."#;
+const SEAT_ADMIN: &str = r#"A seat's upkeep, trusted only: `wake` hands the seat's agent one line from you, as a chat message comes; `reset` clears its start breaker and its missing-scope hold; `admit` lets an outside sender's messages through."#;
+const DELIVER: &str = r#"Type one line into a session's prompt, on this node or on `node`, as a pushed line: a DM reply, a signed grant, a peer's message. `to` is the session's id or name. The answer says whether it was delivered."#;
 
-fn name_arg(call: &Call) -> Option<&str> {
-    call.str_arg("name").filter(|n| !n.is_empty())
-}
-
-/// The plugin services that may hold rooms themselves: genai for the Muse link, seats for room seats.
-const SERVICE_HOLDERS: [&str; 2] = ["genai", "seats"];
-
-/// A plugin service on this node, with no session behind the call, that may hold a room.
-/// Its `key` names one of several rooms it holds: holder `service:<plugin>/<key>`.
-fn service_holder(call: &Call) -> Result<Option<Holder>, VerbError> {
-    let c = &call.caller;
-    let Some(plugin) = call.caller_plugin() else { return Ok(None) };
-    let own = c.lane == awm_plugin_sdk::Lane::Service && c.node == call.ctx.env().node && c.session.is_none();
-    if !own || !SERVICE_HOLDERS.contains(&plugin) {
-        return Ok(None);
-    }
-    let name = match call.str_arg("key").filter(|k| !k.is_empty()) {
-        None => plugin.to_string(),
-        Some(k) if k.chars().all(|ch| ch.is_ascii_alphanumeric() || "-_./".contains(ch)) => format!("{plugin}/{k}"),
-        Some(k) => return Err(channel::refuse(format!("`key` takes letters, digits and - _ . /, not '{k}'"))),
-    };
-    Ok(Some(Holder { node: c.node.clone(), session: format!("{}{name}", channel::SERVICE_PREFIX), name, level: "trusted".into(), isolated: false }))
-}
-
-fn holder(call: &Call) -> Result<Holder, VerbError> {
-    if let Some(h) = service_holder(call)? {
-        return Ok(h);
-    }
-    let h = awm_plugin_sdk::holders::caller(call, "a channel")?;
-    Ok(Holder {
-        node: h.node,
-        session: h.session,
-        name: h.name,
-        level: call.caller_trust().filter(|t| !t.is_empty()).unwrap_or("untrusted").to_string(),
-        isolated: call.caller_session().is_some_and(|s| awm_plugin_sdk::ids::SessionId::parse(s).is_ok()),
-    })
-}
-
-async fn channel_verb(ch: Arc<Channels>, call: Call) -> Result<Value, VerbError> {
-    let who = holder(&call)?;
-    let text = channel::text(&call.args, "text");
-    match call.verb.as_str() {
-        "open" => ch.open(&who, &channel::text(&call.args, "kind"), call.str_arg("os").filter(|o| !o.is_empty()), yes(&call, "persistent")).await,
-        "join" => ch.join(&who, &channel::text(&call.args, "name")).await,
-        "write" => {
-            let w = channel::Write {
-                target: Some(channel::text(&call.args, "target")).filter(|t| !t.is_empty()).unwrap_or_else(|| "say".into()),
-                keys: yes(&call, "keys"),
-                task: number(&call, "task")?,
-                terminal: yes(&call, "terminal"),
-                limit_s: number(&call, "limit_s")?,
-                cols: number(&call, "cols")?,
-                rows: number(&call, "rows")?,
-            };
-            ch.write(&who, &text, name_arg(&call), w).await
-        }
-        "send" => ch.send(&who, &channel::text(&call.args, "path"), call.str_arg("b64"), &text, name_arg(&call), call.str_arg("filename")).await,
-        "drain" => {
-            let wait = number(&call, "wait")?.unwrap_or(0) as f64;
-            ch.drain(&who, name_arg(&call), wait, number(&call, "until")?, number(&call, "task")?, yes(&call, "raw")).await
-        }
-        "status" => ch.status(&who, name_arg(&call)).await,
-        "attach" => ch.attach(&who).await,
-        "encrypt" => ch.encrypt(&who, name_arg(&call)).await,
-        "close" => ch.close(&who, name_arg(&call), number(&call, "task")?).await,
-        other => Err(channel::refuse(format!("unknown verb {other}"))),
-    }
-}
-
-fn channel_service(svc: Service, ch: Arc<Channels>) -> Service {
-    verbs(svc, "channel", manifest::CHANNEL_DESCRIPTION, manifest::CHANNEL_VERBS, move |call| channel_verb(ch.clone(), call))
+/// The channel tool: its six verbs over every kind, and the service verbs plugins call.
+fn channel_service(svc: Service, ch: Arc<Channels>, host: Option<Arc<seat::Host>>) -> Service {
+    let (a, d, adm) = (ch.clone(), ch.clone(), host.clone());
+    registry(&ch, host)
+        .publish(svc)
+        .verb("channel", "attach", ATTACH, json!([{"name": "key", "type": "string", "description": "Which of the service's rooms, for a service that holds one per key."}]), move |call| {
+            let ch = a.clone();
+            async move { ch.attach(&kinds::holder(&call)?).await }
+        })
+        .timeout(Duration::from_secs(90))
+        .hidden()
+        .verb(
+            "channel",
+            "deliver",
+            DELIVER,
+            json!([
+                {"name": "to", "type": "string", "required": true, "description": "The session, by its id or name."},
+                {"name": "node", "type": "string", "description": "The session's node, when it is not this one."},
+                {"name": "text", "type": "string", "required": true, "description": "The line."},
+                {"name": "from", "type": "object", "description": "Who sent it: `session`, `name`, `node`, `level`, for the receiving node's peer log."}
+            ]),
+            move |call| {
+                let ch = d.clone();
+                async move {
+                    let (to, text) = (channel::text(&call.args, "to"), channel::text(&call.args, "text"));
+                    if to.is_empty() || text.is_empty() {
+                        return Err(channel::refuse("deliver names the session `to` and the `text`"));
+                    }
+                    let node = Some(channel::text(&call.args, "node")).filter(|n| !n.is_empty());
+                    let from = call.args.get("from").cloned().unwrap_or(json!({}));
+                    kinds::peer::Peer::deliver(&ch, &call, &to, node.as_deref(), &text, &from).await
+                }
+            },
+        )
+        .timeout(Duration::from_secs(120))
+        .hidden()
+        .verb("channel", "seat_admin", SEAT_ADMIN, json!([
+                {"name": "action", "type": "string", "required": true, "description": "wake, reset or admit."},
+                {"name": "name", "type": "string", "required": true, "description": "The seat's name."},
+                {"name": "text", "type": "string", "description": "Wake: the line the seat's agent reads."}
+            ]), move |call| {
+            let host = adm.clone();
+            async move { kinds::seat::admin(host.as_ref(), call).await }
+        })
+        .hidden()
 }
 
 /// The argv the operator daemon runs for each slot: this plugin's installed binary.
@@ -198,8 +181,13 @@ async fn run_channel(svc: Service) -> anyhow::Result<()> {
     let (ready, down) = (channels.clone(), channels.clone());
     let socket = paths.control_socket();
     supervise(&ctx, paths, child);
-    let svc = channel_service(svc, channels)
+    let host = seat::Host::open(&hub, channels.clone()).await?;
+    let (seats, seats_hub) = (host.clone(), hub.clone());
+    let svc = channel_service(svc, channels, host)
         .on_ready(async move {
+            if let Some(h) = &seats {
+                h.start(seats_hub);
+            }
             tokio::spawn(stream.clone().watch_forever(socket));
             ready.resume();
             tokio::spawn(ready.clone().feed_forever());
@@ -227,6 +215,7 @@ async fn run_channel(svc: Service) -> anyhow::Result<()> {
 // -- the relay half ----------------------------------------------------------
 
 const RESTORE_KEYS: [&str; 3] = ["slot", "token", "owner"];
+const PUBLIC_URL_ENV: &str = "AWM_TETHER_PUBLIC_URL";
 
 /// The calling node, once the call is shown to be that node's own service.
 fn node_of(call: &Call) -> Result<String, VerbError> {
@@ -265,6 +254,16 @@ async fn relay_verb(r: Arc<Relay>, child: Arc<Adopted>, call: Call) -> Result<Va
             r.write(&member_of(&call)?, &name, &message).await
         }
         "close" => r.close(&member_of(&call)?, &name).await,
+        "history" => {
+            let after = frame::number(&call.args, "after")?.unwrap_or(0);
+            let limit = frame::number(&call.args, "limit")?.unwrap_or(200);
+            r.history(&member_of(&call)?, &name, after, limit)
+        }
+        "clear" => r.clear(&member_of(&call)?, &name).await,
+        "take_back" => {
+            let seq = frame::number(&call.args, "seq")?.ok_or_else(|| relay::refuse("take_back names the message by `seq`"))?;
+            r.take_back(&member_of(&call)?, &name, seq).await
+        }
         "status" => Ok(r.status(&member_of(&call)?)),
         "feed" => {
             let live = match call.args.get("live") {
@@ -311,6 +310,11 @@ async fn run_relay(svc: Service) -> anyhow::Result<()> {
     let mut launch = Launch::from_env(&paths, None);
     if let Some(bearer) = rooms.bearer().filter(|_| launch.secrets.is_empty()) {
         launch.secrets.push((relay::rooms::BEARER_ENV.into(), bearer));
+    }
+    // tether-relay names a room file's url from it; without it a url is only the path.
+    if !launch.env.iter().any(|(k, _)| k == PUBLIC_URL_ENV) {
+        launch.env.push((PUBLIC_URL_ENV.into(), rooms.link_base.clone()));
+        launch.env.sort();
     }
     let child = Adopted::new(paths.clone(), adopted::relay_probe(relay::rooms::default_base(), rooms.bearer()), launch);
     let store = relay::store::Store::open(&awm_plugin_sdk::config::service_dir("relay").join("channels.db"))?;
@@ -360,8 +364,11 @@ async fn issue() -> i32 {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    if std::env::args().nth(1).as_deref() == Some("issue") {
-        std::process::exit(issue().await);
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("issue") => std::process::exit(issue().await),
+        Some("sites-import") => std::process::exit(site::import::main(&args[2..])),
+        _ => {}
     }
     awm_plugin_sdk::telemetry::init();
     let awm_dir = awm_plugin_sdk::config::awm_dir();
@@ -370,6 +377,7 @@ async fn main() -> anyhow::Result<()> {
     let service = svc.context().env().service.clone();
     match service.as_str() {
         "relay" => run_relay(svc).await,
+        "sites" => site::run(svc).await,
         _ => run_channel(svc).await,
     }
 }

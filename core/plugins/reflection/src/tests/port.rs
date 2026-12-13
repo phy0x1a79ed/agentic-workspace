@@ -279,18 +279,16 @@ async fn each_lifecycle_kind_emits_once_and_keeps_no_ledger_row() {
 }
 
 #[tokio::test]
-async fn a_stop_names_the_sessions_left_to_the_browser_and_each_desktop() {
+async fn a_stop_names_the_sessions_left_to_the_browser_on_each_node() {
     let fx = Fx::new();
     let other = new_id();
     fx.cc().set("j7", json!({"session_id": other, "name": "keeper", "pid": 91}));
     fx.cc().set("j8", json!({"session_id": my_id(), "name": "leaver", "pid": 92}));
     assert!(ok(&fx.run("harness_event", json!({"session_id": my_id(), "kind": "stopped"})).await));
     fx.app.settle().await;
-    let reports = fx.gw().calls_to("browser");
-    assert_eq!(reports.len(), 1, "{reports:?}");
-    let (verb, args) = &reports[0];
-    assert_eq!((verb.as_str(), &args["live"]), ("sessions_live", &json!([other, "keeper"])));
-    assert_eq!(fx.gw().calls_to("browser-desktop"), reports, "each desktop hears the same list");
+    let reports: Vec<(Option<String>, String, Value)> = fx.gw().others.lock().unwrap().iter().filter(|c| c.tool == "browser").map(|c| (c.node.clone(), c.verb.clone(), c.args["live"].clone())).collect();
+    let want = |node: &str| (Some(node.to_string()), "sessions_live".to_string(), json!([other, "keeper"]));
+    assert_eq!(reports, [want("alcor"), want("lyra")], "every node whose catalogue holds the browser hears the same list");
 }
 
 // --- orders ------------------------------------------------------------------------
@@ -332,21 +330,6 @@ async fn an_order_runs_once_reports_once_and_a_bad_one_starts_nothing() {
     fx.app.take_orders(&key, vec![order("o5", "here", later, json!({"model": "haiku", "effort": "low"}))]).await;
     let picked = &fx.cc().calls_of("start")[1];
     assert_eq!((picked["model"].clone(), picked["effort"].clone()), (json!("haiku"), json!("low")));
-}
-
-#[tokio::test]
-async fn a_retire_order_stops_the_named_session_as_the_retire_skill_does() {
-    let fx = Fx::new();
-    let key = grant().verifying_key().to_bytes();
-    let later = awm_pycompat::time::now_ms() / 1000 + 600;
-    fx.cc().answer("stop", json!({"ok": true, "session_id": other()}));
-    fx.app.take_orders(&key, vec![order_of("retire", "r1", "here", later, json!({"session_id": other()}))]).await;
-    let stops = fx.cc().calls_of("stop");
-    assert_eq!(stops.len(), 1, "{stops:?}");
-    assert_eq!((&stops[0]["session_id"], &stops[0]["keep"], &stops[0]["confirm"]), (&json!(other()), &json!(false), &json!(true)));
-    let dones = order_dones(&fx);
-    assert_eq!((&dones[0]["order_id"], &dones[0]["ok"]), (&json!("r1"), &json!(true)), "{dones:?}");
-    fx.app.settle().await;
 }
 
 #[tokio::test]

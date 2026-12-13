@@ -11,7 +11,7 @@ This file holds the approved port plan for operations, from task T11 of the ops 
 Consolidations:
 - **C1.** The writer, the Trilium code, `board/` and `board-install` move to trilium, which stays Python. operations holds no Trilium code. trilium renders the Ops book from `ops_list`, and the Portals note.
 - **C3.** The grant code goes to awm-trust.
-- **C4.** One binary serves the service, `door --node`, `enrol-link`, `devices`, `hook`, `check-state`, `downgrade-sections` and `state`.
+- **C4.** One binary serves the service, `door --node`, `enrol-link`, `enrol-approve`, `devices`, `hook`, `check-state`, `downgrade-sections` and `state`.
 - **C5.** ssh certificates are built in process with `ssh-key`.
 - **C6.** The static assets are embedded in the binary.
 

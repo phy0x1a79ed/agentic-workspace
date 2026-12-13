@@ -650,7 +650,7 @@ impl TxIndex {
     }
 
     /// The condition that keeps a caller to what it may see: the projects containing
-    /// `project`, no session productivity served from a grant, and for a peer no marked project
+    /// `project`, no session social served from a grant, and for a peer no marked project
     /// nor any session that entered a marked path or did not read whole. `None` when nothing is
     /// left. An index that cannot be read fails the call.
     pub async fn narrow(&self, project: Option<&str>, peer: bool) -> Result<Option<String>> {
@@ -691,7 +691,7 @@ impl TxIndex {
         Ok(Some(and(&parts.iter().map(String::as_str).collect::<Vec<_>>())))
     }
 
-    /// The sessions productivity served from a grant: each holds its confidential notice.
+    /// The sessions social served from a grant: each holds its confidential notice.
     async fn sealed(&self) -> Result<HashSet<String>> {
         let phrase = awm_index::fts::words(privacy::CONFIDENTIAL).join(" ");
         Ok(self.phrase(&phrase, "true").await?.into_iter().map(|(_, session, _, _)| session).collect())

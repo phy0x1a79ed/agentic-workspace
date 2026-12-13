@@ -125,6 +125,7 @@ impl<G: Gateway> App<G> {
             "wait" => self.wait(frame, args).await,
             "waits" => Ok(json!({"ok": true, "waits": self.waits().await})),
             "retired" => Ok(self.retired(args).await),
+            "trust_set" => self.trust_set(frame, args).await,
             "retired_among" => Ok(self.retired_among(args).await),
             "harness_event" => Ok(self.harness_event(args).await),
             _ => Ok(json!({"ok": false, "error": format!("unknown verb {}", str_repr(verb))})),
@@ -288,6 +289,28 @@ impl<G: Gateway> App<G> {
         let (p, named) = self.steer_target(frame, Some(&to), Some(steer)).await?;
         let out = self.harness_call(&p, verb, merged(&Value::Object(named.clone()), &extra)).await?;
         Ok((out, named))
+    }
+
+    /// Record the level a session runs at from now on: a seat's, when the session claims it.
+    /// Only a plugin on this node sets it; channel checks that the caller may.
+    async fn trust_set(&self, frame: &Frame, args: &Value) -> Result<Value, Failure> {
+        if frame.plugin.is_none() || frame.remote {
+            return Ok(reason("trust_set is for a plugin on this node"));
+        }
+        let Some(level) = args.get("level").and_then(Value::as_str).filter(|l| l.parse::<awm_trust::Level>().is_ok()) else {
+            return Ok(reason("trust_set names a level: trusted, cooperative or untrusted"));
+        };
+        let to = match required_to(args) {
+            Ok(to) => to,
+            Err(refused) => return Ok(refused),
+        };
+        let (p, named) = self.steer_target(frame, Some(&to), None).await?;
+        let who = self.described(&p, &named).await;
+        let Some(id) = text(&who, "session_id").map(str::to_string) else {
+            return Ok(reason("no session answers that `to`"));
+        };
+        self.record_trust(&id, level, "seat").await;
+        Ok(json!({"ok": true, "session_id": id, "trust": level}))
     }
 
     async fn stop(self: &Arc<Self>, frame: &Frame, args: &Value) -> Result<Value, Failure> {
@@ -761,13 +784,11 @@ impl<G: Gateway> App<G> {
             .flatten()
             .collect();
         let args = json!({"live": live});
-        let desktops = self.gw.contract_rows("browser-desktop", 1).await.unwrap_or_default();
-        let targets = std::iter::once(("browser".to_string(), None)).chain(desktops.iter().filter_map(|r| Some((text(r, "name")?.to_string(), text(r, "node").map(str::to_string)))));
-        let reports = targets.map(|(tool, node)| {
-            let call = Call::new(&tool, "sessions_live", args.clone(), TIMEOUT).node(node.as_deref());
+        let reports = self.gw.nodes_with("browser").into_iter().map(|node| {
+            let call = Call::new("browser", "sessions_live", args.clone(), TIMEOUT).node(Some(&node));
             async move {
                 if let Err(e) = self.gw.call(call).await {
-                    tracing::debug!("reflection: {tool} on {node:?} did not take this node's live sessions: {e}");
+                    tracing::debug!("reflection: the browser on {node} did not take this node's live sessions: {e}");
                 }
             }
         });

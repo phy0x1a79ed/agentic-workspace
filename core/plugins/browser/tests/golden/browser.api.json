@@ -1,360 +1,253 @@
 {
-  "description": "alcor's browser (fleet.md R102): each session drives its own Chrome window, its seat. One viewer shows them all.",
+  "description": "The browser backend: each session drives a tab group of one Chrome through the awm extension. Agents reach it as channel's browser kind.",
+  "emitters": [],
+  "sessions": [],
+  "config": {
+    "title": "Browser seats",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "group_color": {
+          "title": "Group colour",
+          "type": "string",
+          "enum": [
+            "grey",
+            "blue",
+            "red",
+            "yellow",
+            "green",
+            "pink",
+            "purple",
+            "cyan",
+            "orange"
+          ],
+          "default": "red",
+          "description": "The colour of each new seat's tab group in Chrome. Chrome offers only these."
+        },
+        "cue_color": {
+          "title": "Activity colour",
+          "type": "string",
+          "default": "#EF553B",
+          "description": "The colour of the frame and target boxes on a page an agent is working, as #rrggbb."
+        }
+      }
+    }
+  },
   "functions": [
     {
-      "name": "seat_open",
-      "description": "Attach this session to its own browser window. A trusted session on a node the browser lists gets Tony's profile unless it asks for a blank one. A trusted session on another node gets it once Tony approves that session: asking for profile tony files the request and answers pending until he does. Any other session gets a blank one. Returns the seat id. Call seat_close with this seat when you are done. The browser also closes it when this session ends.",
+      "name": "open",
+      "tool": "browser_open",
+      "description": "Open a browser channel: a new tab group around a new tab, Tony's tab `tab`, or the group `group` that nobody holds. `blank` or `container` asks alcor for a fresh container.",
       "params": [
         {
-          "name": "profile",
+          "name": "tab",
           "type": "string",
           "required": false,
-          "description": "tony or blank."
+          "description": "A tab id, or the URL of one open tab, to join."
         },
         {
-          "name": "own_container",
+          "name": "group",
+          "type": "string",
+          "required": false,
+          "description": "A tab group's title or id to join."
+        },
+        {
+          "name": "blank",
           "type": "boolean",
           "required": false,
-          "description": "Run this seat in its own container."
+          "description": "A fresh container with a blank profile."
+        },
+        {
+          "name": "container",
+          "type": "boolean",
+          "required": false,
+          "description": "A fresh container with a copy of Tony's profile."
         }
-      ],
-      "tool": "browser_seat_open"
+      ]
     },
     {
-      "name": "seat_close",
-      "description": "Close this seat's window, tabs and container.",
+      "name": "close",
+      "tool": "browser_close",
+      "description": "Close a browser channel: its tab group's tabs close.",
       "params": [
         {
-          "name": "seat",
+          "name": "name",
           "type": "string",
           "required": true,
-          "description": "The seat id that seat_open returned."
+          "description": "The channel `open` answered, `<node>:<word>`."
         }
-      ],
-      "tool": "browser_seat_close"
+      ]
     },
     {
-      "name": "seats",
-      "description": "This session's seats.",
-      "params": [],
-      "tool": "browser_seats"
+      "name": "list",
+      "tool": "browser_list",
+      "description": "Each browser here the caller can reach, with its tab groups and the session holding each, or nobody.",
+      "params": []
     },
     {
-      "name": "tab_open",
-      "description": "Open a tab in this seat's window.",
+      "name": "post",
+      "tool": "browser_post",
+      "description": "Act on a channel's tab: navigate, click, type, key, cdp, tab_open, tab_close, tab_activate, publish, pick_login, signin.",
       "params": [
         {
-          "name": "seat",
+          "name": "name",
           "type": "string",
           "required": true,
-          "description": "The seat id that seat_open returned."
+          "description": "The channel `open` answered, `<node>:<word>`."
+        },
+        {
+          "name": "action",
+          "type": "string",
+          "required": true,
+          "description": "What to do."
+        },
+        {
+          "name": "tab",
+          "type": "string",
+          "required": false,
+          "description": "A tab id of the channel's group. Defaults to its active tab."
         },
         {
           "name": "url",
           "type": "string",
-          "required": true,
-          "description": ""
-        }
-      ],
-      "tool": "browser_tab_open"
-    },
-    {
-      "name": "tab_close",
-      "description": "Close a tab of this seat.",
-      "params": [
-        {
-          "name": "seat",
-          "type": "string",
-          "required": true,
-          "description": "The seat id that seat_open returned."
-        },
-        {
-          "name": "tab",
-          "type": "string",
-          "required": true,
-          "description": "A tab id of this seat's window."
-        }
-      ],
-      "tool": "browser_tab_close"
-    },
-    {
-      "name": "tab_activate",
-      "description": "Switch to a tab of this seat.",
-      "params": [
-        {
-          "name": "seat",
-          "type": "string",
-          "required": true,
-          "description": "The seat id that seat_open returned."
-        },
-        {
-          "name": "tab",
-          "type": "string",
-          "required": true,
-          "description": "A tab id of this seat's window."
-        }
-      ],
-      "tool": "browser_tab_activate"
-    },
-    {
-      "name": "tab_list",
-      "description": "This seat's tabs.",
-      "params": [
-        {
-          "name": "seat",
-          "type": "string",
-          "required": true,
-          "description": "The seat id that seat_open returned."
-        }
-      ],
-      "tool": "browser_tab_list"
-    },
-    {
-      "name": "navigate",
-      "description": "Load a URL in a tab of this seat.",
-      "params": [
-        {
-          "name": "seat",
-          "type": "string",
-          "required": true,
-          "description": "The seat id that seat_open returned."
-        },
-        {
-          "name": "tab",
-          "type": "string",
-          "required": true,
-          "description": "A tab id of this seat's window."
-        },
-        {
-          "name": "url",
-          "type": "string",
-          "required": true,
-          "description": ""
-        }
-      ],
-      "tool": "browser_navigate"
-    },
-    {
-      "name": "cdp",
-      "description": "Run a page-level DevTools method on a tab of this seat. Target, Browser, Storage and cookie-wide methods are refused.",
-      "params": [
-        {
-          "name": "seat",
-          "type": "string",
-          "required": true,
-          "description": "The seat id that seat_open returned."
-        },
-        {
-          "name": "tab",
-          "type": "string",
-          "required": true,
-          "description": "A tab id of this seat's window."
-        },
-        {
-          "name": "method",
-          "type": "string",
-          "required": true,
-          "description": ""
-        },
-        {
-          "name": "params",
-          "type": "object",
           "required": false,
           "description": ""
-        }
-      ],
-      "tool": "browser_cdp"
-    },
-    {
-      "name": "screenshot",
-      "description": "A PNG of a tab, base64.",
-      "params": [
-        {
-          "name": "seat",
-          "type": "string",
-          "required": true,
-          "description": "The seat id that seat_open returned."
-        },
-        {
-          "name": "tab",
-          "type": "string",
-          "required": true,
-          "description": "A tab id of this seat's window."
-        }
-      ],
-      "tool": "browser_screenshot"
-    },
-    {
-      "name": "snapshot",
-      "description": "Read a tab: its URL, title, visible text and its interactive elements, each numbered [n] for click, type and key. Take a new snapshot after the page changes.",
-      "params": [
-        {
-          "name": "seat",
-          "type": "string",
-          "required": true,
-          "description": "The seat id that seat_open returned."
-        },
-        {
-          "name": "tab",
-          "type": "string",
-          "required": true,
-          "description": "A tab id of this seat's window."
-        }
-      ],
-      "tool": "browser_snapshot"
-    },
-    {
-      "name": "click",
-      "description": "Click an element of a tab with the mouse.",
-      "params": [
-        {
-          "name": "seat",
-          "type": "string",
-          "required": true,
-          "description": "The seat id that seat_open returned."
-        },
-        {
-          "name": "tab",
-          "type": "string",
-          "required": true,
-          "description": "A tab id of this seat's window."
         },
         {
           "name": "ref",
           "type": "integer",
-          "required": true,
-          "description": "An element's [n] from the latest snapshot."
-        }
-      ],
-      "tool": "browser_click"
-    },
-    {
-      "name": "type",
-      "description": "Replace the text of a field with text, and press Enter after it when submit is true.",
-      "params": [
-        {
-          "name": "seat",
-          "type": "string",
-          "required": true,
-          "description": "The seat id that seat_open returned."
-        },
-        {
-          "name": "tab",
-          "type": "string",
-          "required": true,
-          "description": "A tab id of this seat's window."
-        },
-        {
-          "name": "ref",
-          "type": "integer",
-          "required": true,
+          "required": false,
           "description": "An element's [n] from the latest snapshot."
         },
         {
           "name": "text",
           "type": "string",
-          "required": true,
+          "required": false,
           "description": ""
         },
         {
           "name": "submit",
           "type": "boolean",
           "required": false,
-          "description": "Press Enter after typing."
-        }
-      ],
-      "tool": "browser_type"
-    },
-    {
-      "name": "key",
-      "description": "Press a key on the focused element of a tab: Enter, Tab, Escape, Backspace, an arrow, PageDown or one character, with modifiers joined by +, such as Control+a.",
-      "params": [
-        {
-          "name": "seat",
-          "type": "string",
-          "required": true,
-          "description": "The seat id that seat_open returned."
-        },
-        {
-          "name": "tab",
-          "type": "string",
-          "required": true,
-          "description": "A tab id of this seat's window."
+          "description": ""
         },
         {
           "name": "key",
           "type": "string",
-          "required": true,
+          "required": false,
           "description": ""
-        }
-      ],
-      "tool": "browser_key"
-    },
-    {
-      "name": "pick_login",
-      "description": "Fill a login field from the logins Chrome saved for this site, as a person picks one from Chrome's list. Chrome fills the value, so the caller never sees a password. Pick on the username field, submit, then pick on the password field when the site asks for it on its own page.",
-      "params": [
-        {
-          "name": "seat",
-          "type": "string",
-          "required": true,
-          "description": "The seat id that seat_open returned."
         },
         {
-          "name": "tab",
+          "name": "method",
           "type": "string",
-          "required": true,
-          "description": "A tab id of this seat's window."
+          "required": false,
+          "description": ""
+        },
+        {
+          "name": "params",
+          "type": "object",
+          "required": false,
+          "description": ""
         },
         {
           "name": "selector",
           "type": "string",
-          "required": true,
-          "description": "A CSS selector for the username or password field."
+          "required": false,
+          "description": ""
         },
         {
           "name": "choice",
           "type": "integer",
           "required": false,
-          "description": "Which saved login to pick, counting from 1 at the top of Chrome's list. Defaults to 1."
-        }
-      ],
-      "tool": "browser_pick_login"
-    },
-    {
-      "name": "signin",
-      "description": "Ask Tony to pass a captcha or sign in on this seat's window. Puts the ask, with the viewer's link, on your card and raises the window in the viewer. It does not wait: watch the page, then end the ask with operations approval_cancel and its request_id.",
-      "params": [
-        {
-          "name": "seat",
-          "type": "string",
-          "required": true,
-          "description": "The seat id that seat_open returned."
+          "description": ""
         },
         {
           "name": "site",
           "type": "string",
-          "required": true,
+          "required": false,
           "description": ""
         },
         {
           "name": "reason",
           "type": "string",
-          "required": true,
+          "required": false,
           "description": ""
         }
-      ],
-      "tool": "browser_signin"
+      ]
     },
     {
-      "name": "viewer",
-      "description": "The one viewer that shows every window. Starts the shared Chrome when it is stopped.",
-      "params": [],
-      "tool": "browser_viewer"
+      "name": "get",
+      "tool": "browser_get",
+      "description": "Read a channel's tab: snapshot, screenshot, tabs, download.",
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "The channel `open` answered, `<node>:<word>`."
+        },
+        {
+          "name": "action",
+          "type": "string",
+          "required": true,
+          "description": "What to do."
+        },
+        {
+          "name": "tab",
+          "type": "string",
+          "required": false,
+          "description": "A tab id of the channel's group. Defaults to its active tab."
+        },
+        {
+          "name": "url",
+          "type": "string",
+          "required": false,
+          "description": "The file's URL."
+        },
+        {
+          "name": "filename",
+          "type": "string",
+          "required": false,
+          "description": "The file name to save as."
+        },
+        {
+          "name": "id",
+          "type": "string",
+          "required": false,
+          "description": "Set by the gateway for the next piece."
+        },
+        {
+          "name": "offset",
+          "type": "integer",
+          "required": false,
+          "description": "Set by the gateway for the next piece."
+        },
+        {
+          "name": "total",
+          "type": "integer",
+          "required": false,
+          "description": "Set by the gateway for the next piece."
+        }
+      ],
+      "timeout": 300.0
+    },
+    {
+      "name": "sessions_live",
+      "tool": "browser_sessions_live",
+      "description": "A node's reflection names its live sessions: the browser closes that node's channels whose session is not named.",
+      "params": [
+        {
+          "name": "live",
+          "type": "array",
+          "required": true,
+          "description": "The session ids and names live on the calling node."
+        }
+      ]
     },
     {
       "name": "service_cdp",
-      "description": "Run a page-level DevTools method on the site's tab in the service window, opening the tab first. Only the productivity service may call it.",
+      "tool": "browser_service_cdp",
+      "description": "Run a page-level DevTools method on the site's tab in alcor's service window, opening the tab first.",
       "params": [
         {
           "name": "site",
@@ -374,12 +267,12 @@
           "required": false,
           "description": ""
         }
-      ],
-      "tool": "browser_service_cdp"
+      ]
     },
     {
       "name": "service_cookies",
-      "description": "The cookies of the site's service tab for the site's own URL, for productivity to fetch from it directly. Only the productivity service may call it.",
+      "tool": "browser_service_cookies",
+      "description": "The cookies of the site's service tab for the site's own URL.",
       "params": [
         {
           "name": "site",
@@ -387,33 +280,12 @@
           "required": true,
           "description": "A site the browser config names, such as slack, teams or discord."
         }
-      ],
-      "tool": "browser_service_cookies",
-      "surfaces": [
-        "cli",
-        "http"
-      ]
-    },
-    {
-      "name": "sessions_live",
-      "description": "A node's reflection names its live sessions: the browser closes that node's seats whose session is not named. Only a node's own service, never a session, may call it.",
-      "params": [
-        {
-          "name": "live",
-          "type": "array",
-          "required": true,
-          "description": "The session ids live on the calling node."
-        }
-      ],
-      "tool": "browser_sessions_live",
-      "surfaces": [
-        "cli",
-        "http"
       ]
     },
     {
       "name": "service_close",
-      "description": "Close the site's tab in the service window. Only the productivity service may call it.",
+      "tool": "browser_service_close",
+      "description": "Close the site's tab in the service window.",
       "params": [
         {
           "name": "site",
@@ -421,10 +293,38 @@
           "required": true,
           "description": "A site the browser config names, such as slack, teams or discord."
         }
+      ]
+    },
+    {
+      "name": "viewer",
+      "tool": "browser_viewer",
+      "description": "The one viewer that shows alcor's shared Chrome. Starts it when it is stopped.",
+      "params": []
+    },
+    {
+      "name": "config_get",
+      "tool": "browser_config_get",
+      "description": "The settings contract and its live values.",
+      "params": [],
+      "surfaces": [
+        "cli",
+        "http"
+      ]
+    },
+    {
+      "name": "config_set",
+      "tool": "browser_config_set",
+      "description": "Merge values into the settings and answer as config_get.",
+      "params": [
+        {
+          "name": "values",
+          "type": "object"
+        }
       ],
-      "tool": "browser_service_close"
+      "surfaces": [
+        "cli",
+        "http"
+      ]
     }
-  ],
-  "emitters": [],
-  "sessions": []
+  ]
 }

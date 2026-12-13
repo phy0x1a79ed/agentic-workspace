@@ -94,8 +94,11 @@ async fn an_operator_command_runs_for_the_services_own_user() {
     let link = tokio::task::spawn_blocking(move || ask(&p, json!({"cmd": "enrol_link", "minutes": 5}))).await.unwrap();
     assert!(s(&link["url"]).starts_with("https://auth.example.test/enrol#"));
     assert!(link.get("token").is_none(), "the socket never prints the bare token");
-    let other = door::operator_command(&sv.env.home, &json!({"cmd": "drop_table"}));
-    assert_eq!(other, json!({"error": "commands: enrol_link, devices"}));
+    let p = sv.path.clone();
+    let unknown = tokio::task::spawn_blocking(move || ask(&p, json!({"cmd": "enrol_approve", "code": "ABCDE"}))).await.unwrap();
+    assert!(unknown.get("error").is_some(), "no request shows ABCDE: {unknown}");
+    let other = door::operator_command(&sv.env.home, &json!({"cmd": "drop_table"})).await;
+    assert_eq!(other, json!({"error": "commands: enrol_link, enrol_approve, devices"}));
 }
 
 #[tokio::test(flavor = "multi_thread")]

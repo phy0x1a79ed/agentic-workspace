@@ -22,6 +22,7 @@ pub const ORIGIN: &str = "https://auth.example.test";
 pub const A: &str = "ccaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 pub const B: &str = "ccbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 pub const ME: &str = "cc11111111111111111111111111111111";
+pub const DAY: f64 = 24.0 * 3600.0;
 
 /// A clock a test moves by hand.
 #[derive(Clone)]
@@ -54,10 +55,24 @@ impl TestClock {
     }
 }
 
-/// The approver's 2fa calls, answered from fixed data.
+/// The approver's 2fa calls, answered from fixed data, and every line it pushed.
 #[derive(Default)]
 pub struct FakeTools {
     pub calls: Mutex<Vec<(String, Value)>>,
+    pub lines: Mutex<Vec<(Option<String>, String, String)>>,
+}
+
+impl FakeTools {
+    /// The pushed lines `(node, session, line)`, once `n` of them have arrived: each push runs on its own task.
+    pub async fn lines(&self, n: usize) -> Vec<(Option<String>, String, String)> {
+        for _ in 0..1000 {
+            if self.lines.lock().unwrap().len() >= n {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        self.lines.lock().unwrap().clone()
+    }
 }
 
 impl Tools for FakeTools {
@@ -71,6 +86,13 @@ impl Tools for FakeTools {
             })
         })
     }
+
+    fn tell<'a>(&'a self, node: Option<&'a str>, session: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.lines.lock().unwrap().push((node.map(str::to_string), session.into(), line.into()));
+            Ok(())
+        })
+    }
 }
 
 /// alcor's store, approver and home verbs in one temp dir.
@@ -79,6 +101,7 @@ pub struct Env {
     pub store: Arc<Store>,
     pub ap: Arc<Approver>,
     pub home: Arc<Home>,
+    pub tools: Arc<FakeTools>,
 }
 
 impl Env {
@@ -89,9 +112,10 @@ impl Env {
     pub fn with_clock(clock: Clock) -> Env {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open_with_clock(dir.path().join("queue.db"), true, clock.clone()).unwrap());
-        let ap = Arc::new(approver(dir.path(), store.clone(), clock));
+        let tools = Arc::new(FakeTools::default());
+        let ap = Arc::new(approver(dir.path(), store.clone(), clock, tools.clone()));
         let home = Arc::new(Home { store: store.clone(), approver: ap.clone() });
-        Env { dir, store, ap, home }
+        Env { dir, store, ap, home, tools }
     }
 
     pub fn path(&self, name: &str) -> PathBuf {
@@ -99,15 +123,15 @@ impl Env {
     }
 }
 
-pub fn approver(dir: &Path, store: Arc<Store>, clock: Clock) -> Approver {
+pub fn approver(dir: &Path, store: Arc<Store>, clock: Clock, tools: Arc<FakeTools>) -> Approver {
     let keys = Keys::generate(&dir.join("keys")).unwrap();
     let cfg = Config {
         origin: ORIGIN.into(),
-        allowed_orders: HashMap::from([("agent".to_string(), vec!["*".to_string()]), ("retire".to_string(), vec!["*".to_string()]), ("service".to_string(), vec!["*".to_string()])]),
+        allowed_orders: HashMap::from([("agent".to_string(), vec!["*".to_string()]), ("service".to_string(), vec!["*".to_string()])]),
         rate_max: 30,
         portals: HashMap::new(),
     };
-    Approver::open(&dir.join("approver.db"), keys, cfg, store, Arc::new(FakeTools::default()), true, clock).unwrap()
+    Approver::open(&dir.join("approver.db"), keys, cfg, store, tools, true, clock).unwrap()
 }
 
 /// alcor's home verbs behind a link that can drop, and that can lose a reply after applying.
@@ -154,51 +178,65 @@ impl StoreClient for Flaky {
     }
 }
 
-/// The front's ways out: every DM sent.
+/// Tony's DM chat in the fakes.
+pub const DM_ACCOUNT: &str = "discord-bot";
+pub const DM_CHANNEL: &str = "D1";
+
+/// The front's ways out: every DM sent, the `n`th answered as message `m<n>` of Tony's DM
+/// chat, and every line pushed into a session.
 pub struct FakeOutside {
     pub dms: Mutex<Vec<String>>,
     pub dm_fails: Mutex<bool>,
+    pub lines: Mutex<Vec<(String, String, String)>>,
 }
 
 impl FakeOutside {
     pub fn new() -> Arc<FakeOutside> {
-        Arc::new(FakeOutside { dms: Mutex::new(vec![]), dm_fails: Mutex::new(false) })
+        Arc::new(FakeOutside { dms: Mutex::new(vec![]), dm_fails: Mutex::new(false), lines: Mutex::new(vec![]) })
     }
 
     pub fn dms(&self) -> Vec<String> {
         self.dms.lock().unwrap().clone()
     }
+
+    pub fn lines(&self) -> Vec<(String, String, String)> {
+        self.lines.lock().unwrap().clone()
+    }
 }
 
 impl Outside for FakeOutside {
-    fn dm<'a>(&'a self, text: &'a str) -> BoxFut<'a, bool> {
+    fn dm<'a>(&'a self, text: &'a str) -> BoxFut<'a, Option<Value>> {
         Box::pin(async move {
-            self.dms.lock().unwrap().push(text.to_string());
-            !*self.dm_fails.lock().unwrap()
+            let mut dms = self.dms.lock().unwrap();
+            dms.push(text.to_string());
+            let id = format!("m{}", dms.len());
+            (!*self.dm_fails.lock().unwrap()).then(|| json!({"account": DM_ACCOUNT, "channel_id": DM_CHANNEL, "message_id": id}))
+        })
+    }
+
+    fn tell<'a>(&'a self, node: &'a str, session: &'a str, line: &'a str) -> BoxFut<'a, bool> {
+        Box::pin(async move {
+            self.lines.lock().unwrap().push((node.into(), session.into(), line.into()));
+            true
         })
     }
 }
 
-/// Arbutus's ways out: each Slack post and session line recorded, and decisions made on a
-/// real approver, which holds the check that matters.
+/// Arbutus's ways out: each Slack post recorded, and decisions made on a real approver, which
+/// holds the check that matters.
 pub struct FakeArbutus {
     pub ap: Arc<Approver>,
     pub posts: Mutex<Vec<(String, String, String, String)>>,
     pub quiet: Mutex<Vec<bool>>,
-    pub lines: Mutex<Vec<(String, String, String)>>,
 }
 
 impl FakeArbutus {
     pub fn new(ap: Arc<Approver>) -> Arc<FakeArbutus> {
-        Arc::new(FakeArbutus { ap, posts: Mutex::new(vec![]), quiet: Mutex::new(vec![]), lines: Mutex::new(vec![]) })
+        Arc::new(FakeArbutus { ap, posts: Mutex::new(vec![]), quiet: Mutex::new(vec![]) })
     }
 
     pub fn posts(&self) -> Vec<(String, String, String, String)> {
         self.posts.lock().unwrap().clone()
-    }
-
-    pub fn lines(&self) -> Vec<(String, String, String)> {
-        self.lines.lock().unwrap().clone()
     }
 }
 
@@ -217,13 +255,6 @@ impl ArbutusIo for FakeArbutus {
 
     fn decide<'a>(&'a self, request_id: &'a str, admin: &'a str, approve: bool) -> BoxFut<'a, Result<Value, String>> {
         Box::pin(async move { self.ap.decide_by_admin(request_id, admin, approve).await.map_err(|e| e.message) })
-    }
-
-    fn tell<'a>(&'a self, node: &'a str, session: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>> {
-        Box::pin(async move {
-            self.lines.lock().unwrap().push((node.into(), session.into(), line.into()));
-            Ok(())
-        })
     }
 }
 

@@ -3,6 +3,8 @@
 # trusted session elsewhere only once Tony approves a `window` grant on its `productivity_session` gate, and seats
 # only the buckets marked `cooperative`. SharePoint file bytes go over HTTPS from here with the
 # browser service tab's cookies, so no file crosses the browser's control link.
+# Superseded by social's own accounts and channel's inbox and drive kinds: no verb faces an
+# agent, and wave C deletes the plugin.
 [plugin]
 name = "productivity"
 version = "0.1.0"
@@ -17,6 +19,7 @@ name = "productivity"
 major = 1
 service = "productivity"
 level = "private"
+user = false
 verbs = [
     "accounts", "bucket_cp", "bucket_get", "bucket_ls", "bucket_mkdir", "bucket_mv",
     "bucket_put", "bucket_rm", "bucket_search", "bucket_stat", "buckets", "channels",

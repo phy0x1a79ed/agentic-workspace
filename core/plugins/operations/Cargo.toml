@@ -39,5 +39,6 @@ ciborium = "0.2"
 ssh-key = { version = "0.6", default-features = false, features = ["std", "ed25519", "ecdsa", "alloc", "rand_core"] }
 
 [dev-dependencies]
+awm-proto = { path = "../../sdk/0.3.1/awm-proto" }
 tempfile.workspace = true
 tower = { version = "0.5", features = ["util"] }

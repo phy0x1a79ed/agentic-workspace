@@ -1,8 +1,10 @@
 # Private channels (channels.md R110): a room at the public host's relay, or a machine
-# through the tether. One binary serves both halves and picks one by AWM_SERVICE_NAME.
-# `channel` runs on every member node and supervises tether-operator. `relay` runs only
-# on the public host (profile relay-host), keeps every room and issues every machine slot,
-# and supervises tether-relay. The public host excludes `channel/channel`.
+# through the tether, and the sites each node serves. One binary serves every service and
+# picks one by AWM_SERVICE_NAME. `channel` runs on every member node and supervises
+# tether-operator. `relay` runs only on the public host (profile relay-host), keeps every
+# room and issues every machine slot, and supervises tether-relay. `sites` runs on every
+# node: the public host's serves the public front, any other node's its own portal. The
+# public host excludes `channel/channel`.
 [plugin]
 name = "channel"
 exclusive = true
@@ -17,38 +19,53 @@ name = "relay"
 run = "run.sh"
 profiles = ["relay-host"]
 
+[[service]]
+name = "sites"
+run = "run.sh"
+
+# The one front for every chat, bucket, browser and machine (DECISIONS § tool-review/channels):
+# six user verbs, each with an `action` per kind. `attach` (genai's room) and `deliver` (a line
+# pushed into a session, for operations and the peer chat) are plugin-facing.
 [[tool]]
 name = "channel"
 major = 1
 service = "channel"
-verbs = ["attach", "close", "drain", "encrypt", "join", "open", "send", "status", "write"]
+level = "public"
+node = true
+verbs = ["attach", "close", "deliver", "get", "list", "open", "patch", "post", "seat_admin"]
 
-[tool.verb.attach]
+[tool.verb.open]
 identity = true
+files = ["file"]
 
 [tool.verb.close]
 identity = true
 
-[tool.verb.drain]
+[tool.verb.list]
 identity = true
 
-[tool.verb.encrypt]
+[tool.verb.post]
+identity = true
+files = ["file", "files"]
+
+[tool.verb.get]
 identity = true
 
-[tool.verb.join]
+[tool.verb.patch]
 identity = true
+files = ["file"]
 
-[tool.verb.open]
-identity = true
+[tool.verb.attach]
+level = "local"
+user = false
 
-[tool.verb.send]
-identity = true
+[tool.verb.deliver]
+user = false
 
-[tool.verb.status]
+# A seat's upkeep: wake, reset, admit. Trusted callers only, checked in the verb.
+[tool.verb.seat_admin]
 identity = true
-
-[tool.verb.write]
-identity = true
+user = false
 
 # Callers name the singleton `relay` in edges.yml, so the tool keeps its name.
 [[tool]]
@@ -56,7 +73,38 @@ name = "relay"
 major = 1
 service = "relay"
 level = "private"
-verbs = ["close", "feed", "issue", "join", "open", "status", "tether", "write"]
+verbs = ["clear", "close", "feed", "history", "issue", "join", "open", "status", "take_back", "tether", "write"]
+
+# One node's front: its site registry and the mount that serves it at /s/sites/. channel's
+# `site` kind is the only caller, on this node or across an edge.
+[[tool]]
+name = "sites"
+major = 1
+service = "sites"
+level = "private"
+node = true
+verbs = ["bind", "list", "show", "unbind", "update", "upload"]
+
+[tool.verb.bind]
+user = false
+files = ["file"]
+
+[tool.verb.list]
+user = false
+
+[tool.verb.show]
+user = false
+
+[tool.verb.unbind]
+user = false
+
+[tool.verb.update]
+user = false
+files = ["file"]
+
+[tool.verb.upload]
+user = false
+files = ["file"]
 
 # Every call is soft: the public host has no reflection (fleet.md R79), and a call that gated
 # install would refuse the plugin there.
@@ -67,12 +115,64 @@ secrets = ["AWM_TETHER_ISSUE_TOKEN"]
 network = ["nexus.tony-xy-liu.com", "github.com", "*.githubusercontent.com"]
 platform = ["linux"]
 
+# The seat engine starts, stops, renames, re-levels and moves its agents.
 [[calls]]
 tool = "reflection"
-verbs = ["list_other", "message", "session_of"]
+verbs = [
+    "cd", "list_other", "message", "remote_control", "rename", "resume_other", "session_of",
+    "start_other", "stop_other", "trust_set",
+]
+soft = true
+
+[[calls]]
+tool = "scope"
+verbs = ["resolve"]
+soft = true
+
+# A bot chat and Tony's buckets are social's: it holds the accounts, enforces each chat's level
+# and admits each caller to Tony's own.
+[[calls]]
+tool = "social"
+verbs = [
+    "accounts", "bucket_cp", "bucket_get", "bucket_ls", "bucket_mkdir", "bucket_mv", "bucket_put",
+    "bucket_rm", "bucket_search", "bucket_stat", "buckets", "chat_patch", "download_attachments",
+    "fetch", "forward", "history", "mount", "react", "seat_act", "seat_pull", "seat_report",
+    "seats", "send", "tony_accounts", "tony_channels", "tony_chat_download", "tony_chat_read",
+    "tony_chat_stage", "tony_download", "tony_draft", "tony_fetch", "tony_search", "unmount",
+]
+soft = true
+
+# A peer's line, and a list or claim on another node, go to that node's channel.
+[[calls]]
+tool = "channel"
+verbs = ["close", "deliver", "get", "list", "open", "patch", "post"]
 soft = true
 
 [[calls]]
 tool = "relay"
-verbs = ["close", "feed", "issue", "join", "open", "write"]
+verbs = ["clear", "close", "feed", "history", "issue", "join", "open", "take_back", "write"]
+soft = true
+
+# A browser channel goes to the browser backend on the browser's node.
+[[calls]]
+tool = "browser"
+verbs = ["close", "get", "list", "open", "post"]
+soft = true
+
+# A site is served by the `sites` of the node that holds its front.
+[[calls]]
+tool = "sites"
+verbs = ["bind", "list", "show", "unbind", "update", "upload"]
+soft = true
+
+# A site list shows Trilium's slices and its live check, and each node's plugin pages with
+# their landing cards.
+[[calls]]
+tool = "trilium"
+verbs = ["slice_list", "status"]
+soft = true
+
+[[calls]]
+tool = "auth"
+verbs = ["landing"]
 soft = true

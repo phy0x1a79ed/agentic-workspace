@@ -124,11 +124,15 @@ impl Rooms {
         }
     }
 
-    pub async fn recv(&self, name: &str, token: &str, after: i64) -> Result<Value, RoomsError> {
+    /// The messages after `after`, waiting for some. With `epoch`, tether marks the answer
+    /// `cleared` when the room was cleared since, and gives it from the start.
+    pub async fn recv(&self, name: &str, token: &str, after: i64, epoch: Option<i64>) -> Result<Value, RoomsError> {
+        let mut query = vec![("after", after.to_string()), ("wait", WAIT_S.to_string())];
+        query.extend(epoch.map(|e| ("epoch", e.to_string())));
         let resp = self
             .client
             .get(format!("{}/room/{name}/recv", self.base))
-            .query(&[("after", after.to_string()), ("wait", WAIT_S.to_string())])
+            .query(&query)
             .bearer_auth(token)
             .send()
             .await
@@ -137,6 +141,26 @@ impl Rooms {
             404 => Err(RoomsError::Gone(name.into())),
             200 => resp.json().await.map_err(|e| self.unreachable(e)),
             s => Err(RoomsError::Unreachable(format!("the relay answered {s} to a receive"))),
+        }
+    }
+
+    /// Empty the room and number it from 1 again, as its host: `{cleared, epoch, next}`.
+    pub async fn clear(&self, name: &str, token: &str) -> Result<Value, RoomsError> {
+        let resp = self.client.post(format!("{}/room/{name}/clear", self.base)).bearer_auth(token).send().await.map_err(|e| self.unreachable(e))?;
+        Self::answer(name, resp, "clear").await
+    }
+
+    /// Take back message `seq`, which the host sent: `{taken_back, seq}`.
+    pub async fn take_back(&self, name: &str, token: &str, seq: i64) -> Result<Value, RoomsError> {
+        let resp = self.client.post(format!("{}/room/{name}/take-back", self.base)).query(&[("seq", seq.to_string())]).bearer_auth(token).send().await.map_err(|e| self.unreachable(e))?;
+        Self::answer(name, resp, "take-back").await
+    }
+
+    async fn answer(name: &str, resp: reqwest::Response, what: &str) -> Result<Value, RoomsError> {
+        match resp.status().as_u16() {
+            404 | 410 => Err(RoomsError::Gone(name.into())),
+            200 => resp.json().await.map_err(|e| RoomsError::Unreachable(e.to_string())),
+            s => Err(RoomsError::Refused(format!("the relay refused the {what} ({s}): {}", resp.text().await.unwrap_or_default().trim()))),
         }
     }
 

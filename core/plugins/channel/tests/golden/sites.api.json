@@ -1,0 +1,210 @@
+{
+  "description": "The links this node's front serves: its sites. channel's `site` kind calls these; sessions use `channel`.",
+  "functions": [
+    {
+      "name": "bind",
+      "tool": "sites_bind",
+      "description": "Bind a site on this front: `source` (static, folder, file, service), `access`, and a named `address` or a hash one.",
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "The site, by its owner's name for it."
+        },
+        {
+          "name": "front",
+          "type": "string"
+        },
+        {
+          "name": "source",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "target",
+          "type": "string"
+        },
+        {
+          "name": "display",
+          "type": "string"
+        },
+        {
+          "name": "access",
+          "type": "string"
+        },
+        {
+          "name": "address",
+          "type": "string"
+        },
+        {
+          "name": "password",
+          "type": "string"
+        },
+        {
+          "name": "room",
+          "type": "string"
+        },
+        {
+          "name": "visitors",
+          "type": "array"
+        },
+        {
+          "name": "expires_in_hours",
+          "type": "number"
+        },
+        {
+          "name": "file",
+          "type": "string"
+        }
+      ],
+      "surfaces": [
+        "cli",
+        "http"
+      ]
+    },
+    {
+      "name": "upload",
+      "tool": "sites_upload",
+      "description": "Put one file into a site: a static page whole, or a folder's file at `path`.",
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "The site, by its owner's name for it."
+        },
+        {
+          "name": "owner",
+          "type": "string",
+          "description": "Another owner's site, for a trusted session."
+        },
+        {
+          "name": "file",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "path",
+          "type": "string"
+        },
+        {
+          "name": "password",
+          "type": "string"
+        }
+      ],
+      "surfaces": [
+        "cli",
+        "http"
+      ]
+    },
+    {
+      "name": "update",
+      "tool": "sites_update",
+      "description": "Change a site's content, display name, access, expiry or address; its link stays unless its address or access moves it.",
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "The site, by its owner's name for it."
+        },
+        {
+          "name": "owner",
+          "type": "string",
+          "description": "Another owner's site, for a trusted session."
+        },
+        {
+          "name": "display",
+          "type": "string"
+        },
+        {
+          "name": "access",
+          "type": "string"
+        },
+        {
+          "name": "address",
+          "type": "string"
+        },
+        {
+          "name": "password",
+          "type": "string"
+        },
+        {
+          "name": "room",
+          "type": "string"
+        },
+        {
+          "name": "visitors",
+          "type": "array"
+        },
+        {
+          "name": "expires_in_hours",
+          "type": "number"
+        },
+        {
+          "name": "file",
+          "type": "string"
+        }
+      ],
+      "surfaces": [
+        "cli",
+        "http"
+      ]
+    },
+    {
+      "name": "unbind",
+      "tool": "sites_unbind",
+      "description": "Close a site: its files go at once and its link answers 404.",
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "The site, by its owner's name for it."
+        },
+        {
+          "name": "owner",
+          "type": "string",
+          "description": "Another owner's site, for a trusted session."
+        }
+      ],
+      "surfaces": [
+        "cli",
+        "http"
+      ]
+    },
+    {
+      "name": "show",
+      "tool": "sites_show",
+      "description": "One site: its link, access and state.",
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "The site, by its owner's name for it."
+        },
+        {
+          "name": "owner",
+          "type": "string",
+          "description": "Another owner's site, for a trusted session."
+        }
+      ],
+      "surfaces": [
+        "cli",
+        "http"
+      ]
+    },
+    {
+      "name": "list",
+      "tool": "sites_list",
+      "description": "Every open site on this front, and this node's plugin pages.",
+      "params": [],
+      "surfaces": [
+        "cli",
+        "http"
+      ]
+    }
+  ]
+}

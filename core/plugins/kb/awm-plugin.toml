@@ -56,6 +56,12 @@ tool = "zotero"
 verbs = ["items"]
 soft = true
 
+# The trilium source reads the vault on this node.
+[[calls]]
+tool = "trilium"
+verbs = ["note_get", "note_search"]
+soft = true
+
 [[calls]]
 tool = "harness-cc"
 verbs = ["live_session_ids"]

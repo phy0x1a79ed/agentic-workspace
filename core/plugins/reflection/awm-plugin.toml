@@ -16,7 +16,7 @@ verbs = [
     "adopt_other", "cd", "compact", "effort", "harness_event", "interrupt", "link",
     "list_other", "mcp", "message", "message_self", "mode", "model", "pending", "probe",
     "remote_control", "rename", "resume_other", "retired", "retired_among", "session_of",
-    "start_other", "stop", "stop_other", "wait", "waits", "whoami",
+    "start_other", "stop", "stop_other", "trust_set", "wait", "waits", "whoami",
 ]
 
 # The verbs that act for the calling session, or name it to the session they type into.
@@ -41,8 +41,13 @@ identity = true
 [tool.verb.mcp]
 identity = true
 
+# Agents reach a peer through `channel post`; channel calls this.
 [tool.verb.message]
 identity = true
+user = false
+
+[tool.verb.trust_set]
+user = false
 
 [tool.verb.message_self]
 identity = true
@@ -92,11 +97,6 @@ verbs = [
     "platform", "probe", "remote_control", "resolve", "resume", "send", "set", "start",
     "status", "stop",
 ]
-
-[[calls]]
-contract = "browser-desktop@1"
-verbs = ["sessions_live"]
-soft = true
 
 [[calls]]
 tool = "browser"

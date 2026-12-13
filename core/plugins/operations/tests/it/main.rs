@@ -7,6 +7,7 @@ mod common;
 mod door;
 mod front;
 mod keys;
+mod mesh;
 mod passkeys;
 mod relay;
 mod server;
