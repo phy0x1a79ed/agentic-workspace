@@ -1,4 +1,4 @@
-//! The deny list that hides secrets from a site served from disk (fileviewer's, moved here). Globs
+//! The deny list that hides secrets from a site served from disk. Globs
 //! are gitignore-shaped: a leading `!` re-exposes, and the last matching glob wins.
 
 use std::path::Path;

@@ -1120,23 +1120,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "awm-plugin-fileviewer"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "awm-plugin-sdk 0.3.1",
- "awm-statecheck",
- "clap",
- "futures-util",
- "libc",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "awm-plugin-genai"
 version = "0.1.0"
 dependencies = [
@@ -1245,54 +1228,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
-]
-
-[[package]]
-name = "awm-plugin-pages"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "awm-plugin-sdk 0.3.1",
- "base64 0.22.1",
- "chrono",
- "ring",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "awm-plugin-productivity"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-imap",
- "async-trait",
- "awm-chat 0.3.1",
- "awm-plugin-sdk 0.3.1",
- "awm-trust 0.3.1",
- "axum",
- "base64 0.22.1",
- "chrono",
- "futures-util",
- "hex",
- "libc",
- "mail-parser",
- "mime_guess",
- "rand 0.9.5",
- "reqwest",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "toml",
- "tracing",
- "urlencoding",
- "uuid",
- "webpki-roots 0.26.11",
 ]
 
 [[package]]

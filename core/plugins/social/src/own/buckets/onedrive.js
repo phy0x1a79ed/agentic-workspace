@@ -1,6 +1,6 @@
 // Installs window.__awmDrive in a signed-in *.sharepoint.com tab: OneDrive and SharePoint
 // through the SharePoint REST API, same-origin, so the session's cookies ride along. File bytes
-// never pass through here: `urls` names where productivity fetches them itself. Paths are
+// never pass through here: `urls` names where social fetches them itself. Paths are
 // server-relative (/personal/<x>/Documents/..., /teams/<x>/Shared Documents/...). A write
 // carries the X-RequestDigest from _api/contextinfo. A failure's message starts with ENOENT,
 // EISDIR, ENOTDIR, EINVAL or EAUTH when it is one of those.
@@ -106,7 +106,7 @@ if (window.__awmDrive._v !== 3) {
     if (d) return O.entry(d, true);
     throw O.err('ENOENT', path + ': not found');
   };
-  // The REST URLs productivity fetches file bytes from itself, with this tab's cookies.
+  // The REST URLs social fetches file bytes from itself, with this tab's cookies.
   O.urls = function (path) {
     const name = O.segs(path).pop() || '';
     return {api: O.api(path), file: O.fileUrl(path), raw: location.origin + O.segs(path).map(s => '/' + encodeURIComponent(s)).join(''),

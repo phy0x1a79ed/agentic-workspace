@@ -284,7 +284,7 @@ async fn request_validation() {
     for m in [15, 1440] {
         e.ap.approval_request("window", Some("mizar"), "r", m, gate(), None, None, None).await.unwrap();
     }
-    for g in ["browser_profile", "productivity_session", "a_gate_nobody_named_before"] {
+    for g in ["browser_profile", "tony_accounts", "a_gate_nobody_named_before"] {
         e.ap.approval_request("window", Some("altair"), "r", 480, json!({"gate": g, "node": "altair", "session_id": "cc-1"}), None, None, None).await.unwrap();
     }
     e.ap.approval_request("ask", None, "r", 15, Value::Null, None, None, None).await.unwrap();
