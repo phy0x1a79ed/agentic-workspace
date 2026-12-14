@@ -364,21 +364,15 @@ fn everyday(v: &Vault, method: &Method, h: &HeaderMap, action: &str) -> Result<S
     Ok(d)
 }
 
-/// The Control panel's retire: reflection's own `stop` for that session, on its node.
 async fn retire(State(v): S, method: Method, h: HeaderMap, Json(b): Json<Value>) -> Response {
     if let Err(r) = everyday(&v, &method, &h, "retire") {
         return r;
     }
-    let (node, session) = (sv(&b, "node"), sv(&b, "session_id"));
-    if node.is_empty() || awm_plugin_sdk::ids::SessionId::parse(session).is_err() {
-        return deny("bad_request", "node and an R9 session_id are required");
+    let session = sv(&b, "session_id");
+    if awm_plugin_sdk::ids::SessionId::parse(session).is_err() {
+        return deny("bad_request", "session_id is an R9 session id");
     }
-    let Some(hub) = v.hub.as_ref() else { return deny("failed", "no gateway") };
-    let opts = awm_plugin_sdk::CallOpts { node: Some(node.to_string()), timeout: std::time::Duration::from_secs(60) };
-    match hub.call_with("reflection", "stop", json!({"to": {"id": session}, "confirm": true}), &opts).await {
-        Ok(out) => Json(out).into_response(),
-        Err(e) => deny("failed", &e.to_string()),
-    }
+    ok(v.approver.retire(sv(&b, "node"), session))
 }
 
 async fn agent(State(v): S, method: Method, h: HeaderMap, Json(b): Json<Value>) -> Response {

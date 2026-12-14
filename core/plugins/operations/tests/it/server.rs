@@ -338,21 +338,20 @@ async fn more_than_rate_max_everyday_actions_a_minute_is_refused() {
 }
 
 #[tokio::test]
-async fn retire_is_reflections_own_stop_on_the_sessions_node() {
+async fn retire_is_a_signed_order_for_the_sessions_node_and_no_mesh_call() {
     let tmp = tempfile::tempdir().unwrap();
     let mesh = awm_plugin_sdk::testing::StubMesh::new(&tmp.path().join("awm"), "alcor");
-    mesh.tool("reflection", "lyra", &["stop"], |s| Ok(json!({"ok": true, "session_id": s.args["to"]["id"]})));
     let t = vt_on(env(), Some(mesh.hub("operations")));
     let (_, _, c) = t.signed_in("phone");
     let sid = format!("cc{}", "a".repeat(32));
-    let r = t.post("/api/session/retire", Some(&c), json!({"node": "lyra", "session_id": sid})).await;
-    assert_eq!((r.status, r.json()["session_id"].clone()), (StatusCode::OK, json!(sid)));
-    let calls = mesh.calls();
-    assert_eq!((calls[0].node.as_str(), calls[0].tool.as_str(), calls[0].verb.as_str()), ("lyra", "reflection", "stop"));
-    assert_eq!(calls[0].args, json!({"to": {"id": sid}, "confirm": true}));
-    assert!(crate::mesh::declares(&crate::mesh::manifest(), "reflection", "stop"));
-    assert_eq!(t.post("/api/session/retire", Some(&c), json!({"node": "lyra", "session_id": "cc01"})).await.status, StatusCode::BAD_REQUEST);
-    assert!(t.e.ap.order_pull("lyra", None, 0.0).await.unwrap().as_array().unwrap().is_empty(), "a retire signs no order");
+    let r = t.post("/api/session/retire", Some(&c), json!({"node": AGENT_NODE, "session_id": sid})).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let envs = t.e.ap.order_pull(AGENT_NODE, None, 0.0).await.unwrap();
+    let body = awm_trust::grant::verify_order(&envs[0], &t.e.grant_pub(), AGENT_NODE, t.e.now()).unwrap();
+    assert_eq!((body["kind"].as_str(), &body["payload"], &body["order_id"]), (Some("retire"), &json!({"session_id": sid}), &r.json()["order_id"]));
+    assert!(mesh.calls().is_empty(), "alcor holds no edge to most nodes: the node's reflection pulls the order");
+    assert!(!crate::mesh::declares(&crate::mesh::manifest(), "reflection", "stop"));
+    assert_eq!(t.post("/api/session/retire", Some(&c), json!({"node": AGENT_NODE, "session_id": "cc01"})).await.status, StatusCode::BAD_REQUEST);
 }
 
 // -- the modal: a request and its passkey ---------------------------------------------------------
