@@ -54,7 +54,9 @@ A step's `op` picks the kind. The provider writes each kind as a `run.sh` in a f
 | `prep` | `{}` | none | each input id the provider lacks is fetched into its holdings. A `.env` input's image is pulled into the env cache |
 
 - `task.env` is `{stage, container}`. The provider pulls `container` into its env cache, keyed by the staged `.env`'s id, and runs `script` inside it with apptainer. A provider without apptainer declines.
-- The pull runs on the provider's host (a cluster's login node) before the job, one pull per image at a time under a lock. Compute nodes may have no route to a registry. `APPTAINER_TMPDIR` and `APPTAINER_CACHEDIR` sit beside the env cache, because a compute node may not write `/tmp` or `$HOME`.
+- The pull runs on the provider's host (a cluster's login node) before the job, one pull per image at a time under a lock. Compute nodes may have no route to a registry. `APPTAINER_TMPDIR` and `APPTAINER_CACHEDIR` sit beside the env cache, because a compute node may not write `/tmp` or `$HOME`. A provider's `apptainer_tmp` moves the pull's `APPTAINER_TMPDIR` to a local disk.
+  - **CAUTION** On sockeye, a pull with its temp and cache both on Lustre `/scratch` writes a truncated image that exits 0. Every job on that image then fails to mount it. Delete the bad `.sif` and its blob under `env/cache` after a fix, because a later pull reuses the cached copy.
+- A provider's `apptainer_flags` adds options to `apptainer exec` for a job that counts a consumable, such as `gpu = "--nv"`.
 - `task.script` is the shell body to run. `task.stage` maps a name in the work dir to `{id, path?, src?}`. `path` selects a file inside a directory instance. `task.outputs` is a list of globs.
 - `src` (per stage item, or `place.src` keyed by id) is the absolute path at the input's place. Give it only when the input's `start` fact names no `path`.
 - A settled `at` fact names the holder's path in `o.path`. Copy settled facts into a later set's `start`, and the next provider fetches without `src`.
