@@ -1163,10 +1163,10 @@ impl Inner {
 
     /// Export that keeps apptainer's scratch and cache beside the images, never in /tmp or $HOME
     /// (a compute node may not write there).
-    fn apptainer_env(&self) -> String {
+    fn apptainer_env(&self, tmp: Option<&Path>) -> String {
         let dir = self.work_dir.with_file_name("env");
-        let sub = |n: &str| q(&dir.join(n).to_string_lossy());
-        format!("export APPTAINER_TMPDIR={} APPTAINER_CACHEDIR={}", sub("tmp"), sub("cache"))
+        let tmp = tmp.map_or_else(|| dir.join("tmp"), Path::to_path_buf);
+        format!("export APPTAINER_TMPDIR={} APPTAINER_CACHEDIR={}", q(&tmp.to_string_lossy()), q(&dir.join("cache").to_string_lossy()))
     }
 
     /// Shell lines that pull the environment's image into the cache unless it is there, one pull
@@ -1175,7 +1175,7 @@ impl Inner {
     fn pull_lines(&self, id: &str, container: &str, apptainer: &Path) -> Vec<String> {
         let (app, sif) = (q(&apptainer.to_string_lossy()), q(&self.sif(id).to_string_lossy()));
         vec![
-            self.apptainer_env(),
+            self.apptainer_env(self.cfg.apptainer_tmp.as_deref()),
             "mkdir -p \"$APPTAINER_TMPDIR\" \"$APPTAINER_CACHEDIR\"".into(),
             once(&sif, &format!("{app} pull --force \"$t\" {}", q(container))),
         ]
@@ -1194,7 +1194,7 @@ impl Inner {
         let script = step.spec["script"].as_str().ok_or("task needs a script")?;
         let env = self.env_of(step)?;
         let (mut fetch, mut lines) = (vec![], self.job_head(res));
-        let (mut binds, mut targets) = (vec![], HashMap::new());
+        let (mut opts, mut targets) = (vec![], HashMap::new());
         let st = self.state.lock().unwrap();
         for (name, item) in step.spec["stage"].as_object().into_iter().flatten() {
             let id = resolve(resolved, item["id"].as_str().ok_or_else(|| format!("stage {name} has no id"))?);
@@ -1204,7 +1204,7 @@ impl Inner {
                 None => base,
             };
             lines.push(format!("ln -s {} {}", q(&target), q(name)));
-            binds.push(format!("--bind {}", q(&target)));
+            opts.push(format!("--bind {}", q(&target)));
             targets.insert(name.as_str(), target);
         }
         match (env, &self.apptainer) {
@@ -1213,8 +1213,14 @@ impl Inner {
                     Image::Pull(_) => self.sif(&env.id).to_string_lossy().into_owned(),
                     Image::Staged(name) => targets.get(name.as_str()).cloned().ok_or_else(|| format!("env image {name} is not among the materials"))?,
                 };
-                lines.push(self.apptainer_env());
-                lines.push(format!("{} exec {} {} bash -c {}", q(&apptainer.to_string_lossy()), binds.join(" "), q(&sif), q(script)));
+                let vars = template_vars(res);
+                for (name, _) in res.asked() {
+                    if let Some(t) = self.cfg.apptainer_flags.get(name) {
+                        opts.insert(0, fill(t, &vars).map_err(|e| format!("apptainer_flags.{name}: {e}"))?);
+                    }
+                }
+                lines.push(self.apptainer_env(None));
+                lines.push(format!("{} exec {} {} bash -c {}", q(&apptainer.to_string_lossy()), opts.join(" "), q(&sif), q(script)));
             }
             _ => lines.push(script.to_string()),
         }

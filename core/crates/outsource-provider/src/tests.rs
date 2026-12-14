@@ -181,13 +181,13 @@ fn write_library(root: &Path, files: &[(&str, &str, &str)]) -> PathBuf {
     index
 }
 
-/// An apptainer that logs its arguments, makes `pull` wait while `<dir>/hold` exists then write the image, and runs `exec` plainly.
+/// An apptainer that logs its arguments and `APPTAINER_TMPDIR`, makes `pull` wait while `<dir>/hold` exists then write the image, and runs `exec` plainly.
 fn fake_apptainer(dir: &Path) -> (PathBuf, PathBuf) {
     let (log, fake) = (dir.join("apptainer.log"), dir.join("apptainer"));
     std::fs::write(
         &fake,
         format!(
-            "#!/bin/sh\necho \"$@\" >> {log}\ncase \"$1\" in pull) while [ -e {hold} ]; do sleep 0.05; done; shift; [ \"$1\" = --force ] && shift; echo sif > \"$1\";; exec) shift; while [ \"$1\" = --bind ]; do shift 2; done; shift; exec \"$@\";; esac\n",
+            "#!/bin/sh\necho \"$@\" tmp=$APPTAINER_TMPDIR >> {log}\ncase \"$1\" in pull) while [ -e {hold} ]; do sleep 0.05; done; shift; [ \"$1\" = --force ] && shift; echo sif > \"$1\";; exec) shift; while :; do case \"$1\" in --bind) shift 2;; --*) shift;; *) break;; esac; done; shift; exec \"$@\";; esac\n",
             log = log.display(),
             hold = dir.join("hold").display()
         ),
@@ -667,6 +667,9 @@ async fn env_task_pulls_once_prices_the_pull_and_runs_the_protocol_inside() {
     let (log, fake) = fake_apptainer(d.path());
     let mut c = cfg(d.path(), "p");
     c.apptainer = Some(fake);
+    c.apptainer_tmp = Some(d.path().join("local-tmp"));
+    c.apptainer_flags = [("gpu".into(), "--nv".into())].into();
+    c.consumables = [("gpu".into(), 1)].into();
     let p = Provider::local(c);
     let ids = p.import(&write_library(&d.path().join("lib"), &[("e.env", "1", "container: docker://x/y:1\n")])).await.unwrap();
     // A material the caller's own provider holds is named by a `start` fact alone.
@@ -688,15 +691,18 @@ async fn env_task_pulls_once_prices_the_pull_and_runs_the_protocol_inside() {
     let o = m.run("p", "a", &job("a", "cat data.txt > out.txt")).await;
     let dir = kept(&o).0.iter().find_map(Fact::path).map(PathBuf::from).unwrap();
     assert_eq!(std::fs::read_to_string(dir.join("out.txt")).unwrap().trim(), "mine");
-    let warm = time(&m.bid("p", "warm", &job("b", "echo b > out.txt")).await);
+    let mut gpu = job("b", "echo b > out.txt");
+    gpu.resources = Resources::of([("gpu", 1)]);
+    let warm = time(&m.bid("p", "warm", &gpu).await);
     assert_eq!(warm, 10.0, "the image is cached under the env material's id");
-    m.run("p", "b", &job("b", "echo b > out.txt")).await;
+    m.run("p", "b", &gpu).await;
 
     let log = std::fs::read_to_string(&log).unwrap();
     let pulls: Vec<_> = log.lines().filter(|l| l.starts_with("pull")).collect();
-    assert!(pulls.len() == 1 && pulls[0].ends_with("docker://x/y:1"), "{log}");
+    assert!(pulls.len() == 1 && pulls[0].ends_with(&format!("docker://x/y:1 tmp={}", d.path().join("local-tmp").display())), "{log}");
     let execs: Vec<_> = log.lines().filter(|l| l.starts_with("exec")).collect();
-    assert!(execs.len() == 2 && execs[1].contains(&format!("{}.sif bash -c echo b > out.txt", ids[0])), "{log}");
+    assert!(execs.len() == 2 && !execs[0].contains("--nv"), "{log}");
+    assert!(execs[1].starts_with("exec --nv ") && execs[1].contains(&format!("{}.sif bash -c echo b > out.txt", ids[0])), "{log}");
 }
 
 #[tokio::test]

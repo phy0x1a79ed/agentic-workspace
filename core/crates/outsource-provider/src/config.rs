@@ -52,6 +52,12 @@ pub struct ProviderConfig {
     pub cargo: Option<PathBuf>,
     /// Used instead of searching PATH; a missing file means no apptainer, so env jobs are declined.
     pub apptainer: Option<PathBuf>,
+    /// `APPTAINER_TMPDIR` for image pulls, on the `ssh` host. Absent means beside the images. Name a
+    /// local disk where the shared one corrupts pulls: on sockeye's Lustre, a pull whose temp and
+    /// cache both sit there writes a truncated image.
+    pub apptainer_tmp: Option<PathBuf>,
+    /// Options added to `apptainer exec` for a job that counts a consumable, by name, e.g. `gpu = "--nv"`.
+    pub apptainer_flags: BTreeMap<String, String>,
     /// Seconds a bid adds for pulling an environment that is not cached.
     pub env_pull_secs: f64,
     /// Set by the process that fronts this cluster over `ssh`, never read from the file.
@@ -83,6 +89,8 @@ impl Default for ProviderConfig {
             wrap: None,
             cargo: None,
             apptainer: None,
+            apptainer_tmp: None,
+            apptainer_flags: BTreeMap::new(),
             env_pull_secs: 120.0,
             ingress: None,
         }
