@@ -64,7 +64,7 @@ fn an_ask_waits_in_needs_you_until_the_session_works_again() {
     let mizar = |state| roster("mizar", vec![live("ccA", Some(state))]);
     st.reconcile(&mizar("working")).unwrap();
     let out = st.card_ask("ccA", Some("mizar"), "review", "look at the diff", None).unwrap();
-    assert_eq!(out, json!({"card_id": "ccA", "section": "needs_you", "status": "review"}));
+    assert_eq!(out, json!({"card_id": "ccA", "section": "needs_you", "status": "review", "rc_url": null}));
     st.reconcile(&mizar("working")).unwrap();
     assert_eq!(place(&st, "ccA"), ("needs_you".into(), json!("review")), "the turn that asked is still working: no answer yet");
     st.reconcile(&mizar("done")).unwrap();
@@ -117,7 +117,7 @@ fn a_card_keeps_each_ask_and_how_it_ended() {
     st.reconcile(&roster("mizar", vec![])).unwrap();
     let done = json!("done");
     assert_eq!(asks(&st, "ccA"), [("need a key".into(), json!("superseded")), ("look at the diff".into(), done.clone()),
-                                  ("sign in: https://viewer.test/viewer/vnc.html".into(), done), ("pick a branch".into(), json!("session_ended"))]);
+                                  ("sign in: https://viewer.test/viewer/vnc.html".into(), done)], "a turn ending blocked is no ask");
     let all = &st.card_get("ccA").unwrap()["asks"];
     assert!(all.as_array().unwrap().iter().all(|a| a["at"].as_f64().is_some() && a["ended_at"].as_f64().is_some()), "{all}");
 }

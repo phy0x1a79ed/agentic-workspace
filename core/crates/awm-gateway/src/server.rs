@@ -42,6 +42,7 @@ pub fn router(gw: Arc<Gateway>) -> Router {
         .route("/hub/service/register", post(register))
         .route("/hub/service/control/{id}", get(control))
         .route("/hub/edge/{node}", get(edge_link))
+        .route("/hub/standby/{node}", get(standby_link))
         .route("/hub/emit/{service}/{topic}", get(stream))
         .route("/hub/session/{service}/{kind}", get(stream))
         .route("/s/{service}", any(crate::mount::handle))
@@ -212,10 +213,12 @@ async fn context(gw: &Gateway, h: &HeaderMap, default: Surface) -> Result<CallCo
         Some(name) => Some(gw.plugin_of_service(name)),
         None => header(h, "referer").and_then(page_plugin),
     };
+    // Only a valid service token reaches the service face: a `plugin` surface header without
+    // one reads as the default user surface.
     let surface = if service.is_some() {
         Surface::Plugin
     } else {
-        header(h, "x-awm-surface").and_then(Surface::parse).unwrap_or(default)
+        header(h, "x-awm-surface").and_then(Surface::parse).filter(|s| *s != Surface::Plugin).unwrap_or(default)
     };
     let mut caller = Caller { node: gw.node.clone(), lane: Lane::Local, ..Caller::default() };
     let mut mode = None;
@@ -265,15 +268,14 @@ struct ToolsQuery {
     hide: String,
 }
 
-/// `view=session` is a session's MCP list, from the loads its proxy holds;
-/// `view=domains` is every tool, for an older MCP proxy; no view is the CLI's flat list.
+/// `view=session` is a session's MCP list, from the loads its proxy holds; no view is the
+/// CLI's flat list.
 async fn tools(State(gw): Gw, Query(q): Query<ToolsQuery>) -> Json<Value> {
     let tools = match q.view.as_deref() {
         Some("session") => {
             let names = |s: &str| s.split(',').filter(|n| !n.is_empty()).map(str::to_string).collect::<BTreeSet<String>>();
             gw.session_list(&names(&q.load), &names(&q.hide))
         }
-        Some("domains") => gw.domain_tools(),
         _ => gw.flat_tools(),
     };
     Json(json!({"tools": tools}))
@@ -428,7 +430,7 @@ async fn control_socket(gw: Arc<Gateway>, id: String, socket: WebSocket) {
         }
         let _ = sink.close().await;
     });
-    let bindings = gw.bindings(awm_proto::mesh::instance_parts(&name).0);
+    let (bindings, drop_unbound) = gw.bindings(&name);
     while let Some(Ok(msg)) = stream.next().await {
         let text = match msg {
             Message::Text(t) => t.to_string(),
@@ -438,12 +440,19 @@ async fn control_socket(gw: Arc<Gateway>, id: String, socket: WebSocket) {
         let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue };
         match frame.get("kind").and_then(Value::as_str) {
             Some("ready") => {
-                gw.hub.ready(&name, frame.get("api").unwrap_or(&Value::Null), &bindings);
+                gw.hub.ready(&name, frame.get("api").unwrap_or(&Value::Null), &bindings, drop_unbound);
                 gw.refresh_catalogue();
             }
             Some("usage") => {
                 let mut f = frame.clone();
-                f["plugin"] = json!(gw.plugin_of_service(&name));
+                let plugin = gw.plugin_of_service(&name);
+                // An SDK's count of the calls it made: the line is the callee's, named by its caller.
+                if let Some(tool) = frame.get("tool").and_then(Value::as_str) {
+                    f["plugin"] = json!(gw.owner(tool).map_or_else(|| tool.to_string(), |o| o.plugin));
+                    f["name"] = json!(plugin);
+                } else {
+                    f["plugin"] = json!(plugin);
+                }
                 match serde_json::from_value::<UsageEvent>(f) {
                     Ok(ev) => gw.record_usage(ev),
                     Err(e) => tracing::warn!("{name}: bad usage frame: {e}"),
@@ -467,11 +476,15 @@ async fn control_socket(gw: Arc<Gateway>, id: String, socket: WebSocket) {
 struct StreamQuery {
     /// Open the stream on this peer's socket.
     node: Option<String>,
+    /// Open it on the stable build only.
+    #[serde(default)]
+    stable: bool,
 }
 
 async fn stream(State(gw): Gw, h: HeaderMap, uri: axum::http::Uri, Query(q): Query<StreamQuery>, ws: WebSocketUpgrade) -> Result<Response, ApiError> {
     refuse_token(&h)?;
-    let ctx = context(&gw, &h, Surface::Http).await?;
+    let mut ctx = context(&gw, &h, Surface::Http).await?;
+    ctx.stable = q.stable;
     if crate::modes::is_restricted(ctx.mode.as_deref()) {
         return Err(ApiError::new(403, format!("mode {:?} may not open a stream", ctx.mode.as_deref().unwrap_or_default())));
     }
@@ -483,10 +496,7 @@ async fn stream(State(gw): Gw, h: HeaderMap, uri: axum::http::Uri, Query(q): Que
 /// with the edge token. It sends the catalogue cut for `node` on open and on each change, and
 /// takes the callers `node` announces.
 async fn edge_link(State(gw): Gw, Path(node): Path<String>, h: HeaderMap, ws: WebSocketUpgrade) -> Result<Response, ApiError> {
-    let expected = std::fs::read_to_string(gw.state.join(crate::peer::EDGE_TOKEN)).unwrap_or_default();
-    if expected.trim().is_empty() || header(&h, crate::peer::EDGE_TOKEN_HEADER) != Some(expected.trim()) {
-        return Err(ApiError::new(403, "only awm edge-serve opens an edge link"));
-    }
+    from_edge_serve(&gw, &h)?;
     Ok(sized(ws).on_upgrade(move |mut socket| async move {
         let mut changed = gw.catalogue.changed.subscribe();
         let cut = |gw: &Gateway| Message::Text(serde_json::to_string(&gw.catalogue.cut_for(&node)).expect("json").into());
@@ -511,6 +521,26 @@ async fn edge_link(State(gw): Gw, Path(node): Path<String>, h: HeaderMap, ws: We
                 }
             }
         }
+    }))
+}
+
+fn from_edge_serve(gw: &Gateway, h: &HeaderMap) -> Result<(), ApiError> {
+    let expected = std::fs::read_to_string(gw.state.join(crate::peer::EDGE_TOKEN)).unwrap_or_default();
+    if expected.trim().is_empty() || header(h, crate::peer::EDGE_TOKEN_HEADER) != Some(expected.trim()) {
+        return Err(ApiError::new(403, "only awm edge-serve opens an edge link"));
+    }
+    Ok(())
+}
+
+/// `GET /hub/standby/<node>`: one `standby_take` or `standby_release` from the partner `node`,
+/// opened by `awm edge-serve` with the edge token. One request in, one answer out.
+async fn standby_link(State(gw): Gw, Path(node): Path<String>, h: HeaderMap, ws: WebSocketUpgrade) -> Result<Response, ApiError> {
+    from_edge_serve(&gw, &h)?;
+    Ok(sized(ws).on_upgrade(move |mut socket| async move {
+        let Some(Ok(Message::Text(t))) = socket.recv().await else { return };
+        let request: Value = serde_json::from_str(&t).unwrap_or_default();
+        let answer = gw.standby_from(&node, &request).await;
+        let _ = socket.send(Message::Text(answer.to_string().into())).await;
     }))
 }
 
@@ -552,7 +582,7 @@ struct InstallBody {
 
 async fn install(State(gw): Gw, h: HeaderMap, Json(body): Json<InstallBody>) -> Result<Json<Value>, ApiError> {
     refuse_token(&h)?;
-    gw.install(&body.sources, body.approval.as_deref()).await.map(Json)
+    gw.install(&body.sources, body.approval.as_deref(), None).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -647,7 +677,7 @@ async fn mcp_message(gw: &Gateway, holder: &crate::isolated::Holder, msg: &Value
             "serverInfo": {"name": "awm", "version": env!("CARGO_PKG_VERSION")},
         }),
         "ping" => json!({}),
-        "tools/list" => json!({"tools": gw.domain_tools_for(holder)}),
+        "tools/list" => json!({"tools": gw.isolated_list(holder)}),
         "tools/call" => {
             let params = msg.get("params").cloned().unwrap_or(Value::Null);
             let tool = params.get("name").and_then(Value::as_str).unwrap_or("");

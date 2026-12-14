@@ -1,5 +1,5 @@
-//! The session verbs (queue.md R145): request_human, the urgent DM, the hooks, approvals,
-//! Arbutus, and the service's caller gates. Every card here is a session's own.
+//! The session verbs (queue.md R145): request_human and its DM, Tony's reply pushed back, the
+//! hooks, approvals, Arbutus, and the service's caller gates. Every card here is a session's own.
 
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ use awm_plugin_operations::home::LocalClient;
 use awm_plugin_operations::relay::Relay;
 use awm_plugin_operations::service::{self, Ops};
 use awm_plugin_operations::store::LiveSession;
-use crate::common::{s, Env, FakeArbutus, FakeOutside, TestClock, A, B, ORIGIN};
+use crate::common::{s, Env, FakeArbutus, FakeOutside, TestClock, A, B, DM_ACCOUNT, DM_CHANNEL, ORIGIN};
 use serde_json::{json, Map, Value};
 
 struct H {
@@ -68,7 +68,7 @@ impl H {
     }
 
     fn ops(&self) -> Ops {
-        Ops { front: self.front.clone(), home: Some(self.env.home.clone()) }
+        Ops { front: self.front.clone() }
     }
 }
 
@@ -77,7 +77,7 @@ fn ok(v: &Value) -> bool {
 }
 
 #[tokio::test]
-async fn request_human_puts_the_sessions_own_card_in_needs_you_and_urgent_sends_a_dm() {
+async fn request_human_puts_the_sessions_own_card_in_needs_you_and_dms_tony() {
     let h = harness();
     let out = h.call("request_human", a(), json!({"kind": "blocked", "reason": "needs the VPN key", "urgent": true})).await;
     assert!(ok(&out), "{out}");
@@ -88,15 +88,57 @@ async fn request_human_puts_the_sessions_own_card_in_needs_you_and_urgent_sends_
     assert_eq!(h.card(A)["reason"], "needs the VPN key");
     let out = h.call("request_human", a(), json!({"kind": "review", "summary": "look at the diff"})).await;
     assert_eq!((out["status"].clone(), h.card(A)["reason"].clone()), (json!("review"), json!("look at the diff")));
-    assert_eq!(h.out.dms().len(), 1, "only an urgent block DMs");
+    assert!(out["notified"] == true && h.out.dms()[1].contains("look at the diff"), "every ask DMs Tony: {out}");
 
     let service = h.call("request_human", none(), json!({"kind": "blocked", "reason": "a seat has no scope"})).await;
     assert_eq!(service["notified"], true);
-    assert!(h.out.dms()[1].starts_with("**A service**"));
+    assert!(h.out.dms()[2].starts_with("**A service**"));
     *h.out.dm_fails.lock().unwrap() = true;
     let failed = h.call("request_human", none(), json!({"reason": "again"})).await;
     assert!(!ok(&failed) && s(&failed["error"]).contains("did not go out"), "{failed}");
     assert!(!ok(&h.call("request_human", a(), json!({"kind": "blocked"})).await), "a block needs its reason");
+}
+
+fn dm(text: &str, extra: Value) -> Value {
+    let mut e = json!({"account": DM_ACCOUNT, "platform": "discord", "channel_id": DM_CHANNEL, "thread_id": "", "sender_id": "u-tony",
+                       "sender_bot": false, "text": text});
+    e.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap_or_default());
+    e
+}
+
+/// The reply rule: Discord names no message a DM answers, so a reply goes to the session of the
+/// newest DM in that chat. A reply that names its DM, as a Slack thread does, goes to that DM's
+/// session. The bot's own messages, other chats and a DM older than a day push nothing.
+#[tokio::test]
+async fn tonys_dm_reply_is_pushed_into_the_session_it_answers() {
+    let h = harness();
+    h.call("request_human", a(), json!({"kind": "blocked", "reason": "which key?"})).await;
+    h.clock.advance(5.0);
+    h.call("request_human", door(B, "lyra"), json!({"kind": "review", "summary": "the diff"})).await;
+    assert!(h.front.dm_reply(&dm("looks good", json!({}))).await);
+    assert!(h.front.dm_reply(&dm("use the old one", json!({"thread_id": "m1"}))).await);
+    assert_eq!(h.out.lines(), [
+        ("lyra".to_string(), B.to_string(), "Tony replied in his DM: looks good".to_string()),
+        ("mizar".to_string(), A.to_string(), "Tony replied in his DM: use the old one".to_string()),
+    ]);
+    for ignored in [dm("x", json!({"sender_bot": true})), dm("x", json!({"channel_id": "D2"})), dm("x", json!({"account": "slack-bot"})), dm(" ", json!({}))] {
+        assert!(!h.front.dm_reply(&ignored).await, "{ignored}");
+    }
+    h.clock.advance(crate::common::DAY);
+    assert!(!h.front.dm_reply(&dm("too late", json!({}))).await, "a DM older than a day takes no reply");
+    assert_eq!(h.out.lines().len(), 2);
+}
+
+#[tokio::test]
+async fn approval_request_dms_tony_its_modal_and_his_reply_finds_the_session() {
+    let h = harness();
+    let r = h.call("approval_request", door(A, "lyra"), json!({"type": "ask", "reason": "sign in to github"})).await;
+    let rid = s(&r["request_id"]);
+    let msg = &h.out.dms()[0];
+    assert!(msg.contains("sign in to github") && msg.contains(&format!("{ORIGIN}/modal/approve/{rid}")) && msg.contains("**lyra**"), "{msg}");
+    assert_eq!(h.env.ap.approval_get(&rid).unwrap()["requester_node"], "lyra", "the request keeps the session's node");
+    assert!(h.front.dm_reply(&dm("done", json!({}))).await);
+    assert_eq!(h.out.lines()[0].0, "lyra");
 }
 
 #[tokio::test]
@@ -141,6 +183,11 @@ async fn a_clear_keeps_the_session_on_its_card() {
     assert_eq!(plan["card_id"], json!(A), "the next plan lands on the same card");
     assert_eq!(h.card(A)["plan"], "# Next");
     assert_eq!(h.call("hook_session_clear", session(&new, "fix-tunnel"), json!({"parent": new})).await["card_id"], Value::Null, "the same id is no clear");
+    let cch = Stamp { plugin: Some("cch".into()), ..none() };
+    let after = format!("cc{}", "f".repeat(32));
+    let out = h.call("hook_session_clear", cch.clone(), json!({"parent": new, "session_id": after})).await;
+    assert_eq!(out["card_id"], json!(A), "cch's hook names the new id: {out}");
+    assert_eq!(h.call("hook_session_clear", cch, json!({"parent": after})).await["card_id"], Value::Null, "a plugin's call with no session_id moves no card");
 }
 
 #[tokio::test]
@@ -221,33 +268,20 @@ async fn status_and_keys_answer_from_this_node() {
 // -- the caller gates of service::Ops::handle (test_plugin_callers.py and the revision) ------
 
 #[tokio::test]
-async fn a_plugin_caller_is_refused_the_operator_verbs() {
-    let h = harness();
-    let ops = h.ops();
-    for verb in service::NO_PLUGIN {
-        let out = ops.handle(verb, json!({"device_id": "d1", "order_id": "o1", "ok": true}), none(), false, Some("search")).await;
-        assert_eq!(out, json!({"ok": false, "error": format!("{verb} is not open to plugin \"search\"")}));
-    }
-}
-
-#[tokio::test]
 async fn the_operator_still_calls_them() {
     let h = harness();
     let ops = h.ops();
-    assert_eq!(ops.handle("devices", json!({}), none(), false, None).await, json!([]));
-    assert_eq!(ops.handle("device_revoke", json!({"device_id": "d1"}), none(), false, None).await["revoked"], false);
     assert_eq!(ops.handle("order_pull", json!({"node": "mizar"}), none(), false, None).await, json!([]));
     let order = h.env.ap.issue_order("agent", "mizar", json!({})).unwrap();
     let done = ops.handle("order_done", json!({"order_id": order["order"]["order_id"], "ok": true}), none(), false, None).await;
     assert_eq!(done["recorded"], true);
-    assert!(!ok(&ops.handle("devices", json!({}), a(), false, None).await), "a session is no operator");
 }
 
 #[tokio::test]
 async fn the_vault_verbs_refuse_a_session_or_an_as() {
     let h = harness();
     let ops = h.ops();
-    for (verb, plugin) in service::NO_SESSION.map(|v| (v, Some("trilium"))).into_iter().chain(service::NO_PLUGIN.map(|v| (v, None))) {
+    for (verb, plugin) in service::NO_SESSION.map(|v| (v, Some("trilium"))) {
         let want = json!({"ok": false, "error": format!("{verb} takes this node's own services only")});
         assert_eq!(ops.handle(verb, json!({}), a(), false, plugin).await, want);
         let st = Stamp { session_id: Some(B.into()), ..Stamp::default() };
@@ -273,13 +307,5 @@ async fn ops_post_keeps_one_notice_per_kind_and_node() {
     let note = &list["notes"][1];
     let keys: Vec<&String> = note.as_object().map(Map::keys).unwrap().collect();
     assert_eq!(keys, ["kind", "node", "title", "body", "ts"]);
-}
-
-#[tokio::test]
-async fn the_home_verbs_answer_only_on_the_home_node() {
-    let h = harness();
-    let ops = Ops { front: h.front.clone(), home: None };
-    let want = json!({"ok": false, "error": "this verb lives on the home node (alcor)"});
-    assert_eq!(ops.handle("devices", json!({}), none(), false, None).await, want);
 }
 

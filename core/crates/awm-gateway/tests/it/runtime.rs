@@ -52,7 +52,7 @@ impl Node {
         std::fs::write(dir.join("run.sh"), script).unwrap();
         std::fs::write(
             dir.join(awm_proto::MANIFEST_FILE),
-            format!("[plugin]\nname = '{name}'\n[[service]]\nname = '{name}'\n{service_keys}[[tool]]\nname = '{name}'\n{needs}"),
+            format!("[plugin]\nname = '{name}'\n[[service]]\nname = '{name}'\n{service_keys}[[tool]]\nname = '{name}'\nverbs = ['get']\n{needs}"),
         )
         .unwrap();
         dir
@@ -139,9 +139,13 @@ async fn the_install_hook_runs_when_the_stamp_moves() {
     let dir = node.plugin("inst", "install = 'install.sh'\n", "[[page]]\nname = 'inst'\ndir = 'www'\n");
     std::fs::write(
         dir.join("install.sh"),
-        "echo \"$AWM_PLUGIN $AWM_NODE_NAME $PWD\" >> \"$AWM_DIR/hook.log\"\nrm -rf www\nmkdir www\necho hi > www/index.html\n",
+        "echo \"$AWM_PLUGIN $AWM_NODE_NAME $PWD\" >> \"$AWM_DIR/hook.log\"\nrm -rf www\nmkdir www\necho hi > www/index.html\n# pip install -e \"$AWM/../core/sdk/9.9.9/pkg\"\n",
     )
     .unwrap();
+    // The SDK the hook pins, under the workspace and outside the plugin's folder.
+    let sdk = node.root.parent().unwrap().join("core/sdk/9.9.9/pkg");
+    std::fs::create_dir_all(&sdk).unwrap();
+    std::fs::write(sdk.join("pyproject.toml"), "v1").unwrap();
     let plain = node.plugin("plain", "", "");
     std::fs::write(plain.join("install.sh"), "touch \"$AWM_DIR/plain-ran\"\n").unwrap();
     let gw = node.open().await;
@@ -167,6 +171,13 @@ async fn the_install_hook_runs_when_the_stamp_moves() {
     gw.reload(&ReloadRequest { restart: vec!["inst".into()], force: false }).await.unwrap();
     until("the second restart", || pid_of(&gw, "inst").filter(|p| Some(*p) != second)).await;
     assert_eq!(runs(), 2, "a moved stamp runs the hook again");
+
+    std::fs::write(sdk.join("pyproject.toml"), "v2 with a new dependency").unwrap();
+    let third = pid_of(&gw, "inst");
+    node.release_all();
+    gw.reload(&ReloadRequest { restart: vec!["inst".into()], force: false }).await.unwrap();
+    until("the third restart", || pid_of(&gw, "inst").filter(|p| Some(*p) != third)).await;
+    assert_eq!(runs(), 3, "a change to the SDK the hook pins runs it again");
     assert!(!node.state.join("plain-ran").exists(), "no install key, no install step");
     node.release_all();
     awm_gateway::supervisor::stop_all(&gw).await;
@@ -440,7 +451,7 @@ async fn a_mount_streams_its_response() {
     let gw = node.open().await;
     let id = gw.hub.register("sse", "sse", None, Some(mount), Default::default()).unwrap();
     let _claim = gw.hub.claim(&id);
-    gw.hub.ready("sse", &json!({"functions": []}), &["sse".to_string()]);
+    gw.hub.ready("sse", &json!({"functions": []}), &["sse".to_string()], false);
     tokio::spawn(awm_gateway::server::serve(gw.clone()));
     let url = until("the listener", || gw.url.get().cloned()).await;
 
@@ -492,4 +503,28 @@ async fn another_account_is_refused_unless_a_service_proves_itself() {
     assert_eq!(gated(control("nope".into()).await.unwrap()).await, (403, true));
     let status = http.get(format!("{url}/status")).header("X-Awm-Service-Token", "s3cret").send().await.unwrap();
     assert_eq!(status.status(), 200, "a token passes as its service");
+}
+
+/// A reader keeps a snapshot, not the lock: a reload's write never queues behind it, so a reader
+/// that reads again cannot wedge every worker (seen on mizar, 2026-12-13).
+#[tokio::test]
+async fn a_held_load_snapshot_never_blocks_a_reload() {
+    let node = Node::new();
+    node.plugin("one", "", "");
+    let gw = node.open().await;
+    let held = gw.read_load();
+    assert!(gw.load.try_write().is_ok(), "a held read_load() still holds the load lock");
+    assert!(gw.tools().contains_key("one") && held.plugins.iter().any(|p| p.name == "one"));
+}
+
+/// A tool whose service this node's profiles leave off is a peer's: listing it here would take
+/// every call that names no node (channel's relay on a member node, 2026-12-13).
+#[tokio::test]
+async fn a_service_off_by_profile_lists_no_local_tool() {
+    let node = Node::new();
+    node.plugin("hosted", "profiles = ['relay-host']\n", "");
+    node.plugin("one", "", "");
+    let gw = node.open().await;
+    let local = |tool: &str| gw.catalogue.files().nodes["here"].entries.iter().any(|e| e.tool == tool);
+    assert!(local("one") && !local("hosted"));
 }

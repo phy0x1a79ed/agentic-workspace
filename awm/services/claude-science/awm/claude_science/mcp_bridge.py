@@ -75,12 +75,14 @@ PROTOCOL_VERSION = "2025-06-18"
 #: verbs are marked that way. Allowlisting a domain here therefore grants more
 #: than the same domain grants over MCP.
 #:   scope write                — mutates branches
-#:   services / gateway control — can stop the very service serving this
+#:   services / gateway control — can stop the very service serving this.
+#:     ``gateway coverage`` is the one gateway verb listed: it only reads.
 DEFAULT_ALLOWLIST: dict[str, tuple[str, ...]] = {
     "scope": ("search", "resolve"),
     "journal": ("fetch",),
     "search": ("query", "get"),
-    "dvc": ("coverage", "scope_status"),
+    "gateway": ("coverage",),
+    "dvc": ("scope_status",),
 }
 
 

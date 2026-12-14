@@ -2,16 +2,17 @@
 
 ## Purpose & Contents
 
-This file is the operator's contract for the channel plugin: the role each host plays, the environment each role reads, how a host gets the tether binaries, and what must agree across hosts. The tether protocol, its Rust source and its launchers live in the tether repository (`github.com/phy0x1a79ed/tether`). The verbs are in `awm channel describe`.
+This file is the operator's contract for the channel plugin: the role each host plays, the environment each role reads, how a host gets the tether binaries, how a seat host runs its seats, how a site hides secrets on disk, and what must agree across hosts. The tether protocol, its Rust source and its launchers live in the tether repository (`github.com/phy0x1a79ed/tether`). The verbs are in `awm channel describe`.
 
 ## Two halves, one binary
 
-A channel is a room or a machine (`docs/redux/channels.md` R110). The binary serves the service `AWM_SERVICE_NAME` names.
+A channel is a seat, a room, a machine, a bot chat, a peer session, one of Tony's inboxes or drives, or a site. Each kind is a module under `src/kinds/` that declares its actions, and `src/frame.rs` builds the six verbs from them. The binary serves the service `AWM_SERVICE_NAME` names.
 
 | Service | Runs on | Keeps | Supervises |
 |---|---|---|---|
 | `channel` | every member node | its sessions' channels in `services/channel/` | `tether-operator`, which mints machine sessions |
 | `relay` | the public host, by profile `relay-host` | every room and member in `services/relay/` | `tether-relay`, which carries tether sessions and rooms |
+| `sites` | every node, the public host included | its bindings in `services/sites/` | nothing |
 
 The public host excludes `channel/channel`. Callers name the singleton tool `relay` in `edges.yml`.
 
@@ -32,13 +33,14 @@ The public host excludes `channel/channel`. Callers name the singleton tool `rel
 | `AWM_TETHER_ASSETS` | relay, tether-relay | the directory the relay serves the launchers and clients from (default `<AWM_DIR>/services/tether/assets`) |
 | `AWM_TETHER_ROOM_STATE` | tether-relay | where persistent rooms keep their files across a restart (default `<AWM_DIR>/services/tether/rooms`) |
 | `AWM_TETHER_CLIENT_IP_HEADER` | tether-relay | the header that carries the caller's address (default `cf-connecting-ip`) |
+| `AWM_TETHER_PUBLIC_URL` | tether-relay | the public root a room file's `url` names (default `AWM_ROOM_LINK`) |
 | `AWM_TETHER_BIN` | both | a local build, for development only |
 
 `AWM_TETHER_ISSUE_TOKEN` is a secret. Where the gateway spawns the plugin, it comes from the node's `secrets.env`. Where `relay` runs as a singleton under its own user, its unit loads it with `LoadCredential=secrets.env:/etc/awm/secrets/relay.env`.
 
 **CAUTION** Only the public host holds `AWM_TETHER_ISSUE_TOKEN` (`docs/redux/channels.md` R147). The edge forwards none of the three routes it gates. A member node's operator daemon gets each slot, and restores a held one, by running `channel issue`, which calls `relay issue` through the public host's door on the `channel` service's account. A node outside `relay`'s callers in `edges.yml` gets no slot.
 
-**CAUTION** The edge's path grammar (httpsfront) must match the relay's parsers exactly: slots, tokens, and room names of three or six list words.
+**CAUTION** The edge's path grammar (httpsfront) must match the relay's parsers exactly: slots, tokens, room names of three or six list words, and room file names of at most 128 bytes in letters, digits, `.`, `_`, `-` and `/` folders. auth's `src/policy.rs` holds the same grammar. The host-only `/room/<name>/clear` is not on the edge.
 
 **CAUTION** The relay keys its per-address budget on the client address header. The edge forwards it on plain requests and on websocket upgrades alike.
 
@@ -47,6 +49,16 @@ The public host excludes `channel/channel`. Callers name the singleton tool `rel
 `relay` keeps each room, its host token, its members and every message no member has fetched in `services/relay/channels.db`, so a restart of the plugin loses none. An encrypted room's keys, plaintext and transcript stay on the member's node. The public host keeps only the sealed text. An encryption offer lives in memory only, so an offer open when `channel` restarts is dropped, and its holder gets a line saying so.
 
 **CAUTION** `relay` opens no connection of its own (`docs/redux/fleet.md` R79). Members pull with `relay feed` through the public host's door. A need on reflection, a door or an edge would refuse the plugin there, so the plugin declares none.
+
+## Seats
+
+A seat host is a node with `services/channel/seats.db`. channel runs the seat engine there. A node without the file hosts no seats, and a seat call there goes to the seat's node.
+
+**CAUTION** At its first start, channel moves the seats plugin's `services/seats/seats.db` there. It refuses to start while a seats database is at both paths, or while another process has the old one open.
+
+A room seat's room is held under `service:seats/<project>/<scope>`. The holder string is the room's identity in `channels.db`, so renaming it orphans every room seat's room. Only `open create`, and `open start` on a seat whose room ended, open a room for a seat.
+
+**WARNING** `close remove` deletes the seat and ends its room. The link stops working for every guest.
 
 ## The adopted binaries
 
@@ -63,3 +75,11 @@ Neither binary dies with its plugin. Each runs in a transient user unit outside 
 ## The owner's side installs nothing
 
 The owner runs one line that `channel open kind=machine` returns for their declared `os`. It fetches the client, verifies its SHA-256, runs it, and stops. The tether repository's `README.md` covers the client.
+
+## Sites
+
+A site bound to a file or folder on disk serves it without a copy, so a deny list hides secrets. Each glob matches the whole symlink-resolved path, so a symlink to a secret is hidden too. A leading `!` re-exposes, and the last matching glob wins. The defaults are `DEFAULT_MASK` in `src/site/mask.rs`. `AWM_SITES_MASK_FILE` adds globs, one per line, after them.
+
+**CAUTION** A glob that does not compile, or a mask file that is not UTF-8, hides every path.
+
+**CAUTION** The mask is a deny list. A new kind of secret in a place no glob names is served until a glob covers it.

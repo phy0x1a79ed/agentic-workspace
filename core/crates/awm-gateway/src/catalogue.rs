@@ -238,9 +238,18 @@ impl Catalogue {
             plugin_calls.push(PluginCalls { plugin: p.name.clone(), key: key.clone(), calls: calls.clone() });
             for t in &p.tools {
                 let Some(service) = t.services.first() else { continue };
+                // A tool whose service this node never runs is a peer's: a local entry would take its calls.
+                if !p.services.iter().any(|s| &s.name == service && s.enabled) {
+                    continue;
+                }
                 let svc = services.iter().filter(|s| mesh::instance_parts(&s.name).0 == service);
+                // A stable twin lists only the tools its kept build declared. With no twin, a service
+                // registered as stable is the only one: a singleton the host runs from the newest binary.
+                let twin = p.services.iter().find(|s| s.build == mesh::Build::Stable && &s.name == service);
+                let stable_serves = twin.is_none_or(|s| s.tools.contains(&t.name));
                 let builds: Vec<BuildState> = svc
                     .clone()
+                    .filter(|s| s.build != mesh::Build::Stable || stable_serves)
                     .map(|s| BuildState { build: s.build, version: p.version.clone(), up: s.up(), socket: s.socket.clone() })
                     .collect();
                 let (sdk, api) = sdk_of(service);
@@ -300,7 +309,10 @@ impl Catalogue {
             }
         }
         let local = NodeCatalogue { node: self.node.clone(), connected: true, key: self.key.public(), entries };
-        let announce = PeerCallers { node: self.node.clone(), key: self.key.public(), plugins: plugin_calls.clone() };
+        // The gateway announces the service verbs its own verbs call, so each host admits it.
+        let gateway = PluginCalls { plugin: GATEWAY_PLUGIN.into(), key: self.key.public(), calls: crate::native::backend_calls() };
+        let plugins = plugin_calls.iter().cloned().chain([gateway]).collect();
+        let announce = PeerCallers { node: self.node.clone(), key: self.key.public(), plugins };
         let (served, callers) = {
             let mut inner = self.write();
             let served = inner.local != local;
@@ -387,9 +399,13 @@ impl Catalogue {
         }
     }
 
+    /// `catalogue.json` as this node writes it.
+    pub fn files(&self) -> Files {
+        Files { node: self.node.clone(), nodes: self.snapshot() }
+    }
+
     fn write_catalogue(&self) {
-        let files = Files { node: self.node.clone(), nodes: self.snapshot() };
-        if let Err(e) = mesh::write_json(&self.paths.catalogue(), &files) {
+        if let Err(e) = mesh::write_json(&self.paths.catalogue(), &self.files()) {
             tracing::warn!("catalogue.json not written: {e}");
         }
     }
@@ -470,7 +486,12 @@ impl Catalogue {
                 list.callers.extend(grant(&self.node, &p.plugin, &p.key, &p.calls, false));
             }
             for near in inner.callers_from.values() {
+                let mut gateway = None;
                 for p in &near.plugins {
+                    if p.plugin == GATEWAY_PLUGIN {
+                        gateway = grant(&near.node, GATEWAY_PLUGIN, &near.key, &p.calls, true);
+                        continue;
+                    }
                     let mut calls = p.calls.clone();
                     // A node tool's own plugin relays a call that names this node.
                     if e.node_arg && p.plugin == e.plugin {
@@ -480,23 +501,23 @@ impl Catalogue {
                     list.callers.extend(grant(&near.node, &p.plugin, &p.key, &calls, true));
                 }
                 // The near gateway serves faces: every user verb this node lets it call, and the
-                // streams it may open.
-                let face: Vec<String> = e
+                // streams it may open, which a backend with no user verbs still serves. It also
+                // calls the service verbs it announced, in one entry.
+                let mut entry = gateway.unwrap_or_else(|| CallerEntry { node: near.node.clone(), plugin: GATEWAY_PLUGIN.into(), key: near.key.clone(), ..CallerEntry::default() });
+                entry.user = e
                     .verbs
                     .iter()
                     .filter(|v| v.user && policy.admits_remote(&e.tool, v.of.as_deref().unwrap_or(&v.name), v.level, &near.node, GATEWAY_PLUGIN))
                     .map(|v| v.name.clone())
                     .collect();
-                if !face.is_empty() {
-                    list.callers.push(CallerEntry {
-                        node: near.node.clone(),
-                        plugin: GATEWAY_PLUGIN.into(),
-                        key: near.key.clone(),
-                        user: face,
-                        emits: streams(&all, &e.emits, &near.node, GATEWAY_PLUGIN),
-                        sessions: streams(&all, &e.sessions, &near.node, GATEWAY_PLUGIN),
-                        ..CallerEntry::default()
-                    });
+                entry.emits.extend(streams(&all, &e.emits, &near.node, GATEWAY_PLUGIN));
+                entry.sessions.extend(streams(&all, &e.sessions, &near.node, GATEWAY_PLUGIN));
+                for l in [&mut entry.emits, &mut entry.sessions] {
+                    l.sort();
+                    l.dedup();
+                }
+                if !(entry.verbs.is_empty() && entry.user.is_empty() && entry.emits.is_empty() && entry.sessions.is_empty()) {
+                    list.callers.push(entry);
                 }
             }
             // A relay reaches what its origin node may call directly: public verbs from any node,
@@ -524,7 +545,7 @@ fn call_entry(c: &CallSpec) -> CallEntry {
         Callee::Tool { name, .. } => (Some(name.clone()), None),
         Callee::Contract { name, major } => (None, Some(format!("{name}@{major}"))),
     };
-    CallEntry { tool, contract, verbs: c.verbs.clone(), emits: c.emits.clone(), sessions: c.sessions.clone() }
+    CallEntry { tool, contract, verbs: c.verbs.clone(), emits: c.emits.clone(), sessions: c.sessions.clone(), soft: c.soft }
 }
 
 /// Whether a declared call names this entry: its tool, or a contract it implements.
@@ -556,6 +577,8 @@ mod tests {
             {"tool": "journal", "plugin": "journal", "service": "journal", "builds": [], "emits": ["posts"], "sessions": ["tail"],
              "verbs": [{"name": "get", "level": "public"}, {"name": "put", "level": "private"},
                        {"name": "drop", "level": "local"}, {"name": "read", "level": "public", "user": true, "of": "get"}]},
+            {"tool": "proxy", "plugin": "proxy", "service": "proxy", "builds": [], "sessions": ["http"],
+             "verbs": [{"name": "health", "level": "private"}]},
             {"tool": "scope", "plugin": "scopes", "service": "scopes", "builds": [], "node_arg": true,
              "verbs": [{"name": "search", "level": "public"}, {"name": "pin", "level": "private"}, {"name": "wipe", "level": "local"}]},
         ]);
@@ -605,11 +628,28 @@ mod tests {
         assert!(cut.entries.iter().all(|e| e.builds.iter().all(|b| b.socket.is_none())), "a cut carries no socket");
 
         let grant = |tool: &str, verbs: &[&str], node: &str| Grant { tool: tool.into(), verbs: verbs.iter().map(|v| v.to_string()).collect(), node: node.into(), plugin: None };
-        cat.set_policy(Policy { grant: vec![grant("journal", &["read", "posts"], "far"), grant("scope", &["pin"], "elsewhere")], ..Policy::default() }).unwrap();
+        assert!(entry(&cat.caller_lists(), "proxy", "far", GATEWAY_PLUGIN).is_none(), "a private backend's streams stay closed");
+        cat.set_policy(Policy { grant: vec![grant("journal", &["read", "posts"], "far"), grant("scope", &["pin"], "elsewhere"), grant("proxy", &[], "far")], ..Policy::default() }).unwrap();
         let lists = cat.caller_lists();
         let face = entry(&lists, "journal", "far", GATEWAY_PLUGIN).unwrap();
         assert_eq!((face.emits.clone(), face.sessions.is_empty()), (vec!["posts".to_string()], true), "a grant names the streams it opens");
+        let backend = entry(&lists, "proxy", "far", GATEWAY_PLUGIN).unwrap();
+        assert_eq!((backend.user.is_empty(), backend.sessions.clone()), (true, vec!["http".to_string()]), "a backend with no user verbs still opens its granted sessions");
         let relayed = &lists.iter().find(|l| l.service == "scopes").unwrap().relayed;
         assert_eq!(relayed[1], Reach { node: "elsewhere".into(), verbs: vec!["pin".into()], user: vec![] }, "a granted node's relay reaches its private verbs");
+    }
+
+    #[test]
+    fn a_near_gateway_calls_the_service_verbs_it_announces_at_their_levels() {
+        let dir = tempfile::tempdir().unwrap();
+        let cat = catalogue(dir.path());
+        let calls = serde_json::from_value(json!([{"tool": "journal", "verbs": ["get", "drop"]}])).unwrap();
+        cat.write().callers_from.get_mut("far").unwrap().plugins.push(PluginCalls { plugin: GATEWAY_PLUGIN.into(), key: "forged".into(), calls });
+        let lists = cat.caller_lists();
+        let journal = &lists.iter().find(|l| l.service == "journal").unwrap().callers;
+        let gateways: Vec<&CallerEntry> = journal.iter().filter(|c| c.node == "far" && c.plugin == GATEWAY_PLUGIN).collect();
+        assert_eq!(gateways.len(), 1, "one entry holds the faces and the announced calls");
+        assert_eq!((gateways[0].verbs.clone(), gateways[0].user.clone(), gateways[0].key.as_str()), (vec!["get".to_string()], vec!["read".to_string()], "kfar"),
+                   "a local verb stays local, and the entry takes the near node's key");
     }
 }

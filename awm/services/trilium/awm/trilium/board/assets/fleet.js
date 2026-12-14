@@ -1,5 +1,6 @@
 // Fleet status: a verdict, the problems, one card per node in the style of capella's Rainmeter
-// skins, the singletons, live SSH connections, the outsource providers, the edge permissions and the plugin grid. The roster note gives the
+// skins, the singletons, live SSH connections, the outsource providers, the edge permissions, the
+// call graph (callgraph.js) and the plugin grid. The roster note gives the
 // fleet. Machine figures come from alcor's metrics route, asked only while this note is on
 // screen. One answer for every node arrives with the page's first draw. After it, each node's
 // answer holds until the node sends more, so the page runs no timer.
@@ -248,8 +249,7 @@ function draw() {
   v.querySelector(".vs").textContent = `${connected} live SSH connections · ${singles.filter((s) => s.health === "up").length} of ${singles.length} singletons up${hosts.length ? ` on ${hosts.join(" and ")}` : ""}`;
   $(".awm-problems").replaceChildren(...(pr.length ? [el("h3", { class: "awm-sh" }, "Problems"), el("div", { class: "awm-probs" },
     ...pr.map(([level, node, text]) => el("div", { class: `awm-prob ${level}` }, el("span", { class: "awm-tag node" }, node), el("span", {}, text))))] : []));
-  const callers = (s) => (((roster.edges || {}).singletons || []).find((t) => t.tool === s.service && t.host === s.host) || {}).callers || [];
-  $(".awm-sgs").replaceChildren(...(singles.length ? singles.map((s) => el("div", { class: "awm-sg", title: `callers: ${callers(s).join(", ") || "its host only"}` },
+  $(".awm-sgs").replaceChildren(...(singles.length ? singles.map((s) => el("div", { class: "awm-sg" },
     s.health === "up" ? mark("up", "up") : s.health === "down" ? mark("down", "down") : el("span", { class: "g-off", title: "unknown" }, "?"),
     el("span", { class: "awm-mono" }, s.service), el("span", { class: "awm-tag node" }, s.host)))
     : [empty("No singletons in the roster.")]));
@@ -280,13 +280,71 @@ function drawEdges() {
     const e = at.get(`${from}>${to}`);
     if (!e) return el("td", {}, "");
     const [cls, letter, what] = KEY[e.key];
-    const tools = e.key === "service" ? `, opens ${e.tools.join(", ") || "nothing"}` : "";
-    return el("td", {}, el("span", { class: cls, title: `${from} → ${to} over ${e.network}: ${what}${tools}` }, letter));
+    return el("td", {}, el("span", { class: cls, title: `${from} → ${to} over ${e.network}: ${what}` }, letter));
   };
   $(".awm-edges").replaceChildren(names.length ? el("div", { class: "awm-mx-wrap" }, el("table", { class: "awm-mx" },
     el("thead", {}, el("tr", {}, el("th", { class: "p" }, "from \\ to"), ...names.map((n) => el("th", {}, n)))),
     el("tbody", {}, ...names.map((f) => el("tr", {}, el("th", { class: "p" }, f), ...names.map((t) => cell(f, t)))))))
     : empty("The roster carries no edge list."));
+}
+
+// -- the call graph: drawn on a roster change; the force view relaxes again on each drag ---------------------------------------
+
+let cgView = remembered("awm-fleet-cg", "deps");
+const cgPos = new Map();         // the force layout's points, kept across redraws so a roster change moves little
+const CG_LEGEND = {
+  deps: "An arrow per declared call, labelled with its verbs. Dashed: a soft call. Red: a call no plugin answers.",
+  place: "One column per node with the tools it serves and their public verbs. Italic: a face, served by its host. Faded: a node not connected, shown with its last catalogue.",
+  force: `Each plugin on each node, held with its node. A link's weight is its calls in ${CG_DAYS} days. Dashed: declared but never called, a candidate to drop. Drag a node or a plugin.`,
+};
+
+function drawPlacement(model) {
+  const lv = (v) => el("span", { title: v.user ? "a user verb" : "a service verb" }, v.name);
+  return el("div", { class: "awm-place" }, ...placement(model).map((n) => el("div", { class: `col${n.connected ? "" : " off"}` },
+    el("h4", {}, n.node, n.connected ? null : el("small", {}, " not connected")),
+    ...n.tools.map((t) => el("div", {}, n.connected && t.up ? mark("up", "a build is up") : mark("off", "no build up"), " ",
+      el("span", { class: "awm-mono" }, t.tool), t.plugin !== t.tool ? el("small", {}, ` ${t.plugin}`) : null,
+      el("div", { class: "verbs" }, ...t.verbs.flatMap((v, i) => (i ? [" ", lv(v)] : [lv(v)]))))),
+    ...n.faces.map((f) => el("div", { class: "face", title: `served by ${f.host}` }, `${f.tool} → ${f.host}`)))));
+}
+
+function drawForce(wrap, model) {
+  const fm = forceModel(model), pos = cgPos;
+  forceLayout(fm, { pos });
+  wrap.innerHTML = forceSvg(fm, pos);
+  let drag = null;
+  wrap.onpointerdown = (ev) => {
+    const g = ev.target.closest("[data-id],[data-group]");
+    if (!g) return;
+    const ids = g.dataset.id ? [g.dataset.id] : fm.inst.filter((i) => i.node === g.dataset.group).map((i) => i.id);
+    drag = { ids: new Set(ids), x: ev.clientX, y: ev.clientY, scale: 900 / wrap.firstChild.getBoundingClientRect().width };
+    wrap.setPointerCapture(ev.pointerId);
+  };
+  wrap.onpointermove = (ev) => {
+    if (!drag) return;
+    const [dx, dy] = [(ev.clientX - drag.x) * drag.scale, (ev.clientY - drag.y) * drag.scale];
+    [drag.x, drag.y] = [ev.clientX, ev.clientY];
+    for (const id of drag.ids) { const p = pos.get(id); p.x += dx; p.y += dy; }
+    forceLayout(fm, { pos, pinned: drag.ids, steps: 12 });
+    wrap.innerHTML = forceSvg(fm, pos);
+  };
+  wrap.onpointerup = wrap.onpointercancel = () => { drag = null; };
+}
+
+function drawGraph() {
+  const model = callModel(roster.mesh);
+  for (const b of box.querySelectorAll(".awm-cg-tabs button")) b.setAttribute("aria-pressed", String(b.dataset.view === cgView));
+  $(".awm-cg-legend").textContent = CG_LEGEND[cgView];
+  const wrap = $(".awm-cg-view");
+  wrap.onpointerdown = wrap.onpointermove = wrap.onpointerup = wrap.onpointercancel = null;
+  if (!model.plugins.size) return wrap.replaceChildren(empty("The roster carries no catalogue yet."));
+  if (cgView === "deps") wrap.innerHTML = depsSvg(model);
+  else if (cgView === "place") wrap.replaceChildren(drawPlacement(model));
+  else drawForce(wrap, model);
+}
+
+for (const b of box.querySelectorAll(".awm-cg-tabs button")) {
+  b.addEventListener("click", () => { cgView = b.dataset.view; remember("awm-fleet-cg", cgView); drawGraph(); });
 }
 
 // One redraw per microtask, however many answers land together.
@@ -380,6 +438,7 @@ function countCards(note) {
 function paint() {
   drawProviders();
   drawEdges();
+  drawGraph();
   draw();
   followAll();
 }

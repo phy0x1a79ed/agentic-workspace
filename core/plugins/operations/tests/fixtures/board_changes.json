@@ -87,14 +87,7 @@
       "created": 1790000005.0,
       "updated": 1790000006.0,
       "ended_at": null,
-      "asks": [
-        {
-          "at": 1790000005.0,
-          "text": "approve the edit",
-          "ended_at": 1790000006.0,
-          "ended_how": "done"
-        }
-      ],
+      "asks": [],
       "approvals": []
     },
     {

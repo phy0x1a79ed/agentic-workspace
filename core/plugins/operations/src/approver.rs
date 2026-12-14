@@ -34,8 +34,6 @@ pub const PORTAL_CALLBACK: &str = "/__auth/portal";
 pub const MINUTES_MIN: i64 = 15;
 pub const MINUTES_MAX: i64 = 1440;
 pub const BURST_COUNTS: [i64; 3] = [1, 2, 4];
-/// The order kinds alcor signs. `agent` replaces spawn and new_from (CONTRACT.md b11adebc).
-pub const ORDER_KINDS: [&str; 3] = ["agent", "retire", "service"];
 /// How long one passkey approval keeps the Ops service switches open.
 pub const SERVICE_WINDOW_S: f64 = 300.0;
 const ASK_GRANTS_NOTHING: &str = "an ask grants nothing: its requester ends it once the task is done";
@@ -104,9 +102,14 @@ fn sha_hex(text: &str) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))
 }
 
-/// The 2fa calls the modal makes, through this node's gateway.
+/// The approver's calls to other plugins, through this node's gateway: the modal's 2fa calls,
+/// and the line that tells a requester how its request ended.
 pub trait Tools: Send + Sync {
     fn twofa<'a>(&'a self, verb: &'a str, args: Value) -> BoxFut<'a, Result<Value, String>>;
+    /// Push one line into `session` on `node`, or on this node when `node` is None.
+    fn tell<'a>(&'a self, _node: Option<&'a str>, _session: &'a str, _line: &'a str) -> BoxFut<'a, Result<(), String>> {
+        Box::pin(async { Err("this approver tells no session".to_string()) })
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -138,7 +141,7 @@ CREATE TABLE IF NOT EXISTS reg_challenges (reg_id TEXT PRIMARY KEY, challenge TE
 CREATE TABLE IF NOT EXISTS requests (request_id TEXT PRIMARY KEY, card_id TEXT, kind TEXT NOT NULL,
     node TEXT, reason TEXT, minutes INTEGER, payload TEXT, requester_session TEXT,
     created REAL NOT NULL, expires REAL NOT NULL, status TEXT NOT NULL, decided_at REAL,
-    device TEXT, grant_env TEXT, cert TEXT, poll_secret_sha TEXT, enrol_token TEXT);
+    device TEXT, grant_env TEXT, cert TEXT, poll_secret_sha TEXT, enrol_token TEXT, requester_node TEXT);
 CREATE TABLE IF NOT EXISTS windows (window_id TEXT PRIMARY KEY, device_id TEXT NOT NULL,
     kinds TEXT NOT NULL, cards TEXT NOT NULL, opened REAL NOT NULL, not_after REAL NOT NULL,
     ip TEXT, closed_at REAL, closed_reason TEXT);
@@ -229,6 +232,10 @@ impl Approver {
         // credentials.synced came after the first enrolments: their rows read NULL, shown as unknown.
         if db.prepare("SELECT synced FROM credentials LIMIT 0").is_err() {
             db.execute_batch("ALTER TABLE credentials ADD COLUMN synced INTEGER")?;
+        }
+        // requests.requester_node came with the pushed answer: an older row reads NULL, and its line goes to its card's node.
+        if db.prepare("SELECT requester_node FROM requests LIMIT 0").is_err() {
+            db.execute_batch("ALTER TABLE requests ADD COLUMN requester_node TEXT")?;
         }
         // The kind column holds a request's type. A request from before types holds a task name there: the next sweep expires it.
         db.execute("UPDATE requests SET expires=MIN(expires, ?) WHERE status='pending' AND kind NOT IN ('ask', 'window', 'credential')", [clock()])?;
@@ -385,7 +392,7 @@ impl Approver {
         };
         let label = if name.is_empty() { "unnamed" } else { name };
         let mut out = self.approval_request("credential", None, &format!("enrol device {label}, code {code}"),
-                                            15, json!({"mint": "enrol_token", "name": name, "code": code}), None, None).await?;
+                                            15, json!({"mint": "enrol_token", "name": name, "code": code}), None, None, None).await?;
         self.conn().execute("UPDATE requests SET poll_secret_sha=? WHERE request_id=?", params![sha_hex(&secret), out["request_id"].as_str()])?;
         out["poll_secret"] = json!(secret);
         out["code"] = json!(code);
@@ -572,10 +579,11 @@ impl Approver {
         Ok(())
     }
 
-    /// Open a request on the requester's own card (R97 item 1). A relay may pass the id it
-    /// minted while alcor was away.
+    /// Open a request on the requester's own card (R97 item 1). The requester's session hears
+    /// how the request ends, on `requester_node`. A relay may pass the id it minted while alcor
+    /// was away.
     #[allow(clippy::too_many_arguments)]
-    pub async fn approval_request(&self, ty: &str, node: Option<&str>, reason: &str, minutes: i64, payload: Value, requester_session: Option<&str>, request_id: Option<&str>) -> AResult<Value> {
+    pub async fn approval_request(&self, ty: &str, node: Option<&str>, reason: &str, minutes: i64, payload: Value, requester_session: Option<&str>, requester_node: Option<&str>, request_id: Option<&str>) -> AResult<Value> {
         if !(MINUTES_MIN..=MINUTES_MAX).contains(&minutes) {
             return Err(bad(format!("minutes is {MINUTES_MIN} to {MINUTES_MAX}")));
         }
@@ -607,9 +615,9 @@ impl Approver {
             .await
             .map_err(|e| ApproverError::new("failed", e.to_string()))??;
         self.conn().execute(
-            "INSERT INTO requests(request_id, card_id, kind, node, reason, minutes, payload, requester_session, created, expires, status) \
-             VALUES (?,?,?,?,?,?,?,?,?,?,'pending')",
-            params![request_id, card_id, ty, node, reason, minutes, Value::Object(payload).to_string(), requester_session, now, now + REQUEST_TTL_S],
+            "INSERT INTO requests(request_id, card_id, kind, node, reason, minutes, payload, requester_session, requester_node, created, expires, status) \
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,'pending')",
+            params![request_id, card_id, ty, node, reason, minutes, Value::Object(payload).to_string(), requester_session, requester_node, now, now + REQUEST_TTL_S],
         )?;
         self.signal("sweep");
         Ok(json!({"request_id": request_id, "card_id": card_id, "expires": now + REQUEST_TTL_S}))
@@ -618,12 +626,12 @@ impl Approver {
     fn request_row(&self, request_id: &str) -> AResult<Map<String, Value>> {
         let db = self.conn();
         let mut st = db.prepare(
-            "SELECT request_id, card_id, kind, node, reason, minutes, requester_session, created, expires, status, decided_at, cert, payload, grant_env, device \
+            "SELECT request_id, card_id, kind, node, reason, minutes, requester_session, requester_node, created, expires, status, decided_at, cert, payload, grant_env, device \
              FROM requests WHERE request_id=?",
         )?;
         let row = st.query_row([request_id], |r| {
             let mut m = Map::new();
-            for (i, k) in ["request_id", "card_id", "type", "node", "reason", "minutes", "requester_session", "created", "expires", "status", "decided_at", "cert", "payload", "grant_env", "device"].iter().enumerate() {
+            for (i, k) in ["request_id", "card_id", "type", "node", "reason", "minutes", "requester_session", "requester_node", "created", "expires", "status", "decided_at", "cert", "payload", "grant_env", "device"].iter().enumerate() {
                 let v: rusqlite::types::Value = r.get(i)?;
                 m.insert((*k).into(), sql_json(v));
             }
@@ -713,7 +721,25 @@ impl Approver {
             }
         }
         self.signal(&format!("req:{request_id}"));
-        self.approval_get(request_id)
+        let got = self.approval_get(request_id)?;
+        self.tell_requester(&got, device);
+        Ok(got)
+    }
+
+    /// Push how a request ended into the session that made it. The send runs on its own, so a
+    /// slow or absent session never holds up Tony's tap.
+    fn tell_requester(&self, got: &Value, device: Option<&str>) {
+        let (Some(session), Some(line)) = (got["requester_session"].as_str().filter(|s| !s.is_empty()), decision_line(got, device)) else { return };
+        let node = got["requester_node"].as_str().map(str::to_string).or_else(|| {
+            let card = self.store.card_get(got["card_id"].as_str()?).ok()?;
+            card["node"].as_str().map(str::to_string)
+        });
+        let (tools, session) = (self.tools.clone(), session.to_string());
+        tokio::spawn(async move {
+            if let Err(e) = tools.tell(node.as_deref(), &session, &line).await {
+                tracing::info!("operations: {session} did not take the line on its request: {e}");
+            }
+        });
     }
 
     /// Decide one request. An approval carries the passkey assertion over this request alone.
@@ -902,10 +928,20 @@ impl Approver {
             if let Some(request_id) = pending {
                 return Ok(json!({"needs_approval": true, "request_id": request_id}));
             }
-            let r = self.approval_request("window", None, "Allow Ops to switch services for 5 minutes", MINUTES_MIN, json!({"gate": crate::api::VAULT_ONLY_GATE}), None, None).await?;
+            let r = self.approval_request("window", None, "Allow Ops to switch services for 5 minutes", MINUTES_MIN, json!({"gate": crate::api::VAULT_ONLY_GATE}), None, None, None).await?;
             return Ok(json!({"needs_approval": true, "request_id": r["request_id"]}));
         }
         let env = self.issue_order("service", &node, json!({"service": service, "on": on}))?;
+        Ok(json!({"order_id": env["order"]["order_id"]}))
+    }
+
+    /// Retire a session on `node` from the vault: a signed `retire` order its reflection runs as `stop`.
+    pub fn retire(&self, node: &str, session_id: &str) -> AResult<Value> {
+        let node = self.order_node("retire", Some(node))?;
+        if awm_plugin_sdk::ids::SessionId::parse(session_id).is_err() {
+            return Err(bad("session_id is an R9 session id"));
+        }
+        let env = self.issue_order("retire", &node, json!({"session_id": session_id}))?;
         Ok(json!({"order_id": env["order"]["order_id"]}))
     }
 
@@ -934,16 +970,6 @@ impl Approver {
             payload["effort"] = json!(e);
         }
         let env = self.issue_order("agent", &node, payload)?;
-        Ok(json!({"order_id": env["order"]["order_id"]}))
-    }
-
-    /// Retire a session on `node` from the vault: a signed `retire` order its reflection runs as `stop`.
-    pub fn retire(&self, node: &str, session_id: &str) -> AResult<Value> {
-        let node = self.order_node("retire", Some(node))?;
-        if !is_id(session_id) {
-            return Err(bad("session_id is a session id"));
-        }
-        let env = self.issue_order("retire", &node, json!({"session_id": session_id}))?;
         Ok(json!({"order_id": env["order"]["order_id"]}))
     }
 
@@ -1073,6 +1099,22 @@ impl Approver {
 }
 
 /// An approval as the board names it: what its payload opens or mints, the reason, and its minutes.
+/// The line a requester's session reads when its request is approved, denied or expired.
+/// An approved ssh credential carries its certificate, which the session installs itself.
+fn decision_line(got: &Value, device: Option<&str>) -> Option<String> {
+    let what = format!("{} ({})", got["request_id"].as_str().unwrap_or_default(), got["reason"].as_str().unwrap_or_default());
+    let by = device.and_then(|d| d.strip_prefix("slack:")).map(|admin| format!("{admin}, in Slack,")).unwrap_or_else(|| "Tony".into());
+    Some(match got["status"].as_str()? {
+        "approved" => match got["ssh_cert"].as_str() {
+            Some(cert) => format!("{by} approved your request {what}. Save this certificate beside your key as <key>-cert.pub: {cert}"),
+            None => format!("{by} approved your request {what}. The grant holds for {} minutes.", got["minutes"]),
+        },
+        "denied" => format!("{by} denied your request {what}. Nothing was granted."),
+        "expired" => format!("Your request {what} expired unanswered. Nothing was granted."),
+        _ => return None,
+    })
+}
+
 fn summary_of(payload: Option<&str>, reason: &str, minutes: i64) -> String {
     let payload = payload_of(payload);
     let what = payload["gate"].as_str().or(payload["mint"].as_str()).unwrap_or("approval");

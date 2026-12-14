@@ -174,6 +174,11 @@ impl Channels {
         self.inbox.send_modify(|n| *n += 1);
     }
 
+    /// Bumped on each inbox entry, for a holder in this process.
+    pub fn inbox_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.inbox.subscribe()
+    }
+
     // -- verbs ---------------------------------------------------------------
 
     pub async fn open(self: &Arc<Self>, holder: &Holder, kind: &str, os: Option<&str>, persistent: bool) -> Res<Value> {
@@ -286,8 +291,9 @@ impl Channels {
         let size = local.metadata().map_err(|e| refuse(e.to_string()))?.len();
         let keyed = keyed(&row);
         let key: Option<[u8; 32]> = keyed.then(rand::random);
-        let id = files::upload(&row.link, local, key.as_ref()).await.map_err(refuse)?;
-        let mut file = json!({"id": id, "name": file_name, "size": size});
+        let stored = self.upload_named(&row, local, &file_name, key.as_ref()).await?;
+        let (id, url) = (self::text(&stored, "name"), self::text(&stored, "url"));
+        let mut file = json!({"name": id, "size": size, "url": url});
         let message = match key {
             Some(key) => {
                 file["key"] = json!(crypto::b64(&key));
@@ -297,7 +303,20 @@ impl Channels {
             None => json!({"file": file, "text": text}),
         };
         let seq = self.post_room(holder, &row, message, &format!("{text}\n(file {file_name}, {size} bytes, sent from {path})")).await?;
-        Ok(json!({"name": row.name, "sent": seq, "sealed": keyed, "file": {"id": id, "name": file_name, "size": size, "url": format!("{}/file/{id}", row.link)}}))
+        Ok(json!({"name": row.name, "sent": seq, "sealed": keyed, "file": {"name": id, "size": size, "url": url}}))
+    }
+
+    /// Upload `local` under a name the room does not hold yet: `as_name` cleaned, else with a
+    /// short prefix that makes it new.
+    async fn upload_named(&self, row: &Row, local: &std::path::Path, as_name: &str, key: Option<&[u8; 32]>) -> Res<Value> {
+        let base = files::room_name(std::path::Path::new(as_name));
+        match files::upload(&row.link, local, &base, key, false).await {
+            Err(e) if e.contains("holds a file of that name") => {
+                let fresh = format!("{}-{base}", hex::encode(rand::random::<[u8; 3]>()));
+                files::upload(&row.link, local, &fresh, key, false).await.map_err(refuse)
+            }
+            other => other.map_err(refuse),
+        }
     }
 
     /// Post one message into a room, sealed when the room has its keys, and record `said` in the
@@ -417,6 +436,73 @@ impl Channels {
         Ok(json!({"closed": row.name}))
     }
 
+    /// A room you hold, or a refusal naming the verb that needs one.
+    fn room(&self, holder: &Holder, name: Option<&str>, what: &str) -> Res<Row> {
+        let row = self.pick(holder, name)?;
+        if row.kind != "room" {
+            return Err(refuse(format!("{what} works on a room, and {} is a {}", row.name, row.kind)));
+        }
+        Ok(row)
+    }
+
+    /// The room's messages from the relay's record, which marks each gap in their numbers.
+    pub async fn history(&self, holder: &Holder, name: Option<&str>, after: Option<i64>, limit: Option<i64>) -> Res<Value> {
+        let row = self.room(holder, name, "history")?;
+        let args = json!({"member": member(&holder.session, &holder.name, &holder.level), "name": row.name, "after": after.unwrap_or(0), "limit": limit});
+        let mut out = self.relay("history", args, Duration::from_secs(60)).await.map_err(refuse)?;
+        if keyed(&row) {
+            out["note"] = json!("the room is encrypted, so the relay holds sealed text; this node's transcript holds it in the clear");
+            out["transcript"] = json!(self.transcripts.path(&row.name));
+        }
+        Ok(out)
+    }
+
+    /// Save the files message `seq` carried on this node.
+    pub async fn message_files(&self, holder: &Holder, name: Option<&str>, seq: i64) -> Res<Value> {
+        let row = self.room(holder, name, "get files")?;
+        if keyed(&row) {
+            return Err(refuse("an encrypted room's files arrive saved beside its transcript; the pushed line names where"));
+        }
+        let got = self.history(holder, Some(&row.name), Some(seq - 1), Some(1)).await?;
+        let message = got["messages"].as_array().into_iter().flatten().find(|m| m["seq"].as_i64() == Some(seq)).cloned().ok_or_else(|| refuse(format!("room {} holds no message {seq}", row.name)))?;
+        let file = message["body"].get("file").filter(|f| f.is_object()).cloned().ok_or_else(|| refuse(format!("message {seq} carries no file")))?;
+        let file_name = text(&file, "name");
+        let dest = files::saved_path(&self.transcripts.root, &row.name, seq, &file_name);
+        let size = files::download(&row.link, &file_address(&file), &dest, None).await.map_err(refuse)?;
+        Ok(json!({"name": row.name, "seq": seq, "files": [{"name": file_name, "size": size, "path": dest}]}))
+    }
+
+    /// Empty the room's history, files and numbering on the same link (F3).
+    pub async fn clear(&self, holder: &Holder, name: Option<&str>) -> Res<Value> {
+        let row = self.room(holder, name, "clear")?;
+        let args = json!({"member": member(&holder.session, &holder.name, &holder.level), "name": row.name});
+        let out = self.relay("clear", args, Duration::from_secs(60)).await.map_err(refuse)?;
+        self.store.set_cursor(&row.name, 0);
+        self.transcripts.append(&row.name, 0, "host", "relay", "(the room was cleared: its history, files and numbering start again)");
+        Ok(json!({"name": row.name, "cleared": true, "link": row.link, "epoch": out["epoch"]}))
+    }
+
+    /// Take back message `seq`, which this side sent.
+    pub async fn take_back(&self, holder: &Holder, name: Option<&str>, seq: i64) -> Res<Value> {
+        let row = self.room(holder, name, "take_back")?;
+        let args = json!({"member": member(&holder.session, &holder.name, &holder.level), "name": row.name, "seq": seq});
+        self.relay("take_back", args, Duration::from_secs(60)).await.map_err(refuse)
+    }
+
+    /// Replace the file this side uploaded under the file's own name.
+    pub async fn replace(&self, holder: &Holder, name: Option<&str>, path: &str) -> Res<Value> {
+        let row = self.room(holder, name, "replace")?;
+        let local = std::path::Path::new(path);
+        if !local.is_absolute() || !local.is_file() {
+            return Err(refuse(format!("replace names a file on your node by its absolute path; {path:?} is not one")));
+        }
+        if keyed(&row) {
+            return Err(refuse("an encrypted room seals each file under its own key, so send the new file with post file"));
+        }
+        let stored = files::upload(&row.link, local, &files::room_name(local), None, true).await.map_err(refuse)?;
+        Ok(json!({"name": row.name, "replaced": stored}))
+    }
+
     // -- lifecycle -----------------------------------------------------------
 
     /// Follow every open machine again from its saved cursor, feed the rooms, and drop each
@@ -528,7 +614,7 @@ impl Channels {
         }
     }
 
-    fn public(&self, row: &Row) -> Value {
+    pub fn public(&self, row: &Row) -> Value {
         json!({
             "name": row.name, "kind": row.kind, "lasts": row.lasts, "trust": row.trust, "holder_level": row.holder_level,
             "open": row.open, "link": row.link, "ended": row.ended, "messages": row.cursor,
@@ -716,6 +802,22 @@ impl Channels {
             return;
         }
         let seq = message.get("seq").and_then(Value::as_i64).unwrap_or(0);
+        if by == "relay" {
+            // tether-relay's own notice: a message taken back, a file replaced, or the room cleared.
+            let about = if let Some(n) = body.get("taken_back").and_then(Value::as_i64) {
+                format!("message {n} was taken back by the side that sent it.")
+            } else if let Some(f) = body.get("replaced").filter(|f| f.is_object()) {
+                format!("file {} was replaced; get it again at {}.", text(f, "name"), text(f, "url"))
+            } else if body.get("cleared").is_some() {
+                self.store.set_cursor(&name, 0);
+                "was cleared: its history, files and numbering start again.".to_string()
+            } else {
+                format!("the relay says {body}")
+            };
+            self.transcripts.append(&name, seq, "relay", "relay", &about);
+            self.push(&row, lines::notice(&row.kind, &name, &about));
+            return;
+        }
         let who = message.get("who").and_then(Value::as_str).filter(|w| !w.is_empty()).unwrap_or("?").to_string();
         if by == "member" {
             // Another of our sessions: a plain room only, at the level its node stamped.
@@ -757,7 +859,7 @@ impl Channels {
             let got = if file.get("key").is_some() && key.is_none() {
                 Err("its key is not 32 bytes of base64".to_string())
             } else {
-                files::download(&row.link, &text(&file, "id"), &dest, key.as_ref()).await
+                files::download(&row.link, &file_address(&file), &dest, key.as_ref()).await
             };
             let saved = match got {
                 Ok(size) => json!({"name": file_name, "size": size, "path": dest}),
@@ -908,6 +1010,11 @@ pub struct Write {
 /// Whether a room has the keys to seal what our side sends.
 fn keyed(row: &Row) -> bool {
     row.crypto.as_ref().is_some_and(|c| c.get("out").is_some_and(|o| !o.is_null() && o != ""))
+}
+
+/// The name a file is fetched by: its room name, or the id a v0.6 relay gave it.
+fn file_address(file: &Value) -> String {
+    Some(text(file, "id")).filter(|i| !i.is_empty()).unwrap_or_else(|| text(file, "name"))
 }
 
 /// The text a message carries beside a file, or nothing.

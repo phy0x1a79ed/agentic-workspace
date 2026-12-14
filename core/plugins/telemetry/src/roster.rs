@@ -21,6 +21,8 @@ pub const SETTLE_FOR: Duration = Duration::seconds(90);
 pub const REVIVE_WAIT: Duration = Duration::minutes(15);
 
 pub type Ts = DateTime<Utc>;
+/// Calls between plugins: calling plugin → `tool verb` → count.
+pub type Calls = BTreeMap<String, BTreeMap<String, u64>>;
 
 /// An RFC 3339 string or unix seconds, as the emit payloads write `ts`.
 pub fn parse_ts(v: Option<&Value>) -> Option<Ts> {
@@ -150,6 +152,9 @@ pub enum Item {
     Boot(Boot),
     /// The node's outsource providers, read on each beat.
     Providers { rows: Vec<ProviderRow> },
+    /// The node's own catalogue entries as other nodes may see them, and the calls its plugins
+    /// made to other plugins in the force window: caller → `tool verb` → count.
+    Mesh { catalogue: Value, #[serde(default)] calls: Calls },
     /// A fact from a newer node that this roster does not know. It changes nothing.
     #[serde(other)]
     Unknown,
@@ -242,6 +247,11 @@ pub struct NodeState {
     pub down: Option<Ts>,
     #[serde(default)]
     pub back: Option<Back>,
+    /// The node's last reported catalogue, kept while it sleeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue: Option<Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub calls: Calls,
 }
 
 /// A session that went live, went, was renamed or changed state, for `telemetry/sessions`.
@@ -269,7 +279,7 @@ pub struct SessionEvent {
 /// What one report changed.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Applied {
-    /// The parts of the roster that changed: `nodes`, `sessions`, `services`, `usage`, `seats`.
+    /// The parts of the roster that changed: `nodes`, `sessions`, `services`, `usage`, `seats`, `mesh`.
     pub changed: BTreeSet<&'static str>,
     pub sessions: Vec<SessionEvent>,
     /// The roster does not know the node: it must send a hello first.
@@ -330,7 +340,7 @@ impl Roster {
         out
     }
 
-    /// Replace the seats with social's roster.
+    /// Replace the seats with the seat hosts' `channel list` rows.
     pub fn set_seats(&mut self, rows: &[Value]) -> Applied {
         let seats: BTreeMap<String, Value> = rows.iter().filter_map(seat_row).collect();
         self.seat_change(seats != self.seats, |s| s.seats = seats)
@@ -468,47 +478,94 @@ impl Roster {
         json!({"rev": self.rev, "services": rows})
     }
 
+    /// The mesh as the board draws it: each node's last reported catalogue, and each node `seen`,
+    /// the roster host's own catalogue, holds that never reported, both with public verbs only. A
+    /// silent node keeps its catalogue with `connected` false. With them, the calls between
+    /// plugins, by caller and callee tool, and the faces each node reaches.
+    pub fn mesh_view(&self, seen: &Value) -> Value {
+        let seen_nodes = seen.get("nodes").and_then(Value::as_object);
+        let mut nodes: BTreeMap<String, Value> = BTreeMap::new();
+        for (name, n) in &self.nodes {
+            let Some(mut cat) = n.catalogue.clone() else { continue };
+            let linked = seen_nodes.and_then(|s| s.get(name)).and_then(|c| c["connected"].as_bool()).unwrap_or(true);
+            cat["node"] = json!(name);
+            cat["connected"] = json!(n.down.is_none() && linked);
+            nodes.insert(name.clone(), public_only(cat));
+        }
+        for (name, cat) in seen_nodes.into_iter().flatten() {
+            nodes.entry(name.clone()).or_insert_with(|| public_only(cat.clone()));
+        }
+        let mut calls: BTreeMap<(&str, &str, &str), u64> = BTreeMap::new();
+        for (node, n) in &self.nodes {
+            for (caller, made) in &n.calls {
+                for (tool_verb, k) in made {
+                    let tool = tool_verb.split_once(' ').map_or(tool_verb.as_str(), |(t, _)| t);
+                    *calls.entry((node, caller, tool)).or_default() += k;
+                }
+            }
+        }
+        let calls: Vec<Value> = calls.into_iter().map(|((node, caller, tool), n)| json!({"node": node, "caller": caller, "tool": tool, "n": n})).collect();
+        let faces: Vec<Value> = self
+            .nodes
+            .iter()
+            .flat_map(|(node, n)| n.tools.iter().filter(|(_, u)| u.listed).filter_map(move |(t, u)| Some(json!({"node": node, "tool": t, "host": u.host.as_ref()?}))))
+            .collect();
+        json!({"nodes": nodes.into_values().collect::<Vec<_>>(), "calls": calls, "faces": faces})
+    }
+
     pub fn seats_view(&self) -> Value {
         json!({"rev": self.rev, "seats": self.seats.values().collect::<Vec<_>>()})
     }
 }
 
-/// One seat in one shape, keyed by its id `<account>/<channel>`. Social reports a seat two ways:
-/// a `social seats` row `{id, name, kind, holder, seat: {state, node, remote_control, session_id,
-/// rc_url, ..} | null}` (tagged with its `account`), and a `social/seats` event
-/// `{seat: "<account>/<channel>", label, state, node, level, scope, remote_control, session_id?, rc_url?, rc_live?,
+/// A node's catalogue as the vault and other nodes may see it: only public verbs, and no build's
+/// socket path, which names a file on its own node only.
+pub fn public_only(mut cat: Value) -> Value {
+    for e in cat["entries"].as_array_mut().into_iter().flatten() {
+        if let Some(verbs) = e["verbs"].as_array_mut() {
+            verbs.retain(|v| v["level"] == "public");
+        }
+        for b in e["builds"].as_array_mut().into_iter().flatten() {
+            if let Some(b) = b.as_object_mut() {
+                b.remove("socket");
+            }
+        }
+    }
+    cat
+}
+
+/// One seat in one shape, keyed by its id. Two readers report a seat: a `channel list` seat row
+/// `{kind: "seat", id, name, chat, node, level, state, occupant, link, ..}`, and a `social/seats`
+/// event `{seat: "<account>/<channel>", label, state, node, level, scope, remote_control, session_id?, rc_url?, rc_live?,
 /// model, effort, refresh, refresh_live?, held, paused, hold_until, ts}`, where `rc_live` answers a Remote Control flip:
 /// `applied`, `none` or `failed: <why>`, and `refresh_live` a Refresh: `pending` or `kept`. `held` is
 /// `outside:<sender>` or `scope`, and `hold_until` when the start breaker lets the seat start again.
-/// A channel that social.toml does not declare a seat (`seat: null`) has no row.
 fn seat_row(row: &Value) -> Option<(String, Value)> {
     let m = row.as_object()?;
-    let nested = m.get("seat").and_then(Value::as_object);
-    let key = match (m.get("seat"), nested) {
-        (Some(Value::String(id)), _) => id.clone(),
-        (_, Some(n)) => n.get("id").and_then(Value::as_str)?.to_string(),
-        _ => return None,
-    };
-    let src = nested.unwrap_or(m);
-    let text = |o: &serde_json::Map<String, Value>, k: &str| o.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+    let listed = m.get("kind").and_then(Value::as_str) == Some("seat");
+    let key = m.get(if listed { "id" } else { "seat" }).and_then(Value::as_str).filter(|k| !k.is_empty())?.to_string();
+    let text = |k: &str| m.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
     let mut out = json!({
         "seat": key,
-        "label": text(m, "label").or_else(|| text(m, "name")).unwrap_or_default(),
-        "state": text(src, "state").unwrap_or_else(|| "empty".into()),
-        "remote_control": src.get("remote_control").and_then(Value::as_bool).unwrap_or(false),
-        "node": text(src, "node").unwrap_or_default(),
-        "refresh": src.get("refresh").and_then(Value::as_bool).unwrap_or(false),
-        "paused": src.get("paused").and_then(Value::as_bool).unwrap_or(false),
+        "label": text("label").or_else(|| text("name")).unwrap_or_default(),
+        "state": text("state").unwrap_or_else(|| "empty".into()),
+        "remote_control": m.get("remote_control").and_then(Value::as_bool).unwrap_or(false),
+        "node": text("node").unwrap_or_default(),
+        "refresh": m.get("refresh").and_then(Value::as_bool).unwrap_or(false),
+        "paused": m.get("paused").and_then(Value::as_bool).unwrap_or(false),
     });
-    if let Some(until) = src.get("hold_until").or_else(|| src.get("breaker").and_then(|b| b.get("hold_until"))).and_then(Value::as_f64) {
+    if let Some(until) = m.get("hold_until").and_then(Value::as_f64) {
         out["hold_until"] = json!(until);
     }
     for k in ["session_id", "rc_url", "rc_live", "model", "effort", "refresh_live", "level", "scope", "held"] {
-        if let Some(v) = text(src, k) {
+        if let Some(v) = text(k) {
             out[k] = json!(v);
         }
     }
-    if let Some(ts) = text(m, "ts") {
+    if let Some(v) = text("occupant").filter(|_| listed) {
+        out["session_id"] = json!(v);
+    }
+    if let Some(ts) = text("ts") {
         out["ts"] = json!(ts);
     }
     Some((key, out))
@@ -737,6 +794,13 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
                 out.changed.insert("nodes");
             }
         }
+        Item::Mesh { catalogue, calls } if catalogue.is_object() => {
+            if (state.catalogue.as_ref(), &state.calls) != (Some(&catalogue), &calls) {
+                (state.catalogue, state.calls) = (Some(catalogue), calls);
+                out.changed.insert("mesh");
+            }
+        }
+        Item::Mesh { .. } => {}
     }
 }
 
@@ -930,16 +994,15 @@ mod tests {
         assert_eq!((&row["held"], &row["paused"], &row["hold_until"]), (&json!("outside:bob"), &json!(true), &json!(1800000000.0)), "and what holds the seat");
         assert!(r.seat_event(&json!({"state": "x", "name": "alice"})).changed.is_empty(), "a row with no seat id is ignored");
 
-        // Real-shaped `social seats` rows (account tagged by the catch-up) land on the same key and shape as events.
+        // A `channel list` seat row lands on the same key and shape as the event for that seat.
         let mut r = Roster::default();
-        let held = json!({"id": "C042", "name": "alice", "kind": "channel", "holder": null, "account": "slack-bot",
-            "seat": {"state": "occupied", "session_id": "cc1", "node": "alcor", "level": "trusted", "scope": "seats/alice", "adopted": false, "queued": 0,
-                     "held": null, "breaker": null, "id": "slack-bot/C042", "remote_control": true, "rc_url": "https://claude.ai/code/s",
-                     "model": "opus", "effort": "high", "refresh": false}});
-        let free = json!({"id": "C043", "name": "bob", "kind": "channel", "holder": null, "seat": null, "account": "slack-bot"});
-        r.set_seats(&[held, free]);
+        let listed = json!({"kind": "seat", "id": "slack-bot/C042", "name": "alice", "chat": "slack-bot/C042", "node": "alcor",
+            "level": "trusted", "scope": "seats/alice", "state": "occupied", "occupant": "cc1", "remote_control": true,
+            "rc_url": "https://claude.ai/code/s", "model": "opus", "effort": "high", "refresh": false});
+        let unnamed = json!({"kind": "room", "name": "r1", "link": "https://relay/r1"});
+        r.set_seats(&[listed, unnamed]);
         let v = r.seats_view();
-        assert_eq!(v["seats"].as_array().unwrap().len(), 1, "a channel with no declared seat has no row");
+        assert_eq!(v["seats"].as_array().unwrap().len(), 1, "a row that is no seat has no seat row");
         assert_eq!(v["seats"][0], json!({"seat": "slack-bot/C042", "label": "alice", "state": "occupied", "remote_control": true, "node": "alcor",
                                          "session_id": "cc1", "rc_url": "https://claude.ai/code/s", "model": "opus", "effort": "high", "refresh": false,
                                          "level": "trusted", "scope": "seats/alice", "paused": false}));

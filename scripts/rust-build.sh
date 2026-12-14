@@ -122,11 +122,20 @@ find "$target_dir" -mindepth 3 -maxdepth 4 \
     -mtime +3 -exec rm -rf {} + 2>/dev/null || true
 mounts=(-v "$volume:/cargo/registry" -v "$workdir:$workdir" -v "$target_dir:$target_dir")
 [ "$workdir" != "$here/core" ] || mounts+=(-v "$here:$here:ro")
-env_conda=()
+env_pass=()
 conda="${AWM_CONDA_ROOT:-$HOME/miniforge3}"
-[ -d "$conda" ] && mounts+=(-v "$conda:$conda:ro") && env_conda=(-e "AWM_CONDA_ROOT=$conda")
+[ -d "$conda" ] && mounts+=(-v "$conda:$conda:ro") && env_pass=(-e "AWM_CONDA_ROOT=$conda")
+# channel's room tests run a real tether-relay; without one they skip.
+if [ -n "${AWM_TETHER_RELAY_BIN:-}" ]; then
+    mounts+=(-v "$AWM_TETHER_RELAY_BIN:$AWM_TETHER_RELAY_BIN:ro")
+    env_pass+=(-e "AWM_TETHER_RELAY_BIN=$AWM_TETHER_RELAY_BIN")
+fi
 
 tty=(); [ -t 0 ] && tty=(-it)
-exec docker run --rm "${tty[@]}" --user "$(id -u):$(id -g)" "${mounts[@]}" "${env_conda[@]}" \
+# Tests keep their SQLite stores in tempdirs under /tmp. On the container's overlay each
+# commit's fsync waits on the host disk's journal, and a store-heavy test stalls for many
+# minutes. A tmpfs /tmp makes them run as on a host whose /tmp is tmpfs.
+exec docker run --rm "${tty[@]}" --user "$(id -u):$(id -g)" "${mounts[@]}" "${env_pass[@]}" \
+    --tmpfs /tmp:rw,exec,nosuid,size=4g \
     -e CARGO_TARGET_DIR="$target_dir" -e HOME=/tmp \
     -w "$workdir" "$image" cargo "$@"

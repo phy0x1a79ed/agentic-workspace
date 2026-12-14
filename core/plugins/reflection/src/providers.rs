@@ -16,8 +16,9 @@ use crate::caller::Frame;
 use crate::gateway::{Call, CallError, Gateway};
 
 pub const CONTRACT: &str = "harness@1";
-/// A provider that fails a call is skipped for this long, so a node without dsh does not pay a
-/// failed call on every reflection verb.
+/// A provider on another node that fails a call is skipped for this long, so a node without dsh
+/// does not pay a failed call on every reflection verb. A local one is asked again on the next
+/// call: it fails at once, and skipping it would read every session here as mode unknown.
 pub const DOWN_FOR: Duration = Duration::from_secs(60);
 /// The provider list is read again after this.
 pub const TABLE_FOR: Duration = Duration::from_secs(30);
@@ -95,9 +96,10 @@ pub enum HarnessError {
 /// The cached contract table, platform answers and down marks.
 #[derive(Default)]
 pub struct Table {
-    rows: Mutex<Option<(Instant, Vec<Value>)>>,
+    pub(crate) rows: Mutex<Option<(Instant, Vec<Value>)>>,
     platforms: Mutex<HashMap<(String, Option<String>), Value>>,
-    down: Mutex<HashMap<String, Instant>>,
+    /// Down by tool and node: a peer's harness failing says nothing of this node's.
+    down: Mutex<HashMap<(String, Option<String>), Instant>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -200,14 +202,14 @@ impl<G: Gateway> App<G> {
         Some(out)
     }
 
-    fn is_down(&self, tool: &str) -> bool {
-        lock(&self.table.down).get(tool).is_some_and(|until| *until > Instant::now())
+    fn is_down(&self, tool: &str, node: Option<&str>) -> bool {
+        lock(&self.table.down).get(&(tool.to_string(), node.map(str::to_string))).is_some_and(|until| *until > Instant::now())
     }
 
     /// Every provider reflection may call, and the tools left out because a call failed lately.
     pub async fn providers_and_down(&self) -> (Vec<Provider>, Vec<String>) {
         let tool = |row: &Value| text(row, "name").unwrap_or_default().to_string();
-        let (up, down): (Vec<Value>, Vec<Value>) = self.contract_rows().await.into_iter().partition(|r| !self.is_down(&tool(r)));
+        let (up, down): (Vec<Value>, Vec<Value>) = self.contract_rows().await.into_iter().partition(|r| !self.is_down(&tool(r), text(r, "node")));
         let platforms = join_all(up.iter().map(|r| async move { self.platform_of(&tool(r), text(r, "node")).await })).await;
         let live = up
             .iter()
@@ -240,8 +242,8 @@ impl<G: Gateway> App<G> {
             .ok_or_else(|| HarnessError::Failed(format!("no harness plugin for platform {} runs on this node", str_repr(code))))
     }
 
-    /// `verb` on provider `p`. A transport failure marks the provider down. A result that is not
-    /// an object reads as `{ok: true, result}`.
+    /// `verb` on provider `p`. A transport failure marks a provider on another node down. A
+    /// result that is not an object reads as `{ok: true, result}`.
     pub async fn harness_call(&self, p: &Provider, verb: &str, args: Value) -> Result<Value, HarnessError> {
         let call = Call::new(&p.tool, verb, without_nulls(args), timeout_of(verb)).node(p.node.as_deref());
         match self.gw.call(call).await {
@@ -249,7 +251,9 @@ impl<G: Gateway> App<G> {
             Ok(other) => Ok(json!({"ok": true, "result": other})),
             Err(CallError::Refused(why)) => Err(HarnessError::Failed(why)),
             Err(CallError::Down(why)) => {
-                lock(&self.table.down).insert(p.tool.clone(), Instant::now() + DOWN_FOR);
+                if p.node.as_deref().is_some_and(|n| n != self.node.name()) {
+                    lock(&self.table.down).insert((p.tool.clone(), p.node.clone()), Instant::now() + DOWN_FOR);
+                }
                 Err(HarnessError::Failed(format!("{} did not answer {verb}: {why}", p.tool)))
             }
         }
@@ -257,7 +261,16 @@ impl<G: Gateway> App<G> {
 
     /// `verb` on every provider at once, with each one's outcome.
     pub async fn everyone(&self, verb: &str, args: &Value) -> Vec<(Provider, Result<Value, HarnessError>)> {
-        let providers = self.providers().await;
+        self.ask(self.providers().await, verb, args).await
+    }
+
+    /// `verb` on every provider that runs on node `here`. A pid means nothing on another node.
+    pub async fn everyone_on(&self, here: &str, verb: &str, args: &Value) -> Vec<(Provider, Result<Value, HarnessError>)> {
+        let local = self.providers().await.into_iter().filter(|p| p.node.as_deref().is_none_or(|n| n == here)).collect();
+        self.ask(local, verb, args).await
+    }
+
+    async fn ask(&self, providers: Vec<Provider>, verb: &str, args: &Value) -> Vec<(Provider, Result<Value, HarnessError>)> {
         let asks = providers.iter().map(|p| self.harness_call(p, verb, args.clone()));
         providers.iter().cloned().zip(join_all(asks).await).collect()
     }

@@ -14,7 +14,7 @@ from typing import Any
 from awm.config import canonical_workspace
 from awm.gatewayclient import ServiceAdapter
 
-from awm.scopeview import chain, chat, layout, trace
+from awm.scopeview import chain, chat, data, layout, trace
 from awm.scopeview.tree import Tree, git
 
 log = logging.getLogger("awm.scopeview")
@@ -22,6 +22,7 @@ log = logging.getLogger("awm.scopeview")
 P_PROJECT = {"name": "project", "required": True, "description": "Project, the directory under projects/."}
 P_SCOPE = {"name": "scope", "required": True, "description": "Scope, the worktree path under the project (may nest)."}
 P_REF = {"name": "ref", "required": False, "description": "Git branch, tag or commit to read. Default: the scope's worktree as it stands."}
+P_DRY = {"name": "dry_run", "type": "boolean", "required": False, "description": "Return what would transfer, and submit nothing."}
 P_ID = {"name": "id", "required": True, "description": "Node id: a chain node id, or table:<path under data/>."}
 
 API_MANIFEST: dict[str, Any] = {
@@ -69,6 +70,20 @@ API_MANIFEST: dict[str, Any] = {
                     {"name": "context", "type": "object", "required": False,
                      "description": "What the message is about: ref, node, cite. Sent as its first line."}],
          "description": "Write to the scope's room seat from the page. Its agent starts on the message if it is not running."},
+        {"name": "status", "tool": "scopeview_status", "params": [P_PROJECT, P_SCOPE],
+         "description": "The scope's DVC pins against this node's cache: pin count, .dir manifests, and how many objects are present or missing. Local; no network."},
+        {"name": "resolve", "tool": "scopeview_resolve", "params": [P_PROJECT, P_SCOPE],
+         "description": "The exact cache objects the scope pins, split into present, missing and unresolved manifests: what a pull would move."},
+        {"name": "pull", "tool": "scopeview_pull", "params": [P_PROJECT, P_SCOPE, P_DRY],
+         "description": "Fetch from chinook the cache objects the scope pins and lacks, as one Globus task; returns its task_id. A phase 'manifests' answer needs one more pull once that task ends. Then run `dvc checkout` in the scope."},
+        {"name": "push", "tool": "scopeview_push", "params": [P_PROJECT, P_SCOPE, P_DRY],
+         "description": "Send the cache objects the scope pins up to chinook, as one Globus task; returns its task_id. Never deletes on the remote."},
+        {"name": "scope_status", "tool": "scopeview_scope_status", "params": [P_PROJECT, P_SCOPE],
+         "description": "The scope's data view: mode (dvc or none), the commit that pins the data, which chunks it pins, which are on disk, and whether the workspace matches the pins."},
+        {"name": "mount", "tool": "scopeview_mount",
+         "params": [P_PROJECT, P_SCOPE, {"name": "chunks", "type": "array", "required": False,
+                                         "description": "Chunks to put on disk, e.g. ['data/pipeline/model']. None: every chunk."}],
+         "description": "Choose which pinned chunks the scope puts on disk. Every chunk stays pinned and backed up. To commit data, `dvc add <path>` and commit the pin."},
     ],
     "emitters": [],
     "sessions": [],
@@ -146,7 +161,15 @@ async def chat_say(a):
     return await chat.say(a["project"], a["scope"], a["text"], a.get("context") or {})
 
 
+def data_view(verb: str):
+    async def run(a: dict):
+        scope_root(a["project"], a["scope"])
+        return await data.ask(verb, a)
+    return run
+
+
 HANDLERS = {
+    **{verb: data_view(verb) for verb in data.VERBS},
     "chat": chat_read,
     "say": chat_say,
     "scopes": handler(lambda a: {"scopes": find_scopes()}),

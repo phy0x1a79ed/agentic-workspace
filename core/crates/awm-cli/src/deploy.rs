@@ -218,8 +218,12 @@ pub async fn run(args: Args) -> anyhow::Result<i32> {
     loop {
         let rows = native("services").await;
         let rows = rows.as_ref().ok().and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        // A service is up when any of its builds is: an idle stable twin beside a ready experimental is not down.
+        let service = |r: &Value| r["name"].as_str().unwrap_or("").split('.').next().unwrap_or("").to_string();
+        let ready: std::collections::HashSet<String> = rows.iter().filter(|r| r["status"] == json!("ready")).map(service).collect();
         let is_down = |r: &Value| {
-            r["enabled"] == json!(true) && (r["installing"] == json!(true) || (r["external"] != json!(true) && r["status"] != json!("ready")))
+            r["enabled"] == json!(true)
+                && (r["installing"] == json!(true) || (r["external"] != json!(true) && r["status"] != json!("ready") && !ready.contains(&service(r))))
         };
         let name = |r: &Value| format!("{} ({})", r["name"].as_str().unwrap_or("?"), r["status"].as_str().unwrap_or("?"));
         let gave_up: Vec<String> = rows.iter().filter(|r| is_down(r) && (r["failed"] == json!(true) || r["tripped"] == json!(true))).map(name).collect();

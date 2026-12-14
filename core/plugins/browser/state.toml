@@ -1,9 +1,6 @@
 # The browser keeps its state in AWM_DIR itself (/var/lib/awm/browser on alcor).
 dirs = ["${AWM_DIR}"]
 
-[[additive]]
-path = "seats.json"
-
 [[size_only]]
 path = "profile"
 
@@ -15,3 +12,10 @@ path = ".docker"
 
 [[size_only]]
 path = "bin"
+
+# The extension sockets of the shared Chrome and the seat containers.
+[[size_only]]
+path = "link"
+
+[[size_only]]
+path = "seats"

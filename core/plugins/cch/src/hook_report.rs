@@ -1,12 +1,13 @@
-//! `cch hook report`: tells the local `operations` service a session's plan and todos. The
-//! session's state moves its card, so no hook moves one.
+//! `cch hook report`: tells the local `operations` service a session's plan and todos, as the
+//! cch plugin, since the hook verbs face plugins. The session's state moves its card, so no
+//! hook moves one.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::hooks::{result_of, Hub, PostError};
+use crate::hooks::{Hub, PostError};
 
 const DEADLINE: Duration = Duration::from_secs(8);
 const RETRY_GAP: Duration = Duration::from_secs(1);
@@ -19,8 +20,8 @@ fn report(hub: &dyn Hub, sid: &str, verb: &str, mut args: Value) -> Value {
     let deadline = Instant::now() + DEADLINE;
     loop {
         let left = deadline.saturating_duration_since(Instant::now()).max(RETRY_GAP);
-        match hub.invoke(&format!("operations_{verb}"), &args, std::process::id(), left) {
-            Ok(body) => return result_of(&body).filter(Value::is_object).unwrap_or_else(|| json!({})),
+        match hub.call_as_plugin("operations", verb, &args, left) {
+            Ok(body) => return Some(body).filter(Value::is_object).unwrap_or_else(|| json!({})),
             Err(PostError::Failed(why)) if why.contains("refused") && Instant::now() + RETRY_GAP < deadline => {
                 std::thread::sleep(RETRY_GAP);
             }
@@ -107,6 +108,11 @@ mod tests {
             self.calls.borrow_mut().push((name.to_string(), args.clone()));
             Ok(json!({"result": self.result}))
         }
+
+        fn call_as_plugin(&self, tool: &str, verb: &str, args: &Value, _t: Duration) -> Result<Value, PostError> {
+            self.calls.borrow_mut().push((format!("{tool}.{verb}"), args.clone()));
+            Ok(self.result.clone())
+        }
     }
 
     fn stub(result: Value) -> Stub {
@@ -129,7 +135,8 @@ mod tests {
         assert!(hub.calls.borrow().is_empty());
         let approved = json!({"session_id": "s1", "hook_event_name": "PostToolUse", "tool_name": "ExitPlanMode", "tool_response": {"plan": "# P"}});
         handle(&hub, &home, &approved);
-        assert_eq!(*hub.calls.borrow(), [("operations_hook_plan_approved".to_string(), json!({"session_id": "s1", "plan_text": "# P"}))]);
+        assert_eq!(*hub.calls.borrow(), [("operations.hook_plan_approved".to_string(), json!({"session_id": "s1", "plan_text": "# P"}))],
+                   "a hook verb goes as the cch plugin, not the agent route");
     }
 
     #[test]
@@ -138,6 +145,10 @@ mod tests {
         impl Hub for Absent {
             fn invoke(&self, _n: &str, _a: &Value, _p: u32, _t: Duration) -> Result<Value, PostError> {
                 Err(PostError::Status(404))
+            }
+
+            fn call_as_plugin(&self, _t: &str, _v: &str, _a: &Value, _d: Duration) -> Result<Value, PostError> {
+                Err(PostError::Failed("operations is on no node".into()))
             }
         }
         let (_t, home) = fixture();

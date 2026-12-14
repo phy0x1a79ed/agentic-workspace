@@ -400,6 +400,29 @@ class TestStateMachine:
         assert (await svc.status())["connections"]["fir"]["status"] == "disconnected"
         assert svc._host("fir").state == ConnState.DISCONNECTED
 
+    async def test_status_carries_the_arbiter_and_survives_its_outage(
+            self, isolated_dirs, monkeypatch) -> None:
+        from awm import gatewayclient
+        monkeypatch.setenv("AWM_SSH_SLOT_PEER", "alcor")
+        calls = []
+
+        async def _answer(tool, verb, args, node=None, timeout=None):
+            calls.append((tool, verb, node))
+            return {"held": {}, "leases": []}
+
+        monkeypatch.setattr(gatewayclient, "call", _answer)
+        out = await SSHService().status()
+        assert out["arbiter"] == {"node": "alcor", "held": {}, "leases": []}
+        assert calls == [("ssh-arbiter", "status", "alcor")]
+
+        async def _down(*_a, **_k):
+            raise ConnectionError("edge down")
+
+        monkeypatch.setattr(gatewayclient, "call", _down)
+        out = await SSHService().status()
+        assert out["arbiter"]["error"] == "ssh-arbiter@alcor did not answer: edge down"
+        assert "fir" in out["connections"]
+
     async def test_do_connect_raise_does_not_strand_authenticating(
             self, isolated_dirs, monkeypatch) -> None:
         svc = SSHService()

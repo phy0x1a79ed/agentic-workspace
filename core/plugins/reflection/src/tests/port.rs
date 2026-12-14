@@ -167,6 +167,8 @@ async fn a_ticket_that_names_a_path_writes_nothing_outside_tickets() {
 #[tokio::test]
 async fn list_other_names_each_failing_provider_and_fills_every_row_key() {
     let fx = Fx::new();
+    let ds_on = |node: &str| Some(Ok(vec![json!({"name": "harness-cc", "major": 1}), json!({"name": "harness-ds", "major": 1, "node": node})]));
+    *fx.gw().rows.lock().unwrap() = ds_on("lyra");
     fx.ds().down.store(true, std::sync::atomic::Ordering::SeqCst);
     let out = fx.run("list_other", json!({})).await;
     assert!(ok(&out), "{out}");
@@ -178,7 +180,14 @@ async fn list_other_names_each_failing_provider_and_fills_every_row_key() {
     }
     let again = fx.run("list_other", json!({})).await;
     assert!(again["errors"][0]["error"].as_str().unwrap().contains("skipped"), "{again}");
-    assert_eq!(fx.ds().calls_of("list").len(), 1, "a provider marked down is not asked again");
+    assert_eq!(fx.ds().calls_of("list").len(), 1, "a provider on another node marked down is not asked again");
+
+    // A local harness mid-restart is asked again at once, so no session here reads as mode unknown.
+    *fx.gw().rows.lock().unwrap() = ds_on("here");
+    *fx.app.table.rows.lock().unwrap() = None;
+    fx.run("list_other", json!({})).await;
+    fx.run("list_other", json!({})).await;
+    assert_eq!(fx.ds().calls_of("list").len(), 3, "a local provider is never marked down");
 }
 
 #[tokio::test]
@@ -279,18 +288,16 @@ async fn each_lifecycle_kind_emits_once_and_keeps_no_ledger_row() {
 }
 
 #[tokio::test]
-async fn a_stop_names_the_sessions_left_to_the_browser_and_each_desktop() {
+async fn a_stop_names_the_sessions_left_to_the_browser_on_each_node() {
     let fx = Fx::new();
     let other = new_id();
     fx.cc().set("j7", json!({"session_id": other, "name": "keeper", "pid": 91}));
     fx.cc().set("j8", json!({"session_id": my_id(), "name": "leaver", "pid": 92}));
     assert!(ok(&fx.run("harness_event", json!({"session_id": my_id(), "kind": "stopped"})).await));
     fx.app.settle().await;
-    let reports = fx.gw().calls_to("browser");
-    assert_eq!(reports.len(), 1, "{reports:?}");
-    let (verb, args) = &reports[0];
-    assert_eq!((verb.as_str(), &args["live"]), ("sessions_live", &json!([other, "keeper"])));
-    assert_eq!(fx.gw().calls_to("browser-desktop"), reports, "each desktop hears the same list");
+    let reports: Vec<(Option<String>, String, Value)> = fx.gw().others.lock().unwrap().iter().filter(|c| c.tool == "browser").map(|c| (c.node.clone(), c.verb.clone(), c.args["live"].clone())).collect();
+    let want = |node: &str| (Some(node.to_string()), "sessions_live".to_string(), json!([other, "keeper"]));
+    assert_eq!(reports, [want("alcor"), want("lyra")], "every node whose catalogue holds the browser hears the same list");
 }
 
 // --- orders ------------------------------------------------------------------------

@@ -289,12 +289,16 @@ impl FakeGateway {
 }
 
 impl Gateway for FakeGateway {
-    async fn contract_rows(&self, contract: &str, _major: u32) -> Result<Vec<Value>, String> {
-        if contract == "browser-desktop" {
-            return Ok(vec![json!({"name": "browser-desktop", "major": 1, "node": "lyra"})]);
-        }
+    async fn contract_rows(&self, _contract: &str, _major: u32) -> Result<Vec<Value>, String> {
         self.table_reads.fetch_add(1, Ordering::SeqCst);
         lock(&self.rows).clone().unwrap_or_else(|| Ok(vec![json!({"name": "harness-cc", "major": 1}), json!({"name": "harness-ds", "major": 1})]))
+    }
+
+    fn nodes_with(&self, tool: &str) -> Vec<String> {
+        if tool == "browser" {
+            return vec!["alcor".into(), "lyra".into()];
+        }
+        vec![]
     }
 
     async fn call(&self, call: Call) -> Result<Value, CallError> {

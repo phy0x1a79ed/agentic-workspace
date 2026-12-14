@@ -48,11 +48,11 @@ fn a_submission_is_recorded_as_a_run() {
     let dao = w.dao();
     let stub = Stub::default();
 
-    let result = run(&w, &dao, &stub, CACHE_SYNC, "schedule", false);
+    let result = run(&w, &dao, &stub, CACHE_SYNC, "timer", false);
 
     let row = dao.get_run(result["run_id"].as_str().unwrap()).unwrap().unwrap();
     assert_eq!(result["task_id"], "task-1");
-    assert_eq!((row["status"].as_str(), row["task_id"].as_str(), row["trigger"].as_str()), (Some("running"), Some("task-1"), Some("schedule")));
+    assert_eq!((row["status"].as_str(), row["task_id"].as_str(), row["trigger"].as_str()), (Some("running"), Some("task-1"), Some("timer")));
     assert_eq!(row["label"], jobs::spec_for(CACHE_SYNC).unwrap().label);
 }
 

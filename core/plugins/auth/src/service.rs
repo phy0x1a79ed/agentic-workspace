@@ -20,6 +20,8 @@ const PUBLIC_PROFILE: &str = "public";
 
 const STATUS: &str = "Report the HTTPS front's listener port, TLS state, the SAN set of the leaf cert, the loopback gateway it fronts, and the /ca.crt URL shape for installing the root CA on a device.";
 
+const LANDING: &str = "The landing page's cards: each plugin page this node's gateway serves, keyed `<plugin>/<page>`, with its tags and display name. channel's sites list them as bindings their plugin owns.";
+
 const FRONT: &str = "Report one service's front: the TLS port auth opened for its [[service.front]] declaration, the loopback upstream, the leaf's SAN set, whether it is serving and the URL to open. name defaults to gui.";
 
 pub async fn serve() -> anyhow::Result<()> {
@@ -79,7 +81,33 @@ pub async fn serve() -> anyhow::Result<()> {
         "relay_mounts": upstreams.tether.as_ref().map(|_| [policy::tether::PREFIX, policy::tether::ROOMS]),
     });
     let _watch = fronts::watch(fronts.clone(), service.context().hub().clone());
-    register(service, Arc::new(store), status, fronts).run().await
+    let cards = Arc::new((Landing::open(&state.join("landing.db"))?, env.hub_url.clone()));
+    register(service, Arc::new(store), status, fronts)
+        .verb(verbs::TOOL, "landing", LANDING, json!([]), move |_: Call| {
+            let cards = cards.clone();
+            async move { landing_cards(&cards.0, &cards.1).await }
+        })
+        .hidden()
+        .run()
+        .await
+}
+
+/// `landing`: every plugin page's card, with the tags and display name the landing keeps for it.
+async fn landing_cards(landing: &Landing, gateway: &str) -> Result<Value, VerbError> {
+    let client = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(10)).build().map_err(|e| VerbError::runtime(e.to_string()))?;
+    let entries = crate::front::plugin_pages(&client, gateway).await;
+    let keys: Vec<String> = entries.iter().map(|e| e.key.clone()).collect();
+    let db = |e: rusqlite::Error| VerbError::runtime(e.to_string());
+    let (mut tags, names) = (landing.tags_by_page(&keys).map_err(db)?, landing.display_names(&keys).map_err(db)?);
+    let cards: Vec<Value> = entries
+        .iter()
+        .map(|e| {
+            let (plugin, page) = e.key.split_once('/').unwrap_or((&e.key, &e.name));
+            let display = names.iter().rev().find(|(k, _)| *k == e.key).map(|(_, n)| n.clone());
+            json!({"key": e.key, "plugin": plugin, "page": page, "display": display.unwrap_or_else(|| e.name.clone()), "href": e.href, "tags": tags.remove(&e.key).unwrap_or_default()})
+        })
+        .collect();
+    Ok(json!({"cards": cards}))
 }
 
 fn register(mut service: Service, store: Arc<AuthStore>, status: Value, fronts: Arc<Fronts>) -> Service {

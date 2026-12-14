@@ -151,6 +151,14 @@ struct Inner {
     key_file: PathBuf,
     key: OnceLock<Result<Key, String>>,
     catalogue: Watched<Catalogue>,
+    /// The service's control connection, with its number, while it is up.
+    link: Mutex<Option<(u64, mpsc::UnboundedSender<String>)>>,
+    /// The calls this plugin made and has not reported yet, by callee tool, verb and outcome.
+    calls: Mutex<HashMap<(String, String, bool), u64>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 impl Hub {
@@ -168,7 +176,49 @@ impl Hub {
     pub fn new(awm_dir: impl Into<PathBuf>, node: &str, plugin: &str, key_file: impl Into<PathBuf>) -> Self {
         let paths = Paths::new(awm_dir);
         let catalogue = Watched::new(paths.catalogue());
-        Self(Arc::new(Inner { paths, node: node.into(), plugin: plugin.into(), key_file: key_file.into(), key: OnceLock::new(), catalogue }))
+        Self(Arc::new(Inner {
+            paths,
+            node: node.into(),
+            plugin: plugin.into(),
+            key_file: key_file.into(),
+            key: OnceLock::new(),
+            catalogue,
+            link: Mutex::default(),
+            calls: Mutex::default(),
+        }))
+    }
+
+    pub(crate) fn outbox(&self) -> Option<mpsc::UnboundedSender<String>> {
+        lock(&self.0.link).as_ref().map(|(_, tx)| tx.clone())
+    }
+
+    /// Take control connection `conn` as the way to the gateway, and report the calls counted
+    /// while there was none.
+    pub(crate) fn set_link(&self, conn: u64, tx: mpsc::UnboundedSender<String>) {
+        *lock(&self.0.link) = Some((conn, tx));
+        self.report_calls();
+    }
+
+    /// Forget control connection `conn`, unless a newer one replaced it.
+    pub(crate) fn clear_link(&self, conn: u64) {
+        let mut link = lock(&self.0.link);
+        if link.as_ref().is_some_and(|(n, _)| *n == conn) {
+            *link = None;
+        }
+    }
+
+    fn count(&self, tool: &str, verb: &str, ok: bool) {
+        *lock(&self.0.calls).entry((tool.into(), verb.into(), ok)).or_default() += 1;
+        self.report_calls();
+    }
+
+    /// Send each counted call as a `usage` frame, which the gateway logs under this plugin as the
+    /// caller. While the control connection is down the counts wait for the next one.
+    fn report_calls(&self) {
+        let Some(tx) = self.outbox() else { return };
+        for ((tool, verb, ok), n) in std::mem::take(&mut *lock(&self.0.calls)) {
+            let _ = tx.send(json!({"kind": "usage", "surface": "plugin", "tool": tool, "verb": verb, "ok": ok, "n": n}).to_string());
+        }
     }
 
     /// This plugin's key, from its key file.
@@ -360,7 +410,9 @@ impl Hub {
         let serving = serving();
         let (token, chain) = self.hand_on(&serving, &route).await?;
         let body = CallBody { tool: tool.into(), verb: verb.into(), args, face, stable: serving.stable, token, chain, origin: serving.origin, ..CallBody::default() };
-        self.exchange(what, &route, &body, timeout).await
+        let reply = self.exchange(what, &route, &body, timeout).await;
+        self.count(tool, verb, reply.as_ref().is_ok_and(|r| r.ok));
+        reply
     }
 
     /// The owner of a tool, `{name, plugin, service, node}`, on this node first, or None when no

@@ -16,7 +16,7 @@ async fn the_state_of_a_pre_mesh_node_loads() {
         std::fs::write(path, text).unwrap();
     };
     let plugin = |dir: std::path::PathBuf, name: &str| {
-        write(dir.join("awm-plugin.toml"), &format!("[plugin]\nname = '{name}'\nversion = '0.1.0'\n\n[[service]]\nname = '{name}'\n\n[[tool]]\nname = '{name}'\n"));
+        write(dir.join("awm-plugin.toml"), &format!("[plugin]\nname = '{name}'\nversion = '0.1.0'\n\n[[service]]\nname = '{name}'\n\n[[tool]]\nname = '{name}'\nverbs = ['get']\n"));
         write(dir.join("run.sh"), "exit 0\n");
     };
     plugin(roots.join("journal"), "journal");

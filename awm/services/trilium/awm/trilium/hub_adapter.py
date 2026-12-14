@@ -2,7 +2,7 @@
 
 Registers with the gateway on the shared `ServiceAdapter` loop (register →
 ready → serve → reconnect), so the vault is a service like any other: visible
-in `awm gateway services`, health as a verb, and reachable from any node rather
+in `awm gateway services`, with a live check, and reachable from any node rather
 than a node process somebody started by hand.
 
 Three things live under this one supervised process: the Trilium server on
@@ -52,18 +52,20 @@ _CLI_HTTP = ["cli", "http"]
 #: Every function carries an explicit `tool` name under a `trilium_` prefix,
 #: which is what decides the domain this service appears as: the gateway folds
 #: the MCP surface by splitting the projected name on its **first** underscore.
-#: So the surface is `awm trilium status` and `mcp__awm__trilium {verb:"status"}`.
+#: So the surface is `awm trilium note_get` and `mcp__awm__trilium {verb:"note_get"}`.
 API_MANIFEST: dict[str, Any] = {
     "functions": [
         {
             "name": "status",
             "tool": "trilium_status",
             "description": (
-                "Whether the vault is up, whether it has a database yet, how "
-                "many pinned snapshots it has, which bundle is serving it, and "
-                "whether this node holds a live sync link to the hub. "
-                "A caller arriving through the edge gets the readable half; "
-                "pids, ports and absolute paths are for the console."
+                "The live check: whether the vault is up, whether it has a "
+                "database yet, how many pinned snapshots it has, which bundle "
+                "is serving it, and whether this node holds a live sync link "
+                "to the hub. A service verb that channel reads for the Trilium "
+                "site's state; no agent calls it. A caller arriving through "
+                "the edge gets the readable half; pids, ports and absolute "
+                "paths are for the console."
             ),
             "params": [],
         },
@@ -98,15 +100,6 @@ API_MANIFEST: dict[str, Any] = {
             "timeout": 300,
         },
         {
-            "name": "url",
-            "tool": "trilium_url",
-            "description": (
-                "Where the vault is served. A path, not a URL: it is on the "
-                "same origin as the page asking, behind the same session."
-            ),
-            "params": [],
-        },
-        {
             "name": "board_apply",
             "tool": "trilium_board_apply",
             "surfaces": _CLI_HTTP,
@@ -137,6 +130,7 @@ API_MANIFEST: dict[str, Any] = {
                 {"name": "services", "type": "array", "required": False, "description": "telemetry services rows."},
                 {"name": "seats", "type": "array", "required": False, "description": "telemetry seats rows."},
                 {"name": "edges", "type": "object", "required": False, "description": "telemetry edges, per node."},
+                {"name": "mesh", "type": "object", "required": False, "description": "telemetry's merged catalogues, calls and faces."},
                 {"name": "notices", "type": "array", "required": False, "description": "operations ops_list rows."},
             ],
         },
@@ -615,7 +609,7 @@ HOST = frozenset({"host"})
 
 #: Which caller kinds each verb admits. A verb missing here fails at import.
 ACCESS: dict[str, frozenset[str]] = {
-    "status": EVERYONE, "snapshots": EVERYONE, "url": EVERYONE,
+    "status": EVERYONE, "snapshots": EVERYONE,
     **dict.fromkeys(["start", "stop", "restart", "init", "logs", "board_install",
                      "snapshot", "export", "restore", "slice_resolve"], HOST),
     **dict.fromkeys(["board_apply", "ops_render"], frozenset({"alcor_service"})),
@@ -768,17 +762,6 @@ async def _h_board_install(args: dict, caller: dict | None = None) -> dict:
 
 async def _h_init(args: dict, caller: dict | None = None) -> dict:
     return await asyncio.to_thread(CHILD.init)
-
-
-async def _h_url(args: dict, caller: dict | None = None) -> dict:
-    """The vault's path, not a URL.
-
-    There is nothing to compute: the vault is on the same origin as whatever
-    page is rendering the link, reached through the same session. A host and a
-    port here would be a guess, and the old one guessed wrong on any node with
-    more than one address.
-    """
-    return {"path": "/trilium/"}
 
 
 async def _h_logs(args: dict, caller: dict | None = None) -> dict:
@@ -1257,7 +1240,6 @@ HANDLERS = {verb: _gated(verb, handler) for verb, handler in {
     "start": _h_start,
     "stop": _h_stop,
     "restart": _h_restart,
-    "url": _h_url,
     "board_apply": _h_board_apply,
     "ops_render": _h_ops_render,
     "board_install": _h_board_install,
@@ -1356,8 +1338,8 @@ async def _snapshot_loop() -> None:
 async def _on_start() -> None:
     """Start the vault's server, then loop.
 
-    No failure here is fatal. The service still registers, so `status` can
-    report *why* it is broken, and the loop keeps retrying.
+    No failure here is fatal. The service still registers, so the live check
+    can report *why* it is broken, and the loop keeps retrying.
     """
     slices.init()
     # Before the vault, because Trilium's first sync fires five seconds after
@@ -1373,16 +1355,16 @@ async def _on_start() -> None:
                           "retry")
     if instances.entry_point() is None:
         log.warning("trilium: no server release at %s — run install.sh; "
-                    "the service will register and report this via status",
+                    "the service will register and report this via its live check",
                     instances.SERVER_DIR)
     elif not instances.VAULT.exists:
         log.warning("trilium: no vault directory at %s — run "
                     "awm/services/trilium/install.sh; the service will "
-                    "register and report this via status",
+                    "register and report this via its live check",
                     instances.VAULT.scope)
     elif not instances.VAULT.has_document:
         log.error("trilium: %s; the service will register and report this "
-                  "via status", server.NoVault(instances.VAULT))
+                  "via its live check", server.NoVault(instances.VAULT))
     else:
         try:
             res = await asyncio.to_thread(CHILD.start)

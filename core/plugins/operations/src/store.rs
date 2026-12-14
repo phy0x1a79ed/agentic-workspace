@@ -241,17 +241,10 @@ impl Card {
         self.needs = needs;
     }
 
-    /// What the session asks of Tony now, whatever else holds the card in Needs you.
+    /// What the session asks of Tony now through request_human or an ask request. A turn that
+    /// merely ends on a question is no ask.
     fn asking(&self) -> Option<&str> {
-        let text = if self.ended_at.is_some() {
-            None
-        } else if self.ask_kind.is_some() {
-            self.ask_reason.as_deref()
-        } else if self.state.as_deref() == Some("blocked") {
-            self.needs.as_deref()
-        } else {
-            None
-        };
+        let text = if self.ended_at.is_some() { None } else { self.ask_kind.as_ref().and(self.ask_reason.as_deref()) };
         text.filter(|t| !t.trim().is_empty())
     }
 
@@ -499,7 +492,7 @@ impl Store {
             card.ask_kind = Some(kind.into());
             card.ask_reason = Some(clip(reason, REASON_CHARS));
             let card = tx.save(&before, card, "ask", json!({"session_id": session_id}))?;
-            Ok(json!({"card_id": card.card_id, "section": card.section, "status": card.status}))
+            Ok(json!({"card_id": card.card_id, "section": card.section, "status": card.status, "rc_url": card.rc_url}))
         })
     }
 

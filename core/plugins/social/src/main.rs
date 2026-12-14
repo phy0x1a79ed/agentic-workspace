@@ -4,6 +4,7 @@ mod app;
 mod config;
 mod connectors;
 mod db;
+mod own;
 mod seats;
 
 use std::collections::BTreeMap;
@@ -17,7 +18,15 @@ use app::Social;
 
 pub const MANIFEST: &str = include_str!("manifest.json");
 
+/// The bot verbs a session calls itself, which reach past the chats it holds: a lookup, a new DM,
+/// the operators. A trusted session only. channel calls the rest with the session's token, and
+/// each of those keeps it to its own chats.
+const TRUSTED_ONLY: [&str; 7] = ["channels", "open_dm", "list_operators", "add_operator", "remove_operator", "lookup", "emit_probe"];
+
 async fn dispatch(app: Arc<Social>, name: &str, call: Call) -> Result<Value, VerbError> {
+    if TRUSTED_ONLY.contains(&name) && !call.trusted() {
+        return Err(VerbError::permission(format!("a {} session may not call social.{name}", call.level().as_str())));
+    }
     match name {
         "send" => app.send(call).await,
         "react" => app.react(call).await,
@@ -32,6 +41,7 @@ async fn dispatch(app: Arc<Social>, name: &str, call: Call) -> Result<Value, Ver
         "seat_pull" => app.seat_pull(call).await,
         "seat_report" => app.seat_report(call).await,
         "seat_act" => app.seat_act(call).await,
+        "chat_patch" => app.chat_patch(call).await,
         "download_attachments" => app.download_attachments(call).await,
         "accounts" => app.accounts(call).await,
         "channels" => app.channels(call).await,
@@ -45,11 +55,11 @@ async fn dispatch(app: Arc<Social>, name: &str, call: Call) -> Result<Value, Ver
     }
 }
 
-/// Every verb of `manifest.json`, served by [`dispatch`].
+/// The bots' verbs of `manifest.json`, served by [`dispatch`]. [`own::register`] adds Tony's.
 pub fn service(svc: Service, app: Arc<Social>) -> Service {
     let manifest: Value = serde_json::from_str(MANIFEST).expect("manifest.json parses");
     let mut svc = svc.api("emitters", manifest["emitters"].clone()).api("sessions", manifest["sessions"].clone());
-    for f in manifest["functions"].as_array().unwrap() {
+    for f in manifest["functions"].as_array().unwrap().iter().filter(|f| !own::VERBS.contains(&f["name"].as_str().unwrap_or(""))) {
         let name = f["name"].as_str().unwrap().to_string();
         let a = app.clone();
         let n = name.clone();
@@ -89,6 +99,8 @@ async fn run() -> anyhow::Result<()> {
     let seats = seats::Seats::new(db.clone(), loaded.seats.clone(), loaded.accounts.clone());
     seats.sync().await;
     let app = Social::new(env.node.clone(), hub.clone(), db.clone(), loaded.accounts.clone(), conns.clone(), seats);
+    let own = Arc::new(own::Own::new(env.node.clone(), loaded.own.clone(), &hub));
+    let grants = Arc::new(own::session_grants(Arc::new(hub.clone()), Some(awm_plugin_sdk::config::service_dir("social").join("tony-grants.json"))));
     let _ = app.ctx.set(svc.context());
 
     for a in loaded.accounts.iter().filter(|a| a.enabled) {
@@ -117,7 +129,7 @@ async fn run() -> anyhow::Result<()> {
     }
 
     let ready = app.clone();
-    service(svc, app.clone())
+    own::register(service(svc, app.clone()), own, grants)
         .on_ready(async move {
             ready.watch_sessions().await;
         })
@@ -127,7 +139,12 @@ async fn run() -> anyhow::Result<()> {
 
 #[tokio::main]
 async fn main() {
-    if let Err(e) = run().await {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let out = match args.first().map(String::as_str) {
+        Some("gdrive-auth") => own::gdrive_auth(&args[1..]).await,
+        _ => run().await,
+    };
+    if let Err(e) = out {
         eprintln!("social: {e:#}");
         std::process::exit(1);
     }

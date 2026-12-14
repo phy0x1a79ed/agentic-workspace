@@ -93,8 +93,9 @@ impl Home {
                     return Err(format!("{} opens only from the Ops page", crate::api::VAULT_ONLY_GATE));
                 }
                 let minutes = a.get("minutes").and_then(|m| m.as_i64().or_else(|| m.as_str().and_then(|s| s.parse().ok()))).unwrap_or(15);
+                let requester_node = node.map(str::to_string).or_else(|| s(&a, "requester_node"));
                 ap.approval_request(&ty, s(&a, "node").as_deref(), &s(&a, "reason").unwrap_or_default(), minutes,
-                                    a.get("payload").cloned().unwrap_or(Value::Null), s(&a, "session_id").as_deref(), s(&a, "request_id").as_deref())
+                                    a.get("payload").cloned().unwrap_or(Value::Null), s(&a, "session_id").as_deref(), requester_node.as_deref(), s(&a, "request_id").as_deref())
                     .await.map_err(ae)
             }
             "approval_wait" => ap.approval_wait(&need(&a, "request_id")?, a.get("wait_s").and_then(Value::as_f64).unwrap_or(55.0)).await.map_err(ae),

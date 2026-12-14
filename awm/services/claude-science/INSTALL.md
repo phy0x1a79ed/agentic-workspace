@@ -325,7 +325,7 @@ session mode. It calls with this plugin's service token, and the gateway admits
 any verb of any tool from it. The bridge ships an explicit
 `{domain: verbs}` list, enforced on `tools/call` and not merely on `tools/list`
 (hiding a tool is not refusing it). It defaults to read/query verbs of `scope`,
-`journal`, `search` and `dvc`. Widen it in `CLAUDE_SCIENCE_MCP_ALLOW`, deliberately. The allowlist is the only check on what the bridge calls.
+`journal`, `search` and `dvc`, and to `gateway coverage`. Widen it in `CLAUDE_SCIENCE_MCP_ALLOW`, deliberately. The allowlist is the only check on what the bridge calls.
 
 ## Host file access
 

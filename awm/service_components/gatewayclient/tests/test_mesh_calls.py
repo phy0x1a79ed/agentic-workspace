@@ -460,3 +460,37 @@ async def test_a_face_call_reads_trust_only_from_its_chain_and_a_relay_only_what
     assert (await from_altair("journal", {**relay, "origin": "elsewhere"}))["status"] == 403
     assert (await from_altair("journal", {**relay, "origin": "granted"}))["result"] == "here"
     assert (await from_altair("journal", relay))["result"] == "here", "a relay altair starts"
+
+
+async def test_each_call_is_counted_and_reported_once_a_control_ws_takes_it(net, monkeypatch):
+    net.entry("journal", ["get"])
+    ad = await serve(net, "journal", {"get": lambda args: args})
+    net.allow("journal", verbs=["get"])
+    monkeypatch.setattr(adapter_mod, "_calls", adapter_mod.Counter())
+    monkeypatch.setattr(adapter_mod, "_wake", None)
+    await gc.call("journal", "get")
+    await asyncio.to_thread(gc.call_sync, "journal", "get")
+    assert adapter_mod._calls == {("journal", "get", True): 2}, "with no control WS the counts wait"
+
+    sent = []
+
+    class Ws:
+        async def send(self, text):
+            sent.append(json.loads(text))
+
+    ad._control_ws = Ws()
+    reporting = asyncio.create_task(ad._report_counts())
+    usage = {"kind": "usage", "surface": "plugin", "tool": "journal", "verb": "get", "ok": True}
+
+    def counted():
+        return [f for f in sent if f["kind"] == "usage"]
+
+    for want in ([{**usage, "n": 2}], [{**usage, "n": 2}, {**usage, "n": 1}]):
+        if len(want) == 2:
+            await asyncio.to_thread(gc.call_sync, "journal", "get")
+        for _ in range(100):
+            if counted() == want:
+                break
+            await asyncio.sleep(0.01)
+        assert counted() == want, "a call from another thread wakes the control loop too"
+    reporting.cancel()

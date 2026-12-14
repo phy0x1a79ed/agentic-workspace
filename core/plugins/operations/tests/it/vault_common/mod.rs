@@ -45,11 +45,23 @@ impl Clock {
 #[derive(Default)]
 pub struct FakeTools {
     calls: Mutex<Vec<(String, Value)>>,
+    lines: Mutex<Vec<(Option<String>, String, String)>>,
 }
 
 impl FakeTools {
     pub fn calls(&self) -> Vec<(String, Value)> {
         self.calls.lock().unwrap().clone()
+    }
+
+    /// The pushed lines `(node, session, line)`, once `n` of them have arrived: each push runs on its own task.
+    pub async fn lines(&self, n: usize) -> Vec<(Option<String>, String, String)> {
+        for _ in 0..1000 {
+            if self.lines.lock().unwrap().len() >= n {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        self.lines.lock().unwrap().clone()
     }
 }
 
@@ -62,6 +74,13 @@ impl Tools for FakeTools {
                 "pending" => json!({"phone": [{"urgid": "u1", "app": "Example"}]}),
                 _ => json!({"ok": true}),
             })
+        })
+    }
+
+    fn tell<'a>(&'a self, node: Option<&'a str>, session: &'a str, line: &'a str) -> BoxFut<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.lines.lock().unwrap().push((node.map(str::to_string), session.into(), line.into()));
+            Ok(())
         })
     }
 }
@@ -136,7 +155,7 @@ impl Env {
 
     /// A window on a node whose payload names only its gate.
     pub async fn hold(&self, session: Option<&str>) -> Value {
-        self.ap.approval_request("window", Some("deneb"), "checks tripped", 30, json!({"gate": "vault_check"}), session, None).await.unwrap()
+        self.ap.approval_request("window", Some("deneb"), "checks tripped", 30, json!({"gate": "vault_check"}), session, None, None).await.unwrap()
     }
 }
 

@@ -21,12 +21,13 @@ use serde_json::{json, Value};
 use crate::claim::DaemonKeys;
 use crate::control::{self, ControlError, RemoveJob, Remover, Target};
 use crate::isolated::{self, Isolated};
+use crate::jobs::{self, JobWatch};
 use crate::keeper::{self, Keeper};
 use crate::lane::{Host, LaneError};
 use crate::lifecycle::{self, DaemonGate, Effects as _};
 use crate::lineage::{self, Mode, Procfs};
 use crate::memwatch::{self, MemWatch, Notify, SystemNode};
-use crate::paths::Paths;
+use crate::paths::{JobsMax, Paths};
 use crate::permission_mode::{self, ModeResult};
 use crate::pool::{self, LiveTerminals, Pool};
 use crate::promises::{Pending, Promises};
@@ -319,7 +320,8 @@ impl Live {
         // The promise store moved to `<service dir>/pending`: the replay reads the migrated one.
         migrate::migrate(&self.paths).await;
         self.replay().await;
-        let hooks = hooks_reconcile::reconcile(&self.paths).await;
+        let prefix = jobs::apply(&self.paths.keep, &self.keeper.host).await;
+        let hooks = hooks_reconcile::reconcile(&self.paths, prefix.as_deref()).await;
         for change in &hooks.changes {
             tracing::info!("cch: hooks: {change}");
         }
@@ -357,7 +359,7 @@ impl Live {
         });
     }
 
-    /// The keeper, the memory watch, the pool loop, the isolated login sync and the session
+    /// The keeper, the memory and job watches, the pool loop, the isolated login sync and the session
     /// events, each respawned if it dies.
     fn spawn_loops(&self) {
         let k = self.keeper.clone();
@@ -369,6 +371,10 @@ impl Live {
         spawn_supervised("keep.memory", RESPAWN, move || {
             watch_memory(MemWatch::new(low), SystemNode { home: home.clone() }, hub.clone(), notify.clone())
         });
+        if self.paths.keep.jobs_max != JobsMax::Off {
+            let threshold = self.paths.keep.jobs_pressure;
+            spawn_supervised("keep.jobs", RESPAWN, move || watch_jobs(JobWatch::system(threshold)));
+        }
         // Spawned even when the pool is off: the bookkeeping in its tick runs regardless.
         if let Some(why) = self.pool_loop.enabled() {
             tracing::info!("cx: not tending the warm pool — {why}");
@@ -483,6 +489,13 @@ async fn keep_daemon_running(keeper: Arc<Keeper>) -> anyhow::Result<()> {
 async fn watch_memory(mut watch: MemWatch, node: SystemNode, hub: Hub, notify: Notify) -> anyhow::Result<()> {
     loop {
         memwatch::memory_tick(&mut watch, &node, &hub, &notify, epoch_now()).await;
+        tokio::time::sleep(memwatch::TICK).await;
+    }
+}
+
+async fn watch_jobs(mut watch: JobWatch) -> anyhow::Result<()> {
+    loop {
+        watch.tick(|pid| awm_plugin_sdk::procfs::start_ticks(pid).is_some());
         tokio::time::sleep(memwatch::TICK).await;
     }
 }

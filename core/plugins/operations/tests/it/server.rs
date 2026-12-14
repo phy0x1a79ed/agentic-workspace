@@ -53,7 +53,11 @@ fn vt() -> Vt {
 }
 
 fn vt_with(e: Env) -> Vt {
-    let vault = Vault { approver: e.ap.clone(), board_origins: vec![BOARD.into()], forwarded_header: None, peers: vec!["deneb".into()], hub: None };
+    vt_on(e, None)
+}
+
+fn vt_on(e: Env, hub: Option<awm_plugin_sdk::Hub>) -> Vt {
+    let vault = Vault { approver: e.ap.clone(), board_origins: vec![BOARD.into()], forwarded_header: None, peers: vec!["deneb".into()], hub };
     Vt { app: router(Arc::new(vault)), e }
 }
 
@@ -333,6 +337,23 @@ async fn more_than_rate_max_everyday_actions_a_minute_is_refused() {
     assert_eq!(t.post("/api/agent", Some(&c), json!({"node": AGENT_NODE})).await.status, StatusCode::OK);
 }
 
+#[tokio::test]
+async fn retire_is_a_signed_order_for_the_sessions_node_and_no_mesh_call() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mesh = awm_plugin_sdk::testing::StubMesh::new(&tmp.path().join("awm"), "alcor");
+    let t = vt_on(env(), Some(mesh.hub("operations")));
+    let (_, _, c) = t.signed_in("phone");
+    let sid = format!("cc{}", "a".repeat(32));
+    let r = t.post("/api/session/retire", Some(&c), json!({"node": AGENT_NODE, "session_id": sid})).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let envs = t.e.ap.order_pull(AGENT_NODE, None, 0.0).await.unwrap();
+    let body = awm_trust::grant::verify_order(&envs[0], &t.e.grant_pub(), AGENT_NODE, t.e.now()).unwrap();
+    assert_eq!((body["kind"].as_str(), &body["payload"], &body["order_id"]), (Some("retire"), &json!({"session_id": sid}), &r.json()["order_id"]));
+    assert!(mesh.calls().is_empty(), "alcor holds no edge to most nodes: the node's reflection pulls the order");
+    assert!(!crate::mesh::declares(&crate::mesh::manifest(), "reflection", "stop"));
+    assert_eq!(t.post("/api/session/retire", Some(&c), json!({"node": AGENT_NODE, "session_id": "cc01"})).await.status, StatusCode::BAD_REQUEST);
+}
+
 // -- the modal: a request and its passkey ---------------------------------------------------------
 
 #[tokio::test]
@@ -340,7 +361,7 @@ async fn the_modal_reads_and_approves_one_request() {
     let t = vt();
     let (d, mut pk, c) = t.signed_in("phone");
     let payload = json!({"gate": "browser_profile", "node": "mizar", "session_id": "cc-1"});
-    let r = t.e.ap.approval_request("window", Some("mizar"), "needs high", 30, payload.clone(), Some("cc-1"), None).await.unwrap();
+    let r = t.e.ap.approval_request("window", Some("mizar"), "needs high", 30, payload.clone(), Some("cc-1"), None, None).await.unwrap();
     let other = t.e.hold(None).await;
     let rid = s(&r["request_id"]).to_string();
     let view = t.get(&format!("/api/request/{rid}"), Some(&c)).await;

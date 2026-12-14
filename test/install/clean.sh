@@ -65,7 +65,7 @@ jq -e "$waiting | length == 0" <<<"${table:-[]}" >/dev/null || failed="not every
 loaded="$(awm_in plugins)"
 jq -e '.refused | length == 0' <<<"$loaded" >/dev/null || failed="a plugin was refused"
 for name in "${plugins[@]}"; do
-    # A service off by profile, such as rlm-browser, is disabled by design.
+    # A service off by profile, such as rlm-factorio, is disabled by design.
     jq -e --arg n "$name" 'any(.[]; .plugin == $n and (.status == "ready" or (.enabled | not)))' <<<"$table" >/dev/null || failed="$name is not ready"
 done
 

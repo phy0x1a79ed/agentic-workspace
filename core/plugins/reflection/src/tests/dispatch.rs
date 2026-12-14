@@ -446,3 +446,15 @@ async fn test_effort_above_high_is_refused_on_start_and_on_the_effort_verb() {
         assert!(reason(&fx.run("effort", json!({"level": level})).await).ends_with("upper limit for any model."), "{level}");
     }
 }
+
+/// A pid names a process on this node only: a peer's harness would answer `unknown` for it and
+/// lock every shell out of the gate.
+#[tokio::test]
+async fn test_session_of_asks_only_this_nodes_harnesses() {
+    let fx = Fx::new();
+    *fx.gw().rows.lock().unwrap() =
+        Some(Ok(vec![json!({"name": "harness-cc", "major": 1, "node": "here"}), json!({"name": "harness-ds", "major": 1, "node": "alcor"})]));
+    let out = fx.run("session_of", json!({"pid": 31337})).await;
+    assert_eq!(out["known"], false, "{out}");
+    assert!(fx.ds().calls_of("resolve").is_empty(), "asked a peer's harness about a local pid");
+}

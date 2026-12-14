@@ -76,6 +76,10 @@ fn timeout_text(d: Duration) -> String {
     }
 }
 
+fn only_trusted(kind: &str) -> String {
+    format!("{kind} answers only a trusted caller on this node")
+}
+
 fn failed(error: impl Into<String>) -> Value {
     json!({"exact": [], "error": error.into()})
 }
@@ -294,6 +298,9 @@ impl Search {
     }
 
     async fn here(&self, src: &SourceReq, req: &Request, vector: Option<Vec<f32>>, session: Option<String>) -> Value {
+        if !req.trusted && self.sources.get(&src.kind).is_some_and(|s| s.trusted_only()) {
+            return failed(only_trusted(&src.kind));
+        }
         let out = match self.sources.get(&src.kind) {
             Some(source) => self.local(source.clone(), src, req, vector, session).await,
             None if req.relayed || src.name.contains('@') => failed(format!("this node has no {} source", src.kind)),
@@ -397,15 +404,19 @@ impl Search {
             self.refuse_clashed(Some(&node)).await?;
             return Ok(federation::fetch(self.peers.as_ref(), &self.node, &node, &source, &id).await?);
         }
-        self.local_get(&source, &id, &veil_for(remote), if peer { None } else { session }).await
+        let trusted = request::trusted_here(args.as_object().unwrap_or(&Map::new()), peer);
+        self.local_get(&source, &id, &veil_for(remote), trusted, if peer { None } else { session }).await
     }
 
     fn origin(&self) -> Value {
         json!({"node": self.node})
     }
 
-    async fn local_get(&self, name: &str, id: &str, veil: &Veil, session: Option<String>) -> Result<Value, Fail> {
+    async fn local_get(&self, name: &str, id: &str, veil: &Veil, trusted: bool, session: Option<String>) -> Result<Value, Fail> {
         if let Some(source) = self.sources.get(name).cloned() {
+            if !trusted && source.trusted_only() {
+                return Err(Fail::new("PermissionError", only_trusted(name)));
+            }
             let (id_, veil_, name_) = (id.to_string(), veil.clone(), name.to_string());
             let task = tokio::spawn(async move { source.get(&id_, &veil_, session.as_deref()).await });
             let doc = match tokio::time::timeout(self.timeout, task).await {

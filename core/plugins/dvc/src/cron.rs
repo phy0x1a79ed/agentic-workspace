@@ -1,5 +1,5 @@
 //! The jobs' 5-field cron (`min hour dom month dow`, local time), parsed as Python's
-//! `awm.config.cron` did, and converted to the systemd OnCalendar that routine's timer
+//! `awm.config.cron` did, and converted to the systemd OnCalendar that dvc's timer
 //! fires on.
 //!
 //! Cron ORs day-of-month and day-of-week when both are restricted. OnCalendar ANDs them, so
@@ -71,7 +71,7 @@ pub fn parse(spec: &str) -> Result<Cron, CronError> {
     }
     if spec.starts_with('@') {
         return Err(CronError(format!(
-            "'{spec}' is an interval: routine's timers fire on a calendar, so give a 5-field cron (min hour dom month dow)"
+            "'{spec}' is an interval: dvc's timers fire on a calendar, so give a 5-field cron (min hour dom month dow)"
         )));
     }
     let fields: Vec<&str> = spec.split_whitespace().collect();
@@ -122,6 +122,19 @@ impl Cron {
                 return Ok(cur.timestamp() as f64);
             }
             cur += chrono::Duration::minutes(1);
+        }
+        Err(CronError("no matching time within a year for this cron".into()))
+    }
+
+    /// The latest epoch second at or before `at` that the spec matches, in local time.
+    pub fn prev_due(&self, at: f64) -> Result<f64, CronError> {
+        let start = Local.timestamp_opt(at.floor() as i64, 0).single().ok_or_else(|| CronError("bad time".into()))?;
+        let mut cur = start.with_second(0).unwrap_or(start);
+        for _ in 0..366 * 24 * 60 {
+            if self.matches(&cur) {
+                return Ok(cur.timestamp() as f64);
+            }
+            cur -= chrono::Duration::minutes(1);
         }
         Err(CronError("no matching time within a year for this cron".into()))
     }

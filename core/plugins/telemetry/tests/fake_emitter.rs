@@ -93,6 +93,7 @@ async fn a_session_start_and_stop_reach_the_roster_within_seconds() {
     let part = RosterPart::load(tmp.path().join("state"), Some("tony".into()), Arc::new(|| Fleet {
         edges: EdgeList::parse("nodes: {alcor: {role: homebase}}\n").unwrap(),
         singles: vec![("social".into(), "alcor".into())],
+        ..Fleet::default()
     }))
     .unwrap();
     let roster: Roster = Arc::new(tokio::sync::Mutex::new(alcor::service(Service::new(env(tmp.path())), part).into_test().await.unwrap()));

@@ -33,7 +33,7 @@ A plugin keeps its state in SQLite, so the gateway's respawn brings it back whol
 
 1. `cch`'s keep unit holds the daemon in its own user unit, outside awm's control group and outside every terminal (`core/plugins/cch/src/keeper.rs`).
 2. `cch`'s session layer ensures the daemon before a start, resume or stop. It refuses with `code: "daemon_down"` only when that fails. It revives pinned jobs once per boot.
-3. The `seats` plugin on each seat host holds the keeper policy: the restart record, the decision (wait, resume, start fresh, give up) and the breaker.
+3. The seat engine in `channel` on each seat host holds the keeper policy: the restart record, the decision (wait, resume, start fresh, give up) and the breaker.
 
 **CAUTION** A keeper must read `daemon_down` and `daemon.state` as "wait", never as "the session is gone". Stopping a pinned job runs `claude rm` and loses its conversation. That reading is what destroyed a seat on 2026-10-20.
 
@@ -103,7 +103,7 @@ The owning repo provides the rest of the contract. A Python plugin ships an `ins
 
 ### Installed plugins
 
-`awm install <source>…` installs or updates plugins as one change. A source is a folder or `git:<url>@<40-hex commit>`. A git source needs a passkey grant: an `operations approval_request` of type `window` whose payload names the gate `plugin_commits` and every commit, which the gateway checks against `AWM_APPROVER_GRANT_PUBKEY`. The plugins land in `<AWM_DIR>/installed/<name>`, pinned in `installed.toml`. When the reload refuses any of them, the whole change rolls back. `awm reload` applies a changed tree with no gateway restart and restarts only the plugins the caller names, and `install` names the plugins it replaced. `awm deploy --reload-restart <names>` hands its names to `awm reload --restart`. When the unit restarts too, the names restart after the new gateway answers.
+`awm install <source>…` installs or updates plugins as one change. A source is a folder or `git:<url>@<40-hex commit>`. A git source needs a passkey grant: an `operations approval_request` of type `window` whose payload names the gate `plugin_commits` and every commit, which the gateway checks against `AWM_APPROVER_GRANT_PUBKEY`. The install files the request, stages nothing, and waits on `approval_wait`. On Tony's answer it runs the install again with the grant and sends the outcome to the calling session through `channel deliver`. A gateway restart drops the wait, and `install` with `approval=<request id>` finishes it by hand. The plugins land in `<AWM_DIR>/installed/<name>`, pinned in `installed.toml`. When the reload refuses any of them, the whole change rolls back. `awm reload` applies a changed tree with no gateway restart and restarts only the plugins the caller names, and `install` names the plugins it replaced. `awm deploy --reload-restart <names>` hands its names to `awm reload --restart`. When the unit restarts too, the names restart after the new gateway answers.
 
 ### Build closures
 
@@ -146,8 +146,6 @@ A manifest function may carry these keys:
 - **Strict arguments.** The gateway refuses an argument the verb's `params` do not declare, with 400 and the verb's schema. Names that start with an underscore belong to the gateway.
 - **Stable and the notice.** `stable` rides beside a call on every surface, and the call runs only stable builds along its chain. When some build in the chain ran experimental, the `/invoke` reply carries `experimental` and, the first time a session calls that tool, a `notice`. `notice.rs` keeps which session saw it, in memory. `awm mcp` appends the notice to the result, and the CLI prints it to stderr.
 - **The `node` key.** A face of a tool that several peers serve takes a required `node`. A tool that declares `node = true` takes an optional one. Its enum lists the nodes whose catalogue holds the tool.
-
-**CAUTION** `GET /tools?view=domains` lists every tool for an MCP proxy older than the pick. Wave C of the tool curation deletes it.
 
 **CAUTION** Tool schemas freeze when a session starts, so the `node` enum is as of launch. The enum is discovery, not enforcement: dispatch checks against the live catalogue.
 
@@ -201,10 +199,14 @@ Each plugin gets its own loopback proxy port, and the gateway points the plugin'
 
 ## The native tools
 
-The gateway serves two tools itself, and `native.rs` holds their verb tables. `gateway` runs the node: status, plugins, services and their lifecycle, reload, install, usage and the machine verbs. `tools` runs the calling session's list: describe, load and unload. A verb the table marks for plugins or the CLI stays off the MCP list. Run `awm gateway --help` and `awm --help` for the command tree.
+The gateway serves two tools itself, and `native.rs` holds their verb tables. `gateway` runs the node: status, plugins, services and their lifecycle, reload, install, usage, and the machine, roster, backup and standby verbs. `tools` runs the calling session's list: describe, load and unload. A verb the table marks for plugins or the CLI stays off the MCP list. Run `awm gateway --help` and `awm --help` for the command tree.
 
 - **Machines.** `machines`, `start`, `stop`, `create` and `destroy` route to the plugin that implements `machines@1` and lists the machine (`docs/contracts/machines.md`). The backend holds the guard, and the gateway passes `confirm` through. The verbs list only while a backend is reachable.
-- **Rollout.** `awm rollout` runs the `awm-rollout` crate, which `scripts/rollout.sh` calls. `routine rollout` runs the same crate until routine goes.
+- **Backends on other nodes.** A machine verb or a roster read whose backend runs on a peer calls the backend's service verbs across the edge, so the backend needs no user verbs and no face. `native::backend_calls` names those service verbs. The gateway announces them over each edge with its plugins' calls, and the host admits them at their levels.
+- **Backups.** `backups`, `backup_run`, `backup_schedule`, `gc`, `coverage`, `sync` and `task` route to this node's own dvc. A node whose dvc is only a face refuses them.
+- **Standby.** `handover`, `standby_take`, `standby_release`, `standby_status` and `boot` (`standby.rs`) pair the two nodes that `<AWM_DIR>/wake.toml` names. A gateway asks its partner over the edge path `/hub/standby`, which takes only a take or a release for the asking node. With a partner set, the gateway watches it and runs the boot routine once per boot, marked in `<AWM_DIR>/wake/boot_id`.
+  **CAUTION** Each node of the pair needs an edge to the other: the handover goes one way and the boot routine's release the other. A handover with no way to the partner refuses and reboots nothing.
+- **Rollout.** `awm rollout` runs the `awm-rollout` crate, which `scripts/rollout.sh` calls.
 
 **CAUTION** The gateway's emit topics stay `awm/plugins`, `awm/services` and `awm/usage`: they name the platform, not a tool. telemetry, kb's guide and auth subscribe to them by that name.
 

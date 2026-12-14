@@ -2,7 +2,7 @@
 
 ## Purpose & Contents
 
-This file covers how to place and enable the two telemetry plugins (`fleet.md` R147 item 1). `telemetry` keeps the swarm's roster on alcor and serves it. `telemetry-node` reports each node's sessions, services and usage to that roster. The verbs and topics are in the tool's describe and in `docs/trilium-design/CONTRACT.md`.
+This file covers how to place and enable the two telemetry plugins (`fleet.md` R147 item 1). `telemetry` keeps the swarm's roster on alcor and serves it to plugins. It has no user verbs: agents read the roster through `gateway nodes` and `gateway samples`. `telemetry-node` reports each node's sessions, services and usage to that roster. The verbs and topics are in `src/verbs.rs` and in `docs/trilium-design/CONTRACT.md`.
 
 ## Why two plugins
 

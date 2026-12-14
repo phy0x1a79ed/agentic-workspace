@@ -16,8 +16,12 @@ verbs = [
     "board_install", "export", "init", "logs", "note_children", "note_clone", "note_create",
     "note_delete", "note_get", "note_move", "note_place", "note_search", "note_update",
     "note_upsert", "ops_render", "restart", "restore", "slice_expose", "slice_list",
-    "slice_resolve", "slice_revoke", "snapshot", "snapshots", "start", "status", "stop", "url",
+    "slice_resolve", "slice_revoke", "snapshot", "snapshots", "start", "status", "stop",
 ]
+
+# The live check: channel reads it for the Trilium site's state. No agent sees it.
+[tool.verb.status]
+user = false
 
 # A session on another node reaches these only with its token, which `_agent_gate` needs.
 [tool.verb.attachment_put]
