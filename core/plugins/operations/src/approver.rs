@@ -935,6 +935,16 @@ impl Approver {
         Ok(json!({"order_id": env["order"]["order_id"]}))
     }
 
+    /// Retire a session on `node` from the vault: a signed `retire` order its reflection runs as `stop`.
+    pub fn retire(&self, node: &str, session_id: &str) -> AResult<Value> {
+        let node = self.order_node("retire", Some(node))?;
+        if awm_plugin_sdk::ids::SessionId::parse(session_id).is_err() {
+            return Err(bad("session_id is an R9 session id"));
+        }
+        let env = self.issue_order("retire", &node, json!({"session_id": session_id}))?;
+        Ok(json!({"order_id": env["order"]["order_id"]}))
+    }
+
     /// Start an agent on `node` from the vault with a signed `agent` order. Its session's card
     /// takes the note once the order reports the session. No text from the vault reaches the
     /// agent, so a model or effort must be a listed one.

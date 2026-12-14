@@ -1,5 +1,5 @@
-//! operations on the mesh: the manifest shows agents three verbs, and the pushed line and the
-//! Control panel's retire travel only through the verbs its `[[calls]]` declare.
+//! operations on the mesh: the manifest shows agents three verbs, and the pushed line travels
+//! only through the verbs its `[[calls]]` declare.
 
 use awm_plugin_operations::api;
 use awm_plugin_operations::approver::Tools;

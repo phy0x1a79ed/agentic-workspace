@@ -75,12 +75,6 @@ tool = "channel"
 verbs = ["deliver"]
 soft = true
 
-# The Control panel's retire, on the session's node.
-[[calls]]
-tool = "reflection"
-verbs = ["stop"]
-soft = true
-
 [[calls]]
 tool = "2fa"
 verbs = ["burst", "devices", "pending"]
