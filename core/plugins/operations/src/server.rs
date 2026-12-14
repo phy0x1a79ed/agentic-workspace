@@ -368,11 +368,7 @@ async fn retire(State(v): S, method: Method, h: HeaderMap, Json(b): Json<Value>)
     if let Err(r) = everyday(&v, &method, &h, "retire") {
         return r;
     }
-    let session = sv(&b, "session_id");
-    if awm_plugin_sdk::ids::SessionId::parse(session).is_err() {
-        return deny("bad_request", "session_id is an R9 session id");
-    }
-    ok(v.approver.retire(sv(&b, "node"), session))
+    ok(v.approver.retire(sv(&b, "node"), sv(&b, "session_id")))
 }
 
 async fn agent(State(v): S, method: Method, h: HeaderMap, Json(b): Json<Value>) -> Response {

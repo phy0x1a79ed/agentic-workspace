@@ -938,8 +938,8 @@ impl Approver {
     /// Retire a session on `node` from the vault: a signed `retire` order its reflection runs as `stop`.
     pub fn retire(&self, node: &str, session_id: &str) -> AResult<Value> {
         let node = self.order_node("retire", Some(node))?;
-        if !is_id(session_id) {
-            return Err(bad("session_id is a session id"));
+        if awm_plugin_sdk::ids::SessionId::parse(session_id).is_err() {
+            return Err(bad("session_id is an R9 session id"));
         }
         let env = self.issue_order("retire", &node, json!({"session_id": session_id}))?;
         Ok(json!({"order_id": env["order"]["order_id"]}))
