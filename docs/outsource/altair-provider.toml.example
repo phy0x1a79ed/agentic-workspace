@@ -65,8 +65,14 @@ id = "sockeye"
 ssh = "sockeye"
 clearance = 1
 apptainer = "/cvmfs/soft.computecanada.ca/easybuild/software/2023/x86-64-v3/Core/apptainer/1.3.5/bin/apptainer"
+# A pull whose temp and cache both sit on Lustre /scratch writes a truncated image; pulls run on the login node.
+apptainer_tmp = "/tmp/txyliu-outsource-apptainer"
 work_dir = "/scratch/st-shallam-1/txyliu/outsource/state/work"
 slots = 16
+[cluster.provider.consumables]
+gpu = 4
+[cluster.provider.apptainer_flags]
+gpu = "--nv"
 [cluster.provider.props]
 name = "sockeye"
 [cluster.slurm]
@@ -74,5 +80,6 @@ account = "st-shallam-1"
 walltime = "08:00:00"
 scratch = "/scratch/st-shallam-1/txyliu/outsource"
 bin_dir = "/arc/system/opt/slurm/bin"
+# GPU jobs need the -gpu account and the gpu partition (V100, 4 per node); a later --account overrides flags'.
 [cluster.slurm.consumables]
-gpu = "--gres=gpu:{gpu}"
+gpu = "--account={account}-gpu --partition=gpu --gres=gpu:{gpu}"
