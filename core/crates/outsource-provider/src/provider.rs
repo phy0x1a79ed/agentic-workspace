@@ -471,9 +471,8 @@ fn local_cpus() -> u64 {
 }
 
 fn local_mem_mb() -> Option<u64> {
-    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let kb = info.lines().find_map(|l| l.strip_prefix("MemTotal:"))?.trim().trim_end_matches("kB").trim().parse::<u64>().ok()?;
-    Some(kb / 1024)
+    let (pages, page) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
+    (pages > 0 && page > 0).then(|| pages as u64 * page as u64 >> 20)
 }
 
 async fn route_done(mut rx: DoneRx, jobs: JobWaiters) {

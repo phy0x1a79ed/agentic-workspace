@@ -277,9 +277,10 @@ async fn a4_build_then_place_end_to_end() {
     assert!(sizes[&out] > 0);
     assert_eq!(listing[&out], vec!["out.txt".to_string()]);
     // Every leg is timed; the run itself is measured where GNU time exists.
+    let gnu_time = std::process::Command::new("/usr/bin/time").args(["-f", "", "-o", "/dev/null", "true"]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
     let s = stats_of(&o).unwrap();
     assert!(s.stage_s.is_some() && s.exec_s.is_some() && s.return_s.is_some(), "{s:?}");
-    assert_eq!(s.max_rss_kb.is_some_and(|k| k > 0) && s.cpu_s.is_some() && s.wall_s.is_some(), Path::new("/usr/bin/time").exists(), "{s:?}");
+    assert_eq!(s.max_rss_kb.is_some_and(|k| k > 0) && s.cpu_s.is_some() && s.wall_s.is_some(), gnu_time, "{s:?}");
     let placed: Vec<_> = std::fs::read_dir(&dest).unwrap().flatten().collect();
     assert!(placed.len() == 1 && placed[0].path() == held_at("beta").unwrap() && placed[0].path().join("out.txt").exists());
 

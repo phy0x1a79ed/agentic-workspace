@@ -16,17 +16,27 @@ pub struct Probed {
     pub size: u64,
 }
 
+/// Shell functions the probe calls, from GNU tools or, on macOS, their BSD equivalents. The GNU
+/// forms fix the ids of materials already held, so they must not change.
+const TOOLS: &str = "if [ \"$(uname)\" != Darwin ]; then\n\
+     bytes() { du -sbD \"$1\" | cut -f1; }; stamp() { date -r \"$1\" +%s%N; }; h() { md5sum | cut -d' ' -f1; }\n\
+     tree() { find \"$1\" -printf '%P %s %T@\\n'; }; each() { xargs -0 -r -I{} find {} -maxdepth 0 -printf '%p %s %T@\\n'; }\n\
+     else\n\
+     bytes() { expr \"$(du -skH \"$1\" | cut -f1)\" \\* 1024; }; stamp() { stat -f %Fm \"$1\"; }; h() { md5 -q; }\n\
+     tree() { (cd \"$1\" && find . -exec stat -f '%N %z %Fm' {} +); }; each() { xargs -0 -r stat -f '%N %z %Fm'; }\n\
+     fi\n";
+
 /// A shell script that prints what identity needs of `path`: the canonical path, its size (or 0),
-/// `file` or `dir`, then for a repo `git`, HEAD and a hash of its dirty state (empty when clean), else the file's mtime in ns or the folder's tree hash.
+/// `file` or `dir`, then for a repo `git`, HEAD and a hash of its dirty state (empty when clean), else the file's mtime or the folder's tree hash.
 fn probe(path: &str, sized: bool) -> String {
-    let size = if sized { "du -sbD \"$p\" | cut -f1" } else { "echo 0" };
+    let size = if sized { "bytes \"$p\"" } else { "echo 0" };
     format!(
-        "set -e; p={}; [ -e \"$p\" ] || {{ echo \"$p does not exist\" >&2; exit 1; }}; readlink -f \"$p\"; {size}\n\
+        "set -e; {TOOLS}p={}; [ -e \"$p\" ] || {{ echo \"$p does not exist\" >&2; exit 1; }}; readlink -f \"$p\"; {size}\n\
          if [ -f \"$p\" ]; then echo file; else echo dir; fi\n\
          if [ -e \"$p/.git\" ]; then echo git; git -C \"$p\" rev-parse HEAD; s=$(git -C \"$p\" status --porcelain); \
-         if [ -n \"$s\" ]; then {{ echo \"$s\"; git -C \"$p\" ls-files -mo --exclude-standard -z | (cd \"$p\" && xargs -0 -r -I{{}} find {{}} -maxdepth 0 -printf '%p %s %T@\\n' 2>/dev/null || true); }} | md5sum | cut -d' ' -f1; else echo; fi\n\
-         elif [ -f \"$p\" ]; then date -r \"$p\" +%s%N\n\
-         else find \"$p\" -printf '%P %s %T@\\n' | LC_ALL=C sort | md5sum | cut -d' ' -f1; fi\n",
+         if [ -n \"$s\" ]; then {{ echo \"$s\"; git -C \"$p\" ls-files -mo --exclude-standard -z | (cd \"$p\" && each 2>/dev/null || true); }} | h; else echo; fi\n\
+         elif [ -f \"$p\" ]; then stamp \"$p\"\n\
+         else tree \"$p\" | LC_ALL=C sort | h; fi\n",
         q(path)
     )
 }

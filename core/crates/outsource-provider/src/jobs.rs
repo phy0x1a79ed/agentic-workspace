@@ -8,9 +8,10 @@ pub fn q(s: &str) -> String {
 
 /// Shell that makes the quoted path `target` once: under a lock, unless it exists, `build` writes
 /// `"$t"` (a temp beside it) and the temp is moved into place; a failed build removes the temp and exits 1.
+/// Where `flock(1)` is missing (macOS) perl takes the same lock on fd 9.
 pub fn once(target: &str, build: &str) -> String {
     format!(
-        "[ -e {target} ] || ( flock 9; [ -e {target} ] || {{ t={target}.$$; rm -rf \"$t\"; {{ {build}; }} && mv \"$t\" {target} || {{ rm -rf \"$t\"; exit 1; }}; }} ) 9>{target}.lock"
+        "[ -e {target} ] || ( {{ flock 9 2>/dev/null || perl -MFcntl=:flock -e 'open(F, \">&=9\") && flock(F, LOCK_EX) or die'; }}; [ -e {target} ] || {{ t={target}.$$; rm -rf \"$t\"; {{ {build}; }} && mv \"$t\" {target} || {{ rm -rf \"$t\"; exit 1; }}; }} ) 9>{target}.lock"
     )
 }
 

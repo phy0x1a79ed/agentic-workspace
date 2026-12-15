@@ -82,7 +82,14 @@ impl Host {
     /// The regular files under `path` (a symlink at `path` itself is followed) as relative path
     /// and bytes; a file lists itself as `""`. Fails when `path` is missing.
     pub async fn files(&self, path: &Path) -> anyhow::Result<Vec<(String, u64)>> {
-        let out = self.sh(&format!("find -H {} -type f -printf '%P\\t%s\\n'", q(&path.to_string_lossy()))).await?;
+        let out = self
+            .sh(&format!(
+                "p={}; if [ \"$(uname)\" != Darwin ]; then find -H \"$p\" -type f -printf '%P\\t%s\\n'; \
+                 elif [ -f \"$p\" ]; then stat -L -f '%t%z' \"$p\"; \
+                 else cd \"$p\" && find . -type f -exec stat -f '%N%t%z' {{}} + | sed 's|^\\./||'; fi",
+                q(&path.to_string_lossy())
+            ))
+            .await?;
         let mut files: Vec<(String, u64)> = out
             .lines()
             .filter_map(|l| l.rsplit_once('\t'))

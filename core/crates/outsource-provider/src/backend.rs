@@ -33,10 +33,10 @@ pub type DoneTx = mpsc::UnboundedSender<Done>;
 pub const RUN_SH: &str = "sh ./run.sh";
 
 /// The shell line a backend runs for a job in its work dir: `cmd` into `log`, then its exit code
-/// into `exit`, written atomically. Where GNU `time` exists it leaves `stats`
+/// into `exit`, written atomically. Where `/usr/bin/time` is GNU's it leaves `stats`
 /// (`maxrss_kb user_s sys_s wall_s`) beside `exit`; elsewhere the job runs unmeasured.
 pub fn run_line(cmd: &str) -> String {
-    format!("{{ if [ -x /usr/bin/time ]; then /usr/bin/time -f '%M %U %S %e' -o stats {cmd}; else {cmd}; fi; }} >log 2>&1; echo $? > exit.tmp && mv exit.tmp exit")
+    format!("{{ if /usr/bin/time -f '' -o /dev/null true 2>/dev/null; then /usr/bin/time -f '%M %U %S %e' -o stats {cmd}; else {cmd}; fi; }} >log 2>&1; echo $? > exit.tmp && mv exit.tmp exit")
 }
 
 /// `template` with each `{name}` replaced by its value in `vars`; a name with no value is an error.

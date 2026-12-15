@@ -79,16 +79,34 @@ fn alive(pid: i32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
-/// Resolves when the process ends, woken by the kernel through a pidfd.
+/// Resolves when the process ends, woken by the kernel: a pidfd on Linux, a kqueue elsewhere.
 async fn pid_exit(pid: i32) {
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
-    if fd < 0 {
-        return;
-    }
-    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-    if let Ok(afd) = unsafe { AsyncFd::register_with_interest(owned, Interest::READABLE) } {
+    let Some(fd) = exit_fd(pid) else { return };
+    if let Ok(afd) = unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) } {
         let _ = afd.readable().await;
     }
+}
+
+#[cfg(target_os = "linux")]
+fn exit_fd(pid: i32) -> Option<OwnedFd> {
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
+    (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn exit_fd(pid: i32) -> Option<OwnedFd> {
+    let kq = unsafe { libc::kqueue() };
+    if kq < 0 {
+        return None;
+    }
+    let kq = unsafe { OwnedFd::from_raw_fd(kq) };
+    let mut ev: libc::kevent = unsafe { std::mem::zeroed() };
+    ev.ident = pid as libc::uintptr_t;
+    ev.filter = libc::EVFILT_PROC;
+    ev.flags = libc::EV_ADD | libc::EV_ONESHOT;
+    ev.fflags = libc::NOTE_EXIT;
+    let added = unsafe { libc::kevent(std::os::fd::AsRawFd::as_raw_fd(&kq), &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+    (added == 0).then_some(kq)
 }
 
 #[async_trait]

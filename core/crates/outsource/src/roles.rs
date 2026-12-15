@@ -25,7 +25,10 @@ pub fn provider_socket() -> PathBuf {
 }
 
 pub(crate) fn hostname() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname").map(|h| h.trim().to_string()).unwrap_or_else(|_| "provider".into())
+    let mut buf = [0u8; 256];
+    let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
+    let name = String::from_utf8_lossy(buf.split(|&b| b == 0).next().unwrap_or_default()).into_owned();
+    if ok && !name.is_empty() { name } else { "provider".into() }
 }
 
 /// `OUTSOURCE_NODE`, else the hostname a provider takes as its default id.
