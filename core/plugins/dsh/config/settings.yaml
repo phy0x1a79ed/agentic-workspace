@@ -3,20 +3,21 @@ llm-pi-ai:
     openrouter:
       apiKeyEnv: OPENROUTER_API_KEY
       api: openai-completions
-      baseURL: https://openrouter.ai/api/v1
+      baseURL: http://127.0.0.1:12312/api/v1
       compat:
         supportsDeveloperRole: false
         maxTokensField: max_tokens
+        thinkingFormat: openrouter
       models:
-        - id: deepseek/deepseek-v4-flash-0731
-          contextWindow: 1310720
-        - id: deepseek/deepseek-v4.1-flash
+        - id: deepseek/deepseek-v4.1-flash-1214
           contextWindow: 1048576
-        - id: deepseek/deepseek-v4-pro
-          contextWindow: 1048576
+          reasoningEfforts:
+            low: low
+            medium: medium
+            high: high
 agent-default-model:
   provider: openrouter
-  model: deepseek/deepseek-v4.1-flash
+  model: deepseek/deepseek-v4.1-flash-1214
 ui-onboarding:
   welcomeNoticeVersion: 2026-08-13.1
 agent-presets:

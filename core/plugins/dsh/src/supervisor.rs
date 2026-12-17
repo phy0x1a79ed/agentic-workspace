@@ -13,6 +13,10 @@ use std::time::{Duration, Instant};
 use awm_plugin_sdk::proc::{in_group, stop_group};
 use serde_json::{json, Value};
 
+use awm_harness::contract::keys::Keys;
+
+use crate::catalogue::{LocalRoute, LOCAL_KEY_ENV};
+use crate::hooks;
 use crate::paths::Paths;
 use crate::settings::{self, Settings, API_KEY_ENV, PLUGIN_KEY, PROVIDER_ID};
 
@@ -221,6 +225,16 @@ impl Supervisor {
         let err = |e: std::io::Error| format!("{}: {e}", if e.kind() == std::io::ErrorKind::NotFound { "FileNotFoundError" } else { "OSError" });
         std::fs::create_dir_all(&p.home).map_err(err)?;
         std::fs::create_dir_all(&p.state_dir).map_err(err)?;
+        // What the fork reads at boot: its two routes, its hooks, the secret that signs session
+        // keys, full access, and the local model's key. Each is settled before the fork starts.
+        let local = LocalRoute::read(&p.local_route_file()).ok();
+        Settings::new(p.settings_file()).ensure_with(local.as_ref());
+        hooks::reconcile(p, &awm_plugin_sdk::config::awm_dir());
+        Keys::open(&p.secret_file()).map_err(err)?;
+        cmd.env("AWM_SESSION_SECRET_FILE", p.secret_file()).env("DSH_PERMISSION_MODE", "danger-full-access");
+        if let Some(key) = local.as_ref().and_then(LocalRoute::key) {
+            cmd.env(LOCAL_KEY_ENV, key);
+        }
         // Append: the log is the only account of a crash between two `status` calls.
         let log = std::fs::OpenOptions::new().create(true).append(true).open(p.log_file()).map_err(err)?;
         let out = log.try_clone().map_err(err)?;
@@ -394,7 +408,7 @@ mod tests {
         let sup = Supervisor::new(paths.clone());
         let r = sup.route_state();
         assert_eq!((r["provider_declared"].clone(), r["default_model"].clone(), r["key_available"].clone()), (json!(false), Value::Null, json!(false)));
-        Settings::new(paths.settings_file()).ensure();
+        Settings::new(paths.settings_file()).ensure_with(None);
         std::fs::write(&paths.auth_json, r#"{"openrouter": {"key": " test-not-a-key "}}"#).unwrap();
         let r = sup.route_state();
         assert_eq!(r["provider_declared"], true);

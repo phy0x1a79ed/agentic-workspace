@@ -12,13 +12,15 @@ path = "src/main.rs"
 
 [dependencies]
 awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
-awm-harness = { path = "../../sdk/0.4.0/awm-harness", default-features = false }
+awm-harness = { path = "../../sdk/0.4.0/awm-harness", default-features = false, features = ["hooks"] }
 anyhow.workspace = true
+axum.workspace = true
 awm-statecheck = { path = "../../crates/awm-statecheck" }
 clap.workspace = true
 futures-util.workspace = true
 libc.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["blocking", "stream"] }
+serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 tempfile.workspace = true
@@ -27,6 +29,3 @@ tokio.workspace = true
 tokio-tungstenite.workspace = true
 tracing.workspace = true
 uuid.workspace = true
-
-[dev-dependencies]
-axum.workspace = true
