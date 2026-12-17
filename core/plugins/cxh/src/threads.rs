@@ -39,6 +39,60 @@ pub struct Queued {
     pub at: i64,
 }
 
+/// The plan the model last proposed in plan mode, which a person has not answered.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    pub id: String,
+    pub at: i64,
+    pub text: String,
+}
+
+/// The longest output kept for one command, and the most commands kept per thread.
+const CMD_BYTES: usize = 256 * 1024;
+const CMDS: usize = 40;
+
+/// A command the thread ran. One that outlives its turn is background work.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Cmd {
+    pub item: String,
+    pub process: Option<String>,
+    pub command: String,
+    pub cwd: String,
+    pub started: i64,
+    pub ended: Option<i64>,
+    pub failed: bool,
+    pub stopped: bool,
+    pub background: bool,
+    /// Bytes cut from the front of `out`, so an offset into the whole output stays valid.
+    pub cut: usize,
+    pub out: String,
+}
+
+impl Cmd {
+    pub fn state(&self) -> &'static str {
+        match (self.ended, self.stopped, self.failed) {
+            (None, ..) => "running",
+            (_, true, _) => "stopped",
+            (_, _, true) => "failed",
+            _ => "done",
+        }
+    }
+
+    /// Where the whole output ends.
+    pub fn end(&self) -> usize {
+        self.cut + self.out.len()
+    }
+
+    fn write(&mut self, delta: &str) {
+        self.out.push_str(delta);
+        if self.out.len() > CMD_BYTES {
+            let from = (self.out.len() - CMD_BYTES..).find(|i| self.out.is_char_boundary(*i)).unwrap_or(self.out.len());
+            self.cut += from;
+            self.out.drain(..from);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Live {
     pub status: Status,
@@ -51,8 +105,12 @@ pub struct Live {
     pub turn: Option<String>,
     /// The mode the server last reported, `plan` or `default`: a change in it is somebody's act.
     pub mode: Option<String>,
-    /// The last plan the model proposed in plan mode.
-    pub plan: Option<String>,
+    pub plan: Option<Plan>,
+    /// The model's own todo list: `(step, state)` with the contract's state words.
+    pub todos: Vec<(String, &'static str)>,
+    pub cmds: Vec<Cmd>,
+    /// How the last turn ended: `completed`, `interrupted` or `failed`.
+    pub last_turn: Option<String>,
     pub drafts: Vec<Draft>,
     pub queued: Vec<Queued>,
 }
@@ -77,6 +135,10 @@ impl Live {
         }
     }
 
+    pub fn cmd(&mut self, item: &str) -> Option<&mut Cmd> {
+        self.cmds.iter_mut().find(|c| c.item == item)
+    }
+
     pub fn loaded(&self) -> bool {
         self.status != Status::NotLoaded
     }
@@ -99,7 +161,7 @@ pub enum Effect {
     /// The model's own todo list changed: `{id, subject, status}` rows for the board card.
     Todos { thread: String, items: Vec<Value> },
     Renamed { thread: String, name: String },
-    /// A turn ended: an unpinned session lets go of its thread now, so the server can unload it.
+    /// A turn or the last background command ended: an unpinned session lets go of its thread now, so the server can unload it.
     TurnDone { thread: String },
     /// The thread's settings changed, by awm or from a terminal. The record takes them. `mode` is
     /// set only when the server's mode went between plan and default.
@@ -225,7 +287,11 @@ impl Tracker {
                 None
             }
             ("turn/completed", Some(t)) => {
-                self.change(&t, |l| (l.turn, l.drafts) = (None, vec![]));
+                let how = text(&p["turn"], "status");
+                self.change(&t, |l| {
+                    (l.turn, l.drafts, l.last_turn) = (None, vec![], how);
+                    l.cmds.iter_mut().filter(|c| c.ended.is_none()).for_each(|c| c.background = true);
+                });
                 self.stir();
                 Some(Effect::TurnDone { thread: t })
             }
@@ -242,27 +308,71 @@ impl Tracker {
                 let mode = now.filter(|m| (was.as_deref() == Some("plan")) != (m == "plan"));
                 Some(Effect::Settings { thread: t, model: text(s, "model"), effort: text(s, "effort"), cwd: text(s, "cwd"), mode })
             }
-            ("item/completed", Some(t)) => {
+            ("item/started", Some(t)) if p["item"]["type"] == "commandExecution" => {
                 let item = &p["item"];
-                let (id, client) = (text(item, "id"), text(item, "clientId"));
-                let plan = (item["type"] == "plan").then(|| text(item, "text").filter(|t| !t.is_empty()));
+                let cmd = Cmd {
+                    item: text(item, "id")?,
+                    process: text(item, "processId"),
+                    command: text(item, "command").unwrap_or_default(),
+                    cwd: text(item, "cwd").unwrap_or_default(),
+                    started: item["startedAtMs"].as_i64().or(p["startedAtMs"].as_i64()).unwrap_or(0),
+                    ..Cmd::default()
+                };
                 self.change(&t, |l| {
-                    l.drafts.retain(|d| Some(&d.id) != id.as_ref());
-                    l.queued.retain(|q| Some(&q.client_id) != client.as_ref());
-                    if let Some(plan) = plan {
-                        l.plan = plan;
+                    if l.cmds.len() == CMDS {
+                        l.cmds.remove(l.cmds.iter().position(|c| c.ended.is_some()).unwrap_or(0));
                     }
+                    l.cmds.push(cmd);
                 });
+                None
+            }
+            ("item/commandExecution/outputDelta", Some(t)) => {
+                let (id, delta) = (text(p, "itemId")?, p["delta"].as_str()?);
+                self.change(&t, |l| l.cmd(&id).map(|c| c.write(delta)));
                 self.stir();
                 None
             }
+            ("item/completed", Some(t)) => {
+                let item = &p["item"];
+                let (id, client) = (text(item, "id"), text(item, "clientId"));
+                let at = item["completedAtMs"].as_i64().or(p["completedAtMs"].as_i64()).unwrap_or(0);
+                let plan = (item["type"] == "plan")
+                    .then(|| Some(Plan { id: id.clone()?, at, text: text(item, "text").filter(|t| !t.is_empty())? }))
+                    .flatten();
+                let (kind, exit, status) = (text(item, "type"), item["exitCode"].as_i64(), text(item, "status"));
+                let output = text(item, "aggregatedOutput");
+                let last_task = self.change(&t, |l| {
+                    match kind.as_deref() {
+                        Some("userMessage") => l.plan = None,
+                        Some("commandExecution") => {
+                            let failed = status.is_some_and(|s| s != "completed") || exit.is_some_and(|c| c != 0);
+                            if let Some(c) = id.as_deref().and_then(|id| l.cmd(id)) {
+                                (c.ended, c.failed) = (Some(at), failed);
+                                // The output before the command's first yield reaches no delta, so the whole is the truth.
+                                if let Some(out) = output.filter(|o| o.len() > c.out.len() && o.ends_with(&c.out)) {
+                                    (c.out, c.cut) = (String::new(), 0);
+                                    c.write(&out);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    l.drafts.retain(|d| Some(&d.id) != id.as_ref());
+                    l.queued.retain(|q| Some(&q.client_id) != client.as_ref());
+                    l.plan = plan.or(l.plan.take());
+                    kind.as_deref() == Some("commandExecution") && l.status == Status::Idle && l.cmds.iter().all(|c| c.ended.is_some())
+                });
+                self.stir();
+                last_task.then_some(Effect::TurnDone { thread: t })
+            }
             ("turn/plan/updated", Some(t)) => {
-                let items = p["plan"]
+                let steps: Vec<(String, &'static str)> = p["plan"]
                     .as_array()?
                     .iter()
-                    .enumerate()
-                    .map(|(i, s)| json!({"id": (i + 1).to_string(), "subject": s["step"], "status": card_status(s["status"].as_str().unwrap_or(""))}))
+                    .map(|s| (text(s, "step").unwrap_or_default(), card_status(s["status"].as_str().unwrap_or(""))))
                     .collect();
+                let items = steps.iter().enumerate().map(|(i, (step, status))| json!({"id": (i + 1).to_string(), "subject": step, "status": status})).collect();
+                self.change(&t, |l| l.todos = steps);
                 Some(Effect::Todos { thread: t, items })
             }
             ("thread/name/updated", Some(t)) => Some(Effect::Renamed { thread: t, name: text(p, "threadName")? }),
@@ -294,9 +404,10 @@ pub mod tests {
     #[test]
     fn a_question_or_an_approval_reads_as_waiting_and_a_finished_turn_as_idle() {
         let t = Tracker::default();
-        let mut seen = vec![];
+        let (mut seen, mut plan) = (vec![], None);
         for n in notices(ASK) {
             t.apply(&n);
+            plan = plan.or(t.get("01a2836d-ab44-7441-9175-cb0ee199d9d2").and_then(|l| l.plan));
             if n.method == "thread/status/changed" {
                 let id = n.params["threadId"].as_str().unwrap();
                 seen.push((id.to_string(), t.get(id).unwrap().state()));
@@ -309,7 +420,8 @@ pub mod tests {
         for id in [plan_thread, approval_thread] {
             assert_eq!(t.get(id).unwrap().state(), "idle");
         }
-        assert!(t.get(plan_thread).unwrap().plan.unwrap().starts_with("# Create a greeting file"));
+        assert!(plan.unwrap().text.starts_with("# Create a greeting file"));
+        assert!(t.get(plan_thread).unwrap().plan.is_none(), "the answer that followed ended the wait");
     }
 
     #[test]

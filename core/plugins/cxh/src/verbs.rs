@@ -31,7 +31,7 @@ fn target_plus(extra: &[(&str, &str)]) -> Value {
 
 // A verb's timeout is the sum of its slowest steps: a cold server (90 s), the connection's setup
 // (about three calls of 60 s), then its own calls of 60 s each. `start` adds a scope creation of up to 600 s.
-const VERBS: [(&str, &str, u64); 20] = [
+const VERBS: [(&str, &str, u64); 25] = [
     ("platform", "The harness's name, its optional verbs and the arguments its start honours.", 10),
     ("resolve", "Whose session a process or key is. A key signed for a Codex thread names it, and a Codex process with none names no session.", 10),
     ("find", "The sessions answering to a name.", 10),
@@ -51,6 +51,11 @@ const VERBS: [(&str, &str, u64); 20] = [
     ("revive_pinned", "Bring back each pinned session the server does not hold.", 600),
     ("revive_report", "The report of the last revive after a reboot, and whether it is this boot's.", 10),
     ("read", "Pages a session's conversation from its end, and follows it. Never writes. The cursors are opaque; a cursor that no longer fits answers code stale_cursor.", 40),
+    ("plan", "The plan a session in plan mode proposed that waits for a person. Only the plan mode's last plan counts, and any later message ends it.", 10),
+    ("plan_answer", "Approve the waiting plan, which leaves plan mode and tells the session to implement it, or reject it with a reason that stays in plan mode. Houston only.", 400),
+    ("work", "The session's todo list, its subagents and its background commands.", 100),
+    ("work_output", "The output of one background command, from an offset, with an optional wait for more.", 40),
+    ("work_stop", "Stop a background command or interrupt a subagent. Houston only.", 100),
     ("live_session_ids", "The Codex thread ids a running process holds.", 200),
 ];
 
@@ -63,7 +68,12 @@ fn params(verb: &str) -> Value {
             {"name": "before", "type": "string", "required": false, "description": "A cursor: the items that end there. Excludes `after`."},
             {"name": "after", "type": "string", "required": false, "description": "A cursor: the items past it, oldest first. Excludes `before`."},
             {"name": "wait_s", "type": "integer", "required": false, "description": "With `after`, wait up to this many seconds (at most 25) for an item, the state, the queue or the live text to change."},
+            {"name": "agent", "type": "string", "required": false, "description": "A subagent's work id: read its conversation instead."},
         ]),
+        "plan" | "work" => target_plus(&[]),
+        "plan_answer" => target_plus(&[("id", "string"), ("approve", "boolean"), ("reason", "string")]),
+        "work_output" => target_plus(&[("id", "string"), ("after", "string"), ("wait_s", "integer")]),
+        "work_stop" => target_plus(&[("id", "string")]),
         "find" => Value::Array(find_params()),
         "status" | "interrupt" => target_plus(&[]),
         "stop" => target_plus(&[("keep", "boolean"), ("confirm", "boolean")]),
@@ -117,6 +127,11 @@ impl App {
             "allowance" => answer(self.allowance().await),
             "mcp" => answer(self.mcp(args).await),
             "read" => answer(self.read(args, who).await),
+            "plan" => answer(self.plan(args, who).await),
+            "plan_answer" => answer(self.plan_answer(args, who).await),
+            "work" => answer(self.work(args, who).await),
+            "work_output" => answer(self.work_output(args, who).await),
+            "work_stop" => answer(self.work_stop(args, who).await),
             "pending" => self.pending(),
             "revive_pinned" => self.revive_pinned().await,
             "revive_report" => self.revive_report(),

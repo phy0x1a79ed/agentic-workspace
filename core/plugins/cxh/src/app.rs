@@ -17,7 +17,7 @@ use crate::paths::Paths;
 use crate::rpc::{Rpc, RpcError};
 use crate::server::{Server, Unavailable};
 use crate::store::{thread_of, Phase, Record, Store};
-use crate::threads::{Effect, Live};
+use crate::threads::{Effect, Live, Status};
 
 pub const PLATFORM: &str = "cx";
 pub const NAME: &str = "Codex";
@@ -26,8 +26,10 @@ const DOC_MAX_BYTES: u64 = 131072;
 /// Each read of the allowance is a server call, so one answer serves this long.
 const USAGE_TTL_MS: i64 = 5 * 60 * 1000;
 
-pub const CAPABILITIES: [&str; 8] =
-    ["models", "allowance", "shared_process", "mcp", "pending", "revive_pinned", "revive_report", "live_session_ids"];
+pub const CAPABILITIES: [&str; 14] = [
+    "models", "allowance", "shared_process", "mcp", "pending", "revive_pinned", "revive_report", "live_session_ids", "read", "plan",
+    "plan_answer", "work", "work_output", "work_stop",
+];
 /// Every argument `start` honours. A start that sets another is refused by name before it begins.
 pub const START_OPTIONS: [&str; 14] = [
     "project", "scope", "suggest", "prompt", "system_prompt", "name", "model", "effort", "permission", "pin", "brief", "started_by",
@@ -79,6 +81,8 @@ pub struct Who {
     pub plugin: bool,
     /// The call came from another node.
     pub remote: bool,
+    /// The plugin `houston` made the call: the one caller that may answer a plan or stop work.
+    pub houston: bool,
 }
 
 impl Who {
@@ -206,7 +210,12 @@ impl App {
     /// server or not: an idle thread unloads about a minute after its last subscriber, and its scope is still its.
     pub fn state_of(&self, rec: &Record) -> &'static str {
         let live = self.live(rec);
-        if !rec.is_live() { "stopped" } else if live.loaded() { live.state() } else { "idle" }
+        match (rec.is_live(), live.loaded()) {
+            (false, _) => "stopped",
+            _ if rec.plan_mode && live.plan.is_some() && live.status != Status::Active => "waiting",
+            (_, true) => live.state(),
+            _ => "idle",
+        }
     }
 
     /// A session as `status` and `list` show it.
