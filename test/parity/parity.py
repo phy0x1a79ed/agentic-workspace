@@ -150,11 +150,13 @@ class Run:
         while True:
             try:
                 with open(self.path(name)) as f:
-                    return f.read().strip()
+                    text = f.read().strip()
+                    if text or time.time() >= end:
+                        return text
             except FileNotFoundError:
                 if time.time() >= end:
                     return None
-                time.sleep(1)
+            time.sleep(1)
 
     def cleanup(self):
         for sid in reversed(self.sessions):

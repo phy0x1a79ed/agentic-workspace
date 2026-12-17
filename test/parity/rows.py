@@ -186,16 +186,16 @@ def status(run):
     miss = [k for k in need if r.get(k) in (None, "")]
     t = r.get("transcript")
     check(t and os.path.exists(t), f"the transcript path {t!r} does not exist")
-    soft = [k for k in miss if k not in ("model", "transcript")]
-    check(not soft, f"fields missing from the row: {soft}")
-    return f"row complete; missing {miss or 'nothing'}"
+    miss = [k for k in miss if k != "transcript"]
+    check(not miss, f"fields missing from the row: {miss}")
+    return "row complete, model included"
 
 
 @row("interrupt", "interrupt stops a running command and leaves the session idle")
 def interrupt(run):
     sid, _ = worker(run, "intr")
     run.idle(sid)
-    chat(run, sid, f"Using your shell run: sleep 90; echo LATE > {run.path('late.txt')}")
+    chat(run, sid, f"Using your shell, in the foreground and not as a background job, run: sleep 90; echo LATE > {run.path('late.txt')}")
     time.sleep(8)
     check(run.state(sid) == "busy", f"the session is {run.state(sid)} while a command runs")
     out = run.r("interrupt", to={"id": sid})
@@ -437,23 +437,29 @@ def mcp_reconnect(run):
     return "awm still callable after reconnect"
 
 
-@row("brief", "the scope brief reaches the session at its start and again after a compact")
+@row("brief", "the scope brief and the harness section reach the session at its start and again after a compact")
 def brief(run):
     scope = run.scope("brief")
     word = f"BRIEF{run.nonce}"
     out = run.gw.call("journal", "brief_set", {"project": run.project, "scope": scope, "author": "parity", "text": f"for the parity run; the brief code is {word}"})
     check(ok(out), f"brief_set failed: {call_text(out)}")
-    out = run.start(project=run.project, scope=scope, name=f"brief-{run.nonce}", brief=False,
-                    prompt=f"Your scope has a brief in your context. Using your shell write the brief code from it into {run.path('brief1.txt')}. Do not call any tool except the shell.")
+    token = {"cx": "Codex", "ds": "DeepSeek"}.get(run.harness, "Claude")
+    ask = ("Using your shell write two lines into the file {f}. Line 1: the brief code from your scope brief. "
+           "Line 2: the words that follow \"You run in\" in the paragraph of your context that begins \"The global and workspace instructions above were written for Claude Code.\" "
+           "Use only your shell and no other tool.")
+    out = run.start(project=run.project, scope=scope, name=f"brief-{run.nonce}", brief=False, prompt=ask.format(f=run.path("brief1.txt")))
     check(ok(out) and out.get("session_id"), f"start failed: {call_text(out)}")
     sid = out["session_id"]
     run.idle(sid)
-    got = run.read("brief1.txt", wait=30)
-    check(got and word in got, f"the brief did not reach the session at its start: {got!r}")
-    chat(run, sid, f"Call the awm MCP tool reflection with verb compact and args {{followup: 'Your scope brief should be in your context again. Using your shell write its brief code into {run.path('brief2.txt')}'}} as the last step of your turn.")
-    got = run.read("brief2.txt", wait=240)
-    check(got and word in got, f"the brief did not return after the compact: {got!r}")
-    return "brief code seen at the start and after the compact"
+    got = run.read("brief1.txt", wait=30) or ""
+    check(word in got, f"the scope brief did not reach the session at its start: {got!r}")
+    check(token.lower() in got.lower(), f"the harness section did not reach the session at its start: {got!r}")
+    follow = ask.format(f=run.path("brief2.txt"))
+    chat(run, sid, f"Call the awm MCP tool reflection with verb compact and args {{followup: '{follow}'}} as the last step of your turn.")
+    got = run.read("brief2.txt", wait=240) or ""
+    check(word in got, f"the scope brief did not return after the compact: {got!r}")
+    check(token.lower() in got.lower(), f"the harness section did not return after the compact: {got!r}")
+    return "scope brief and harness section seen at the start and after the compact"
 
 
 @row("todos_card", "a session's todo list reaches operations as its card")
@@ -729,7 +735,12 @@ def own_bgshell(run):
     sid, _ = worker(run, "bg")
     run.idle(sid)
     f = run.path("bg.txt")
-    chat(run, sid, f"Start a command in the background, with whatever your tools offer for background commands: sleep 15; echo BG > {f} . Reply started as soon as it is running, without waiting for it, and end your turn.")
+    if run.harness == "cx":
+        ask = (f"Run this command with your command tool using a short yield time of 1000 milliseconds, so that it keeps running after the tool returns. "
+               f"Do not use nohup, setsid or an ampersand, and do not poll it: sleep 15; echo BG > {f} . Then reply started and end your turn.")
+    else:
+        ask = f"Start a command in the background, with whatever your tools offer for background commands: sleep 15; echo BG > {f} . Reply started as soon as it is running, without waiting for it, and end your turn."
+    chat(run, sid, ask)
     run.idle(sid, 60)
     check(not os.path.exists(f), "the command was waited for, not run in the background")
     got = run.read("bg.txt", wait=40)
@@ -836,34 +847,86 @@ def stop_keep(run):
     return f"state after stop keep: {r.get('state')}; resumed with the word"
 
 
-@row("cd_self", "a session moves itself with reflection cd: the result it reads is plain, and its record agrees")
+def transcript_text(run, sid):
+    t = (run.row(sid) or {}).get("transcript")
+    if not t or not os.path.exists(t):
+        return ""
+    if t.endswith((".zst", ".zstd")):
+        import subprocess
+        return subprocess.run(["zstd", "-dc", t], capture_output=True, errors="replace", text=True).stdout
+    return open(t, errors="replace").read()
+
+
+def plain(text):
+    return [w for w in ("Traceback", "[object Object]", "-32000", "panicked", "undefined", "FileNotFoundError") if w in text]
+
+
+@row("cd_self", "a session moves itself with reflection cd: it is told plainly, ends up in the new folder, and gets the brief and its next command there")
 def cd_self(run):
     sid, a = worker(run, "cds")
     b = run.scope("cdt")
+    word = f"MOVED{run.nonce}"
+    run.gw.call("journal", "brief_set", {"project": run.project, "scope": b, "author": "parity", "text": f"for the parity run; the new folder's code is {word}"})
     run.idle(sid)
     dest = os.path.join("/tmp/scratch/cxh-parity/ws/projects", run.project, b)
     result = run.path("cd-result.txt")
-    bg = ""
-    if run.harness == "ds":
-        bg = ("First start a background command with your tool for background commands: sleep 120 . "
-              "Do not wait for it. ")
     chat(run, sid, (
-        f"{bg}Then call the awm MCP tool reflection with verb cd and args {{path:'{dest}'}}. "
-        f"Using your shell, write the whole text the tool answered, word for word, into the file {result}. "
-        f"If the tool gave an error, write the error text. Then reply done."))
+        f"Call the awm MCP tool reflection with verb cd and args {{path:'{dest}'}}. "
+        f"Using your shell, write the whole text the tool answered, word for word, into the file {result}. Then reply done."))
     run.idle(sid, 240)
     got = run.read("cd-result.txt", wait=60)
     check(got, "the session never recorded what reflection cd answered")
-    bad = [w for w in ("Traceback", "[object Object]", "-32000", "panicked", "undefined", "FileNotFoundError") if w in got]
-    check(not bad, f"the answer the session read is not plain: {bad} in {got[:200]!r}")
-    r = run.row(sid)
-    moved = r.get("cwd") == dest
-    refused = '"ok": false' in got or "refus" in got.lower() or "cannot" in got.lower() or "can't" in got.lower() or "not " in got.lower()
+    check(not plain(got), f"the answer the session read is not plain: {plain(got)} in {got[:200]!r}")
     if run.harness == "ds":
-        check(not moved and refused, f"with a background shell running the move was not refused: moved={moved}, text {got[:200]!r}")
-        return f"refused with a readable answer, folder unchanged: {got[:160]!r}"
-    check(moved, f"cd said {got[:160]!r} but list_other cwd is {r.get('cwd')!r}")
-    return "the session moved itself and its record shows the new folder"
+        check('"ok": true' in got and "turn ends" in got, f"the answer is not an ok saying the move comes when the turn ends: {got[:240]!r}")
+    time.sleep(3)
+    cwd = (run.row(sid) or {}).get("cwd")
+    check(cwd == dest, f"cd said {got[:120]!r} but list_other cwd is {cwd!r}, not {dest}")
+    chat(run, sid, f"Using your shell run: pwd > {run.path('cd-pwd.txt')}")
+    pwd = run.read("cd-pwd.txt", wait=90)
+    run.idle(sid)
+    check(pwd == dest, f"the next command ran in {pwd!r}, not {dest}")
+    if run.harness == "ds":
+        check(word in transcript_text(run, sid), f"the new folder's brief ({word}) never reached the session")
+    return "told ok, moved when the turn ended, next command ran in the new folder" + ("; the new folder's brief reached it" if run.harness == "ds" else "")
+
+
+@row("cd_self_bgshell", "a session that moves itself with a background shell running stays put and is told why in a typed line")
+def cd_self_bgshell(run):
+    sid, a = worker(run, "cdq", pin=True)
+    b = run.scope("cdr")
+    run.idle(sid)
+    dest = os.path.join("/tmp/scratch/cxh-parity/ws/projects", run.project, b)
+    old = (run.row(sid) or {}).get("cwd")
+    marker = run.path("bgs.txt")
+    if run.harness == "cx":
+        start = (f"Run this command with your command tool using a short yield time of 1000 milliseconds, so that it keeps running after the tool returns. "
+                 f"Do not use nohup, setsid or an ampersand, and do not poll it: sleep 120; echo STILL > {marker} . ")
+    else:
+        start = f"Start a command in the background, with whatever your tools offer for background commands: sleep 120; echo STILL > {marker} . Do not wait for it. "
+    result = run.path("cdq-result.txt")
+    chat(run, sid, (f"{start}Then call the awm MCP tool reflection with verb cd and args {{path:'{dest}'}}, "
+                    f"and with your shell write the whole text it answered into the file {result}. Then end your turn."))
+    run.idle(sid, 240)
+    got = run.read("cdq-result.txt", wait=60)
+    check(got and not plain(got), f"the answer the session read is missing or not plain: {got!r}")
+    time.sleep(10)
+    cwd = (run.row(sid) or {}).get("cwd")
+    if run.harness == "cx":
+        check(cwd == dest, f"Codex was not moved: cwd {cwd!r}")
+        note = "Codex moved with a command running"
+    else:
+        text = transcript_text(run, sid)
+        check("did not happen" in text and "background jobs" in text, f"no typed line told the session its move did not happen because of the background job (cd answered {got[:160]!r})")
+        killed = "job_kill" in text
+        if cwd == dest:
+            check(killed, f"the session moved to {cwd!r} with a background shell running, though no job was stopped")
+            return "the typed line told the session its move did not happen; the session stopped its job and moved on its own retry"
+        check(cwd == old, f"cwd is {cwd!r}, neither the old folder nor the new one")
+        note = "stayed in the old folder; the session was told 'did not happen'"
+    left = run.read("bgs.txt", wait=150)
+    check(left == "STILL", f"the background command did not finish: {left!r}")
+    return note + "; the background command finished"
 
 
 @row("cd_bgshell", "an idle session with a background shell still running is moved, or refused in plain words")

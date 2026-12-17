@@ -17,6 +17,10 @@ claude_sum() { find "$HOMED/.claude" "$AWMD/hooks" -type f 2>/dev/null | sort | 
 [ -x "$REL/awm" ] || { say "no previous release build in $REL: run release-build.sh"; exit 2; }
 say "previous release $(cat "$REL/COMMIT")"
 claude_before="$(claude_sum)"
+if [ "${CONTROL:-}" = 1 ]; then
+  say "control: the previous release starts on the stores as they are, with no clearing"
+  "$S" stop
+else
 "$S" exec -- python3 "$ROOT/src/test/parity/rollback.py" before || { say "step 1 failed"; exit 1; }
 
 say "step 2: stop, clear records, remove rendered files and hook entries"
@@ -32,6 +36,7 @@ except FileNotFoundError:
     sys.exit(0)
 json.dump({k: v for k, v in d.items() if not k.startswith("cx")}, open(p, "w"), indent=1)
 PY
+fi
 for name in $(ls "$AWMD/bin"); do [ -e "$REL/$name" ] || find "$AWMD/bin" -maxdepth 1 -name "$name" -type l -delete; done
 
 say "step 3: start the previous release"
@@ -42,6 +47,8 @@ say "step 4: read the stores"
 status=$?
 say "gateway log lines that are errors or panics:"
 grep -i -E "panic|error|failed|refus" "$ROOT/gateway.log" | grep -v -i "subscription\|social" | tail -15
+say "service log lines that name a refusal or a bad id, after the previous release started:"
+grep -h -i -E "panic|invalid|unknown session|reject|cannot parse|not a valid|bad id|error" "$AWMD"/logs/reflection.log "$AWMD"/logs/dsh.log "$AWMD"/logs/scopes.log 2>/dev/null | tail -15 | cut -c1-300
 if [ "$(claude_sum)" = "$claude_before" ]; then say "Claude's hook and home files are unchanged"; else say "Claude's files changed"; status=1; fi
 say "done, status $status"
 exit $status
