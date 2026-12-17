@@ -1,0 +1,19 @@
+[package]
+name = "awm-cdp"
+description = "A Chrome DevTools Protocol client for the browser plugins: one connection, the endpoint helpers, the seat error, the page driver, a docker runner and the Chrome finder."
+version = "0.3.2"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+awm-plugin-sdk = { path = "../awm-plugin-sdk" }
+anyhow = "1"
+thiserror = "2"
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+tokio = { version = "1", features = ["full"] }
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio-tungstenite = "0.26"
+tracing = "0.1"
+
