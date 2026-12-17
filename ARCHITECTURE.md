@@ -66,7 +66,7 @@ The routes are in `server.rs` `router()`. Their roles:
 - `/hub/edge/<node>` is the catalogue link that `awm edge-serve` relays from the node across an edge.
 - `/hub/emit/<service>/<topic>` and `/hub/session/<service>/<kind>` are the WebSocket streams. A session sends its `init` as the first frame. Each opens on a local plugin's socket.
 - `/s/<service>/…` proxies to a plugin's own loopback HTTP listener, its `mount`. A mount answers only while its service is ready.
-- `/p/<plugin>/<page>/` serves a built page.
+- `/p/<plugin>/<page>/` serves a built page. A `POST` to `/p/<plugin>/<page>/<function>` calls the page's own service.
 - `/hub/table`, `/hub/tool/<name>` and `/hub/contract/<c>` answer which node and plugin serve a name.
 - `/hub/plugins`, `/hub/reload`, `/hub/install` and `/hub/uninstall` back the native verbs.
 - `/usage` takes and reports usage events.
@@ -339,7 +339,9 @@ Resolution is one rule in two places, and they must agree:
 
 The gateway serves a page's built `dist/` (the `[[page]]` `dir`, default `pages/<name>/dist`) at `/p/<plugin>/<page>/`. A path with no extension falls back to `index.html`. A page with no built bundle is reported and not served. A plugin's install hook may build its pages: the gateway resolves the plugin's pages again after the hook succeeds. Nothing in the serve path reads frontend source or config. `awm/scripts/build.sh` builds every page, and `awm deploy` runs it.
 
-A page reaches the gateway through `@awm/client`: `tool(name).call(verb, args)` posts to `/invoke`, and `openSession` opens `/hub/session/<service>/<kind>`. The needs gate knows the page's plugin by its `Referer`, so a page calls only what its plugin's manifest lists.
+A page reaches the gateway through `@awm/client`: `tool(name).call(verb, args)` posts to `/invoke`, and `openSession` opens `/hub/session/<service>/<kind>`. The gateway knows the page's plugin by its `Referer`.
+
+A page reaches its own service with no tool in between (`README.md` § *Giving a page its own backend*). The gateway sends the call by function name, and only to a service that publishes no tool. A function has no level or mode policy of its own, so only a trusted caller in no restricted mode may call one. The public portal's allow-list passes no such call. The signed-in portal does.
 
 **CAUTION** The gateway serves a loaded plugin's pages whether or not its service is enabled. A page whose service is down loads and then fails its calls.
 

@@ -16,6 +16,7 @@ use awm_index::fields::{Class, Field, Fields};
 use awm_index::grammar::SourceFilter;
 use awm_index::{Index, Spec};
 use awm_kb_source::{Ask, Reader, Source, SourceError};
+use awm_sight::Sight;
 use futures_util::future::BoxFuture;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -90,7 +91,11 @@ struct Unit {
 struct State {
     units: BTreeMap<String, Unit>,
     masked: BTreeSet<String>,
+    homes: Homes,
 }
+
+/// The project and scope of each plugin that has one, as the loader's snapshot names them.
+type Homes = Map<String, Value>;
 
 impl State {
     fn load(path: &Path) -> State {
@@ -109,12 +114,12 @@ impl State {
             })
             .collect();
         let masked = v["masked"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
-        State { units, masked }
+        State { units, masked, homes: v["homes"].as_object().cloned().unwrap_or_default() }
     }
 
     fn save(&self, path: &Path) -> std::io::Result<()> {
         let units: Map<String, Value> = self.units.iter().map(|(k, u)| (k.clone(), json!({"digest": u.digest, "ids": u.ids}))).collect();
-        let text = serde_json::to_string(&json!({"units": units, "masked": self.masked}))?;
+        let text = serde_json::to_string(&json!({"units": units, "masked": self.masked, "homes": self.homes}))?;
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, text)?;
         std::fs::rename(tmp, path)
@@ -139,6 +144,7 @@ struct Snapshot {
     loaded: Vec<Plugin>,
     /// Skipped by the install config, or refused: their rows stay, masked.
     held: BTreeSet<String>,
+    homes: Homes,
 }
 
 impl Snapshot {
@@ -157,7 +163,7 @@ impl Snapshot {
             .collect();
         let mut held: BTreeSet<String> = v["skipped"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
         held.extend(v["refused"].as_array().into_iter().flatten().filter_map(|r| r["plugin"].as_str()).map(String::from));
-        Snapshot { loaded, held }
+        Snapshot { loaded, held, homes: v["homes"].as_object().cloned().unwrap_or_default() }
     }
 
     fn get(&self, name: &str) -> Option<&Plugin> {
@@ -185,6 +191,8 @@ pub struct Guide {
     state: tokio::sync::Mutex<State>,
     /// The masked plugins, readable while a write holds `state`.
     masks: std::sync::RwLock<BTreeSet<String>>,
+    /// `state`'s homes, readable the same way.
+    homes: std::sync::RwLock<Homes>,
     last: std::sync::Mutex<(Option<String>, Option<String>)>,
 }
 
@@ -232,6 +240,7 @@ impl Guide {
         let (fields, hit) = (fields(), hit());
         let index = store.index(Spec { name: NAME.into(), fields: fields.clone(), hit: hit.clone(), ..Default::default() }).await?;
         let state_path = kb.join("guide.json");
+        let state = State::load(&state_path);
         Ok(Arc::new(Guide {
             index,
             fields,
@@ -239,8 +248,9 @@ impl Guide {
             embedder,
             hub,
             workspace: workspace.to_path_buf(),
-            masks: std::sync::RwLock::new(State::load(&state_path).masked),
-            state: tokio::sync::Mutex::new(State::load(&state_path)),
+            masks: std::sync::RwLock::new(state.masked.clone()),
+            homes: std::sync::RwLock::new(state.homes.clone()),
+            state: tokio::sync::Mutex::new(state),
             state_path,
             last: std::sync::Mutex::new((None, None)),
         }))
@@ -339,6 +349,16 @@ impl Guide {
         }
     }
 
+    /// Keep where each plugin belongs before its rows are written, so a private one is never
+    /// readable without it.
+    fn set_homes(&self, state: &mut State, homes: &Homes) {
+        if state.homes != *homes {
+            state.homes = homes.clone();
+            *self.homes.write().unwrap() = homes.clone();
+            self.save(state);
+        }
+    }
+
     fn set_mask(&self, state: &mut State, plugin: &str, masked: bool, changed: &mut Changed) {
         let did = if masked { state.masked.insert(plugin.into()) } else { state.masked.remove(plugin) };
         if did {
@@ -401,6 +421,7 @@ impl Guide {
     async fn reconcile_inner(&self) -> anyhow::Result<Changed> {
         let snap = Snapshot::read(&self.hub.plugins().await.map_err(anyhow::Error::msg)?);
         let mut state = self.state.lock().await;
+        self.set_homes(&mut state, &snap.homes);
         let mut changed = Changed::default();
         let (rows, d) = self.file_rows(AWM, "docs", &self.workspace_files());
         if self.write_unit(&mut state, &format!("docs:{AWM}"), rows, d).await? {
@@ -437,6 +458,7 @@ impl Guide {
             Ok(v) => {
                 let snap = Snapshot::read(&v);
                 let mut state = self.state.lock().await;
+                self.set_homes(&mut state, &snap.homes);
                 self.one(&mut state, name, &snap, &mut changed).await?;
             }
             Err(e) => {
@@ -524,13 +546,15 @@ impl Guide {
         }
     }
 
-    /// The caller's filter with the masked plugins left out.
-    async fn scoped(&self, filter: &Map<String, Value>) -> Map<String, Value> {
+    /// The caller's filter with the masked plugins left out, and those `sight` hides.
+    async fn scoped(&self, filter: &Map<String, Value>, sight: &Sight) -> Map<String, Value> {
         let mut parts: Vec<Value> = Vec::new();
         if !filter.is_empty() {
             parts.push(Value::Object(filter.clone()));
         }
-        let masked: Vec<String> = self.masks.read().unwrap().iter().cloned().collect();
+        let mut masked = self.masks.read().unwrap().clone();
+        let hidden = |h: &Value| sight.hides(h["project"].as_str().unwrap_or_default(), h["scope"].as_str());
+        masked.extend(self.homes.read().unwrap().iter().filter(|(_, h)| hidden(h)).map(|(name, _)| name.clone()));
         if !masked.is_empty() {
             parts.push(json!({"plugin": {"$nin": masked}}));
         }
@@ -561,7 +585,7 @@ impl Source for Guide {
 
     fn query(&self, ask: Ask) -> BoxFuture<'_, Result<Value, SourceError>> {
         Box::pin(async move {
-            let filter = self.scoped(&ask.source.filter).await;
+            let filter = self.scoped(&ask.source.filter, &ask.reader.sight).await;
             let source = SourceFilter { filter, sort: ask.source.sort.clone() };
             let ask = awm_index::Ask::new(&self.fields, ask.text.as_ref(), &source, &awm_kb_source::veil(&ask.reader.sight), ask.max, ask.vector).map_err(SourceError::of)?;
             let mut out = self.index.answer(&ask).await.map_err(SourceError::of)?.to_json();
@@ -570,9 +594,9 @@ impl Source for Guide {
         })
     }
 
-    fn get<'a>(&'a self, id: &'a str, _reader: &'a Reader) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>> {
+    fn get<'a>(&'a self, id: &'a str, reader: &'a Reader) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>> {
         Box::pin(async move {
-            let filter = self.scoped(&Map::new()).await;
+            let filter = self.scoped(&Map::new(), &reader.sight).await;
             let cond = awm_index::sql::filter_sql(&self.fields, &filter).map_err(SourceError::of)?;
             self.index.document(id, &cond).await.map_err(SourceError::of)
         })
@@ -580,7 +604,7 @@ impl Source for Guide {
 
     fn status(&self) -> BoxFuture<'_, Value> {
         Box::pin(async move {
-            let filter = self.scoped(&Map::new()).await;
+            let filter = self.scoped(&Map::new(), &Sight::service()).await;
             let cond = awm_index::sql::filter_sql(&self.fields, &filter).unwrap_or_else(|_| "true".into());
             let units = self.state.try_lock().ok().map(|s| s.units.len());
             let masked: Vec<String> = self.masks.read().unwrap().iter().cloned().collect();

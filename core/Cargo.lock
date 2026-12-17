@@ -702,6 +702,7 @@ dependencies = [
  "anyhow",
  "awm-projects",
  "awm-proto 0.1.0",
+ "awm-sight",
  "awm-trust 0.1.0",
  "axum",
  "base64 0.22.1",
