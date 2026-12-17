@@ -116,6 +116,19 @@ fn contract_params(verb: &str) -> Value {
     }
 }
 
+/// Seconds a contract verb may run, at least what reflection waits for it. A start can launch the
+/// fork and wait out its bind, a stop makes three fork calls, and a revive launches the fork and
+/// looks at every pinned session.
+pub fn contract_timeout(verb: &str) -> u64 {
+    match verb {
+        "start" => 1800,
+        "revive_pinned" => 600,
+        "set" | "stop" => 120,
+        "resume" => 90,
+        _ => 60,
+    }
+}
+
 /// Every verb dsh publishes, `dsh` first.
 pub fn specs() -> Vec<Spec> {
     let mut out: Vec<Spec> = DSH
@@ -127,7 +140,7 @@ pub fn specs() -> Vec<Spec> {
         verb,
         description: format!("Harness contract verb `{verb}` for DeepSeek harness sessions."),
         params: contract_params(verb),
-        timeout: Some(60),
+        timeout: Some(contract_timeout(verb)),
     }));
     out
 }
@@ -254,13 +267,20 @@ impl App {
             "find" => Ok(json!({"ok": true, "sessions": s.named(&text(args.get("name")).unwrap_or_default()).await?})),
             "status" => match s.target(args, who).await {
                 Ok(row) => Ok(with_ok(self.with_open(vec![row]).await.remove(0))),
-                Err(_) if !listening(s.fork.port).await => Ok(json!({"ok": true, "live": false, "state": "stopped"})),
+                Err(_) if !listening(s.fork.port).await => {
+                    let asked = text(args.get("session_id")).or_else(|| who.session.clone());
+                    let held = s.held_rows().into_iter().find(|r| asked.as_deref() == r["session_id"].as_str());
+                    Ok(match held {
+                        Some(row) => with_ok(row),
+                        None => json!({"ok": false, "error": "no DeepSeek harness session matches that id", "unknown_ref": asked}),
+                    })
+                }
                 Err(e) => Ok(json!({"ok": false, "error": e.0, "unknown_ref": text(args.get("session_id"))})),
             },
             "list" => {
                 let rows = match s.rows().await {
                     Ok(rows) => rows,
-                    Err(_) if !listening(s.fork.port).await => vec![],
+                    Err(_) if !listening(s.fork.port).await => s.held_rows(),
                     Err(e) => return Err(e),
                 };
                 let stopped = bool_lenient(args.get("include_stopped"), false);
@@ -317,24 +337,25 @@ impl App {
         let report = if pinned.is_empty() {
             json!({"ok": true, "revived": [], "missing": []})
         } else if let Err(e) = self.ensure_fork().await {
-            json!({"ok": false, "error": e.0})
+            let failed: Vec<_> = pinned.iter().map(|r| r.session_id.clone()).collect();
+            json!({"ok": false, "error": e.0, "revived": [], "missing": failed, "failed": failed})
         } else {
             let rows = self.sessions.rows().await.unwrap_or_default();
             let (found, missing): (Vec<_>, Vec<_>) = pinned.iter().map(|r| r.session_id.clone()).partition(|id| rows.iter().any(|r| r["session_id"] == id.as_str() && r["live"] == true));
-            json!({"ok": missing.is_empty(), "revived": found, "missing": missing})
+            json!({"ok": missing.is_empty(), "revived": found, "missing": missing, "failed": missing})
         };
-        if report["ok"] == true {
-            let record = json!({"boot": boot, "report": report});
-            if let Err(e) = std::fs::write(self.sup.paths.revive_file(), record.to_string()) {
-                tracing::warn!("dsh: could not record the boot revive: {e}");
-            }
+        // A report with failures is still this boot's report: without it, boot standby waits out
+        // its whole limit for one that never comes.
+        let record = json!({"boot": boot, "report": report});
+        if let Err(e) = std::fs::write(self.sup.paths.revive_file(), record.to_string()) {
+            tracing::warn!("dsh: could not record the boot revive: {e}");
         }
         let mut out = report;
         out["boot"] = json!(boot);
         out
     }
 
-    fn revive_report(&self) -> Value {
+    pub fn revive_report(&self) -> Value {
         let boot = awm_plugin_sdk::procfs::boot_id().unwrap_or_default();
         match std::fs::read_to_string(self.sup.paths.revive_file()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
             Some(rec) => json!({"ok": true, "report": rec["report"], "boot": rec["boot"], "this_boot": rec["boot"] == boot.as_str()}),

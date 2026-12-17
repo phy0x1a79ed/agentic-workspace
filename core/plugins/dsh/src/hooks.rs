@@ -108,8 +108,6 @@ pub fn reconcile(paths: &Paths, awm_dir: &Path) -> Value {
     }
 }
 
-const CONTEXT_TIMEOUT: Duration = Duration::from_millis(1500);
-
 /// `dsh hook context` on a UserPromptSubmit payload: the scope brief and the loadout sections
 /// when a prompt is the first of a start, the first after a compact, or the first after a model
 /// change, and nothing on every other prompt. The record says which; dsh's `start`, `set` and
@@ -119,20 +117,27 @@ pub fn context(input: &[u8], hub: &dyn Hub, records: &Records) -> Option<String>
     let fork_id = payload.get("session_id").and_then(Value::as_str).filter(|s| !s.is_empty())?;
     let cwd = payload.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty())?;
     let sid = r9(fork_id)?;
-    let (due, model, extra) = records.update(&sid, fork_id, |rec| {
-        let due = rec.due.take();
-        if due.is_some() {
-            rec.sent_model = rec.model.clone();
-        }
-        (due, rec.model.clone(), rec.extra_context.clone())
-    });
+    let (due, model, extra) = records.update(&sid, fork_id, |rec| (rec.due.clone(), rec.model.clone(), rec.extra_context.clone()));
     let due = due?;
-    let ask = ContextAsk { harness: PLATFORM.into(), model, cwd: cwd.into(), session_id: Some(sid), event: due.clone() };
-    let loaded = if due == "model" { start::sections(hub, &ask) } else { start::context(hub, &ask) };
+    let ask = ContextAsk { harness: PLATFORM.into(), model: model.clone(), cwd: cwd.into(), session_id: Some(sid.clone()), event: due.clone() };
+    let loaded = if due == "model" { start::sections(hub, &ask) } else { start::context(hub, &ask) }?;
+    // The due mark goes only once the fetch returned text, and only to the prompt that clears it:
+    // a failed fetch leaves it for the next prompt, and two prompts that fetched together do not
+    // both inject.
+    let taken = records.update(&sid, fork_id, |rec| {
+        let taken = rec.due.as_deref() == Some(due.as_str());
+        if taken {
+            rec.due = None;
+            rec.sent_model = model.clone();
+        }
+        taken
+    });
+    if !taken {
+        return None;
+    }
     let extra = extra.filter(|_| due != "model");
-    let parts: Vec<String> = [loaded, extra].into_iter().flatten().collect();
-    let _ = CONTEXT_TIMEOUT;
-    (!parts.is_empty()).then(|| start::answer("UserPromptSubmit", &parts.join("\n\n")))
+    let parts: Vec<String> = [Some(loaded), extra].into_iter().flatten().collect();
+    Some(start::answer("UserPromptSubmit", &parts.join("\n\n")))
 }
 
 /// `dsh hook report` on a PostToolUse payload of `todo_write` or `exit_plan_mode`: the card's
@@ -255,6 +260,50 @@ mod tests {
         assert_eq!(text(context(&prompt(&cwd), &hub, &records)), "sections for \"model\" on \"m2\"");
         records.update(crate::fixtures::R9, crate::fixtures::FORK, |r| r.due = Some("compact".into()));
         assert!(text(context(&prompt(&cwd), &hub, &records)).ends_with("worker brief"), "a compact brings the worker brief back");
+    }
+
+    /// A hub that can be down, and that lets a second prompt run in the middle of the first one's fetch.
+    struct Flaky<'a> {
+        inner: FakeHub,
+        down: std::cell::Cell<bool>,
+        meanwhile: RefCell<Option<Box<dyn FnOnce() + 'a>>>,
+    }
+
+    impl Hub for Flaky<'_> {
+        fn invoke(&self, name: &str, args: &Value, pid: u32, t: Duration) -> Result<Value, PostError> {
+            self.inner.invoke(name, args, pid, t)
+        }
+        fn call_as_plugin(&self, tool: &str, verb: &str, args: &Value, t: Duration) -> Result<Value, PostError> {
+            if self.down.get() {
+                return Err(PostError::Failed("no gateway".into()));
+            }
+            if let Some(other) = self.meanwhile.borrow_mut().take() {
+                other();
+            }
+            self.inner.call_as_plugin(tool, verb, args, t)
+        }
+    }
+
+    #[test]
+    fn a_failed_fetch_keeps_the_context_due_and_two_prompts_together_deliver_it_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = Records::new(dir.path().join("records"));
+        let cwd = dir.path().join("projects/awm/cxh-dsh");
+        std::fs::create_dir_all(cwd.join(".git")).unwrap();
+        let (sid, fork) = (crate::fixtures::R9, crate::fixtures::FORK);
+        records.update(sid, fork, |r| r.due = Some("start".into()));
+        let hub = Flaky { inner: FakeHub(RefCell::default()), down: true.into(), meanwhile: RefCell::default() };
+        assert!(context(&prompt(&cwd), &hub, &records).is_none());
+        assert_eq!(records.get(sid).unwrap().due.as_deref(), Some("start"), "the failed fetch left it for the next prompt");
+        hub.down.set(false);
+        assert!(context(&prompt(&cwd), &hub, &records).is_some());
+        assert_eq!(records.get(sid).unwrap().due, None);
+        records.update(sid, fork, |r| r.due = Some("compact".into()));
+        let second = std::cell::Cell::new(None);
+        let racing = Flaky { inner: FakeHub(RefCell::default()), down: false.into(), meanwhile: RefCell::default() };
+        *racing.meanwhile.borrow_mut() = Some(Box::new(|| second.set(Some(context(&prompt(&cwd), &FakeHub(RefCell::default()), &records).is_some()))));
+        let first = context(&prompt(&cwd), &racing, &records).is_some();
+        assert_eq!((first, second.get()), (false, Some(true)), "the prompt that cleared it delivered it, and the other did not repeat it");
     }
 
     #[test]

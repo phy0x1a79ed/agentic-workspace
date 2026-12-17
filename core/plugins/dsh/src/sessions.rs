@@ -123,7 +123,7 @@ pub fn row(item: &Value, rec: Option<&Record>, waiting: &Waiting, home: &Path) -
     let values = item.pointer("/projections/values").cloned().unwrap_or(Value::Null);
     let cwd = item.get("cwd").cloned().unwrap_or(Value::Null);
     let place = cwd.as_str().and_then(scope_of);
-    let retired = rec.is_some_and(|r| r.retired) || truthy(item.get("archived"));
+    let retired = rec.is_some_and(|r| r.retired || (truthy(item.get("archived")) && !r.resumed)) || (rec.is_none() && truthy(item.get("archived")));
     let asks = waiting.of(fork_id);
     let state = match () {
         _ if retired => "stopped",
@@ -155,6 +155,14 @@ fn stopped_row(rec: &Record) -> Value {
            "pinned": rec.pinned, "started_by": rec.started_by, "todos": [], "plan": null, "transcript": null})
 }
 
+/// A session dsh holds while the fork is down. Its conversation sits on disk and the next prompt
+/// brings it back, so claims on its worktree still hold: it counts as live, though nothing runs.
+fn held_row(rec: &Record) -> Value {
+    let mut row = stopped_row(rec);
+    row["live"] = json!(!rec.retired);
+    row
+}
+
 fn text_of(row: &Value, k: &str) -> String {
     row.get(k).and_then(Value::as_str).unwrap_or("").to_string()
 }
@@ -172,6 +180,8 @@ pub struct Sessions {
     pub hub: Option<awm_plugin_sdk::Hub>,
     pub idle_wait: Duration,
     pub poll: Duration,
+    /// How long a session that stops or replaces itself has to read the answer first.
+    pub retire_delay: Duration,
     /// The follow-ups still owed, by ticket.
     pub tickets: Mutex<Vec<Value>>,
 }
@@ -262,6 +272,11 @@ impl Sessions {
             }
         }
         Ok(rows)
+    }
+
+    /// Every session dsh has a record of, for when the fork cannot answer.
+    pub fn held_rows(&self) -> Vec<Value> {
+        self.records.all().iter().map(held_row).collect()
     }
 
     pub async fn by_id(&self, session_id: &str) -> Result<Option<Value>, ForkError> {
@@ -460,26 +475,57 @@ impl Sessions {
 
     /// Stop the session's turn. Without `keep`, retire it too: unload it from the fork, archive
     /// it, and mark dsh's record, which outranks the fork's own flag.
-    pub async fn stop(&self, row: &Value, keep: bool, confirm: bool, who: &Who) -> Result<Value, ForkError> {
+    pub async fn stop(self: &Arc<Self>, row: &Value, keep: bool, confirm: bool, who: &Who) -> Result<Value, ForkError> {
         let sid = text_of(row, "session_id");
-        if who.session.as_deref() == Some(sid.as_str()) && !confirm {
+        let own = who.session.as_deref() == Some(sid.as_str());
+        if own && !confirm {
             return Ok(contract::refusal("this is your own session; stopping it ends you. Pass confirm to do it"));
         }
         if row["pinned"] == true && !keep && !confirm {
             return Ok(contract::refusal("the session is pinned; pass confirm to retire it"));
         }
         let id = text_of(row, "fork_session_id");
-        if row["live"] == true {
-            self.fork.rpc("session.cancel", json!({"sessionId": id})).await?;
+        let live = row["live"] == true;
+        let retire_record = || {
+            if !keep {
+                self.records.update(&sid, &id, |rec| {
+                    rec.retired = true;
+                    rec.resumed = false;
+                });
+                self.lifecycle.retired(&sid);
+            }
+        };
+        if own {
+            retire_record();
+            // The caller's own turn ends with the cancel, so the answer goes out first.
+            let me = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(me.retire_delay).await;
+                if let Err(e) = me.retire_in_fork(&id, live, keep).await {
+                    tracing::warn!("dsh: {e}");
+                }
+            });
+            return Ok(json!({"ok": true, "stopped": true, "kept": keep, "retired": !keep, "deferred": true}));
         }
+        let (unloaded, archived) = self.retire_in_fork(&id, live, keep).await?;
+        retire_record();
         if keep {
             return Ok(json!({"ok": true, "stopped": true, "kept": true}));
         }
+        Ok(json!({"ok": true, "stopped": true, "retired": true, "unloaded": unloaded, "archived": archived}))
+    }
+
+    /// Cancel the turn and, without `keep`, unload and archive the session in the fork.
+    async fn retire_in_fork(&self, id: &str, live: bool, keep: bool) -> Result<(bool, bool), ForkError> {
+        if live {
+            self.fork.rpc("session.cancel", json!({"sessionId": id})).await?;
+        }
+        if keep {
+            return Ok((false, false));
+        }
         let unloaded = self.fork.rpc("session.unload", json!({"sessionId": id})).await.map_err(|e| tracing::warn!("dsh: {e}")).is_ok();
         let archived = self.fork.rpc("workspace.archiveSession", json!({"sessionId": id})).await.map_err(|e| tracing::warn!("dsh: {e}")).is_ok();
-        self.records.update(&sid, &id, |rec| rec.retired = true);
-        self.lifecycle.retired(&sid);
-        Ok(json!({"ok": true, "stopped": true, "retired": true, "unloaded": unloaded, "archived": archived}))
+        Ok((unloaded, archived))
     }
 
     /// Select a model and effort for a session. An absent effort clears the one it had.
@@ -526,6 +572,9 @@ impl Sessions {
             if !Path::new(cwd).is_dir() {
                 return Ok(contract::refusal(format!("no folder {cwd}")));
             }
+            if let Err(e) = self.note_move(&id, row["cwd"].as_str().unwrap_or_default(), cwd) {
+                return Ok(contract::refusal(format!("the move is not noted, so it is not made: {e}")));
+            }
             applied.insert("cwd".into(), self.fork.rpc("session.move", json!({"sessionId": id, "cwd": cwd})).await?);
             let place = scope_of(cwd);
             self.records.update(&text_of(row, "session_id"), &id, |rec| {
@@ -541,9 +590,22 @@ impl Sessions {
         Ok(json!({"ok": true, "applied": applied}))
     }
 
+    /// Append the move to `awm-moves.jsonl` in the fork's home before the fork rewrites the
+    /// session's header, which would otherwise lose the old folder.
+    fn note_move(&self, fork_id: &str, from: &str, to: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        let line = json!({"session_id": fork_id, "from": from, "to": to, "at": now_ms()});
+        std::fs::create_dir_all(&self.paths.home)?;
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(self.paths.home.join("awm-moves.jsonl"))?;
+        writeln!(file, "{line}")
+    }
+
     pub async fn resume(self: &Arc<Self>, row: &Value, prompt: Option<&str>) -> Result<Value, ForkError> {
         let (sid, id) = (text_of(row, "session_id"), text_of(row, "fork_session_id"));
-        self.records.update(&sid, &id, |rec| rec.retired = false);
+        self.records.update(&sid, &id, |rec| {
+            rec.retired = false;
+            rec.resumed = true;
+        });
         let row = self.by_id(&sid).await?.ok_or_else(|| ForkError(format!("{sid} is not in the fork any more")))?;
         if let Some(p) = prompt.filter(|p| !p.is_empty()) {
             self.send(&row, p, None).await?;
@@ -741,14 +803,17 @@ impl Sessions {
         if let Some(old) = &spec.replaces {
             let tail = self.tail_of(old).await;
             prompt = Some([prompt, tail].into_iter().flatten().collect::<Vec<_>>().join("\n\n")).filter(|p| !p.is_empty());
-            let old_row = self.by_id(old).await.ok().flatten();
-            if let Some(old_row) = old_row {
-                let _ = self.stop(&old_row, false, true, &Who::default()).await;
-            }
         }
         if let Some(p) = prompt {
             let text = if spec.brief { brief::task_prompt(&p, &started_by, &report_to) } else { p };
             self.prompt(&row, &text).await?;
+        }
+        // The old session goes only once the new one has taken its first prompt.
+        if let Some(old_row) = match &spec.replaces {
+            Some(old) => self.by_id(old).await.ok().flatten(),
+            None => None,
+        } {
+            let _ = self.stop(&old_row, false, true, who).await;
         }
         let mut out = json!({"ok": true, "session_id": made.sid, "fork_session_id": id, "job": null, "name": name, "cwd": made.cwd,
                              "project": spec.project, "scope": spec.scope, "pinned": spec.pin, "parent": who.session});
@@ -915,6 +980,7 @@ pub mod tests {
             hub: None,
             idle_wait: Duration::from_secs(5),
             poll: Duration::from_millis(10),
+            retire_delay: Duration::from_millis(100),
             tickets: Default::default(),
         });
         World { stub, s, seen, dir }
@@ -1101,11 +1167,74 @@ pub mod tests {
         let row = w.s.by_id(R9).await.unwrap().unwrap();
         assert_eq!((row["live"].clone(), row["state"].as_str()), (json!(false), Some("stopped")));
         assert!(w.s.send(&row, "hi", None).await.unwrap_err().0.contains("resume it first"));
+        // The fork cannot unarchive: its flag stays set, and dsh's record outranks it.
+        w.stub.with(|g| g.items[0]["archived"] = json!(true));
         w.s.resume(&row, Some("back")).await.unwrap();
         assert_eq!(w.stub.last().0, "session.prompt");
         assert!(!w.s.records.get(R9).unwrap().retired);
-        let own = w.s.stop(&row, false, false, &Who { session: Some(R9.into()), ..Who::default() }).await.unwrap();
+        let back = w.s.by_id(R9).await.unwrap().unwrap();
+        assert_eq!((back["live"].clone(), back["state"].as_str()), (json!(true), Some("idle")), "resumed despite the fork's archived flag");
+        w.s.stop(&back, false, false, &Who::default()).await.unwrap();
+        assert_eq!(w.s.by_id(R9).await.unwrap().unwrap()["live"], false, "a later stop retires it again");
+        w.s.resume(&row, None).await.unwrap();
+        let me = Who { session: Some(R9.into()), ..Who::default() };
+        let own = w.s.stop(&row, false, false, &me).await.unwrap();
         assert_eq!(own["ok"], false, "stopping oneself needs confirm");
+        // Confirmed: the answer comes back before the fork hears anything, and the retire follows.
+        let cancels = w.stub.count("session.cancel");
+        let own = w.s.stop(&back, false, true, &me).await.unwrap();
+        assert_eq!((own["ok"].clone(), own["deferred"].clone()), (json!(true), json!(true)));
+        assert_eq!(w.stub.count("session.cancel"), cancels, "nothing is cancelled yet");
+        until("the deferred retire", || w.stub.count("session.cancel") > cancels && w.stub.count("workspace.archiveSession") > 1).await;
+    }
+
+    #[tokio::test]
+    async fn a_move_is_noted_before_the_fork_moves_the_session_and_refused_when_it_cannot_be_noted() {
+        let w = world(vec![item("list_idle")]).await;
+        let row = w.s.target(&json!({"session_id": R9}), &Who::default()).await.unwrap();
+        let to = w.dir.path().join("elsewhere");
+        std::fs::create_dir_all(&to).unwrap();
+        let moves = w.s.paths.home.join("awm-moves.jsonl");
+        w.s.set(&row, &json!({"cwd": to})).await.unwrap();
+        let line: Value = serde_json::from_str(std::fs::read_to_string(&moves).unwrap().lines().next().unwrap()).unwrap();
+        assert_eq!((line["session_id"].as_str(), line["from"].clone(), line["to"].as_str()), (Some(row["fork_session_id"].as_str().unwrap()), row["cwd"].clone(), to.to_str()));
+        assert!(line["at"].as_i64().unwrap() > 0);
+        assert_eq!(w.stub.last().0, "session.move");
+        std::fs::remove_file(&moves).unwrap();
+        std::fs::create_dir(&moves).unwrap();
+        let moved = w.stub.count("session.move");
+        let out = w.s.set(&row, &json!({"cwd": to})).await.unwrap();
+        assert_eq!(out["ok"], false, "{out}");
+        assert_eq!(w.stub.count("session.move"), moved, "a move that cannot be noted is not made");
+    }
+
+    #[tokio::test]
+    async fn a_replacing_start_stops_the_old_session_only_after_the_new_one_took_its_prompt() {
+        let w = world(vec![item("list_idle")]).await;
+        let by = Who::default();
+        w.stub.with(|g| g.refuse.push("session.prompt".into()));
+        let failed = w.s.start(&json!({"project": "awm", "scope": "cxh-dsh", "prompt": "go", "replaces": R9}), &by).await;
+        assert!(failed.is_err());
+        assert!(!w.s.records.get(R9).is_some_and(|r| r.retired), "a failed prompt loses neither session");
+        w.stub.with(|g| g.refuse.clear());
+        let ok = w.s.start(&json!({"project": "awm", "scope": "cxh-dsh", "prompt": "go", "replaces": R9}), &by).await.unwrap();
+        assert_eq!(ok["ok"], true, "{ok}");
+        let m = w.stub.methods();
+        let (prompt, unload) = (m.iter().rposition(|x| x == "session.prompt").unwrap(), m.iter().rposition(|x| x == "session.unload").unwrap());
+        assert!(prompt < unload, "{m:?}");
+        assert!(w.s.records.get(R9).unwrap().retired);
+    }
+
+    #[test]
+    fn with_the_fork_down_the_sessions_dsh_holds_still_count_as_live_and_a_retired_one_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = Records::new(dir.path().join("records"));
+        records.put(&Record { session_id: R9.into(), fork_session_id: "session-a".into(), project: Some("awm".into()), scope: Some("cxh-dsh".into()), ..Record::default() }).unwrap();
+        records.put(&Record { session_id: "ds22".into(), fork_session_id: "session-b".into(), retired: true, ..Record::default() }).unwrap();
+        let rows: Vec<Value> = records.all().iter().map(held_row).collect();
+        let by = |id: &str| rows.iter().find(|r| r["session_id"] == id).unwrap().clone();
+        assert_eq!((by(R9)["live"].clone(), by("ds22")["live"].clone()), (json!(true), json!(false)));
+        assert_eq!(by(R9)["scope"], "cxh-dsh", "the claim names its scope");
     }
 
     #[tokio::test]
