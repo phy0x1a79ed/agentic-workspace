@@ -20,7 +20,7 @@ cases (walk the real cases through the module design)
 
 ## Waiting on the user
 
-- model and effort (asked 2026-12-17).
+- model and effort: whether the old session stops after a handoff (asked 2026-12-17).
 - voice: how to renew sign-ins that end (asked 2026-12-17).
 - mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
 
@@ -29,6 +29,9 @@ cases (walk the real cases through the module design)
 - cases: "I want to walk through it more ... by thinking through how the real cases and features would fit". One case per message. It also settles what the first version must do.
   - Tony's framing for this topic: "the basic features that are required and see how they plug into the harness system". For each case, say which module shows it and what each harness must provide.
   - model and effort (current)
+    - Tony, 2026-12-17: "I don't think I've ever, maybe rarely, actually changed models in the middle of a session. I think that that's better handled through like a handoff. So we should probably not even be able to choose or change the model mid-session on Houston."
+    - So Houston has no model switch. Status shows the model and effort as text. A "hand off" action starts a new session in the same workspace on any model of any harness, with a short handover from the old one.
+    - Open: whether the old session stops after the handoff (recommended, because one session holds a scope at a time). Assumed unless Tony objects: effort is also fixed at the start.
   - new session, todos, notification
   - layout of the session view: "We can work out like how the tabbing and layout looks later." Proposed: swipe between the four on a phone, side by side on a desktop.
   - provenance tab, pushed by Tony 2026-12-17: "if you find the scope view, I think it shows like provenance and how certain things were generated ... I think the examples with AB48 project where there's like the paragraph and then you can see how each of the lines were traced back to tables. It'd be great if we can just add this as another tab ... Just so it's there and I don't forget about it." He hopes "this doesn't cause a lot of maintenance".

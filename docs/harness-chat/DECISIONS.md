@@ -120,7 +120,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Tony's words.** "a separate status window for the session itself, which should list its current context limits. You know, if the agent is working or waiting, how many background tasks are running, how many background agents are running, stuff like that. Like a separate panel. Right, and this is per session." "I haven't had to talk to a sub-agent directly, and I don't think that's really needed." On the list below: "if it's just a text description, yeah, that looks right."
 
 **Design.**
-- A status module per session shows: working, waiting or idle; how full the context is; the running subagents and background tasks, with counts; the agent's to-do list; the model and effort.
+- A status module per session shows: working, waiting or idle; how full the context is; the running subagents and background tasks, with counts; the agent's to-do list; the model and effort, as text only, because the model is fixed for a session.
 - Opening a subagent shows its transcript, read only. Opening a task shows its output live. Each has its own stop button. Tony does not write to a subagent.
 - Subagents do not appear in the session tree.
 - The session view holds four elements: chat, the question and show-me list, status, and files with the terminal. "We can work out like how the tabbing and layout looks later."
