@@ -18,7 +18,6 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-BUSY_CACHE_SECONDS = 5
 HOP = {"connection", "transfer-encoding", "keep-alive", "content-length"}
 
 
@@ -32,7 +31,7 @@ class Backend:
         self.stop_cmd = env.get("QWEN_STOP_CMD")
         self.idle = float(env.get("QWEN_IDLE_SECONDS", "600"))
         self.start_timeout = float(env.get("QWEN_START_TIMEOUT", "300"))
-        self.log_path = env.get("QWEN_BACKEND_LOG", "/tmp/qwen-backend.log")
+        self.log_path = os.path.expanduser(env.get("QWEN_BACKEND_LOG", "~/.local/state/qwen-gate/backend.log"))
         self.model = env.get("QWEN_MODEL_ID", "qwen4-35b-uncensored")
         self.lock = threading.Lock()
         self.proc = None
@@ -41,24 +40,21 @@ class Backend:
         self.inflight = 0
         self.last = time.monotonic()
         self.last_start_seconds = None
-        self.busy_cache = (0.0, None)
+        self.busy_seen = None  # the reaper refreshes it, so /status answers at once
 
     def alive(self):
         return self.up
 
     def busy_reason(self):
-        """None when the card is free, else the reason the server must not start."""
+        """None when the card is free, else the reason the server must not start. Runs the probe."""
         if not self.busy_cmd:
             return None
-        at, cached = self.busy_cache
-        if time.monotonic() - at < BUSY_CACHE_SECONDS:
-            return cached
         try:
             r = subprocess.run(self.busy_cmd, shell=True, capture_output=True, text=True, timeout=30)
             reason = None if r.returncode == 0 else (r.stdout.strip().splitlines() or ["the GPU is in use"])[0]
         except subprocess.TimeoutExpired:
             reason = "the GPU busy check timed out"
-        self.busy_cache = (time.monotonic(), reason)
+        self.busy_seen = reason
         return reason
 
     def state(self):
@@ -66,7 +62,7 @@ class Backend:
             return {"state": "ready", "reason": None}
         if self.starting:
             return {"state": "starting", "reason": None}
-        reason = self.busy_reason()
+        reason = self.busy_seen
         return {"state": "busy" if reason else "stopped", "reason": reason}
 
     def ensure(self):
@@ -79,13 +75,16 @@ class Backend:
                 return 503, f"GPU busy: {reason}"
             t0 = time.monotonic()
             self.starting = True
-            log = open(self.log_path, "ab")
+            # Strata prints the first characters of the key, so the log is private.
+            os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
+            log = os.fdopen(os.open(self.log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "ab")
             # The backend may be a Windows process; WSLENV carries the key across.
             env = dict(os.environ, LLAMA_API_KEY=self.key)
             env["WSLENV"] = ":".join(filter(None, [env.get("WSLENV"), "LLAMA_API_KEY"]))
             self.proc = subprocess.Popen(
                 [a.replace("{port}", str(self.port)) for a in self.cmd],
                 stdout=log, stderr=log, start_new_session=True, env=env)
+            log.close()
             while time.monotonic() - t0 < self.start_timeout:
                 if self.proc.poll() not in (None, 0):
                     self.starting = False
@@ -122,10 +121,13 @@ class Backend:
 
     def reap_loop(self):
         while True:
-            time.sleep(min(5.0, self.idle / 4))
             with self.lock:
-                if self.alive() and self.inflight == 0 and time.monotonic() - self.last > self.idle:
-                    self.stop()
+                if self.alive():
+                    if self.inflight == 0 and time.monotonic() - self.last > self.idle:
+                        self.stop()
+                elif not self.starting:
+                    self.busy_reason()
+            time.sleep(min(5.0, self.idle / 4))
 
 
 def make_handler(backend, key):
