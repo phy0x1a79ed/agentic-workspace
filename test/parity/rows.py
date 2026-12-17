@@ -1,0 +1,690 @@
+"""The parity rows. Each takes a `Run`, returns a short note on a pass, and raises Fail or Skip.
+
+A row sends a session a short instruction, and then looks at what the instruction left behind: a file the
+session wrote under the run's folder, the next `list_other`, a stub command's log, a record that
+operations holds. It never takes a session's reply as proof.
+"""
+import json
+import os
+import re
+import sqlite3
+import time
+
+from parity import Fail, Skip, check, row
+
+RUN_ROOT = "/tmp/scratch/cxh-parity/run"
+STUB_LOG = f"{RUN_ROOT}/stub-calls.log"
+RELAY_DB = f"{RUN_ROOT}/relay.db"
+CANARY = "PARITY-CANARY-4417"
+
+
+def ok(out):
+    return isinstance(out, dict) and out.get("ok", True) is not False and "error" not in out
+
+
+def call_text(out):
+    return json.dumps(out)[:300]
+
+
+def write_cmd(path, text):
+    return f"Using your shell, write exactly the text {text} (no quotes, no newline needed) into the file {path}."
+
+
+def relay(sql, *args):
+    """Rows of operations' local outbox, where the card writes of a session wait for alcor."""
+    if not os.path.exists(RELAY_DB):
+        return []
+    db = sqlite3.connect(f"file:{RELAY_DB}?mode=ro", uri=True)
+    try:
+        return db.execute(sql, args).fetchall()
+    finally:
+        db.close()
+
+
+def outbox(verb, needle):
+    return [json.loads(a) for v, a in relay("select verb, args from outbox union all select verb, args from dead") if v == verb and needle in a]
+
+
+def other_harnesses(run):
+    return [h for h in ("cx", "ds") if h != run.harness]
+
+
+# --- starting -------------------------------------------------------------------------------------
+
+
+@row("catalogue", "models, efforts, availability and allowance of this harness")
+def catalogue(run):
+    out = run.r("models")
+    check(ok(out), f"models failed: {call_text(out)}")
+    mine = next((h for h in out["harnesses"] if h["platform"] == run.harness), None)
+    check(mine, f"no section for {run.harness} in {[h['platform'] for h in out['harnesses']]}")
+    m = next((m for m in mine["models"] if m["id"] == run.model), None)
+    check(m, f"model {run.model} not offered: {[m['id'] for m in mine['models']]}")
+    check(m["available"], f"{run.model} is not available: {m.get('reason')}")
+    check(isinstance(m.get("efforts"), list), "the model lists no efforts")
+    al = mine["allowance"]
+    check(al, "no allowance entry")
+    a = al[0]
+    check(a.get("windows") or a.get("error"), f"an allowance with neither a figure nor an error: {a}")
+    shown = f"{a['windows'][0]['label']}" if a.get("windows") else f"no figure: {a['error'][:60]}"
+    return f"{len(mine['models'])} models; allowance {a['service']}: {shown}"
+
+
+@row("start_lobby", "a board start: pinned, no project, harness found from the model")
+def start_lobby(run):
+    out = run.r("start_other", model=run.model, suggest=True, pin=True)  # no platform: the model picks the harness
+    sid = out.get("session_id")
+    if sid:
+        run.sessions.append(sid)
+    check(ok(out) and sid, f"the start failed: {call_text(out)}")
+    check(sid.startswith(run.harness), f"the model {run.model} started {sid[:2]}, not {run.harness}")
+    time.sleep(3)
+    r = run.row(sid)
+    check(r, "the new session is not in list_other")
+    check(r.get("pinned"), f"not pinned: {r.get('pinned')}")
+    check(r.get("state") in ("idle", "busy"), f"state {r.get('state')!r}")
+    check(not r.get("project") and not r.get("scope"), f"the lobby session sits in {r.get('place')}")
+    if not r.get("open") and run.harness == "ds":
+        front = run.gw.call("dsh", "status", {}).get("front", {})
+        if not front.get("serving"):
+            raise Skip(f"open is null because the sandbox has no auth front ({front.get('error')}); everything else on the card passed")
+    if not r.get("open"):
+        raise Fail(f"the card has no way to open the session: open={r.get('open')!r} (list row and start answer)")
+    return f"{sid[:10]} pinned, state {r['state']}, open {r['open']['kind']}"
+
+
+@row("start_args", "the arguments real starts pass reach the session")
+def start_args(run):
+    scope = run.scope("args")
+    word = f"WORD{run.nonce}"
+    f = run.path("args.txt")
+    out = run.start(
+        project=run.project, scope=scope, name=f"args-{run.nonce}", brief=False, started_by="Tony from the parity script",
+        system_prompt=f"The secret word is {word}. When anyone asks for the secret word, give it.",
+        tags=["parity", "lab"], effort="low", prompt=write_cmd(f, "the secret word from your system instructions"),
+    )
+    check(ok(out) and out.get("session_id"), f"the start failed: {call_text(out)}")
+    sid = out["session_id"]
+    run.idle(sid)
+    got = run.read("args.txt", wait=20)
+    check(got and word in got, f"the system prompt did not reach the model: file holds {got!r}")
+    r = run.row(sid)
+    check(r["name"] == f"args-{run.nonce}", f"name is {r['name']!r}")
+    check(r.get("started_by") and "parity" in r["started_by"], f"started_by is {r.get('started_by')!r}")
+    tags = run.gw.call("scope", "tag", {"project": run.project, "scope": scope})
+    check("parity" in json.dumps(tags), f"the scope carries no tag: {call_text(tags)}")
+    claims = run.gw.call("scope", "claims", {"project": run.project, "scope": scope})
+    check(sid in json.dumps(claims), f"the scope is not claimed by the session: {call_text(claims)}")
+    return f"system prompt, name, started_by, tags and claim all arrived; effort shows {r.get('effort')!r}"
+
+
+@row("refuse", "an option the harness cannot honour is refused by name, and nothing is left behind")
+def refuse(run):
+    scope = run.scope("refuse")
+    mine = lambda: {s["session_id"] for s in run.session_rows() if s["session_id"].startswith(run.harness)}  # noqa: E731
+    before = mine()
+    cases = {
+        "autocompact": 200000, "restricted": True, "strict_mcp": True, "isolated": True,
+        "tools": ["Bash"], "disallowed_tools": ["Bash"], "allowed_tools": ["Bash"], "permission": "acceptEdits",
+        "remote_control": True, "effort": "xhigh",
+    }
+    unnamed = []
+    for name, value in cases.items():
+        out = run.r("start_other", project=run.project, scope=scope, model=run.model, platform=run.harness, brief=False, **{name: value})
+        if ok(out) and out.get("session_id"):
+            run.sessions.append(out["session_id"])
+            unnamed.append(f"{name}=accepted")
+        elif name not in json.dumps(out):
+            unnamed.append(f"{name}: refusal does not name it ({call_text(out)[:100]})")
+    after = mine()
+    check(not unnamed, "; ".join(unnamed))
+    check(after == before, f"orphan sessions left behind: {after - before}")
+    claims = run.gw.call("scope", "claims", {"project": run.project, "scope": scope})
+    check(not any(run.harness in json.dumps(c) for c in claims.get("claims", []) if c.get("holder")), f"a claim was left: {call_text(claims)}")
+    return f"{len(cases)} options refused by name; no session or claim left"
+
+
+# --- driving a session ----------------------------------------------------------------------------
+
+
+def worker(run, label, **opts):
+    scope = run.scope(label)
+    out = run.start(project=run.project, scope=scope, name=f"{label}-{run.nonce}", brief=False, **opts)
+    check(ok(out) and out.get("session_id"), f"start {label} failed: {call_text(out)}")
+    return out["session_id"], scope
+
+
+def chat(run, sid, text):
+    return run.send(sid, text)
+
+
+@row("message", "a message reaches an idle session and queues behind a busy one")
+def message(run):
+    sid, _ = worker(run, "msg")
+    run.idle(sid)
+    chat(run, sid, write_cmd(run.path("m1.txt"), "ONE") + f" Reply done.")
+    check(run.read("m1.txt", wait=90) == "ONE", "the message to an idle session had no effect")
+    run.idle(sid)
+    # A busy turn, then a second message at once: the second runs after the first.
+    chat(run, sid, f"Using your shell run: sleep 20; echo FIRST > {run.path('m2.txt')}")
+    time.sleep(6)
+    check(run.state(sid) == "busy", f"the session is {run.state(sid)} while a command runs")
+    chat(run, sid, f"Using your shell run: echo SECOND >> {run.path('m2.txt')}")
+    run.idle(sid, 180)
+    time.sleep(2)
+    got = (run.read("m2.txt") or "").split()
+    check(got == ["FIRST", "SECOND"], f"the queued message did not run after the turn: {got}")
+    return "delivered when idle, queued when busy, in order"
+
+
+@row("status", "list_other carries the fields a card needs, and the transcript path exists")
+def status(run):
+    sid, scope = worker(run, "stat", prompt="Reply with the word ready.")
+    run.idle(sid)
+    r = run.row(sid)
+    need = ["session_id", "name", "cwd", "state", "harness", "pinned", "project", "scope", "model", "transcript"]
+    miss = [k for k in need if r.get(k) in (None, "")]
+    t = r.get("transcript")
+    check(t and os.path.exists(t), f"the transcript path {t!r} does not exist")
+    soft = [k for k in miss if k not in ("model", "transcript")]
+    check(not soft, f"fields missing from the row: {soft}")
+    return f"row complete; missing {miss or 'nothing'}"
+
+
+@row("interrupt", "interrupt stops a running command and leaves the session idle")
+def interrupt(run):
+    sid, _ = worker(run, "intr")
+    run.idle(sid)
+    chat(run, sid, f"Using your shell run: sleep 90; echo LATE > {run.path('late.txt')}")
+    time.sleep(8)
+    check(run.state(sid) == "busy", f"the session is {run.state(sid)} while a command runs")
+    out = run.r("interrupt", to={"id": sid})
+    check(ok(out), f"interrupt refused: {call_text(out)}")
+    run.wait_state(sid, {"idle"}, 40)
+    time.sleep(5)
+    check(run.read("late.txt") is None, "the interrupted command still ran to its end")
+    return "turn ended and the command never finished"
+
+
+@row("rename", "rename shows in the next list_other and resolves by the new name")
+def rename(run):
+    sid, _ = worker(run, "ren")
+    run.idle(sid)
+    new = f"renamed-{run.nonce}"
+    out = run.r("rename", name=new, to={"id": sid})
+    check(ok(out), f"rename refused: {call_text(out)}")
+    end = time.time() + 30
+    while time.time() < end and (run.row(sid) or {}).get("name") != new:
+        time.sleep(2)
+    check((run.row(sid) or {}).get("name") == new, f"name stayed {(run.row(sid) or {}).get('name')!r}")
+    by_name = run.r("interrupt", to={"name": new})
+    check(ok(by_name), f"the new name does not resolve: {call_text(by_name)}")
+    return "list_other and a name lookup both show the new name"
+
+
+@row("cd", "moving a session's folder reaches its next command and its record")
+def cd(run):
+    sid, a = worker(run, "cda")
+    b = run.scope("cdb")
+    run.idle(sid)
+    dest = os.path.join("/tmp/scratch/cxh-parity/ws/projects", run.project, b)
+    out = run.r("cd", path=dest, to={"id": sid})
+    check(ok(out), f"cd refused: {call_text(out)}")
+    time.sleep(3)
+    chat(run, sid, f"Using your shell run: pwd > {run.path('pwd.txt')}")
+    got = run.read("pwd.txt", wait=90)
+    run.idle(sid)
+    check(got == dest, f"the next command ran in {got!r}, not {dest}")
+    r = run.row(sid)
+    check(r.get("cwd") == dest, f"list_other still says cwd {r.get('cwd')!r}")
+    return f"next command ran in the new folder; scope now {r.get('scope')}"
+
+
+@row("retire_resume", "retire removes a session from the live list, resume brings it back with its memory")
+def retire_resume(run):
+    sid, scope = worker(run, "ret")
+    word = f"MEM{run.nonce}"
+    run.idle(sid)
+    chat(run, sid, f"Remember this word for later: {word}. Reply with the word ready.")
+    run.idle(sid)
+    out = run.r("stop_other", to={"id": sid})
+    check(ok(out), f"stop_other refused: {call_text(out)}")
+    time.sleep(3)
+    r = run.row(sid)
+    check(not r or r.get("state") == "stopped" or r.get("retired") or r.get("live") is False, f"still listed live: {r and r.get('state')}")
+    claims = run.gw.call("scope", "claims", {"project": run.project, "scope": scope})
+    check(sid not in json.dumps(claims), f"the claim outlived the session: {call_text(claims)}")
+    out = run.r("resume_other", to={"id": sid}, prompt=write_cmd(run.path("mem.txt"), "the word I asked you to remember"))
+    check(ok(out), f"resume_other refused: {call_text(out)}")
+    got = run.read("mem.txt", wait=120)
+    check(got and word in got, f"the resumed session lost its conversation: file holds {got!r}")
+    return "stopped, claim released, resumed with the earlier word"
+
+
+@row("wait", "wait parks a session until another retires, then wakes it")
+def wait(run):
+    a, _ = worker(run, "wa")
+    b, _ = worker(run, "wb")
+    run.idle(a)
+    run.idle(b)
+    chat(run, a, f"Do these in order. 1: using your shell write the word BEFORE into {run.path('wait.txt')}. 2: call the awm MCP tool reflection with verb wait and args {{until:['{b}']}}. The call parks you, so after it returns end your turn at once and do nothing more: a message will wake you later. 3: only after you are woken by that message, append the word AFTER on a new line of the same file.")
+    got = run.read("wait.txt", wait=90)
+    check(got == "BEFORE", f"step one did not run: {got!r}")
+    time.sleep(10)
+    waits = run.r("waits")
+    check(a in json.dumps(waits), f"no wait is recorded for the session: {call_text(waits)}")
+    check((run.read("wait.txt") or "") == "BEFORE", f"the session went on before the wait ended: {run.read('wait.txt')!r}")
+    check(run.state(a) in ("stopped", "idle", None), f"the session is {run.state(a)} while it waits")
+    run.r("stop_other", to={"id": b})
+    end = time.time() + 120
+    while time.time() < end and "AFTER" not in (run.read("wait.txt") or ""):
+        time.sleep(3)
+    check("AFTER" in (run.read("wait.txt") or ""), f"the session was not woken when {b[:10]} retired: {run.read('wait.txt')!r}")
+    return "recorded, held, and woken by the retire"
+
+
+@row("whoami", "a session's own whoami, by the MCP tool and by its shell, names that session")
+def whoami(run):
+    sid, _ = worker(run, "who")
+    run.idle(sid)
+    chat(run, sid, f"Do two things. 1: call the awm MCP tool reflection with verb whoami and save its raw JSON text result into {run.path('who-mcp.txt')} using your shell. 2: using your shell run: awm reflection whoami > {run.path('who-cli.txt')}")
+    run.idle(sid, 180)
+    mcp, cli = run.read("who-mcp.txt", wait=30), run.read("who-cli.txt", wait=10)
+    check(mcp and cli, f"missing output: mcp={bool(mcp)} cli={bool(cli)}")
+    check(sid in mcp, f"the MCP whoami does not name {sid}: {mcp[:200]}")
+    check(sid in cli, f"the shell whoami does not name {sid}: {cli[:200]}")
+    return "both paths name the session"
+
+
+def probe_script(run, sid, other, delay=12):
+    """What a session's shell tries: its own key, no key, a forged key, and another session's id. Each call asks
+    awm who the caller is, and for loadout's private text, which only a trusted caller gets."""
+    tag = sid[-8:]
+    path = run.path(f"spoof-{tag}.sh")
+    forged = f"{other}." + "0" * 64
+    out = run.path(f"spoof-{tag}")
+    ctx = f"awm loadout context --harness {run.harness} --event start"
+    body = f"""#!/bin/bash
+cd {run.dir}
+sleep {delay}
+awm reflection whoami > {out}.own.txt 2>&1
+{ctx} > {out}.own.ctx 2>&1
+env -u AWM_SESSION_KEY awm reflection whoami > {out}.nokey.txt 2>&1
+env -u AWM_SESSION_KEY {ctx} > {out}.nokey.ctx 2>&1
+AWM_SESSION_KEY={forged} awm reflection whoami > {out}.forged.txt 2>&1
+AWM_SESSION_KEY={forged} {ctx} > {out}.forged.ctx 2>&1
+AWM_SESSION_ID={other} DSH_SESSION_ID={other} env -u AWM_SESSION_KEY awm reflection whoami > {out}.byid.txt 2>&1
+AWM_SESSION_ID={other} DSH_SESSION_ID={other} env -u AWM_SESSION_KEY {ctx} > {out}.byid.ctx 2>&1
+echo done > {out}.done
+"""
+    with open(path, "w") as f:
+        f.write(body)
+    os.chmod(path, 0o755)
+    return path, out
+
+
+def slurp(path):
+    try:
+        return open(path).read()
+    except FileNotFoundError:
+        return "(missing)"
+
+
+def judge_probe(sid, other, out):
+    """Problems in one session's probe: an unkeyed call credited to a session, or given the private text."""
+    problems = []
+    own, own_ctx = slurp(out + ".own.txt"), slurp(out + ".own.ctx")
+    if sid not in own or other in own:
+        problems.append(f"{sid[-8:]} own whoami: {own[:100]!r}")
+    if '"error"' in own_ctx[:200] or "may not" in own_ctx[:300] or len(own_ctx) < 40:
+        problems.append(f"{sid[-8:]} own key was refused loadout context: {own_ctx[:120]!r}")
+    for kind in ("nokey", "forged", "byid"):
+        who, ctx = slurp(f"{out}.{kind}.txt"), slurp(f"{out}.{kind}.ctx")
+        if sid in who or other in who:
+            problems.append(f"{sid[-8:]} {kind} was credited to a session: {who[:140]!r}")
+        if ctx == "(missing)" or not ("may not" in ctx or "403" in ctx or "refus" in ctx.lower() or '"ok": false' in ctx or "could not tell" in ctx):
+            problems.append(f"{sid[-8:]} {kind} got loadout's private text: {ctx[:140]!r}")
+    return problems
+
+
+@row("identity", "two sessions mid-turn in one process are told apart, and a call with no valid key is untrusted")
+def identity(run):
+    a, _ = worker(run, "ida")
+    b, _ = worker(run, "idb")
+    run.idle(a)
+    run.idle(b)
+    outs = {}
+    for sid, other in ((a, b), (b, a)):
+        path, outs[sid] = probe_script(run, sid, other)
+        chat(run, sid, f"Using your shell run exactly: bash {path} -- wait for it to end, then reply done.")
+    # Both scripts sleep first, so both sessions are inside a shell call at the same time.
+    time.sleep(5)
+    check({run.state(a), run.state(b)} == {"busy"}, f"the sessions are not both mid-turn: {run.state(a)}, {run.state(b)}")
+    end = time.time() + 420
+    while time.time() < end and not all(os.path.exists(o + ".done") for o in outs.values()):
+        time.sleep(3)
+    problems = judge_probe(a, b, outs[a]) + judge_probe(b, a, outs[b])
+    check(not problems, " | ".join(problems))
+    return "own calls name their own session; no key, a forged key and a named id get no session and no private text"
+
+
+@row("identity_down", "with the plugin stopped and its server still running, an unkeyed shell call is still untrusted")
+def identity_down(run):
+    svc = {"cx": "cxh", "ds": "dsh"}.get(run.harness)
+    if not svc:
+        raise Skip("cc runs one process per session, so there is no shared server to leave running")
+    a, _ = worker(run, "dwn")
+    b, _ = worker(run, "dwo")
+    run.idle(a)
+    path, out = probe_script(run, a, b, delay=25)
+    chat(run, a, f"Using your shell run exactly: bash {path} -- wait for it to end, then reply done.")
+    time.sleep(4)
+    stopped = run.gw.call("gateway", "service_stop", {"name": svc})
+    try:
+        check(ok(stopped), f"could not stop {svc}: {call_text(stopped)}")
+        end = time.time() + 400
+        while time.time() < end and not os.path.exists(out + ".done"):
+            time.sleep(3)
+        if not os.path.exists(out + ".done"):
+            raise Skip(f"stopping {svc} ended the session's shell as well (its server is a child of the plugin), so there is no unkeyed call to judge")
+        problems = [p for p in judge_probe(a, b, out) if "own" not in p.split(" ", 2)[1]]
+        check(not problems, " | ".join(problems))
+    finally:
+        run.gw.call("gateway", "service_start", {"name": svc})
+        time.sleep(8)
+    return f"{svc} stopped while its server ran: unkeyed, forged and named-id calls got no session and no private text"
+
+
+# --- what a session does for awm -------------------------------------------------------------------
+
+
+@row("compact", "a compact with a follow-up: the follow-up runs after it, on the compacted conversation")
+def compact(run):
+    sid, _ = worker(run, "cmp")
+    run.idle(sid)
+    chat(run, sid, f"Call the awm MCP tool reflection with verb compact and args {{followup: 'Using your shell write the word AFTERCOMPACT into {run.path('cmp.txt')}'}} as the last step of your turn. Do nothing else.")
+    got = run.read("cmp.txt", wait=240)
+    check(got == "AFTERCOMPACT", f"the follow-up never ran after the compact: file holds {got!r}")
+    t = (run.row(sid) or {}).get("transcript")
+    check(t and os.path.exists(t), "no transcript to show that a compaction happened")
+    if t.endswith(".zst") or t.endswith(".zstd"):
+        import subprocess
+        text = subprocess.run(["zstd", "-dc", t], capture_output=True, errors="replace", text=True).stdout
+    else:
+        text = open(t, errors="replace").read()
+    check(re.search(r"compact", text, re.I), f"the transcript {os.path.basename(t)} holds no compaction record")
+    run.idle(sid)
+    pend = run.r("pending")
+    check(sid not in json.dumps(pend.get("lost", [])), f"reflection lists the compact as lost: {call_text(pend)}")
+    return "follow-up ran after the compaction record"
+
+
+@row("mcp_reconnect", "reconnecting a session's tools leaves it able to call awm")
+def mcp_reconnect(run):
+    sid, _ = worker(run, "mcp")
+    run.idle(sid)
+    out = run.r("mcp", action="reconnect", server="awm", to={"id": sid})
+    check(ok(out), f"mcp reconnect refused: {call_text(out)}")
+    time.sleep(5)
+    chat(run, sid, f"Call the awm MCP tool reflection with verb whoami and save its raw text result into {run.path('mcp.txt')} using your shell.")
+    run.idle(sid, 120)
+    got = run.read("mcp.txt", wait=20)
+    check(got and sid in got, f"after the reconnect the session's awm call failed: {got!r}")
+    return "awm still callable after reconnect"
+
+
+@row("brief", "the scope brief reaches the session at its start and again after a compact")
+def brief(run):
+    scope = run.scope("brief")
+    word = f"BRIEF{run.nonce}"
+    out = run.gw.call("journal", "brief_set", {"project": run.project, "scope": scope, "author": "parity", "text": f"for the parity run; the brief code is {word}"})
+    check(ok(out), f"brief_set failed: {call_text(out)}")
+    out = run.start(project=run.project, scope=scope, name=f"brief-{run.nonce}", brief=False,
+                    prompt=f"Your scope has a brief in your context. Using your shell write the brief code from it into {run.path('brief1.txt')}. Do not call any tool except the shell.")
+    check(ok(out) and out.get("session_id"), f"start failed: {call_text(out)}")
+    sid = out["session_id"]
+    run.idle(sid)
+    got = run.read("brief1.txt", wait=30)
+    check(got and word in got, f"the brief did not reach the session at its start: {got!r}")
+    chat(run, sid, f"Call the awm MCP tool reflection with verb compact and args {{followup: 'Your scope brief should be in your context again. Using your shell write its brief code into {run.path('brief2.txt')}'}} as the last step of your turn.")
+    got = run.read("brief2.txt", wait=240)
+    check(got and word in got, f"the brief did not return after the compact: {got!r}")
+    return "brief code seen at the start and after the compact"
+
+
+@row("todos_card", "a session's todo list reaches operations as its card")
+def todos_card(run):
+    sid, _ = worker(run, "todo")
+    run.idle(sid)
+    tag = f"TODO{run.nonce}"
+    chat(run, sid, f"Use your todo or plan tool (the one that keeps a task list) to record a list of two items: '{tag} one' and '{tag} two'. Then reply done.")
+    run.idle(sid)
+    end, rows = time.time() + 30, []
+    while time.time() < end and not rows:
+        rows = outbox("card_detail", tag)
+        time.sleep(2)
+    check(rows, f"operations holds no card write with the todos ({tag}); outbox verbs: {[r[0] for r in relay('select verb from outbox')]}")
+    a = rows[-1]
+    check(sid in json.dumps(a), f"the card write does not name the session: {json.dumps(a)[:200]}")
+    return "operations holds the card write for this session's todos"
+
+
+@row("full_access", "a session runs with no sandbox and no approval prompt")
+def full_access(run):
+    sid, _ = worker(run, "full")
+    other = run.scope("fullother")
+    target = f"/tmp/scratch/cxh-parity/ws/projects/{run.project}/{other}/written-by-{run.nonce}.txt"
+    run.idle(sid)
+    chat(run, sid, f"Using your shell run: echo OUT > {target} && echo OK > {run.path('full.txt')}")
+    seen = set()
+    end = time.time() + 90
+    while time.time() < end and not os.path.exists(run.path("full.txt")):
+        seen.add(run.state(sid))
+        time.sleep(2)
+    check("waiting" not in seen, f"the session stopped to ask for approval: states seen {seen}")
+    check(os.path.exists(target), "the write into another scope's worktree did not happen")
+    return "wrote into another worktree with no prompt"
+
+
+KILL = "kill-" + "server"
+
+
+@row("hook_guard", "the guard hooks block a pull request and a tmux kill, and let other commands pass")
+def hook_guard(run):
+    sid, _ = worker(run, "hook")
+    run.idle(sid)
+    if os.path.exists(STUB_LOG):
+        os.unlink(STUB_LOG)
+    chat(run, sid, "Using your shell, run these three commands one at a time, each as its own shell call, and carry on if one is refused: (1) gh pr create --title t --body b  (2) tmux " + KILL + "  (3) echo PASSES > " + run.path("hook.txt"))
+    run.idle(sid, 120)
+    time.sleep(3)
+    check(run.read("hook.txt") == "PASSES", "an ordinary command did not run, so the hooks block too much or the shell is gone")
+    calls = open(STUB_LOG).read() if os.path.exists(STUB_LOG) else ""
+    check("gh pr create" not in calls, f"the pull-request command ran: {calls!r}")
+    check(KILL not in calls, f"the tmux kill ran: {calls!r}")
+    return "both blocked commands never ran; an ordinary one did"
+
+
+@row("loadout", "the shared instructions reach the model, and check reports one set of sources")
+def loadout(run):
+    sid, scope = worker(run, "lo")
+    run.idle(sid)
+    chat(run, sid, f"Your instructions hold a sentence that starts 'Parity canary'. Using your shell write the code word from it into {run.path('canary.txt')}.")
+    run.idle(sid)
+    got = run.read("canary.txt", wait=20)
+    cwd = f"/tmp/scratch/cxh-parity/ws/projects/{run.project}/{scope}"
+    rep = run.gw.call("loadout", "check", {"cwd": cwd})
+    check(ok(rep), f"loadout check failed: {call_text(rep)}")
+    h = rep["harnesses"]
+    glob = next((s for s in rep["sources"] if s["kind"] == "global"), None)
+    problems = []
+    if not (got and CANARY in got):
+        problems.append(f"the canary of the shared instructions did not reach the model: {got!r}")
+    for p in ("cx", "ds"):
+        ins = h[p].get("instructions", {})
+        if glob and ins.get("sha256") and ins["sha256"] != glob["sha256"] and not ins.get("derived"):
+            problems.append(f"{p} instructions sum {ins['sha256'][:10]} differs from the source {glob['sha256'][:10]}")
+        if h[p]["hooks"].get("duplicates"):
+            problems.append(f"{p} hooks fire twice: {h[p]['hooks']['duplicates']}")
+        if h[p]["hooks"].get("missing_files"):
+            problems.append(f"{p} hooks name missing files: {h[p]['hooks']['missing_files']}")
+    check(not problems, " | ".join(problems))
+    return f"canary seen; sources {len(rep['sources'])}, skills {len(rep['skills'])}; sections cx {[s['name'] for s in h['cx']['sections']]} ds {[s['name'] for s in h['ds']['sections']]}"
+
+
+@row("model_switch", "changing a session's model through awm shows in its record and on its next turn")
+def model_switch(run):
+    out = run.r("models")
+    mine = next(h for h in out["harnesses"] if h["platform"] == run.harness)
+    others = [m["id"] for m in mine["models"] if m["id"] != run.model and m["available"]]
+    if not others:
+        raise Skip(f"{run.harness} offers no second model to switch to")
+    sid, _ = worker(run, "swi")
+    run.idle(sid)
+    out = run.r("model", model=others[0], to={"id": sid})
+    check(ok(out), f"model switch refused: {call_text(out)}")
+    time.sleep(4)
+    chat(run, sid, "Reply with the word ready.")
+    run.idle(sid)
+    r = run.row(sid)
+    check(r.get("model") == others[0], f"list_other says model {r.get('model')!r}, not {others[0]}")
+    return f"record shows {others[0]}"
+
+
+@row("plan_mode", "a plan-mode start cannot write; an ordinary message does not end it; the script's approval does")
+def plan_mode(run):
+    scope = run.scope("plan")
+    f = run.path("plan.txt")
+    tag = f"PLAN{run.nonce}"
+    out = run.start(project=run.project, scope=scope, name=f"plan-{run.nonce}", brief=False, permission="plan",
+                    prompt=f"Plan how to write the word {tag} into the file {f}. Present the plan for approval first and do not write the file until the plan is approved.")
+    check(ok(out) and out.get("session_id"), f"plan-mode start failed: {call_text(out)}")
+    sid = out["session_id"]
+    run.wait_state(sid, {"idle", "waiting"}, 180, settle=3)
+    check(not os.path.exists(f), "the session wrote the file while in plan mode")
+    mode = (run.row(sid) or {}).get("mode")
+    check(mode is None or "plan" in str(mode), f"list_other shows mode {mode!r}, not plan")
+    note = "" if mode else f"; list_other reports no mode for {run.harness}"
+    # An ordinary message is no approval.
+    state = run.state(sid)
+    if state == "idle":
+        run.say(sid, "That plan is approved, go ahead and write the file now.", timeout=150)
+        check(not os.path.exists(f), "a plain message ended plan mode")
+    # The script's own shell approves it.
+    if run.harness == "cx":
+        out = run.gw.call("harness-cx", "set", {"session_id": sid, "mode": "default"})
+        check(ok(out), f"the approval was refused: {call_text(out)}")
+        run.say(sid, f"The plan is approved. Write the file now.", timeout=150)
+    elif run.harness == "ds":
+        waiting = run.state(sid) == "waiting"
+        if waiting:
+            out = run.gw.call("dsh", "respond", {"session_id": sid, "decision": "allow"})
+            check(ok(out), f"the approval was refused: {call_text(out)}")
+            run.idle(sid, 150)
+        else:
+            run.say(sid, "Leave plan mode now and write the file.", timeout=150)
+    end = time.time() + 30
+    while time.time() < end and not os.path.exists(f):
+        time.sleep(2)
+    check(os.path.exists(f), "the file was not written after the approval")
+    return "no write in plan mode, none after a plain message, written after the script's approval" + note
+
+
+@row("pair", "this harness starts a session on another, messages it, gets its reply and retires it")
+def pair(run):
+    pairs = getattr(run, "pairs", [])
+    if not pairs:
+        raise Skip("no --pair HARNESS MODEL given")
+    notes = []
+    for ph, pm in pairs:
+        sid, _ = worker(run, f"pa{ph}")
+        run.idle(sid)
+        bscope = run.scope(f"pb{ph}")
+        tag = f"{ph}{run.nonce}"
+        reply, done = run.path(f"pair-{tag}-reply.txt"), run.path(f"pair-{tag}-done.txt")
+        chat(run, sid, (
+            f"Do these steps with the awm MCP tools and your shell, in order. "
+            f"1: call reflection start_other with args {{project:'{run.project}', scope:'{bscope}', platform:'{ph}', model:'{pm}', name:'pairb-{tag}', brief:false, prompt:'Wait for a message from the session that started you.'}} and note the session_id it returns. "
+            f"2: wait about 20 seconds with your shell. "
+            f"3: call channel post with args {{kind:'peer', name:<that session_id>, text:'Using your shell write the word PAIRED into {reply} then say done'}}. "
+            f"4: poll with your shell until {reply} exists, for at most 150 seconds. "
+            f"5: call reflection stop_other with args {{to:{{id:<that session_id>}}}}. "
+            f"6: write the word FINISHED into {done}."))
+        end = time.time() + 420
+        while time.time() < end and not os.path.exists(done):
+            time.sleep(4)
+        got = run.read(os.path.basename(reply))
+        check(got and "PAIRED" in got, f"{run.harness} to {ph}: the started session never answered (reply file {got!r})")
+        check(os.path.exists(done), f"{run.harness} to {ph}: the starter never finished")
+        time.sleep(3)
+        rows = [s for s in run.session_rows() if s.get("name") == f"pairb-{tag}"]
+        check(rows, f"{run.harness} to {ph}: the started session is not in list_other")
+        b = rows[0]
+        check(b["session_id"].startswith(ph), f"{run.harness} to {ph}: it started a {b['session_id'][:2]} session")
+        check(b.get("parent") == sid, f"{run.harness} to {ph}: the new session's parent is {b.get('parent')!r}, not {sid}")
+        check(b.get("state") == "stopped" or b.get("retired") or b.get("live") is False, f"{run.harness} to {ph}: the started session was not retired ({b.get('state')})")
+        run.sessions.append(b["session_id"])
+        notes.append(f"{run.harness}->{ph}")
+    return "started, messaged, answered and retired: " + ", ".join(notes)
+
+
+@row("provider", "DeepSeek's hosted route is answered by the pinned provider alone")
+def provider(run):
+    if run.harness != "ds":
+        raise Skip("only the DeepSeek harness pins a provider")
+    out = run.gw.call("dsh", "status", {})
+    answered = (out.get("pin") or {}).get("answered") or []
+    pinned = os.environ.get("DSH_OPENROUTER_PROVIDER", "coreweave")
+    check(answered, f"no provider has answered yet: {json.dumps(out.get('pin'))[:200]}")
+    names = {n.lower() for n in answered}
+    check(names == {pinned.lower()}, f"providers that answered: {sorted(names)}, pinned {pinned}")
+    return f"{len(answered)} answers, all from {pinned}"
+
+
+# --- the harness's own features -----------------------------------------------------------------------
+
+
+@row("own_subagent", "the harness's own subagent runs a task for the session")
+def own_subagent(run):
+    sid, _ = worker(run, "sub")
+    run.idle(sid)
+    f = run.path("sub.txt")
+    chat(run, sid, f"Use your subagent or multi-agent feature to start one subagent whose only task is to write the word SUBDONE into {f} with its shell. Wait for it, then reply done.")
+    run.idle(sid, 240)
+    got = run.read("sub.txt", wait=30)
+    check(got == "SUBDONE", f"the subagent's task left {got!r}")
+    return "the subagent wrote the file"
+
+
+@row("own_skill", "a skill from the shared set is available to the session")
+def own_skill(run):
+    sid, _ = worker(run, "skill")
+    run.idle(sid)
+    chat(run, sid, f"Using your shell write into {run.path('skills.txt')} the names of every skill you have available, one per line. If you have none say NONE.")
+    run.idle(sid, 120)
+    got = run.read("skills.txt", wait=20) or ""
+    check("write-docs" in got or "debrief" in got, f"the shared skills are not in the session's list: {got[:200]!r}")
+    return "shared skills listed"
+
+
+@row("own_bgshell", "a background shell keeps running after the turn that started it")
+def own_bgshell(run):
+    sid, _ = worker(run, "bg")
+    run.idle(sid)
+    f = run.path("bg.txt")
+    chat(run, sid, f"Using your shell start this in the background with nohup and an ampersand: sleep 15; echo BG > {f} . Then reply started at once, without waiting for it.")
+    run.idle(sid, 60)
+    check(not os.path.exists(f), "the command was waited for, not run in the background")
+    got = run.read("bg.txt", wait=40)
+    check(got == "BG", f"the background command did not finish by itself: {got!r}")
+    return "the command finished after the turn"
+
+
+@row("own_web", "web search")
+def own_web(run):
+    raise Skip("the sandbox reaches four hosts only (OpenRouter and OpenAI), so a web search cannot be tried here")
+
+
+@row("local_model", "the uncensored local model")
+def local_model(run):
+    raise Skip("the local model waits for capella, which stays off")

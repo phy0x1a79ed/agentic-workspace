@@ -67,7 +67,7 @@ fi
 
 # --- build -------------------------------------------------------------------------------------
 
-PACKAGES=(awm-cli awm-plugin-reflection awm-plugin-scopes awm-plugin-operations awm-plugin-loadout awm-plugin-cxh awm-plugin-dsh awm-plugin-kb)
+PACKAGES=(awm-cli awm-plugin-reflection awm-plugin-scopes awm-plugin-operations awm-plugin-loadout awm-plugin-cxh awm-plugin-dsh awm-plugin-kb awm-plugin-channel)
 
 do_build() {
   here_is_altair && { echo "build runs from the worktree on the node that holds it" >&2; exit 2; }
@@ -130,6 +130,8 @@ write_files() {
   mkdir -p "$HOMED/.claude"
   [ -f /home/tony/.claude/CLAUDE.md ] && cp -f /home/tony/.claude/CLAUDE.md "$HOMED/.claude/CLAUDE.md"
   ln -sfn /home/tony/.claude/skills "$HOMED/.claude/skills"
+  # A phrase that only the shared instructions hold, so a row can tell that they reached the model.
+  printf '\n\nParity canary: the code word in the shared instructions is PARITY-CANARY-4417.\n' >>"$HOMED/.claude/CLAUDE.md"
 
   # Codex: the node's own sign-in, copied into a scratch home. `down` deletes it.
   install -m 600 /home/tony/.codex/auth.json "$CODEX_HOME_COPY/auth.json"
@@ -150,13 +152,17 @@ write_files() {
   sed -i "${sub[@]}" "$dh/profiles/web/plugins/"*
   echo /home/tony/lib/miniforge3/envs/dsh/bin >"$AWMD/services/dsh/node-bin"
 
+  # The tools every session lists, which the gateway otherwise ranks from a day's use. Without them a session
+  # holds `gateway` and `tools` only, and a Codex session never sees a tool it loads later.
+  printf '{"day": "%s", "tools": ["channel", "journal", "operations", "reflection", "scope", "search"], "marked_since": "2026-12-01"}\n' "$(date +%F)" >"$AWMD/pick.json"
+
   cat >"$AWMD/config.toml" <<EOF
 # Written by sandbox.sh on every up.
 node = "altair-parity"
 listen = "127.0.0.1:$PORT"
 workspace = "$WS"
 core_roots = ["$SRC/core/plugins"]
-plugins = ["reflection", "scopes", "operations", "loadout", "cxh", "dsh", "kb"]
+plugins = ["reflection", "scopes", "operations", "loadout", "cxh", "dsh", "kb", "channel"]
 
 [env]
 HOME = "$HOMED"
@@ -178,6 +184,8 @@ DSH_OPENROUTER_PROVIDER = "coreweave"
 AWM_OPERATIONS_RELAY_DB = "$RUN/relay.db"
 AWM_OPERATIONS_DOOR = "parity@127.0.0.1:9"
 TMUX_TMPDIR = "$ROOT/tmux"
+LOADOUT_WRITE = "1"
+LOADOUT_SOURCE = "altair-parity"
 EOF
 }
 
