@@ -55,7 +55,12 @@ cases (walk the real cases through the module design)
 - cch refuses to type while a dialog is open, so a question or plan review in a Claude session has no answer path in awm today (`core/plugins/cch/src/sender.rs`).
 
 - Existing multi-harness chat apps (Happy, Hapi, CloudCLI, Paseo, others): each starts its own sessions, and none was found that attaches to sessions awm owns. Hapi's listing names a DeepSeek Harness. Licences are partly AGPL.
-- Codex `app-server`: history with paging, text deltas, approvals, questions and steering are all there. Untested: whether a second client on one thread gets the same stream and approvals.
+- Codex `app-server`: history with paging, text deltas, approvals, questions and steering are all there.
+- Codex with a second client, tested on mizar with 0.178.0 against a mock model (evidence in `tmp/codex-probe/`):
+  - A second client gets the live deltas and the approval requests of a thread another client started, the terminal UI included (`codex --remote`). It can steer and interrupt. The first answer to an approval wins, and a late one is ignored without an error.
+  - Attach is `thread/resume`. It fails until the thread's first turn has started. Missed notifications are not replayed: a reconnect gets a snapshot with the partial text, then the live deltas. One reconnect lost and repeated nothing.
+  - Steering during text restarts the model request at once. Steering during a command waits for the command to end.
+  - Read from the schema, not tested: audio goes in by `thread/realtime/appendAudio` (experimental, needs a realtime backend), so no virtual microphone is needed. Files (`fs/*`), commands with a resizable terminal (`command/exec`, `process/*`) and background terminals have methods. Subagents have no methods: they arrive as thread items, and `thread/list` filters by parent.
 - Claude Code: a `PreToolUse` hook can answer AskUserQuestion with `updatedInput.answers` (documented). ExitPlanMode has no documented example. Untested in a background session. A hook that blocks may hide the dialog from Remote Control while it waits.
 - Claude Code: no documented live stream for a second client. The read path is the transcript file, which holds whole messages, not text deltas.
 
@@ -90,7 +95,7 @@ cases (walk the real cases through the module design)
 - The Dex message board: `projects/dex/navigator`, `docs/dex-navigator/DECISIONS.md` § architecture/engine, code `navigator/web/src/space/space.ts` (227 lines of plain TypeScript, with tests). Components post messages to a shared space, and receivers declare which ones they take. Standing facts stay on the board and replay to a receiver that registers late. Removing a receiver retracts its facts. A trace says who accepted each message. Dex v1 runs on it with six panels.
 - Why it allows hot swapping: remove the old module, register the new one, and the board replays the standing facts to it.
 
-- Voice: Claude Code's dictation records on the local machine, sends audio to Anthropic for text, and does not work over SSH. No documented way for another client to send it audio. Codex has experimental voice settings; its audio methods are being checked. The DeepSeek fork has no voice code.
+- Voice: Claude Code's dictation records on the local machine, sends audio to Anthropic for text, and does not work over SSH. No documented way for another client to send it audio. Codex has an experimental method that takes audio chunks, not tested. The DeepSeek fork has no voice code.
 - Subagents and jobs: Claude keeps each subagent's transcript in `<session>/subagents/agent-<id>.jsonl` with a `.meta.json` (type, description, depth, finished). Remote Control shows running subagents and workflows and can stop one. DeepSeek has a job registry and a subagent API, with small UIs (395 and 1,353 lines) that show the pattern: a button with a running count that appears only when the session has jobs.
 - The contract draft has no verb for subagents or background tasks.
 
@@ -100,11 +105,10 @@ cases (walk the real cases through the module design)
 
 ## Workers
 
-All four subagents were resumed on 2026-12-17 after an accidental stop. Each reports by itself when it finishes. Their ids: codex-probe a670f056ae2e6c2f0, claude-probe a67aeb8ba21b8bce3, vscode-probe a122ae265be44450e, graph a5b88ad89b7142562.
+codex-probe has reported, and its findings are above. Three subagents still run, and each reports by itself when it finishes. Their ids: claude-probe a67aeb8ba21b8bce3, vscode-probe a122ae265be44450e, graph a5b88ad89b7142562.
 
 Sonnet subagents of cxh/unified-chat, in scratch folders. Evidence goes to `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
 
-- codex-probe: a second client on a Codex thread, against a mock model (stream, approvals, steer, reconnect, audio methods).
 - claude-probe: answer questions, plans and approvals from outside a Claude session, send while busy, send now, subagent files, a virtual microphone.
 - vscode-probe: VS Code at phone size, against Monaco and CodeMirror.
 - graph: mocks of the session graph on real data, a radial tree first, with a Git history as its detail view.
