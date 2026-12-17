@@ -20,7 +20,8 @@ cases (walk the real cases through the module design)
 
 ## Waiting on the user
 
-- question, plan review and approval: whether plans go into the same list (asked 2026-12-17).
+- question, plan review and approval: which products go into the list (asked 2026-12-17).
+- voice: how to renew sign-ins that end (asked 2026-12-17).
 - mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
 
 ## Stack (top first)
@@ -29,7 +30,9 @@ cases (walk the real cases through the module design)
   - Tony's framing for this topic: "the basic features that are required and see how they plug into the harness system". For each case, say which module shows it and what each harness must provide.
   - question, plan review, approval (current). Tony, 2026-12-17, replaces the card in the chat: "something like an async question would be fine. And so in addition to chat, some other window, which is a slot filled by a new module. And this allows, exposes some function through the basic tool, a new verb, and this lets the model ask a question, and the question shows up in like a history, and I can answer it there, and once it answers it gets closed, and so there's like this scrolling panel of questions that I can answer, and then the model can like move on with other stuff, and it's like asynchronous. Approvals can use the same system".
     - So the harness's own question dialogs are not shown: "let's skip questions for now ... just having the model ask is probably fine". A model asks through a verb of `basic`, the same for all harnesses.
-    - Open: whether a plan to review goes into the same list (recommended).
+    - Plans go in the same list. Tony, 2026-12-17: "Plans are slightly different though. They work more like attachments than anything. It's like the agent producing something and then ... handing it out here as like a product, like here, take a look at this. Maybe that can be like a general thing." "there's entries, I click on one, I can read the question, I can answer back. And that closes the specific question. I don't want like a separate chat." A plan opens as its full markdown, and approving it is "operationally, same as a question".
+    - Plan mode stays the harness's own: "if we don't use the plan mode, we want to replicate some of its safeguards, which I think is more hassle than it's worth ... we should just try to link the plan mode into the Houston format". For Claude "it boils down into pressing the correct number key": "just continue without compacting on approval or reject with whatever reason". claude-probe tests the key press. Codex, from its schema only: plan mode is a collaboration mode, the plan streams as an item, and no approval request exists, so approving is the next message in default mode.
+    - Open: which handed-over products go in the list, all shown files or only those that want a look (recommended).
   - subagents and background tasks: "this also like huge sub-agent and background task infrastructure that Claude Code has that we also need to somehow copy over"
   - workspace view: "just looking at the workspace". Lift or fork? "I don't know if it would be worth forking something like Visual Studio Code"
   - model and effort
@@ -136,7 +139,7 @@ cases (walk the real cases through the module design)
 
 All four have reported, and their findings are above. Their evidence is in `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
 
-None is running.
+- claude-probe a67aeb8ba21b8bce3: answering Claude's plan dialog by key press, rejecting with a reason, and where the plan text comes from.
 
 Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes that are off. Started on Tony's word. It is outside this interview.
 
