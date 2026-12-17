@@ -92,8 +92,6 @@ dsh launches `<fork>/apps/cli/lib/bin.js` with the node binary in the directory 
 
 The fork carries awm patches on its `feat/cxh` line: a session key on tool calls, `archived` in `session.list`, the routes `session.unload` and `session.move`, and a first model request that waits for the SessionStart hook. The key exists only when the harness starts with `AWM_SESSION_SECRET_FILE` set, and only an `mcp-client` row with `sessionKey: true` sends it. **CAUTION** The file's 32 bytes sign every session key. The harness never passes the variable on to a shell tool or an MCP server. dsh counts a key only when the caller runs inside the fork's process tree or sends no pid, so a key held by another process or harness names nothing. The fork starts with `AWM_HARNESS=ds` and only a listed set of the service's environment: `PATH`, `HOME`, the `AWM_*` locators and the `DSH_*` variables (see `inherited` in `supervisor.rs`), never the service's hub token.
 
-The harness's `release` worktree always reports `dirty` true. awm's scope healing deletes the tracked `CLAUDE.md` symlink there, and the fork does not need the file.
-
 **WARNING** The fork's session format carries no compatibility promise. Back up `$DSH_HOME` before moving the fork to a new upstream version.
 
 ## Verify
