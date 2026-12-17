@@ -142,6 +142,9 @@ impl<G: Gateway> App<G> {
             if let Some(level) = recorded_in(&data, text(&at, "session_id")) {
                 return level;
             }
+            if let Some(level) = text(&at, "session_id").and_then(|sid| self.starting_level(sid)) {
+                return level;
+            }
             let Some(parent) = text(&at, "parent").map(str::to_string) else { break };
             at = match self.for_session(&parent).await {
                 Ok((_, described)) => merged(&described, &json!({"session_id": parent})),

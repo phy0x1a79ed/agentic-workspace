@@ -29,6 +29,8 @@ use crate::sweep::{mkdirs, os_error, tmp_of};
 /// A session whose source changed this recently may still be growing, so it waits.
 pub const QUIET_S: f64 = 3600.0;
 const FILE_MODE: u32 = 0o600;
+/// dsh's log of the folders its sessions moved from, in the fork's home.
+const MOVES: &str = "awm-moves.jsonl";
 
 /// The harnesses whose transcripts are mirrored. Claude Code's own tree is swept in place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -217,16 +219,37 @@ fn message(kind: Kind, line: &Value) -> Option<(&'static str, String, Value)> {
     }
 }
 
-/// The session as Claude-shaped lines: each user and assistant message, with its `cwd`.
+/// The folders a DeepSeek session left, as `(when in ms, folder)` in order. The fork's move
+/// rewrites the log's header, so dsh notes each one in `awm-moves.jsonl` beside `sessions/`.
+fn left(f: &Found) -> Vec<(i64, String)> {
+    let moves = f.source.ancestors().find(|a| a.file_name().is_some_and(|n| n == "sessions")).and_then(Path::parent).map(|home| home.join(MOVES));
+    let rows = moves.and_then(|m| open_lines(&m)).into_iter().flatten().filter_map(|l| serde_json::from_str::<Value>(&l).ok());
+    rows.filter(|r| r["session_id"] == f.native.as_str()).filter_map(|r| Some((r["at"].as_i64()?, r["from"].as_str()?.to_string()))).collect()
+}
+
+/// The session as Claude-shaped lines: each user and assistant message, with the folder the
+/// session worked in then. The privacy veil hides a session that any line places under a private
+/// folder, so a move must show.
 pub fn convert(f: &Found) -> Option<String> {
     let mut out = String::new();
+    let moves = if f.kind == Kind::DeepSeek { left(f) } else { vec![] };
+    let mut cwd = f.cwd.clone();
     for line in open_lines(&f.source)? {
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        if f.kind == Kind::Codex {
+            let now = if v["type"] == "turn_context" { &v["payload"]["cwd"] } else { &v["payload"]["thread_settings"]["cwd"] };
+            if let Some(now) = now.as_str() {
+                cwd = now.to_string();
+            }
+        }
         let Some((role, text, ts)) = message(f.kind, &v) else { continue };
         if text.trim().is_empty() {
             continue;
         }
-        let line = json!({"type": role, "timestamp": ts, "cwd": f.cwd, "sessionId": f.id, "message": {"role": role, "content": text}});
+        if let Some(at) = v["time"].as_i64() {
+            cwd = moves.iter().find(|(gone, _)| at < *gone).map_or(&f.cwd, |(_, from)| from).clone();
+        }
+        let line = json!({"type": role, "timestamp": ts, "cwd": cwd, "sessionId": f.id, "message": {"role": role, "content": text}});
         out += &line.to_string();
         out.push('\n');
     }

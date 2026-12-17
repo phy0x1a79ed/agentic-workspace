@@ -546,6 +546,9 @@ async fn a_session_that_appears_while_a_lowered_start_runs_has_the_lowered_level
     let held = fx.app.starting(&p, "untrusted").await;
     assert_eq!(fx.app.level_of(Some(&new_id()), true).await, "untrusted");
     assert_eq!(fx.app.level_of(Some(&my_id()), true).await, "trusted", "it was there before");
+    fx.app.record_trust(&my_id(), "trusted", "test").await;
+    let child = json!({"session_id": new_id(), "parent": my_id()});
+    assert_eq!(fx.app.level(&child).await, "untrusted", "a trusted starter named as the parent does not raise it");
     drop(held);
     assert_eq!(fx.app.level_of(Some(&new_id()), true).await, "trusted");
 }
