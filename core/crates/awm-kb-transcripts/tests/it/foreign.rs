@@ -173,3 +173,39 @@ async fn a_session_that_grew_is_copied_again() {
     assert_eq!(grown["foreign"]["codex"]["copied"], 1);
     assert!(gunzip(&copy(&h, THREAD_R9)).contains("second words"));
 }
+
+/// A prune deletes the copy, and the source stays: the next sweep must not copy it back until
+/// the source changes.
+#[tokio::test]
+async fn a_pruned_copy_stays_pruned_until_its_source_grows() {
+    let h = harnesses(PerKind { claude: none(), codex: none(), deepseek: none() });
+    let path = put_codex(&h, THREAD, "first words", 30.0);
+    h.rig.app.sweep(&json!({}), false, "manual").await.unwrap();
+    assert!(copy(&h, THREAD_R9).exists());
+
+    let pruned = h.rig.app.prune(&json!({"days": 1, "dry_run": false}), false).await.unwrap();
+    assert_eq!(pruned["sessions"], 1);
+    assert!(!copy(&h, THREAD_R9).exists() && path.exists());
+    let again = h.rig.app.sweep(&json!({}), false, "manual").await.unwrap();
+    assert_eq!((again["foreign"]["codex"]["copied"].clone(), again["foreign"]["codex"]["current"].clone()), (json!(0), json!(1)));
+    assert!(!copy(&h, THREAD_R9).exists());
+
+    write(&path, &rollout(THREAD, "second words"), 10.0);
+    let grown = h.rig.app.sweep(&json!({}), false, "manual").await.unwrap();
+    assert_eq!(grown["foreign"]["codex"]["copied"], 1);
+    assert!(copy(&h, THREAD_R9).exists());
+}
+
+/// Restoring would hand Claude Code a session it cannot resume, so it is refused by name.
+#[tokio::test]
+async fn a_mirrored_session_is_not_restored_into_claudes_tree() {
+    let h = harnesses(PerKind { claude: none(), codex: none(), deepseek: none() });
+    put_codex(&h, THREAD, "first words", 30.0);
+    put_fork(&h, "write a todo list", 30.0);
+    h.rig.app.sweep(&json!({}), false, "manual").await.unwrap();
+    for (id, who) in [(THREAD_R9, "codex"), (FORK_R9, "deepseek")] {
+        let e = h.rig.app.restore(&json!({"project": SLUG, "session": id}), false).await.unwrap_err();
+        assert!(e.message.contains(who) && e.message.contains("original is in the harness's own store"), "{}", e.message);
+    }
+    assert!(names(&h.rig.projects()).is_empty());
+}
