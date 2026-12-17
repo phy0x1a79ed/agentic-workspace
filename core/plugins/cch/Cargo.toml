@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
+awm-projects = { path = "../../crates/awm-projects" }
 awm-proto = { path = "../../sdk/0.4.0/awm-proto" }
 awm-harness = { path = "../../sdk/0.4.0/awm-harness", default-features = false, features = ["claude", "hooks"] }
 anyhow.workspace = true

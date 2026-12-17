@@ -91,10 +91,6 @@ impl Paths {
         self.awm_dir.join("bin").join("cxh")
     }
 
-    pub fn projects_dir(&self) -> PathBuf {
-        self.workspace.join("projects")
-    }
-
     /// The release's tracked hooks in the deployed checkout.
     pub fn tracked_hooks(&self) -> PathBuf {
         self.workspace.join("core/hooks")

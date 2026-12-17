@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::{json, Value};
 
+use awm_projects::Projects;
+
 use crate::app::App;
 use crate::caller::Frame;
 use crate::gateway::{Call, CallError, Gateway, Node};
@@ -358,7 +360,7 @@ impl Gateway for FakeGateway {
 pub struct FakeNode {
     pub peers: Mutex<Result<Vec<String>, String>>,
     pub now: Mutex<Option<i64>>,
-    pub projects: Mutex<PathBuf>,
+    pub workspace: Mutex<PathBuf>,
     pub emitted: Mutex<Vec<(String, Value)>>,
 }
 
@@ -371,8 +373,8 @@ impl Node for FakeNode {
         lock(&self.peers).clone()
     }
 
-    fn projects_dir(&self) -> PathBuf {
-        lock(&self.projects).clone()
+    fn projects(&self) -> Projects {
+        Projects::of(&lock(&self.workspace))
     }
 
     fn emit(&self, topic: &str, payload: Value) {
@@ -420,7 +422,7 @@ pub struct Fx {
 impl Fx {
     pub fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let node = Arc::new(FakeNode { peers: Mutex::new(Ok(vec![])), now: Mutex::default(), projects: Mutex::new(PathBuf::from("/w/projects")), emitted: Mutex::default() });
+        let node = Arc::new(FakeNode { peers: Mutex::new(Ok(vec![])), now: Mutex::default(), workspace: Mutex::new(PathBuf::from("/w")), emitted: Mutex::default() });
         let trust = Arc::new(FakeTrust::default());
         let app = Arc::new(App::new(FakeGateway::new(), node.clone(), trust.clone(), Store::new(tmp.path().join("state"))));
         Self { app, node, trust, _tmp: tmp }

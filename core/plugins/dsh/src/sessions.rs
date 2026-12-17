@@ -12,6 +12,7 @@ use awm_harness::contract::keys::Keys;
 use awm_harness::contract::{self, HarnessEvent, Kind, Reporter};
 use awm_harness::hooks::start::scope_of;
 use awm_plugin_sdk::ids::{Name, Platform, SessionId};
+use awm_projects::Projects;
 use serde_json::{json, Map, Value};
 
 use crate::brief::{self, Place};
@@ -782,7 +783,7 @@ impl Sessions {
             dir
         } else {
             let (Some(p), Some(s)) = (&spec.project, &spec.scope) else { return Ok(contract::refusal("start needs project and scope, or neither for the lobby")) };
-            let dir = self.paths.workspace.join("projects").join(p).join(s);
+            let dir = Projects::of(&self.paths.workspace).scope(p, s);
             if !dir.is_dir() {
                 return Ok(contract::refusal(format!("no worktree at {}", dir.display())));
             }
