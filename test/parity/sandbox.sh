@@ -24,7 +24,7 @@ AWMD=$WS/.awm
 HOMED=$ROOT/home
 CODEX_HOME_COPY=$ROOT/codex-home
 # The fork build the coordinator named, run in place and read only inside the sandbox.
-FORK="${PARITY_FORK:-/tmp/scratch/t7/clean2}"
+FORK="${PARITY_FORK:-/tmp/scratch/t7/clean3}"
 RUN=$ROOT/run
 PORT=7861
 HOSTS=(openrouter.ai chatgpt.com api.openai.com auth.openai.com)
@@ -225,6 +225,18 @@ do_up() {
   exit 1
 }
 
+do_restart() {
+  local pids; pids="$(members | tr '\n' ' ')"
+  # shellcheck disable=SC2086
+  [ -n "$pids" ] && kill -TERM $pids 2>/dev/null || true
+  sleep 3
+  pids="$(members | tr '\n' ' ')"
+  # shellcheck disable=SC2086
+  [ -n "$pids" ] && kill -KILL $pids 2>/dev/null || true
+  [ -f "$ROOT/proxy.pid" ] && kill "$(cat "$ROOT/proxy.pid")" 2>/dev/null || true
+  rm -rf "$ROOT/proxy.pid" "$ROOT/tunnels" "$ROOT/hosts" "$ROOT/holder.json"
+  do_up
+}
 do_down() {
   local pids; pids="$(members | tr '\n' ' ')"
   # shellcheck disable=SC2086
@@ -254,9 +266,10 @@ case "$cmd" in
   sync)   sync_src ;;
   up)     do_up ;;
   down)   do_down ;;
+  restart) do_restart ;;
   status) do_status ;;
   logs)   tail -n "${1:-60}" "$ROOT/gateway.log"; ls "$AWMD/logs" 2>/dev/null ;;
   exec)   [ "${1:-}" = -- ] && shift; alive || { echo "[parity] not up" >&2; exit 1; }; in_ns "$@" ;;
   run)    alive || { echo "[parity] not up" >&2; exit 1; }; mkdir -p "$RUN"; in_ns python3 "$SRC/test/parity/run.py" --gateway "$URL" "$@" ;;
-  *) echo "usage: $0 build|sync|up|down|status|logs|exec|run" >&2; exit 2 ;;
+  *) echo "usage: $0 build|sync|up|down|restart|status|logs|exec|run" >&2; exit 2 ;;
 esac
