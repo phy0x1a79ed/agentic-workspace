@@ -12,6 +12,7 @@ mod http;
 mod live;
 mod sessions;
 mod tree;
+mod voice;
 mod web;
 
 use std::net::{Ipv4Addr, SocketAddr};

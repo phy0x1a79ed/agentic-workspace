@@ -67,3 +67,10 @@ soft = true
 tool = "operations"
 verbs = ["open_requests"]
 soft = true
+
+# The dictation on alcor: voice.rs opens its direct session `listen` for a browser's microphone.
+[[calls]]
+tool = "stt"
+verbs = []
+sessions = ["listen"]
+soft = true

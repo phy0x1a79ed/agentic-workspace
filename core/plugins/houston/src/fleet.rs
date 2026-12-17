@@ -3,8 +3,9 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use awm_plugin_sdk::{CallOpts, Hub, HubError};
-use serde_json::Value;
+use awm_plugin_sdk::{CallOpts, Hub, HubError, WsMsg};
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
 
 /// Why a call did not return a result.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -16,6 +17,24 @@ pub enum CallError {
     Failed(String),
 }
 
+/// What the page sends into a dictation.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ToVoice {
+    Audio(Vec<u8>),
+    /// `stop` or `cancel`.
+    Op(&'static str),
+}
+
+/// One open `listen` session of `stt`. The answers are its JSON frames; the channel ends with the session.
+pub struct Voice {
+    pub to: mpsc::Sender<ToVoice>,
+    pub from: mpsc::Receiver<Value>,
+}
+
+/// The node `stt` runs on.
+const STT_NODE: &str = "alcor";
+const STT_OPEN: Duration = Duration::from_secs(10);
+
 #[async_trait]
 pub trait Fleet: Send + Sync + 'static {
     /// Every harness plugin of the fleet.
@@ -23,6 +42,9 @@ pub trait Fleet: Send + Sync + 'static {
 
     /// Run `tool`'s `verb` on `node`. The verb's own `{ok: false}` answer is a result, not an error.
     async fn call(&self, tool: &str, verb: &str, args: Value, node: &str, timeout: Duration) -> Result<Value, CallError>;
+
+    /// Open a dictation: `stt`'s direct session `listen`.
+    async fn open_voice(&self) -> Result<Voice, CallError>;
 }
 
 const CONTRACT: &str = "harness@1";
@@ -58,6 +80,44 @@ impl Fleet for Mesh {
             other => CallError::Failed(other.to_string()),
         })
     }
+
+    async fn open_voice(&self) -> Result<Voice, CallError> {
+        let mut bridge = self.0.open_session("stt", "listen", &json!({}), Some(STT_NODE), STT_OPEN).await.map_err(|e| match e {
+            HubError::NotInstalled { .. } => CallError::Unsupported,
+            other => CallError::Failed(other.to_string()),
+        })?;
+        let (to, mut outgoing) = mpsc::channel::<ToVoice>(64);
+        let (incoming, from) = mpsc::channel(16);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    out = outgoing.recv() => {
+                        let sent = match out {
+                            Some(ToVoice::Audio(pcm)) => bridge.send(WsMsg::Binary(pcm)).await,
+                            Some(ToVoice::Op(op)) => bridge.send_json(&json!({"op": op})).await,
+                            None => break,
+                        };
+                        if sent.is_err() {
+                            break;
+                        }
+                    }
+                    msg = bridge.recv() => match msg {
+                        Some(WsMsg::Text(t)) => {
+                            if let Ok(v) = serde_json::from_str::<Value>(&t) {
+                                if incoming.send(v).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        Some(WsMsg::Binary(_)) => {}
+                        Some(WsMsg::Close(_)) | None => break,
+                    },
+                }
+            }
+            bridge.close().await;
+        });
+        Ok(Voice { to, from })
+    }
 }
 
 #[cfg(test)]
@@ -74,6 +134,8 @@ pub mod tests {
         nodes: Vec<(String, bool)>,
         scripts: Mutex<HashMap<(String, String), Script>>,
         stalls: Mutex<HashMap<String, Duration>>,
+        /// The dictation the next `open_voice` hands out.
+        pub voice: Mutex<Option<Voice>>,
         /// Every call made: node, tool, verb, args.
         pub calls: Mutex<Vec<(String, String, String, Value)>>,
     }
@@ -81,7 +143,7 @@ pub mod tests {
     impl Fake {
         pub fn new(nodes: &[(&str, bool)]) -> Arc<Fake> {
             let nodes = nodes.iter().map(|(n, up)| (n.to_string(), *up)).collect();
-            Arc::new(Fake { nodes, scripts: Mutex::default(), stalls: Mutex::default(), calls: Mutex::default() })
+            Arc::new(Fake { nodes, scripts: Mutex::default(), stalls: Mutex::default(), voice: Mutex::default(), calls: Mutex::default() })
         }
 
         pub fn say(&self, node: &str, verb: &str, answer: Value) {
@@ -113,6 +175,10 @@ pub mod tests {
             let mut scripts = self.scripts.lock().unwrap();
             let script = scripts.get_mut(&(node.to_string(), verb.to_string())).ok_or(CallError::Unsupported)?;
             if script.len() > 1 { script.pop_front().unwrap() } else { script.front().cloned().unwrap() }
+        }
+
+        async fn open_voice(&self) -> Result<Voice, CallError> {
+            self.voice.lock().unwrap().take().ok_or(CallError::Unsupported)
         }
     }
 }

@@ -19,6 +19,7 @@ use crate::events::{self, Entry, Events, Kind, State as Closed};
 use crate::fleet::Fleet;
 use crate::gate::{Browser, Gate, Lock, Refusal};
 use crate::live::{self, Live};
+use crate::voice;
 use crate::sessions::{platform_of, RunState, Sessions};
 use crate::tree::TreeCache;
 use crate::web::{self, Web};
@@ -527,6 +528,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/session/{node}/{id}/work/{wid}/stop", post(work_stop))
         .route("/api/start", post(start))
         .route("/api/live", get(live::upgrade))
+        .route("/api/voice", get(voice::upgrade))
         .fallback(web::serve)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -534,7 +536,7 @@ pub fn router(app: Arc<App>) -> Router {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use axum::body::{to_bytes, Body};
     use axum::http::{Method, Request};
     use tower::ServiceExt;
@@ -547,16 +549,16 @@ mod tests {
     const HOST: &str = "houston.example.test";
     const CC: &str = "cc0a3b7e7bd495448ea3bea297269e91a8";
 
-    struct Site {
-        app: Arc<App>,
-        router: Router,
-        fake: Arc<Fake>,
-        unlocked: HeaderMap,
-        locked: HeaderMap,
+    pub(crate) struct Site {
+        pub(crate) app: Arc<App>,
+        pub(crate) router: Router,
+        pub(crate) fake: Arc<Fake>,
+        pub(crate) unlocked: HeaderMap,
+        pub(crate) locked: HeaderMap,
         _state: tempfile::TempDir,
     }
 
-    fn site() -> Site {
+    pub(crate) fn site() -> Site {
         let rig = Rig::new();
         let (unlocked, locked) = (rig.signed_in("g1"), rig.signed_in("g2"));
         rig.unlock("g3", &unlocked).unwrap();
