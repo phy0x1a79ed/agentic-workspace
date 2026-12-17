@@ -1,0 +1,3 @@
+{"t": 1797511792.245, "dir": "~", "msg": {"spawn": 3855952, "ppid": 3855903, "key": null, "env": ["AWM_PEER_CRED"]}}
+{"t": 1797511792.245, "dir": "~", "msg": {"init": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "dsh-mcp-client", "version": "0.0.1"}}}}
+{"t": 1797511792.245, "dir": "~", "msg": {"call": {"name": "whoami", "arguments": {}, "_meta": {"awm/sessionKey": "ds9ef850433280486a81f7bad258b6a99c.<hmac>"}}, "key": null, "pid": 3855952}}
