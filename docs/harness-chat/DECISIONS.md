@@ -66,7 +66,11 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - Houston's voice module records on the phone, calls `stt`, and puts the text in the message box, where Tony checks it before he sends it.
 - The phone keyboard's dictation is the fallback, because feeding Claude's dictation from a program is not a documented use and an update can break it.
 
-**Evidence.** Two synthetic clips came back right on mizar, about 0.3 s after the key was released. Facts and limits are in `STACK.md`. The container on alcor has a sign-in of its own since 2026-12-17, valid until 2027-01-15. Tested there the same day with a limit of 1 CPU and 1 GB: six synthetic clips in one process came back right, about 0.35 s after the key was released, with nothing left over between clips. It idles at about 343 MB and under 1% CPU. How the sign-in is renewed is open, see `STACK.md`.
+**Evidence.** Two synthetic clips came back right on mizar, about 0.3 s after the key was released. Facts and limits are in `STACK.md`. The container on alcor has a sign-in of its own since 2026-12-17, valid until 2027-01-15. Tested there the same day with a limit of 1 CPU and 1 GB: six synthetic clips in one process came back right, about 0.35 s after the key was released, with nothing left over between clips. It idles at about 343 MB and under 1% CPU. 
+
+**Added 2026-12-17, when Tony reopened the topic.**
+- Live text: "it would be great if the in progress dictation gets streamed back, and so that I can see what I've said". `stt` sends the words on as they appear, and the message box replaces them with the final text. Tested with a synthetic clip on mizar: the words run about a second behind the speech.
+- Sign-ins: every claude.ai sign-in ends after about a month, and use does not extend it. Tony chose to build nothing for this. He renews in a terminal. When the sign-in of `stt` on alcor has ended, the voice module says so, and the phone keyboard's dictation is the fallback.
 
 ## cases/session-tree, 2026-12-17 (first version, "We can iterate on the tree later")
 
