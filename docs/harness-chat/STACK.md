@@ -98,7 +98,7 @@ cases (walk the real cases through the module design)
 
 ## Workers
 
-All four subagents were stopped, unfinished, when a compaction on 2026-12-17 was interrupted. Resume each with SendMessage to its id, and tell it to check first for processes, test sessions and files it left behind: codex-probe a670f056ae2e6c2f0, claude-probe a67aeb8ba21b8bce3, vscode-probe a122ae265be44450e, graph a5b88ad89b7142562. Do not compact while subagents run: it can stop them.
+All four subagents were resumed on 2026-12-17 after an accidental stop. Each reports by itself when it finishes. Their ids: codex-probe a670f056ae2e6c2f0, claude-probe a67aeb8ba21b8bce3, vscode-probe a122ae265be44450e, graph a5b88ad89b7142562.
 
 Sonnet subagents of cxh/unified-chat, in scratch folders. Evidence goes to `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
 
