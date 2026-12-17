@@ -11,7 +11,8 @@ This file fixes the interfaces that Houston's parts are built against: the harne
 | Houston's server | `core/plugins/houston/src` | mizar |
 | The page and its modules | `core/plugins/houston/pages/app` | the browser |
 | `read`, per harness | `core/plugins/{cch,cxh,dsh}/src` | every node |
-| The passkey tap for acting | `core/plugins/operations` | alcor |
+| The passkey tap for acting, and the open approvals | `core/plugins/operations` | alcor |
+| `houston-node`: files and terminal | `core/plugins/houston-node` | every node but alcor and deneb |
 
 The server calls other plugins through the SDK's `Hub` (`hub.call_with(tool, verb, args, CallOpts{node, timeout})`), and `hub.nodes_with(tool)` lists the nodes.
 
@@ -48,6 +49,50 @@ An `Item` has `id` (stable, unique in the session), `at` (epoch ms) and `kind`:
 
 Reasoning is left out. A `system` message is text that the harness or a hook put in, not a person or an agent: reminders, command output, task notifications.
 
+## The harness verbs for plans and background work
+
+All are optional verbs of `harness@1`. A private session refuses another node the same way `read` does. `plan_answer` and `work_stop` act, so they answer only the plugin `houston` (`call.caller_plugin()`), never an agent. Otherwise an agent could approve its own plan.
+
+**`plan {session_id}`** gives `{ok, plan: {id, at, text, path} | null}`: the plan that waits for a person now. `text` is the plan's whole markdown. `id` is stable for one plan and changes when the agent proposes another.
+
+**`plan_answer {session_id, id, approve, reason?}`** gives `{ok: true, answered: true}`. Approving continues the work, keeps the context and leaves the session in the mode it started with. Rejecting needs a `reason`, which the agent reads. When `id` is no longer the waiting plan, or the harness's dialog does not read as expected, it changes nothing and answers `{ok: false, error}`.
+
+**`work {session_id}`** gives `{ok, todos: [Todo], work: [Work]}`.
+
+- `Todo` is `{id, text, state}`, with `state` one of `pending`, `in_progress`, `completed`.
+- `Work` is `{id, kind, title, detail, state, started_at, ended_at, can_stop}`. `kind` is `agent` (a subagent) or `task` (a background command). `state` is `running`, `done`, `failed` or `stopped`. All running work is listed, and then the newest 20 that ended.
+
+**`read {session_id, agent: <work id>, …}`** reads a subagent's conversation, with the arguments and the result of `read`.
+
+**`work_output {session_id, id, after?, wait_s?}`** gives `{ok, text, end, done, skipped}`: a task's output. With no `after` it returns the last 64 KB, and `skipped` says that more came before. `end` goes into `after`. `wait_s` (at most 25) waits for new output or the end.
+
+**`work_stop {session_id, id}`** gives `{stopped}`.
+
+A harness's `read` gives a `file` item for a call of the awm tool `basic` with the verb `file`, from its `path` and `caption`. The call's own result is left out.
+
+## The tool `basic`
+
+Houston's plugin serves a second tool, `basic`, to the agents of every node. An entry belongs to the calling session (`call.caller_session()`, `call.caller_node()`), and a call that names no session is refused.
+
+| Verb | Arguments | Does |
+|---|---|---|
+| `ask` | `title`, `text?` (markdown), `options?` (strings) | adds a question, and answers `{id}` at once. The answer arrives in the session as a message. |
+| `show` | `title`, `text?` (markdown), `path?` | adds a product that the agent wants a look at |
+| `file` | `path` (absolute), `caption?` | shows a file in the chat. Keeps nothing: the chat item is the call itself |
+| `edit` | `id`, and any of `title`, `text`, `options`, `path` | changes the session's own open entry |
+| `withdraw` | `id` | closes the session's own open entry |
+| `mine` | | the session's open entries |
+
+## Events
+
+An `Entry` is `{id, kind, node, session, name, title, text, options, path, frame, state, answer, at, closed_at}`.
+
+- `kind` is `question`, `product`, `plan` or `approval`. `state` is `open`, `answered`, `dismissed` or `withdrawn`.
+- Questions and products are kept in Houston's state folder. The newest 500 closed ones stay as history.
+- Plans come from `plan`, asked of each session that `list` shows as `waiting`. An answered plan stays in the history.
+- Approvals come from alcor's `operations` `open_requests`, a verb for plugins. `frame` is the address of the request's own page on alcor, which takes the passkey tap. Houston answers no approval itself.
+- An answer goes to the session with the harness's `send`, and with `resume` when the session has stopped. The text starts with `Answer to "<title>" (<id>): `. A dismissal is sent the same way. The entry closes only when the message went through.
+
 ## Houston's HTTP API
 
 The server listens on `127.0.0.1:12230`. A TLS front on mizar passes `https://houston.tony-xy-liu.com` to it.
@@ -69,6 +114,23 @@ Acting: each `POST` marked *act* needs an open lock, else it answers 423 `{error
 | `POST /api/session/<node>/<id>/send {text}` *act* | `{submitted, confirmed}` |
 | `POST /api/session/<node>/<id>/interrupt` *act* | `{interrupted}`. Also "force now": it ends the step, and the session takes up its queue |
 | `POST /api/start {node, platform, model, effort}` *act* | `{node, session_id, name}` |
+| `GET /api/events?closed=50` | `{entries: [Entry]}`: every open entry, then the newest closed ones |
+| `GET /api/event/<id>` | `Entry` with its whole `text`. The list cuts `text` at 600 characters and says so with `cut` |
+| `POST /api/event/<id>/answer {text?, option?, approve?}` *act* | the closed `Entry`. `approve` is for a plan, with `text` as the reason when false |
+| `POST /api/event/<id>/dismiss {}` *act* | the closed `Entry`. A plan and an approval answer 409 `cannot_dismiss` |
+| `GET /api/session/<node>/<id>/work` | the harness's `work` |
+| `GET /api/session/<node>/<id>/work/<work id>/read` | a subagent's `read`, with its query |
+| `GET /api/session/<node>/<id>/work/<work id>/output?after=&wait_s=` | a task's `work_output` |
+| `POST /api/session/<node>/<id>/work/<work id>/stop {}` *act* | `{stopped}` |
+| `GET /api/files/<node>/list?path=` | `{path, parent, entries: [{name, dir, link, size, mtime}], cut}`. No `path` gives the home folder |
+| `GET /api/files/<node>/text?path=` | `{path, text, size, mtime, hash, writable}`, for UTF-8 up to 2 MB. Else 415 `not_text` or 413 `too_big` |
+| `GET /api/files/<node>/raw?path=&download=` | the bytes. Only png, jpeg, gif, webp and avif come inline. Everything else is a download |
+| `GET /api/files/<node>/changes?path=` | `{root, branch, files: [{path, status}]}`: git's changes of the folder's repository, or `{root: null}` |
+| `GET /api/files/<node>/diff?path=` | `{path, before, after}`: one file at HEAD and now |
+| `POST /api/files/<node>/write {path, text, hash}` *act* | `{hash, mtime}`. `hash` is of the text that was read, or null for a new file. 409 `changed` when the file on disk differs |
+| `POST /api/files/<node>/mkdir {path}`, `rename {path, to}`, `delete {path}` *act* | `{}`. `rename` never replaces a file |
+| `POST /api/files/<node>/upload?dir=&name=` *act* | `{path}`. The body is the file, up to 64 MB, as `application/octet-stream`. A taken name gets a number |
+| `GET /api/term/<node>?cwd=&cols=&rows=` (WebSocket) *act* | below |
 | `GET /api/live` (WebSocket) | below |
 
 Errors are `{error: <code>, detail}`. Times in `me`, `lock` and the sessions are epoch milliseconds. `GET .../read` answers 409 `stale_cursor` for a cursor that no longer fits, 404 `gone` for a session that is gone, and 501 `unsupported` for a harness with no `read`.
@@ -88,9 +150,24 @@ The server sends:
 - `{t: "lock", open, until}`: on connect and on each change.
 - `{t: "error", node, id, error: "unsupported"}`: the watched session's harness has no `read`. The watch has ended.
 
+- `{t: "events", open: [Entry]}`: on connect and on each change of the open entries.
+
 After a lost connection the browser connects again and sends its last `end` as `after`.
 
 The types are in `core/plugins/houston/pages/app/src/lib/types.ts`.
+
+### The terminal WebSocket
+
+It shows the tmux session `houston` of one node, which stays when the page goes. Binary frames carry the terminal's bytes both ways. A text frame from the page is `{op: "resize", cols, rows}`. A text frame to the page is `{t: "end", reason}`, and then the socket closes. It opens only with an open lock. Input keeps the lock open, and the socket ends when the lock closes.
+
+## `houston-node`
+
+The plugin runs on every node but alcor and deneb. Its tool `houston-node` has the verbs `list`, `text`, `raw` (pieces of at most 1 MB), `changes`, `diff`, `write`, `mkdir`, `rename`, `delete`, `upload` (pieces), and its direct session `terminal`. All answer only the plugin `houston`, so no agent reaches them.
+
+- A path is absolute, or starts with `~/`. Links are resolved before any check.
+- It refuses the stores of sign-ins and keys in both directions, such as `~/.ssh`, `~/.claude/.credentials.json` and `.codex/auth.json`.
+- It hides what `awm_plugin_sdk::privacy::hidden_path` marks private from a call that comes from another node.
+- The terminal has no such limits, because it is a shell.
 
 ## The page
 
@@ -102,6 +179,8 @@ The page is one build. Each module is a folder under `src/modules/` whose `index
 | `selected` (fact) | any | `{node, id}` or null: the open session |
 | `lock` (fact) | shell | the lock's state |
 | `unlock` (message) | any | ask for the passkey tap; `lock` follows |
+| `events` (fact) | shell | the open entries of the latest `events` push |
+| `open_file` (message) | any | `{node, path}`: show this file in the Files module |
 | `view` (fact) | shell | `home`, `session`, `events`, `machines` |
 
 A front-end update needs no awm release: the server serves `<state>/web/<version>/` when `<state>/web/current` names one, else the build that came with the plugin. A refresh loads it, and the version before stays on disk.

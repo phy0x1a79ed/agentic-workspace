@@ -5,11 +5,13 @@ mod brief;
 mod catalogue;
 #[cfg(test)]
 mod fixtures;
+mod feed;
 mod fork;
 mod hooks;
 mod lifecycle;
 mod paths;
 mod pin;
+mod read;
 mod records;
 mod sessions;
 mod settings;
@@ -67,7 +69,11 @@ fn service(svc: Service, app: Arc<App>) -> Service {
         let (tool, verb, app) = (spec.tool, spec.verb, app.clone());
         let mut svc = svc.verb(tool, verb, &spec.description, spec.params, move |c: Call| {
             let app = app.clone();
-            let who = Who { session: c.caller_session().map(str::to_string), name: c.caller.name.clone().filter(|n| !n.is_empty()) };
+            let who = Who {
+                session: c.caller_session().map(str::to_string),
+                name: c.caller.name.clone().filter(|n| !n.is_empty()),
+                peer: c.remote() || c.caller_node() != c.ctx.env().node,
+            };
             async move {
                 refuse_caller(tool, verb, &c)?;
                 let out = app.handle(tool, verb, &c.args, &who).await?;
