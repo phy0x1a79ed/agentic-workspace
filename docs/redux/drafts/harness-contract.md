@@ -165,6 +165,12 @@ All three serve every required verb. The differences:
 | `mcp` | one session | `reconnect`, for every session of the server | `reconnect`, for every session of the fork |
 | `models`, `allowance`, `pending`, `revive_pinned`, `revive_report`, `live_session_ids` | yes | yes | yes |
 | `work_output`, `work_stop` of a background command | see `API.md` | see `API.md` | `unsupported`: the fork lists its commands and does neither. `work_stop` interrupts a continuable subagent |
+| `plan` | | the last `plan` item of a session in plan mode, until any later message. Codex holds no dialog, so the session is idle and its row reads `waiting`. `path` is null | |
+| `plan_answer` | | approve leaves plan mode and sends "Implement the plan." into the same thread. Reject sends the reason and stays in plan mode | |
+| `work` | | todos from `turn/plan/updated`. Agents are threads whose parent is the session. Tasks are commands still running when their turn ends | |
+| `work_output` | | what the output deltas gave since the plugin connected. A task's text before its first yield arrives only at its end | |
+| `work_stop` | | ends a task by `thread/backgroundTerminals/terminate` and a subagent by `turn/interrupt` | |
+| `read` with `agent` | | the subagent's rollout | |
 
 ## dsh
 

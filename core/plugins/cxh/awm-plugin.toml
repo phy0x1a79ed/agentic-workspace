@@ -14,7 +14,7 @@ implements = ["harness@1"]
 level = "public"
 verbs = [
     "allowance", "compact", "find", "interrupt", "list", "live_session_ids", "mcp", "models", "pending",
-    "platform", "read", "resolve", "resume", "revive_pinned", "revive_report", "send", "set", "start", "status", "stop",
+    "plan", "plan_answer", "platform", "read", "resolve", "resume", "revive_pinned", "revive_report", "send", "set", "start", "status", "stop", "work", "work_output", "work_stop",
 ]
 
 # The verbs that act on the calling session, or check who it is.
