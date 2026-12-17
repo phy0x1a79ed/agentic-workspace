@@ -255,7 +255,8 @@ impl App {
     }
 
     pub async fn models(&self) -> Done {
-        Ok(json!({"ok": true, "models": self.catalogue(&self.rpc().await?).await?}))
+        let rpc = self.rpc().await?;
+        Ok(json!({"ok": true, "models": self.catalogue(&rpc).await?}))
     }
 
     /// The models the server offers this account.
