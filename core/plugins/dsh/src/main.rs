@@ -141,7 +141,7 @@ fn assemble(paths: &Paths, hub: awm_plugin_sdk::Hub, reporter: Reporter, awm_dir
     let (records, waiting) = (Arc::new(Records::new(paths.records_dir())), Arc::new(Waiting::default()));
     let (lifecycle, events) = Lifecycle::new(records.clone(), waiting.clone(), paths.home.clone());
     let sessions = Arc::new(Sessions {
-        fork: fork::Fork::new(paths.port),
+        fork: fork::Fork::new(paths.port, fork::token(&paths.api_token_file())?),
         procs: Box::new(ProcFs),
         reporter,
         lifecycle,

@@ -1039,7 +1039,7 @@ pub mod tests {
         }
         let (lifecycle, _events) = Lifecycle::new(records.clone(), waiting.clone(), paths.home.clone());
         let s = Arc::new(Sessions {
-            fork: Fork::new(port),
+            fork: Fork::new(port, crate::fork::stub::TOKEN),
             procs: Box::new(FakeProcs { parents: [(30, 20), (20, 10)].into() }),
             reporter,
             lifecycle,
