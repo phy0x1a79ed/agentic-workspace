@@ -9,14 +9,14 @@ openrouter-key-mizar
 
 ## Waiting on the user
 - deepseek-provider: his word to close it.
-- openrouter-key-mizar: make a key, then run `dsh-openrouter-key` on mizar.
+- openrouter-key-mizar: the code OpenRouter mailed him, typed into his tab on lyra (channel `lyra:frayed`).
 
 ## Preferences
 - 2026-12-17: plain chat text with lettered options, one topic at a time, bare URLs. Close a topic only when Tony says so.
 
 ## Stack
 - deepseek-provider: done, not closed. "morph then": `DSH_OPENROUTER_PROVIDER = "morph/fp8"` on mizar and altair, live and in cloud dev 1a56854, release 578e73b. A DeepSeek session on altair used a file tool and Morph answered. Considered and passed over: a price cap over several providers, which needs a code change.
-- openrouter-key-mizar: make a key and save it with `dsh-openrouter-key`, not `opencode auth login` as the card said
+- openrouter-key-mizar: "connect to my tab on lyra". The form for a key named mizar is submitted and waits for the mailed code. A watcher saves the key on mizar. Then, on his "A": delete the keys awm (004), opencode caw (629), opencode (e95) and openclaw (71e), and the dead copy of e95 in lyra's opencode auth.json. Keep capella (035), which altair and capella use. Hand the tab back with `publish`.
 - board-popup: look at the New agent popup, then start one Codex and one DeepSeek session from it
 - old-deepseek-sessions: delete three sessions of 2026-08-20 on altair?
 - qwen-scratch: delete /mnt/q/qwen-dual-gpu-scratch on capella (47 GB)?
@@ -24,7 +24,7 @@ openrouter-key-mizar
 - smaller: folder trust on altair, the model port on capella, altair's scatter-gather skill, the security gaps
 
 ## Workers
-none
+- dsh-phantom-sessions (subagent, 2026-12-17): 55 old DeepSeek conversations on altair counted as live whenever the fork ran. Fix the rule and take it through the release train. Until it lands, the fork on altair is stopped to keep the board clear.
 
 ## Closed
 - codex-mizar
