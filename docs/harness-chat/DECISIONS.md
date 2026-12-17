@@ -205,3 +205,15 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - The sessions page goes. The home page takes its place, with the session tree, Events from all sessions and New. The button that arms 2FA approvals moves there.
 - The old Trilium pages go in the same release that brings the Houston ones, after a check that both show the same numbers.
 - This replaces the 2026-11-01 choice to keep the Control panel in Trilium (`docs/redux/queue.md` R61).
+
+## deneb-endpoint, 2026-12-17
+
+**Question.** How does Tony's phone reach Houston, and who may use it?
+
+**Tony's words.** "served on Deneb, so that it's reachable publicly but requires the same login system that Trillium uses". On running it on mizar behind deneb: "A".
+
+**Design.**
+- Houston's server runs on mizar, which reaches every node but macpro. When mizar is down, Houston is down.
+- It has an address of its own, proposed as `houston.tony-xy-liu.com`. The address points at deneb, and deneb forwards the encrypted traffic to mizar unopened, as it does for alcor's address. Only mizar holds that address's private key. Tony adds the DNS record.
+- The sign-in is alcor's passkey, for 12 hours, the same as for Trilium. Nothing but the sign-in shows before it.
+- Reading needs the sign-in. Everything that acts also needs the passkey tap of cases/files-and-terminal.
