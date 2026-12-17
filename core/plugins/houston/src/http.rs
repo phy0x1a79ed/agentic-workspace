@@ -15,10 +15,12 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::conv::{self, ReadQuery, Target};
+use crate::files;
 use crate::fleet::Fleet;
 use crate::gate::{Browser, Gate, Lock, Refusal};
 use crate::live::{self, Live};
 use crate::sessions::{platform_of, Sessions};
+use crate::term;
 use crate::tree::TreeCache;
 use crate::web::{self, Web};
 
@@ -61,7 +63,7 @@ impl ApiError {
         ApiError { status, body: json!({"error": code, "detail": detail}) }
     }
 
-    fn with(mut self, key: &str, value: Value) -> ApiError {
+    pub fn with(mut self, key: &str, value: Value) -> ApiError {
         self.body[key] = value;
         self
     }
@@ -98,7 +100,7 @@ impl App {
         }
     }
 
-    fn reader(&self, headers: &HeaderMap) -> Result<Browser, ApiError> {
+    pub fn reader(&self, headers: &HeaderMap) -> Result<Browser, ApiError> {
         self.gate.may_read(headers).map_err(|r| self.refuse(r))
     }
 
@@ -108,7 +110,7 @@ impl App {
     }
 
     /// An act: the lock must be open. It moves the lock's end, so the sockets hear of it.
-    fn actor(&self, headers: &HeaderMap) -> Result<Browser, ApiError> {
+    pub fn actor(&self, headers: &HeaderMap) -> Result<Browser, ApiError> {
         let browser = self.gate.may_act(headers).map_err(|r| self.refuse(r))?;
         self.live.locks_changed();
         Ok(browser)
@@ -118,13 +120,13 @@ impl App {
         Target::new(&self.sessions.known_nodes(), node, id)
     }
 
-    fn known_node(&self, node: &str) -> Result<(), ApiError> {
+    pub fn known_node(&self, node: &str) -> Result<(), ApiError> {
         self.sessions.known_nodes().iter().any(|n| n == node).then_some(()).ok_or_else(|| ApiError::new(404, "no_node", "no such node"))
     }
 }
 
 /// The body of a POST, which must say it is JSON.
-fn json_body<T: DeserializeOwned>(headers: &HeaderMap, body: &Bytes) -> Result<T, ApiError> {
+pub fn json_body<T: DeserializeOwned>(headers: &HeaderMap, body: &Bytes) -> Result<T, ApiError> {
     let is_json = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("application/json"));
     if !is_json {
         return Err(ApiError::new(415, "content_type", "send application/json"));
@@ -309,8 +311,11 @@ async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Res
     let host_ok = request.uri().path() == "/healthz" || request.headers().get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|h| h.eq_ignore_ascii_case(&app.settings.host));
     let mut res = if host_ok { next.run(request).await } else { ApiError::new(421, "host", "this is not Houston's host").into_response() };
     let headers = res.headers_mut();
+    // A route that serves a file puts a stricter policy of its own.
+    if let Ok(value) = HeaderValue::from_str(&csp(&app.settings)) {
+        headers.entry(header::CONTENT_SECURITY_POLICY).or_insert(value);
+    }
     let fixed = [
-        (header::CONTENT_SECURITY_POLICY, csp(&app.settings)),
         (header::REFERRER_POLICY, "no-referrer".to_string()),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
         (HeaderName::from_static("permissions-policy"), format!("publickey-credentials-get=(self \"{}\"), microphone=(self)", app.settings.approver)),
@@ -339,6 +344,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/session/{node}/{id}/interrupt", post(interrupt))
         .route("/api/start", post(start))
         .route("/api/live", get(live::upgrade))
+        .merge(files::routes())
+        .route("/api/term/{node}", get(term::upgrade))
         .fallback(web::serve)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -346,7 +353,7 @@ pub fn router(app: Arc<App>) -> Router {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use axum::body::{to_bytes, Body};
     use axum::http::{Method, Request};
     use tower::ServiceExt;
@@ -355,18 +362,18 @@ mod tests {
     use crate::fleet::tests::Fake;
     use crate::gate::tests::Rig;
 
-    const HOST: &str = "houston.example.test";
+    pub const HOST: &str = "houston.example.test";
     const CC: &str = "cc0a3b7e7bd495448ea3bea297269e91a8";
 
-    struct Site {
-        router: Router,
-        fake: Arc<Fake>,
-        unlocked: HeaderMap,
-        locked: HeaderMap,
+    pub struct Site {
+        pub router: Router,
+        pub fake: Arc<Fake>,
+        pub unlocked: HeaderMap,
+        pub locked: HeaderMap,
         _state: tempfile::TempDir,
     }
 
-    fn site() -> Site {
+    pub fn site() -> Site {
         let rig = Rig::new();
         let (unlocked, locked) = (rig.signed_in("g1"), rig.signed_in("g2"));
         rig.unlock("g3", &unlocked).unwrap();
@@ -386,7 +393,7 @@ mod tests {
         Site { router: router(app), fake, unlocked, locked, _state: state }
     }
 
-    async fn ask(site: &Site, method: Method, uri: &str, headers: &HeaderMap, host: &str, body: &str) -> (StatusCode, HeaderMap, Value) {
+    pub async fn ask(site: &Site, method: Method, uri: &str, headers: &HeaderMap, host: &str, body: &str) -> (StatusCode, HeaderMap, Value) {
         let mut request = Request::builder().method(method).uri(uri).header(header::HOST, host).body(Body::from(body.to_string())).unwrap();
         request.headers_mut().extend(headers.clone());
         let res = site.router.clone().oneshot(request).await.unwrap();
@@ -395,7 +402,7 @@ mod tests {
         (status, headers, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
 
-    fn json_headers(base: &HeaderMap) -> HeaderMap {
+    pub fn json_headers(base: &HeaderMap) -> HeaderMap {
         let mut headers = base.clone();
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
         headers

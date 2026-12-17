@@ -4,11 +4,13 @@
 //! are Houston's own and a gateway route would put the gateway's trust in front of them.
 
 mod conv;
+mod files;
 mod fleet;
 mod gate;
 mod http;
 mod live;
 mod sessions;
+mod term;
 mod tree;
 mod web;
 

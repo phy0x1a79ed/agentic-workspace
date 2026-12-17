@@ -3,8 +3,9 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use awm_plugin_sdk::{CallOpts, Hub, HubError};
-use serde_json::Value;
+use awm_plugin_sdk::{CallOpts, Hub, HubError, WsMsg};
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
 
 /// Why a call did not return a result.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -16,6 +17,13 @@ pub enum CallError {
     Failed(String),
 }
 
+/// A terminal on a node: what the browser types goes in, and the terminal's bytes and its end come out.
+/// Either side closing ends the terminal.
+pub struct TermLink {
+    pub input: mpsc::Sender<WsMsg>,
+    pub output: mpsc::Receiver<WsMsg>,
+}
+
 #[async_trait]
 pub trait Fleet: Send + Sync + 'static {
     /// Every harness plugin of the fleet.
@@ -23,6 +31,12 @@ pub trait Fleet: Send + Sync + 'static {
 
     /// Run `tool`'s `verb` on `node`. The verb's own `{ok: false}` answer is a result, not an error.
     async fn call(&self, tool: &str, verb: &str, args: Value, node: &str, timeout: Duration) -> Result<Value, CallError>;
+
+    /// The nodes that serve `tool` now.
+    fn serving(&self, tool: &str) -> Vec<String>;
+
+    /// Open the terminal of `node`'s `houston-node`, in a folder and at a size.
+    async fn terminal(&self, node: &str, cwd: &str, cols: u16, rows: u16) -> Result<TermLink, CallError>;
 }
 
 const CONTRACT: &str = "harness@1";
@@ -58,6 +72,64 @@ impl Fleet for Mesh {
             other => CallError::Failed(other.to_string()),
         })
     }
+
+    fn serving(&self, tool: &str) -> Vec<String> {
+        self.0.nodes_with(tool)
+    }
+
+    /// A terminal is two sessions, one that reads and one that writes: a session's socket cannot do both at once.
+    async fn terminal(&self, node: &str, cwd: &str, cols: u16, rows: u16) -> Result<TermLink, CallError> {
+        let id = format!("{:032x}", rand::random::<u128>());
+        let open = |half: &str| {
+            let init = json!({"id": id, "half": half, "cwd": cwd, "cols": cols, "rows": rows});
+            let hub = self.0.clone();
+            let node = node.to_string();
+            let half = half.to_string();
+            async move { hub.open_session(TERMINAL.0, TERMINAL.1, &init, Some(&node), OPEN_TIMEOUT).await.map_err(|e| CallError::Failed(format!("{half}: {e}"))) }
+        };
+        let output = open("out").await?;
+        let input = open("in").await?;
+        let ((to_node, from_page), (to_page, from_node)) = (mpsc::channel(QUEUE), mpsc::channel(QUEUE));
+        read_half(output, to_page);
+        write_half(input, from_page);
+        Ok(TermLink { input: to_node, output: from_node })
+    }
+}
+
+const QUEUE: usize = 32;
+const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
+const TERMINAL: (&str, &str) = ("houston-node", "terminal");
+
+/// One half of a terminal: a task that only reads the session's socket, or only writes it.
+fn read_half(mut bridge: awm_plugin_sdk::Bridge, to: mpsc::Sender<WsMsg>) {
+    tokio::spawn(async move {
+        loop {
+            // A read cancelled mid-frame could lose it, so the loop gives way only to the end of the terminal.
+            tokio::select! {
+                msg = bridge.recv() => match msg {
+                    Some(msg) => {
+                        if to.send(msg).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                },
+                _ = to.closed() => break,
+            }
+        }
+        bridge.close().await;
+    });
+}
+
+fn write_half(mut bridge: awm_plugin_sdk::Bridge, mut from: mpsc::Receiver<WsMsg>) {
+    tokio::spawn(async move {
+        while let Some(msg) = from.recv().await {
+            if bridge.send(msg).await.is_err() {
+                break;
+            }
+        }
+        bridge.close().await;
+    });
 }
 
 #[cfg(test)]
@@ -68,6 +140,8 @@ pub mod tests {
     use super::*;
 
     type Script = VecDeque<Result<Value, CallError>>;
+    /// A terminal's far end: where it was opened, what the browser typed, and the way to send bytes back.
+    pub type FarEnd = (String, mpsc::Receiver<WsMsg>, mpsc::Sender<WsMsg>);
 
     /// A mesh that answers from a script, per node and verb: each call takes the next answer, and the last one repeats.
     pub struct Fake {
@@ -76,12 +150,14 @@ pub mod tests {
         stalls: Mutex<HashMap<String, Duration>>,
         /// Every call made: node, tool, verb, args.
         pub calls: Mutex<Vec<(String, String, String, Value)>>,
+        /// The far ends of the terminals opened: what the browser typed comes out of `.0`, and `.1` sends bytes back.
+        pub terminals: Mutex<Vec<FarEnd>>,
     }
 
     impl Fake {
         pub fn new(nodes: &[(&str, bool)]) -> Arc<Fake> {
             let nodes = nodes.iter().map(|(n, up)| (n.to_string(), *up)).collect();
-            Arc::new(Fake { nodes, scripts: Mutex::default(), stalls: Mutex::default(), calls: Mutex::default() })
+            Arc::new(Fake { nodes, scripts: Mutex::default(), stalls: Mutex::default(), calls: Mutex::default(), terminals: Mutex::default() })
         }
 
         pub fn say(&self, node: &str, verb: &str, answer: Value) {
@@ -113,6 +189,16 @@ pub mod tests {
             let mut scripts = self.scripts.lock().unwrap();
             let script = scripts.get_mut(&(node.to_string(), verb.to_string())).ok_or(CallError::Unsupported)?;
             if script.len() > 1 { script.pop_front().unwrap() } else { script.front().cloned().unwrap() }
+        }
+
+        fn serving(&self, _tool: &str) -> Vec<String> {
+            self.nodes.iter().filter(|(_, up)| *up).map(|(n, _)| n.clone()).collect()
+        }
+
+        async fn terminal(&self, node: &str, cwd: &str, _cols: u16, _rows: u16) -> Result<TermLink, CallError> {
+            let ((to_node, from_page), (to_page, from_node)) = (mpsc::channel(8), mpsc::channel(8));
+            self.terminals.lock().unwrap().push((format!("{node}:{cwd}"), from_page, to_page));
+            Ok(TermLink { input: to_node, output: from_node })
         }
     }
 }

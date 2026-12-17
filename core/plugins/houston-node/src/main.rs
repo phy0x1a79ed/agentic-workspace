@@ -11,12 +11,14 @@ mod pty;
 
 use std::sync::Arc;
 
-use awm_plugin_sdk::{Call, Service, Session, VerbError, WsMsg};
+use awm_plugin_sdk::{Bridge, Call, Service, Session, VerbError, WsMsg};
 use serde_json::{json, Value};
 
 use crate::ops::{PieceArgs, Uploads};
 use crate::paths::{Done, Guard};
 use crate::pty::{Pty, Tmux};
+
+const HALVES_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 const TOOL: &str = "houston-node";
 const CALLER: &str = "houston";
@@ -47,6 +49,7 @@ struct Node {
     guard: Guard,
     uploads: Uploads,
     tmux: Tmux,
+    terminals: Terminals,
 }
 
 /// One verb: the caller is checked, then `run` gets the node, the call and whether it came from another node.
@@ -144,48 +147,113 @@ fn size(init: &Value, key: &str, default: u16) -> u16 {
     init[key].as_u64().map(|n| n.clamp(1, 1000) as u16).unwrap_or(default)
 }
 
-/// Binary frames carry the terminal's bytes both ways, and a text frame from Houston is a resize.
+/// A terminal that has its client and waits for its input half.
+struct Live {
+    pty: Arc<Pty>,
+    /// Goes true when either half ends, and ends the other.
+    ended: tokio::sync::watch::Sender<bool>,
+}
+
+/// The terminals in the making, by the id Houston gave both of its sessions.
+#[derive(Default)]
+pub struct Terminals {
+    live: std::sync::Mutex<std::collections::HashMap<String, Arc<Live>>>,
+    arrived: tokio::sync::Notify,
+}
+
+impl Terminals {
+    fn get(&self, id: &str) -> Option<Arc<Live>> {
+        self.live.lock().unwrap_or_else(|p| p.into_inner()).get(id).cloned()
+    }
+
+    async fn wait_for(&self, id: &str) -> Option<Arc<Live>> {
+        let wait = async {
+            loop {
+                let arrival = self.arrived.notified();
+                if let Some(found) = self.get(id) {
+                    return found;
+                }
+                arrival.await;
+            }
+        };
+        tokio::time::timeout(HALVES_WAIT, wait).await.ok()
+    }
+}
+
+/// A terminal is two sessions that Houston opens together, because a session's socket cannot be read and
+/// written at once from one task: `out` makes the tmux client and sends its bytes, `in` takes the keys and the
+/// resizes. Binary frames carry the terminal's bytes, and a text frame from Houston is a resize.
 async fn terminal_session(node: Arc<Node>, s: Session) -> anyhow::Result<()> {
     anyhow::ensure!(allowed(Some(&s.plugin)), "{} may not open a terminal", s.plugin);
-    let mut bridge = s.open_bridge().await?;
-    let (cwd, cols, rows) = (start_dir(&node, &s.init), size(&s.init, "cols", 80), size(&s.init, "rows", 24));
-    let tmux = node.tmux.clone();
-    let mut pty = match tokio::task::spawn_blocking(move || Pty::attach(&tmux, &cwd, cols, rows)).await? {
-        Ok(pty) => pty,
+    let bridge = s.open_bridge().await?;
+    let id = s.init["id"].as_str().filter(|id| (8..=64).contains(&id.len())).ok_or_else(|| anyhow::anyhow!("a terminal needs an id"))?.to_string();
+    match s.init["half"].as_str() {
+        Some("out") => terminal_out(&node, &s.init, id, bridge).await,
+        Some("in") => terminal_in(&node, &id, bridge).await,
+        _ => anyhow::bail!("a terminal half is in or out"),
+    }
+}
+
+async fn terminal_out(node: &Node, init: &Value, id: String, mut bridge: Bridge) -> anyhow::Result<()> {
+    let (cwd, cols, rows, tmux) = (start_dir(node, init), size(init, "cols", 80), size(init, "rows", 24), node.tmux.clone());
+    let (pty, mut output) = match tokio::task::spawn_blocking(move || Pty::attach(&tmux, &cwd, cols, rows)).await? {
+        Ok(made) => made,
         Err(e) => {
             let _ = bridge.send_json(&json!({"t": "end", "reason": format!("no terminal: {e}")})).await;
             bridge.close().await;
             return Ok(());
         }
     };
+    let live = Arc::new(Live { pty: Arc::new(pty), ended: tokio::sync::watch::channel(false).0 });
+    node.terminals.live.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), live.clone());
+    node.terminals.arrived.notify_waiters();
+    let mut ended = live.ended.subscribe();
     let reason = loop {
+        tokio::select! {
+            out = output.recv() => match out {
+                Some(bytes) => {
+                    if bridge.send(WsMsg::Binary(bytes)).await.is_err() {
+                        break None;
+                    }
+                }
+                None => break Some("exit"),
+            },
+            _ = ended.changed() => break None,
+        }
+    };
+    node.terminals.live.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+    live.ended.send_replace(true);
+    if let Some(reason) = reason {
+        let _ = bridge.send_json(&json!({"t": "end", "reason": reason})).await;
+    }
+    bridge.close().await;
+    Ok(())
+}
+
+async fn terminal_in(node: &Node, id: &str, mut bridge: Bridge) -> anyhow::Result<()> {
+    let live = node.terminals.wait_for(id).await.ok_or_else(|| anyhow::anyhow!("no terminal {id} came up"))?;
+    let mut ended = live.ended.subscribe();
+    loop {
+        // Cancelling a read can lose the part of a frame already read, which is fine only because the session ends here.
         tokio::select! {
             msg = bridge.recv() => match msg {
                 Some(WsMsg::Binary(bytes)) if bytes.len() <= FRAME_IN_MAX => {
-                    if !pty.write(bytes) {
-                        break "overrun";
+                    if !live.pty.write(bytes) {
+                        break;
                     }
                 }
                 Some(WsMsg::Text(text)) => {
                     let frame: Value = serde_json::from_str(&text).unwrap_or_default();
                     if frame["op"] == "resize" {
-                        pty.resize(size(&frame, "cols", cols), size(&frame, "rows", rows));
+                        live.pty.resize(size(&frame, "cols", 80), size(&frame, "rows", 24));
                     }
                 }
-                Some(WsMsg::Binary(_)) => break "overrun",
-                Some(WsMsg::Close(_)) | None => return Ok(()),
+                _ => break,
             },
-            out = pty.output.recv() => match out {
-                Some(bytes) => {
-                    if bridge.send(WsMsg::Binary(bytes)).await.is_err() {
-                        return Ok(());
-                    }
-                }
-                None => break "exit",
-            },
+            _ = ended.changed() => break,
         }
-    };
-    let _ = bridge.send_json(&json!({"t": "end", "reason": reason})).await;
+    }
+    live.ended.send_replace(true);
     bridge.close().await;
     Ok(())
 }
@@ -196,7 +264,7 @@ async fn main() -> anyhow::Result<()> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or_else(|| anyhow::anyhow!("no HOME"))?;
     let socket = std::env::var("AWM_HOUSTON_NODE_TMUX_SOCKET").ok().filter(|s| !s.is_empty());
     let guard = Guard::new(&home, &awm_plugin_sdk::config::awm_dir(), awm_plugin_sdk::privacy::hidden_path);
-    build(Service::from_env()?, Arc::new(Node { guard, uploads: Uploads::default(), tmux: Tmux { socket } })).run().await
+    build(Service::from_env()?, Arc::new(Node { guard, uploads: Uploads::default(), tmux: Tmux { socket }, terminals: Terminals::default() })).run().await
 }
 
 #[cfg(test)]
@@ -223,7 +291,7 @@ mod tests {
         let home = std::fs::canonicalize(dir.path()).unwrap();
         std::fs::write(home.join("a.txt"), "a").unwrap();
         let guard = Guard::new(&home, &home.join(".awm"), |_| false);
-        let node = Arc::new(Node { guard, uploads: Uploads::default(), tmux: Tmux::default() });
+        let node = Arc::new(Node { guard, uploads: Uploads::default(), tmux: Tmux::default(), terminals: Terminals::default() });
         let env = Env::new("http://127.0.0.1:1", TOOL, "here", home.to_str().unwrap());
         (dir, build(Service::new(env), node).into_test().await.unwrap())
     }

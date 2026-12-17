@@ -81,8 +81,6 @@ pub struct Pty {
     master: OwnedFd,
     child: Arc<Mutex<Child>>,
     input: std::sync::mpsc::SyncSender<Vec<u8>>,
-    /// The terminal's bytes. It closes when the client ends.
-    pub output: mpsc::Receiver<Vec<u8>>,
 }
 
 fn winsize(cols: u16, rows: u16) -> libc::winsize {
@@ -90,7 +88,8 @@ fn winsize(cols: u16, rows: u16) -> libc::winsize {
 }
 
 impl Pty {
-    pub fn attach(tmux: &Tmux, cwd: &Path, cols: u16, rows: u16) -> std::io::Result<Pty> {
+    /// The client, and the terminal's bytes, which end when the client ends.
+    pub fn attach(tmux: &Tmux, cwd: &Path, cols: u16, rows: u16) -> std::io::Result<(Pty, mpsc::Receiver<Vec<u8>>)> {
         tmux.ensure(cwd)?;
         let size = winsize(cols, rows);
         let pty = nix::pty::openpty(Some(&size), None).map_err(std::io::Error::from)?;
@@ -129,7 +128,7 @@ impl Pty {
                 }
             }
         });
-        Ok(Pty { master: pty.master, child, input, output })
+        Ok((Pty { master: pty.master, child, input }, output))
     }
 
     /// Type bytes. False when the queue is full or the client is gone.
@@ -174,7 +173,7 @@ mod tests {
     }
 
     /// Read the terminal's bytes until the pane, as tmux draws it, shows `want`.
-    async fn until(own: &Own, pty: &mut Pty, want: &str) -> String {
+    async fn until(own: &Own, out: &mut mpsc::Receiver<Vec<u8>>, want: &str) -> String {
         let mut pane = String::new();
         let wait = async {
             loop {
@@ -182,7 +181,7 @@ mod tests {
                 if pane.contains(want) {
                     return pane.clone();
                 }
-                let _ = tokio::time::timeout(Duration::from_millis(100), pty.output.recv()).await;
+                let _ = tokio::time::timeout(Duration::from_millis(100), out.recv()).await;
             }
         };
         match tokio::time::timeout(Duration::from_secs(15), wait).await {
@@ -201,16 +200,16 @@ mod tests {
         std::env::set_var("AWM_HOUSTON_TEST_TOKEN", "leak");
         std::env::set_var("SOME_API_KEY", "leak");
         let dir = tempfile::tempdir().unwrap();
-        let mut pty = Pty::attach(&own.0, dir.path(), 100, 30).unwrap();
+        let (pty, mut out) = Pty::attach(&own.0, dir.path(), 100, 30).unwrap();
         pty.write(b"echo mark-$((6*7)); echo env-[$(env | grep -e AWM_HOUSTON -e SOME_API -e leak | cut -d= -f1 | tr -d '\\n')]; echo size-$(stty size | tr -d ' ')\r".to_vec());
-        let pane = until(&own, &mut pty, "size-29100").await;
+        let pane = until(&own, &mut out, "size-29100").await;
         assert!(pane.contains("mark-42\n") && pane.contains("env-[]"), "the plugin's own AWM_ and key variables stay out of the shell:\n{pane}");
         pty.resize(60, 12);
         // tmux tells the shell of the new size a moment after it takes it, so ask again until the shell says it.
         let asked = async {
             loop {
                 pty.write(b"echo size-$(stty size | tr -d ' ')\r".to_vec());
-                let pane = until(&own, &mut pty, "size-").await;
+                let pane = until(&own, &mut out, "size-").await;
                 if pane.contains("size-1160") {
                     return;
                 }
@@ -228,17 +227,17 @@ mod tests {
         drop(pty);
         let has = || own.0.command(&["has-session", "-t", SESSION]).status().unwrap().success();
         assert!(has(), "closing the page detaches and keeps the session");
-        let mut again = Pty::attach(&own.0, dir.path(), 80, 24).unwrap();
-        until(&own, &mut again, "mark-42").await;
+        let (_again, mut out) = Pty::attach(&own.0, dir.path(), 80, 24).unwrap();
+        until(&own, &mut out, "mark-42").await;
     }
 
     #[tokio::test]
     async fn a_shell_that_exits_closes_the_output() {
         let own = Own::new("b");
         let dir = tempfile::tempdir().unwrap();
-        let mut pty = Pty::attach(&own.0, dir.path(), 80, 24).unwrap();
+        let (pty, mut out) = Pty::attach(&own.0, dir.path(), 80, 24).unwrap();
         pty.write(b"exit\r".to_vec());
-        let ended = tokio::time::timeout(Duration::from_secs(15), async { while pty.output.recv().await.is_some() {} }).await;
+        let ended = tokio::time::timeout(Duration::from_secs(15), async { while out.recv().await.is_some() {} }).await;
         assert!(ended.is_ok(), "the output closes when the session ends");
     }
 }
