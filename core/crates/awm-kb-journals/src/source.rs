@@ -7,15 +7,14 @@
 //! with a body, comments included, so a caller such as scopes finds the brief in force.
 //!
 //! The `tag` field holds tag ids. A filter names tags, and the marks name projects, so both are
-//! turned into ids here. Every answer applies the caller's veil and says so with `veiled: true`.
-
-use std::collections::HashSet;
+//! turned into ids here. Every answer applies the caller's sight and says so with `veiled: true`.
 
 use awm_index::grammar::{parse_source, parse_text, SourceFilter, Text};
 use awm_index::sql::Veil;
 use awm_index::{Answer, Fields};
-use awm_kb_source::{Ask as SourceAsk, Source, SourceError};
+use awm_kb_source::{Ask as SourceAsk, Reader, Source, SourceError};
 use awm_pycompat::pystr::norm;
+use awm_sight::Sight;
 use futures_util::future::BoxFuture;
 use serde_json::{json, Map, Value};
 
@@ -84,28 +83,27 @@ fn any_tag(ids: &[&str]) -> String {
 }
 
 impl Journals {
-    /// The caller's veil with the tag clause as ids: each tag named for a marked project.
-    fn veil_ids(&self, veil: &Veil, names: &Names) -> Veil {
-        match veil {
-            Veil::Marks { marks, tags: None } => {
-                let projects: HashSet<String> = marks.iter().map(|m| norm(&m.project)).collect();
-                let mut ids: Vec<String> = names.iter().filter(|(_, n)| projects.contains(&norm(n))).map(|(i, _)| i.clone()).collect();
+    /// The caller's veil with the tag clause as ids: each tag named for a private project.
+    fn veil_ids(&self, sight: &Sight, names: &Names) -> Veil {
+        match awm_kb_source::veil(sight) {
+            Veil::Marks { marks, .. } => {
+                let mut ids: Vec<String> = names.iter().filter(|(_, n)| sight.hides_tag(n)).map(|(i, _)| i.clone()).collect();
                 ids.sort();
-                Veil::Marks { marks: marks.clone(), tags: Some(ids) }
+                Veil::Marks { marks, tags: Some(ids) }
             }
-            other => other.clone(),
+            other => other,
         }
     }
 
     /// `{exact, related?}` for one ask of this source.
-    pub async fn answer(&self, text: Option<&Text>, source: &SourceFilter, veil: &Veil, max: usize, vector: Option<Vec<f32>>, scope: Scope) -> Result<Answer> {
+    pub async fn answer(&self, text: Option<&Text>, source: &SourceFilter, sight: &Sight, max: usize, vector: Option<Vec<f32>>, scope: Scope) -> Result<Answer> {
         let names = self.tag_names()?;
         let lower: std::collections::HashMap<String, String> = names.iter().map(|(i, n)| (n.to_lowercase(), i.clone())).collect();
         let lookup = |n: &str| lower.get(&norm(n)).cloned();
         let (mut seen, mut named) = (Vec::new(), false);
         let filter = tag_ids(&source.filter, &lookup, &mut seen, &mut named);
         let source = SourceFilter { filter, sort: source.sort.clone() };
-        let veil = self.veil_ids(veil, &names);
+        let veil = self.veil_ids(sight, &names);
         let vector = match (vector, text.and_then(|t| t.about.as_deref()), self.embedder()) {
             (Some(v), _, _) => Some(v),
             (None, Some(about), Some(e)) => e.encode(&[about]).ok().and_then(|mut v| v.pop()),
@@ -134,7 +132,7 @@ impl Journals {
     }
 
     /// The `journal_query` verb: the search grammar's `query` text and the journals filter.
-    pub async fn query_verb(&self, args: &Value, veil: &Veil) -> Result<Value> {
+    pub async fn query_verb(&self, args: &Value, sight: &Sight) -> Result<Value> {
         let text = match args.get("query") {
             None | Some(Value::Null) => None,
             Some(v) => Some(parse_text(v).map_err(|e| Fail::value(e.0))?),
@@ -145,7 +143,7 @@ impl Journals {
             None | Some(Value::Null) => awm_index::grammar::DEFAULT_MAX,
             Some(v) => awm_index::grammar::parse_max(v).map_err(|e| Fail::value(e.0))?,
         };
-        let answer = self.answer(text.as_ref(), &source, veil, max, None, Scope::Posts).await?;
+        let answer = self.answer(text.as_ref(), &source, sight, max, None, Scope::Posts).await?;
         let mut out = answer.to_json();
         let ids: Vec<String> = answer.exact.iter().chain(answer.related.iter().flatten()).filter_map(|h| h["id"].as_str().map(str::to_string)).collect();
         let posts = self.posts_by_id(&ids).await?;
@@ -163,10 +161,10 @@ impl Journals {
         Ok(out)
     }
 
-    /// One post as a search document, or None when it is absent or the veil covers it.
-    pub async fn document(&self, id: &str, veil: &Veil, session: Option<&str>) -> Result<Option<Map<String, Value>>> {
+    /// One post as a search document, or None when it is absent or hidden from the caller.
+    pub async fn document(&self, id: &str, sight: &Sight, session: Option<&str>) -> Result<Option<Map<String, Value>>> {
         let names = self.tag_names()?;
-        let cond = awm_index::sql::veil_sql(&self.index.spec.fields, &self.veil_ids(veil, &names));
+        let cond = awm_index::sql::veil_sql(&self.index.spec.fields, &self.veil_ids(sight, &names));
         let Some(doc) = self.index.document(id, &cond).await? else { return Ok(None) };
         let Some(post) = self.get_post(id).await? else { return Ok(None) };
         if session.is_some() {
@@ -215,7 +213,7 @@ impl Source for Journals {
     fn query(&self, ask: SourceAsk) -> BoxFuture<'_, Result<Value, SourceError>> {
         Box::pin(async move {
             let answer = self
-                .answer(ask.text.as_ref(), &ask.source, &ask.veil, ask.max, ask.vector, Scope::Threads)
+                .answer(ask.text.as_ref(), &ask.source, &ask.reader.sight, ask.max, ask.vector, Scope::Threads)
                 .await
                 .map_err(|e| SourceError(e.message))?;
             let mut out = answer.to_json();
@@ -224,8 +222,8 @@ impl Source for Journals {
         })
     }
 
-    fn get<'a>(&'a self, id: &'a str, veil: &'a Veil, session: Option<&'a str>) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>> {
-        Box::pin(async move { self.document(id, veil, session).await.map_err(|e| SourceError(e.message)) })
+    fn get<'a>(&'a self, id: &'a str, reader: &'a Reader) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>> {
+        Box::pin(async move { self.document(id, &reader.sight, reader.session.as_deref()).await.map_err(|e| SourceError(e.message)) })
     }
 
     fn status(&self) -> BoxFuture<'_, Value> {

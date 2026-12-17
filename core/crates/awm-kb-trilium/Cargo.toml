@@ -20,4 +20,5 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+awm-sight = { path = "../awm-sight" }
 tempfile.workspace = true

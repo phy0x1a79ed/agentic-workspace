@@ -7,9 +7,8 @@ use crate::store::{self, Use, Verdict};
 use crate::{BoxFut, CallError, Fail};
 use awm_embed::Embedder;
 use awm_index::fields::Class;
-use awm_index::{Mark, Veil};
-use awm_kb_source::{Ask, Source};
-use awm_plugin_sdk::privacy;
+use awm_kb_source::{Ask, Reader, Source};
+use awm_sight::Sight;
 use awm_store::Store;
 use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
@@ -83,18 +82,6 @@ fn only_trusted(kind: &str) -> String {
 fn failed(error: impl Into<String>) -> Value {
     json!({"exact": [], "error": error.into()})
 }
-
-/// The private marks a caller may not see past: none for a caller on this node.
-pub fn veil_for(remote: Option<&str>) -> Veil {
-    if remote.is_none() {
-        return Veil::None;
-    }
-    match privacy::marks() {
-        Ok(marks) => Veil::Marks { marks: marks.into_iter().map(|m| Mark { project: m.project, scope: m.scope }).collect(), tags: None },
-        Err(_) => Veil::Unreadable,
-    }
-}
-
 
 fn declaration(fields: &awm_index::Fields, hit: &[String]) -> (Value, Value) {
     let mut out = Map::new();
@@ -240,11 +227,11 @@ impl Search {
 
     // -- query ------------------------------------------------------------
 
-    /// The validated request for `args`, as a caller from node `remote` may see it.
-    pub async fn parse(&self, args: &Value, remote: Option<&str>) -> Result<Request, Fail> {
+    /// The validated request for `args`, as `reader` may see it.
+    pub async fn parse(&self, args: &Value, reader: &Reader) -> Result<Request, Fail> {
         let defaults = self.defaults();
         let serves = |k: &str| self.sources.contains_key(k);
-        let ctx = request::Context { kinds: &self.kinds, here: &self.node, defaults: &defaults, relayed: remote.is_some(), veil: veil_for(remote), serves: &serves, served: None };
+        let ctx = request::Context { kinds: &self.kinds, here: &self.node, defaults: &defaults, reader, serves: &serves, served: None };
         let req = request::parse(args, ctx.clone())?;
         if req.relayed || req.sources.iter().all(|s| serves(&s.kind)) {
             return Ok(req);
@@ -254,17 +241,17 @@ impl Search {
     }
 
     /// `{source: {exact, related?, error?}}` for each source `args` names, each answered apart.
-    pub async fn query(&self, args: &Value, remote: Option<&str>, session: Option<String>) -> Result<Value, Fail> {
-        let req = self.parse(args, remote).await?;
-        self.answer(&req, remote, session).await
+    pub async fn query(&self, args: &Value, reader: &Reader) -> Result<Value, Fail> {
+        let req = self.parse(args, reader).await?;
+        self.answer(&req).await
     }
 
-    /// The answer to a parsed request. `caller` names the node that relayed the call.
-    pub async fn answer(&self, req: &Request, caller: Option<&str>, session: Option<String>) -> Result<Value, Fail> {
-        self.refuse_clashed(caller).await?;
+    /// The answer to a parsed request.
+    pub async fn answer(&self, req: &Request) -> Result<Value, Fail> {
+        self.refuse_clashed(req.reader.node.as_deref()).await?;
         let clashed = if req.remote.is_empty() { HashSet::new() } else { self.clashed().await };
         let vector = self.vector(req).await;
-        let here = req.sources.iter().map(|src| self.here(src, req, vector.clone(), session.clone()));
+        let here = req.sources.iter().map(|src| self.here(src, req, vector.clone()));
         let there = req.remote.iter().map(|(node, srcs)| self.there(node, srcs, req, &clashed));
         let (here, there) = futures_util::future::join(futures_util::future::join_all(here), futures_util::future::join_all(there)).await;
         let mut out = Map::new();
@@ -297,12 +284,12 @@ impl Search {
         }
     }
 
-    async fn here(&self, src: &SourceReq, req: &Request, vector: Option<Vec<f32>>, session: Option<String>) -> Value {
+    async fn here(&self, src: &SourceReq, req: &Request, vector: Option<Vec<f32>>) -> Value {
         if !req.trusted && self.sources.get(&src.kind).is_some_and(|s| s.trusted_only()) {
             return failed(only_trusted(&src.kind));
         }
         let out = match self.sources.get(&src.kind) {
-            Some(source) => self.local(source.clone(), src, req, vector, session).await,
+            Some(source) => self.local(source.clone(), src, req, vector).await,
             None if req.relayed || src.name.contains('@') => failed(format!("this node has no {} source", src.kind)),
             None => failed(format!("no reachable node serves {}", src.kind)),
         };
@@ -310,16 +297,15 @@ impl Search {
         out
     }
 
-    /// One of kb's own sources, in its own task, within the timeout. For a peer caller, an
-    /// answer that does not say it applied the veil is refused.
-    async fn local(&self, source: Arc<dyn Source>, src: &SourceReq, req: &Request, vector: Option<Vec<f32>>, session: Option<String>) -> Value {
+    /// One of kb's own sources, in its own task, within the timeout. When marks hide something
+    /// from the caller, an answer that does not say it applied them is refused.
+    async fn local(&self, source: Arc<dyn Source>, src: &SourceReq, req: &Request, vector: Option<Vec<f32>>) -> Value {
         let ask = Ask {
             text: req.text.clone(),
             source: src.filter.clone(),
             max: req.max,
             vector: vector.filter(|_| source.takes_vectors()),
-            veil: req.veil.clone(),
-            session,
+            reader: req.reader.clone(),
         };
         let task = tokio::spawn(async move { source.query(ask).await });
         let abort = task.abort_handle();
@@ -335,9 +321,9 @@ impl Search {
             }
             Ok(Ok(Ok(raw))) => raw,
         };
-        if req.veil != Veil::None && raw.get("veiled") != Some(&Value::Bool(true)) {
-            tracing::error!("search: source {} answered a peer without applying the private marks; its section is refused", src.kind);
-            return failed("refused: the source did not apply the private marks for a caller on another node");
+        if !req.reader.sight.is_open() && raw.get("veiled") != Some(&Value::Bool(true)) {
+            tracing::error!("search: source {} answered without applying the private marks; its section is refused", src.kind);
+            return failed("refused: the source did not apply this caller's limits");
         }
         let fields = self.kinds.hit_fields(&src.kind);
         let mut out = Map::new();
@@ -374,12 +360,12 @@ impl Search {
 
     /// `search get`: one document whole, from this node or the node the hit names. A get on
     /// this node is logged as feedback, and a relayed one is logged by the node that asked.
-    pub async fn get(&self, args: &Value, remote: Option<&str>, session: Option<String>) -> Result<Value, Fail> {
+    pub async fn get(&self, args: &Value, reader: &Reader) -> Result<Value, Fail> {
         let text = |k: &str| args.get(k).filter(|v| truthy(v)).map(py_str).map(|s| awm_pycompat::pystr::strip(&s).to_string()).unwrap_or_default();
         let source = args.get("source").map(py_str).ok_or_else(|| Fail::new("KeyError", "'source'"))?;
         let id = args.get("id").map(py_str).ok_or_else(|| Fail::new("KeyError", "'id'"))?;
         let node = text("node");
-        let peer = remote.is_some();
+        let peer = reader.node.is_some();
         if !peer {
             let (project, scope) = match text("_caller_scope").split_once('/') {
                 Some((p, s)) => (p.to_string(), s.to_string()),
@@ -398,27 +384,26 @@ impl Search {
                 tracing::warn!("search: could not log a get: {e}");
             }
         }
-        let caller = remote.map(str::to_string);
-        self.refuse_clashed(caller.as_deref()).await?;
+        self.refuse_clashed(reader.node.as_deref()).await?;
         if !self.is_here(&node) && !peer {
             self.refuse_clashed(Some(&node)).await?;
             return Ok(federation::fetch(self.peers.as_ref(), &self.node, &node, &source, &id).await?);
         }
         let trusted = request::trusted_here(args.as_object().unwrap_or(&Map::new()), peer);
-        self.local_get(&source, &id, &veil_for(remote), trusted, if peer { None } else { session }).await
+        self.local_get(&source, &id, reader, trusted).await
     }
 
     fn origin(&self) -> Value {
         json!({"node": self.node})
     }
 
-    async fn local_get(&self, name: &str, id: &str, veil: &Veil, trusted: bool, session: Option<String>) -> Result<Value, Fail> {
+    async fn local_get(&self, name: &str, id: &str, reader: &Reader, trusted: bool) -> Result<Value, Fail> {
         if let Some(source) = self.sources.get(name).cloned() {
             if !trusted && source.trusted_only() {
                 return Err(Fail::new("PermissionError", only_trusted(name)));
             }
-            let (id_, veil_, name_) = (id.to_string(), veil.clone(), name.to_string());
-            let task = tokio::spawn(async move { source.get(&id_, &veil_, session.as_deref()).await });
+            let (id_, reader, name_) = (id.to_string(), reader.clone(), name.to_string());
+            let task = tokio::spawn(async move { source.get(&id_, &reader).await });
             let doc = match tokio::time::timeout(self.timeout, task).await {
                 Err(_) => return Err(Fail::new("TimeoutError", timeout_text(self.timeout))),
                 Ok(Err(e)) => return Err(Fail::new("RuntimeError", e.to_string())),
@@ -442,7 +427,7 @@ impl Search {
 
     // -- views ------------------------------------------------------------
 
-    async fn counts(&self, peer: bool) -> (Map<String, Value>, BTreeMap<String, Value>) {
+    async fn counts(&self, sight: &Sight) -> (Map<String, Value>, BTreeMap<String, Value>) {
         let mut counts = Map::new();
         let mut states = BTreeMap::new();
         for (name, s) in &self.sources {
@@ -450,8 +435,8 @@ impl Search {
                 Ok(v) => v,
                 Err(_) => json!({"error": timeout_text(self.timeout)}),
             };
-            // A source's own count is unveiled, so a peer is told none.
-            let count = if peer { Value::Null } else { state.get("count").filter(|c| c.is_number()).cloned().unwrap_or(Value::Null) };
+            // A source's own count is unveiled, so only a caller that sees all of it is told.
+            let count = if !sight.is_open() { Value::Null } else { state.get("count").filter(|c| c.is_number()).cloned().unwrap_or(Value::Null) };
             counts.insert(name.clone(), count);
             states.insert(name.clone(), state);
         }
@@ -466,22 +451,22 @@ impl Search {
     }
 
     /// `search status`: each source's count and last answer, and whether ranking by meaning is on.
-    pub async fn status(&self, remote: Option<&str>) -> Value {
-        let peer = remote.is_some();
-        let (counts, states) = self.counts(peer).await;
+    pub async fn status(&self, reader: &Reader) -> Value {
+        let open = reader.sight.is_open();
+        let (counts, states) = self.counts(&reader.sight).await;
         let mut answers = Map::new();
         for name in self.sources.keys() {
             let (at, error) = self.last(name);
             answers.insert(name.clone(), json!({"at": at, "error": error}));
         }
-        let documents = if peer { Value::Null } else { json!(counts.values().filter_map(Value::as_u64).sum::<u64>()) };
+        let documents = if !open { Value::Null } else { json!(counts.values().filter_map(Value::as_u64).sum::<u64>()) };
         let mut out = json!({
             "documents": documents,
             "sources": counts,
             "semantic": self.embedder.is_some(),
             "answers": answers,
         });
-        if !peer {
+        if open {
             out["states"] = json!(states);
         }
         out
@@ -489,9 +474,9 @@ impl Search {
 
     /// `search sources`: every source a query can reach, with its fields, and the health
     /// `status` gives. A caller on another node sees this node's sources alone.
-    pub async fn sources(&self, remote: Option<&str>) -> Value {
-        let peer = remote.is_some();
-        let (counts, _) = self.counts(peer).await;
+    pub async fn sources(&self, reader: &Reader) -> Value {
+        let peer = reader.node.is_some();
+        let (counts, _) = self.counts(&reader.sight).await;
         let mut rows = Vec::new();
         for (name, s) in &self.sources {
             let (at, error) = self.last(name);
@@ -524,7 +509,7 @@ impl Search {
                 }
             }
         }
-        let mut out = self.status(remote).await;
+        let mut out = self.status(reader).await;
         if let Value::Object(m) = &mut out {
             m.shift_remove("sources");
             m.shift_remove("answers");

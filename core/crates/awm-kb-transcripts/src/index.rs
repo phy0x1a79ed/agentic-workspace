@@ -22,6 +22,7 @@ use awm_index::fields::{Class, Field, Fields};
 use awm_index::sql::{and, id_list, quote};
 use awm_index::{Index, IndexError, Spec, Store};
 use awm_plugin_sdk::privacy;
+use awm_sight::Sight;
 use futures_util::TryStreamExt;
 use lancedb::arrow::arrow_array::{RecordBatch, RecordBatchIterator, RecordBatchReader};
 use lancedb::index::scalar::{FtsQuery, FullTextSearchQuery, PhraseQuery};
@@ -650,13 +651,14 @@ impl TxIndex {
     }
 
     /// The condition that keeps a caller to what it may see: the projects containing
-    /// `project`, no session social served from a grant, and for a peer no marked project
-    /// nor any session that entered a marked path or did not read whole. `None` when nothing is
+    /// `project`, no session social served from a grant, and no private project the caller works
+    /// outside, nor any session that entered one or did not read whole. `None` when nothing is
     /// left. An index that cannot be read fails the call.
-    pub async fn narrow(&self, project: Option<&str>, peer: bool) -> Result<Option<String>> {
+    pub async fn narrow(&self, project: Option<&str>, sight: &Sight) -> Result<Option<String>> {
         let sealed = self.sealed().await?;
         let project = project.filter(|p| !p.is_empty());
-        if project.is_none() && !peer && sealed.is_empty() {
+        let veiled = !sight.is_open();
+        if project.is_none() && !veiled && sealed.is_empty() {
             return Ok(Some("true".into()));
         }
         let held = self.records.read().unwrap();
@@ -666,11 +668,11 @@ impl TxIndex {
         let mut hidden_cwd: HashMap<&str, bool> = HashMap::new();
         let mut excluded: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for r in held.values() {
-            if project.is_some_and(|p| !r.project.contains(p)) || (peer && *hidden_project.entry(&r.project).or_insert_with(|| privacy::hidden_slug(&r.project))) {
+            if project.is_some_and(|p| !r.project.contains(p)) || (veiled && *hidden_project.entry(&r.project).or_insert_with(|| sight.hides_slug(&r.project))) {
                 cut = true;
                 continue;
             }
-            if sealed.contains(&r.session) || (peer && (r.error.is_some() || r.cwds.iter().any(|c| *hidden_cwd.entry(c).or_insert_with(|| privacy::hidden_path(c))))) {
+            if sealed.contains(&r.session) || (veiled && (r.error.is_some() || r.cwds.iter().any(|c| *hidden_cwd.entry(c).or_insert_with(|| sight.hides_path(c))))) {
                 excluded.entry(&r.project).or_default().push(&r.session);
                 continue;
             }

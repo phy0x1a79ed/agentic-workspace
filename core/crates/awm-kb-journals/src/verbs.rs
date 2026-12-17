@@ -5,11 +5,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use awm_index::{Mark, Veil};
-use awm_plugin_sdk::{privacy, Call, Lane, Service};
+use awm_plugin_sdk::{Call, Lane, Service};
+use awm_sight::Sight;
 use serde_json::{json, Value};
 
-use crate::caller::{hides, hides_post, Exclusion, Who};
+use crate::caller::{hides_post, Who};
 use crate::channel::{count, nest, reply_targets, NewPost, Query};
 use crate::lineage::{fold_cites, stamp};
 use crate::posts::Post;
@@ -45,23 +45,12 @@ fn req_str(a: &Value, key: &str) -> String {
     a.get(key).map(py_str).unwrap_or_default()
 }
 
-/// The caller's veil for an answer of the search source.
-pub fn veil_of(remote: bool) -> Veil {
-    if !remote {
-        return Veil::None;
-    }
-    match privacy::marks() {
-        Err(_) => Veil::Unreadable,
-        Ok(m) => Veil::Marks { marks: m.into_iter().map(|m| Mark { project: m.project, scope: m.scope }).collect(), tags: None },
-    }
-}
-
 impl Journals {
-    fn visible_fn<'a>(&'a self, who: &'a Who) -> Result<(impl Fn(&Post) -> bool + 'a, crate::posts::Names)> {
+    fn visible_fn<'a>(&'a self, who: &'a Who, sight: Sight) -> Result<(impl Fn(&Post) -> bool + 'a, crate::posts::Names)> {
         let bound = self.bound(who)?;
         let names = self.tag_names()?;
         let n2 = names.clone();
-        Ok((move |p: &Post| self.visible(&bound, who, p, &n2), names))
+        Ok((move |p: &Post| self.visible(&bound, &sight, p, &n2), names))
     }
 
     fn note_reads(&self, who: &Who, posts: &[Post]) {
@@ -80,7 +69,7 @@ impl Journals {
                 targets.push(c);
             }
         }
-        let (visible, _) = self.visible_fn(who)?;
+        let (visible, _) = self.visible_fn(who, who.reach())?;
         let mut found = Vec::new();
         for t in &targets {
             match self.get_post(t).await? {
@@ -102,7 +91,7 @@ impl Journals {
             return Err(Fail::value("a post needs project and scope, or a reply_to to comment on"));
         }
         self.check_write(&self.bound(who)?, &project, &scope)?;
-        if hides(who.peer(), &project, &scope) {
+        if who.reach().hides(&project, Some(&scope)) {
             return Err(Fail::value(format!("no scope {project}/{scope}")));
         }
         let post = self
@@ -146,10 +135,16 @@ impl Journals {
     pub async fn h_fetch(&self, a: &Value, who: &Who) -> Result<Value> {
         self.refuse_clashed(who)?;
         let remote = who.peer();
-        let (visible, names) = self.visible_fn(who)?;
+        let sight = who.sight();
         if let Some(post_id) = truthy_str(a, "post_id") {
-            let p = self.get_post(&post_id).await?.filter(|p| visible(p));
-            let Some(mut p) = p else { return Ok(json!({"posts": [], "total": 0})) };
+            let found = self.get_post(&post_id).await?;
+            let root = match &found {
+                Some(p) if p.root() != p.id => self.get_post(p.root()).await?,
+                _ => found.clone(),
+            };
+            let answered = root.is_some_and(|r| who.wrote(&r));
+            let (visible, names) = self.visible_fn(who, if answered { who.reach() } else { sight })?;
+            let Some(mut p) = found.filter(|p| visible(p)) else { return Ok(json!({"posts": [], "total": 0})) };
             if !remote {
                 self.note_reads(who, std::slice::from_ref(&p));
             }
@@ -157,12 +152,13 @@ impl Journals {
             p.comments = Some(count(&thread));
             return Ok(json!({"posts": [p.to_dict(&names)], "total": 1, "thread": thread}));
         }
+        let (visible, names) = self.visible_fn(who, sight.clone())?;
         let bound = self.bound(who)?;
         let tags = a.get("tags").filter(|v| !v.is_null()).cloned();
         let journal_name = self.tag(JOURNAL)?.map(|t| t.name).unwrap_or_default();
         let journal_first = parse_filter(tags.as_ref())? == vec![(false, journal_name)];
         let scope = opt_str(a, "scope");
-        let project = self.channel_project(opt_str(a, "project"), scope.as_deref()).await?;
+        let project = self.channel_project(opt_str(a, "project"), scope.as_deref(), &sight).await?;
         let (project, scope) = self.narrow(&bound, project, scope)?;
         let query = truthy_str(a, "query");
         let order = truthy_str(a, "order").or_else(|| (journal_first && query.is_none()).then(|| "desc".to_string()));
@@ -175,12 +171,12 @@ impl Journals {
             offset: int_arg(a, "offset", 0)?.max(0) as usize,
             before_ts: opt_str(a, "before_ts"),
             order,
-            exclude: Some(Exclusion::of(who.peer())),
+            sight: sight.clone(),
             tags,
         };
         let (mut posts, degraded, semantic) = if query.is_some() {
             let (mut posts, degraded, semantic) = self.search(&q).await?;
-            if remote {
+            if !sight.is_open() {
                 for p in &mut posts {
                     let thread = nest(p, &self.thread_posts(&p.id).await?, &visible, &names);
                     p.comments = Some(count(&thread));
@@ -209,7 +205,7 @@ impl Journals {
 
     pub async fn h_note_read(&self, a: &Value, who: &Who) -> Result<Value> {
         let post = self.get_post(&req_str(a, "post_id")).await?;
-        let (visible, _) = self.visible_fn(who)?;
+        let (visible, _) = self.visible_fn(who, who.sight())?;
         let Some(post) = post.filter(|p| visible(p)) else { return Ok(json!({"ok": true, "recorded": 0})) };
         let session = match who.lane {
             Lane::Service => truthy_str(a, "session").and_then(|s| awm_plugin_sdk::ids::SessionId::checked(&s)).or(who.session.clone()),
@@ -233,8 +229,9 @@ impl Journals {
                 None => "no calling session; pass session".into(),
             }));
         };
-        let rows = self.reads(&session, int_arg(a, "limit", 200)?).await?;
-        Ok(json!({"session": session, "total": rows.len(), "reads": rows, "cites": self.cites_of(&session).await?}))
+        let sight = who.sight();
+        let rows = self.reads(&session, int_arg(a, "limit", 200)?, &sight).await?;
+        Ok(json!({"session": session, "total": rows.len(), "reads": rows, "cites": self.cites_of(&session, &sight).await?}))
             .map(|v: Value| {
                 let mut m = serde_json::Map::new();
                 for k in ["session", "reads", "total", "cites"] {
@@ -247,7 +244,8 @@ impl Journals {
     pub async fn h_inbox(&self, a: &Value, who: &Who) -> Result<Value> {
         let (project, scope) = (req_str(a, "project"), req_str(a, "scope"));
         self.check_read(&self.bound(who)?, &project, &scope)?;
-        if who.peer() || hides(who.peer(), &project, &scope) {
+        let sight = who.inbox_sight(&project, &scope);
+        if who.peer() || sight.hides(&project, Some(&scope)) {
             return Err(Fail::value(format!("no scope {project}/{scope}")));
         }
         self.require_scope(&project, &scope).await?;
@@ -257,13 +255,13 @@ impl Journals {
         };
         let all = matches!(a.get("all"), Some(Value::Bool(true))) || matches!(a.get("all"), Some(Value::String(s)) if s == "true" || s == "True" || s == "1")
             || a.get("all").and_then(Value::as_i64) == Some(1);
-        self.digest(&project, &scope, a.get("tags"), limit, all, &Exclusion::of(who.peer())).await
+        self.digest(&project, &scope, a.get("tags"), limit, all, &sight).await
     }
 
     pub async fn h_ack(&self, a: &Value, who: &Who) -> Result<Value> {
         let (project, scope) = (req_str(a, "project"), req_str(a, "scope"));
         self.check_write(&self.bound(who)?, &project, &scope)?;
-        if who.peer() || hides(who.peer(), &project, &scope) {
+        if who.peer() || who.sight().hides(&project, Some(&scope)) {
             return Err(Fail::value(format!("no scope {project}/{scope}")));
         }
         self.require_scope(&project, &scope).await?;
@@ -271,10 +269,15 @@ impl Journals {
         self.ack(&project, &scope, truthy_str(a, "through").as_deref(), by.as_deref()).await
     }
 
+    async fn readable(&self, id: &str, who: &Who) -> Result<Post> {
+        let (sight, names) = (who.sight(), self.tag_names()?);
+        let p = self.get_post(id).await?.filter(|p| !hides_post(&sight, p, &names));
+        p.ok_or_else(|| Fail::value(format!("no post {id}")))
+    }
+
     async fn post_for_write(&self, a: &Value, who: &Who) -> Result<Post> {
         let id = req_str(a, "post_id");
-        let p = self.get_post(&id).await?.filter(|p| !hides(who.peer(), &p.project, &p.scope));
-        let p = p.ok_or_else(|| Fail::value(format!("no post {id}")))?;
+        let p = self.readable(&id, who).await?;
         self.check_write(&self.bound(who)?, &p.project, &p.scope)?;
         Ok(p)
     }
@@ -291,8 +294,7 @@ impl Journals {
 
     pub async fn h_history(&self, a: &Value, who: &Who) -> Result<Value> {
         let id = req_str(a, "post_id");
-        let p = self.get_post(&id).await?.filter(|p| !hides(who.peer(), &p.project, &p.scope));
-        let p = p.ok_or_else(|| Fail::value(format!("no post {id}")))?;
+        let p = self.readable(&id, who).await?;
         self.check_read(&self.bound(who)?, &p.project, &p.scope)?;
         self.history(&id).await
     }
@@ -302,7 +304,7 @@ impl Journals {
         if bound.write_scope.is_some() || who.peer() {
             return Err(Fail::refused("only a trusted session on this node sweeps the addenda"));
         }
-        self.sweep(truthy_str(a, "project").as_deref(), truthy_str(a, "scope").as_deref(), a.get("apply").is_some_and(truthy), &Self::editor(who)).await
+        self.sweep(truthy_str(a, "project").as_deref(), truthy_str(a, "scope").as_deref(), &who.sight(), a.get("apply").is_some_and(truthy), &Self::editor(who)).await
     }
 
     fn trusted_only(&self, who: &Who) -> Result<()> {
@@ -327,12 +329,8 @@ impl Journals {
     }
 
     pub async fn h_tag_list(&self, a: &Value, who: &Who) -> Result<Value> {
-        let hidden = if who.peer() { Some(self.hidden_tags().await?) } else { None };
-        let hides_id = |id: &str| match &hidden {
-            None => false,
-            Some(None) => true,
-            Some(Some(h)) => h.contains(id),
-        };
+        let hidden = self.hidden_tags(&who.sight()).await?;
+        let hides_id = |id: &str| hidden.contains(id);
         if let Some(t) = truthy_str(a, "tag") {
             if self.tag_ref(&t)?.is_some_and(|tag| hides_id(&tag.id)) {
                 return Err(Fail::tag(format!("unknown tag {}.", awm_pycompat::repr::str_repr(&t))));
@@ -351,9 +349,7 @@ impl Journals {
     pub async fn h_retag(&self, a: &Value, who: &Who) -> Result<Value> {
         self.trusted_only(who)?;
         let id = req_str(a, "post_id");
-        let names = self.tag_names()?;
-        let p = self.get_post(&id).await?.filter(|p| !hides_post(who.peer(), p, &names));
-        let p = p.ok_or_else(|| Fail::value(format!("no post {id}")))?;
+        let p = self.readable(&id, who).await?;
         let after = self.set_tags(&p.id, a.get("add"), a.get("remove")).await?;
         Ok(json!({"post": after.to_dict(&self.tag_names()?)}))
     }
@@ -366,7 +362,7 @@ impl Journals {
         } else {
             self.check_read(&bound, &project, &scope)?;
         }
-        if hides(who.peer(), &project, &scope) {
+        if who.sight().hides(&project, Some(&scope)) {
             return Err(Fail::value(format!("no scope {project}/{scope}")));
         }
         Ok((project, scope))
@@ -416,7 +412,7 @@ impl Journals {
     pub async fn h_lineage(&self, a: &Value, who: &Who) -> Result<Value> {
         Self::local(who)?;
         let session = truthy_str(a, "session").or(who.session.clone()).ok_or_else(|| Fail::value("no calling session; pass session"))?;
-        self.walk(&session, crate::lineage::MAX_EDGES).await
+        self.walk(&session, crate::lineage::MAX_EDGES, &who.sight()).await
     }
 
     pub async fn h_session_parent(&self, a: &Value, who: &Who) -> Result<Value> {
@@ -433,13 +429,13 @@ impl Journals {
 
     pub async fn h_journal_query(&self, a: &Value, who: &Who) -> Result<Value> {
         self.refuse_clashed(who)?;
-        self.query_verb(a, &veil_of(who.peer())).await
+        self.query_verb(a, &who.sight()).await
     }
 
     pub async fn h_journal_get(&self, a: &Value, who: &Who) -> Result<Value> {
         self.refuse_clashed(who)?;
         let id = req_str(a, "id");
-        match self.document(&id, &veil_of(who.peer()), who.session.as_deref()).await? {
+        match self.document(&id, &who.sight(), who.session.as_deref()).await? {
             Some(d) => Ok(json!({"document": d, "veiled": true})),
             None => Err(Fail::value(format!("no document journals:{id}"))),
         }
@@ -466,7 +462,7 @@ impl Journals {
             "brief_history" => self.h_brief_history(a, who).await,
             "brief_set" => self.h_brief_set(a, who).await,
             "brief_edit" => self.h_brief_edit(a, who).await,
-            "render" => self.render(a.get("project").unwrap_or(&Value::Null), a.get("scope").unwrap_or(&Value::Null), who.peer()).await,
+            "render" => self.render(a.get("project").unwrap_or(&Value::Null), a.get("scope").unwrap_or(&Value::Null), who).await,
             "precedent_import" => self.h_precedent_import(a).await,
             "lineage" => self.h_lineage(a, who).await,
             "session_parent" => self.h_session_parent(a, who).await,

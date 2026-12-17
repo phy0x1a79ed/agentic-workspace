@@ -1,13 +1,32 @@
 //! The source interface inside kb. search parses the query once, embeds its text once when a
-//! named source takes vectors, builds the caller's veil from the private marks, and asks each
-//! named source in parallel. Each source answers from its own LanceDB database and applies the
-//! veil itself, so no caller sees a row a mark covers.
+//! named source takes vectors, and asks each named source in parallel. Each source answers from
+//! its own LanceDB database and applies the caller's sight itself.
 
 use awm_index::fields::Fields;
 use awm_index::grammar::{SourceFilter, Text};
-use awm_index::sql::Veil;
+use awm_index::sql::{Mark, Veil};
+use awm_sight::Sight;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
+
+/// Who asks, and what the private marks hide from them.
+#[derive(Debug, Clone, Default)]
+pub struct Reader {
+    /// The node a caller on another node asks from.
+    pub node: Option<String>,
+    /// The calling session, for read records. `None` for a peer or a plain shell.
+    pub session: Option<String>,
+    pub sight: Sight,
+}
+
+/// The index filter that keeps a caller to what its sight allows.
+pub fn veil(sight: &Sight) -> Veil {
+    match sight.marks() {
+        _ if sight.is_open() => Veil::None,
+        None => Veil::Unreadable,
+        Some(marks) => Veil::Marks { marks: marks.iter().map(|m| Mark { project: m.project.clone(), scope: m.scope.clone() }).collect(), tags: None },
+    }
+}
 
 /// What a source is asked for one query.
 #[derive(Debug, Clone)]
@@ -19,9 +38,7 @@ pub struct Ask {
     pub max: usize,
     /// The query text's vector, when the source takes vectors and the model is loaded.
     pub vector: Option<Vec<f32>>,
-    pub veil: Veil,
-    /// The calling session, for read records. `None` for a peer or a plain shell.
-    pub session: Option<String>,
+    pub reader: Reader,
 }
 
 /// A source's refusal or failure. search shows it in that source's section only.
@@ -60,8 +77,8 @@ pub trait Source: Send + Sync {
     }
     /// `{exact, related?}` for one ask.
     fn query(&self, ask: Ask) -> BoxFuture<'_, Result<Value, SourceError>>;
-    /// One document whole, or `None` when it is absent or the veil covers it.
-    fn get<'a>(&'a self, id: &'a str, veil: &'a Veil, session: Option<&'a str>) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>>;
+    /// One document whole, or `None` when it is absent or hidden from the reader.
+    fn get<'a>(&'a self, id: &'a str, reader: &'a Reader) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>>;
     /// The source's own counts and state, for `search status`.
     fn status(&self) -> BoxFuture<'_, Value>;
 }

@@ -27,7 +27,7 @@ async fn a_stalled_source_errs_in_its_own_section_within_the_timeout() {
     assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
     assert_eq!(got["slow"], json!({"exact": [], "error": "timeout after 0.5s"}));
     assert_eq!(ids(&got["journals"]["exact"]), ["j1"]);
-    let status = r.search.status(None).await;
+    let status = r.search.status(&from(None)).await;
     assert_eq!(status["answers"]["slow"]["error"], "timeout after 0.5s");
     assert!(status["answers"]["journals"]["error"].is_null() && status["answers"]["journals"]["at"].is_string());
 }
@@ -38,7 +38,7 @@ async fn a_down_source_errs_in_its_own_section() {
     let got = r.ask(json!({"query": {"text": "kitchen sink", "journals": {}, "broken": {}}})).await;
     assert_eq!(got["broken"], json!({"exact": [], "error": "query.broken: the table is gone"}));
     assert_eq!(ids(&got["journals"]["exact"]), ["j1"]);
-    let e = r.search.get(&json!({"source": "broken", "id": "x"}), None, None).await.unwrap_err();
+    let e = r.search.get(&json!({"source": "broken", "id": "x"}), &from(None)).await.unwrap_err();
     assert_eq!((e.class.as_str(), e.message.as_str()), ("RuntimeError", "the table is gone"));
 }
 
@@ -60,10 +60,10 @@ async fn a_source_that_omits_the_veil_is_refused_to_a_peer_and_served_locally() 
     assert!(peer["careless"]["error"].as_str().unwrap().starts_with("refused: "));
     assert_eq!(ids(&peer["journals"]["exact"]), ["j1"], "a source that applies the veil still answers");
     assert!(peer["journals"].get("veiled").is_none(), "the veil mark stays inside the node");
-    // The source was handed the peer's veil.
+    // The source was handed the peer's sight.
     let asked = fake.asked.lock().unwrap();
-    assert_eq!(asked[0].veil, awm_index::Veil::None);
-    assert_ne!(asked[1].veil, awm_index::Veil::None);
+    assert!(asked[0].reader.sight.is_open());
+    assert!(asked[1].reader.sight.is_peer());
 }
 
 #[tokio::test]
@@ -125,7 +125,7 @@ async fn a_bare_kind_goes_here_else_to_the_first_peer_that_serves_it() {
     assert!(!r.peers.asked().contains(&"closed".to_string()), "nor a node with no edge from here");
     let got = r.ask(json!({"query": {"text": "s", "papers@closed": {}}})).await;
     assert_eq!(got["papers@closed"]["error"], format!("no edge from {HERE} to closed"));
-    let e = r.search.query(&json!({"query": {"papers": {}, "papers@vega": {}}}), None, None).await.unwrap_err();
+    let e = r.search.query(&json!({"query": {"papers": {}, "papers@vega": {}}}), &from(None)).await.unwrap_err();
     assert!(e.message.contains("names the same source as papers"), "{}", e.message);
 }
 

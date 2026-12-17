@@ -809,6 +809,7 @@ dependencies = [
  "awm-kb-source",
  "awm-plugin-sdk 0.3.2",
  "awm-pycompat",
+ "awm-sight",
  "awm-store",
  "awm-trust 0.3.2",
  "futures-util",
@@ -851,6 +852,7 @@ dependencies = [
  "awm-kb-source",
  "awm-plugin-sdk 0.3.2",
  "awm-pycompat",
+ "awm-sight",
  "awm-store",
  "futures-util",
  "indexmap 2.14.2",
@@ -867,6 +869,7 @@ name = "awm-kb-source"
 version = "0.1.0"
 dependencies = [
  "awm-index",
+ "awm-sight",
  "futures-util",
  "serde_json",
 ]
@@ -881,6 +884,7 @@ dependencies = [
  "awm-kb-source",
  "awm-plugin-sdk 0.3.2",
  "awm-pycompat",
+ "awm-sight",
  "awm-store",
  "fancy-regex",
  "flate2",
@@ -1256,6 +1260,7 @@ dependencies = [
  "awm-dvcdata",
  "awm-plugin-sdk 0.3.2",
  "awm-pycompat",
+ "awm-sight",
  "awm-statecheck",
  "awm-store",
  "clap",
@@ -1459,6 +1464,17 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "awm-sight"
+version = "0.1.0"
+dependencies = [
+ "awm-plugin-sdk 0.3.2",
+ "awm-pycompat",
+ "serde_json",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]

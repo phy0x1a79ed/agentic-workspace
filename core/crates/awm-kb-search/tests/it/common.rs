@@ -4,11 +4,12 @@
 
 use awm_embed::{Embedder, Stub};
 use awm_index::fields::{Class, Field, Fields};
-use awm_index::{Index, Spec, Store, Veil};
+use awm_index::{Index, Spec, Store};
 use awm_kb_search::request::Kinds;
 use awm_kb_search::{BoxFut, CallError, Gateway, Peers, Search};
-use awm_kb_source::{Ask, Source, SourceError};
+use awm_kb_source::{veil, Ask, Reader, Source, SourceError};
 use awm_plugin_sdk::config::EdgeList;
+use awm_sight::Sight;
 use futures_util::future::BoxFuture;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -92,16 +93,16 @@ impl Source for Lance {
     }
     fn query(&self, ask: Ask) -> BoxFuture<'_, Result<Value, SourceError>> {
         Box::pin(async move {
-            let a = awm_index::Ask::new(&self.fields, ask.text.as_ref(), &ask.source, &ask.veil, ask.max, ask.vector).map_err(SourceError::of)?;
+            let a = awm_index::Ask::new(&self.fields, ask.text.as_ref(), &ask.source, &veil(&ask.reader.sight), ask.max, ask.vector).map_err(SourceError::of)?;
             let mut out = self.index.answer(&a).await.map_err(SourceError::of)?.to_json();
             out["veiled"] = json!(true);
             Ok(out)
         })
     }
-    fn get<'a>(&'a self, id: &'a str, veil: &'a Veil, session: Option<&'a str>) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>> {
+    fn get<'a>(&'a self, id: &'a str, reader: &'a Reader) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>> {
         Box::pin(async move {
-            self.gets.lock().unwrap().push((id.to_string(), session.map(String::from)));
-            let cond = awm_index::sql::veil_sql(&self.fields, veil);
+            self.gets.lock().unwrap().push((id.to_string(), reader.session.clone()));
+            let cond = awm_index::sql::veil_sql(&self.fields, &veil(&reader.sight));
             self.index.document(id, &cond).await.map_err(SourceError::of)
         })
     }
@@ -172,7 +173,7 @@ impl Source for Fake {
             }
         })
     }
-    fn get<'a>(&'a self, id: &'a str, _veil: &'a Veil, _s: Option<&'a str>) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>> {
+    fn get<'a>(&'a self, id: &'a str, _reader: &'a Reader) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>> {
         let act = self.act.clone();
         Box::pin(async move {
             match act {
@@ -265,6 +266,11 @@ impl Peers for FakePeers {
     }
 }
 
+/// A caller on `node`, or one of awm's services here.
+pub fn from(node: Option<&str>) -> Reader {
+    Reader { node: node.map(String::from), session: None, sight: if node.is_some() { Sight::peer() } else { Sight::service() } }
+}
+
 pub struct Rig {
     pub dir: tempfile::TempDir,
     pub gateway: Arc<FakeGateway>,
@@ -352,10 +358,10 @@ pub fn every_ids(result: &Value) -> std::collections::BTreeSet<String> {
 
 impl Rig {
     pub async fn ask(&self, args: Value) -> Value {
-        self.search.query(&args, None, None).await.unwrap()
+        self.search.query(&args, &from(None)).await.unwrap()
     }
 
     pub async fn ask_as(&self, args: Value, remote: Option<&str>) -> Result<Value, awm_kb_search::Fail> {
-        self.search.query(&args, remote, None).await
+        self.search.query(&args, &from(remote)).await
     }
 }

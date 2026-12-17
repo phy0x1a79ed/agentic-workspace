@@ -8,5 +8,6 @@ publish = false
 
 [dependencies]
 awm-index = { path = "../awm-index" }
+awm-sight = { path = "../awm-sight" }
 futures-util.workspace = true
 serde_json.workspace = true

@@ -3,7 +3,7 @@
 
 use awm_index::fields::Fields;
 use awm_index::grammar::{fail, parse_max, parse_source, parse_text, QueryError, SourceFilter, Text, DEFAULT_MAX};
-use awm_index::Veil;
+use awm_kb_source::Reader;
 use crate::federation::Served;
 use awm_pycompat::pystr::{lstrip, strip};
 use indexmap::IndexMap;
@@ -54,7 +54,7 @@ pub struct Request {
     pub remote: IndexMap<String, Vec<SourceReq>>,
     pub max: usize,
     pub relayed: bool,
-    pub veil: Veil,
+    pub reader: Reader,
     /// A trusted caller on this node: only it reaches a trusted-only source.
     pub trusted: bool,
     /// The sources a relayed call named on other nodes, which it does not ask.
@@ -88,8 +88,7 @@ pub struct Context<'a> {
     pub here: &'a str,
     /// The kinds a query that names no source asks, each with the filter it applies.
     pub defaults: &'a [(String, Value)],
-    pub relayed: bool,
-    pub veil: Veil,
+    pub reader: &'a Reader,
     /// Whether this node serves a kind.
     pub serves: &'a (dyn Fn(&str) -> bool + Sync),
     /// The kinds each peer serves, where a bare kind this node lacks goes. `None` leaves it here.
@@ -284,8 +283,9 @@ pub fn parse(args: &Value, ctx: Context) -> Result<Request, QueryError> {
     let mut remote: IndexMap<String, Vec<SourceReq>> = IndexMap::new();
     let mut elsewhere = Vec::new();
     let mut seen = HashMap::new();
+    let relayed = ctx.reader.node.is_some();
     for mut s in sources {
-        if !ctx.relayed && !s.name.contains('@') && !(ctx.serves)(&s.kind) {
+        if !relayed && !s.name.contains('@') && !(ctx.serves)(&s.kind) {
             let home = ctx.served.into_iter().flatten().find(|(_, kinds)| kinds.as_ref().is_ok_and(|k| k.contains(&s.kind)));
             if let Some((peer, _)) = home {
                 s.node = peer.clone();
@@ -296,14 +296,14 @@ pub fn parse(args: &Value, ctx: Context) -> Result<Request, QueryError> {
         }
         if s.node.is_empty() {
             here.push(s);
-        } else if ctx.relayed {
+        } else if relayed {
             elsewhere.push(s.name);
         } else {
             remote.entry(label(&s.node)).or_default().push(s);
         }
     }
-    let trusted = trusted_here(args, ctx.relayed);
-    Ok(Request { text, sources: here, remote, max, relayed: ctx.relayed, veil: ctx.veil, trusted, elsewhere })
+    let trusted = trusted_here(args, relayed);
+    Ok(Request { text, sources: here, remote, max, relayed, reader: ctx.reader.clone(), trusted, elsewhere })
 }
 
 /// Whether the caller of `args` is a trusted caller on this node. A relayed call reads as

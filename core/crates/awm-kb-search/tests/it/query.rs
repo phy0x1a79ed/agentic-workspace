@@ -2,13 +2,12 @@
 //! rejection. Ported from `test_query.py`.
 
 use awm_index::grammar::Node;
-use awm_index::Veil;
 use awm_kb_search::request::Request;
 use crate::common::*;
 use serde_json::{json, Value};
 
 async fn parse(r: &Rig, args: Value) -> Result<Request, String> {
-    r.search.parse(&args, None).await.map_err(|e| {
+    r.search.parse(&args, &from(None)).await.map_err(|e| {
         assert_eq!(e.class, "QueryError");
         e.message
     })
@@ -78,13 +77,13 @@ async fn sources_and_nodes() {
 #[tokio::test]
 async fn relayed_calls_and_the_veil() {
     let r = rig().await;
-    let req = r.search.parse(&json!({"query": {"journals": {}, "papers@altair": {}, "journals@vega": {}}}), Some("altair")).await.unwrap();
+    let req = r.search.parse(&json!({"query": {"journals": {}, "papers@altair": {}, "journals@vega": {}}}), &from(Some("altair"))).await.unwrap();
     assert!(req.relayed && req.remote.is_empty());
     assert_eq!(req.elsewhere, ["papers@altair", "journals@vega"]);
     assert_eq!(req.sources.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["journals"]);
-    assert!(matches!(req.veil, Veil::Marks { .. } | Veil::Unreadable));
-    let req = r.search.parse(&json!({"query": "x"}), None).await.unwrap();
-    assert!(!req.relayed && req.veil == Veil::None);
+    assert!(req.reader.sight.is_peer());
+    let req = r.search.parse(&json!({"query": "x"}), &from(None)).await.unwrap();
+    assert!(!req.relayed && req.reader.sight.is_open());
 }
 
 #[tokio::test]

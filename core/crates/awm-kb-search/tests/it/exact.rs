@@ -77,7 +77,7 @@ async fn exact_matching_cases() {
         assert_eq!(exact(&r, query.clone(), 50).await, s(&want), "{query}");
     }
     for filter in [json!({"tag": ["journal", "closed"]}), json!({"tag": {"$regex": "jour"}}), json!({"nonesuch": 1}), json!({"$sort": "nonesuch"})] {
-        assert_eq!(r.search.query(&json!({"query": {"journals": filter}}), None, None).await.unwrap_err().class, "QueryError");
+        assert_eq!(r.search.query(&json!({"query": {"journals": filter}}), &from(None)).await.unwrap_err().class, "QueryError");
     }
 }
 
@@ -154,7 +154,7 @@ async fn a_peer_answers_in_sections_and_is_asked_for_its_own_sources() {
 async fn a_get_from_another_node_is_stamped_with_that_node() {
     let r = loaded().await;
     r.peers.add("capella", true, "homebase", |_| Ok(json!({"document": {"title": "far", "text": "body"}})));
-    let got = r.search.get(&json!({"source": "journals", "id": "r1", "node": "capella"}), None, None).await.unwrap();
+    let got = r.search.get(&json!({"source": "journals", "id": "r1", "node": "capella"}), &from(None)).await.unwrap();
     assert_eq!(got["document"]["origin"], json!({"node": "capella"}));
     assert_eq!(got["document"]["title"], "far");
     assert_eq!(r.peers.calls.lock().unwrap()[0].2, json!({"source": "journals", "id": "r1"}));

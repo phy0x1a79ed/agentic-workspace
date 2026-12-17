@@ -101,12 +101,17 @@ pub async fn from_dir(dir: tempfile::TempDir, node: &str) -> Rig {
 }
 
 pub fn peer(node: &str) -> Who {
-    Who::trusted().from_node(Some(node))
+    Who::service().from_node(Some(node))
+}
+
+/// A trusted session on this node that works in `scope`, or a plain shell.
+pub fn session(scope: Option<&str>) -> Who {
+    Who { trust: Some("trusted".into()), scope: scope.map(str::to_string), ..Who::default() }
 }
 
 impl Rig {
     pub async fn call(&self, verb: &str, args: Value) -> Result<Value, Fail> {
-        self.j.call_verb(verb, &args, &Who::trusted()).await
+        self.j.call_verb(verb, &args, &Who::service()).await
     }
 
     pub async fn call_as(&self, verb: &str, args: Value, who: &Who) -> Result<Value, Fail> {

@@ -12,17 +12,16 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-use awm_plugin_sdk::privacy;
-use awm_pycompat::pystr::norm;
 use awm_pycompat::repr::str_repr;
 use awm_pycompat::time::now_ms;
+use awm_sight::Sight;
 use awm_store::rusqlite::params;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
 use crate::schema::BUILTINS;
 use crate::tags::{normalize_name, Tag};
-use crate::{caller, py_str, Fail, Journals, Result};
+use crate::{py_str, Fail, Journals, Result};
 
 static PROVISIONAL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.clash-[0-9a-f]{6}$").unwrap());
 
@@ -58,23 +57,14 @@ fn newer(a: &Value, b: &Value) -> bool {
 }
 
 impl Journals {
-    /// The tags a peer may not learn, by id. Unreadable marks hide every tag.
-    pub async fn hidden_tags(&self) -> Result<Option<HashSet<String>>> {
-        let marks = match privacy::marks() {
-            Ok(m) => m,
-            Err(_) => return Ok(None),
-        };
-        let names: HashSet<String> = marks.iter().map(|m| norm(&m.project)).collect();
-        let mut hidden = HashSet::new();
-        for t in self.vocabulary()? {
-            if names.contains(&norm(&t.name)) {
-                hidden.insert(t.id);
-            }
-        }
-        if !marks.is_empty() {
+    /// The tags a caller may not learn, by id: those named for a private project, and those that
+    /// only hidden posts carry.
+    pub async fn hidden_tags(&self, sight: &Sight) -> Result<HashSet<String>> {
+        let mut hidden: HashSet<String> = self.vocabulary()?.into_iter().filter(|t| sight.hides_tag(&t.name)).map(|t| t.id).collect();
+        if sight.marks().is_some_and(|m| !m.is_empty()) {
             let mut used: HashMap<String, (bool, bool)> = HashMap::new();
             for p in self.scan("true").await? {
-                let covered = caller::owner_hidden(&p.project, &p.scope);
+                let covered = sight.hides(&p.project, Some(&p.scope));
                 for t in &p.tag_ids {
                     let e = used.entry(t.clone()).or_insert((false, false));
                     e.0 = true;
@@ -83,13 +73,13 @@ impl Journals {
             }
             hidden.extend(used.into_iter().filter(|(_, (any, open))| *any && !*open).map(|(t, _)| t));
         }
-        Ok(Some(hidden))
+        Ok(hidden)
     }
 
     /// Send one tag to every peer, unless the marks hide it from them.
     pub async fn push_tag(&self, tag: &Tag) {
-        match self.hidden_tags().await {
-            Ok(Some(h)) if !h.contains(&tag.id) => {}
+        match self.hidden_tags(&Sight::peer()).await {
+            Ok(h) if !h.contains(&tag.id) => {}
             Ok(_) => return,
             Err(e) => {
                 tracing::warn!("tag push skipped, the hidden tags are unknown: {e}");
@@ -348,9 +338,8 @@ reaches every node and ends the clash. Change nothing else, then stop.",
             Ok(counts) => tracing::info!("tag pull: {counts}"),
             Err(e) => tracing::warn!("tag pull failed: {e}"),
         }
-        let hidden = match self.hidden_tags().await {
-            Ok(Some(h)) => h,
-            Ok(None) => return,
+        let hidden = match self.hidden_tags(&Sight::peer()).await {
+            Ok(h) => h,
             Err(e) => {
                 tracing::warn!("tag send skipped, the hidden tags are unknown: {e}");
                 return;
