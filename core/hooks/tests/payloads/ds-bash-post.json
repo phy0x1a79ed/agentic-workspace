@@ -1,0 +1,14 @@
+{
+ "session_id": "0198f4c2-7a41-7b2e-9d10-5e6f3a8b1c22",
+ "transcript_path": "",
+ "cwd": "/probe/work",
+ "hook_event_name": "PostToolUse",
+ "tool_name": "bash",
+ "tool_input": {
+  "command": "touch /probe/dsh-outside; sleep 5",
+  "description": "Retry touch outside workspace with full access",
+  "timeoutMs": 20000
+ },
+ "tool_use_id": "call_43ad8518a17e8d9220326ed0",
+ "tool_response": "[exit code: 0]"
+}
