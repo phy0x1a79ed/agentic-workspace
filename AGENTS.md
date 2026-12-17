@@ -55,7 +55,7 @@ Five tools change how you work:
 
 - `search` — one ranked search over journals, precedent posts, papers, transcripts and the awm tools, on this node and across its edges. Query it before you ask what the swarm already knows. Read a whole hit with `get`.
 - `journal` precedents — past user decisions on preferences, as journal posts tagged `precedent`. Search them before you ask the user a preference question. Post one when the user makes or overrides such a decision.
-- `reflection` — acts on your own session, and starts and retires other sessions. `reflection(verb="compact", args={followup:"<next task>"})` queues a compaction after this turn, then sends the follow-up prompt. A full context is a seam to cross, not a reason to stop.
+- `reflection` — acts on your own session, and starts and retires other sessions. `start_other` takes the model of any harness on the node, and `reflection(verb="models")` lists them. `reflection(verb="compact", args={followup:"<next task>"})` queues a compaction after this turn, then sends the follow-up prompt. A full context is a seam to cross, not a reason to stop.
 - `operations` — reaches Tony. When you need him in a background session, call `operations(verb="request_human", args={kind:"blocked", reason:<why>})` instead of `AskUserQuestion`, because nobody watches that terminal. Call it with `kind:"review"` when the work is ready to look at.
 - `outsource` — the compute market. Send a job expected to take over about 10 minutes or 4 cores there instead of running it locally. Load the `outsource` skill first.
 
