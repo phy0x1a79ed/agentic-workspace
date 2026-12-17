@@ -1,0 +1,62 @@
+:root {
+  --bg: #0e0e10; --s1: #17171a; --s2: #1f1f24; --s3: #28282e;
+  --bd: #2a2a30; --bd2: #38383f;
+  --tx: #e8e8ec; --tx2: #a0a0b0; --tx3: #8a8a98;
+  --ac: #3b82f6; --acx: #fff; --ok: #10b981; --warn: #eab308; --dng: #ef4444; --agent: #a855f7;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--bg); color: var(--tx); font: 15px/1.4 var(--sans); height: 100dvh; overflow: hidden; }
+#app { height: 100%; position: relative; }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { background: var(--s2); border: 1px solid var(--bd2); border-radius: 8px; padding: 0 14px; min-height: 44px; cursor: pointer; }
+button:hover { background: var(--s3); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+button.pri { background: var(--ac); border-color: var(--ac); color: var(--acx); font-weight: 600; }
+button.dng { border-color: var(--dng); color: var(--dng); }
+button.ghost { background: none; border-color: transparent; color: var(--tx2); }
+input[type=text], input[type=search], textarea, select { background: var(--s1); border: 1px solid var(--bd2); border-radius: 8px; padding: 10px 12px; width: 100%; min-height: 44px; }
+textarea { resize: none; }
+:focus-visible { outline: 2px solid var(--ac); outline-offset: 1px; }
+code, pre { font-family: var(--mono); }
+svg.i { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.mut { color: var(--tx2); }
+.sm { font-size: 13px; }
+.empty { padding: 40px 20px; text-align: center; color: var(--tx3); }
+.pad { padding: 12px; }
+
+.pill { display: inline-flex; align-items: center; gap: 6px; border-radius: 12px; padding: 3px 10px; font-size: 12px; font-weight: 600; background: var(--s2); border: 1px solid var(--bd2); white-space: nowrap; flex: none; }
+.pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--tx3); }
+.pill.busy i { background: var(--ac); animation: pulse 1s ease-in-out infinite alternate; }
+.pill.waiting i { background: var(--warn); }
+.pill.stopped i { background: var(--dng); }
+@keyframes pulse { to { opacity: .25; } }
+
+.seg { display: flex; gap: 4px; padding: 3px; background: var(--s2); border-radius: 10px; }
+.seg button { flex: 1; border: 0; background: none; border-radius: 8px; min-height: 40px; padding: 0 10px; color: var(--tx2); }
+.seg button.on { background: var(--s1); color: var(--tx); box-shadow: 0 1px 3px #0005; font-weight: 600; }
+
+/* rendered markdown */
+.md { overflow-wrap: anywhere; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p { margin: .5em 0; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: .9em 0 .35em; line-height: 1.25; }
+.md h1 { font-size: 1.35em; } .md h2 { font-size: 1.25em; } .md h3 { font-size: 1.12em; } .md h4, .md h5, .md h6 { font-size: 1em; }
+.md ul, .md ol { margin: .4em 0; padding-left: 1.4em; }
+.md li { margin: .15em 0; }
+.md code { background: var(--s3); border-radius: 4px; padding: 1px 5px; font-size: .88em; }
+.md blockquote { margin: .5em 0; padding: 2px 12px; border-left: 3px solid var(--bd2); color: var(--tx2); }
+.md .scroll { overflow-x: auto; margin: .5em 0; max-width: 100%; }
+.md table { border-collapse: collapse; font-size: .92em; overflow-wrap: normal; }
+.md th, .md td { border: 1px solid var(--bd2); padding: 4px 8px; text-align: left; vertical-align: top; }
+.md th { background: var(--s2); }
+.md a { color: #7db0ff; }
+.md hr { border: 0; border-top: 1px solid var(--bd2); }
+.md .codeblock { position: relative; margin: .5em 0; }
+.md pre { background: var(--s2); border: 1px solid var(--bd); border-radius: 8px; padding: 10px 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.5; margin: 0; white-space: pre; tab-size: 4; }
+.md pre code { background: none; padding: 0; font-size: inherit; }
+.md .copy { position: absolute; top: 4px; right: 4px; min-height: 32px; padding: 0 10px; font-size: 12px; background: var(--s3); }

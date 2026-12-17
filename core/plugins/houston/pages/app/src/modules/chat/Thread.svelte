@@ -1,0 +1,223 @@
+<script lang="ts">
+  import { onDestroy, tick } from 'svelte';
+  import { ApiError } from '../../lib/api';
+  import { fact } from '../../lib/facts.svelte';
+  import { harnessLabel, store, tokens, when } from '../../lib/format';
+  import type { ModuleContext } from '../../lib/types';
+  import Icon from '../../shell/Icon.svelte';
+  import Composer from './Composer.svelte';
+  import { Conversation } from './conversation.svelte';
+  import { buildRows, type Row as RowData } from './fold';
+  import Row from './Row.svelte';
+
+  let { ctx, node, id }: { ctx: ModuleContext; node: string; id: string } = $props();
+  // The thread is rebuilt per session ({#key} in Chat), so node and id never change here.
+  // svelte-ignore state_referenced_locally
+  const conv = new Conversation(ctx.api, node, id);
+  const sessions = fact(ctx.space, 'sessions');
+  // svelte-ignore state_referenced_locally
+  const place = store(`houston.place.${node}/${id}`);
+  onDestroy(() => conv.close());
+
+  const START_ROWS = 120;
+  const MAX_ROWS = 400;
+  const NEAR_END = 80;
+
+  let box: HTMLElement | undefined = $state();
+  let from = $state(0);
+  let atEnd = $state(true);
+  let unseen = $state(false);
+  let ready = $state(false);
+  let loadingOlder = false;
+  let actionError = $state('');
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const session = $derived(sessions.value?.sessions.find((s) => s.node === node && s.id === id));
+  const rows = $derived.by(() => {
+    const all = buildRows(conv.items);
+    for (const l of conv.live) all.push({ kind: 'message', key: l.id, item: { id: l.id, at: Date.now(), kind: 'text', text: l.text }, live: true });
+    return all;
+  });
+  const shown = $derived(rows.slice(from));
+  const lastFold = $derived(rows.at(-1)?.kind === 'fold' ? rows.at(-1)!.key : '');
+  const percent = $derived(conv.context ? Math.round((conv.context.used / conv.context.limit) * 100) : null);
+  const tail = $derived(`${rows.length}:${conv.live.map((l) => l.text.length)}:${conv.queued.length}:${conv.pending.length}:${rows.at(-1)?.key}:${(rows.at(-1) as { steps?: unknown[] } | undefined)?.steps?.length}`);
+
+  const isEnd = () => !!box && box.scrollHeight - box.scrollTop - box.clientHeight < NEAR_END;
+  const toEnd = () => { if (box) box.scrollTop = box.scrollHeight; };
+
+  function flag(r: RowData, running: boolean): boolean {
+    return r.kind === 'fold' && running && r.key === lastFold && conv.state === 'busy';
+  }
+
+  // First load: put the reader where they left, else at the end.
+  $effect(() => {
+    if (!conv.loaded || ready) return;
+    void restore();
+  });
+
+  async function restore() {
+    const saved = place.get() ? (JSON.parse(place.get()!) as { key?: string; off?: number }) : null;
+    let at = saved?.key ? rows.findIndex((r) => r.key === saved.key) : -1;
+    for (let tries = 0; saved?.key && at < 0 && conv.start && tries < 15; tries++) {
+      if (!(await conv.loadOlder())) break;
+      at = rows.findIndex((r) => r.key === saved.key);
+    }
+    from = at >= 0 ? Math.max(0, at - 20) : Math.max(0, rows.length - START_ROWS);
+    ready = true;
+    await tick();
+    const target = at >= 0 ? box?.querySelector<HTMLElement>(`[data-key="${CSS.escape(saved!.key!)}"]`) : null;
+    if (target && box) box.scrollTop += target.getBoundingClientRect().top - box.getBoundingClientRect().top - (saved?.off ?? 0);
+    else toEnd();
+    atEnd = isEnd();
+  }
+
+  // Follow the end while the reader is there, else flag what came in below.
+  $effect(() => {
+    void tail;
+    if (!ready) return;
+    if (atEnd) void tick().then(toEnd);
+    else unseen = true;
+  });
+
+  function savePlace() {
+    if (!box) return;
+    if (isEnd()) return place.set(null);
+    const top = box.getBoundingClientRect().top;
+    for (const child of box.children) {
+      const r = child.getBoundingClientRect();
+      const key = (child as HTMLElement).dataset.key;
+      if (key && r.bottom > top + 4) return place.set(JSON.stringify({ key, off: r.top - top }));
+    }
+  }
+
+  async function keepPosition(change: () => Promise<void> | void) {
+    if (!box) return;
+    const before = box.scrollHeight - box.scrollTop;
+    await change();
+    await tick();
+    box.scrollTop = box.scrollHeight - before;
+  }
+
+  async function earlier() {
+    if (loadingOlder || !ready) return;
+    loadingOlder = true;
+    try {
+      if (from > 0) await keepPosition(() => { from = Math.max(0, from - 40); });
+      else if (conv.start) await keepPosition(() => conv.loadOlder().then(() => undefined));
+    } finally {
+      loadingOlder = false;
+    }
+  }
+
+  function onScroll() {
+    if (!box) return;
+    atEnd = isEnd();
+    if (atEnd) {
+      unseen = false;
+      if (rows.length - from > MAX_ROWS) {
+        from = rows.length - START_ROWS;
+        void tick().then(toEnd);
+      }
+    }
+    if (box.scrollTop < 500) void earlier();
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(savePlace, 250);
+  }
+
+  function jump() {
+    if (rows.length - from > MAX_ROWS) from = Math.max(0, rows.length - START_ROWS);
+    void tick().then(() => { toEnd(); atEnd = true; unseen = false; });
+  }
+
+  async function act(call: () => Promise<unknown>) {
+    actionError = '';
+    try { await call(); } catch (e) { actionError = e instanceof ApiError ? e.detail || e.code : 'That did not work'; }
+  }
+
+  const stop = () => act(() => ctx.api.interrupt(node, id));
+  function sendText(text: string) {
+    atEnd = true;
+    void conv.send(text);
+  }
+</script>
+
+<div class="thread">
+  <div class="head">
+    <span class="mut">{node} · {session ? harnessLabel[session.platform] : '…'}</span>
+    {#if conv.model}<span class="mut">{conv.model}{conv.effort ? `, ${conv.effort}` : ''}</span>{/if}
+    <span class="ctx" title={conv.context ? `${tokens(conv.context.used)} of ${tokens(conv.context.limit)} tokens` : ''}>
+      {#if percent !== null}
+        <span class="bar" class:warn={percent >= 75} class:bad={percent >= 90}><i style:width="{Math.min(100, percent)}%"></i></span>
+        Context {percent}% full
+      {:else}
+        Context unknown
+      {/if}
+    </span>
+  </div>
+
+  <div class="msgs" bind:this={box} onscroll={onScroll}>
+    {#if conv.error && !conv.loaded}
+      <p class="empty">{conv.error}</p>
+    {:else if !conv.loaded}
+      <p class="empty">Loading</p>
+    {:else}
+      {#if from > 0 || conv.start}<p class="older">Earlier messages load as you scroll up</p>{/if}
+      {#each shown as r (r.key)}
+        <div class="rw" data-key={r.key}><Row row={r} running={flag(r, true)} /></div>
+      {:else}
+        <p class="empty">No messages yet</p>
+      {/each}
+      {#each conv.queued as q (q.at + q.text)}
+        <div class="m waiting"><div class="b">{q.text}</div><span class="meta">Waiting, {when(q.at)}</span></div>
+      {/each}
+      {#if conv.queued.length}
+        <button class="force" onclick={() => act(() => ctx.api.interrupt(node, id))}>Force now</button>
+      {/if}
+      {#each conv.pending as p (p.key)}
+        <div class="m sending">
+          <div class="b">{p.text}</div>
+          <span class="meta" class:fail={p.status === 'failed'}>
+            {p.status === 'failed' ? `Not sent: ${p.error}` : p.status === 'sent' ? 'Sent, waiting for the session' : 'Sending'}
+          </span>
+          {#if p.status === 'failed'}
+            <span class="acts"><button onclick={() => conv.retry(p.key)}>Retry</button><button class="ghost" onclick={() => conv.dismiss(p.key)}>Remove</button></span>
+          {/if}
+        </div>
+      {/each}
+    {/if}
+  </div>
+
+  {#if !atEnd && conv.loaded}
+    <button class="jump pri" onclick={jump}><Icon name="down" /> {unseen ? 'New messages' : 'Latest'}</button>
+  {/if}
+  {#if actionError}<p class="err" role="alert">{actionError}</p>{/if}
+  {#if conv.state === 'busy'}
+    <div class="wbar"><span>Working</span><button class="dng" onclick={stop}>Stop</button></div>
+  {/if}
+  <Composer draftKey="{node}/{id}" onsend={sendText} />
+</div>
+
+<style>
+  .thread { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+  .head { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--bd); font-size: 12.5px; flex: none; }
+  .ctx { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; color: var(--tx2); }
+  .bar { width: 64px; height: 6px; border-radius: 3px; background: var(--s3); overflow: hidden; display: inline-block; }
+  .bar i { display: block; height: 100%; background: var(--ac); }
+  .bar.warn i { background: var(--warn); }
+  .bar.bad i { background: var(--dng); }
+  .msgs { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; padding: 12px 12px 8px; display: flex; flex-direction: column; gap: 10px; overscroll-behavior: contain; }
+  .rw { display: flex; flex-direction: column; }
+  .older { text-align: center; color: var(--tx3); font-size: 12px; margin: 0; }
+  .m { max-width: 92%; align-self: flex-end; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+  .m .b { padding: 9px 13px; border-radius: 14px; overflow-wrap: anywhere; white-space: pre-wrap; border-bottom-right-radius: 4px; }
+  .waiting .b, .sending .b { background: none; border: 1.5px dashed var(--ac); }
+  .meta { font-size: 12px; color: var(--tx3); }
+  .meta.fail { color: var(--dng); }
+  .acts { display: flex; gap: 8px; }
+  .force { align-self: flex-end; }
+  .jump { position: absolute; right: 12px; bottom: 124px; border-radius: 20px; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 2px 10px #0008; z-index: 3; }
+  .err { margin: 0; padding: 6px 12px; color: var(--dng); font-size: 13px; background: var(--s1); }
+  .wbar { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-top: 1px solid var(--bd); background: var(--s1); font-size: 13px; color: var(--tx2); flex: none; }
+  .wbar span { flex: 1; }
+</style>
