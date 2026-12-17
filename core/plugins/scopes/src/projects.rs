@@ -25,7 +25,6 @@ pub struct Created {
     pub name: String,
     pub bare_dir: PathBuf,
     pub worktree_dir: PathBuf,
-    pub data_dir: PathBuf,
     pub mode: &'static str,
 }
 
@@ -146,10 +145,6 @@ impl Op {
                 self.git_in(&bare, &["remote", "add", "upstream", fork])?;
             }
         }
-        for d in ["raw", "staged"] {
-            let p = self.paths.data.join(name).join(d);
-            std::fs::create_dir_all(&p).map_err(|e| crate::os_fail(&e, &p))?;
-        }
         let default = self.default_branch(&bare)?;
         let worktree = self.paths.projects.scope(name, &default);
         if !worktree.exists() {
@@ -161,7 +156,7 @@ impl Op {
             }
         }
         self.register_scope(name, &default, &worktree, &default, false)?;
-        Ok(Created { name: name.into(), bare_dir: bare, worktree_dir: worktree, data_dir: self.paths.data.join(name), mode })
+        Ok(Created { name: name.into(), bare_dir: bare, worktree_dir: worktree, mode })
     }
 
     /// Every project from the rows and the bare repos on disk, with its scope counts. A main

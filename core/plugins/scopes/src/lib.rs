@@ -119,14 +119,12 @@ pub type Result<T, E = Fail> = std::result::Result<T, E>;
 pub struct Paths {
     pub workspace: PathBuf,
     pub projects: Projects,
-    /// `<workspace>/data`
-    pub data: PathBuf,
 }
 
 impl Paths {
     pub fn new(workspace: impl Into<PathBuf>) -> Self {
         let workspace = workspace.into();
-        Self { projects: Projects::of(&workspace), data: workspace.join("data"), workspace }
+        Self { projects: Projects::of(&workspace), workspace }
     }
 }
 
