@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use crate::ids::token;
 
 pub const WRITES: [&str; 7] = ["card_ask", "card_detail", "card_clear", "approval_request", "approval_cancel", "order_done", "ops_post"];
-pub const READS: [&str; 3] = ["card_get", "approval_get", "keys"];
+pub const READS: [&str; 4] = ["card_get", "approval_get", "keys", "open_requests"];
 /// Long polls go straight to alcor: a stale copy would answer them wrongly.
 pub const POLLS: [&str; 2] = ["approval_wait", "order_pull"];
 

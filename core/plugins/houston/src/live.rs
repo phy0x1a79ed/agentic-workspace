@@ -32,11 +32,13 @@ pub struct Live {
     browsers: watch::Sender<usize>,
     sessions: watch::Sender<Arc<Snapshot>>,
     locks: broadcast::Sender<()>,
+    /// The latest `events` push.
+    events: watch::Sender<Value>,
 }
 
 impl Live {
     pub fn new() -> Live {
-        Live { browsers: watch::channel(0).0, sessions: watch::channel(Arc::new(Snapshot { sessions: vec![], nodes: vec![] })).0, locks: broadcast::channel(8).0 }
+        Live { browsers: watch::channel(0).0, sessions: watch::channel(Arc::new(Snapshot { sessions: vec![], nodes: vec![] })).0, locks: broadcast::channel(8).0, events: watch::channel(json!({"t": "events", "open": []})).0 }
     }
 
     /// Tell the sockets that some browser's lock may have changed.
@@ -52,6 +54,24 @@ impl Live {
             }
             changed
         });
+    }
+
+    pub fn publish_events(&self, push: Value) {
+        self.events.send_if_modified(|kept| {
+            let changed = *kept != push;
+            if changed {
+                *kept = push;
+            }
+            changed
+        });
+    }
+
+    pub fn sessions_watch(&self) -> watch::Receiver<Arc<Snapshot>> {
+        self.sessions.subscribe()
+    }
+
+    pub fn browsers_watch(&self) -> watch::Receiver<usize> {
+        self.browsers.subscribe()
     }
 
     pub fn browsers(&self) -> usize {
@@ -149,12 +169,16 @@ async fn run(app: Arc<App>, browser: Browser, headers: HeaderMap, socket: WebSoc
     app.sessions.wake.notify_one();
     let (mut sink, mut incoming) = socket.split();
     let (news, mut queue) = mpsc::channel::<Value>(QUEUE);
-    let (mut sessions, mut locks) = (app.live.sessions.subscribe(), app.live.locks.subscribe());
+    let (mut sessions, mut locks, mut events) = (app.live.sessions.subscribe(), app.live.locks.subscribe(), app.live.events.subscribe());
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING, PING);
     let mut _following: Option<Following> = None;
     let mut last_lock = None;
     let first = sessions_push(&sessions.borrow_and_update());
     if !write(&mut sink, Message::text(first.to_string())).await {
+        return;
+    }
+    let first = events.borrow_and_update().to_string();
+    if !write(&mut sink, Message::text(first)).await {
         return;
     }
     loop {
@@ -183,6 +207,7 @@ async fn run(app: Arc<App>, browser: Browser, headers: HeaderMap, socket: WebSoc
             },
             Some(push) = queue.recv() => Some(Message::text(push.to_string())),
             Ok(()) = sessions.changed() => Some(Message::text(sessions_push(&sessions.borrow_and_update()).to_string())),
+            Ok(()) = events.changed() => Some(Message::text(events.borrow_and_update().to_string())),
             _ = locks.recv() => None,
             _ = ping.tick() => Some(Message::Ping(Default::default())),
             _ = tokio::time::sleep(end) => {

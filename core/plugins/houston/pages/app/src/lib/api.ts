@@ -1,6 +1,8 @@
 import { Live } from './live';
 import type { Space } from './space';
-import type { ConvPage, HarnessRow, Lock, LivePush, Me, Session, NodeStatus, Platform, Tree } from './types';
+import type {
+  ConvPage, EventAnswer, EventEntry, HarnessRow, Lock, LivePush, Me, Session, NodeStatus, Platform, Tree, WorkList, WorkOutput,
+} from './types';
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, public detail: string) {
@@ -75,6 +77,50 @@ export class Api {
 
   start(args: StartArgs): Promise<{ node: string; session_id: string; name: string }> {
     return this.request('POST', '/api/start', args, true);
+  }
+
+  // Events and background work.
+  events(closed = 50): Promise<{ entries: EventEntry[] }> {
+    return this.request('GET', `/api/events?closed=${closed}`);
+  }
+
+  event(id: string): Promise<EventEntry> {
+    return this.request('GET', `/api/event/${encodeURIComponent(id)}`);
+  }
+
+  answerEvent(id: string, answer: EventAnswer): Promise<EventEntry> {
+    return this.request('POST', `/api/event/${encodeURIComponent(id)}/answer`, answer, true);
+  }
+
+  dismissEvent(id: string): Promise<EventEntry> {
+    return this.request('POST', `/api/event/${encodeURIComponent(id)}/dismiss`, {}, true);
+  }
+
+  /** An approval was decided in alcor's frame: ask for the list again at once. Needs no lock. */
+  refreshEvents(): Promise<unknown> {
+    return this.request('POST', '/api/events/refresh', {});
+  }
+
+  work(node: string, id: string): Promise<WorkList> {
+    return this.request('GET', `${this.sessionPath(node, id)}/work`);
+  }
+
+  /** A subagent's conversation. With `after` and `wait_s` it waits for news. */
+  readWork(node: string, id: string, work: string, opts: ReadOpts & { wait_s?: number } = {}): Promise<ConvPage> {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(opts)) if (v !== undefined) q.set(k, String(v));
+    return this.request('GET', `${this.sessionPath(node, id)}/work/${encodeURIComponent(work)}/read?${q}`);
+  }
+
+  workOutput(node: string, id: string, work: string, after?: string, wait_s?: number): Promise<WorkOutput> {
+    const q = new URLSearchParams();
+    if (after) q.set('after', after);
+    if (wait_s) q.set('wait_s', String(wait_s));
+    return this.request('GET', `${this.sessionPath(node, id)}/work/${encodeURIComponent(work)}/output?${q}`);
+  }
+
+  stopWork(node: string, id: string, work: string): Promise<{ stopped: boolean }> {
+    return this.request('POST', `${this.sessionPath(node, id)}/work/${encodeURIComponent(work)}/stop`, {}, true);
   }
 
   private sessionPath(node: string, id: string): string {

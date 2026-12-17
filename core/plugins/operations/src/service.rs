@@ -170,6 +170,9 @@ impl Ops {
         if NO_SESSION.contains(&verb) && (st.is_session() || remote) {
             return refusal(format!("{verb} takes this node's own services only"));
         }
+        if verb == "open_requests" && (st.is_session() || plugin != Some("houston")) {
+            return refusal("open_requests answers the plugin houston only");
+        }
         match verb {
             "ops_post" => {
                 let fields: Vec<Option<&str>> = ["kind", "node", "title", "body"].iter().map(|k| args.get(*k).and_then(Value::as_str).filter(|s| !s.trim().is_empty())).collect();

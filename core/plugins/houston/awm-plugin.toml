@@ -14,6 +14,32 @@ name = "houston"
 major = 1
 verbs = ["status"]
 
+# What agents call to put something in Tony's Houston list. Public: an agent on any node reaches it, and the
+# verbs are not gated by trust level. Each takes the calling session from the gateway's token.
+[[tool]]
+name = "basic"
+major = 1
+level = "public"
+verbs = ["ask", "edit", "file", "mine", "show", "withdraw"]
+
+[tool.verb.ask]
+identity = true
+
+[tool.verb.edit]
+identity = true
+
+[tool.verb.file]
+identity = true
+
+[tool.verb.mine]
+identity = true
+
+[tool.verb.show]
+identity = true
+
+[tool.verb.withdraw]
+identity = true
+
 [needs]
 # alcor's grant key, for the sign-in and the acting lock.
 secrets = ["AWM_APPROVER_GRANT_PUBKEY"]
@@ -22,7 +48,7 @@ platform = ["linux"]
 
 [[calls]]
 contract = "harness@1"
-verbs = ["list", "read", "send", "interrupt"]
+verbs = ["list", "read", "send", "interrupt", "resume", "plan", "plan_answer", "work", "work_output", "work_stop"]
 soft = true
 
 [[calls]]
@@ -34,4 +60,10 @@ soft = true
 [[calls]]
 tool = "journal"
 verbs = ["fetch", "lineage"]
+soft = true
+
+# alcor's open approval requests, for the Events list.
+[[calls]]
+tool = "operations"
+verbs = ["open_requests"]
 soft = true

@@ -1,0 +1,112 @@
+//! The tool `basic`: what an agent calls to put something in front of Tony in Houston (docs/harness-chat/API.md § The tool `basic`).
+//! An entry belongs to the calling session, so every verb refuses a call that names none.
+
+use std::sync::Arc;
+
+use awm_plugin_sdk::{Call, Service, VerbError};
+use serde_json::{json, Value};
+
+use crate::events::{Events, Kind, New, Patch};
+
+pub const TOOL: &str = "basic";
+
+fn p(name: &str, ty: &str, required: bool, desc: &str) -> Value {
+    json!({"name": name, "type": ty, "required": required, "description": desc})
+}
+
+fn refusal(why: impl Into<String>) -> Value {
+    json!({"ok": false, "error": why.into()})
+}
+
+/// The calling session's node, id and name.
+fn caller(call: &Call) -> Result<(String, String, String), Value> {
+    let session = call.caller_session().ok_or_else(|| refusal("this verb is for a running session: no calling session"))?;
+    Ok((call.caller_node().to_string(), session.to_string(), call.caller.name.clone().unwrap_or_default()))
+}
+
+fn text(args: &Value, key: &str) -> Option<String> {
+    args.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn options(args: &Value) -> Result<Option<Vec<String>>, Value> {
+    match args.get("options") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(a)) => a.iter().map(|o| o.as_str().map(str::to_string)).collect::<Option<Vec<_>>>().map(Some).ok_or_else(|| refusal("options are strings")),
+        Some(_) => Err(refusal("options is a list of strings")),
+    }
+}
+
+fn absolute(path: &str) -> Result<(), Value> {
+    (path.starts_with('/') && !path.contains('\0')).then_some(()).ok_or_else(|| refusal("path is absolute"))
+}
+
+fn filed(kind: Kind, call: &Call, events: &Events) -> Result<Value, Value> {
+    let (node, session, name) = caller(call)?;
+    let args = call.declared_args();
+    let path = text(&args, "path");
+    if let Some(p) = &path {
+        absolute(p)?;
+    }
+    let new = New { kind, node, session, name, title: text(&args, "title").unwrap_or_default(), text: text(&args, "text").unwrap_or_default(), options: options(&args)?.unwrap_or_default(), path };
+    events.add(new).map(|e| json!({"ok": true, "id": e.id})).map_err(refusal)
+}
+
+fn edited(call: &Call, events: &Events) -> Result<Value, Value> {
+    let (node, session, _) = caller(call)?;
+    let args = call.declared_args();
+    let id = text(&args, "id").ok_or_else(|| refusal("id is required"))?;
+    let patch = Patch { title: text(&args, "title"), text: text(&args, "text"), options: options(&args)?, path: text(&args, "path") };
+    if let Some(p) = patch.path.as_deref().filter(|p| !p.is_empty()) {
+        absolute(p)?;
+    }
+    events.edit(&node, &session, &id, patch).map(|e| json!({"ok": true, "id": e.id})).map_err(refusal)
+}
+
+fn withdrawn(call: &Call, events: &Events) -> Result<Value, Value> {
+    let (node, session, _) = caller(call)?;
+    let id = text(&call.declared_args(), "id").ok_or_else(|| refusal("id is required"))?;
+    events.withdraw(&node, &session, &id).map(|e| json!({"ok": true, "id": e.id})).map_err(refusal)
+}
+
+fn listed(call: &Call, events: &Events) -> Result<Value, Value> {
+    let (node, session, _) = caller(call)?;
+    Ok(json!({"ok": true, "entries": events.mine(&node, &session)}))
+}
+
+fn shown_file(call: &Call) -> Result<Value, Value> {
+    caller(call)?;
+    let args = call.declared_args();
+    let path = text(&args, "path").ok_or_else(|| refusal("path is required"))?;
+    absolute(&path)?;
+    Ok(json!({"ok": true, "path": path}))
+}
+
+type Verb = fn(&Call, &Events) -> Result<Value, Value>;
+
+pub fn register(service: Service, events: Arc<Events>) -> Service {
+    let id = || p("id", "string", true, "The entry's id, as ask or show gave it.");
+    let title = |required| p("title", "string", required, "One line Tony reads in his list.");
+    let body = p("text", "string", false, "Markdown: the question's detail, or what the product is.");
+    let options = p("options", "array", false, "Answers Tony picks with one tap. He can also type his own.");
+    let path = |desc: &str| p("path", "string", false, desc);
+    let verbs: Vec<(&str, &str, Value, Verb)> = vec![
+        ("ask", "Ask Tony a question in his Houston list and keep working. Use this and not your harness's question tool. You need not end your turn: \
+his answer arrives in this session as a message that starts with Answer to \"<title>\", and wakes you when you are idle. Returns the entry's id.",
+         json!([title(true), body.clone(), options.clone()]), |c, e| filed(Kind::Question, c, e)),
+        ("show", "Put something in Tony's Houston list that you want him to look at: a result or a draft. He answers Looks good or replies, and \
+you get that as a message. You go on working. Returns the entry's id.",
+         json!([title(true), body.clone(), path("An absolute path of a file to show with it.")]), |c, e| filed(Kind::Product, c, e)),
+        ("file", "Show a file in the Houston chat as it is on disk, a link and no copy. Use this and not your harness's own way to show a file. Keeps no entry.",
+         json!([p("path", "string", true, "Absolute path of the file."), p("caption", "string", false, "")]), |c, _| shown_file(c)),
+        ("edit", "Change one of your own open entries, by id.", json!([id(), title(false), body, options, path("A new absolute path.")]), edited),
+        ("withdraw", "Close one of your own open entries that no longer needs Tony, by id.", json!([id()]), withdrawn),
+        ("mine", "List your own open entries.", json!([]), |c, e| listed(c, e)),
+    ];
+    verbs.into_iter().fold(service, |service, (name, description, params, run)| {
+        let events = events.clone();
+        service.verb(TOOL, name, description, params, move |call: Call| {
+            let events = events.clone();
+            async move { Ok::<Value, VerbError>(run(&call, &events).unwrap_or_else(|refused| refused)) }
+        })
+    })
+}

@@ -85,6 +85,7 @@ export type LivePush =
   | { t: 'sessions'; sessions: Session[]; nodes: NodeStatus[] }
   | ({ t: 'conv'; node: string; id: string } & Omit<ConvPage, 'start'>)
   | { t: 'stale'; node: string; id: string }
+  | { t: 'events'; open: EventEntry[] }
   | ({ t: 'lock' } & Lock);
 
 export interface Selected { node: string; id: string }
@@ -94,6 +95,8 @@ export interface Facts {
   sessions: { sessions: Session[]; nodes: NodeStatus[] };
   selected: Selected | null;
   lock: Lock;
+  /** The open Events entries of every session. */
+  events: EventEntry[];
   view: 'home' | 'session' | 'events' | 'machines';
 }
 
@@ -111,3 +114,46 @@ export interface ModuleContext {
   space: import('./space').Space;
   api: import('./api').Api;
 }
+
+// --- Events and Status ---------------------------------------------------------------------
+
+export type EventKind = 'question' | 'product' | 'plan' | 'approval';
+export type EventState = 'open' | 'answered' | 'dismissed' | 'withdrawn';
+
+export interface EventEntry {
+  id: string;
+  kind: EventKind;
+  node: string;
+  session: string;
+  name: string;
+  title: string;
+  text: string;
+  options: string[];
+  path: string | null;
+  /** The address of an approval's own page on alcor. */
+  frame: string | null;
+  state: EventState;
+  answer: string | null;
+  at: number;
+  closed_at: number | null;
+  /** The list cut `text`; `GET /api/event/<id>` gives it whole. */
+  cut?: boolean;
+}
+
+export interface EventAnswer { text?: string; option?: string; approve?: boolean }
+
+export interface Todo { id: string; text: string; state: 'pending' | 'in_progress' | 'completed' }
+
+export interface Work {
+  id: string;
+  kind: 'agent' | 'task';
+  title: string;
+  detail: string | null;
+  state: 'running' | 'done' | 'failed' | 'stopped';
+  started_at: number | null;
+  ended_at: number | null;
+  can_stop: boolean;
+}
+
+export interface WorkList { todos: Todo[]; work: Work[] }
+export interface WorkOutput { text: string; end: string; done: boolean; skipped: boolean }

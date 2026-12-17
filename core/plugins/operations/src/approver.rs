@@ -691,6 +691,24 @@ impl Approver {
         Ok(Value::Object(r))
     }
 
+    /// The requests that wait for a decision, for Houston's list: not asks, which need no tap, and not the Ops page's own
+    /// service switches or device enrolments, which Tony opens himself.
+    pub fn open_requests(&self) -> AResult<Value> {
+        let db = self.conn();
+        let mut st = db.prepare(
+            "SELECT request_id, kind, node, reason, requester_session, requester_node, created, expires FROM requests \
+             WHERE status='pending' AND expires>? AND kind<>'ask' AND COALESCE(json_extract(payload, '$.mint'), '')<>'enrol_token' AND COALESCE(json_extract(payload, '$.gate'), '')<>? ORDER BY created",
+        )?;
+        let rows = st.query_map(params![self.now(), crate::api::VAULT_ONLY_GATE], |r| {
+            let id: String = r.get(0)?;
+            Ok(json!({"request_id": id, "type": r.get::<_, String>(1)?, "node": r.get::<_, Option<String>>(2)?, "reason": r.get::<_, Option<String>>(3)?,
+                      "session_id": r.get::<_, Option<String>>(4)?, "session_node": r.get::<_, Option<String>>(5)?,
+                      "asked_at": r.get::<_, f64>(6)?, "expires_at": r.get::<_, f64>(7)?,
+                      "modal_url": format!("{}/modal/approve/{id}", self.config.origin.trim_end_matches('/'))}))
+        })?;
+        Ok(json!({"requests": rows.collect::<Result<Vec<_>, _>>()?}))
+    }
+
     /// The modal's view of a request: exactly what it asks.
     pub fn approval_view(&self, request_id: &str) -> AResult<Value> {
         let mut out = self.approval_get(request_id)?;
