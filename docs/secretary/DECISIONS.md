@@ -51,3 +51,21 @@ This file holds one section per closed topic of the helper agent interview, in t
 - A worker's request to stop or interrupt the helper needs Tony's OK. Tony can restart it from Houston.
 
 **Evidence, read from source.** A seat has no stop guard today. Any trusted session may stop any session (`core/plugins/reflection/src/trust.rs`), and `stop_other` refuses only a job that `start_other` did not create. After such a stop, the seat starts a new agent on its next message and does not resume the old conversation (`core/plugins/channel/src/seat/engine.rs`).
+
+## passwords, 2026-12-17
+
+**Question.** Where do Tony's passwords live, and what may the helper use?
+
+**Tony's words.** "Are there open source alternatives? We can host this by ourselves on Alcor." "vaultwarden, sure". "can this be a plugin? credentials?" "credentials needs access levels". "we need to somehow allow google account, but banks stay off limits". "helper gets more access to credentials."
+
+**Design.**
+- Vaultwarden runs on alcor and answers only on Tailscale. Tony uses the normal Bitwarden apps and moves his passwords out of Chrome. It updates by itself, because recent releases fix security holes. An encrypted copy goes to another machine each night. Tony keeps the master password on paper.
+- A new awm plugin, `credentials`, runs on alcor in front of it. It fills a login into alcor's browser, renews sign-ins that expire, and lists what exists and when it ends. It returns no password to any agent. It checks that the page belongs to the login's site before it fills.
+- Only the helper can fill and renew. `auth` stays separate: it controls who gets into awm.
+- Each login has a level, and the plugin enforces it:
+  - **open**: the helper uses it when Tony asks. This is the default.
+  - **confirm**: each use waits for Tony's OK in Events. His main Google account is here.
+  - **never**: the plugin has no copy. His banks and Wealthsimple are here. Tony signs in himself, and the helper reads what stays signed in.
+- The first uses are a Claude Code sign-in, which tests the renewal with no password, and DeviantArt, which tests a stored password. This replaces the Houston interview's choice to build nothing for Claude renewals.
+
+**Open.** Whether the plugin fills a payment card. See `STACK.md`.

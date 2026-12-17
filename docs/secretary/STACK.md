@@ -14,7 +14,7 @@ passwords
 
 ## Waiting on the user
 
-- passwords: which password manager, and how much of it the helper reaches. Asked 2026-12-17.
+- passwords: may `credentials` fill a payment card. A: yes, one card, each use needs his OK (recommended). B: no, the helper stops at the payment page. Asked 2026-12-17.
 
 ## Preferences
 
@@ -26,6 +26,8 @@ passwords
 ## Stack (top first)
 
 - passwords: "we probably need a password manager, honestly. It's got to move off of Google. Currently all my passwords live in Chrome."
+  - Tony, 2026-12-17: "recently deneb went down becuase the payment method expired. helper needs to be able to help with this as much as possible".
+  - The record (journal aa10d239) says the Tencent payment hold had cleared before the outage of 2026-12-16, and that nginx lost port 443 to Tailscale during an upgrade. The repo fix for that had not landed when the journal was posted.
 - sign-ins: "Please, do this sign in for me with that agent"
 - purchases: "can you help me buy peanuts on Amazon? ... bring it all the way up, and then I just do one approval and it goes through." and "buying stays off. That's reasonable."
 - accounts: "I want this to be plugged in to everything that I can plug into." He named UBC mail, Google Calendar, Slack and Wealthsimple. Text messages: his phone is unknown.
@@ -42,6 +44,7 @@ passwords
   - Houston's voice decision covers speech to text that Tony checks before he sends it. It has no speech out and no hands-free turn taking.
   - Tony, 2026-12-17: "Let's do the conversation skill at the end."
   - Proposed: two parts. A manners skill that any agent can load, and turn timing built into what carries the voice.
+  - Tony, 2026-12-17: "I think I want voice to work through Discord." Discord's app keeps a call going with the screen locked. Not tested: a bot that talks in a voice channel.
   - Open: how he talks in the car. A: a voice mode in the Houston page (recommended first). B: a phone call to the agent. C: typed chat only, with the manners skill.
 
 ## Facts found
