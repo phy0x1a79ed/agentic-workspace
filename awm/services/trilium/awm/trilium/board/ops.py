@@ -46,6 +46,18 @@ def _epoch(v: Any) -> float | None:
         return None
 
 
+def _harnesses(rows: Any) -> list[dict[str, Any]] | None:
+    """A node's ``harnesses`` report as the New agent popup reads it. None when the node sent none,
+    which an older node does: the popup then offers Claude's four models."""
+    if not isinstance(rows, list):
+        return None
+    return [{"harness": text(h.get("harness")), "platform": text(h.get("platform")), "label": text(h.get("label")),
+             "models": [m for m in h.get("models") or [] if isinstance(m, dict)],
+             "allowance": [a for a in h.get("allowance") or [] if isinstance(a, dict)],
+             "error": text(h.get("error"))}
+            for h in rows if isinstance(h, dict)]
+
+
 def _node(row: dict[str, Any], portals: dict[str, str]) -> dict[str, Any]:
     """One ``telemetry nodes`` row, as the pages read it. Its sessions are cards, so the row leaves
     them out. ``enabled`` is None from an older node."""
@@ -64,7 +76,8 @@ def _node(row: dict[str, Any], portals: dict[str, str]) -> dict[str, Any]:
                         for p in row.get("plugins") or [] if isinstance(p, dict)],
             "providers": [{"id": text(p.get("id")), "ssh": text(p.get("ssh")), "slots": int(p.get("slots") or 0),
                            "cpus": p.get("cpus"), "mem_mb": p.get("mem_mb"), "running": int(p.get("running") or 0)}
-                          for p in row.get("providers") or [] if isinstance(p, dict)]}
+                          for p in row.get("providers") or [] if isinstance(p, dict)],
+            "harnesses": _harnesses(row.get("harnesses"))}
 
 
 def _edges(edges: dict[str, Any]) -> dict[str, Any]:

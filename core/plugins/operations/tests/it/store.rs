@@ -29,6 +29,7 @@ fn the_roster_gives_every_session_a_card_placed_by_its_state() {
     let (_d, st) = fresh();
     let full = LiveSession {
         session_id: "ccA".into(), name: Some("fix-tunnel".into()), link: Some("https://claude.ai/code/a".into()),
+        open: Some(json!({"kind": "command", "value": "cxh --resume ccA"})),
         project: Some("awm".into()), scope: Some("dev".into()), state: Some("working".into()), private: true, ..LiveSession::default()
     };
     let blocked_again = || LiveSession { needs: Some("approve the edit".into()), ..live("ccB", Some("blocked")) };
@@ -37,6 +38,7 @@ fn the_roster_gives_every_session_a_card_placed_by_its_state() {
     let a = st.card_get("ccA").unwrap();
     assert_eq!((s(&a["title"]), s(&a["node"]), s(&a["rc_url"]), s(&a["scope"])), ("fix-tunnel".into(), "mizar".into(), "https://claude.ai/code/a".into(), "dev".into()));
     assert_eq!((a["private"].clone(), s(&a["section"])), (json!(true), "working".into()));
+    assert_eq!((a["open"].clone(), st.card_get("ccC").unwrap()["open"].clone()), (json!({"kind": "command", "value": "cxh --resume ccA"}), Value::Null));
     assert_eq!(place(&st, "ccB"), ("needs_you".into(), json!("blocked")));
     assert_eq!(st.card_get("ccB").unwrap()["reason"], "approve the edit");
     assert_eq!(place(&st, "ccC"), ("idle".into(), Value::Null));
