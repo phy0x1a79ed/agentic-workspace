@@ -34,6 +34,22 @@ fn attach_name(session: &str) -> Option<String> {
     awm_plugin_sdk::ids::SessionId::parse(session).ok()?.job_dir().map(str::to_string)
 }
 
+/// How a person opens the session: its `open` as its harness reported it, else its Remote
+/// Control link. Only a Claude Code session also attaches by name, so no other harness's gets
+/// a `claude attach` line.
+fn open_line(card: &Value, session: &str, node: &str) -> String {
+    let url = |u: &str| format!("\nOpen: {u}");
+    let mut lines = match (card["open"]["kind"].as_str(), card["open"]["value"].as_str()) {
+        (Some("url"), Some(u)) => url(u),
+        (Some("command"), Some(c)) => format!("\nOpen: `{c}` on {node}"),
+        _ => card["rc_url"].as_str().filter(|u| !u.is_empty()).map(url).unwrap_or_default(),
+    };
+    if let Some(job) = attach_name(session) {
+        lines += &format!("\nAttach: `claude attach {job}` on {node}");
+    }
+    lines
+}
+
 /// Who is calling, from the gateway's stamps.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stamp {
@@ -175,9 +191,8 @@ impl Front {
         };
         let mut out = self.card_write("card_ask", &session, &c, json!({"kind": kind, "reason": text})).await?;
         let who = c.name.clone().unwrap_or_else(|| session.clone());
-        let attach = attach_name(&session).or_else(|| c.name.clone()).unwrap_or_else(|| "<session>".into());
-        let open = out["rc_url"].as_str().filter(|u| !u.is_empty()).map(|u| format!("\nOpen: {u}")).unwrap_or_default();
-        let message = format!("**{who}** on **{node}** {need}.\n{text}\nReply here to answer it.{open}\nAttach: `claude attach {attach}` on {node}");
+        let how = open_line(&out, &session, &node);
+        let message = format!("**{who}** on **{node}** {need}.\n{text}\nReply here to answer it.{how}");
         out["notified"] = json!(self.dm_about(&message, &session, &node).await);
         if kind == "blocked" && a.get("urgent") == Some(&json!(true)) {
             let card = out["card_id"].as_str().unwrap_or(&session).to_string();
@@ -399,5 +414,25 @@ impl Front {
             _ => Err(format!("unknown verb {verb:?}")),
         };
         out.unwrap_or_else(|e| json!({"ok": false, "error": e}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The chat notice names the way in that the session's harness reported, and a Claude
+    /// attach line only for a Claude session.
+    #[test]
+    fn the_notice_prints_the_way_to_open_each_harness_session() {
+        let cc = "cc87fa5b1be1cd4cbd8fffc6692d398700";
+        let (cx, ds) = ("cx01a12f8c9d617da2bc4f3cd7a1115249", "ds5bef7a49fad645afa2c94d8c2668f3e9");
+        let claude = json!({"rc_url": "https://claude.ai/code/s1"});
+        assert_eq!(open_line(&claude, cc, "mizar"), "\nOpen: https://claude.ai/code/s1\nAttach: `claude attach 87fa5b1b` on mizar");
+        let codex = json!({"rc_url": null, "open": {"kind": "command", "value": "cxh attach cx01a12f8c"}});
+        assert_eq!(open_line(&codex, cx, "mizar"), "\nOpen: `cxh attach cx01a12f8c` on mizar");
+        let fork = json!({"open": {"kind": "url", "value": "http://127.0.0.1:12311/#ds5bef7a49"}});
+        assert_eq!(open_line(&fork, ds, "altair"), "\nOpen: http://127.0.0.1:12311/#ds5bef7a49");
+        assert_eq!(open_line(&json!({}), cx, "mizar"), "", "a session with no way in says none");
     }
 }

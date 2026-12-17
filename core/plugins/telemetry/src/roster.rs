@@ -50,6 +50,9 @@ pub struct Session {
     /// The session's claude.ai link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// How a person opens it, as the harness reported: `{kind: "url" | "command", value}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<Value>,
     #[serde(default)]
     pub remote_control: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -152,6 +155,8 @@ pub enum Item {
     Boot(Boot),
     /// The node's outsource providers, read on each beat.
     Providers { rows: Vec<ProviderRow> },
+    /// Each harness of the node with its models and allowance: the answer of `reflection models`.
+    Harnesses { rows: Vec<Value> },
     /// The node's own catalogue entries as other nodes may see them, and the calls its plugins
     /// made to other plugins in the force window: caller → `tool verb` → count.
     Mesh { catalogue: Value, #[serde(default)] calls: Calls },
@@ -240,6 +245,9 @@ pub struct NodeState {
     pub plugins: Vec<PluginRow>,
     #[serde(default)]
     pub providers: Vec<ProviderRow>,
+    /// The last `reflection models` rows. Empty until the node reports them.
+    #[serde(default)]
+    pub harnesses: Vec<Value>,
     #[serde(default)]
     pub boot: Option<Boot>,
     /// When the watch told the operator the node went silent.
@@ -427,7 +435,7 @@ impl Roster {
             .iter()
             .filter(|(name, _)| only.is_none_or(|o| o == name.as_str()))
             .map(|(name, n)| {
-                json!({
+                let mut row = json!({
                     "node": name,
                     "role": n.role,
                     "portal": n.portal,
@@ -444,7 +452,11 @@ impl Roster {
                         "tool": t, "host": u.host, "listed": u.listed, "reach": u.reach(),
                         "last_checked": u.last_checked, "last_used": u.last_used, "last_ok": u.last_ok,
                     })).collect::<Vec<_>>(),
-                })
+                });
+                if !n.harnesses.is_empty() {
+                    row["harnesses"] = json!(n.harnesses);
+                }
+                row
             })
             .collect();
         json!({"rev": self.rev, "nodes": rows})
@@ -733,6 +745,7 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
                         session.scope = session.scope.or_else(|| old.scope.clone());
                         session.kind = session.kind.or_else(|| old.kind.clone());
                         session.pool = session.pool.or_else(|| old.pool.clone());
+                        session.open = session.open.or_else(|| old.open.clone());
                         session.started = session.started.or(old.started);
                         if event != "private" {
                             session.private |= old.private;
@@ -791,6 +804,12 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
         Item::Providers { rows } => {
             if rows != state.providers {
                 state.providers = rows;
+                out.changed.insert("nodes");
+            }
+        }
+        Item::Harnesses { rows } => {
+            if rows != state.harnesses {
+                state.harnesses = rows;
                 out.changed.insert("nodes");
             }
         }
@@ -859,6 +878,26 @@ mod tests {
         let rev = r.rev;
         let a = r.apply("mizar", vec![stopped], now);
         assert!(a.sessions.is_empty() && !a.changed.contains("sessions") && r.rev == rev);
+    }
+
+    /// The board reads both from `telemetry nodes`: a node's harness report, and each session's `open`.
+    #[test]
+    fn the_nodes_view_carries_the_harness_report_and_how_to_open_a_session() {
+        let mut r = Roster::default();
+        let now = t("2026-11-07T10:00:00Z");
+        let open = json!({"kind": "command", "value": "cxh attach cx1"});
+        r.apply("mizar", vec![hello(vec![Session { open: Some(open.clone()), ..sess("cx1") }, sess("cc1")])], now);
+        assert!(r.nodes_view(None, false, now)["nodes"][0].get("harnesses").is_none(), "a node that sent no report has no key");
+
+        let rows = vec![json!({"harness": "harness-cx", "platform": "cx", "models": [{"id": "gpt-x"}], "allowance": [{"service": "cx"}]})];
+        r.apply("mizar", vec![Item::Harnesses { rows: rows.clone() }], now);
+        let renamed = Item::Session { event: "renamed".into(), session: Session { name: Some("new".into()), ..sess("cx1") }, ts: Some(now) };
+        r.apply("mizar", vec![renamed], now);
+        let view = r.nodes_view(None, false, now);
+        let sessions = view["nodes"][0]["sessions"].as_array().unwrap();
+        assert_eq!(view["nodes"][0]["harnesses"], json!(rows));
+        assert_eq!(sessions.iter().find(|s| s["session_id"] == "cx1").unwrap()["open"], open, "a rename keeps it");
+        assert!(sessions.iter().find(|s| s["session_id"] == "cc1").unwrap().get("open").is_none());
     }
 
     #[test]

@@ -4,11 +4,15 @@
 //! source `transcripts`. The verbs live on the `journal` tool, each named `transcript_<verb>`:
 //! `transcript_search` and `transcript_status` face agents, and the rest face plugins only.
 //!
+//! Codex and DeepSeek sessions reach the same archive and index by [`foreign`]: a sweep copies
+//! them there and never touches the originals.
+//!
 //! `transcript_prune` is the one verb that destroys data, so it dry-runs unless told otherwise. A peer may not sweep or prune, and sees nothing of a privately
 //! marked project, nor of a session that ever worked under a marked path. No caller sees a
 //! session that social served from a grant (its transcript holds `privacy::CONFIDENTIAL`).
 
 pub mod daily;
+pub mod foreign;
 pub mod index;
 pub mod layout;
 pub mod runs;
@@ -23,11 +27,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use awm_plugin_sdk::ids::Platform;
 use awm_plugin_sdk::privacy;
 use awm_plugin_sdk::{Call, CallOpts, Context, Service, VerbError};
 use awm_store::Store;
 use serde_json::{json, Value};
 
+use crate::foreign::{Kind, Roots};
 use crate::index::TxIndex;
 use crate::layout::{sessions, Side, Tree};
 pub use awm_pycompat::repr::{py_str, truthy};
@@ -68,49 +74,80 @@ impl From<awm_index::IndexError> for Fail {
 
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Which Claude sessions a running Claude Code process holds. Unreadable means live: an error
-/// stops the sweep.
+/// Which sessions a running harness process holds. Unreadable means live: an error stops the
+/// sweep for that harness.
 pub trait Live: Send + Sync {
+    /// The Claude Code sessions.
     fn session_ids(&self) -> BoxFut<'_, Result<HashSet<String>, String>>;
+
+    /// The sessions of a mirrored harness. The default has no answer, so nothing is copied.
+    fn harness_ids(&self, kind: Kind) -> BoxFut<'_, Result<HashSet<String>, String>> {
+        Box::pin(async move { Err(format!("no one was asked for the live {} sessions", kind.name())) })
+    }
 }
 
-/// cch's answer through the gateway.
-pub struct Cch(pub Context);
+/// The answer of each harness plugin on this node, asked through the gateway by platform.
+pub struct Harnesses(pub Context);
 
-impl Live for Cch {
+impl Harnesses {
+    /// `live_session_ids` of the local `harness@1` provider with platform `platform`.
+    async fn ask(&self, platform: Platform) -> Result<HashSet<String>, String> {
+        let hub = self.0.hub();
+        let opts = CallOpts { timeout: Duration::from_secs(30), ..CallOpts::default() };
+        let here = awm_plugin_sdk::config::here();
+        let code = platform.code();
+        let rows = hub.providers("harness", 1).await.map_err(|e| format!("the harness providers are unknown: {e}"))?;
+        for row in rows.iter().filter(|r| r["node"].as_str().is_some_and(|n| awm_plugin_sdk::config::label(n) == here)) {
+            let Some(tool) = row["name"].as_str() else { continue };
+            let Ok(about) = hub.call_with(tool, "platform", json!({}), &opts).await else { continue };
+            if about["code"] != code {
+                continue;
+            }
+            let out = hub.call_with(tool, "live_session_ids", json!({}), &opts).await.map_err(|e| {
+                tracing::error!("transcripts: sweep blocked for {code}, {tool} did not answer: {e}");
+                format!("{tool} did not answer live_session_ids: {e}")
+            })?;
+            return live_ids_of(tool, &out);
+        }
+        Err(format!("no {code} harness answered on this node"))
+    }
+}
+
+impl Live for Harnesses {
     fn session_ids(&self) -> BoxFut<'_, Result<HashSet<String>, String>> {
-        Box::pin(async move {
-            let opts = CallOpts { timeout: Duration::from_secs(30), ..CallOpts::default() };
-            let out = match self.0.hub().call_with("harness-cc", "live_session_ids", json!({}), &opts).await {
-                Ok(v) => v,
-                Err(e) => {
-                    tracing::error!("transcripts: sweep blocked, cch did not answer: {e}");
-                    return Err(format!("cch did not answer live_session_ids: {e}"));
-                }
-            };
-            live_ids(&out)
-        })
+        Box::pin(self.ask(Platform::Claude))
+    }
+
+    fn harness_ids(&self, kind: Kind) -> BoxFut<'_, Result<HashSet<String>, String>> {
+        Box::pin(self.ask(kind.platform()))
     }
 }
 
 /// The ids in cch's `live_session_ids` answer, or why it is no list.
 pub fn live_ids(out: &Value) -> Result<HashSet<String>, String> {
+    live_ids_of("cch", out)
+}
+
+/// The ids in the answer of harness plugin `who`, or why it is no list.
+pub fn live_ids_of(who: &str, out: &Value) -> Result<HashSet<String>, String> {
     if !out.get("ok").is_some_and(truthy) {
         let reason = match out {
             Value::Object(m) => m.get("reason").map_or("None".to_string(), py_str),
             other => py_str(other),
         };
         tracing::error!("transcripts: sweep blocked: {reason}");
-        return Err(format!("cch cannot list the live sessions: {reason}"));
+        return Err(format!("{who} cannot list the live sessions: {reason}"));
     }
     Ok(out["session_ids"].as_array().into_iter().flatten().map(py_str).collect())
 }
 
-/// The state: the trees, the run history, cch and the archive's index.
+/// The state: the trees, the run history, the harnesses and the archive's index.
 pub struct App {
     pub tree: Tree,
     pub store: Store,
     pub live: Box<dyn Live>,
+    /// Where Codex and DeepSeek keep their sessions. None by default.
+    pub roots: Roots,
     /// The index's LanceDB directory, `<AWM_DIR>/services/kb/lance/transcripts`.
     pub lance: PathBuf,
     /// Open once [`start`] has run.
@@ -127,7 +164,7 @@ pub fn lance_dir(awm_dir: &Path) -> PathBuf {
 pub fn open(awm_dir: &Path, state_dir: &Path, ctx: Context) -> anyhow::Result<Arc<App>> {
     std::fs::create_dir_all(state_dir)?;
     let store = Store::open(state_dir.join("transcripts.db"))?;
-    Ok(Arc::new(App::new(Tree::home(), store, Box::new(Cch(ctx)), lance_dir(awm_dir))))
+    Ok(Arc::new(App::new(Tree::home(), store, Box::new(Harnesses(ctx)), lance_dir(awm_dir)).with_roots(foreign::Roots::from_env(awm_dir))))
 }
 
 /// The start step: the run history at schema v2, and the index.
@@ -267,7 +304,40 @@ pub fn status_report(tree: &Tree, days: f64, prune_days: Option<f64>, hide: Opti
 
 impl App {
     pub fn new(tree: Tree, store: Store, live: Box<dyn Live>, lance: PathBuf) -> Self {
-        App { tree, store, live, lance, index: tokio::sync::OnceCell::new() }
+        App { tree, store, live, roots: Roots::default(), lance, index: tokio::sync::OnceCell::new() }
+    }
+
+    pub fn with_roots(mut self, roots: Roots) -> Self {
+        self.roots = roots;
+        self
+    }
+
+    /// Copy the idle Codex and DeepSeek sessions into the archive and index them. A harness that
+    /// did not list its live sessions is skipped whole: unknown is not empty. `None` when no
+    /// harness has a root.
+    pub async fn mirror(&self, dry_run: bool) -> Option<Value> {
+        let mut report = serde_json::Map::new();
+        for kind in Kind::ALL.into_iter().filter(|k| self.roots.root(*k).is_some()) {
+            let entry = match self.live.harness_ids(kind).await {
+                Err(why) => {
+                    tracing::warn!("transcripts: {} sessions not mirrored: {why}", kind.name());
+                    json!({"skipped": why})
+                }
+                Ok(live) => {
+                    let (roots, tree) = (self.roots.clone(), self.tree.clone());
+                    let done = blocking(move || foreign::mirror(&tree, &foreign::find(&roots, kind), &live, dry_run, sweep::now())).await;
+                    match done {
+                        Ok((counts, moved)) => {
+                            self.index_moved(moved).await;
+                            counts
+                        }
+                        Err(e) => json!({"skipped": e.message}),
+                    }
+                }
+            };
+            report.insert(kind.name().into(), entry);
+        }
+        (!report.is_empty()).then_some(Value::Object(report))
     }
 
     /// The open index, or why there is none yet.
@@ -346,6 +416,9 @@ impl App {
         let tree = self.tree.clone();
         let (mut result, moved) = blocking(move || sweep::archive_sessions(&tree, days, dry_run, &live, None)).await?;
         self.index_moved(moved).await;
+        if let Some(foreign) = self.mirror(dry_run).await {
+            result["foreign"] = foreign;
+        }
         let trigger = a.get("_trigger").and_then(Value::as_str).unwrap_or(trigger).to_string();
         result["run"] = json!(runs::record(&self.store, "sweep", &result, &trigger).await?);
         Ok(result)
