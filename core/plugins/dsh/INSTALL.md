@@ -45,7 +45,7 @@ The fork runs one MCP client for every session. dsh writes a secret to `<state>/
 
 ## Sessions, context and hooks
 
-dsh keeps one record per session in `<state>/sessions/<session_id>.json`: who started it, whether it is pinned or retired, the worker brief, and whether its next prompt owes context. The record outranks the fork's own flags. `stop` without `keep` cancels, unloads and archives the session and marks it retired, and `resume` clears the mark.
+dsh keeps one record per session in `<state>/sessions/<session_id>.json`: who started it, whether it is pinned and its phase (live, parked or retired), the worker brief, and whether its next prompt owes context. The record outranks the fork's own flags. `stop` without `keep` cancels, unloads and archives the session and marks it retired. `stop` with `keep` parks it. `resume` marks it live.
 
 The fork starts only when a session starts. It runs with `DSH_PERMISSION_MODE=danger-full-access`, so no approval prompt appears. `respond` answers one that does appear.
 
@@ -61,7 +61,7 @@ The fork changes a model only through dsh or its own page, and the page's change
 
 ## Session events
 
-dsh sends `started`, `stopped` (with `retired` for a retired session), `renamed` and `state` (working, blocked with `needs`, done) to reflection `harness_event`, with `session_kind` `web`, when its `events.mux` stream or a verb's own `session.list` shows a change. It drops a failed send instead of spooling it to `unsent.jsonl`. At boot dsh reads the current set and sends nothing. The end of a compact or of a command with a follow-up goes the other way: it is a ticket, spooled and resent.
+dsh sends `started`, `stopped` (with `retired` for a retired session), `renamed` and `state` (working, blocked with `needs`, done) to reflection `harness_event`, with `session_kind` `web`, when its `events.mux` stream or a verb's own `session.list` shows a change. It drops a failed send instead of spooling it to `unsent.jsonl`. At boot dsh reads the current set and sends nothing. Once per boot id it also revives the pinned sessions, starting the fork only when one is pinned, tries up to five times and writes the report with its failures, which the gateway's boot standby waits for. The end of a compact or of a command with a follow-up goes the other way: it is a ticket, spooled and resent.
 
 ## Tracked configuration
 

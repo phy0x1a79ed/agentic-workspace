@@ -17,7 +17,7 @@ use awm_harness::hooks::{card, epoch_now, payload as object, start};
 use serde_json::{json, Map, Value};
 
 use crate::paths::Paths;
-use crate::records::Records;
+use crate::records::{Phase, Records};
 use crate::sessions::{card_todos, r9, PLATFORM};
 
 /// The hooks dsh writes itself: `(name, entries as (event, matcher, timeout))`.
@@ -117,8 +117,16 @@ pub fn context(input: &[u8], hub: &dyn Hub, records: &Records) -> Option<String>
     let fork_id = payload.get("session_id").and_then(Value::as_str).filter(|s| !s.is_empty())?;
     let cwd = payload.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty())?;
     let sid = r9(fork_id)?;
-    let (due, model, extra) = records.update(&sid, fork_id, |rec| (rec.due.clone(), rec.model.clone(), rec.extra_context.clone()));
-    let due = due?;
+    // Read first: most prompts have nothing due and cost no write.
+    let rec = match records.get(&sid) {
+        Some(rec) => rec,
+        None => records.update(&sid, fork_id, |rec| rec.clone()),
+    };
+    if rec.phase == Some(Phase::Parked) {
+        // A prompt from the fork's own page wakes a parked session.
+        records.update(&sid, fork_id, |rec| rec.phase = Some(Phase::Live));
+    }
+    let (due, model, extra) = (rec.due.clone()?, rec.model, rec.extra_context);
     let ask = ContextAsk { harness: PLATFORM.into(), model: model.clone(), cwd: cwd.into(), session_id: Some(sid.clone()), event: due.clone() };
     let loaded = if due == "model" { start::sections(hub, &ask) } else { start::context(hub, &ask) }?;
     // The due mark goes only once the fetch returned text, and only to the prompt that clears it:
@@ -189,7 +197,7 @@ pub fn sign_in(paths: &Paths, input: &[u8]) {
         return;
     }
     if let Ok(keys) = Keys::open(&paths.secret_file()) {
-        std::env::set_var("AWM_SESSION_KEY", keys.sign(&sid));
+        std::env::set_var(awm_proto::native::SESSION_KEY_ENV, keys.sign(&sid));
     }
 }
 
@@ -253,6 +261,14 @@ mod tests {
         let first = text(context(&prompt(&cwd), &hub, &records));
         assert_eq!(first, "the scope brief\n\nsections for \"start\" on \"m1\"\n\nworker brief");
         assert!(context(&prompt(&cwd), &hub, &records).is_none(), "a second prompt carries nothing");
+        let file = dir.path().join("records").join(format!("{}.json", crate::fixtures::R9));
+        let written = std::fs::metadata(&file).unwrap().modified().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        context(&prompt(&cwd), &hub, &records);
+        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), written, "a prompt with nothing due writes nothing");
+        records.update(crate::fixtures::R9, crate::fixtures::FORK, |r| r.phase = Some(Phase::Parked));
+        context(&prompt(&cwd), &hub, &records);
+        assert_eq!(records.get(crate::fixtures::R9).unwrap().phase, Some(Phase::Live), "a prompt from the fork's page wakes a parked session");
         records.update(crate::fixtures::R9, crate::fixtures::FORK, |r| {
             r.model = Some("m2".into());
             r.due = Some("model".into());
@@ -357,7 +373,7 @@ mod tests {
         impl Hub for Gateway {
             fn invoke(&self, name: &str, _: &Value, _: u32, _: Duration) -> Result<Value, PostError> {
                 assert_eq!(name, "reflection_whoami");
-                let key = std::env::var("AWM_SESSION_KEY").unwrap_or_default();
+                let key = std::env::var(awm_proto::native::SESSION_KEY_ENV).unwrap_or_default();
                 let trusted = self.0.verify(&key) == Some(crate::fixtures::R9);
                 Ok(json!({"result": {"trust": if trusted { "trusted" } else { "untrusted" }}}))
             }
@@ -376,12 +392,12 @@ mod tests {
                 assert!(cap(&event(sid, "SubagentStart", &format!("a{n}")), &hub, &counters, 1).is_none());
             }
         }
-        std::env::remove_var("AWM_SESSION_KEY");
+        std::env::remove_var(awm_proto::native::SESSION_KEY_ENV);
         let ask = |sid: &str| {
             let input = event(sid, "PreToolUse", "");
             sign_in(&paths, &input);
             let out = cap(&input, &hub, &counters, 1);
-            std::env::remove_var("AWM_SESSION_KEY");
+            std::env::remove_var(awm_proto::native::SESSION_KEY_ENV);
             out
         };
         assert!(ask(crate::fixtures::FORK).is_none(), "a session dsh knows signs in, and its trust lifts the cap");

@@ -51,14 +51,12 @@ impl Waiting {
         let mut set = self.0.lock().unwrap();
         let before = set.len();
         match method {
-            "approval/requested" => {
-                let ask = Ask::Approval { approval_id: text(payload, "approvalId"), tool: text(payload, "toolName"), reason: text(payload, "reason") };
-                set.retain(|p| p.rpc_id != rpc_id);
-                set.push(Pending { rpc_id, session, ask });
-                return true;
-            }
-            "question/requested" => {
-                let ask = Ask::Question { questions: payload.get("questions").cloned().unwrap_or(Value::Null) };
+            "approval/requested" | "question/requested" => {
+                let ask = if method == "approval/requested" {
+                    Ask::Approval { approval_id: text(payload, "approvalId"), tool: text(payload, "toolName"), reason: text(payload, "reason") }
+                } else {
+                    Ask::Question { questions: payload.get("questions").cloned().unwrap_or(Value::Null) }
+                };
                 set.retain(|p| p.rpc_id != rpc_id);
                 set.push(Pending { rpc_id, session, ask });
                 return true;

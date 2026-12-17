@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, Notify};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::fork::Fork;
-use crate::records::Records;
+use crate::records::{Phase, Records};
 use crate::sessions::{list_all, r9, row};
 use crate::supervisor::listening;
 use crate::waiting::Waiting;
@@ -83,10 +83,13 @@ pub fn can_change_the_set(frame: &Value) -> bool {
     })
 }
 
+/// What dsh last saw of a live session.
 #[derive(Clone)]
-struct Seen {
-    name: Value,
-    cwd: Value,
+pub struct Seen {
+    pub name: Value,
+    pub cwd: Value,
+    pub parent: Value,
+    pub fork_id: Value,
     state: String,
     needs: Value,
 }
@@ -133,8 +136,13 @@ impl Lifecycle {
     }
 
     /// A session was retired: look again, so it is reported stopped.
-    pub fn retired(&self, _session_id: &str) {
+    pub fn retired(&self) {
         self.dirty.notify_one();
+    }
+
+    /// The live session `session_id` as last seen, None when it is not live or not yet seen.
+    pub fn seen(&self, session_id: &str) -> Option<Seen> {
+        self.state.lock().unwrap().seen.as_ref()?.get(session_id).cloned()
     }
 
     /// One frame of the fork's stream. A compaction's end makes the next prompt carry the
@@ -181,7 +189,7 @@ impl Lifecycle {
                 ev["needs"] = s.needs.clone();
             }
         }
-        if kind == "stopped" && self.records.get(session_id).is_some_and(|r| r.retired) {
+        if kind == "stopped" && self.records.get(session_id).is_some_and(|r| r.phase == Some(Phase::Retired)) {
             ev["retired"] = json!(true);
         }
         let _ = self.out.send(ev);
@@ -198,7 +206,7 @@ impl Lifecycle {
             .filter_map(|r| {
                 let sid = r["session_id"].as_str()?.to_string();
                 let state = r["state"].as_str().unwrap_or("idle").to_string();
-                Some((sid, Seen { name: r["name"].clone(), cwd: r["cwd"].clone(), state, needs: r["needs"].clone() }))
+                Some((sid, Seen { name: r["name"].clone(), cwd: r["cwd"].clone(), parent: r["parent"].clone(), fork_id: r["fork_session_id"].clone(), state, needs: r["needs"].clone() }))
             })
             .collect();
         let mut st = self.state.lock().unwrap();

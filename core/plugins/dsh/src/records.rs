@@ -8,6 +8,23 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+/// A session dsh stopped or resumed. The fork cannot clear its `archived` flag, so a resumed
+/// session is `Live` and the record outranks the flag. A `Parked` session was stopped with
+/// `keep`: still loaded, reads as stopped until a prompt from the fork's own page makes it live.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    Live,
+    Parked,
+    Retired,
+}
+
+impl Phase {
+    pub fn stopped(self) -> bool {
+        self != Phase::Live
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     pub session_id: String,
@@ -17,30 +34,18 @@ pub struct Record {
     #[serde(default)]
     pub scope: Option<String>,
     #[serde(default)]
-    pub lobby: bool,
-    #[serde(default)]
     pub parent: Option<String>,
     #[serde(default)]
     pub started_by: Option<String>,
     #[serde(default)]
     pub pinned: bool,
-    /// Stopped without `keep`: the session is unloaded and no longer counts as live.
+    /// What dsh decided about the session. Absent, the fork's `archived` flag decides.
     #[serde(default)]
-    pub retired: bool,
-    /// Resumed after a stop: dsh's record outranks the fork's `archived` flag, which the fork
-    /// cannot clear.
-    #[serde(default)]
-    pub resumed: bool,
-    #[serde(default)]
-    pub replaces: Option<String>,
-    #[serde(default)]
-    pub tags: Vec<String>,
+    pub phase: Option<Phase>,
     /// The worker brief and the added system prompt, which every prompt after a start or a
     /// compact carries once.
     #[serde(default)]
     pub extra_context: Option<String>,
-    #[serde(default)]
-    pub started_ms: i64,
     /// What the next prompt must carry: `start`, `compact` or `model`.
     #[serde(default)]
     pub due: Option<String>,
@@ -71,8 +76,16 @@ impl Records {
         (plain && !session_id.is_empty()).then(|| self.dir.join(format!("{session_id}.json")))
     }
 
+    /// A record from before `phase` carries `retired` and `resumed` flags instead.
     fn read(path: &Path) -> Option<Record> {
-        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+        let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        let flag = |doc: &mut serde_json::Value, k: &str| doc.as_object_mut().and_then(|o| o.remove(k)).and_then(|v| v.as_bool()).unwrap_or(false);
+        let (retired, resumed) = (flag(&mut doc, "retired"), flag(&mut doc, "resumed"));
+        let old = if retired { Some("retired") } else if resumed { Some("live") } else { None };
+        if let (Some(old), Some(obj)) = (old, doc.as_object_mut()) {
+            obj.entry("phase").or_insert(old.into());
+        }
+        serde_json::from_value(doc).ok()
     }
 
     pub fn get(&self, session_id: &str) -> Option<Record> {
@@ -136,5 +149,8 @@ mod tests {
         assert_eq!((got.pinned, got.due.as_deref(), got.fork_session_id.as_str()), (true, Some("start"), "session-0"));
         assert!(r.get("../x").is_none());
         assert_eq!(r.all().len(), 1);
+        std::fs::write(dir.path().join("ds01.json"), r#"{"session_id":"ds01","fork_session_id":"session-1","retired":true,"tags":["a"]}"#).unwrap();
+        std::fs::write(dir.path().join("ds02.json"), r#"{"session_id":"ds02","fork_session_id":"session-2","resumed":true}"#).unwrap();
+        assert_eq!((r.get("ds01").unwrap().phase, r.get("ds02").unwrap().phase, got.phase), (Some(Phase::Retired), Some(Phase::Live), None), "an old record still loads");
     }
 }
