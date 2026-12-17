@@ -317,31 +317,28 @@ impl Events {
         open.into_iter().chain(shut).map(|e| shown(e, sessions)).collect()
     }
 
-    /// Ask each waiting session for its plan, and forget the plans of sessions that stopped waiting.
+    /// Ask each waiting session for its plan, and forget the plans of sessions that stopped waiting. A failed call
+    /// keeps the last plan.
     pub async fn refresh_plans(&self, fleet: &dyn Fleet, known: &[String], sessions: &Snapshot) {
-        let waiting: Vec<_> = sessions.sessions.iter().filter(|s| s.state == RunState::Waiting).collect();
+        let waiting: Vec<_> = sessions.sessions.iter().filter(|s| s.state == RunState::Waiting).map(|s| (s.node.clone(), s.id.clone())).collect();
         let to_ask: Vec<_> = {
             let mut plans = lock(&self.plans);
-            plans.retain(|k, _| waiting.iter().any(|s| (&s.node, &s.id) == (&k.0, &k.1)));
-            waiting.iter().filter(|s| !plans.contains_key(&(s.node.clone(), s.id.clone()))).collect()
+            plans.retain(|k, _| waiting.contains(k));
+            waiting.into_iter().filter(|k| !matches!(plans.get(k), Some(None))).collect()
         };
-        let answers = join_all(to_ask.iter().map(|s| async move {
-            let target = Target::new(known, &s.node, &s.id).ok()?;
-            Some((conv::harness(fleet, &target, "plan", json!({}), CALL_TIMEOUT).await, s))
+        let answers = join_all(to_ask.into_iter().map(|key| async move {
+            let target = Target::new(known, &key.0, &key.1).ok()?;
+            Some((conv::harness(fleet, &target, "plan", json!({}), CALL_TIMEOUT).await, key))
         }))
         .await;
         let mut plans = lock(&self.plans);
-        for (answer, s) in answers.into_iter().flatten() {
-            let key = (s.node.clone(), s.id.clone());
+        for (answer, key) in answers.into_iter().flatten() {
             match answer {
-                Ok(v) => {
-                    if let Some(plan) = plan_of(&s.node, &s.id, v.get("plan")) {
-                        plans.insert(key, Some(plan));
-                    }
-                }
-                Err(Failure::Unsupported) => {
-                    plans.insert(key, None);
-                }
+                Ok(v) => match plan_of(&key.0, &key.1, v.get("plan")) {
+                    Some(plan) => drop(plans.insert(key, Some(plan))),
+                    None => drop(plans.remove(&key)),
+                },
+                Err(Failure::Unsupported) => drop(plans.insert(key, None)),
                 Err(_) => {}
             }
         }
@@ -557,6 +554,9 @@ mod tests {
         assert_eq!(found.harness_id.as_deref(), Some("pl1"));
         events.close(found.entry, State::Answered, "approved").unwrap();
         assert_eq!(events.list(&snap.snapshot(), 5).iter().filter(|e| e.kind == Kind::Plan).count(), 1, "answered once, not also open");
+        fake.say("mizar", "plan", json!({"ok": true, "plan": {"id": "pl2", "at": 6, "text": "# Build less"}}));
+        events.refresh_plans(fake.as_ref(), &known, &snap.snapshot()).await;
+        assert!(events.list(&snap.snapshot(), 0).iter().any(|e| e.title == "Plan: Build less"), "the next plan of the same wait");
 
         fake.say("mizar", "list", json!({"ok": true, "sessions": [{"session_id": CC, "state": "working"}]}));
         snap.refresh().await;
