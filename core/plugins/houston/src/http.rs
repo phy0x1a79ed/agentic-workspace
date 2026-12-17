@@ -205,20 +205,30 @@ struct ReadParams {
     before: Option<String>,
     after: Option<String>,
     limit: Option<u64>,
+    wait_s: Option<u64>,
+}
+
+/// A harness answer without its `ok`.
+fn without_ok(mut answer: Value) -> Json<Value> {
+    if let Some(answer) = answer.as_object_mut() {
+        answer.remove("ok");
+    }
+    Json(answer)
+}
+
+/// A page of a session's conversation, or of a subagent's when `agent` is set. Only a subagent's read may wait.
+async fn page(app: &App, target: &Target, q: ReadParams, agent: Option<String>) -> Reply {
+    if q.before.is_some() && q.after.is_some() {
+        return Err(ApiError::new(400, "bad_query", "before and after exclude each other"));
+    }
+    let wait_s = if agent.is_some() { q.wait_s.unwrap_or(0) } else { 0 };
+    let query = ReadQuery { before: q.before, after: q.after, limit: q.limit, wait_s, agent };
+    Ok(without_ok(conv::read(app.fleet.as_ref(), target, &query).await?))
 }
 
 async fn read(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>, Query(q): Query<ReadParams>) -> Reply {
     app.reader(&headers)?;
-    let target = app.target(&node, &id)?;
-    if q.before.is_some() && q.after.is_some() {
-        return Err(ApiError::new(400, "bad_query", "before and after exclude each other"));
-    }
-    let query = ReadQuery { before: q.before, after: q.after, limit: q.limit, wait_s: 0, agent: None };
-    let mut page = conv::read(app.fleet.as_ref(), &target, &query).await?;
-    if let Some(page) = page.as_object_mut() {
-        page.remove("ok");
-    }
-    Ok(Json(page))
+    page(&app, &app.target(&node, &id)?, q, None).await
 }
 
 #[derive(Deserialize)]
@@ -329,15 +339,14 @@ async fn event_dismiss(State(app): State<Arc<App>>, headers: HeaderMap, Path(id)
 /// Answer an entry, or dismiss it when `answer` is None. It closes only after the message went through, and one answer at a time.
 async fn close_event(app: &App, id: &str, answer: Option<EventAnswer>) -> Reply {
     let _claim = app.events.claim(id).ok_or_else(|| ApiError::new(409, "busy", "an answer for this entry is on its way"))?;
-    let Some(found) = app.events.find_open(id) else {
+    let Some(entry) = app.events.find_open(id) else {
         let known = app.events.find(id).is_some();
         return Err(if known { ApiError::new(409, "closed", "this entry is closed") } else { ApiError::new(404, "no_event", "no such entry") });
     };
-    let entry = found.entry;
-    let (state, said_line) = match (entry.kind, &answer, found.harness_id) {
+    let (state, said_line) = match (entry.kind, &answer, entry.harness_id.as_deref()) {
         (Kind::Approval, _, _) if answer.is_some() => return Err(ApiError::new(409, "cannot_answer", "an approval takes the passkey tap in alcor's frame")),
         (Kind::Approval | Kind::Plan, None, _) => return Err(ApiError::new(409, "cannot_dismiss", "the agent waits for this one")),
-        (Kind::Plan, Some(a), Some(hid)) => (Closed::Answered, answer_plan(app, &entry, &hid, a).await?),
+        (Kind::Plan, Some(a), Some(hid)) => (Closed::Answered, answer_plan(app, &entry, hid, a).await?),
         (_, Some(a), _) => {
             let reply = reply_to(&entry, a)?;
             tell(app, &entry, &format!("Answer to \"{}\" ({}): {reply}", entry.title, entry.id)).await?;
@@ -352,19 +361,15 @@ async fn close_event(app: &App, id: &str, answer: Option<EventAnswer>) -> Reply 
     Ok(Json(serde_json::to_value(closed).unwrap_or_default()))
 }
 
-fn work_id(id: &str) -> Result<(), ApiError> {
-    let ok = !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-:.".contains(&b));
-    ok.then_some(()).ok_or_else(|| ApiError::new(400, "bad_id", "not a work id"))
+/// Not empty, within `max` bytes, and only letters, digits and the bytes of `extra`.
+fn safe(text: &str, extra: &str, max: usize) -> bool {
+    !text.is_empty() && text.len() <= max && text.bytes().all(|b| b.is_ascii_alphanumeric() || extra.as_bytes().contains(&b))
 }
 
 /// A harness verb's answer without its `ok`.
 async fn passed(app: &App, target: &Target, verb: &str, args: Value, wait_s: u64) -> Reply {
     let timeout = WORK_TIMEOUT + Duration::from_secs(wait_s);
-    let mut done = conv::harness(app.fleet.as_ref(), target, verb, args, timeout).await?;
-    if let Some(done) = done.as_object_mut() {
-        done.remove("ok");
-    }
-    Ok(Json(done))
+    Ok(without_ok(conv::harness(app.fleet.as_ref(), target, verb, args, timeout).await?))
 }
 
 async fn work(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>) -> Reply {
@@ -372,27 +377,15 @@ async fn work(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)):
     passed(&app, &app.target(&node, &id)?, "work", json!({}), 0).await
 }
 
-#[derive(Deserialize)]
-struct WorkReadParams {
-    before: Option<String>,
-    after: Option<String>,
-    limit: Option<u64>,
-    wait_s: Option<u64>,
+/// The session a subagent route names, after the sign-in, or after the lock when `act`.
+fn work_target(app: &App, headers: &HeaderMap, act: bool, (node, id, wid): &(String, String, String)) -> Result<Target, ApiError> {
+    if act { app.actor(headers)? } else { app.reader(headers)? };
+    safe(wid, "_-:.", 128).then_some(()).ok_or_else(|| ApiError::new(400, "bad_id", "not a work id"))?;
+    app.target(node, id)
 }
 
-async fn work_read(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id, wid)): Path<(String, String, String)>, Query(q): Query<WorkReadParams>) -> Reply {
-    app.reader(&headers)?;
-    work_id(&wid)?;
-    let target = app.target(&node, &id)?;
-    if q.before.is_some() && q.after.is_some() {
-        return Err(ApiError::new(400, "bad_query", "before and after exclude each other"));
-    }
-    let query = ReadQuery { before: q.before, after: q.after, limit: q.limit, wait_s: q.wait_s.unwrap_or(0), agent: Some(wid) };
-    let mut page = conv::read(app.fleet.as_ref(), &target, &query).await?;
-    if let Some(page) = page.as_object_mut() {
-        page.remove("ok");
-    }
-    Ok(Json(page))
+async fn work_read(State(app): State<Arc<App>>, headers: HeaderMap, Path(path): Path<(String, String, String)>, Query(q): Query<ReadParams>) -> Reply {
+    page(&app, &work_target(&app, &headers, false, &path)?, q, Some(path.2)).await
 }
 
 #[derive(Deserialize)]
@@ -401,22 +394,20 @@ struct OutputParams {
     wait_s: Option<u64>,
 }
 
-async fn work_output(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id, wid)): Path<(String, String, String)>, Query(q): Query<OutputParams>) -> Reply {
-    app.reader(&headers)?;
-    work_id(&wid)?;
+async fn work_output(State(app): State<Arc<App>>, headers: HeaderMap, Path(path): Path<(String, String, String)>, Query(q): Query<OutputParams>) -> Reply {
+    let target = work_target(&app, &headers, false, &path)?;
     let wait_s = q.wait_s.unwrap_or(0).min(25);
-    let mut args = json!({"id": wid, "wait_s": wait_s});
+    let mut args = json!({"id": path.2, "wait_s": wait_s});
     if let Some(after) = q.after {
         args["after"] = json!(after);
     }
-    passed(&app, &app.target(&node, &id)?, "work_output", args, wait_s).await
+    passed(&app, &target, "work_output", args, wait_s).await
 }
 
-async fn work_stop(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id, wid)): Path<(String, String, String)>, body: Bytes) -> Reply {
-    app.actor(&headers)?;
+async fn work_stop(State(app): State<Arc<App>>, headers: HeaderMap, Path(path): Path<(String, String, String)>, body: Bytes) -> Reply {
+    let target = work_target(&app, &headers, true, &path)?;
     json_body::<Value>(&headers, &body)?;
-    work_id(&wid)?;
-    passed(&app, &app.target(&node, &id)?, "work_stop", json!({"id": wid}), 0).await
+    passed(&app, &target, "work_stop", json!({"id": path.2}), 0).await
 }
 
 #[derive(Deserialize)]
@@ -427,16 +418,11 @@ struct Start {
     effort: String,
 }
 
-/// A model or effort word as `models` spells it.
-fn word(text: &str) -> bool {
-    !text.is_empty() && text.len() <= 64 && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
-}
-
 async fn start(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Reply {
     app.actor(&headers)?;
     let Start { node, platform, model, effort } = json_body(&headers, &body)?;
     app.known_node(&node)?;
-    if !["cc", "cx", "ds"].contains(&platform.as_str()) || !word(&model) || !word(&effort) {
+    if !["cc", "cx", "ds"].contains(&platform.as_str()) || !safe(&model, "._:/-", 64) || !safe(&effort, "._:/-", 64) {
         return Err(ApiError::new(400, "bad_start", "platform, model or effort is not one `models` offers"));
     }
     let name = format!("agent {:06x}", rand::random::<u32>() & 0xff_ffff);

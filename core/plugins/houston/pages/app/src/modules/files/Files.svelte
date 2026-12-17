@@ -4,7 +4,7 @@
   import type { ModuleContext } from '../../lib/types';
   import Changes from './Changes.svelte';
   import FileList from './FileList.svelte';
-  import { dirname } from './paths';
+  import { dirname } from '../../lib/paths';
   import Viewer from './Viewer.svelte';
 
   let { ctx }: { ctx: ModuleContext } = $props();

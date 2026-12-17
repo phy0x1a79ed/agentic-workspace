@@ -33,11 +33,10 @@
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
 
   const session = $derived(sessions.value?.sessions.find((s) => s.node === node && s.id === id));
-  const rows = $derived.by(() => {
-    const all = buildRows(conv.items);
-    for (const l of conv.live) all.push({ kind: 'message', key: l.id, item: { id: l.id, at: Date.now(), kind: 'text', text: l.text }, live: true });
-    return all;
-  });
+  const folded = $derived(buildRows(conv.items));
+  const rows = $derived(conv.live.length
+    ? [...folded, ...conv.live.map((l): RowData => ({ kind: 'message', key: l.id, item: { id: l.id, at: Date.now(), kind: 'text', text: l.text }, live: true }))]
+    : folded);
   const shown = $derived(rows.slice(from));
   const lastFold = $derived(rows.at(-1)?.kind === 'fold' ? rows.at(-1)!.key : '');
   const percent = $derived(conv.context ? Math.round((conv.context.used / conv.context.limit) * 100) : null);

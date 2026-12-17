@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { basename, when } from '../../lib/format';
+  import { when } from '../../lib/format';
+  import { basename } from '../../lib/paths';
   import type { ModuleContext } from '../../lib/types';
   import Icon from '../../shell/Icon.svelte';
   import Fold from './Fold.svelte';

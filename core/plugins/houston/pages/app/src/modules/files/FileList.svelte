@@ -4,7 +4,8 @@
   import type { FileEntry, FolderList } from '../../lib/types';
   import type { ModuleContext } from '../../lib/types';
   import Dialog from './Dialog.svelte';
-  import { crumbs, join, size } from './paths';
+  import { join } from '../../lib/paths';
+  import { crumbs, size } from './paths';
 
   let { ctx, node, folder = $bindable(), onopen }: { ctx: ModuleContext; node: string; folder: string; onopen: (path: string) => void } = $props();
 

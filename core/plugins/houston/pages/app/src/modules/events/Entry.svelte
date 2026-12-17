@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { ApiError } from '../../lib/api';
-  import { ago, basename, when } from '../../lib/format';
+  import { ago, when } from '../../lib/format';
+  import { basename } from '../../lib/paths';
   import { markdown } from '../../lib/markdown';
   import type { EventAnswer, EventEntry, ModuleContext } from '../../lib/types';
 

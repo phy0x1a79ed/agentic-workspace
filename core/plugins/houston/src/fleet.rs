@@ -17,6 +17,15 @@ pub enum CallError {
     Failed(String),
 }
 
+impl From<HubError> for CallError {
+    fn from(e: HubError) -> CallError {
+        match e {
+            HubError::NotInstalled { .. } => CallError::Unsupported,
+            other => CallError::Failed(other.to_string()),
+        }
+    }
+}
+
 /// A terminal on a node: what the browser types goes in, and the terminal's bytes and its end come out.
 /// Either side closing ends the terminal.
 pub struct TermLink {
@@ -87,10 +96,7 @@ impl Fleet for Mesh {
 
     async fn call(&self, tool: &str, verb: &str, args: Value, node: &str, timeout: Duration) -> Result<Value, CallError> {
         let opts = CallOpts { node: Some(node.into()), timeout };
-        self.0.call_with(tool, verb, args, &opts).await.map_err(|e| match e {
-            HubError::NotInstalled { .. } => CallError::Unsupported,
-            other => CallError::Failed(other.to_string()),
-        })
+        Ok(self.0.call_with(tool, verb, args, &opts).await?)
     }
 
     fn serving(&self, tool: &str) -> Vec<String> {
@@ -116,10 +122,7 @@ impl Fleet for Mesh {
     }
 
     async fn open_voice(&self) -> Result<Voice, CallError> {
-        let mut bridge = self.0.open_session("stt", "listen", &json!({}), Some(STT_NODE), STT_OPEN).await.map_err(|e| match e {
-            HubError::NotInstalled { .. } => CallError::Unsupported,
-            other => CallError::Failed(other.to_string()),
-        })?;
+        let mut bridge = self.0.open_session("stt", "listen", &json!({}), Some(STT_NODE), STT_OPEN).await?;
         let (to, mut outgoing) = mpsc::channel::<ToVoice>(64);
         let (incoming, from) = mpsc::channel(16);
         tokio::spawn(async move {
