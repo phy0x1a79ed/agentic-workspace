@@ -38,7 +38,7 @@ pub fn resolve(app: &App, pid: Option<u32>, key: Option<&str>) -> Value {
         // Another harness's session may hold a Codex session's key. The process decides first.
         Some(_) if pid.is_some() && !owned => json!({"ok": true, "mine": false}),
         Some(key) => match app.store.by_key(key) {
-            Some(rec) if !rec.retired && app.live(&rec).loaded() => known(app, &rec),
+            Some(rec) if rec.is_live() => known(app, &rec),
             Some(rec) => owned_without_session(pid, &format!("the key names the session {}, which is not live", rec.session_id())),
             None if owned => owned_without_session(pid, "the key is not one the cxh plugin signed"),
             None => json!({"ok": true, "mine": false, "error": "the key is not one the cxh plugin signed"}),
@@ -83,16 +83,16 @@ mod tests {
         let forged_key = ka.replace("launch-a", "launch-b");
         let forged = resolve(&app, Some(me), Some(&forged_key));
         assert_eq!((forged["mine"].clone(), forged["session_id"].clone()), (json!(false), Value::Null), "a forged key from a process that is no Codex's");
-        app.server.tracker.change(THREAD, |l| l.status = Status::NotLoaded);
+        app.store.update(THREAD, |r| r.retired = true);
         let gone = resolve(&app, None, Some(&ka));
         assert_eq!((gone["mine"].clone(), gone["session_id"].clone()), (json!(true), Value::Null), "a key of a session that is not live");
         // The test binary is no Codex's, so with no key it is the gateway's shell case.
         assert_eq!(resolve(&app, Some(me), None), json!({"ok": true, "mine": false}));
         // Make it the server: now a call from it with no key, or a forged one, is Codex's and untrusted.
         std::fs::write(app.paths.state_dir.join("app-server.pid"), me.to_string()).unwrap();
-        app.server.tracker.change(THREAD, |l| l.status = Status::Idle);
+        app.store.update(THREAD, |r| r.retired = false);
         assert_eq!(resolve(&app, Some(me), Some(&ka))["session_id"], R9, "a key from Codex's own process");
-        app.server.tracker.change(THREAD, |l| l.status = Status::NotLoaded);
+        app.store.update(THREAD, |r| r.retired = true);
         for key in [None, Some("launch-a.00".to_string()), Some(forged_key)] {
             let r = resolve(&app, Some(me), key.as_deref());
             assert_eq!((r["mine"].clone(), r["session_id"].clone()), (json!(true), Value::Null), "{key:?}");

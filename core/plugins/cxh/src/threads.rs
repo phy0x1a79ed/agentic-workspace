@@ -22,6 +22,10 @@ pub enum Status {
 #[derive(Debug, Clone, Default)]
 pub struct Live {
     pub status: Status,
+    /// This connection holds a subscription to the thread. Codex unloads an idle thread about a
+    /// minute after its last subscriber leaves, and a connection that has not resumed a thread is
+    /// not one, so a loaded thread is not necessarily a subscribed one.
+    pub subscribed: bool,
     /// A question or an approval holds the turn.
     pub waiting: bool,
     pub turn: Option<String>,
@@ -121,6 +125,11 @@ impl Tracker {
         });
     }
 
+    /// This connection now holds, or has dropped, its subscription to `thread`.
+    pub fn set_subscribed(&self, thread: &str, subscribed: bool) {
+        self.change(thread, |l| l.subscribed = subscribed);
+    }
+
     /// Forget everything: the connection to the server dropped, so no thread is known loaded.
     pub fn clear(&self) {
         lock(&self.map).clear();
@@ -141,6 +150,7 @@ impl Tracker {
             }
             ("thread/closed" | "thread/archived", Some(t)) => {
                 self.set_status(&t, &json!({"type": "notLoaded"}));
+                self.set_subscribed(&t, false);
                 None
             }
             ("turn/started", Some(t)) => {

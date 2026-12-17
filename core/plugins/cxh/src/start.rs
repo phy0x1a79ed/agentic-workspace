@@ -16,7 +16,7 @@ use crate::app::{now_ms, text, App, Done, Fail, Who};
 use crate::brief::{self, Start};
 use crate::store::{new_launch_id, Record};
 
-const SCOPE_CREATE_TIMEOUT: Duration = Duration::from_secs(600);
+pub const SCOPE_CREATE_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// A project or one segment of a scope: no dot-dot, no slash, no leading dash.
 fn part_ok(p: &str) -> bool {
@@ -177,7 +177,14 @@ impl App {
         drop(held);
         let mut warnings: Vec<String> = vec![];
         if let Some(old) = text(args, "replaces").and_then(crate::store::thread_of).and_then(|t| self.store.get(&t)) {
-            if self.retire(&old).await.is_err() {
+            if who.session.as_deref() == Some(old.session_id().as_str()) {
+                // The caller replaces itself: this answer goes out before the thread is cut, as `stop` does.
+                let app = self.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(crate::control::OWN_STOP_DELAY).await;
+                    let _ = app.retire(&old).await;
+                });
+            } else if self.retire(&old).await.is_err() {
                 warnings.push(format!("could not stop the session it replaces, {}", old.session_id()));
             }
         } else if text(args, "replaces").is_some() {

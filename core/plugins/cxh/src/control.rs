@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::app::{now_ms, text, App, Done, Fail, Who};
-use crate::rpc::{Notice, Rpc, RpcError};
+use crate::rpc::{Notice, Rpc};
 use crate::store::Record;
 use crate::threads::Status;
 
@@ -18,7 +18,7 @@ use crate::threads::Status;
 pub const COMPACT_WAIT: Duration = Duration::from_secs(1800);
 /// Both a stop of the caller's own session and a move wait this long, so the verb's answer is
 /// delivered before the session is cut.
-const OWN_STOP_DELAY: Duration = Duration::from_secs(2);
+pub const OWN_STOP_DELAY: Duration = Duration::from_secs(2);
 
 /// `"..."` as a TOML key.
 fn quoted_key(s: &str) -> String {
@@ -47,39 +47,40 @@ impl App {
         }
     }
 
-    /// Have the server hold the session's thread, resuming it with its key and instructions again.
+    /// Hold a subscription to the session's thread, resuming it with its key and instructions again.
+    /// A thread the server still has loaded is no use here when this connection is not subscribed to
+    /// it, because Codex unloads it a minute after its last subscriber leaves.
     pub async fn ensure_loaded(&self, rpc: &Rpc, rec: &Record) -> Done<()> {
-        if self.live(rec).loaded() && !rec.retired {
+        if self.live(rec).subscribed && !rec.retired {
             return Ok(());
         }
-        let mut retired = rec.retired;
-        for _ in 0..2 {
-            if retired {
-                rpc.call("thread/unarchive", json!({"threadId": rec.thread})).await?;
-                self.store.update(&rec.thread, |r| r.retired = false);
-            }
-            let mut ask = json!({
-                "threadId": rec.thread, "excludeTurns": true, "config": self.thread_config(rec),
-                "approvalPolicy": "never", "sandbox": "danger-full-access",
-            });
-            if let Some(text) = &rec.instructions {
-                ask["developerInstructions"] = json!(text);
-            }
-            match rpc.call("thread/resume", ask).await {
-                Ok(got) => {
-                    self.server.tracker.set_status(&rec.thread, &got["thread"]["status"]);
-                    self.store.update(&rec.thread, |r| r.stopped = false);
-                    return Ok(());
-                }
-                Err(RpcError::Server { message, .. }) if message.contains("archived") => retired = true,
-                Err(e) => {
-                    return Err(Fail::refused(format!(
-                        "cannot bring the session back: {e}. A Codex thread resumes only after its first turn has started"
-                    )))
-                }
+        if rec.retired {
+            // A session retired while the server was down was never archived, so this may fail; the resume decides.
+            if let Err(e) = rpc.call("thread/unarchive", json!({"threadId": rec.thread})).await {
+                tracing::debug!("cxh: unarchive of {} said: {e}", rec.thread);
             }
         }
-        Err(Fail::refused("the session stayed archived"))
+        let mut ask = json!({
+            "threadId": rec.thread, "excludeTurns": true, "config": self.thread_config(rec),
+            "approvalPolicy": "never", "sandbox": "danger-full-access",
+        });
+        if let Some(text) = &rec.instructions {
+            ask["developerInstructions"] = json!(text);
+        }
+        let got = rpc.call("thread/resume", ask).await.map_err(|e| Fail::refused(format!("cannot bring the session back: {e}")))?;
+        self.server.tracker.set_status(&rec.thread, &got["thread"]["status"]);
+        self.server.tracker.set_subscribed(&rec.thread, true);
+        self.store.update(&rec.thread, |r| (r.retired, r.stopped) = (false, false));
+        Ok(())
+    }
+
+    /// Stop the turn a session is running, so a thread that is cut off does not go on working.
+    async fn interrupt_turn(&self, rpc: &Rpc, rec: &Record) {
+        if let Some(turn) = self.live(rec).turn {
+            if let Err(e) = rpc.call("turn/interrupt", json!({"threadId": rec.thread, "turnId": turn})).await {
+                tracing::info!("cxh: interrupt of {} said: {e}", rec.thread);
+            }
+        }
     }
 
     /// The collaboration mode the next turn carries. A session in plan mode stays there whatever is
@@ -157,7 +158,8 @@ impl App {
     /// Archive the thread and keep the record, so a resume can bring it back.
     pub async fn retire(&self, rec: &Record) -> Done<()> {
         if let Some(rpc) = self.attached().await {
-            if self.live(rec).loaded() || !rec.retired {
+            self.interrupt_turn(&rpc, rec).await;
+            if !rec.retired {
                 if let Err(e) = rpc.call("thread/archive", json!({"threadId": rec.thread})).await {
                     // A thread with no turn yet was never saved, so it has nothing to archive.
                     tracing::info!("cxh: archive of {} said: {e}", rec.thread);
@@ -165,6 +167,7 @@ impl App {
             }
         }
         self.server.tracker.set_status(&rec.thread, &json!({"type": "notLoaded"}));
+        self.server.tracker.set_subscribed(&rec.thread, false);
         if let Some(r) = self.store.update(&rec.thread, |r| (r.retired, r.stopped) = (true, false)) {
             self.announce("stopped", &r);
         }
@@ -183,9 +186,11 @@ impl App {
         let stopping = async move {
             if keep {
                 if let Some(rpc) = app.attached().await {
+                    app.interrupt_turn(&rpc, &rec).await;
                     let _ = rpc.call("thread/unsubscribe", json!({"threadId": rec.thread})).await;
                 }
                 app.server.tracker.set_status(&rec.thread, &json!({"type": "notLoaded"}));
+                app.server.tracker.set_subscribed(&rec.thread, false);
                 if let Some(r) = app.store.update(&rec.thread, |r| r.stopped = true) {
                     app.announce("stopped", &r);
                 }
@@ -237,8 +242,8 @@ impl App {
         }
         match text(args, "mode") {
             None => {}
-            Some("default") if who.session.is_some() => {
-                return Err(Fail::refused("leaving plan mode approves the plan, which is for a person: a session may not do it"));
+            Some("default") if !who.may_approve() => {
+                return Err(Fail::refused("leaving plan mode approves the plan, which is for a person: only a trusted caller or a plugin that names no session may do it"));
             }
             Some("default") => {
                 self.approve(&rec.thread);
@@ -312,6 +317,9 @@ impl App {
                 return Err(Fail::refused("a session compacts only itself"));
             }
         }
+        if rec.retired {
+            return Err(Fail::refused("that session was retired; resume it first"));
+        }
         let followup = text(args, "followup").map(str::to_string);
         let delay = Duration::from_millis(args.get("delay_ms").and_then(|d| d.as_u64().or_else(|| d.as_str()?.parse().ok())).unwrap_or(0));
         let mut out = json!({"ok": true, "submitted": true, "text": "/compact", "followup": followup});
@@ -362,15 +370,16 @@ impl App {
 
     async fn compact_steps(&self, rec: &Record, followup: Option<&str>, delay: Duration) -> Result<(), String> {
         let rpc = self.rpc().await.map_err(|f| format!("{f:?}"))?;
+        self.ensure_loaded(&rpc, rec).await.map_err(|f| format!("{f:?}"))?;
         let mut sub = rpc.subscribe();
         // The caller is mid-turn when it asks: the compaction runs once that turn has ended.
-        if self.live(rec).status == Status::Active {
-            next(&mut sub, |n| n.method == "turn/completed" && n.params["threadId"] == rec.thread.as_str()).await?;
+        if let Some(turn) = self.live(rec).turn {
+            next(&mut sub, |n| n.method == "turn/completed" && n.params["threadId"] == rec.thread.as_str() && n.params["turn"]["id"] == turn.as_str()).await?;
         }
         tokio::time::sleep(delay).await;
         let mut sub = rpc.subscribe();
         rpc.call("thread/compact/start", json!({"threadId": rec.thread})).await.map_err(|e| e.to_string())?;
-        let done = next(&mut sub, |n| n.method == "turn/completed" && n.params["threadId"] == rec.thread.as_str()).await?;
+        let done = compaction_end(&mut sub, &rec.thread).await?;
         let status = done.params["turn"]["status"].as_str().unwrap_or("");
         if status != "completed" {
             return Err(format!("the compaction turn ended as {status}: {}", done.params["turn"]["error"]));
@@ -382,6 +391,25 @@ impl App {
     }
 }
 
+/// The end of the compaction's own turn: the turn that holds the `contextCompaction` item, so a
+/// turn that ends for another reason is not taken for it. A turn that fails before it began a
+/// compaction ends the wait too.
+async fn compaction_end(sub: &mut tokio::sync::broadcast::Receiver<Notice>, thread: &str) -> Result<Notice, String> {
+    let mut own: Option<String> = None;
+    loop {
+        let n = next(sub, |n| n.params["threadId"] == thread && matches!(n.method.as_str(), "item/started" | "turn/completed")).await?;
+        match n.method.as_str() {
+            "item/started" if n.params["item"]["type"] == "contextCompaction" => own = n.params["turnId"].as_str().map(str::to_string),
+            "turn/completed" => match (&own, n.params["turn"]["id"].as_str()) {
+                (Some(own), Some(id)) if own == id => return Ok(n),
+                (None, _) if !n.params["turn"]["error"].is_null() => return Ok(n),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
 /// The next notice that satisfies `pred`.
 async fn next(sub: &mut tokio::sync::broadcast::Receiver<Notice>, pred: impl Fn(&Notice) -> bool) -> Result<Notice, String> {
     loop {
@@ -390,5 +418,92 @@ async fn next(sub: &mut tokio::sync::broadcast::Receiver<Notice>, pred: impl Fn(
             Ok(_) | Err(RecvError::Lagged(_)) => {}
             Err(RecvError::Closed) => return Err("the connection to the Codex server closed".into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rpc::fake;
+    use crate::threads::tests::notices;
+    use crate::store::tests::{record, THREAD};
+    use crate::threads::Status;
+
+    /// An app wired to a fake Codex server, which answers `thread/unarchive` as it does for a
+    /// thread that was never archived.
+    async fn fixture() -> (tempfile::TempDir, Arc<App>, fake::Fake) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths::under(dir.path());
+        std::fs::create_dir_all(&paths.state_dir).unwrap();
+        let answer: fake::Answer = Arc::new(|m, _| match m {
+            "initialize" => Ok(json!({"userAgent": "x/0.178.0"})),
+            "thread/unarchive" => Err("thread is not archived".into()),
+            "thread/resume" => Ok(json!({"thread": {"status": {"type": "idle"}}})),
+            _ => Ok(json!({})),
+        });
+        let srv = fake::serve(paths.socket(), answer);
+        let hub = awm_plugin_sdk::Hub::new(dir.path(), "test", "cxh", dir.path().join("cxh.key"));
+        let (app, _e, _v) = App::new(paths, hub).unwrap();
+        (dir, app, srv)
+    }
+
+    fn count(srv: &fake::Fake, method: &str) -> usize {
+        srv.calls.lock().unwrap().iter().filter(|c| c.0 == method).count()
+    }
+
+    /// A loaded thread is not a subscribed one, and a thread retired while the server was down was
+    /// never archived: both are resumed, once, and a second call finds it held.
+    #[tokio::test]
+    async fn a_thread_the_server_holds_but_this_connection_does_not_is_resumed_once_and_a_never_archived_one_resumes_too() {
+        let (_dir, app, srv) = fixture().await;
+        app.store.save(&Record { retired: true, ..record("launch-a", THREAD) }).unwrap();
+        app.server.tracker.change(THREAD, |l| l.status = Status::Idle);
+        let rpc = app.rpc().await.unwrap();
+        let rec = app.store.get(THREAD).unwrap();
+        app.ensure_loaded(&rpc, &rec).await.unwrap();
+        assert!(app.live(&rec).subscribed && !app.store.get(THREAD).unwrap().retired);
+        app.ensure_loaded(&rpc, &app.store.get(THREAD).unwrap()).await.unwrap();
+        assert_eq!(count(&srv, "thread/resume"), 1);
+        assert_eq!(count(&srv, "thread/unarchive"), 1);
+    }
+
+    /// A session parked with `stop keep` while it works is interrupted first, and an idle unpinned
+    /// one that the server unloaded still counts as live.
+    #[tokio::test]
+    async fn stop_keep_interrupts_a_busy_session_and_an_unloaded_idle_one_is_still_live() {
+        let (_dir, app, srv) = fixture().await;
+        let rec = record("launch-a", THREAD);
+        app.store.save(&rec).unwrap();
+        app.rpc().await.unwrap();
+        let row = app.row(&rec);
+        assert_eq!((row["live"].clone(), row["state"].clone(), row["loaded"].clone()), (json!(true), json!("idle"), json!(false)));
+        app.server.tracker.change(THREAD, |l| (l.status, l.turn, l.subscribed) = (Status::Active, Some("t1".into()), true));
+        app.stop(&json!({"session_id": crate::store::tests::R9, "keep": true}), &Who::default()).await.unwrap();
+        let methods: Vec<String> = srv.calls.lock().unwrap().iter().map(|c| c.0.clone()).collect();
+        let at = |m: &str| methods.iter().position(|x| x == m).unwrap_or(usize::MAX);
+        assert!(at("turn/interrupt") < at("thread/unsubscribe"), "{methods:?}");
+        let parked = app.row(&app.store.get(THREAD).unwrap());
+        assert_eq!((parked["live"].clone(), parked["state"].clone()), (json!(false), json!("stopped")));
+    }
+
+    #[test]
+    fn only_a_trusted_caller_or_a_plugin_that_names_no_session_may_approve() {
+        let who = |session: Option<&str>, trusted, plugin| Who { session: session.map(str::to_string), trusted, plugin };
+        assert!(who(None, true, false).may_approve());
+        assert!(who(None, false, true).may_approve());
+        assert!(!who(None, false, false).may_approve(), "a session that dropped its key");
+        assert!(!who(Some("cx1"), true, true).may_approve(), "a call that names a session");
+    }
+
+    /// The end of a compaction is the end of the turn that ran it, not of an earlier turn.
+    #[tokio::test]
+    async fn a_compaction_ends_with_its_own_turn_and_no_earlier_one() {
+        const S1: &str = include_str!("../../../../docs/cxh/probes/codex/s1-main.jsonl");
+        let (tx, mut rx) = tokio::sync::broadcast::channel(8192);
+        for n in notices(S1).into_iter().filter(|n| n.params["threadId"] == "01a28369-f5f7-7a33-a3fa-a3ab390c8acb") {
+            let _ = tx.send(n);
+        }
+        let done = compaction_end(&mut rx, "01a28369-f5f7-7a33-a3fa-a3ab390c8acb").await.unwrap();
+        assert_eq!(done.params["turn"]["id"], "01a2836a-3790-7361-b9a4-14aa13bdd78d");
     }
 }

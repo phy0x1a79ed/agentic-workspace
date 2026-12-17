@@ -60,7 +60,7 @@ async fn main() -> anyhow::Result<()> {
         let (verb, app) = (spec.verb, app.clone());
         svc.verb(HARNESS_TOOL, verb, &spec.description, spec.params, move |c: Call| {
             let app = app.clone();
-            async move { app.handle(verb, &c.args, &Who { session: c.caller_session().map(str::to_string) }).await }
+            async move { app.handle(verb, &c.args, &Who { session: c.caller_session().map(str::to_string), trusted: c.trusted(), plugin: c.caller_plugin().is_some() }).await }
         })
         .function(&format!("harness_{verb}"))
         .surfaces(["cli", "http"])
