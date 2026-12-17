@@ -53,7 +53,7 @@ fn main_checkout(op: &Op, project: &str) -> Result<Option<PathBuf>, Fail> {
     let bare = op.paths.bare(project);
     let Some(branch) = crate::git::head_branch(&bare) else { return Ok(None) };
     let held = op.branch_checkouts(&bare).ok().and_then(|m| m.get(&branch).cloned());
-    let dir = held.unwrap_or_else(|| op.paths.projects.join(project).join(&branch));
+    let dir = held.unwrap_or_else(|| op.paths.scope(project, &branch));
     Ok(dir.is_dir().then_some(dir))
 }
 
@@ -137,7 +137,7 @@ impl Op {
         if !r.ok() {
             return Err(Fail::runtime(format!("{what} failed for {project}/{scope} with exit {}; {}", r.code, said())));
         }
-        let dir = self.paths.projects.join(project).join(scope);
+        let dir = self.paths.scope(project, scope);
         if !dir.is_dir() {
             return Err(Fail::runtime(format!("{what} exited 0 but made no directory at {}; {}", dir.display(), said())));
         }

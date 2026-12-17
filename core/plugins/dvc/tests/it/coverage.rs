@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use awm_plugin_dvc::coverage;
 use common::git;
+use awm_sight::Sight;
 use serde_json::Value;
 
 /// `projects/proj/dev`, a committed repo on `feat/dev`, and an empty shared cache.
@@ -30,7 +31,7 @@ fn push_upstream(w: &common::Ws, scope: &std::path::Path) {
 }
 
 fn first_row(w: &common::Ws) -> Value {
-    coverage::report(&w.paths, true, false)["worktrees"][0].clone()
+    coverage::report(&w.paths, true, &Sight::service())["worktrees"][0].clone()
 }
 
 #[test]
@@ -40,7 +41,7 @@ fn scopes_are_found_at_project_scope_depth_nested_included() {
     std::fs::create_dir_all(&vendored).unwrap();
     git(&vendored, &["init", "-q"]);
 
-    assert_eq!(coverage::find_worktrees(w.ws()), vec![scope]);
+    assert_eq!(coverage::find_worktrees(&w.paths), vec![scope]);
     nested_scopes_are_found();
 }
 
@@ -61,7 +62,7 @@ fn nested_scopes_are_found() {
     git(&bare, &["worktree", "add", "-q", "-b", "feat/monorepo", flat.to_str().unwrap(), "main"]);
     git(&bare, &["worktree", "add", "-q", "-b", "fabfos/dev", nested.to_str().unwrap(), "main"]);
 
-    let found: BTreeSet<PathBuf> = coverage::find_worktrees(w.ws()).iter().map(|p| std::fs::canonicalize(p).unwrap()).collect();
+    let found: BTreeSet<PathBuf> = coverage::find_worktrees(&w.paths).iter().map(|p| std::fs::canonicalize(p).unwrap()).collect();
     let want: BTreeSet<PathBuf> = [flat, nested].iter().map(|p| std::fs::canonicalize(p).unwrap()).collect();
     assert_eq!(found, want);
     assert!(!found.contains(&std::fs::canonicalize(&bare).unwrap()));
@@ -72,7 +73,7 @@ fn a_committed_pushed_scope_with_no_pins_is_not_at_risk() {
     let (w, scope) = scoped();
     push_upstream(&w, &scope);
 
-    let out = coverage::report(&w.paths, true, false);
+    let out = coverage::report(&w.paths, true, &Sight::service());
 
     assert_eq!(out["scopes"], 1);
     assert_eq!(out["scopes_at_risk"], 0);
@@ -80,7 +81,7 @@ fn a_committed_pushed_scope_with_no_pins_is_not_at_risk() {
     assert_eq!(out["truncated"], true);
     assert_eq!(out["cache_exists"], true);
 
-    let all = coverage::report(&w.paths, false, false);
+    let all = coverage::report(&w.paths, false, &Sight::service());
     assert_eq!(all["worktrees"].as_array().unwrap().len(), 1, "all includes the scopes with nothing at risk");
     assert_eq!(all["truncated"], false);
 }

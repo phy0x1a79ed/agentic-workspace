@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 awm-plugin-sdk = { path = "../../sdk/0.3.2/awm-plugin-sdk" }
+awm-projects = { path = "../../crates/awm-projects" }
 awm-statecheck = { path = "../../crates/awm-statecheck" }
 anyhow.workspace = true
 async-trait.workspace = true

@@ -239,7 +239,7 @@ async fn context(gw: &Gateway, h: &HeaderMap, default: Surface) -> Result<CallCo
         if let crate::caller::Lookup::Session(a) = &lookup {
             session_pid = a.get(crate::caller::FOUND_PID).and_then(Value::as_u64).map(|p| p as u32);
         }
-        mode = crate::caller::fill(&mut caller, &lookup, &gw.projects_dir());
+        mode = crate::caller::fill(&mut caller, &lookup, &gw.projects());
     }
     let as_ = header(h, "x-awm-as").map(str::to_string);
     Ok(CallContext { caller, as_, surface, plugin, mode, pid: session_pid, stable: false })

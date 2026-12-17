@@ -103,14 +103,13 @@ fn move_state(worktree: &Path, awm: &Path, names: &[&str]) -> Result<(), Fail> {
 }
 
 impl Op {
-    /// Sweep every worktree of every project under `projects/`.
+    /// Sweep every worktree of every project.
     pub fn awm_sweep(&self, dry_run: bool) -> Result<Value, Fail> {
-        let root = self.paths.projects.clone();
         let mut worktrees = vec![];
         let mut hooks = Map::new();
         let mut errors = vec![];
         for project in self.bare_projects() {
-            let bare = root.join(&project).join(".bare");
+            let bare = self.paths.bare(&project);
             self.locked(&project, || -> Result<(), Fail> {
                 let mut paths: Vec<_> = match self.worktree_branches(&bare) {
                     Ok(w) => w.into_iter().map(|(p, _)| p).filter(|p| p.is_dir()).collect(),

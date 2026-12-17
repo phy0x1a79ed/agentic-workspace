@@ -41,6 +41,71 @@ fn mark_and_unmark_a_project() {
     assert_eq!(marks_file(&r)["marks"], json!([]));
 }
 
+/// Everything that names the project's folder follows it, there and back.
+#[test]
+fn a_private_project_moves_out_of_the_projects_folder_and_back() {
+    let r = common::rig();
+    let bare = common::bare_project(&r, "hid");
+    common::git(&bare, &["worktree", "add", "-q", "../main", "main"]);
+    common::create(&r.op, "hid", "group/one").unwrap();
+    let outside = r.tmp.path().join("elsewhere");
+    common::git(&bare, &["worktree", "add", "-q", "-b", "side", &outside.to_string_lossy()]);
+    let (open, hidden) = (r.projects.join("hid"), r.ws.join("private/projects/hid"));
+    std::fs::write(open.join("group/one/unsaved"), "x").unwrap();
+    let go = |private: bool, link: bool| r.call("relocate", json!({"project": "hid", "private": private, "link": link}), None);
+
+    assert!(go(true, true).unwrap_err().message.contains("mark it first"));
+    assert!(go(true, true).is_err() && open.join(".bare").is_dir() && !hidden.exists());
+    private(&r, json!({"project": "hid", "private": true})).unwrap();
+
+    let check = |home: &std::path::Path, link: Option<&std::path::Path>| {
+        assert!(home.join(".bare").is_dir() && !home.is_symlink());
+        for wt in ["main", "group/one"] {
+            let found = common::git(&home.join(wt), &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+            assert_eq!(std::path::Path::new(&found).canonicalize().unwrap(), home.join(".bare").canonicalize().unwrap());
+            assert!(common::git(&home.join(".bare"), &["worktree", "list"]).contains(&*home.join(wt).to_string_lossy()), "{wt}");
+        }
+        common::git(&outside, &["status"]);
+        assert_eq!(std::fs::read_to_string(home.join("group/one/unsaved")).unwrap(), "x");
+        let rows = search(&r, json!({"project": "hid"}), None);
+        let one = rows["scopes"].as_array().unwrap().iter().find(|s| s["scope"] == "group/one").unwrap().clone();
+        assert_eq!(one["worktree"], json!(home.join("group/one").to_string_lossy()));
+        assert_eq!(r.op.bare_projects(), ["hid"]);
+        for (at, is_link) in [(&open, link == Some(&open)), (&hidden, link == Some(&hidden))] {
+            assert_eq!(at.is_symlink(), is_link, "{}", at.display());
+            let slug = privacy::slug(&at.join("group/one").to_string_lossy());
+            assert!(privacy::hidden_slug(&slug), "old and new transcripts stay hidden: {slug}");
+        }
+    };
+    let out = go(true, true).unwrap();
+    assert_eq!((out["moved"].clone(), out["path"].clone()), (json!(true), json!(hidden.to_string_lossy())));
+    check(&hidden, Some(&open));
+    assert_eq!(go(true, false).unwrap()["moved"], json!(false));
+    check(&hidden, None);
+    common::create(&r.op, "hid", "two").unwrap();
+    assert!(hidden.join("two/.git").exists() && !open.exists(), "a new scope lands beside its project");
+    private(&r, json!({"project": "hid", "private": true})).unwrap();
+    go(false, true).unwrap();
+    check(&open, Some(&hidden));
+    go(false, false).unwrap();
+    check(&open, None);
+}
+
+#[test]
+fn a_failed_move_puts_the_project_back() {
+    let r = common::rig_with(|app| {
+        app.fault = Some(std::sync::Arc::new(|p| if p == "relocate" { Err(awm_plugin_scopes::Fail::runtime("stopped")) } else { Ok(()) }));
+    });
+    common::bare_project(&r, "hid");
+    let one = r.projects.join("hid/one");
+    common::create(&r.op, "hid", "one").unwrap();
+    private(&r, json!({"project": "hid", "private": true})).unwrap();
+    assert_eq!(r.call("relocate", json!({"project": "hid", "private": true}), None).unwrap_err().message, "stopped");
+    common::git(&one, &["status"]);
+    assert_eq!(search(&r, json!({"project": "hid"}), None)["scopes"][0]["worktree"], json!(one.to_string_lossy()));
+    assert!(!r.projects.join("hid").is_symlink() && !r.ws.join("private/projects/hid").exists());
+}
+
 #[test]
 fn a_broken_marks_file_is_not_overwritten() {
     let r = common::rig();

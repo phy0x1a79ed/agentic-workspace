@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use awm_dvcdata::provision;
 use awm_dvcdata::scope;
+use awm_sight::Sight;
 use serde_json::{json, Value};
 
 use crate::Paths;
@@ -52,22 +53,17 @@ fn worktrees_of(bare: &Path) -> Option<Vec<PathBuf>> {
     Some(crate::scopedata::parse_worktrees(&raw).into_iter().map(|(p, _)| p).collect())
 }
 
-/// Scope worktrees under `projects/`, at whatever depth, from each project's bare repo;
-/// a project with no readable bare repo falls back to its direct children with a `.git`.
-pub fn find_worktrees(root: &Path) -> Vec<PathBuf> {
-    let projects = root.join("projects");
-    let Ok(rd) = std::fs::read_dir(&projects) else { return vec![] };
-    let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-    dirs.sort();
+/// Every project's scope worktrees, at whatever depth, from its bare repo; a project with no
+/// readable bare repo falls back to its direct children with a `.git`.
+pub fn find_worktrees(paths: &Paths) -> Vec<PathBuf> {
     let mut out = vec![];
-    for project in dirs {
+    for project in paths.projects().all().into_values() {
         let bare = project.join(".bare");
         let listed = if bare.is_dir() { worktrees_of(&bare) } else { None };
         match listed {
             Some(l) => out.extend(l),
             None => {
-                let mut kids: Vec<PathBuf> = std::fs::read_dir(&project).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
-                kids.sort();
+                let kids: Vec<PathBuf> = std::fs::read_dir(&project).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
                 out.extend(kids.into_iter().filter(|s| s.is_dir() && s.join(".git").exists()));
             }
         }
@@ -158,14 +154,14 @@ fn at_risk(row: &Value) -> bool {
         || k("pins", "unresolved_manifests")
 }
 
-/// Inventory every scope worktree against the two remotes. A peer caller sees no worktree a
-/// private mark covers.
-pub fn report(paths: &Paths, at_risk_only: bool, from_peer: bool) -> Value {
+/// Inventory every scope worktree against the two remotes, but those the caller may not
+/// see.
+pub fn report(paths: &Paths, at_risk_only: bool, sight: &Sight) -> Value {
     let root = &paths.workspace;
     let cache = paths.shared_cache();
     let mut rows = vec![];
-    for wt in find_worktrees(root) {
-        if from_peer && awm_plugin_sdk::privacy::hidden_path(&wt.to_string_lossy()) {
+    for wt in find_worktrees(paths) {
+        if sight.hides_path(&wt.to_string_lossy()) {
             continue;
         }
         let scope = wt.strip_prefix(root).map(|r| r.to_path_buf()).unwrap_or_else(|_| wt.clone());

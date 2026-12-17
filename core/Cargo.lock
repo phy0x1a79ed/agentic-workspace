@@ -700,6 +700,7 @@ name = "awm-gateway"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "awm-projects",
  "awm-proto 0.1.0",
  "awm-trust 0.1.0",
  "axum",
@@ -1039,6 +1040,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "awm-plugin-sdk 0.3.2",
+ "awm-projects",
  "awm-statecheck",
  "base64 0.22.1",
  "chacha20poly1305",
@@ -1108,6 +1110,8 @@ dependencies = [
  "anyhow",
  "awm-dvcdata",
  "awm-plugin-sdk 0.3.2",
+ "awm-projects",
+ "awm-sight",
  "awm-statecheck",
  "base64 0.22.1",
  "chrono",
@@ -1270,6 +1274,7 @@ dependencies = [
  "anyhow",
  "awm-dvcdata",
  "awm-plugin-sdk 0.3.2",
+ "awm-projects",
  "awm-pycompat",
  "awm-sight",
  "awm-statecheck",
@@ -1417,6 +1422,13 @@ dependencies = [
  "awm-plugin-sdk 0.3.2",
  "awm-plugin-telemetry",
  "tokio",
+]
+
+[[package]]
+name = "awm-projects"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

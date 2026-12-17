@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use awm_plugin_sdk::{privacy, Call, Hub, Service, VerbError};
+use awm_sight::Sight;
 use serde_json::{json, Value};
 
 use crate::globus::{self, Api};
@@ -193,7 +194,7 @@ impl Dvc {
     fn project_scope(&self, a: &Value, peer: bool) -> Result<(String, String), VerbError> {
         let (project, scope) = (req_str(a, "project")?, req_str(a, "scope")?);
         if peer && privacy::hidden(project, Some(scope)) {
-            return Err(not_found(format!("No worktree directory for scope '{project}/{scope}' at {}", self.paths.projects().join(project).join(scope).display())));
+            return Err(not_found(format!("No worktree directory for scope '{project}/{scope}' at {}", self.paths.projects().dir(project).join(scope).display())));
         }
         Ok((project.into(), scope.into()))
     }
@@ -346,7 +347,7 @@ impl Dvc {
         if peer {
             for n in projects.iter().chain(exclude.iter()) {
                 if privacy::hidden(n, None) {
-                    return Err(not_found(format!("Project '{n}' has no bare repo at {}", self.paths.projects().join(n).join(".bare").display())));
+                    return Err(not_found(format!("Project '{n}' has no bare repo at {}", self.paths.projects().dir(n).join(".bare").display())));
                 }
             }
         }
@@ -367,8 +368,8 @@ impl Dvc {
         .await
     }
 
-    pub async fn handle(self: &Arc<Self>, verb: &str, a: Value, peer: bool) -> Result<Value, VerbError> {
-        let me = self.clone();
+    pub async fn handle(self: &Arc<Self>, verb: &str, a: Value, sight: Sight) -> Result<Value, VerbError> {
+        let (me, peer) = (self.clone(), sight.is_peer());
         match verb {
             "status" => {
                 let s = self.scope_path(&a, peer)?;
@@ -388,7 +389,7 @@ impl Dvc {
             "run" => self.run_job(req_str(&a, "job")?.trim().to_string(), truthy(a.get("force")), truthy(a.get("dry_run")), opt_str(&a, "trigger")).await,
             "coverage" => {
                 let all = truthy(a.get("all"));
-                blocking(move || Ok(coverage::report(&me.paths, !all, peer))).await
+                blocking(move || Ok(coverage::report(&me.paths, !all, &sight))).await
             }
             "task" => self.task(&a).await,
             "jobs" => self.jobs().await,
@@ -421,8 +422,8 @@ pub fn mount(mut service: Service, dvc: Arc<Dvc>) -> Service {
             .verb(TOOL, name, v.description, v.params, move |call: Call| {
                 let d = d.clone();
                 async move {
-                    let peer = call.remote();
-                    d.handle(name, call.declared_args(), peer).await
+                    let sight = Sight::of(&call);
+                    d.handle(name, call.declared_args(), sight).await
                 }
             })
             .timeout(Duration::from_secs_f64(v.timeout));
