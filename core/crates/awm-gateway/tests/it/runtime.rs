@@ -361,6 +361,22 @@ async fn a_restart_adopts_a_running_experimental_build() {
     awm_gateway::supervisor::stop_all(&next).await;
 }
 
+/// A deploy gives up on a tripped service, so a breaker that tripped on the old build must not
+/// read as the new build's.
+#[tokio::test]
+async fn a_service_row_shows_the_breaker_of_the_build_it_runs() {
+    for (broken, want) in [("idle", false), ("idle.experimental", true)] {
+        let (node, dir, builds) = exclusive_node();
+        builds.install("idle", "v2", &dir).unwrap();
+        let services = json!({broken: {"tripped": true, "exits": []}});
+        std::fs::write(node.state.join("services.json"), json!({"boot_id": "old-boot", "services": services}).to_string()).unwrap();
+        let gw = node.open().await;
+        let rows = gw.services_view();
+        let row = rows.as_array().unwrap().iter().find(|r| r["name"] == "idle").unwrap();
+        assert_eq!(row["tripped"], json!(want), "{broken}: {row}");
+    }
+}
+
 /// An exclusive plugin's own unit registers by the plain service name, whichever build is active,
 /// and a call still reaches it.
 #[tokio::test]

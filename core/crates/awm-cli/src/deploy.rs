@@ -4,7 +4,6 @@
 //! with no gateway restart (R144), or restarts the unit when the binary or the unit changed,
 //! then checks that every enabled service came up and that what it placed is in place.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -219,11 +218,20 @@ pub async fn run(args: Args) -> anyhow::Result<i32> {
     loop {
         let rows = native("services").await;
         let rows = rows.as_ref().ok().and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-        let (gave_up, mut waiting) = down(rows);
+        // A service is up when any of its builds is: an idle stable twin beside a ready experimental is not down.
+        let service = |r: &Value| r["name"].as_str().unwrap_or("").split('.').next().unwrap_or("").to_string();
+        let ready: std::collections::HashSet<String> = rows.iter().filter(|r| r["status"] == json!("ready")).map(service).collect();
+        let is_down = |r: &Value| {
+            r["enabled"] == json!(true)
+                && (r["installing"] == json!(true) || (r["external"] != json!(true) && r["status"] != json!("ready") && !ready.contains(&service(r))))
+        };
+        let name = |r: &Value| format!("{} ({})", r["name"].as_str().unwrap_or("?"), r["status"].as_str().unwrap_or("?"));
+        let gave_up: Vec<String> = rows.iter().filter(|r| is_down(r) && (r["failed"] == json!(true) || r["tripped"] == json!(true))).map(name).collect();
         if !gave_up.is_empty() {
             eprintln!("gave up starting: {}", gave_up.join(", "));
             return Ok(1);
         }
+        let mut waiting: Vec<String> = rows.iter().filter(|r| is_down(r)).map(name).collect();
         if rows.is_empty() {
             waiting.push("the gateway".to_string());
         }
@@ -263,35 +271,9 @@ pub async fn run(args: Args) -> anyhow::Result<i32> {
     Ok(0)
 }
 
-/// The services that gave up, and those still on their way up. A service is up when any of its
-/// builds is, and gave up only when none of its builds is still coming: a build may start while
-/// its twin's breaker stays tripped.
-fn down(rows: &[Value]) -> (Vec<String>, Vec<String>) {
-    let service = |r: &Value| r["name"].as_str().unwrap_or("").split('.').next().unwrap_or("").to_string();
-    let ready: HashSet<String> = rows.iter().filter(|r| r["status"] == json!("ready")).map(service).collect();
-    let is_down = |r: &&Value| {
-        r["enabled"] == json!(true)
-            && (r["installing"] == json!(true) || (r["external"] != json!(true) && r["status"] != json!("ready") && !ready.contains(&service(r))))
-    };
-    let (dead, coming): (Vec<&Value>, Vec<&Value>) = rows.iter().filter(is_down).partition(|r| r["failed"] == json!(true) || r["tripped"] == json!(true));
-    let hope: HashSet<String> = coming.iter().map(|r| service(r)).collect();
-    let name = |r: &&Value| format!("{} ({})", r["name"].as_str().unwrap_or("?"), r["status"].as_str().unwrap_or("?"));
-    (dead.iter().filter(|r| !hope.contains(&service(r))).map(name).collect(), coming.iter().map(name).collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_service_gave_up_only_when_no_build_of_it_is_coming() {
-        let row = |name: &str, status: &str, tripped: bool| json!({"name": name, "status": status, "enabled": true, "tripped": tripped, "failed": false, "external": false, "installing": false});
-        let kb = |experimental: &str| down(&[row("kb", "stopped", true), row("kb.experimental", experimental, false)]);
-        assert_eq!(kb("starting"), (vec![], vec!["kb.experimental (starting)".to_string()]));
-        assert_eq!(kb("ready"), (vec![], vec![]));
-        assert_eq!(down(&[row("kb", "stopped", true)]).0, ["kb (stopped)"]);
-        assert_eq!(down(&[row("kb", "stopped", false), row("kb.experimental", "ready", false)]), (vec![], vec![]), "an idle stable twin");
-    }
 
     #[test]
     fn a_unit_restart_comes_before_the_named_plugin_restart() {
