@@ -20,20 +20,26 @@ cases (walk the real cases through the module design)
 
 ## Waiting on the user
 
-- question, plan review and approval: how they show on the phone (asked 2026-12-17).
+- question, plan review and approval: whether plans go into the same list (asked 2026-12-17).
+- mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
 
 ## Stack (top first)
 
 - cases: "I want to walk through it more ... by thinking through how the real cases and features would fit". One case per message. It also settles what the first version must do.
   - Tony's framing for this topic: "the basic features that are required and see how they plug into the harness system". For each case, say which module shows it and what each harness must provide.
-  - question, plan review, approval (current). Requirement from Tony's own use: a question never blocks reading the chat history.
+  - question, plan review, approval (current). Tony, 2026-12-17, replaces the card in the chat: "something like an async question would be fine. And so in addition to chat, some other window, which is a slot filled by a new module. And this allows, exposes some function through the basic tool, a new verb, and this lets the model ask a question, and the question shows up in like a history, and I can answer it there, and once it answers it gets closed, and so there's like this scrolling panel of questions that I can answer, and then the model can like move on with other stuff, and it's like asynchronous. Approvals can use the same system".
+    - So the harness's own question dialogs are not shown: "let's skip questions for now ... just having the model ask is probably fine". A model asks through a verb of `basic`, the same for all harnesses.
+    - Open: whether a plan to review goes into the same list (recommended).
   - subagents and background tasks: "this also like huge sub-agent and background task infrastructure that Claude Code has that we also need to somehow copy over"
   - workspace view: "just looking at the workspace". Lift or fork? "I don't know if it would be worth forking something like Visual Studio Code"
   - model and effort
   - new session, todos, notification
   - update a module while the page is open
-  - voice sign-in renewal: the `stt` sign-in lasts about a month and use does not extend it. Either Tony signs in again each month from a Houston prompt, or a one-year token, which needs a test first.
+  - voice, reopened by Tony 2026-12-17 for two points:
+    - live text: "it would be great if the in progress dictation gets streamed back, and so that I can see what I've said". claude-probe tests it.
+    - sign-in renewal: "Why can't it just be like a normal sign-in from the other ones?" It is one: the sign-ins of mizar and altair also carry an end date. claude-probe reads why. Choices: sign in again each month from a Houston prompt, or a one-year token, which needs a test first.
 - migrate-panel: "we should probably just migrate all of the fleet view over to this new control panel". Reverses the 2026-11-01 choice to keep the Control panel in Trilium (`docs/redux/queue.md` R61).
+  - Tony, 2026-12-17: the Trilium page "is being remodeled into Houston, so that means we'll need like all the telemetry stuff". The page with stats on the nodes, the services and the node edges: "Each of those can maybe become their own page or be ported over as a panel." The page that starts and lists sessions, with needs-you and approvals, is replaced by the chat, the session tree and the question list.
 - harness-side: "the harnesses somehow need to take over the functionality for remote control". The contract additions, owed to cxh/codex-harness. That session told us its contract update (feat/cxh 9ea57f30) and waits for our verb names. It was told to add nothing yet.
   - Tony, 2026-12-17: files and terminal "needs to be a Houston specific module", because "We don't want to re-implement this for all 3 harnesses". "Sub-agents is telemetry, so we have no way beyond plugging that into each harness". "you need to like partition what goes into each of the harness plugins versus what gets aggregated in Houston".
   - Agreed 2026-12-17 ("The split between Houston and Harness plugins makes sense to me"): what concerns the machine is built once in Houston, and what the agent is doing comes from its harness plugin, in one shared format. Plugins: read and follow, send, force now, stop, questions, plans and approvals, subagents, tasks and todos, model and effort, start and resume. Houston: chat display, files, terminal, voice, session tree, notifications, with a small part on every machine.
@@ -124,7 +130,10 @@ cases (walk the real cases through the module design)
 
 ## Workers
 
-All four have reported, and their findings are above. None is running. Their evidence is in `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
+All four have reported, and their findings are above. Their evidence is in `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
+
+- claude-probe a67aeb8ba21b8bce3: live dictation text, and why sign-ins end.
+- explore a7a81e37a82dc0bf9: request_human, approvals and the fleet pages as they are today.
 
 Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes that are off. Started on Tony's word. It is outside this interview.
 
