@@ -30,6 +30,10 @@ fn describe_lists_every_verb_with_its_required_params() {
         ("brief_set", &["project", "scope", "text"]),
         ("brief_edit", &["new", "old", "project", "scope"]),
         ("render", &["project", "scope"]),
+        ("cache_push", &[]),
+        ("cache_query", &["owner"]),
+        ("cache_private", &["approval"]),
+        ("cache_get", &["id", "owner"]),
         ("journal_query", &[]),
         ("journal_get", &["id"]),
         ("precedent_import", &[]),
@@ -75,7 +79,7 @@ async fn post_answers_with_the_post_and_a_reply_joins_its_threads_channel() {
 async fn a_message_wakes_the_scopes_live_sessions_and_a_journal_does_not() {
     let r = rig().await;
     *r.out.live.lock().unwrap() = vec!["cc-seat".into(), "cc-me".into()];
-    let mut me = Who::trusted();
+    let mut me = Who::service();
     me.session = Some("cc-me".into());
     let post = |tags: Value, wake: Value| json!({"project": "awm", "scope": "dev", "author": "tony", "tags": tags, "wake": wake, "body": "x"});
     for (tags, wake, want) in [
@@ -145,7 +149,7 @@ async fn inbox_lists_unread_lines_with_the_cursor_and_the_ack_id() {
 async fn failures_carry_the_class_the_python_raised() {
     let r = rig().await;
     let existing = r.post("awm", "dev", "user:tony", "x", json!(["message"])).await;
-    let trusted = Who::trusted();
+    let trusted = Who::service();
     let cases: Vec<(&str, Value, Who, &str)> = vec![
         ("post", json!({"author": "tony", "body": "no home"}), trusted.clone(), "ValueError"),
         ("post", json!({"project": "awm", "scope": "dev", "author": "peer:x", "body": "b"}), trusted.clone(), "ValueError"),

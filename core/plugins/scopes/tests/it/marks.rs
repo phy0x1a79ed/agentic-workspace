@@ -95,6 +95,24 @@ fn a_peer_search_lists_no_private_scope_or_project() {
 }
 
 #[test]
+fn a_session_lists_no_private_project_it_works_outside_and_still_reaches_one_it_names() {
+    let r = common::rig();
+    peer_marks(&r);
+    let listed = |scope: Option<&str>| {
+        let out = r.call_in("search", json!({"status": "all"}), scope).unwrap();
+        let names: Vec<String> = out["projects"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect();
+        (common::pairs(&out).len(), names)
+    };
+    let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(listed(Some("proj-a/scope-2")), (1, strs(&["proj-a"])));
+    assert_eq!(listed(None), (1, strs(&["proj-a"])));
+    assert_eq!(listed(Some("proj-b/scope-3")), (2, strs(&["proj-a", "proj-b"])));
+    assert_eq!(listed(Some("proj-a/scope-1")), (2, strs(&["proj-a"])));
+    let named = r.call_in("resolve", json!({"project": "proj-b", "scope": "scope-3"}), Some("proj-a/scope-2")).unwrap();
+    assert_eq!(named["exists"], json!(true));
+}
+
+#[test]
 fn a_broken_marks_file_shows_a_peer_no_scope() {
     let r = common::rig();
     peer_marks(&r);

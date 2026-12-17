@@ -3,15 +3,18 @@
 
 use awm_embed::{Embedder, Stub};
 use awm_index::grammar::{parse_source, parse_text};
-use awm_index::Veil;
 use awm_kb_guide::{Guide, GuideHub};
-use awm_kb_source::{Ask, Source};
+use awm_kb_source::{Ask, Reader, Source};
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+
+fn peer() -> Reader {
+    Reader { node: Some("altair".into()), session: None, sight: awm_sight::Sight::peer() }
+}
 
 #[derive(Default)]
 struct FakeHub {
@@ -64,16 +67,16 @@ impl Rig {
         *self.hub.snapshot.lock().unwrap() = json!({"plugins": plugins, "skipped": skipped, "refused": []});
     }
 
-    async fn ask(&self, text: Value, filter: Value, veil: Veil) -> Value {
+    async fn ask(&self, text: Value, filter: Value, reader: Reader) -> Value {
         let text = parse_text(&text).unwrap();
         let fields = awm_kb_guide::fields();
         let source = parse_source(&filter, &fields, "guide", "query.guide").unwrap();
         let vector = text.about.as_ref().map(|a| self.stub.encode(&[a.as_str()]).unwrap().remove(0));
-        self.guide.query(Ask { text: Some(text), source, max: 20, vector, veil, session: None }).await.unwrap()
+        self.guide.query(Ask { text: Some(text), source, max: 20, vector, reader }).await.unwrap()
     }
 
     async fn found(&self, phrase: &str) -> BTreeSet<String> {
-        let out = self.ask(json!({"$contains": phrase}), json!({}), Veil::None).await;
+        let out = self.ask(json!({"$contains": phrase}), json!({}), Reader::default()).await;
         assert_eq!(out["veiled"], true);
         out["exact"].as_array().unwrap().iter().map(|h| h["id"].as_str().unwrap().to_string()).collect()
     }
@@ -123,9 +126,9 @@ async fn install_update_disable_enable_and_uninstall() {
     // A query that names no source asks the tool rows alone.
     let default = r.guide.default().expect("a default search asks the guide");
     let found = |hits: Value| -> BTreeSet<String> { hits["exact"].as_array().unwrap().iter().map(|h| h["id"].as_str().unwrap().to_string()).collect() };
-    assert_eq!(found(r.ask(json!({"$contains": "count the zebras"}), default.clone(), Veil::None).await), ids(&["tool:alphatool.count"]));
-    assert!(found(r.ask(json!({"$contains": "zebra ledger"}), default, Veil::None).await).is_empty(), "docs rows answer only a query that names the guide");
-    let tool = r.guide.get("tool:alphatool.count", &Veil::None, None).await.unwrap().unwrap();
+    assert_eq!(found(r.ask(json!({"$contains": "count the zebras"}), default.clone(), Reader::default()).await), ids(&["tool:alphatool.count"]));
+    assert!(found(r.ask(json!({"$contains": "zebra ledger"}), default, Reader::default()).await).is_empty(), "docs rows answer only a query that names the guide");
+    let tool = r.guide.get("tool:alphatool.count", &Reader::default()).await.unwrap().unwrap();
     assert_eq!(tool["title"], "alphatool count: Count the zebras.");
     assert_eq!(tool["text"], "Count the zebras.\nSecond line.\n\nParams:\n- herd (required): Which herd.\n- max (integer)");
 
@@ -143,7 +146,7 @@ async fn install_update_disable_enable_and_uninstall() {
     let changed = r.guide.apply(&json!({"plugin": "alpha", "event": "disabled"})).await.unwrap();
     assert_eq!(changed.masked, ["alpha"]);
     assert!(r.found("giraffe ledger").await.is_empty() && r.found("count the zebras").await.is_empty());
-    assert!(r.guide.get("tool:alphatool.count", &Veil::None, None).await.unwrap().is_none());
+    assert!(r.guide.get("tool:alphatool.count", &Reader::default()).await.unwrap().is_none());
     let status = r.guide.status().await;
     assert_eq!((status["stored"].clone(), status["masked"].clone()), (stored, json!(["alpha"])));
     assert!(status["count"].as_u64() < status["stored"].as_u64());
@@ -196,10 +199,10 @@ async fn a_peer_query_is_veiled_and_finds_every_tool() {
     r.write(&r.plugin_dir("alpha").join("README.md"), "# Alpha\n\nAlpha grazes yaks too.\n");
     r.set(&["alpha"], &[]);
     r.guide.reconcile().await.unwrap();
-    let local = r.ask(json!({"$contains": "yaks"}), json!({}), Veil::None).await;
+    let local = r.ask(json!({"$contains": "yaks"}), json!({}), Reader::default()).await;
     assert_eq!(local["exact"].as_array().unwrap().len(), 2);
-    let peer = r.ask(json!({"$contains": "yaks"}), json!({"plugin": "alpha"}), Veil::Marks { marks: vec![], tags: None }).await;
-    assert_eq!(peer["veiled"], true);
-    assert_eq!(peer["exact"].as_array().unwrap().len(), 2);
-    assert!(r.guide.get("tool:alphatool.graze", &Veil::Unreadable, None).await.unwrap().is_some());
+    let asked = r.ask(json!({"$contains": "yaks"}), json!({"plugin": "alpha"}), peer()).await;
+    assert_eq!(asked["veiled"], true);
+    assert_eq!(asked["exact"].as_array().unwrap().len(), 2);
+    assert!(r.guide.get("tool:alphatool.graze", &peer()).await.unwrap().is_some());
 }

@@ -31,7 +31,7 @@ async fn describe_matches_the_baseline_with_the_listed_changes() {
     // The listed changes: reindex and api_export go; sources and status describe the live
     // sources; query and get name guide where they named the retired awm source, and query routes a
     // bare kind to a peer; query's first
-    // line is its summary sentence.
+    // line is its summary sentence; query and get take `private`.
     let list = want["verbs"].as_array_mut().unwrap();
     list.retain(|v| v["verb"] != "reindex" && v["verb"] != "api_export");
     for v in list.iter_mut() {
@@ -46,6 +46,11 @@ async fn describe_matches_the_baseline_with_the_listed_changes() {
             _ => d,
         };
         v["description"] = json!(d);
+        if let "query" | "get" = v["verb"].as_str().unwrap() {
+            let live = functions.iter().find(|f| f["tool"] == format!("search_{}", v["verb"].as_str().unwrap())).unwrap();
+            let said = &live["params"].as_array().unwrap().last().unwrap()["description"];
+            v["params"].as_array_mut().unwrap().push(json!({"name": "private", "type": "boolean", "required": false, "description": said}));
+        }
     }
     assert_eq!(json!({"plugin": "search", "tool": "search", "verbs": verbs}), want);
     let text = functions[0]["description"].as_str().unwrap();
@@ -59,7 +64,7 @@ async fn describe_matches_the_baseline_with_the_listed_changes() {
         assert!(d.contains("last answer and error"));
     }
     assert!(functions.iter().find(|f| f["tool"] == "search_sources").unwrap()["description"].as_str().unwrap().contains("`default`"));
-    assert_eq!(functions[0]["timeout"], json!(60.0));
+    assert_eq!(functions[0]["timeout"], json!(660.0), "a private search waits for Tony");
     let mcp: Vec<&str> = functions.iter().filter(|f| f.get("surfaces").is_none()).map(|f| f["name"].as_str().unwrap()).collect();
     assert_eq!(mcp, ["query", "get", "sources"]);
 }
@@ -90,7 +95,7 @@ async fn sources_lists_fields_default_and_health() {
     r.journals.put(&[("j1", doc("Sink", "kitchen sink journal", "2026-03-01T10:00:00Z"))]).await;
     r.peers.add("altair", true, "homebase", |_| Ok(lists(&["journals", "papers"])));
     r.peers.add("vega", true, "homebase", |_| Err(awm_kb_search::CallError::new("ConnectionError", "unreachable")));
-    let out = r.search.sources(None).await;
+    let out = r.search.sources(&from(None)).await;
     let rows: std::collections::BTreeMap<String, Value> = out["sources"].as_array().unwrap().iter().map(|s| (s["name"].as_str().unwrap().to_string(), s.clone())).collect();
     assert_eq!(rows.keys().collect::<Vec<_>>(), ["guide", "journals", "journals@altair", "papers@altair"]);
     let j = &rows["journals"];
@@ -109,10 +114,10 @@ async fn sources_lists_fields_default_and_health() {
     for key in ["semantic", "documents"] {
         assert!(out.get(key).is_some(), "{key}");
     }
-    let relayed = r.search.sources(Some("vega")).await;
+    let relayed = r.search.sources(&from(Some("vega"))).await;
     assert_eq!(relayed["sources"].as_array().unwrap().len(), 2, "a peer caller sees this node's sources alone");
     assert!(relayed.get("peers").is_none());
-    let status = r.search.status(None).await;
+    let status = r.search.status(&from(None)).await;
     assert_eq!(status["sources"], json!({"journals": 1, "guide": null}));
     assert_eq!(status["semantic"], true);
 }
@@ -163,13 +168,13 @@ async fn judgements_are_recorded_replaced_and_cleared() {
 async fn a_get_is_logged_with_the_callers_project_and_scope() {
     let r = rig().await;
     r.journals.put(&[("j1", doc("Sink", "kitchen sink journal", "2026-03-01T10:00:00Z"))]).await;
-    r.search.get(&json!({"source": "journals", "id": "j1", "query": " sink ", "_caller_scope": "awm/redux/search"}), None, None).await.unwrap();
-    r.search.get(&json!({"source": "journals", "id": "j1"}), None, None).await.unwrap();
+    r.search.get(&json!({"source": "journals", "id": "j1", "query": " sink ", "_caller_scope": "awm/redux/search"}), &from(None)).await.unwrap();
+    r.search.get(&json!({"source": "journals", "id": "j1"}), &from(None)).await.unwrap();
     let rows = r.search.store().read(store::usage).await.unwrap();
     assert_eq!(Value::Object(rows[0].clone()), json!({"project": "awm", "scope": "redux/search", "query": "sink", "source": "journals", "doc_id": "j1", "node": "local"}));
     assert_eq!(Value::Object(rows[1].clone()), json!({"project": "", "scope": "", "query": "", "source": "journals", "doc_id": "j1", "node": "local"}));
     // A get that finds nothing is still feedback, as the Python logged it first.
-    let e = r.search.get(&json!({"source": "nonesuch", "id": "x"}), None, None).await.unwrap_err();
+    let e = r.search.get(&json!({"source": "nonesuch", "id": "x"}), &from(None)).await.unwrap_err();
     assert_eq!(e.message, "no source 'nonesuch'");
     assert_eq!(r.search.store().read(store::usage).await.unwrap().len(), 3);
 }

@@ -3,8 +3,7 @@
 
 use awm_embed::Stub;
 use awm_index::grammar::{parse_source, parse_text};
-use awm_index::{Mark, Veil};
-use awm_kb_source::{Ask, Source};
+use awm_kb_source::{Ask, Reader, Source};
 use awm_kb_trilium::{Changed, Trilium, Vault};
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
@@ -66,10 +65,10 @@ async fn rig() -> Rig {
     Rig { _dir: dir, vault, source }
 }
 
-async fn found(r: &Rig, phrase: &str, filter: Value, veil: Veil) -> Vec<String> {
+async fn found(r: &Rig, phrase: &str, filter: Value, reader: Reader) -> Vec<String> {
     let text = parse_text(&json!({"$contains": phrase})).unwrap();
     let source = parse_source(&filter, &awm_kb_trilium::fields(), "trilium", "query.trilium").unwrap();
-    let out = r.source.query(Ask { text: Some(text), source, max: 20, vector: None, veil, session: None }).await.unwrap();
+    let out = r.source.query(Ask { text: Some(text), source, max: 20, vector: None, reader }).await.unwrap();
     assert_eq!(out["veiled"], true);
     let mut ids: Vec<String> = out["exact"].as_array().unwrap().iter().map(|h| h["id"].as_str().unwrap().to_string()).collect();
     ids.sort();
@@ -81,37 +80,37 @@ async fn a_pass_indexes_the_readable_notes_and_reads_each_body_once() {
     let r = rig().await;
     assert_eq!(r.source.pass().await.unwrap(), Changed { written: 3, deleted: 0, failed: 0 });
     assert_eq!(r.vault.reads(), ["n1", "n2"], "an image has no body worth reading");
-    assert_eq!(found(&r, "kitchen", json!({}), Veil::None).await, ["n1", "n2", "n3"]);
-    assert_eq!(found(&r, "chips on friday", json!({}), Veil::None).await, ["n1"]);
-    assert_eq!(found(&r, "kitchen", json!({"label": "status=Doing"}), Veil::None).await, ["n1"]);
-    let doc = r.source.get("n1", &Veil::None, None).await.unwrap().unwrap();
+    assert_eq!(found(&r, "kitchen", json!({}), Reader::default()).await, ["n1", "n2", "n3"]);
+    assert_eq!(found(&r, "chips on friday", json!({}), Reader::default()).await, ["n1"]);
+    assert_eq!(found(&r, "kitchen", json!({"label": "status=Doing"}), Reader::default()).await, ["n1"]);
+    let doc = r.source.get("n1", &Reader::default()).await.unwrap().unwrap();
     assert_eq!(doc["text"], "Fish & chips on Friday");
-    assert_eq!(r.source.get("n4", &Veil::None, None).await.unwrap(), None, "a protected note is never indexed");
+    assert_eq!(r.source.get("n4", &Reader::default()).await.unwrap(), None, "a protected note is never indexed");
 
     for status in ["Done", "Doing", "Blocked", "Done"] {
         r.vault.put("n1", "text", "Kitchen plan", "<p>Fish &amp; chips on <b>Friday</b></p>", &[("status", status)], "b1");
     }
     assert_eq!(r.source.pass().await.unwrap().written, 1, "a burst of label writes is one write");
     assert_eq!(r.vault.reads(), ["n1"]);
-    assert_eq!(found(&r, "kitchen", json!({"label": "status=Done"}), Veil::None).await, ["n1"]);
+    assert_eq!(found(&r, "kitchen", json!({"label": "status=Done"}), Reader::default()).await, ["n1"]);
     assert_eq!(r.source.pass().await.unwrap(), Changed::default(), "an unchanged vault reads nothing");
     assert!(r.vault.reads().is_empty());
 
     r.vault.notes.lock().unwrap().remove("n2");
     assert_eq!(r.source.pass().await.unwrap().deleted, 1);
-    assert_eq!(found(&r, "kitchen", json!({}), Veil::None).await, ["n1", "n3"]);
+    assert_eq!(found(&r, "kitchen", json!({}), Reader::default()).await, ["n1", "n3"]);
 }
 
 #[tokio::test]
 async fn a_query_reads_the_vault_at_most_once_a_minute_and_a_peer_gets_nothing() {
     let r = rig().await;
-    assert_eq!(found(&r, "kitchen", json!({}), Veil::None).await, ["n1", "n2", "n3"], "the first query waits for its pass");
+    assert_eq!(found(&r, "kitchen", json!({}), Reader::default()).await, ["n1", "n2", "n3"], "the first query waits for its pass");
     r.vault.put("n5", "text", "Kitchen list", "<p>kitchen</p>", &[], "b5");
-    assert_eq!(found(&r, "kitchen", json!({}), Veil::None).await, ["n1", "n2", "n3"], "the next pass is not due");
+    assert_eq!(found(&r, "kitchen", json!({}), Reader::default()).await, ["n1", "n2", "n3"], "the next pass is not due");
     assert_eq!(*r.vault.lists.lock().unwrap(), 1);
 
-    let peer = Veil::Marks { marks: vec![Mark { project: "x".into(), scope: None }], tags: None };
+    let peer = Reader { node: Some("altair".into()), session: None, sight: awm_sight::Sight::peer() };
     assert!(found(&r, "kitchen", json!({}), peer.clone()).await.is_empty());
-    assert_eq!(r.source.get("n1", &peer, None).await.unwrap(), None);
+    assert_eq!(r.source.get("n1", &peer).await.unwrap(), None);
     assert_eq!(*r.vault.lists.lock().unwrap(), 1, "a peer's query starts no pass");
 }

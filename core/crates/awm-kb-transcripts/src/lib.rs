@@ -23,7 +23,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use awm_plugin_sdk::privacy;
+use awm_sight::Sight;
 use awm_plugin_sdk::{Call, CallOpts, Context, Service, VerbError};
 use awm_store::Store;
 use serde_json::{json, Value};
@@ -211,25 +211,9 @@ fn str_arg(a: &Value, key: &str) -> Option<String> {
     a.get(key).filter(|v| truthy(v)).map(py_str)
 }
 
-type Test = fn(&str) -> bool;
-
-/// For a peer caller, the test that leaves out a marked project's sessions.
-fn hide(remote: bool) -> Option<Test> {
-    remote.then_some(privacy::hidden_slug as Test)
-}
-
-/// For a peer caller, the test that leaves out a session that ever worked under a marked path.
-fn hide_path(remote: bool) -> Option<Test> {
-    remote.then_some(privacy::hidden_path as Test)
-}
-
-fn dynref(t: &Option<Test>) -> Option<&dyn Fn(&str) -> bool> {
-    t.as_ref().map(|f| f as &dyn Fn(&str) -> bool)
-}
-
 /// Refuse a peer the maintenance verbs, in the words used for a verb that does not exist.
-fn local_only(name: &str, remote: bool) -> Result<(), Fail> {
-    if remote {
+fn local_only(name: &str, sight: &Sight) -> Result<(), Fail> {
+    if sight.is_peer() {
         return Err(Fail::new("RuntimeError", format!("unknown function {}", awm_pycompat::repr::str_repr(name))));
     }
     Ok(())
@@ -239,9 +223,9 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tokio::task::spawn_blocking(f).await.map_err(|e| Fail::new("RuntimeError", e.to_string()))
 }
 
-fn tally(root: &std::path::Path, side: Side, days: f64, hide: Option<&dyn Fn(&str) -> bool>) -> serde_json::Map<String, Value> {
-    let all = sessions(root, side, hide);
-    let old = sweep::aged(root, side, days, hide);
+fn tally(root: &std::path::Path, side: Side, days: f64, hide: &dyn Fn(&str) -> bool) -> serde_json::Map<String, Value> {
+    let all = sessions(root, side, Some(hide));
+    let old = sweep::aged(root, side, days, Some(hide));
     let mut m = serde_json::Map::new();
     m.insert("sessions".into(), json!(all.len()));
     m.insert("orphans".into(), json!(all.iter().filter(|s| s.transcript.is_none()).count()));
@@ -253,7 +237,7 @@ fn tally(root: &std::path::Path, side: Side, days: f64, hide: Option<&dyn Fn(&st
 
 /// What the live tree and the archive hold. `past_retention` is the backlog: a sweep that runs
 /// while it grows is not working.
-pub fn status_report(tree: &Tree, days: f64, prune_days: Option<f64>, hide: Option<&dyn Fn(&str) -> bool>) -> Value {
+pub fn status_report(tree: &Tree, days: f64, prune_days: Option<f64>, hide: &dyn Fn(&str) -> bool) -> Value {
     let mut live = serde_json::Map::new();
     live.insert("path".into(), json!(tree.projects.to_string_lossy()));
     live.insert("retention_days".into(), json!(days));
@@ -327,19 +311,19 @@ impl App {
         }
     }
 
-    pub async fn status(&self, a: &Value, remote: bool) -> Result<Value, Fail> {
+    pub async fn status(&self, a: &Value, sight: &Sight) -> Result<Value, Fail> {
         let days = float_or(a, "days", sweep::DEFAULT_RETENTION_DAYS)?;
         let prune_days = match a.get("prune_days") {
             Some(v) if truthy(v) => Some(py_float(v)?),
             _ => None,
         };
-        let (tree, h) = (self.tree.clone(), hide(remote));
-        blocking(move || status_report(&tree, days, prune_days, dynref(&h))).await
+        let (tree, sight) = (self.tree.clone(), sight.clone());
+        blocking(move || status_report(&tree, days, prune_days, &|slug: &str| sight.hides_slug(slug))).await
     }
 
     /// Sweep with the live list fetched first; no list, no sweep.
-    pub async fn sweep(&self, a: &Value, remote: bool, trigger: &str) -> Result<Value, Fail> {
-        local_only("transcript_sweep", remote)?;
+    pub async fn sweep(&self, a: &Value, sight: &Sight, trigger: &str) -> Result<Value, Fail> {
+        local_only("transcript_sweep", sight)?;
         let days = float_or(a, "days", sweep::DEFAULT_RETENTION_DAYS)?;
         let dry_run = a.get("dry_run").is_some_and(truthy);
         let live = self.live.session_ids().await.map_err(|m| Fail::new("Unknown", m))?;
@@ -351,8 +335,8 @@ impl App {
         Ok(result)
     }
 
-    pub async fn prune(&self, a: &Value, remote: bool) -> Result<Value, Fail> {
-        local_only("transcript_prune", remote)?;
+    pub async fn prune(&self, a: &Value, sight: &Sight) -> Result<Value, Fail> {
+        local_only("transcript_prune", sight)?;
         let days = py_float(required(a, "days")?)?;
         let dry_run = a.get("dry_run") != Some(&json!(false));
         let tree = self.tree.clone();
@@ -364,12 +348,12 @@ impl App {
     }
 
     /// Archived lines whose message text the pattern matches, in archive order.
-    pub async fn search(&self, a: &Value, remote: bool) -> Result<Value, Fail> {
+    pub async fn search(&self, a: &Value, sight: &Sight) -> Result<Value, Fail> {
         let pattern = py_str(required(a, "pattern")?);
         let rx = search::compile(&pattern).map_err(|e| Fail::new("error", e))?;
         let (project, limit) = (str_arg(a, "project"), int_or(a, "limit", search::MAX_HITS)?);
         let ix = self.ix()?;
-        let Some(cond) = ix.narrow(project.as_deref(), remote).await? else {
+        let Some(cond) = ix.narrow(project.as_deref(), sight).await? else {
             return Ok(json!({"pattern": pattern, "hits": [], "truncated": false}));
         };
         let (lines, truncated) = ix.scan(Arc::new(rx), &cond, limit.max(0) as usize).await?;
@@ -379,14 +363,14 @@ impl App {
     /// The source as search asked it live: archived lines that hold `query` as typed, ignoring
     /// case. The full-text index finds the lines that hold its words in order; the literal
     /// match then keeps those that hold it as typed.
-    pub async fn query(&self, a: &Value, remote: bool) -> Result<Value, Fail> {
+    pub async fn query(&self, a: &Value, sight: &Sight) -> Result<Value, Fail> {
         let query = py_str(required(a, "query")?);
         let (project, limit) = (str_arg(a, "project"), int_or(a, "limit", search::QUERY_MAX_HITS)?);
         let words = awm_pycompat::pystr::strip(&query);
         let literal = search::compile(&format!("(?i){}", regex::escape(words))).map_err(|e| Fail::new("error", e))?;
         self.catch_up().await?;
         let ix = self.ix()?;
-        let Some(cond) = ix.narrow(project.as_deref(), remote).await? else {
+        let Some(cond) = ix.narrow(project.as_deref(), sight).await? else {
             return Ok(json!({"hits": [], "truncated": false}));
         };
         let room = limit.max(0) as usize;
@@ -418,17 +402,17 @@ impl App {
         Ok(json!({"hits": hits, "truncated": truncated}))
     }
 
-    /// A peer gets the answer for a session that was never archived, for a marked project or a
-    /// session that entered a marked path.
-    pub async fn restore(&self, a: &Value, remote: bool) -> Result<Value, Fail> {
+    /// A caller gets the answer for a session that was never archived, for one it may not know of.
+    pub async fn restore(&self, a: &Value, sight: &Sight) -> Result<Value, Fail> {
         let project = py_str(required(a, "project")?);
         let session = py_str(required(a, "session")?);
-        let (tree, h, hp) = (self.tree.clone(), hide(remote), hide_path(remote));
+        let (tree, sight) = (self.tree.clone(), sight.clone());
         blocking(move || {
-            if let (Some(h), Some(hp)) = (h, hp) {
+            if !sight.is_open() {
                 let transcript = tree.archive.join(&project).join(format!("{session}.jsonl.gz"));
-                let wandered = sweep::plain_name(&project) && sweep::plain_name(&session) && transcript.exists() && search::entered(&transcript, &hp);
-                if h(&project) || wandered {
+                let entered = || search::entered(&transcript, &|path| sight.hides_path(path));
+                let wandered = sweep::plain_name(&project) && sweep::plain_name(&session) && transcript.exists() && entered();
+                if sight.hides_slug(&project) || wandered {
                     return Err(sweep::not_archived(&project, &session));
                 }
             }
@@ -472,11 +456,11 @@ pub fn register(svc: Service, app: Arc<App>) -> Service {
     let svc = verb!(svc, app, "transcript_status",
         "Report the live session tree and the archive: session count, orphaned sidecars, bytes, and how many sessions are past the retention and still unswept. past_retention is the backlog — a sweep that runs while that number grows is not working.",
         json!([days_param(), p("prune_days", "number", false, "Also report how much of the archive is older than this many days.")]), 120,
-        |a, call| a.status(&call.args, call.remote()));
+        |a, call| a.status(&call.args, &Sight::of(&call)));
     let svc = verb!(svc, app, "transcript_sweep",
         "Gzip every session older than the retention into the archive and remove it from the live tree. The unit is the session, so a transcript and its sidecar directory move together. Reversible with transcript_restore.",
         json!([days_param(), p("dry_run", "boolean", false, "Report what would move, and move nothing.")]), 900,
-        |a, call| a.sweep(&call.args, call.remote(), "manual"));
+        |a, call| a.sweep(&call.args, &Sight::of(&call), "manual"));
     let svc = verb!(svc, app, "transcript_search",
         "Regex-search archived transcripts without unpacking them. Returns at most 200 matching lines.",
         json!([
@@ -484,14 +468,14 @@ pub fn register(svc: Service, app: Arc<App>) -> Service {
             p("project", "string", false, "Restrict to project directories containing this substring."),
             p("limit", "number", false, "Maximum hits to return. Default 200."),
         ]), 300,
-        |a, call| a.search(&call.args, call.remote()));
+        |a, call| a.search(&call.args, &Sight::of(&call)));
     let svc = verb!(svc, app, "transcript_restore",
         "Put one archived session back into the live tree, transcript and sidecar together. Refuses rather than overwrites when the live copy already exists.",
         json!([
             p("project", "string", true, "Project directory name, as status reports it."),
             p("session", "string", true, "Session id."),
         ]), 300,
-        |a, call| a.restore(&call.args, call.remote()));
+        |a, call| a.restore(&call.args, &Sight::of(&call)));
     let svc = verb!(svc, app, "transcript_runs", "Recent sweeps and prunes, newest first.", json!([p("limit", "number", false, "Rows to return. Default 20.")]), 60,
         |a, call| a.runs(&call.args));
     let svc = verb!(svc, app, "transcript_prune",
@@ -500,7 +484,7 @@ pub fn register(svc: Service, app: Arc<App>) -> Service {
             p("days", "number", true, "Archive retention in days. There is no default: deleting needs a number somebody chose."),
             p("dry_run", "boolean", false, "Defaults to true. Pass false to delete."),
         ]), 900,
-        |a, call| a.prune(&call.args, call.remote()));
+        |a, call| a.prune(&call.args, &Sight::of(&call)));
     verb!(svc, app, "transcript_query",
         "Search archived transcripts for words, ignoring case, and return the lines as search hits. Only `query`, `project` and `limit` narrow it; the other filters are accepted and ignored.",
         json!([
@@ -512,5 +496,5 @@ pub fn register(svc: Service, app: Arc<App>) -> Service {
             p("before", "string", false, "Ignored."),
             p("limit", "number", false, "Maximum hits. Default 20."),
         ]), 300,
-        |a, call| a.query(&call.args, call.remote()))
+        |a, call| a.query(&call.args, &Sight::of(&call)))
 }

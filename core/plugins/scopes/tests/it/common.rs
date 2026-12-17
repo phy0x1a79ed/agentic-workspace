@@ -61,11 +61,17 @@ pub struct Rig {
 }
 
 impl Rig {
+    /// Call a verb as a session on this node that works in `scope`, or as a plain shell.
+    pub fn call_in(&self, verb: &str, args: Value, scope: Option<&str>) -> Result<Value, VerbError> {
+        let caller = awm_plugin_sdk::Caller { node: "testnode".into(), scope: scope.map(str::to_string), ..Default::default() };
+        runtime().block_on(self.ts.call_as(verb, args, caller, None))
+    }
+
     /// Call a verb through the service, as the gateway would: from another node when `peer`
     /// names one, as `peer:<node>` or bare `peer`.
     pub fn call(&self, verb: &str, args: Value, peer: Option<&str>) -> Result<Value, VerbError> {
         let node = peer.map(|p| p.strip_prefix("peer:").unwrap_or("altair")).unwrap_or("testnode");
-        let lane = if peer.is_some() { awm_plugin_sdk::Lane::Edge } else { awm_plugin_sdk::Lane::Local };
+        let lane = if peer.is_some() { awm_plugin_sdk::Lane::Edge } else { awm_plugin_sdk::Lane::Service };
         let caller = awm_plugin_sdk::Caller { node: node.into(), lane, ..Default::default() };
         runtime().block_on(self.ts.call_as(verb, args, caller, None))
     }
@@ -211,5 +217,5 @@ pub fn search(op: &Op, status: Option<&str>, project: Option<&str>, query: Optio
         offset: 0,
         tag: None,
     };
-    op.search_scopes(&ask, peer.is_some()).unwrap()
+    op.search_scopes(&ask, &if peer.is_some() { awm_sight::Sight::peer() } else { awm_sight::Sight::service() }).unwrap()
 }

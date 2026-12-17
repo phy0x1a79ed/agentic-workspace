@@ -18,6 +18,7 @@ use lancedb::arrow::arrow_array::RecordBatch;
 use lancedb::query::{ExecutableQuery, QueryBase, Select};
 use serde_json::{json, Map, Value};
 
+use crate::changes::thread_changes;
 use crate::{Journals, Result};
 
 pub const SOURCE: &str = "journals";
@@ -363,6 +364,24 @@ impl Journals {
         Ok(out)
     }
 
+    /// The posts with these ids, each with its row as stored, its `_chunked` mark left out.
+    pub(crate) async fn rows_by_id(&self, ids: &[String]) -> Result<HashMap<String, (Post, Map<String, Value>)>> {
+        let mut out = HashMap::new();
+        if ids.is_empty() {
+            return Ok(out);
+        }
+        for sec in self.index.sections() {
+            let batches: Vec<RecordBatch> = sec.entries.query().only_if(id_list(ids)).execute().await?.try_collect().await?;
+            for r in cells::rows(&batches) {
+                let post = Post::from_row(&r);
+                let mut row = cells::to_map(&r, &["_chunked"]);
+                row.insert("ts".into(), json!(post.ts()));
+                out.insert(post.id.clone(), (post, row));
+            }
+        }
+        Ok(out)
+    }
+
     /// Every comment of a thread, oldest first.
     pub async fn thread_posts(&self, root: &str) -> Result<Vec<Post>> {
         let mut out = self.scan(&eq("thread", root)).await?;
@@ -385,11 +404,15 @@ impl Journals {
     }
 
     /// Write `posts` whole, each merged on its id, with the thread text of every first post
-    /// they touch. Their chunks follow in the same call; without the model they wait.
+    /// they touch. Their chunks follow in the same call; without the model they wait. The change
+    /// log numbers them first.
     pub(crate) async fn write_posts(&self, posts: &[Post]) -> Result<()> {
         let mut batch: BTreeMap<String, Post> = posts.iter().map(|p| (p.id.clone(), p.clone())).collect();
         let roots: HashSet<String> = posts.iter().map(|p| p.root().to_string()).collect();
-        let mut rows = Vec::new();
+        let names = self.tag_names()?;
+        let mut written: HashSet<&str> = roots.iter().map(String::as_str).collect();
+        written.extend(posts.iter().map(|p| p.id.as_str()));
+        let (mut rows, mut changes) = (Vec::new(), Vec::new());
         let mut done = HashSet::new();
         for root_id in &roots {
             let root = match batch.get(root_id) {
@@ -404,6 +427,7 @@ impl Journals {
             }
             let comments: Vec<Post> = comments.into_values().collect();
             rows.push(Self::search_row(&root, &comments));
+            changes.extend(thread_changes(Some(&root), &comments, &names, &written));
             done.insert(root.id.clone());
             batch.entry(root.id.clone()).or_insert(root);
         }
@@ -411,12 +435,17 @@ impl Journals {
             if !done.contains(&p.id) {
                 rows.push(Self::search_row(p, &[]));
             }
+            if !done.contains(p.root()) {
+                changes.extend(thread_changes(None, std::slice::from_ref(p), &names, &written));
+            }
         }
+        self.number(changes)?;
         let emb = self.embedder();
         let written = self.index.upsert(&rows, emb.as_deref()).await?;
         if let Some(e) = written.error {
             tracing::warn!("journal: the model failed, {} posts wait for it: {e}", written.waiting);
         }
+        self.moved.notify_one();
         Ok(())
     }
 

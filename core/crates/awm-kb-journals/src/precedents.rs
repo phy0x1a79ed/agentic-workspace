@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 use crate::posts::Post;
 use crate::schema::{CLOSED, MESSAGE, PRECEDENT, SUPERSEDED};
 use crate::tags::normalize_name;
-use crate::{Fail, Journals, Result};
+use crate::{Journals, Result};
 
 const AUTHOR: &str = "system";
 const TAG_DESCRIPTION: &str = "A topic tag on precedents, imported from precedence.";
@@ -300,11 +300,5 @@ impl Journals {
     /// The node's own `precedence.db`.
     pub fn precedence_path(&self) -> std::path::PathBuf {
         self.awm_dir.join("services").join("precedence").join("precedence.db")
-    }
-}
-
-impl From<std::io::Error> for Fail {
-    fn from(e: std::io::Error) -> Self {
-        Fail::new("OSError", e.to_string())
     }
 }

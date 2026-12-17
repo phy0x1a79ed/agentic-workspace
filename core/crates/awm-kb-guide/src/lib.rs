@@ -14,8 +14,8 @@ pub mod doc;
 use awm_embed::Embedder;
 use awm_index::fields::{Class, Field, Fields};
 use awm_index::grammar::SourceFilter;
-use awm_index::{Index, Spec, Veil};
-use awm_kb_source::{Ask, Source, SourceError};
+use awm_index::{Index, Spec};
+use awm_kb_source::{Ask, Reader, Source, SourceError};
 use futures_util::future::BoxFuture;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -563,14 +563,14 @@ impl Source for Guide {
         Box::pin(async move {
             let filter = self.scoped(&ask.source.filter).await;
             let source = SourceFilter { filter, sort: ask.source.sort.clone() };
-            let ask = awm_index::Ask::new(&self.fields, ask.text.as_ref(), &source, &ask.veil, ask.max, ask.vector).map_err(SourceError::of)?;
+            let ask = awm_index::Ask::new(&self.fields, ask.text.as_ref(), &source, &awm_kb_source::veil(&ask.reader.sight), ask.max, ask.vector).map_err(SourceError::of)?;
             let mut out = self.index.answer(&ask).await.map_err(SourceError::of)?.to_json();
             out["veiled"] = json!(true);
             Ok(out)
         })
     }
 
-    fn get<'a>(&'a self, id: &'a str, _veil: &'a Veil, _session: Option<&'a str>) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>> {
+    fn get<'a>(&'a self, id: &'a str, _reader: &'a Reader) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>> {
         Box::pin(async move {
             let filter = self.scoped(&Map::new()).await;
             let cond = awm_index::sql::filter_sql(&self.fields, &filter).map_err(SourceError::of)?;
