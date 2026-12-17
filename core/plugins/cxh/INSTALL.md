@@ -12,7 +12,7 @@ cxh drives one Codex release, `0.178.0`, installed at `~/.local/lib/codex/0.178.
 
 ## Sign-in
 
-Sign in on each node with `codex login`. The sign-in belongs to that node: never copy `auth.json` between nodes. A node that is not signed in answers `models` and `allowance` with a message that names `codex login`, and a `start` fails with the server's own refusal. A free plan offers only the two Luna models, and `models` reports what the node's account offers.
+Sign in on each node with `codex login`. The sign-in belongs to that node: never copy `auth.json` between nodes. On a node that is not signed in, Codex still lists its built-in models. cxh marks each one unavailable and refuses a `start` with the command to run. A free plan offers only the two Luna models, and `models` reports what the node's account offers.
 
 ## The server and the `cxh` command
 
