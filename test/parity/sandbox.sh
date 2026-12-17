@@ -22,11 +22,11 @@ WS=$ROOT/ws
 AWMD=$WS/.awm
 HOMED=$ROOT/home
 CODEX_HOME_COPY=$ROOT/codex-home
-FORK=$ROOT/fork
+# The fork build the coordinator named, run in place and read only inside the sandbox.
+FORK="${PARITY_FORK:-/tmp/scratch/t7/clean2}"
 RUN=$ROOT/run
 PORT=7861
 URL=http://127.0.0.1:$PORT
-LIVE_FORK=/home/tony/agentic_workspace/projects/deepseek-harness/cxh
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cmd="${1:-status}"
 [ $# -gt 0 ] && shift
@@ -129,12 +129,11 @@ write_files() {
   # Codex: the node's own sign-in, copied into a scratch home. `down` deletes it.
   install -m 600 /home/tony/.codex/auth.json "$CODEX_HOME_COPY/auth.json"
 
-  # DeepSeek: a copy of the fork, and a $DSH_HOME seeded from the tracked configuration with the live paths replaced.
-  mkdir -p "$FORK"
-  rsync -a --delete --exclude /.git "$LIVE_FORK/" "$FORK/"
+  # DeepSeek: the fork build, and a $DSH_HOME seeded from the tracked configuration with the live paths replaced.
+  [ -f "$FORK/apps/cli/lib/bin.js" ] || { echo "[parity] no fork build at $FORK" >&2; exit 1; }
   {
-    echo "fork $(git -C "$LIVE_FORK" rev-parse HEAD) $(git -C "$LIVE_FORK" rev-parse --abbrev-ref HEAD)"
-    git -C "$LIVE_FORK" status --porcelain | head -5 | sed 's/^/fork dirty: /'
+    echo "fork $(git -C "$FORK" rev-parse HEAD)"
+    git -C "$FORK" status --porcelain | head -5 | sed 's/^/fork dirty: /'
   } >"$ROOT/VERSIONS.fork"
   local dh="$AWMD/services/dsh/home" cfg="$SRC/core/plugins/dsh/config"
   mkdir -p "$dh/profiles/web/plugins"
@@ -184,16 +183,17 @@ do_up() {
   for p in $PORT 3128; do ss -tln | grep -q ":$p " && { echo "[parity] port $p is taken on the host"; exit 1; }; done
   mkdir -p "$ROOT"
   write_files
-  (cd "$ROOT" && setsid python3 "$SRC/test/parity/proxy.py" "$ROOT/proxy.sock" openrouter.ai chatgpt.com openai.com >"$ROOT/proxy.log" 2>&1 & echo $! >"$ROOT/proxy.pid")
+  setsid python3 "$SRC/test/parity/proxy.py" "$ROOT/proxy.sock" openrouter.ai chatgpt.com openai.com >"$ROOT/proxy.log" 2>&1 </dev/null &
+  echo $! >"$ROOT/proxy.pid"
   sleep 0.5
   : >"$ROOT/holder.json"
   exec 3>"$ROOT/holder.json"
   setsid bwrap --die-with-parent --unshare-net --json-status-fd 3 \
-    --ro-bind / / --dev-bind /dev /dev --proc /proc --tmpfs /tmp --bind "$ROOT" "$ROOT" \
+    --ro-bind / / --dev-bind /dev /dev --proc /proc --tmpfs /tmp --bind "$ROOT" "$ROOT" --ro-bind "$FORK" "$FORK" \
     env HOME="$HOMED" PATH="$ROOT/stub:$BIN:/usr/local/bin:/usr/bin:/bin" AWM_DIR="$AWMD" AWM_GATEWAY_URL="$URL" \
       HTTPS_PROXY=http://127.0.0.1:3128 NO_PROXY=127.0.0.1,localhost \
     bash -c "socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:$ROOT/proxy.sock & exec $BIN/awm gateway serve --state $AWMD" \
-    >"$ROOT/gateway.log" 2>&1 &
+    >"$ROOT/gateway.log" 2>&1 </dev/null &
   exec 3>&-
   local i
   for i in $(seq 1 60); do
