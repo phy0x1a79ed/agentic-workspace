@@ -145,6 +145,14 @@ impl Sight {
             .filter(|r| !self.hides(&text(r, "project"), Some(&text(r, "scope"))) && !privacy::PATH_KEYS.iter().any(|k| self.hides_path(&text(r, k))))
             .collect()
     }
+
+    /// `answer` with only the visible rows left in its list `key`.
+    pub fn trim(&self, mut answer: Value, key: &str) -> Value {
+        if let Some(Value::Array(rows)) = answer.get_mut(key) {
+            *rows = self.visible_rows(std::mem::take(rows));
+        }
+        answer
+    }
 }
 
 #[cfg(test)]
@@ -210,5 +218,7 @@ mod tests {
         assert!(!outside.hides_path("/elsewhere"));
         let rows = || vec![serde_json::json!({"project": "avatar", "scope": "Face"}), serde_json::json!({"cwd": at("Face")}), serde_json::json!({"scope": "dev", "project": "awm"})];
         assert_eq!((outside.visible_rows(rows()).len(), inside.visible_rows(rows()).len()), (1, 3));
+        assert_eq!(outside.trim(serde_json::json!({"rows": rows(), "n": 1}), "rows"), serde_json::json!({"rows": [{"scope": "dev", "project": "awm"}], "n": 1}));
+        assert_eq!(outside.trim(serde_json::json!({"ok": false}), "rows"), serde_json::json!({"ok": false}));
     }
 }

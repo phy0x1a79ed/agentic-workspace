@@ -13,6 +13,7 @@ use awm_harness::contract::args::{bool_lenient, int_lenient};
 use awm_harness::contract::{self, find_params, target_params};
 use awm_plugin_sdk::{privacy, procfs, Call, Service, VerbError};
 use awm_plugin_sdk::ids::{Platform, SessionId};
+use awm_sight::Sight;
 use serde_json::{json, Map, Value};
 
 use crate::app::{Backend, Life, Op, PeerCall, PoolOp, Who};
@@ -304,7 +305,10 @@ pub fn serve<B: Backend>(svc: Service, app: Arc<App<B>>) -> Service {
         let (verb, app) = (spec.verb, app.clone());
         let svc = svc.verb(TOOL, verb, spec.description, spec.params, move |c: Call| {
             let app = app.clone();
-            async move { app.handle(verb, &c.args, &Who::of(&c)).await }
+            async move {
+                let out = app.handle(verb, &c.args, &Who::of(&c)).await?;
+                Ok::<Value, VerbError>(if verb == "list" { Sight::of(&c).trim(out, "sessions") } else { out })
+            }
         });
         match spec.timeout {
             Some(t) => svc.timeout(Duration::from_secs(t)),

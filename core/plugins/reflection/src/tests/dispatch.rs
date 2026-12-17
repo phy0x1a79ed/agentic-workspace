@@ -563,6 +563,28 @@ async fn only_a_trusted_caller_learns_how_to_open_a_session() {
     assert_eq!(fx.run_me("list_other", json!({})).await["sessions"][0]["open"], Value::Null);
 }
 
+/// The only test here that reads the process-wide `AWM_DIR`.
+#[tokio::test]
+async fn a_session_outside_a_private_project_is_not_shown_its_sessions() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::env::set_var("AWM_DIR", tmp.path().join("state"));
+    awm_plugin_sdk::privacy::write_marks(&[json!({"project": "zqsecret", "path": tmp.path().join("zqsecret")})]).unwrap();
+    let fx = Fx::new();
+    fx.cc().answer("list", json!({"ok": true, "sessions": [
+        {"session_id": my_id(), "project": "awm", "scope": "dev"},
+        {"session_id": other(), "project": "zqsecret", "scope": "dev"},
+    ]}));
+    let row = |id: String| json!({"session_id": id, "command": "/compact"});
+    fx.cc().answer("pending", json!({"ok": true, "pending": [row(my_id()), row(other())]}));
+    let seen = |scope: Option<&'static str>| Frame { sight: awm_sight::Sight::local(scope), ..Frame::default() };
+    for (frame, want) in [(seen(Some("awm/dev")), 1), (seen(None), 1), (seen(Some("zqsecret/dev")), 2), (Frame::default(), 2)] {
+        for (verb, key) in [("list_other", "sessions"), ("pending", "pending")] {
+            let out = fx.app.handle(verb, &frame, &json!({})).await;
+            assert_eq!(out[key].as_array().unwrap().len(), want, "{verb}: {out}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_key_nobody_claims_reads_as_a_harness_that_may_be_restarting() {
     let fx = two_catalogues();

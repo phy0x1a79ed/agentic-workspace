@@ -338,7 +338,8 @@ impl Dvc {
         blocking(move || if wait > 0 { globus::wait(api.as_ref(), &id, wait as u64, 15) } else { globus::task_status(api.as_ref(), &id) }).await.map_err(globus_err)
     }
 
-    pub async fn gc(self: &Arc<Self>, a: &Value, reach: Sight) -> Result<Value, VerbError> {
+    pub async fn gc(self: &Arc<Self>, a: &Value, sight: Sight) -> Result<Value, VerbError> {
+        let reach = sight.reach();
         let projects = match a.get("projects") {
             None | Some(Value::Null) => return Err(VerbError::value("missing required argument: projects")),
             _ => str_list(a, "projects")?,
@@ -356,8 +357,9 @@ impl Dvc {
             accept_missing: str_list(a, "accept_missing")?,
         };
         blocking(move || {
-            if reach.is_peer() && scopedata::dvc_wired_projects(&me.paths).iter().any(|n| reach.hides(n, None)) {
-                return Ok(json!({"result": "refused", "detail": "gc runs only from this node while it has private projects"}));
+            let unnamed = |n: &String| sight.hides(n, None) && !args.projects.contains(n) && !args.exclude.contains(n);
+            if scopedata::dvc_wired_projects(&me.paths).iter().any(unnamed) {
+                return Ok(json!({"result": "refused", "detail": "gc needs every DVC-wired project named, and this call leaves out some that this session is not shown. Ask Tony to run it."}));
             }
             scopedata::gc(&me.paths, args)
         })
@@ -403,7 +405,7 @@ impl Dvc {
                 };
                 blocking(move || scopedata::mount(&me.paths, &me.hook_bin, &p, &s, chunks)).await
             }
-            "gc" => self.gc(&a, reach).await,
+            "gc" => self.gc(&a, sight).await,
             other => Err(VerbError::value(format!("unknown verb {other}"))),
         }
     }

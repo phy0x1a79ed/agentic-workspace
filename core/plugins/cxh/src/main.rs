@@ -20,7 +20,7 @@ mod verbs;
 
 use std::time::Duration;
 
-use awm_plugin_sdk::{Call, Service};
+use awm_plugin_sdk::{Call, Service, VerbError};
 
 use crate::app::{App, Who};
 use crate::paths::Paths;
@@ -64,7 +64,11 @@ async fn serve() -> anyhow::Result<()> {
         let (verb, app) = (spec.verb, app.clone());
         svc.verb(HARNESS_TOOL, verb, &spec.description, spec.params, move |c: Call| {
             let app = app.clone();
-            async move { app.handle(verb, &c.args, &Who { session: c.caller_session().map(str::to_string), trusted: c.trusted(), plugin: c.caller_plugin().is_some() }).await }
+            async move {
+                let who = Who { session: c.caller_session().map(str::to_string), trusted: c.trusted(), plugin: c.caller_plugin().is_some() };
+                let out = app.handle(verb, &c.args, &who).await?;
+                Ok::<_, VerbError>(if verb == "list" { awm_sight::Sight::of(&c).trim(out, "sessions") } else { out })
+            }
         })
         .function(&format!("harness_{verb}"))
         .surfaces(["cli", "http"])
