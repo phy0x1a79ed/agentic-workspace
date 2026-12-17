@@ -735,7 +735,12 @@ def own_bgshell(run):
     sid, _ = worker(run, "bg")
     run.idle(sid)
     f = run.path("bg.txt")
-    chat(run, sid, f"Start a command in the background, with whatever your tools offer for background commands: sleep 15; echo BG > {f} . Reply started as soon as it is running, without waiting for it, and end your turn.")
+    if run.harness == "cx":
+        ask = (f"Run this command with your command tool using a short yield time of 1000 milliseconds, so that it keeps running after the tool returns. "
+               f"Do not use nohup, setsid or an ampersand, and do not poll it: sleep 15; echo BG > {f} . Then reply started and end your turn.")
+    else:
+        ask = f"Start a command in the background, with whatever your tools offer for background commands: sleep 15; echo BG > {f} . Reply started as soon as it is running, without waiting for it, and end your turn."
+    chat(run, sid, ask)
     run.idle(sid, 60)
     check(not os.path.exists(f), "the command was waited for, not run in the background")
     got = run.read("bg.txt", wait=40)
