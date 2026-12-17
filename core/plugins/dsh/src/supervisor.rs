@@ -3,7 +3,8 @@
 //!
 //! The harness persists its sessions to `$DSH_HOME`, so a dsh restart costs a browser
 //! reconnect, not a conversation. `wanted` is what keeps a `stop` stopped: the health tick
-//! respawns a dead harness only while it is wanted, and only `start` wants it again.
+//! respawns a dead harness only while it is wanted, and only `start` wants it. A fresh dsh
+//! does not want it, so the harness never comes up on its own.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -94,7 +95,7 @@ pub async fn source_state(fork: &Path) -> Value {
 
 impl Supervisor {
     pub fn new(paths: Paths) -> Self {
-        Self { paths, state: tokio::sync::Mutex::new(State { child: None, pid: None, started_at: None, last_error: None, wanted: true }) }
+        Self { paths, state: tokio::sync::Mutex::new(State { child: None, pid: None, started_at: None, last_error: None, wanted: false }) }
     }
 
     pub fn installed(&self) -> bool {
@@ -356,6 +357,8 @@ mod tests {
         let mut paths = fake_fork(dir.path(), "echo up; exec sleep 30");
         paths.start_timeout = Duration::from_millis(300);
         let sup = Supervisor::new(paths);
+        assert_eq!(sup.reconcile().await["action"], "none", "a fresh dsh leaves the harness down");
+        assert!(sup.pid().await.is_none());
         sup.start().await.unwrap();
         assert!(sup.pid().await.is_some());
         assert_eq!(sup.stop().await["action"], "stopped");

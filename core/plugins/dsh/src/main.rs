@@ -51,7 +51,7 @@ fn service(svc: Service, app: Arc<App>) -> Service {
 }
 
 impl App {
-    /// Before the harness first reads its home: retarget moved config links and seed the route.
+    /// Retarget moved config links and seed the route. The harness stays down until a `start`.
     async fn boot(self: &Arc<Self>) {
         let home = self.sup.paths.home.clone();
         let file = self.settings.file.clone();
@@ -61,23 +61,6 @@ impl App {
             Ok(_) => tracing::info!("dsh: model route already declared"),
             Err(e) => tracing::error!("dsh: boot step failed: {e}"),
         }
-        if !self.sup.installed() {
-            tracing::warn!(
-                "dsh: no built harness at {}; the service registers and reports this via status",
-                self.sup.paths.cli().display()
-            );
-            return;
-        }
-        let app = self.clone();
-        tokio::spawn(async move {
-            match app.sup.start().await {
-                Ok(snap) => {
-                    tracing::info!("dsh: harness pid={} version={} listening={}", snap["pid"], snap["version"], snap["listening"]);
-                    app.sessions.lifecycle.kick();
-                }
-                Err(e) => tracing::error!("dsh: initial start failed, the health loop retries: {e}"),
-            }
-        });
     }
 
     /// Once the service is reachable: resend the events reflection did not take last time.

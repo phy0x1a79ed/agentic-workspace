@@ -8,7 +8,7 @@ The plugin is one static binary, `dsh`, which the deploy places at `<AWM_DIR>/bi
 
 ## How the GUI reaches a browser
 
-The harness is a node web server bound to loopback `12311` with no auth of its own. dsh parents it in its own process group, so it dies with dsh. Its sessions persist under `$DSH_HOME`, so a dsh restart costs a browser reconnect, not a conversation. A `stop` keeps it down until the next `start`.
+The harness is a node web server bound to loopback `12311` with no auth of its own. dsh parents it in its own process group, so it dies with dsh. Its sessions persist under `$DSH_HOME`, so a dsh restart costs a browser reconnect, not a conversation. dsh does not launch it at boot: it stays down until a `start` (the dsh page's Start button), and a `stop` keeps it down until the next one.
 
 The path from a browser is: the `auth` origin front on port 12130 (TLS and the edge session), then the fork. dsh declares the front in its manifest, and holds no TLS and no mount of its own.
 
