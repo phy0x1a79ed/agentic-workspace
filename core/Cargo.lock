@@ -1157,8 +1157,17 @@ dependencies = [
  "anyhow",
  "awm-harness 0.4.0",
  "awm-plugin-sdk 0.4.0",
+ "base64 0.22.1",
+ "chrono",
+ "hex",
+ "libc",
+ "serde",
  "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "tempfile",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
