@@ -51,6 +51,7 @@ cases (walk the real cases through the module design)
 - deneb-endpoint: "served on Deneb, so that it's reachable publicly but requires the same login system that Trillium uses"
   - sign-in and who may type into a session
 - order: how it ships beside the harness work
+  - Agreed with cxh/codex-harness 2026-12-17: feat/cxh releases first, with SDK 0.4.0 and the contract changes. Houston builds on the released contract, and its additions come in its own release.
 - artifacts (later): "in the future we may want to replicate other parts of Claude, like the artifact system"
 
 ## Facts found
