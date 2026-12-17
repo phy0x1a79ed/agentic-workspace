@@ -160,7 +160,7 @@ fn local(paths: &Paths, rel: &str) -> Result<Option<String>, ()> {
 fn plan(paths: &Paths, remote: &[Entry], base: &BTreeMap<String, String>, adopt: &Adopt) -> Vec<Step> {
     let mut steps = vec![];
     let mut step = |path: &str, action| steps.push(Step { path: path.into(), action });
-        for r in remote {
+    for r in remote {
         match local(paths, &r.path) {
             Err(()) => step(&r.path, "linked"),
             Ok(None) => step(&r.path, "create"),
@@ -204,8 +204,11 @@ pub async fn pull<R: Remote>(paths: &Paths, remote: &R, write: bool, adopt: &Ado
         bail!("the source lists a path sync does not write: {}", bad.path);
     }
     let deployed = shared::deployed_skills(&paths.workspace);
-    entries.retain(|e| e.path.split('/').nth(1).is_none_or(|n| !deployed.contains(n)));
+    let is_deployed = |path: &str| path.split('/').nth(1).is_some_and(|n| deployed.contains(n));
+    entries.retain(|e| !is_deployed(&e.path));
     let mut state = load(paths);
+    // A skill that awm's deploy took over has one writer now, and sync forgets it.
+    state.base.retain(|p, _| !is_deployed(p));
     let steps = plan(paths, &entries, &state.base, adopt);
     if !write {
         return Ok(steps);
@@ -218,32 +221,16 @@ pub async fn pull<R: Remote>(paths: &Paths, remote: &R, write: bool, adopt: &Ado
             bytes.insert(f.path, engine.decode(f.b64).context("a fetched file")?);
         }
     }
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
-    let mut log = vec![];
-    for s in steps.iter().filter(|s| !s.kept()) {
-        let file = paths.claude.join(&s.path);
-        let old = std::fs::read(&file).ok();
-        if let Some(old) = &old {
-            let keep = paths.state.join("previous").join(&stamp).join(&s.path);
-            shared::write_atomic(&keep, old, false).with_context(|| format!("keeping the previous {}", s.path))?;
+    // Nothing is written until every file the source sent is the one it listed.
+    for path in &wanted {
+        let listed = entries.iter().find(|e| &e.path == path).map(|e| e.sha256.as_str());
+        if bytes.get(path).map(|b| sha256(b)).as_deref() != listed {
+            bail!("the source sent {path} missing or with the wrong checksum");
         }
-        let entry = entries.iter().find(|e| e.path == s.path);
-        match (s.action, entry) {
-            ("remove", _) => {
-                std::fs::remove_file(&file)?;
-                state.base.remove(&s.path);
-            }
-            (_, Some(e)) => {
-                let Some(new) = bytes.get(&s.path).filter(|b| sha256(b) == e.sha256) else { bail!("the source sent {} with the wrong checksum", s.path) };
-                shared::write_atomic(&file, new, e.executable)?;
-                state.base.insert(s.path.clone(), e.sha256.clone());
-            }
-            _ => continue,
-        }
-        let new = bytes.get(&s.path).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
-        let (added, removed) = changed_lines(&old.as_ref().map(|o| String::from_utf8_lossy(o).into_owned()).unwrap_or_default(), &new);
-        log.push(json!({"at": chrono::Local::now().to_rfc3339(), "path": s.path, "action": s.action, "from": old.as_deref().map(sha256), "to": entry.map(|e| &e.sha256), "lines_added": added, "lines_removed": removed, "previous": old.is_some().then(|| format!("previous/{stamp}/{}", s.path))}));
     }
+    let mut log = vec![];
+    let applied = apply(paths, &steps, &entries, &bytes, &mut state, &mut log);
+    // The state follows what is on disk, so a failed write leaves the files that landed in line with it.
     for e in &entries {
         if local(paths, &e.path) == Ok(Some(e.sha256.clone())) {
             state.base.insert(e.path.clone(), e.sha256.clone());
@@ -252,7 +239,37 @@ pub async fn pull<R: Remote>(paths: &Paths, remote: &R, write: bool, adopt: &Ado
     std::fs::create_dir_all(&paths.state)?;
     shared::write_atomic(&state_file(paths), &serde_json::to_vec_pretty(&state)?, false)?;
     append_log(paths, &log)?;
+    applied?;
     Ok(steps)
+}
+
+/// Carry out the steps that change a file, keeping each replaced copy and noting each change in `log`.
+fn apply(paths: &Paths, steps: &[Step], entries: &[Entry], bytes: &BTreeMap<String, Vec<u8>>, state: &mut State, log: &mut Vec<Value>) -> anyhow::Result<()> {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+    for s in steps.iter().filter(|s| !s.kept()) {
+        let file = paths.claude.join(&s.path);
+        let old = std::fs::read(&file).ok();
+        if let Some(old) = &old {
+            let keep = paths.state.join("previous").join(&stamp).join(&s.path);
+            shared::write_atomic(&keep, old, false).with_context(|| format!("keeping the previous {}", s.path))?;
+        }
+        let entry = entries.iter().find(|e| e.path == s.path);
+        match (s.action, entry, bytes.get(&s.path)) {
+            ("remove", _, _) => {
+                std::fs::remove_file(&file)?;
+                state.base.remove(&s.path);
+            }
+            (_, Some(e), Some(new)) => {
+                shared::write_atomic(&file, new, e.executable).with_context(|| format!("writing {}", s.path))?;
+                state.base.insert(s.path.clone(), e.sha256.clone());
+            }
+            _ => continue,
+        }
+        let new = bytes.get(&s.path).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+        let (added, removed) = changed_lines(&old.as_ref().map(|o| String::from_utf8_lossy(o).into_owned()).unwrap_or_default(), &new);
+        log.push(json!({"at": chrono::Local::now().to_rfc3339(), "path": s.path, "action": s.action, "from": old.as_deref().map(sha256), "to": entry.map(|e| &e.sha256), "lines_added": added, "lines_removed": removed, "previous": old.is_some().then(|| format!("previous/{stamp}/{}", s.path))}));
+    }
+    Ok(())
 }
 
 fn append_log(paths: &Paths, lines: &[Value]) -> std::io::Result<()> {
@@ -342,6 +359,18 @@ mod tests {
         let steps = pull(&altair, &peer, true, &none).await.unwrap();
         assert!(steps.iter().any(|s| s.path.ends_with("stack.py") && s.action == "remove"));
         assert!(!altair.skills().join("debrief/stack.py").exists());
+
+        // A skill that awm's deploy takes over is forgotten, and the file the deploy wrote stays.
+        pull(&altair, &peer, true, &Adopt::new(vec!["skills/debrief/SKILL.md".into()])).await.unwrap();
+        assert!(load(&altair).base.contains_key("skills/debrief/SKILL.md"));
+        for node in [&mizar, &altair] {
+            write_file(&node.workspace.join("core/skills/debrief/SKILL.md"), "released\n");
+        }
+        write_file(&altair.skills().join("debrief/SKILL.md"), "released\n");
+        let steps = pull(&altair, &peer, true, &none).await.unwrap();
+        assert!(steps.iter().all(|s| !s.path.starts_with("skills/debrief")), "{steps:?}");
+        assert_eq!(std::fs::read_to_string(altair.skills().join("debrief/SKILL.md")).unwrap(), "released\n");
+        assert!(load(&altair).base.keys().all(|p| !p.starts_with("skills/debrief")));
     }
 
     #[tokio::test]
@@ -352,16 +381,49 @@ mod tests {
         assert!(!altair.claude.exists() && !altair.state.exists());
     }
 
+    /// The source with one file's bytes spoiled.
+    struct Spoiled(Peer);
+
+    impl Remote for Spoiled {
+        async fn manifest(&self) -> anyhow::Result<Vec<Entry>> {
+            self.0.manifest().await
+        }
+        async fn fetch(&self, paths: &[String]) -> anyhow::Result<Vec<Fetched>> {
+            let mut got = self.0.fetch(paths).await?;
+            got.iter_mut().filter(|f| f.path.ends_with("stack.py")).for_each(|f| f.b64 = base64::engine::general_purpose::STANDARD.encode("spoiled"));
+            Ok(got)
+        }
+    }
+
     #[tokio::test]
-    async fn a_link_and_a_bad_path_are_never_written_through() {
+    async fn a_link_a_bad_path_or_a_bad_file_never_leaves_a_half_sync() {
         let (tmp, mizar, altair) = nodes();
         std::fs::create_dir_all(altair.skills()).unwrap();
         let elsewhere = tmp.path().join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, altair.skills().join("debrief")).unwrap();
-        let steps = pull(&altair, &Peer(mizar), true, &Adopt::default()).await.unwrap();
+        let steps = pull(&altair, &Peer(mizar.clone()), true, &Adopt::default()).await.unwrap();
         assert!(steps.iter().any(|s| s.path == "skills/debrief/SKILL.md" && s.action == "linked"));
         assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        std::fs::remove_file(altair.skills().join("debrief")).unwrap();
+
+        // One bad file in the batch stops the pull before it writes any.
+        let err = pull(&altair, &Spoiled(Peer(mizar.clone())), true, &Adopt::default()).await.unwrap_err();
+        assert!(err.to_string().contains("stack.py"), "{err}");
+        assert!(!altair.skills().join("debrief").exists());
+
+        // A write that fails half way keeps the files that landed in line with the saved state.
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            let folder = altair.skills().join("debrief");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+            assert!(pull(&altair, &Peer(mizar.clone()), true, &Adopt::default()).await.is_err());
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(load(&altair).base.get("CLAUDE.md"), manifest(&mizar).iter().find(|e| e.path == "CLAUDE.md").map(|e| &e.sha256));
+            let steps = pull(&altair, &Peer(mizar.clone()), true, &Adopt::default()).await.unwrap();
+            assert_eq!(steps.iter().map(|s| s.action).collect::<Vec<_>>(), ["create", "create"], "{steps:?}");
+        }
 
         struct Evil;
         impl Remote for Evil {
