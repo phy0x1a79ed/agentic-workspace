@@ -1209,6 +1209,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "awm-plugin-houston-node"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "awm-plugin-sdk 0.4.0",
+ "base64 0.22.1",
+ "hex",
+ "libc",
+ "nix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "awm-plugin-kb"
 version = "0.1.0"
 dependencies = [
