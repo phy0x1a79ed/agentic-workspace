@@ -32,6 +32,7 @@ cases (walk the real cases through the module design)
   - model and effort
   - new session, todos, notification
   - update a module while the page is open
+  - voice sign-in renewal: the `stt` sign-in lasts about a month and use does not extend it. Either Tony signs in again each month from a Houston prompt, or a one-year token, which needs a test first.
 - migrate-panel: "we should probably just migrate all of the fleet view over to this new control panel". Reverses the 2026-11-01 choice to keep the Control panel in Trilium (`docs/redux/queue.md` R61).
 - harness-side: "the harnesses somehow need to take over the functionality for remote control". The contract additions, owed to cxh/codex-harness. That session told us its contract update (feat/cxh 9ea57f30) and waits for our verb names. It was told to add nothing yet.
   - Tony, 2026-12-17: files and terminal "needs to be a Houston specific module", because "We don't want to re-implement this for all 3 harnesses". "Sub-agents is telemetry, so we have no way beyond plugging that into each harness". "you need to like partition what goes into each of the harness plugins versus what gets aggregated in Houston".
@@ -119,11 +120,11 @@ cases (walk the real cases through the module design)
   - Monaco, its editor alone, is 850 KB, and its README says mobile browsers are not supported. CodeMirror 6 with its diff view is 177 KB and ready in under a second on the emulated phone.
   - A fork means a patch set on a project that releases every week. code-server carries 29 patches. All of these are MIT. Non-Microsoft builds may not use Microsoft's extension store.
   - Recommendation for the workspace view: no fork. A file and diff module on CodeMirror for phone and desktop, with unmodified code-server as a later desktop extra. Not tested: a real phone's keyboard and touch scrolling.
-- The stt container's Claude sign-in on alcor is in `~/.local/state/awm/stt/claude`, its own config folder, because a shared `~/.claude` made the container write to alcor's files. `auth status` says it ends 2027-01-15. Whether use renews it is open.
+- The stt container's Claude sign-in on alcor is in `~/.local/state/awm/stt/claude`, its own config folder, because a shared `~/.claude` made the container write to alcor's files. `auth status` says it ends 2027-01-15. Use does not renew it: the docs say "Using Claude Code doesn't extend the login", and the date did not move in the test. `claude setup-token` gives a one-year token, but whether dictation works with it is neither documented nor tested. Not tested in the container: real speech, a phone's audio, hours of idling. That no model request was made there rests on the missing transcript, not on network traffic.
 
 ## Workers
 
-All four have reported, and their findings are above. claude-probe a67aeb8ba21b8bce3 is running the container test on alcor again, and checks whether the sign-in renews. Their evidence is in `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
+All four have reported, and their findings are above. None is running. Their evidence is in `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
 
 Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes that are off. Started on Tony's word. It is outside this interview.
 
