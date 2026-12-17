@@ -410,7 +410,7 @@ async fn next(sub: &mut tokio::sync::broadcast::Receiver<Notice>, pred: impl Fn(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::rpc::fake;
     use crate::threads::tests::notices;
@@ -420,22 +420,27 @@ mod tests {
     /// An app wired to a fake Codex server, which answers `thread/unarchive` as it does for a
     /// thread that was never archived.
     async fn fixture() -> (tempfile::TempDir, Arc<App>, fake::Fake) {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = crate::paths::Paths::under(dir.path());
-        std::fs::create_dir_all(&paths.state_dir).unwrap();
-        let answer: fake::Answer = Arc::new(|m, _| match m {
+        fixture_on(Arc::new(|m, _| match m {
             "initialize" => Ok(json!({"userAgent": "x/0.178.0"})),
             "thread/unarchive" => Err("thread is not archived".into()),
             "thread/resume" => Ok(json!({"thread": {"status": {"type": "idle"}}})),
             _ => Ok(json!({})),
-        });
+        }))
+        .await
+    }
+
+    /// An app wired to a server that answers with `answer`.
+    pub async fn fixture_on(answer: fake::Answer) -> (tempfile::TempDir, Arc<App>, fake::Fake) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths::under(dir.path());
+        std::fs::create_dir_all(&paths.state_dir).unwrap();
         let srv = fake::serve(paths.socket(), answer);
         let hub = awm_plugin_sdk::Hub::new(dir.path(), "test", "cxh", dir.path().join("cxh.key"));
         let (app, _e, _v) = App::new(paths, hub).unwrap();
         (dir, app, srv)
     }
 
-    fn count(srv: &fake::Fake, method: &str) -> usize {
+    pub fn count(srv: &fake::Fake, method: &str) -> usize {
         srv.calls.lock().unwrap().iter().filter(|c| c.0 == method).count()
     }
 
