@@ -112,7 +112,7 @@ The types are in `awm_harness::contract::catalogue` and `context`, with each fie
 
 `start_other` finds the harness from the model. A name on two harnesses needs `platform`. Only a Claude start has a default model.
 
-A harness plugin asks `loadout` `context` for the text of a session's harness and model: at a start, after a compact, and on the next prompt after the model changes. `loadout` is a soft call. A session starts without the text when it does not answer.
+A harness plugin asks `loadout` `context` for the text of a session's harness and model, and of the project's memory index where the harness does not load that itself: at a start, after a compact, and on the next prompt after the model changes. `loadout` is a soft call. A session starts without the text when it does not answer. `loadout` answers a plugin or a trusted session only, because the text holds Tony's private notes.
 
 `awm_harness::hooks` holds the hooks every harness runs and the installer of hook entries. A harness plugin installs its own entries, because two writers of one settings file lose each other's changes.
 
