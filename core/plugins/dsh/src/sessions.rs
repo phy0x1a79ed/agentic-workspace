@@ -293,11 +293,15 @@ impl Sessions {
         let untrusted = |why: &str| json!({"ok": true, "mine": true, "session_id": null, "hosting": "web", "pid": fork_pid,
             "error": format!("{why}, so dsh cannot say which session called")});
         if let Some(key) = key.filter(|k| !k.is_empty()) {
+            // Another harness's session may hold a dsh session's key. The process decides first.
+            if pid.is_some() && !owned() {
+                return json!({"ok": true, "mine": false});
+            }
             return match self.keys.verify(key) {
                 Some(subject) if subject.starts_with(PLATFORM) => match self.by_id(subject).await {
                     Ok(Some(row)) if row["live"] == true => json!({"ok": true, "mine": true, "session_id": row["session_id"],
                         "name": row["name"], "cwd": row["cwd"], "hosting": "web", "fork_session_id": row["fork_session_id"],
-                        "pid": fork_pid, "mode": null}),
+                        "parent": row["parent"], "pid": fork_pid, "mode": null}),
                     Ok(_) => untrusted("the key names a session that is not live"),
                     Err(e) => untrusted(&format!("the fork did not list its sessions ({e})")),
                 },
@@ -1017,6 +1021,7 @@ pub mod tests {
         let r = resolve(Some(30), None).await;
         assert_eq!((r["mine"].clone(), r["session_id"].clone()), (json!(true), Value::Null), "a fork process with no key is untrusted: {r}");
         assert_eq!(resolve(Some(99), None).await["mine"], false);
+        assert_eq!(resolve(Some(99), Some(w.s.keys.sign(R9))).await["mine"], false, "another process's use of the key");
         assert_eq!(resolve(None, Some(w.s.keys.sign("cc0e38"))).await["mine"], false, "another harness's key is not ours");
         let gone = w.s.keys.sign("ds00000000000000000000000000000000");
         assert_eq!(resolve(None, Some(gone)).await["session_id"], Value::Null);

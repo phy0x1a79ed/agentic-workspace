@@ -52,9 +52,11 @@ The gateway walks from the caller's pid up its ancestors and asks reflection `se
 A harness that runs one process per session is named by its pid. A harness that runs many sessions in one process needs a session key as well:
 
 1. The plugin signs a key for each session with `awm_harness::contract::keys` and a secret in its own state folder.
-2. The session's tools hold the key in `AWM_SESSION_KEY`. `awm mcp` and the `awm` CLI send it as the `X-Awm-Session-Key` header. A harness whose sessions share one MCP process puts the key in the `awm/sessionKey` entry of each call's `_meta`, which wins over the variable.
+2. The session's tools hold the key in `AWM_SESSION_KEY`. `awm mcp` and the `awm` CLI send it as the `X-Awm-Session-Key` header. A harness whose sessions share one MCP process puts the key in the `awm/sessionKey` entry of each call's `_meta`, which wins over the variable. The process decides first: a plugin answers `mine: false` for a key that comes with a pid outside its harness. A key with no pid, as from a detached shell, names its session.
 3. The plugin answers `resolve` from the key. It checks the signature, and then that the session is live.
 4. A pid the plugin owns with no valid key answers `{mine: true, session_id: null, error}`. The gateway gives that call no trust and stops its walk there.
+5. The plugin starts its harness's process with `AWM_HARNESS` set to its platform code. When no plugin claims a caller that runs below such a process, the gateway gives the call no trust. This covers the time when the plugin is down and its harness still runs.
+6. The plugin starts that process with a listed environment. The plugin's own hub token and proxy stay out of its sessions.
 
 **WARNING** A plugin must claim every process of its harness, one that a person started by hand included. A pid that no provider claims is Tony's own shell, which is trusted.
 

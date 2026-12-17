@@ -195,6 +195,7 @@ fn serve(service: Service, app: &Arc<App>) -> Service {
             move |c: Call| {
                 let app = a_check.clone();
                 async move {
+                    gate(&c, None)?;
                     let node = check::Node { name: &app.node, source: &app.source, writing: app.write };
                     Ok::<Value, VerbError>(check::check(&app.paths, &node, c.str_arg("cwd"), c.str_arg("model")))
                 }
@@ -306,7 +307,7 @@ mod tests {
         write_file(&mizar.global_instructions(), "global v2\n");
         svc.call("sync", trusted).await.unwrap();
         assert_eq!(std::fs::read_to_string(altair.global_instructions()).unwrap(), "edited on altair\n");
-        let check = svc.call("check", json!({})).await.unwrap();
+        let check = svc.call("check", json!({"_caller_trust": "trusted"})).await.unwrap();
         assert_eq!(check["sync"]["steps"][0], json!({"path": "CLAUDE.md", "action": "edited"}));
 
         let ask = json!({"harness": "cx", "event": "start"});

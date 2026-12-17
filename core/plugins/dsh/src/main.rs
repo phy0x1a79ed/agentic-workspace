@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use awm_harness::contract::keys::Keys;
 use awm_harness::contract::Reporter;
-use awm_plugin_sdk::{Call, Service};
+use awm_plugin_sdk::{Call, Service, VerbError};
 use clap::Parser;
 
 use crate::catalogue::{Catalogue, LocalRoute};
@@ -47,6 +47,21 @@ struct StateCli {
     cmd: awm_statecheck::cli::StateCmd,
 }
 
+/// The `dsh` tool runs the harness itself, so it is for plugins and trusted callers. `respond`
+/// speaks for the person, so no session may call it, and no plugin for a session.
+fn refuse_caller(tool: &str, verb: &str, c: &Call) -> Result<(), VerbError> {
+    if tool == HARNESS_TOOL || matches!(verb, "status" | "url") {
+        return Ok(());
+    }
+    if verb == "respond" && c.caller_session().is_some() {
+        return Err(VerbError::permission("respond answers for a person, so a session may not call it"));
+    }
+    if c.caller_plugin().is_none() && !c.trusted() {
+        return Err(VerbError::permission(format!("dsh {verb} is for trusted callers")));
+    }
+    Ok(())
+}
+
 /// Every verb of [`specs`], bound to `app`.
 fn service(svc: Service, app: Arc<App>) -> Service {
     specs().into_iter().fold(svc, |svc, spec| {
@@ -54,7 +69,10 @@ fn service(svc: Service, app: Arc<App>) -> Service {
         let mut svc = svc.verb(tool, verb, &spec.description, spec.params, move |c: Call| {
             let app = app.clone();
             let who = Who { session: c.caller_session().map(str::to_string), name: c.caller.name.clone().filter(|n| !n.is_empty()), peer: None };
-            async move { app.handle(tool, verb, &c.args, &who).await }
+            async move {
+                refuse_caller(tool, verb, &c)?;
+                app.handle(tool, verb, &c.args, &who).await
+            }
         });
         if tool == HARNESS_TOOL {
             svc = svc.function(&format!("harness_{verb}")).surfaces(["cli", "http"]);

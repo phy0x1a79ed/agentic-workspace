@@ -235,7 +235,9 @@ impl<G: Gateway> App<G> {
             Err(e @ HarnessError::Ambiguous(_)) => Err(e.into()),
             Err(e) => {
                 let modes: Vec<&Value> = answers.iter().filter_map(|(_, r)| r.get("mode")).collect();
-                let mode = if modes.is_empty() {
+                // A key that nobody claims may belong to a harness that is restarting.
+                let unclaimed_key = pid <= 0 && truthy(args.get("key"));
+                let mode = if modes.is_empty() || (unclaimed_key && !matches!(e, HarnessError::Owned(_))) {
                     json!(UNKNOWN_MODE)
                 } else {
                     modes.into_iter().find(|m| !m.is_null()).cloned().unwrap_or(Value::Null)
@@ -460,6 +462,9 @@ impl<G: Gateway> App<G> {
             let prompt = self.provider_value(frame, args.get("prompt")).await;
             fwd.insert("prompt".into(), prompt);
         }
+        let lowered = !level.is_empty() && level != crate::trust::DEFAULT_LEVEL;
+        // The session may run its prompt and call awm before this start returns.
+        let _held = if lowered { Some(self.starting(&p, &level).await) } else { None };
         let mut out = self.harness_call(&p, "start", Value::Object(fwd)).await?;
         let Some(sid) = text(&out, "session_id").map(str::to_string) else { return Ok(out) };
         if !is_ok(&out) {
@@ -478,7 +483,12 @@ impl<G: Gateway> App<G> {
                 Some(sid) => format!("session:{sid}"),
                 None => frame.plugin.clone().unwrap_or_else(|| "service".into()),
             };
-            self.record_trust(&sid, &level, &origin).await;
+            if !self.record_trust(&sid, &level, &origin).await && lowered {
+                let stop = json!({"session_id": sid, "keep": false, "confirm": true});
+                let stopped = self.harness_call(&p, "stop", stop).await.is_ok_and(|st| ok_or_absent(&st));
+                let why = format!("could not record that {sid} runs as {level}, so the start was undone");
+                return Ok(json!({"ok": false, "stopped": if stopped { json!(sid) } else { Value::Null }, "reason": why}));
+            }
             out["trust"] = json!(level);
         }
         if let Some(parent) = actor.as_ref().and_then(|a| text(a, "session_id")) {
@@ -516,6 +526,18 @@ impl<G: Gateway> App<G> {
         let why = text(&got, "reason").map_or_else(|| format!("{project}/{scope} is held by {}", shown(got.get("holder"))), str::to_string);
         let stopped = if stopped { json!(sid) } else { Value::Null };
         json!({"ok": false, "claim": got, "stopped": stopped, "reason": why})
+    }
+
+    /// Whether the caller may learn how to open a session as a person: a plugin, or a trusted
+    /// caller of this node.
+    async fn may_open(&self, frame: &Frame) -> bool {
+        if frame.plugin.is_some() {
+            return true;
+        }
+        match self.actor(frame).await {
+            Some(actor) => self.level(&actor).await == crate::trust::DEFAULT_LEVEL,
+            None => frame.session_id.is_none() && !frame.remote,
+        }
     }
 
     /// Every session of every provider. A provider that fails, or that a failed call left marked
@@ -559,6 +581,7 @@ impl<G: Gateway> App<G> {
             rows.iter_mut().filter_map(Value::as_object_mut).for_each(|r| drop(r.remove("transcript")));
             extras.remove("pool");
         }
+        let may_open = self.may_open(frame).await;
         // `trust` is the recorded level, or the row's own for a session with no record.
         let data = self.trust_data().await;
         for r in rows.iter_mut() {
@@ -567,7 +590,7 @@ impl<G: Gateway> App<G> {
             if let Some(link) = text(r, "link").map(str::to_string) {
                 r["rc_url"] = json!(link);
             }
-            r["open"] = crate::models::open_of(r);
+            r["open"] = if may_open { crate::models::open_of(r) } else { Value::Null };
             for key in ROW_KEYS {
                 if r.get(key).is_none() {
                     r[key] = Value::Null;
@@ -801,6 +824,10 @@ impl<G: Gateway> App<G> {
         let (Some(new), Some(old)) = (id("session_id"), id("parent")) else {
             return json!({"ok": false, "error": "a clear needs session_id and parent as session ids"});
         };
+        let data = self.trust_data().await;
+        if let (None, Some(level)) = (recorded_in(&data, Some(&new)), recorded_in(&data, Some(&old))) {
+            self.record_trust(&new, &level, &format!("session:{old}")).await;
+        }
         json!({"ok": true, "recorded": self.record_parent(&new, &old, "clear").await})
     }
 

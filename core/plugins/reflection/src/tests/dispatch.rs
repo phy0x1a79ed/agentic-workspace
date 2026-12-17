@@ -523,3 +523,49 @@ async fn test_session_of_asks_only_this_nodes_harnesses() {
     assert_eq!(out["known"], false, "{out}");
     assert!(fx.ds().calls_of("resolve").is_empty(), "asked a peer's harness about a local pid");
 }
+
+/// A subagent its harness started has no record of its own, and neither has a cleared session.
+#[tokio::test]
+async fn a_session_with_no_record_has_the_level_of_its_nearest_recorded_parent() {
+    let fx = Fx::new();
+    let (child, grandchild) = (format!("cc{}", "7".repeat(32)), format!("cc{}", "8".repeat(32)));
+    fx.app.record_trust(&my_id(), "cooperative", "test").await;
+    fx.cc().answer("status", json!({"ok": true, "session_id": child, "parent": my_id()}));
+    assert_eq!(fx.app.level(&json!({"session_id": grandchild, "parent": child})).await, "cooperative");
+    assert_eq!(fx.app.level(&json!({"session_id": child, "parent": null})).await, "trusted");
+    let hook = Frame::service("cch");
+    fx.app.handle("harness_event", &hook, &json!({"kind": "clear", "session_id": new_id(), "parent": my_id()})).await;
+    assert_eq!(fx.trust_file().await[new_id()]["level"], "cooperative", "a clear keeps the level");
+}
+
+#[tokio::test]
+async fn a_session_that_appears_while_a_lowered_start_runs_has_the_lowered_level() {
+    let fx = Fx::new();
+    let (p, _) = fx.app.for_session(&my_id()).await.unwrap();
+    fx.cc().answer("list", json!({"ok": true, "sessions": [{"session_id": my_id()}]}));
+    let held = fx.app.starting(&p, "untrusted").await;
+    assert_eq!(fx.app.level_of(Some(&new_id()), true).await, "untrusted");
+    assert_eq!(fx.app.level_of(Some(&my_id()), true).await, "trusted", "it was there before");
+    drop(held);
+    assert_eq!(fx.app.level_of(Some(&new_id()), true).await, "trusted");
+}
+
+#[tokio::test]
+async fn only_a_trusted_caller_learns_how_to_open_a_session() {
+    let fx = Fx::new();
+    let open = json!({"kind": "url", "value": "http://x"});
+    fx.cc().answer("list", json!({"ok": true, "sessions": [{"session_id": other(), "open": open}]}));
+    assert_eq!(fx.run_me("list_other", json!({})).await["sessions"][0]["open"], open);
+    fx.app.record_trust(&my_id(), "untrusted", "test").await;
+    assert_eq!(fx.run_me("list_other", json!({})).await["sessions"][0]["open"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_key_nobody_claims_reads_as_a_harness_that_may_be_restarting() {
+    let fx = two_catalogues();
+    for code in [fx.cc(), fx.ds()] {
+        code.answer("resolve", json!({"ok": true, "mine": false, "mode": null}));
+    }
+    assert_eq!(fx.run("session_of", json!({"key": "cx1.00"})).await["mode"], "unknown");
+    assert_eq!(fx.run("session_of", json!({"pid": 99, "key": "cx1.00"})).await["mode"], Value::Null);
+}

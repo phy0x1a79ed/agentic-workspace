@@ -97,6 +97,16 @@ pub async fn source_state(fork: &Path) -> Value {
     })
 }
 
+/// What a harness's own server inherits from this service. The rest stays out of its sessions:
+/// the service's hub token, its sockets and the proxy that holds it to the plugin's hosts.
+fn inherited(name: &str) -> bool {
+    const NAMES: [&str; 16] = [
+        "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TZ", "TMPDIR", "XDG_RUNTIME_DIR", "TERM",
+        "AWM_DIR", "AWM_WORKSPACE", "AWM_HUB_URL", "AWM_PORT", "AWM_NODE_NAME",
+    ];
+    NAMES.contains(&name) || name.starts_with("DSH_")
+}
+
 impl Supervisor {
     pub fn new(paths: Paths) -> Self {
         Self { paths, state: tokio::sync::Mutex::new(State { child: None, pid: None, started_at: None, last_error: None, wanted: false }) }
@@ -202,13 +212,13 @@ impl Supervisor {
         let node_bin = self.node_bin_dir();
         let node = node_bin.as_ref().map(|d| Path::new(d).join("node")).unwrap_or_else(|| PathBuf::from("node"));
         let mut cmd = tokio::process::Command::new(node);
-        cmd.arg(p.cli())
+        cmd.env_clear()
+            .envs(std::env::vars_os().filter(|(name, _)| name.to_str().is_some_and(inherited)))
+            .env("AWM_HARNESS", crate::sessions::PLATFORM)
+            .arg(p.cli())
             .args(["--profile", "web", "--host", "127.0.0.1", "--port", &p.port.to_string(), "--no-open"])
             .current_dir(&p.workdir)
             .env("DSH_HOME", &p.home);
-        if let Some(home) = std::env::var_os("HOME") {
-            cmd.env("HOME", home);
-        }
         if let Some(nb) = &node_bin {
             let path = std::env::var("PATH").unwrap_or_default();
             cmd.env("PATH", format!("{nb}:{path}"));

@@ -9,15 +9,22 @@
 //! neither this ledger nor any harness knows reads as untrusted (fleet.md R103 item 2). A caller
 //! that is no session, a user's shell or a service, starts sessions as trusted.
 
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
 use awm_trust::{Level, TrustError, FIRST_LOCAL_MESSAGE_HINT};
 use serde_json::{json, Map, Value};
 
-use crate::app::{object, text, truthy, App, Failure};
+use crate::app::{merged, object, text, truthy, App, Failure};
 use crate::gateway::Gateway;
+use crate::providers::Provider;
 use crate::store::File;
 
 pub const DEFAULT_LEVEL: &str = "trusted";
 pub const UNKNOWN_SESSION_LEVEL: &str = "untrusted";
+/// How many parents a session's level is looked for in.
+const MAX_PARENTS: usize = 8;
 
 /// What a level allows. [`Policy`] asks awm-trust; a test fakes it.
 pub trait TrustLib: Send + Sync {
@@ -63,7 +70,40 @@ pub fn recorded_in(data: &Map<String, Value>, session_id: Option<&str>) -> Optio
     data.get(sid).and_then(|rec| rec.get("level")).filter(|l| truthy(Some(l))).and_then(Value::as_str).map(str::to_string)
 }
 
+/// A start below the default level whose session has no record yet. Until it has one, a session
+/// that is neither recorded nor in `before` gets `level`, because it may be the new one.
+pub struct Starting {
+    token: u64,
+    before: HashSet<String>,
+    level: String,
+}
+
+/// Ends a [`Starting`] when the start returns.
+pub struct StartingGuard<'a>(&'a Mutex<Vec<Starting>>, u64);
+
+impl Drop for StartingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).retain(|s| s.token != self.1);
+    }
+}
+
 impl<G: Gateway> App<G> {
+    /// Hold every session that appears from now on to `level`, until the guard drops.
+    pub async fn starting(&self, p: &Provider, level: &str) -> StartingGuard<'_> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let listed = self.harness_call(p, "list", json!({})).await.unwrap_or_default();
+        let rows = listed.get("sessions").and_then(Value::as_array).cloned().unwrap_or_default();
+        let before = rows.iter().filter_map(|r| text(r, "session_id")).map(str::to_string).collect();
+        let token = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.starting.lock().unwrap_or_else(|p| p.into_inner()).push(Starting { token, before, level: level.into() });
+        StartingGuard(&self.starting, token)
+    }
+
+    fn starting_level(&self, sid: &str) -> Option<String> {
+        let all = self.starting.lock().unwrap_or_else(|p| p.into_inner());
+        all.iter().find(|s| !s.before.contains(sid)).map(|s| s.level.clone())
+    }
+
     pub async fn trust_data(&self) -> Map<String, Value> {
         self.store.read_object(File::Trust).await
     }
@@ -83,6 +123,9 @@ impl<G: Gateway> App<G> {
         if let Some(level) = self.recorded_level(Some(sid)).await {
             return level;
         }
+        if let Some(level) = self.starting_level(sid) {
+            return level;
+        }
         if known || self.harness_knows(sid).await {
             DEFAULT_LEVEL.into()
         } else {
@@ -90,14 +133,27 @@ impl<G: Gateway> App<G> {
         }
     }
 
-    /// The level of a session as a harness described it.
+    /// The level of a session as a harness described it. A session with no record, such as a
+    /// subagent its harness started, has the level of the nearest parent that has one.
     pub async fn level(&self, who: &Value) -> String {
+        let data = self.trust_data().await;
+        let mut at = who.clone();
+        for _ in 0..MAX_PARENTS {
+            if let Some(level) = recorded_in(&data, text(&at, "session_id")) {
+                return level;
+            }
+            let Some(parent) = text(&at, "parent").map(str::to_string) else { break };
+            at = match self.for_session(&parent).await {
+                Ok((_, described)) => merged(&described, &json!({"session_id": parent})),
+                Err(_) => json!({"session_id": parent}),
+            };
+        }
         let known = who.get("known").is_none_or(|k| truthy(Some(k)));
         self.level_of(text(who, "session_id"), known).await
     }
 
     /// Record `level` for a new session.
-    pub async fn record_trust(&self, session_id: &str, level: &str, origin: &str) {
+    pub async fn record_trust(&self, session_id: &str, level: &str, origin: &str) -> bool {
         let _held = self.store.lock(File::Trust).await;
         let mut data = self.trust_data().await;
         let mut rec = data.get(session_id).map(object).unwrap_or_default();
@@ -107,7 +163,9 @@ impl<G: Gateway> App<G> {
         data.insert(session_id.into(), Value::Object(rec));
         if let Err(e) = self.store.write(File::Trust, &Value::Object(data)).await {
             tracing::warn!("reflection: could not record the trust of {session_id}: {e}");
+            return false;
         }
+        true
     }
 
     /// Refuse when the caller may not run `verb` on another session. `actor` is None for a
