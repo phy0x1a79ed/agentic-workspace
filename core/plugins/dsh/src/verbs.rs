@@ -71,8 +71,8 @@ pub const CONTRACT_VERBS: [&str; 25] = [
 
 /// The optional parts of harness@1 dsh serves.
 /// `work_output` is left out: the fork shows a client no output of a background command.
-pub const CAPABILITIES: [&str; 12] =
-    ["models", "allowance", "shared_process", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp", "plan", "plan_answer", "work", "work_stop"];
+pub const CAPABILITIES: [&str; 13] =
+    ["models", "allowance", "shared_process", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp", "read", "plan", "plan_answer", "work", "work_stop"];
 
 /// Every argument `start` honours. reflection refuses any other by name.
 pub const START_OPTIONS: [&str; 15] = [
