@@ -147,12 +147,18 @@ function mount(target: HTMLElement, ctx: ModuleContext): () => void {
     const fresh = sessions.some((s) => !nodes.has(s.id) && !asked.has(s.id));
     if (layout && fresh && Date.now() - lastLoad > RELOAD_GAP_MS) void load();
   });
-  const timer = setInterval(() => void load(), REFRESH_MS);
+  // Refresh while the tree is on screen, and once more when it comes back after a while.
+  const refresh = () => {
+    if (document.visibilityState === 'visible' && root.offsetParent !== null && Date.now() - lastLoad >= REFRESH_MS) void load();
+  };
+  const timer = setInterval(refresh, REFRESH_MS / 3);
+  document.addEventListener('visibilitychange', refresh);
   void load();
 
   return () => {
     stopSessions();
     clearInterval(timer);
+    document.removeEventListener('visibilitychange', refresh);
     view.destroy();
     root.remove();
   };

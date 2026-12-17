@@ -11,6 +11,7 @@ use serde_json::Value;
 use tokio::sync::Notify;
 
 use crate::fleet::{Fleet, Harness};
+use crate::util::{cut, lock, text};
 
 /// How long one node may take before its last good rows stand in for it.
 const NODE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -87,17 +88,6 @@ pub fn platform_of(id: &str) -> Option<&'static str> {
     ["cc", "cx", "ds"].into_iter().find(|p| canonical.starts_with(p))
 }
 
-fn text(row: &Value, key: &str) -> Option<String> {
-    row.get(key).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string)
-}
-
-fn cut(text: String) -> String {
-    match text.char_indices().nth(TEXT_MAX) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text,
-    }
-}
-
 fn epoch_ms(row: &Value, key: &str) -> Option<i64> {
     match row.get(key)? {
         Value::String(s) => chrono::DateTime::parse_from_rfc3339(s).ok().map(|t| t.timestamp_millis()),
@@ -122,8 +112,8 @@ pub fn session_of(node: &str, row: &Value) -> Option<Session> {
         project: text(row, "project"),
         scope: text(row, "scope"),
         cwd: text(row, "cwd"),
-        needs: (state == RunState::Waiting).then(|| text(row, "needs")).flatten().map(cut),
-        detail: text(row, "detail").map(cut),
+        needs: (state == RunState::Waiting).then(|| text(row, "needs")).flatten().map(|t| cut(&t, TEXT_MAX)),
+        detail: text(row, "detail").map(|t| cut(&t, TEXT_MAX)),
         model: text(row, "model"),
         effort: text(row, "effort"),
         parent: text(row, "parent"),
@@ -163,7 +153,7 @@ impl Sessions {
 
     /// The snapshot, asked for again first when it is older than `max_age`.
     pub async fn current(&self, max_age: Duration) -> Snapshot {
-        let last = *self.refreshed.lock().unwrap_or_else(|p| p.into_inner());
+        let last = *lock(&self.refreshed);
         if last.is_none_or(|at| at.elapsed() > max_age) {
             self.refresh().await;
         }
@@ -190,7 +180,7 @@ impl Sessions {
             ((h.node.clone(), h.tool.clone()), answer)
         });
         let answers = join_all(asks).await;
-        let mut kept = self.harnesses.lock().unwrap_or_else(|p| p.into_inner());
+        let mut kept = lock(&self.harnesses);
         kept.retain(|key, _| answers.iter().any(|(k, _)| k == key));
         for (key, answer) in answers {
             let slot = kept.entry(key).or_insert(Rows { rows: vec![], ok: false, error: None });
@@ -200,12 +190,12 @@ impl Sessions {
             }
         }
         drop(kept);
-        *self.refreshed.lock().unwrap_or_else(|p| p.into_inner()) = Some(tokio::time::Instant::now());
+        *lock(&self.refreshed) = Some(tokio::time::Instant::now());
         self.snapshot() != before
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        let kept = self.harnesses.lock().unwrap_or_else(|p| p.into_inner());
+        let kept = lock(&self.harnesses);
         let mut sessions: Vec<Session> = kept.values().flat_map(|h| h.rows.iter().cloned()).collect();
         sessions.sort_by(|a, b| (&a.node, &a.id).cmp(&(&b.node, &b.id)));
         let mut nodes: BTreeMap<&String, NodeStatus> = BTreeMap::new();
@@ -234,7 +224,7 @@ impl Sessions {
     pub fn watch_events(&self) {
         let Some(hub) = &self.hub else { return };
         let up = self.nodes(|h| h.up);
-        let mut watchers = self.watchers.lock().unwrap_or_else(|p| p.into_inner());
+        let mut watchers = lock(&self.watchers);
         watchers.retain(|node, sub| {
             let keep = up.contains(node);
             if !keep {

@@ -1,9 +1,9 @@
 import type { Platform, RunState } from './types';
 
 const zone = 'Etc/GMT+7';
-const clock = new Intl.DateTimeFormat('en-CA', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+export const clock = new Intl.DateTimeFormat('en-CA', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const day = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });
-const dayName = new Intl.DateTimeFormat('en-CA', { timeZone: zone, month: 'short', day: 'numeric' });
+export const dayName = new Intl.DateTimeFormat('en-CA', { timeZone: zone, month: 'short', day: 'numeric' });
 
 /** Fixed UTC-7 time, all year: the clock for today, the date and clock for another day. */
 export function when(ms: number | null): string {
@@ -29,10 +29,6 @@ export const stateLabel: Record<RunState, string> = {
 
 export function tokens(n: number): string {
   return n >= 1000 ? `${Math.round(n / 100) / 10}k` : String(n);
-}
-
-export function basename(path: string): string {
-  return path.replace(/\/+$/, '').split('/').pop() || path;
 }
 
 export function store(key: string): { get(): string | null; set(v: string | null): void } {

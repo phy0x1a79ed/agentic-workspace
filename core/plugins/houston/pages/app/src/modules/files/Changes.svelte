@@ -4,7 +4,7 @@
   import Icon from '../../shell/Icon.svelte';
   import type { Changes, ChangeStatus, ModuleContext } from '../../lib/types';
   import type { Editor } from './editor';
-  import { join } from './paths';
+  import { join } from '../../lib/paths';
 
   let { ctx, node, folder }: { ctx: ModuleContext; node: string; folder: string } = $props();
 

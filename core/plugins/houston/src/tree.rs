@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 
 use crate::fleet::Fleet;
 use crate::sessions::{platform_of, RunState, Snapshot};
+use crate::util::{lock, now_ms, text};
 
 const TTL: Duration = Duration::from_secs(300);
 const PAGE: usize = 200;
@@ -83,23 +84,19 @@ pub struct Parent {
     pub clear: bool,
 }
 
-fn str_of(v: &Value, key: &str) -> Option<String> {
-    v.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
-}
-
 pub fn parse_post(v: &Value) -> Option<Post> {
     let meta = v.get("meta").unwrap_or(&Value::Null);
-    let session = str_of(meta, "session").filter(|s| platform_of(s).is_some())?;
+    let session = text(meta, "session").filter(|s| platform_of(s).is_some())?;
     let at = chrono::DateTime::parse_from_rfc3339(v.get("ts")?.as_str()?).ok()?.timestamp_millis();
     let first_line = v.get("body").and_then(Value::as_str).unwrap_or_default().lines().map(|l| l.trim().trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or_default();
     Some(Post {
-        id: str_of(v, "id")?,
-        project: str_of(v, "project").unwrap_or_default(),
-        scope: str_of(v, "scope").unwrap_or_default(),
-        title: str_of(meta, "title"),
+        id: text(v, "id")?,
+        project: text(v, "project").unwrap_or_default(),
+        scope: text(v, "scope").unwrap_or_default(),
+        title: text(meta, "title"),
         first_line: first_line.to_string(),
         reply_to: v.get("reply_to").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
-        node: str_of(meta, "node"),
+        node: text(meta, "node"),
         session,
         at,
     })
@@ -233,14 +230,6 @@ pub struct TreeCache {
     lineage: Mutex<HashMap<String, Vec<Parent>>>,
 }
 
-fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
-}
-
 impl TreeCache {
     pub fn new(fleet: Arc<dyn Fleet>, node: &str, private: PrivateCheck) -> Arc<TreeCache> {
         Arc::new(TreeCache { fleet, node: node.into(), private, bases: Mutex::default(), building: Default::default(), lineage: Mutex::default() })
@@ -249,7 +238,7 @@ impl TreeCache {
     /// The tree of the last `days` days. The first ask builds it. A later ask gets the kept one, and one past five minutes old starts a rebuild.
     pub async fn get(self: &Arc<Self>, days: u32, live: &Snapshot) -> Result<Tree, String> {
         let kept = {
-            let mut bases = held(&self.bases);
+            let mut bases = lock(&self.bases);
             bases.get_mut(&days).map(|b| {
                 let stale = b.built.elapsed() > TTL && !b.refreshing;
                 b.refreshing |= stale;
@@ -263,7 +252,7 @@ impl TreeCache {
                     tokio::spawn(async move {
                         if let Err(e) = me.build(days, true).await {
                             tracing::warn!("houston: the tree could not be rebuilt: {e}");
-                            if let Some(b) = held(&me.bases).get_mut(&days) {
+                            if let Some(b) = lock(&me.bases).get_mut(&days) {
                                 b.refreshing = false;
                             }
                         }
@@ -279,7 +268,7 @@ impl TreeCache {
     async fn build(&self, days: u32, again: bool) -> Result<(Vec<TreeNode>, Vec<TreeEdge>), String> {
         let _one = self.building.lock().await;
         if !again {
-            if let Some(b) = held(&self.bases).get(&days) {
+            if let Some(b) = lock(&self.bases).get(&days) {
                 return Ok((b.nodes.clone(), b.edges.clone()));
             }
         }
@@ -287,7 +276,7 @@ impl TreeCache {
         let sessions: HashSet<&str> = posts.iter().map(|p| p.session.as_str()).collect();
         let parents = self.parents(&sessions).await;
         let (nodes, edges) = assemble(&posts, &parents, self.private.as_ref());
-        held(&self.bases).insert(days, Base { nodes: nodes.clone(), edges: edges.clone(), built: tokio::time::Instant::now(), refreshing: false });
+        lock(&self.bases).insert(days, Base { nodes: nodes.clone(), edges: edges.clone(), built: tokio::time::Instant::now(), refreshing: false });
         Ok((nodes, edges))
     }
 
@@ -315,7 +304,7 @@ impl TreeCache {
     /// The parents of `sessions`, asking `lineage` only of those it has not answered for.
     async fn parents(&self, sessions: &HashSet<&str>) -> Vec<Parent> {
         let unknown: Vec<String> = {
-            let known = held(&self.lineage);
+            let known = lock(&self.lineage);
             sessions.iter().filter(|s| !known.contains_key(**s)).map(|s| s.to_string()).collect()
         };
         let asked = stream::iter(unknown).map(|session| async move {
@@ -324,9 +313,9 @@ impl TreeCache {
             Some((session, parents_of(&answer)))
         });
         for (session, parents) in asked.buffer_unordered(LINEAGE_PARALLEL).collect::<Vec<_>>().await.into_iter().flatten() {
-            held(&self.lineage).insert(session, parents);
+            lock(&self.lineage).insert(session, parents);
         }
-        let known = held(&self.lineage);
+        let known = lock(&self.lineage);
         sessions.iter().filter_map(|s| known.get(*s)).flatten().cloned().collect()
     }
 }
@@ -337,7 +326,7 @@ fn parents_of(answer: &Value) -> Vec<Parent> {
     edges
         .iter()
         .filter(|e| e.get("kind").and_then(Value::as_str) == Some("parent"))
-        .filter_map(|e| Some(Parent { child: str_of(e, "from")?, parent: str_of(e, "to")?, clear: str_of(e, "how").as_deref() == Some("clear") }))
+        .filter_map(|e| Some(Parent { child: text(e, "from")?, parent: text(e, "to")?, clear: text(e, "how").as_deref() == Some("clear") }))
         .collect()
 }
 

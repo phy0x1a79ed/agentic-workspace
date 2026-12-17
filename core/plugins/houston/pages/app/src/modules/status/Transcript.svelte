@@ -18,9 +18,10 @@
 
   function merge(news: Item[]) {
     const next = [...items];
+    const index = new Map(next.map((x, i) => [x.id, i]));
     for (const it of news) {
-      const at = next.findIndex((x) => x.id === it.id);
-      if (at < 0) next.push(it); else next[at] = it;
+      const at = index.get(it.id);
+      if (at === undefined) { index.set(it.id, next.length); next.push(it); } else next[at] = it;
     }
     items = next;
   }

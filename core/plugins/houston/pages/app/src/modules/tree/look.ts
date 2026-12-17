@@ -1,4 +1,5 @@
 /** Colours, words and times shown by the tree. */
+import { clock, dayName } from '../../lib/format.ts';
 import type { RunState, TreeNode } from '../../lib/types.ts';
 import type { Kind } from './layout.ts';
 
@@ -34,23 +35,11 @@ export const LINK_WORD: Record<Kind, { in: string; out: string }> = {
   similar: { in: 'similar to', out: 'similar to' },
 };
 
-const clock = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'Etc/GMT+7', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-});
-const dayOnly = new Intl.DateTimeFormat('en-CA', { timeZone: 'Etc/GMT+7', month: 'short', day: 'numeric' });
-
-function parts(f: Intl.DateTimeFormat, ms: number) {
-  const o: Record<string, string> = {};
-  for (const p of f.formatToParts(ms)) o[p.type] = p.value;
-  return o;
-}
-export function clockText(ms: number) {
-  const p = parts(clock, ms);
-  return `${p.month} ${p.day} ${p.hour}:${p.minute}`;
-}
 export function dayText(ms: number) {
-  const p = parts(dayOnly, ms);
-  return `${p.month} ${p.day}`;
+  const o: Record<string, string> = {};
+  for (const p of dayName.formatToParts(ms)) o[p.type] = p.value;
+  return `${o.month} ${o.day}`;
 }
+export const clockText = (ms: number) => `${dayText(ms)} ${clock.format(ms)}`;
 
 export const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);

@@ -15,12 +15,12 @@ mod machines;
 mod sessions;
 mod term;
 mod tree;
+mod util;
 mod voice;
 mod web;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use awm_plugin_sdk::{Call, Service, VerbError};
 use serde_json::json;
@@ -33,10 +33,6 @@ const APPROVER: &str = "https://auth.tony-xy-liu.com";
 
 fn setting(name: &str, default: &str) -> String {
     std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).unwrap_or_else(|| default.to_string())
-}
-
-fn now_s() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 #[tokio::main]
@@ -57,7 +53,7 @@ async fn main() -> anyhow::Result<()> {
     let fleet: Arc<dyn fleet::Fleet> = Arc::new(fleet::Mesh(hub.clone()));
     let app = Arc::new(App {
         node: env.node.clone(),
-        gate: gate::Gate::open(gate_config, Box::new(now_s))?,
+        gate: gate::Gate::open(gate_config, Box::new(util::now_s))?,
         sessions: sessions::Sessions::new(fleet.clone(), Some(hub)),
         events: Arc::new(events::Events::open(state_dir.join("events.json"))),
         tree: tree::TreeCache::new(fleet.clone(), &env.node, Box::new(|project, scope| awm_plugin_sdk::privacy::hidden(project, Some(scope).filter(|s| !s.is_empty())))),
