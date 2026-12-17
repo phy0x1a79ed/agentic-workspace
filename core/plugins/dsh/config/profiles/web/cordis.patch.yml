@@ -16,6 +16,8 @@
           AWM_WORKSPACE: /home/tony/agentic_workspace
         cwd: /home/tony/agentic_workspace
         toolCallTimeoutMs: 120000
+        # The fork signs each call with its session's key, for this server alone.
+        sessionKey: true
         failOnStartupError: false
         reconnect:
           enabled: true

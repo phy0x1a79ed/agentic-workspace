@@ -64,6 +64,37 @@ pub struct Roots {
     pub deepseek: Option<PathBuf>,
 }
 
+/// The mirrored harness an archived session id belongs to, or None for a Claude session.
+pub fn kind_of_id(session: &str) -> Option<Kind> {
+    Kind::ALL.into_iter().find(|k| SessionId::parse(session).is_ok_and(|id| id.platform() == k.platform()))
+}
+
+/// Where a prune notes what it deleted, in the archive's own folder. `sessions()` skips a file.
+fn pruned_file(tree: &Tree) -> PathBuf {
+    tree.archive.join(".pruned-mirrors.json")
+}
+
+/// Mirrored copies a prune deleted: the R9 id, and the source's modification time at the copy.
+fn pruned(tree: &Tree) -> std::collections::HashMap<String, f64> {
+    std::fs::read(pruned_file(tree)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Note that a prune deleted the copy of `id` made from a source last changed at `mtime`, so
+/// [`mirror`] leaves that source alone until it changes.
+pub fn remember_pruned(tree: &Tree, gone: &[(String, f64)]) {
+    if gone.is_empty() {
+        return;
+    }
+    let mut all = pruned(tree);
+    all.extend(gone.iter().cloned());
+    let file = pruned_file(tree);
+    let tmp = tmp_of(&file);
+    let written = std::fs::create_dir_all(&tree.archive).and_then(|_| std::fs::write(&tmp, json!(all).to_string())).and_then(|_| std::fs::rename(&tmp, &file));
+    if let Err(e) = written {
+        tracing::warn!("transcripts: the pruned mirrors are not noted, so they will be copied again: {e}");
+    }
+}
+
 impl Roots {
     /// `CODEX_HOME` or `~/.codex`, and the fork's `DSH_HOME` or `<AWM_DIR>/services/dsh/home`.
     pub fn from_env(awm_dir: &Path) -> Self {
@@ -234,8 +265,13 @@ pub fn mirror(tree: &Tree, found: &[Found], live: &HashSet<String>, dry_run: boo
     let (mut copied, mut current, mut busy, mut empty) = (0, 0, 0, 0);
     let mut failed: Vec<Value> = vec![];
     let mut moved = vec![];
+    let skip = pruned(tree);
     for f in found {
         let Some(modified) = mtime_s(&f.source) else { continue };
+        if skip.get(&f.id).is_some_and(|at| modified <= *at) {
+            current += 1;
+            continue;
+        }
         let dest = tree.archive.join(&f.project).join(format!("{}.jsonl.gz", f.id));
         if f.is_live(live) || now - modified < QUIET_S {
             busy += 1;
