@@ -10,8 +10,9 @@
 #
 # Everything lives under /tmp/scratch/cxh-parity. The namespace has loopback alone, so no sandbox
 # process reaches the live gateway (7819), the live DeepSeek ports (12311, 12312) or any live
-# session. The only way out is proxy.py, a host-side CONNECT proxy that tunnels to OpenRouter and
-# OpenAI hosts alone. The filesystem is read-only except under $ROOT. `down` deletes the Codex
+# session. The only way out is proxy.py: the namespace's /etc/hosts names four hosts (OpenRouter and
+# the OpenAI ones Codex signs in with), each a loopback address that a socat forwards to a tunnel
+# outside. The namespace's root is a user-namespace root, so that socat may bind port 443. The filesystem is read-only except under $ROOT. `down` deletes the Codex
 # sign-in copy and every scratch state.
 set -euo pipefail
 
@@ -26,6 +27,7 @@ CODEX_HOME_COPY=$ROOT/codex-home
 FORK="${PARITY_FORK:-/tmp/scratch/t7/clean2}"
 RUN=$ROOT/run
 PORT=7861
+HOSTS=(openrouter.ai chatgpt.com api.openai.com auth.openai.com)
 URL=http://127.0.0.1:$PORT
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cmd="${1:-status}"
@@ -58,7 +60,7 @@ forward() {
 
 if ! here_is_altair; then
   case "$cmd" in
-    build) ;;
+    build|sync) ;;
     *) forward "$@" ;;
   esac
 fi
@@ -95,14 +97,17 @@ alive() { local p; p="$(netns_pid 2>/dev/null)" && [ -n "$p" ] && kill -0 "$p" 2
 
 # Every pid in the sandbox's network namespace.
 members() {
-  local ns p; ns="$(readlink "/proc/$(netns_pid)/ns/net")" || return 0
+  local ns p
+  ns="net:[$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["net-namespace"])' "$ROOT/holder.json" 2>/dev/null)]"
+  [ "$ns" = "net:[]" ] && return 0
   for p in /proc/[0-9]*; do [ "$(readlink "$p/ns/net" 2>/dev/null)" = "$ns" ] && echo "${p#/proc/}"; done
+  return 0
 }
 
 in_ns() {
   nsenter -t "$(netns_pid)" -U -n -m --preserve-credentials -- env \
     HOME="$HOMED" PATH="$ROOT/stub:$BIN:/usr/local/bin:/usr/bin:/bin" AWM_GATEWAY_URL="$URL" \
-    HTTPS_PROXY=http://127.0.0.1:3128 NO_PROXY=127.0.0.1,localhost "$@"
+    "$@"
 }
 
 write_files() {
@@ -162,8 +167,6 @@ AWM_EMBED_WARM = "0"
 GIT_CONFIG_COUNT = "1"
 GIT_CONFIG_KEY_0 = "init.defaultBranch"
 GIT_CONFIG_VALUE_0 = "main"
-HTTPS_PROXY = "http://127.0.0.1:3128"
-NO_PROXY = "127.0.0.1,localhost"
 CODEX_HOME = "$CODEX_HOME_COPY"
 CXH_CODEX_HOME = "$CODEX_HOME_COPY"
 CXH_AWM_BIN = "$BIN/awm"
@@ -173,6 +176,7 @@ DSH_WORKDIR = "$WS"
 DSH_AUTH_JSON = "/home/tony/.local/share/opencode/auth.json"
 DSH_OPENROUTER_PROVIDER = "coreweave"
 AWM_OPERATIONS_RELAY_DB = "$RUN/relay.db"
+AWM_OPERATIONS_DOOR = "parity@127.0.0.1:9"
 TMUX_TMPDIR = "$ROOT/tmux"
 EOF
 }
@@ -180,19 +184,26 @@ EOF
 do_up() {
   alive && { echo "[parity] already up at $URL"; return 0; }
   [ -x "$BIN/awm" ] || { echo "[parity] no binaries in $BIN: run sandbox.sh build first" >&2; exit 1; }
-  for p in $PORT 3128; do ss -tln | grep -q ":$p " && { echo "[parity] port $p is taken on the host"; exit 1; }; done
+  for p in $PORT; do ss -tln | grep -q ":$p " && { echo "[parity] port $p is taken on the host"; exit 1; }; done
   mkdir -p "$ROOT"
   write_files
-  setsid python3 "$SRC/test/parity/proxy.py" "$ROOT/proxy.sock" openrouter.ai chatgpt.com openai.com >"$ROOT/proxy.log" 2>&1 </dev/null &
+  mkdir -p "$ROOT/tunnels"
+  setsid python3 "$SRC/test/parity/proxy.py" "$ROOT/tunnels" "${HOSTS[@]}" >"$ROOT/proxy.log" 2>&1 </dev/null &
   echo $! >"$ROOT/proxy.pid"
   sleep 0.5
   : >"$ROOT/holder.json"
   exec 3>"$ROOT/holder.json"
-  setsid bwrap --die-with-parent --unshare-net --json-status-fd 3 \
-    --ro-bind / / --dev-bind /dev /dev --proc /proc --tmpfs /tmp --bind "$ROOT" "$ROOT" --ro-bind "$FORK" "$FORK" \
+  # The hosts file names the allowed hosts. One socat per host forwards its port 443 to the tunnel outside.
+  { echo "127.0.0.1 localhost"; local n=2 h; for h in "${HOSTS[@]}"; do echo "127.0.0.$n $h"; n=$((n + 1)); done; } >"$ROOT/hosts"
+  local forwards="" n=2 h
+  for h in "${HOSTS[@]}"; do
+    forwards="$forwards socat TCP-LISTEN:443,bind=127.0.0.$n,fork,reuseaddr UNIX-CONNECT:$ROOT/tunnels/$h.sock &"
+    n=$((n + 1))
+  done
+  setsid bwrap --unshare-user --uid 0 --gid 0 --cap-add CAP_NET_BIND_SERVICE --unshare-net --json-status-fd 3 \
+    --ro-bind / / --ro-bind "$ROOT/hosts" /etc/hosts --dev-bind /dev /dev --proc /proc --tmpfs /tmp --bind "$ROOT" "$ROOT" --ro-bind "$FORK" "$FORK" \
     env HOME="$HOMED" PATH="$ROOT/stub:$BIN:/usr/local/bin:/usr/bin:/bin" AWM_DIR="$AWMD" AWM_GATEWAY_URL="$URL" \
-      HTTPS_PROXY=http://127.0.0.1:3128 NO_PROXY=127.0.0.1,localhost \
-    bash -c "socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:$ROOT/proxy.sock & exec $BIN/awm gateway serve --state $AWMD" \
+    bash -c "$forwards exec $BIN/awm gateway serve --state $AWMD" \
     >"$ROOT/gateway.log" 2>&1 </dev/null &
   exec 3>&-
   local i
@@ -207,17 +218,15 @@ do_up() {
 }
 
 do_down() {
-  if alive; then
-    local pids; pids="$(members | tr '\n' ' ')"
-    # shellcheck disable=SC2086
-    [ -n "$pids" ] && kill -TERM $pids 2>/dev/null || true
-    sleep 2
-    pids="$(members | tr '\n' ' ')"
-    # shellcheck disable=SC2086
-    [ -n "$pids" ] && kill -KILL $pids 2>/dev/null || true
-  fi
+  local pids; pids="$(members | tr '\n' ' ')"
+  # shellcheck disable=SC2086
+  [ -n "$pids" ] && kill -TERM $pids 2>/dev/null || true
+  sleep 2
+  pids="$(members | tr '\n' ' ')"
+  # shellcheck disable=SC2086
+  [ -n "$pids" ] && kill -KILL $pids 2>/dev/null || true
   [ -f "$ROOT/proxy.pid" ] && kill "$(cat "$ROOT/proxy.pid")" 2>/dev/null || true
-  rm -f "$ROOT/proxy.pid" "$ROOT/proxy.sock" "$ROOT/holder.json"
+  rm -rf "$ROOT/proxy.pid" "$ROOT/tunnels" "$ROOT/hosts" "$ROOT/holder.json"
   rm -rf "$CODEX_HOME_COPY" "$AWMD" "$WS/projects" "$HOMED" "$ROOT/tmux" "$ROOT/stub"
   echo "[parity] down; the Codex sign-in copy and the scratch state are deleted"
 }
