@@ -203,7 +203,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Design.**
 - The status page is rebuilt as three Houston panels on one page. Machines: load, memory, disk, problems, SSH connections and outsourcing. Services: what runs where, with the on/off switches, each under its own passkey tap. Connections: how the machines link, and which service calls which. The data stays alcor's `/api/metrics`.
 - The sessions page goes. The home page takes its place, with the session tree, Events from all sessions and New. The button that arms 2FA approvals moves there.
-- The old Trilium pages go in the same release that brings the Houston ones, after a check that both show the same numbers.
+- The old Trilium pages stay, unchanged, beside the Houston ones until Tony says the new ones are stable. "i would feel more comfortable if the existing trillium pages stayed until new mechanisms are stable" (2026-12-17, replaces his earlier choice to remove them in the same release). Their removal is a small release of its own.
 - This replaces the 2026-11-01 choice to keep the Control panel in Trilium (`docs/redux/queue.md` R61).
 
 ## deneb-endpoint, 2026-12-17
@@ -226,5 +226,5 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Design.**
 - feat/cxh releases first, with SDK 0.4.0 and the contract changes. Houston builds on the released contract, and its contract additions come in its own release.
-- Houston ships in one release with everything: the session modules, the status panels, the new way to start sessions, and the removal of the old Trilium pages.
+- Houston ships in one release with everything: the session modules, the status panels and the new way to start sessions. The old Trilium pages keep working beside it and go later, on Tony's word (see migrate-panel).
 - Sonnet subagents of this session build the parts in parallel.
