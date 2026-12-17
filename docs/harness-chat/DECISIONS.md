@@ -18,7 +18,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Design.**
 - A new awm plugin, `houston`, in Svelte, with its own release. Nothing of the DeepSeek client is adapted. A few hundred lines of its plain TypeScript (terminal colours, streaming markdown) may be copied under MIT.
-- Houston is a hub of its own modules. First modules: chat, session tree, question, model and effort, new agent.
+- Houston is a hub of its own modules. First modules: session tree, chat, voice, Events, status, files, terminal, machines, and new session (changed by the later topics).
 - Modules never call each other. They post to a shared message board, started from Dex's `space.ts`. Standing facts replay to a module that arrives late.
 - A module updates on its own, with no awm release, and its previous version is kept. An open page gets the new version when it is refreshed (changed by cases/module-update).
 
@@ -66,7 +66,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - Houston's voice module records on the phone, calls `stt`, and puts the text in the message box, where Tony checks it before he sends it.
 - The phone keyboard's dictation is the fallback, because feeding Claude's dictation from a program is not a documented use and an update can break it.
 
-**Evidence.** Two synthetic clips came back right on mizar, about 0.3 s after the key was released. Facts and limits are in `STACK.md`. The container on alcor has a sign-in of its own since 2026-12-17, valid until 2027-01-15. Tested there the same day with a limit of 1 CPU and 1 GB: six synthetic clips in one process came back right, about 0.35 s after the key was released, with nothing left over between clips. It idles at about 343 MB and under 1% CPU. 
+**Evidence.** Two synthetic clips came back right on mizar, about 0.3 s after the key was released. Facts and limits are in `STACK.md`. The container on alcor has a sign-in of its own since 2026-12-17, valid until 2027-01-15. Tested there the same day with a limit of 1 CPU and 1 GB: six synthetic clips in one process came back right, about 0.35 s after the key was released, with nothing left over between clips. It idles at about 343 MB and under 1% CPU.
 
 **Added 2026-12-17, when Tony reopened the topic.**
 - Live text: "it would be great if the in progress dictation gets streamed back, and so that I can see what I've said". `stt` sends the words on as they appear, and the message box replaces them with the final text. Tested with a synthetic clip on mizar: the words run about a second behind the speech.
@@ -226,5 +226,30 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Design.**
 - feat/cxh releases first, with SDK 0.4.0 and the contract changes. Houston builds on the released contract, and its contract additions come in its own release.
-- Houston ships in one release with everything: the session modules, the status panels and the new way to start sessions. The old Trilium pages keep working beside it and go later, on Tony's word (see migrate-panel).
+- Houston ships its first usable version early and grows release by release: "just get something up and running. will need to iterate through use anyways" (2026-12-17, replaces one release with everything). `STACK.md` § Current has the order. The old Trilium pages keep working beside it and go later, on Tony's word (see migrate-panel).
 - Sonnet subagents of this session build the parts in parallel.
+
+## harness-side, 2026-12-17
+
+**Question.** What must each harness plugin add, so that Houston works the same over all three?
+
+**Tony's words.** "you need to like partition what goes into each of the harness plugins versus what gets aggregated in Houston." "Sub-agents is telemetry, so we have no way beyond plugging that into each harness". "The split between Houston and Harness plugins makes sense to me".
+
+**Design.** What concerns the machine is built once in Houston. What the agent is doing comes from its harness plugin, in one shared format. The harness plugins add these to the contract, and the plan names the verbs:
+- Read a session's conversation in pages from the end, and follow it live, with word-by-word text where the harness gives it.
+- Send with "force now". Plain send, stop and start exist already.
+- Report a plan that waits, with its full text, and approve it without compacting or reject it with a reason.
+- List the subagents and background tasks, read one's transcript or live output, and stop one.
+- Report how full the context is, the to-do list, and the model and effort.
+- Refuse the harness's own question and show-file tools with a line that says to use `basic`.
+
+## layout, 2026-12-17
+
+**Question.** How do the parts sit on a phone and on a desktop?
+
+**Tony's words.** On a clickable mock: "A", good enough to build.
+
+**Design.** The mock is `docs/harness-chat/mock/index.html`.
+- Phone: a bottom bar with Tree, Events, New, Machines and the lock. A session replaces the screen, with Chat, Events, Status and Files as tabs that also swipe. The terminal is inside Files.
+- Desktop: with no session open, the tree fills the middle and all waiting events are on the right. An open session puts the tree or the events on the left, the chat in the middle, and Events, Status or Files on the right. The columns can be dragged. Machines shows in the middle.
+- For the tree in the build: fold fewer sessions by default, and narrow the sideways gaps as the view zooms in.
