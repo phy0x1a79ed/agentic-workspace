@@ -114,6 +114,9 @@ cases (walk the real cases through the module design)
   - Question: a `PreToolUse` hook can hold it and return Tony's answer. No dialog is drawn while the hook waits, so the terminal cannot answer.
   - Approval: a `PermissionRequest` hook runs beside the open dialog, and the first answer wins. "Deny" with a reason is tested, "allow" is not. When the terminal answers first, the hook keeps running and must be cleaned up.
   - Plan: a hook can send a plan back with feedback. A hook cannot approve one. Pressing the option's key in the dialog approves it.
+  - Plan dialog, tested (evidence in `tmp/claude-probe/plan/`): the option numbers change with the mode and the settings, so match on the words. In a session started with bypass permissions, "keep the context" is "Yes, and switch to BYPASS PERMISSIONS", and the session stays in that mode. In a default session it is "manually approve edits" or "use auto mode". Read numbered lines only below "Would you like to proceed?", because a plan can hold numbered lists.
+  - Plan reject, tested: the key for "Tell Claude what to change", then the reason, then Enter. The model gets the reason.
+  - Plan text: the hook input carries the whole plan and its file path (15,956 characters, identical to the file). The hook fires when the dialog opens, and `PostToolUse` fires on approval. No hooked event fired on a rejection (`PostToolUseFailure` not tried), so the plugin must watch the transcript or the screen for that.
   - Sent while busy: the message goes in after the current tool ends. A long Bash command moves to the background within about a second, so the message gets in at once. "Send now" is the key chord Ctrl+X Ctrl+S, tested: the running command moves to the background and the agent reads the message in the same turn.
   - Subagents and tasks: transcripts and `.meta.json` under `<session>/subagents/`, live output under `/tmp/claude-1000/<project>/<session>/tasks/`, counts in `jobs/<id>/state.json`.
   - Voice works with a stand-in `arecord` first on PATH and an empty `ALSA_CONFIG_PATH`, with no install and no sound device (files in `tmp/claude-probe/voice/`). Claude runs `arecord -f S16_LE -r 16000 -c 1 -t raw -q -` and reads the samples. Two synthetic clips came back right, the text about 0.3 s after the key was released, unsent in the box, readable and clearable. No model request was made. Two sessions at once stayed separate.
@@ -140,7 +143,7 @@ cases (walk the real cases through the module design)
 
 All four have reported, and their findings are above. Their evidence is in `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
 
-- claude-probe a67aeb8ba21b8bce3: answering Claude's plan dialog by key press, rejecting with a reason, and where the plan text comes from.
+None is running.
 
 Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes that are off. Started on Tony's word. It is outside this interview.
 

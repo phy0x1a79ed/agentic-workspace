@@ -111,4 +111,4 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - Plans and approvals enter the list by themselves and cannot be dismissed, only answered, because the agent is stopped until then.
 - Files that need no answer stay in the chat, as cases/images-and-files says.
 
-**Evidence.** Sending a plan back through a hook and approving one by key press each worked on mizar. Picking the option by its words is under test. Codex's plan mode is read from its schema only.
+**Evidence.** Sending a plan back through a hook and approving one by key press each worked on mizar. Picking the option by its words worked in five of five approvals, kept the context, and pressed nothing in three mismatch tests. Details are in `STACK.md`. Codex's plan mode is read from its schema only.
