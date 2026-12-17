@@ -14,7 +14,7 @@ implements = ["reflection@1"]
 level = "public"
 verbs = [
     "adopt_other", "cd", "compact", "effort", "harness_event", "interrupt", "link",
-    "list_other", "mcp", "message", "message_self", "mode", "model", "pending", "probe",
+    "list_other", "mcp", "message", "message_self", "mode", "model", "models", "pending", "probe",
     "remote_control", "rename", "resume_other", "retired", "retired_among", "session_of",
     "start_other", "stop", "stop_other", "trust_set", "wait", "waits", "whoami",
 ]
@@ -89,11 +89,11 @@ identity = true
 secrets = ["AWM_APPROVER_GRANT_PUBKEY"]
 network = []
 
-# Every harness plugin: cch (harness-cc), dsh (harness-ds). See harness-contract.md.
+# Every harness plugin: cch (harness-cc), cxh (harness-cx), dsh (harness-ds). See harness-contract.md.
 [[calls]]
 contract = "harness@1"
 verbs = [
-    "adopt", "compact", "find", "interrupt", "link", "list", "mcp", "mode", "pending",
+    "adopt", "allowance", "compact", "find", "interrupt", "link", "list", "mcp", "mode", "models", "pending",
     "platform", "probe", "remote_control", "resolve", "resume", "send", "set", "start",
     "status", "stop",
 ]

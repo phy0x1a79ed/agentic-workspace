@@ -4,7 +4,7 @@
 
 This file holds what a reader cannot recover from the code about the `cch` plugin: what it serves, which state it reads and writes in place, what its first start changes, and how to check a node. The harness contract itself lives in `docs/redux/drafts/harness-contract.md`. Each knob and its default is documented on its field in `src/paths.rs`.
 
-The plugin is one static binary, `cch`, which the deploy places at `<AWM_DIR>/bin/cch`. It needs no install step. It serves tool `harness-cc` (harness@1 over Claude Code sessions), which is off MCP. reflection is its main caller. The same binary runs the four Claude Code hooks as `cch hook <name>` and the state check as `cch state <cmd>`.
+The plugin is one static binary, `cch`, which the deploy places at `<AWM_DIR>/bin/cch`. It needs no install step. It serves tool `harness-cc` (harness@1 over Claude Code sessions), which is off MCP. reflection is its main caller. The same binary runs the five Claude Code hooks as `cch hook <name>` and the state check as `cch state <cmd>`.
 
 ## State
 
@@ -18,7 +18,7 @@ cch keeps no database. It reads Claude Code's own files in place under `$CLAUDE_
 | `<AWM_DIR>/services/cch/isolated/` | the isolated sessions' tokens, and one Claude home per session |
 | `${AWM_CX_STATE:-~/.claude/cx}/` | lineage records under `starts/`, the warm pool's state and the reboot mark |
 | `~/.claude.json` | trust for an awm worktree that a session moves into |
-| `~/.claude/settings.json` | the four awm hook entries, the job prefix in `env`, and a restore after a `/model` or `/effort` rewrites the user defaults |
+| `~/.claude/settings.json` | the awm hook entries, the job prefix in `env`, and a restore after a `/model` or `/effort` rewrites the user defaults |
 | `~/.local/bin/awm-job`, `~/.config/systemd/user/awm-jobs.slice` | the job wrapper and its slice, see § Memory layout |
 | `$XDG_RUNTIME_DIR/awm-job/` | the marks that the wrapper and the job watch share: `.started`, `.done` and `.pressure` for each scope |
 
@@ -31,10 +31,8 @@ Before cch answers any verb, it runs the first four steps in order:
 1. It copies reflection's old `pending/` and the keep service's `hold.json` into its own folder, and drops a `MIGRATED` marker in each source. The sources stay for 7 days.
 2. It replays the promises it owes.
 3. It installs the memory layout. See § Memory layout.
-4. It replaces the four awm hook entries in `settings.json` with `cch hook <name>`, and keeps a backup as `~/.claude/backups/settings.json.<ts>.cch`. It touches no other entry. Set `AWM_CCH_HOOKS=off` to skip this step.
+4. It installs its own hook entries, `cch hook <name>`, and those of `core/hooks/table.json` in `settings.json`, and keeps a backup as `~/.claude/backups/settings.json.<ts>.cch`. It touches no other entry. Set `AWM_CCH_HOOKS=off` to skip this step.
 5. In the background, it disables the old `awm-isolated-login-sync` user unit when one exists.
-
-**CAUTION** `awm/scripts/deploy-hooks.sh` no longer carries cch's hooks. An older copy of that script adds the Python entries back beside cch's, and every hook then fires twice.
 
 To roll back, revert the code. Copy `services/cch/pending/` back into reflection's `pending/` and remove its `MIGRATED` marker, so reflection's sweep declares no live promise lost.
 
@@ -78,6 +76,6 @@ cch reports `started`, `stopped`, `renamed` and `remote_control` to reflection `
 2. Run `awm harness-cc list`. Every live session appears with `session_id`, `alive` and `transcript`.
 3. Run `awm harness-cc pending`. It lists the follow-ups cch owes, the migrated ones included.
 4. Run `awm harness-cc daemon_status`. The keeper reports the daemon unit.
-5. Run `grep -c 'cch hook' ~/.claude/settings.json`. Each of the four hooks has an entry.
+5. Run `grep -c 'cch hook' ~/.claude/settings.json`. Each of the five hooks has an entry.
 6. Run `cch state check`. It exits 0 when nothing in the snapshot is lost.
 7. From a session, run `cat /proc/self/cgroup`. The path ends in `awm-jobs.slice/awm-job-<n>.scope`.

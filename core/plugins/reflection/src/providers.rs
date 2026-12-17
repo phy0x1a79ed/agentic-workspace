@@ -60,19 +60,22 @@ impl Ref {
     }
 }
 
-/// One harness plugin: its tool, the platform code it serves, the node it runs on, and the
-/// optional verbs its `platform` answer lists.
+/// One harness plugin: its tool, the platform code it serves, the node it runs on, and what its
+/// `platform` answer says of it: its name, its optional verbs and the arguments its `start`
+/// honours, None when it does not say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Provider {
     pub tool: String,
     pub code: Option<String>,
     pub node: Option<String>,
+    pub name: String,
     pub capabilities: Vec<String>,
+    pub start_options: Option<Vec<String>>,
 }
 
 impl Provider {
     pub fn new(tool: &str, code: Option<&str>, node: Option<&str>) -> Self {
-        Self { tool: tool.into(), code: code.map(str::to_string), node: node.map(str::to_string), capabilities: vec![] }
+        Self { tool: tool.into(), code: code.map(str::to_string), node: node.map(str::to_string), name: tool.into(), capabilities: vec![], start_options: None }
     }
 
     pub fn serves(&self, verb: &str) -> bool {
@@ -88,6 +91,9 @@ pub enum HarnessError {
     /// A pid or a name that more than one session answers to.
     #[error("{0}")]
     Ambiguous(String),
+    /// A harness owns the process, and cannot tell which of its sessions is calling.
+    #[error("{0}")]
+    Owned(String),
     /// An id or a name no provider on this node knows.
     #[error("no session on this node has the id or name {}; `list_other` shows them", str_repr(.0))]
     Unknown(String),
@@ -118,7 +124,9 @@ pub fn timeout_of(verb: &str) -> Duration {
     })
 }
 
-/// The session at `pid` among the `resolve` answers: the one provider that says `mine`.
+/// The session at `pid` among the `resolve` answers: the one provider that says `mine`. A
+/// provider whose process runs many sessions says `mine` with no `session_id` when the call
+/// brought no valid key, which is [`HarnessError::Owned`].
 pub fn pid_owner(pid: i64, answers: &[(Provider, Value)]) -> Result<(Provider, Value), HarnessError> {
     let mine: Vec<&(Provider, Value)> = answers.iter().filter(|(_, r)| truthy(r.get("mine"))).collect();
     match mine.as_slice() {
@@ -128,7 +136,7 @@ pub fn pid_owner(pid: i64, answers: &[(Provider, Value)]) -> Result<(Provider, V
                 let why = text(who, "error")
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("{} owns pid {pid} but cannot tell which of its sessions is calling", p.tool));
-                return Err(HarnessError::Failed(why));
+                return Err(HarnessError::Owned(why));
             }
             Ok((p.clone(), who.clone()))
         }
@@ -217,11 +225,10 @@ impl<G: Gateway> App<G> {
             .filter_map(|(row, platform)| {
                 let platform = platform?;
                 let mut p = Provider::new(&tool(row), platform.get("code").and_then(Value::as_str), text(row, "node"));
-                p.capabilities = platform
-                    .get("capabilities")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                    .unwrap_or_default();
+                let words = |key: &str| platform.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
+                p.capabilities = words("capabilities").unwrap_or_default();
+                p.start_options = words("start_options");
+                p.name = text(&platform, "name").unwrap_or(&p.tool).to_string();
                 Some(p)
             })
             .collect();
@@ -264,10 +271,15 @@ impl<G: Gateway> App<G> {
         self.ask(self.providers().await, verb, args).await
     }
 
-    /// `verb` on every provider that runs on node `here`. A pid means nothing on another node.
-    pub async fn everyone_on(&self, here: &str, verb: &str, args: &Value) -> Vec<(Provider, Result<Value, HarnessError>)> {
-        let local = self.providers().await.into_iter().filter(|p| p.node.as_deref().is_none_or(|n| n == here)).collect();
-        self.ask(local, verb, args).await
+    /// The providers that run on this node.
+    pub async fn local_providers(&self) -> Vec<Provider> {
+        let here = self.node.name();
+        self.providers().await.into_iter().filter(|p| p.node.as_deref().is_none_or(|n| n == here)).collect()
+    }
+
+    /// `verb` on every provider of this node. A pid means nothing on another node.
+    pub async fn everyone_here(&self, verb: &str, args: &Value) -> Vec<(Provider, Result<Value, HarnessError>)> {
+        self.ask(self.local_providers().await, verb, args).await
     }
 
     async fn ask(&self, providers: Vec<Provider>, verb: &str, args: &Value) -> Vec<(Provider, Result<Value, HarnessError>)> {

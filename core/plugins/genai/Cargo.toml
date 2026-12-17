@@ -11,9 +11,9 @@ name = "genai"
 path = "src/main.rs"
 
 [dependencies]
-awm-plugin-sdk = { path = "../../sdk/0.3.2/awm-plugin-sdk" }
+awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
 awm-store.workspace = true
-awm-chat = { path = "../../sdk/0.3.2/awm-chat" }
+awm-chat = { path = "../../sdk/0.4.0/awm-chat" }
 mime_guess.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true

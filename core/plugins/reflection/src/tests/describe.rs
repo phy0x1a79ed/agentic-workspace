@@ -111,6 +111,7 @@ fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
         "message_self: description",
         "model: adds param to",
         "model: drops param job",
+        "models: new verb",
         "probe: new verb",
         "remote_control: adds param to",
         "remote_control: drops param job",
@@ -121,6 +122,10 @@ fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
         "resume_other: adds param to",
         "resume_other: description",
         "resume_other: drops param job",
+        "session_of: adds param key",
+        "session_of: description",
+        "session_of: param pid changed",
+        "start_other: adds param platform",
         "start_other: description",
         "start_other: drops param role",
         "start_other: drops param task_id",
@@ -142,7 +147,7 @@ fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
 /// `surface.FUNCTIONS` timeouts in the Python reflection, plus `probe` and `trust_set`.
 #[test]
 fn the_timeouts_match_the_python_verb_table() {
-    let want: [(&str, Option<u64>); 28] = [
+    let want: [(&str, Option<u64>); 29] = [
         ("message_self", Some(60)),
         ("compact", Some(60)),
         ("mode", Some(60)),
@@ -156,6 +161,7 @@ fn the_timeouts_match_the_python_verb_table() {
         ("stop", Some(60)),
         ("link", Some(30)),
         ("message", Some(60)),
+        ("models", None),
         ("pending", Some(30)),
         ("whoami", Some(30)),
         ("start_other", Some(1800)),

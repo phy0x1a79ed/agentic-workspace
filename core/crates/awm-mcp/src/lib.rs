@@ -115,11 +115,16 @@ impl Proxy {
         let mut args = params.get("arguments").cloned().unwrap_or(json!({}));
         let stable = args.as_object_mut().and_then(|a| a.remove("stable")).and_then(|s| s.as_bool()).unwrap_or(false);
         let load = (name == native::TOOLS).then(|| args["verb"].as_str()).flatten().filter(|v| [native::LOAD, native::UNLOAD].contains(v)).map(|v| v == native::LOAD);
-        let sent = self
+        let key = params.get("_meta").and_then(|m| m.get(native::SESSION_KEY_META)).and_then(Value::as_str).map(str::to_string);
+        let mut request = self
             .client
             .post(format!("{}/invoke", self.url))
             .header("X-Awm-Surface", "mcp")
-            .header(native::SESSION_PID_HEADER, session_pid().to_string())
+            .header(native::SESSION_PID_HEADER, session_pid().to_string());
+        if let Some(key) = key.or_else(native::session_key) {
+            request = request.header(native::SESSION_KEY_HEADER, key);
+        }
+        let sent = request
             .json(&json!({"name": name, "args": args, "stable": stable}))
             .send()
             .await;

@@ -92,7 +92,10 @@ impl From<crate::store::QueueError> for ApproverError {
 
 pub type AResult<T> = Result<T, ApproverError>;
 
-const AGENT_MODELS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
+/// What a node that reports no harnesses offers: Claude's four models, at the efforts the trust
+/// ceiling allows.
+const CLAUDE_PLATFORM: &str = "cc";
+const CLAUDE_MODELS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 
 fn bad(msg: impl Into<String>) -> ApproverError {
     ApproverError::new("bad_request", msg)
@@ -213,6 +216,9 @@ pub struct Approver {
     changed: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     /// Open sign-in and burst nonces, with the time each was issued.
     nonces: Mutex<HashMap<String, f64>>,
+    /// Each node's `harnesses` report (the `reflection models` rows), as its status report last
+    /// carried it. A node absent here sent none.
+    harnesses: Mutex<HashMap<String, Vec<Value>>>,
 }
 
 impl Approver {
@@ -241,7 +247,7 @@ impl Approver {
         db.execute("UPDATE requests SET expires=MIN(expires, ?) WHERE status='pending' AND kind NOT IN ('ask', 'window', 'credential')", [clock()])?;
         Ok(Approver {
             path: path.into(), db: Mutex::new(db), keys, config, store, tools, clock,
-            changed: Mutex::new(HashMap::new()), nonces: Mutex::new(HashMap::new()),
+            changed: Mutex::new(HashMap::new()), nonces: Mutex::new(HashMap::new()), harnesses: Mutex::new(HashMap::new()),
         })
     }
 
@@ -945,15 +951,61 @@ impl Approver {
         Ok(json!({"order_id": env["order"]["order_id"]}))
     }
 
+    /// Replace what each node's status report says it runs. `reports` holds only nodes that sent
+    /// a `harnesses` list.
+    pub fn set_harnesses(&self, reports: HashMap<String, Vec<Value>>) {
+        *self.harnesses.lock().unwrap() = reports;
+    }
+
+    /// Check a start against the target node's own catalogue, exactly: the harness is on the
+    /// node, the model is one of its listed models and can start now, and the effort is one the
+    /// model lists. No model means Claude's default, which only the Claude harness has.
+    fn check_start(&self, node: &str, platform: Option<&str>, model: Option<&str>, effort: Option<&str>) -> AResult<()> {
+        let platform = platform.unwrap_or(CLAUDE_PLATFORM);
+        let reported = self.harnesses.lock().unwrap().get(node).cloned();
+        let Some(rows) = reported else {
+            // An older node sends no report: it offers today's four Claude models.
+            if platform != CLAUDE_PLATFORM {
+                return Err(bad(format!("{node} reports no harnesses, so only Claude starts there")));
+            }
+            if model.is_some_and(|m| !CLAUDE_MODELS.contains(&m)) {
+                return Err(bad(format!("model must be one of {}", CLAUDE_MODELS.join(", "))));
+            }
+            return Ok(());
+        };
+        let Some(row) = rows.iter().find(|r| r["platform"] == platform) else {
+            let have: Vec<&str> = rows.iter().filter_map(|r| r["platform"].as_str()).collect();
+            return Err(bad(format!("{node} has no harness {platform}; it has {}", have.join(", "))));
+        };
+        let listed = |r: &Value| -> Vec<String> { r["models"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(str::to_string)).collect() };
+        let Some(model) = model else {
+            if platform != CLAUDE_PLATFORM {
+                return Err(bad(format!("{platform} starts only on a named model: {}", listed(row).join(", "))));
+            }
+            return Ok(());
+        };
+        let Some(m) = row["models"].as_array().into_iter().flatten().find(|m| m["id"] == model) else {
+            return Err(bad(format!("{model} is not a model of {platform} on {node}: {}", listed(row).join(", "))));
+        };
+        if m["available"] != json!(true) {
+            return Err(bad(format!("{model} cannot start on {node}: {}", m["reason"].as_str().unwrap_or("not available"))));
+        }
+        if let Some(e) = effort {
+            let efforts: Vec<&str> = m["efforts"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if !efforts.contains(&e) {
+                return Err(bad(format!("{model} takes no effort {e}; it takes: {}", efforts.join(", "))));
+            }
+        }
+        Ok(())
+    }
+
     /// Start an agent on `node` from the vault with a signed `agent` order. Its session's card
     /// takes the note once the order reports the session. No text from the vault reaches the
-    /// agent, so a model or effort must be a listed one.
-    pub async fn agent(&self, node: &str, model: Option<&str>, effort: Option<&str>, note_id: Option<&str>) -> AResult<Value> {
+    /// agent, so the harness, model and effort must be ones the node's own report lists.
+    pub async fn agent(&self, node: &str, platform: Option<&str>, model: Option<&str>, effort: Option<&str>, note_id: Option<&str>) -> AResult<Value> {
         let node = self.order_node("agent", Some(node))?;
-        if model.is_some_and(|m| !AGENT_MODELS.contains(&m)) {
-            return Err(bad(format!("model must be one of {}", AGENT_MODELS.join(", "))));
-        }
         effort.map(awm_trust::trust::check_effort).transpose().map_err(|e| bad(e.to_string()))?;
+        self.check_start(&node, platform, model, effort)?;
         if let Some(n) = note_id {
             if !is_id(n) {
                 return Err(bad("note_id is a vault note id"));
@@ -962,6 +1014,9 @@ impl Approver {
         let mut payload = json!({"node": node});
         if let Some(n) = note_id {
             payload["note_id"] = json!(n);
+        }
+        if let Some(p) = platform {
+            payload["platform"] = json!(p);
         }
         if let Some(m) = model {
             payload["model"] = json!(m);

@@ -1,0 +1,45 @@
+{
+  "ok": true,
+  "harnesses": [
+    {
+      "harness": "harness-cc", "platform": "cc", "label": "Claude Code",
+      "models": [
+        {"id": "opus", "label": "Opus", "efforts": ["low", "medium", "high"], "default_effort": "medium", "available": true, "named_only": false},
+        {"id": "sonnet", "label": "Sonnet", "efforts": ["low", "medium", "high"], "default_effort": "medium", "available": true, "named_only": false},
+        {"id": "haiku", "label": "Haiku", "efforts": ["low", "medium", "high"], "default_effort": "medium", "available": true, "named_only": false},
+        {"id": "fable", "label": "Fable", "efforts": ["low", "medium", "high"], "default_effort": "medium", "available": true, "named_only": true}
+      ],
+      "allowance": [
+        {"service": "claude", "label": "Claude", "at_ms": 1797500000000, "windows": [
+          {"label": "Current session", "used_percent": 41.0, "resets_at_ms": 1797510000000},
+          {"label": "Current week (all models)", "used_percent": 63.0, "resets_at_ms": 1797900000000}
+        ]}
+      ]
+    },
+    {
+      "harness": "harness-cx", "platform": "cx", "label": "Codex",
+      "models": [
+        {"id": "gpt-5.2-codex", "label": "GPT-5.2 Codex", "efforts": ["low", "medium", "high"], "default_effort": "medium", "available": true, "named_only": false},
+        {"id": "gpt-5.2-mini", "label": "GPT-5.2 mini", "efforts": [], "available": false, "reason": "the ChatGPT plan has no allowance left until Friday 09:00", "named_only": false}
+      ],
+      "allowance": [
+        {"service": "chatgpt", "label": "ChatGPT", "at_ms": 1797500000000, "windows": [
+          {"label": "5 hours", "used_percent": 12.0, "resets_at_ms": 1797515000000},
+          {"label": "Week", "used_percent": 97.0, "resets_at_ms": 1797950000000}
+        ]}
+      ]
+    },
+    {
+      "harness": "harness-dsh", "platform": "ds", "label": "DeepSeek",
+      "models": [
+        {"id": "deepseek/deepseek-v4.1-flash-1214", "label": "DeepSeek V4.1 Flash", "efforts": [], "available": true, "named_only": false},
+        {"id": "qwen4-35b-heretic", "label": "Qwen4 35B (local)", "efforts": [], "available": false, "reason": "the card on capella is busy", "named_only": true}
+      ],
+      "allowance": [
+        {"service": "openrouter", "label": "OpenRouter", "at_ms": 1797500000000, "windows": [
+          {"label": "Credit", "used_percent": 28.0}
+        ]}
+      ]
+    }
+  ]
+}

@@ -3,8 +3,10 @@
 //! A caller names a pid: `awm mcp` its session's (`X-Awm-Session-Pid`), the CLI its own
 //! (`X-Awm-Caller-Pid`). The gateway walks that pid's ancestors and asks reflection
 //! `session_of` for each, which asks the harness plugins (install.md R135 item 6). The first
-//! session found is the caller. A chain no harness claims is a user's shell, which passes as
-//! trusted. A lookup that fails is untrusted with mode `unknown` (fleet.md R103 item 2), and so
+//! session found is the caller. A harness that runs many sessions in one process owns the pid
+//! but needs the session's key to name one, so a call that brings no valid key
+//! (`X-Awm-Session-Key`) is untrusted. A chain no harness claims is a user's shell, which passes
+//! as trusted. A lookup that fails is untrusted with mode `unknown` (fleet.md R103 item 2), and so
 //! is every lookup on a node whose plugin set holds reflection but did not load it.
 
 use std::path::Path;
@@ -19,6 +21,8 @@ pub const SCOPE_KEY: &str = "_caller_scope";
 pub const SESSION_KEY: &str = "_caller_session_id";
 /// Where `resolve_caller` records which pid of the walk the session answered for.
 pub const FOUND_PID: &str = "_found_pid";
+/// The `session_of` key that says a harness owns the pid, though not which session calls.
+pub const OWNED: &str = "owned";
 pub const FAILED_LOOKUP_TRUST: &str = "untrusted";
 /// A caller that is no session: a user's shell on this node, or a plugin's service.
 pub const NO_SESSION_TRUST: &str = "trusted";
@@ -41,7 +45,7 @@ pub enum Lookup {
     /// reflection answered for every pid and no harness claims any: a user's shell. `mode` is
     /// what the harnesses said of the first pid.
     NoOwner { mode: Option<String> },
-    /// reflection answered nonsense.
+    /// A harness owns the pid but no valid key names the session, or reflection answered nonsense.
     Failed,
     /// reflection is not registered, or did not answer within the lookup wait.
     Unreachable,
@@ -59,6 +63,18 @@ pub fn is_definite(answer: &Value) -> bool {
 pub fn lookup_expected(load: &crate::loader::LoadResult, cfg: &crate::config::Config) -> bool {
     let named = cfg.wants(LOOKUP_PLUGIN) && cfg.plugins.iter().any(|p| p == LOOKUP_PLUGIN);
     named || load.refused.iter().any(|r| r.plugin == LOOKUP_PLUGIN)
+}
+
+/// The variable a harness plugin sets on the process that runs its sessions. Their shells and
+/// tools inherit it, so a caller is a session's even while the plugin is down.
+pub const HARNESS_ENV: &str = "AWM_HARNESS";
+
+/// Whether `pid` started inside a process that runs a harness's sessions. The kernel keeps the
+/// environment a process started with, so a later `unset` hides nothing.
+pub fn in_harness(pid: u32) -> bool {
+    let prefix = format!("{HARNESS_ENV}=");
+    std::fs::read(format!("/proc/{pid}/environ"))
+        .is_ok_and(|env| env.split(|b| *b == 0).any(|v| v.starts_with(prefix.as_bytes()) && v.len() > prefix.len()))
 }
 
 /// The parent of `pid`, from `/proc/<pid>/stat` field 4. The comm field may hold spaces
@@ -130,6 +146,18 @@ mod tests {
         std::fs::write(projects.join("awm/redux-x/.git"), "gitdir: ../.bare/worktrees/redux-x\n").unwrap();
         let projects = Projects::of(tmp.path());
         (tmp, projects)
+    }
+
+    /// A shell in a Codex or DeepSeek session that drops its key still runs below a marked one.
+    #[test]
+    fn a_process_started_in_a_harness_is_marked_and_a_shell_is_not() {
+        for (name, value, marked) in [(HARNESS_ENV, "cx", true), (HARNESS_ENV, "", false), ("XAWM_HARNESS", "cx", false)] {
+            let mut child = std::process::Command::new("sleep").arg("30").env_clear().env("PATH", "/usr/bin:/bin").env(name, value).spawn().unwrap();
+            let got = in_harness(child.id());
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert_eq!(got, marked, "{name}={value}");
+        }
     }
 
     #[test]

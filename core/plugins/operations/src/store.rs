@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS cards (
     plan TEXT,
     todos TEXT,
     rc_url TEXT,
+    open_how TEXT,
     project TEXT,
     scope TEXT,
     private INTEGER NOT NULL DEFAULT 0,
@@ -121,6 +122,8 @@ pub struct LiveSession {
     pub session_id: String,
     pub name: Option<String>,
     pub link: Option<String>,
+    /// How a person opens it, as the harness reported: `{kind: "url" | "command", value}`.
+    pub open: Option<Value>,
     pub project: Option<String>,
     pub scope: Option<String>,
     /// `working`, `blocked` or `done`, from the session's own record.
@@ -149,6 +152,8 @@ struct Card {
     plan: Option<String>,
     todos: Option<String>,
     rc_url: Option<String>,
+    /// The session's `open`, as JSON text.
+    open_how: Option<String>,
     project: Option<String>,
     scope: Option<String>,
     private: bool,
@@ -159,7 +164,7 @@ struct Card {
 }
 
 const CARD_COLS: &str = "card_id, session_id, node, name, section, status, state, needs, ask_kind, ask_reason, approval, plan, todos, \
-rc_url, project, scope, private, source_note, created, updated, ended_at";
+rc_url, open_how, project, scope, private, source_note, created, updated, ended_at";
 
 fn card_row(r: &Row) -> rusqlite::Result<Card> {
     Ok(Card {
@@ -177,13 +182,14 @@ fn card_row(r: &Row) -> rusqlite::Result<Card> {
         plan: r.get(11)?,
         todos: r.get(12)?,
         rc_url: r.get(13)?,
-        project: r.get(14)?,
-        scope: r.get(15)?,
-        private: r.get::<_, i64>(16)? != 0,
-        source_note: r.get(17)?,
-        created: r.get(18)?,
-        updated: r.get(19)?,
-        ended_at: r.get(20)?,
+        open_how: r.get(14)?,
+        project: r.get(15)?,
+        scope: r.get(16)?,
+        private: r.get::<_, i64>(17)? != 0,
+        source_note: r.get(18)?,
+        created: r.get(19)?,
+        updated: r.get(20)?,
+        ended_at: r.get(21)?,
     })
 }
 
@@ -204,6 +210,7 @@ impl Card {
             plan: None,
             todos: None,
             rc_url: None,
+            open_how: None,
             project: None,
             scope: None,
             private: false,
@@ -317,9 +324,9 @@ impl Tx<'_> {
 
     fn insert(&self, c: &Card) -> Result<()> {
         self.tx.execute(
-            &format!("INSERT INTO cards({CARD_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
+            &format!("INSERT INTO cards({CARD_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
             params![c.card_id, c.session_id, c.node, c.name, c.section, c.status, c.state, c.needs, c.ask_kind, c.ask_reason,
-                    c.approval as i64, c.plan, c.todos, c.rc_url, c.project, c.scope, c.private as i64, c.source_note,
+                    c.approval as i64, c.plan, c.todos, c.rc_url, c.open_how, c.project, c.scope, c.private as i64, c.source_note,
                     c.created, c.updated, c.ended_at],
         )?;
         Ok(())
@@ -342,9 +349,9 @@ impl Tx<'_> {
         self.track_ask(before, &card, ending)?;
         self.tx.execute(
             "UPDATE cards SET session_id=?, node=?, name=?, section=?, status=?, state=?, needs=?, ask_kind=?, ask_reason=?, approval=?, \
-             plan=?, todos=?, rc_url=?, project=?, scope=?, private=?, source_note=?, updated=?, ended_at=? WHERE card_id=?",
+             plan=?, todos=?, rc_url=?, open_how=?, project=?, scope=?, private=?, source_note=?, updated=?, ended_at=? WHERE card_id=?",
             params![card.session_id, card.node, card.name, card.section, card.status, card.state, card.needs, card.ask_kind,
-                    card.ask_reason, card.approval as i64, card.plan, card.todos, card.rc_url, card.project, card.scope,
+                    card.ask_reason, card.approval as i64, card.plan, card.todos, card.rc_url, card.open_how, card.project, card.scope,
                     card.private as i64, card.source_note, card.updated, card.ended_at, card.card_id],
         )?;
         let mut d = json!({"section": card.section, "status": card.status});
@@ -426,6 +433,11 @@ impl Store {
         db.pragma_update(None, "foreign_keys", "ON")?;
         db.pragma_update(None, "busy_timeout", 5000)?;
         db.execute_batch(SCHEMA)?;
+        // A queue made before cards carried `open` has no such column.
+        let has: bool = db.prepare("SELECT 1 FROM pragma_table_info('cards') WHERE name='open_how'")?.exists([])?;
+        if !has {
+            db.execute("ALTER TABLE cards ADD COLUMN open_how TEXT", [])?;
+        }
         Ok(Store { path, db: Mutex::new(db), clock, on_event: Mutex::new(None), on_notice: Mutex::new(None), approvals: Mutex::new(None) })
     }
 
@@ -492,7 +504,7 @@ impl Store {
             card.ask_kind = Some(kind.into());
             card.ask_reason = Some(clip(reason, REASON_CHARS));
             let card = tx.save(&before, card, "ask", json!({"session_id": session_id}))?;
-            Ok(json!({"card_id": card.card_id, "section": card.section, "status": card.status, "rc_url": card.rc_url}))
+            Ok(json!({"card_id": card.card_id, "section": card.section, "status": card.status, "rc_url": card.rc_url, "open": card.open_how.as_deref().and_then(|o| serde_json::from_str::<Value>(o).ok())}))
         })
     }
 
@@ -620,6 +632,7 @@ impl Store {
                     card.node = Some(node.clone());
                     card.name = l.name.clone().or(card.name);
                     card.rc_url = l.link.clone();
+                    card.open_how = l.open.as_ref().map(Value::to_string);
                     card.project = l.project.clone();
                     card.scope = l.scope.clone();
                     card.private = l.private;
@@ -722,7 +735,7 @@ fn card_json(c: &Card, asks: Value) -> Value {
         "card_id": c.card_id, "session_id": c.session_id, "node": c.node, "title": c.title(), "name": c.name,
         "section": c.section, "status": c.status, "reason": c.reason(), "state": c.state, "plan": c.plan,
         "todos": c.todos.as_deref().and_then(|t| serde_json::from_str::<Value>(t).ok()),
-        "rc_url": c.rc_url, "project": c.project, "scope": c.scope, "private": c.private, "source_note": c.source_note,
+        "rc_url": c.rc_url, "open": c.open_how.as_deref().and_then(|o| serde_json::from_str::<Value>(o).ok()), "project": c.project, "scope": c.scope, "private": c.private, "source_note": c.source_note,
         "created": c.created, "updated": c.updated, "ended_at": c.ended_at, "asks": asks,
     })
 }

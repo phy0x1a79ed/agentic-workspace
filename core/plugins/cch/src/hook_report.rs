@@ -3,32 +3,10 @@
 //! hook moves one.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
 
+use awm_harness::hooks::card;
+use awm_harness::hooks::hub::Hub;
 use serde_json::{json, Value};
-
-use crate::hooks::{Hub, PostError};
-
-const DEADLINE: Duration = Duration::from_secs(8);
-const RETRY_GAP: Duration = Duration::from_secs(1);
-
-/// One operations verb for session `sid`. Only a refused connection retries: the gateway
-/// restarting. Anything else, a node with no operations included, answers `{}` and the hook
-/// stays quiet.
-fn report(hub: &dyn Hub, sid: &str, verb: &str, mut args: Value) -> Value {
-    args["session_id"] = json!(sid);
-    let deadline = Instant::now() + DEADLINE;
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now()).max(RETRY_GAP);
-        match hub.call_as_plugin("operations", verb, &args, left) {
-            Ok(body) => return Some(body).filter(Value::is_object).unwrap_or_else(|| json!({})),
-            Err(PostError::Failed(why)) if why.contains("refused") && Instant::now() + RETRY_GAP < deadline => {
-                std::thread::sleep(RETRY_GAP);
-            }
-            Err(_) => return json!({}),
-        }
-    }
-}
 
 fn item_id(v: Option<&Value>) -> Option<String> {
     match v {
@@ -78,14 +56,12 @@ pub fn handle(hub: &dyn Hub, home: &Path, p: &Value) {
     match tool {
         "ExitPlanMode" if !subagent => {
             let plan = p.get("tool_response").and_then(|r| r.get("plan")).and_then(Value::as_str).unwrap_or_default();
-            if !plan.is_empty() {
-                report(hub, sid, "hook_plan_approved", json!({"plan_text": plan}));
-            }
+            card::plan_approved(hub, sid, plan);
         }
         "TaskCreate" | "TaskUpdate" | "TodoWrite" => {
             let items = if tool == "TodoWrite" { todowrite_items(input.get("todos")) } else { task_items(home, sid) };
             if !items.is_empty() || input.get("status").and_then(Value::as_str) == Some("deleted") {
-                report(hub, sid, "hook_todos", json!({"items": items}));
+                card::todos(hub, sid, &items);
             }
         }
         _ => {}
@@ -94,9 +70,13 @@ pub fn handle(hub: &dyn Hub, home: &Path, p: &Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::cell::RefCell;
     use std::path::PathBuf;
+    use std::time::Duration;
+
+    use awm_harness::hooks::hub::PostError;
+
+    use super::*;
 
     struct Stub {
         calls: RefCell<Vec<(String, Value)>>,
@@ -137,22 +117,5 @@ mod tests {
         handle(&hub, &home, &approved);
         assert_eq!(*hub.calls.borrow(), [("operations.hook_plan_approved".to_string(), json!({"session_id": "s1", "plan_text": "# P"}))],
                    "a hook verb goes as the cch plugin, not the agent route");
-    }
-
-    #[test]
-    fn a_node_with_no_operations_stays_quiet() {
-        struct Absent;
-        impl Hub for Absent {
-            fn invoke(&self, _n: &str, _a: &Value, _p: u32, _t: Duration) -> Result<Value, PostError> {
-                Err(PostError::Status(404))
-            }
-
-            fn call_as_plugin(&self, _t: &str, _v: &str, _a: &Value, _d: Duration) -> Result<Value, PostError> {
-                Err(PostError::Failed("operations is on no node".into()))
-            }
-        }
-        let (_t, home) = fixture();
-        let todos = json!({"session_id": "s1", "tool_name": "TodoWrite", "tool_input": {"todos": [{"content": "a", "status": "pending"}]}});
-        handle(&Absent, &home, &todos);
     }
 }

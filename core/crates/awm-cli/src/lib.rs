@@ -242,7 +242,9 @@ async fn listen(service: &str, topic: &str, matches: &[String]) -> anyhow::Resul
         wanted.push((k.to_string(), v.to_string()));
     }
     let url = format!("{}/hub/emit/{service}/{topic}", gateway_url().replacen("http", "ws", 1));
-    let mut pipe = awm_gateway::peer::connect_ws(&url, &[("x-awm-caller-pid", std::process::id().to_string())])
+    let mut headers = vec![("x-awm-caller-pid", std::process::id().to_string())];
+    headers.extend(awm_proto::native::session_key().map(|key| (awm_proto::native::SESSION_KEY_HEADER, key)));
+    let mut pipe = awm_gateway::peer::connect_ws(&url, &headers)
         .await
         .map_err(|e| anyhow::anyhow!("awm listen {service}/{topic}: {e}"))?;
     while let Some(msg) = pipe.rx.recv().await {
@@ -331,11 +333,15 @@ async fn run_tool(words: &[String]) -> anyhow::Result<i32> {
 
 async fn invoke_and_print(body: &Value) -> anyhow::Result<i32> {
     let url = format!("{}/invoke", gateway_url());
-    let resp = reqwest::Client::new()
+    let mut request = reqwest::Client::new()
         .post(&url)
         .header("X-Awm-Surface", "cli")
         // The gateway walks this pid's ancestors to the session, if any, that runs the CLI.
-        .header("X-Awm-Caller-Pid", std::process::id().to_string())
+        .header("X-Awm-Caller-Pid", std::process::id().to_string());
+    if let Some(key) = awm_proto::native::session_key() {
+        request = request.header(awm_proto::native::SESSION_KEY_HEADER, key);
+    }
+    let resp = request
         .json(body)
         .send()
         .await

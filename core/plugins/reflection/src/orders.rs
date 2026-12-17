@@ -54,7 +54,7 @@ fn order_start(body: &Value) -> Value {
     let p = &body["payload"];
     let mut start = json!({
         "remote_control": true, "suggest": true, "pin": true, "brief": false,
-        "model": text(p, "model").unwrap_or("opus"), "effort": text(p, "effort").unwrap_or("medium"),
+        "platform": p["platform"], "model": p["model"], "effort": p["effort"],
         "started_by": "Tony from the vault",
         "name": format!("agent {}", text(body, "order_id").unwrap_or("").chars().skip(1).take(6).collect::<String>()),
     });
@@ -148,7 +148,15 @@ impl<G: Gateway> App<G> {
     async fn run_order(self: &Arc<Self>, body: &Value) -> (bool, String) {
         let out = match body["kind"].as_str() {
             Some("service") => return run_service(&body["payload"]).await,
-            Some("agent") => self.handle("start_other", &Frame::order(), &order_start(body)).await,
+            Some("agent") => {
+                let mut start = order_start(body);
+                // Remote Control is how Tony reaches a Claude session. Another harness has its own way in, which its card shows.
+                let chosen = self.choose(&mut crate::app::object(&start)).await;
+                if chosen.is_ok_and(|p| p.is_ok_and(|p| !crate::models::unsupported(&p, &Map::from_iter([("remote_control".into(), json!(true))])).is_empty())) {
+                    start["remote_control"] = json!(false);
+                }
+                self.handle("start_other", &Frame::order(), &start).await
+            }
             // The verb the retire skill calls, so claims and waiters end the same way.
             Some("retire") => self.handle("stop", &Frame::order(), &order_stop(body)).await,
             _ => return (false, format!("this node takes {} orders only, not {}", KINDS.join(", "), body["kind"])),
