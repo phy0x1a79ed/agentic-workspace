@@ -1,9 +1,10 @@
 //! Keeps Claude's shared files on every node in line with the source node's: the global
 //! instructions and the skills, except the skills awm's own deploy writes, which have one writer.
 //!
-//! A node pulls from the source. It overwrites a file only when the file is as the last sync
-//! left it. A file someone edited here, or one that differed before any sync, stays and is
-//! reported until it is adopted. Each overwrite keeps the replaced copy and logs the difference.
+//! The source pushes its files to each follower. A follower overwrites a file only when the file
+//! is as the last sync left it. A file someone edited here, or one that differed before any
+//! sync, stays and is reported until the source's next push adopts it. Each overwrite keeps the
+//! replaced copy and logs the difference.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -25,10 +26,13 @@ pub struct Entry {
     pub executable: bool,
 }
 
+/// One file as a push carries it: its entry and its bytes, base64 encoded.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Fetched {
-    pub path: String,
-    pub b64: String,
+pub struct Pushed {
+    #[serde(flatten)]
+    pub entry: Entry,
+    #[serde(default)]
+    pub b64: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -44,13 +48,6 @@ impl Step {
     pub fn kept(&self) -> bool {
         matches!(self.action, "edited" | "differs" | "linked")
     }
-}
-
-/// What a node has of the source: its entries, and the bytes of some of them.
-#[allow(async_fn_in_trait)]
-pub trait Remote {
-    async fn manifest(&self) -> anyhow::Result<Vec<Entry>>;
-    async fn fetch(&self, paths: &[String]) -> anyhow::Result<Vec<Fetched>>;
 }
 
 /// The files this node serves as the source.
@@ -90,14 +87,18 @@ fn walk(root: &Path, rel: &str, out: &mut Vec<Entry>) {
     }
 }
 
-/// The bytes of the wanted paths that this node serves.
-pub fn serve(paths: &Paths, wanted: &[String]) -> Vec<Fetched> {
-    let served = manifest(paths);
+/// The checksum of what a manifest lists, which changes when any served file does.
+pub fn digest(entries: &[Entry]) -> String {
+    sha256(serde_json::to_string(entries).unwrap_or_default().as_bytes())
+}
+
+/// The files this node serves, with their bytes: what a push carries. A file that vanishes
+/// between listing and reading is left out.
+pub fn payload(paths: &Paths) -> Vec<Pushed> {
     let engine = base64::engine::general_purpose::STANDARD;
-    wanted
-        .iter()
-        .filter(|w| served.iter().any(|e| &e.path == *w))
-        .filter_map(|w| std::fs::read(paths.claude.join(w)).ok().map(|b| Fetched { path: w.clone(), b64: engine.encode(b) }))
+    manifest(paths)
+        .into_iter()
+        .filter_map(|entry| std::fs::read(paths.claude.join(&entry.path)).ok().map(|b| Pushed { b64: Some(engine.encode(b)), entry }))
         .collect()
 }
 
@@ -113,6 +114,10 @@ impl Adopt {
 
     pub fn any(&self) -> bool {
         !self.0.is_empty()
+    }
+
+    pub fn paths(&self) -> &[String] {
+        &self.0
     }
 
     fn covers(&self, path: &str) -> bool {
@@ -197,15 +202,14 @@ fn changed_lines(old: &str, new: &str) -> (usize, usize) {
     (missing_from(new, old), missing_from(old, new))
 }
 
-/// Pull the source's files. With `write` false it only plans. Returns every step that is not a no-op.
-pub async fn pull<R: Remote>(paths: &Paths, remote: &R, write: bool, adopt: &Adopt) -> anyhow::Result<Vec<Step>> {
-    let mut entries = remote.manifest().await.context("the source's manifest")?;
-    if let Some(bad) = entries.iter().find(|e| !allowed(&e.path)) {
-        bail!("the source lists a path sync does not write: {}", bad.path);
+/// Take the files a push carries. With `write` false it only plans. Returns every step that is not a no-op.
+pub fn receive(paths: &Paths, pushed: Vec<Pushed>, write: bool, adopt: &Adopt) -> anyhow::Result<Vec<Step>> {
+    if let Some(bad) = pushed.iter().find(|p| !allowed(&p.entry.path)) {
+        bail!("the push lists a path sync does not write: {}", bad.entry.path);
     }
     let deployed = shared::deployed_skills(&paths.workspace);
     let is_deployed = |path: &str| path.split('/').nth(1).is_some_and(|n| deployed.contains(n));
-    entries.retain(|e| !is_deployed(&e.path));
+    let (entries, sent): (Vec<Entry>, Vec<Option<String>>) = pushed.into_iter().filter(|p| !is_deployed(&p.entry.path)).map(|p| (p.entry, p.b64)).unzip();
     let mut state = load(paths);
     // A skill that awm's deploy took over has one writer now, and sync forgets it.
     state.base.retain(|p, _| !is_deployed(p));
@@ -213,19 +217,17 @@ pub async fn pull<R: Remote>(paths: &Paths, remote: &R, write: bool, adopt: &Ado
     if !write {
         return Ok(steps);
     }
-    let wanted: Vec<String> = steps.iter().filter(|s| matches!(s.action, "create" | "update")).map(|s| s.path.clone()).collect();
     let engine = base64::engine::general_purpose::STANDARD;
     let mut bytes: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    if !wanted.is_empty() {
-        for f in remote.fetch(&wanted).await.context("the source's files")? {
-            bytes.insert(f.path, engine.decode(f.b64).context("a fetched file")?);
-        }
+    for step in steps.iter().filter(|s| matches!(s.action, "create" | "update")) {
+        let at = entries.iter().position(|e| e.path == step.path);
+        let b64 = at.and_then(|i| sent[i].as_deref()).with_context(|| format!("the push has no bytes for {}", step.path))?;
+        bytes.insert(step.path.clone(), engine.decode(b64).context("a pushed file")?);
     }
-    // Nothing is written until every file the source sent is the one it listed.
-    for path in &wanted {
-        let listed = entries.iter().find(|e| &e.path == path).map(|e| e.sha256.as_str());
-        if bytes.get(path).map(|b| sha256(b)).as_deref() != listed {
-            bail!("the source sent {path} missing or with the wrong checksum");
+    // Nothing is written until every file the push carries is the one it listed.
+    for (path, b) in &bytes {
+        if entries.iter().find(|e| &e.path == path).map(|e| e.sha256.as_str()) != Some(sha256(b).as_str()) {
+            bail!("the push sent {path} with the wrong checksum");
         }
     }
     let mut log = vec![];
@@ -281,9 +283,13 @@ fn append_log(paths: &Paths, lines: &[Value]) -> std::io::Result<()> {
     lines.iter().try_for_each(|l| writeln!(f, "{l}"))
 }
 
-/// Note what the latest sync found, for `check`.
-pub fn record(paths: &Paths, source: &str, steps: &[Step], wrote: bool) {
-    let note = json!({"at": chrono::Local::now().to_rfc3339(), "source": source, "wrote": wrote, "steps": steps});
+/// Note what the latest push brought, or why it failed, for `check`.
+pub fn record(paths: &Paths, source: &str, outcome: Result<&[Step], &str>, wrote: bool) {
+    let mut note = json!({"at": chrono::Local::now().to_rfc3339(), "source": source, "wrote": wrote});
+    match outcome {
+        Ok(steps) => note["steps"] = json!(steps),
+        Err(e) => note["error"] = json!(e),
+    }
     let _ = std::fs::create_dir_all(&paths.state).and_then(|_| shared::write_atomic(&paths.state.join("last-sync.json"), note.to_string().as_bytes(), false));
 }
 
@@ -297,18 +303,6 @@ mod tests {
     use super::*;
     use crate::paths::write_file;
 
-    /// The source node's files, served as a peer would.
-    struct Peer(Paths);
-
-    impl Remote for Peer {
-        async fn manifest(&self) -> anyhow::Result<Vec<Entry>> {
-            Ok(manifest(&self.0))
-        }
-        async fn fetch(&self, paths: &[String]) -> anyhow::Result<Vec<Fetched>> {
-            Ok(serve(&self.0, paths))
-        }
-    }
-
     fn nodes() -> (tempfile::TempDir, Paths, Paths) {
         let tmp = tempfile::tempdir().unwrap();
         let (mizar, altair) = (Paths::under(&tmp.path().join("mizar")), Paths::under(&tmp.path().join("altair")));
@@ -321,21 +315,20 @@ mod tests {
         (tmp, mizar, altair)
     }
 
-    #[tokio::test]
-    async fn an_edit_on_the_second_node_survives_a_sync_and_is_reported() {
+    #[test]
+    fn an_edit_on_the_second_node_survives_a_sync_and_is_reported() {
         let (_tmp, mizar, altair) = nodes();
-        let peer = Peer(mizar.clone());
-        let none = Adopt::default();
+                let none = Adopt::default();
 
         // Before any sync a node that differs keeps its file. A node without the file takes the source's.
         write_file(&altair.global_instructions(), "altair's older copy\n");
-        let steps = pull(&altair, &peer, true, &none).await.unwrap();
+        let steps = receive(&altair, payload(&mizar), true, &none).unwrap();
         assert_eq!(steps.iter().map(|s| (s.path.as_str(), s.action)).collect::<Vec<_>>(), [("CLAUDE.md", "differs"), ("skills/debrief/SKILL.md", "create"), ("skills/debrief/stack.py", "create")]);
         assert_eq!(std::fs::read_to_string(altair.global_instructions()).unwrap(), "altair's older copy\n");
         assert!(!altair.skills().join("release-train").exists(), "the deploy owns that skill");
 
         // Adopting takes the source's file, and the replaced copy is kept and logged.
-        pull(&altair, &peer, true, &Adopt::new(vec!["CLAUDE.md".into()])).await.unwrap();
+        receive(&altair, payload(&mizar), true, &Adopt::new(vec!["CLAUDE.md".into()])).unwrap();
         assert_eq!(std::fs::read_to_string(altair.global_instructions()).unwrap(), "global v1\n");
         let log = std::fs::read_to_string(altair.state.join("sync.log")).unwrap();
         assert!(log.contains("\"path\":\"CLAUDE.md\"") && log.contains("\"lines_added\":1") && log.contains("previous/"), "{log}");
@@ -345,70 +338,63 @@ mod tests {
         // The source moves on: an untouched file follows, an edited one stays and is reported.
         write_file(&mizar.global_instructions(), "global v2\n");
         write_file(&mizar.skills().join("debrief/SKILL.md"), "debrief v2\n");
-        assert!(pull(&altair, &peer, true, &none).await.unwrap().iter().all(|s| s.action == "update"));
+        assert!(receive(&altair, payload(&mizar), true, &none).unwrap().iter().all(|s| s.action == "update"));
         assert_eq!(std::fs::read_to_string(altair.global_instructions()).unwrap(), "global v2\n");
         write_file(&altair.skills().join("debrief/SKILL.md"), "debrief, edited on altair\n");
         write_file(&mizar.skills().join("debrief/SKILL.md"), "debrief v3\n");
         write_file(&mizar.global_instructions(), "global v3\n");
-        let steps = pull(&altair, &peer, true, &none).await.unwrap();
+        let steps = receive(&altair, payload(&mizar), true, &none).unwrap();
         assert_eq!(steps.iter().map(|s| (s.path.as_str(), s.action)).collect::<Vec<_>>(), [("CLAUDE.md", "update"), ("skills/debrief/SKILL.md", "edited")]);
         assert_eq!(std::fs::read_to_string(altair.skills().join("debrief/SKILL.md")).unwrap(), "debrief, edited on altair\n");
 
         // A file the source drops goes only while it is as the last sync left it.
         std::fs::remove_file(mizar.skills().join("debrief/stack.py")).unwrap();
-        let steps = pull(&altair, &peer, true, &none).await.unwrap();
+        let steps = receive(&altair, payload(&mizar), true, &none).unwrap();
         assert!(steps.iter().any(|s| s.path.ends_with("stack.py") && s.action == "remove"));
         assert!(!altair.skills().join("debrief/stack.py").exists());
 
         // A skill that awm's deploy takes over is forgotten, and the file the deploy wrote stays.
-        pull(&altair, &peer, true, &Adopt::new(vec!["skills/debrief/SKILL.md".into()])).await.unwrap();
+        receive(&altair, payload(&mizar), true, &Adopt::new(vec!["skills/debrief/SKILL.md".into()])).unwrap();
         assert!(load(&altair).base.contains_key("skills/debrief/SKILL.md"));
         for node in [&mizar, &altair] {
             write_file(&node.workspace.join("core/skills/debrief/SKILL.md"), "released\n");
         }
         write_file(&altair.skills().join("debrief/SKILL.md"), "released\n");
-        let steps = pull(&altair, &peer, true, &none).await.unwrap();
+        let steps = receive(&altair, payload(&mizar), true, &none).unwrap();
         assert!(steps.iter().all(|s| !s.path.starts_with("skills/debrief")), "{steps:?}");
         assert_eq!(std::fs::read_to_string(altair.skills().join("debrief/SKILL.md")).unwrap(), "released\n");
         assert!(load(&altair).base.keys().all(|p| !p.starts_with("skills/debrief")));
     }
 
-    #[tokio::test]
-    async fn a_report_only_run_writes_nothing() {
+    #[test]
+    fn a_report_only_run_writes_nothing() {
         let (_tmp, mizar, altair) = nodes();
-        let steps = pull(&altair, &Peer(mizar), false, &Adopt::default()).await.unwrap();
+        let steps = receive(&altair, payload(&mizar), false, &Adopt::default()).unwrap();
         assert_eq!(steps.len(), 3);
         assert!(!altair.claude.exists() && !altair.state.exists());
     }
 
-    /// The source with one file's bytes spoiled.
-    struct Spoiled(Peer);
-
-    impl Remote for Spoiled {
-        async fn manifest(&self) -> anyhow::Result<Vec<Entry>> {
-            self.0.manifest().await
-        }
-        async fn fetch(&self, paths: &[String]) -> anyhow::Result<Vec<Fetched>> {
-            let mut got = self.0.fetch(paths).await?;
-            got.iter_mut().filter(|f| f.path.ends_with("stack.py")).for_each(|f| f.b64 = base64::engine::general_purpose::STANDARD.encode("spoiled"));
-            Ok(got)
-        }
+    /// The push with one file's bytes spoiled.
+    fn spoiled(source: &Paths) -> Vec<Pushed> {
+        let mut got = payload(source);
+        got.iter_mut().filter(|f| f.entry.path.ends_with("stack.py")).for_each(|f| f.b64 = Some(base64::engine::general_purpose::STANDARD.encode("spoiled")));
+        got
     }
 
-    #[tokio::test]
-    async fn a_link_a_bad_path_or_a_bad_file_never_leaves_a_half_sync() {
+    #[test]
+    fn a_link_a_bad_path_or_a_bad_file_never_leaves_a_half_sync() {
         let (tmp, mizar, altair) = nodes();
         std::fs::create_dir_all(altair.skills()).unwrap();
         let elsewhere = tmp.path().join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, altair.skills().join("debrief")).unwrap();
-        let steps = pull(&altair, &Peer(mizar.clone()), true, &Adopt::default()).await.unwrap();
+        let steps = receive(&altair, payload(&mizar), true, &Adopt::default()).unwrap();
         assert!(steps.iter().any(|s| s.path == "skills/debrief/SKILL.md" && s.action == "linked"));
         assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
         std::fs::remove_file(altair.skills().join("debrief")).unwrap();
 
-        // One bad file in the batch stops the pull before it writes any.
-        let err = pull(&altair, &Spoiled(Peer(mizar.clone())), true, &Adopt::default()).await.unwrap_err();
+        // One bad file in the batch stops the push before it writes any.
+        let err = receive(&altair, spoiled(&mizar), true, &Adopt::default()).unwrap_err();
         assert!(err.to_string().contains("stack.py"), "{err}");
         assert!(!altair.skills().join("debrief").exists());
 
@@ -418,22 +404,14 @@ mod tests {
             let folder = altair.skills().join("debrief");
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
-            assert!(pull(&altair, &Peer(mizar.clone()), true, &Adopt::default()).await.is_err());
+            assert!(receive(&altair, payload(&mizar), true, &Adopt::default()).is_err());
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
             assert_eq!(load(&altair).base.get("CLAUDE.md"), manifest(&mizar).iter().find(|e| e.path == "CLAUDE.md").map(|e| &e.sha256));
-            let steps = pull(&altair, &Peer(mizar.clone()), true, &Adopt::default()).await.unwrap();
+            let steps = receive(&altair, payload(&mizar), true, &Adopt::default()).unwrap();
             assert_eq!(steps.iter().map(|s| s.action).collect::<Vec<_>>(), ["create", "create"], "{steps:?}");
         }
 
-        struct Evil;
-        impl Remote for Evil {
-            async fn manifest(&self) -> anyhow::Result<Vec<Entry>> {
-                Ok(vec![Entry { path: "skills/../../x".into(), sha256: "0".into(), executable: false }])
-            }
-            async fn fetch(&self, _: &[String]) -> anyhow::Result<Vec<Fetched>> {
-                Ok(vec![])
-            }
-        }
-        assert!(pull(&altair, &Evil, true, &Adopt::default()).await.is_err());
+        let evil = Pushed { entry: Entry { path: "skills/../../x".into(), sha256: "0".into(), executable: false }, b64: Some(String::new()) };
+        assert!(receive(&altair, vec![evil], true, &Adopt::default()).is_err());
     }
 }

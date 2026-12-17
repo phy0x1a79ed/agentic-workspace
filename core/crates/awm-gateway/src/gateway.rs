@@ -281,9 +281,9 @@ impl Gateway {
         let (service, build) = instance_parts(instance);
         let load = self.read_load();
         let specs: Vec<_> = load.plugins.iter().flat_map(|p| &p.services).filter(|s| s.name == service).collect();
-        if build == Build::Stable && specs.iter().any(|s| s.build == Build::Experimental) {
-            let twin = specs.iter().find(|s| s.build == Build::Stable).map(|s| s.tools.clone()).unwrap_or_default();
-            return (twin, true);
+        let twin = specs.iter().find(|s| s.build == Build::Stable).filter(|_| specs.len() > 1);
+        if let Some(twin) = twin.filter(|_| build == Build::Stable) {
+            return (twin.tools.clone(), true);
         }
         (self.service_bindings(service), false)
     }

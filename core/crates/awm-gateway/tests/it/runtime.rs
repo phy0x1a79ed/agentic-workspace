@@ -313,6 +313,63 @@ async fn stale_env_judges_spawned_and_adopted_plugins() {
     awm_gateway::supervisor::stop_all(&next).await;
 }
 
+/// A node whose exclusive plugin `idle` runs build v1.
+fn exclusive_node() -> (Node, PathBuf, awm_gateway::builds::Builds) {
+    let node = Node::new();
+    let dir = node.plugin("idle", "", "");
+    let path = dir.join(awm_proto::MANIFEST_FILE);
+    let manifest = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, manifest.replacen("\n[[service]]", "\nexclusive = true\n[[service]]", 1)).unwrap();
+    let builds = awm_gateway::builds::Builds::open(&node.state);
+    builds.install("idle", "v1", &dir).unwrap();
+    (node, dir, builds)
+}
+
+/// The old build stops before the new one starts, so two never compete for one port.
+#[tokio::test]
+async fn a_restart_replaces_the_old_build_of_an_exclusive_plugin() {
+    let (node, dir, builds) = exclusive_node();
+    let gw = node.open().await;
+    awm_gateway::supervisor::start_all(&gw, false).await;
+    let old = until("the first build", || pid_of(&gw, "idle")).await;
+
+    awm_gateway::supervisor::leave_running(&gw);
+    builds.install("idle", "v2", &dir).unwrap();
+    let next = node.open().await;
+    awm_gateway::supervisor::start_all(&next, false).await;
+    until("the new build", || pid_of(&next, "idle.experimental")).await;
+    assert!(!awm_gateway::survival::group_alive(old), "the old build is gone before the new one starts");
+    node.release_all();
+    awm_gateway::supervisor::stop_all(&next).await;
+}
+
+#[tokio::test]
+async fn a_restart_adopts_a_running_experimental_build() {
+    let (node, dir, builds) = exclusive_node();
+    builds.install("idle", "v2", &dir).unwrap();
+    let gw = node.open().await;
+    awm_gateway::supervisor::start_all(&gw, false).await;
+    let pid = until("the spawn", || pid_of(&gw, "idle.experimental")).await;
+    let proxy = gw.egress.port_of("idle").unwrap();
+
+    awm_gateway::supervisor::leave_running(&gw);
+    until("the old proxy closed", || std::net::TcpListener::bind(("127.0.0.1", proxy)).ok().map(drop)).await;
+    let next = node.open().await;
+    awm_gateway::supervisor::start_all(&next, false).await;
+    assert_eq!(pid_of(&next, "idle.experimental"), Some(pid), "the live process is adopted");
+    node.release_all();
+    awm_gateway::supervisor::stop_all(&next).await;
+}
+
+/// An exclusive plugin's own unit registers by the plain service name, whichever build is active.
+#[tokio::test]
+async fn an_external_exclusive_service_keeps_its_tools_on_a_new_build() {
+    let (node, dir, builds) = exclusive_node();
+    builds.install("idle", "v2", &dir).unwrap();
+    let gw = node.open().await;
+    assert_eq!(gw.bindings("idle"), (vec!["idle".to_string()], false));
+}
+
 /// An adopted process keeps the egress proxy it was spawned with: the next gateway serves the
 /// journaled port, or respawns the process when it cannot.
 #[tokio::test]

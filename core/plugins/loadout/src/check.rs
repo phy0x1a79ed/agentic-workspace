@@ -18,6 +18,8 @@ pub struct Node<'a> {
     pub name: &'a str,
     pub source: &'a str,
     pub writing: bool,
+    /// The source's last push to each follower, or null on a follower.
+    pub pushes: Value,
 }
 
 pub fn check(paths: &Paths, node: &Node, cwd: Option<&str>, model: Option<&str>) -> Value {
@@ -41,6 +43,7 @@ pub fn check(paths: &Paths, node: &Node, cwd: Option<&str>, model: Option<&str>)
         "harnesses": harnesses,
         "pending": pending,
         "sync": sync::last(paths),
+        "pushes": node.pushes,
         "corrections": sections::describe(&paths.plugin),
     })
 }
@@ -162,7 +165,7 @@ mod tests {
         write_file(&p.codex.join("config.toml"), "model = \"x\"\nproject_doc_max_bytes = 131_072\n");
         write_file(&p.claude.join("settings.json"), r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"python3 /nope/guard.py"},{"type":"command","command":"python3 /nope/guard.py"}]}]}}"#);
         std::fs::create_dir_all(&p.dsh).unwrap();
-        let node = Node { name: "mizar", source: "mizar", writing: false };
+        let node = Node { name: "mizar", source: "mizar", writing: false, pushes: Value::Null };
 
         let before = check(&p, &node, Some(p.workspace.to_str().unwrap()), Some("gpt-5.6-luna"));
         assert_eq!(before["sources"].as_array().unwrap().iter().map(|s| s["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["global", "workspace"]);
