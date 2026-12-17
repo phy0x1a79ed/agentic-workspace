@@ -134,7 +134,7 @@ Acting: each `POST` marked *act* needs an open lock, else it answers 423 `{error
 | `POST /api/files/<node>/upload?dir=&name=` *act* | `{path}`. The body is the file, up to 64 MB, as `application/octet-stream`. A taken name gets a number |
 | `GET /api/term/<node>?cwd=&cols=&rows=` (WebSocket) *act* | below |
 | `GET /api/machines?node=&after=` | `telemetry metrics` of alcor. With `node` it holds until that node sends a sample, at most 20 s |
-| `GET /api/fleet` | `{nodes, services}`: `telemetry nodes` and `services` |
+| `GET /api/fleet` | `telemetry fleet` of alcor: `{nodes, services, edges, mesh}`. `nodes` count each node's sessions as `{all, need}` and name none. `mesh` holds each node's tools with their declared calls, and the call counts |
 | `GET /api/voice` (WebSocket) | below |
 | `GET /api/live` (WebSocket) | below |
 
@@ -189,7 +189,7 @@ The plugin runs on every node but alcor and deneb. Its tool `houston-node` has t
 
 ## The switches and the 2FA window
 
-Service switches and the 2FA window keep their own passkey tap on alcor. Houston frames alcor's pages `/modal/service?node=&service=&on=` and `/modal/twofa?count=&device=`, and hears `{type: "awm-approval", ok}` from them. Houston has no route that flips a switch.
+Service switches and the 2FA window keep their own passkey tap on alcor. Houston frames alcor's pages `/modal/service?node=&service=&on=` and `/modal/twofa?count=&device=`, and hears `{type: "awm-approval", ok}` from them. Houston has no route that flips a switch. `/modal/service` signs in on alcor like the Ops page does: a switch outside the device's 5-minute window files a window request that names the node, the service and the state, and the page checks that request before the tap. The verbs `metrics` and `fleet` of `telemetry` are public in the manifest and answer only a plugin of alcor and the plugin `houston`.
 
 ## The page
 

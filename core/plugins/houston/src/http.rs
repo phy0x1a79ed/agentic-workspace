@@ -19,6 +19,7 @@ use crate::events::{self, Entry, Events, Kind, State as Closed};
 use crate::fleet::Fleet;
 use crate::gate::{Browser, Gate, Lock, Refusal};
 use crate::live::{self, Live};
+use crate::machines;
 use crate::sessions::{platform_of, RunState, Sessions};
 use crate::tree::TreeCache;
 use crate::web::{self, Web};
@@ -101,7 +102,7 @@ impl App {
         }
     }
 
-    fn reader(&self, headers: &HeaderMap) -> Result<Browser, ApiError> {
+    pub fn reader(&self, headers: &HeaderMap) -> Result<Browser, ApiError> {
         self.gate.may_read(headers).map_err(|r| self.refuse(r))
     }
 
@@ -526,6 +527,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/session/{node}/{id}/work/{wid}/output", get(work_output))
         .route("/api/session/{node}/{id}/work/{wid}/stop", post(work_stop))
         .route("/api/start", post(start))
+        .route("/api/machines", get(machines::machines))
+        .route("/api/fleet", get(machines::fleet))
         .route("/api/live", get(live::upgrade))
         .fallback(web::serve)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
@@ -712,6 +715,28 @@ mod tests {
         let calls = site.fake.calls.lock().unwrap();
         assert_eq!(calls.iter().find(|c| c.2 == "plan_answer").unwrap().3, json!({"id": "pl1", "approve": true, "reason": "", "session_id": CC}));
         assert!(calls.iter().all(|c| c.2 != "send"), "a plan answer is not a chat message");
+    }
+
+    #[tokio::test]
+    async fn the_machines_and_fleet_reads_need_the_sign_in_and_go_to_alcors_telemetry() {
+        let site = site();
+        site.fake.say("alcor", "metrics", json!({"node": "lyra", "samples": [{"ts": 5.0, "cpu": 1.0}], "ssh": null}));
+        site.fake.say("alcor", "fleet", json!({"nodes": [], "services": [], "edges": [], "mesh": {"nodes": []}}));
+        for uri in ["/api/machines", "/api/machines?node=lyra", "/api/fleet"] {
+            assert_eq!(ask(&site, Method::GET, uri, &HeaderMap::new(), HOST, "").await.0, StatusCode::UNAUTHORIZED, "{uri} signed out");
+        }
+        let (status, _, body) = ask(&site, Method::GET, "/api/machines?node=lyra&after=4.5", &site.locked, HOST, "").await;
+        assert_eq!((status, body["samples"][0]["ts"].as_f64()), (StatusCode::OK, Some(5.0)), "reading needs no open lock");
+        assert_eq!(ask(&site, Method::GET, "/api/fleet", &site.locked, HOST, "").await.0, StatusCode::OK);
+        let sent = site.fake.calls.lock().unwrap().iter().map(|c| (c.0.clone(), c.1.clone(), c.2.clone(), c.3.clone())).collect::<Vec<_>>();
+        assert_eq!(sent[0], ("alcor".into(), "telemetry".into(), "metrics".into(), json!({"node": "lyra", "after": 4.5, "wait_s": 20})));
+        assert_eq!(sent[1].2, "fleet");
+        let (status, _, body) = ask(&site, Method::GET, "/api/machines?node=a%20b%3B", &site.locked, HOST, "").await;
+        assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some("bad_node")));
+        site.fake.script("alcor", "fleet", vec![Err(CallError::Unsupported)]);
+        assert_eq!(ask(&site, Method::GET, "/api/fleet", &site.locked, HOST, "").await.0, StatusCode::BAD_GATEWAY);
+        site.fake.say("alcor", "fleet", json!({"ok": false, "error": "refused"}));
+        assert_eq!(ask(&site, Method::GET, "/api/fleet", &site.locked, HOST, "").await.0, StatusCode::BAD_GATEWAY);
     }
 
     #[tokio::test]

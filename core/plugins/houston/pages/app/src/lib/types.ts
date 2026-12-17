@@ -157,3 +157,49 @@ export interface Work {
 
 export interface WorkList { todos: Todo[]; work: Work[] }
 export interface WorkOutput { text: string; end: string; done: boolean; skipped: boolean }
+
+// --- Machines --------------------------------------------------------------------------------
+
+export interface Sample {
+  /** Epoch seconds. */
+  ts: number;
+  cpu?: number;
+  cpu_temp?: number;
+  mem?: { used: number; total: number };
+  net?: { ip?: string; iface?: string; down?: number; up?: number };
+  disks?: { mount: string; used: number; total: number; read?: number; write?: number }[];
+  gpus?: { name?: string; util?: number; mem_used?: number; mem_total?: number; temp?: number }[];
+}
+export interface SshLink { status: 'connected' | 'connecting' | 'disconnecting' | string }
+export interface NodeFigures { node?: string; samples: Sample[]; ssh: Record<string, SshLink> | null }
+/** `GET /api/machines`: with a node its figures, without every node's under `nodes`. */
+export type MachinesAnswer = NodeFigures & { nodes?: Record<string, NodeFigures> };
+
+/** A time of the roster: epoch seconds or an ISO string. */
+export type Stamp = number | string | null;
+export interface FleetService { service: string; plugin: string | null; tools: string[]; up: boolean; since: Stamp; enabled: boolean }
+export interface FleetNode {
+  node: string;
+  role: string | null;
+  portal: string | null;
+  last_seen: Stamp;
+  down: Stamp;
+  sessions: { all: number; need: number };
+  services: FleetService[];
+  plugins: { name: string; version?: string; core: boolean }[];
+  providers: { id: string; ssh?: string; slots: number; running: number; cpus?: number; mem_mb?: number }[];
+}
+export interface Singleton { tool: string; host: string; service: string | null; health: 'up' | 'down' | 'unknown'; since: Stamp; last_response: Stamp; last_used: Stamp }
+export interface Edge { from: string; to: string; network: string; key: 'user' | 'service' }
+export interface MeshEntry {
+  tool: string;
+  plugin: string;
+  implements?: string[];
+  calls?: { tool?: string; contract?: string; verbs?: string[]; soft?: boolean }[];
+}
+export interface Fleet {
+  nodes: FleetNode[];
+  services: Singleton[];
+  edges: Edge[];
+  mesh: { nodes: { node: string; connected: boolean; entries: MeshEntry[] }[]; calls: { node: string; caller: string; tool: string; n: number }[] };
+}

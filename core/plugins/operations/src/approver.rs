@@ -961,28 +961,37 @@ impl Approver {
         Ok(env)
     }
 
-    /// Switch a service on `node` from Ops. Outside a window this device opened with its passkey,
-    /// it opens no order and answers with the request to approve.
-    pub async fn service_toggle(&self, device: &str, node: &str, service: &str, on: bool) -> AResult<Value> {
+    /// The node that takes a service order for `service`, or why none does.
+    pub fn service_target(&self, node: &str, service: &str) -> AResult<String> {
         let node = self.order_node("service", Some(node))?;
         if !valid_plugin(service) {
             return Err(bad("service is a service name"));
         }
+        Ok(node)
+    }
+
+    /// Switch a service on `node` from Ops. Outside a window this device opened with its passkey,
+    /// it opens no order and answers with the request to approve.
+    pub async fn service_toggle(&self, device: &str, node: &str, service: &str, on: bool) -> AResult<Value> {
+        let node = self.service_target(node, service)?;
         let open = self.conn().query_row(
             "SELECT 1 FROM requests WHERE kind='window' AND json_extract(payload, '$.gate')=? AND status='approved' AND requester_session IS NULL AND device=? AND decided_at>?",
             params![crate::api::VAULT_ONLY_GATE, device, self.now() - SERVICE_WINDOW_S],
             |_| Ok(()),
         ).optional()?.is_some();
         if !open {
+            // The tap names this switch, though it opens the window for every switch of this device.
+            let payload = json!({"gate": crate::api::VAULT_ONLY_GATE, "node": node, "service": service, "on": on});
             let pending: Option<String> = self.conn().query_row(
-                "SELECT request_id FROM requests WHERE kind='window' AND json_extract(payload, '$.gate')=? AND status='pending' AND requester_session IS NULL AND expires>?",
-                params![crate::api::VAULT_ONLY_GATE, self.now()],
+                "SELECT request_id FROM requests WHERE kind='window' AND json_extract(payload, '$.gate')=? AND json_extract(payload, '$.node')=? AND json_extract(payload, '$.service')=? AND json_extract(payload, '$.on')=? AND status='pending' AND requester_session IS NULL AND expires>?",
+                params![crate::api::VAULT_ONLY_GATE, node, service, on, self.now()],
                 |r| r.get(0),
             ).optional()?;
             if let Some(request_id) = pending {
                 return Ok(json!({"needs_approval": true, "request_id": request_id}));
             }
-            let r = self.approval_request("window", None, "Allow Ops to switch services for 5 minutes", MINUTES_MIN, json!({"gate": crate::api::VAULT_ONLY_GATE}), None, None, None).await?;
+            let reason = format!("Switch {service} on {node} {}, and allow Ops to switch services for 5 minutes", if on { "on" } else { "off" });
+            let r = self.approval_request("window", None, &reason, MINUTES_MIN, payload, None, None, None).await?;
             return Ok(json!({"needs_approval": true, "request_id": r["request_id"]}));
         }
         let env = self.issue_order("service", &node, json!({"service": service, "on": on}))?;
