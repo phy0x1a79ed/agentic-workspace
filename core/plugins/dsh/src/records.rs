@@ -55,6 +55,9 @@ pub struct Record {
     /// The model the session runs on now, as dsh last saw it.
     #[serde(default)]
     pub model: Option<String>,
+    /// The effort the session runs at, as dsh last set it.
+    #[serde(default)]
+    pub effort: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
     #[serde(default)]
