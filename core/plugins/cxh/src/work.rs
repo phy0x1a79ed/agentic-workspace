@@ -6,9 +6,10 @@
 //! whose `parentThreadId` is the session's. A background task is a command still running when its
 //! turn ends.
 
-use std::time::Duration;
-
-use awm_harness::contract::args::{bool_lenient, int_lenient};
+use awm_harness::contract::args::{bool_lenient, wait_s};
+use awm_harness::contract::houston_only;
+use awm_harness::contract::read::{first_line, TITLE_MAX};
+use awm_harness::contract::work::{output_page, WorkRow};
 use serde_json::{json, Value};
 use tokio::time::Instant;
 
@@ -17,31 +18,24 @@ use crate::store::Record;
 use crate::threads::{Cmd, Status};
 
 const OUTPUT_TAIL: usize = 64 * 1024;
-const MAX_WAIT_S: i64 = 25;
 const ENDED_SHOWN: usize = 20;
 const IMPLEMENT: &str = "Implement the plan.";
 
-fn only_houston(who: &Who, what: &str) -> Done<()> {
-    if who.houston {
-        Ok(())
-    } else {
-        Err(Fail::refused(format!("only Houston may {what}")))
-    }
-}
-
-fn cut_chars(text: &str, max: usize) -> String {
-    text.trim().chars().take(max).collect()
-}
-
-fn task_row(c: &Cmd) -> Value {
+fn task_row(c: &Cmd) -> WorkRow {
     let mut detail = c.cwd.clone();
     if c.ended.is_some() && c.state() == "failed" {
         detail = format!("{detail} (failed)").trim().into();
     }
-    json!({
-        "id": c.item, "kind": "task", "title": cut_chars(c.command.lines().next().unwrap_or_default(), 120), "detail": detail,
-        "state": c.state(), "started_at": c.started, "ended_at": c.ended, "can_stop": c.ended.is_none() && c.process.is_some(),
-    })
+    WorkRow {
+        id: c.item.clone(),
+        kind: "task",
+        title: first_line(&c.command, TITLE_MAX),
+        detail,
+        state: c.state(),
+        started_at: Some(c.started),
+        ended_at: c.ended,
+        can_stop: c.ended.is_none() && c.process.is_some(),
+    }
 }
 
 impl App {
@@ -65,7 +59,7 @@ impl App {
     }
 
     pub async fn plan_answer(&self, args: &Value, who: &Who) -> Done {
-        only_houston(who, "answer a plan")?;
+        houston_only("plan_answer", who.plugin.as_deref()).map_err(Fail::refused)?;
         let (rec, _) = self.visible(args, who)?;
         let waiting = self.live(&rec).plan.filter(|_| rec.is_live() && rec.plan_mode);
         let Some(plan) = waiting.filter(|p| text(args, "id") == Some(p.id.as_str())) else {
@@ -92,7 +86,7 @@ impl App {
         let live = self.live(&rec);
         let todos: Vec<Value> =
             live.todos.iter().enumerate().map(|(i, (step, state))| json!({"id": (i + 1).to_string(), "text": step, "state": state})).collect();
-        let mut rows = vec![];
+        let mut rows: Vec<WorkRow> = vec![];
         if rec.is_live() && self.attached().await.is_some() {
             for t in self.children(&rec).await.unwrap_or_default() {
                 rows.push(self.agent_row(&t));
@@ -114,17 +108,16 @@ impl App {
         }
         let live = self.live(&rec);
         rows.extend(live.cmds.iter().filter(|c| c.background).map(task_row));
-        let rank = |r: &Value| (r["state"] != "running", -r["started_at"].as_i64().unwrap_or(0));
-        rows.sort_by_key(rank);
+        rows.sort_by_key(|r| (r.state != "running", -r.started_at.unwrap_or(0)));
         let mut ended = 0;
-        rows.retain(|r| r["state"] == "running" || {
+        rows.retain(|r| r.state == "running" || {
             ended += 1;
             ended <= ENDED_SHOWN
         });
-        Ok(json!({"ok": true, "todos": todos, "work": rows}))
+        Ok(json!({"ok": true, "todos": todos, "work": rows.iter().map(WorkRow::json).collect::<Vec<_>>()}))
     }
 
-    fn agent_row(&self, t: &Value) -> Value {
+    fn agent_row(&self, t: &Value) -> WorkRow {
         let id = text(t, "id").unwrap_or_default();
         let ran = self.server.tracker.get(id).and_then(|l| l.last_turn);
         let state = match (t["status"]["type"].as_str(), ran.as_deref()) {
@@ -135,12 +128,16 @@ impl App {
         };
         let name = [text(t, "agentNickname"), text(t, "agentRole")].iter().flatten().copied().collect::<Vec<_>>().join(" ");
         let secs = |k: &str| t[k].as_i64().map(|s| s * 1000);
-        json!({
-            "id": id, "kind": "agent", "title": if name.is_empty() { "subagent".to_string() } else { name },
-            "detail": cut_chars(text(t, "preview").unwrap_or_default(), 300), "state": state,
-            "started_at": secs("createdAt"), "ended_at": if state == "running" { Value::Null } else { json!(secs("updatedAt")) },
-            "can_stop": state == "running",
-        })
+        WorkRow {
+            id: id.into(),
+            kind: "agent",
+            title: if name.is_empty() { "subagent".to_string() } else { name },
+            detail: WorkRow::cut(text(t, "preview").unwrap_or_default()),
+            state,
+            started_at: secs("createdAt"),
+            ended_at: if state == "running" { None } else { secs("updatedAt") },
+            can_stop: state == "running",
+        }
     }
 
     /// The running background commands of `rec`, when the server holds the thread.
@@ -158,28 +155,19 @@ impl App {
     pub async fn work_output(&self, args: &Value, who: &Who) -> Done {
         let (rec, _) = self.visible(args, who)?;
         let Some(id) = text(args, "id") else { return Err(Fail::refused("work_output needs the task's id")) };
-        let after = text(args, "after").map(|a| a.parse::<usize>().map_err(|_| Fail::refused("after is a number from a previous end"))).transpose()?;
-        let mut deadline = Instant::now() + Duration::from_secs(int_lenient(args.get("wait_s"), 0).clamp(0, MAX_WAIT_S) as u64);
+        let after = text(args, "after").map(|a| a.parse::<u64>().map_err(|_| Fail::refused("after is a number from a previous end"))).transpose()?;
+        let cap = if after.is_some() { usize::MAX } else { OUTPUT_TAIL };
+        let mut deadline = Instant::now() + wait_s(args);
         let mut news = self.server.tracker.news();
         loop {
-            let Some(cmd) = self.live(&rec).cmds.into_iter().find(|c| c.item == id) else {
-                return Err(Fail::refused(format!("{id} is no task of this session")));
-            };
-            let (from, skipped) = match after {
-                Some(a) => (a.max(cmd.cut), a < cmd.cut),
-                None => {
-                    let from = cmd.end().saturating_sub(OUTPUT_TAIL).max(cmd.cut);
-                    (from, from > 0)
-                }
-            };
-            let mut at = from - cmd.cut;
-            while !cmd.out.is_char_boundary(at) {
-                at += 1;
-            }
-            let done = cmd.ended.is_some();
-            let unchanged = at == cmd.out.len() && !done;
-            if !unchanged || Instant::now() >= deadline {
-                return Ok(json!({"ok": true, "text": &cmd.out[at..], "end": cmd.end().to_string(), "done": done, "skipped": skipped}));
+            let found = self.server.tracker.view(&rec.thread, |l| {
+                let c = l.cmds.iter().find(|c| c.item == id)?;
+                Some((output_page(c.out.as_bytes(), c.cut as u64, after, cap), c.ended.is_some()))
+            });
+            let Some((page, done)) = found.flatten() else { return Err(Fail::refused(format!("{id} is no task of this session"))) };
+            let Some((text, end, skipped)) = page else { return Err(Fail::refused("the output is shorter than the cursor; read from the end again")) };
+            if !text.is_empty() || done || Instant::now() >= deadline {
+                return Ok(json!({"ok": true, "text": text, "end": end.to_string(), "done": done, "skipped": skipped}));
             }
             if !matches!(tokio::time::timeout_at(deadline, news.changed()).await, Ok(Ok(()))) {
                 deadline = Instant::now();
@@ -188,13 +176,13 @@ impl App {
     }
 
     pub async fn work_stop(&self, args: &Value, who: &Who) -> Done {
-        only_houston(who, "stop work")?;
+        houston_only("work_stop", who.plugin.as_deref()).map_err(Fail::refused)?;
         let (rec, _) = self.visible(args, who)?;
         let Some(id) = text(args, "id") else { return Err(Fail::refused("work_stop needs the work's id")) };
         let rpc = self.rpc().await?;
-        let task = self.live(&rec).cmds.into_iter().find(|c| c.item == id);
-        let stopped = match task {
-            Some(Cmd { process: Some(process), ended: None, .. }) => {
+        let task = self.server.tracker.view(&rec.thread, |l| l.cmds.iter().find(|c| c.item == id).map(|c| (c.process.clone(), c.ended.is_none())));
+        let stopped = match task.flatten() {
+            Some((Some(process), true)) => {
                 self.server.tracker.change(&rec.thread, |l| l.cmd(id).iter_mut().for_each(|c| c.stopped = true));
                 let got = rpc.call("thread/backgroundTerminals/terminate", json!({"threadId": rec.thread, "processId": process})).await?;
                 got["terminated"] == true
@@ -215,6 +203,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use super::*;
     use crate::control::tests::{count, fixture_on};
@@ -222,7 +211,7 @@ mod tests {
     use crate::store::tests::{record, R9, THREAD};
 
     fn houston() -> Who {
-        Who { houston: true, plugin: true, ..Who::default() }
+        Who { plugin: Some("houston".into()), ..Who::default() }
     }
 
     fn notice(app: &App, method: &str, params: Value) {
@@ -261,7 +250,7 @@ mod tests {
             let app = app.clone();
             async move { app.handle("plan_answer", &json!({"session_id": R9, "id": a["id"], "approve": a["approve"], "reason": a["reason"]}), &who).await.unwrap() }
         };
-        let agent = Who { session: Some(R9.into()), trusted: true, plugin: true, ..Who::default() };
+        let agent = Who { session: Some(R9.into()), trusted: true, plugin: Some("other".into()), ..Who::default() };
         assert_eq!(ask(agent, json!({"id": "p1", "approve": true})).await["ok"], false);
         assert_eq!(ask(houston(), json!({"id": "old", "approve": true})).await["ok"], false, "a plan that is no longer the waiting one");
         assert_eq!(ask(houston(), json!({"id": "p1", "approve": false})).await["ok"], false, "a rejection needs a reason");

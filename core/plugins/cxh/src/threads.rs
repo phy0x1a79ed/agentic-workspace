@@ -78,11 +78,6 @@ impl Cmd {
         }
     }
 
-    /// Where the whole output ends.
-    pub fn end(&self) -> usize {
-        self.cut + self.out.len()
-    }
-
     fn write(&mut self, delta: &str) {
         self.out.push_str(delta);
         if self.out.len() > CMD_BYTES {
@@ -214,6 +209,11 @@ impl Tracker {
 
     pub fn get(&self, thread: &str) -> Option<Live> {
         lock(&self.map).get(thread).cloned()
+    }
+
+    /// Runs `f` on a thread's state under the lock, so a reader takes what it needs without cloning the whole.
+    pub fn view<R>(&self, thread: &str, f: impl FnOnce(&Live) -> R) -> Option<R> {
+        lock(&self.map).get(thread).map(f)
     }
 
     pub fn loaded_threads(&self) -> Vec<String> {

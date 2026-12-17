@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use awm_harness::claude::home::ClaudeHome;
 use awm_harness::claude::records;
+use awm_harness::contract::work::{output_page, WorkRow};
 use regex::bytes::Regex as BytesRegex;
 use regex::Regex;
 use serde_json::{json, Value};
@@ -27,8 +28,6 @@ use crate::transcript::{stamp_ms, str_of, truthy};
 
 const ENDED_KEPT: usize = 20;
 const OUTPUT_PAGE: u64 = 64 * 1024;
-const MAX_WAIT_S: u64 = 25;
-const DETAIL_MAX: usize = 300;
 const STOP_WAIT: Duration = Duration::from_secs(5);
 
 static WORTH_PARSING: LazyLock<BytesRegex> =
@@ -52,25 +51,6 @@ pub struct Session<'a> {
     pub job: Option<&'a str>,
     /// The live process of the session, which is None for a stopped one.
     pub pid: Option<u32>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Work {
-    pub id: String,
-    pub kind: &'static str,
-    pub title: String,
-    pub detail: String,
-    pub state: &'static str,
-    pub started_at: Option<i64>,
-    pub ended_at: Option<i64>,
-    pub can_stop: bool,
-}
-
-impl Work {
-    fn json(&self) -> Value {
-        json!({"id": self.id, "kind": self.kind, "title": self.title, "detail": self.detail, "state": self.state,
-               "started_at": self.started_at, "ended_at": self.ended_at, "can_stop": self.can_stop})
-    }
 }
 
 // --- todos ---------------------------------------------------------------------
@@ -234,40 +214,28 @@ fn tasks_dir(transcript: &Path, uuid: &str) -> Option<PathBuf> {
     Some(PathBuf::from(format!("/tmp/claude-{uid}")).join(slug).join(uuid).join("tasks"))
 }
 
-fn cut(text: &str) -> String {
-    text.lines().next().unwrap_or_default().chars().take(DETAIL_MAX).collect()
-}
-
-fn ended_state(status: &str) -> &'static str {
-    match status {
-        "completed" => "done",
-        "failed" | "error" => "failed",
-        _ => "stopped",
-    }
-}
-
 // --- the list ----------------------------------------------------------------------
 
 /// All running work, then the newest [`ENDED_KEPT`] that ended.
-pub fn list(s: &Session) -> Vec<Work> {
+pub fn list(s: &Session) -> Vec<WorkRow> {
     let found = s.transcript.map(scan).unwrap_or_default();
     let fan = fan(s);
-    let mut by_id: HashMap<String, Work> = HashMap::new();
+    let mut by_id: HashMap<String, WorkRow> = HashMap::new();
     let mut order = Vec::new();
-    fn put(by_id: &mut HashMap<String, Work>, order: &mut Vec<String>, w: Work) {
+    fn put(by_id: &mut HashMap<String, WorkRow>, order: &mut Vec<String>, w: WorkRow) {
         if !by_id.contains_key(&w.id) {
             order.push(w.id.clone());
         }
         by_id.insert(w.id.clone(), w);
     }
-    let base = |id: &str, kind| Work { id: id.into(), kind, title: id.into(), detail: String::new(), state: "running", started_at: None, ended_at: None, can_stop: false };
+    let base = |id: &str, kind| WorkRow { id: id.into(), kind, title: id.into(), detail: String::new(), state: "running", started_at: None, ended_at: None, can_stop: false };
     for l in &found.launches {
         let Some(id) = found.ids.get(&l.tool_use_id) else { continue };
         let kind = if matches!(l.tool.as_str(), "Agent" | "Task") { "agent" } else { "task" };
         let say = |key: &str| l.input.get(key).and_then(Value::as_str).unwrap_or_default();
-        let title = if say("description").is_empty() { cut(say("command")) } else { cut(say("description")) };
-        let detail = if kind == "agent" { cut(say("prompt")) } else { cut(say("command")) };
-        put(&mut by_id, &mut order, Work { title: if title.is_empty() { id.clone() } else { title }, detail, started_at: Some(l.at), ..base(id, kind) });
+        let title = if say("description").is_empty() { WorkRow::cut(say("command")) } else { WorkRow::cut(say("description")) };
+        let detail = if kind == "agent" { WorkRow::cut(say("prompt")) } else { WorkRow::cut(say("command")) };
+        put(&mut by_id, &mut order, WorkRow { title: if title.is_empty() { id.clone() } else { title }, detail, started_at: Some(l.at), ..base(id, kind) });
     }
     if let Some(dir) = s.transcript.map(subagents_dir) {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -278,8 +246,8 @@ pub fn list(s: &Session) -> Vec<Work> {
             let known = by_id.get(id).cloned().unwrap_or_else(|| base(id, "agent"));
             let finished = truthy(meta.get("finished"));
             let description = str_of(meta.get("description"));
-            put(&mut by_id, &mut order, Work {
-                title: if known.title == id && !description.is_empty() { cut(description) } else { known.title.clone() },
+            put(&mut by_id, &mut order, WorkRow {
+                title: if known.title == id && !description.is_empty() { WorkRow::cut(description) } else { known.title.clone() },
                 detail: if known.detail.is_empty() { str_of(meta.get("agentType")).into() } else { known.detail.clone() },
                 started_at: known.started_at.or_else(|| first_stamp(&log)),
                 ended_at: finished.then(|| ms(std::fs::metadata(&log).and_then(|m| m.modified()))).flatten(),
@@ -290,10 +258,10 @@ pub fn list(s: &Session) -> Vec<Work> {
     }
     for f in fan.iter().flatten() {
         let known = by_id.get(&f.id).cloned().unwrap_or_else(|| base(&f.id, if f.kind == "agent" { "agent" } else { "task" }));
-        put(&mut by_id, &mut order, Work { title: if known.title == f.id { cut(&f.label) } else { known.title.clone() }, started_at: known.started_at.or(f.started), ..known });
+        put(&mut by_id, &mut order, WorkRow { title: if known.title == f.id { WorkRow::cut(&f.label) } else { known.title.clone() }, started_at: known.started_at.or(f.started), ..known });
     }
     let live: HashSet<&str> = fan.iter().flatten().map(|f| f.id.as_str()).collect();
-    let mut all: Vec<Work> = order.iter().filter_map(|id| by_id.remove(id)).collect();
+    let mut all: Vec<WorkRow> = order.iter().filter_map(|id| by_id.remove(id)).collect();
     for w in &mut all {
         let note = found.ended.get(&w.id);
         w.ended_at = note.map(|n| n.1).or(w.ended_at);
@@ -303,7 +271,10 @@ pub fn list(s: &Session) -> Vec<Work> {
             (None, None) => s.pid.is_some() && w.state == "running",
         };
         w.state = match (note, running) {
-            (Some((status, _)), _) => ended_state(status),
+            (Some((status, _)), _) => match WorkRow::state_from(status) {
+                "running" => "stopped",
+                ended => ended,
+            },
             (None, true) => "running",
             (None, false) if w.state == "done" => "done",
             (None, false) => "stopped",
@@ -312,7 +283,7 @@ pub fn list(s: &Session) -> Vec<Work> {
             w.ended_at = w.started_at;
         }
     }
-    let (mut running, mut ended): (Vec<Work>, Vec<Work>) = all.into_iter().partition(|w| w.state == "running");
+    let (mut running, mut ended): (Vec<WorkRow>, Vec<WorkRow>) = all.into_iter().partition(|w| w.state == "running");
     running.sort_by_key(|w| w.started_at);
     ended.sort_by_key(|w| std::cmp::Reverse(w.ended_at));
     ended.truncate(ENDED_KEPT);
@@ -327,7 +298,7 @@ pub fn list(s: &Session) -> Vec<Work> {
 
 /// The `work` verb's answer.
 pub fn answer(s: &Session) -> Value {
-    json!({"ok": true, "todos": todos(s), "work": list(s).iter().map(Work::json).collect::<Vec<_>>()})
+    json!({"ok": true, "todos": todos(s), "work": list(s).iter().map(WorkRow::json).collect::<Vec<_>>()})
 }
 
 // --- output ------------------------------------------------------------------------
@@ -337,29 +308,17 @@ fn output_path(s: &Session, id: &str) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-fn output_slice(path: &Path, after: Option<u64>) -> std::io::Result<Result<(String, u64, bool), ()>> {
+fn output_slice(path: &Path, after: Option<u64>) -> std::io::Result<Option<(String, u64, bool)>> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
-    let (mut from, skipped) = match after {
-        Some(a) if a > size => return Ok(Err(())),
-        Some(a) => (a, false),
-        None => (size.saturating_sub(OUTPUT_PAGE), size > OUTPUT_PAGE),
-    };
+    let from = after.unwrap_or(size.saturating_sub(OUTPUT_PAGE));
+    if from > size {
+        return Ok(None);
+    }
     file.seek(SeekFrom::Start(from))?;
     let mut bytes = Vec::new();
     file.take(OUTPUT_PAGE).read_to_end(&mut bytes)?;
-    // A cut can land inside a character at either edge.
-    let lead = bytes.iter().take(3).take_while(|b| (**b & 0xC0) == 0x80).count();
-    if after.is_none() {
-        bytes.drain(..lead);
-        from += lead as u64;
-    }
-    let valid = match std::str::from_utf8(&bytes) {
-        Err(e) if e.error_len().is_none() => e.valid_up_to(),
-        _ => bytes.len(),
-    };
-    bytes.truncate(valid);
-    Ok(Ok((String::from_utf8_lossy(&bytes).into_owned(), from + valid as u64, skipped)))
+    Ok(output_page(&bytes, from, after, OUTPUT_PAGE as usize))
 }
 
 /// A command's output after the byte `after`, waiting up to `wait` for more or for its end.
@@ -368,7 +327,7 @@ pub async fn output(s: &Session<'_>, id: &str, after: Option<u64>, wait: Duratio
         return json!({"ok": false, "error": "no such work"});
     }
     let Some(path) = output_path(s, id) else { return json!({"ok": false, "error": "that work has no output file"}) };
-    let deadline = Instant::now() + wait.min(Duration::from_secs(MAX_WAIT_S));
+    let deadline = Instant::now() + wait;
     let watches: Vec<(PathBuf, String)> = [
         path.parent().map(|d| (d.to_path_buf(), format!("{id}.output"))),
         s.job.map(|j| (s.home.jobs().join(j), "state.json".to_string())),
@@ -384,8 +343,8 @@ pub async fn output(s: &Session<'_>, id: &str, after: Option<u64>, wait: Duratio
             crate::verbs::blocking(move || output_slice(&path, after)).await
         };
         let (text, end, skipped) = match read {
-            Ok(Ok(found)) => found,
-            Ok(Err(())) => return json!({"ok": false, "code": "stale_cursor", "error": "the output is shorter than the cursor; read from the end again"}),
+            Ok(Some(found)) => found,
+            Ok(None) => return json!({"ok": false, "code": "stale_cursor", "error": "the output is shorter than the cursor; read from the end again"}),
             Err(e) => return json!({"ok": false, "error": format!("could not read the output: {e}")}),
         };
         let done = list_state(s, id).await != Some("running");
@@ -546,14 +505,12 @@ mod tests {
     }
 
     #[test]
-    fn output_pages_end_on_a_whole_character() {
+    fn the_output_file_pages_by_offset() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("o.output");
         std::fs::write(&path, "tick 1\nüber\n").unwrap();
-        let (text, end, skipped) = output_slice(&path, None).unwrap().unwrap();
-        assert_eq!((text.as_str(), end, skipped), ("tick 1\nüber\n", 13, false));
-        let (text, end, _) = output_slice(&path, Some(7)).unwrap().unwrap();
-        assert_eq!((text.as_str(), end), ("über\n", 13));
-        assert!(output_slice(&path, Some(99)).unwrap().is_err());
+        assert_eq!(output_slice(&path, None).unwrap(), Some(("tick 1\nüber\n".into(), 13, false)));
+        assert_eq!(output_slice(&path, Some(7)).unwrap(), Some(("über\n".into(), 13, false)));
+        assert_eq!(output_slice(&path, Some(99)).unwrap(), None);
     }
 }

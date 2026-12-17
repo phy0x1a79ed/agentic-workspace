@@ -503,7 +503,7 @@ pub mod tests {
 
     #[test]
     fn only_a_trusted_caller_or_a_plugin_that_names_no_session_may_approve() {
-        let who = |session: Option<&str>, trusted, plugin| Who { session: session.map(str::to_string), trusted, plugin, ..Who::default() };
+        let who = |session: Option<&str>, trusted, plugin: bool| Who { session: session.map(str::to_string), trusted, plugin: plugin.then(|| "p".into()), ..Who::default() };
         assert!(who(None, true, false).may_approve());
         assert!(who(None, false, true).may_approve());
         assert!(!who(None, false, false).may_approve(), "a session that dropped its key");

@@ -12,16 +12,17 @@
 
 use std::ffi::CString;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::time::Duration;
 
-use awm_harness::contract::args::{int_lenient, text as arg_text};
+use awm_harness::contract::read::{
+    fits, first_line, item, last_line_end, page_back, page_forward, read_range, result_item, stale, tool_item, At, Cursor, Page, Request, Said,
+    COMPACTED, TITLE_MAX,
+};
 use awm_plugin_sdk::privacy;
-use regex::Regex;
 use serde_json::{json, Map, Value};
 use tokio::io::unix::AsyncFd;
 use tokio::io::Interest;
@@ -31,92 +32,15 @@ use tokio::time::{sleep, sleep_until, Instant};
 use crate::app::{text, App, Done, Fail, Who};
 use crate::store::Record;
 
-const DEFAULT_LIMIT: i64 = 60;
-const MAX_LIMIT: i64 = 200;
-const MAX_WAIT_S: i64 = 25;
-const CHUNK: u64 = 256 * 1024;
-const MAX_CHUNK: u64 = 16 * 1024 * 1024;
 /// How much of the file's end the last token count is read from, and how far back it is searched for.
 const TAIL_WINDOW: u64 = 1024 * 1024;
 const TAIL_REACH: u64 = 16 * 1024 * 1024;
 /// A change is answered this long after it, so a stream of deltas makes at most five answers a second.
 const COALESCE: Duration = Duration::from_millis(200);
-const CUT_AT: usize = 4000;
-const TITLE_MAX: usize = 120;
-const COMPACTED: &str = "The conversation was compacted";
-
-static SENDER_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\Afrom ([^\n@]+)@[A-Za-z0-9_.-]+(?: \[[^\]]*\])?: ").expect("valid regex"));
-static TASK_HEADER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\AYour task, from the session (\S+)(?: \([^)]*\))?:\n\n").expect("valid regex"));
 /// Text the harness or a hook wrapped, which no person typed.
 const ENVELOPES: [&str; 3] = ["<system-reminder>", "<task-notification>", "<subagent_notification>"];
 
-// --- the request ------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq)]
-struct Cursor {
-    thread: String,
-    offset: u64,
-}
-
-impl Cursor {
-    /// A cursor that is not one of ours parses to one that fits no file.
-    fn parse(text: &str) -> Self {
-        match text.rsplit_once(':').and_then(|(thread, offset)| Some((thread, offset.parse().ok()?))) {
-            Some((thread, offset)) => Self { thread: thread.into(), offset },
-            None => Self { thread: String::new(), offset: 0 },
-        }
-    }
-}
-
-#[derive(Debug, PartialEq)]
-enum At {
-    End,
-    Before(Cursor),
-    After(Cursor),
-}
-
-/// The arguments of one `read`.
-#[derive(Debug, PartialEq)]
-struct Request {
-    limit: usize,
-    wait: Duration,
-    at: At,
-}
-
-impl Request {
-    /// The request `args` make, or why they make none.
-    fn parse(args: &Value) -> Result<Self, String> {
-        let limit = int_lenient(args.get("limit"), DEFAULT_LIMIT).clamp(1, MAX_LIMIT) as usize;
-        let wait = Duration::from_secs(int_lenient(args.get("wait_s"), 0).clamp(0, MAX_WAIT_S) as u64);
-        let cursor = |key| arg_text(args.get(key)).filter(|c| !c.is_empty()).map(|c| Cursor::parse(&c));
-        let at = match (cursor("before"), cursor("after")) {
-            (Some(_), Some(_)) => return Err("`before` and `after` exclude each other".into()),
-            (Some(c), None) => At::Before(c),
-            (None, Some(c)) => At::After(c),
-            (None, None) => At::End,
-        };
-        Ok(Self { limit, wait, at })
-    }
-}
-
 // --- items ------------------------------------------------------------------
-
-fn item(id: String, at: i64, kind: &str, fields: Value) -> Value {
-    let mut out = json!({"id": id, "at": at, "kind": kind});
-    if let (Some(out), Value::Object(fields)) = (out.as_object_mut(), fields) {
-        out.extend(fields);
-    }
-    out
-}
-
-fn cut(text: &str) -> (String, bool) {
-    match text.char_indices().nth(CUT_AT) {
-        Some((i, _)) => (text[..i].to_string(), true),
-        None => (text.to_string(), false),
-    }
-}
 
 fn str_of(v: Option<&Value>) -> &str {
     v.and_then(Value::as_str).unwrap_or_default()
@@ -124,10 +48,6 @@ fn str_of(v: Option<&Value>) -> &str {
 
 fn pretty(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default()
-}
-
-fn first_line(text: &str) -> String {
-    text.trim().lines().next().unwrap_or_default().chars().take(TITLE_MAX).collect()
 }
 
 fn stamp_ms(entry: &Map<String, Value>) -> i64 {
@@ -148,42 +68,20 @@ struct Call<'a> {
 
 impl Call<'_> {
     fn items(self) -> Vec<Value> {
-        let (input, input_cut) = cut(&self.input);
-        let mut out = vec![item(self.id.into(), self.started, "tool", json!({"tool": self.tool, "title": self.title, "input": input, "cut": input_cut}))];
+        let mut out = vec![tool_item(self.id.into(), self.started, &self.tool, self.title, &self.input)];
         if let Some((error, said)) = self.result {
-            let (said, said_cut) = cut(&said);
-            out.push(item(format!("{}:result", self.id), self.ended, "tool_result", json!({"for": self.id, "error": error, "text": said, "cut": said_cut})));
+            out.push(result_item(format!("{}:result", self.id), self.ended, self.id, error, &said));
         }
         out
     }
 }
 
-enum Said {
-    User { text: String, from: &'static str, sender: Option<String> },
-    Nothing,
-}
-
-fn agent(sender: &str, text: &str) -> Said {
-    Said::User { text: text.into(), from: "agent", sender: Some(sender.into()) }
-}
-
-fn classify(raw: &str) -> Said {
+fn classify(raw: &str) -> Option<Said> {
     let body = raw.trim();
     if body.is_empty() {
-        return Said::Nothing;
+        return None;
     }
-    if ENVELOPES.iter().any(|e| body.starts_with(e)) {
-        return Said::User { text: body.into(), from: "system", sender: None };
-    }
-    let (header, body) = match TASK_HEADER.captures(body) {
-        Some(h) => (Some(h[1].to_string()), &body[h[0].len()..]),
-        None => (None, body),
-    };
-    match (SENDER_LINE.captures(body), header) {
-        (Some(line), _) => agent(&line[1], &body[line[0].len()..]),
-        (None, Some(session)) => agent(&session, body),
-        (None, None) => Said::User { text: body.into(), from: "person", sender: None },
-    }
+    Some(if ENVELOPES.iter().any(|e| body.starts_with(e)) { Said::system(body) } else { Said::of(body) })
 }
 
 fn image_mime(reference: &str) -> String {
@@ -208,19 +106,12 @@ fn user_items(id: &str, at: i64, content: &Value) -> Vec<Value> {
             _ => {}
         }
     }
-    let (text, from, sender) = match classify(&texts.join("\n")) {
-        Said::User { text, from, sender } => (text, from, sender),
-        Said::Nothing if images.is_empty() => return vec![],
-        Said::Nothing => (String::new(), "person", None),
+    let said = match classify(&texts.join("\n")) {
+        Some(said) => said,
+        None if images.is_empty() => return vec![],
+        None => Said::of(""),
     };
-    let mut out = item(id.into(), at, "user", json!({"text": text, "from": from}));
-    if let Some(sender) = sender {
-        out["sender"] = json!(sender);
-    }
-    if !images.is_empty() {
-        out["images"] = json!(images);
-    }
-    vec![out]
+    vec![said.item(id, at, images)]
 }
 
 fn command_text(command: &Value) -> String {
@@ -279,7 +170,7 @@ fn event_items(it: &Map<String, Value>, line_at: i64) -> Vec<Value> {
             let command = command_text(it.get("command").unwrap_or(&Value::Null));
             let failed = str_of(it.get("status")) == "failed" || it.get("exit_code").and_then(Value::as_i64).is_some_and(|c| c != 0);
             let result = Some((failed, str_of(it.get("aggregated_output")).to_string()));
-            Call { id, tool: "shell".into(), title: first_line(&command), input: command, started: at.0, result, ended: at.1 }.items()
+            Call { id, tool: "shell".into(), title: first_line(&command, TITLE_MAX), input: command, started: at.0, result, ended: at.1 }.items()
         }
         "McpToolCall" => {
             let (tool, args) = (str_of(it.get("tool")), it.get("arguments").unwrap_or(&Value::Null));
@@ -302,12 +193,12 @@ fn event_items(it: &Map<String, Value>, line_at: i64) -> Vec<Value> {
             let query = if str_of(it.get("query")).is_empty() { queries.join("\n") } else { str_of(it.get("query")).to_string() };
             let results = it.get("results").and_then(Value::as_array).into_iter().flatten();
             let said: Vec<String> = results.map(|r| format!("{} {}", str_of(r.get("title")), str_of(r.get("url"))).trim().to_string()).collect();
-            Call { id, tool: "web_search".into(), title: first_line(&query), input: query, started: at.0, result: Some((false, said.join("\n"))), ended: at.1 }.items()
+            Call { id, tool: "web_search".into(), title: first_line(&query, TITLE_MAX), input: query, started: at.0, result: Some((false, said.join("\n"))), ended: at.1 }.items()
         }
         "Extension" => plain_call(id, str_of(it.get("kind")).into(), str_of(it.get("kind")).into(), it, at).items(),
         "FileChange" => {
             let names = paths_of(it.get("changes").unwrap_or(&Value::Null)).join(", ");
-            let title = if names.is_empty() { "apply_patch".into() } else { first_line(&names) };
+            let title = if names.is_empty() { "apply_patch".into() } else { first_line(&names, TITLE_MAX) };
             plain_call(id, "apply_patch".into(), title, it, at).items()
         }
         other => plain_call(id, other.into(), other.into(), it, at).items(),
@@ -319,7 +210,7 @@ fn question_items(payload: &Map<String, Value>, at: i64) -> Vec<Value> {
     let args: Value = serde_json::from_str(str_of(payload.get("arguments"))).unwrap_or(Value::Null);
     let title = args.pointer("/questions/0/question").and_then(Value::as_str).unwrap_or("request_user_input");
     let id = str_of(payload.get("call_id"));
-    Call { id, tool: "request_user_input".into(), title: first_line(title), input: pretty(&args), started: at, result: None, ended: at }.items()
+    Call { id, tool: "request_user_input".into(), title: first_line(title, TITLE_MAX), input: pretty(&args), started: at, result: None, ended: at }.items()
 }
 
 /// The person's answers to a question, as the rollout retained them.
@@ -327,8 +218,7 @@ fn answer_items(payload: &Map<String, Value>, at: i64) -> Vec<Value> {
     let call = str_of(payload.get("call_id"));
     let rows = payload.get("questions").and_then(Value::as_array).into_iter().flatten();
     let said: Vec<String> = rows.map(|q| format!("{}\n{}", str_of(q.get("question")), str_of(q.get("answer")))).collect();
-    let (said, was_cut) = cut(&said.join("\n\n"));
-    vec![item(format!("{call}:result"), at, "tool_result", json!({"for": call, "error": false, "text": said, "cut": was_cut}))]
+    vec![result_item(format!("{call}:result"), at, call, false, &said.join("\n\n"))]
 }
 
 fn entry_items(entry: &Map<String, Value>) -> Vec<Value> {
@@ -365,92 +255,6 @@ fn line_items(line: &[u8]) -> Vec<Value> {
 }
 
 // --- paging -----------------------------------------------------------------
-
-struct Page {
-    items: Vec<Value>,
-    /// The offset the page starts at, which is `before` for the page ahead of it.
-    start: u64,
-    end: u64,
-}
-
-fn read_range(file: &mut File, lo: u64, hi: u64) -> io::Result<Vec<u8>> {
-    file.seek(SeekFrom::Start(lo))?;
-    let mut bytes = vec![0; (hi - lo) as usize];
-    file.read_exact(&mut bytes)?;
-    Ok(bytes)
-}
-
-/// The offset after the last newline below `size`: a half-written last line is not part of the conversation yet.
-fn last_line_end(file: &mut File, size: u64) -> io::Result<u64> {
-    let (mut hi, mut step) = (size, CHUNK);
-    while hi > 0 {
-        let lo = hi.saturating_sub(step);
-        if let Some(i) = read_range(file, lo, hi)?.iter().rposition(|b| *b == b'\n') {
-            return Ok(lo + i as u64 + 1);
-        }
-        (hi, step) = (lo, (step * 2).min(MAX_CHUNK));
-    }
-    Ok(0)
-}
-
-/// The whole lines that end at `end` (a line boundary), newest last, until `limit` items are in hand.
-fn page_back(file: &mut File, end: u64, limit: usize) -> io::Result<Page> {
-    let (mut pos, mut step) = (end, CHUNK);
-    let (mut held, mut lines, mut count, mut start) = (Vec::new(), Vec::<Vec<Value>>::new(), 0, end);
-    loop {
-        if pos > 0 {
-            let lo = pos.saturating_sub(step);
-            step = (step * 2).min(MAX_CHUNK);
-            let mut bytes = read_range(file, lo, pos)?;
-            bytes.append(&mut held);
-            (held, pos) = (bytes, lo);
-        }
-        // Before `first` is the tail of a line that began below `pos`.
-        let first = if pos == 0 { 0 } else { held.iter().position(|b| *b == b'\n').map_or(held.len(), |i| i + 1) };
-        let mut hi = held.len();
-        while hi > first && count < limit {
-            let from = held[first..hi - 1].iter().rposition(|b| *b == b'\n').map_or(first, |i| first + i + 1);
-            let items = line_items(&held[from..hi - 1]);
-            count += items.len();
-            lines.push(items);
-            (start, hi) = (pos + from as u64, from);
-        }
-        if count >= limit || pos == 0 {
-            break;
-        }
-        held.truncate(first);
-    }
-    Ok(Page { items: lines.into_iter().rev().flatten().collect(), start, end })
-}
-
-/// The whole lines after `from` (a line boundary) below `size`, oldest first, until `limit` items are in hand.
-fn page_forward(file: &mut File, from: u64, size: u64, limit: usize) -> io::Result<Page> {
-    let (mut at, mut step, mut end) = (from, CHUNK, from);
-    let (mut held, mut items) = (Vec::<u8>::new(), Vec::new());
-    while at < size && items.len() < limit {
-        let to = (at + step).min(size);
-        step = (step * 2).min(MAX_CHUNK);
-        held.extend(read_range(file, at, to)?);
-        at = to;
-        let mut used = 0;
-        while items.len() < limit {
-            let Some(len) = held[used..].iter().position(|b| *b == b'\n') else { break };
-            items.extend(line_items(&held[used..used + len]));
-            used += len + 1;
-            end += len as u64 + 1;
-        }
-        held.drain(..used);
-    }
-    Ok(Page { items, start: from, end })
-}
-
-/// Whether `cursor` names a line boundary of this thread's file.
-fn fits(file: &mut File, size: u64, thread: &str, cursor: &Cursor) -> io::Result<bool> {
-    if cursor.thread != thread || cursor.offset > size {
-        return Ok(false);
-    }
-    Ok(cursor.offset == 0 || read_range(file, cursor.offset - 1, cursor.offset)? == b"\n")
-}
 
 /// The tokens the last request held and the model's window, from the last token count in the file.
 fn tail_context(path: &Path) -> io::Result<Option<Value>> {
@@ -595,7 +399,7 @@ impl Convo<'_> {
         tokio::task::spawn_blocking(move || {
             let mut file = File::open(&path)?;
             let size = file.metadata()?.len();
-            page_forward(&mut file, from, size, limit)
+            page_forward(&mut file, from, size, limit, line_items)
         })
         .await
         .map_err(io::Error::other)?
@@ -625,14 +429,11 @@ impl Convo<'_> {
     async fn serve(&self, request: Request) -> io::Result<Value> {
         let Some(path) = self.path.clone() else { return self.answer(Page { items: vec![], start: 0, end: 0 }, self.snap()).await };
         let size = std::fs::metadata(&path)?.len();
-        let cursor = match &request.at {
-            At::Before(c) | At::After(c) => Some(c.clone()),
-            At::End => None,
-        };
+        let cursor = request.at.cursor().cloned();
         if let Some(c) = &cursor {
             let (path, thread, c) = (path.clone(), self.rec.thread.clone(), c.clone());
             if !tokio::task::spawn_blocking(move || fits(&mut File::open(path)?, size, &thread, &c)).await.map_err(io::Error::other)?? {
-                return Ok(json!({"ok": false, "code": "stale_cursor", "error": "the cursor no longer fits the conversation; read from the end again"}));
+                return Ok(stale());
             }
         }
         let limit = request.limit;
@@ -646,7 +447,7 @@ impl Convo<'_> {
                 Some(end) => end,
                 None => last_line_end(&mut file, size)?,
             };
-            page_back(&mut file, end, limit)
+            page_back(&mut file, end, limit, line_items)
         })
         .await
         .map_err(io::Error::other)??;

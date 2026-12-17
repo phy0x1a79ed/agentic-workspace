@@ -1,6 +1,11 @@
 //! Lenient readers of verb arguments: the CLI passes every value as a string.
 
+use std::time::Duration;
+
 use serde_json::Value;
+
+/// The most a verb waits for a change, in seconds, whatever `wait_s` asks.
+pub const MAX_WAIT_S: i64 = 25;
 
 /// `true`, `"true"`, `"True"`, `"1"` and `1` are true. A missing or null value is `default`.
 pub fn bool_lenient(v: Option<&Value>, default: bool) -> bool {
@@ -21,6 +26,11 @@ pub fn int_lenient(v: Option<&Value>, default: i64) -> i64 {
         Some(Value::Bool(b)) => *b as i64,
         _ => default,
     }
+}
+
+/// How long `args` ask a verb to wait for a change: `wait_s`, clamped to [`MAX_WAIT_S`].
+pub fn wait_s(args: &Value) -> Duration {
+    Duration::from_secs(int_lenient(args.get("wait_s"), 0).clamp(0, MAX_WAIT_S) as u64)
 }
 
 /// A non-empty trimmed string.

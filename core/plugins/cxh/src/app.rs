@@ -77,12 +77,10 @@ pub struct Who {
     pub session: Option<String>,
     /// The call runs at the trusted level.
     pub trusted: bool,
-    /// A plugin made the call, not an agent through the gateway.
-    pub plugin: bool,
+    /// The plugin that made the call, when one did, not an agent through the gateway.
+    pub plugin: Option<String>,
     /// The call came from another node.
     pub remote: bool,
-    /// The plugin `houston` made the call: the one caller that may answer a plan or stop work.
-    pub houston: bool,
 }
 
 impl Who {
@@ -90,7 +88,7 @@ impl Who {
     /// one, and never a call that names a session. A session that drops its key arrives with no
     /// session and no trust, so it is not let in by being unnamed.
     pub fn may_approve(&self) -> bool {
-        self.session.is_none() && (self.trusted || self.plugin)
+        self.session.is_none() && (self.trusted || self.plugin.is_some())
     }
 }
 

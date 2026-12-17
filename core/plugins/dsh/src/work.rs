@@ -8,6 +8,7 @@
 //! continuable subagent's turn.
 
 use awm_harness::contract::args::{bool_lenient, text};
+use awm_harness::contract::work::WorkRow;
 use awm_harness::contract;
 use serde_json::{json, Value};
 
@@ -16,15 +17,6 @@ use crate::sessions::{text_of, unsupported, Sessions, Who};
 
 /// Work that ended, newest first, kept in an answer.
 const ENDED_KEPT: usize = 20;
-
-fn work_state(status: &str) -> &'static str {
-    match status {
-        "completed" => "done",
-        "killed" => "stopped",
-        "failed" => "failed",
-        _ => "running",
-    }
-}
 
 impl Sessions {
     /// The visible session `args` name, or the refusal to answer.
@@ -92,25 +84,31 @@ impl Sessions {
             Err(refusal) => return Ok(refusal),
         };
         let todos: Vec<Value> = row["todos"].as_array().into_iter().flatten().map(|t| json!({"id": t["id"], "text": t["subject"], "state": t["status"]})).collect();
-        // Rows with no end sort after those with one, so a subagent that ended counts as the oldest.
-        let mut work: Vec<(Option<i64>, Value)> = vec![];
+        let mut work: Vec<WorkRow> = vec![];
         for (id, mode, running, label) in self.children(&row).await? {
+            let can_stop = running && mode == "continuable";
             let state = if running { "running" } else { "done" };
-            let stop = running && mode == "continuable";
-            work.push((None, json!({"id": id, "kind": "agent", "title": label.unwrap_or_else(|| "subagent".into()), "detail": mode, "state": state,
-                                    "started_at": null, "ended_at": null, "can_stop": stop})));
+            work.push(WorkRow { id, kind: "agent", title: label.unwrap_or_else(|| "subagent".into()), detail: mode, state, started_at: None, ended_at: None, can_stop });
         }
         for job in self.lifecycle.feed.jobs(&text_of(&row, "fork_session_id")).into_iter().filter(|j| j["kind"] != "subagent") {
-            let state = work_state(job["status"].as_str().unwrap_or_default());
-            let ended = job["finishedAt"].as_i64();
-            work.push((ended, json!({"id": job["id"], "kind": "task", "title": job["label"], "detail": job["detail"].as_str().unwrap_or(job["kind"].as_str().unwrap_or_default()),
-                                     "state": state, "started_at": job["startedAt"], "ended_at": ended, "can_stop": false})));
+            let kind = job["kind"].as_str().unwrap_or_default();
+            work.push(WorkRow {
+                id: text_of(&job, "id"),
+                kind: "task",
+                title: text_of(&job, "label"),
+                detail: job["detail"].as_str().unwrap_or(kind).into(),
+                state: WorkRow::state_from(job["status"].as_str().unwrap_or_default()),
+                started_at: job["startedAt"].as_i64(),
+                ended_at: job["finishedAt"].as_i64(),
+                can_stop: false,
+            });
         }
-        let (mut live, mut ended): (Vec<_>, Vec<_>) = work.into_iter().partition(|(_, w)| w["state"] == "running");
-        ended.sort_by_key(|(at, _)| std::cmp::Reverse(at.unwrap_or(0)));
+        // Rows with no end sort after those with one, so a subagent that ended counts as the oldest.
+        let (mut live, mut ended): (Vec<_>, Vec<_>) = work.into_iter().partition(|w| w.state == "running");
+        ended.sort_by_key(|w| std::cmp::Reverse(w.ended_at.unwrap_or(0)));
         ended.truncate(ENDED_KEPT);
         live.extend(ended);
-        Ok(json!({"ok": true, "todos": todos, "work": live.into_iter().map(|(_, w)| w).collect::<Vec<_>>()}))
+        Ok(json!({"ok": true, "todos": todos, "work": live.iter().map(WorkRow::json).collect::<Vec<_>>()}))
     }
 
     pub fn work_output() -> Value {

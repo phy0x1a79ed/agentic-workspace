@@ -10,8 +10,8 @@
 
 use std::time::Duration;
 
-use awm_harness::contract::args::{int_lenient, text};
-use regex::Regex;
+use awm_harness::contract::read::{item, result_item, stale, title_of, tool_item, At, Said, COMPACTED};
+pub use awm_harness::contract::read::Request;
 use serde_json::{json, Value};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::time::{sleep, timeout_at, Instant};
@@ -19,68 +19,8 @@ use tokio::time::{sleep, timeout_at, Instant};
 use crate::fork::ForkError;
 use crate::sessions::Sessions;
 
-const DEFAULT_LIMIT: i64 = 60;
-const MAX_LIMIT: i64 = 200;
-const MAX_WAIT_S: i64 = 25;
 /// Events within this long of the first one are one wake.
 const COALESCE: Duration = Duration::from_millis(100);
-const CUT_AT: usize = 4000;
-const TITLE_MAX: usize = 120;
-const COMPACTED: &str = "The conversation was compacted";
-
-static SENDER_LINE: std::sync::LazyLock<Regex> =
-    std::sync::LazyLock::new(|| Regex::new(r"\Afrom ([^\n@]+)@[A-Za-z0-9_.-]+(?: \[[^\]]*\])?: ").expect("valid regex"));
-static TASK_HEADER: std::sync::LazyLock<Regex> =
-    std::sync::LazyLock::new(|| Regex::new(r"\AYour task, from the session (\S+)(?: \([^)]*\))?:\n\n").expect("valid regex"));
-
-// --- the request ------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq)]
-struct Cursor {
-    session: String,
-    seq: i64,
-}
-
-impl Cursor {
-    /// A cursor that is not one of ours parses to one that fits no session.
-    fn parse(text: &str) -> Self {
-        match text.rsplit_once(':').and_then(|(session, seq)| Some((session, seq.parse::<i64>().ok().filter(|s| *s >= 0)?))) {
-            Some((session, seq)) => Self { session: session.into(), seq },
-            None => Self { session: String::new(), seq: 0 },
-        }
-    }
-}
-
-#[derive(Debug, PartialEq)]
-enum At {
-    End,
-    Before(Cursor),
-    After(Cursor),
-}
-
-/// The arguments of one `read`.
-#[derive(Debug, PartialEq)]
-pub struct Request {
-    limit: usize,
-    wait: Duration,
-    at: At,
-}
-
-impl Request {
-    /// The request `args` make, or why they make none.
-    pub fn parse(args: &Value) -> Result<Self, String> {
-        let limit = int_lenient(args.get("limit"), DEFAULT_LIMIT).clamp(1, MAX_LIMIT) as usize;
-        let wait = Duration::from_secs(int_lenient(args.get("wait_s"), 0).clamp(0, MAX_WAIT_S) as u64);
-        let cursor = |key| text(args.get(key)).filter(|c| !c.is_empty()).map(|c| Cursor::parse(&c));
-        let at = match (cursor("before"), cursor("after")) {
-            (Some(_), Some(_)) => return Err("`before` and `after` exclude each other".into()),
-            (Some(c), None) => At::Before(c),
-            (None, Some(c)) => At::After(c),
-            (None, None) => At::End,
-        };
-        Ok(Self { limit, wait, at })
-    }
-}
 
 /// Whether a private mark covers the session, or this node cannot place it: another node reads
 /// no such session.
@@ -94,21 +34,6 @@ pub fn private(row: &Value, hidden_path: impl Fn(&str) -> bool, hidden: impl Fn(
 
 // --- items ------------------------------------------------------------------
 
-fn item(id: String, at: i64, kind: &str, fields: Value) -> Value {
-    let mut out = json!({"id": id, "at": at, "kind": kind});
-    if let (Some(out), Value::Object(fields)) = (out.as_object_mut(), fields) {
-        out.extend(fields);
-    }
-    out
-}
-
-fn cut(text: &str) -> (String, bool) {
-    match text.char_indices().nth(CUT_AT) {
-        Some((i, _)) => (text[..i].to_string(), true),
-        None => (text.to_string(), false),
-    }
-}
-
 fn blocks<'a>(content: &'a Value, kind: &'a str) -> impl Iterator<Item = &'a Value> {
     content.as_array().into_iter().flatten().filter(move |b| b["type"] == kind)
 }
@@ -121,16 +46,6 @@ fn images(content: &Value) -> Vec<Value> {
     blocks(content, "image").map(|b| json!({"ref": b["attachment"]["attachmentId"], "mime": b["attachment"]["mediaType"]})).collect()
 }
 
-struct Said {
-    text: String,
-    from: &'static str,
-    sender: Option<String>,
-}
-
-fn agent(sender: &str, text: &str) -> Said {
-    Said { text: text.into(), from: "agent", sender: Some(sender.into()) }
-}
-
 /// What a user message says and who it is from; None for the setup text the harness puts in
 /// front of a conversation.
 fn classify(raw: &str, source: &Value) -> Option<Said> {
@@ -139,31 +54,13 @@ fn classify(raw: &str, source: &Value) -> Option<Said> {
         return None;
     }
     let raw = raw.trim();
-    if kind != "user" {
-        return Some(Said { text: raw.into(), from: "system", sender: None });
-    }
-    let (header, body) = match TASK_HEADER.captures(raw) {
-        Some(h) => (Some(h[1].to_string()), &raw[h[0].len()..]),
-        None => (None, raw),
-    };
-    Some(match (SENDER_LINE.captures(body), header) {
-        (Some(line), _) => agent(&line[1], &body[line[0].len()..]),
-        (None, Some(session)) => agent(&session, body),
-        (None, None) => Said { text: body.into(), from: "person", sender: None },
-    })
+    Some(if kind == "user" { Said::of(raw) } else { Said::system(raw) })
 }
 
 fn user_items(seq: i64, at: i64, data: &Value) -> Vec<Value> {
     let (raw, images) = (texts(&data["content"]), images(&data["content"]));
     let Some(said) = classify(&raw, &data["source"]).filter(|s| !s.text.is_empty() || !images.is_empty()) else { return vec![] };
-    let mut out = item(seq.to_string(), at, "user", json!({"text": said.text, "from": said.from}));
-    if let Some(sender) = said.sender {
-        out["sender"] = json!(sender);
-    }
-    if !images.is_empty() {
-        out["images"] = json!(images);
-    }
-    vec![out]
+    vec![said.item(&seq.to_string(), at, images)]
 }
 
 /// The id of block `index` of the assistant message of a step, which a live entry shares with its item.
@@ -176,18 +73,6 @@ fn text_items(at: i64, data: &Value) -> Vec<Value> {
     let content = data["message"]["content"].as_array().map(Vec::as_slice).unwrap_or_default();
     let said = content.iter().enumerate().filter(|(_, b)| b["type"] == "text" && !b["text"].as_str().unwrap_or_default().trim().is_empty());
     said.map(|(i, b)| item(block_id(turn, step, i as i64), at, "text", json!({"text": b["text"]}))).collect()
-}
-
-fn title_of(tool: &str, input: &Value) -> String {
-    let arg = |key: &str| input.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
-    let file = |key: &str| arg(key).map(|p| std::path::Path::new(p).file_name().map_or(p.to_string(), |n| n.to_string_lossy().into_owned()));
-    let title = arg("description")
-        .map(str::to_string)
-        .or_else(|| arg("verb").map(|verb| format!("{} {verb}", tool.rsplit("__").next().unwrap_or(tool))))
-        .or_else(|| file("file_path").or_else(|| file("path")))
-        .or_else(|| ["pattern", "command", "url", "query", "skill"].iter().find_map(|k| arg(k).map(str::to_string)))
-        .unwrap_or_else(|| tool.to_string());
-    title.lines().next().unwrap_or_default().chars().take(TITLE_MAX).collect()
 }
 
 fn tool_items(at: i64, data: &Value) -> Vec<Value> {
@@ -205,21 +90,14 @@ fn tool_items(at: i64, data: &Value) -> Vec<Value> {
         _ if input.is_null() => raw.to_string(),
         _ => serde_json::to_string_pretty(&input).unwrap_or_default(),
     };
-    let (input_text, cut) = cut(&shown);
-    vec![item(id.into(), at, "tool", json!({"tool": tool, "title": title_of(tool, &input), "input": input_text, "cut": cut}))]
+    vec![tool_item(id.into(), at, tool, title_of(tool, &input, &["file_path", "path"]), &shown)]
 }
 
 fn result_items(seq: i64, at: i64, data: &Value) -> Vec<Value> {
     let results = data["message"]["content"].as_array().into_iter().flatten().enumerate().filter(|(_, b)| b["type"] == "tool-result");
     results
         .map(|(i, block)| {
-            let (text, cut) = cut(&texts(&block["content"]));
-            let mut out = item(
-                format!("{seq}:{i}"),
-                at,
-                "tool_result",
-                json!({"for": block["toolCallId"], "error": block["isError"] == true, "text": text, "cut": cut}),
-            );
+            let mut out = result_item(format!("{seq}:{i}"), at, block["toolCallId"].clone(), block["isError"] == true, &texts(&block["content"]));
             let pictures = images(&block["content"]);
             if !pictures.is_empty() {
                 out["images"] = json!(pictures);
@@ -367,10 +245,6 @@ struct Signs {
     live: Vec<Value>,
 }
 
-fn stale() -> Value {
-    json!({"ok": false, "code": "stale_cursor", "error": "the cursor no longer fits the conversation; read from the end again"})
-}
-
 impl Convo<'_> {
     fn cursor(&self, seq: i64) -> String {
         format!("{}:{seq}", self.fork_id)
@@ -498,8 +372,8 @@ impl Convo<'_> {
         let limit = request.limit;
         let running = matches!(self.row["state"].as_str(), Some("busy" | "waiting"));
         let (first, facts, end) = match request.at {
-            At::After(c) if c.session != self.fork_id => return Ok(stale()),
-            At::After(c) => return self.follow(c.seq, limit, request.wait).await,
+            At::After(c) if c.id != self.fork_id => return Ok(stale()),
+            At::After(c) => return self.follow(c.offset as i64, limit, request.wait).await,
             At::End => {
                 let tail = self.page(None, limit).await?;
                 let facts = Facts::of(&tail);
@@ -509,10 +383,10 @@ impl Convo<'_> {
             At::Before(c) => {
                 let tail = self.page(None, 1).await?;
                 let facts = Facts::of(&tail);
-                if c.session != self.fork_id || c.seq > facts.as_of + 1 {
+                if c.id != self.fork_id || c.offset as i64 > facts.as_of + 1 {
                     return Ok(stale());
                 }
-                (self.page(Some(c.seq), limit).await?, facts, c.seq)
+                (self.page(Some(c.offset as i64), limit).await?, facts, c.offset as i64)
             }
         };
         let (rows, more) = self.back(&first, limit, 0).await?;

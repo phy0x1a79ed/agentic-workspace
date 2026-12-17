@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,11 @@ use std::time::Duration;
 
 use awm_harness::claude::home::ClaudeHome;
 use awm_harness::claude::records;
-use awm_harness::contract::args::{int_lenient, text};
+use awm_harness::contract::args::text;
+use awm_harness::contract::read::{
+    fits, item, last_line_end, page_back, read_range, page_forward, result_item, stale, title_of, tool_item, At, Cursor, Page, Said, COMPACTED,
+};
+pub use awm_harness::contract::read::Request;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use tokio::io::unix::AsyncFd;
@@ -29,20 +33,12 @@ use crate::session_events::parse_inotify;
 use crate::transcript::{self, stamp_ms, str_of, truthy, unwrapped, ANSI, COMMAND_STDOUT};
 use crate::watcher;
 
-const DEFAULT_LIMIT: i64 = 60;
-const MAX_LIMIT: i64 = 200;
-const MAX_WAIT_S: i64 = 25;
-const CHUNK: u64 = 256 * 1024;
-const MAX_CHUNK: u64 = 16 * 1024 * 1024;
 /// How much of the file's end the queue and the model are read from.
 const TAIL_WINDOW: u64 = 1024 * 1024;
 /// How far back the last assistant entry is searched for when the tail window holds none.
 const TAIL_REACH: u64 = 16 * 1024 * 1024;
 /// Events within this long of the first one are one wake.
 const COALESCE: Duration = Duration::from_millis(100);
-const CUT_AT: usize = 4000;
-const TITLE_MAX: usize = 120;
-const COMPACTED: &str = "The conversation was compacted";
 const SMALL_WINDOW: u64 = 200_000;
 const LARGE_WINDOW: u64 = 1_000_000;
 
@@ -50,60 +46,7 @@ static CROSS_SESSION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)\A<cross-session-message([^>]*)>(.*?)</cross-session-message>").expect("valid regex"));
 static FROM_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"from-name="([^"]*)""#).expect("valid regex"));
 static FROM_ADDR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\bfrom="([^"]*)""#).expect("valid regex"));
-static SENDER_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\Afrom ([^\n@]+)@[A-Za-z0-9_.-]+(?: \[[^\]]*\])?: ").expect("valid regex"));
-static TASK_HEADER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\AYour task, from the session (\S+)(?: \([^)]*\))?:\n\n").expect("valid regex"));
 static DELIVERED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A\d+ files? delivered to user").expect("valid regex"));
-
-// --- the request ------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq)]
-struct Cursor {
-    uuid: String,
-    offset: u64,
-}
-
-impl Cursor {
-    /// A cursor that is not one of ours parses to one that fits no file.
-    fn parse(text: &str) -> Self {
-        match text.rsplit_once(':').and_then(|(uuid, offset)| Some((uuid, offset.parse().ok()?))) {
-            Some((uuid, offset)) => Self { uuid: uuid.into(), offset },
-            None => Self { uuid: String::new(), offset: 0 },
-        }
-    }
-}
-
-#[derive(Debug, PartialEq)]
-enum At {
-    End,
-    Before(Cursor),
-    After(Cursor),
-}
-
-/// The arguments of one `read`.
-#[derive(Debug, PartialEq)]
-pub struct Request {
-    limit: usize,
-    wait: Duration,
-    at: At,
-}
-
-impl Request {
-    /// The request `args` make, or why they make none.
-    pub fn parse(args: &Value) -> Result<Self, String> {
-        let limit = int_lenient(args.get("limit"), DEFAULT_LIMIT).clamp(1, MAX_LIMIT) as usize;
-        let wait = Duration::from_secs(int_lenient(args.get("wait_s"), 0).clamp(0, MAX_WAIT_S) as u64);
-        let cursor = |key| text(args.get(key)).filter(|c| !c.is_empty()).map(|c| Cursor::parse(&c));
-        let at = match (cursor("before"), cursor("after")) {
-            (Some(_), Some(_)) => return Err("`before` and `after` exclude each other".into()),
-            (Some(c), None) => At::Before(c),
-            (None, Some(c)) => At::After(c),
-            (None, None) => At::End,
-        };
-        Ok(Self { limit, wait, at })
-    }
-}
 
 /// The session to read, as the caller's resolve found it.
 #[derive(Debug, Clone)]
@@ -120,21 +63,6 @@ pub struct Subject {
 
 // --- items ------------------------------------------------------------------
 
-fn item(id: String, at: i64, kind: &str, fields: Value) -> Value {
-    let mut out = json!({"id": id, "at": at, "kind": kind});
-    if let (Some(out), Value::Object(fields)) = (out.as_object_mut(), fields) {
-        out.extend(fields);
-    }
-    out
-}
-
-fn cut(text: &str) -> (String, bool) {
-    match text.char_indices().nth(CUT_AT) {
-        Some((i, _)) => (text[..i].to_string(), true),
-        None => (text.to_string(), false),
-    }
-}
-
 fn image_ref(reference: String, block: &Value) -> Value {
     let mime = block.pointer("/source/media_type").and_then(Value::as_str).unwrap_or("application/octet-stream");
     json!({"ref": reference, "mime": mime})
@@ -147,49 +75,45 @@ struct Origin<'a> {
     summary: bool,
 }
 
-enum Said {
-    User { text: String, from: &'static str, sender: Option<String> },
+enum Heard {
+    User(Said),
     Notice(&'static str),
     Nothing,
 }
 
-fn system(text: &str) -> Said {
-    Said::User { text: text.into(), from: "system", sender: None }
-}
-
-fn agent(sender: &str, text: &str) -> Said {
-    Said::User { text: text.into(), from: "agent", sender: Some(sender.into()) }
+fn system(text: &str) -> Heard {
+    Heard::User(Said::system(text))
 }
 
 /// A message from another session, as the CLI wraps one.
-fn cross_session(text: &str) -> Option<Said> {
+fn cross_session(text: &str) -> Option<Heard> {
     let rest = text.strip_prefix("Another Claude session sent a message:").unwrap_or(text).trim_start();
     let found = CROSS_SESSION.captures(rest)?;
     let attr = |re: &Regex| re.captures(&found[1]).map(|c| c[1].to_string());
     let sender = attr(&FROM_NAME).or_else(|| attr(&FROM_ADDR)).unwrap_or_default();
     let body = found[2].trim();
     let body = body.strip_prefix(&format!("From {sender}: ")).unwrap_or(body);
-    Some(agent(&sender, body))
+    Some(Heard::User(Said::agent(&sender, body)))
 }
 
-fn classify(raw: &str, origin: &Origin) -> Said {
+fn classify(raw: &str, origin: &Origin) -> Heard {
     let raw = raw.trim();
     if raw.is_empty() {
-        return Said::Nothing;
+        return Heard::Nothing;
     }
     if origin.summary {
         return system(raw);
     }
     if raw.starts_with("[Request interrupted") {
-        return Said::Notice("Interrupted");
+        return Heard::Notice("Interrupted");
     }
     if let Some(out) = COMMAND_STDOUT.captures(raw) {
         let out = ANSI.replace_all(&out[1], "");
         // The compaction notice carries the same news as the boundary entry.
-        return if out.trim().is_empty() || out.starts_with("Compacted (") { Said::Nothing } else { system(out.trim()) };
+        return if out.trim().is_empty() || out.starts_with("Compacted (") { Heard::Nothing } else { system(out.trim()) };
     }
     if raw.starts_with("<local-command-caveat>") || (origin.meta && raw.starts_with("[Image:")) {
-        return Said::Nothing;
+        return Heard::Nothing;
     }
     if let Some(said) = cross_session(raw) {
         return said;
@@ -199,34 +123,17 @@ fn classify(raw: &str, origin: &Origin) -> Said {
     if origin.meta || envelope || !matches!(origin.kind, "" | "human") {
         return system(&body);
     }
-    let (header, body) = match TASK_HEADER.captures(&body) {
-        Some(h) => (Some(h[1].to_string()), body[h[0].len()..].to_string()),
-        None => (None, body),
-    };
-    match SENDER_LINE.captures(&body) {
-        Some(line) => agent(&line[1], &body[line[0].len()..]),
-        None => match header {
-            Some(session) => agent(&session, &body),
-            None => Said::User { text: body, from: "person", sender: None },
-        },
-    }
+    Heard::User(Said::of(&body))
 }
 
-fn user_item(id: &str, at: i64, said: Said, images: Vec<Value>) -> Option<Value> {
-    let (text, from, sender) = match said {
-        Said::User { text, from, sender } => (text, from, sender),
-        Said::Notice(text) => return Some(item(id.into(), at, "notice", json!({"text": text}))),
-        Said::Nothing if images.is_empty() => return None,
-        Said::Nothing => (String::new(), "person", None),
+fn user_item(id: &str, at: i64, heard: Heard, images: Vec<Value>) -> Option<Value> {
+    let said = match heard {
+        Heard::User(said) => said,
+        Heard::Notice(text) => return Some(item(id.into(), at, "notice", json!({"text": text}))),
+        Heard::Nothing if images.is_empty() => return None,
+        Heard::Nothing => Said::of(""),
     };
-    let mut out = item(id.into(), at, "user", json!({"text": text, "from": from}));
-    if let Some(sender) = sender {
-        out["sender"] = json!(sender);
-    }
-    if !images.is_empty() {
-        out["images"] = json!(images);
-    }
-    Some(out)
+    Some(said.item(id, at, images))
 }
 
 /// The text and the images of a tool result's content.
@@ -247,13 +154,7 @@ fn tool_result_item(uuid: &str, index: usize, at: i64, block: &Value) -> Option<
     if DELIVERED.is_match(&text) {
         return None;
     }
-    let (text, cut) = cut(&text);
-    let mut out = item(
-        format!("{uuid}:{index}"),
-        at,
-        "tool_result",
-        json!({"for": str_of(block.get("tool_use_id")), "error": truthy(block.get("is_error")), "text": text, "cut": cut}),
-    );
+    let mut out = result_item(format!("{uuid}:{index}"), at, str_of(block.get("tool_use_id")), truthy(block.get("is_error")), &text);
     if !images.is_empty() {
         out["images"] = json!(images);
     }
@@ -281,18 +182,6 @@ fn prompt_items(uuid: &str, at: i64, content: &Value, origin: &Origin) -> Vec<Va
     out
 }
 
-fn title_of(tool: &str, input: &Value) -> String {
-    let arg = |key: &str| input.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
-    let file = |key: &str| arg(key).map(|p| Path::new(p).file_name().map_or(p.to_string(), |n| n.to_string_lossy().into_owned()));
-    let title = arg("description")
-        .map(str::to_string)
-        .or_else(|| arg("verb").map(|verb| format!("{} {verb}", tool.rsplit("__").next().unwrap_or(tool))))
-        .or_else(|| file("file_path").or_else(|| file("notebook_path")).or_else(|| file("path")))
-        .or_else(|| ["pattern", "command", "url", "query", "skill"].iter().find_map(|k| arg(k).map(str::to_string)))
-        .unwrap_or_else(|| tool.to_string());
-    title.lines().next().unwrap_or_default().chars().take(TITLE_MAX).collect()
-}
-
 fn tool_items(at: i64, block: &Value) -> Vec<Value> {
     let (id, tool, input) = (str_of(block.get("id")), str_of(block.get("name")), block.get("input").unwrap_or(&Value::Null));
     if tool.rsplit("__").next() == Some("basic") && str_of(input.get("verb")) == "file" {
@@ -309,8 +198,7 @@ fn tool_items(at: i64, block: &Value) -> Vec<Value> {
         Some(command) if tool == "Bash" => command.to_string(),
         _ => serde_json::to_string_pretty(input).unwrap_or_default(),
     };
-    let (input_text, cut) = cut(&shown);
-    vec![item(id.into(), at, "tool", json!({"tool": tool, "title": title_of(tool, input), "input": input_text, "cut": cut}))]
+    vec![tool_item(id.into(), at, tool, title_of(tool, input, &["file_path", "notebook_path", "path"]), &shown)]
 }
 
 fn assistant_items(entry: &Map<String, Value>, uuid: &str, at: i64) -> Vec<Value> {
@@ -380,82 +268,9 @@ fn line_items(line: &[u8], sidechain: bool) -> Vec<Value> {
 
 // --- paging -----------------------------------------------------------------
 
-struct Page {
-    items: Vec<Value>,
-    /// The offset the page starts at, which is `before` for the page ahead of it.
-    start: u64,
-    end: u64,
-}
-
-fn read_range(file: &mut File, lo: u64, hi: u64) -> io::Result<Vec<u8>> {
-    file.seek(SeekFrom::Start(lo))?;
-    let mut bytes = vec![0; (hi - lo) as usize];
-    file.read_exact(&mut bytes)?;
-    Ok(bytes)
-}
-
-/// The offset after the last newline below `size`: a half-written last line is not part of the conversation yet.
-fn last_line_end(file: &mut File, size: u64) -> io::Result<u64> {
-    let (mut hi, mut step) = (size, CHUNK);
-    while hi > 0 {
-        let lo = hi.saturating_sub(step);
-        if let Some(i) = read_range(file, lo, hi)?.iter().rposition(|b| *b == b'\n') {
-            return Ok(lo + i as u64 + 1);
-        }
-        (hi, step) = (lo, (step * 2).min(MAX_CHUNK));
-    }
-    Ok(0)
-}
-
-/// The whole lines that end at `end` (a line boundary), newest last, until `limit` items are in hand.
-fn page_back(file: &mut File, end: u64, limit: usize, sidechain: bool) -> io::Result<Page> {
-    let (mut pos, mut step) = (end, CHUNK);
-    let (mut held, mut lines, mut count, mut start) = (Vec::new(), Vec::<Vec<Value>>::new(), 0, end);
-    loop {
-        if pos > 0 {
-            let lo = pos.saturating_sub(step);
-            step = (step * 2).min(MAX_CHUNK);
-            let mut bytes = read_range(file, lo, pos)?;
-            bytes.append(&mut held);
-            (held, pos) = (bytes, lo);
-        }
-        // Before `first` is the tail of a line that began below `pos`.
-        let first = if pos == 0 { 0 } else { held.iter().position(|b| *b == b'\n').map_or(held.len(), |i| i + 1) };
-        let mut hi = held.len();
-        while hi > first && count < limit {
-            let from = held[first..hi - 1].iter().rposition(|b| *b == b'\n').map_or(first, |i| first + i + 1);
-            let items = line_items(&held[from..hi - 1], sidechain);
-            count += items.len();
-            lines.push(items);
-            (start, hi) = (pos + from as u64, from);
-        }
-        if count >= limit || pos == 0 {
-            break;
-        }
-        held.truncate(first);
-    }
-    Ok(Page { items: without_shown_results(lines.into_iter().rev().flatten().collect()), start, end })
-}
-
-/// The whole lines after `from` (a line boundary) below `size`, oldest first, until `limit` items are in hand.
-fn page_forward(file: &mut File, from: u64, size: u64, limit: usize, sidechain: bool) -> io::Result<Page> {
-    let (mut at, mut step, mut end) = (from, CHUNK, from);
-    let (mut held, mut items) = (Vec::<u8>::new(), Vec::new());
-    while at < size && items.len() < limit {
-        let to = (at + step).min(size);
-        step = (step * 2).min(MAX_CHUNK);
-        held.extend(read_range(file, at, to)?);
-        at = to;
-        let mut used = 0;
-        while items.len() < limit {
-            let Some(len) = held[used..].iter().position(|b| *b == b'\n') else { break };
-            items.extend(line_items(&held[used..used + len], sidechain));
-            used += len + 1;
-            end += len as u64 + 1;
-        }
-        held.drain(..used);
-    }
-    Ok(Page { items: without_shown_results(items), start: from, end })
+fn shown(mut page: Page) -> Page {
+    page.items = without_shown_results(page.items);
+    page
 }
 
 /// A `file` item already shows what its call did, so the call's own result is left out.
@@ -464,14 +279,6 @@ fn without_shown_results(mut items: Vec<Value>) -> Vec<Value> {
         items.iter().filter(|i| str_of(i.get("kind")) == "file").filter_map(|i| Some(str_of(i.get("id")).rsplit_once(':')?.0.to_string())).collect();
     items.retain(|i| str_of(i.get("kind")) != "tool_result" || !shown.iter().any(|call| call == str_of(i.get("for"))));
     items
-}
-
-/// Whether `cursor` names a line boundary of this session's file.
-fn fits(file: &mut File, size: u64, uuid: &str, cursor: &Cursor) -> io::Result<bool> {
-    if cursor.uuid != uuid || cursor.offset > size {
-        return Ok(false);
-    }
-    Ok(cursor.offset == 0 || read_range(file, cursor.offset - 1, cursor.offset)? == b"\n")
 }
 
 // --- the tail's facts -------------------------------------------------------
@@ -714,7 +521,7 @@ impl Convo<'_> {
             let mut page = match &self.path {
                 Some(path) => {
                     let (path, from, side) = (path.clone(), at, self.sidechain());
-                    crate::verbs::blocking(move || page_forward(&mut File::open(path)?, from, size, limit, side)).await?
+                    crate::verbs::blocking(move || page_forward(&mut File::open(path)?, from, size, limit, |l| line_items(l, side)).map(shown)).await?
                 }
                 None => Page { items: vec![], start: at, end: at },
             };
@@ -734,14 +541,11 @@ impl Convo<'_> {
             return Ok(self.answer(Page { items: vec![], start: 0, end: 0 }, self.state().await, Facts::default()).await);
         };
         let size = std::fs::metadata(&path)?.len();
-        let cursor = match &request.at {
-            At::Before(c) | At::After(c) => Some(c.clone()),
-            At::End => None,
-        };
+        let cursor = request.at.cursor().cloned();
         if let Some(c) = &cursor {
             let (p, uuid, c) = (path.clone(), self.key(), c.clone());
             if !crate::verbs::blocking(move || fits(&mut File::open(p)?, size, &uuid, &c)).await? {
-                return Ok(json!({"ok": false, "code": "stale_cursor", "error": "the cursor no longer fits the conversation; read from the end again"}));
+                return Ok(stale());
             }
         }
         let (limit, side) = (request.limit, self.sidechain());
@@ -755,7 +559,7 @@ impl Convo<'_> {
                 Some(end) => end,
                 None => last_line_end(&mut file, size)?,
             };
-            page_back(&mut file, end, limit, side)
+            page_back(&mut file, end, limit, |l| line_items(l, side)).map(shown)
         })
         .await?;
         Ok(self.answer(page, self.state().await, self.facts().await?).await)

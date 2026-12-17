@@ -706,6 +706,9 @@ impl<B: Backend> App<B> {
 
     /// Run one verb for `who`.
     pub async fn handle(&self, verb: &str, args: &Value, who: &Who) -> Result<Value, VerbError> {
+        if let Err(why) = contract::houston_only(verb, who.plugin.as_deref()) {
+            return guarded(verb, who, Err(Failure::refused(why)));
+        }
         let out = match verb {
             "platform" => {
                 let options = start_params();
@@ -744,9 +747,6 @@ impl<B: Backend> App<B> {
             "plan" => self.plan(args, who).await,
             "work" => self.work(args, who).await,
             "work_output" => self.work_output(args, who).await,
-            "plan_answer" | "work_stop" if who.plugin.as_deref() != Some("houston") => {
-                Ok(contract::refusal(format!("{verb} answers only the plugin houston")))
-            }
             "plan_answer" => self.plan_answer(args, who).await,
             "work_stop" => self.work_stop(args, who).await,
             "caller_of_token" => {
@@ -967,7 +967,7 @@ impl<B: Backend> App<B> {
             Err(refusal) => return Ok(refusal),
         };
         let after = opt_text(args.get("after")).and_then(|a| a.parse::<u64>().ok());
-        let wait = Duration::from_secs(int_lenient(args.get("wait_s"), 0).clamp(0, 25) as u64);
+        let wait = contract::args::wait_s(args);
         let home = self.backend.home();
         Ok(work::output(&v.session(home), &text_or_empty(args.get("id")), after, wait).await)
     }
@@ -1771,18 +1771,6 @@ mod tests {
         assert_eq!((&out["session_id"], &out["claude_session_id"]), (&json!(R9), &json!(SID)));
         let want = json!({"project": "p", "scope": "s", "model": "m"});
         assert_eq!(b.app.backend.lifes(), [(Life::Start, want, who)]);
-    }
-
-    #[tokio::test]
-    async fn only_houston_may_answer_a_plan_or_stop_work() {
-        let b = rig(|f| f);
-        let args = json!({"session_id": R9, "id": "p1", "approve": true});
-        for (verb, plugin, refused) in [("plan_answer", None, true), ("work_stop", Some("cxh"), true), ("work_stop", Some("houston"), false)] {
-            let who = Who { plugin: plugin.map(str::to_string), ..Who::default() };
-            let out = b.app.handle(verb, &args, &who).await.unwrap();
-            let said = out["error"].as_str().is_some_and(|e| e.contains("only the plugin houston"));
-            assert_eq!(said, refused, "{verb} from {plugin:?}: {out}");
-        }
     }
 
     #[tokio::test]
