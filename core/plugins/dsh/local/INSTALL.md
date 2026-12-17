@@ -2,26 +2,29 @@
 
 ## Purpose & Contents
 
-How the on-demand server for the uncensored Qwen4 35B is built and put on capella, and how to accept it. The model sits behind `gate.py`, a small proxy that owns the key, the idle stop and the busy-card refusal. Decisions: `docs/dsh-local/DECISIONS.md`.
+How the on-demand server for the uncensored Qwen4 35B runs on capella, and how to accept it. Strata serves the model on the RX 6900 XT. `gate.py` is the only thing a client talks to. It owns the key, the busy-card refusal and the idle stop. Decisions: `docs/dsh-local/DECISIONS.md`.
 
 ## Shape
 
-- `gate.py` always runs, as the user unit `qwen-gate.service`, and holds no GPU. It listens on capella's mesh address only, refuses a wildcard bind, and requires `Authorization: Bearer <key>`.
-- A POST under `/v1/` starts the engine if it is down, then streams the reply. Nothing else reaches the engine.
-- `GET /status` returns `{"state": "stopped|starting|ready|busy", "reason", "idle_seconds", "last_start_seconds"}`. The model's chip reads it. `busy` carries the reason line from the busy probe.
-- A start with the card busy returns 503 with type `gpu_busy` and the same reason.
-- The engine stops after `QWEN_IDLE_SECONDS` with no request and no stream in flight.
-- The engine is a Windows process, because the RX 6900 XT has no ROCm under WSL. WSL starts it through interop. `gpu-busy.ps1` answers the busy probe and stops the engine by port, since a Windows process outlives its WSL parent.
-- The gate passes its key to the engine as `LLAMA_API_KEY`.
+- Capella is a WSL guest in NAT mode, so WSL cannot reach a Windows process on loopback, and the Windows firewall blocks WSL from most ports. Strata therefore listens on the Windows end of the WSL link (`172.25.176.1`, port 12162, inside the firewall rule `WSL` for 12000-13000). Only the Windows host and the WSL guest reach that address. Strata also requires the key.
+- `gate.py` runs always, as the WSL user unit `qwen-gate.service`, and holds no GPU. It listens on the WSL address (`172.25.181.70`, port 12148). Capella's portproxy forwards ports 12100-12150 from every Windows interface to that address, which is how the mesh address `100.90.179.70:12148` reaches it. That forward and the firewall rule accept any source, so the key is the only gate. Narrowing them to the mesh needs an administrator change.
+- A POST under `/v1/` runs `QWEN_START_CMD` if the engine is down, then streams the reply. Nothing else reaches the engine.
+- `GET /status` returns `{"state": "stopped|starting|ready|busy", "reason", "idle_seconds", "last_start_seconds"}` at once. The reaper refreshes the busy reason every few seconds while the engine is down.
+- A start with the card busy returns 503 with type `gpu_busy` and the reason.
+- The engine stops after `QWEN_IDLE_SECONDS` with no request in flight, through `strata launch --stop`. Strata's own `idle-unload` stays off: one idle mechanism.
+- `strata.sh` runs Strata's command line with every per-user folder inside `Q:\qwen\strata` and `STRATA_RDNA2_PERF=0`, which keeps generation near 150 tok/s.
+- `gpu-busy.ps1` answers the busy probe from Windows' adapter counters: busy when the RX 6900 XT holds more than 1.5 GiB (the desktop uses about 650 MiB) or its 3D engine runs above 60 percent. The reason names the process.
+- The gate passes its key to Strata as `LLAMA_API_KEY`. Strata prints the first characters of the key in its log, so the gate keeps that log at mode 600 under `~/.local/state/qwen-gate/`.
 
-## Install (after capella is up)
+## Files on capella
 
-1. Pick the engine, build and flags from the `qwen-local/dual-gpu` verdict. Put the engine, `gpu-busy.ps1` and the model under `Q:\qwen` (drive Q, never C). Fetch the model once and check its published hash.
-2. Find how WSL reaches Windows loopback: `ssh capella 'cat /mnt/c/Users/*/.wslconfig; curl -s http://127.0.0.1:12162/health'` with an engine running. With mirrored networking set `QWEN_BACKEND_HOST=127.0.0.1`. Otherwise use the Windows address on the WSL link (`ip route show default`), make the engine bind it, and open no other interface.
-3. Find the card's LUID. Load the 3060 Ti with nothing, then run `powershell.exe -File Q:/qwen/gpu-busy.ps1 -List`. The adapter whose memory does not match `nvidia-smi.exe` is the RX 6900 XT. Put its LUID in `QWEN_BUSY_CMD`.
-4. Copy `gate.py` to `~/.local/share/qwen-gate/`, `qwen-gate.service` to `~/.config/systemd/user/`, and `qwen.env.example` to `~/.config/qwen-gate/qwen.env` (mode 600) with a new random key in `~/.config/qwen-gate/key`. Run `loginctl enable-linger` and `systemctl --user enable --now qwen-gate`.
-5. Run `check.py` (see its docstring). It reports the cold and warm start, the tool-using task, speeds at 8k, 32k and the largest context, the card's memory at each step, and the card's memory after the idle stop.
+- `Q:\qwen\strata`: the engine, its prepared files and state. `Q:\qwen\strata\m3` and `Q:\qwen\models` hold the same two model files as hard links. Source: `OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF`, `GSQ-RCO-IQ3_XXS`, both shards checked against the published SHA-256.
+- `~/.config/qwen-gate/qwen.env` and `key`, mode 600. `~/.local/share/qwen-gate/gate.py`. `~/.config/systemd/user/qwen-gate.service`.
+
+## Install
+
+Copy `gate.py`, `qwen-gate.service` and `qwen.env.example` as above, and `strata.sh` and `gpu-busy.ps1` to `/mnt/q/qwen`. Write a new random key to `~/.config/qwen-gate/key`. Run `loginctl enable-linger`, then `systemctl --user enable --now qwen-gate`. The RX 6900 XT's LUID in `QWEN_BUSY_CMD` comes from `gpu-busy.ps1 -List`: it is the adapter whose memory does not match `nvidia-smi.exe`. A driver reset can change it.
 
 ## Test
 
-`python3 -m unittest test_gate` runs the gate against a fake engine with no GPU.
+`python3 -m unittest test_gate` runs the gate against a fake engine, no GPU. `check.py` runs the acceptance on capella (see its docstring): cold start, a tool-using task, speeds, memory at each step and after the idle stop.

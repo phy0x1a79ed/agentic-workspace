@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""On-demand gate for a local llama.cpp server.
+"""On-demand gate for a local model server (Strata on capella).
 
-Listens on one mesh address, requires a bearer key, starts the backend on the
-first chat request, refuses with a reason when the GPU is busy, and stops the
-backend after an idle period so the card is free again. Configuration comes
+Listens on one address, requires a bearer key, runs the start command on the
+first chat request, refuses with a reason when the GPU is busy, and runs the
+stop command after an idle period so the card is free again. Configuration comes
 from QWEN_* environment variables (see qwen.env.example).
 """
 import hmac
@@ -18,13 +18,12 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-BUSY_CACHE_SECONDS = 5
 HOP = {"connection", "transfer-encoding", "keep-alive", "content-length"}
 
 
 class Backend:
     def __init__(self, env):
-        self.cmd = shlex.split(env["QWEN_BACKEND_CMD"])
+        self.cmd = shlex.split(env["QWEN_START_CMD"])
         self.host = env.get("QWEN_BACKEND_HOST", "127.0.0.1")
         self.port = int(env.get("QWEN_BACKEND_PORT", "12162"))
         self.key = open(os.path.expanduser(env["QWEN_KEY_FILE"])).read().strip()
@@ -32,38 +31,38 @@ class Backend:
         self.stop_cmd = env.get("QWEN_STOP_CMD")
         self.idle = float(env.get("QWEN_IDLE_SECONDS", "600"))
         self.start_timeout = float(env.get("QWEN_START_TIMEOUT", "300"))
-        self.log_path = env.get("QWEN_BACKEND_LOG", "/tmp/qwen-backend.log")
+        self.log_path = os.path.expanduser(env.get("QWEN_BACKEND_LOG", "~/.local/state/qwen-gate/backend.log"))
         self.model = env.get("QWEN_MODEL_ID", "qwen4-35b-uncensored")
         self.lock = threading.Lock()
         self.proc = None
+        self.up = False
+        self.starting = False
         self.inflight = 0
         self.last = time.monotonic()
-        self.started_at = None
         self.last_start_seconds = None
-        self.busy_cache = (0.0, None)
+        self.busy_seen = None  # the reaper refreshes it, so /status answers at once
 
     def alive(self):
-        return self.proc is not None and self.proc.poll() is None
+        return self.up
 
     def busy_reason(self):
-        """None when the card is free, else the reason the server must not start."""
+        """None when the card is free, else the reason the server must not start. Runs the probe."""
         if not self.busy_cmd:
             return None
-        at, cached = self.busy_cache
-        if time.monotonic() - at < BUSY_CACHE_SECONDS:
-            return cached
         try:
             r = subprocess.run(self.busy_cmd, shell=True, capture_output=True, text=True, timeout=30)
             reason = None if r.returncode == 0 else (r.stdout.strip().splitlines() or ["the GPU is in use"])[0]
         except subprocess.TimeoutExpired:
             reason = "the GPU busy check timed out"
-        self.busy_cache = (time.monotonic(), reason)
+        self.busy_seen = reason
         return reason
 
     def state(self):
         if self.alive():
-            return {"state": "ready" if self.started_at else "starting", "reason": None}
-        reason = self.busy_reason()
+            return {"state": "ready", "reason": None}
+        if self.starting:
+            return {"state": "starting", "reason": None}
+        reason = self.busy_seen
         return {"state": "busy" if reason else "stopped", "reason": reason}
 
     def ensure(self):
@@ -75,33 +74,41 @@ class Backend:
             if reason:
                 return 503, f"GPU busy: {reason}"
             t0 = time.monotonic()
-            self.started_at = None
-            log = open(self.log_path, "ab")
+            self.starting = True
+            # Strata prints the first characters of the key, so the log is private.
+            os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
+            log = os.fdopen(os.open(self.log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "ab")
             # The backend may be a Windows process; WSLENV carries the key across.
             env = dict(os.environ, LLAMA_API_KEY=self.key)
             env["WSLENV"] = ":".join(filter(None, [env.get("WSLENV"), "LLAMA_API_KEY"]))
             self.proc = subprocess.Popen(
                 [a.replace("{port}", str(self.port)) for a in self.cmd],
                 stdout=log, stderr=log, start_new_session=True, env=env)
+            log.close()
             while time.monotonic() - t0 < self.start_timeout:
-                if self.proc.poll() is not None:
-                    return 502, f"backend exited with {self.proc.returncode}; see {self.log_path}"
+                if self.proc.poll() not in (None, 0):
+                    self.starting = False
+                    return 502, f"the start command exited with {self.proc.returncode}; see {self.log_path}"
                 try:
                     c = http.client.HTTPConnection(self.host, self.port, timeout=2)
                     c.request("GET", "/health")
                     if c.getresponse().status == 200:
                         self.last_start_seconds = round(time.monotonic() - t0, 1)
-                        self.started_at = time.time()
+                        self.up, self.starting = True, False
                         self.last = time.monotonic()
                         return None
                 except OSError:
                     pass
                 time.sleep(0.5)
+            self.starting = False
             self.stop()
             return 504, "backend did not become healthy in time"
 
     def stop(self):
-        if self.proc is not None:
+        """Run the stop command, then end the start command's process group if it still runs."""
+        if self.stop_cmd:
+            subprocess.run(self.stop_cmd, shell=True, timeout=120)
+        if self.proc is not None and self.proc.poll() is None:
             try:
                 os.killpg(self.proc.pid, signal.SIGTERM)
                 self.proc.wait(20)
@@ -110,17 +117,17 @@ class Backend:
                     os.killpg(self.proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-        if self.stop_cmd:
-            subprocess.run(self.stop_cmd, shell=True, timeout=60)
-        self.proc = None
-        self.started_at = None
+        self.proc, self.up = None, False
 
     def reap_loop(self):
         while True:
-            time.sleep(min(5.0, self.idle / 4))
             with self.lock:
-                if self.alive() and self.inflight == 0 and time.monotonic() - self.last > self.idle:
-                    self.stop()
+                if self.alive():
+                    if self.inflight == 0 and time.monotonic() - self.last > self.idle:
+                        self.stop()
+                elif not self.starting:
+                    self.busy_reason()
+            time.sleep(min(5.0, self.idle / 4))
 
 
 def make_handler(backend, key):
@@ -184,6 +191,9 @@ def make_handler(backend, key):
                     self.wfile.write(chunk)
                     self.wfile.flush()
                     backend.last = time.monotonic()
+            except ConnectionRefusedError:
+                backend.up = False
+                self.reply(502, {"error": {"message": "the engine went away; the next request starts it", "type": "backend"}})
             except (BrokenPipeError, ConnectionResetError):
                 pass
             finally:
