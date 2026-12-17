@@ -16,9 +16,8 @@ fn item_id(v: Option<&Value>) -> Option<String> {
     }
 }
 
-/// The full task list on disk: TaskCreate and TaskUpdate payloads are deltas.
-fn task_items(home: &Path, session_id: &str) -> Vec<Value> {
-    let list = std::env::var("CLAUDE_CODE_TASK_LIST_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| session_id.to_string());
+/// The full task list `list` holds on disk: TaskCreate and TaskUpdate payloads are deltas.
+pub(crate) fn task_items(home: &Path, list: &str) -> Vec<Value> {
     let Ok(dir) = std::fs::read_dir(home.join("tasks").join(list)) else { return vec![] };
     let mut items: Vec<(String, Value)> = dir
         .filter_map(Result::ok)
@@ -34,7 +33,7 @@ fn task_items(home: &Path, session_id: &str) -> Vec<Value> {
     items.into_iter().map(|(_, v)| v).collect()
 }
 
-fn todowrite_items(todos: Option<&Value>) -> Vec<Value> {
+pub(crate) fn todowrite_items(todos: Option<&Value>) -> Vec<Value> {
     let Some(todos) = todos.and_then(Value::as_array) else { return vec![] };
     todos
         .iter()
@@ -45,6 +44,10 @@ fn todowrite_items(todos: Option<&Value>) -> Vec<Value> {
             json!({"id": id, "subject": t["content"].as_str().unwrap_or_default(), "status": t["status"].as_str().unwrap_or_default()})
         })
         .collect()
+}
+
+fn list_of(session_id: &str) -> String {
+    std::env::var("CLAUDE_CODE_TASK_LIST_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| session_id.to_string())
 }
 
 /// One hook payload, against the gateway `hub` and the Claude config root `home`.
@@ -59,7 +62,7 @@ pub fn handle(hub: &dyn Hub, home: &Path, p: &Value) {
             card::plan_approved(hub, sid, plan);
         }
         "TaskCreate" | "TaskUpdate" | "TodoWrite" => {
-            let items = if tool == "TodoWrite" { todowrite_items(input.get("todos")) } else { task_items(home, sid) };
+            let items = if tool == "TodoWrite" { todowrite_items(input.get("todos")) } else { task_items(home, &list_of(sid)) };
             if !items.is_empty() || input.get("status").and_then(Value::as_str) == Some("deleted") {
                 card::todos(hub, sid, &items);
             }

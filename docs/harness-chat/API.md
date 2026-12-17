@@ -67,7 +67,7 @@ All are optional verbs of `harness@1`. A private session refuses another node th
 
 **`work_output {session_id, id, after?, wait_s?}`** gives `{ok, text, end, done, skipped}`: a task's output. With no `after` it returns the last 64 KB, and `skipped` says that more came before. `end` goes into `after`. `wait_s` (at most 25) waits for new output or the end.
 
-**`work_stop {session_id, id}`** gives `{stopped}`.
+**`work_stop {session_id, id}`** gives `{stopped}`. For work that cannot be stopped from outside, such as a subagent of Claude Code, it gives `{stopped: false, unsupported: true}`, and `can_stop` is false.
 
 A harness's `read` gives a `file` item for a call of the awm tool `basic` with the verb `file`, from its `path` and `caption`. The call's own result is left out.
 

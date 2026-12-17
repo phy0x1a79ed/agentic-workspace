@@ -114,6 +114,8 @@ pub struct Subject {
     pub pid: Option<u32>,
     /// The background job that holds the session, whose record holds its launch flags.
     pub job: Option<String>,
+    /// A subagent of the session, whose conversation is read instead.
+    pub agent: Option<String>,
 }
 
 // --- items ------------------------------------------------------------------
@@ -293,6 +295,11 @@ fn title_of(tool: &str, input: &Value) -> String {
 
 fn tool_items(at: i64, block: &Value) -> Vec<Value> {
     let (id, tool, input) = (str_of(block.get("id")), str_of(block.get("name")), block.get("input").unwrap_or(&Value::Null));
+    if tool.rsplit("__").next() == Some("basic") && str_of(input.get("verb")) == "file" {
+        let args = input.get("args").unwrap_or(&Value::Null);
+        let Some(path) = args.get("path").and_then(Value::as_str) else { return vec![] };
+        return vec![item(format!("{id}:0"), at, "file", json!({"path": path, "caption": args.get("caption").and_then(Value::as_str)}))];
+    }
     if tool.rsplit("__").next() == Some("SendUserFile") {
         let caption = input.get("caption").and_then(Value::as_str);
         let files = input.get("files").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
@@ -333,8 +340,8 @@ fn origin_of(holder: &Map<String, Value>) -> Origin<'_> {
     }
 }
 
-fn entry_items(entry: &Map<String, Value>) -> Vec<Value> {
-    if truthy(entry.get("isSidechain")) {
+fn entry_items(entry: &Map<String, Value>, sidechain: bool) -> Vec<Value> {
+    if truthy(entry.get("isSidechain")) != sidechain {
         return vec![];
     }
     let (uuid, at) = (str_of(entry.get("uuid")), stamp_ms(entry));
@@ -360,13 +367,13 @@ fn entry_items(entry: &Map<String, Value>) -> Vec<Value> {
 }
 
 /// The items one transcript line gives. Lines of the kinds that never give any are not parsed.
-fn line_items(line: &[u8]) -> Vec<Value> {
+fn line_items(line: &[u8], sidechain: bool) -> Vec<Value> {
     let typed = line.strip_prefix(br#"{"type":""#).and_then(|rest| rest.split(|b| *b == b'"').next());
     if typed.is_some_and(|t| !matches!(t, b"user" | b"assistant" | b"system" | b"attachment")) {
         return vec![];
     }
     match serde_json::from_slice::<Value>(line) {
-        Ok(Value::Object(entry)) => entry_items(&entry),
+        Ok(Value::Object(entry)) => entry_items(&entry, sidechain),
         _ => vec![],
     }
 }
@@ -401,7 +408,7 @@ fn last_line_end(file: &mut File, size: u64) -> io::Result<u64> {
 }
 
 /// The whole lines that end at `end` (a line boundary), newest last, until `limit` items are in hand.
-fn page_back(file: &mut File, end: u64, limit: usize) -> io::Result<Page> {
+fn page_back(file: &mut File, end: u64, limit: usize, sidechain: bool) -> io::Result<Page> {
     let (mut pos, mut step) = (end, CHUNK);
     let (mut held, mut lines, mut count, mut start) = (Vec::new(), Vec::<Vec<Value>>::new(), 0, end);
     loop {
@@ -417,7 +424,7 @@ fn page_back(file: &mut File, end: u64, limit: usize) -> io::Result<Page> {
         let mut hi = held.len();
         while hi > first && count < limit {
             let from = held[first..hi - 1].iter().rposition(|b| *b == b'\n').map_or(first, |i| first + i + 1);
-            let items = line_items(&held[from..hi - 1]);
+            let items = line_items(&held[from..hi - 1], sidechain);
             count += items.len();
             lines.push(items);
             (start, hi) = (pos + from as u64, from);
@@ -427,11 +434,11 @@ fn page_back(file: &mut File, end: u64, limit: usize) -> io::Result<Page> {
         }
         held.truncate(first);
     }
-    Ok(Page { items: lines.into_iter().rev().flatten().collect(), start, end })
+    Ok(Page { items: without_shown_results(lines.into_iter().rev().flatten().collect()), start, end })
 }
 
 /// The whole lines after `from` (a line boundary) below `size`, oldest first, until `limit` items are in hand.
-fn page_forward(file: &mut File, from: u64, size: u64, limit: usize) -> io::Result<Page> {
+fn page_forward(file: &mut File, from: u64, size: u64, limit: usize, sidechain: bool) -> io::Result<Page> {
     let (mut at, mut step, mut end) = (from, CHUNK, from);
     let (mut held, mut items) = (Vec::<u8>::new(), Vec::new());
     while at < size && items.len() < limit {
@@ -442,13 +449,21 @@ fn page_forward(file: &mut File, from: u64, size: u64, limit: usize) -> io::Resu
         let mut used = 0;
         while items.len() < limit {
             let Some(len) = held[used..].iter().position(|b| *b == b'\n') else { break };
-            items.extend(line_items(&held[used..used + len]));
+            items.extend(line_items(&held[used..used + len], sidechain));
             used += len + 1;
             end += len as u64 + 1;
         }
         held.drain(..used);
     }
-    Ok(Page { items, start: from, end })
+    Ok(Page { items: without_shown_results(items), start: from, end })
+}
+
+/// A `file` item already shows what its call did, so the call's own result is left out.
+fn without_shown_results(mut items: Vec<Value>) -> Vec<Value> {
+    let shown: Vec<String> =
+        items.iter().filter(|i| str_of(i.get("kind")) == "file").filter_map(|i| Some(str_of(i.get("id")).rsplit_once(':')?.0.to_string())).collect();
+    items.retain(|i| str_of(i.get("kind")) != "tool_result" || !shown.iter().any(|call| call == str_of(i.get("for"))));
+    items
 }
 
 /// Whether `cursor` names a line boundary of this session's file.
@@ -554,13 +569,13 @@ fn window_of(model: &str, used: u64, long_flag: bool) -> u64 {
 const WATCHED: u32 = libc::IN_MODIFY | libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE;
 
 /// inotify on the folders of the transcript and of the session's records, reacting to those files only.
-struct Wake {
+pub(crate) struct Wake {
     fd: AsyncFd<OwnedFd>,
     names: HashMap<i32, Vec<String>>,
 }
 
 impl Wake {
-    fn new(watches: &[(PathBuf, String)]) -> io::Result<Self> {
+    pub(crate) fn new(watches: &[(PathBuf, String)]) -> io::Result<Self> {
         // SAFETY: inotify_init1 takes flags and returns a new fd or -1.
         let raw = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
         if raw < 0 {
@@ -598,7 +613,7 @@ impl Wake {
     }
 
     /// Wait for a watched file to change, and for the burst that follows to end; false at `deadline`.
-    async fn changed(&self, deadline: Instant) -> bool {
+    pub(crate) async fn changed(&self, deadline: Instant) -> bool {
         loop {
             let Ok(Ok(mut ready)) = timeout_at(deadline, self.fd.readable()).await else { return false };
             let hit = self.drain();
@@ -623,12 +638,28 @@ struct Convo<'a> {
 }
 
 impl Convo<'_> {
+    /// What a cursor names: the session, and its subagent when one is read.
+    fn key(&self) -> String {
+        match &self.who.agent {
+            Some(agent) => format!("{}~{agent}", self.who.uuid),
+            None => self.who.uuid.clone(),
+        }
+    }
+
     fn cursor(&self, offset: u64) -> String {
-        format!("{}:{offset}", self.who.uuid)
+        format!("{}:{offset}", self.key())
+    }
+
+    fn sidechain(&self) -> bool {
+        self.who.agent.is_some()
     }
 
     /// The contract's state: `shell` is a turn running a tool, so it is busy.
     async fn state(&self) -> String {
+        if let (Some(agent), Some(path)) = (&self.who.agent, &self.path) {
+            let finished = records::read_json(&path.with_file_name(format!("agent-{agent}.meta.json"))).get("finished").is_some_and(|f| truthy(Some(f)));
+            return if finished { "idle" } else if self.who.pid.is_some() { "busy" } else { "stopped" }.into();
+        }
         let Some(pid) = self.who.pid else { return "stopped".into() };
         let state = match watcher::read_status(self.home, pid).await {
             Some((status, _)) => match status.as_str() {
@@ -644,7 +675,7 @@ impl Convo<'_> {
     }
 
     async fn facts(&self) -> io::Result<Facts> {
-        match self.path.clone() {
+        match self.path.clone().filter(|_| !self.sidechain()) {
             Some(path) => crate::verbs::blocking(move || tail_facts(&path)).await,
             None => Ok(Facts::default()),
         }
@@ -682,8 +713,8 @@ impl Convo<'_> {
             };
             let mut page = match &self.path {
                 Some(path) => {
-                    let (path, from) = (path.clone(), at);
-                    crate::verbs::blocking(move || page_forward(&mut File::open(path)?, from, size, limit)).await?
+                    let (path, from, side) = (path.clone(), at, self.sidechain());
+                    crate::verbs::blocking(move || page_forward(&mut File::open(path)?, from, size, limit, side)).await?
                 }
                 None => Page { items: vec![], start: at, end: at },
             };
@@ -708,12 +739,12 @@ impl Convo<'_> {
             At::End => None,
         };
         if let Some(c) = &cursor {
-            let (p, uuid, c) = (path.clone(), self.who.uuid.clone(), c.clone());
+            let (p, uuid, c) = (path.clone(), self.key(), c.clone());
             if !crate::verbs::blocking(move || fits(&mut File::open(p)?, size, &uuid, &c)).await? {
                 return Ok(json!({"ok": false, "code": "stale_cursor", "error": "the cursor no longer fits the conversation; read from the end again"}));
             }
         }
-        let limit = request.limit;
+        let (limit, side) = (request.limit, self.sidechain());
         if let (At::After(_), Some(c)) = (&request.at, cursor.clone()) {
             return self.follow(c, limit, request.wait).await;
         }
@@ -724,7 +755,7 @@ impl Convo<'_> {
                 Some(end) => end,
                 None => last_line_end(&mut file, size)?,
             };
-            page_back(&mut file, end, limit)
+            page_back(&mut file, end, limit, side)
         })
         .await?;
         Ok(self.answer(page, self.state().await, self.facts().await?).await)
@@ -734,6 +765,10 @@ impl Convo<'_> {
 /// The conversation of `who`, as the verb answers it.
 pub async fn serve(home: &ClaudeHome, who: Subject, request: Request) -> Value {
     let path = transcript::path_for(home, &who.uuid).await;
+    let path = match &who.agent {
+        Some(agent) => path.map(|p| p.with_extension("").join("subagents").join(format!("agent-{agent}.jsonl"))).filter(|p| p.is_file()),
+        None => path,
+    };
     let job_state = match &who.job {
         Some(job) => records::read_json(&home.job_state(job)),
         None => records::Object::new(),
@@ -784,7 +819,7 @@ mod tests {
         }
 
         async fn read_as(&self, pid: Option<u32>, args: Value) -> Value {
-            let who = Subject { uuid: UUID.into(), pid, job: None };
+            let who = Subject { uuid: UUID.into(), pid, job: None, agent: None };
             serve(&self.home, who, Request::parse(&args).unwrap()).await
         }
     }
@@ -927,10 +962,12 @@ mod tests {
                 call("t2", "Read", json!({"file_path": "/a/b/c.rs"})),
                 call("t3", "mcp__awm__journal", json!({"verb": "inbox", "args": {}})),
                 call("t4", "Grep", json!({"pattern": "needle"})),
-                call("t5", "SendUserFile", json!({"files": ["/x/1.png", "/x/2.png"], "caption": "two"}))])),
+                call("t5", "SendUserFile", json!({"files": ["/x/1.png", "/x/2.png"], "caption": "two"})),
+                call("t6", "mcp__awm__basic", json!({"verb": "file", "args": {"path": "/x/3.md", "caption": "three"}}))])),
             result("r1", "t1", "out"),
             user("r2", json!([{"type": "tool_result", "tool_use_id": "t2", "is_error": true, "content": [{"type": "text", "text": "nope"}]}])),
             result("r3", "t5", "2 files delivered to user.\n  /x/1.png"),
+            result("r4", "t6", "shown"),
             meta(assistant("s1", json!([{"type": "text", "text": "from a subagent"}])), "isSidechain", json!(true)),
             json!({"type": "system", "subtype": "compact_boundary", "uuid": "c1", "timestamp": stamp(4)}),
             json!({"type": "system", "subtype": "turn_duration", "uuid": "c2", "timestamp": stamp(4)}),
@@ -957,12 +994,13 @@ mod tests {
             "tool:Grep|needle",
             "file:/x/1.png|two",
             "file:/x/2.png|two",
+            "file:/x/3.md|three",
             "result:t1|false|out",
             "result:t2|true|nope",
             "notice:The conversation was compacted",
             "notice:API Error: down",
         ]);
-        assert_eq!(ids(&page)[11..18], ["a1:1", "t1", "t2", "t3", "t4", "t5:0", "t5:1"]);
+        assert_eq!(ids(&page)[11..19], ["a1:1", "t1", "t2", "t3", "t4", "t5:0", "t5:1", "t6:0"]);
         assert_eq!(page["items"][1]["images"], json!([{"ref": "u2:1", "mime": "image/png"}]));
         assert_eq!(page["items"][12]["input"], "ls -la");
     }
@@ -1027,7 +1065,7 @@ mod tests {
             let target = fx.path.with_file_name(format!("{uuid}.jsonl"));
             std::os::unix::fs::symlink(file.path(), &target).unwrap();
             let read = |args: Value| {
-                let who = Subject { uuid: uuid.clone(), pid: None, job: None };
+                let who = Subject { uuid: uuid.clone(), pid: None, job: None, agent: None };
                 let request = Request::parse(&args).unwrap();
                 async { serve(&fx.home, who, request).await }
             };
