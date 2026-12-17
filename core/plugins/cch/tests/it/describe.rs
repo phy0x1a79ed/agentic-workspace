@@ -66,6 +66,7 @@ fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
         "models: new verb",
         "allowance: new verb",
         "private: new verb",
+        "read: new verb",
         r#"resolve: param "pid" changed or moved"#,
         r#"resolve: param "key" changed or moved"#,
         "resolve: drops param pid",
@@ -97,7 +98,7 @@ fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
 
 #[test]
 fn the_timeouts_match_the_python_manifest() {
-    let want: [(&str, Option<u64>); 33] = [
+    let want: [(&str, Option<u64>); 34] = [
         ("platform", None),
         ("resolve", Some(30)),
         ("find", Some(30)),
@@ -123,6 +124,7 @@ fn the_timeouts_match_the_python_manifest() {
         ("probe", Some(30)),
         ("live_session_ids", Some(30)),
         ("private", Some(30)),
+        ("read", Some(40)),
         ("caller_of_token", Some(10)),
         ("pool_claim", Some(9)),
         ("pool_seed", Some(60)),

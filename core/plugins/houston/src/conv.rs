@@ -14,6 +14,8 @@ use crate::sessions::platform_of;
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long `read` holds the call open for news.
 const WAIT_S: u64 = 25;
+/// The shorter hold right after news: a state that changed between two calls shows once this ends.
+const WAIT_AFTER_NEWS_S: u64 = 2;
 const QUIET_MIN: Duration = Duration::from_secs(1);
 const PAGE_MAX: u64 = 200;
 const PAGE_DEFAULT: u64 = 60;
@@ -77,8 +79,8 @@ async fn harness(fleet: &dyn Fleet, t: &Target, verb: &str, mut args: Value, tim
     let code = answer.get("code").and_then(Value::as_str).unwrap_or_default();
     Err(match code {
         "stale_cursor" => Failure::Stale,
-        "unsupported" => Failure::Unsupported,
         "gone" => Failure::Gone,
+        _ if answer.get("unsupported") == Some(&Value::Bool(true)) => Failure::Unsupported,
         _ if answer.get("unknown_ref").is_some() => Failure::Gone,
         _ => Failure::Refused(["reason", "error"].iter().find_map(|k| answer.get(*k).and_then(Value::as_str)).unwrap_or("refused").to_string()),
     })
@@ -138,9 +140,10 @@ fn without_items(push: &Value) -> Value {
 pub async fn follow(fleet: Arc<dyn Fleet>, t: Target, mut after: String, tx: mpsc::Sender<Value>) {
     let mut backoff = Backoff::doubling(1.0, 30.0);
     let mut last: Option<Value> = None;
+    let mut wait_s = WAIT_AFTER_NEWS_S;
     loop {
         let asked = tokio::time::Instant::now();
-        let q = ReadQuery { after: Some(after.clone()), limit: Some(PAGE_MAX), wait_s: WAIT_S, ..ReadQuery::default() };
+        let q = ReadQuery { after: Some(after.clone()), limit: Some(PAGE_MAX), wait_s, ..ReadQuery::default() };
         let push = match read(fleet.as_ref(), &t, &q).await {
             Ok(page) => {
                 backoff.reset();
@@ -165,6 +168,7 @@ pub async fn follow(fleet: Arc<dyn Fleet>, t: Target, mut after: String, tx: mps
         };
         let news = push["items"].as_array().is_some_and(|i| !i.is_empty()) || last.as_ref() != Some(&without_items(&push));
         last = Some(without_items(&push));
+        wait_s = if news { WAIT_AFTER_NEWS_S } else { WAIT_S };
         if news {
             if tx.send(push).await.is_err() {
                 return;

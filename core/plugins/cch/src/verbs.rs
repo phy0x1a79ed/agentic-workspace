@@ -24,7 +24,7 @@ use crate::lifecycle;
 use crate::resume::{r9, PLATFORM};
 use crate::sender::{SendError, SendRequest};
 use crate::target::ResolveError;
-use crate::{catalogue, transcript, watcher};
+use crate::{catalogue, read, transcript, watcher};
 
 pub const TOOL: &str = "harness-cc";
 pub const NAME: &str = "Claude Code";
@@ -36,8 +36,9 @@ pub const DESCRIPTION: &str = "The Claude Code harness: finds, starts, stops, re
 pub const CONTRACT_VERBS: [&str; 12] =
     ["platform", "resolve", "find", "status", "list", "send", "interrupt", "start", "stop", "resume", "set", "compact"];
 /// The optional verbs `platform` lists as capabilities: every verb outside the contract.
-pub const OPTIONAL_VERBS: [&str; 21] = [
+pub const OPTIONAL_VERBS: [&str; 22] = [
     "models",
+    "read",
     "allowance",
     "mode",
     "remote_control",
@@ -249,6 +250,19 @@ pub fn specs() -> Vec<Spec> {
             Some(30),
         ),
         spec(
+            "read",
+            "Pages a session's conversation from its end, and follows it. Never writes. The cursors are opaque; a \
+             cursor that no longer fits answers code stale_cursor.",
+            json!([
+                req("session_id", "string", "The session to read, live or stopped."),
+                opt("limit", "integer", "Items to return. Default 60, at most 200."),
+                opt("before", "string", "A cursor: the items that end there. Excludes `after`."),
+                opt("after", "string", "A cursor: the items past it, oldest first. Excludes `before`."),
+                opt("wait_s", "integer", "With `after`, wait up to this many seconds (at most 25) for an item, the state or the queue to change."),
+            ]),
+            Some(40),
+        ),
+        spec(
             "caller_of_token",
             "The isolated session that holds a caller token, and the verbs it may call.",
             json!([req("token", "string", "")]),
@@ -420,7 +434,7 @@ fn job_name(home: &ClaudeHome, job: &str) -> Option<String> {
     opt_text(records::read_json(&home.job_state(job)).get("name"))
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     match tokio::task::spawn_blocking(f).await {
         Ok(v) => v,
         Err(e) => std::panic::resume_unwind(e.into_panic()),
@@ -661,6 +675,7 @@ impl<B: Backend> App<B> {
             "probe" => Ok(self.probe(args, who).await),
             "live_session_ids" => Ok(self.live_session_ids().await),
             "private" => Ok(self.private(args).await),
+            "read" => self.read(args, who).await,
             "caller_of_token" => {
                 Ok(self.backend.isolated().caller_answer(args.get("token").unwrap_or(&Value::Null)).await)
             }
@@ -798,6 +813,32 @@ impl<B: Backend> App<B> {
             o.insert("cwd".into(), json!(cwd));
         }
         Ok(out)
+    }
+
+    async fn read(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
+        let Some(sid) = session_ref(args)? else { return Ok(contract::refusal("read needs a session_id")) };
+        if who.peer.is_some() {
+            if let Some(reason) = self.backend.caller_refusal(who.peer.clone()).await {
+                return Ok(contract::refusal(reason));
+            }
+            // `list` keeps these rows from a peer, so their words stay here too.
+            if self.private(&json!({"session_id": sid})).await.get("private") != Some(&json!(false)) {
+                return Ok(contract::refusal("no such session here for another node"));
+            }
+        }
+        let request = match read::Request::parse(args) {
+            Ok(request) => request,
+            Err(why) => return Ok(contract::refusal(why)),
+        };
+        let uuid = SessionId::parse(&sid).map_err(|e| ResolveError(e.to_string()))?.harness_native();
+        let home = self.backend.home();
+        let found = self.backend.resolve(named(args, who)?, who.session.clone()).await;
+        if found.is_err() && transcript::path_for(home, &uuid).await.is_none() {
+            return Err(found.map(drop).unwrap_err().into());
+        }
+        let target = found.ok().filter(|t| t.alive);
+        let subject = read::Subject { uuid, pid: target.as_ref().map(|t| t.pid), job: target.and_then(|t| t.job) };
+        Ok(read::serve(home, subject, request).await)
     }
 
     async fn send(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
@@ -1590,6 +1631,18 @@ mod tests {
         assert_eq!((&out["session_id"], &out["claude_session_id"]), (&json!(R9), &json!(SID)));
         let want = json!({"project": "p", "scope": "s", "model": "m"});
         assert_eq!(b.app.backend.lifes(), [(Life::Start, want, who)]);
+    }
+
+    #[tokio::test]
+    async fn read_gives_another_node_nothing_of_a_private_session() {
+        for (private, refused) in [(true, true), (false, false)] {
+            let b = rig(|f| Fake { rows: vec![json!({"session_id": R9, "private": private})], ..f });
+            let peer = Who { peer: Some("altair".into()), ..Who::default() };
+            let ask = |who: Who| { let app = &b.app; async move { app.handle("read", &json!({"session_id": R9}), &who).await } };
+            let kept = |out: Result<Value, awm_plugin_sdk::VerbError>| out.is_ok_and(|v| v["error"] == "no such session here for another node");
+            assert_eq!(kept(ask(peer).await), refused, "private: {private}");
+            assert!(!kept(ask(Who::default()).await), "this node reads its own");
+        }
     }
 
     // --- list --------------------------------------------------------------------

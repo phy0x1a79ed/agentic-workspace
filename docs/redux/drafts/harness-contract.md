@@ -89,6 +89,7 @@ Optional verbs, listed in `capabilities` when served:
 |---|---|---|
 | `models` | cc, cx, ds | `{models: [Model]}`: what a session can start on (§ Shared shapes). |
 | `allowance` | cc, cx, ds | `{allowance: [Allowance]}`: what is left of each paid service. The plugin keeps an answer for a few minutes, because each read costs a call. |
+| `read` | cc, cx, ds | Pages a session's conversation from its end and follows it, for any `session_id`, live or stopped. It changes nothing. Arguments, items and cursors are in `docs/harness-chat/API.md` § The harness verb `read`. |
 | `shared_process` | cx, ds | Not a verb. It says that one process runs many of the harness's sessions, so a scope claim rests on the session's `live` in `list` and not on a pid. |
 | `pending` | cc | The follow-ups the plugin still owes, each with its `ticket`. |
 | `mode` | cc | Put a session back into bypass permissions. |
