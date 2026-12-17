@@ -146,3 +146,13 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Tony's words.** "It's really like a space to share things." "instead of desk, which is pretty close, let's call it just events."
 
 **Design.** The module is called Events. The home page shows the entries of all sessions, and a session view shows only its own. It is not the event stream of a harness, so in code and docs write "Events module" where the two could be confused.
+
+## cases/model-and-effort, 2026-12-17
+
+**Question.** Can Tony change a session's model, or move its work to another harness, from Houston?
+
+**Tony's words.** "I don't think I've ever, maybe rarely, actually changed models in the middle of a session. I think that that's better handled through like a handoff. So we should probably not even be able to choose or change the model mid-session on Houston." On a handoff button: "we dont need a mechanism for this. agents can already do this with start other and retire".
+
+**Design.**
+- Houston has no model switch and no handoff action. Status shows the model and effort as text.
+- To move work to another model or harness, Tony tells the agent in the chat. The agent starts the new session with `start_other` and closes itself with `retire`.
