@@ -10,7 +10,7 @@ description = "AWM vpn service: VPN egress exits (UBC openconnect, Proton) as si
 dependencies = [
     "awm-config",
     "awm-persistence",
-    "awm-gatewayclient==0.3.2",
+    "awm-gatewayclient==0.4.0",
     "cryptography>=42",
 ]
 

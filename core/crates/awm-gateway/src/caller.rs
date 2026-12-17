@@ -3,8 +3,10 @@
 //! A caller names a pid: `awm mcp` its session's (`X-Awm-Session-Pid`), the CLI its own
 //! (`X-Awm-Caller-Pid`). The gateway walks that pid's ancestors and asks reflection
 //! `session_of` for each, which asks the harness plugins (install.md R135 item 6). The first
-//! session found is the caller. A chain no harness claims is a user's shell, which passes as
-//! trusted. A lookup that fails is untrusted with mode `unknown` (fleet.md R103 item 2), and so
+//! session found is the caller. A harness that runs many sessions in one process owns the pid
+//! but needs the session's key to name one, so a call that brings no valid key
+//! (`X-Awm-Session-Key`) is untrusted. A chain no harness claims is a user's shell, which passes
+//! as trusted. A lookup that fails is untrusted with mode `unknown` (fleet.md R103 item 2), and so
 //! is every lookup on a node whose plugin set holds reflection but did not load it.
 
 use std::path::Path;
@@ -18,6 +20,8 @@ pub const SCOPE_KEY: &str = "_caller_scope";
 pub const SESSION_KEY: &str = "_caller_session_id";
 /// Where `resolve_caller` records which pid of the walk the session answered for.
 pub const FOUND_PID: &str = "_found_pid";
+/// The `session_of` key that says a harness owns the pid, though not which session calls.
+pub const OWNED: &str = "owned";
 pub const FAILED_LOOKUP_TRUST: &str = "untrusted";
 /// A caller that is no session: a user's shell on this node, or a plugin's service.
 pub const NO_SESSION_TRUST: &str = "trusted";
@@ -40,7 +44,7 @@ pub enum Lookup {
     /// reflection answered for every pid and no harness claims any: a user's shell. `mode` is
     /// what the harnesses said of the first pid.
     NoOwner { mode: Option<String> },
-    /// reflection answered nonsense.
+    /// A harness owns the pid but no valid key names the session, or reflection answered nonsense.
     Failed,
     /// reflection is not registered, or did not answer within the lookup wait.
     Unreachable,

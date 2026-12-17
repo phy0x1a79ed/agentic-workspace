@@ -1,0 +1,19 @@
+[plugin]
+name = "loadout"
+version = "0.1.0"
+exclusive = true
+
+[[service]]
+name = "loadout"
+
+[[tool]]
+name = "loadout"
+node = true
+major = 1
+level = "public"
+verbs = ["context"]
+
+[needs]
+secrets = []
+network = []
+platform = ["linux"]

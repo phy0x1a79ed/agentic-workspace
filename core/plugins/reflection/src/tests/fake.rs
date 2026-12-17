@@ -223,6 +223,7 @@ pub struct FakeGateway {
     pub rows: Mutex<Option<Result<Vec<Value>, String>>>,
     pub codes: Mutex<HashMap<String, String>>,
     pub capabilities: Mutex<HashMap<String, Vec<String>>>,
+    pub start_options: Mutex<HashMap<String, Vec<String>>>,
     pub table_reads: AtomicUsize,
     /// Every call but `platform`, providers included.
     pub sent: Mutex<Vec<Call>>,
@@ -250,6 +251,7 @@ impl FakeGateway {
             rows: Mutex::default(),
             codes: Mutex::new(codes),
             capabilities: Mutex::default(),
+            start_options: Mutex::default(),
             table_reads: AtomicUsize::new(0),
             sent: Mutex::default(),
             others: Mutex::default(),
@@ -306,7 +308,11 @@ impl Gateway for FakeGateway {
         if let Some(code) = code {
             if call.verb == "platform" {
                 let caps = lock(&self.capabilities).get(&call.tool).cloned().unwrap_or_default();
-                return Ok(json!({"ok": true, "code": code, "capabilities": caps}));
+                let mut out = json!({"ok": true, "code": code, "capabilities": caps});
+                if let Some(options) = lock(&self.start_options).get(&call.tool) {
+                    out["start_options"] = json!(options);
+                }
+                return Ok(out);
             }
             lock(&self.sent).push(call.clone());
             return match call.tool.as_str() {

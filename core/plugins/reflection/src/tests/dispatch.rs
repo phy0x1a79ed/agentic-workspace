@@ -425,6 +425,71 @@ async fn test_a_stop_releases_the_sessions_claims() {
     }
 }
 
+/// Both harnesses with a catalogue; DeepSeek also runs its sessions in one process.
+fn two_catalogues() -> Fx {
+    let fx = Fx::new();
+    let caps = |c: &[&str]| c.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    fx.gw().capabilities.lock().unwrap().extend([
+        ("harness-cc".to_string(), caps(&["models"])),
+        ("harness-ds".to_string(), caps(&["models", "shared_process"])),
+    ]);
+    fx.gw().start_options.lock().unwrap().insert("harness-ds".into(), caps(&["project", "scope", "prompt", "name", "model", "effort", "pin", "suggest"]));
+    fx.cc().answer("models", json!({"ok": true, "models": [{"id": "opus", "label": "Opus", "efforts": ["low"], "available": true}]}));
+    fx.ds().answer("models", json!({"ok": true, "models": [
+        {"id": "flash", "label": "Flash", "efforts": ["high"], "available": true},
+        {"id": "local", "label": "Local", "available": false, "reason": "capella is off", "named_only": true}]}));
+    fx
+}
+
+#[tokio::test]
+async fn the_model_picks_the_harness_and_a_start_it_cannot_honour_creates_nothing() {
+    let fx = two_catalogues();
+    let ask = |given: Value| crate::app::merged(&json!({"name": "n"}), &given);
+    let out = fx.run_me("start_other", ask(json!({"model": "flash"}))).await;
+    assert_eq!((&out["ok"], &out["harness"]), (&json!(true), &json!("harness-ds")), "{out}");
+    let start = fx.ds().calls_of("start").pop().unwrap();
+    assert_eq!((start["model"].clone(), start.get("effort"), start.get("platform")), (json!("flash"), None, None), "no Claude default reaches another harness");
+    let out = fx.run_me("start_other", ask(json!({"model": "claude-opus-5-5"}))).await;
+    assert_eq!(out["harness"], "harness-cc", "{out}");
+    let (cc, ds) = (fx.cc().calls_of("start").len(), fx.ds().calls_of("start").len());
+    for (given, why) in [
+        (json!({"model": "gpt-9"}), "cc: opus; ds: flash, local"),
+        (json!({"platform": "ds"}), "names its model"),
+        (json!({"platform": "ds", "model": "opus"}), "does not offer the model opus"),
+        (json!({"model": "local"}), "capella is off"),
+        (json!({"model": "flash", "effort": "low"}), "it takes high"),
+        (json!({"model": "flash", "remote_control": true, "isolated": true}), "cannot honour remote_control, isolated"),
+    ] {
+        let out = fx.run_me("start_other", ask(given.clone())).await;
+        assert!(out["ok"] == json!(false) && out["reason"].as_str().unwrap().contains(why), "{given}: {out}");
+    }
+    assert_eq!((fx.cc().calls_of("start").len(), fx.ds().calls_of("start").len()), (cc, ds), "a refused start creates nothing");
+    fx.app.settle().await;
+}
+
+#[tokio::test]
+async fn a_process_of_many_sessions_is_owned_until_a_key_names_one() {
+    let fx = two_catalogues();
+    fx.ds().answer("resolve", json!({"ok": true, "mine": true, "session_id": null, "error": "no valid session key"}));
+    let out = fx.run("session_of", json!({"pid": 99})).await;
+    assert_eq!((&out["known"], &out["owned"]), (&json!(false), &json!(true)), "{out}");
+    let sid = format!("ds{}", "4".repeat(32));
+    fx.ds().answer("resolve", json!({"ok": true, "mine": true, "session_id": sid, "mode": null}));
+    let out = fx.run("session_of", json!({"pid": 99, "key": "k"})).await;
+    assert_eq!((&out["known"], &out["session_id"]), (&json!(true), &json!(sid)), "{out}");
+    assert_eq!(fx.ds().last().1, json!({"pid": 99, "key": "k"}));
+}
+
+#[tokio::test]
+async fn claims_hold_for_live_sessions_of_a_shared_process_and_for_a_silent_harness() {
+    let fx = two_catalogues();
+    fx.ds().answer("list", json!({"ok": true, "sessions": [{"session_id": "dsaa", "live": true}, {"session_id": "dsbb", "live": false}]}));
+    let out = fx.run("waits", json!({})).await;
+    assert_eq!((&out["live"], &out["unsure"]), (&json!(["dsaa"]), &json!([])), "{out}");
+    fx.ds().down.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(fx.run("waits", json!({})).await["unsure"], json!(["ds"]));
+}
+
 #[tokio::test]
 async fn test_start_other_defaults_to_opus_at_medium_effort() {
     for (given, want) in [(json!({}), ("opus", "medium")), (json!({"model": "sonnet"}), ("sonnet", "medium")), (json!({"effort": "low"}), ("opus", "low"))] {

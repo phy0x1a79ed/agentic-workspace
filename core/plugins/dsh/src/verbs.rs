@@ -204,7 +204,7 @@ impl App {
         let s = &self.sessions;
         let fork_pid = self.sup.pid().await;
         match verb {
-            "platform" => Ok(contract::platform(PLATFORM, NAME, &[])),
+            "platform" => Ok(contract::platform(PLATFORM, NAME, &[], &["project", "scope", "prompt", "name", "model", "effort", "preset"])),
             "resolve" => Ok(s.resolve(pid_arg(args.get("pid")), fork_pid).await),
             "find" => Ok(json!({"ok": true, "sessions": s.named(&text(args.get("name")).unwrap_or_default()).await?})),
             "status" => match s.target(args).await {

@@ -147,6 +147,12 @@ pub fn scope_of(cwd: &Path, projects: &Path) -> Option<(String, Option<String>)>
     Some((project, (!rest.is_empty()).then_some(rest)))
 }
 
+/// This node's gateway for a process outside a service, such as a hook: `AWM_HUB_URL`, else the
+/// default port.
+pub fn hub_url() -> String {
+    std::env::var("AWM_HUB_URL").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "http://127.0.0.1:7819".into())
+}
+
 /// The URL of this node's own edge as another device reaches it: `AWM_EDGE_URL`, else its
 /// mesh address and `AWM_HTTPS_PORT`. None when neither is known.
 pub fn edge_url() -> Option<String> {

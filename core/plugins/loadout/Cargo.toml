@@ -1,0 +1,18 @@
+[package]
+name = "awm-plugin-loadout"
+description = "The loadout plugin: what each session carries, as instructions, skills, hooks and per-model corrections."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "loadout"
+path = "src/main.rs"
+
+[dependencies]
+awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
+awm-harness = { path = "../../sdk/0.4.0/awm-harness", default-features = false }
+anyhow.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

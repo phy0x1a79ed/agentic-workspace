@@ -73,6 +73,23 @@ impl<G: Gateway> App<G> {
         self.store.read_array(File::Waits).await.into_iter().filter(Value::is_object).collect()
     }
 
+    /// The `waits` answer, which tells `scopes` whose claims hold without a process to watch: the
+    /// sessions that wait on others, and each live session of a harness that runs many in one
+    /// process. `unsure` names the platforms that did not answer, whose claims hold until they do.
+    pub async fn holders_of_claims(&self) -> Value {
+        let (mut live, mut unsure) = (vec![], vec![]);
+        for p in self.local_providers().await.into_iter().filter(|p| p.serves("shared_process")) {
+            match self.harness_call(&p, "list", json!({})).await {
+                Ok(out) if crate::app::ok_or_absent(&out) => {
+                    let rows = out["sessions"].as_array().into_iter().flatten();
+                    live.extend(rows.filter(|r| crate::app::truthy(r.get("live"))).filter_map(|r| text(r, "session_id")).map(str::to_string));
+                }
+                _ => unsure.extend(p.code),
+            }
+        }
+        json!({"ok": true, "waits": self.waits().await, "live": live, "unsure": unsure})
+    }
+
     async fn save_waits(&self, rows: Vec<Value>) {
         if let Err(e) = self.store.write(File::Waits, &Value::Array(rows)).await {
             tracing::warn!("reflection: could not write the waits: {e}");

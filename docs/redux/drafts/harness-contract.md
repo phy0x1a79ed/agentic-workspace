@@ -2,7 +2,7 @@
 
 ## Purpose & Contents
 
-This file is the contract between the `reflection` tool and a harness plugin (`install.md` R135). A harness plugin integrates one coding agent harness: `cch` for Claude Code, `dsh` for the DeepSeek harness. The file holds the contract name, the verbs a harness plugin serves with their arguments and results, the events it sends back to reflection, and what each harness serves today. The redux-harness lane owns it. The plugin manifest and the call path are in `plugin-contract.md` (redux-core lane).
+This file is the contract between the `reflection` tool and a harness plugin (`install.md` R135). A harness plugin integrates one coding agent harness: `cch` for Claude Code, `cxh` for Codex, `dsh` for the DeepSeek harness. The file holds the contract name, the verbs a harness plugin serves with their arguments and results, the events it sends back to reflection, and what each harness serves today. The redux-harness lane owns it. The plugin manifest and the call path are in `plugin-contract.md` (redux-core lane).
 
 ## The cut
 
@@ -22,7 +22,7 @@ Each harness plugin serves one tool and declares that it implements the contract
 
 > ```
 > [[tool]]
-> name = "harness-cc"          # dsh: "harness-ds"
+> name = "harness-cc"          # cxh: "harness-cx", dsh: "harness-ds"
 > major = 1
 > service = "cch"
 > implements = ["harness@1"]
@@ -41,26 +41,41 @@ The contract name `harness` never changes. A breaking change to a verb below rai
 
 ## Addressing
 
-1. A session is named by its R9 id. Its first two characters are the platform code, and they pick the harness plugin. Each plugin answers `platform` with its code: `cc` for cch, `ds` for dsh.
-   The harness plugin mints the R9 ids of its sessions and maps them back to its harness's own ids. reflection reads only the platform code.
-2. A caller arrives at reflection as a pid that the gateway stamped, or, from an isolated session, as the R9 id the gateway's isolated door stamped (`_caller_session_id`). An id picks its provider by platform code. For a pid, reflection asks each provider `resolve {pid}`. A provider that does not own the pid answers `{mine: false}`. Exactly one provider may answer `{mine: true}`.
-3. A job id, a name or a unique prefix of an R9 id is a lookup. reflection asks each provider `find {ref}`, and refuses a ref that two sessions match.
-4. A verb that acts on a session names it with `session_id` or `ref`. With neither, it acts on the session at `pid`, the caller pid that the gateway stamped on reflection's own call. reflection passes `pid` on every such verb, so the plugin can also tell when a session acts on itself.
+1. A session is named by its R9 id. Its first two characters are the platform code, and they pick the harness plugin: `cc` for cch, `cx` for cxh, `ds` for dsh. The harness plugin mints the R9 ids of its sessions and maps them back to its harness's own ids. reflection reads only the platform code.
+2. A name is a lookup. reflection asks each provider `find {name}`, and refuses a name that two sessions hold.
+3. A verb that acts on a session names it with `session_id`. Without one, it acts on the calling session, as the call's identity names it.
+
+### Who is calling
+
+The gateway walks from the caller's pid up its ancestors and asks reflection `session_of {pid, key}` for each. reflection asks each provider `resolve {pid, key}`. The nearest pid that a provider owns decides.
+
+A harness that runs one process per session is named by its pid. A harness that runs many sessions in one process needs a session key as well:
+
+1. The plugin signs a key for each session with `awm_harness::contract::keys` and a secret in its own state folder.
+2. The session's tools hold the key in `AWM_SESSION_KEY`. `awm mcp` and the `awm` CLI send it as the `X-Awm-Session-Key` header. A harness whose sessions share one MCP process puts the key in the `awm/sessionKey` entry of each call's `_meta`, which wins over the variable.
+3. The plugin answers `resolve` from the key. It checks the signature, and then that the session is live.
+4. A pid the plugin owns with no valid key answers `{mine: true, session_id: null, error}`. The gateway gives that call no trust and stops its walk there.
+
+**WARNING** A plugin must claim every process of its harness, one that a person started by hand included. A pid that no provider claims is Tony's own shell, which is trusted.
+
+**CAUTION** A session id is no proof of identity. Never name a caller from an id, a name or a variable the session could set.
+
+A key with no owned ancestor, as in a detached shell, is resolved by itself with no `pid`. One provider may answer `mine: true`.
 
 ## Verbs
 
-Every verb takes JSON and returns JSON with `ok`. *target* below is `session_id`, `ref` or `pid` (§ Addressing, item 4). A refusal is `{ok: false, error}`. A verb the harness cannot serve answers `{ok: false, error, unsupported: true}`, never a guess.
+Every verb takes JSON and returns JSON with `ok`. *target* below is `session_id`, or nothing for the calling session (§ Addressing, item 3). A refusal is `{ok: false, error}`. A verb the harness cannot serve answers `{ok: false, error, unsupported: true}`, never a guess.
 
 | Verb | Arguments | Result |
 |---|---|---|
-| `platform` | none | `{code, name, capabilities: [verb]}`. `capabilities` lists the optional verbs it serves. |
-| `resolve` | `pid` | `{mine, session_id, name, hosting, job, cwd}`. `hosting` is `terminal`, `background` or `web`. A plugin that owns the pid but cannot tell which session called answers `session_id: null` with an `error`. |
-| `find` | `ref` | `{matches: [{session_id, name, job, live}]}` |
-| `status` | target | `{session_id, job, name, pid, live, kind, state, cwd}`. `state` is `idle`, `busy`, `waiting` (a dialog holds the session), `stopped`, or `unknown` when a live session's state cannot be read. |
-| `list` | `project?`, `scope?`, `include_stopped?` | `{sessions: [status + {session_id, job, parent, alive, kind, transcript, pinned, started_by, task_id?}]}`. Every row carries `session_id`, null before the session's first turn. `task_id` appears only when the session joined a task. |
+| `platform` | none | `{code, name, capabilities: [verb], start_options: [argument]}`. `capabilities` lists the optional verbs it serves. `start_options` lists every argument its `start` honours. reflection refuses a start that sets any other, by name, before anything is created. |
+| `resolve` | `pid?`, `key?` | `{mine, session_id, name, hosting, job, cwd, mode}`. `hosting` is `terminal`, `background` or `web`. § Who is calling says when `session_id` is null. |
+| `find` | `name` | `{sessions: [{session_id, name, job, live}]}` |
+| `status` | target | `{session_id, job, name, pid, live, kind, state, cwd}`. `state` is `idle`, `busy`, `waiting` (a dialog holds the session), `stopped`, or `unknown` when a live session's state cannot be read. `pid` is the session's own process, and null for a session that shares one. |
+| `list` | `project?`, `scope?`, `include_stopped?` | `{sessions: [status + {session_id, job, parent, alive, kind, transcript, pinned, started_by, open?}]}`. Every row carries `session_id`, null before the session's first turn. `open` says how a person opens the session (§ Shared shapes). |
 | `send` | target, `text`, `submit?`, `confirm?`, `followup?`, `delay_ms?` | `{submitted, confirmed, ticket?}`. `confirmed` says what the submit rests on, such as `record` or `enqueued`. Plain text and a slash command alike. The `text` and `followup` that reflection passes already start with the sender prefix `from <sender>@<node>: `. The plugin types them as given, never adding or stripping a prefix. A line the plugin types on its own account starts with `from <plugin>@<node>: `. A `followup` is typed once the command ends, and the answer carries its `ticket` (§ Events). |
 | `interrupt` | target | `{interrupted}` |
-| `start` | `project?`, `scope?`, `prompt?`, `name?`, `model?`, `effort?`, `trust?`, `task_id?`, `role?`, `started_by?`, `pin?`, `suggest?`, `isolated?`, `pid?` | `{session_id, job, name, cwd}` |
+| `start` | `project?`, `scope?`, `prompt?`, `name?`, `model?`, `effort?`, and any other name in `start_options` | `{session_id, job, name, cwd, open?}`. A start that fails leaves no session behind. |
 | `stop` | target, `keep?`, `confirm?` | `{stopped}`. The plugin removes the session's job. With `keep`, the job stays and a `resume` brings the session back by its id (`sessions.md` R10). The caller's own session needs `confirm`. |
 | `resume` | target, `prompt?` | `{session_id, job, live}`. Brings back a stopped session from its transcript. The target may be the session id of a retired session, whose job is gone (`sessions.md` R10 item 3). |
 | `set` | target, `model?`, `effort?`, `name?`, `cwd?`, `brief?` | `{applied: {key: outcome}}`. With `cwd`, `brief` is the line the caller's own follow-up carries once the move applied: reflection passes the new scope's brief (`scopes.md` R143). |
@@ -70,6 +85,9 @@ Optional verbs, listed in `capabilities` when served:
 
 | Verb | Harness | Use |
 |---|---|---|
+| `models` | cc, cx, ds | `{models: [Model]}`: what a session can start on (§ Shared shapes). |
+| `allowance` | cc, cx, ds | `{allowance: [Allowance]}`: what is left of each paid service. The plugin keeps an answer for a few minutes, because each read costs a call. |
+| `shared_process` | cx, ds | Not a verb. It says that one process runs many of the harness's sessions, so a scope claim rests on the session's `live` in `list` and not on a pid. |
 | `pending` | cc | The follow-ups the plugin still owes, each with its `ticket`. |
 | `mode` | cc | Put a session back into bypass permissions. |
 | `remote_control` | cc | Turn Remote Control on or off. On another session that is `busy`, the command queues behind the turn and the answer is `{applies: "turn_end", link: null}` at once. The link arrives as a `remote_control` event. |
@@ -83,6 +101,20 @@ Optional verbs, listed in `capabilities` when served:
 | `caller_of_token` | cc | `token`: the isolated session that holds a caller token, and the verbs it may call. The gateway's isolated door calls it. |
 | `daemon_status`, `daemon_ensure`, `daemon_hold`, `daemon_release` | cc | The Claude Code daemon unit. |
 | `pool_claim`, `pool_seed`, `pool_remove` | cc | The warm session that the `cx` command attaches to. |
+
+## Shared shapes
+
+The types are in `awm_harness::contract::catalogue` and `context`, with each field's meaning.
+
+- **`Model`** marks a model `available: false` with a `reason` when it cannot run now. `named_only: true` says that only Tony naming the model selects it. No default, fallback or automatic start may pick one.
+- **`Allowance`** holds one `Window` per limit. A read that failed carries its `error`, so a reader shows why a figure is missing.
+- **`open`** is `{kind: "url", value}` or `{kind: "command", value}`.
+
+`start_other` finds the harness from the model. A name on two harnesses needs `platform`. Only a Claude start has a default model.
+
+A harness plugin asks `loadout` `context` for the text of a session's harness and model: at a start, after a compact, and on the next prompt after the model changes. `loadout` is a soft call. A session starts without the text when it does not answer.
+
+`awm_harness::hooks` holds the hooks every harness runs and the installer of hook entries. A harness plugin installs its own entries, because two writers of one settings file lose each other's changes.
 
 ## Events
 
@@ -125,7 +157,7 @@ A plugin that cannot reach reflection keeps a `done`, `lost` or `clear` event an
 | `resolve` | yes | partly: a CLI caller, or an MCP caller while it is the only session with a turn running (§ dsh, item 2) |
 | `status` | yes | yes. `waiting` comes from the event stream. |
 | `send`, `interrupt` | yes | yes |
-| `start`, `resume` | yes | yes. `pin` and `isolated` are unsupported. |
+| `start`, `resume` | yes | yes, with the arguments in its `start_options` |
 | `stop` | yes | partly: cancels the turn only (§ dsh, item 5) |
 | `set` | yes | model, effort and name. `cwd` is unsupported. |
 | `compact` | yes | yes, for a preset that mounts compaction |

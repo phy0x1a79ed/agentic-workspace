@@ -11,9 +11,9 @@ name = "browser"
 path = "src/main.rs"
 
 [dependencies]
-awm-plugin-sdk = { path = "../../sdk/0.3.2/awm-plugin-sdk" }
+awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
 awm-statecheck = { path = "../../crates/awm-statecheck" }
-awm-cdp = { path = "../../sdk/0.3.2/awm-cdp" }
+awm-cdp = { path = "../../sdk/0.4.0/awm-cdp" }
 anyhow.workspace = true
 futures-util.workspace = true
 hex.workspace = true

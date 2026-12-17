@@ -10,44 +10,57 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use awm_harness::hooks::install::{install, quoted, unknown, Entry, Hook};
 use chrono::{DateTime, Local, Utc};
-use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use tokio::io::AsyncWriteExt;
 
 use crate::paths::Paths;
+use crate::resume::PLATFORM;
 use crate::settings_guard::SETTINGS_LOCK;
 
-/// One awm hook: its `cch hook` name, the Python script it replaces, and its settings entries
-/// as `(event, matcher, timeout in seconds)`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Hook {
-    pub name: &'static str,
-    pub legacy_file: &'static str,
-    pub entries: &'static [(&'static str, Option<&'static str>, u64)],
+/// cch's own hooks: the `cch hook` name, the script it replaced, and its settings entries as
+/// `(event, matcher, timeout in seconds)`.
+type Own = (&'static str, &'static str, &'static [(&'static str, Option<&'static str>, u64)]);
+
+const OWN: [Own; 5] = [
+    ("name", "awm-cx-name-hook.py", &[("UserPromptSubmit", None, 5)]),
+    ("plan-mode", "awm-reflection-mode.py", &[("PostToolUse", Some("ExitPlanMode"), 20)]),
+    ("brief", "awm-brief-hook.py", &[("SessionStart", None, 6)]),
+    ("subagent-cap", "awm-subagent-cap.py", &[("PreToolUse", Some("Agent|Task"), 5), ("SubagentStart", None, 5), ("SubagentStop", None, 5)]),
+    (REPORT, LEGACY_REPORT, &[("PostToolUse", Some("ExitPlanMode|TaskCreate|TaskUpdate|TodoWrite"), 15)]),
+];
+const REPORT: &str = "report";
+
+/// The folder of the release's tracked hooks in the deployed checkout: `table.json` and the files
+/// it names, which run from there.
+const TRACKED: &str = "core/hooks";
+
+fn own(paths: &Paths) -> Vec<Hook> {
+    OWN.iter()
+        .map(|&(name, script, entries)| Hook {
+            name: name.into(),
+            command: command(paths, name),
+            // An entry of cch at another path is the same hook.
+            was: vec![script.into(), format!("cch\" hook {name} "), format!("cch hook {name} ")],
+            entries: [(PLATFORM.to_string(), entries.iter().map(|&(event, matcher, timeout)| Entry {
+                event: event.into(), matcher: matcher.map(str::to_string), timeout: Some(timeout), ..Entry::default()
+            }).collect())].into(),
+            ..Hook::default()
+        })
+        .collect()
 }
 
-/// The hooks, with the events, matchers and timeouts `deploy-hooks.sh` installed.
-pub const HOOKS: [Hook; 5] = [
-    Hook { name: "name", legacy_file: "awm-cx-name-hook.py", entries: &[("UserPromptSubmit", None, 5)] },
-    Hook {
-        name: "plan-mode",
-        legacy_file: "awm-reflection-mode.py",
-        entries: &[("PostToolUse", Some("ExitPlanMode"), 20)],
-    },
-    Hook { name: "brief", legacy_file: "awm-brief-hook.py", entries: &[("SessionStart", None, 6)] },
-    Hook {
-        name: "subagent-cap",
-        legacy_file: "awm-subagent-cap.py",
-        entries: &[("PreToolUse", Some("Agent|Task"), 5), ("SubagentStart", None, 5), ("SubagentStop", None, 5)],
-    },
-    Hook {
-        name: "report",
-        legacy_file: LEGACY_REPORT,
-        entries: &[("PostToolUse", Some("ExitPlanMode|TaskCreate|TaskUpdate|TodoWrite"), 15)],
-    },
-];
+/// The tracked hooks of this release. None on a checkout without them.
+async fn tracked(folder: &Path) -> Result<Vec<Hook>, String> {
+    let table = folder.join("table.json");
+    match tokio::fs::read(&table).await {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", table.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(format!("{}: {e}", table.display())),
+    }
+}
 
 /// The hook script operations shipped. A running session keeps the hook set it read at start,
 /// so the script execs `cch hook report` until it is retired.
@@ -73,6 +86,8 @@ pub struct Reconciled {
     pub changes: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup: Option<PathBuf>,
+    /// The entries no table accounts for. They are left alone.
+    pub unknown: Vec<String>,
     /// The old scripts removed from `hooks/`.
     pub removed: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -81,138 +96,7 @@ pub struct Reconciled {
 
 /// The settings command for hook `name`: `"<AWM_DIR>/bin/cch" hook <name> 2>/dev/null || true`.
 pub fn command(paths: &Paths, name: &str) -> String {
-    let bin = paths.awm_dir.join("bin").join("cch").to_string_lossy().into_owned();
-    let mut quoted = String::with_capacity(bin.len());
-    for c in bin.chars() {
-        if matches!(c, '"' | '\\' | '$' | '`') {
-            quoted.push('\\');
-        }
-        quoted.push(c);
-    }
-    format!("\"{quoted}\" hook {name} 2>/dev/null || true")
-}
-
-fn entry(paths: &Paths, hook: &Hook, matcher: Option<&str>, timeout: u64) -> Value {
-    let mut out = Map::new();
-    if let Some(m) = matcher {
-        out.insert("matcher".into(), json!(m));
-    }
-    out.insert("hooks".into(), json!([{"type": "command", "command": command(paths, hook.name), "timeout": timeout}]));
-    Value::Object(out)
-}
-
-/// Whether `command` runs `hook`: the old script by its file name, or any earlier `cch hook <name>`.
-struct Matcher {
-    legacy: &'static str,
-    ported: Regex,
-}
-
-impl Matcher {
-    fn new(hook: &Hook) -> Self {
-        let pattern = format!(r#"(?:^|[/\s"'-])cch["']?\s+hook\s+{}(?:["'\s;|&)]|$)"#, regex::escape(hook.name));
-        Self { legacy: hook.legacy_file, ported: Regex::new(&pattern).expect("a fixed pattern compiles") }
-    }
-
-    fn ours(&self, hook: &Value) -> bool {
-        hook.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(self.legacy) || self.ported.is_match(c))
-    }
-
-    fn legacy(&self, hook: &Value) -> bool {
-        hook.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(self.legacy))
-    }
-}
-
-/// What placing one wanted entry into an event's list did.
-#[derive(Debug, PartialEq, Eq)]
-enum Placed {
-    Unchanged,
-    Added,
-    Replaced { legacy: bool },
-}
-
-/// Puts `want` where the first entry running this hook was, drops this hook from every other
-/// entry, and leaves each other hook in its entry. Appends `want` when no entry ran the hook.
-fn place(list: &mut Vec<Value>, want: Value, matcher: &Matcher) -> Placed {
-    let before = list.clone();
-    let mut out = Vec::with_capacity(list.len() + 1);
-    let (mut placed, mut legacy) = (false, false);
-    for item in list.drain(..) {
-        let Some(hooks) = item.get("hooks").and_then(Value::as_array).filter(|h| h.iter().any(|h| matcher.ours(h))) else {
-            out.push(item);
-            continue;
-        };
-        legacy |= hooks.iter().any(|h| matcher.legacy(h));
-        if !placed {
-            out.push(want.clone());
-            placed = true;
-        }
-        let rest: Vec<Value> = hooks.iter().filter(|h| !matcher.ours(h)).cloned().collect();
-        if !rest.is_empty() {
-            let mut kept = item.clone();
-            kept["hooks"] = Value::Array(rest);
-            out.push(kept);
-        }
-    }
-    if !placed {
-        out.push(want);
-    }
-    *list = out;
-    match (*list == before, placed) {
-        (true, _) => Placed::Unchanged,
-        (false, true) => Placed::Replaced { legacy },
-        (false, false) => Placed::Added,
-    }
-}
-
-/// Drops this hook from every entry in `list`, and each entry it leaves empty. Answers whether
-/// anything went.
-fn strip(list: &mut Vec<Value>, matcher: &Matcher) -> bool {
-    let before = list.len();
-    let mut changed = false;
-    list.retain_mut(|item| {
-        let Some(Value::Array(hooks)) = item.get_mut("hooks") else { return true };
-        let n = hooks.len();
-        hooks.retain(|h| !matcher.ours(h));
-        changed |= hooks.len() != n;
-        !hooks.is_empty()
-    });
-    changed || list.len() != before
-}
-
-/// Brings every awm entry in `doc` to today's command, and drops it from events it no longer
-/// hooks. Answers the changes and whether an old
-/// script's entry was replaced.
-fn patch(paths: &Paths, doc: &mut Map<String, Value>) -> Result<(Vec<String>, bool), String> {
-    let hooks = doc.entry("hooks").or_insert_with(|| json!({}));
-    let Value::Object(hooks) = hooks else { return Err("settings.json `hooks` is not an object".into()) };
-    let (mut changes, mut replaced_legacy) = (Vec::new(), false);
-    for hook in &HOOKS {
-        let matcher = Matcher::new(hook);
-        for &(event, m, timeout) in hook.entries {
-            let Value::Array(list) = hooks.entry(event).or_insert_with(|| json!([])) else {
-                return Err(format!("settings.json `hooks.{event}` is not a list"));
-            };
-            match place(list, entry(paths, hook, m, timeout), &matcher) {
-                Placed::Unchanged => {}
-                Placed::Added => changes.push(format!("{event} {}: added", hook.name)),
-                Placed::Replaced { legacy } => {
-                    replaced_legacy |= legacy;
-                    changes.push(format!("{event} {}: replaced", hook.name));
-                }
-            }
-        }
-        for (event, list) in hooks.iter_mut() {
-            if hook.entries.iter().any(|&(e, _, _)| e == event) {
-                continue;
-            }
-            if let Value::Array(list) = list {
-                if strip(list, &matcher) {
-                    changes.push(format!("{event} {}: removed", hook.name));
-                }
-            }
-        }
-    }
-    Ok((changes, replaced_legacy))
+    format!("{} hook {name} 2>/dev/null || true", quoted(&paths.awm_dir.join("bin").join("cch").to_string_lossy()))
 }
 
 /// Points `env.CLAUDE_CODE_SHELL_PREFIX` at `prefix`, or with None removes it, but only where it is
@@ -320,15 +204,13 @@ async fn replaced_at(marker: &Path) -> Option<DateTime<Utc>> {
 /// Points what still names the report hook at this binary: the old script, for sessions that
 /// read their hooks before this start, and the settings a restricted session starts with.
 async fn keep_report_paths(paths: &Paths) -> io::Result<()> {
-    let hook = HOOKS.iter().find(|h| h.name == "report").expect("the report hook is listed");
     let script = paths.home.root.join("hooks").join(LEGACY_REPORT);
     if tokio::fs::symlink_metadata(&script).await.is_ok() {
-        tokio::fs::write(&script, format!("#!/bin/sh\nexec {}\n", command(paths, hook.name))).await?;
+        tokio::fs::write(&script, format!("#!/bin/sh\nexec {}\n", command(paths, REPORT))).await?;
     }
+    let report: Vec<Hook> = own(paths).into_iter().filter(|h| h.name == REPORT).collect();
     let mut events = Map::new();
-    for &(event, matcher, timeout) in hook.entries {
-        events.insert(event.to_string(), json!([entry(paths, hook, matcher, timeout)]));
-    }
+    install(&mut events, &report, PLATFORM, "").map_err(io::Error::other)?;
     // Holds `lifecycle::UNATTENDED_SETTINGS` too, since a restricted start passes only this file.
     let doc = json!({"awaySummaryEnabled": false, "switchModelsOnFlag": true, "hooks": events});
     if let Some(dir) = paths.restricted_settings.parent() {
@@ -338,20 +220,21 @@ async fn keep_report_paths(paths: &Paths) -> io::Result<()> {
 }
 
 /// Records the first replacement, then removes each old script no entry names once
-/// [`RETIRE_AFTER`] has passed since. Touches no other file in `hooks/`.
-async fn retire(paths: &Paths, doc: &Map<String, Value>, replaced_legacy: bool, now: DateTime<Utc>) -> io::Result<Vec<PathBuf>> {
+/// [`RETIRE_AFTER`] has passed since. Touches no other file in `hooks/`: a running session may
+/// still run a tracked hook's old copy there, and a missing one would block its shell commands.
+async fn retire(paths: &Paths, doc: &Map<String, Value>, now: DateTime<Utc>) -> io::Result<Vec<PathBuf>> {
     let dir = paths.home.root.join("hooks");
     let named = doc.get("hooks").map(Value::to_string).unwrap_or_default();
     let mut present = Vec::new();
-    for hook in &HOOKS {
-        let path = dir.join(hook.legacy_file);
+    for (_, script, _) in OWN {
+        let path = dir.join(script);
         if tokio::fs::symlink_metadata(&path).await.is_ok() {
-            present.push((path, named.contains(hook.legacy_file)));
+            present.push((path, named.contains(script)));
         }
     }
     let marker = paths.service_dir.join(REPLACED_FILE);
     let Some(first) = replaced_at(&marker).await else {
-        if replaced_legacy || !present.is_empty() {
+        if !present.is_empty() {
             tokio::fs::create_dir_all(&paths.service_dir).await?;
             tokio::fs::write(&marker, format!("{}\n", now.to_rfc3339())).await?;
         }
@@ -412,7 +295,14 @@ async fn run(paths: &Paths, prefix: Option<&str>, now: DateTime<Utc>, out: &mut 
             _ => return Err(format!("{} is not a JSON object", settings.display())),
         },
     };
-    let (mut changes, replaced_legacy) = patch(paths, &mut doc)?;
+    let folder = paths.awm_dir.parent().unwrap_or(Path::new("/")).join(TRACKED);
+    let mut hooks = own(paths);
+    hooks.extend(tracked(&folder).await?);
+    let Value::Object(entries) = doc.entry("hooks").or_insert_with(|| json!({})) else {
+        return Err("settings.json `hooks` is not an object".into());
+    };
+    let mut changes = install(entries, &hooks, PLATFORM, &folder.to_string_lossy())?;
+    out.unknown = unknown(entries, &hooks);
     changes.extend(patch_prefix(&mut doc, prefix)?);
     if !changes.is_empty() {
         if mode.is_some() {
@@ -422,7 +312,7 @@ async fn run(paths: &Paths, prefix: Option<&str>, now: DateTime<Utc>, out: &mut 
         out.changes = changes;
     }
     keep_report_paths(paths).await.map_err(|e| format!("the report hook's files: {e}"))?;
-    out.removed = retire(paths, &doc, replaced_legacy, now).await.map_err(|e| format!("retiring the old hooks: {e}"))?;
+    out.removed = retire(paths, &doc, now).await.map_err(|e| format!("retiring the old hooks: {e}"))?;
     Ok(())
 }
 
@@ -525,13 +415,14 @@ mod tests {
             assert_eq!(hooks[event].as_array().unwrap().len(), entries, "{event}");
         }
         let text = doc.to_string();
-        for hook in &HOOKS {
-            assert!(!text.contains(hook.legacy_file), "{} still named", hook.legacy_file);
+        for (_, script, _) in OWN {
+            assert!(!text.contains(script), "{script} still named");
         }
         assert_eq!(command(&paths, "brief"), format!("\"{}/.awm/bin/cch\" hook brief 2>/dev/null || true", _tmp.path().display()));
 
         let again = reconcile_at(&paths, None, day(0)).await;
-        assert_eq!(again, Reconciled::default(), "a second run is a no-op");
+        assert_eq!((again.changes.len(), again.backup), (0, None), "a second run is a no-op");
+        assert_eq!(again.unknown.len(), 3, "each foreign hook is reported: {:?}", again.unknown);
         assert_eq!(read(&paths), doc);
     }
 
@@ -541,7 +432,7 @@ mod tests {
         let done = reconcile_at(&paths, None, day(0)).await;
         assert_eq!(done.error, None);
         assert_eq!(done.backup, None);
-        assert_eq!(read(&paths)["hooks"]["SessionStart"], json!([entry(&paths, &HOOKS[2], None, 6)]));
+        assert_eq!(read(&paths)["hooks"]["SessionStart"], json!([{"hooks": [{"type": "command", "command": command(&paths, "brief"), "timeout": 6}]}]));
     }
 
     #[tokio::test]
@@ -574,6 +465,26 @@ mod tests {
         reconcile_at(&paths, None, day(0)).await;
         reconcile_at(&paths, Some("/u/.local/bin/awm-job"), day(0)).await;
         assert_eq!(read(&paths)["env"]["CLAUDE_CODE_SHELL_PREFIX"], "/opt/mine");
+    }
+
+    #[tokio::test]
+    async fn the_releases_tracked_hooks_are_installed_and_their_old_copies_stay() {
+        let (tmp, paths) = setup();
+        let tracked = tmp.path().join(TRACKED);
+        std::fs::create_dir_all(&tracked).unwrap();
+        let table = json!([{"name": "estimate", "file": "estimate.py", "with": "python3 -S", "entries": {"cc": [{"event": "PreToolUse", "matcher": "Bash", "timeout": 5}]}}]);
+        std::fs::write(tracked.join("table.json"), table.to_string()).unwrap();
+        write(&paths, &json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 -S ~/.claude/hooks/estimate.py"}]}]}}));
+        let old = paths.home.root.join("hooks/estimate.py");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, "#").unwrap();
+        for n in [0, 30] {
+            assert_eq!(reconcile_at(&paths, None, day(n)).await.error, None);
+        }
+        let lines = commands(&read(&paths)["hooks"]["PreToolUse"]);
+        assert_eq!(lines.iter().filter(|l| l.contains("estimate.py")).count(), 1, "{lines:?}");
+        assert!(lines[0].contains(tracked.to_str().unwrap()), "{lines:?}");
+        assert!(old.exists(), "a running session may still call it");
     }
 
     #[tokio::test]

@@ -29,9 +29,6 @@ pub const SESSIONS_TOPIC: &str = "sessions";
 pub const ROW_KEYS: [&str; 8] = ["session_id", "parent", "state", "live", "alive", "kind", "name", "transcript"];
 
 
-/// The model and effort of a start that names neither.
-const DEFAULT_MODEL: &str = "opus";
-const DEFAULT_EFFORT: &str = "medium";
 const OWN_STOP: &str = "that is your own session; stopping it ends this conversation. Pass confirm=true to proceed.";
 const TERMINAL_WAIT: &str =
     "a terminal session stays open; the wake line is typed in when every listed session has retired. End your turn now";
@@ -123,7 +120,8 @@ impl<G: Gateway> App<G> {
             "resume_other" => self.resume_other(frame, args).await,
             "adopt_other" => self.on_other(frame, args, "adopt", "start_other", json!({})).await.map(|(out, _)| out),
             "wait" => self.wait(frame, args).await,
-            "waits" => Ok(json!({"ok": true, "waits": self.waits().await})),
+            "waits" => Ok(self.holders_of_claims().await),
+            "models" => Ok(self.models().await),
             "retired" => Ok(self.retired(args).await),
             "trust_set" => self.trust_set(frame, args).await,
             "retired_among" => Ok(self.retired_among(args).await),
@@ -219,14 +217,16 @@ impl<G: Gateway> App<G> {
         Ok(merged(&who, &extra))
     }
 
-    /// The session at `pid`, with its mode and trust, for the gateway's gate and stamps. One
-    /// `resolve` per provider answers both cases: a pid no harness plugin claims is
-    /// `known: false`, with the mode the plugins say of it (null when it is positively not a
-    /// started session), or `unknown` when none could say.
+    /// The session at `pid`, or the one that holds `key`, with its mode and trust, for the
+    /// gateway's gate and stamps. One `resolve` per provider answers every case: a pid no harness
+    /// plugin claims is `known: false`, with the mode the plugins say of it (null when it is
+    /// positively not a started session), or `unknown` when none could say. `owned: true` says a
+    /// harness runs the pid but the call brought no valid key for one of its sessions.
     async fn session_of(&self, args: &Value) -> Result<Value, Failure> {
         let pid = int(args, "pid");
+        let ask = json!({"pid": (pid > 0).then_some(pid), "key": args.get("key")});
         let answers: Vec<(Provider, Value)> = self
-            .everyone_on(&self.node.name(), "resolve", &json!({"pid": pid}))
+            .everyone_here("resolve", &ask)
             .await
             .into_iter()
             .filter_map(|(p, got)| got.map_err(|e| tracing::info!("reflection: {e}")).ok().map(|v| (p, v)))
@@ -240,7 +240,8 @@ impl<G: Gateway> App<G> {
                 } else {
                     modes.into_iter().find(|m| !m.is_null()).cloned().unwrap_or(Value::Null)
                 };
-                Ok(json!({"ok": true, "known": false, "mode": mode, "reason": e.to_string()}))
+                let owned = matches!(e, HarnessError::Owned(_));
+                Ok(json!({"ok": true, "known": false, "owned": owned, "mode": mode, "reason": e.to_string()}))
             }
             Ok((p, who)) => {
                 let mode = who.get("mode").cloned().unwrap_or(json!(UNKNOWN_MODE));
@@ -426,17 +427,16 @@ impl<G: Gateway> App<G> {
     async fn start_other(&self, frame: &Frame, args: &Value) -> Result<Value, Failure> {
         let actor = self.actor(frame).await;
         self.check_steer(actor.as_ref(), "start_other", None).await?;
-        let mut args = args.clone();
-        if let Some(m) = args.as_object_mut() {
-            for (key, default) in [("model", DEFAULT_MODEL), ("effort", DEFAULT_EFFORT)] {
-                if !truthy(m.get(key)) {
-                    m.insert(key.into(), json!(default));
-                }
-            }
-        }
-        let args = &args;
         if let Some(refused) = over_limit(args.get("effort")) {
             return Ok(refused);
+        }
+        let mut fwd = declared(args);
+        let p = match self.choose(&mut fwd).await? {
+            Ok(p) => p,
+            Err(why) => return Ok(reason(&why)),
+        };
+        if let Some(why) = crate::models::refuse_options(&p, &fwd) {
+            return Ok(reason(&why));
         }
         let requested = match args.get("trust").filter(|t| truthy(Some(t))) {
             Some(t) => Some(shown(Some(t))),
@@ -444,8 +444,6 @@ impl<G: Gateway> App<G> {
             None => None,
         };
         let level = self.start_level(actor.as_ref(), requested.as_deref()).await?;
-        let platform = args.get("platform").filter(|p| truthy(Some(p))).map_or_else(|| ids::Platform::Claude.code().to_string(), |p| shown(Some(p)));
-        let p = self.for_platform(&platform).await?;
         // A lobby start claims nothing until its own `cd`.
         let place = (truthy(args.get("project")) && truthy(args.get("scope")) && !truthy(args.get("suggest")))
             .then(|| (shown(args.get("project")), shown(args.get("scope"))));
@@ -458,8 +456,6 @@ impl<G: Gateway> App<G> {
                 return Ok(json!({"ok": false, "holder": holder, "reason": why}));
             }
         }
-        let mut fwd = declared(args);
-        fwd.remove("platform");
         if fwd.contains_key("prompt") {
             let prompt = self.provider_value(frame, args.get("prompt")).await;
             fwd.insert("prompt".into(), prompt);
@@ -475,6 +471,8 @@ impl<G: Gateway> App<G> {
                 return Ok(out);
             }
         }
+        out["harness"] = json!(p.tool);
+        out["open"] = crate::models::open_of(&out);
         if !level.is_empty() {
             let origin = match &frame.session_id {
                 Some(sid) => format!("session:{sid}"),
@@ -490,7 +488,8 @@ impl<G: Gateway> App<G> {
     }
 
     /// Claim the scope a started session runs in, or stop the session (scopes.md R42). The claim
-    /// carries the new session's pid, so it ends with the session's process.
+    /// carries the new session's pid, so it ends with the session's process. A session with no
+    /// process of its own has no pid, and its claim ends when it retires.
     async fn start_claim(&self, p: &Provider, place: &(String, String), out: Value) -> Value {
         let (project, scope) = place;
         let sid = text(&out, "session_id").unwrap_or_default().to_string();
@@ -568,6 +567,7 @@ impl<G: Gateway> App<G> {
             if let Some(link) = text(r, "link").map(str::to_string) {
                 r["rc_url"] = json!(link);
             }
+            r["open"] = crate::models::open_of(r);
             for key in ROW_KEYS {
                 if r.get(key).is_none() {
                     r[key] = Value::Null;
