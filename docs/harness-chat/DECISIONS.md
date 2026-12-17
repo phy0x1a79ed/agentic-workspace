@@ -94,3 +94,21 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - Files: browse from the session's folder, open, edit, upload, download, rename, and delete after a confirmation. The editor is CodeMirror.
 - Both work on every machine that is on, except alcor, which holds the sign-ins and approvals, and deneb, which is public.
 - One lock covers everything that acts. Reading works on the 12-hour sign-in. Sending a message, using the terminal or changing a file needs a passkey tap, which lasts until one hour after the last action. This also settles who may type into a session, under deneb-endpoint.
+
+## cases/questions-plans-approvals, 2026-12-17
+
+**Question.** How does an agent get an answer from Tony without blocking him from reading, or itself from working?
+
+**Tony's words.** "something like an async question would be fine. And so in addition to chat, some other window, which is a slot filled by a new module." "the question shows up in like a history, and I can answer it there, and once it answers it gets closed". "I don't want like a separate chat." Plans "work more like attachments than anything. It's like the agent producing something and then ... handing it out here as like a product". "if the harness has plan mode, we should just try to link the plan mode into the Houston format". "we want this to be intentional, so the agent needs to literally call something for it to be added to this list. And I guess this should be editable and removable."
+
+**Design.**
+- One Houston module shows one list of entries from all sessions. An entry opens, Tony answers in it, and the answer closes it. Closed entries stay in the history.
+- An entry is a question, a plan, a product or an approval. A question takes an option or free text. A product is something the agent wants a look at, answered with "looks good" or a reply.
+- The agent adds a question or a product by a deliberate call to a verb of `basic`, and goes on working. It can change or withdraw its own open entry. The answer reaches the session as a message and wakes it. Tony can dismiss an entry, and the agent is told. This verb takes the place of `request_human`, which holds one ask per session and has no answer box.
+- The harnesses' own question dialogs are soft-blocked with a line that says to use `basic`.
+- Plans come from the harness's own plan mode, which keeps its safeguards. The entry opens the plan's full markdown. Tony approves it or rejects it with a reason. Approving continues without compacting. For Claude, the plugin finds that option in the dialog by its words and presses its number, and it presses nothing when the words do not match.
+- Approvals are awm's existing ones. Each keeps its own passkey tap in alcor's frame.
+- Plans and approvals enter the list by themselves and cannot be dismissed, only answered, because the agent is stopped until then.
+- Files that need no answer stay in the chat, as cases/images-and-files says.
+
+**Evidence.** Sending a plan back through a hook and approving one by key press each worked on mizar. Picking the option by its words is under test. Codex's plan mode is read from its schema only.
