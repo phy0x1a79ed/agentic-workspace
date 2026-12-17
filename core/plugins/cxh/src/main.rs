@@ -43,14 +43,18 @@ fn open(target: &str) -> anyhow::Result<()> {
     Err(cmd.exec().into())
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// A hook blocks on a runtime of its own, so it runs before the service's exists.
+fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("hook") => std::process::exit(hooks::main(args.get(1).map(String::as_str))),
-        Some("open") => return open(args.get(1).map(String::as_str).unwrap_or_default()),
-        _ => {}
+        Some("open") => open(args.get(1).map(String::as_str).unwrap_or_default()),
+        _ => serve(),
     }
+}
+
+#[tokio::main]
+async fn serve() -> anyhow::Result<()> {
     awm_plugin_sdk::telemetry::init();
     let svc = Service::from_env()?;
     let paths = Paths::from_env();
