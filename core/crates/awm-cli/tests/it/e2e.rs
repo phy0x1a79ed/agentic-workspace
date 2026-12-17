@@ -1562,3 +1562,89 @@ fn a_plugin_hears_service_and_usage_events() {
     assert!(usage_log(&state).iter().any(same_kind), "no line written for the event's kind: {ev}");
     assert!(gw.stop().success());
 }
+
+/// A page posts to its own address and its plugin's service answers, with no tool to show for it.
+/// A plugin installed from a private project is listed only to the sessions inside that project.
+#[test]
+fn a_page_calls_its_service_and_a_private_plugin_is_listed_only_in_its_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let (core, state) = (base.join("core"), base.join("state"));
+    let fake = fake_bin();
+    let exec = |extra: &str| format!("export {extra}\nexec '{}'\n", fake.display());
+    write(&core.join("reflection/awm-plugin.toml"), &fake_manifest("reflection", "reflection", "reflection", ""));
+    write(&core.join("reflection/run.sh"), &exec(&format!("FAKE_TOOL=reflection FAKE_SESSIONS_FILE='{}'", state.join("sessions.json").display())));
+    let page = "\n[[page]]\nname = \"ui\"\ndir = \"ui\"\n";
+    write(&core.join("tooled/awm-plugin.toml"), &fake_manifest("tooled", "tooled", "tooled", page));
+    write(&core.join("tooled/run.sh"), &exec("FAKE_TOOL=tooled"));
+    write(&core.join("tooled/ui/index.html"), "tooled");
+    write(&state.join("config.toml"), &format!(
+        "node = \"e2e\"\nlisten = \"127.0.0.1:0\"\nworkspace = {base:?}\ncore_roots = [{core:?}]\ntool_wait_s = 30\nsession_cache_s = 0\n"));
+
+    // The private project `hush`, whose scope `dev` ships a page and a service with no tool.
+    let hush = base.join("private/projects/hush");
+    for scope in ["dev", "side"] {
+        write(&hush.join(scope).join(".git"), "gitdir: ../.bare/worktrees/x\n");
+    }
+    let quiet = hush.join("dev/plugin");
+    write(&quiet.join("awm-plugin.toml"), &format!("[plugin]\nname = \"quiet\"\n\n[[service]]\nname = \"quiet\"\n{page}"));
+    write(&quiet.join("run.sh"), &exec("FAKE_TOOL=quiet"));
+    write(&quiet.join("ui/index.html"), "quiet page");
+    write(&state.join("private.json"), &json!({"version": 1, "marks": [{"project": "hush", "path": hush}]}).to_string());
+    let (here, there) = (json!({"ok": true, "known": true, "session_id": format!("cc{:032x}", 1), "trust": "trusted", "mode": null, "cwd": hush.join("side")}), base.join("elsewhere"));
+    let mut outside = here.clone();
+    outside["cwd"] = json!(there);
+    let mut low = here.clone();
+    low["trust"] = json!("cooperative");
+    write(&state.join("sessions.json"), &json!({"41": here, "42": outside, "43": low}).to_string());
+
+    let gw = Gateway::start_with(&state, &[("AWM_DIR", state.to_str().unwrap())]);
+    let url = gw.url.clone();
+    let (code, out, errout) = cli(&url, &["install", quiet.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out} {errout}\n{}", log(&state));
+    let pins = std::fs::read_to_string(state.join("installed.toml")).unwrap();
+    assert!(pins.contains("project = \"hush\"") && pins.contains("scope = \"dev\""), "the install records where the plugin belongs: {pins}");
+
+    let post = |path: &str, args: Value| http().post(format!("{url}/p/{path}")).json(&args);
+    let said = post("quiet/ui/echo", json!({"text": "saved"})).send().unwrap();
+    assert_eq!((said.status().as_u16(), said.json::<Value>().unwrap()), (200, json!("saved")), "{}", log(&state));
+    let who: Value = post("quiet/ui/whoami", json!({})).send().unwrap().json().unwrap();
+    assert_eq!((who["caller_plugin"].as_str(), who["trust"].as_str()), (Some("quiet"), Some("trusted")), "{who}");
+    assert_eq!(http().get(format!("{url}/p/quiet/ui/")).send().unwrap().text().unwrap(), "quiet page");
+    let form = http().post(format!("{url}/p/quiet/ui/echo")).header("Content-Type", "text/plain").body("{}");
+    for (what, req, want) in [
+        ("a function the service lacks", post("quiet/ui/nothing", json!({})), 404),
+        ("a page the plugin lacks", post("quiet/other/echo", json!({"text": "x"})), 404),
+        ("a service with a tool answers only as that tool", post("tooled/ui/echo", json!({"text": "x"})), 404),
+        ("arguments that are no object", post("quiet/ui/echo", json!(["x"])), 400),
+        ("another site's form", form, 415),
+        ("a session below trusted", post("quiet/ui/echo", json!({"text": "x"})).header("X-Awm-Session-Pid", "43"), 403),
+    ] {
+        assert_eq!(req.send().unwrap().status().as_u16(), want, "{what}");
+    }
+
+    let tools = http().get(format!("{url}/hub/table")).send().unwrap().text().unwrap();
+    assert!(tools.contains("tooled") && !tools.contains("quiet"), "a plugin with no tool is in no tool list: {tools}");
+    let listed = |pid: &str| ["plugins", "services", "usage"].map(|verb| {
+        let text = http().post(format!("{url}/invoke")).header("X-Awm-Session-Pid", pid)
+            .json(&json!({"name": "gateway", "args": {"verb": verb}})).send().unwrap().text().unwrap();
+        assert!(text.contains("tooled") || verb == "usage", "{verb} answers: {text}");
+        text.contains("quiet")
+    });
+    assert_eq!(listed("41"), [true; 3], "a session in the plugin's project");
+    assert_eq!(listed("42"), [false; 3], "a session outside it");
+    let (code, rows, _) = cli(&url, &["gateway", "services"]);
+    let rows: Value = serde_json::from_str(&rows).unwrap();
+    let unnamed = rows.as_array().unwrap().iter().find(|r| r["name"] == "private-1").expect("a health check still sees the service");
+    assert_eq!((code, unnamed["status"].as_str(), &unnamed["pid"]), (0, Some("ready"), &Value::Null), "{unnamed}");
+    let mut out = Stream::open_as(&format!("{url}/hub/emit/awm/usage"), &[("X-Awm-Session-Pid", "42".into())]).unwrap();
+    for path in ["quiet/ui/echo", "tooled/ui/"] {
+        let req = if path.ends_with('/') { http().get(format!("{url}/p/{path}")).header("Accept", "text/html") } else { post(path, json!({"text": "x"})) };
+        assert!(req.send().unwrap().status().is_success(), "{path}");
+    }
+    let Some(awm_proto::WsMsg::Text(first)) = out.next() else { panic!("no usage event") };
+    assert!(first.contains("tooled") && !first.contains("quiet"), "an outside stream skips the private plugin's event: {first}");
+    let bare = http().get(format!("{url}/hub/plugins")).send().unwrap().text().unwrap();
+    assert!(bare.contains("tooled") && !bare.contains("quiet") && !bare.contains("hush"), "a caller that is no session: {bare}");
+    assert!(gw.stop().success());
+}
