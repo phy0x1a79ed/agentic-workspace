@@ -20,22 +20,18 @@ cases (walk the real cases through the module design)
 
 ## Waiting on the user
 
-- order: one release or two (asked 2026-12-17).
 - mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
 
 ## Stack (top first)
 
 - cases: "I want to walk through it more ... by thinking through how the real cases and features would fit". One case per message. It also settles what the first version must do.
   - Tony's framing for this topic: "the basic features that are required and see how they plug into the harness system". For each case, say which module shows it and what each harness must provide.
+- layout (current): "We can work out like how the tabbing and layout looks later." A clickable mock first, `tmp/layout/index.html`, then Tony reacts.
 - harness-side: "the harnesses somehow need to take over the functionality for remote control". The contract additions, owed to cxh/codex-harness. That session told us its contract update (feat/cxh 9ea57f30) and waits for our verb names. It was told to add nothing yet.
   - Tony, 2026-12-17: files and terminal "needs to be a Houston specific module", because "We don't want to re-implement this for all 3 harnesses". "Sub-agents is telemetry, so we have no way beyond plugging that into each harness". "you need to like partition what goes into each of the harness plugins versus what gets aggregated in Houston".
   - Agreed 2026-12-17 ("The split between Houston and Harness plugins makes sense to me"): what concerns the machine is built once in Houston, and what the agent is doing comes from its harness plugin, in one shared format. Plugins: read and follow, send, force now, stop, questions, plans and approvals, subagents, tasks and todos, model and effort, start and resume. Houston: chat display, files, terminal, voice, session tree, notifications, with a small part on every machine.
   - A new session that has no message yet shows as blank, the same for every harness: "If it's blank, it's blank". Houston takes it from awm's session list, so Codex's missing file does not matter.
-- order (current): how it ships beside the harness work
-  - Agreed with cxh/codex-harness 2026-12-17: feat/cxh releases first, with SDK 0.4.0 and the contract changes. Houston builds on the released contract, and its additions come in its own release.
-  - Open: one release with everything, or the sessions part first and the status panels second (recommended). The second needs no bridging code, because the Trilium pages stay untouched until then.
 - later, after the first version or while it is built:
-  - layout of the session view: "We can work out like how the tabbing and layout looks later." Proposed: swipe between the four on a phone, side by side on a desktop.
   - provenance tab, pushed by Tony 2026-12-17: "if you find the scope view, I think it shows like provenance and how certain things were generated ... I think the examples with AB48 project where there's like the paragraph and then you can see how each of the lines were traced back to tables. It'd be great if we can just add this as another tab ... Just so it's there and I don't forget about it." He hopes "this doesn't cause a lot of maintenance".
     - Found: awm's `scopeview` service already has this as a Svelte page. Sentences cite down to table rows through question, figure, interpretation, point and prose. The page takes node, project and scope from its address.
     - Proposed: the tab frames that page for the session's scope, so it has one home and Houston follows its changes. Not checked: how it looks on a phone. Its panels sit side by side.
@@ -133,10 +129,10 @@ cases (walk the real cases through the module design)
 
 All four have reported, and their findings are above. Their evidence is in `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
 
-None is running.
+- layout mock (Sonnet): one clickable page of the phone and desktop layout, in `tmp/layout/`.
 
 Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes that are off. Started on Tony's word. It is outside this interview.
 
 ## Closed
 
-- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update, migrate-panel, deneb-endpoint
+- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update, migrate-panel, deneb-endpoint, order

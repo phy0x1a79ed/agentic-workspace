@@ -217,3 +217,14 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - It has an address of its own, proposed as `houston.tony-xy-liu.com`. The address points at deneb, and deneb forwards the encrypted traffic to mizar unopened, as it does for alcor's address. Only mizar holds that address's private key. Tony adds the DNS record.
 - The sign-in is alcor's passkey, for 12 hours, the same as for Trilium. Nothing but the sign-in shows before it.
 - Reading needs the sign-in. Everything that acts also needs the passkey tap of cases/files-and-terminal.
+
+## order, 2026-12-17
+
+**Question.** How does Houston ship beside the harness work, and in how many releases?
+
+**Tony's words.** "B since the old pages are being folded in and cut over, this means we need the new mechanism for starting sessions. prolly one go." On the build: "can use sonnet agents to imlpemnet in parts and in parallel".
+
+**Design.**
+- feat/cxh releases first, with SDK 0.4.0 and the contract changes. Houston builds on the released contract, and its contract additions come in its own release.
+- Houston ships in one release with everything: the session modules, the status panels, the new way to start sessions, and the removal of the old Trilium pages.
+- Sonnet subagents of this session build the parts in parallel.
