@@ -1,5 +1,5 @@
 # The scopes core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/scopes.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=scopes-20b8cd517118
-file=awm-plugin-scopes-20b8cd517118-linux-x86_64-musl
-sha256=f0f8b32bf1cbe2396887ad7e919ede1b9cff397b340b14845c72b66a1bf5554f
+version=scopes-962e52f9f469
+file=awm-plugin-scopes-962e52f9f469-linux-x86_64-musl
+sha256=c9b10c330e776c14b1bb10282fe8e6e6ac857ae52b4e1b4f53c3215a7c478dc2
