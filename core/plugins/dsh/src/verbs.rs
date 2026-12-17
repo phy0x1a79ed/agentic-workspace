@@ -321,8 +321,8 @@ impl App {
                 let row = s.target(args, who).await?;
                 s.compact(&row, args.get("followup").and_then(Value::as_str), who).await
             }
-            "models" => Ok(json!({"ok": true, "models": s.catalogue.models().await})),
-            "allowance" => Ok(json!({"ok": true, "allowance": s.catalogue.allowance(self.sup.openrouter_key()).await})),
+            "models" => Ok(json!({"ok": true, "models": s.catalogue.models(s.paths.openrouter_key()).await})),
+            "allowance" => Ok(json!({"ok": true, "allowance": s.catalogue.allowance(s.paths.openrouter_key()).await})),
             "pending" => Ok(s.pending()),
             "live_session_ids" => s.live_session_ids().await,
             "mcp" => Ok(s.mcp(args, fork_pid)),

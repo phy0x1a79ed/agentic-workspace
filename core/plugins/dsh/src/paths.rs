@@ -73,6 +73,13 @@ impl Paths {
         }
     }
 
+    /// The OpenRouter key from opencode's auth store. Never logged or written anywhere.
+    pub fn openrouter_key(&self) -> Option<String> {
+        let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&self.auth_json).ok()?).ok()?;
+        let key = doc.get(crate::settings::PROVIDER_ID)?.get("key")?.as_str()?.trim().to_string();
+        Some(key).filter(|k| !k.is_empty())
+    }
+
     pub fn node_bin_file(&self) -> PathBuf {
         self.state_dir.join("node-bin")
     }

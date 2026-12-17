@@ -119,13 +119,6 @@ impl Supervisor {
         Some(v.trim().to_string()).filter(|v| !v.is_empty())
     }
 
-    /// The OpenRouter key from opencode's auth store. Never logged or written anywhere.
-    pub fn openrouter_key(&self) -> Option<String> {
-        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&self.paths.auth_json).ok()?).ok()?;
-        let key = doc.get(PROVIDER_ID)?.get("key")?.as_str()?.trim().to_string();
-        Some(key).filter(|k| !k.is_empty())
-    }
-
     /// The model route in the three parts that fail alike: provider declared, key available, and
     /// the default selection pointing at it.
     pub fn route_state(&self) -> Value {
@@ -144,7 +137,7 @@ impl Supervisor {
             "default_model": has_selection.then(|| format!("{}/{}", text("provider"), text("model"))),
             "default_model_ours": selected.get("provider").and_then(Value::as_str) == Some(PROVIDER_ID),
             "key_env": API_KEY_ENV,
-            "key_available": self.openrouter_key().is_some(),
+            "key_available": self.paths.openrouter_key().is_some(),
             "key_source": self.paths.auth_json,
         })
     }
@@ -214,7 +207,7 @@ impl Supervisor {
             let path = std::env::var("PATH").unwrap_or_default();
             cmd.env("PATH", format!("{nb}:{path}"));
         }
-        match self.openrouter_key() {
+        match self.paths.openrouter_key() {
             Some(key) => {
                 cmd.env(API_KEY_ENV, key);
             }
@@ -416,7 +409,7 @@ mod tests {
         assert_eq!(r["default_model"], format!("openrouter/{}", crate::settings::MODELS[0]));
         assert_eq!(r["default_model_ours"], true);
         assert_eq!(r["key_available"], true);
-        assert_eq!(sup.openrouter_key().as_deref(), Some("test-not-a-key"));
+        assert_eq!(sup.paths.openrouter_key().as_deref(), Some("test-not-a-key"));
     }
 
 }
