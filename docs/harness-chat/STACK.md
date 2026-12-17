@@ -18,6 +18,13 @@ Tony, 2026-12-17: "I can't use the Claude app and Claude like remote control to 
 
 The interview is closed, and the build starts. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways". This ends the hold on building and replaces the long plan review. It also changes "one release with everything" in `DECISIONS.md` § order: ship the first usable version, then grow it release by release.
 
+State, 2026-12-17 15:15:
+- **Live:** https://houston.tony-xy-liu.com reaches Houston on mizar through deneb, which never opens the TLS. Sign-in with alcor's passkey, the session tree, the list. The cloud project's `feat/houston` is released.
+- **A trial copy runs.** `gateway install` placed it from a local folder, with alcor's real key. Uninstall it (`gateway uninstall houston`) when the release brings the core plugin.
+- **Merged to awm `dev` (81cd0ff9), not released:** `read` in cch and cxh, Houston, and the approver's `/act` page for the acting lock. Until they run, the chat answers "unsupported" and the lock cannot open. The session page-backends/build holds the release train and waits on two decisions of Tony's.
+- **On `feat/harness-chat`, not on `dev`:** `read` in dsh (c4adab58).
+- Tested on mizar with a test key and real sessions: sign-in, every refusal of the lock, start, send, interrupt.
+
 Build order:
 1. First running version: the `houston` plugin on mizar with sign-in and the acting lock, the home page with the session tree, the chat (read, follow, send, stop) and the new session form. Claude sessions first, then Codex and DeepSeek.
 2. The route through deneb, so that the phone reaches it without Tailscale. Nothing goes public before the sign-in and the lock are tested.
@@ -28,10 +35,14 @@ The harness work (feat/cxh, SDK 0.4.0, the contract) is in `release` since 12e83
 
 ## Waiting on the user
 
+- The two decisions of page-backends/build, which hold the awm release train.
+- A CAA record for houston.tony-xy-liu.com, `0 issue "letsencrypt.org; validationmethods=dns-01"`, like auth's: add it through his Cloudflare tab on lyra? Recommended yes.
 - mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
 
 ## Stack (top first)
 
+- private-remote-sessions: a private project's sessions on other nodes do not show in Houston, because each node hides them from a peer. Ask Tony after first use.
+- shared-read: cch, cxh and dsh hold close copies of the paging, the cursor and the sender rules. Lift them into `awm-harness` in the simplify task.
 - later, after the first version or while it is built:
   - remove the old Trilium pages, once Tony says Houston is stable.
   - provenance tab, pushed by Tony 2026-12-17: "if you find the scope view, I think it shows like provenance and how certain things were generated ... I think the examples with AB48 project where there's like the paragraph and then you can see how each of the lines were traced back to tables. It'd be great if we can just add this as another tab ... Just so it's there and I don't forget about it." He hopes "this doesn't cause a lot of maintenance".
