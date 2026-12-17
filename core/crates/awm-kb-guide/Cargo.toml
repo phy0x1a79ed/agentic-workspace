@@ -12,6 +12,7 @@ awm-index.workspace = true
 awm-kb-source = { path = "../awm-kb-source" }
 awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
 awm-pycompat.workspace = true
+awm-sight = { path = "../awm-sight" }
 anyhow.workspace = true
 futures-util.workspace = true
 serde_json.workspace = true
@@ -20,5 +21,4 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-awm-sight = { path = "../awm-sight" }
 tempfile.workspace = true

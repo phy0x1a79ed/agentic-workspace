@@ -56,7 +56,7 @@ pub fn router(gw: Arc<Gateway>) -> Router {
         .route("/hub/uninstall", post(uninstall))
         .route("/p/{plugin}/{page}", get(page_root))
         .route("/p/{plugin}/{page}/", get(page_root))
-        .route("/p/{plugin}/{page}/{*path}", get(page_file))
+        .route("/p/{plugin}/{page}/{*path}", get(page_file).post(page_call))
         // A call can carry a file inline (`files.rs`).
         .layer(DefaultBodyLimit::max(crate::files::MAX_REQUEST_BYTES))
         .layer(axum::middleware::from_fn_with_state(gw.clone(), admit))
@@ -254,8 +254,9 @@ fn page_plugin(referer: &str) -> Option<String> {
     Some(plugin.to_string())
 }
 
+/// A probe that names no session sees no private plugin.
 async fn status(State(gw): Gw) -> Json<Value> {
-    Json(gw.status())
+    Json(gw.status(&Caller::default()))
 }
 
 #[derive(Deserialize)]
@@ -322,8 +323,9 @@ struct UsageQuery {
     days: Option<i64>,
 }
 
-async fn usage_get(State(gw): Gw, Query(q): Query<UsageQuery>) -> Json<Value> {
-    Json(json!(gw.usage.tally(q.days.unwrap_or(crate::usage::WINDOW_DAYS))))
+async fn usage_get(State(gw): Gw, h: HeaderMap, Query(q): Query<UsageQuery>) -> Result<Json<Value>, ApiError> {
+    let ctx = context(&gw, &h, Surface::Http).await?;
+    Ok(Json(gw.usage_view(q.days.unwrap_or(crate::usage::WINDOW_DAYS), &ctx.caller)))
 }
 
 async fn usage_post(State(gw): Gw, Json(ev): Json<UsageEvent>) -> Result<Json<Value>, ApiError> {
@@ -563,8 +565,9 @@ async fn contract_providers(State(gw): Gw, Path(contract): Path<String>) -> Resu
     Ok(Json(json!(gw.providers(&name, major))))
 }
 
-async fn plugins(State(gw): Gw) -> Json<Value> {
-    Json(gw.load_snapshot())
+async fn plugins(State(gw): Gw, h: HeaderMap) -> Result<Json<Value>, ApiError> {
+    let ctx = context(&gw, &h, Surface::Http).await?;
+    Ok(Json(gw.plugins_view(&ctx.caller)))
 }
 
 async fn reload(State(gw): Gw, h: HeaderMap, body: Option<Json<Value>>) -> Result<Json<Value>, ApiError> {
@@ -578,11 +581,14 @@ struct InstallBody {
     sources: Vec<String>,
     #[serde(default)]
     approval: Option<String>,
+    #[serde(flatten)]
+    home: Option<crate::install::Home>,
 }
 
 async fn install(State(gw): Gw, h: HeaderMap, Json(body): Json<InstallBody>) -> Result<Json<Value>, ApiError> {
     refuse_token(&h)?;
-    gw.install(&body.sources, body.approval.as_deref(), None).await.map(Json)
+    let ctx = context(&gw, &h, Surface::Http).await?;
+    gw.install(&body.sources, body.approval.as_deref(), body.home, &ctx.caller).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -601,6 +607,14 @@ async fn page_root(State(gw): Gw, Path((plugin, page)): Path<(String, String)>) 
 
 async fn page_file(State(gw): Gw, Path((plugin, page, path)): Path<(String, String, String)>) -> Response {
     serve_page(&gw, &plugin, &page, &path)
+}
+
+/// `POST /p/<plugin>/<page>/<function>`: a page calls its own plugin's service, with the
+/// arguments as the body. The JSON body type keeps another site's form from posting here.
+async fn page_call(State(gw): Gw, Path((plugin, page, function)): Path<(String, String, String)>, h: HeaderMap, Json(args): Json<Value>) -> Result<Json<Value>, ApiError> {
+    refuse_token(&h)?;
+    let ctx = context(&gw, &h, Surface::Page).await?;
+    gw.page_call(&plugin, &page, &function, args, &ctx).await.map(Json)
 }
 
 fn serve_page(gw: &Gateway, plugin: &str, page: &str, path: &str) -> Response {
