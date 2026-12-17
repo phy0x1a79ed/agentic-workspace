@@ -27,10 +27,10 @@ static COMMAND_ENTRY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)\A<command-name>(/\S+)</command-name>.*?<command-args>(.*?)</command-args>")
         .expect("valid regex")
 });
-static COMMAND_STDOUT: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static COMMAND_STDOUT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)\A<local-command-stdout>(.*)</local-command-stdout>\z").expect("valid regex")
 });
-static ANSI: LazyLock<Regex> =
+pub(crate) static ANSI: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").expect("valid regex"));
 
 /// The body of a paste envelope `<pasted_content id="X">\n…\n</pasted_content id="X">`.
@@ -47,7 +47,7 @@ fn paste_body(text: &str) -> Option<&str> {
 }
 
 /// `text` stripped, with any paste envelope or command envelope removed.
-fn unwrapped(text: &str) -> String {
+pub(crate) fn unwrapped(text: &str) -> String {
     let text = text.trim();
     if let Some(body) = paste_body(text) {
         return body.trim().to_string();
@@ -58,7 +58,7 @@ fn unwrapped(text: &str) -> String {
     text.to_string()
 }
 
-fn truthy(v: Option<&Value>) -> bool {
+pub(crate) fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
@@ -83,7 +83,7 @@ fn truthy_str(v: Option<&Value>) -> Option<String> {
     truthy(v).then(|| py_str(v))
 }
 
-fn str_of(v: Option<&Value>) -> &str {
+pub(crate) fn str_of(v: Option<&Value>) -> &str {
     v.and_then(Value::as_str).unwrap_or("")
 }
 
@@ -163,7 +163,7 @@ async fn exists(path: &Path) -> bool {
 ///
 /// Zero means "cannot be dated", so a caller asking for events since some moment does not count
 /// it. That is the safe direction: an identical line from an earlier compaction must not answer.
-fn stamp_ms(entry: &Object) -> i64 {
+pub(crate) fn stamp_ms(entry: &Object) -> i64 {
     let raw = str_of(entry.get("timestamp"));
     if raw.is_empty() {
         return 0;

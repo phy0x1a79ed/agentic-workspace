@@ -13,7 +13,7 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::app::{now_ms, text, App, Done, Fail, Who};
 use crate::rpc::{Notice, Rpc};
 use crate::store::{Phase, Record};
-use crate::threads::Status;
+use crate::threads::{Queued, Status};
 
 /// How long a compaction and the turns before it may take before the follow-up is given up.
 pub const COMPACT_WAIT: Duration = Duration::from_secs(1800);
@@ -126,7 +126,9 @@ impl App {
         let live = self.live(rec);
         let input = json!([{"type": "text", "text": body}]);
         if live.status == Status::Active {
-            rpc.call("thread/queue/add", json!({"threadId": rec.thread, "clientUserMessageId": uuid::Uuid::new_v4().to_string(), "input": input})).await?;
+            let client_id = uuid::Uuid::new_v4().to_string();
+            rpc.call("thread/queue/add", json!({"threadId": rec.thread, "clientUserMessageId": client_id, "input": input})).await?;
+            self.server.tracker.enqueued(&rec.thread, Queued { client_id, text: body.to_string(), at: now_ms() });
             return Ok(json!({"ok": true, "submitted": true, "confirmed": "enqueued", "text": body}));
         }
         let ask = json!({"threadId": rec.thread, "input": input, "collaborationMode": Self::collaboration(rec)});
@@ -501,7 +503,7 @@ pub mod tests {
 
     #[test]
     fn only_a_trusted_caller_or_a_plugin_that_names_no_session_may_approve() {
-        let who = |session: Option<&str>, trusted, plugin| Who { session: session.map(str::to_string), trusted, plugin };
+        let who = |session: Option<&str>, trusted, plugin| Who { session: session.map(str::to_string), trusted, plugin, remote: false };
         assert!(who(None, true, false).may_approve());
         assert!(who(None, false, true).may_approve());
         assert!(!who(None, false, false).may_approve(), "a session that dropped its key");

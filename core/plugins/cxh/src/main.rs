@@ -11,6 +11,7 @@ mod identity;
 mod live;
 mod control;
 mod paths;
+mod read;
 mod rpc;
 mod server;
 mod start;
@@ -65,7 +66,7 @@ async fn serve() -> anyhow::Result<()> {
         svc.verb(HARNESS_TOOL, verb, &spec.description, spec.params, move |c: Call| {
             let app = app.clone();
             async move {
-                let who = Who { session: c.caller_session().map(str::to_string), trusted: c.trusted(), plugin: c.caller_plugin().is_some() };
+                let who = Who { session: c.caller_session().map(str::to_string), trusted: c.trusted(), plugin: c.caller_plugin().is_some(), remote: c.remote() };
                 let out = app.handle(verb, &c.args, &who).await?;
                 Ok::<_, VerbError>(if verb == "list" { awm_sight::Sight::of(&c).trim(out, "sessions") } else { out })
             }

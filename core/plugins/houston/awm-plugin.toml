@@ -1,0 +1,37 @@
+# Houston: one web interface to the agent sessions of every node (docs/harness-chat/DECISIONS.md).
+# It runs on one node. Its server checks alcor's signed grants itself, so nothing on this node
+# that can reach its loopback port can read or act without a passkey sign-in.
+[plugin]
+name = "houston"
+version = "0.1.0"
+exclusive = true
+
+[[service]]
+name = "houston"
+
+[[tool]]
+name = "houston"
+major = 1
+verbs = ["status"]
+
+[needs]
+# alcor's grant key, for the sign-in and the acting lock.
+secrets = ["AWM_APPROVER_GRANT_PUBKEY"]
+network = []
+platform = ["linux"]
+
+[[calls]]
+contract = "harness@1"
+verbs = ["list", "read", "send", "interrupt"]
+soft = true
+
+[[calls]]
+tool = "reflection"
+verbs = ["models", "start_other"]
+emits = ["sessions"]
+soft = true
+
+[[calls]]
+tool = "journal"
+verbs = ["fetch", "lineage"]
+soft = true

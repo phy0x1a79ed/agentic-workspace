@@ -220,6 +220,22 @@ async function pageTwofa() {
   main.append(go);
 }
 
+async function pageAct() {
+  lede.textContent = "One passkey tap lets this browser send messages, use the terminal and change files. It ends an hour after the last action.";
+  const go = primary("Unlock with passkey", async () => {
+    go.disabled = true;
+    const browser = data.nonce, site = data.site;
+    try {
+      const begin = await api("/api/act/begin", { site, browser });
+      const assertion = await tap(begin.options);
+      const out = await api("/api/act/finish", { nonce: begin.nonce, site, browser, assertion });
+      say("Unlocked.");
+      tell({ type: "awm-grant", grant: out.grant });
+    } catch (e) { say(e.message, true); go.disabled = false; }
+  });
+  main.append(go);
+}
+
 // With a link in the hash, enrol now. With none, ask: show a code, and wait for Tony to approve it.
 async function pageEnrol() {
   const name = el("input", { id: "name", placeholder: "phone" });
@@ -290,5 +306,5 @@ async function pageDevices() {
   main.append(ul);
 }
 
-const pages = { signin: pageSignin, approve: pageApprove, twofa: pageTwofa, enrol: pageEnrol, devices: pageDevices };
+const pages = { signin: pageSignin, approve: pageApprove, twofa: pageTwofa, act: pageAct, enrol: pageEnrol, devices: pageDevices };
 (pages[document.body.dataset.page] || (async () => say("Unknown page.", true)))().catch((e) => say(e.message, true));

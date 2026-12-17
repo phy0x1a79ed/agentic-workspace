@@ -1,0 +1,255 @@
+# Houston: decisions
+
+One section per closed topic, in the order they closed. Open topics are in `STACK.md`.
+
+## scope, 2026-12-17
+
+**Question.** What does the chat take over from Remote Control, and for which sessions?
+
+**Tony's words.** "Yeah, the idea is full replacement." and "if we can just get like a web view on a website, that's good enough. Sorry, that's a mobile view."
+
+**Design.** One chat for every session on every node, for all three harnesses, Claude Code included. It is a website with a mobile view, and no native app. Remote Control stays on for Claude sessions as a fallback until Tony says to turn it off (recommended, and he did not object).
+
+## front-end, 2026-12-17 (tentative: "expect refinements and changes")
+
+**Question.** Adapt the DeepSeek front end, lift parts of it, or build our own, and in what shape?
+
+**Tony's words.** "you've really struggled with React ... That's why everything is in Svelte. So maybe that's another point towards greenfielding." "this plugin that we are designing is itself a hub of plugins ... These are not AWM plugins. We do not want an AWM release on each update." On the name: "Houston after the NASA mission control centre".
+
+**Design.**
+- A new awm plugin, `houston`, in Svelte, with its own release. Nothing of the DeepSeek client is adapted. A few hundred lines of its plain TypeScript (terminal colours, streaming markdown) may be copied under MIT.
+- Houston is a hub of its own modules. First modules: session tree, chat, voice, Events, status, files, terminal, machines, and new session (changed by the later topics).
+- Modules never call each other. They post to a shared message board, started from Dex's `space.ts`. Standing facts replay to a module that arrives late.
+- A module updates on its own, with no awm release, and its previous version is kept. An open page gets the new version when it is refreshed (changed by cases/module-update).
+
+## cases/send-and-read, 2026-12-17
+
+**Question.** How do replies appear, and what does a message sent mid-turn do?
+
+**Tony's words.** "we can just do whatever the harness supports, right?" "for the other ones that can actually stream, we should let them stream." On a message sent mid-turn: "like A, but maybe a smarter A. Like if we can't do smarter, then just like next turn or next step is fine. We probably don't want B." "we also do want like a force now button that Claude also has."
+
+**Design.**
+- Houston shows what each harness gives. Codex and DeepSeek stream word by word. Claude's messages appear whole, and streaming them is later work.
+- A message sent while the agent is busy goes in at the harness's own next good point, without stopping the agent. Houston does not hold it to the end of the turn.
+- A waiting message has a "force now" button. Stop is a separate button.
+- The session tree posts "selected" to the board, and chat loads the latest page from that machine. A sent message shows sending, then received. One "working" line folds the steps. A reconnect asks only for what it missed.
+
+## cases/images-and-files, 2026-12-17
+
+**Question.** How do files go both ways, and does the chat keep a copy or a link?
+
+**Tony's words.** "I think Houston's tool should be called basic. And it should replace these functionalities in the specific harnesses. We can just like soft block that and just say, please use basic instead of your normal tools." "instead of temp folder, it links like a real file path, and then if it changes, it changes. If it's gone, it's gone." "I do want option B".
+
+**Design.**
+- Houston gives agents one tool, `basic`, in all three harnesses. It replaces the harness's own version of each thing it covers, starting with showing a file. A harness's own tool is soft-blocked: the call is refused with a line that says to use `basic`.
+- A shown file is a link to its real path on its machine. No copy is kept. The chat shows the file as it is now, and says so when it is gone.
+- A file from Tony lands as a real file on the session's machine, and the agent gets its path.
+- Images show in the chat. Other files show as a card.
+
+## names, 2026-12-17
+
+**Question.** What are Houston's parts called, so that they are not confused with awm plugins?
+
+**Tony's words.** "let's lock in Houston modules and they fill slots." "AWM has plugins that offer services while Houston has modules that fill slots."
+
+**Design.** awm has plugins that offer services. Houston has modules that fill slots. Where the slot does not matter, say only "module".
+
+## cases/voice, 2026-12-17
+
+**Question.** How does Tony talk to an agent of any harness from his phone?
+
+**Tony's words.** "Using Claude to run the speech to text is pretty clever." "looks like a singleton pattern. And so it'll run on Alcor. So we might as well just bring back the speech to text plugin ... in name only, since we're re-implementing it using this clever Claude hack. I probably want it to be hot rather than only there when we need it. I mean, you can even run in a container."
+
+**Design.**
+- An awm plugin `stt`, a singleton on alcor, takes audio and returns text. Any plugin can call it. Nothing of the old `stt` comes back but the name.
+- It keeps one Claude Code process running in a container and uses its dictation. A stand-in `arecord` feeds it the audio. The process has no tools, saves nothing that stays, shows in no session list, and restarts when it dies. The text is read from the input box and never submitted, so no model runs.
+- Houston's voice module records on the phone, calls `stt`, and puts the text in the message box, where Tony checks it before he sends it.
+- The phone keyboard's dictation is the fallback, because feeding Claude's dictation from a program is not a documented use and an update can break it.
+
+**Evidence.** Two synthetic clips came back right on mizar, about 0.3 s after the key was released. Facts and limits are in `STACK.md`. The container on alcor has a sign-in of its own since 2026-12-17, valid until 2027-01-15. Tested there the same day with a limit of 1 CPU and 1 GB: six synthetic clips in one process came back right, about 0.35 s after the key was released, with nothing left over between clips. It idles at about 343 MB and under 1% CPU.
+
+**Added 2026-12-17, when Tony reopened the topic.**
+- Live text: "it would be great if the in progress dictation gets streamed back, and so that I can see what I've said". `stt` sends the words on as they appear, and the message box replaces them with the final text. Tested with a synthetic clip on mizar: the words run about a second behind the speech.
+- Sign-ins: every claude.ai sign-in ends after about a month, and use does not extend it. Tony chose to build nothing for this. He renews in a terminal. When the sign-in of `stt` on alcor has ended, the voice module says so, and the phone keyboard's dictation is the fallback.
+
+## cases/session-tree, 2026-12-17 (first version, "We can iterate on the tree later")
+
+**Question.** How does Houston show how sessions relate to each other?
+
+**Tony's words.** "instead of like a flat list, I think my real work exists as like a DAG." "I'm really liking the radial tree view." "I really like what you did with the time going outwards radially." "We just do like a phylogenetic layout with horizontal lines being arc segments. That's good enough."
+
+**Design.**
+- One circular tree, read as a phylogenetic tree: "radius means, I guess, time, and then x-axis is like somehow similarity". The rim is now, and neighbours around the ring are the most related. There is no second panel.
+- Only two kinds of line exist. A line of sessions goes straight outwards, and a branch leaves its parent as an arc along the ring. Nothing is drawn diagonally or across the circle.
+- Branches come from links and not from projects, which only set the colour. Links are: started by, cites, next in the same scope, journals read, messages sent, and git merges. Weaker relations join what is left as faint branches. A session with no relation sits in a tray.
+- Dragging turns the tree and moves in time, and pinching zooms. Zooming in straightens the tree. A slider folds sessions that are close together into one node with a count.
+- Selecting a session highlights the sessions it also links to and lists them. No line is drawn for these.
+- Later, not now: close sessions sliding into a straight Git-style line at high zoom.
+
+## cases/files-and-terminal, 2026-12-17
+
+**Question.** How does Tony change files and run commands on his machines from his phone?
+
+**Tony's words.** "what I'm lacking is some way to manipulate files and run terminal commands through my phone, and I think this Houston should help us with that. That would allow me to do things like log into Codex". "We don't want to re-implement this for all 3 harnesses. That needs to be a Houston specific module." "option A for security makes sense. We may just want to have the page show like a tmux terminal."
+
+**Design.**
+- Two Houston modules, files and terminal, with a small part on every machine. The harness plugins provide nothing here.
+- The terminal shows a tmux session on the machine. It stays when the page closes, and a computer can attach to the same one. A row of keys gives what a phone lacks: Esc, Tab, Ctrl and the arrows.
+- Files: browse from the session's folder, open, edit, upload, download, rename, and delete after a confirmation. The editor is CodeMirror.
+- Both work on every machine that is on, except alcor, which holds the sign-ins and approvals, and deneb, which is public.
+- One lock covers everything that acts. Reading works on the 12-hour sign-in. Sending a message, using the terminal or changing a file needs a passkey tap, which lasts until one hour after the last action. This also settles who may type into a session, under deneb-endpoint.
+
+## cases/questions-plans-approvals, 2026-12-17
+
+**Question.** How does an agent get an answer from Tony without blocking him from reading, or itself from working?
+
+**Tony's words.** "something like an async question would be fine. And so in addition to chat, some other window, which is a slot filled by a new module." "the question shows up in like a history, and I can answer it there, and once it answers it gets closed". "I don't want like a separate chat." Plans "work more like attachments than anything. It's like the agent producing something and then ... handing it out here as like a product". "if the harness has plan mode, we should just try to link the plan mode into the Houston format". "we want this to be intentional, so the agent needs to literally call something for it to be added to this list. And I guess this should be editable and removable."
+
+**Design.**
+- One Houston module shows one list of entries from all sessions. An entry opens, Tony answers in it, and the answer closes it. Closed entries stay in the history.
+- An entry is a question, a plan, a product or an approval. A question takes an option or free text. A product is something the agent wants a look at, answered with "looks good" or a reply.
+- The agent adds a question or a product by a deliberate call to a verb of `basic`, and goes on working. It can change or withdraw its own open entry. The answer reaches the session as a message and wakes it. Tony can dismiss an entry, and the agent is told. `request_human` stays as it is beside it (changed by cases/notification).
+- The harnesses' own question dialogs are soft-blocked with a line that says to use `basic`.
+- Plans come from the harness's own plan mode, which keeps its safeguards. The entry opens the plan's full markdown. Tony approves it or rejects it with a reason. Approving continues without compacting. For Claude, the plugin finds that option in the dialog by its words and presses its number, and it presses nothing when the words do not match.
+- Approvals are awm's existing ones. Each keeps its own passkey tap in alcor's frame.
+- Plans and approvals enter the list by themselves and cannot be dismissed, only answered, because the agent is stopped until then.
+- Files that need no answer stay in the chat, as cases/images-and-files says.
+
+**Evidence.** Sending a plan back through a hook and approving one by key press each worked on mizar. Picking the option by its words worked in five of five approvals, kept the context, and pressed nothing in three mismatch tests. Details are in `STACK.md`. Codex's plan mode is read from its schema only.
+
+## cases/subagents-and-status, 2026-12-17
+
+**Question.** What does Tony see and control of a session's background work?
+
+**Tony's words.** "a separate status window for the session itself, which should list its current context limits. You know, if the agent is working or waiting, how many background tasks are running, how many background agents are running, stuff like that. Like a separate panel. Right, and this is per session." "I haven't had to talk to a sub-agent directly, and I don't think that's really needed." On the list below: "if it's just a text description, yeah, that looks right."
+
+**Design.**
+- A status module per session shows: working, waiting or idle; how full the context is; the running subagents and background tasks, with counts; the agent's to-do list; the model and effort, as text only, because the model is fixed for a session.
+- Opening a subagent shows its transcript, read only. Opening a task shows its output live. Each has its own stop button. Tony does not write to a subagent.
+- Subagents do not appear in the session tree.
+- The session view holds four elements: chat, the question and show-me list, status, and files with the terminal. "We can work out like how the tabbing and layout looks later."
+
+**Not tested.** Stopping one subagent or task from outside, on any harness. How DeepSeek reports its context use.
+
+## cases/workspace-view, 2026-12-17
+
+**Question.** How does Tony look around a session's workspace, and is a fork of VS Code worth it?
+
+**Tony's words.** "we probably also want the file and terminal viewer. So that's 4 elements." "light viewer it is."
+
+**Design.**
+- No fork of VS Code. Houston's files module is a light viewer: a folder list, files with code colouring and simple editing, a view of what the agent changed, and the terminal beside it. It builds on CodeMirror and follows cases/files-and-terminal.
+- A button that opens unmodified code-server on a desktop can come later.
+
+**Evidence.** code-server at phone size was unusable, and cost 0.7 to 1.5 GB of memory per open window. CodeMirror with its diff view is 177 KB and opened in under a second at phone size.
+
+## names/events, 2026-12-17
+
+**Question.** What is the shared space for questions, plans, products and approvals called?
+
+**Tony's words.** "It's really like a space to share things." "instead of desk, which is pretty close, let's call it just events."
+
+**Design.** The module is called Events. The home page shows the entries of all sessions, and a session view shows only its own. It is not the event stream of a harness, so in code and docs write "Events module" where the two could be confused.
+
+## cases/model-and-effort, 2026-12-17
+
+**Question.** Can Tony change a session's model, or move its work to another harness, from Houston?
+
+**Tony's words.** "I don't think I've ever, maybe rarely, actually changed models in the middle of a session. I think that that's better handled through like a handoff. So we should probably not even be able to choose or change the model mid-session on Houston." On a handoff button: "we dont need a mechanism for this. agents can already do this with start other and retire".
+
+**Design.**
+- Houston has no model switch and no handoff action. Status shows the model and effort as text.
+- To move work to another model or harness, Tony tells the agent in the chat. The agent starts the new session with `start_other` and closes itself with `retire`.
+
+## cases/new-session, 2026-12-17
+
+**Question.** How does Tony start a session from his phone?
+
+**Tony's words.** "can we have a harness selector -> this shows what models can select". On choosing a workspace: "no workspce, same as now".
+
+**Design.**
+- The form asks for machine, harness, model and effort, in that order. Each choice narrows the next: the harnesses installed on that machine, the models of that harness, the efforts of that model. It remembers the last choices.
+- The remaining allowance shows beside each harness. A model that cannot run now is greyed out with its reason.
+- The form does not ask for a workspace. The first message says what Tony wants, and the agent finds or creates the workspace.
+- A start opens the empty chat.
+
+## cases/notification, 2026-12-17
+
+**Question.** How does Tony learn that an agent needs him while Houston is closed?
+
+**Tony's words.** "no, but agents can still use request_human. no change vs now".
+
+**Design.**
+- Houston sends no notifications, and a new entry in Events does not send one.
+- An agent that needs Tony's attention calls `request_human`, which sends the Discord or Slack message as it does now.
+
+## cases/module-update, 2026-12-17
+
+**Question.** What happens to an open page when a module is updated?
+
+**Tony's words.** "swap on refresh is fine".
+
+**Design.**
+- An open page keeps the modules it loaded. A refresh loads the new ones. Houston needs no mark, no prompt and no swapping inside a running page.
+- A refresh keeps the place in the chat and the unsent text.
+- The previous version stays installed, so a broken module can go back to it.
+
+## migrate-panel, 2026-12-17
+
+**Question.** What happens to the two awm pages in Trilium?
+
+**Tony's words.** "The Trillium page is being remodeled into Houston, so that means we'll need like all the telemetry stuff. We could just like port it over as is, maybe. Okay, that's dangerous." "Each of those can maybe become their own page or be ported over as a panel." On removing the old pages in the same release: "A".
+
+**Design.**
+- The status page is rebuilt as three Houston panels on one page. Machines: load, memory, disk, problems, SSH connections and outsourcing. Services: what runs where, with the on/off switches, each under its own passkey tap. Connections: how the machines link, and which service calls which. The data stays alcor's `/api/metrics`.
+- The sessions page goes. The home page takes its place, with the session tree, Events from all sessions and New. The button that arms 2FA approvals moves there.
+- The old Trilium pages stay, unchanged, beside the Houston ones until Tony says the new ones are stable. "i would feel more comfortable if the existing trillium pages stayed until new mechanisms are stable" (2026-12-17, replaces his earlier choice to remove them in the same release). Their removal is a small release of its own.
+- This replaces the 2026-11-01 choice to keep the Control panel in Trilium (`docs/redux/queue.md` R61).
+
+## deneb-endpoint, 2026-12-17
+
+**Question.** How does Tony's phone reach Houston, and who may use it?
+
+**Tony's words.** "served on Deneb, so that it's reachable publicly but requires the same login system that Trillium uses". On running it on mizar behind deneb: "A".
+
+**Design.**
+- Houston's server runs on mizar, which reaches every node but macpro. When mizar is down, Houston is down.
+- It has an address of its own, proposed as `houston.tony-xy-liu.com`. The address points at deneb, and deneb forwards the encrypted traffic to mizar unopened, as it does for alcor's address. Only mizar holds that address's private key. Tony adds the DNS record.
+- The sign-in is alcor's passkey, for 12 hours, the same as for Trilium. Nothing but the sign-in shows before it.
+- Reading needs the sign-in. Everything that acts also needs the passkey tap of cases/files-and-terminal.
+
+## order, 2026-12-17
+
+**Question.** How does Houston ship beside the harness work, and in how many releases?
+
+**Tony's words.** "B since the old pages are being folded in and cut over, this means we need the new mechanism for starting sessions. prolly one go." On the build: "can use sonnet agents to imlpemnet in parts and in parallel".
+
+**Design.**
+- feat/cxh releases first, with SDK 0.4.0 and the contract changes. Houston builds on the released contract, and its contract additions come in its own release.
+- Houston ships its first usable version early and grows release by release: "just get something up and running. will need to iterate through use anyways" (2026-12-17, replaces one release with everything). `STACK.md` § Current has the order. The old Trilium pages keep working beside it and go later, on Tony's word (see migrate-panel).
+- Sonnet subagents of this session build the parts in parallel.
+
+## harness-side, 2026-12-17
+
+**Question.** What must each harness plugin add, so that Houston works the same over all three?
+
+**Tony's words.** "you need to like partition what goes into each of the harness plugins versus what gets aggregated in Houston." "Sub-agents is telemetry, so we have no way beyond plugging that into each harness". "The split between Houston and Harness plugins makes sense to me".
+
+**Design.** What concerns the machine is built once in Houston. What the agent is doing comes from its harness plugin, in one shared format. The harness plugins add these to the contract, and the plan names the verbs:
+- Read a session's conversation in pages from the end, and follow it live, with word-by-word text where the harness gives it.
+- Send with "force now". Plain send, stop and start exist already.
+- Report a plan that waits, with its full text, and approve it without compacting or reject it with a reason.
+- List the subagents and background tasks, read one's transcript or live output, and stop one.
+- Report how full the context is, the to-do list, and the model and effort.
+- Refuse the harness's own question and show-file tools with a line that says to use `basic`.
+
+## layout, 2026-12-17
+
+**Question.** How do the parts sit on a phone and on a desktop?
+
+**Tony's words.** On a clickable mock: "A", good enough to build.
+
+**Design.** The mock is `docs/harness-chat/mock/index.html`.
+- Phone: a bottom bar with Tree, Events, New, Machines and the lock. A session replaces the screen, with Chat, Events, Status and Files as tabs that also swipe. The terminal is inside Files.
+- Desktop: with no session open, the tree fills the middle and all waiting events are on the right. An open session puts the tree or the events on the left, the chat in the middle, and Events, Status or Files on the right. The columns can be dragged. Machines shows in the middle.
+- For the tree in the build: fold fewer sessions by default, and narrow the sideways gaps as the view zooms in.
