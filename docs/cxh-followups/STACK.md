@@ -5,16 +5,17 @@
 **Background.** Journal d9769aaf-2d81-4c2a-9270-6164c7d9046e, and `~/.local/state/awm-cutover-20261217/HANDOFF.md` on mizar, which also lists the limits.
 
 ## Current
-deepseek-provider
+openrouter-key-mizar
 
 ## Waiting on the user
-- deepseek-provider: which provider serves the hosted model.
+- deepseek-provider: his word to close it.
+- openrouter-key-mizar: make a key, then run `dsh-openrouter-key` on mizar.
 
 ## Preferences
 - 2026-12-17: plain chat text with lettered options, one topic at a time, bare URLs. Close a topic only when Tony says so.
 
 ## Stack
-- deepseek-provider: the default pin `deepseek` answers 404 until https://openrouter.ai/settings/privacy allows it, or pin another provider. CoreWeave answered nothing on 2026-12-17 (OpenRouter status -5). Tony wants a stable price of at most $0.10 in, and proposed a max price over a fixed provider. Tested: it works. Open: 8-bit only (suggested) or any precision. Needs a change to `core/plugins/dsh/src/pin.rs`.
+- deepseek-provider: done, not closed. "morph then": `DSH_OPENROUTER_PROVIDER = "morph/fp8"` on mizar and altair, live and in cloud dev 1a56854, release 578e73b. A DeepSeek session on altair used a file tool and Morph answered. Considered and passed over: a price cap over several providers, which needs a code change.
 - openrouter-key-mizar: make a key and save it with `dsh-openrouter-key`, not `opencode auth login` as the card said
 - board-popup: look at the New agent popup, then start one Codex and one DeepSeek session from it
 - old-deepseek-sessions: delete three sessions of 2026-08-20 on altair?
