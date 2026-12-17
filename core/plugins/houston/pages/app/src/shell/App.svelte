@@ -141,10 +141,11 @@
     const off = api.onPush((p) => { if (p.t === 'sessions') space.set('sessions', { sessions: p.sessions, nodes: p.nodes });
       else if (p.t === 'events') space.set('events', p.open);
     });
+    const offFile = space.listen('open_file', () => setTab('files'));
     void api.me().catch(() => {});
     void refreshSessions();
     api.startLive();
-    return () => { wide.removeEventListener('change', onWide); window.removeEventListener('hashchange', readHash); off(); };
+    return () => { wide.removeEventListener('change', onWide); window.removeEventListener('hashchange', readHash); off(); offFile(); };
   });
 </script>
 

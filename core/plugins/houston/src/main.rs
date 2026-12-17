@@ -6,12 +6,14 @@
 mod basic;
 mod conv;
 mod events;
+mod files;
 mod fleet;
 mod gate;
 mod http;
 mod live;
 mod machines;
 mod sessions;
+mod term;
 mod tree;
 mod web;
 

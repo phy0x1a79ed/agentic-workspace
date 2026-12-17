@@ -12,6 +12,11 @@ const paths = {
   file: '<path d="M6 3h8l4 4v14H6zM14 3v4h4"/>',
   list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
   image: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M4 18l5-5 4 4 3-3 4 4"/>',
+  folder: '<path d="M3 6h6l2 2h10v11H3z"/>',
+  up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  clip: '<path d="M20 11l-8 8a5 5 0 01-7-7l8-8a3.5 3.5 0 015 5l-8 8a2 2 0 01-3-3l7-7"/>',
+  more: '<path d="M12 5h.01M12 12h.01M12 19h.01"/>',
+  download: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
   down: '<path d="M6 9l6 6 6-6"/>',
 } as const;
 

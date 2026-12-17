@@ -164,7 +164,7 @@
     {:else}
       {#if from > 0 || conv.start}<p class="older">Earlier messages load as you scroll up</p>{/if}
       {#each shown as r (r.key)}
-        <div class="rw" data-key={r.key}><Row row={r} running={flag(r, true)} /></div>
+        <div class="rw" data-key={r.key}><Row row={r} running={flag(r, true)} {ctx} {node} /></div>
       {:else}
         <p class="empty">No messages yet</p>
       {/each}
@@ -195,7 +195,7 @@
   {#if conv.state === 'busy'}
     <div class="wbar"><span>Working</span><button class="dng" onclick={stop}>Stop</button></div>
   {/if}
-  <Composer draftKey="{node}/{id}" onsend={sendText} />
+  <Composer draftKey="{node}/{id}" onsend={sendText} {ctx} {node} />
 </div>
 
 <style>

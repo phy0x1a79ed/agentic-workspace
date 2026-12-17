@@ -54,6 +54,8 @@ pub struct Session {
     pub name: String,
     pub project: Option<String>,
     pub scope: Option<String>,
+    /// The folder the session works in.
+    pub cwd: Option<String>,
     pub state: RunState,
     pub needs: Option<String>,
     pub detail: Option<String>,
@@ -119,6 +121,7 @@ pub fn session_of(node: &str, row: &Value) -> Option<Session> {
         node: node.into(),
         project: text(row, "project"),
         scope: text(row, "scope"),
+        cwd: text(row, "cwd"),
         needs: (state == RunState::Waiting).then(|| text(row, "needs")).flatten().map(cut),
         detail: text(row, "detail").map(cut),
         model: text(row, "model"),

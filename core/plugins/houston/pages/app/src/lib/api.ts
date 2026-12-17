@@ -1,7 +1,8 @@
 import { Live } from './live';
 import type { Space } from './space';
 import type {
-  ConvPage, EventAnswer, Fleet, MachinesAnswer, EventEntry, HarnessRow, Lock, LivePush, Me, Session, NodeStatus, Platform, Tree, WorkList, WorkOutput,
+  Changes, ConvPage, EventAnswer, FileDiff, FileText, Fleet, FolderList, MachinesAnswer, EventEntry, HarnessRow, Lock, LivePush, Me, Session,
+  NodeStatus, Platform, Tree, WorkList, WorkOutput,
 } from './types';
 
 export class ApiError extends Error {
@@ -141,6 +142,48 @@ export class Api {
     return new URL((await this.me()).unlock_url, location.href).origin;
   }
 
+  // Files and the terminal: one block.
+  private filesPath(node: string, verb: string, query: Record<string, string> = {}): string {
+    return `/api/files/${encodeURIComponent(node)}/${verb}?${new URLSearchParams(query)}`;
+  }
+
+  fileList(node: string, path: string): Promise<FolderList> { return this.request('GET', this.filesPath(node, 'list', { path })); }
+  fileText(node: string, path: string): Promise<FileText> { return this.request('GET', this.filesPath(node, 'text', { path })); }
+  fileChanges(node: string, path: string): Promise<Changes> { return this.request('GET', this.filesPath(node, 'changes', { path })); }
+  fileDiff(node: string, path: string): Promise<FileDiff> { return this.request('GET', this.filesPath(node, 'diff', { path })); }
+  fileWrite(node: string, path: string, text: string, hash: string | null): Promise<{ hash: string; mtime: number }> {
+    return this.request('POST', this.filesPath(node, 'write'), { path, text, hash }, true);
+  }
+  fileMkdir(node: string, path: string): Promise<object> { return this.request('POST', this.filesPath(node, 'mkdir'), { path }, true); }
+  fileRename(node: string, path: string, to: string): Promise<object> { return this.request('POST', this.filesPath(node, 'rename'), { path, to }, true); }
+  fileDelete(node: string, path: string): Promise<object> { return this.request('POST', this.filesPath(node, 'delete'), { path }, true); }
+  fileUpload(node: string, dir: string, file: Blob, name: string): Promise<{ path: string }> {
+    return this.request('POST', this.filesPath(node, 'upload', { dir, name }), file, true);
+  }
+
+  /** Where a file's bytes are served: an image shows inline, anything else downloads. */
+  rawUrl(node: string, path: string, download = false): string {
+    return this.filesPath(node, 'raw', download ? { path, download: '1' } : { path });
+  }
+
+  /** The status the server gives a file's raw route, read from the headers alone. */
+  async rawStatus(node: string, path: string): Promise<number> {
+    const stop = new AbortController();
+    try {
+      const res = await fetch(this.rawUrl(node, path), { credentials: 'same-origin', signal: stop.signal });
+      stop.abort();
+      return res.status;
+    } catch {
+      return 0;
+    }
+  }
+
+  /** The terminal's WebSocket, which needs the lock open. */
+  termUrl(node: string, cwd: string, cols: number, rows: number): string {
+    const q = new URLSearchParams({ cwd, cols: String(cols), rows: String(rows) });
+    return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/term/${encodeURIComponent(node)}?${q}`;
+  }
+
   private sessionPath(node: string, id: string): string {
     return `/api/session/${encodeURIComponent(node)}/${encodeURIComponent(id)}`;
   }
@@ -167,8 +210,8 @@ export class Api {
       res = await fetch(path, {
         method,
         credentials: 'same-origin',
-        headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        headers: body === undefined ? undefined : { 'Content-Type': body instanceof Blob ? 'application/octet-stream' : 'application/json' },
+        body: body === undefined ? undefined : body instanceof Blob ? body : JSON.stringify(body),
       });
     } catch (e) {
       throw new ApiError(0, 'network', e instanceof Error ? e.message : 'request failed');

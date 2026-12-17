@@ -73,3 +73,11 @@ soft = true
 tool = "telemetry"
 verbs = ["fleet", "metrics"]
 soft = true
+
+# Each node's files and terminal, with no one else to call them. Soft: a node without it only
+# shows no Files module.
+[[calls]]
+tool = "houston-node"
+verbs = ["list", "text", "raw", "changes", "diff", "write", "mkdir", "rename", "delete", "upload"]
+sessions = ["terminal"]
+soft = true

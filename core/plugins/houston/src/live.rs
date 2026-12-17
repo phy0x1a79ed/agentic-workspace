@@ -23,7 +23,7 @@ const POLL: Duration = Duration::from_secs(15);
 /// News from several nodes within this window becomes one refresh.
 const COALESCE: Duration = Duration::from_millis(300);
 /// A browser that takes longer than this to accept a message is let go.
-const WRITE: Duration = Duration::from_secs(10);
+pub const WRITE: Duration = Duration::from_secs(10);
 const QUEUE: usize = 16;
 const IN_MAX: usize = 16 * 1024;
 
@@ -39,6 +39,11 @@ pub struct Live {
 impl Live {
     pub fn new() -> Live {
         Live { browsers: watch::channel(0).0, sessions: watch::channel(Arc::new(Snapshot { sessions: vec![], nodes: vec![] })).0, locks: broadcast::channel(8).0, events: watch::channel(json!({"t": "events", "open": []})).0 }
+    }
+
+    /// News of each change to a lock.
+    pub fn lock_news(&self) -> broadcast::Receiver<()> {
+        self.locks.subscribe()
     }
 
     /// Tell the sockets that some browser's lock may have changed.
@@ -137,12 +142,12 @@ pub async fn upgrade(State(app): State<Arc<App>>, headers: HeaderMap, ws: WebSoc
     }
 }
 
-fn now_s() -> i64 {
+pub fn now_s() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 /// How long until the sign-in or the open lock ends, whichever is first.
-fn next_end(app: &App, browser: &Browser) -> Duration {
+pub fn next_end(app: &App, browser: &Browser) -> Duration {
     let ends = [Some(browser.until), app.gate.lock_of(browser).until];
     let soonest = ends.into_iter().flatten().min().unwrap_or(browser.until);
     Duration::from_secs((soonest - now_s()).max(1) as u64)
@@ -160,7 +165,7 @@ fn lock_push(app: &App, browser: &Browser) -> Value {
     push
 }
 
-async fn write(sink: &mut (impl SinkExt<Message> + Unpin), message: Message) -> bool {
+pub async fn write(sink: &mut (impl SinkExt<Message> + Unpin), message: Message) -> bool {
     matches!(tokio::time::timeout(WRITE, sink.send(message)).await, Ok(Ok(())))
 }
 
