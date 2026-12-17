@@ -20,7 +20,7 @@ cases (walk the real cases through the module design)
 
 ## Waiting on the user
 
-- subagents and background tasks: read and stop only, or also write to a subagent (asked 2026-12-17).
+- session view: the name of the question and show-me module (asked 2026-12-17).
 - voice: how to renew sign-ins that end (asked 2026-12-17).
 - mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
 
@@ -29,6 +29,12 @@ cases (walk the real cases through the module design)
 - cases: "I want to walk through it more ... by thinking through how the real cases and features would fit". One case per message. It also settles what the first version must do.
   - Tony's framing for this topic: "the basic features that are required and see how they plug into the harness system". For each case, say which module shows it and what each harness must provide.
   - subagents and background tasks (current): "this also like huge sub-agent and background task infrastructure that Claude Code has that we also need to somehow copy over"
+    - Agreed 2026-12-17: read and stop only. "I haven't had to talk to a sub-agent directly ... we can just go with A on that one."
+    - A status module per session, instead of a button above the message box: "a separate status window for the session itself, which should list its current context limits. You know, if the agent is working or waiting, how many background tasks are running, how many background agents are running, stuff like that. Like a separate panel."
+    - So the session view has three modules: chat, the question and show-me list, and status.
+    - Sources: the contract's `status` already gives idle, busy, waiting, stopped or unknown. Codex reports token use (`thread/tokenUsage/updated`, from the schema). For Claude the plugin would work it out from the transcript. DeepSeek is not checked.
+    - Open: the name of the question and show-me module. It shows all sessions on the home view and one session in the session view (proposed).
+    - Not tested: stopping one subagent or task from outside, on any harness.
   - workspace view: "just looking at the workspace". Lift or fork? "I don't know if it would be worth forking something like Visual Studio Code"
   - model and effort
   - new session, todos, notification
