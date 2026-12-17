@@ -23,12 +23,14 @@ struct Held {
 pub struct Feed {
     /// The pending messages by fork session id.
     queues: Mutex<HashMap<String, Vec<Held>>>,
+    /// The background jobs by fork session id, from the last `session/jobs` snapshot.
+    jobs: Mutex<HashMap<String, Vec<Value>>>,
     news: broadcast::Sender<String>,
 }
 
 impl Default for Feed {
     fn default() -> Self {
-        Self { queues: Mutex::default(), news: broadcast::channel(BACKLOG).0 }
+        Self { queues: Mutex::default(), jobs: Mutex::default(), news: broadcast::channel(BACKLOG).0 }
     }
 }
 
@@ -59,12 +61,22 @@ impl Feed {
                 queues.insert(session.to_string(), held);
             }
         }
+        if frame.get("method").and_then(Value::as_str) == Some("session/jobs") {
+            let jobs = frame.pointer("/payload/jobs").and_then(Value::as_array).cloned().unwrap_or_default();
+            self.jobs.lock().unwrap().insert(session.to_string(), jobs);
+        }
         let _ = self.news.send(session.to_string());
     }
 
     /// The stream opened again: it replays the queues that are not empty.
     pub fn reset(&self) {
         self.queues.lock().unwrap().clear();
+        self.jobs.lock().unwrap().clear();
+    }
+
+    /// The fork's `JobView`s of `session`: every job its registry holds, running or settled.
+    pub fn jobs(&self, session: &str) -> Vec<Value> {
+        self.jobs.lock().unwrap().get(session).cloned().unwrap_or_default()
     }
 
     /// The messages `session` has not taken up yet, oldest first.

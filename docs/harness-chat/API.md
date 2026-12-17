@@ -12,6 +12,7 @@ This file fixes the interfaces that Houston's parts are built against: the harne
 | The page and its modules | `core/plugins/houston/pages/app` | the browser |
 | `read`, per harness | `core/plugins/{cch,cxh,dsh}/src` | every node |
 | The passkey tap for acting, and the open approvals | `core/plugins/operations` | alcor |
+| `stt`: audio to text | `core/plugins/stt` | alcor |
 | `houston-node`: files and terminal | `core/plugins/houston-node` | every node but alcor and deneb |
 
 The server calls other plugins through the SDK's `Hub` (`hub.call_with(tool, verb, args, CallOpts{node, timeout})`), and `hub.nodes_with(tool)` lists the nodes.
@@ -66,7 +67,7 @@ All are optional verbs of `harness@1`. A private session refuses another node th
 
 **`work_output {session_id, id, after?, wait_s?}`** gives `{ok, text, end, done, skipped}`: a task's output. With no `after` it returns the last 64 KB, and `skipped` says that more came before. `end` goes into `after`. `wait_s` (at most 25) waits for new output or the end.
 
-**`work_stop {session_id, id}`** gives `{stopped}`.
+**`work_stop {session_id, id}`** gives `{stopped}`. For work that cannot be stopped from outside, such as a subagent of Claude Code, it gives `{stopped: false, unsupported: true}`, and `can_stop` is false.
 
 A harness's `read` gives a `file` item for a call of the awm tool `basic` with the verb `file`, from its `path` and `caption`. The call's own result is left out.
 
@@ -90,8 +91,8 @@ An `Entry` is `{id, kind, node, session, name, title, text, options, path, frame
 - `kind` is `question`, `product`, `plan` or `approval`. `state` is `open`, `answered`, `dismissed` or `withdrawn`.
 - Questions and products are kept in Houston's state folder. The newest 500 closed ones stay as history.
 - Plans come from `plan`, asked of each session that `list` shows as `waiting`. An answered plan stays in the history.
-- Approvals come from alcor's `operations` `open_requests`, a verb for plugins. `frame` is the address of the request's own page on alcor, which takes the passkey tap. Houston answers no approval itself.
-- An answer goes to the session with the harness's `send`, and with `resume` when the session has stopped. The text starts with `Answer to "<title>" (<id>): `. A dismissal is sent the same way. The entry closes only when the message went through.
+- Approvals come from alcor's `operations` `open_requests`, a verb for plugins that answers only the plugin `houston`. It gives `{requests: [{request_id, type, node, reason, session_id, session_node, asked_at, expires_at, modal_url}]}`, with times in epoch seconds, and leaves out asks, device enrolments and the Ops page's own switches. `frame` is `modal_url`, the request's own page on alcor, which takes the passkey tap and then tells its parent `{type: "awm-approval", request_id, ok}`. Houston asks alcor at most every 15 s while a browser is connected, and again after `POST /api/events/refresh`, which needs no lock. Houston answers no approval itself.
+- An answer goes to the session with the harness's `send`, and with `resume` when the session has stopped. The text starts with `Answer to "<title>" (<id>): `. A dismissal is sent the same way, as `Answer to "<title>" (<id>): dismissed, no answer needed.` The entry closes only when the message went through.
 
 ## Houston's HTTP API
 
@@ -117,9 +118,10 @@ Acting: each `POST` marked *act* needs an open lock, else it answers 423 `{error
 | `GET /api/events?closed=50` | `{entries: [Entry]}`: every open entry, then the newest closed ones |
 | `GET /api/event/<id>` | `Entry` with its whole `text`. The list cuts `text` at 600 characters and says so with `cut` |
 | `POST /api/event/<id>/answer {text?, option?, approve?}` *act* | the closed `Entry`. `approve` is for a plan, with `text` as the reason when false |
+| `POST /api/events/refresh {}` | `{}`. The page says that an approval was decided, and the list asks alcor again. Needs the sign-in and no lock |
 | `POST /api/event/<id>/dismiss {}` *act* | the closed `Entry`. A plan and an approval answer 409 `cannot_dismiss` |
 | `GET /api/session/<node>/<id>/work` | the harness's `work` |
-| `GET /api/session/<node>/<id>/work/<work id>/read` | a subagent's `read`, with its query |
+| `GET /api/session/<node>/<id>/work/<work id>/read?before=&after=&limit=&wait_s=` | a subagent's `read`, with its query |
 | `GET /api/session/<node>/<id>/work/<work id>/output?after=&wait_s=` | a task's `work_output` |
 | `POST /api/session/<node>/<id>/work/<work id>/stop {}` *act* | `{stopped}` |
 | `GET /api/files/<node>/list?path=` | `{path, parent, entries: [{name, dir, link, size, mtime}], cut}`. No `path` gives the home folder |
@@ -131,6 +133,9 @@ Acting: each `POST` marked *act* needs an open lock, else it answers 423 `{error
 | `POST /api/files/<node>/mkdir {path}`, `rename {path, to}`, `delete {path}` *act* | `{}`. `rename` never replaces a file |
 | `POST /api/files/<node>/upload?dir=&name=` *act* | `{path}`. The body is the file, up to 64 MB, as `application/octet-stream`. A taken name gets a number |
 | `GET /api/term/<node>?cwd=&cols=&rows=` (WebSocket) *act* | below |
+| `GET /api/machines?node=&after=` | `telemetry metrics` of alcor. With `node` it holds until that node sends a sample, at most 20 s |
+| `GET /api/fleet` | `telemetry fleet` of alcor: `{nodes, services, edges, mesh}`. `nodes` count each node's sessions as `{all, need}` and name none. `mesh` holds each node's tools with their declared calls, and the call counts |
+| `GET /api/voice` (WebSocket) | below |
 | `GET /api/live` (WebSocket) | below |
 
 Errors are `{error: <code>, detail}`. Times in `me`, `lock` and the sessions are epoch milliseconds. `GET .../read` answers 409 `stale_cursor` for a cursor that no longer fits, 404 `gone` for a session that is gone, and 501 `unsupported` for a harness with no `read`.
@@ -160,14 +165,33 @@ The types are in `core/plugins/houston/pages/app/src/lib/types.ts`.
 
 It shows the tmux session `houston` of one node, which stays when the page goes. Binary frames carry the terminal's bytes both ways. A text frame from the page is `{op: "resize", cols, rows}`. A text frame to the page is `{t: "end", reason}`, and then the socket closes. It opens only with an open lock. Input keeps the lock open, and the socket ends when the lock closes.
 
+### The voice WebSocket
+
+It needs the sign-in and this origin, and no lock, because the text only fills the message box. The page sends binary frames of audio, 16-bit little-endian mono at 16 kHz, and then `{op: "stop"}`, or `{op: "cancel"}`. Houston passes the frames to `stt`'s direct session `listen` on alcor, and its answers back:
+
+- `{t: "ready"}`: the dictation listens. Audio sent before this is kept, up to 10 s.
+- `{t: "partial", text}`: the whole text so far. Each one replaces the last.
+- `{t: "final", text}`: the tidied text, and then the socket closes.
+- `{t: "error", code, detail}`: `busy`, `signed_out`, `too_long`, `silent` or `failed`, and then the socket closes.
+
+## `stt`
+
+A singleton on alcor. It serves the direct session `listen` as above, and the verb `status` (`{ready, busy, signed_in_until, restarts, last_error}`). One recording runs at a time. It keeps no audio and no text. Only plugins may open `listen`.
+
 ## `houston-node`
 
-The plugin runs on every node but alcor and deneb. Its tool `houston-node` has the verbs `list`, `text`, `raw` (pieces of at most 1 MB), `changes`, `diff`, `write`, `mkdir`, `rename`, `delete`, `upload` (pieces), and its direct session `terminal`. All answer only the plugin `houston`, so no agent reaches them.
+The plugin runs on every node but alcor and deneb. Its tool `houston-node` has the verbs `list`, `text`, `raw` (pieces of at most 1 MB), `changes`, `diff`, `write`, `mkdir`, `rename`, `delete`, `upload` (pieces), and its direct session `terminal`. All answer only the plugin `houston`, so no agent reaches them. A refusal is an answer, `{ok: false, code, detail}`, with the codes `not_found`, `not_repo`, `denied`, `bad_*`, `not_text`, `too_big`, `changed`, `exists`, `busy` and `git`. Houston turns each into an HTTP status.
+- An upload piece is `{id?, dir, name, offset, b64, last}`. A `raw` call is `{path, offset, len}`. `mkdir` takes `parents`.
+- The terminal is two direct sessions, because a bridge cannot be read and written at once. Houston opens both with the same `id` in their init: `half: "out"` (with `cwd`, `cols`, `rows`) starts the shell client and sends its output, and `half: "in"` takes input and `{op: "resize"}` frames. The `out` session sends `{t: "end", reason}` when the shell ends.
 
 - A path is absolute, or starts with `~/`. Links are resolved before any check.
 - It refuses the stores of sign-ins and keys in both directions, such as `~/.ssh`, `~/.claude/.credentials.json` and `.codex/auth.json`.
 - It hides what `awm_plugin_sdk::privacy::hidden_path` marks private from a call that comes from another node.
 - The terminal has no such limits, because it is a shell.
+
+## The switches and the 2FA window
+
+Service switches and the 2FA window keep their own passkey tap on alcor. Houston frames alcor's pages `/modal/service?node=&service=&on=` and `/modal/twofa?count=&device=`, and hears `{type: "awm-approval", ok}` from them. Houston has no route that flips a switch. `/modal/service` signs in on alcor like the Ops page does: a switch outside the device's 5-minute window files a window request that names the node, the service and the state, and the page checks that request before the tap. The verbs `metrics` and `fleet` of `telemetry` are public in the manifest and answer only a plugin of alcor and the plugin `houston`.
 
 ## The page
 

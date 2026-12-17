@@ -35,7 +35,8 @@ pub async fn run(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Effect>) {
             Effect::Settings { thread, model, effort, cwd, mode } => app.settings_changed(&thread, model, effort, cwd, mode),
             Effect::TurnDone { thread } => {
                 let Some(rec) = app.store.get(&thread).filter(|r| r.is_live() && !r.pinned) else { continue };
-                if let (Some(rpc), true) = (app.server.peek().await, app.live(&rec).state() == "idle") {
+                let live = app.live(&rec);
+                if let (Some(rpc), true) = (app.server.peek().await, live.state() == "idle" && live.cmds.iter().all(|c| c.ended.is_some())) {
                     let _ = rpc.call("thread/unsubscribe", json!({"threadId": thread})).await;
                     app.server.tracker.detached(&thread);
                 }

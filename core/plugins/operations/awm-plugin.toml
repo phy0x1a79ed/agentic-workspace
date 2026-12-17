@@ -20,9 +20,13 @@ level = "private"
 user = false
 verbs = [
     "approval_cancel", "approval_get", "approval_request", "approval_wait", "hook_plan_approved",
-    "hook_session_clear", "hook_todos", "keys", "ops_post", "order_done", "order_pull",
+    "hook_session_clear", "hook_todos", "keys", "open_requests", "ops_post", "order_done", "order_pull",
     "request_human", "status",
 ]
+
+# Houston asks from mizar, and the verb refuses every caller but that plugin.
+[tool.verb.open_requests]
+level = "public"
 
 [tool.verb.request_human]
 identity = true

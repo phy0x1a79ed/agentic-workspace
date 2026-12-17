@@ -394,6 +394,26 @@ async fn the_modal_reads_and_approves_one_request() {
 }
 
 #[tokio::test]
+async fn the_service_page_names_its_switch_and_refuses_what_no_order_may_reach() {
+    let t = vt();
+    let page = t.send(Method::GET, &format!("/modal/service?node={AGENT_NODE}&service=dsh&on=0"), None, None, None).await;
+    assert_eq!(page.status, StatusCode::OK);
+    security_headers(&page, "the service page");
+    let data = page.text();
+    assert!(data.contains("&quot;service&quot;:&quot;dsh&quot;") && data.contains("&quot;on&quot;:false") && data.contains(AGENT_NODE), "{data}");
+    for bad in ["node=a%2Fb&service=dsh&on=1".to_string(), format!("node={AGENT_NODE}&service=../x&on=1"), format!("node={AGENT_NODE}&service=dsh&on=maybe")] {
+        let r = t.send(Method::GET, &format!("/modal/service?{bad}"), None, None, None).await;
+        assert!(r.status.is_client_error(), "{bad}");
+    }
+    let body = json!({"node": AGENT_NODE, "service": "dsh", "on": false});
+    let out = t.post("/api/service/toggle", None, body.clone()).await;
+    assert_eq!(out.code(), "need_signin", "the page's own call flips nothing without a sign-in");
+    let (_, _, c) = t.signed_in("phone");
+    let first = t.post("/api/service/toggle", Some(&c), body).await.json();
+    assert_eq!((first["needs_approval"].as_bool(), first.get("order_id")), (Some(true), None), "a signed-in device with no window gets a request, not an order");
+}
+
+#[tokio::test]
 async fn twofa_reads_and_bursts() {
     let t = vt();
     let (_, mut pk, c) = t.signed_in("phone");

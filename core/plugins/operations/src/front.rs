@@ -355,6 +355,12 @@ impl Front {
         Ok(merge(json!({"ok": true}), if out.is_object() { out } else { json!({}) }))
     }
 
+    /// The pending requests, for the plugin that shows them to Tony.
+    pub async fn open_requests(&self) -> Answer {
+        let out = unwrap_stale(self.relay.read("open_requests", json!({})).await.map_err(err)?);
+        Ok(merge(json!({"ok": true}), if out.is_object() { out } else { json!({}) }))
+    }
+
     pub async fn approval_wait(&self, a: &Value) -> Answer {
         let wait = a.get("wait_s").cloned().unwrap_or(json!(55));
         match self.relay.poll("approval_wait", json!({"request_id": a.get("request_id"), "wait_s": wait})).await {
@@ -405,6 +411,7 @@ impl Front {
             "hook_session_clear" => self.hook_session_clear(args, st).await,
             "approval_request" => self.approval_request(args, st).await,
             "approval_get" => self.approval_get(args).await,
+            "open_requests" => self.open_requests().await,
             "approval_wait" => self.approval_wait(args).await,
             "approval_cancel" => self.approval_cancel(args, st).await,
             "order_pull" => self.order_pull(args).await,

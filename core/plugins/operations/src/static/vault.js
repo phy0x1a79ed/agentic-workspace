@@ -220,6 +220,36 @@ async function pageTwofa() {
   main.append(go);
 }
 
+// One service switch. The window request that a tap decides carries this node, service and state, and the page checks
+// it before the tap, so the tap is for what is on screen.
+async function pageService() {
+  if (!(await needSignin())) return;
+  const { node, service, on } = data;
+  const state = on ? "on" : "off";
+  lede.textContent = `Switch ${service} on ${node} ${state}.`;
+  const toggle = () => api("/api/service/toggle", { node, service, on });
+  const go = primary(`Switch ${state}`, async () => {
+    go.disabled = true;
+    try {
+      let out = await toggle();
+      if (out.needs_approval) {
+        const id = out.request_id;
+        const req = await api(`/api/request/${encodeURIComponent(id)}`);
+        const p = req.payload || {};
+        if (req.type !== "window" || p.node !== node || p.service !== service || p.on !== on) throw new Error("The request does not name this switch.");
+        say(`${req.reason}.`);
+        const assertion = await tap(await api(`/api/request/${encodeURIComponent(id)}/options`, {}));
+        await api(`/api/request/${encodeURIComponent(id)}/approve`, { assertion });
+        out = await toggle();
+      }
+      if (!out.order_id) throw new Error("The switch was not sent.");
+      say(`${service} on ${node}: ${state} sent.`);
+      tell({ type: "awm-approval", ok: true });
+    } catch (e) { say(e.message, true); go.disabled = false; }
+  });
+  main.append(go);
+}
+
 async function pageAct() {
   lede.textContent = "One passkey tap lets this browser send messages, use the terminal and change files. It ends an hour after the last action.";
   const go = primary("Unlock with passkey", async () => {
@@ -306,5 +336,5 @@ async function pageDevices() {
   main.append(ul);
 }
 
-const pages = { signin: pageSignin, approve: pageApprove, twofa: pageTwofa, act: pageAct, enrol: pageEnrol, devices: pageDevices };
+const pages = { signin: pageSignin, approve: pageApprove, twofa: pageTwofa, service: pageService, act: pageAct, enrol: pageEnrol, devices: pageDevices };
 (pages[document.body.dataset.page] || (async () => say("Unknown page.", true)))().catch((e) => say(e.message, true));

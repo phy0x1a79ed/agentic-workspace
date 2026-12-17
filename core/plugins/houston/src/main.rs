@@ -3,13 +3,19 @@
 //! It serves on its own loopback port, not as the plugin's gateway mount, because the sign-in and the acting lock
 //! are Houston's own and a gateway route would put the gateway's trust in front of them.
 
+mod basic;
 mod conv;
+mod events;
+mod files;
 mod fleet;
 mod gate;
 mod http;
 mod live;
+mod machines;
 mod sessions;
+mod term;
 mod tree;
+mod voice;
 mod web;
 
 use std::net::{Ipv4Addr, SocketAddr};
@@ -53,6 +59,7 @@ async fn main() -> anyhow::Result<()> {
         node: env.node.clone(),
         gate: gate::Gate::open(gate_config, Box::new(now_s))?,
         sessions: sessions::Sessions::new(fleet.clone(), Some(hub)),
+        events: Arc::new(events::Events::open(state_dir.join("events.json"))),
         tree: tree::TreeCache::new(fleet.clone(), &env.node, Box::new(|project, scope| awm_plugin_sdk::privacy::hidden(project, Some(scope).filter(|s| !s.is_empty())))),
         web: web::Web::new(&state_dir, env.plugin_dir.as_deref()),
         live: live::Live::new(),
@@ -65,8 +72,10 @@ async fn main() -> anyhow::Result<()> {
     let (serving, fresh) = (app.clone(), app.clone());
     tokio::spawn(async move { axum::serve(listener, http::router(serving)).await });
     tokio::spawn(live::keep_fresh(fresh));
+    tokio::spawn(events::keep(app.clone()));
 
     let status = app.clone();
+    let service = basic::register(service, app.events.clone());
     service
         .verb("houston", "status", "Where Houston listens, which page version it serves, and whether each node answered last.", json!([]), move |_call: Call| {
             let app = status.clone();

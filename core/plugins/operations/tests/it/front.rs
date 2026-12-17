@@ -212,6 +212,25 @@ async fn an_urgent_block_reminds_tony_once() {
 }
 
 #[tokio::test]
+async fn open_requests_lists_the_waiting_approvals_for_houston_alone() {
+    let h = harness();
+    let window = h.call("approval_request", a(), json!({"type": "window", "node": "mizar", "reason": "open it", "payload": {"gate": "test_gate"}})).await;
+    h.call("approval_request", b(), json!({"type": "ask", "reason": "do it yourself"})).await;
+    h.call("approval_request", none(), json!({"type": "window", "node": "mizar", "reason": "ops", "payload": {"gate": "service_window"}})).await;
+    let houston = Stamp { plugin: Some("houston".into()), ..none() };
+    let listed = h.ops().handle("open_requests", json!({}), houston.clone(), true, Some("houston")).await;
+    assert!(ok(&listed), "{listed}");
+    let rows = listed["requests"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "an ask and the Ops page's own switch are left out");
+    assert_eq!((&rows[0]["request_id"], &rows[0]["session_id"]), (&window["request_id"], &json!(A)));
+    assert_eq!(rows[0]["modal_url"], json!(format!("{ORIGIN}/modal/approve/{}", s(&window["request_id"]))));
+    for (st, plugin) in [(a(), None), (a(), Some("houston")), (none(), Some("browser")), (none(), None)] {
+        let refused = h.ops().handle("open_requests", json!({}), st, true, plugin).await;
+        assert!(!ok(&refused), "{refused}");
+    }
+}
+
+#[tokio::test]
 async fn only_the_requesting_session_cancels() {
     let h = harness();
     let r = h.call("approval_request", a(), json!({"type": "ask", "reason": "r", "session_id": B})).await;

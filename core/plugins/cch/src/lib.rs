@@ -21,6 +21,8 @@ pub mod sender;
 pub mod promises;
 pub mod resume;
 pub mod control;
+pub mod plan;
+pub mod work;
 
 pub mod gateway;
 pub mod migrate;

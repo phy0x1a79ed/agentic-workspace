@@ -363,7 +363,7 @@ async fn live_misc() {
     eprintln!("SET mode default with no trust and no session: {refused}");
     assert_eq!(refused["ok"], false);
     // replaces naming the caller itself: the answer comes first, the old session is cut after the delay.
-    let me = Who { session: Some(sb.clone()), trusted: false, plugin: true, remote: false };
+    let me = Who { session: Some(sb.clone()), trusted: false, plugin: true, ..Who::default() };
     let n = app.handle("start", &json!({"model": "gpt-5.6-luna", "effort": "low", "name": "live-next", "brief": false, "replaces": sb, "prompt": "Reply with only the word hi."}), &me).await.unwrap();
     assert_eq!(n["ok"], true, "{n}");
     let right_after = app.row(&app.store.get(&rec.thread).unwrap())["live"].clone();
@@ -385,4 +385,104 @@ async fn live_replace() {
     let rpc = app.rpc().await.unwrap();
     eprintln!("REPLACE: server agent now {}", rpc.agent);
     assert!(rpc.agent.contains("0.178.0"));
+}
+
+async fn until(app: &Arc<App>, sid: &str, state: &str) {
+    for _ in 0..60 {
+        if app.handle("status", &json!({"session_id": sid}), &Who::default()).await.unwrap()["state"] == state {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    panic!("{sid} never reached {state}");
+}
+
+/// Plans, todos, background tasks and subagents against a private Codex server and a mock model
+/// (its requests name the keywords PLAN, TODO, BG and SPAWN): `CXH_STATE_DIR`, `CXH_CODEX_HOME` and `AWM_DIR` point at scratch folders.
+#[tokio::test]
+#[ignore]
+async fn live_houston() {
+    let paths = Paths::from_env();
+    let hub = awm_plugin_sdk::Hub::new(&paths.awm_dir, "altair", "cxh", paths.awm_dir.join("cxh.key"));
+    let (app, effects, _events) = App::new(paths.clone(), hub).unwrap();
+    tokio::spawn(crate::effects::run(app.clone(), effects));
+    let rpc = app.rpc().await.unwrap();
+    let work = std::env::var("CXH_LIVE_CWD").expect("CXH_LIVE_CWD");
+    let mut rec = crate::store::Record { launch: "live-h".into(), name: "live-h".into(), cwd: work.clone(), model: "mock-1".into(), plan_mode: true, ..Default::default() };
+    let started = rpc.call("thread/start", json!({"cwd": work, "model": "mock-1", "approvalPolicy": "never", "sandbox": "danger-full-access", "config": app.thread_config(&rec)})).await.unwrap();
+    rec.thread = started["thread"]["id"].as_str().unwrap().into();
+    app.server.tracker.attached(&rec.thread, &started["thread"]["status"]);
+    app.store.save(&rec).unwrap();
+    let sid = rec.session_id();
+    let hou = Who { houston: true, plugin: true, ..Who::default() };
+    let ask = |verb: &'static str, args: Value, who: Who| {
+        let app = app.clone();
+        async move {
+            let out = app.handle(verb, &args, &who).await.unwrap();
+            eprintln!("== {verb} {args}\n   {out}");
+            out
+        }
+    };
+
+    ask("send", json!({"session_id": sid, "text": "PLAN please"}), person()).await;
+    until(&app, &sid, "waiting").await;
+    let plan = ask("plan", json!({"session_id": sid}), person()).await;
+    assert!(plan["plan"]["text"].as_str().unwrap().contains("step one"));
+    let id = plan["plan"]["id"].clone();
+    ask("plan_answer", json!({"session_id": sid, "id": id, "approve": false, "reason": "PLAN again"}), hou.clone()).await;
+    let mut again = Value::Null;
+    for _ in 0..40 {
+        again = app.handle("plan", &json!({"session_id": sid}), &person()).await.unwrap();
+        if !again["plan"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(again["plan"]["id"].is_string() && again["plan"]["id"] != id, "a new plan after the rejection: {again}");
+    let done = ask("plan_answer", json!({"session_id": sid, "id": again["plan"]["id"], "approve": true}), hou.clone()).await;
+    assert_eq!(done["answered"], true);
+    until(&app, &sid, "idle").await;
+    assert_eq!(ask("plan", json!({"session_id": sid}), person()).await["plan"], Value::Null);
+    assert!(!app.store.get(&rec.thread).unwrap().plan_mode);
+
+    ask("send", json!({"session_id": sid, "text": "TODO now"}), person()).await;
+    until(&app, &sid, "idle").await;
+    let found = |kind: &'static str, running: bool| {
+        let app = app.clone();
+        let sid = sid.clone();
+        async move {
+            for _ in 0..40 {
+                let w = app.handle("work", &json!({"session_id": sid}), &person()).await.unwrap();
+                if let Some(t) = w["work"].as_array().unwrap().iter().find(|t| t["kind"] == kind && (!running || t["state"] == "running")) {
+                    return t.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            panic!("no {kind}");
+        }
+    };
+    ask("send", json!({"session_id": sid, "text": "BG run"}), person()).await;
+    let task = found("task", true).await;
+    until(&app, &sid, "idle").await;
+    let out = ask("work_output", json!({"session_id": sid, "id": task["id"], "wait_s": 20}), person()).await;
+    assert!(out["text"].as_str().unwrap().contains("tick"));
+    ask("work_stop", json!({"session_id": sid, "id": task["id"]}), hou.clone()).await;
+    let stopped = ask("work", json!({"session_id": sid}), person()).await;
+    assert!(stopped["work"].as_array().unwrap().iter().all(|t| t["state"] != "running" || t["id"] != task["id"]), "the task was stopped");
+
+    ask("send", json!({"session_id": sid, "text": "SPAWN it"}), person()).await;
+    let agent = found("agent", false).await;
+    let mut page = Value::Null;
+    for _ in 0..40 {
+        page = app.handle("read", &json!({"session_id": sid, "agent": agent["id"]}), &person()).await.unwrap();
+        if page["items"].as_array().is_some_and(|i| i.iter().any(|i| i["text"].as_str().is_some_and(|t| t.contains("SUBTASK")))) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    eprintln!("agent read {page}");
+    assert!(page["items"].as_array().unwrap().iter().any(|i| i["text"].as_str().is_some_and(|t| t.contains("SUBTASK"))));
+    let w = ask("work", json!({"session_id": sid}), person()).await;
+    assert!(w["work"].as_array().unwrap().iter().any(|t| t["kind"] == "agent" && t["state"] == "done"));
+    ask("stop", json!({"session_id": sid}), person()).await;
 }

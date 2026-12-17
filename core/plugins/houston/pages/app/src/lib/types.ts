@@ -10,6 +10,8 @@ export interface Session {
   name: string;
   project: string | null;
   scope: string | null;
+  /** The folder the session works in. */
+  cwd: string | null;
   state: RunState;
   /** What the session waits for, when it waits. */
   needs: string | null;
@@ -85,6 +87,7 @@ export type LivePush =
   | { t: 'sessions'; sessions: Session[]; nodes: NodeStatus[] }
   | ({ t: 'conv'; node: string; id: string } & Omit<ConvPage, 'start'>)
   | { t: 'stale'; node: string; id: string }
+  | { t: 'events'; open: EventEntry[] }
   | ({ t: 'lock' } & Lock);
 
 export interface Selected { node: string; id: string }
@@ -94,6 +97,8 @@ export interface Facts {
   sessions: { sessions: Session[]; nodes: NodeStatus[] };
   selected: Selected | null;
   lock: Lock;
+  /** The open Events entries of every session. */
+  events: EventEntry[];
   view: 'home' | 'session' | 'events' | 'machines';
 }
 
@@ -111,3 +116,100 @@ export interface ModuleContext {
   space: import('./space').Space;
   api: import('./api').Api;
 }
+
+// --- Events and Status ---------------------------------------------------------------------
+
+export type EventKind = 'question' | 'product' | 'plan' | 'approval';
+export type EventState = 'open' | 'answered' | 'dismissed' | 'withdrawn';
+
+export interface EventEntry {
+  id: string;
+  kind: EventKind;
+  node: string;
+  session: string;
+  name: string;
+  title: string;
+  text: string;
+  options: string[];
+  path: string | null;
+  /** The address of an approval's own page on alcor. */
+  frame: string | null;
+  state: EventState;
+  answer: string | null;
+  at: number;
+  closed_at: number | null;
+  /** The list cut `text`; `GET /api/event/<id>` gives it whole. */
+  cut?: boolean;
+}
+
+export interface EventAnswer { text?: string; option?: string; approve?: boolean }
+
+export interface Todo { id: string; text: string; state: 'pending' | 'in_progress' | 'completed' }
+
+export interface Work {
+  id: string;
+  kind: 'agent' | 'task';
+  title: string;
+  detail: string | null;
+  state: 'running' | 'done' | 'failed' | 'stopped';
+  started_at: number | null;
+  ended_at: number | null;
+  can_stop: boolean;
+}
+
+export interface WorkList { todos: Todo[]; work: Work[] }
+export interface WorkOutput { text: string; end: string; done: boolean; skipped: boolean }
+
+// --- Machines --------------------------------------------------------------------------------
+
+export interface Sample {
+  /** Epoch seconds. */
+  ts: number;
+  cpu?: number;
+  cpu_temp?: number;
+  mem?: { used: number; total: number };
+  net?: { ip?: string; iface?: string; down?: number; up?: number };
+  disks?: { mount: string; used: number; total: number; read?: number; write?: number }[];
+  gpus?: { name?: string; util?: number; mem_used?: number; mem_total?: number; temp?: number }[];
+}
+export interface SshLink { status: 'connected' | 'connecting' | 'disconnecting' | string }
+export interface NodeFigures { node?: string; samples: Sample[]; ssh: Record<string, SshLink> | null }
+/** `GET /api/machines`: with a node its figures, without every node's under `nodes`. */
+export type MachinesAnswer = NodeFigures & { nodes?: Record<string, NodeFigures> };
+
+/** A time of the roster: epoch seconds or an ISO string. */
+export type Stamp = number | string | null;
+export interface FleetService { service: string; plugin: string | null; tools: string[]; up: boolean; since: Stamp; enabled: boolean }
+export interface FleetNode {
+  node: string;
+  role: string | null;
+  portal: string | null;
+  last_seen: Stamp;
+  down: Stamp;
+  sessions: { all: number; need: number };
+  services: FleetService[];
+  plugins: { name: string; version?: string; core: boolean }[];
+  providers: { id: string; ssh?: string; slots: number; running: number; cpus?: number; mem_mb?: number }[];
+}
+export interface Singleton { tool: string; host: string; service: string | null; health: 'up' | 'down' | 'unknown'; since: Stamp; last_response: Stamp; last_used: Stamp }
+export interface Edge { from: string; to: string; network: string; key: 'user' | 'service' }
+export interface MeshEntry {
+  tool: string;
+  plugin: string;
+  implements?: string[];
+  calls?: { tool?: string; contract?: string; verbs?: string[]; soft?: boolean }[];
+}
+export interface Fleet {
+  nodes: FleetNode[];
+  services: Singleton[];
+  edges: Edge[];
+  mesh: { nodes: { node: string; connected: boolean; entries: MeshEntry[] }[]; calls: { node: string; caller: string; tool: string; n: number }[] };
+}
+
+// Files and the terminal.
+export interface FileEntry { name: string; dir: boolean; link: boolean; size: number; mtime: number }
+export interface FolderList { path: string; parent: string | null; entries: FileEntry[]; cut: boolean }
+export interface FileText { path: string; text: string; size: number; mtime: number; hash: string; writable: boolean }
+export type ChangeStatus = 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'conflict';
+export interface Changes { root: string | null; branch?: string | null; files?: { path: string; status: ChangeStatus }[]; cut?: boolean }
+export interface FileDiff { path: string; before: string; after: string }

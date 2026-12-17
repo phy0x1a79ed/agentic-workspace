@@ -90,6 +90,11 @@ Optional verbs, listed in `capabilities` when served:
 | `models` | cc, cx, ds | `{models: [Model]}`: what a session can start on (§ Shared shapes). |
 | `allowance` | cc, cx, ds | `{allowance: [Allowance]}`: what is left of each paid service. The plugin keeps an answer for a few minutes, because each read costs a call. |
 | `read` | cc, cx, ds | Pages a session's conversation from its end and follows it, for any `session_id`, live or stopped. It changes nothing. Arguments, items and cursors are in `docs/harness-chat/API.md` § The harness verb `read`. |
+| `plan` | cc | `{plan: {id, at, text, path} \| null}`: the plan that waits for a person. cc takes it from the last `ExitPlanMode` call that has no result. It changes nothing. |
+| `plan_answer` | cc | `{answered: true}` once the transcript holds the answer. cc presses the dialog's options found by their words, never the one that clears the context, and presses nothing when the screen is not the plan dialog. Only the plugin `houston` may call it. |
+| `work` | cc | `{todos, work}`: the todo list, and the subagents and background commands, running first. cc takes them from the transcript, the job record's `fan` and the `subagents` folder. `can_stop` is true only for a running command whose process group cch can identify. |
+| `work_output` | cc | `{text, end, done, skipped}`: a background command's output, the last 64 KB or what follows `after`. It waits up to `wait_s` for more. |
+| `work_stop` | cc | `{stopped}`. cc sends SIGTERM to the command's process group, which must be led by a child of the session's own process and hold the output file, and SIGKILL after 5 s. A subagent answers `{stopped: false, unsupported: true}`. Only the plugin `houston` may call it. |
 | `shared_process` | cx, ds | Not a verb. It says that one process runs many of the harness's sessions, so a scope claim rests on the session's `live` in `list` and not on a pid. |
 | `pending` | cc | The follow-ups the plugin still owes, each with its `ticket`. |
 | `mode` | cc | Put a session back into bypass permissions. |
@@ -164,6 +169,13 @@ All three serve every required verb. The differences:
 | `set` with `cwd` | yes | from the next turn | an idle session only |
 | `mcp` | one session | `reconnect`, for every session of the server | `reconnect`, for every session of the fork |
 | `models`, `allowance`, `pending`, `revive_pinned`, `revive_report`, `live_session_ids` | yes | yes | yes |
+| `work_output`, `work_stop` of a background command | see `API.md` | see `API.md` | `unsupported`: the fork lists its commands and does neither. `work_stop` interrupts a continuable subagent |
+| `plan` | | the last `plan` item of a session in plan mode, until any later message. Codex holds no dialog, so the session is idle and its row reads `waiting`. `path` is null | |
+| `plan_answer` | | approve leaves plan mode and sends "Implement the plan." into the same thread. Reject sends the reason and stays in plan mode | |
+| `work` | | todos from `turn/plan/updated`. Agents are threads whose parent is the session. Tasks are commands still running when their turn ends | |
+| `work_output` | | what the output deltas gave since the plugin connected. A task's text before its first yield arrives only at its end | |
+| `work_stop` | | ends a task by `thread/backgroundTerminals/terminate` and a subagent by `turn/interrupt` | |
+| `read` with `agent` | | the subagent's rollout | |
 
 ## dsh
 
@@ -179,3 +191,4 @@ dsh drives the deepseek-harness web fork. The fork serves one RPC API on `127.0.
 8. **Compact.** `/compact` is refused unless the session is idle, so dsh waits for the turn to end. The fork writes `compaction/start`, `compaction/summary` and `compaction/end`. dsh sends `done` once `/compact` answers and the follow-up is queued, and `lost` with the reason when either fails.
 9. **Context and hooks.** dsh writes the fork's hook file, and its `context` hook adds the brief and loadout's sections to the first prompt after a start, a compact or a model change. The state is in dsh's record of the session.
 10. **Routes.** `openrouter` serves one model, pinned to a provider through a loopback proxy in dsh. `local` is the model on capella, `named_only`, and available by what its `/status` says. The fork starts only when a session starts.
+11. **Plans and work.** The fork asks a plan's review as a question with the intent `plan-review`, so the session reads `waiting`. `plan_answer` approves with the label the intent names and rejects with the other label and the reason as the answer's free text, which the plan tool hands the agent. `work` lists subagents from `subagent.list` and commands from the `session/jobs` snapshots on `events.mux`, so a subagent has `started_at` and `ended_at` null. `read` with `agent` goes through `subagent.history`. A call of the tool `basic` with the verb `file` reads as a `file` item, and its result is dropped when the call is in the pages read.

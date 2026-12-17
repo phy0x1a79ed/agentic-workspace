@@ -24,7 +24,7 @@ use crate::lifecycle;
 use crate::resume::{r9, PLATFORM};
 use crate::sender::{SendError, SendRequest};
 use crate::target::ResolveError;
-use crate::{catalogue, read, transcript, watcher};
+use crate::{catalogue, plan, read, transcript, watcher, work};
 
 pub const TOOL: &str = "harness-cc";
 pub const NAME: &str = "Claude Code";
@@ -36,9 +36,14 @@ pub const DESCRIPTION: &str = "The Claude Code harness: finds, starts, stops, re
 pub const CONTRACT_VERBS: [&str; 12] =
     ["platform", "resolve", "find", "status", "list", "send", "interrupt", "start", "stop", "resume", "set", "compact"];
 /// The optional verbs `platform` lists as capabilities: every verb outside the contract.
-pub const OPTIONAL_VERBS: [&str; 22] = [
+pub const OPTIONAL_VERBS: [&str; 27] = [
     "models",
     "read",
+    "plan",
+    "plan_answer",
+    "work",
+    "work_output",
+    "work_stop",
     "allowance",
     "mode",
     "remote_control",
@@ -259,8 +264,49 @@ pub fn specs() -> Vec<Spec> {
                 opt("before", "string", "A cursor: the items that end there. Excludes `after`."),
                 opt("after", "string", "A cursor: the items past it, oldest first. Excludes `before`."),
                 opt("wait_s", "integer", "With `after`, wait up to this many seconds (at most 25) for an item, the state or the queue to change."),
+                opt("agent", "string", "A subagent's work id: read its conversation instead, with the same arguments."),
             ]),
             Some(40),
+        ),
+        spec(
+            "plan",
+            "The plan that waits for a person: its id, time, whole text and file path, or null. Never writes.",
+            json!([req("session_id", "string", "")]),
+            Some(30),
+        ),
+        spec(
+            "plan_answer",
+            "Approve or reject the waiting plan through the session's dialog. Only the plugin houston may call it.",
+            json!([
+                req("session_id", "string", ""),
+                req("id", "string", "The plan's id, from `plan`."),
+                req("approve", "boolean", ""),
+                opt("reason", "string", "What the agent reads when the plan is rejected. Required then."),
+            ]),
+            Some(40),
+        ),
+        spec(
+            "work",
+            "The session's todos, and its subagents and background commands: all running, then the newest 20 that ended.",
+            json!([req("session_id", "string", "")]),
+            Some(30),
+        ),
+        spec(
+            "work_output",
+            "A background command's output: the last 64 KB, or what follows `after`.",
+            json!([
+                req("session_id", "string", ""),
+                req("id", "string", "The work id."),
+                opt("after", "string", "The `end` of the last answer."),
+                opt("wait_s", "integer", "Wait up to this many seconds (at most 25) for more output or the end."),
+            ]),
+            Some(40),
+        ),
+        spec(
+            "work_stop",
+            "Stop a background command through its process group. Only the plugin houston may call it. A subagent answers `unsupported`.",
+            json!([req("session_id", "string", ""), req("id", "string", "The work id.")]),
+            Some(30),
         ),
         spec(
             "caller_of_token",
@@ -628,6 +674,25 @@ fn named(args: &Value, who: &Who) -> Result<Option<String>, ResolveError> {
     Ok(session_ref(args)?.filter(|s| who.session.as_ref() != Some(s)))
 }
 
+/// A session as a read verb sees it.
+struct Viewed {
+    uuid: String,
+    path: Option<std::path::PathBuf>,
+    target: Option<Target>,
+}
+
+impl Viewed {
+    fn session<'a>(&'a self, home: &'a ClaudeHome) -> work::Session<'a> {
+        work::Session {
+            home,
+            uuid: &self.uuid,
+            transcript: self.path.as_deref(),
+            job: self.target.as_ref().and_then(|t| t.job.as_deref()),
+            pid: self.target.as_ref().map(|t| t.pid),
+        }
+    }
+}
+
 /// The verb table over its effects.
 pub struct App<B> {
     pub backend: B,
@@ -676,6 +741,14 @@ impl<B: Backend> App<B> {
             "live_session_ids" => Ok(self.live_session_ids().await),
             "private" => Ok(self.private(args).await),
             "read" => self.read(args, who).await,
+            "plan" => self.plan(args, who).await,
+            "work" => self.work(args, who).await,
+            "work_output" => self.work_output(args, who).await,
+            "plan_answer" | "work_stop" if who.plugin.as_deref() != Some("houston") => {
+                Ok(contract::refusal(format!("{verb} answers only the plugin houston")))
+            }
+            "plan_answer" => self.plan_answer(args, who).await,
+            "work_stop" => self.work_stop(args, who).await,
             "caller_of_token" => {
                 Ok(self.backend.isolated().caller_answer(args.get("token").unwrap_or(&Value::Null)).await)
             }
@@ -815,30 +888,97 @@ impl<B: Backend> App<B> {
         Ok(out)
     }
 
-    async fn read(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
-        let Some(sid) = session_ref(args)? else { return Ok(contract::refusal("read needs a session_id")) };
+    /// The session `args` name, as a caller on this node or another may see it: its R9 id,
+    /// Claude's own id, and the live target when it runs.
+    async fn viewed(&self, args: &Value, who: &Who) -> Result<Result<Viewed, Value>, Failure> {
+        let Some(sid) = session_ref(args)? else { return Ok(Err(contract::refusal("a session_id is needed"))) };
         if who.peer.is_some() {
             if let Some(reason) = self.backend.caller_refusal(who.peer.clone()).await {
-                return Ok(contract::refusal(reason));
+                return Ok(Err(contract::refusal(reason)));
             }
             // `list` keeps these rows from a peer, so their words stay here too.
             if self.private(&json!({"session_id": sid})).await.get("private") != Some(&json!(false)) {
-                return Ok(contract::refusal("no such session here for another node"));
+                return Ok(Err(contract::refusal("no such session here for another node")));
             }
         }
+        let uuid = SessionId::parse(&sid).map_err(|e| ResolveError(e.to_string()))?.harness_native();
+        let home = self.backend.home();
+        let found = self.backend.resolve(named(args, who)?, who.session.clone()).await;
+        let path = transcript::path_for(home, &uuid).await;
+        if found.is_err() && path.is_none() {
+            return Err(found.map(drop).unwrap_err().into());
+        }
+        Ok(Ok(Viewed { uuid, path, target: found.ok().filter(|t| t.alive) }))
+    }
+
+    async fn read(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
         let request = match read::Request::parse(args) {
             Ok(request) => request,
             Err(why) => return Ok(contract::refusal(why)),
         };
-        let uuid = SessionId::parse(&sid).map_err(|e| ResolveError(e.to_string()))?.harness_native();
-        let home = self.backend.home();
-        let found = self.backend.resolve(named(args, who)?, who.session.clone()).await;
-        if found.is_err() && transcript::path_for(home, &uuid).await.is_none() {
-            return Err(found.map(drop).unwrap_err().into());
+        let agent = opt_text(args.get("agent"));
+        if agent.as_deref().is_some_and(|a| !work::is_safe_id(a)) {
+            return Ok(contract::refusal("no such subagent"));
         }
-        let target = found.ok().filter(|t| t.alive);
-        let subject = read::Subject { uuid, pid: target.as_ref().map(|t| t.pid), job: target.and_then(|t| t.job) };
-        Ok(read::serve(home, subject, request).await)
+        let v = match self.viewed(args, who).await? {
+            Ok(v) => v,
+            Err(refusal) => return Ok(refusal),
+        };
+        let subject = read::Subject { uuid: v.uuid, pid: v.target.as_ref().map(|t| t.pid), job: v.target.and_then(|t| t.job), agent };
+        Ok(read::serve(self.backend.home(), subject, request).await)
+    }
+
+    async fn plan(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
+        let v = match self.viewed(args, who).await? {
+            Ok(v) => v,
+            Err(refusal) => return Ok(refusal),
+        };
+        let waiting = match (&v.target, &v.path) {
+            (Some(t), Some(path)) if watcher::read_status(self.backend.home(), t.pid).await.is_none_or(|(s, _)| s == "waiting") => {
+                let path = path.clone();
+                blocking(move || plan::waiting(&path)).await.map_err(Failure::refused)?
+            }
+            _ => None,
+        };
+        Ok(json!({"ok": true, "plan": waiting.map(|p| p.json())}))
+    }
+
+    async fn plan_answer(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
+        let (id, reason) = (text_or_empty(args.get("id")), text_or_empty(args.get("reason")));
+        let op = Op::PlanAnswer { id, approve: bool_lenient(args.get("approve"), false), reason };
+        if let Err(refusal) = self.viewed(args, who).await? {
+            return Ok(refusal);
+        }
+        self.control(args, who, op).await
+    }
+
+    async fn work(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
+        let v = match self.viewed(args, who).await? {
+            Ok(v) => v,
+            Err(refusal) => return Ok(refusal),
+        };
+        let home = self.backend.home().clone();
+        Ok(blocking(move || work::answer(&v.session(&home))).await)
+    }
+
+    async fn work_output(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
+        let v = match self.viewed(args, who).await? {
+            Ok(v) => v,
+            Err(refusal) => return Ok(refusal),
+        };
+        let after = opt_text(args.get("after")).and_then(|a| a.parse::<u64>().ok());
+        let wait = Duration::from_secs(int_lenient(args.get("wait_s"), 0).clamp(0, 25) as u64);
+        let home = self.backend.home();
+        Ok(work::output(&v.session(home), &text_or_empty(args.get("id")), after, wait).await)
+    }
+
+    async fn work_stop(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
+        let v = match self.viewed(args, who).await? {
+            Ok(v) => v,
+            Err(refusal) => return Ok(refusal),
+        };
+        let home = self.backend.home();
+        Ok(work::stop(&v.session(home), &text_or_empty(args.get("id"))).await)
     }
 
     async fn send(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
@@ -1631,6 +1771,18 @@ mod tests {
         assert_eq!((&out["session_id"], &out["claude_session_id"]), (&json!(R9), &json!(SID)));
         let want = json!({"project": "p", "scope": "s", "model": "m"});
         assert_eq!(b.app.backend.lifes(), [(Life::Start, want, who)]);
+    }
+
+    #[tokio::test]
+    async fn only_houston_may_answer_a_plan_or_stop_work() {
+        let b = rig(|f| f);
+        let args = json!({"session_id": R9, "id": "p1", "approve": true});
+        for (verb, plugin, refused) in [("plan_answer", None, true), ("work_stop", Some("cxh"), true), ("work_stop", Some("houston"), false)] {
+            let who = Who { plugin: plugin.map(str::to_string), ..Who::default() };
+            let out = b.app.handle(verb, &args, &who).await.unwrap();
+            let said = out["error"].as_str().is_some_and(|e| e.contains("only the plugin houston"));
+            assert_eq!(said, refused, "{verb} from {plugin:?}: {out}");
+        }
     }
 
     #[tokio::test]
