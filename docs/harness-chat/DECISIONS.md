@@ -193,3 +193,15 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - An open page keeps the modules it loaded. A refresh loads the new ones. Houston needs no mark, no prompt and no swapping inside a running page.
 - A refresh keeps the place in the chat and the unsent text.
 - The previous version stays installed, so a broken module can go back to it.
+
+## migrate-panel, 2026-12-17
+
+**Question.** What happens to the two awm pages in Trilium?
+
+**Tony's words.** "The Trillium page is being remodeled into Houston, so that means we'll need like all the telemetry stuff. We could just like port it over as is, maybe. Okay, that's dangerous." "Each of those can maybe become their own page or be ported over as a panel." On removing the old pages in the same release: "A".
+
+**Design.**
+- The status page is rebuilt as three Houston panels on one page. Machines: load, memory, disk, problems, SSH connections and outsourcing. Services: what runs where, with the on/off switches, each under its own passkey tap. Connections: how the machines link, and which service calls which. The data stays alcor's `/api/metrics`.
+- The sessions page goes. The home page takes its place, with the session tree, Events from all sessions and New. The button that arms 2FA approvals moves there.
+- The old Trilium pages go in the same release that brings the Houston ones, after a check that both show the same numbers.
+- This replaces the 2026-11-01 choice to keep the Control panel in Trilium (`docs/redux/queue.md` R61).

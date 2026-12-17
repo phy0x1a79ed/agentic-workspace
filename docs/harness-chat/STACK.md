@@ -20,21 +20,21 @@ cases (walk the real cases through the module design)
 
 ## Waiting on the user
 
-- migrate-panel: which panels the status page becomes (asked 2026-12-17).
+- deneb-endpoint: which machine runs Houston's server (asked 2026-12-17).
 - mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
 
 ## Stack (top first)
 
 - cases: "I want to walk through it more ... by thinking through how the real cases and features would fit". One case per message. It also settles what the first version must do.
   - Tony's framing for this topic: "the basic features that are required and see how they plug into the harness system". For each case, say which module shows it and what each harness must provide.
-- migrate-panel (current): "we should probably just migrate all of the fleet view over to this new control panel". Reverses the 2026-11-01 choice to keep the Control panel in Trilium (`docs/redux/queue.md` R61).
-  - Tony, 2026-12-17: the Trilium page "is being remodeled into Houston, so that means we'll need like all the telemetry stuff". The page with stats on the nodes, the services and the node edges: "Each of those can maybe become their own page or be ported over as a panel." The page that starts and lists sessions, with needs-you and approvals, is replaced by the chat, the session tree and the question list.
 - harness-side: "the harnesses somehow need to take over the functionality for remote control". The contract additions, owed to cxh/codex-harness. That session told us its contract update (feat/cxh 9ea57f30) and waits for our verb names. It was told to add nothing yet.
   - Tony, 2026-12-17: files and terminal "needs to be a Houston specific module", because "We don't want to re-implement this for all 3 harnesses". "Sub-agents is telemetry, so we have no way beyond plugging that into each harness". "you need to like partition what goes into each of the harness plugins versus what gets aggregated in Houston".
   - Agreed 2026-12-17 ("The split between Houston and Harness plugins makes sense to me"): what concerns the machine is built once in Houston, and what the agent is doing comes from its harness plugin, in one shared format. Plugins: read and follow, send, force now, stop, questions, plans and approvals, subagents, tasks and todos, model and effort, start and resume. Houston: chat display, files, terminal, voice, session tree, notifications, with a small part on every machine.
   - A new session that has no message yet shows as blank, the same for every harness: "If it's blank, it's blank". Houston takes it from awm's session list, so Codex's missing file does not matter.
-- deneb-endpoint: "served on Deneb, so that it's reachable publicly but requires the same login system that Trillium uses"
-  - sign-in and who may type into a session
+- deneb-endpoint (current): "served on Deneb, so that it's reachable publicly but requires the same login system that Trillium uses"
+  - Settled elsewhere: the sign-in is alcor's passkey, 12 hours, and acting needs a tap (cases/files-and-terminal).
+  - Open: which machine runs Houston's server. Proposed: mizar, behind a tunnel that deneb forwards unopened, as it does for alcor's address. mizar reaches every node but macpro (`docs/redux/fleet.md` R87). alcor reaches mizar only and stays locked down. On deneb itself, a hacked deneb could read the chats and type.
+  - Address, proposed: `houston.tony-xy-liu.com`. Tony adds the DNS record.
 - order: how it ships beside the harness work
   - Agreed with cxh/codex-harness 2026-12-17: feat/cxh releases first, with SDK 0.4.0 and the contract changes. Houston builds on the released contract, and its additions come in its own release.
 - later, after the first version or while it is built:
@@ -43,6 +43,7 @@ cases (walk the real cases through the module design)
     - Found: awm's `scopeview` service already has this as a Svelte page. Sentences cite down to table rows through question, figure, interpretation, point and prose. The page takes node, project and scope from its address.
     - Proposed: the tab frames that page for the session's scope, so it has one home and Houston follows its changes. Not checked: how it looks on a phone. Its panels sit side by side.
     - The service is switched off on mizar and altair (`.awm/enabled.json`), so it must be switched on again first. Why it is off is not known. The example study is on altair, `projects/cyanoverse/engcyc-visualizer`.
+- replaced-summary, last: Tony, 2026-12-17: "to stack -> when we are done, please give a summary of what from awm is being replaced".
 - artifacts (later): "in the future we may want to replicate other parts of Claude, like the artifact system"
 
 ## Facts found
@@ -141,4 +142,4 @@ Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes 
 
 ## Closed
 
-- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update
+- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update, migrate-panel
