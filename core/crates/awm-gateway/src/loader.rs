@@ -123,6 +123,9 @@ pub struct LoadResult {
     /// Folders a same-named folder in an earlier root shadows.
     pub shadowed: Vec<PathBuf>,
     pub warnings: Vec<String>,
+    /// The project and scope each plugin belongs to, by name: what its install recorded, else the
+    /// scope whose folder holds it. The gateway fills it.
+    pub homes: BTreeMap<String, crate::install::Home>,
     /// The folder of each skipped plugin, by name.
     #[serde(skip)]
     pub skipped_dirs: BTreeMap<String, PathBuf>,
@@ -130,6 +133,15 @@ pub struct LoadResult {
     /// fills it ([`crate::lifecycle::stamp_all`]).
     #[serde(skip)]
     pub stamps: BTreeMap<String, String>,
+}
+
+impl LoadResult {
+    /// The folder of each loaded, refused and skipped plugin, by name.
+    pub fn dirs(&self) -> impl Iterator<Item = (&str, &Path)> {
+        let loaded = self.plugins.iter().map(|p| (p.name.as_str(), p.dir.as_path()));
+        let refused = self.refused.iter().map(|r| (r.plugin.as_str(), r.dir.as_path()));
+        loaded.chain(refused).chain(self.skipped_dirs.iter().map(|(n, d)| (n.as_str(), d.as_path())))
+    }
 }
 
 pub struct LoadInput<'a> {

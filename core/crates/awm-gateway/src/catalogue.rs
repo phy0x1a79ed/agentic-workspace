@@ -119,6 +119,8 @@ struct Inner {
     announce: PeerCallers,
     /// The local plugins' keys and calls, for the caller lists.
     plugin_calls: Vec<PluginCalls>,
+    /// The local services that publish no tool. Only the gateway calls one, for a page of its plugin.
+    toolless: BTreeSet<String>,
     policy: Policy,
     node_keys: NodeKeys,
 }
@@ -308,6 +310,7 @@ impl Catalogue {
                 });
             }
         }
+        let toolless = plugins.iter().flat_map(|p| &p.services).filter(|s| s.enabled && s.tools.is_empty()).map(|s| s.name.clone()).collect();
         let local = NodeCatalogue { node: self.node.clone(), connected: true, key: self.key.public(), entries };
         // The gateway announces the service verbs its own verbs call, so each host admits it.
         let gateway = PluginCalls { plugin: GATEWAY_PLUGIN.into(), key: self.key.public(), calls: crate::native::backend_calls() };
@@ -316,7 +319,8 @@ impl Catalogue {
         let (served, callers) = {
             let mut inner = self.write();
             let served = inner.local != local;
-            let callers = inner.announce != announce;
+            let callers = inner.announce != announce || inner.toolless != toolless;
+            inner.toolless = toolless;
             inner.local = local;
             inner.plugin_calls = plugin_calls;
             inner.announce = announce;
@@ -432,20 +436,22 @@ impl Catalogue {
         let inner = self.read();
         let mut lists: BTreeMap<String, CallerList> = BTreeMap::new();
         let all = vec!["*".to_string()];
+        let own = |service: &str| CallerList {
+            service: service.into(),
+            callers: vec![CallerEntry {
+                node: self.node.clone(),
+                plugin: GATEWAY_PLUGIN.into(),
+                key: self.key.public(),
+                verbs: all.clone(),
+                user: all.clone(),
+                emits: all.clone(),
+                sessions: all.clone(),
+            }],
+            ..CallerList::default()
+        };
+        lists.extend(inner.toolless.iter().map(|s| (s.clone(), own(s))));
         for e in &inner.local.entries {
-            let list = lists.entry(e.service.clone()).or_insert_with(|| CallerList {
-                service: e.service.clone(),
-                callers: vec![CallerEntry {
-                    node: self.node.clone(),
-                    plugin: GATEWAY_PLUGIN.into(),
-                    key: self.key.public(),
-                    verbs: all.clone(),
-                    user: all.clone(),
-                    emits: all.clone(),
-                    sessions: all.clone(),
-                }],
-                ..CallerList::default()
-            });
+            let list = lists.entry(e.service.clone()).or_insert_with(|| own(&e.service));
             let policy = &inner.policy;
             // The streams of `names` that `node`/`plugin` may open from another node.
             let streams = |names: &[String], have: &[String], node: &str, plugin: &str| -> Vec<String> {
