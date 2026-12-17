@@ -104,7 +104,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Design.**
 - One Houston module shows one list of entries from all sessions. An entry opens, Tony answers in it, and the answer closes it. Closed entries stay in the history.
 - An entry is a question, a plan, a product or an approval. A question takes an option or free text. A product is something the agent wants a look at, answered with "looks good" or a reply.
-- The agent adds a question or a product by a deliberate call to a verb of `basic`, and goes on working. It can change or withdraw its own open entry. The answer reaches the session as a message and wakes it. Tony can dismiss an entry, and the agent is told. This verb takes the place of `request_human`, which holds one ask per session and has no answer box.
+- The agent adds a question or a product by a deliberate call to a verb of `basic`, and goes on working. It can change or withdraw its own open entry. The answer reaches the session as a message and wakes it. Tony can dismiss an entry, and the agent is told. `request_human` stays as it is beside it (changed by cases/notification).
 - The harnesses' own question dialogs are soft-blocked with a line that says to use `basic`.
 - Plans come from the harness's own plan mode, which keeps its safeguards. The entry opens the plan's full markdown. Tony approves it or rejects it with a reason. Approving continues without compacting. For Claude, the plugin finds that option in the dialog by its words and presses its number, and it presses nothing when the words do not match.
 - Approvals are awm's existing ones. Each keeps its own passkey tap in alcor's frame.
@@ -168,3 +168,13 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - The remaining allowance shows beside each harness. A model that cannot run now is greyed out with its reason.
 - The form does not ask for a workspace. The first message says what Tony wants, and the agent finds or creates the workspace.
 - A start opens the empty chat.
+
+## cases/notification, 2026-12-17
+
+**Question.** How does Tony learn that an agent needs him while Houston is closed?
+
+**Tony's words.** "no, but agents can still use request_human. no change vs now".
+
+**Design.**
+- Houston sends no notifications, and a new entry in Events does not send one.
+- An agent that needs Tony's attention calls `request_human`, which sends the Discord or Slack message as it does now.
