@@ -134,6 +134,7 @@ pub fn row(item: &Value, rec: Option<&Record>, waiting: &Waiting, home: &Path) -
         "cwd": cwd, "project": project, "scope": scope,
         "parent": parent, "preset": item.get("agentPreset").cloned().unwrap_or(Value::Null),
         "pinned": rec.is_some_and(|r| r.pinned), "started_by": rec.and_then(|r| r.started_by.clone()),
+        "model": rec.and_then(|r| r.model.clone()), "effort": rec.and_then(|r| r.effort.clone()),
         "todos": card_todos(values.get("todos").unwrap_or(&Value::Null)),
         "plan": values.get("plan").cloned().unwrap_or(Value::Null),
         "transcript": cwd.as_str().and_then(|c| transcript(home, c, fork_id)),
@@ -144,7 +145,7 @@ fn stopped_row(rec: &Record) -> Value {
     json!({"session_id": rec.session_id, "fork_session_id": rec.fork_session_id, "job": null, "name": rec.name,
            "kind": "web", "live": false, "alive": false, "pid": null, "state": "stopped", "needs": null,
            "cwd": rec.cwd, "project": rec.project, "scope": rec.scope, "parent": rec.parent, "preset": null,
-           "pinned": rec.pinned, "started_by": rec.started_by, "todos": [], "plan": null, "transcript": null})
+           "pinned": rec.pinned, "started_by": rec.started_by, "model": rec.model, "effort": rec.effort, "todos": [], "plan": null, "transcript": null})
 }
 
 /// A session dsh holds while the fork is down. Its conversation sits on disk and the next prompt
@@ -297,7 +298,7 @@ impl Sessions {
             }
             false
         };
-        let untrusted = |why: &str| json!({"ok": true, "mine": true, "session_id": null, "hosting": "web", "pid": fork_pid,
+        let untrusted = |why: &str| json!({"ok": true, "mine": true, "kind": "web", "session_id": null, "hosting": "web", "pid": fork_pid,
             "error": format!("{why}, so dsh cannot say which session called")});
         if let Some(key) = key.filter(|k| !k.is_empty()) {
             // Another harness's session may hold a dsh session's key. The process decides first.
@@ -306,7 +307,7 @@ impl Sessions {
             }
             return match self.keys.verify(key) {
                 Some(subject) if subject.starts_with(PLATFORM) => match self.live_seen(subject).await {
-                    Ok(Some(seen)) => json!({"ok": true, "mine": true, "session_id": subject, "name": seen.name, "cwd": seen.cwd,
+                    Ok(Some(seen)) => json!({"ok": true, "mine": true, "kind": "web", "session_id": subject, "name": seen.name, "cwd": seen.cwd,
                         "hosting": "web", "fork_session_id": seen.fork_id, "parent": seen.parent, "pid": fork_pid, "mode": null}),
                     Ok(None) => untrusted("the key names a session that is not live"),
                     Err(e) => untrusted(&format!("the fork did not list its sessions ({e})")),
@@ -547,7 +548,7 @@ impl Sessions {
         self.fork.rpc("session.selectModel", payload).await
     }
 
-    pub async fn set(&self, row: &Value, args: &Value) -> Result<Value, ForkError> {
+    pub async fn set(self: &Arc<Self>, row: &Value, args: &Value) -> Result<Value, ForkError> {
         Self::live(row)?;
         let id = text_of(row, "fork_session_id");
         let mut applied = Map::new();
@@ -573,30 +574,74 @@ impl Sessions {
                     rec.due = Some("model".into());
                 }
                 rec.model = Some(model.clone());
+                rec.effort = effort.map(str::to_string);
             });
         }
         if let Some(name) = nonempty(args.get("name")) {
             applied.insert("name".into(), self.fork.rpc("session.rename", json!({"sessionId": id, "title": name})).await?);
         }
+        let mut deferred = false;
         if let Some(cwd) = nonempty(args.get("cwd")) {
             if !Path::new(cwd).is_dir() {
                 return Ok(contract::refusal(format!("no folder {cwd}")));
             }
-            if let Err(e) = self.note_move(&id, row["cwd"].as_str().unwrap_or_default(), cwd) {
-                return Ok(contract::refusal(format!("the move is not noted, so it is not made: {e}")));
+            let brief = nonempty(args.get("brief")).map(str::to_string);
+            if row["state"] == "idle" {
+                applied.insert("cwd".into(), self.move_to(row, cwd).await?);
+                if let Some(brief) = brief {
+                    self.prompt(row, &brief).await?;
+                }
+            } else {
+                // The fork refuses a move while the session runs, and a session moves itself from
+                // inside its own turn: answer now, move when the turn ends, then deliver the brief.
+                let (me, row, cwd) = (self.clone(), row.clone(), cwd.to_string());
+                tokio::spawn(async move { me.move_when_idle(&row, &cwd, brief).await });
+                applied.insert("cwd".into(), json!("applies when the turn ends"));
+                deferred = true;
             }
-            applied.insert("cwd".into(), self.fork.rpc("session.move", json!({"sessionId": id, "cwd": cwd})).await?);
-            let place = scope_of(cwd);
-            self.records.update(&text_of(row, "session_id"), &id, |rec| {
-                rec.cwd = Some(cwd.to_string());
-                rec.project = place.as_ref().map(|p| p.0.clone());
-                rec.scope = place.as_ref().map(|p| p.1.clone());
-            });
         }
         if applied.is_empty() {
             return Ok(contract::refusal("set needs one of model, name or cwd"));
         }
-        Ok(json!({"ok": true, "applied": applied}))
+        let mut out = json!({"ok": true, "applied": applied});
+        if deferred {
+            out["moved"] = json!(false);
+        }
+        Ok(out)
+    }
+
+    /// Note the move, ask the fork for it, and record the new folder.
+    async fn move_to(&self, row: &Value, cwd: &str) -> Result<Value, ForkError> {
+        let id = text_of(row, "fork_session_id");
+        self.note_move(&id, row["cwd"].as_str().unwrap_or_default(), cwd).map_err(|e| ForkError(format!("the move is not noted, so it is not made: {e}")))?;
+        let moved = self.fork.rpc("session.move", json!({"sessionId": id, "cwd": cwd})).await?;
+        let place = scope_of(cwd);
+        self.records.update(&text_of(row, "session_id"), &id, |rec| {
+            rec.cwd = Some(cwd.to_string());
+            rec.project = place.as_ref().map(|p| p.0.clone());
+            rec.scope = place.as_ref().map(|p| p.1.clone());
+        });
+        Ok(moved)
+    }
+
+    /// A move that waited for the turn to end. The session hears of its result as a typed line:
+    /// the brief when it moved, the reason when it did not.
+    async fn move_when_idle(&self, row: &Value, cwd: &str, brief: Option<String>) {
+        let id = text_of(row, "fork_session_id");
+        let moved = match self.until_idle(&id).await {
+            Ok(()) => self.move_to(row, cwd).await.map(|_| ()).map_err(|e| e.0),
+            Err(e) => Err(e),
+        };
+        let line = match moved {
+            Ok(()) => brief,
+            Err(why) => Some(format!("Your move to {cwd} did not happen: {why}. You are still in {}.", row["cwd"].as_str().unwrap_or("your old folder"))),
+        };
+        if let Some(Err(e)) = match line {
+            Some(line) => Some(self.prompt(row, &line).await),
+            None => None,
+        } {
+            tracing::warn!("dsh: could not tell {id} about its move: {e}");
+        }
     }
 
     /// Append the move to `awm-moves.jsonl` in the fork's home before the fork rewrites the
@@ -787,6 +832,7 @@ impl Sessions {
             cwd: Some(made.cwd.clone()),
             name: spec.name.clone(),
             model: model.clone(),
+            effort: spec.effort.map(str::to_string),
             ..Record::default()
         })
         .map_err(|e| ForkError(format!("cannot record the session: {e}")))?;
@@ -796,7 +842,7 @@ impl Sessions {
             self.fork.rpc("session.rename", json!({"sessionId": id, "title": n})).await?;
         }
         if spec.plan {
-            self.fork.command(id, "/plan on").await?;
+            self.fork.command(id, "/plan").await?;
         }
         let mut warning = None;
         if !spec.tags.is_empty() && !spec.lobby {
@@ -1006,9 +1052,10 @@ pub mod tests {
         waiting.apply(&recorded("approval/requested"));
         r = row(&busy(), None, &waiting, home).unwrap();
         assert_eq!((r["state"].as_str(), r["needs"].as_str().map(|n| n.starts_with("approve bash"))), (Some("waiting"), Some(true)));
-        let rec = Record { session_id: R9.into(), phase: Some(Phase::Retired), pinned: true, ..Record::default() };
+        let rec = Record { session_id: R9.into(), phase: Some(Phase::Retired), pinned: true, model: Some("m".into()), effort: Some("high".into()), ..Record::default() };
         r = row(&item("list_idle"), Some(&rec), &waiting, home).unwrap();
         assert_eq!((r["state"].as_str(), r["live"].clone(), r["pinned"].clone()), (Some("stopped"), json!(false), json!(true)));
+        assert_eq!((r["model"].as_str(), r["effort"].as_str()), (Some("m"), Some("high")), "a row names the model and effort it runs on");
     }
 
     #[tokio::test]
@@ -1024,8 +1071,8 @@ pub mod tests {
         assert_eq!(ok["confirmed"], "executed");
         assert_eq!(w.stub.last(), ("commands/execute".into(), json!({"args": {"agentId": FORK, "line": "/permission danger-full-access", "images": []}})));
         assert!(w.s.send(&row, "/nosuch", None).await.unwrap_err().0.contains("no command"));
-        w.stub.with(|g| g.commands.push(("/plan on".into(), json!({"commandId": "c", "result": {"kind": "error", "text": "Cannot run while busy"}}))));
-        assert!(w.s.send(&row, "/plan on", None).await.unwrap_err().0.contains("Cannot run while busy"));
+        w.stub.with(|g| g.commands.push(("/plan".into(), json!({"commandId": "c", "result": {"kind": "error", "text": "Cannot run while busy"}}))));
+        assert!(w.s.send(&row, "/plan", None).await.unwrap_err().0.contains("Cannot run while busy"));
     }
 
     #[tokio::test]
@@ -1072,7 +1119,7 @@ pub mod tests {
         };
         let good = w.s.keys.sign(R9);
         let r = resolve(Some(30), Some(good.clone())).await;
-        assert_eq!((r["mine"].clone(), r["session_id"].as_str()), (json!(true), Some(R9)));
+        assert_eq!((r["mine"].clone(), r["session_id"].as_str(), r["kind"].as_str()), (json!(true), Some(R9), Some("web")));
         let r = resolve(None, Some(good.clone())).await;
         assert_eq!(r["session_id"].as_str(), Some(R9), "a detached shell with a key resolves itself");
         assert_eq!(w.stub.count("session.list"), 1, "the first call looks once, and the lifecycle answers the rest");
@@ -1146,6 +1193,10 @@ pub mod tests {
         let methods = w.stub.methods();
         assert_eq!(methods[0], "session.list", "the name was checked first");
         assert!(methods.contains(&"commands/execute".to_string()), "plan mode: {methods:?}");
+        let calls = w.stub.calls();
+        let at = |m: &str| calls.iter().position(|(n, _)| n == m).unwrap();
+        assert_eq!(calls[at("commands/execute")].1["args"]["line"], "/plan", "a bare /plan, before the first prompt, so the task is planned and not run");
+        assert!(at("commands/execute") < at("session.prompt"));
         let prompt = w.stub.calls().into_iter().find(|(m, _)| m == "session.prompt").unwrap().1;
         assert!(prompt["content"][0]["text"].as_str().unwrap().contains("do it"));
         w.stub.with(|g| g.refuse.push("session.rename".into()));
@@ -1217,8 +1268,8 @@ pub mod tests {
         std::fs::remove_file(&moves).unwrap();
         std::fs::create_dir(&moves).unwrap();
         let moved = w.stub.count("session.move");
-        let out = w.s.set(&row, &json!({"cwd": to})).await.unwrap();
-        assert_eq!(out["ok"], false, "{out}");
+        let out = w.s.set(&row, &json!({"cwd": to})).await.unwrap_err();
+        assert!(out.0.contains("not noted"), "{out:?}");
         assert_eq!(w.stub.count("session.move"), moved, "a move that cannot be noted is not made");
         // A refusal from the fork reaches the caller as it came and leaves the record's folder alone.
         std::fs::remove_dir(&moves).unwrap();
@@ -1226,6 +1277,31 @@ pub mod tests {
         let before = w.s.records.get(R9).and_then(|r| r.cwd);
         let refused = w.s.set(&row, &json!({"cwd": to})).await.unwrap_err();
         assert!(refused.0.contains("session-busy") && refused.0.contains("a compaction is running"), "{refused:?}");
+        assert_eq!(w.s.records.get(R9).and_then(|r| r.cwd), before);
+        // A running session moves itself: answered at once, moved when its turn ends, then told.
+        w.stub.with(|g| g.errors.clear());
+        let prompts = |w: &World| w.stub.calls().iter().filter(|(m, _)| m == "session.prompt").map(|(_, p)| p["content"][0]["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        w.stub.with(|g| g.items = vec![busy()]);
+        let running = w.s.target(&json!({"session_id": R9}), &Who::default()).await.unwrap();
+        let moved = w.stub.count("session.move");
+        let out = w.s.set(&running, &json!({"cwd": to, "brief": "the brief"})).await.unwrap();
+        assert_eq!((out["ok"].clone(), out["moved"].clone()), (json!(true), json!(false)));
+        assert!(out["applied"]["cwd"].as_str().unwrap().contains("turn ends"), "{out}");
+        assert_eq!(w.stub.count("session.move"), moved, "nothing moves while the turn runs");
+        w.stub.with(|g| g.items = vec![item("list_idle")]);
+        until("the move and the brief", || w.stub.count("session.move") > moved && prompts(&w).contains(&"the brief".to_string())).await;
+        assert_eq!(w.s.records.get(R9).and_then(|r| r.cwd).as_deref(), to.to_str());
+        // A move the fork then refuses reaches the session as a line with the reason, and is not recorded.
+        let (before, moved) = (w.s.records.get(R9).and_then(|r| r.cwd), w.stub.count("session.move"));
+        let reason = format!("session {FORK} is running; cancel it before moving it");
+        w.stub.with(|g| {
+            g.items = vec![busy()];
+            g.errors.push(("session.move".into(), "agent-busy".into(), reason.clone()));
+        });
+        w.s.set(&running, &json!({"cwd": w.dir.path(), "brief": "again"})).await.unwrap();
+        w.stub.with(|g| g.items = vec![item("list_idle")]);
+        until("the typed refusal", || prompts(&w).iter().any(|p| p.contains("did not happen") && p.contains("cancel it before moving it"))).await;
+        assert!(w.stub.count("session.move") > moved && !prompts(&w).contains(&"again".to_string()));
         assert_eq!(w.s.records.get(R9).and_then(|r| r.cwd), before);
     }
 

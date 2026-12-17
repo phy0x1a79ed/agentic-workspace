@@ -61,7 +61,7 @@ The fork changes a model only through dsh or its own page, and the page's change
 
 ## Session events
 
-dsh sends `started`, `stopped` (with `retired` for a retired session), `renamed` and `state` (working, blocked with `needs`, done) to reflection `harness_event`, with `session_kind` `web`, when its `events.mux` stream or a verb's own `session.list` shows a change. It drops a failed send instead of spooling it to `unsent.jsonl`. At boot dsh reads the current set and sends nothing. Once per boot id it also revives the pinned sessions, starting the fork only when one is pinned, tries up to five times and writes the report with its failures, which the gateway's boot standby waits for. The end of a compact or of a command with a follow-up goes the other way: it is a ticket, spooled and resent.
+dsh sends `started`, `stopped` (with `retired` for a retired session), `renamed` and `state` (working, blocked with `needs`, done) to reflection `harness_event`, with `session_kind` `web`, when its `events.mux` stream or a verb's own `session.list` shows a change. It drops a failed send instead of spooling it to `unsent.jsonl`. At boot dsh reads the current set and sends nothing. Each time the plugin starts it also revives the pinned sessions, because the fork dies with the plugin, starting the fork only when one is pinned, tries up to five times and writes the report with its failures, which the gateway's boot standby waits for. The end of a compact or of a command with a follow-up goes the other way: it is a ticket, spooled and resent.
 
 ## Tracked configuration
 

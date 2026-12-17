@@ -332,10 +332,14 @@ impl App {
         }
     }
 
+    fn pinned(&self) -> Vec<String> {
+        self.sessions.records.all().into_iter().filter(|r| r.pinned && !r.phase.is_some_and(Phase::stopped)).map(|r| r.session_id).collect()
+    }
+
     /// Check that the fork holds each pinned session. With none pinned the fork is not started.
     /// The fork keeps its sessions on disk, so there is no process to resume.
     pub async fn revive(self: &Arc<Self>) -> Value {
-        let pinned: Vec<String> = self.sessions.records.all().into_iter().filter(|r| r.pinned && !r.phase.is_some_and(Phase::stopped)).map(|r| r.session_id).collect();
+        let pinned = self.pinned();
         if pinned.is_empty() {
             return json!({"ok": true, "revived": [], "failed": []});
         }
@@ -347,12 +351,14 @@ impl App {
         json!({"ok": failed.is_empty(), "revived": found, "failed": failed})
     }
 
-    /// Once per boot id, revive the pinned sessions, trying up to `REVIVE_TRIES` times `wait`
-    /// apart. The report goes on record after the last try, with its failures, so the gateway's
-    /// boot standby reads an answer and does not wait out its limit.
-    pub async fn revive_after_boot(self: &Arc<Self>, wait: Duration) {
+    /// Whenever the plugin starts, revive the pinned sessions: the fork dies with the plugin as
+    /// well as with the machine. It tries up to `REVIVE_TRIES` times `wait` apart. With nothing
+    /// pinned it runs only to give this boot its first report. The report goes on record after the
+    /// last try, with its failures, so the gateway's boot standby reads an answer and does not
+    /// wait out its limit.
+    pub async fn revive_at_start(self: &Arc<Self>, wait: Duration) {
         let Some(boot) = awm_plugin_sdk::procfs::boot_id() else { return };
-        if self.revive_report()["this_boot"] == true {
+        if self.revive_report()["this_boot"] == true && self.pinned().is_empty() {
             return;
         }
         let mut report = Value::Null;
@@ -365,7 +371,7 @@ impl App {
                 tokio::time::sleep(wait).await;
             }
         }
-        tracing::info!("dsh: after the reboot, revived {}, failed {}", report["revived"], report["failed"]);
+        tracing::info!("dsh: at start, revived {}, failed {}", report["revived"], report["failed"]);
         if let Err(e) = std::fs::write(self.sup.paths.revive_file(), json!({"boot": boot, "report": report}).to_string()) {
             tracing::warn!("dsh: could not record the boot revive: {e}");
         }
