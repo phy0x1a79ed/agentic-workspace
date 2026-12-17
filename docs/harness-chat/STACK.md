@@ -18,12 +18,12 @@ Tony, 2026-12-17: "I can't use the Claude app and Claude like remote control to 
 
 The interview is closed, and the build starts. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways". This ends the hold on building and replaces the long plan review. It also changes "one release with everything" in `DECISIONS.md` § order: ship the first usable version, then grow it release by release.
 
-State, 2026-12-17 15:15:
-- **Live:** https://houston.tony-xy-liu.com reaches Houston on mizar through deneb, which never opens the TLS. Sign-in with alcor's passkey, the session tree, the list. The cloud project's `feat/houston` is released.
-- **A trial copy runs.** `gateway install` placed it from a local folder, with alcor's real key. Uninstall it (`gateway uninstall houston`) when the release brings the core plugin.
-- **Merged to awm `dev` (81cd0ff9), not released:** `read` in cch and cxh, Houston, and the approver's `/act` page for the acting lock. Until they run, the chat answers "unsupported" and the lock cannot open. The session page-backends/build holds the release train and waits on two decisions of Tony's.
-- **On `feat/harness-chat`, not on `dev`:** `read` in dsh (c4adab58).
-- Tested on mizar with a test key and real sessions: sign-in, every refusal of the lock, start, send, interrupt.
+State, 2026-12-17 16:10:
+- **Live:** https://houston.tony-xy-liu.com reaches a trial copy of Houston on mizar through deneb, with alcor's real key. Sign-in, the tree and the list work there. Uninstall the trial (`gateway uninstall houston`) when the release brings the core plugin.
+- **On awm `dev` (2c5dcee9), not released:** every part of the first version. `read`, `plan`, `plan_answer`, `work`, `work_output` and `work_stop` in cch, cxh and dsh; Houston with Events, `basic`, Status, Files, the terminal, voice and Machines; the new plugins `houston-node` and `stt`; `operations open_requests` and `/modal/service`; `telemetry fleet`. The session page-backends/build holds the release train and waits on two decisions of Tony's.
+- **Tested so far:** unit tests of every part; real runs of the cch plan dialog and work verbs on scratch sessions, of cxh's against a private Codex server, of the stt dictation on alcor with synthetic clips, of houston-node's tmux on mizar; page screenshots against stubs. dsh rests on the fork's source only.
+- **The cloud project must add before rollout:** `houston-node` to the plugin lists of mizar and altair (and capella, lyra), `stt` on alcor with its rootless Docker user, unit, memory cap, image and the grant `stt: [mizar]`, and the copy of the stt sign-in folder to the singleton's user. The list of what stt needs is in the voice agent's report, kept in `tmp/scratch-stt/cloud.md`.
+- **Left on alcor:** about 814 MB of Docker build cache from the stt image build. Removing it needs a prune: Tony's call.
 
 Build order:
 1. First running version: the `houston` plugin on mizar with sign-in and the acting lock, the home page with the session tree, the chat (read, follow, send, stop) and the new session form. Claude sessions first, then Codex and DeepSeek.
