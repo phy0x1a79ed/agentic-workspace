@@ -2551,7 +2551,7 @@ mod tests {
 
     /// The session of job [`PARENT_JOB`] as a caller, in `mode`.
     fn parent(mode: Option<&str>) -> Who {
-        Who { session: Some(id_of(PARENT_JOB)), name: Some("caller".into()), peer: None, mode: Mode::from_wire(mode) }
+        Who { session: Some(id_of(PARENT_JOB)), name: Some("caller".into()), peer: None, mode: Mode::from_wire(mode), plugin: None }
     }
 
     async fn start_fit(w: &Fx, args: Value) -> Value {

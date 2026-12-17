@@ -90,6 +90,11 @@ Optional verbs, listed in `capabilities` when served:
 | `models` | cc, cx, ds | `{models: [Model]}`: what a session can start on (§ Shared shapes). |
 | `allowance` | cc, cx, ds | `{allowance: [Allowance]}`: what is left of each paid service. The plugin keeps an answer for a few minutes, because each read costs a call. |
 | `read` | cc, cx, ds | Pages a session's conversation from its end and follows it, for any `session_id`, live or stopped. It changes nothing. Arguments, items and cursors are in `docs/harness-chat/API.md` § The harness verb `read`. |
+| `plan` | cc | `{plan: {id, at, text, path} \| null}`: the plan that waits for a person. cc takes it from the last `ExitPlanMode` call that has no result. It changes nothing. |
+| `plan_answer` | cc | `{answered: true}` once the transcript holds the answer. cc presses the dialog's options found by their words, never the one that clears the context, and presses nothing when the screen is not the plan dialog. Only the plugin `houston` may call it. |
+| `work` | cc | `{todos, work}`: the todo list, and the subagents and background commands, running first. cc takes them from the transcript, the job record's `fan` and the `subagents` folder. `can_stop` is true only for a running command whose process group cch can identify. |
+| `work_output` | cc | `{text, end, done, skipped}`: a background command's output, the last 64 KB or what follows `after`. It waits up to `wait_s` for more. |
+| `work_stop` | cc | `{stopped}`. cc sends SIGTERM to the command's process group, which must be led by a child of the session's own process and hold the output file, and SIGKILL after 5 s. A subagent answers `{stopped: false, unsupported: true}`. Only the plugin `houston` may call it. |
 | `shared_process` | cx, ds | Not a verb. It says that one process runs many of the harness's sessions, so a scope claim rests on the session's `live` in `list` and not on a pid. |
 | `pending` | cc | The follow-ups the plugin still owes, each with its `ticket`. |
 | `mode` | cc | Put a session back into bypass permissions. |

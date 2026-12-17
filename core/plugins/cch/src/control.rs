@@ -176,15 +176,20 @@ impl<L: Lane> Screen<L> {
         Self { lane, lock }
     }
 
-    async fn read(&mut self) -> Result<String, ControlError> {
+    pub(crate) async fn read(&mut self) -> Result<String, ControlError> {
         Ok(self.lane.read().await?)
     }
 
-    async fn press(&mut self, key: Key) -> Result<(), ControlError> {
+    pub(crate) async fn press(&mut self, key: Key) -> Result<(), ControlError> {
         Ok(self.lane.press(key).await?)
     }
 
-    fn hold(&self) -> impl Future<Output = Result<OwnedMutexGuard<()>, ControlError>> + Send + 'static {
+    /// Paste `text` where the cursor is, without submitting it.
+    pub(crate) async fn write(&mut self, text: &str) -> Result<(), ControlError> {
+        Ok(self.lane.write(text).await?)
+    }
+
+    pub(crate) fn hold(&self) -> impl Future<Output = Result<OwnedMutexGuard<()>, ControlError>> + Send + 'static {
         let lock = self.lock.clone();
         async move {
             tokio::time::timeout(WALK_WAIT, lock.lock_owned())
@@ -193,7 +198,7 @@ impl<L: Lane> Screen<L> {
         }
     }
 
-    async fn close(self) {
+    pub(crate) async fn close(self) {
         self.lane.close().await;
     }
 }
@@ -494,7 +499,7 @@ pub async fn named<E: Effects>(fx: &E, name: &str) -> Vec<Target> {
     cands.into_iter().filter(|t| t.name.as_deref().is_some_and(|n| name.matches(n))).collect()
 }
 
-fn require_running(t: &Target) -> Result<(), ControlError> {
+pub(crate) fn require_running(t: &Target) -> Result<(), ControlError> {
     if t.alive {
         return Ok(());
     }

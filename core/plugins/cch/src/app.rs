@@ -63,6 +63,8 @@ pub enum Op {
     RemoteControl { on: bool, name: Option<String> },
     Mcp { action: String, server: String },
     Link,
+    /// Answer the plan `id` that waits in the dialog.
+    PlanAnswer { id: String, approve: bool, reason: String },
     /// Stop the session. Without `keep` its job is removed; with it the job stays to resume.
     Stop { confirm: bool, keep: bool },
 }
@@ -107,6 +109,8 @@ pub struct Who {
     pub peer: Option<String>,
     /// The calling session's mode, as its token carries it. Unknown without a token.
     pub mode: Mode,
+    /// The plugin that made the call, which only a plugin can be.
+    pub plugin: Option<String>,
 }
 
 impl Who {
@@ -117,6 +121,7 @@ impl Who {
             name: call.caller.name.clone().filter(|n| !n.is_empty()),
             peer: (call.remote() || node != call.ctx.env().node).then(|| node.to_string()),
             mode: call.identity.as_ref().map_or(Mode::Unknown, |id| Mode::from_wire(id.mode.as_deref())),
+            plugin: call.caller_plugin().map(str::to_string),
         }
     }
 }
@@ -588,6 +593,7 @@ impl Backend for Live {
             Op::RemoteControl { on, name } => control::remote_control(fx, on, name.as_deref(), job, caller).await,
             Op::Mcp { action, server } => control::mcp(fx, &action, &server, job, caller).await,
             Op::Link => control::link(fx, job, caller).await,
+            Op::PlanAnswer { id, approve, reason } => crate::plan::answer(fx, &id, approve, &reason, job, caller).await,
             Op::Stop { confirm, keep: false } => {
                 let remove = RemoveJob { home: self.paths.home.clone(), claude: self.paths.claude_bin.clone() };
                 control::stop(fx, job, caller, confirm, remove).await
