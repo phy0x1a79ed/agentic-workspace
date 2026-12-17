@@ -21,6 +21,7 @@ cases (walk the real cases through the module design)
 ## Waiting on the user
 
 - files and terminal: whether they need a passkey tap of their own (asked 2026-12-17)
+- voice: a Claude sign-in for the `stt` container on alcor, so that the container test can run
 
 ## Stack (top first)
 
@@ -118,15 +119,15 @@ cases (walk the real cases through the module design)
   - Monaco, its editor alone, is 850 KB, and its README says mobile browsers are not supported. CodeMirror 6 with its diff view is 177 KB and ready in under a second on the emulated phone.
   - A fork means a patch set on a project that releases every week. code-server carries 29 patches. All of these are MIT. Non-Microsoft builds may not use Microsoft's extension store.
   - Recommendation for the workspace view: no fork. A file and diff module on CodeMirror for phone and desktop, with unmodified code-server as a later desktop extra. Not tested: a real phone's keyboard and touch scrolling.
+- alcor's Claude sign-in has expired, since about 2026-11-25, so dictation in a container there is not tested. The container itself started Claude in about 12 s. The service should get its own sign-in and its own config folder, because a shared `~/.claude` made the container write to alcor's files.
 
 ## Workers
 
-All four have reported, and their findings are above. Running now: graph a5b88ad89b7142562 (last round) and claude-probe. Each reports by itself.
+All four have reported, and their findings are above. Running now: graph a5b88ad89b7142562 (last round). It reports by itself. claude-probe a67aeb8ba21b8bce3 can rerun the container test once alcor is signed in.
 
 Sonnet subagents of cxh/unified-chat, in scratch folders. Evidence goes to `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
 
 - graph, last round: `f-radial.html`, the plain circular phylogenetic tree with arc segments. Send Tony the page when it is in. No further rounds.
-- claude-probe a67aeb8ba21b8bce3: dictation in a container on alcor.
 
 Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes that are off. Started on Tony's word. It is outside this interview.
 

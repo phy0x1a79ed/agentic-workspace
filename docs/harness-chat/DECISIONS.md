@@ -66,7 +66,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - Houston's voice module records on the phone, calls `stt`, and puts the text in the message box, where Tony checks it before he sends it.
 - The phone keyboard's dictation is the fallback, because feeding Claude's dictation from a program is not a documented use and an update can break it.
 
-**Evidence.** Two synthetic clips came back right on mizar, about 0.3 s after the key was released. Facts and limits are in `STACK.md`. A container on alcor is under test.
+**Evidence.** Two synthetic clips came back right on mizar, about 0.3 s after the key was released. Facts and limits are in `STACK.md`. A container on alcor is not tested yet, because alcor's Claude sign-in has expired. The container gets a sign-in of its own.
 
 ## cases/session-tree, 2026-12-17 (first version, "We can iterate on the tree later")
 
