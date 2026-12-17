@@ -20,9 +20,7 @@ cases (walk the real cases through the module design)
 
 ## Waiting on the user
 
-- voice: whether the phone keyboard's dictation is enough for the first version
 - session graph: his reaction to the radial tree (pictures sent 2026-12-17)
-- the split between harness plugins and Houston, proposed 2026-12-17: A (recommended) the table under harness-side, or B move something
 
 ## Stack (top first)
 
@@ -37,14 +35,16 @@ cases (walk the real cases through the module design)
   - subagents and background tasks: "this also like huge sub-agent and background task infrastructure that Claude Code has that we also need to somehow copy over"
   - workspace view: "just looking at the workspace". Lift or fork? "I don't know if it would be worth forking something like Visual Studio Code"
   - voice: "some way to stream voice to each of the harnesses that support it. We probably want to forego doing our own speech to text for now" Tony: "we could probably cheat it somehow through like a virtual mic system". To test: a virtual microphone on the node, fed from the phone, while a terminal attached to the Claude session holds the dictation key.
+    - Direction, 2026-12-17: one path for all three harnesses. One hidden Claude session turns speech into text, and Houston sends the text to any session on any machine. Tony: "pretty clever", "It'll probably be the best speech to text result we can get though, so probably worth it". His conditions: no real agent run ("we could do Haiku, I guess"), no scope, not visible anywhere. His worry: "May cause leakage or waste".
+    - Needed for that: one session for the whole fleet and not one per machine, started on the first use, stopped when idle, with no tools.
   - model and effort
   - new session, todos, notification
   - update a module while the page is open
 - migrate-panel: "we should probably just migrate all of the fleet view over to this new control panel". Reverses the 2026-11-01 choice to keep the Control panel in Trilium (`docs/redux/queue.md` R61).
 - harness-side: "the harnesses somehow need to take over the functionality for remote control". The contract additions, owed to cxh/codex-harness. That session told us its contract update (feat/cxh 9ea57f30) and waits for our verb names. It was told to add nothing yet.
   - Tony, 2026-12-17: files and terminal "needs to be a Houston specific module", because "We don't want to re-implement this for all 3 harnesses". "Sub-agents is telemetry, so we have no way beyond plugging that into each harness". "you need to like partition what goes into each of the harness plugins versus what gets aggregated in Houston".
-  - Proposed rule: what concerns the machine is built once in Houston, and what the agent is doing comes from its harness plugin, in one shared format. Plugins: read and follow, send, force now, stop, questions, plans and approvals, subagents, tasks and todos, model and effort, start and resume. Houston: chat display, files, terminal, voice, session tree, notifications, with a small part on every machine.
-  - Voice, proposed: one path for all three. A spare Claude session turns speech into text, and Houston sends the text to any harness.
+  - Agreed 2026-12-17 ("The split between Houston and Harness plugins makes sense to me"): what concerns the machine is built once in Houston, and what the agent is doing comes from its harness plugin, in one shared format. Plugins: read and follow, send, force now, stop, questions, plans and approvals, subagents, tasks and todos, model and effort, start and resume. Houston: chat display, files, terminal, voice, session tree, notifications, with a small part on every machine.
+  - A new session that has no message yet shows as blank, the same for every harness: "If it's blank, it's blank". Houston takes it from awm's session list, so Codex's missing file does not matter.
 - deneb-endpoint: "served on Deneb, so that it's reachable publicly but requires the same login system that Trillium uses"
   - sign-in and who may type into a session
 - order: how it ships beside the harness work
