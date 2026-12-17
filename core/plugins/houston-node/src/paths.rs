@@ -37,7 +37,10 @@ impl Fail {
 pub type Done<T> = Result<T, Fail>;
 
 /// Folders and files under the home folder that hold sign-ins and keys.
-const HOME_STORES: [&str; 8] = [".ssh", ".gnupg", ".claude/.credentials.json", ".aws", ".config/gh", ".kube", ".netrc", ".git-credentials"];
+const HOME_STORES: [&str; 13] = [
+    ".ssh", ".gnupg", ".claude/.credentials.json", ".aws", ".config/gh", ".kube", ".netrc", ".git-credentials", ".docker/config.json",
+    ".config/gcloud", ".config/rclone", ".pypirc", ".npmrc",
+];
 /// The parts of the awm state folder that hold tokens, secrets and keys.
 const AWM_STORES: [&str; 5] = ["tokens", "secrets", "keys", "env", "edge.token"];
 /// A Codex sign-in, wherever its home is.
@@ -88,6 +91,7 @@ impl Guard {
             let last = i + 1 == parts.len();
             match part {
                 Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+                Component::ParentDir if missing => return Err(Fail::new("bad_path", "`..` after a part that does not exist")),
                 Component::ParentDir => {
                     at = at.parent().map(Path::to_path_buf).unwrap_or(at);
                 }
@@ -195,6 +199,7 @@ mod tests {
         for raw in ["~/.ssh", "~/.ssh/id", "~/work/../.ssh/id", "~/work/innocent/id", "~/work/alias", "~/loop/../.ssh/id", "~/work/.codex/auth.json", "~/work/innocent/new-file"] {
             assert_eq!(code(g.open(raw, false)), "denied", "{raw}");
         }
+        assert_eq!(code(g.open("~/nope/../work/innocent/id", false)), "bad_path", "no `..` once a part is missing, or a link after it goes unseen");
         let awm = std::fs::canonicalize(dir.path().join("awm")).unwrap();
         assert_eq!(code(g.open(&format!("{}/tokens/x", awm.display()), false)), "denied");
         assert_eq!(code(g.open("~/work/note.txt", false)), "ok");
