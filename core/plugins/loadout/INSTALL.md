@@ -16,7 +16,11 @@ The harness plugins fetch the last two layers with `context` at a start, after a
 
 ## The source node
 
-`LOADOUT_SOURCE` names the node whose `~/.claude` the others follow, `mizar` by default. Edit the global instructions and the skills there. An edit on another node is reported and never overwritten. Take the source's version with `awm loadout sync --adopt <path>`. The replaced copy stays under `<AWM_DIR>/services/loadout/`.
+`LOADOUT_SOURCE` names the node whose `~/.claude` the others follow, `mizar` by default. Edit the global instructions and the skills there. The source's loadout pushes the shared files to every other node that runs loadout: at start, when the files change, and when a node that runs loadout becomes reachable. It finds those nodes in the gateway's catalogue, so a node needs no setting to follow, and the source needs no edge from them. If a push fails, the source tries that node again every five minutes.
+
+A follower takes a push only from plugin `loadout` on the node it names as `LOADOUT_SOURCE`, as the gateway reports it. It refuses any session, trusted or not, and every other node. Set `LOADOUT_SOURCE` the same on every node.
+
+An edit on a follower is reported and never overwritten. To take the source's version, run `awm loadout sync --adopt <path>` on the source. It pushes with the adoption, and `--follower <node>` limits the push to one node. A follower that has writing off only records what it would change. The replaced copy stays under `<AWM_DIR>/services/loadout/` on the follower.
 
 **CAUTION** An edit of `~/.claude/CLAUDE.md` on the source reaches every node and every harness that follows it. Any session on that node can make one.
 
@@ -26,14 +30,14 @@ The skills in `core/skills` have one writer, awm's deploy. loadout skips them.
 
 loadout only reports until the node's `[env]` holds `LOADOUT_WRITE=1`.
 
-1. Run `awm loadout sync`. The answer lists each file it would create, change or remove.
-2. Adopt or keep each file it reports as `differs` or `edited`.
+1. Run `awm loadout sync` on the source. It lists the pushes. Then run `awm loadout check` on each follower: `sync` shows each file the push would create, change or remove.
+2. Adopt or keep each file the follower reports as `differs` or `edited`.
 3. Set `LOADOUT_WRITE = "1"` under `[env]` in `<AWM_DIR>/config.toml`.
 4. Restart `loadout`.
 
 ## Verify
 
-Run `awm loadout check --cwd <a scope's worktree>`. It lists what each harness loads there with checksums, and each hook that is missing, doubled or unknown. The shared sources carry the same checksum on all three harnesses.
+Run `awm loadout check --cwd <a scope's worktree>`. It lists what each harness loads there with checksums, and each hook that is missing, doubled or unknown. The shared sources carry the same checksum on all three harnesses. On a follower, `sync` is the last push it took. On the source, `pushes` lists each follower with whether it is reachable and the time and result of the last push, so a follower that cannot be reached shows there.
 
 ## Remove
 

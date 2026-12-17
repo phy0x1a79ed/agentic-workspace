@@ -11,7 +11,7 @@ name = "loadout"
 node = true
 major = 1
 level = "public"
-verbs = ["check", "context", "fetch", "manifest", "sync"]
+verbs = ["check", "context", "push", "sync"]
 
 # What a session loads and what the sync does stay on this node. check shows names and
 # checksums only.
@@ -24,18 +24,15 @@ level = "local"
 [tool.verb.sync]
 level = "local"
 
-# The other nodes pull these. They are not for an agent.
-[tool.verb.manifest]
+# The source node calls this on each follower, which takes it from that node's loadout only. It
+# is not for an agent.
+[tool.verb.push]
 user = false
 
-[tool.verb.fetch]
-user = false
-
-# A node follows the source node's copy of this tool.
+# The source pushes its shared files to the other nodes that run this tool. A follower calls no one.
 [[calls]]
 tool = "loadout"
-verbs = ["fetch", "manifest"]
-emits = ["changed"]
+verbs = ["push"]
 soft = true
 
 [needs]
