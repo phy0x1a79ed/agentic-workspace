@@ -114,42 +114,7 @@ impl Fleet for Mesh {
         write_half(input, from_page);
         Ok(TermLink { input: to_node, output: from_node })
     }
-}
 
-const QUEUE: usize = 32;
-const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
-const TERMINAL: (&str, &str) = ("houston-node", "terminal");
-
-/// One half of a terminal: a task that only reads the session's socket, or only writes it.
-fn read_half(mut bridge: awm_plugin_sdk::Bridge, to: mpsc::Sender<WsMsg>) {
-    tokio::spawn(async move {
-        loop {
-            // A read cancelled mid-frame could lose it, so the loop gives way only to the end of the terminal.
-            tokio::select! {
-                msg = bridge.recv() => match msg {
-                    Some(msg) => {
-                        if to.send(msg).await.is_err() {
-                            break;
-                        }
-                    }
-                    None => break,
-                },
-                _ = to.closed() => break,
-            }
-        }
-        bridge.close().await;
-    });
-}
-
-fn write_half(mut bridge: awm_plugin_sdk::Bridge, mut from: mpsc::Receiver<WsMsg>) {
-    tokio::spawn(async move {
-        while let Some(msg) = from.recv().await {
-            if bridge.send(msg).await.is_err() {
-                break;
-            }
-        }
-        bridge.close().await;
-    });
     async fn open_voice(&self) -> Result<Voice, CallError> {
         let mut bridge = self.0.open_session("stt", "listen", &json!({}), Some(STT_NODE), STT_OPEN).await.map_err(|e| match e {
             HubError::NotInstalled { .. } => CallError::Unsupported,
@@ -189,6 +154,42 @@ fn write_half(mut bridge: awm_plugin_sdk::Bridge, mut from: mpsc::Receiver<WsMsg
     }
 }
 
+const QUEUE: usize = 32;
+const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
+const TERMINAL: (&str, &str) = ("houston-node", "terminal");
+
+/// One half of a terminal: a task that only reads the session's socket, or only writes it.
+fn read_half(mut bridge: awm_plugin_sdk::Bridge, to: mpsc::Sender<WsMsg>) {
+    tokio::spawn(async move {
+        loop {
+            // A read cancelled mid-frame could lose it, so the loop gives way only to the end of the terminal.
+            tokio::select! {
+                msg = bridge.recv() => match msg {
+                    Some(msg) => {
+                        if to.send(msg).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                },
+                _ = to.closed() => break,
+            }
+        }
+        bridge.close().await;
+    });
+}
+
+fn write_half(mut bridge: awm_plugin_sdk::Bridge, mut from: mpsc::Receiver<WsMsg>) {
+    tokio::spawn(async move {
+        while let Some(msg) = from.recv().await {
+            if bridge.send(msg).await.is_err() {
+                break;
+            }
+        }
+        bridge.close().await;
+    });
+}
+
 #[cfg(test)]
 pub mod tests {
     use std::collections::{HashMap, VecDeque};
@@ -216,8 +217,7 @@ pub mod tests {
     impl Fake {
         pub fn new(nodes: &[(&str, bool)]) -> Arc<Fake> {
             let nodes = nodes.iter().map(|(n, up)| (n.to_string(), *up)).collect();
-            Arc::new(Fake { nodes, scripts: Mutex::default(), stalls: Mutex::default(), calls: Mutex::default(), terminals: Mutex::default() })
-            Arc::new(Fake { nodes, scripts: Mutex::default(), stalls: Mutex::default(), voice: Mutex::default(), calls: Mutex::default() })
+            Arc::new(Fake { nodes, scripts: Mutex::default(), stalls: Mutex::default(), voice: Mutex::default(), calls: Mutex::default(), terminals: Mutex::default() })
         }
 
         pub fn say(&self, node: &str, verb: &str, answer: Value) {
@@ -259,6 +259,8 @@ pub mod tests {
             let ((to_node, from_page), (to_page, from_node)) = (mpsc::channel(8), mpsc::channel(8));
             self.terminals.lock().unwrap().push((format!("{node}:{cwd}"), from_page, to_page));
             Ok(TermLink { input: to_node, output: from_node })
+        }
+
         async fn open_voice(&self) -> Result<Voice, CallError> {
             self.voice.lock().unwrap().take().ok_or(CallError::Unsupported)
         }
