@@ -195,7 +195,7 @@ def status(run):
 def interrupt(run):
     sid, _ = worker(run, "intr")
     run.idle(sid)
-    chat(run, sid, f"Using your shell run: sleep 90; echo LATE > {run.path('late.txt')}")
+    chat(run, sid, f"Using your shell, in the foreground and not as a background job, run: sleep 90; echo LATE > {run.path('late.txt')}")
     time.sleep(8)
     check(run.state(sid) == "busy", f"the session is {run.state(sid)} while a command runs")
     out = run.r("interrupt", to={"id": sid})
