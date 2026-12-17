@@ -2,6 +2,7 @@ mod common;
 mod daily;
 mod describe;
 mod dual_run;
+mod foreign;
 mod index;
 mod live;
 mod privacy;

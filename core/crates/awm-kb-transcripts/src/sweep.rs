@@ -57,11 +57,11 @@ pub fn os_error(e: &std::io::Error, path: &Path) -> String {
     }
 }
 
-fn mkdirs(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn mkdirs(dir: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new().recursive(true).mode(DIR_MODE).create(dir)
 }
 
-fn tmp_of(dest: &Path) -> PathBuf {
+pub(crate) fn tmp_of(dest: &Path) -> PathBuf {
     let mut s = dest.as_os_str().to_owned();
     s.push(".tmp");
     PathBuf::from(s)

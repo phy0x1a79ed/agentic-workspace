@@ -20,6 +20,7 @@ fancy-regex = "0.17"
 flate2 = "1"
 libc.workspace = true
 regex = "1"
+zstd = { version = "0.13", default-features = false }
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true

@@ -887,6 +887,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+ "zstd 0.13.4",
 ]
 
 [[package]]
