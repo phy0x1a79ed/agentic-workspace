@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use awm_kb_transcripts::foreign::{Kind, Roots};
 use awm_kb_transcripts::{BoxFut, Live};
+use awm_sight::Sight;
 use serde_json::{json, Value};
 
 use crate::common::*;
@@ -111,7 +112,7 @@ async fn a_silent_harness_keeps_everything_and_the_others_go_on() {
     let thread = put_codex(&h, THREAD, "summarise the plan", 30.0);
     let fork = put_fork(&h, "write a todo list", 30.0);
 
-    let out = h.rig.app.sweep(&json!({}), false, "manual").await.unwrap();
+    let out = h.rig.app.sweep(&json!({}), &Sight::service(), "manual").await.unwrap();
 
     assert!(!h.rig.projects().join("proj/sess.jsonl").exists(), "the answering harness is swept");
     assert!(thread.exists() && !copy(&h, THREAD_R9).exists(), "no answer: not copied, not deleted");
@@ -125,7 +126,7 @@ async fn a_silent_claude_harness_stops_the_whole_sweep() {
     let h = harnesses(PerKind { claude: Err("cch did not answer live_session_ids: down".into()), codex: none(), deepseek: none() });
     make_session(&h.rig.projects(), "proj", "sess", 30.0, true, true);
     put_codex(&h, THREAD, "summarise the plan", 30.0);
-    assert!(h.rig.app.sweep(&json!({}), false, "manual").await.is_err());
+    assert!(h.rig.app.sweep(&json!({}), &Sight::service(), "manual").await.is_err());
     assert!(h.rig.projects().join("proj/sess.jsonl").exists() && !copy(&h, THREAD_R9).exists());
 }
 
@@ -134,7 +135,7 @@ async fn a_live_or_fresh_session_waits() {
     let h = harnesses(PerKind { claude: none(), codex: Ok(HashSet::from([THREAD.to_string()])), deepseek: none() });
     put_codex(&h, THREAD, "still running", 30.0);
     put_codex(&h, "01a12f8c-0000-7da2-bc4f-3cd7a1115249", "just now", 0.0);
-    let out = h.rig.app.sweep(&json!({}), false, "manual").await.unwrap();
+    let out = h.rig.app.sweep(&json!({}), &Sight::service(), "manual").await.unwrap();
     assert_eq!((out["foreign"]["codex"]["busy"].clone(), out["foreign"]["codex"]["copied"].clone()), (json!(2), json!(0)), "{out}");
     assert!(names(&h.rig.archive()).is_empty());
 }
@@ -147,16 +148,16 @@ async fn codex_and_deepseek_transcripts_are_searchable() {
     put_codex(&h, THREAD, "summarise the plan for the kangaroo release", 30.0);
     put_fork(&h, "write a todo list for the wombat release", 30.0);
     h.rig.start().await;
-    h.rig.app.sweep(&json!({}), false, "manual").await.unwrap();
+    h.rig.app.sweep(&json!({}), &Sight::service(), "manual").await.unwrap();
 
     let hits = |v: Value| v["hits"].as_array().unwrap().iter().map(|h| h["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     let q = |words: &str| json!({"query": words});
-    assert_eq!(hits(h.rig.app.query(&q("kangaroo release"), false).await.unwrap()), [format!("{THREAD_R9}:1")]);
-    assert_eq!(hits(h.rig.app.query(&q("wombat release"), false).await.unwrap()), [format!("{FORK_R9}:1")]);
-    assert_eq!(hits(h.rig.app.query(&q("todo list is written"), false).await.unwrap()), [format!("{FORK_R9}:2")]);
-    assert!(hits(h.rig.app.query(&q("secret instruction"), false).await.unwrap()).is_empty());
-    assert!(hits(h.rig.app.query(&q("private musings"), false).await.unwrap()).is_empty());
-    let found = h.rig.app.search(&json!({"pattern": "journal first", "project": "awm-cxh"}), false).await.unwrap();
+    assert_eq!(hits(h.rig.app.query(&q("kangaroo release"), &Sight::service()).await.unwrap()), [format!("{THREAD_R9}:1")]);
+    assert_eq!(hits(h.rig.app.query(&q("wombat release"), &Sight::service()).await.unwrap()), [format!("{FORK_R9}:1")]);
+    assert_eq!(hits(h.rig.app.query(&q("todo list is written"), &Sight::service()).await.unwrap()), [format!("{FORK_R9}:2")]);
+    assert!(hits(h.rig.app.query(&q("secret instruction"), &Sight::service()).await.unwrap()).is_empty());
+    assert!(hits(h.rig.app.query(&q("private musings"), &Sight::service()).await.unwrap()).is_empty());
+    let found = h.rig.app.search(&json!({"pattern": "journal first", "project": "awm-cxh"}), &Sight::service()).await.unwrap();
     assert_eq!(found["hits"][0]["project"], SLUG);
 }
 
@@ -165,11 +166,11 @@ async fn codex_and_deepseek_transcripts_are_searchable() {
 async fn a_session_that_grew_is_copied_again() {
     let h = harnesses(PerKind { claude: none(), codex: none(), deepseek: none() });
     let path = put_codex(&h, THREAD, "first words", 30.0);
-    h.rig.app.sweep(&json!({}), false, "manual").await.unwrap();
-    let again = h.rig.app.sweep(&json!({}), false, "manual").await.unwrap();
+    h.rig.app.sweep(&json!({}), &Sight::service(), "manual").await.unwrap();
+    let again = h.rig.app.sweep(&json!({}), &Sight::service(), "manual").await.unwrap();
     assert_eq!(again["foreign"]["codex"]["current"], 1);
     write(&path, &rollout(THREAD, "second words"), 10.0);
-    let grown = h.rig.app.sweep(&json!({}), false, "manual").await.unwrap();
+    let grown = h.rig.app.sweep(&json!({}), &Sight::service(), "manual").await.unwrap();
     assert_eq!(grown["foreign"]["codex"]["copied"], 1);
     assert!(gunzip(&copy(&h, THREAD_R9)).contains("second words"));
 }
@@ -180,18 +181,18 @@ async fn a_session_that_grew_is_copied_again() {
 async fn a_pruned_copy_stays_pruned_until_its_source_grows() {
     let h = harnesses(PerKind { claude: none(), codex: none(), deepseek: none() });
     let path = put_codex(&h, THREAD, "first words", 30.0);
-    h.rig.app.sweep(&json!({}), false, "manual").await.unwrap();
+    h.rig.app.sweep(&json!({}), &Sight::service(), "manual").await.unwrap();
     assert!(copy(&h, THREAD_R9).exists());
 
-    let pruned = h.rig.app.prune(&json!({"days": 1, "dry_run": false}), false).await.unwrap();
+    let pruned = h.rig.app.prune(&json!({"days": 1, "dry_run": false}), &Sight::service()).await.unwrap();
     assert_eq!(pruned["sessions"], 1);
     assert!(!copy(&h, THREAD_R9).exists() && path.exists());
-    let again = h.rig.app.sweep(&json!({}), false, "manual").await.unwrap();
+    let again = h.rig.app.sweep(&json!({}), &Sight::service(), "manual").await.unwrap();
     assert_eq!((again["foreign"]["codex"]["copied"].clone(), again["foreign"]["codex"]["current"].clone()), (json!(0), json!(1)));
     assert!(!copy(&h, THREAD_R9).exists());
 
     write(&path, &rollout(THREAD, "second words"), 10.0);
-    let grown = h.rig.app.sweep(&json!({}), false, "manual").await.unwrap();
+    let grown = h.rig.app.sweep(&json!({}), &Sight::service(), "manual").await.unwrap();
     assert_eq!(grown["foreign"]["codex"]["copied"], 1);
     assert!(copy(&h, THREAD_R9).exists());
 }
@@ -202,9 +203,9 @@ async fn a_mirrored_session_is_not_restored_into_claudes_tree() {
     let h = harnesses(PerKind { claude: none(), codex: none(), deepseek: none() });
     put_codex(&h, THREAD, "first words", 30.0);
     put_fork(&h, "write a todo list", 30.0);
-    h.rig.app.sweep(&json!({}), false, "manual").await.unwrap();
+    h.rig.app.sweep(&json!({}), &Sight::service(), "manual").await.unwrap();
     for (id, who) in [(THREAD_R9, "codex"), (FORK_R9, "deepseek")] {
-        let e = h.rig.app.restore(&json!({"project": SLUG, "session": id}), false).await.unwrap_err();
+        let e = h.rig.app.restore(&json!({"project": SLUG, "session": id}), &Sight::service()).await.unwrap_err();
         assert!(e.message.contains(who) && e.message.contains("original is in the harness's own store"), "{}", e.message);
     }
     assert!(names(&h.rig.projects()).is_empty());
@@ -225,7 +226,7 @@ async fn a_moved_session_keeps_every_folder_it_worked_in() {
     let left = json!({"session_id": FORK, "from": "/private/y", "to": CWD, "at": 1787359048000_i64});
     std::fs::write(h.fork.join("awm-moves.jsonl"), format!("{left}\n")).unwrap();
 
-    h.rig.app.sweep(&json!({}), false, "manual").await.unwrap();
+    h.rig.app.sweep(&json!({}), &Sight::service(), "manual").await.unwrap();
 
     let folders = |id: &str| -> Vec<String> {
         let mut text = String::new();

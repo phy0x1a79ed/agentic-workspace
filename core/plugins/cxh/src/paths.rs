@@ -1,6 +1,6 @@
 //! Where cxh keeps its state and finds Codex, read once from the environment.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// The one Codex release the plugin drives: part of the app-server interface is experimental.
 pub const CODEX_VERSION: &str = "0.178.0";
@@ -107,7 +107,7 @@ impl Paths {
     }
 
     #[cfg(test)]
-    pub fn under(dir: &Path) -> Self {
+    pub fn under(dir: &std::path::Path) -> Self {
         Self {
             awm_dir: dir.join("awm"),
             workspace: dir.join("ws"),

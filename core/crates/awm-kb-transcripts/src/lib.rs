@@ -28,7 +28,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use awm_plugin_sdk::ids::Platform;
-use awm_plugin_sdk::privacy;
 use awm_sight::Sight;
 use awm_plugin_sdk::{Call, CallOpts, Context, Service, VerbError};
 use awm_store::Store;
