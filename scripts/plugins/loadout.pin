@@ -1,0 +1,5 @@
+# The loadout core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/loadout.
+# Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
+version=loadout-5b8b1d37a515
+file=awm-plugin-loadout-5b8b1d37a515-linux-x86_64-musl
+sha256=25519de4a0514eca2c8edbb62b2f0321d962540b2aeb008e57614e6256c923b9
