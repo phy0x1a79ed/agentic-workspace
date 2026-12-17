@@ -62,10 +62,7 @@ pub fn find_worktrees(paths: &Paths) -> Vec<PathBuf> {
         let listed = if bare.is_dir() { worktrees_of(&bare) } else { None };
         match listed {
             Some(l) => out.extend(l),
-            None => {
-                let kids: Vec<PathBuf> = std::fs::read_dir(&project).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
-                out.extend(kids.into_iter().filter(|s| s.is_dir() && s.join(".git").exists()));
-            }
+            None => out.extend(std::fs::read_dir(&project).into_iter().flatten().flatten().map(|e| e.path()).filter(|s| s.join(".git").exists())),
         }
     }
     out.sort();

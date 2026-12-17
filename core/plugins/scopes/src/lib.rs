@@ -128,14 +128,6 @@ impl Paths {
         let workspace = workspace.into();
         Self { projects: Projects::of(&workspace), data: workspace.join("data"), workspace }
     }
-
-    pub fn bare(&self, project: &str) -> PathBuf {
-        self.projects.dir(project).join(".bare")
-    }
-
-    pub fn scope(&self, project: &str, scope: &str) -> PathBuf {
-        self.projects.dir(project).join(scope)
-    }
 }
 
 /// The plugin's state, shared by every call.

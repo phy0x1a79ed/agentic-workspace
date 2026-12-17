@@ -30,8 +30,8 @@ fn mark_and_unmark_a_project() {
     let r = common::rig();
     common::seeded(&r);
     let out = private(&r, json!({"project": "proj-a", "private": true})).unwrap();
-    let path = r.projects.join("proj-a").to_string_lossy().into_owned();
-    assert_eq!(out, json!({"project": "proj-a", "scope": null, "private": true, "marks": [{"project": "proj-a", "scope": null, "path": path}]}));
+    let marks: Vec<Value> = [r.projects.join("proj-a"), r.ws.join("private/projects/proj-a")].iter().map(|p| json!({"project": "proj-a", "scope": null, "path": p.to_string_lossy()})).collect();
+    assert_eq!(out, json!({"project": "proj-a", "scope": null, "private": true, "marks": marks}));
     assert_eq!(marks_file(&r), json!({"version": 1, "marks": out["marks"]}));
     assert!(privacy::hidden("proj-a", Some("scope-1")));
     assert_eq!(std::fs::read_link(r.awm_dir.join("private.json")).unwrap(), std::path::Path::new("marks/private.json"));
@@ -54,8 +54,8 @@ fn a_private_project_moves_out_of_the_projects_folder_and_back() {
     std::fs::write(open.join("group/one/unsaved"), "x").unwrap();
     let go = |private: bool, link: bool| r.call("relocate", json!({"project": "hid", "private": private, "link": link}), None);
 
-    assert!(go(true, true).unwrap_err().message.contains("mark it first"));
-    assert!(go(true, true).is_err() && open.join(".bare").is_dir() && !hidden.exists());
+    assert!(go(true, true).unwrap_err().message.contains("is not marked private"));
+    assert!(open.join(".bare").is_dir() && !hidden.exists());
     private(&r, json!({"project": "hid", "private": true})).unwrap();
 
     let check = |home: &std::path::Path, link: Option<&std::path::Path>| {
@@ -84,7 +84,10 @@ fn a_private_project_moves_out_of_the_projects_folder_and_back() {
     check(&hidden, None);
     common::create(&r.op, "hid", "two").unwrap();
     assert!(hidden.join("two/.git").exists() && !open.exists(), "a new scope lands beside its project");
-    private(&r, json!({"project": "hid", "private": true})).unwrap();
+    for private_ in [false, true] {
+        private(&r, json!({"project": "hid", "private": private_})).unwrap();
+    }
+    check(&hidden, None);
     go(false, true).unwrap();
     check(&open, Some(&hidden));
     go(false, false).unwrap();

@@ -29,6 +29,15 @@ impl Projects {
         if private.is_dir() && !private.is_symlink() { private } else { self.place(project, false) }
     }
 
+    pub fn bare(&self, project: &str) -> PathBuf {
+        self.dir(project).join(".bare")
+    }
+
+    /// Where a scope's worktree goes.
+    pub fn scope(&self, project: &str, scope: &str) -> PathBuf {
+        self.dir(project).join(scope)
+    }
+
     /// Every project's folder, by name.
     pub fn all(&self) -> BTreeMap<String, PathBuf> {
         [&self.open, &self.private]

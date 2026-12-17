@@ -10,12 +10,17 @@ use std::sync::Mutex;
 use awm_plugin_sdk::privacy;
 use serde_json::{json, Value};
 
+use crate::relocate::moved;
 use crate::{is_relative_to, path_str, Fail, Op};
 
 static WRITE: Mutex<()> = Mutex::new(());
 
 fn unreadable(e: privacy::MarksUnreadable) -> Fail {
     Fail::new("MarksUnreadable", e.0)
+}
+
+pub fn marks() -> Result<Vec<privacy::Mark>, Fail> {
+    privacy::marks().map_err(unreadable)
 }
 
 impl Op {
@@ -65,7 +70,7 @@ impl Op {
     }
 
     /// Directories outside `path` whose transcript slug a mark at `path` would also cover.
-    pub fn slug_collisions(&self, project: &str, path: &Path) -> Result<Vec<String>, Fail> {
+    fn slug_collisions(&self, project: &str, path: &Path) -> Result<Vec<String>, Fail> {
         let prefix = privacy::slug(&path_str(path));
         let mut clashes = BTreeSet::new();
         for other in self.other_dirs(project)? {
@@ -79,50 +84,46 @@ impl Op {
         Ok(clashes.into_iter().collect())
     }
 
-    /// Change the marks file under its lock.
-    pub fn edit_marks(&self, change: impl FnOnce(&mut Vec<privacy::Mark>) -> Result<(), Fail>) -> Result<(), Fail> {
-        let _held = WRITE.lock().unwrap_or_else(|p| p.into_inner());
-        let mut marks = privacy::marks().map_err(unreadable)?;
-        change(&mut marks)?;
-        privacy::write_marks(&marks.iter().map(|m| json!(m)).collect::<Vec<_>>()).map_err(unreadable)?;
+    /// Mark `path` and its place in the project's other folder, since a project that moves leaves
+    /// transcripts named for its old path.
+    fn cover(&self, marks: &mut Vec<privacy::Mark>, project: &str, scope: Option<&str>, path: &Path) -> Result<(), Fail> {
+        let (open, hidden) = (self.paths.projects.place(project, false), self.paths.projects.place(project, true));
+        for place in [moved(path, &hidden, &open), moved(path, &open, &hidden)] {
+            let clashes = self.slug_collisions(project, &place)?;
+            if !clashes.is_empty() {
+                return Err(Fail::value(format!(
+                    "cannot mark {} private: transcripts of {} share its slug prefix and would be hidden too",
+                    place.display(),
+                    clashes.join(", ")
+                )));
+            }
+            let mark = privacy::Mark { project: project.into(), scope: scope.map(str::to_string), path: path_str(&place) };
+            if !marks.contains(&mark) {
+                marks.push(mark);
+            }
+        }
         Ok(())
     }
 
     /// Mark or unmark a project, or one scope of it, private. Returns the project's marks.
     pub fn set_private(&self, project: &str, scope: Option<&str>, private: bool) -> Result<Value, Fail> {
         let scope = scope.filter(|s| !s.is_empty());
-        {
-            let target = |m: &privacy::Mark| m.project == project && m.scope.as_deref() == scope;
-            let path = if private { Some(self.target_path(project, scope)?) } else { None };
-            if let Some(path) = &path {
-                let clashes = self.slug_collisions(project, path)?;
-                if !clashes.is_empty() {
-                    return Err(Fail::value(format!(
-                        "cannot mark {} private: transcripts of {} share its slug prefix and would be hidden too",
-                        path.display(),
-                        clashes.join(", ")
-                    )));
-                }
+        let _held = WRITE.lock().unwrap_or_else(|p| p.into_inner());
+        let before = marks()?;
+        let mut marks = before.clone();
+        if private {
+            self.cover(&mut marks, project, scope, &self.target_path(project, scope)?)?;
+        } else {
+            marks.retain(|m| m.project != project || m.scope.as_deref() != scope);
+            if marks == before {
+                self.target_path(project, scope)?;
             }
-            self.edit_marks(|marks| {
-                let Some(path) = path else {
-                    let before = marks.len();
-                    marks.retain(|m| !target(m));
-                    return if marks.len() == before { self.target_path(project, scope).map(drop) } else { Ok(()) };
-                };
-                let mark = privacy::Mark { project: project.into(), scope: scope.map(str::to_string), path: path_str(&path) };
-                if !marks.contains(&mark) {
-                    marks.push(mark);
-                }
-                Ok(())
-            })?;
         }
-        let marks: Vec<Value> = privacy::marks()
-            .map_err(unreadable)?
-            .into_iter()
-            .filter(|m| m.project == project)
-            .map(|m| json!({"project": m.project, "scope": m.scope, "path": m.path}))
-            .collect();
+        // A write makes every process read the marks and its transcripts again.
+        if marks != before {
+            privacy::write_marks(&marks.iter().map(|m| json!(m)).collect::<Vec<_>>()).map_err(unreadable)?;
+        }
+        marks.retain(|m| m.project == project);
         Ok(json!({"project": project, "scope": scope, "private": privacy::hidden(project, scope), "marks": marks}))
     }
 }

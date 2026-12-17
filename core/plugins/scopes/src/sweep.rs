@@ -109,7 +109,7 @@ impl Op {
         let mut hooks = Map::new();
         let mut errors = vec![];
         for project in self.bare_projects() {
-            let bare = self.paths.bare(&project);
+            let bare = self.paths.projects.bare(&project);
             self.locked(&project, || -> Result<(), Fail> {
                 let mut paths: Vec<_> = match self.worktree_branches(&bare) {
                     Ok(w) => w.into_iter().map(|(p, _)| p).filter(|p| p.is_dir()).collect(),
