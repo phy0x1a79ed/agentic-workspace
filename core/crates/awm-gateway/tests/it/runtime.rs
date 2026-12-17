@@ -361,13 +361,26 @@ async fn a_restart_adopts_a_running_experimental_build() {
     awm_gateway::supervisor::stop_all(&next).await;
 }
 
-/// An exclusive plugin's own unit registers by the plain service name, whichever build is active.
+/// An exclusive plugin's own unit registers by the plain service name, whichever build is active,
+/// and a call still reaches it.
 #[tokio::test]
-async fn an_external_exclusive_service_keeps_its_tools_on_a_new_build() {
+async fn an_external_exclusive_service_answers_calls_on_a_new_build() {
     let (node, dir, builds) = exclusive_node();
+    node.config("[[external]]\nservice = \"idle\"\n");
     builds.install("idle", "v2", &dir).unwrap();
     let gw = node.open().await;
-    assert_eq!(gw.bindings("idle"), (vec!["idle".to_string()], false));
+    let path = node.state.join("idle.sock");
+    let socket = tokio::net::UnixListener::bind(&path).unwrap();
+    let mesh = awm_gateway::hub::MeshReg { socket: Some(path.display().to_string()), ..Default::default() };
+    let id = gw.hub.register("idle", "idle", None, None, mesh).unwrap();
+    let awm_gateway::hub::Claim::Claimed { .. } = gw.hub.claim(&id) else { panic!("claim") };
+    let (tools, drop_unbound) = gw.bindings("idle");
+    gw.hub.ready("idle", &json!({"functions": [{"name": "get"}]}), &tools, drop_unbound);
+
+    let ctx = plugin_ctx("here", "idle");
+    let call = gw.invoke("idle", json!({"verb": "get", "args": {}}), &ctx);
+    let (answer, reached) = tokio::join!(call, tokio::time::timeout(Duration::from_secs(5), async { socket.accept().await.map(drop) }));
+    assert!(reached.is_ok(), "the call never reached the service: {answer:?}");
 }
 
 /// An adopted process keeps the egress proxy it was spawned with: the next gateway serves the
