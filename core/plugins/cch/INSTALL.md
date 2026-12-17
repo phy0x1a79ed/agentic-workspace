@@ -31,10 +31,8 @@ Before cch answers any verb, it runs the first four steps in order:
 1. It copies reflection's old `pending/` and the keep service's `hold.json` into its own folder, and drops a `MIGRATED` marker in each source. The sources stay for 7 days.
 2. It replays the promises it owes.
 3. It installs the memory layout. See § Memory layout.
-4. It replaces the four awm hook entries in `settings.json` with `cch hook <name>`, and keeps a backup as `~/.claude/backups/settings.json.<ts>.cch`. It touches no other entry. Set `AWM_CCH_HOOKS=off` to skip this step.
+4. It installs its own hook entries, `cch hook <name>`, and those of `core/hooks/table.json` in `settings.json`, and keeps a backup as `~/.claude/backups/settings.json.<ts>.cch`. It touches no other entry. Set `AWM_CCH_HOOKS=off` to skip this step.
 5. In the background, it disables the old `awm-isolated-login-sync` user unit when one exists.
-
-**CAUTION** `awm/scripts/deploy-hooks.sh` no longer carries cch's hooks. An older copy of that script adds the Python entries back beside cch's, and every hook then fires twice.
 
 To roll back, revert the code. Copy `services/cch/pending/` back into reflection's `pending/` and remove its `MIGRATED` marker, so reflection's sweep declares no live promise lost.
 

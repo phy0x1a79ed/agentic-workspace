@@ -1,0 +1,22 @@
+{
+ "session_id": "cb4bcde6-73ef-48e5-bc54-87add8a94f6e",
+ "cwd": "/tmp/t10/work",
+ "prompt_id": "0b2fc7e1-db69-4371-be21-4f37f160f967",
+ "permission_mode": "bypassPermissions",
+ "effort": {
+  "level": "medium"
+ },
+ "model": "claude-haiku-5-5",
+ "context_window": {
+  "context_window_size": 1000000
+ },
+ "hook_event_name": "PreToolUse",
+ "tool_name": "Agent",
+ "tool_input": {
+  "description": "Reply with DONE",
+  "prompt": "Reply with only the word DONE and nothing else. Do not use any tools.",
+  "subagent_type": "general-purpose",
+  "run_in_background": false
+ },
+ "tool_use_id": "toolu_01GwfBaujXq5d8cR8EjHiTgA"
+}
