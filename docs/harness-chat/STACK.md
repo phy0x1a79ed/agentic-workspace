@@ -25,7 +25,7 @@ State, 2026-12-17 16:45:
 - **Not checked live:** anything behind the sign-in: chat, the lock, Events, plans, Files, the terminal, voice and Machines through the page. They need Tony's passkey in a browser.
 - **On feat/harness-chat, not released:** part/simp-houston (merged, 3b502bbd). **Held on its branch:** part/simp-harness, which moves the shared read and work code into awm-harness and needs SDK 0.4.1 (untagged): an SDK release of its own, with small behaviour fixes (cxh work_output past the end refuses instead of hanging; dsh error and stopped states).
 - **Later, from the simplify review:** a manifest-level caller list in the SDK instead of the hand-written houston gates; plan asked once per wait; a cheap stat for file cards instead of a 1 MiB read; cch transcript scan caching; refresh only the node whose sessions changed; incremental tree journal pulls; dsh tail by seq.
-- **Left on alcor:** none beyond the stt image (814 MB, in use).
+- **Left on alcor:** about 814 MB of Docker build cache from the stt agent's trial build, apart from the stt image. Removing it needs a prune: Tony's call.
 
 Build order:
 1. First running version: the `houston` plugin on mizar with sign-in and the acting lock, the home page with the session tree, the chat (read, follow, send, stop) and the new session form. Claude sessions first, then Codex and DeepSeek.
