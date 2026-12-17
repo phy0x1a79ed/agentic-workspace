@@ -27,6 +27,10 @@ pub struct Record {
     /// Stopped without `keep`: the session is unloaded and no longer counts as live.
     #[serde(default)]
     pub retired: bool,
+    /// Resumed after a stop: dsh's record outranks the fork's `archived` flag, which the fork
+    /// cannot clear.
+    #[serde(default)]
+    pub resumed: bool,
     #[serde(default)]
     pub replaces: Option<String>,
     #[serde(default)]

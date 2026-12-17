@@ -148,6 +148,7 @@ fn assemble(paths: &Paths, hub: awm_plugin_sdk::Hub, reporter: Reporter, awm_dir
         hub: Some(hub.clone()),
         idle_wait: IDLE_WAIT,
         poll: POLL,
+        retire_delay: Duration::from_secs(2),
         tickets: Default::default(),
     });
     let app = Arc::new(App {
@@ -233,6 +234,33 @@ mod tests {
             assert!(start.params.as_array().unwrap().iter().any(|p| p["name"] == option), "start does not take {option}");
         }
         assert_eq!(settings::BASE_URL, pin::base_url(pin::PORT));
+    }
+
+    #[test]
+    fn a_verb_may_run_as_long_as_the_steps_it_holds_and_as_long_as_reflection_waits_for_it() {
+        let timeout = |verb: &str| specs().into_iter().find(|s| s.tool == HARNESS_TOOL && s.verb == verb).unwrap().timeout.unwrap();
+        // start: the fork's bind wait (60 s) and the calls after it; revive: the same, then a look at every pin.
+        assert!(timeout("start") >= 600 && timeout("revive_pinned") >= 600);
+        // stop makes up to three fork calls of 30 s each.
+        assert!(timeout("stop") > 90 && timeout("resume") >= 90 && timeout("set") >= 120);
+        assert!(CONTRACT_VERBS.iter().all(|v| timeout(v) >= 60));
+    }
+
+    #[tokio::test]
+    async fn a_revive_that_fails_still_leaves_this_boots_report_with_its_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::under(dir.path(), stub::dead_port().await);
+        std::fs::create_dir_all(&paths.state_dir).unwrap();
+        let (reporter, _seen) = recording(paths.spool(), true);
+        let hub = awm_plugin_sdk::Hub::new(dir.path(), "test", "dsh", dir.path().join("dsh.key"));
+        let (app, _events) = assemble(&paths, hub, reporter, dir.path().to_path_buf(), pin::Pin::new(String::new(), "deepseek".into())).unwrap();
+        let pinned = crate::records::Record { session_id: crate::fixtures::R9.into(), fork_session_id: crate::fixtures::FORK.into(), pinned: true, ..Default::default() };
+        app.sessions.records.put(&pinned).unwrap();
+        let out = app.revive().await;
+        assert_eq!((out["ok"].clone(), out["failed"].clone()), (json!(false), json!([crate::fixtures::R9])), "{out}");
+        let report = app.revive_report();
+        assert_eq!(report["this_boot"], true, "boot standby has a report to read: {report}");
+        assert_eq!(report["report"]["failed"], json!([crate::fixtures::R9]));
     }
 
     #[tokio::test]
