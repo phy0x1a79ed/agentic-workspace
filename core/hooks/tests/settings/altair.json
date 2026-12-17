@@ -1,0 +1,225 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "in=$(cat); st=$(printf '%s' \"$in\" | jq -r '.tool_input.subagent_type // empty'); if [ \"$st\" = \"fork\" ]; then printf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Fork subagent_type is disabled by user settings.\"}}'; fi"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "in=$(cat); if printf '%s' \"$in\" | grep -Eq 'tmux[[:space:]]+kill-server'; then printf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Blocked: tmux kill-server kills ALL tmux sessions for the user. Use tmux kill-session -t <name> instead.\"}}'; fi"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -S /home/tony/.claude/hooks/awm-compute-hook.py 2>/dev/null || true",
+            "timeout": 5,
+            "statusMessage": "Compute watchdog"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -S ~/.claude/hooks/no-pr-create-hook.py"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -S ~/.claude/hooks/rm-var-guard-hook.py"
+          }
+        ]
+      },
+      {
+        "matcher": "ExitPlanMode",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "in=$(cat); sid=$(printf '%s' \"$in\" | jq -r '.session_id // \"unknown\"'); f=~/.claude/hook-state/subagents/$sid.count; n=$(cat \"$f\" 2>/dev/null || echo 0); if [ \"$n\" -gt 0 ]; then jq -n --arg n \"$n\" '{hookSpecificOutput:{hookEventName:\"PreToolUse\",permissionDecision:\"deny\",permissionDecisionReason:(\"Wait: \"+$n+\" subagent(s) are still running in the background. Let them finish (check Monitor/TaskOutput) before submitting the plan.\")}}'; fi"
+          }
+        ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"/home/tony/agentic_workspace/.awm/bin/cch\" hook subagent-cap 2>/dev/null || true",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -S ~/.claude/hooks/runtime-estimate-hook.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -S ~/.claude/hooks/rm-var-guard-hook.py"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"/home/tony/agentic_workspace/.awm/bin/cch\" hook name 2>/dev/null || true",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -S /home/tony/.claude/hooks/awm-reporting-hook.py 2>/dev/null || true",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -S /home/tony/.claude/hooks/awm-compute-hook.py 2>/dev/null || true",
+            "timeout": 5,
+            "statusMessage": "Compute watchdog"
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|ExitPlanMode|TaskCreate|TaskUpdate|TodoWrite",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -S /home/tony/.claude/hooks/awm-reporting-hook.py 2>/dev/null || true",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "ExitPlanMode",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"/home/tony/agentic_workspace/.awm/bin/cch\" hook plan-mode 2>/dev/null || true",
+            "timeout": 20
+          }
+        ]
+      },
+      {
+        "matcher": "ExitPlanMode|TaskCreate|TaskUpdate|TodoWrite",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"/home/tony/agentic_workspace/.awm/bin/cch\" hook report 2>/dev/null || true",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -S ~/.claude/hooks/runtime-estimate-hook.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -S /home/tony/.claude/hooks/awm-reporting-hook.py 2>/dev/null || true",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"/home/tony/agentic_workspace/.awm/bin/cch\" hook brief 2>/dev/null || true",
+            "timeout": 6
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "in=$(cat); sid=$(printf '%s' \"$in\" | jq -r '.session_id // \"unknown\"'); dir=~/.claude/hook-state/subagents; mkdir -p \"$dir\"; f=\"$dir/$sid.count\"; n=$(cat \"$f\" 2>/dev/null || echo 0); echo $((n+1)) > \"$f\""
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"/home/tony/agentic_workspace/.awm/bin/cch\" hook subagent-cap 2>/dev/null || true",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "in=$(cat); sid=$(printf '%s' \"$in\" | jq -r '.session_id // \"unknown\"'); dir=~/.claude/hook-state/subagents; mkdir -p \"$dir\"; f=\"$dir/$sid.count\"; n=$(cat \"$f\" 2>/dev/null || echo 0); n=$((n>0 ? n-1 : 0)); echo \"$n\" > \"$f\""
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"/home/tony/agentic_workspace/.awm/bin/cch\" hook subagent-cap 2>/dev/null || true",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

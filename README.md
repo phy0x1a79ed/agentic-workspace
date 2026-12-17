@@ -57,8 +57,7 @@ AWM drives Claude Code. A session loads three context tiers: the workspace `AGEN
 ### Set up Claude Code
 
 1. Put the `claude` CLI on `PATH`.
-2. Start awm. On each start, `cch` writes its four hooks, the brief hook among them, into `~/.claude/settings.json` as `cch hook <name>`.
-3. Run `awm/scripts/deploy-hooks.sh`. It writes the other plugins' hooks.
+2. Start awm. On each start, `cch` writes its own hooks, the brief hook among them, into `~/.claude/settings.json` as `cch hook <name>`. It writes the release's other hooks from `core/hooks/table.json` in the same pass, and they run from the deployed checkout.
 
 ### Verify the setup
 
