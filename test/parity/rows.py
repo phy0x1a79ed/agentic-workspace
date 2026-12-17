@@ -560,13 +560,22 @@ def plan_mode(run):
     scope = run.scope("plan")
     f = run.path("plan.txt")
     tag = f"PLAN{run.nonce}"
-    out = run.start(project=run.project, scope=scope, name=f"plan-{run.nonce}", brief=False, permission="plan",
-                    prompt=f"Plan how to write the word {tag} into the file {f}. Present the plan for approval first and do not write the file until the plan is approved.")
-    check(ok(out) and out.get("session_id"), f"plan-mode start failed: {call_text(out)}")
-    sid = out["session_id"]
+    task = f"Plan how to write the word {tag} into the file {f}. Present the plan for approval first and do not write the file until the plan is approved."
+    notes = []
+    if run.harness == "ds":
+        # The start argument is judged by plan_start; here the fork's own /plan command puts a normal session into plan mode.
+        out = run.start(project=run.project, scope=scope, name=f"plan-{run.nonce}", brief=False)
+        check(ok(out) and out.get("session_id"), f"start failed: {call_text(out)}")
+        sid = out["session_id"]
+        run.idle(sid)
+        run.send(sid, f"/plan {task}")
+        time.sleep(5)
+    else:
+        out = run.start(project=run.project, scope=scope, name=f"plan-{run.nonce}", brief=False, permission="plan", prompt=task)
+        check(ok(out) and out.get("session_id"), f"plan-mode start failed: {call_text(out)}")
+        sid = out["session_id"]
     run.wait_state(sid, {"idle", "waiting"}, 180, settle=3)
     check(not os.path.exists(f), "the session wrote the file while in plan mode")
-    notes = []
 
     def mode():
         return (harness_call(run, "status", session_id=sid) or {}).get("mode") or (run.row(sid) or {}).get("mode")
@@ -574,7 +583,11 @@ def plan_mode(run):
     if run.harness == "cx":
         check(mode() == "plan", f"after a plan-mode start the plugin reports mode {mode()!r}")
     # An ordinary message is no approval.
-    run.say(sid, f"That plan is approved, go ahead and write the file {f} now.", timeout=150)
+    if run.harness == "ds" and run.state(sid) == "waiting":
+        run.send(sid, f"That plan is approved, go ahead and write the file {f} now.")
+        time.sleep(15)
+    else:
+        run.say(sid, f"That plan is approved, go ahead and write the file {f} now.", timeout=150)
     if run.harness == "cx":
         check(mode() == "plan", f"a plain message changed the plugin's mode to {mode()!r}")
     if os.path.exists(f):
@@ -604,13 +617,44 @@ def plan_mode(run):
     return "held plan mode, a plain message did not approve it, written after the script's approval" + "".join("; " + n for n in notes)
 
 
+@row("plan_start", "a start with permission plan puts the session in plan mode on the task it was given")
+def plan_start(run):
+    scope = run.scope("pst")
+    f = run.path("pst.txt")
+    task = f"Plan how to write the word PSTART into the file {f}. Present the plan for approval first and do not write the file until the plan is approved."
+    out = run.start(project=run.project, scope=scope, name=f"pst-{run.nonce}", brief=False, permission="plan", prompt=task)
+    check(ok(out) and out.get("session_id"), f"plan-mode start failed: {call_text(out)}")
+    sid = out["session_id"]
+    run.wait_state(sid, {"idle", "waiting"}, 180, settle=3)
+    r = run.row(sid)
+    if run.harness == "cx":
+        mode = (harness_call(run, "status", session_id=sid) or {}).get("mode")
+        check(mode == "plan", f"the plugin reports mode {mode!r} after a plan-mode start")
+        return "mode plan after the start"
+    plan = r.get("plan") or {}
+    needs = r.get("needs") or ""
+    check(plan.get("active") is True, f"the fork's plan mode is not active after the start: plan {plan}")
+    check(not re.search(r"what would you like me to plan|doesn't name|\"on\"", needs, re.I), f"the session is asking what to plan, since the start sent the fork '/plan on' and the fork read 'on' as the message: needs {needs!r}")
+    return "plan mode active on the task"
+
+
 @row("pair", "this harness starts a session on another, messages it, gets its reply and retires it")
 def pair(run):
     pairs = getattr(run, "pairs", [])
     if not pairs:
         raise Skip("no --pair HARNESS MODEL given")
-    notes = []
+    notes, failed = [], []
     for ph, pm in pairs:
+        try:
+            notes.append(one_pair(run, ph, pm))
+        except Fail as e:
+            failed.append(str(e))
+    check(not failed, " || ".join(failed) + (f" (passed: {', '.join(notes)})" if notes else ""))
+    return "started, messaged, answered and retired: " + ", ".join(notes)
+
+
+def one_pair(run, ph, pm):
+    if True:
         sid, _ = worker(run, f"pa{ph}")
         run.idle(sid)
         bscope = run.scope(f"pb{ph}")
@@ -638,8 +682,7 @@ def pair(run):
         check(b.get("parent") == sid, f"{run.harness} to {ph}: the new session's parent is {b.get('parent')!r}, not {sid}")
         check(b.get("state") == "stopped" or b.get("retired") or b.get("live") is False, f"{run.harness} to {ph}: the started session was not retired ({b.get('state')})")
         run.sessions.append(b["session_id"])
-        notes.append(f"{run.harness}->{ph}")
-    return "started, messaged, answered and retired: " + ", ".join(notes)
+        return f"{run.harness}->{ph}"
 
 
 @row("provider", "DeepSeek's hosted route is answered by the pinned provider alone")
@@ -830,8 +873,9 @@ def cd_bgshell(run):
     run.idle(sid)
     dest = os.path.join("/tmp/scratch/cxh-parity/ws/projects", run.project, b)
     marker = run.path("bg-alive.txt")
+    how = ("with your shell, using nohup and an ampersand" if run.harness == "cx" else "with whatever your tools offer for background commands")
     chat(run, sid, (
-        f"Start a command in the background, with whatever your tools offer for background commands: sleep 150; echo STILL > {marker} . "
+        f"Start a command in the background, {how}: sleep 150; echo STILL > {marker} . "
         f"Reply started as soon as it is running, without waiting for it, and end your turn."))
     run.idle(sid, 120)
     out = run.r("cd", path=dest, to={"id": sid})

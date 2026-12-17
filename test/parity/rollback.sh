@@ -35,7 +35,7 @@ PY
 for name in $(ls "$AWMD/bin"); do [ -e "$REL/$name" ] || find "$AWMD/bin" -maxdepth 1 -name "$name" -type l -delete; done
 
 say "step 3: start the previous release"
-PARITY_BIN="$REL" PARITY_PLUGINS="reflection scopes operations dsh kb channel" "$S" up || { say "the previous release did not start"; tail -20 "$ROOT/gateway.log"; exit 1; }
+PARITY_BIN="$REL" PARITY_CORE="$ROOT/release-src/core" PARITY_PLUGINS="reflection scopes operations dsh kb channel" "$S" up || { say "the previous release did not start"; tail -20 "$ROOT/gateway.log"; exit 1; }
 sleep 15
 say "step 4: read the stores"
 "$S" exec -- python3 "$ROOT/src/test/parity/rollback.py" after
