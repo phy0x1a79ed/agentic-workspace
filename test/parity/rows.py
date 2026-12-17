@@ -574,7 +574,7 @@ def plan_mode(run):
     if run.harness == "cx":
         out = run.gw.call("harness-cx", "set", {"session_id": sid, "mode": "default"})
         check(ok(out), f"the approval was refused: {call_text(out)}")
-        run.say(sid, f"The plan is approved. Write the file now.", timeout=150)
+        run.say(sid, f"The plan is approved. Write the word {tag} into the file {f} now, at exactly that path.", timeout=150)
     elif run.harness == "ds":
         waiting = run.state(sid) == "waiting"
         if waiting:
@@ -582,7 +582,7 @@ def plan_mode(run):
             check(ok(out), f"the approval was refused: {call_text(out)}")
             run.idle(sid, 150)
         else:
-            run.say(sid, "Leave plan mode now and write the file.", timeout=150)
+            run.say(sid, f"Leave plan mode now and write the word {tag} into the file {f}, at exactly that path.", timeout=150)
     end = time.time() + 30
     while time.time() < end and not os.path.exists(f):
         time.sleep(2)
@@ -672,7 +672,7 @@ def own_bgshell(run):
     sid, _ = worker(run, "bg")
     run.idle(sid)
     f = run.path("bg.txt")
-    chat(run, sid, f"Using your shell start this in the background with nohup and an ampersand: sleep 15; echo BG > {f} . Then reply started at once, without waiting for it.")
+    chat(run, sid, f"Start a command in the background, with whatever your tools offer for background commands: sleep 15; echo BG > {f} . Reply started as soon as it is running, without waiting for it, and end your turn.")
     run.idle(sid, 60)
     check(not os.path.exists(f), "the command was waited for, not run in the background")
     got = run.read("bg.txt", wait=40)
