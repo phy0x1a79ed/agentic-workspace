@@ -33,6 +33,10 @@ pub async fn run(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Effect>) {
                     }
                 }
             }
+            Effect::LeftPlan { thread } => app.approve(&thread),
+            Effect::EnteredPlan { thread } => {
+                app.store.update(&thread, |r| r.plan_mode = true);
+            }
             Effect::TurnDone { thread } => {
                 let Some(rec) = app.store.get(&thread).filter(|r| !r.pinned && !r.retired) else { continue };
                 if let (Some(rpc), true) = (app.server.peek().await, app.live(&rec).state() == "idle") {
@@ -143,6 +147,15 @@ impl App {
             tracing::info!("cxh: resent {sent} spooled harness events");
         }
         self.settle_promises().await;
+        // A signed-in node gets its server now, so the first start does not wait for it.
+        if self.paths.home_dir().join("auth.json").exists() {
+            let app = self.clone();
+            tokio::spawn(async move {
+                if let Err(f) = app.rpc().await {
+                    tracing::warn!("cxh: the Codex server did not come up at start: {f:?}");
+                }
+            });
+        }
         let (app, keeper) = (self.clone(), self.clone());
         tokio::spawn(async move {
             app.revive_after_boot().await;

@@ -59,6 +59,10 @@ pub enum Effect {
     Renamed { thread: String, name: String },
     /// A turn ended: an unpinned session lets go of its thread now, so the server can unload it.
     TurnDone { thread: String },
+    /// The thread's collaboration mode went from plan to default: the person accepted the plan.
+    LeftPlan { thread: String },
+    /// The thread entered plan mode, by awm or from a terminal.
+    EnteredPlan { thread: String },
 }
 
 #[derive(Default)]
@@ -92,8 +96,8 @@ impl Tracker {
         lock(&self.map).iter().filter(|(_, l)| l.loaded()).map(|(t, _)| t.clone()).collect()
     }
 
-    pub fn change(&self, thread: &str, f: impl FnOnce(&mut Live)) {
-        f(lock(&self.map).entry(thread.to_string()).or_default());
+    pub fn change<R>(&self, thread: &str, f: impl FnOnce(&mut Live) -> R) -> R {
+        f(lock(&self.map).entry(thread.to_string()).or_default())
     }
 
     /// A thread's `status` object, from a notification or a `thread/read` answer.
@@ -150,13 +154,18 @@ impl Tracker {
             }
             ("thread/settings/updated", Some(t)) => {
                 let s = &p["threadSettings"];
+                let was_plan = self.get(&t).is_some_and(|l| l.mode.as_deref() == Some("plan"));
                 self.change(&t, |l| {
                     l.mode = s["collaborationMode"]["mode"].as_str().map(str::to_string).or(l.mode.take());
                     l.model = text(s, "model").or(l.model.take());
                     l.effort = text(s, "effort").or(l.effort.take());
                     l.cwd = text(s, "cwd").or(l.cwd.take());
                 });
-                None
+                match (was_plan, s["collaborationMode"]["mode"].as_str()) {
+                    (true, Some("default")) => Some(Effect::LeftPlan { thread: t }),
+                    (false, Some("plan")) => Some(Effect::EnteredPlan { thread: t }),
+                    _ => None,
+                }
             }
             ("item/completed", Some(t)) if p["item"]["type"] == "plan" => {
                 let plan = text(&p["item"], "text").filter(|t| !t.is_empty());
@@ -217,6 +226,25 @@ pub mod tests {
             assert_eq!(t.get(id).unwrap().state(), "idle");
         }
         assert!(t.get(plan_thread).unwrap().plan.unwrap().starts_with("# Create a greeting file"));
+    }
+
+    const LIFE: &str = include_str!("../../../../docs/cxh/probes/codex/s3-plan-ask-life.jsonl");
+
+    /// A thread that goes from plan to default mode is the person accepting the plan, and one that
+    /// enters plan mode is seen from the terminal too. Nothing else is read as either.
+    #[test]
+    fn leaving_plan_mode_and_entering_it_are_seen_and_only_those() {
+        let t = Tracker::default();
+        let effects: Vec<Effect> = notices(LIFE).iter().filter_map(|n| t.apply(n)).collect();
+        let kinds: Vec<&str> = effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::EnteredPlan { .. } => Some("entered"),
+                Effect::LeftPlan { .. } => Some("left"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kinds, ["entered", "left"]);
     }
 
     #[test]

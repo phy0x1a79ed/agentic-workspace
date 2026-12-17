@@ -191,12 +191,12 @@ impl App {
         let place = if rec.project.is_some() { json!(format!("{}/{}", rec.project.as_deref().unwrap_or(""), rec.scope.as_deref().unwrap_or(""))) } else { Value::Null };
         json!({
             "session_id": rec.session_id(), "job": null, "name": rec.name, "pid": null,
-            "live": up, "alive": up, "kind": "background",
+            "live": up, "alive": up, "kind": awm_plugin_sdk::holders::kind_of(Some("background")),
             "state": if up { live.state() } else { "stopped" },
             "cwd": rec.cwd, "project": rec.project, "scope": rec.scope, "place": place,
             "parent": rec.parent, "transcript": rec.rollout, "pinned": rec.pinned, "started_by": rec.started_by,
             "model": live.model.as_ref().unwrap_or(&rec.model), "effort": live.effort.clone().or_else(|| rec.effort.clone()),
-            "mode": if live.mode.as_deref() == Some("plan") || rec.plan_mode { "plan" } else { "default" },
+            "mode": if rec.plan_mode { "plan" } else { "default" },
             "retired": rec.retired,
             "open": self.open_of(rec),
         })

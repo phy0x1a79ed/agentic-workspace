@@ -16,7 +16,7 @@ Sign in on each node with `codex login`. The sign-in belongs to that node: never
 
 ## The server and the `cxh` command
 
-cxh starts one Codex server per node on a private socket, `<AWM_DIR>/services/cxh/app.sock`, when the first verb needs it. The server outlives the plugin: restarting cxh does not end a session. The folder is mode 0700, because Codex refuses a socket whose folder others can write to. A first start takes up to a minute.
+cxh starts one Codex server per node on a private socket, `<AWM_DIR>/services/cxh/app.sock`, when the first verb needs it. The server outlives the plugin: restarting cxh does not end a session. The folder is mode 0700, because Codex refuses a socket whose folder others can write to. On a node signed in to Codex, cxh starts the server when the plugin starts, so the first board start does not wait for it. A server is about 90 to 100 MB resident while idle. A warm `CODEX_HOME` brings it up in about half a second. A fresh one takes 25 to 60 seconds, because Codex builds its databases and fetches its plugin cache then.
 
 Each `start` and `resume` returns `open`, a command that attaches a terminal to the thread:
 
@@ -35,6 +35,14 @@ Each `start` and `resume` returns `open`, a command that attaches a terminal to 
 | `<AWM_DIR>/services/cxh/app-server.{log,pid}` | the server's output and its pid |
 | `$CODEX_HOME/hooks.json`, `$CODEX_HOME/config.toml` | the hook entries cxh installs, their trust, and the instruction-file limits; `$CODEX_HOME` is `CXH_CODEX_HOME`, else `~/.codex` |
 | `~/.local/state/awm/lobby/` | the lobby folder, with its `AGENTS.md`; `AWM_CX_LOBBY` moves it |
+
+## Starting without a prompt
+
+`thread/resume`, which a terminal's `codex resume --remote` and a server restart both need, fails until Codex has written the thread's first record. A start with no prompt writes it with `thread/inject_items`: one short developer message, no model turn, no tokens billed. Without it `open` fails with "no rollout found".
+
+## Plan mode
+
+A session started with `permission: plan` stays in plan mode whatever is sent. It leaves plan mode, and the board gets the plan as approved, only when the person accepts the plan in the terminal (cxh sees the thread's mode go from plan to default) or when `set` is called with `mode: default`. A person who puts the thread in plan mode from a terminal is believed.
 
 ## Identity
 
@@ -61,6 +69,5 @@ A missing hook file blocks nothing. A block by a hook is exit code 2 with the re
 
 ## Known limits
 
-- `thread/resume` fails until a thread's first turn has started, so a session started with no prompt cannot be revived until it has had one.
 - Codex unloads an idle thread about a minute after its last subscriber leaves. cxh stays subscribed to pinned sessions and lets an unpinned session go when its turn ends.
 - `live_session_ids` lists the threads the server holds and those a terminal resumed by id. A thread a hand-started `codex` created is not visible until it has a turn through the server.
