@@ -17,12 +17,12 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
-awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
+awm-plugin-sdk = { path = "../../sdk/0.4.1/awm-plugin-sdk" }
 awm-projects = { path = "../../crates/awm-projects" }
 awm-sight = { path = "../../crates/awm-sight" }
-awm-harness = { path = "../../sdk/0.4.0/awm-harness", default-features = false }
+awm-harness = { path = "../../sdk/0.4.1/awm-harness", default-features = false }
 awm-pycompat.workspace = true
-awm-trust = { path = "../../sdk/0.4.0/awm-trust" }
+awm-trust = { path = "../../sdk/0.4.1/awm-trust" }
 chrono.workspace = true
 awm-statecheck = { path = "../../crates/awm-statecheck" }
 anyhow.workspace = true

@@ -8,9 +8,9 @@ publish = false
 
 [dependencies]
 awm-index = { path = "../awm-index" }
-awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
+awm-plugin-sdk = { path = "../../sdk/0.4.1/awm-plugin-sdk" }
 awm-sight = { path = "../awm-sight" }
-awm-trust = { path = "../../sdk/0.4.0/awm-trust" }
+awm-trust = { path = "../../sdk/0.4.1/awm-trust" }
 anyhow.workspace = true
 futures-util.workspace = true
 serde.workspace = true

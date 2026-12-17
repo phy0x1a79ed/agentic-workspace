@@ -11,8 +11,8 @@ name = "houston"
 path = "src/main.rs"
 
 [dependencies]
-awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
-awm-trust = { path = "../../sdk/0.4.0/awm-trust" }
+awm-plugin-sdk = { path = "../../sdk/0.4.1/awm-plugin-sdk" }
+awm-trust = { path = "../../sdk/0.4.1/awm-trust" }
 anyhow.workspace = true
 async-trait.workspace = true
 base64.workspace = true

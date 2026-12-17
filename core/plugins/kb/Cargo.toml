@@ -19,7 +19,7 @@ awm-kb-search = { path = "../../crates/awm-kb-search" }
 awm-kb-source = { path = "../../crates/awm-kb-source" }
 awm-kb-transcripts = { path = "../../crates/awm-kb-transcripts" }
 awm-kb-trilium = { path = "../../crates/awm-kb-trilium" }
-awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
+awm-plugin-sdk = { path = "../../sdk/0.4.1/awm-plugin-sdk" }
 awm-statecheck = { path = "../../crates/awm-statecheck" }
 anyhow.workspace = true
 clap.workspace = true

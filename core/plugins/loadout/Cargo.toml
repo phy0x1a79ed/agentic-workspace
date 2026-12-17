@@ -11,8 +11,8 @@ name = "loadout"
 path = "src/main.rs"
 
 [dependencies]
-awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
-awm-harness = { path = "../../sdk/0.4.0/awm-harness", default-features = false }
+awm-plugin-sdk = { path = "../../sdk/0.4.1/awm-plugin-sdk" }
+awm-harness = { path = "../../sdk/0.4.1/awm-harness", default-features = false }
 anyhow.workspace = true
 base64.workspace = true
 chrono.workspace = true

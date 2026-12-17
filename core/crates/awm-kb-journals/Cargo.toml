@@ -7,12 +7,12 @@ license.workspace = true
 publish = false
 
 [dependencies]
-awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
+awm-plugin-sdk = { path = "../../sdk/0.4.1/awm-plugin-sdk" }
 awm-store.workspace = true
 awm-pycompat.workspace = true
 awm-index.workspace = true
 awm-embed.workspace = true
-awm-trust = { path = "../../sdk/0.4.0/awm-trust" }
+awm-trust = { path = "../../sdk/0.4.1/awm-trust" }
 awm-kb-source = { path = "../awm-kb-source" }
 awm-sight = { path = "../awm-sight" }
 anyhow.workspace = true
@@ -27,5 +27,5 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-awm-trust = { path = "../../sdk/0.4.0/awm-trust", features = ["testing"] }
+awm-trust = { path = "../../sdk/0.4.1/awm-trust", features = ["testing"] }
 tempfile.workspace = true

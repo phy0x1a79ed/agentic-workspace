@@ -15,7 +15,7 @@ name = "stt"
 path = "src/main.rs"
 
 [dependencies]
-awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
+awm-plugin-sdk = { path = "../../sdk/0.4.1/awm-plugin-sdk" }
 anyhow.workspace = true
 libc.workspace = true
 serde_json.workspace = true
