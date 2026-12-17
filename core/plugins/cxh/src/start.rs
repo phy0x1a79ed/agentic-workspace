@@ -99,6 +99,19 @@ impl App {
         Ok(lobby)
     }
 
+    /// Codex starts a thread on any model name and fails at its first turn, so the catalogue is checked here.
+    pub async fn check_model(&self, rpc: &crate::rpc::Rpc, model: &str, effort: Option<&str>) -> Done<()> {
+        let catalogue = self.catalogue(rpc).await?;
+        let Some(found) = catalogue.iter().find(|m| m.id == model) else {
+            let on_offer: Vec<&str> = catalogue.iter().map(|m| m.id.as_str()).collect();
+            return Err(Fail::refused(format!("Codex does not offer the model {model}. On offer: {}", on_offer.join(", "))));
+        };
+        match effort.filter(|e| !found.efforts.iter().any(|x| x == e)) {
+            Some(e) => Err(Fail::refused(format!("{} does not take effort {e}; it takes {}", found.label, found.efforts.join(", ")))),
+            None => Ok(()),
+        }
+    }
+
     fn name_taken(&self, name: &str) -> bool {
         self.store.all().iter().any(|r| !r.retired && !r.stopped && r.name.to_lowercase() == name.to_lowercase())
     }
@@ -122,6 +135,7 @@ impl App {
             return Err(Fail::refused(format!("a live session is already named {:?}", spec.name)));
         }
         let rpc = self.rpc().await?;
+        self.check_model(&rpc, &spec.model, spec.effort.as_deref()).await?;
         self.trust_cwd(&rpc, &cwd).await;
         let mut rec = Record {
             launch: new_launch_id(),

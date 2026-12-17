@@ -36,8 +36,6 @@ impl App {
             }},
             "shell_environment_policy": {"inherit": "all", "set": {"AWM_SESSION_KEY": key}},
             "tools": {"update_plan": {"enabled": true}},
-            // Codex stops reading instructions at 32 KB, and the global and workspace files alone take 26.
-            "project_doc_max_bytes": 262144,
         })
     }
 
@@ -219,15 +217,7 @@ impl App {
         let mut settings = json!({"threadId": rec.thread});
         let (model, effort) = (text(args, "model"), text(args, "effort"));
         if model.is_some() || effort.is_some() {
-            let catalogue = self.catalogue(&rpc).await?;
-            let target = model.unwrap_or(&rec.model);
-            let Some(found) = catalogue.iter().find(|m| m.id == target) else {
-                let on_offer: Vec<&str> = catalogue.iter().map(|m| m.id.as_str()).collect();
-                return Err(Fail::refused(format!("Codex does not offer the model {target}. On offer: {}", on_offer.join(", "))));
-            };
-            if let Some(e) = effort.filter(|e| !found.efforts.iter().any(|x| x == e)) {
-                return Err(Fail::refused(format!("{} does not take effort {e}; it takes {}", found.label, found.efforts.join(", "))));
-            }
+            self.check_model(&rpc, model.unwrap_or(&rec.model), effort).await?;
             if let Some(m) = model {
                 settings["model"] = json!(m);
                 applied.insert("model".into(), json!("applies from the next turn"));

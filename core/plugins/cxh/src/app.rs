@@ -21,6 +21,7 @@ use crate::threads::{Effect, Live};
 pub const PLATFORM: &str = "cx";
 pub const NAME: &str = "Codex";
 /// Each read of the allowance is a server call, so one answer serves this long.
+const DOC_MAX_BYTES: u64 = 131072;
 const USAGE_TTL_MS: i64 = 5 * 60 * 1000;
 
 pub const CAPABILITIES: [&str; 8] =
@@ -139,6 +140,14 @@ impl App {
     /// What a new connection needs: awm's hooks installed and trusted, and the state of the
     /// threads this plugin owns, which no notification has yet reported.
     async fn on_connect(&self, rpc: &Arc<Rpc>) {
+        // Codex stops reading instructions at 32 KB, and loadout's rendered AGENTS.md alone nears that.
+        let edits = [
+            json!({"keyPath": "project_doc_max_bytes", "value": DOC_MAX_BYTES, "mergeStrategy": "replace"}),
+            json!({"keyPath": "project_doc_fallback_filenames", "value": ["CLAUDE.md"], "mergeStrategy": "replace"}),
+        ];
+        if let Err(e) = rpc.call("config/batchWrite", json!({"edits": edits})).await {
+            tracing::warn!("cxh: could not set the instruction file limits: {e}");
+        }
         let done = hooks::reconcile(&self.paths, rpc).await;
         if !done.changes.is_empty() || done.trusted > 0 {
             tracing::info!("cxh: hooks reconciled: {} changed, {} trusted", done.changes.len(), done.trusted);

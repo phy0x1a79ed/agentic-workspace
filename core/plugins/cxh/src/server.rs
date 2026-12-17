@@ -15,7 +15,7 @@ use crate::paths::{Paths, CODEX_VERSION};
 use crate::rpc::{Rpc, RpcError};
 use crate::threads::{Effect, Tracker};
 
-const SOCKET_WAIT: Duration = Duration::from_secs(30);
+const SOCKET_WAIT: Duration = Duration::from_secs(90);
 
 pub struct Server {
     paths: Paths,
@@ -120,6 +120,11 @@ impl Server {
             .map_err(|e| Unavailable(format!("cannot run {}: {e}", bin.display())))?;
         check_version(&String::from_utf8_lossy(&out.stdout), &bin.display().to_string())?;
         std::fs::create_dir_all(&self.paths.state_dir).map_err(|e| Unavailable(e.to_string()))?;
+        // Codex refuses a socket whose folder others could write to.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&self.paths.state_dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| Unavailable(e.to_string()))?;
+        }
         let socket = self.paths.socket();
         let _ = std::fs::remove_file(&socket);
         let log = std::fs::OpenOptions::new()

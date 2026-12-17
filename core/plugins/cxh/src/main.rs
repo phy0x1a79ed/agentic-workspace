@@ -7,6 +7,8 @@ mod catalogue;
 mod effects;
 mod hooks;
 mod identity;
+#[cfg(test)]
+mod live;
 mod control;
 mod paths;
 mod rpc;
