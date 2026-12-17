@@ -132,11 +132,11 @@ cases (walk the real cases through the module design)
 
 ## Workers
 
-All four have reported, and their findings are above. Running now: graph a5b88ad89b7142562 (third round). It reports by itself.
+All four have reported, and their findings are above. Running now: graph a5b88ad89b7142562 (fourth round). It reports by itself.
 
 Sonnet subagents of cxh/unified-chat, in scratch folders. Evidence goes to `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
 
-- graph, third round: `e-radial.html`, the single phylogenetic-style tree with arc branches, zoom that straightens it, a grouping slider, the 82 links and a tray for loose sessions, as a page Tony can swipe on his phone.
+- graph, fourth round: `f-radial.html`. The third round (`e-radial.html`) has the movement, the zoom that straightens, the slider and the tray, and works by touch. Two faults are being fixed: opened groups were drawn upright and ignored the circle, and 22 small trees did not make one tree. Weak relations (same project or scope, reads, messages, time) now join them as faint branches, and the slider cuts that one tree. The branches that crossed the circle were secondary links, now shown only for the selected session.
 
 Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes that are off. Started on Tony's word. It is outside this interview.
 
