@@ -8,4 +8,4 @@
 
 **Decided.** Both nodes use one ChatGPT account, each with its own sign-in. cxh must notice a plan change or a new sign-in without a restart by hand, and must not end a running turn for it.
 
-**Landed.** The plan reads `prolite` on both nodes, with nine models. GPT-6.3-Astra answered once on each. The old Codex servers were restarted by hand. The worker codex-plan-refresh carries the fix and its release.
+**Landed.** The plan reads `prolite` on both nodes, with nine models. GPT-6.3-Astra answered once on each. The old Codex servers were restarted by hand. The fix is f3c9e3fe, live on every node in release 7fa081da: each `models` or `allowance` call makes the server reread its sign-in, and a plan that differs in the usage answer renews the token once. It was proven against the real Codex with a mock backend. Whether OpenAI's usage answer names a new plan while the old token is valid is not proven.

@@ -14,16 +14,16 @@ deepseek-provider
 - 2026-12-17: plain chat text with lettered options, one topic at a time, bare URLs. Close a topic only when Tony says so.
 
 ## Stack
-- deepseek-provider: the default pin `deepseek` answers 404 until https://openrouter.ai/settings/privacy allows it, or pin another provider. CoreWeave answered nothing on 2026-12-17 (OpenRouter status -5). Suggested: Parasail, 8-bit, at DeepSeek's price.
+- deepseek-provider: the default pin `deepseek` answers 404 until https://openrouter.ai/settings/privacy allows it, or pin another provider. CoreWeave answered nothing on 2026-12-17 (OpenRouter status -5). Tony wants a stable price of at most $0.10 in, and proposed a max price over a fixed provider. Tested: it works. Open: 8-bit only (suggested) or any precision. Needs a change to `core/plugins/dsh/src/pin.rs`.
 - openrouter-key-mizar: make a key and save it with `dsh-openrouter-key`, not `opencode auth login` as the card said
 - board-popup: look at the New agent popup, then start one Codex and one DeepSeek session from it
 - old-deepseek-sessions: delete three sessions of 2026-08-20 on altair?
 - qwen-scratch: delete /mnt/q/qwen-dual-gpu-scratch on capella (47 GB)?
-- release-ci: "can we CI this?" Can the release train run in CI? Tony asked on 2026-12-17. The worker codex-plan-refresh reports which steps needed judgement. Background: journals e003ea63 (land queue) and 03842927 (its replacement by the train)
+- release-ci: "can we CI this?" Can the release train run in CI? Tony asked on 2026-12-17. Evidence from the train of release 7fa081da, about 10 min: judgement only in the dev merge, its trailers and a wrong Live-check command. The release build took 5 min and the rollout 4 min. Rollout needs ssh to every node, and the pins build on the machine that runs the train. Background: journals e003ea63 (land queue) and 03842927 (its replacement by the train)
 - smaller: folder trust on altair, the model port on capella, altair's scatter-gather skill, the security gaps
 
 ## Workers
-- codex-plan-refresh (subagent, 2026-12-17): make cxh notice a plan change, and take it through the release train
+none
 
 ## Closed
 - codex-mizar
