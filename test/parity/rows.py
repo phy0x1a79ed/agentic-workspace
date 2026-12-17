@@ -911,9 +911,13 @@ def cd_self_bgshell(run):
         check(cwd == dest, f"Codex was not moved: cwd {cwd!r}")
         note = "Codex moved with a command running"
     else:
-        check(cwd == old, f"the move happened with a background shell running: cwd {cwd!r}, was {old!r}")
         text = transcript_text(run, sid)
-        check("did not happen" in text, f"no typed line told the session its move did not happen (cd answered {got[:160]!r})")
+        check("did not happen" in text and "background jobs" in text, f"no typed line told the session its move did not happen because of the background job (cd answered {got[:160]!r})")
+        killed = "job_kill" in text
+        if cwd == dest:
+            check(killed, f"the session moved to {cwd!r} with a background shell running, though no job was stopped")
+            return "the typed line told the session its move did not happen; the session stopped its job and moved on its own retry"
+        check(cwd == old, f"cwd is {cwd!r}, neither the old folder nor the new one")
         note = "stayed in the old folder; the session was told 'did not happen'"
     left = run.read("bgs.txt", wait=150)
     check(left == "STILL", f"the background command did not finish: {left!r}")
