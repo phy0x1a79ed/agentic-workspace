@@ -22,6 +22,9 @@ use serde_json::{json, Value};
 use crate::paths::Paths;
 use crate::shared::{self, sha256};
 
+/// What a model change answers when the new model has no corrections and others exist.
+const NO_CORRECTIONS: &str = "Ignore the model-specific corrections given earlier.";
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Front {
@@ -148,9 +151,14 @@ pub fn context(paths: &Paths, ask: &ContextAsk) -> Context {
     }
     if let Some(model) = ask.model.as_deref() {
         let (all, _) = corrections(&paths.plugin);
-        found.extend(all.into_iter().filter(|c| c.applies(&ask.harness, model) && !c.text.is_empty()).map(|c| {
-            (Section { layer: "model".into(), name: c.name, sha256: c.sha256 }, c.text)
-        }));
+        let for_harness = |c: &Correction| c.harnesses.is_empty() || c.harnesses.contains(&ask.harness);
+        let others = all.iter().any(|c| for_harness(c) && !c.applies(&ask.harness, model));
+        let mine: Vec<_> = all.into_iter().filter(|c| c.applies(&ask.harness, model) && !c.text.is_empty()).collect();
+        // The session may still hold the text of its previous model, and loadout cannot tell.
+        if model_event && mine.is_empty() && others {
+            found.push((Section { layer: "model".into(), name: "none".into(), sha256: sha256(NO_CORRECTIONS.as_bytes()) }, NO_CORRECTIONS.into()));
+        }
+        found.extend(mine.into_iter().map(|c| (Section { layer: "model".into(), name: c.name, sha256: c.sha256 }, c.text)));
     }
     Context { text: found.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n\n"), sections: found.into_iter().map(|(s, _)| s).collect() }
 }
@@ -196,6 +204,13 @@ mod tests {
         let model = context(&p, &ask("cx", "gpt-5.6-luna", "model"));
         assert_eq!(model.sections.len(), 1);
         assert!(!model.text.contains("Codex tools"));
+
+        // A model with none, after corrections exist, cancels what the last one left in context.
+        let none = context(&p, &ask("cx", "o3", "model"));
+        assert_eq!((none.text.as_str(), none.sections[0].name.as_str()), ("Ignore the model-specific corrections given earlier.", "none"));
+        assert!(context(&p, &ask("cx", "o3", "start")).text.starts_with("Codex tools."));
+        assert!(!context(&p, &ask("cx", "o3", "start")).text.contains("Ignore"));
+        assert!(context(&p, &ask("cc", "o3", "model")).sections.is_empty(), "the file is not for cc");
 
         // The same file, another model, a harness the file leaves out.
         assert_eq!(context(&p, &ask("cx", "claude-opus-4-8", "start")).sections.len(), 2);

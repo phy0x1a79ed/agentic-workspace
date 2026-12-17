@@ -153,6 +153,17 @@ fn follow_source(app: &Arc<App>, ctx: &Context) {
     );
 }
 
+/// The private files are for plugins and trusted callers. A call through the gateway from an
+/// untrusted session, such as an outside channel's, is refused. `only` limits the plugins.
+fn gate(c: &Call, only: Option<&str>) -> Result<(), VerbError> {
+    let plugin_ok = c.caller_plugin().is_some_and(|p| only.is_none_or(|o| o == p));
+    if plugin_ok || c.trusted() {
+        Ok(())
+    } else {
+        Err(VerbError::permission(format!("{} serves its instructions to plugins and trusted callers only", c.verb)))
+    }
+}
+
 fn params() -> Value {
     json!([
         {"name": "harness", "required": true, "description": "The platform code: cc, cx or ds."},
@@ -171,6 +182,7 @@ fn serve(service: Service, app: &Arc<App>) -> Service {
         .verb(TOOL, "context", "The text a session needs for its harness and model. A harness plugin calls it.", params(), move |c: Call| {
             let app = a_context.clone();
             async move {
+                gate(&c, None)?;
                 let ask: ContextAsk = serde_json::from_value(c.declared_args()).map_err(|e| VerbError::value(e.to_string()))?;
                 Ok::<Value, VerbError>(json!(sections::context(&app.paths, &ask)))
             }
@@ -208,9 +220,12 @@ fn serve(service: Service, app: &Arc<App>) -> Service {
                 }
             },
         )
-        .verb(TOOL, "manifest", "The shared files this node serves to the others, with checksums.", json!([]), move |_c: Call| {
+        .verb(TOOL, "manifest", "The shared files this node serves to the others, with checksums.", json!([]), move |c: Call| {
             let app = a_manifest.clone();
-            async move { Ok::<Value, VerbError>(json!({"files": sync::manifest(&app.paths)})) }
+            async move {
+                gate(&c, Some(TOOL))?;
+                Ok::<Value, VerbError>(json!({"files": sync::manifest(&app.paths)}))
+            }
         })
         .verb(
             TOOL,
@@ -220,6 +235,7 @@ fn serve(service: Service, app: &Arc<App>) -> Service {
             move |c: Call| {
                 let app = a_fetch.clone();
                 async move {
+                    gate(&c, Some(TOOL))?;
                     let wanted: Vec<String> = c.req("paths")?;
                     Ok::<Value, VerbError>(json!({"files": sync::serve(&app.paths, &wanted)}))
                 }
@@ -293,9 +309,21 @@ mod tests {
         let check = svc.call("check", json!({})).await.unwrap();
         assert_eq!(check["sync"]["steps"][0], json!({"path": "CLAUDE.md", "action": "edited"}));
 
-        let context = svc.call("context", json!({"harness": "cx", "event": "start"})).await.unwrap();
+        let ask = json!({"harness": "cx", "event": "start"});
+        let context = svc.call_from("cch", "context", ask.clone(), awm_plugin_sdk::Caller::default(), None).await.unwrap();
         assert_eq!(context["text"], "Codex tools.");
         assert_eq!(context["sections"][0]["layer"], "harness");
+
+        // The private files go to plugins and trusted callers, not to an untrusted session.
+        let none = awm_plugin_sdk::Caller::default();
+        for (verb, args, plugin) in [("context", ask.clone(), "cch"), ("manifest", json!({}), "loadout"), ("fetch", json!({"paths": ["CLAUDE.md"]}), "loadout")] {
+            assert!(svc.call(verb, args.clone()).await.is_err(), "{verb} answered an untrusted session");
+            assert!(svc.call_from("social", verb, args.clone(), none.clone(), None).await.is_ok() == (verb == "context"), "{verb} from another plugin");
+            assert!(svc.call_from(plugin, verb, args.clone(), none.clone(), None).await.is_ok(), "{verb} refused {plugin}");
+            let mut trusted = args;
+            trusted["_caller_trust"] = json!("trusted");
+            assert!(svc.call(verb, trusted).await.is_ok(), "{verb} refused a trusted caller");
+        }
     }
 
     async fn until(what: &str, mut ready: impl FnMut() -> bool) {

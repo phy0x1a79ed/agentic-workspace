@@ -13,6 +13,17 @@ major = 1
 level = "public"
 verbs = ["check", "context", "fetch", "manifest", "sync"]
 
+# What a session loads and what the sync does stay on this node. check shows names and
+# checksums only.
+[tool.verb.check]
+level = "local"
+
+[tool.verb.context]
+level = "local"
+
+[tool.verb.sync]
+level = "local"
+
 # The other nodes pull these. They are not for an agent.
 [tool.verb.manifest]
 user = false
