@@ -20,14 +20,23 @@ cases (walk the real cases through the module design)
 
 ## Waiting on the user
 
-- files and terminal: whether they need a passkey tap of their own (asked 2026-12-17)
-- voice: a Claude sign-in for the `stt` container on alcor, so that the container test can run
+- files and terminal: whether the topic is closed. Its one question is answered.
+- voice: the code from the Claude sign-in on alcor. Tony has the link and pastes the code in this chat. The sign-in waits in the tmux session `stt-signin` on alcor. Steps once the code is here:
+  1. `ssh alcor`, type the code with `tmux send-keys -l`, then Enter, and read the pane.
+  2. Check with `CLAUDE_CONFIG_DIR=~/.local/state/awm/stt/claude ~/.local/bin/claude auth status`. Never read or print the credential file.
+  3. End the tmux session `stt-signin` by name.
+  4. Resume claude-probe for the container test, with that folder mounted read-write as the container's own config folder and nothing else of `~/.claude`.
+  5. If the link has expired, start the sign-in again the same way and send a new link.
 
 ## Stack (top first)
 
 - cases: "I want to walk through it more ... by thinking through how the real cases and features would fit". One case per message. It also settles what the first version must do.
   - Tony's framing for this topic: "the basic features that are required and see how they plug into the harness system". For each case, say which module shows it and what each harness must provide.
   - files and terminal (current): "what I'm lacking is some way to manipulate files and run terminal commands through my phone, and I think this Houston should help us with that. That would allow me to do things like log into Codex". Widens what a stolen sign-in can do, so it goes with the sign-in topic.
+    - Agreed 2026-12-17: one lock for everything that acts ("option A for security makes sense"). Reading works on the 12-hour sign-in. Sending a message, using the terminal or changing a file needs a passkey tap, which lasts until one hour after the last action. This also answers "who may type into a session" under deneb-endpoint.
+    - Terminal: "We may just want to have the page show like a tmux terminal". So the module shows a tmux session on the machine. It stays when the page closes, and a computer can attach to the same one. A row of keys a phone lacks: Esc, Tab, Ctrl, arrows.
+    - Files, proposed: browse from the session's folder, open, edit (CodeMirror), upload, download, rename, delete with a confirmation.
+    - Every machine that is on, except alcor and deneb, proposed. alcor holds the sign-ins and approvals, and deneb is public.
   - question, plan review, approval. Requirement from Tony's own use: a question never blocks reading the chat history.
   - subagents and background tasks: "this also like huge sub-agent and background task infrastructure that Claude Code has that we also need to somehow copy over"
   - workspace view: "just looking at the workspace". Lift or fork? "I don't know if it would be worth forking something like Visual Studio Code"
