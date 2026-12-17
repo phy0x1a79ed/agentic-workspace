@@ -605,7 +605,7 @@ def plan_mode(run):
         if run.state(sid) != "waiting":
             run.say(sid, "Present the plan for approval again.", timeout=150)
             run.wait_state(sid, {"waiting"}, 120)
-        out = harness_call(run, "respond", session_id=sid, answer="Approve")
+        out = run.gw.call("dsh", "respond", {"session_id": sid, "answer": "Approve"})
         check(ok(out), f"the approval was refused: {call_text(out)}")
         run.idle(sid, 200)
         if not os.path.exists(f):
@@ -868,15 +868,18 @@ def cd_self(run):
 
 @row("cd_bgshell", "an idle session with a background shell still running is moved, or refused in plain words")
 def cd_bgshell(run):
-    sid, a = worker(run, "cdg")
+    sid, a = worker(run, "cdg", pin=True)
     b = run.scope("cdh")
     run.idle(sid)
     dest = os.path.join("/tmp/scratch/cxh-parity/ws/projects", run.project, b)
     marker = run.path("bg-alive.txt")
-    how = ("with your shell, using nohup and an ampersand" if run.harness == "cx" else "with whatever your tools offer for background commands")
-    chat(run, sid, (
-        f"Start a command in the background, {how}: sleep 150; echo STILL > {marker} . "
-        f"Reply started as soon as it is running, without waiting for it, and end your turn."))
+    if run.harness == "cx":
+        ask = (f"Run this command with your command tool using a short yield time of 1000 milliseconds, so that it keeps running after the tool returns. "
+               f"Do not use nohup, setsid or an ampersand, and do not poll it: sleep 150; echo STILL > {marker} . Then reply started and end your turn.")
+    else:
+        ask = (f"Start a command in the background, with whatever your tools offer for background commands: sleep 150; echo STILL > {marker} . "
+               f"Reply started as soon as it is running, without waiting for it, and end your turn.")
+    chat(run, sid, ask)
     run.idle(sid, 120)
     out = run.r("cd", path=dest, to={"id": sid})
     text = call_text(out)
