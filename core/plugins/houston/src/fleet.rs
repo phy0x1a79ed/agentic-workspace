@@ -18,11 +18,21 @@ pub enum CallError {
 
 #[async_trait]
 pub trait Fleet: Send + Sync + 'static {
-    /// Each node whose catalogue holds `tool`, and whether a call can reach it now.
-    fn nodes_with(&self, tool: &str) -> Vec<(String, bool)>;
+    /// Every harness plugin of the fleet.
+    fn harnesses(&self) -> Vec<Harness>;
 
     /// Run `tool`'s `verb` on `node`. The verb's own `{ok: false}` answer is a result, not an error.
     async fn call(&self, tool: &str, verb: &str, args: Value, node: &str, timeout: Duration) -> Result<Value, CallError>;
+}
+
+const CONTRACT: &str = "harness@1";
+
+/// One harness plugin on one node, and whether a call can reach it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Harness {
+    pub node: String,
+    pub tool: String,
+    pub up: bool,
 }
 
 /// The real mesh, through this plugin's [`Hub`].
@@ -30,10 +40,15 @@ pub struct Mesh(pub Hub);
 
 #[async_trait]
 impl Fleet for Mesh {
-    fn nodes_with(&self, tool: &str) -> Vec<(String, bool)> {
+    fn harnesses(&self) -> Vec<Harness> {
         let catalogue = self.0.catalogue();
-        let reachable = |node: &str| node == catalogue.node || catalogue.nodes.get(node).is_some_and(|n| n.connected);
-        catalogue.nodes_with(tool).into_iter().map(|n| (n.clone(), reachable(&n))).collect()
+        let mut found = vec![];
+        for n in catalogue.nodes.values() {
+            let up = n.node == catalogue.node || n.connected;
+            let serving = n.entries.iter().filter(|e| e.implements.iter().any(|c| c == CONTRACT));
+            found.extend(serving.map(|e| Harness { node: n.node.clone(), tool: e.tool.clone(), up }));
+        }
+        found
     }
 
     async fn call(&self, tool: &str, verb: &str, args: Value, node: &str, timeout: Duration) -> Result<Value, CallError> {
@@ -85,8 +100,8 @@ pub mod tests {
 
     #[async_trait]
     impl Fleet for Fake {
-        fn nodes_with(&self, _tool: &str) -> Vec<(String, bool)> {
-            self.nodes.clone()
+        fn harnesses(&self) -> Vec<Harness> {
+            self.nodes.iter().map(|(node, up)| Harness { node: node.clone(), tool: "harness-cc".into(), up: *up }).collect()
         }
 
         async fn call(&self, tool: &str, verb: &str, args: Value, node: &str, _timeout: Duration) -> Result<Value, CallError> {

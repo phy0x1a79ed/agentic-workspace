@@ -32,7 +32,7 @@ svg.i { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-widt
 .pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--tx3); }
 .pill.busy i { background: var(--ac); animation: pulse 1s ease-in-out infinite alternate; }
 .pill.waiting i { background: var(--warn); }
-.pill.stopped i { background: var(--dng); }
+.pill.stopped i { background: none; border: 1px solid var(--tx3); }
 @keyframes pulse { to { opacity: .25; } }
 
 .seg { display: flex; gap: 4px; padding: 3px; background: var(--s2); border-radius: 10px; }

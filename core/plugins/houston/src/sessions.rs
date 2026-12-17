@@ -1,4 +1,4 @@
-//! The fleet's sessions: each node's `reflection list_other`, kept as last seen, and the push when it changes.
+//! The fleet's sessions: what each harness of each node lists, kept as last seen, and the push when it changes.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -10,12 +10,12 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::Notify;
 
-use crate::fleet::Fleet;
+use crate::fleet::{Fleet, Harness};
 
 /// How long one node may take before its last good rows stand in for it.
 const NODE_TIMEOUT: Duration = Duration::from_secs(5);
 const TEXT_MAX: usize = 240;
-pub const REFLECTION: &str = "reflection";
+const REFLECTION: &str = "reflection";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -28,12 +28,19 @@ pub enum RunState {
 }
 
 impl RunState {
-    fn of_word(word: &str) -> RunState {
-        match word {
+    /// Claude Code keeps the last turn's `state` while a new turn runs, and `tempo` says so.
+    fn of(row: &Value) -> RunState {
+        if row.get("alive") == Some(&Value::Bool(false)) {
+            return RunState::Stopped;
+        }
+        if text(row, "tempo").as_deref() == Some("active") {
+            return RunState::Busy;
+        }
+        match text(row, "state").as_deref().unwrap_or_default() {
             "working" | "busy" | "running" | "active" => RunState::Busy,
-            "idle" => RunState::Idle,
+            "idle" | "done" => RunState::Idle,
             "blocked" | "waiting" => RunState::Waiting,
-            "done" | "stopped" | "exited" | "retired" => RunState::Stopped,
+            "stopped" | "exited" | "retired" => RunState::Stopped,
             _ => RunState::Unknown,
         }
     }
@@ -97,15 +104,16 @@ fn epoch_ms(row: &Value, key: &str) -> Option<i64> {
     }
 }
 
-/// One `list_other` row as a Session. The warm pool's spare sessions and rows with no usable id give None.
+/// One row of a harness's `list` as a Session. The warm pool's spare sessions and rows with no usable id give None.
 pub fn session_of(node: &str, row: &Value) -> Option<Session> {
     if text(row, "pool").as_deref() == Some("spare") {
         return None;
     }
     let id = text(row, "session_id")?;
     let platform = platform_of(&id)?;
-    let state = RunState::of_word(text(row, "state").as_deref().unwrap_or_default());
-    let open = row.get("open").filter(|o| o.get("kind").is_some() && o.get("value").is_some()).cloned();
+    let state = RunState::of(row);
+    let given = row.get("open").filter(|o| o.get("kind").is_some() && o.get("value").is_some()).cloned();
+    let open = given.or_else(|| text(row, "link").map(|link| serde_json::json!({"kind": "url", "value": link})));
     Some(Session {
         name: text(row, "name").unwrap_or_else(|| id.clone()),
         node: node.into(),
@@ -126,16 +134,17 @@ pub fn session_of(node: &str, row: &Value) -> Option<Session> {
     })
 }
 
-struct NodeRows {
+struct Rows {
     rows: Vec<Session>,
     ok: bool,
     error: Option<String>,
 }
 
-/// The last answer of each node, and what wakes the refresh loop early.
+/// The last answer of each harness, and what wakes the refresh loop early.
 pub struct Sessions {
     fleet: Arc<dyn Fleet>,
-    nodes: Mutex<BTreeMap<String, NodeRows>>,
+    /// By node and harness tool.
+    harnesses: Mutex<BTreeMap<(String, String), Rows>>,
     /// Fired by a node's session events, so a change shows without waiting for the next poll.
     pub wake: Arc<Notify>,
     watchers: Mutex<BTreeMap<String, SupervisedSubscription>>,
@@ -146,7 +155,7 @@ pub struct Sessions {
 
 impl Sessions {
     pub fn new(fleet: Arc<dyn Fleet>, hub: Option<Hub>) -> Sessions {
-        Sessions { fleet, nodes: Mutex::default(), wake: Arc::default(), watchers: Mutex::default(), hub, refreshed: Mutex::default() }
+        Sessions { fleet, harnesses: Mutex::default(), wake: Arc::default(), watchers: Mutex::default(), hub, refreshed: Mutex::default() }
     }
 
     /// The snapshot, asked for again first when it is older than `max_age`.
@@ -158,57 +167,70 @@ impl Sessions {
         self.snapshot()
     }
 
-    async fn ask(&self, node: &str) -> Result<Vec<Session>, String> {
-        let call = self.fleet.call(REFLECTION, "list_other", serde_json::json!({}), node, NODE_TIMEOUT);
+    async fn ask(&self, h: &Harness) -> Result<Vec<Session>, String> {
+        let call = self.fleet.call(&h.tool, "list", serde_json::json!({}), &h.node, NODE_TIMEOUT);
         let answer = tokio::time::timeout(NODE_TIMEOUT, call).await.map_err(|_| "no answer in time".to_string())?.map_err(|e| e.to_string())?;
         if answer.get("ok") == Some(&Value::Bool(false)) {
-            return Err("the node refused the list".into());
+            return Err("it refused the list".into());
         }
         let rows = answer.get("sessions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-        Ok(rows.iter().filter_map(|r| session_of(node, r)).collect())
+        Ok(rows.iter().filter_map(|r| session_of(&h.node, r)).collect())
     }
 
-    /// Ask every reachable node at once. A node that fails keeps its last rows, marked not ok.
+    /// Ask every reachable harness at once. One that fails keeps its last rows, marked not ok.
     /// Returns whether the snapshot changed.
     pub async fn refresh(&self) -> bool {
-        let listed = self.fleet.nodes_with(REFLECTION);
+        let listed = self.fleet.harnesses();
         let before = self.snapshot();
-        let asks = listed.iter().map(|(node, up)| async move {
-            let answer = if *up { self.ask(node).await } else { Err("not reachable now".to_string()) };
-            (node.clone(), answer)
+        let asks = listed.iter().map(|h| async move {
+            let answer = if h.up { self.ask(h).await } else { Err("not reachable now".to_string()) };
+            ((h.node.clone(), h.tool.clone()), answer)
         });
         let answers = join_all(asks).await;
-        let mut nodes = self.nodes.lock().unwrap_or_else(|p| p.into_inner());
-        nodes.retain(|node, _| listed.iter().any(|(n, _)| n == node));
-        for (node, answer) in answers {
-            let slot = nodes.entry(node).or_insert(NodeRows { rows: vec![], ok: false, error: None });
+        let mut kept = self.harnesses.lock().unwrap_or_else(|p| p.into_inner());
+        kept.retain(|key, _| answers.iter().any(|(k, _)| k == key));
+        for (key, answer) in answers {
+            let slot = kept.entry(key).or_insert(Rows { rows: vec![], ok: false, error: None });
             match answer {
-                Ok(rows) => *slot = NodeRows { rows, ok: true, error: None },
+                Ok(rows) => *slot = Rows { rows, ok: true, error: None },
                 Err(error) => (slot.ok, slot.error) = (false, Some(error)),
             }
         }
-        drop(nodes);
+        drop(kept);
         *self.refreshed.lock().unwrap_or_else(|p| p.into_inner()) = Some(tokio::time::Instant::now());
         self.snapshot() != before
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        let nodes = self.nodes.lock().unwrap_or_else(|p| p.into_inner());
-        let mut sessions: Vec<Session> = nodes.values().flat_map(|n| n.rows.iter().cloned()).collect();
+        let kept = self.harnesses.lock().unwrap_or_else(|p| p.into_inner());
+        let mut sessions: Vec<Session> = kept.values().flat_map(|h| h.rows.iter().cloned()).collect();
         sessions.sort_by(|a, b| (&a.node, &a.id).cmp(&(&b.node, &b.id)));
-        let nodes = nodes.iter().map(|(node, n)| NodeStatus { node: node.clone(), ok: n.ok, error: n.error.clone() }).collect();
-        Snapshot { sessions, nodes }
+        let mut nodes: BTreeMap<&String, NodeStatus> = BTreeMap::new();
+        for ((node, tool), h) in kept.iter() {
+            let status = nodes.entry(node).or_insert_with(|| NodeStatus { node: node.clone(), ok: true, error: None });
+            if let Some(error) = &h.error {
+                (status.ok, status.error) = (false, Some(format!("{tool}: {error}")));
+            }
+        }
+        Snapshot { sessions, nodes: nodes.into_values().collect() }
     }
 
-    /// The nodes that run reflection, which are the nodes a page may name.
+    /// The nodes that run a harness, which are the nodes a page may name.
     pub fn known_nodes(&self) -> Vec<String> {
-        self.fleet.nodes_with(REFLECTION).into_iter().map(|(n, _)| n).collect()
+        self.nodes(|_| true)
+    }
+
+    fn nodes(&self, want: impl Fn(&Harness) -> bool) -> Vec<String> {
+        let mut nodes: Vec<String> = self.fleet.harnesses().into_iter().filter(want).map(|h| h.node).collect();
+        nodes.sort();
+        nodes.dedup();
+        nodes
     }
 
     /// Keep one subscription to each reachable node's session events, and drop those of nodes that left.
     pub fn watch_events(&self) {
         let Some(hub) = &self.hub else { return };
-        let up: Vec<String> = self.fleet.nodes_with(REFLECTION).into_iter().filter(|(_, up)| *up).map(|(n, _)| n).collect();
+        let up = self.nodes(|h| h.up);
         let mut watchers = self.watchers.lock().unwrap_or_else(|p| p.into_inner());
         watchers.retain(|node, sub| {
             let keep = up.contains(node);
@@ -262,13 +284,17 @@ mod tests {
         assert!(session_of("mizar", &json!({"session_id": "not-an-id"})).is_none());
         let running = session_of("mizar", &json!({"session_id": CC, "state": "working", "needs": "ignored"})).unwrap();
         assert_eq!((running.state, running.needs, running.name.as_str()), (RunState::Busy, None, CC));
+        for (state, tempo, alive, want) in [("blocked", "active", true, RunState::Busy), ("done", "idle", true, RunState::Idle), ("working", "idle", false, RunState::Stopped)] {
+            let row = json!({"session_id": CC, "state": state, "tempo": tempo, "alive": alive});
+            assert_eq!(session_of("mizar", &row).unwrap().state, want, "{state} {tempo} {alive}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_slow_node_neither_delays_the_others_nor_loses_its_last_rows() {
         let fake = Fake::new(&[("a", true), ("slow", true), ("asleep", false)]);
-        fake.say("a", "list_other", json!({"ok": true, "sessions": [{"session_id": CC, "state": "idle"}]}));
-        fake.say("slow", "list_other", json!({"ok": true, "sessions": [{"session_id": "cc11111111111111111111111111111111", "state": "idle"}]}));
+        fake.say("a", "list", json!({"ok": true, "sessions": [{"session_id": CC, "state": "idle"}]}));
+        fake.say("slow", "list", json!({"ok": true, "sessions": [{"session_id": "cc11111111111111111111111111111111", "state": "idle"}]}));
         let sessions = Sessions::new(fake.clone(), None);
         assert!(sessions.refresh().await);
         assert_eq!(sessions.snapshot().sessions.len(), 2);

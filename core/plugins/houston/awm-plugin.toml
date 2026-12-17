@@ -12,7 +12,6 @@ name = "houston"
 [[tool]]
 name = "houston"
 major = 1
-user = false
 verbs = ["status"]
 
 [needs]
@@ -23,12 +22,12 @@ platform = ["linux"]
 
 [[calls]]
 contract = "harness@1"
-verbs = ["read", "send", "interrupt"]
+verbs = ["list", "read", "send", "interrupt"]
 soft = true
 
 [[calls]]
 tool = "reflection"
-verbs = ["list_other", "models", "start_other"]
+verbs = ["models", "start_other"]
 emits = ["sessions"]
 soft = true
 
