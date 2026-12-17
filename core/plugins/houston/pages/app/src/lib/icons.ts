@@ -1,0 +1,20 @@
+const paths = {
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>',
+  unlock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 017.5-2"/>',
+  send: '<path d="M5 12l14-7-5 14-2-6z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  tree: '<circle cx="12" cy="12" r="2"/><circle cx="12" cy="12" r="6"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>',
+  events: '<path d="M5 4h14v12H9l-4 4z"/>',
+  machines: '<rect x="3" y="4" width="18" height="6" rx="1"/><rect x="3" y="14" width="18" height="6" rx="1"/><path d="M7 7h.01M7 17h.01"/>',
+  chevron: '<path d="M9 5l7 7-7 7"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  file: '<path d="M6 3h8l4 4v14H6zM14 3v4h4"/>',
+  list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+  image: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M4 18l5-5 4 4 3-3 4 4"/>',
+  down: '<path d="M6 9l6 6 6-6"/>',
+} as const;
+
+export type IconName = keyof typeof paths;
+
+export const icon = (name: IconName): string => paths[name];

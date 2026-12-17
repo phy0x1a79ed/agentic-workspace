@@ -212,6 +212,28 @@ async fn portal_grant_verifies_against_the_grant_key() {
 }
 
 #[tokio::test]
+async fn an_act_grant_takes_its_own_tap_and_names_one_browser_of_one_portal() {
+    let e = env();
+    let (d, mut pk) = e.enrol("phone");
+    let begin = || e.ap.act_begin(PORTAL, "browser-1").unwrap();
+    let b = begin();
+    let a = pk.assert(&b["options"]);
+    let out = e.ap.act_finish(s(&b["nonce"]), PORTAL, "browser-1", &a).unwrap();
+    let grant: Value = serde_json::from_slice(&unb64u(s(&out["grant"])).unwrap()).unwrap();
+    let payload = json!({"site": PORTAL, "nonce": "browser-1"});
+    let body = verify_grant(&grant, &e.grant_pub(), &Expect { kind: Some("houston_act"), node: Some(PORTAL_NODE), subject: Some("tony"), payload: Some(&payload) }, e.now()).unwrap();
+    assert_eq!(body["approved_by_device"], d.as_str());
+    assert_eq!(code(e.ap.act_finish(s(&b["nonce"]), PORTAL, "browser-1", &a)), "bad_login");
+    let b = begin();
+    let a = pk.assert(&b["options"]);
+    assert_eq!(code(e.ap.act_finish(s(&b["nonce"]), PORTAL, "browser-2", &a)), "bad_passkey");
+    let (b, sign_in) = (begin(), e.ap.signin_begin().unwrap());
+    let a = pk.assert(&sign_in["options"]);
+    assert_eq!(code(e.ap.act_finish(s(&b["nonce"]), PORTAL, "browser-1", &a)), "bad_passkey");
+    assert_eq!(code(e.ap.act_begin("evil.example.test", "browser-1")), "bad_request");
+}
+
+#[tokio::test]
 async fn portal_takes_only_a_known_https_portal() {
     let e = env();
     for next in [

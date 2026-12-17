@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
+use tokio::sync::watch;
 
 use crate::rpc::Notice;
 
@@ -17,6 +18,25 @@ pub enum Status {
     Idle,
     Active,
     Error,
+}
+
+/// The longest live text kept for one item, and the most items kept per thread.
+const DRAFT_BYTES: usize = 64 * 1024;
+const DRAFTS: usize = 4;
+
+/// Text an item is still being written with: the rollout does not hold the item yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Draft {
+    pub id: String,
+    pub text: String,
+}
+
+/// A message sent while a turn runs, which the server holds until the turn ends.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Queued {
+    pub client_id: String,
+    pub text: String,
+    pub at: i64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -33,9 +53,30 @@ pub struct Live {
     pub mode: Option<String>,
     /// The last plan the model proposed in plan mode.
     pub plan: Option<String>,
+    pub drafts: Vec<Draft>,
+    pub queued: Vec<Queued>,
 }
 
 impl Live {
+    fn write(&mut self, id: &str, delta: &str) {
+        let at = match self.drafts.iter().position(|d| d.id == id) {
+            Some(at) => at,
+            None => {
+                if self.drafts.len() == DRAFTS {
+                    self.drafts.remove(0);
+                }
+                self.drafts.push(Draft { id: id.into(), text: String::new() });
+                self.drafts.len() - 1
+            }
+        };
+        let text = &mut self.drafts[at].text;
+        text.push_str(delta);
+        if text.len() > DRAFT_BYTES {
+            let from = (text.len() - DRAFT_BYTES..).find(|i| text.is_char_boundary(*i)).unwrap_or(text.len());
+            text.drain(..from);
+        }
+    }
+
     pub fn loaded(&self) -> bool {
         self.status != Status::NotLoaded
     }
@@ -65,9 +106,16 @@ pub enum Effect {
     Settings { thread: String, model: Option<String>, effort: Option<String>, cwd: Option<String>, mode: Option<String> },
 }
 
-#[derive(Default)]
 pub struct Tracker {
     map: Mutex<HashMap<String, Live>>,
+    /// Counts the changes a reader of one thread may wait on: status, live text and the queue.
+    news: watch::Sender<u64>,
+}
+
+impl Default for Tracker {
+    fn default() -> Self {
+        Self { map: Mutex::default(), news: watch::channel(0).0 }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -88,6 +136,20 @@ fn card_status(step: &str) -> &'static str {
 }
 
 impl Tracker {
+    pub fn news(&self) -> watch::Receiver<u64> {
+        self.news.subscribe()
+    }
+
+    fn stir(&self) {
+        self.news.send_modify(|n| *n += 1);
+    }
+
+    /// A message went into the server's queue.
+    pub fn enqueued(&self, thread: &str, queued: Queued) {
+        self.change(thread, |l| l.queued.push(queued));
+        self.stir();
+    }
+
     pub fn get(&self, thread: &str) -> Option<Live> {
         lock(&self.map).get(thread).cloned()
     }
@@ -119,6 +181,7 @@ impl Tracker {
                 l.turn = None;
             }
         });
+        self.stir();
     }
 
     /// This connection started or resumed `thread`, so it is subscribed, with the status the server gave.
@@ -136,6 +199,7 @@ impl Tracker {
     /// Forget everything: the connection to the server dropped, so no thread is known loaded.
     pub fn clear(&self) {
         lock(&self.map).clear();
+        self.stir();
     }
 
     pub fn apply(&self, n: &Notice) -> Option<Effect> {
@@ -161,8 +225,15 @@ impl Tracker {
                 None
             }
             ("turn/completed", Some(t)) => {
-                self.change(&t, |l| l.turn = None);
+                self.change(&t, |l| (l.turn, l.drafts) = (None, vec![]));
+                self.stir();
                 Some(Effect::TurnDone { thread: t })
+            }
+            ("item/agentMessage/delta", Some(t)) => {
+                let (id, delta) = (text(p, "itemId")?, p["delta"].as_str()?);
+                self.change(&t, |l| l.write(&id, delta));
+                self.stir();
+                None
             }
             ("thread/settings/updated", Some(t)) => {
                 let s = &p["threadSettings"];
@@ -171,9 +242,18 @@ impl Tracker {
                 let mode = now.filter(|m| (was.as_deref() == Some("plan")) != (m == "plan"));
                 Some(Effect::Settings { thread: t, model: text(s, "model"), effort: text(s, "effort"), cwd: text(s, "cwd"), mode })
             }
-            ("item/completed", Some(t)) if p["item"]["type"] == "plan" => {
-                let plan = text(&p["item"], "text").filter(|t| !t.is_empty());
-                self.change(&t, |l| l.plan = plan);
+            ("item/completed", Some(t)) => {
+                let item = &p["item"];
+                let (id, client) = (text(item, "id"), text(item, "clientId"));
+                let plan = (item["type"] == "plan").then(|| text(item, "text").filter(|t| !t.is_empty()));
+                self.change(&t, |l| {
+                    l.drafts.retain(|d| Some(&d.id) != id.as_ref());
+                    l.queued.retain(|q| Some(&q.client_id) != client.as_ref());
+                    if let Some(plan) = plan {
+                        l.plan = plan;
+                    }
+                });
+                self.stir();
                 None
             }
             ("turn/plan/updated", Some(t)) => {

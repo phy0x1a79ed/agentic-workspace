@@ -5,6 +5,7 @@ pub mod lineage;
 pub mod sessions;
 
 pub mod transcript;
+pub mod read;
 pub mod watcher;
 
 pub mod termscreen;

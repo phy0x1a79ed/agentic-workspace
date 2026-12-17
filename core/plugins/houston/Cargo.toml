@@ -1,0 +1,36 @@
+[package]
+name = "awm-plugin-houston"
+description = "Houston: the web interface to every agent session, with its own sign-in and the lock on everything that acts."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "houston"
+path = "src/main.rs"
+
+[dependencies]
+awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
+awm-trust = { path = "../../sdk/0.4.0/awm-trust" }
+anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+axum.workspace = true
+futures-util.workspace = true
+mime_guess.workspace = true
+rand = "0.8"
+serde.workspace = true
+thiserror.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+hex = "0.4"
+tokio.workspace = true
+tracing.workspace = true
+url = "2"
+
+[dev-dependencies]
+ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tower = { version = "0.5", features = ["util"] }

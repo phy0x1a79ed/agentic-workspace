@@ -1,0 +1,158 @@
+import { ApiError, type Api } from '../../lib/api';
+import type { ConvPage, Item, LiveText, LivePush, Queued, RunState } from '../../lib/types';
+
+const PAGE = 60;
+
+export interface Pending { key: number; text: string; at: number; after: string | null; status: 'sending' | 'sent' | 'failed'; error?: string }
+
+type News = Omit<ConvPage, 'start'>;
+
+/** One session's conversation: the last page, older pages on request, and the live follow. */
+export class Conversation {
+  items = $state.raw<Item[]>([]);
+  start = $state<string | null>(null);
+  state = $state<RunState>('unknown');
+  queued = $state.raw<Queued[]>([]);
+  live = $state.raw<LiveText[]>([]);
+  model = $state<string | null>(null);
+  effort = $state<string | null>(null);
+  context = $state<ConvPage['context']>(null);
+  loaded = $state(false);
+  error = $state('');
+  pending = $state.raw<Pending[]>([]);
+
+  private index = new Map<string, number>();
+  private off: () => void;
+  private closed = false;
+  private seq = 0;
+
+  constructor(private api: Api, readonly node: string, readonly id: string) {
+    this.off = api.onPush((p) => this.receive(p));
+    void this.open();
+  }
+
+  close(): void {
+    this.closed = true;
+    this.off();
+    this.api.unwatch();
+  }
+
+  async open(): Promise<void> {
+    try {
+      const page = await this.api.read(this.node, this.id, { limit: PAGE });
+      if (this.closed) return;
+      this.items = [];
+      this.reindex();
+      this.start = page.start;
+      this.merge(page);
+      this.loaded = true;
+      this.error = '';
+      this.api.watch(this.node, this.id, page.end);
+    } catch (e) {
+      if (!this.closed) this.error = e instanceof ApiError ? e.detail || e.code : 'Could not read this session';
+    }
+  }
+
+  /** Fetch the page before the first item. Returns how many items came in. */
+  async loadOlder(): Promise<number> {
+    if (!this.start) return 0;
+    try {
+      const page = await this.api.read(this.node, this.id, { before: this.start, limit: PAGE });
+      if (this.closed) return 0;
+      const fresh = page.items.filter((it) => !this.index.has(it.id));
+      this.items = [...fresh, ...this.items];
+      this.reindex();
+      this.start = page.start;
+      return fresh.length;
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'stale_cursor') void this.open();
+      return 0;
+    }
+  }
+
+  async send(text: string): Promise<void> {
+    const p: Pending = { key: ++this.seq, text, at: Date.now(), after: this.items.at(-1)?.id ?? null, status: 'sending' };
+    this.pending = [...this.pending, p];
+    await this.deliver(p);
+  }
+
+  retry(key: number): Promise<void> {
+    const p = this.pending.find((x) => x.key === key);
+    return p ? this.deliver(p) : Promise.resolve();
+  }
+
+  dismiss(key: number): void {
+    this.pending = this.pending.filter((p) => p.key !== key);
+  }
+
+  private async deliver(p: Pending): Promise<void> {
+    this.setPending(p.key, { status: 'sending', error: undefined });
+    try {
+      await this.api.send(this.node, this.id, p.text);
+      this.setPending(p.key, { status: 'sent' });
+    } catch (e) {
+      this.setPending(p.key, { status: 'failed', error: e instanceof ApiError ? e.detail || e.code : 'Not sent' });
+    }
+  }
+
+  private setPending(key: number, patch: Partial<Pending>): void {
+    this.pending = this.pending.map((p) => (p.key === key ? { ...p, ...patch } : p));
+    this.reconcile();
+  }
+
+  private receive(p: LivePush): void {
+    if (p.t === 'conv' && p.node === this.node && p.id === this.id) this.merge(p);
+    else if (p.t === 'stale' && p.node === this.node && p.id === this.id) void this.open();
+  }
+
+  private merge(news: News): void {
+    const items = [...this.items];
+    for (const it of news.items) {
+      const at = this.index.get(it.id);
+      if (at === undefined) {
+        this.index.set(it.id, items.length);
+        items.push(it);
+      } else {
+        items[at] = it;
+      }
+    }
+    this.items = items;
+    this.state = news.state;
+    this.queued = news.queued;
+    this.live = news.live.filter((l) => !this.index.has(l.id));
+    this.model = news.model;
+    this.effort = news.effort;
+    this.context = news.context;
+    this.reconcile();
+  }
+
+  private reindex(): void {
+    this.index = new Map(this.items.map((it, i) => [it.id, i]));
+  }
+
+  /** A sent message is no longer pending once it shows in the items after the send, or in the queue. */
+  private reconcile(): void {
+    if (!this.pending.length) return;
+    const taken = new Set<string>();
+    const queued = this.queued.map((q) => q.text.trim());
+    const left = this.pending.filter((p) => {
+      if (p.status === 'failed') return true;
+      const text = p.text.trim();
+      const from = p.after === null ? 0 : (this.index.get(p.after) ?? -1) + 1;
+      for (let i = Math.max(from, 0); i < this.items.length; i++) {
+        const it = this.items[i];
+        if (it.kind === 'user' && it.from === 'person' && !taken.has(it.id) && it.text.trim() === text) {
+          taken.add(it.id);
+          return false;
+        }
+      }
+      const q = queued.indexOf(text);
+      if (q >= 0 && p.status === 'sent') {
+        queued.splice(q, 1);
+        return false;
+      }
+      return true;
+    });
+    if (left.length !== this.pending.length) this.pending = left;
+  }
+}

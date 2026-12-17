@@ -31,7 +31,7 @@ fn target_plus(extra: &[(&str, &str)]) -> Value {
 
 // A verb's timeout is the sum of its slowest steps: a cold server (90 s), the connection's setup
 // (about three calls of 60 s), then its own calls of 60 s each. `start` adds a scope creation of up to 600 s.
-const VERBS: [(&str, &str, u64); 19] = [
+const VERBS: [(&str, &str, u64); 20] = [
     ("platform", "The harness's name, its optional verbs and the arguments its start honours.", 10),
     ("resolve", "Whose session a process or key is. A key signed for a Codex thread names it, and a Codex process with none names no session.", 10),
     ("find", "The sessions answering to a name.", 10),
@@ -50,12 +50,20 @@ const VERBS: [(&str, &str, u64); 19] = [
     ("pending", "The follow-ups cxh still owes.", 10),
     ("revive_pinned", "Bring back each pinned session the server does not hold.", 600),
     ("revive_report", "The report of the last revive after a reboot, and whether it is this boot's.", 10),
+    ("read", "Pages a session's conversation from its end, and follows it. Never writes. The cursors are opaque; a cursor that no longer fits answers code stale_cursor.", 40),
     ("live_session_ids", "The Codex thread ids a running process holds.", 200),
 ];
 
 fn params(verb: &str) -> Value {
     match verb {
         "resolve" => json!([p("pid", "integer"), p("key", "string")]),
+        "read" => json!([
+            {"name": "session_id", "type": "string", "required": true, "description": "The session to read, live or stopped."},
+            {"name": "limit", "type": "integer", "required": false, "description": "Items to return. Default 60, at most 200."},
+            {"name": "before", "type": "string", "required": false, "description": "A cursor: the items that end there. Excludes `after`."},
+            {"name": "after", "type": "string", "required": false, "description": "A cursor: the items past it, oldest first. Excludes `before`."},
+            {"name": "wait_s", "type": "integer", "required": false, "description": "With `after`, wait up to this many seconds (at most 25) for an item, the state, the queue or the live text to change."},
+        ]),
         "find" => Value::Array(find_params()),
         "status" | "interrupt" => target_plus(&[]),
         "stop" => target_plus(&[("keep", "boolean"), ("confirm", "boolean")]),
@@ -108,6 +116,7 @@ impl App {
             "models" => answer(self.models().await),
             "allowance" => answer(self.allowance().await),
             "mcp" => answer(self.mcp(args).await),
+            "read" => answer(self.read(args, who).await),
             "pending" => self.pending(),
             "revive_pinned" => self.revive_pinned().await,
             "revive_report" => self.revive_report(),

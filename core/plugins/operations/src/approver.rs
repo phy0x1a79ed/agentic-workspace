@@ -205,6 +205,11 @@ pub fn signin_challenge(nonce: &str) -> Vec<u8> {
     h.finalize().to_vec()
 }
 
+/// The challenge of the tap that lets one browser act on `site` (docs/harness-chat/API.md).
+pub fn act_challenge(nonce: &str, site: &str, browser: &str) -> Vec<u8> {
+    Sha256::digest(canonical(&json!({"kind": "houston_act", "site": site, "browser": browser, "nonce": nonce}))).to_vec()
+}
+
 pub struct Approver {
     pub path: PathBuf,
     db: Mutex<Connection>,
@@ -519,19 +524,44 @@ impl Approver {
         Ok((host, node, path))
     }
 
+    /// A signed grant of `kind` for a portal, in its URL form. It lasts [`LOGIN_GRANT_S`].
+    fn browser_grant(&self, kind: &str, node: &str, payload: &Value, device: &str) -> String {
+        let now = self.now() as i64;
+        let body = json!({
+            "grant_id": format!("g{}", token(9)), "request_id": "", "kind": kind, "node": node, "subject": "tony",
+            "payload_sha256": hex::encode(Sha256::digest(canonical(payload))),
+            "not_before": now, "not_after": now + LOGIN_GRANT_S, "approved_by_device": device,
+        });
+        b64u(serde_json::to_string(&self.keys.envelope("grant", body)).unwrap_or_default().as_bytes())
+    }
+
     /// A short `portal_login` grant for one page, and the edge callback that spends it.
     pub fn portal_grant(&self, next_url: &str, device: &str) -> AResult<String> {
         let (host, node, ret) = self.portal(next_url)?;
-        let now = self.now() as i64;
-        let body = json!({
-            "grant_id": format!("g{}", token(9)), "request_id": "", "kind": "portal_login", "node": node, "subject": "tony",
-            "payload_sha256": hex::encode(Sha256::digest(canonical(&json!({"site": host, "return": ret})))),
-            "not_before": now, "not_after": now + LOGIN_GRANT_S, "approved_by_device": device,
-        });
-        let grant = self.keys.envelope("grant", body);
-        let encoded = b64u(serde_json::to_string(&grant).unwrap_or_default().as_bytes());
-        let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("grant", &encoded).append_pair("next", &ret).finish();
+        let grant = self.browser_grant("portal_login", &node, &json!({"site": host, "return": ret}), device);
+        let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("grant", &grant).append_pair("next", &ret).finish();
         Ok(format!("https://{host}{PORTAL_CALLBACK}?{query}"))
+    }
+
+    fn act_node(&self, site: &str) -> AResult<&String> {
+        self.config.portals.get(site).ok_or_else(|| bad("site is a known portal"))
+    }
+
+    /// The passkey options of the tap that lets one signed-in browser act on `site`.
+    pub fn act_begin(&self, site: &str, browser: &str) -> AResult<Value> {
+        self.act_node(site)?;
+        let n = self.nonce();
+        Ok(json!({"nonce": n, "options": self.passkey_options(&act_challenge(&n, site, browser))?}))
+    }
+
+    /// One tap: a `houston_act` grant for that browser on that site. It always takes a tap, and
+    /// no sign-in stands in for one.
+    pub fn act_finish(&self, nonce: &str, site: &str, browser: &str, assertion: &Value) -> AResult<Value> {
+        let node = self.act_node(site)?;
+        self.spend(nonce)?;
+        let device = self.check_passkey(assertion, &act_challenge(nonce, site, browser))?;
+        self.note_action(&device, "houston_act")?;
+        Ok(json!({"grant": self.browser_grant("houston_act", node, &json!({"site": site, "nonce": browser}), &device)}))
     }
 
     // -- approval requests (fleet.md R97) -----------------------------------------------------
