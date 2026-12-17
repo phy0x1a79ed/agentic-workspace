@@ -31,6 +31,9 @@ cases (walk the real cases through the module design)
   - model and effort (current)
   - new session, todos, notification
   - layout of the session view: "We can work out like how the tabbing and layout looks later." Proposed: swipe between the four on a phone, side by side on a desktop.
+  - provenance tab, pushed by Tony 2026-12-17: "if you find the scope view, I think it shows like provenance and how certain things were generated ... I think the examples with AB48 project where there's like the paragraph and then you can see how each of the lines were traced back to tables. It'd be great if we can just add this as another tab ... Just so it's there and I don't forget about it." He hopes "this doesn't cause a lot of maintenance".
+    - Found: awm's `scopeview` service already has this as a Svelte page. Sentences cite down to table rows through question, figure, interpretation, point and prose. The page takes node, project and scope from its address.
+    - Proposed: the tab frames that page for the session's scope, so it has one home and Houston follows its changes. Not checked: how it looks on a phone. Its panels sit side by side.
   - update a module while the page is open
   - voice, reopened by Tony 2026-12-17 for two points:
     - live text: "it would be great if the in progress dictation gets streamed back, and so that I can see what I've said". Possible, tested: `stt` sends the words on as they appear, and Houston replaces them with the final text.
