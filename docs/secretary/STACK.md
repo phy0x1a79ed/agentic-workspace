@@ -15,6 +15,8 @@ passwords
 ## Waiting on the user
 
 - passwords: may `credentials` fill a payment card. A: yes, one card, each use needs his OK (recommended). B: no, the helper stops at the payment page. Asked 2026-12-17.
+- passwords: API keys. Proposed: `credentials` holds keys as a second kind of entry, and gives a key only to the program on the node that needs it, never to an agent. Each node gets its own OpenRouter key with a spending limit. Stated 2026-12-17, not yet confirmed.
+- Tony renews mizar's Claude sign-in by hand between 2026-12-19 and 2026-12-22, because `credentials` will not exist by then. He was told on 2026-12-17.
 
 ## Preferences
 
@@ -27,6 +29,10 @@ passwords
 
 - passwords: "we probably need a password manager, honestly. It's got to move off of Google. Currently all my passwords live in Chrome."
   - Tony, 2026-12-17: "recently deneb went down becuase the payment method expired. helper needs to be able to help with this as much as possible".
+  - Tony, 2026-12-17: "new codex signins needed as well across nodes and openrouter API". Each node needs its own Codex sign-in, because a copied one can log another out (`docs/cxh/PLAN.md` on feat/cxh). It prints a link and a code, like Claude's.
+  - Checked 2026-12-17: Codex on mizar is installed and not signed in. alcor has no Codex sign-in file. altair has Codex 0.162.1, and its sign-in state did not print. An earlier request said altair's account is on the free plan. capella, lyra and shogun were not checked.
+  - OpenRouter is used by the `dsh` plugin. Whether OpenRouter can issue a limited key per node was not checked.
+  - Use cases for `credentials` so far: Claude and Codex renewals on every node, OpenRouter keys, DeviantArt, the Tencent billing page.
   - The record (journal aa10d239) says the Tencent payment hold had cleared before the outage of 2026-12-16, and that nginx lost port 443 to Tailscale during an upgrade. The repo fix for that had not landed when the journal was posted.
 - sign-ins: "Please, do this sign in for me with that agent"
 - purchases: "can you help me buy peanuts on Amazon? ... bring it all the way up, and then I just do one approval and it goes through." and "buying stays off. That's reasonable."
