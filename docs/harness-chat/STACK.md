@@ -115,15 +115,20 @@ cases (walk the real cases through the module design)
   - Subagents and tasks: transcripts and `.meta.json` under `<session>/subagents/`, live output under `/tmp/claude-1000/<project>/<session>/tasks/`, counts in `jobs/<id>/state.json`.
   - Voice: not tested. mizar has no sound server and no recorder program. Claude falls back to the `arecord` or `rec` program, so a stand-in program of that name could feed it audio.
 - Session tree mock (`tmp/graph/d-radial.html`, real data, last 14 days): 97 sessions and 36 links. 70 lines, 20 with two or more sessions, the largest with 5. 43 sessions link to nothing. 3 of 20 connected trees mix projects. The tree reads well on a phone with the history open below it. The loose sessions are what spoils it.
+- VS Code, tested on altair with code-server 4.151.0 in an emulated phone (evidence in `tmp/vscode-probe/`):
+  - On a phone its layout is unusable: the sidebar and the editor share the width, and code is cut off. On desktop it works well, also inside another page and under a path prefix.
+  - It costs about 7.8 MB of script per cold load and 0.7 to 1.5 GB of memory per open client.
+  - Monaco, its editor alone, is 850 KB, and its README says mobile browsers are not supported. CodeMirror 6 with its diff view is 177 KB and ready in under a second on the emulated phone.
+  - A fork means a patch set on a project that releases every week. code-server carries 29 patches. All of these are MIT. Non-Microsoft builds may not use Microsoft's extension store.
+  - Recommendation for the workspace view: no fork. A file and diff module on CodeMirror for phone and desktop, with unmodified code-server as a later desktop extra. Not tested: a real phone's keyboard and touch scrolling.
 
 ## Workers
 
-codex-probe, claude-probe and graph have reported, and their findings are above. Running now: claude-probe a67aeb8ba21b8bce3 (second round), vscode-probe a122ae265be44450e, graph a5b88ad89b7142562 (second round). Each reports by itself.
+All four have reported, and their findings are above. Running now: claude-probe a67aeb8ba21b8bce3 (second round), graph a5b88ad89b7142562 (second round). Each reports by itself.
 
 Sonnet subagents of cxh/unified-chat, in scratch folders. Evidence goes to `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
 
 - claude-probe, second round: voice through a stand-in recorder program, and the "send now" key.
-- vscode-probe: VS Code at phone size, against Monaco and CodeMirror.
 - graph, second round: which existing records (journals read, messages, git) could link the loose sessions.
 
 Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes that are off. Started on Tony's word. It is outside this interview.
