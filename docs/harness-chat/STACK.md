@@ -20,6 +20,7 @@ cases (walk the real cases through the module design)
 
 ## Waiting on the user
 
+- layout: Tony's reaction to the clickable mock, sent 2026-12-17. Swiping between the session tabs with a finger is untested.
 - mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
 
 ## Stack (top first)
@@ -132,7 +133,7 @@ cases (walk the real cases through the module design)
 
 All four have reported, and their findings are above. Their evidence is in `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
 
-- layout mock (Sonnet): one clickable page of the phone and desktop layout, in `tmp/layout/`.
+None is running. The layout mock is finished (`tmp/layout/index.html`), its subagent is a9b219314f5f8efa4.
 
 Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4 (journal 5704341c-cf6a-4704-8443-fe0a54597f9b).
 
