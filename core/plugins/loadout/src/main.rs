@@ -2,7 +2,7 @@
 //!
 //! Three layers: the shared instructions and skills, rendered where Codex and the DeepSeek
 //! harness read them and kept in line across nodes; a harness section; and a model section.
-//! `context` serves the last two to a harness plugin. See `docs/cxh/PLAN.md`, task T9.
+//! `context` serves the last two to a harness plugin. See `INSTALL.md`.
 //!
 //! The source of the shared files is the node `LOADOUT_SOURCE` names, `mizar` by default. Every
 //! run only reports until `LOADOUT_WRITE=1`. `LOADOUT_HOME`, `CODEX_HOME` and `DSH_HOME` move

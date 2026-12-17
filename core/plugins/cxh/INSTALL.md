@@ -32,7 +32,9 @@ Each `start` and `resume` returns `open`, a command that attaches a terminal to 
 |---|---|
 | `<AWM_DIR>/services/cxh/sessions/<thread>.json` | one record per session: its launch id, name, folder, scope, model, instructions, its phase (live, parked or retired) and whether it is pinned |
 | `<AWM_DIR>/services/cxh/session.key` | the secret that signs each session's key |
-| `<AWM_DIR>/services/cxh/pending/` | one record per compaction that owes a follow-up, and `unsent.jsonl`, the events reflection did not take |
+| `<AWM_DIR>/services/cxh/pending/` | one record per compaction that owes a follow-up |
+| `<AWM_DIR>/services/cxh/unsent.jsonl` | the events reflection did not take |
+| `<AWM_DIR>/services/cxh/hook-state/` | one file per session, written by the hooks, with the model the session last named |
 | `<AWM_DIR>/services/cxh/revive.json` | the boot the last revive ran in |
 | `<AWM_DIR>/services/cxh/app-server.{log,pid}` | the server's output and its pid |
 | `$CODEX_HOME/hooks.json`, `$CODEX_HOME/config.toml` | the hook entries cxh installs, their trust, and the instruction-file limits; `$CODEX_HOME` is `CXH_CODEX_HOME`, else `~/.codex` |
