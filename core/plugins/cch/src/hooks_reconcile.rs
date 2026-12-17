@@ -359,7 +359,7 @@ mod tests {
         json!({"hooks": [{"type": "command", "command": command}]})
     }
 
-    /// The settings `deploy-hooks.sh` left on a node, plus one foreign hook per event.
+    /// The settings a node had before cch owned the entries, plus one foreign hook per event.
     fn deployed() -> Value {
         json!({
             "theme": "dark",
@@ -441,7 +441,7 @@ mod tests {
         write(&paths, &deployed());
         reconcile_at(&paths, None, day(0)).await;
         let (before, after) = (deployed(), read(&paths));
-        assert_eq!(after["hooks"]["PreToolUse"][1], before["hooks"]["PreToolUse"][1], "the operations hook rides deploy-hooks.sh");
+        assert_eq!(after["hooks"]["PreToolUse"][1], before["hooks"]["PreToolUse"][1], "no table row names the operations hook here");
         assert_eq!(after["hooks"]["SessionStart"][1], before["hooks"]["SessionStart"][1]);
         assert_eq!(after["hooks"]["PostToolUse"][0], before["hooks"]["PostToolUse"][0]);
         let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();

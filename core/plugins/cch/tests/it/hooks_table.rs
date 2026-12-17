@@ -1,7 +1,3 @@
-//! Not built here. Move it to `core/plugins/cch/tests/it/hooks_table.rs` and add `mod hooks_table;`
-//! to that folder's `main.rs`: the coordinator owns that crate. Run it with
-//! `docs/cxh/build.sh test -p awm-plugin-cch --test it hooks_table -- --nocapture`.
-//!
 //! cch's reconcile on copies of the `hooks` of mizar's, altair's and alcor's Claude settings,
 //! taken before the tracked table: each hook ends up once, nothing is unknown, and a second run
 //! changes nothing. The table is `core/hooks/table.json`, read through a `core` link in the
