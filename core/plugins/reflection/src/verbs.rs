@@ -672,7 +672,7 @@ impl<G: Gateway> App<G> {
             return Ok(json!({"ok": true, "waiting": false, "until": until,
                              "reason": "every session in until has already retired; carry on"}));
         }
-        let kept = text(&who, "hosting") == Some("background");
+        let kept = text(&who, "kind") == Some("bg");
         let row = self
             .add_wait(NewWait {
                 session_id: sid.clone(),

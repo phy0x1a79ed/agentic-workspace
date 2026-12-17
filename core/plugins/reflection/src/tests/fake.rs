@@ -242,7 +242,7 @@ pub struct FakeGateway {
 
 impl FakeGateway {
     pub fn new() -> Self {
-        let me = json!({"session_id": my_id(), "name": "me", "pid": ME, "hosting": "background"});
+        let me = json!({"session_id": my_id(), "name": "me", "pid": ME});
         let codes = [("harness-cc", "cc"), ("harness-ds", "ds")].into_iter().map(|(t, c)| (t.to_string(), c.to_string())).collect();
         Self {
             cc: Fake::new("harness-cc", vec![("j1", me)]),
