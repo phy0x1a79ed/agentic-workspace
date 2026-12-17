@@ -360,12 +360,14 @@ impl Gateway {
                 None if !spec.enabled => json!("disabled"),
                 None => json!("stopped"),
             };
+            // The breaker is per build: the loaded build's state, never its idle twin's.
+            let build = spec.instance();
             rows.push(json!({
                 "name": spec.name, "plugin": spec.plugin, "enabled": spec.enabled, "status": status,
                 "id": hub.map(|h| h.id.clone()), "pid": hub.and_then(|h| h.pid), "verbs": hub.map_or(0, |h| h.verbs),
                 "refusal": hub.and_then(|h| h.refusal.clone()), "mount": hub.and_then(|h| h.mount.clone()),
                 "tools": spec.tools, "front": spec.front, "external": self.cfg().external(&spec.name).is_some(),
-                "failed": failed.contains(&spec.name), "tripped": self.supervisor.journal.tripped(&spec.name),
+                "failed": failed.contains(&build), "tripped": self.supervisor.journal.tripped(&build),
                 "installing": self.hooks.installing(&spec.plugin),
             }));
         }
