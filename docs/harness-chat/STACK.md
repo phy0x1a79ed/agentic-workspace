@@ -111,9 +111,11 @@ cases (walk the real cases through the module design)
   - Question: a `PreToolUse` hook can hold it and return Tony's answer. No dialog is drawn while the hook waits, so the terminal cannot answer.
   - Approval: a `PermissionRequest` hook runs beside the open dialog, and the first answer wins. "Deny" with a reason is tested, "allow" is not. When the terminal answers first, the hook keeps running and must be cleaned up.
   - Plan: a hook can send a plan back with feedback. A hook cannot approve one. Pressing the option's key in the dialog approves it.
-  - Sent while busy: the message goes in after the current tool ends. A long Bash command moves to the background within about a second, so the message gets in at once. "Send now" exists as `chat:sendNow`, default key unknown.
+  - Sent while busy: the message goes in after the current tool ends. A long Bash command moves to the background within about a second, so the message gets in at once. "Send now" is the key chord Ctrl+X Ctrl+S, tested: the running command moves to the background and the agent reads the message in the same turn.
   - Subagents and tasks: transcripts and `.meta.json` under `<session>/subagents/`, live output under `/tmp/claude-1000/<project>/<session>/tasks/`, counts in `jobs/<id>/state.json`.
-  - Voice: not tested. mizar has no sound server and no recorder program. Claude falls back to the `arecord` or `rec` program, so a stand-in program of that name could feed it audio.
+  - Voice works with a stand-in `arecord` first on PATH and an empty `ALSA_CONFIG_PATH`, with no install and no sound device (files in `tmp/claude-probe/voice/`). Claude runs `arecord -f S16_LE -r 16000 -c 1 -t raw -q -` and reads the samples. Two synthetic clips came back right, the text about 0.3 s after the key was released, unsent in the box, readable and clearable. No model request was made. Two sessions at once stayed separate.
+  - The hidden session: a plain process in a pseudo-terminal, not a background job, with `--model haiku --safe-mode --tools '' --strict-mcp-config --disable-slash-commands --permission-mode dontAsk`. About 190 MB, ready in about 8 s. It leaves a stub transcript under `~/.claude/projects`, which Houston must delete.
+  - Voice limits, from the docs: needs the claude.ai sign-in, 10 minutes a recording, stops after 60 s with no words, no SSH variables set. The audio goes to Anthropic. No words appear while speaking. Feeding it from another program is not a documented use. Not tested: real speech, a phone's audio, awm's session list.
 - Session tree mock (`tmp/graph/d-radial.html`, real data, last 14 days): 97 sessions and 36 links. 70 lines, 20 with two or more sessions, the largest with 5. 43 sessions link to nothing. 3 of 20 connected trees mix projects. The tree reads well on a phone with the history open below it. The loose sessions are what spoils it.
 - VS Code, tested on altair with code-server 4.151.0 in an emulated phone (evidence in `tmp/vscode-probe/`):
   - On a phone its layout is unusable: the sidebar and the editor share the width, and code is cut off. On desktop it works well, also inside another page and under a path prefix.
@@ -124,11 +126,10 @@ cases (walk the real cases through the module design)
 
 ## Workers
 
-All four have reported, and their findings are above. Running now: claude-probe a67aeb8ba21b8bce3 (second round), graph a5b88ad89b7142562 (second round). Each reports by itself.
+All four have reported, and their findings are above. Running now: graph a5b88ad89b7142562 (second round). Each reports by itself.
 
 Sonnet subagents of cxh/unified-chat, in scratch folders. Evidence goes to `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
 
-- claude-probe, second round: voice through a stand-in recorder program, and the "send now" key.
 - graph, second round: which existing records (journals read, messages, git) could link the loose sessions.
 
 Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes that are off. Started on Tony's word. It is outside this interview.
