@@ -10,23 +10,24 @@ Tony, 2026-12-17: "I want like a special persistent agent for me that could act 
 
 ## Current
 
-gate
+action-window
 
 ## Waiting on the user
 
-- gate: what needs his OK. A: everything. B: only what reaches other people, costs money or cannot be undone (recommended). C: like B, but a message dictated word for word to a named person goes straight out. Asked 2026-12-17.
+- action-window: who may put an action in the window. A: only the helper. B: any trusted session (recommended). Asked 2026-12-17.
 
 ## Preferences
 
 - 2026-12-17: depth-first interview. "Let's just DFS interview and scope this out for now."
 - 2026-12-17: "We don't have to be too stringent on the mechanisms", because Houston may bring new approval systems.
 - From the Houston interview, 2026-12-17: ask in plain text with options A, B, C. Never use the question tool, because he reads on his phone.
+- 2026-12-17: short, conversational messages. He often talks to agents while driving.
 
 ## Stack (top first)
 
-- gate: "What I don't want to happen is for it to just automatically send an email by itself, unprompted."
-  - Proposed: a new `action` entry in Houston's Events module. The agent only proposes. Houston sends when Tony presses OK, so the agent holds no send verb.
 - action-window: "It would show me the text, and then I would hit OK or reject. And on OK, it would pipe that through to the correct channel." It is editable, with attachments and emoji reactions.
+- conversation: "some mechanism which probably involves like a skill among other infrastructure to allow conversations", with "no long essays", "knowing when to talk, knowing when I've finished saying what I needed to say, taking turns". Other agents reuse it. He uses it "mostly from like when I'm driving", and this agent pilots it.
+  - Houston's voice decision covers speech to text that Tony checks before he sends it. It has no speech out and no hands-free turn taking.
 - passwords: "we probably need a password manager, honestly. It's got to move off of Google. Currently all my passwords live in Chrome."
 - sign-ins: "Please, do this sign in for me with that agent"
 - purchases: "can you help me buy peanuts on Amazon? ... bring it all the way up, and then I just do one approval and it goes through." and "buying stays off. That's reasonable."
@@ -55,4 +56,4 @@ None is running.
 
 ## Closed
 
-None yet.
+- gate
