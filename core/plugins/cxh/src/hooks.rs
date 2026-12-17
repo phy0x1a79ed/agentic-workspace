@@ -14,11 +14,11 @@ use awm_harness::hooks::install::{install, quoted, unknown, Entry, Hook};
 use awm_harness::hooks::{epoch_now, payload as object, start};
 use serde_json::{json, Map, Value};
 
+use crate::app::PLATFORM;
 use crate::paths::Paths;
 use crate::rpc::Rpc;
 use crate::store::r9;
 
-pub const PLATFORM: &str = "cx";
 const PLUGIN: &str = "cxh";
 /// The tool that starts a subagent, as a Codex hook payload names it.
 pub const AGENT_TOOLS: [&str; 1] = ["collaborationspawn_agent"];
@@ -194,7 +194,7 @@ fn subagents_dir(paths: &Paths) -> std::path::PathBuf {
 
 /// The calling session's key, so that the trust level the cap asks for is the session's own.
 fn session_key(paths: &Paths, thread: &str) -> Option<String> {
-    let rec: crate::store::Record = serde_json::from_slice(&std::fs::read(paths.sessions_dir().join(format!("{thread}.json"))).ok()?).ok()?;
+    let rec = crate::store::Record::parse(&std::fs::read(paths.sessions_dir().join(format!("{thread}.json"))).ok()?).ok()?;
     let keys = awm_harness::contract::keys::Keys::open(&paths.secret()).ok()?;
     Some(keys.sign(&rec.launch))
 }

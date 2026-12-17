@@ -15,7 +15,6 @@ use crate::threads::Effect;
 
 const REVIVE_TRIES: usize = 5;
 const REVIVE_WAIT: Duration = if cfg!(test) { Duration::from_millis(10) } else { Duration::from_secs(30) };
-const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 
 pub async fn run(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Effect>) {
     while let Some(effect) = rx.recv().await {
@@ -33,29 +32,22 @@ pub async fn run(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Effect>) {
                     }
                 }
             }
-            Effect::LeftPlan { thread } => app.approve(&thread),
-            Effect::EnteredPlan { thread } => {
-                app.store.update(&thread, |r| r.plan_mode = true);
-            }
+            Effect::Settings { thread, model, effort, cwd, mode } => app.settings_changed(&thread, model, effort, cwd, mode),
             Effect::TurnDone { thread } => {
-                let Some(rec) = app.store.get(&thread).filter(|r| !r.pinned && !r.retired) else { continue };
+                let Some(rec) = app.store.get(&thread).filter(|r| r.is_live() && !r.pinned) else { continue };
                 if let (Some(rpc), true) = (app.server.peek().await, app.live(&rec).state() == "idle") {
                     let _ = rpc.call("thread/unsubscribe", json!({"threadId": thread})).await;
-                    app.server.tracker.set_subscribed(&thread, false);
+                    app.server.tracker.detached(&thread);
                 }
             }
         }
     }
 }
 
-fn boot_id() -> Option<String> {
-    std::fs::read_to_string(BOOT_ID).ok().map(|b| b.trim().to_string()).filter(|b| !b.is_empty())
-}
-
 impl App {
     /// Bring each pinned session back that the server does not hold.
     pub async fn revive_pinned(self: &Arc<Self>) -> Value {
-        let wanted: Vec<_> = self.store.all().into_iter().filter(|r| r.pinned && !r.retired && !r.stopped).collect();
+        let wanted: Vec<_> = self.store.all().into_iter().filter(|r| r.pinned && r.is_live()).collect();
         if wanted.is_empty() {
             return json!({"ok": true, "revived": [], "live": [], "failed": []});
         }
@@ -83,7 +75,8 @@ impl App {
 
     pub fn revive_report(&self) -> Value {
         let rec: Value = std::fs::read(self.paths.revive_record()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
-        let this_boot = boot_id().is_some() && rec["boot"].as_str() == boot_id().as_deref();
+        let boot = awm_plugin_sdk::procfs::boot_id();
+        let this_boot = boot.is_some() && rec["boot"].as_str() == boot.as_deref();
         json!({"ok": true, "this_boot": this_boot, "report": rec.get("report")})
     }
 
@@ -92,7 +85,7 @@ impl App {
     /// failures, so boot standby reads a report and does not wait for one. A pass the process died in
     /// leaves no record and runs again.
     async fn revive_after_boot(self: &Arc<Self>) {
-        let Some(boot) = boot_id() else { return };
+        let Some(boot) = awm_plugin_sdk::procfs::boot_id() else { return };
         if self.revive_report()["this_boot"] == true {
             return;
         }
@@ -107,7 +100,8 @@ impl App {
                 tokio::time::sleep(REVIVE_WAIT).await;
             }
         }
-        let _ = std::fs::write(self.paths.revive_record(), json!({"boot": boot, "report": report}).to_string());
+        let (file, tmp) = (self.paths.revive_record(), self.paths.revive_record().with_extension("tmp"));
+        let _ = std::fs::write(&tmp, json!({"boot": boot, "report": report}).to_string()).and_then(|()| std::fs::rename(&tmp, file));
     }
 
     /// A follow-up owed when the plugin last stopped cannot be traced to its end: say it is lost.
@@ -136,7 +130,7 @@ impl App {
                     rpc.closed().await;
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
-                None if self.store.all().iter().any(|r| r.pinned && !r.retired && !r.stopped) => {
+                None if self.store.all().iter().any(|r| r.pinned && r.is_live()) => {
                     if self.revive_pinned().await["ok"] != true {
                         tokio::time::sleep(REVIVE_WAIT).await;
                     }

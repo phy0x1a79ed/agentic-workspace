@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use awm_harness::contract::args::bool_lenient;
 use awm_harness::contract::{self, HarnessEvent, Kind};
 use awm_harness::hooks::{card, hub::HttpHub};
 use serde_json::{json, Value};
@@ -11,13 +12,11 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::app::{now_ms, text, App, Done, Fail, Who};
 use crate::rpc::{Notice, Rpc};
-use crate::store::Record;
+use crate::store::{Phase, Record};
 use crate::threads::Status;
 
 /// How long a compaction and the turns before it may take before the follow-up is given up.
 pub const COMPACT_WAIT: Duration = Duration::from_secs(1800);
-/// Both a stop of the caller's own session and a move wait this long, so the verb's answer is
-/// delivered before the session is cut.
 pub const OWN_STOP_DELAY: Duration = Duration::from_secs(2);
 
 /// `"..."` as a TOML key.
@@ -51,10 +50,10 @@ impl App {
     /// A thread the server still has loaded is no use here when this connection is not subscribed to
     /// it, because Codex unloads it a minute after its last subscriber leaves.
     pub async fn ensure_loaded(&self, rpc: &Rpc, rec: &Record) -> Done<()> {
-        if self.live(rec).subscribed && !rec.retired {
+        if self.live(rec).subscribed && rec.phase != Phase::Retired {
             return Ok(());
         }
-        if rec.retired {
+        if rec.phase == Phase::Retired {
             // A session retired while the server was down was never archived, so this may fail; the resume decides.
             if let Err(e) = rpc.call("thread/unarchive", json!({"threadId": rec.thread})).await {
                 tracing::debug!("cxh: unarchive of {} said: {e}", rec.thread);
@@ -68,9 +67,8 @@ impl App {
             ask["developerInstructions"] = json!(text);
         }
         let got = rpc.call("thread/resume", ask).await.map_err(|e| Fail::refused(format!("cannot bring the session back: {e}")))?;
-        self.server.tracker.set_status(&rec.thread, &got["thread"]["status"]);
-        self.server.tracker.set_subscribed(&rec.thread, true);
-        self.store.update(&rec.thread, |r| (r.retired, r.stopped) = (false, false));
+        self.server.tracker.attached(&rec.thread, &got["thread"]["status"]);
+        self.store.update(&rec.thread, |r| r.phase = Phase::Live);
         Ok(())
     }
 
@@ -83,33 +81,44 @@ impl App {
         }
     }
 
-    /// The collaboration mode the next turn carries. A session in plan mode stays there whatever is
-    /// sent; one that left it must say so once, because Codex keeps the thread's last mode.
-    fn collaboration(&self, rec: &Record) -> Option<Value> {
-        let live = self.live(rec);
-        let mode = match (rec.plan_mode, live.mode.as_deref()) {
-            (true, _) => "plan",
-            (false, Some("plan")) => "default",
-            (false, _) => return None,
-        };
-        Some(json!({"mode": mode, "settings": {"model": rec.model, "reasoning_effort": rec.effort, "developer_instructions": null}}))
+    /// The collaboration mode every turn carries, from the record: a session in plan mode stays there
+    /// whatever is sent, and one that left it says so.
+    pub fn collaboration(rec: &Record) -> Value {
+        let mode = if rec.plan_mode { "plan" } else { "default" };
+        json!({"mode": mode, "settings": {"model": rec.model, "reasoning_effort": rec.effort, "developer_instructions": null}})
     }
 
-    /// The person accepted the plan: leave plan mode and tell the board the plan the session last
-    /// wrote was approved. Without a plan nothing is reported. A message never reaches here.
-    pub fn approve(&self, thread: &str) {
-        let Some(rec) = self.store.get(thread).filter(|r| r.plan_mode) else { return };
+    /// Leave plan mode, and answer the plan the session last wrote, once: a second call finds neither.
+    pub fn leave_plan(&self, thread: &str) -> Option<String> {
+        self.store.get(thread).filter(|r| r.plan_mode)?;
         self.store.update(thread, |r| r.plan_mode = false);
-        let plan = self.server.tracker.change(thread, |l| l.plan.take());
-        if let Some(plan) = plan {
+        self.server.tracker.change(thread, |l| l.plan.take())
+    }
+
+    /// The person accepted the plan: leave plan mode and tell the board the plan was approved.
+    /// Without a plan nothing is reported. A message never reaches here.
+    pub fn approve(&self, thread: &str) {
+        if let (Some(plan), Some(rec)) = (self.leave_plan(thread), self.store.get(thread)) {
             let sid = rec.session_id();
             tokio::task::spawn_blocking(move || card::plan_approved(&HttpHub::here("cxh"), &sid, &plan));
         }
     }
 
+    /// A settings update from the server, whoever made it, is the record's new truth.
+    pub fn settings_changed(&self, thread: &str, model: Option<String>, effort: Option<String>, cwd: Option<String>, mode: Option<String>) {
+        let Some(rec) = self.store.get(thread) else { return };
+        match (rec.plan_mode, mode.as_deref()) {
+            (true, Some("default")) => self.approve(thread),
+            (false, Some("plan")) => drop(self.store.update(thread, |r| r.plan_mode = true)),
+            _ => {}
+        }
+        self.store.update(thread, |r| r.take(model.as_deref(), effort.as_deref(), cwd.as_deref()));
+    }
+
     /// Type `body` into the session: a turn when it is idle, the server's queue when it is busy.
     pub async fn send_text(&self, rec: &Record, body: &str) -> Done {
-        if rec.retired {
+        let rec = &self.store.get(&rec.thread).unwrap_or_else(|| rec.clone());
+        if rec.phase == Phase::Retired {
             return Err(Fail::refused("that session was retired; resume it first"));
         }
         let rpc = self.rpc().await?;
@@ -120,10 +129,7 @@ impl App {
             rpc.call("thread/queue/add", json!({"threadId": rec.thread, "clientUserMessageId": uuid::Uuid::new_v4().to_string(), "input": input})).await?;
             return Ok(json!({"ok": true, "submitted": true, "confirmed": "enqueued", "text": body}));
         }
-        let mut ask = json!({"threadId": rec.thread, "input": input});
-        if let Some(mode) = self.collaboration(rec) {
-            ask["collaborationMode"] = mode;
-        }
+        let ask = json!({"threadId": rec.thread, "input": input, "collaborationMode": Self::collaboration(rec)});
         rpc.call("turn/start", ask).await?;
         Ok(json!({"ok": true, "submitted": true, "confirmed": "started", "text": body}))
     }
@@ -132,7 +138,7 @@ impl App {
         let rec = self.target(args, who)?;
         let Some(body) = args.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()) else { return Err(Fail::refused("send needs text")) };
         let followup = text(args, "followup").map(str::to_string);
-        if args.get("submit").is_some_and(|s| matches!(s, Value::Bool(false)) || s.as_str() == Some("false")) {
+        if !bool_lenient(args.get("submit"), true) {
             return Err(Fail::Unsupported("leave text in the prompt unsent".into()));
         }
         if body.trim() == "/compact" {
@@ -155,58 +161,47 @@ impl App {
         Ok(json!({"ok": true, "interrupted": true}))
     }
 
-    /// Archive the thread and keep the record, so a resume can bring it back.
-    pub async fn retire(&self, rec: &Record) -> Done<()> {
+    /// Let a session's thread go: stop its turn, then archive it (`Retired`, which a resume
+    /// unarchives) or unsubscribe from it (`Parked`), and record the phase and tell reflection.
+    /// A caller's own session is cut after `OWN_STOP_DELAY`, so the verb's answer goes out first.
+    pub async fn detach(self: &Arc<Self>, rec: &Record, phase: Phase, own: bool) {
+        if own {
+            let (app, rec) = (self.clone(), rec.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(OWN_STOP_DELAY).await;
+                app.cut(&rec, phase).await;
+            });
+        } else {
+            self.cut(rec, phase).await;
+        }
+    }
+
+    async fn cut(&self, rec: &Record, phase: Phase) {
         if let Some(rpc) = self.attached().await {
             self.interrupt_turn(&rpc, rec).await;
-            if !rec.retired {
-                if let Err(e) = rpc.call("thread/archive", json!({"threadId": rec.thread})).await {
-                    // A thread with no turn yet was never saved, so it has nothing to archive.
-                    tracing::info!("cxh: archive of {} said: {e}", rec.thread);
+            let verb = if phase == Phase::Retired { "thread/archive" } else { "thread/unsubscribe" };
+            // A thread already archived or parked has nothing more to give up.
+            if rec.phase != phase {
+                if let Err(e) = rpc.call(verb, json!({"threadId": rec.thread})).await {
+                    tracing::info!("cxh: {verb} of {} said: {e}", rec.thread);
                 }
             }
         }
-        self.server.tracker.set_status(&rec.thread, &json!({"type": "notLoaded"}));
-        self.server.tracker.set_subscribed(&rec.thread, false);
-        if let Some(r) = self.store.update(&rec.thread, |r| (r.retired, r.stopped) = (true, false)) {
+        self.server.tracker.detached(&rec.thread);
+        if let Some(r) = self.store.update(&rec.thread, |r| r.phase = phase) {
             self.announce("stopped", &r);
         }
-        Ok(())
     }
 
     pub async fn stop(self: &Arc<Self>, args: &Value, who: &Who) -> Done {
         let rec = self.target(args, who)?;
         let own = who.session.as_deref() == Some(rec.session_id().as_str());
-        let confirmed = args.get("confirm").is_some_and(|c| matches!(c, Value::Bool(true)) || c.as_str() == Some("true"));
-        if own && !confirmed {
+        if own && !bool_lenient(args.get("confirm"), false) {
             return Err(Fail::refused("this stops your own session: pass confirm"));
         }
-        let keep = args.get("keep").is_some_and(|c| matches!(c, Value::Bool(true)) || c.as_str() == Some("true"));
-        let app = self.clone();
-        let stopping = async move {
-            if keep {
-                if let Some(rpc) = app.attached().await {
-                    app.interrupt_turn(&rpc, &rec).await;
-                    let _ = rpc.call("thread/unsubscribe", json!({"threadId": rec.thread})).await;
-                }
-                app.server.tracker.set_status(&rec.thread, &json!({"type": "notLoaded"}));
-                app.server.tracker.set_subscribed(&rec.thread, false);
-                if let Some(r) = app.store.update(&rec.thread, |r| r.stopped = true) {
-                    app.announce("stopped", &r);
-                }
-            } else {
-                let _ = app.retire(&rec).await;
-            }
-        };
-        // A confirmed stop is the caller's own, so the answer goes out before the thread is cut.
-        if own || confirmed {
-            tokio::spawn(async move {
-                tokio::time::sleep(OWN_STOP_DELAY).await;
-                stopping.await;
-            });
-        } else {
-            stopping.await;
-        }
+        let keep = bool_lenient(args.get("keep"), false);
+        let phase = if keep { Phase::Parked } else { Phase::Retired };
+        self.detach(&rec, phase, own).await;
         Ok(json!({"ok": true, "stopped": true, "kept": keep}))
     }
 
@@ -272,17 +267,10 @@ impl App {
             rpc.call("thread/name/set", json!({"threadId": rec.thread, "name": name})).await?;
             applied.insert("name".into(), json!("applied"));
         }
-        let place = cwd.as_deref().map(|c| awm_harness::hooks::start::scope_of(c));
         let updated = self.store.update(&rec.thread, |r| {
-            r.model = model.map(str::to_string).unwrap_or_else(|| r.model.clone());
-            r.effort = effort.map(str::to_string).or(r.effort.take());
+            r.take(model, effort, cwd.as_deref());
             if let Some(n) = text(args, "name") {
                 r.name = n.to_string();
-            }
-            if let Some(c) = &cwd {
-                r.cwd = c.clone();
-                let (project, scope) = place.clone().flatten().unzip();
-                (r.project, r.scope) = (project, scope);
             }
         });
         let mut out = json!({"ok": true, "applied": applied});
@@ -317,7 +305,7 @@ impl App {
                 return Err(Fail::refused("a session compacts only itself"));
             }
         }
-        if rec.retired {
+        if rec.phase == Phase::Retired {
             return Err(Fail::refused("that session was retired; resume it first"));
         }
         let followup = text(args, "followup").map(str::to_string);
@@ -456,12 +444,12 @@ mod tests {
     #[tokio::test]
     async fn a_thread_the_server_holds_but_this_connection_does_not_is_resumed_once_and_a_never_archived_one_resumes_too() {
         let (_dir, app, srv) = fixture().await;
-        app.store.save(&Record { retired: true, ..record("launch-a", THREAD) }).unwrap();
+        app.store.save(&Record { phase: Phase::Retired, ..record("launch-a", THREAD) }).unwrap();
         app.server.tracker.change(THREAD, |l| l.status = Status::Idle);
         let rpc = app.rpc().await.unwrap();
         let rec = app.store.get(THREAD).unwrap();
         app.ensure_loaded(&rpc, &rec).await.unwrap();
-        assert!(app.live(&rec).subscribed && !app.store.get(THREAD).unwrap().retired);
+        assert!(app.live(&rec).subscribed && app.store.get(THREAD).unwrap().is_live());
         app.ensure_loaded(&rpc, &app.store.get(THREAD).unwrap()).await.unwrap();
         assert_eq!(count(&srv, "thread/resume"), 1);
         assert_eq!(count(&srv, "thread/unarchive"), 1);
@@ -484,6 +472,26 @@ mod tests {
         assert!(at("turn/interrupt") < at("thread/unsubscribe"), "{methods:?}");
         let parked = app.row(&app.store.get(THREAD).unwrap());
         assert_eq!((parked["live"].clone(), parked["state"].clone()), (json!(false), json!("stopped")));
+        // A `confirm` from another caller does not defer the stop.
+        app.stop(&json!({"session_id": crate::store::tests::R9, "confirm": true}), &Who::default()).await.unwrap();
+        assert_eq!(app.store.get(THREAD).unwrap().phase, Phase::Retired);
+    }
+
+    /// A terminal's change of model, effort, folder or mode is the record's, which every reader uses,
+    /// and the plan a session wrote is answered once however many times the mode says default.
+    #[tokio::test]
+    async fn a_terminals_settings_become_the_records_and_an_approved_plan_is_answered_once() {
+        let (_dir, app, _srv) = fixture().await;
+        app.store.save(&record("launch-a", THREAD)).unwrap();
+        app.settings_changed(THREAD, Some("m2".into()), Some("high".into()), Some("/elsewhere".into()), Some("plan".into()));
+        let rec = app.store.get(THREAD).unwrap();
+        assert_eq!((rec.model.as_str(), rec.effort.as_deref(), rec.cwd.as_str(), rec.plan_mode), ("m2", Some("high"), "/elsewhere", true));
+        assert_eq!(App::collaboration(&rec)["settings"]["model"], "m2", "the next plan turn sends the new model");
+        app.server.tracker.change(THREAD, |l| l.plan = Some("the plan".into()));
+        assert_eq!(app.leave_plan(THREAD).as_deref(), Some("the plan"));
+        assert_eq!(app.leave_plan(THREAD), None, "a second approval finds neither the mode nor the plan");
+        app.settings_changed(THREAD, None, None, None, Some("default".into()));
+        assert!(!app.store.get(THREAD).unwrap().plan_mode);
     }
 
     #[test]
