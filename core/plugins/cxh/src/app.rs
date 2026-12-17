@@ -98,7 +98,8 @@ pub struct App {
     pub events: mpsc::UnboundedSender<Value>,
     /// Signalled whenever a connection to the server is made.
     pub connected: Notify,
-    pub usage: Mutex<Option<Allowance>>,
+    /// The last allowance, with the account it is of.
+    pub usage: Mutex<Option<(Value, Allowance)>>,
     /// Serialises the name check and the thread start, so two starts of one name cannot both pass.
     pub start_lock: Mutex<()>,
 }
@@ -259,26 +260,39 @@ impl App {
         Ok(json!({"ok": true, "models": self.catalogue(&rpc).await?}))
     }
 
-    /// The models the server offers this account.
+    /// The models the server offers this account. The allowance goes first: its read finds a changed plan.
     pub async fn catalogue(&self, rpc: &Rpc) -> Done<Vec<Model>> {
+        self.allowance().await?;
         let account = rpc.call("account/read", json!({"refreshToken": false})).await?;
         Ok(catalogue::models(&rpc.call("model/list", json!({})).await?, &account))
     }
 
     pub async fn allowance(&self) -> Done {
-        let mut held = self.usage.lock().await;
-        let now = now_ms();
-        if let Some(a) = held.as_ref().filter(|a| now - a.at_ms < USAGE_TTL_MS) {
-            return Ok(json!({"ok": true, "allowance": [a]}));
-        }
-        let read = match self.rpc().await {
-            Ok(rpc) => rpc.call("account/rateLimits/read", json!({})).await.map_err(|e| e.to_string()),
-            Err(Fail::Refused(why)) => Err(why),
-            Err(f) => return Err(f),
+        let got = match self.read_usage().await {
+            Err(Fail::Refused(why)) => catalogue::allowance(Err(why), now_ms()),
+            got => got?,
         };
-        let got = catalogue::allowance(read, now);
-        *held = got.error.is_none().then(|| got.clone());
         Ok(json!({"ok": true, "allowance": [got]}))
+    }
+
+    /// The allowance, read once the server holds the sign-in on disk. A plan the sign-in does not know yet renews it.
+    async fn read_usage(&self) -> Done<Allowance> {
+        let mut held = self.usage.lock().await;
+        let rpc = self.rpc().await?;
+        // A signed-in Codex rereads `auth.json` for this request alone. The bad cursor ends it before the apps load.
+        let _ = rpc.call("app/list", json!({"forceRefetch": true, "cursor": "none"})).await;
+        let mut account = rpc.call("account/read", json!({"refreshToken": false})).await?["account"].take();
+        let now = now_ms();
+        if let Some((_, a)) = held.as_ref().filter(|(of, a)| *of == account && now - a.at_ms < USAGE_TTL_MS) {
+            return Ok(a.clone());
+        }
+        let read = rpc.call("account/rateLimits/read", json!({})).await?;
+        if read["rateLimits"]["planType"] != account["planType"] {
+            account = rpc.call("account/read", json!({"refreshToken": true})).await?["account"].take();
+        }
+        let got = catalogue::allowance(Ok(read), now);
+        *held = got.error.is_none().then(|| (account, got.clone()));
+        Ok(got)
     }
 
     /// The Codex thread ids a running process holds: every thread the server has loaded, and a
@@ -332,5 +346,64 @@ pub async fn report_events(hub: Hub, mut rx: mpsc::UnboundedReceiver<Value>) {
             Ok(a) => tracing::debug!("cxh: the {kind} event was refused: {a}"),
             Err(e) => tracing::debug!("cxh: the {kind} event was dropped: {e}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::tests::{count, fixture_on};
+
+    /// As Codex 0.178.0 does: the server holds its own copy of the sign-in, whose token names the
+    /// plan of when it was issued, and the usage answer names the plan of now.
+    #[tokio::test]
+    async fn a_changed_plan_renews_the_sign_in_once_and_another_sign_in_is_taken_up() {
+        let account = |email: &str, plan: &str| json!({"type": "chatgpt", "email": email, "planType": plan});
+        // The server's copy, the one on disk, and the plan OpenAI has.
+        let state = Arc::new(std::sync::Mutex::new((account("a", "free"), account("a", "free"), "free")));
+        let seen = state.clone();
+        let (_dir, app, srv) = fixture_on(Arc::new(move |m, p| {
+            let mut s = seen.lock().unwrap();
+            match m {
+                "initialize" => Ok(json!({"userAgent": "x/0.178.0"})),
+                "app/list" if p["forceRefetch"] == true => {
+                    s.0 = s.1.clone();
+                    Err("invalid cursor: none".into())
+                }
+                "account/read" => {
+                    if p["refreshToken"] == true {
+                        s.1["planType"] = json!(s.2);
+                        s.0 = s.1.clone();
+                    }
+                    Ok(json!({"account": s.0, "requiresOpenaiAuth": true}))
+                }
+                "account/rateLimits/read" if s.0.is_null() => Err("codex account authentication required to read rate limits".into()),
+                "account/rateLimits/read" => {
+                    Ok(json!({"rateLimits": {"planType": s.2, "primary": {"usedPercent": 1, "windowDurationMins": 10080}}}))
+                }
+                "model/list" if s.0["planType"] == "prolite" => Ok(json!({"data": [{"id": "small"}, {"id": "large"}]})),
+                "model/list" => Ok(json!({"data": [{"id": "small"}]})),
+                _ => Ok(json!({})),
+            }
+        }))
+        .await;
+        let ids = || async {
+            let got = app.models().await.unwrap();
+            got["models"].as_array().unwrap().iter().filter(|m| m["available"] == true).map(|m| m["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        let renewals = || srv.calls.lock().unwrap().iter().filter(|c| c.1["refreshToken"] == true).count();
+
+        assert_eq!((ids().await, renewals()), (vec!["small".to_string()], 0));
+        state.lock().unwrap().2 = "prolite";
+        app.usage.lock().await.as_mut().unwrap().1.at_ms = 0;
+        assert_eq!(ids().await, ["small", "large"]);
+        assert_eq!((ids().await.len(), renewals(), count(&srv, "account/rateLimits/read")), (2, 1, 2), "one renewal, one read per five minutes");
+
+        (state.lock().unwrap().1, state.lock().unwrap().2) = (account("b", "free"), "free");
+        app.allowance().await.unwrap();
+        assert_eq!((count(&srv, "account/rateLimits/read"), renewals()), (3, 1), "another account has an allowance of its own");
+        assert_eq!(ids().await, ["small"]);
+        state.lock().unwrap().1 = Value::Null;
+        assert!(ids().await.is_empty(), "signed out");
     }
 }

@@ -21,7 +21,9 @@ The server is `codex app-server --listen unix://PATH`. It speaks WebSocket over 
 | Retire | `thread/archive` | Unloads the thread at once. `thread/resume` refuses an archived thread until `thread/unarchive`. |
 | Idle unload | `thread/unsubscribe` | The thread closes about 60 seconds later and its tool processes exit. |
 | Terminal | `codex resume <thread> --remote unix://PATH` | Shows turns that another client starts. |
-| Allowance | `account/rateLimits/read` | `usedPercent`, `windowDurationMins`, `resetsAt`, `planType`. |
+| Allowance | `account/rateLimits/read` | `usedPercent`, `windowDurationMins`, `resetsAt`, `planType`. The plan is OpenAI's record of now. |
+| Renew the sign-in | `account/read` with `refreshToken: true` | A running server keeps the token it read at its start, and `account/read` and `model/list` answer for the plan in that token. This call fetches a new token. It ignores an `auth.json` that names another account. |
+| Reread `auth.json` | `app/list` with `forceRefetch: true` and a `cursor` that is no number | A signed-in server rereads the file for this request alone. The bad cursor makes it answer at once. Without it the call loads every app, which took 30 seconds. |
 
 Hooks in `$CODEX_HOME/hooks.json` do not fire until each is trusted. **CAUTION** `--dangerously-bypass-hook-trust` has no effect on `app-server`. Read `key` and `currentHash` from `hooks/list`, then write `hooks.state."<key>".trusted_hash` with `config/batchWrite`. The trust is stored in `config.toml` and survives a restart. Trust only awm's own entries.
 
@@ -29,7 +31,7 @@ Hooks fire for nested tool calls too. A `PreToolUse` exit code of 2 blocks the c
 
 A subagent is a thread of its own with `parentThreadId`. Filter these from session lists.
 
-The probe account on altair is on ChatGPT's free plan. `model/list` then returns only the two Luna models.
+On ChatGPT's free plan, `model/list` returns only the two Luna models.
 
 ## DeepSeek fork
 
