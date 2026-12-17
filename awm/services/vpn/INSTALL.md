@@ -44,9 +44,8 @@ until you actually bring an exit up.
 
     [ubc]
     server        = "myvpn.ubc.ca"
-    user          = "cwl@app"            # note the @app realm suffix
+    user          = "cwl@app"            # @app makes UBC send a Duo push; the password is the CWL password
     password      = "..."
-    second_factor = "push"               # optional; line fed to openconnect's Duo prompt
     twofa_device  = "cwl"                # local awm 2fa device to auto-approve (see § 4); "" disables
 
     [proton]

@@ -8,7 +8,6 @@ credentials). One ``[<profile>]`` table per VPN exit. Shape::
     server        = "myvpn.ubc.ca"
     user          = "cwl@app"
     password      = "..."
-    second_factor = "push"          # optional; line fed to openconnect's 2FA prompt
     # UBC's Duo push is auto-approved by the local awm `2fa` service: vpn_up arms
     # a burst on this device right before dialing. Defaults to "cwl"; "" disables.
     twofa_device  = "cwl"
@@ -182,7 +181,6 @@ def load_profile(profile: str) -> ProfileConfig:
             "UBC_SERVER": _req(section, "server", profile),
             "UBC_USER": _req(section, "user", profile),
             "UBC_PASSWORD": _req(section, "password", profile),
-            "UBC_SECOND_FACTOR": _opt(section, "second_factor", "push"),
             "BOUNCE_AUTHORIZED_KEY": bounce_keys,
         }
     elif profile == "proton":
