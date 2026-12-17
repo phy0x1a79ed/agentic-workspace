@@ -22,7 +22,7 @@ cases (walk the real cases through the module design)
 
 - voice: whether the phone keyboard's dictation is enough for the first version
 - session graph: which layout, once the mocks are in
-- names: "module" for a part of Houston, "slot" for a place a module fills
+- names, asked 2026-12-17: A (recommended) "module" for a part of Houston and "slot" for a place a module fills, or B another word for the parts
 
 ## Stack (top first)
 
@@ -97,6 +97,8 @@ cases (walk the real cases through the module design)
 - ROMA: Tony's framework spark (February to March 2026, on capella) had a ROMA-style recursive planner: atomizer, plan or execute, aggregator, verifier (`projects/media/first-video/docs/first-video/TIMELINE.md`). It predates awm's journals, so its record is capella's Claude prompt history and the spark code, not journals.
 
 ## Workers
+
+All four subagents were running at the compaction on 2026-12-17. Each reports by itself when it finishes. Their ids: codex-probe a670f056ae2e6c2f0, claude-probe a67aeb8ba21b8bce3, vscode-probe a122ae265be44450e, graph a5b88ad89b7142562.
 
 Sonnet subagents of cxh/unified-chat, in scratch folders. Evidence goes to `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
 
