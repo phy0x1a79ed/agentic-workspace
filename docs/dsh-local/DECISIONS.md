@@ -14,3 +14,15 @@
 **Evidence.** Inkling 2 Mini UD-IQ1_S on capella (8 GB GPU, experts in RAM): 256K context fits, tool calls and prefix caching work, but reading runs at 39 tok/s at 256K (ub 32) and 94 tok/s at 128K (ub 128). Small 7–15B models score far lower for agent work (AA index 11 vs 20–25).
 
 **Landed.** This file. Test files on capella deleted.
+
+## local-model, revised — 2026-12-17
+
+**Question.** Should dsh serve a local model after all?
+
+**Tony's words.** "One of the core objectives of bringing DeepSeek harness up to feature parity is ensuring that it has two models." "The objective is to get the uncensored version."
+
+**Decision.** This replaces the decision of 2026-12-04.
+- dsh gets two models: `deepseek/deepseek-v4.1-flash-1214` on OpenRouter, pinned to DeepSeek's own endpoint, and an uncensored Qwen4 35B on capella's RX 6900 XT.
+- If no uncensored build works, dsh gets no local model.
+- The condition of 2026-12-04 stays: the model must not hold the GPU while idle.
+- The local model has the same access as any other, and only Tony naming it selects it.
