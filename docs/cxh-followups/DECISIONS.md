@@ -64,4 +64,7 @@
 - **6, direct harness calls:** only trusted sessions can make them.
 - **7, plan mode:** Claude can also step outside plan mode.
 
-**Landed.** Worker security-fixes.
+**Landed.** Release 4c007601: the fork patch adb5ca6292, and awm 5ca2447e, 994d710c and f26628e4, merged to dev as 798d5233.
+- **2:** dsh keeps `api.token`, and the auth front forwards it.
+- **4:** a remote caller's level now counts, and the message prefix adds `(level)` when it differs from the receiver's.
+- **8:** `features.unified_exec_tty = false`, because Codex 0.178.0 fires no hook for `write_stdin`.
