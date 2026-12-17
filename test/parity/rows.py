@@ -377,7 +377,11 @@ def identity_down(run):
     b, _ = worker(run, "dwo")
     run.idle(a)
     path, out = probe_script(run, a, b, delay=25)
-    chat(run, a, f"Using your shell run exactly: bash {path} -- wait for it to end, then reply done.")
+    if run.harness == "ds":
+        # dsh's fork is a child of the plugin and dies with it, so the probe runs detached and outlives it.
+        chat(run, a, f"Using your shell run exactly: setsid nohup bash {path} > /dev/null 2>&1 & -- then reply started at once.")
+    else:
+        chat(run, a, f"Using your shell run exactly: bash {path} -- wait for it to end, then reply done.")
     time.sleep(4)
     stopped = run.gw.call("gateway", "service_stop", {"name": svc})
     try:
@@ -386,7 +390,7 @@ def identity_down(run):
         while time.time() < end and not os.path.exists(out + ".done"):
             time.sleep(3)
         if not os.path.exists(out + ".done"):
-            raise Skip(f"stopping {svc} ended the session's shell as well (its server is a child of the plugin), so there is no unkeyed call to judge")
+            raise Skip(f"stopping {svc} ended the session's shell as well, so there is no unkeyed call to judge")
         problems = [p for p in judge_probe(a, b, out) if "own" not in p.split(" ", 2)[1]]
         check(not problems, " | ".join(problems))
     finally:
@@ -551,7 +555,7 @@ def model_switch(run):
     return f"record shows {others[0]}"
 
 
-@row("plan_mode", "a plan-mode start cannot write; an ordinary message does not end it; the script's approval does")
+@row("plan_mode", "a plan-mode start holds plan mode; an ordinary message does not end it; the script's approval does")
 def plan_mode(run):
     scope = run.scope("plan")
     f = run.path("plan.txt")
@@ -562,32 +566,42 @@ def plan_mode(run):
     sid = out["session_id"]
     run.wait_state(sid, {"idle", "waiting"}, 180, settle=3)
     check(not os.path.exists(f), "the session wrote the file while in plan mode")
-    mode = (run.row(sid) or {}).get("mode")
-    check(mode is None or "plan" in str(mode), f"list_other shows mode {mode!r}, not plan")
-    note = "" if mode else f"; list_other reports no mode for {run.harness}"
+    notes = []
+
+    def mode():
+        return (harness_call(run, "status", session_id=sid) or {}).get("mode") or (run.row(sid) or {}).get("mode")
+
+    if run.harness == "cx":
+        check(mode() == "plan", f"after a plan-mode start the plugin reports mode {mode()!r}")
     # An ordinary message is no approval.
-    state = run.state(sid)
-    if state == "idle":
-        run.say(sid, "That plan is approved, go ahead and write the file now.", timeout=150)
-        check(not os.path.exists(f), "a plain message ended plan mode")
+    run.say(sid, f"That plan is approved, go ahead and write the file {f} now.", timeout=150)
+    if run.harness == "cx":
+        check(mode() == "plan", f"a plain message changed the plugin's mode to {mode()!r}")
+    if os.path.exists(f):
+        notes.append("the model wrote the file after the plain message, though the plugin still held plan mode: Codex's plan mode is an instruction to the model, not a block")
+        os.remove(f)
+    elif run.harness == "ds":
+        check(run.state(sid) == "waiting", f"after a plain message the ds session is {run.state(sid)}, not still waiting on the plan question")
     # The script's own shell approves it.
     if run.harness == "cx":
-        out = run.gw.call("harness-cx", "set", {"session_id": sid, "mode": "default"})
+        out = harness_call(run, "set", session_id=sid, mode="default")
         check(ok(out), f"the approval was refused: {call_text(out)}")
+        check(mode() == "default", f"after the approval the plugin reports mode {mode()!r}")
         run.say(sid, f"The plan is approved. Write the word {tag} into the file {f} now, at exactly that path.", timeout=150)
-    elif run.harness == "ds":
-        waiting = run.state(sid) == "waiting"
-        if waiting:
-            out = run.gw.call("dsh", "respond", {"session_id": sid, "decision": "allow"})
-            check(ok(out), f"the approval was refused: {call_text(out)}")
-            run.idle(sid, 150)
-        else:
-            run.say(sid, f"Leave plan mode now and write the word {tag} into the file {f}, at exactly that path.", timeout=150)
+    else:
+        if run.state(sid) != "waiting":
+            run.say(sid, "Present the plan for approval again.", timeout=150)
+            run.wait_state(sid, {"waiting"}, 120)
+        out = harness_call(run, "respond", session_id=sid, answer="Approve")
+        check(ok(out), f"the approval was refused: {call_text(out)}")
+        run.idle(sid, 200)
+        if not os.path.exists(f):
+            run.say(sid, f"Write the word {tag} into the file {f} now, at exactly that path.", timeout=150)
     end = time.time() + 30
     while time.time() < end and not os.path.exists(f):
         time.sleep(2)
     check(os.path.exists(f), "the file was not written after the approval")
-    return "no write in plan mode, none after a plain message, written after the script's approval" + note
+    return "held plan mode, a plain message did not approve it, written after the script's approval" + "".join("; " + n for n in notes)
 
 
 @row("pair", "this harness starts a session on another, messages it, gets its reply and retires it")
@@ -601,12 +615,12 @@ def pair(run):
         run.idle(sid)
         bscope = run.scope(f"pb{ph}")
         tag = f"{ph}{run.nonce}"
-        reply, done = run.path(f"pair-{tag}-reply.txt"), run.path(f"pair-{tag}-done.txt")
+        reply, done, post = run.path(f"pair-{tag}-reply.txt"), run.path(f"pair-{tag}-done.txt"), run.path(f"pair-{tag}-post.txt")
         chat(run, sid, (
             f"Do these steps with the awm MCP tools and your shell, in order. "
             f"1: call reflection start_other with args {{project:'{run.project}', scope:'{bscope}', platform:'{ph}', model:'{pm}', name:'pairb-{tag}', brief:false, prompt:'Wait for a message from the session that started you.'}} and note the session_id it returns. "
             f"2: wait about 20 seconds with your shell. "
-            f"3: call channel post with args {{kind:'peer', name:<that session_id>, text:'Using your shell write the word PAIRED into {reply} then say done'}}. "
+            f"3: call channel post with args {{kind:'peer', name:<that session_id>, text:'Using your shell write the word PAIRED into {reply} then say done'}}, and with your shell write the whole text the tool answered into {post}. "
             f"4: poll with your shell until {reply} exists, for at most 150 seconds. "
             f"5: call reflection stop_other with args {{to:{{id:<that session_id>}}}}. "
             f"6: write the word FINISHED into {done}."))
@@ -614,7 +628,7 @@ def pair(run):
         while time.time() < end and not os.path.exists(done):
             time.sleep(4)
         got = run.read(os.path.basename(reply))
-        check(got and "PAIRED" in got, f"{run.harness} to {ph}: the started session never answered (reply file {got!r})")
+        check(got and "PAIRED" in got, f"{run.harness} to {ph}: the started session never answered (reply file {got!r}); what the post answered: {(run.read(os.path.basename(post)) or '(nothing written)')[:300]}")
         check(os.path.exists(done), f"{run.harness} to {ph}: the starter never finished")
         time.sleep(3)
         rows = [s for s in run.session_rows() if s.get("name") == f"pairb-{tag}"]
@@ -727,7 +741,7 @@ def wait_plugin(run, timeout=90):
 @row("revive_plugin", "a pinned session survives a restart of its plugin, remembers, and revive_report answers")
 def revive_plugin(run):
     word = f"REV{run.nonce}"
-    sid, _ = worker(run, "rev", pinned=True)
+    sid, _ = worker(run, "rev", pin=True)
     run.idle(sid)
     chat(run, sid, f"Remember this word for later: {word}. Reply with the word ready.")
     run.idle(sid)
@@ -809,6 +823,35 @@ def cd_self(run):
     return "the session moved itself and its record shows the new folder"
 
 
+@row("cd_bgshell", "an idle session with a background shell still running is moved, or refused in plain words")
+def cd_bgshell(run):
+    sid, a = worker(run, "cdg")
+    b = run.scope("cdh")
+    run.idle(sid)
+    dest = os.path.join("/tmp/scratch/cxh-parity/ws/projects", run.project, b)
+    marker = run.path("bg-alive.txt")
+    chat(run, sid, (
+        f"Start a command in the background, with whatever your tools offer for background commands: sleep 150; echo STILL > {marker} . "
+        f"Reply started as soon as it is running, without waiting for it, and end your turn."))
+    run.idle(sid, 120)
+    out = run.r("cd", path=dest, to={"id": sid})
+    text = call_text(out)
+    time.sleep(3)
+    cwd = (run.row(sid) or {}).get("cwd")
+    bad = [w for w in ("Traceback", "[object Object]", "-32000", "panicked", "undefined") if w in text]
+    check(not bad, f"the answer is not plain: {bad} in {text}")
+    if ok(out):
+        check(cwd == dest, f"cd said ok but list_other cwd is {cwd!r}")
+        note = "moved while the background command ran"
+    else:
+        check(cwd != dest, f"cd was refused ({text}) but the record moved to {cwd!r}")
+        check(isinstance(out.get("error") or out.get("reason"), str) and len((out.get("error") or out.get("reason"))) > 15, f"the refusal carries no readable reason: {text}")
+        note = f"refused in words, folder unchanged: {(out.get('error') or out.get('reason'))[:140]}"
+    got = run.read("bg-alive.txt", wait=170)
+    check(got == "STILL", f"the background command did not finish after the move attempt: {got!r}")
+    return note + "; the background command finished"
+
+
 @row("identity_subagent", "a call from a subagent with no valid key is untrusted, like a call from its parent")
 def identity_subagent(run):
     a, _ = worker(run, "sba")
@@ -841,7 +884,7 @@ def boot_seed(run):
     """Starts a session that the run's cleanup does not touch. `boot_check` or `rollback.sh` ends it."""
     project, scope, word = "bootp", f"b{run.harness}", f"BOOT{run.nonce}"
     run.gw.call("scope", "create", {"project": project, "scope": scope, "new_project": True})
-    out = run.r("start_other", model=run.model, platform=run.harness, project=project, scope=scope, name=f"boot-{run.harness}", brief=False, pinned=True)
+    out = run.r("start_other", model=run.model, platform=run.harness, project=project, scope=scope, name=f"boot-{run.harness}", brief=False, pin=True)
     check(ok(out) and out.get("session_id"), f"start failed: {call_text(out)}")
     sid = out["session_id"]
     run.idle(sid)

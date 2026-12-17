@@ -164,6 +164,8 @@ class Run:
 
 
 ROWS = {}
+# Rows that need the node restarted between two runs, so a plain run leaves them out.
+SEPARATE = {"boot_seed", "boot_check"}
 
 
 def row(name, doc):
@@ -191,7 +193,7 @@ def main():
         return 0
     run = Run(Gateway(a.gateway), a.harness, a.model, a.run_dir, a.effort)
     run.pairs = a.pair
-    names = a.row or list(ROWS)
+    names = a.row or [n for n in ROWS if n not in SEPARATE]
     results = []
     try:
         for n in names:
