@@ -291,6 +291,9 @@ fn event_items(it: &Map<String, Value>, line_at: i64) -> Vec<Value> {
             let result = it.get("result").filter(|r| !r.is_null());
             let error = failure.is_some() || result.is_some_and(|r| r.get("isError") == Some(&json!(true)));
             let said = failure.unwrap_or_else(|| result.map(mcp_text).unwrap_or_default());
+            if let (true, Some(path)) = (str_of(it.get("server")) == "awm" && tool == "basic" && args.get("verb") == Some(&json!("file")), args.get("path").and_then(Value::as_str)) {
+                return vec![item(id.into(), at.0, "file", json!({"path": path, "caption": args.get("caption").and_then(Value::as_str).unwrap_or_default()}))];
+            }
             let tool = format!("mcp__{}__{tool}", str_of(it.get("server")));
             Call { id, tool, title, input: pretty(args), started: at.0, result: Some((error, said)), ended: at.1 }.items()
         }
@@ -667,13 +670,11 @@ impl App {
         privacy::visible_rows(vec![self.row(rec)], true).is_empty() || rollout.is_some_and(privacy::transcript_entered)
     }
 
-    /// One session's conversation, as `read` answers it.
-    pub async fn read(&self, args: &Value, who: &Who) -> Done {
-        let Some(sid) = text(args, "session_id") else { return Err(Fail::refused("read needs a session_id")) };
-        let request = Request::parse(args).map_err(Fail::refused)?;
-        let found = self.target(&json!({"session_id": sid}), who);
+    /// The session `args` name and its rollout, or the refusal that hides a private one from another node.
+    pub fn visible(&self, args: &Value, who: &Who) -> Done<(Record, Option<PathBuf>)> {
+        let Some(sid) = text(args, "session_id") else { return Err(Fail::refused("this verb needs a session_id")) };
         let hidden = || Fail::refused("no such session here for another node");
-        let rec = match (found, who.remote) {
+        let rec = match (self.target(&json!({"session_id": sid}), who), who.remote) {
             (Ok(rec), _) => rec,
             (Err(_), true) => return Err(hidden()),
             (Err(e), false) => return Err(e),
@@ -681,6 +682,21 @@ impl App {
         let path = self.rollout_of(&rec);
         if who.remote && self.private(&rec, path.as_deref()) {
             return Err(hidden());
+        }
+        Ok((rec, path))
+    }
+
+    /// One session's conversation, or with `agent` one of its subagents', as `read` answers it.
+    pub async fn read(&self, args: &Value, who: &Who) -> Done {
+        let request = Request::parse(args).map_err(Fail::refused)?;
+        let (mut rec, mut path) = self.visible(args, who)?;
+        if let Some(agent) = text(args, "agent") {
+            let child = self.child(&rec, agent).await?;
+            path = child["path"].as_str().map(PathBuf::from);
+            if who.remote && self.private(&rec, path.as_deref()) {
+                return Err(Fail::refused("no such session here for another node"));
+            }
+            rec = Record { thread: agent.to_string(), rollout: path.as_ref().map(|p| p.display().to_string()), ..rec };
         }
         let convo = Convo { app: self, rec, path };
         match convo.serve(request).await {
@@ -900,6 +916,17 @@ mod tests {
         ]);
         assert_eq!(page["items"][4]["images"], json!([{"ref": "u5:1", "mime": "image/png"}, {"ref": "/x/a.jpg", "mime": "image/jpeg"}]));
         assert_eq!(page["items"][6]["input"], "ls -la\nwc");
+    }
+
+    #[tokio::test]
+    async fn test_a_file_shown_with_basic_is_a_file_item_without_its_result() {
+        let fx = fx();
+        let call = |id: &str, tool: &str, verb: &str| done(json!({"type": "McpToolCall", "id": id, "server": "awm", "tool": tool, "arguments": {"verb": verb, "path": "/w/a.png", "caption": "the plot"}, "result": {"content": [{"type": "text", "text": "{}"}]}}));
+        fx.append(&[call("f1", "basic", "file"), call("f2", "basic", "ask")]);
+        let page = fx.read(json!({})).await;
+        let kinds: Vec<String> = page["items"].as_array().unwrap().iter().map(|i| format!("{}:{}", i["kind"].as_str().unwrap(), i["id"].as_str().unwrap())).collect();
+        assert_eq!(kinds, ["file:f1", "tool:f2", "tool_result:f2:result"]);
+        assert_eq!((page["items"][0]["path"].clone(), page["items"][0]["caption"].clone()), (json!("/w/a.png"), json!("the plot")));
     }
 
     #[tokio::test]

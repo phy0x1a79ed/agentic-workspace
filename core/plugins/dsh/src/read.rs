@@ -194,6 +194,12 @@ fn tool_items(at: i64, data: &Value) -> Vec<Value> {
     let (id, tool) = (data["callId"].as_str().unwrap_or_default(), data["name"].as_str().unwrap_or_default());
     let raw = data["arguments"].as_str().unwrap_or_default();
     let input = serde_json::from_str::<Value>(raw).unwrap_or(Value::Null);
+    if tool.rsplit("__").next() == Some("basic") && input["verb"] == "file" {
+        if let Some(path) = input.pointer("/args/path").and_then(Value::as_str) {
+            let caption = input.pointer("/args/caption").and_then(Value::as_str).unwrap_or_default();
+            return vec![item(id.into(), at, "file", json!({"path": path, "caption": caption}))];
+        }
+    }
     let shown = match input.get("command").and_then(Value::as_str) {
         Some(command) if tool == "bash" => command.to_string(),
         _ if input.is_null() => raw.to_string(),
@@ -340,10 +346,17 @@ impl Facts {
 
 // --- the verb ---------------------------------------------------------------
 
+/// A subagent's place under its parent, which `subagent.history` addresses it by.
+pub struct Child {
+    pub parent: String,
+    pub mode: String,
+}
+
 struct Convo<'a> {
     s: &'a Sessions,
     fork_id: String,
     row: &'a Value,
+    child: Option<&'a Child>,
 }
 
 /// What a follower has seen change, besides items.
@@ -364,11 +377,14 @@ impl Convo<'_> {
     }
 
     async fn page(&self, before: Option<i64>, max_messages: usize) -> Result<Page, ForkError> {
-        let mut payload = json!({"sessionId": self.fork_id, "maxMessages": max_messages});
+        let (method, mut payload) = match self.child {
+            Some(c) => ("subagent.history", json!({"parentSessionId": c.parent, "childSessionId": self.fork_id, "mode": c.mode, "maxMessages": max_messages})),
+            None => ("session.history", json!({"sessionId": self.fork_id, "maxMessages": max_messages})),
+        };
         if let Some(before) = before {
             payload["beforeSeq"] = json!(before);
         }
-        let got = self.s.fork.rpc("session.history", payload).await?;
+        let got = self.s.fork.rpc(method, payload).await?;
         Ok(Page {
             events: got["events"].as_array().cloned().unwrap_or_default(),
             more: got["hasMore"] == true,
@@ -386,6 +402,14 @@ impl Convo<'_> {
             lowest = page.lowest();
             rows.splice(0..0, page.rows());
         }
+        // A `file` item is the call itself, so the call's own result is not shown.
+        let files: Vec<String> = rows.iter().flat_map(|r| &r.items).filter(|i| i["kind"] == "file").filter_map(|i| i["id"].as_str().map(str::to_string)).collect();
+        for item in rows.iter_mut().flat_map(|r| &mut r.items) {
+            if item["kind"] == "tool_result" && files.iter().any(|f| item["for"] == f.as_str()) {
+                *item = Value::Null;
+            }
+        }
+        rows.iter_mut().for_each(|r| r.items.retain(|i| !i.is_null()));
         Ok((rows, more))
     }
 
@@ -513,10 +537,13 @@ async fn woken(news: &mut broadcast::Receiver<String>, fork_id: &str, deadline: 
     }
 }
 
-/// The conversation of the session `row` names, as the verb answers it.
-pub async fn serve(s: &Sessions, row: &Value, request: Request) -> Result<Value, ForkError> {
-    let fork_id = row["fork_session_id"].as_str().unwrap_or_default().to_string();
-    Convo { s, fork_id, row }.serve(request).await
+/// The conversation of the session `row` names, or of its subagent `child`, as the verb answers it.
+pub async fn serve(s: &Sessions, row: &Value, child: Option<(&str, &Child)>, request: Request) -> Result<Value, ForkError> {
+    let (fork_id, child) = match child {
+        Some((id, c)) => (id.to_string(), Some(c)),
+        None => (row["fork_session_id"].as_str().unwrap_or_default().to_string(), None),
+    };
+    Convo { s, fork_id, row, child }.serve(request).await
 }
 
 #[cfg(test)]
@@ -669,6 +696,8 @@ mod tests {
             entry(41, "turn/end", json!({"turn": 1, "reason": {"kind": "aborted", "reason": {"kind": "user"}}})),
             entry(42, "turn/end", json!({"turn": 2, "reason": {"kind": "error", "error": {"message": "API down", "code": "X"}}})),
             entry(43, "turn/end", json!({"turn": 3, "reason": {"kind": "completed"}})),
+            call(44, "t4", "mcp__awm__basic", json!({"verb": "file", "args": {"path": "/tmp/report.txt", "caption": "the report"}})),
+            result(45, "t4", false, "shown"),
         ])
         .await;
         let page = read(&w, json!({"limit": 100})).await;
@@ -688,10 +717,13 @@ mod tests {
             "notice:The conversation was compacted",
             "notice:Interrupted",
             "notice:API down",
+            "file:-",
         ]);
         assert_eq!(ids(&page)[4..9], ["7", "a1.1.1", "t1", "t2", "t3"]);
         assert_eq!(page["items"][1]["images"], json!([{"ref": "att1", "mime": "image/png"}]));
         assert_eq!(page["items"][6]["input"], "ls -la");
+        let file = page["items"].as_array().unwrap().iter().find(|i| i["kind"] == "file").unwrap();
+        assert_eq!((file["path"].clone(), file["caption"].clone(), file["id"].clone()), (json!("/tmp/report.txt"), json!("the report"), json!("t4")));
     }
 
     #[tokio::test]

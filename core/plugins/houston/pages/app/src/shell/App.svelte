@@ -11,6 +11,7 @@
   import NotBuilt from './NotBuilt.svelte';
   import SessionList from './SessionList.svelte';
   import Slot from './Slot.svelte';
+  import TwofaDialog from './TwofaDialog.svelte';
   import UnlockDialog from './UnlockDialog.svelte';
 
   const space = new Space();
@@ -18,6 +19,7 @@
   const ctx = { space, api };
   const sessions = fact(space, 'sessions');
   const selected = fact(space, 'selected');
+  const events = fact(space, 'events');
 
   const wide = matchMedia('(min-width: 1100px)');
   let desk = $state(wide.matches);
@@ -25,6 +27,7 @@
   let tab = $state<Tab>('chat');
   let newOpen = $state(false);
   let listOpen = $state(false);
+  let twofaOpen = $state(false);
   let chatLoaded = $state(false);
   let treeMissing = $state(false);
   let pager: HTMLElement | undefined = $state();
@@ -33,11 +36,13 @@
   const session = $derived(
     selected.value ? sessions.value?.sessions.find((s) => s.node === selected.value!.node && s.id === selected.value!.id) : undefined,
   );
+  const waiting = $derived((events.value ?? []).filter((e) => e.node === selected.value?.node && e.session === selected.value?.id).length);
   const shownTab = $derived(desk && tab === 'chat' ? 'events' : tab);
   const leftView = $derived(desk && home === 'machines' ? 'tree' : home);
   const titles: Record<Home, string> = { tree: 'Sessions', events: 'Events', machines: 'Machines' };
 
   space.set('selected', null);
+  space.set('events', []);
   space.set('lock', { open: false, until: null });
   space.set('view', 'home');
 
@@ -133,11 +138,14 @@
       if (cols?.[0]) app.style.setProperty('--wl', cols[0]);
       if (cols?.[1]) app.style.setProperty('--wr', cols[1]);
     } catch { /* ignore a damaged value */ }
-    const off = api.onPush((p) => { if (p.t === 'sessions') space.set('sessions', { sessions: p.sessions, nodes: p.nodes }); });
+    const off = api.onPush((p) => { if (p.t === 'sessions') space.set('sessions', { sessions: p.sessions, nodes: p.nodes });
+      else if (p.t === 'events') space.set('events', p.open);
+    });
+    const offFile = space.listen('open_file', () => setTab('files'));
     void api.me().catch(() => {});
     void refreshSessions();
     api.startLive();
-    return () => { wide.removeEventListener('change', onWide); window.removeEventListener('hashchange', readHash); off(); };
+    return () => { wide.removeEventListener('change', onWide); window.removeEventListener('hashchange', readHash); off(); offFile(); };
   });
 </script>
 
@@ -147,7 +155,10 @@
       <section class="hv fill" class:on={leftView === 'tree'}>
         <div class="treebar">
           <span class="mut sm">{sessions.value?.sessions.length ?? 0} sessions</span>
-          {#if !treeMissing}<button onclick={() => (listOpen = true)}><Icon name="list" /> List</button>{/if}
+          <span class="acts">
+            <button onclick={() => (twofaOpen = true)} aria-label="Arm 2FA approvals">2FA</button>
+            {#if !treeMissing}<button onclick={() => (listOpen = true)}><Icon name="list" /> List</button>{/if}
+          </span>
         </div>
         <Slot name="tree" {ctx} bind:missing={treeMissing}>
           {#snippet fallback()}<SessionList {space} />{/snippet}
@@ -181,7 +192,7 @@
     </header>
     <div id="stabs" role="tablist">
       {#each tabs as t (t.id)}
-        <button class="tb {t.id}" class:on={shownTab === t.id} role="tab" aria-selected={shownTab === t.id} onclick={() => setTab(t.id)}>{t.label}</button>
+        <button class="tb {t.id}" class:on={shownTab === t.id} role="tab" aria-selected={shownTab === t.id} onclick={() => setTab(t.id)}>{t.label}{#if t.id === 'events' && waiting}<span class="bdg" aria-label="{waiting} waiting">{waiting}</span>{/if}</button>
       {/each}
     </div>
     <div id="pager" bind:this={pager} onscroll={onPagerScroll}>
@@ -214,4 +225,5 @@
       </div>
     </div>
   {/if}
+  {#if twofaOpen}<TwofaDialog {api} onclose={() => (twofaOpen = false)} />{/if}
   <UnlockDialog {space} {api} />

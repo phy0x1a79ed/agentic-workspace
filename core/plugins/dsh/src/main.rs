@@ -19,6 +19,7 @@ mod snapshot;
 mod supervisor;
 mod verbs;
 mod waiting;
+mod work;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -51,7 +52,10 @@ struct StateCli {
 /// The `dsh` tool runs the harness itself, so it is for plugins and trusted callers. `respond`
 /// speaks for the person, so no session may call it, and no plugin for a session.
 fn refuse_caller(tool: &str, verb: &str, c: &Call) -> Result<(), VerbError> {
-    if tool == HARNESS_TOOL || matches!(verb, "status" | "url") {
+    if tool == HARNESS_TOOL {
+        return houston_only(verb, c.caller_plugin());
+    }
+    if matches!(verb, "status" | "url") {
         return Ok(());
     }
     if verb == "respond" && c.caller_session().is_some() {
@@ -61,6 +65,15 @@ fn refuse_caller(tool: &str, verb: &str, c: &Call) -> Result<(), VerbError> {
         return Err(VerbError::permission(format!("dsh {verb} is for trusted callers")));
     }
     Ok(())
+}
+
+/// `plan_answer` and `work_stop` act for a person, so only Houston may call them: an agent that
+/// could would approve its own plan.
+fn houston_only(verb: &str, plugin: Option<&str>) -> Result<(), VerbError> {
+    match matches!(verb, "plan_answer" | "work_stop") && plugin != Some("houston") {
+        true => Err(VerbError::permission(format!("{verb} answers for a person, so only the plugin houston may call it"))),
+        false => Ok(()),
+    }
 }
 
 /// Every verb of [`specs`], bound to `app`.
@@ -221,6 +234,16 @@ mod tests {
     use crate::sessions::tests::recording;
     use crate::verbs::{CAPABILITIES, CONTRACT_VERBS, START_OPTIONS};
     use serde_json::json;
+
+    #[test]
+    fn only_houston_answers_a_plan_or_stops_work() {
+        for verb in ["plan_answer", "work_stop"] {
+            assert!(houston_only(verb, Some("houston")).is_ok());
+            assert!(houston_only(verb, Some("other")).is_err(), "{verb} by another plugin");
+            assert!(houston_only(verb, None).is_err(), "{verb} by a session or a person's shell");
+        }
+        assert!(houston_only("plan", None).is_ok() && houston_only("work", None).is_ok());
+    }
 
     #[test]
     fn the_manifest_names_every_verb_dsh_serves_and_platform_declares_what_it_does() {

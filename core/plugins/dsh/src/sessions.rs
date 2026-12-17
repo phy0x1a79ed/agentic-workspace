@@ -165,7 +165,7 @@ fn held_row(rec: &Record) -> Value {
     row
 }
 
-fn text_of(row: &Value, k: &str) -> String {
+pub(crate) fn text_of(row: &Value, k: &str) -> String {
     row.get(k).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
@@ -361,10 +361,21 @@ impl Sessions {
             Err(why) => return Ok(contract::refusal(why)),
         };
         let row = self.target(args, who).await?;
-        if who.peer && read::private(&row, awm_plugin_sdk::privacy::hidden_path, awm_plugin_sdk::privacy::hidden) {
-            return Ok(contract::refusal("no such session here for another node"));
+        if let Some(refusal) = Self::barred(&row, who) {
+            return Ok(refusal);
         }
-        read::serve(self, &row, request).await
+        let Some(agent) = contract::args::text(args.get("agent")) else { return read::serve(self, &row, None, request).await };
+        let Some((child, mode, running)) = self.child(&row, &agent).await? else { return Ok(contract::refusal(format!("no subagent {agent}"))) };
+        let place = read::Child { parent: text_of(&row, "fork_session_id"), mode };
+        let of_child = json!({"live": true, "state": if running { "busy" } else { "idle" }});
+        read::serve(self, &of_child, Some((&child, &place)), request).await
+    }
+
+    /// The refusal for a session another node may not see: one a private mark covers, or this
+    /// node cannot place.
+    pub fn barred(row: &Value, who: &Who) -> Option<Value> {
+        (who.peer && read::private(row, awm_plugin_sdk::privacy::hidden_path, awm_plugin_sdk::privacy::hidden))
+            .then(|| contract::refusal("no such session here for another node"))
     }
 
     fn live(row: &Value) -> Result<(), ForkError> {

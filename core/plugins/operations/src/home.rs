@@ -11,9 +11,9 @@ use serde_json::{json, Map, Value};
 use crate::approver::Approver;
 use crate::store::Store;
 
-pub const VERBS: [&str; 12] = [
+pub const VERBS: [&str; 13] = [
     "card_ask", "card_detail", "card_clear", "card_get", "approval_request", "approval_get", "approval_wait", "approval_cancel",
-    "order_pull", "order_done", "keys", "ops_post",
+    "order_pull", "order_done", "keys", "ops_post", "open_requests",
 ];
 
 /// The verbs whose `node` the door's key decides: a node speaks only for itself.
@@ -76,6 +76,7 @@ impl Home {
                 let id = need(&a, "session_id")?;
                 blocking(move || q(st.card_get(&id))).await?
             }
+            "open_requests" => ap.open_requests().map_err(ae),
             "approval_get" => ap.approval_get(&need(&a, "request_id")?).map_err(ae),
             "order_done" => ap.order_done(&need(&a, "order_id")?, a.get("ok").is_some_and(crate::service::truthy), &s(&a, "note").unwrap_or_default()).map_err(ae),
             "keys" => Ok(json!({"grant_pub": ap.keys.grant_pub_b64u(), "ack_pub": ap.keys.ack_pub_spki_b64u(), "ssh_user_ca": ap.keys.ssh_ca_pub()})),

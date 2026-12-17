@@ -15,16 +15,22 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::conv::{self, ReadQuery, Target};
+use crate::events::{self, Entry, Events, Kind, State as Closed};
+use crate::files;
 use crate::fleet::Fleet;
 use crate::gate::{Browser, Gate, Lock, Refusal};
 use crate::live::{self, Live};
-use crate::sessions::{platform_of, Sessions};
+use crate::machines;
+use crate::voice;
+use crate::sessions::{platform_of, RunState, Sessions};
+use crate::term;
 use crate::tree::TreeCache;
 use crate::web::{self, Web};
 
 const BODY_LIMIT: usize = 256 * 1024;
 const FRESH: Duration = Duration::from_secs(3);
 const MODELS_TIMEOUT: Duration = Duration::from_secs(20);
+const WORK_TIMEOUT: Duration = Duration::from_secs(30);
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 const DAYS_DEFAULT: u32 = 30;
 const DAYS_MAX: u32 = 365;
@@ -44,6 +50,7 @@ pub struct App {
     pub gate: Gate,
     pub fleet: Arc<dyn Fleet>,
     pub sessions: Sessions,
+    pub events: Arc<Events>,
     pub tree: Arc<TreeCache>,
     pub web: Web,
     pub live: Live,
@@ -61,7 +68,7 @@ impl ApiError {
         ApiError { status, body: json!({"error": code, "detail": detail}) }
     }
 
-    fn with(mut self, key: &str, value: Value) -> ApiError {
+    pub fn with(mut self, key: &str, value: Value) -> ApiError {
         self.body[key] = value;
         self
     }
@@ -98,7 +105,7 @@ impl App {
         }
     }
 
-    fn reader(&self, headers: &HeaderMap) -> Result<Browser, ApiError> {
+    pub fn reader(&self, headers: &HeaderMap) -> Result<Browser, ApiError> {
         self.gate.may_read(headers).map_err(|r| self.refuse(r))
     }
 
@@ -108,7 +115,7 @@ impl App {
     }
 
     /// An act: the lock must be open. It moves the lock's end, so the sockets hear of it.
-    fn actor(&self, headers: &HeaderMap) -> Result<Browser, ApiError> {
+    pub fn actor(&self, headers: &HeaderMap) -> Result<Browser, ApiError> {
         let browser = self.gate.may_act(headers).map_err(|r| self.refuse(r))?;
         self.live.locks_changed();
         Ok(browser)
@@ -118,13 +125,13 @@ impl App {
         Target::new(&self.sessions.known_nodes(), node, id)
     }
 
-    fn known_node(&self, node: &str) -> Result<(), ApiError> {
+    pub fn known_node(&self, node: &str) -> Result<(), ApiError> {
         self.sessions.known_nodes().iter().any(|n| n == node).then_some(()).ok_or_else(|| ApiError::new(404, "no_node", "no such node"))
     }
 }
 
 /// The body of a POST, which must say it is JSON.
-fn json_body<T: DeserializeOwned>(headers: &HeaderMap, body: &Bytes) -> Result<T, ApiError> {
+pub fn json_body<T: DeserializeOwned>(headers: &HeaderMap, body: &Bytes) -> Result<T, ApiError> {
     let is_json = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("application/json"));
     if !is_json {
         return Err(ApiError::new(415, "content_type", "send application/json"));
@@ -206,7 +213,7 @@ async fn read(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)):
     if q.before.is_some() && q.after.is_some() {
         return Err(ApiError::new(400, "bad_query", "before and after exclude each other"));
     }
-    let query = ReadQuery { before: q.before, after: q.after, limit: q.limit, wait_s: 0 };
+    let query = ReadQuery { before: q.before, after: q.after, limit: q.limit, wait_s: 0, agent: None };
     let mut page = conv::read(app.fleet.as_ref(), &target, &query).await?;
     if let Some(page) = page.as_object_mut() {
         page.remove("ok");
@@ -234,6 +241,182 @@ async fn interrupt(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, 
     json_body::<Value>(&headers, &body)?;
     let target = app.target(&node, &id)?;
     Ok(Json(conv::interrupt(app.fleet.as_ref(), &target).await?))
+}
+
+#[derive(Deserialize)]
+struct EventsQuery {
+    closed: Option<usize>,
+}
+
+async fn events_list(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<EventsQuery>) -> Reply {
+    app.reader(&headers)?;
+    let entries = app.events.list(&app.sessions.snapshot(), q.closed.unwrap_or(50).min(events::KEEP_CLOSED));
+    Ok(Json(json!({"entries": entries})))
+}
+
+async fn event_get(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    app.reader(&headers)?;
+    let entry = app.events.get(&id, &app.sessions.snapshot()).ok_or_else(|| ApiError::new(404, "no_event", "no such entry"))?;
+    Ok(Json(serde_json::to_value(entry).unwrap_or_default()))
+}
+
+/// The page tells Houston that an approval was decided, so the list asks alcor again at once. It changes nothing else.
+async fn events_refresh(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Reply {
+    app.own_page(&headers)?;
+    json_body::<Value>(&headers, &body)?;
+    app.events.approvals_changed();
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+struct EventAnswer {
+    text: Option<String>,
+    option: Option<String>,
+    approve: Option<bool>,
+}
+
+fn said(text: &Option<String>) -> Option<&str> {
+    text.as_deref().map(str::trim).filter(|t| !t.is_empty())
+}
+
+/// Put `message` into the session: `send`, or `resume` with it as the prompt when the session has stopped.
+async fn tell(app: &App, entry: &Entry, message: &str) -> Result<(), ApiError> {
+    let target = app.target(&entry.node, &entry.session)?;
+    let stopped = app.sessions.snapshot().sessions.iter().any(|s| s.node == entry.node && s.id == entry.session && s.state == RunState::Stopped);
+    if stopped {
+        return Ok(conv::resume(app.fleet.as_ref(), &target, message).await?);
+    }
+    match conv::send(app.fleet.as_ref(), &target, message).await? {
+        sent if sent["submitted"] == json!(true) => Ok(()),
+        _ => Err(ApiError::new(502, "not_sent", "the session did not take the message")),
+    }
+}
+
+/// What a plan's harness is told, and the line kept as the answer.
+async fn answer_plan(app: &App, entry: &Entry, harness_id: &str, a: &EventAnswer) -> Result<String, ApiError> {
+    let approve = a.approve.ok_or_else(|| ApiError::new(400, "bad_answer", "a plan takes approve"))?;
+    let reason = said(&a.text).unwrap_or_default();
+    if !approve && reason.is_empty() {
+        return Err(ApiError::new(400, "bad_answer", "rejecting a plan needs a reason"));
+    }
+    let target = app.target(&entry.node, &entry.session)?;
+    let args = json!({"id": harness_id, "approve": approve, "reason": reason});
+    let done = conv::harness(app.fleet.as_ref(), &target, "plan_answer", args, WORK_TIMEOUT).await?;
+    if done["answered"] != json!(true) {
+        return Err(ApiError::new(422, "refused", "the harness did not take the answer"));
+    }
+    Ok(if approve { "approved".into() } else { reason.into() })
+}
+
+fn reply_to(entry: &Entry, a: &EventAnswer) -> Result<String, ApiError> {
+    let bad = |why: &str| ApiError::new(400, "bad_answer", why);
+    let picked = a.option.as_deref().map(|o| entry.options.iter().any(|x| x == o).then_some(o).ok_or_else(|| bad("that is not one of the options"))).transpose()?;
+    picked.or(said(&a.text)).map(str::to_string).ok_or_else(|| bad("an answer needs an option or text"))
+}
+
+async fn event_answer(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
+    app.actor(&headers)?;
+    let a: EventAnswer = json_body(&headers, &body)?;
+    close_event(&app, &id, Some(a)).await
+}
+
+async fn event_dismiss(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
+    app.actor(&headers)?;
+    json_body::<Value>(&headers, &body)?;
+    close_event(&app, &id, None).await
+}
+
+/// Answer an entry, or dismiss it when `answer` is None. It closes only after the message went through, and one answer at a time.
+async fn close_event(app: &App, id: &str, answer: Option<EventAnswer>) -> Reply {
+    let _claim = app.events.claim(id).ok_or_else(|| ApiError::new(409, "busy", "an answer for this entry is on its way"))?;
+    let Some(found) = app.events.find_open(id) else {
+        let known = app.events.find(id).is_some();
+        return Err(if known { ApiError::new(409, "closed", "this entry is closed") } else { ApiError::new(404, "no_event", "no such entry") });
+    };
+    let entry = found.entry;
+    let (state, said_line) = match (entry.kind, &answer, found.harness_id) {
+        (Kind::Approval, _, _) if answer.is_some() => return Err(ApiError::new(409, "cannot_answer", "an approval takes the passkey tap in alcor's frame")),
+        (Kind::Approval | Kind::Plan, None, _) => return Err(ApiError::new(409, "cannot_dismiss", "the agent waits for this one")),
+        (Kind::Plan, Some(a), Some(hid)) => (Closed::Answered, answer_plan(app, &entry, &hid, a).await?),
+        (_, Some(a), _) => {
+            let reply = reply_to(&entry, a)?;
+            tell(app, &entry, &format!("Answer to \"{}\" ({}): {reply}", entry.title, entry.id)).await?;
+            (Closed::Answered, reply)
+        }
+        (_, None, _) => {
+            tell(app, &entry, &format!("Answer to \"{}\" ({}): dismissed, no answer needed.", entry.title, entry.id)).await?;
+            (Closed::Dismissed, "dismissed".into())
+        }
+    };
+    let closed = app.events.close(entry, state, &said_line).map_err(|e| ApiError::new(500, "store", &e))?;
+    Ok(Json(serde_json::to_value(closed).unwrap_or_default()))
+}
+
+fn work_id(id: &str) -> Result<(), ApiError> {
+    let ok = !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-:.".contains(&b));
+    ok.then_some(()).ok_or_else(|| ApiError::new(400, "bad_id", "not a work id"))
+}
+
+/// A harness verb's answer without its `ok`.
+async fn passed(app: &App, target: &Target, verb: &str, args: Value, wait_s: u64) -> Reply {
+    let timeout = WORK_TIMEOUT + Duration::from_secs(wait_s);
+    let mut done = conv::harness(app.fleet.as_ref(), target, verb, args, timeout).await?;
+    if let Some(done) = done.as_object_mut() {
+        done.remove("ok");
+    }
+    Ok(Json(done))
+}
+
+async fn work(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>) -> Reply {
+    app.reader(&headers)?;
+    passed(&app, &app.target(&node, &id)?, "work", json!({}), 0).await
+}
+
+#[derive(Deserialize)]
+struct WorkReadParams {
+    before: Option<String>,
+    after: Option<String>,
+    limit: Option<u64>,
+    wait_s: Option<u64>,
+}
+
+async fn work_read(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id, wid)): Path<(String, String, String)>, Query(q): Query<WorkReadParams>) -> Reply {
+    app.reader(&headers)?;
+    work_id(&wid)?;
+    let target = app.target(&node, &id)?;
+    if q.before.is_some() && q.after.is_some() {
+        return Err(ApiError::new(400, "bad_query", "before and after exclude each other"));
+    }
+    let query = ReadQuery { before: q.before, after: q.after, limit: q.limit, wait_s: q.wait_s.unwrap_or(0), agent: Some(wid) };
+    let mut page = conv::read(app.fleet.as_ref(), &target, &query).await?;
+    if let Some(page) = page.as_object_mut() {
+        page.remove("ok");
+    }
+    Ok(Json(page))
+}
+
+#[derive(Deserialize)]
+struct OutputParams {
+    after: Option<String>,
+    wait_s: Option<u64>,
+}
+
+async fn work_output(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id, wid)): Path<(String, String, String)>, Query(q): Query<OutputParams>) -> Reply {
+    app.reader(&headers)?;
+    work_id(&wid)?;
+    let wait_s = q.wait_s.unwrap_or(0).min(25);
+    let mut args = json!({"id": wid, "wait_s": wait_s});
+    if let Some(after) = q.after {
+        args["after"] = json!(after);
+    }
+    passed(&app, &app.target(&node, &id)?, "work_output", args, wait_s).await
+}
+
+async fn work_stop(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id, wid)): Path<(String, String, String)>, body: Bytes) -> Reply {
+    app.actor(&headers)?;
+    json_body::<Value>(&headers, &body)?;
+    work_id(&wid)?;
+    passed(&app, &app.target(&node, &id)?, "work_stop", json!({"id": wid}), 0).await
 }
 
 #[derive(Deserialize)]
@@ -309,8 +492,11 @@ async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Res
     let host_ok = request.uri().path() == "/healthz" || request.headers().get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|h| h.eq_ignore_ascii_case(&app.settings.host));
     let mut res = if host_ok { next.run(request).await } else { ApiError::new(421, "host", "this is not Houston's host").into_response() };
     let headers = res.headers_mut();
+    // A route that serves a file puts a stricter policy of its own.
+    if let Ok(value) = HeaderValue::from_str(&csp(&app.settings)) {
+        headers.entry(header::CONTENT_SECURITY_POLICY).or_insert(value);
+    }
     let fixed = [
-        (header::CONTENT_SECURITY_POLICY, csp(&app.settings)),
         (header::REFERRER_POLICY, "no-referrer".to_string()),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
         (HeaderName::from_static("permissions-policy"), format!("publickey-credentials-get=(self \"{}\"), microphone=(self)", app.settings.approver)),
@@ -337,8 +523,22 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/session/{node}/{id}/read", get(read))
         .route("/api/session/{node}/{id}/send", post(send))
         .route("/api/session/{node}/{id}/interrupt", post(interrupt))
+        .route("/api/events", get(events_list))
+        .route("/api/events/refresh", post(events_refresh))
+        .route("/api/event/{id}", get(event_get))
+        .route("/api/event/{id}/answer", post(event_answer))
+        .route("/api/event/{id}/dismiss", post(event_dismiss))
+        .route("/api/session/{node}/{id}/work", get(work))
+        .route("/api/session/{node}/{id}/work/{wid}/read", get(work_read))
+        .route("/api/session/{node}/{id}/work/{wid}/output", get(work_output))
+        .route("/api/session/{node}/{id}/work/{wid}/stop", post(work_stop))
         .route("/api/start", post(start))
+        .route("/api/machines", get(machines::machines))
+        .route("/api/fleet", get(machines::fleet))
         .route("/api/live", get(live::upgrade))
+        .merge(files::routes())
+        .route("/api/term/{node}", get(term::upgrade))
+        .route("/api/voice", get(voice::upgrade))
         .fallback(web::serve)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -346,27 +546,29 @@ pub fn router(app: Arc<App>) -> Router {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use axum::body::{to_bytes, Body};
     use axum::http::{Method, Request};
     use tower::ServiceExt;
 
     use super::*;
     use crate::fleet::tests::Fake;
+    use crate::fleet::CallError;
     use crate::gate::tests::Rig;
 
-    const HOST: &str = "houston.example.test";
+    pub const HOST: &str = "houston.example.test";
     const CC: &str = "cc0a3b7e7bd495448ea3bea297269e91a8";
 
-    struct Site {
-        router: Router,
-        fake: Arc<Fake>,
-        unlocked: HeaderMap,
-        locked: HeaderMap,
+    pub struct Site {
+        pub app: Arc<App>,
+        pub router: Router,
+        pub fake: Arc<Fake>,
+        pub unlocked: HeaderMap,
+        pub locked: HeaderMap,
         _state: tempfile::TempDir,
     }
 
-    fn site() -> Site {
+    pub fn site() -> Site {
         let rig = Rig::new();
         let (unlocked, locked) = (rig.signed_in("g1"), rig.signed_in("g2"));
         rig.unlock("g3", &unlocked).unwrap();
@@ -378,15 +580,16 @@ mod tests {
             node: "mizar".into(),
             gate: rig.gate,
             sessions: Sessions::new(fleet.clone(), None),
+            events: Arc::new(Events::open(state.path().join("events.json"))),
             tree: TreeCache::new(fleet.clone(), "mizar", Box::new(|_, _| false)),
             web: Web::new(state.path(), None),
             live: Live::new(),
             fleet,
         });
-        Site { router: router(app), fake, unlocked, locked, _state: state }
+        Site { router: router(app.clone()), app, fake, unlocked, locked, _state: state }
     }
 
-    async fn ask(site: &Site, method: Method, uri: &str, headers: &HeaderMap, host: &str, body: &str) -> (StatusCode, HeaderMap, Value) {
+    pub async fn ask(site: &Site, method: Method, uri: &str, headers: &HeaderMap, host: &str, body: &str) -> (StatusCode, HeaderMap, Value) {
         let mut request = Request::builder().method(method).uri(uri).header(header::HOST, host).body(Body::from(body.to_string())).unwrap();
         request.headers_mut().extend(headers.clone());
         let res = site.router.clone().oneshot(request).await.unwrap();
@@ -395,7 +598,7 @@ mod tests {
         (status, headers, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
 
-    fn json_headers(base: &HeaderMap) -> HeaderMap {
+    pub fn json_headers(base: &HeaderMap) -> HeaderMap {
         let mut headers = base.clone();
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
         headers
@@ -429,6 +632,120 @@ mod tests {
         assert_eq!(ask(&site, Method::POST, &uri, &foreign, HOST, say).await.0, StatusCode::FORBIDDEN);
         assert_eq!(ask(&site, Method::POST, &uri, &site.unlocked, HOST, say).await.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
         assert_eq!(ask(&site, Method::POST, "/api/session/elsewhere/x/send", &json_headers(&site.unlocked), HOST, say).await.0, StatusCode::NOT_FOUND);
+    }
+
+    fn event(site: &Site, kind: Kind, options: &[&str]) -> Entry {
+        let new = events::New { kind, node: "mizar".into(), session: CC.into(), name: String::new(), title: "Which?".into(), text: "t".into(), options: options.iter().map(|o| o.to_string()).collect(), path: None };
+        site.app.events.add(new).unwrap()
+    }
+
+    #[tokio::test]
+    async fn every_act_on_events_and_work_needs_the_open_lock_but_reads_and_the_refresh_do_not() {
+        let site = site();
+        let e = event(&site, Kind::Question, &["a"]);
+        let acts = [format!("/api/event/{}/answer", e.id), format!("/api/event/{}/dismiss", e.id), format!("/api/session/mizar/{CC}/work/w1/stop")];
+        for uri in &acts {
+            let (status, _, body) = ask(&site, Method::POST, uri, &json_headers(&site.locked), HOST, r#"{"text": "x"}"#).await;
+            assert_eq!((status, body["error"].as_str()), (StatusCode::LOCKED, Some("locked")), "{uri}");
+            let mut foreign = json_headers(&site.unlocked);
+            foreign.insert(header::ORIGIN, HeaderValue::from_static("https://evil.test"));
+            assert_eq!(ask(&site, Method::POST, uri, &foreign, HOST, "{}").await.0, StatusCode::FORBIDDEN, "{uri}");
+        }
+        assert!(site.app.events.find_open(&e.id).is_some(), "nothing closed");
+        let (status, _, _) = ask(&site, Method::POST, "/api/events/refresh", &json_headers(&site.locked), HOST, "{}").await;
+        assert_eq!(status, StatusCode::OK);
+        for uri in ["/api/events".to_string(), format!("/api/event/{}", e.id)] {
+            assert_eq!(ask(&site, Method::GET, &uri, &site.locked, HOST, "").await.0, StatusCode::OK, "{uri}");
+        }
+        assert_eq!(ask(&site, Method::GET, "/api/events", &HeaderMap::new(), HOST, "").await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(ask(&site, Method::GET, &format!("/api/session/mizar/{CC}/work"), &site.locked, HOST, "").await.0, StatusCode::NOT_IMPLEMENTED, "a harness without work");
+    }
+
+    #[tokio::test]
+    async fn an_answer_reaches_the_session_and_closes_the_entry_once() {
+        let site = site();
+        let e = event(&site, Kind::Question, &["a", "b"]);
+        let uri = format!("/api/event/{}/answer", e.id);
+        let unlocked = json_headers(&site.unlocked);
+        site.fake.script("mizar", "send", vec![Err(CallError::Failed("down".into())), Ok(json!({"ok": true, "submitted": true, "confirmed": "record"}))]);
+        let (status, _, _) = ask(&site, Method::POST, &uri, &unlocked, HOST, r#"{"option": "a"}"#).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(site.app.events.find_open(&e.id).is_some(), "a message that did not go leaves the entry open");
+        assert_eq!(ask(&site, Method::POST, &uri, &unlocked, HOST, r#"{"option": "zzz"}"#).await.0, StatusCode::BAD_REQUEST);
+        let held = site.app.events.claim(&e.id).unwrap();
+        assert_eq!(ask(&site, Method::POST, &uri, &unlocked, HOST, r#"{"option": "a"}"#).await.0, StatusCode::CONFLICT, "one answer at a time");
+        drop(held);
+        let (status, _, body) = ask(&site, Method::POST, &uri, &unlocked, HOST, r#"{"option": "b"}"#).await;
+        assert_eq!((status, body["state"].as_str(), body["answer"].as_str()), (StatusCode::OK, Some("answered"), Some("b")));
+        let sent: Vec<Value> = site.fake.calls.lock().unwrap().iter().filter(|c| c.2 == "send").map(|c| c.3["text"].clone()).collect();
+        assert_eq!(sent.last().unwrap(), &json!(format!("Answer to \"Which?\" ({}): b", e.id)));
+        let (status, _, body) = ask(&site, Method::POST, &uri, &unlocked, HOST, r#"{"option": "a"}"#).await;
+        assert_eq!((status, body["error"].as_str()), (StatusCode::CONFLICT, Some("closed")));
+        assert_eq!(ask(&site, Method::POST, "/api/event/nope/answer", &unlocked, HOST, r#"{"text": "x"}"#).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_stopped_session_is_resumed_with_the_answer_as_its_prompt() {
+        let site = site();
+        site.fake.say("mizar", "list", json!({"ok": true, "sessions": [{"session_id": CC, "alive": false, "state": "idle"}]}));
+        site.fake.say("mizar", "resume", json!({"ok": true}));
+        site.app.sessions.refresh().await;
+        let e = event(&site, Kind::Product, &[]);
+        let uri = format!("/api/event/{}/dismiss", e.id);
+        let (status, _, body) = ask(&site, Method::POST, &uri, &json_headers(&site.unlocked), HOST, "{}").await;
+        assert_eq!((status, body["state"].as_str()), (StatusCode::OK, Some("dismissed")));
+        let calls = site.fake.calls.lock().unwrap();
+        let verbs: Vec<&str> = calls.iter().map(|c| c.2.as_str()).filter(|v| *v != "list").collect();
+        assert_eq!(verbs, ["resume"], "no send to a stopped session");
+        assert!(calls.last().unwrap().3["prompt"].as_str().unwrap().starts_with(&format!("Answer to \"Which?\" ({}): ", e.id)));
+    }
+
+    #[tokio::test]
+    async fn a_plan_is_answered_through_its_harness_and_an_approval_not_at_all() {
+        let site = site();
+        site.fake.say("mizar", "list", json!({"ok": true, "sessions": [{"session_id": CC, "state": "blocked"}]}));
+        site.fake.say("mizar", "plan", json!({"ok": true, "plan": {"id": "pl1", "at": 5, "text": "# Do it"}}));
+        site.fake.say("mizar", "plan_answer", json!({"ok": true, "answered": true}));
+        site.fake.say("alcor", "open_requests", json!({"ok": true, "requests": [{"request_id": "qab", "type": "window", "reason": "gate", "session_id": CC, "session_node": "mizar", "asked_at": 1.0, "modal_url": "https://a.test/modal/approve/qab"}]}));
+        site.app.sessions.refresh().await;
+        let known = site.app.sessions.known_nodes();
+        site.app.events.refresh_plans(site.fake.as_ref(), &known, &site.app.sessions.snapshot()).await;
+        site.app.events.refresh_approvals(site.fake.as_ref()).await;
+        let listed = site.app.events.list(&site.app.sessions.snapshot(), 0);
+        let plan = listed.iter().find(|e| e.kind == Kind::Plan).unwrap().id.clone();
+        let unlocked = json_headers(&site.unlocked);
+        let on = |what: &str, id: &str| format!("/api/event/{id}/{what}");
+        assert_eq!(ask(&site, Method::POST, &on("dismiss", &plan), &unlocked, HOST, "{}").await.0, StatusCode::CONFLICT);
+        assert_eq!(ask(&site, Method::POST, &on("answer", "qab"), &unlocked, HOST, r#"{"approve": true}"#).await.0, StatusCode::CONFLICT);
+        assert_eq!(ask(&site, Method::POST, &on("dismiss", "qab"), &unlocked, HOST, "{}").await.0, StatusCode::CONFLICT);
+        assert_eq!(ask(&site, Method::POST, &on("answer", &plan), &unlocked, HOST, r#"{"approve": false}"#).await.0, StatusCode::BAD_REQUEST, "a rejection needs its reason");
+        let (status, _, body) = ask(&site, Method::POST, &on("answer", &plan), &unlocked, HOST, r#"{"approve": true}"#).await;
+        assert_eq!((status, body["state"].as_str(), body["answer"].as_str()), (StatusCode::OK, Some("answered"), Some("approved")));
+        let calls = site.fake.calls.lock().unwrap();
+        assert_eq!(calls.iter().find(|c| c.2 == "plan_answer").unwrap().3, json!({"id": "pl1", "approve": true, "reason": "", "session_id": CC}));
+        assert!(calls.iter().all(|c| c.2 != "send"), "a plan answer is not a chat message");
+    }
+
+    #[tokio::test]
+    async fn the_machines_and_fleet_reads_need_the_sign_in_and_go_to_alcors_telemetry() {
+        let site = site();
+        site.fake.say("alcor", "metrics", json!({"node": "lyra", "samples": [{"ts": 5.0, "cpu": 1.0}], "ssh": null}));
+        site.fake.say("alcor", "fleet", json!({"nodes": [], "services": [], "edges": [], "mesh": {"nodes": []}}));
+        for uri in ["/api/machines", "/api/machines?node=lyra", "/api/fleet"] {
+            assert_eq!(ask(&site, Method::GET, uri, &HeaderMap::new(), HOST, "").await.0, StatusCode::UNAUTHORIZED, "{uri} signed out");
+        }
+        let (status, _, body) = ask(&site, Method::GET, "/api/machines?node=lyra&after=4.5", &site.locked, HOST, "").await;
+        assert_eq!((status, body["samples"][0]["ts"].as_f64()), (StatusCode::OK, Some(5.0)), "reading needs no open lock");
+        assert_eq!(ask(&site, Method::GET, "/api/fleet", &site.locked, HOST, "").await.0, StatusCode::OK);
+        let sent = site.fake.calls.lock().unwrap().iter().map(|c| (c.0.clone(), c.1.clone(), c.2.clone(), c.3.clone())).collect::<Vec<_>>();
+        assert_eq!(sent[0], ("alcor".into(), "telemetry".into(), "metrics".into(), json!({"node": "lyra", "after": 4.5, "wait_s": 20})));
+        assert_eq!(sent[1].2, "fleet");
+        let (status, _, body) = ask(&site, Method::GET, "/api/machines?node=a%20b%3B", &site.locked, HOST, "").await;
+        assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some("bad_node")));
+        site.fake.script("alcor", "fleet", vec![Err(CallError::Unsupported)]);
+        assert_eq!(ask(&site, Method::GET, "/api/fleet", &site.locked, HOST, "").await.0, StatusCode::BAD_GATEWAY);
+        site.fake.say("alcor", "fleet", json!({"ok": false, "error": "refused"}));
+        assert_eq!(ask(&site, Method::GET, "/api/fleet", &site.locked, HOST, "").await.0, StatusCode::BAD_GATEWAY);
     }
 
     #[tokio::test]

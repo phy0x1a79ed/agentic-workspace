@@ -3,6 +3,7 @@
   --bd: #2a2a30; --bd2: #38383f;
   --tx: #e8e8ec; --tx2: #a0a0b0; --tx3: #8a8a98;
   --ac: #3b82f6; --acx: #fff; --ok: #10b981; --warn: #eab308; --dng: #ef4444; --agent: #a855f7;
+  --add: #0f3d2b; --del: #4a1a1f;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color-scheme: dark;

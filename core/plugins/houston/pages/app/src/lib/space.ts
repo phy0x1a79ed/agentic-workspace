@@ -9,6 +9,8 @@ import type { Facts } from './types';
 export interface Messages {
   /** Ask for the passkey tap. The listener settles when the dialog closes; `lock` tells the outcome. */
   unlock: void;
+  /** Show this file in the Files module. */
+  open_file: { node: string; path: string };
 }
 
 export class Space {

@@ -207,6 +207,19 @@ impl Gate {
         Ok(browser)
     }
 
+    /// An act that arrives on a connection already open: the lock moves to an hour from now, or the answer is false.
+    pub fn touch(&self, browser: &Browser) -> bool {
+        let now = (self.clock)();
+        let mut state = self.state();
+        match state.locks.get_mut(&browser.id).filter(|until| **until > now && browser.until > now) {
+            Some(until) => {
+                *until = now + LOCK_S;
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn unlock(&self, browser: &Browser, grant: &str) -> Result<Lock, Refusal> {
         let now = (self.clock)();
         let nonce = self.state().sign_ins.get(&browser.id).map(|s| s.nonce.clone()).ok_or(Refusal::SignIn)?;

@@ -63,13 +63,16 @@ const DSH: [(&str, &str, Option<u64>); 8] = [
     ("respond", "Answer what a session waits on: allow or reject an approval, or pick the answer to a question. The harness's own page answers the same asks.", Some(30)),
 ];
 
-pub const CONTRACT_VERBS: [&str; 20] = [
+pub const CONTRACT_VERBS: [&str; 25] = [
     "platform", "resolve", "find", "status", "list", "send", "interrupt", "start", "stop", "resume", "set", "compact", "models",
-    "allowance", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp", "read",
+    "allowance", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp", "read", "plan", "plan_answer", "work",
+    "work_output", "work_stop",
 ];
 
 /// The optional parts of harness@1 dsh serves.
-pub const CAPABILITIES: [&str; 8] = ["models", "allowance", "shared_process", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp"];
+/// `work_output` is left out: the fork shows a client no output of a background command.
+pub const CAPABILITIES: [&str; 13] =
+    ["models", "allowance", "shared_process", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp", "read", "plan", "plan_answer", "work", "work_stop"];
 
 /// Every argument `start` honours. reflection refuses any other by name.
 pub const START_OPTIONS: [&str; 15] = [
@@ -120,6 +123,24 @@ fn contract_params(verb: &str) -> Value {
             pd("before", "string", "A cursor: the items that end there. Excludes `after`."),
             pd("after", "string", "A cursor: the items past it, oldest first. Excludes `before`."),
             pd("wait_s", "integer", "With `after`, wait up to this many seconds (at most 25) for an item, the live text, the state or the queue to change."),
+            pd("agent", "string", "The id of a subagent from `work`: read its conversation instead."),
+        ]),
+        "plan" | "work" => json!([{"name": "session_id", "type": "string", "required": true, "description": "The session."}]),
+        "plan_answer" => json!([
+            {"name": "session_id", "type": "string", "required": true, "description": "The session."},
+            {"name": "id", "type": "string", "required": true, "description": "The id of the plan, from `plan`."},
+            {"name": "approve", "type": "boolean", "required": true, "description": "Approve the plan, or reject it."},
+            pd("reason", "string", "What the agent reads when the plan is rejected. Required then."),
+        ]),
+        "work_output" => json!([
+            {"name": "session_id", "type": "string", "required": true, "description": "The session."},
+            {"name": "id", "type": "string", "required": true, "description": "The id of a background command, from `work`."},
+            pd("after", "string", "The `end` of the last answer."),
+            pd("wait_s", "integer", "Wait up to this many seconds (at most 25) for new output."),
+        ]),
+        "work_stop" => json!([
+            {"name": "session_id", "type": "string", "required": true, "description": "The session."},
+            {"name": "id", "type": "string", "required": true, "description": "The id of the work to stop, from `work`."},
         ]),
         "compact" => target_plus(&[("followup", "string"), ("delay_ms", "integer")]),
         _ => unreachable!("{verb} is no contract verb"),
@@ -150,6 +171,11 @@ pub fn specs() -> Vec<Spec> {
         verb,
         description: match *verb {
             "read" => "Pages a session's conversation from its end, and follows it. Never writes. The cursors are opaque; a cursor that no longer fits answers code stale_cursor.".into(),
+            "plan" => "The plan that waits for a person's review, or null.".into(),
+            "plan_answer" => "Approve a plan, or reject it with a reason the agent reads. Only the plugin houston may call it.".into(),
+            "work" => "The session's todos, its subagents and its background commands. Never writes.".into(),
+            "work_output" => "A background command's output. The fork shows a client none, so it answers unsupported.".into(),
+            "work_stop" => "Interrupt a continuable subagent. Only the plugin houston may call it. A background command cannot be stopped.".into(),
             _ => format!("Harness contract verb `{verb}` for DeepSeek harness sessions."),
         },
         params: contract_params(verb),
@@ -337,6 +363,11 @@ impl App {
             "live_session_ids" => s.live_session_ids().await,
             "mcp" => Ok(s.mcp(args, fork_pid)),
             "read" => s.read(args, who).await,
+            "plan" => s.plan(args, who).await,
+            "plan_answer" => s.plan_answer(args, who).await,
+            "work" => s.work(args, who).await,
+            "work_output" => Ok(Sessions::work_output()),
+            "work_stop" => s.work_stop(args, who).await,
             "revive_pinned" => Ok(self.revive().await),
             "revive_report" => Ok(self.revive_report()),
             other => Ok(contract::refusal(format!("harness-ds has no verb {other}"))),

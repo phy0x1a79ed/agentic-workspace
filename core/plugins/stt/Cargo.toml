@@ -1,0 +1,27 @@
+[package]
+name = "awm-plugin-stt"
+description = "stt: speech to text for the fleet, from Claude Code's dictation kept hot in a container."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "stt"
+path = "src/lib.rs"
+
+[[bin]]
+name = "stt"
+path = "src/main.rs"
+
+[dependencies]
+awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
+anyhow.workspace = true
+libc.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+vt100 = "0.15"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

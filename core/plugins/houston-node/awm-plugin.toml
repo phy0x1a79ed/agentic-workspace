@@ -1,0 +1,23 @@
+# houston-node: the part of Houston on each node, for its files and its terminal. Only the
+# plugin `houston` may call it, and no agent can: its verbs are no user verbs, and each handler
+# checks the calling plugin. It runs on every node but alcor, which holds the sign-ins, and deneb,
+# which is public.
+[plugin]
+name = "houston-node"
+version = "0.1.0"
+exclusive = true
+
+[[service]]
+name = "houston-node"
+
+[[tool]]
+name = "houston-node"
+major = 1
+level = "public"
+user = false
+verbs = ["list", "text", "raw", "changes", "diff", "write", "mkdir", "rename", "delete", "upload"]
+
+[needs]
+secrets = []
+network = []
+platform = ["linux"]

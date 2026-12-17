@@ -135,6 +135,9 @@ pub mod stub {
         pub history: Vec<Value>,
         /// The `projections.values` the tail page carries.
         pub projections: Value,
+        /// The `subagent.list` entries of every parent, and the events `subagent.history` serves.
+        pub children: Vec<Value>,
+        pub child_history: Vec<Value>,
         /// Methods the stub refuses, with `{code, message}`.
         pub refuse: Vec<String>,
         /// Methods the stub refuses with a code and message of their own.
@@ -241,6 +244,8 @@ pub mod stub {
             (_, Some(v)) => v,
             ("session.list", _) => json!({"items": g.items}),
             ("session.history", _) => history_page(&g.history, &g.projections, &body["payload"]),
+            ("subagent.list", _) => json!({"entries": g.children, "parentAvailable": true}),
+            ("subagent.history", _) => history_page(&g.child_history, &Value::Null, &body["payload"]),
             ("commands/execute", _) => {
                 let line = body["payload"]["args"]["line"].as_str().unwrap_or_default();
                 match g.commands.iter().rev().find(|(l, _)| l == line) {

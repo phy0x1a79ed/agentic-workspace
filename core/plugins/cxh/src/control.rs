@@ -94,7 +94,7 @@ impl App {
     pub fn leave_plan(&self, thread: &str) -> Option<String> {
         self.store.get(thread).filter(|r| r.plan_mode)?;
         self.store.update(thread, |r| r.plan_mode = false);
-        self.server.tracker.change(thread, |l| l.plan.take())
+        self.server.tracker.change(thread, |l| l.plan.take()).map(|p| p.text)
     }
 
     /// The person accepted the plan: leave plan mode and tell the board the plan was approved.
@@ -498,7 +498,7 @@ pub mod tests {
         let rec = app.store.get(THREAD).unwrap();
         assert_eq!((rec.model.as_str(), rec.effort.as_deref(), rec.cwd.as_str(), rec.plan_mode), ("m2", Some("high"), "/elsewhere", true));
         assert_eq!(App::collaboration(&rec)["settings"]["model"], "m2", "the next plan turn sends the new model");
-        app.server.tracker.change(THREAD, |l| l.plan = Some("the plan".into()));
+        app.server.tracker.change(THREAD, |l| l.plan = Some(crate::threads::Plan { id: "p".into(), at: 0, text: "the plan".into() }));
         assert_eq!(app.leave_plan(THREAD).as_deref(), Some("the plan"));
         assert_eq!(app.leave_plan(THREAD), None, "a second approval finds neither the mode nor the plan");
         app.settings_changed(THREAD, None, None, None, Some("default".into()));
@@ -507,7 +507,7 @@ pub mod tests {
 
     #[test]
     fn only_a_trusted_caller_or_a_plugin_that_names_no_session_may_approve() {
-        let who = |session: Option<&str>, trusted, plugin| Who { session: session.map(str::to_string), trusted, plugin, remote: false };
+        let who = |session: Option<&str>, trusted, plugin| Who { session: session.map(str::to_string), trusted, plugin, ..Who::default() };
         assert!(who(None, true, false).may_approve());
         assert!(who(None, false, true).may_approve());
         assert!(!who(None, false, false).may_approve(), "a session that dropped its key");
