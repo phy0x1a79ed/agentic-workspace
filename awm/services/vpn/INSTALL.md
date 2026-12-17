@@ -89,15 +89,18 @@ host's loopback only at `bounce_port` (ubc `2222`, proton `2223`). An
   `$AWM_DIR/services/vpn/bounce_callers`. The cloud `hpc_ssh` role writes that
   file on altair from the edge keys of every node with a sockeye edge.
 - **Routes:** the cloud `hpc_ssh` role renders `vpn_ubc`. On altair it points at
-  `localhost:2222` with the bounce key. Elsewhere it adds `ProxyJump altair` and
-  the node's edge key.
+  `localhost:2222` with the bounce key, as it does on any node that runs the plugin.
+  Elsewhere it adds `ProxyJump altair` and the node's edge key.
 - **Host keys** are regenerated per container start, so `vpn_ubc` uses
   `StrictHostKeyChecking no` and `UserKnownHostsFile /dev/null`.
 
 ## 4b. Keeping the `ubc` exit up
 
-**CAUTION** UBC ends an account's oldest session once it holds about three, so run
-the `vpn` plugin on altair only. The service dials `ubc` when it starts and
+**CAUTION** UBC ends an account's oldest session once it holds about three, and a
+second node's cold start has ended altair's 20-day tunnel. Run the `vpn` plugin on
+altair, and on another node only when that node is in the cloud project's
+`awm_plugins_homed.vpn` (the `hpc_ssh` role then points its `vpn_ubc` at its own
+bounce). The service dials `ubc` when it starts and
 re-dials when docker reports the container died. Each dial spends a `cwl` Duo
 push. After three dials in a row that fail or live under ten minutes, it stops and
 pages the operator. `vpn up --profile ubc` starts it again. `vpn down` stops
