@@ -126,13 +126,15 @@ cases (walk the real cases through the module design)
 - Approvals today: `approval_request` has the types ask, window and credential, in the `requests` table, for 24 h. Windows and credentials need a passkey in alcor's frame and return a signed grant. Plugin commits, browser profiles, SSH certificates and service switches go this way. Claude tool permissions do not exist here, because the sessions run in bypass mode.
 - The Trilium pages are plain scripts in code notes, not Svelte and not frames: Control panel 669 lines, Fleet status 773 lines (nodes, services, edges, call graph, plugins). The nodes, services and edges come from alcor's `/api/metrics`, pulled while the page is visible. The session cards come from vault notes. A port needs the same alcor sign-in, alcor's passkey frame, and new styling on `@awm/primitives`.
 
+- From journal-sync/plan, 2026-12-17: a node's journals can be read while it is off, from alcor's copy (not alcor's own). Private projects are hidden from sessions outside them, and private journals open for 8 hours on Tony's approval. So the session tree's server must be allowed to read the private projects' links, and that approval must appear in Events.
+
 ## Workers
 
 All four have reported, and their findings are above. Their evidence is in `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
 
 - layout mock (Sonnet): one clickable page of the phone and desktop layout, in `tmp/layout/`.
 
-Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes that are off. Started on Tony's word. It is outside this interview.
+Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4 (journal 5704341c-cf6a-4704-8443-fe0a54597f9b).
 
 ## Closed
 
