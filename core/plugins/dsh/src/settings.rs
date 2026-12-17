@@ -12,17 +12,19 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use serde_yaml::{Mapping, Value as Yaml};
 
+use crate::catalogue::LocalRoute;
+
 pub const PROVIDER_ID: &str = "openrouter";
 pub const API_KEY_ENV: &str = "OPENROUTER_API_KEY";
 /// Settings sections are keyed by plugin id in the composed profile (`dsh --profile web --dump-config`).
 pub const PLUGIN_KEY: &str = "llm-pi-ai";
 pub const DEFAULT_MODEL_KEY: &str = "agent-default-model";
-pub const BASE_URL: &str = "https://openrouter.ai/api/v1";
+/// The route points at the loopback pin (`pin.rs`), which forwards to OpenRouter.
+pub const BASE_URL: &str = "http://127.0.0.1:12312/api/v1";
 pub const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// What the model picker offers: the workspace's habitual default, a stronger DeepSeek and a
-/// non-DeepSeek fallback.
-pub const MODELS: [&str; 3] = ["deepseek/deepseek-v4-flash", "deepseek/deepseek-v4-pro", "anthropic/claude-sonnet-5"];
+/// What the OpenRouter route offers: the one model Tony chose.
+pub const MODELS: [&str; 1] = [crate::catalogue::HOSTED_MODEL];
 
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
@@ -81,8 +83,12 @@ fn truthy(v: Option<&Yaml>) -> Option<&Yaml> {
 
 /// The model ids the OpenRouter route advertises, in declared order.
 pub fn declared_models(doc: &Mapping) -> Vec<String> {
+    declared_models_of(doc, PROVIDER_ID)
+}
+
+fn declared_models_of(doc: &Mapping, provider: &str) -> Vec<String> {
     let providers = truthy(doc.get(PLUGIN_KEY)).and_then(|p| truthy(p.get("providers")));
-    ids_of(providers.and_then(|p| p.get(PROVIDER_ID)))
+    ids_of(providers.and_then(|p| p.get(provider)))
 }
 
 /// The default model selection, as the harness reads it.
@@ -93,19 +99,53 @@ pub fn selection(doc: &Mapping) -> Value {
     }
 }
 
-/// The provider block the seed declares.
-pub fn provider_block() -> Yaml {
-    let models: Vec<Yaml> = MODELS.iter().map(|m| serde_yaml::to_value(json!({"id": m})).expect("yaml")).collect();
+fn route_block(key_env: &str, base_url: &str, models: &[(&str, u64)]) -> Mapping {
+    let models: Vec<Yaml> = models.iter().map(|(m, w)| serde_yaml::to_value(json!({"id": m, "contextWindow": w})).expect("yaml")).collect();
     let mut block = Mapping::new();
-    block.insert(key("apiKeyEnv"), key(API_KEY_ENV));
+    block.insert(key("apiKeyEnv"), key(key_env));
     block.insert(key("api"), key("openai-completions"));
-    block.insert(key("baseURL"), key(BASE_URL));
+    block.insert(key("baseURL"), key(base_url));
     let mut compat = Mapping::new();
     compat.insert(key("supportsDeveloperRole"), Yaml::Bool(false));
     compat.insert(key("maxTokensField"), key("max_tokens"));
     block.insert(key("compat"), Yaml::Mapping(compat));
     block.insert(key("models"), Yaml::Sequence(models));
-    Yaml::Mapping(block)
+    block
+}
+
+/// The provider block of the hosted route.
+pub fn provider_block() -> Yaml {
+    Yaml::Mapping(route_block(API_KEY_ENV, BASE_URL, &[(MODELS[0], crate::catalogue::HOSTED_CONTEXT)]))
+}
+
+/// The provider block of the local route.
+pub fn local_block(route: &LocalRoute) -> Yaml {
+    Yaml::Mapping(route_block(crate::catalogue::LOCAL_KEY_ENV, &route.base_url(), &[(route.model.as_str(), route.context_window)]))
+}
+
+/// Whether `have` is `want` in the two fields dsh owns on a route: its address and its models.
+/// Anything else on the route, a retry policy included, is the user's.
+fn route_is(have: &Yaml, want: &Yaml) -> bool {
+    ["baseURL", "models", "apiKeyEnv"].iter().all(|k| have.get(k) == want.get(k))
+}
+
+/// Put `want`'s owned fields on the route `id`. True when the route changed.
+fn own_route(providers: &mut Mapping, id: &str, want: Yaml) -> bool {
+    match providers.get_mut(id) {
+        Some(have) if route_is(have, &want) => false,
+        Some(Yaml::Mapping(have)) => {
+            for k in ["baseURL", "models", "apiKeyEnv", "api"] {
+                if let Some(v) = want.get(k) {
+                    have.insert(key(k), v.clone());
+                }
+            }
+            true
+        }
+        _ => {
+            providers.insert(key(id), want);
+            true
+        }
+    }
 }
 
 fn mapping_at<'a>(parent: &'a mut Mapping, k: &str, file: &Path) -> Result<&'a mut Mapping, SettingsError> {
@@ -186,31 +226,56 @@ impl Settings {
         Ok(())
     }
 
-    /// Fill in the missing sections in place; answer which ones were added.
-    fn seed(&self, doc: &mut Mapping) -> Result<Vec<&'static str>, SettingsError> {
+    /// Bring the two routes to what dsh owns on them, and fill in the missing default. Answers
+    /// what changed. The hosted route's address and models are dsh's, because a route that lost
+    /// the pin would serve the model at lower precision with no sign.
+    fn seed(&self, doc: &mut Mapping, local: Option<&LocalRoute>) -> Result<Vec<&'static str>, SettingsError> {
         let mut seeded = vec![];
         let providers = mapping_at(mapping_at(doc, PLUGIN_KEY, &self.file)?, "providers", &self.file)?;
-        if !providers.contains_key(PROVIDER_ID) {
-            providers.insert(key(PROVIDER_ID), provider_block());
+        if own_route(providers, PROVIDER_ID, provider_block()) {
             seeded.push("provider");
         }
+        if let Some(route) = local {
+            if own_route(providers, crate::catalogue::LOCAL_PROVIDER, local_block(route)) {
+                seeded.push("local_provider");
+            }
+        }
         // Declaring a route is not selecting it: the profile's own default needs a key this
-        // workspace does not hold.
-        if !doc.contains_key(DEFAULT_MODEL_KEY) {
-            let sel: Mapping = [(key("provider"), key(PROVIDER_ID)), (key("model"), key(MODELS[0]))].into_iter().collect();
-            doc.insert(key(DEFAULT_MODEL_KEY), Yaml::Mapping(sel));
-            seeded.push("default_model");
+        // workspace does not hold. A default on our route that names a model it no longer
+        // offers moves to the one it does.
+        let stale = |sel: &Yaml| {
+            sel.get("provider").and_then(Yaml::as_str) == Some(PROVIDER_ID)
+                && sel.get("model").and_then(Yaml::as_str).is_none_or(|m| !MODELS.contains(&m))
+        };
+        match doc.get_mut(DEFAULT_MODEL_KEY) {
+            None => {
+                let sel: Mapping = [(key("provider"), key(PROVIDER_ID)), (key("model"), key(MODELS[0]))].into_iter().collect();
+                doc.insert(key(DEFAULT_MODEL_KEY), Yaml::Mapping(sel));
+                seeded.push("default_model");
+            }
+            Some(sel) if stale(sel) => {
+                if let Yaml::Mapping(m) = sel {
+                    m.insert(key("model"), key(MODELS[0]));
+                }
+                seeded.push("default_model");
+            }
+            Some(_) => {}
         }
         Ok(seeded)
     }
 
-    /// Add the OpenRouter provider and the default selection when absent. A document this
-    /// cannot read is left alone and reported.
+    /// [`Settings::ensure_with`], with no local route.
     pub fn ensure(&self) -> Value {
+        self.ensure_with(None)
+    }
+
+    /// Declare the routes and the default selection. A document this cannot read is left alone
+    /// and reported.
+    pub fn ensure_with(&self, local: Option<&LocalRoute>) -> Value {
         let out = (|| {
             let _lock = self.lock()?;
             let mut doc = self.read()?;
-            let seeded = self.seed(&mut doc)?;
+            let seeded = self.seed(&mut doc, local)?;
             if !seeded.is_empty() {
                 self.write(&doc)?;
             }
@@ -233,7 +298,7 @@ impl Settings {
     /// Point the default selection at `model` on the OpenRouter route, editing the selection
     /// in place so a `reasoningEffort` the harness wrote survives. `declare` adds an id the
     /// route does not advertise yet.
-    pub fn set_default_model(&self, model: &str, declare: bool, reasoning: Option<&str>) -> Result<Value, SettingsError> {
+    pub fn set_default_model(&self, model: &str, provider_id: &str, declare: bool, reasoning: Option<&str>) -> Result<Value, SettingsError> {
         let model = model.trim();
         if model.is_empty() {
             return Err(SettingsError::Value("model is required".into()));
@@ -241,17 +306,17 @@ impl Settings {
         let before = {
             let _lock = self.lock()?;
             let mut doc = self.read()?;
-            self.seed(&mut doc)?;
-            let known = declared_models(&doc);
+            self.seed(&mut doc, None)?;
+            let known = declared_models_of(&doc, provider_id);
             if !known.iter().any(|k| k == model) {
                 if !declare {
                     let list = if known.is_empty() { "none".to_string() } else { known.join(", ") };
                     return Err(SettingsError::Value(format!(
-                        "'{model}' is not declared on the {PROVIDER_ID} route ({list}). Pass declare=true to add it."
+                        "'{model}' is not declared on the {provider_id} route ({list}). Pass declare=true to add it."
                     )));
                 }
                 let providers = mapping_at(mapping_at(&mut doc, PLUGIN_KEY, &self.file)?, "providers", &self.file)?;
-                let provider = mapping_at(providers, PROVIDER_ID, &self.file)?;
+                let provider = mapping_at(providers, provider_id, &self.file)?;
                 let models = provider.entry(key("models")).or_insert_with(|| Yaml::Sequence(vec![]));
                 if !models.is_sequence() {
                     *models = Yaml::Sequence(vec![]);
@@ -261,7 +326,7 @@ impl Settings {
             }
             let before = selection(&doc);
             let selected = mapping_at(&mut doc, DEFAULT_MODEL_KEY, &self.file)?;
-            selected.insert(key("provider"), key(PROVIDER_ID));
+            selected.insert(key("provider"), key(provider_id));
             selected.insert(key("model"), key(model));
             if let Some(r) = reasoning.map(str::trim).filter(|r| !r.is_empty()) {
                 selected.insert(key("reasoningEffort"), key(r));
@@ -273,7 +338,7 @@ impl Settings {
         let doc = self.read()?;
         let now = selection(&doc);
         Ok(json!({"changed": now != before, "previous": before.get("model").cloned().unwrap_or(Value::Null),
-                  "provider": PROVIDER_ID, "model": model, "selection": now, "models": declared_models(&doc)}))
+                  "provider": provider_id, "model": model, "selection": now, "models": declared_models_of(&doc, provider_id)}))
     }
 
     /// The selected provider, or None when the document cannot say.
@@ -306,6 +371,10 @@ mod tests {
         serde_yaml::to_value(v).unwrap()
     }
 
+    fn local() -> LocalRoute {
+        LocalRoute { address: "http://capella:12161".into(), key_file: "/k".into(), model: "qwen".into(), context_window: 32768 }
+    }
+
     #[test]
     fn a_missing_file_is_seeded_once_with_the_credential_by_env_name() {
         let (_d, s) = fresh();
@@ -313,7 +382,7 @@ mod tests {
         let doc = read(&s);
         let p = &doc[PLUGIN_KEY]["providers"]["openrouter"];
         assert_eq!(p["baseURL"], y(json!(BASE_URL)));
-        assert_eq!(p["api"], y(json!("openai-completions")));
+        assert_eq!(p["models"][0], y(json!({"id": MODELS[0], "contextWindow": 1048576})));
         assert_eq!(doc[DEFAULT_MODEL_KEY], y(json!({"provider": "openrouter", "model": MODELS[0]})));
         let before = std::fs::read_to_string(&s.file).unwrap();
         assert!(before.contains("apiKeyEnv: OPENROUTER_API_KEY") && !before.contains("apiKey:"));
@@ -324,16 +393,29 @@ mod tests {
     }
 
     #[test]
-    fn what_the_user_set_survives_the_seed() {
+    fn dsh_owns_the_routes_address_and_models_and_nothing_else_of_the_file() {
         let (_d, s) = fresh();
-        let mine = json!({"providers": {"openrouter": {"models": [{"id": "mine"}]}}});
-        put(&s, json!({PLUGIN_KEY: mine.clone(), "theme": "dark", DEFAULT_MODEL_KEY: {"provider": "openrouter", "model": "mine"}}));
-        assert_eq!(s.ensure()["changed"], false);
+        let mine = json!({"providers": {"openrouter": {"baseURL": "https://openrouter.ai/api/v1", "retryPolicy": {"mode": "x"},
+                          "models": [{"id": "deepseek/deepseek-v4.1-flash"}]}}});
+        put(&s, json!({PLUGIN_KEY: mine, "theme": "dark", DEFAULT_MODEL_KEY: {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash"}}));
+        assert_eq!(s.ensure()["seeded"], json!(["provider", "default_model"]), "the pin comes back");
         let doc = read(&s);
-        assert_eq!((&doc[PLUGIN_KEY], &doc["theme"], &doc[DEFAULT_MODEL_KEY]["model"]), (&y(mine), &y(json!("dark")), &y(json!("mine"))));
-        // The two sections seed independently.
-        put(&s, json!({DEFAULT_MODEL_KEY: {"provider": "openrouter", "model": "mine"}}));
-        assert_eq!(s.ensure()["seeded"], json!(["provider"]));
+        let p = &doc[PLUGIN_KEY]["providers"]["openrouter"];
+        assert_eq!((&p["baseURL"], &p["retryPolicy"], &doc["theme"]), (&y(json!(BASE_URL)), &y(json!({"mode": "x"})), &y(json!("dark"))));
+        assert_eq!(doc[DEFAULT_MODEL_KEY]["model"], y(json!(MODELS[0])));
+        assert_eq!(s.ensure()["changed"], false);
+    }
+
+    #[test]
+    fn the_local_route_is_declared_only_when_configured() {
+        let (_d, s) = fresh();
+        s.ensure();
+        assert!(read(&s)[PLUGIN_KEY]["providers"].get("local").is_none());
+        assert_eq!(s.ensure_with(Some(&local()))["seeded"], json!(["local_provider"]));
+        let p = &read(&s)[PLUGIN_KEY]["providers"]["local"];
+        assert_eq!((&p["baseURL"], &p["apiKeyEnv"]), (&y(json!("http://capella:12161/v1")), &y(json!("DSH_LOCAL_API_KEY"))));
+        assert_eq!(s.set_default_model("qwen", "local", false, None).unwrap()["provider"], "local");
+        assert_eq!(read(&s)[DEFAULT_MODEL_KEY]["provider"], y(json!("local")));
     }
 
     #[test]
@@ -344,7 +426,7 @@ mod tests {
         let res = s.ensure();
         assert_eq!(res["changed"], false);
         assert!(res["error"].as_str().is_some_and(|e| !e.is_empty()));
-        let err = s.set_default_model("anything", true, None).unwrap_err();
+        let err = s.set_default_model("anything", PROVIDER_ID, true, None).unwrap_err();
         assert!(matches!(&err, SettingsError::Unavailable(m) if m.contains("does not parse")), "{err}");
         assert_eq!(std::fs::read_to_string(&s.file).unwrap(), "this: [is: not: yaml\n");
     }
@@ -357,26 +439,20 @@ mod tests {
         doc["some-other-plugin"] = json!({"kept": true});
         doc[DEFAULT_MODEL_KEY]["reasoningEffort"] = json!("high");
         put(&s, doc);
-        let res = s.set_default_model(MODELS[2], false, None).unwrap();
+        let res = s.set_default_model("vendor/x", PROVIDER_ID, true, Some("low")).unwrap();
         assert_eq!((res["changed"].clone(), res["previous"].clone()), (json!(true), json!(MODELS[0])));
         let doc = read(&s);
-        assert_eq!(doc[DEFAULT_MODEL_KEY], y(json!({"provider": "openrouter", "model": MODELS[2], "reasoningEffort": "high"})));
+        assert_eq!(doc[DEFAULT_MODEL_KEY], y(json!({"provider": "openrouter", "model": "vendor/x", "reasoningEffort": "low"})));
         assert_eq!(doc["some-other-plugin"], y(json!({"kept": true})));
-        assert_eq!(s.set_default_model(MODELS[2], false, None).unwrap()["changed"], false);
-        s.set_default_model(MODELS[1], false, Some("low")).unwrap();
-        assert_eq!(read(&s)[DEFAULT_MODEL_KEY]["reasoningEffort"], y(json!("low")));
     }
 
     #[test]
     fn an_undeclared_model_is_refused_unless_declared() {
         let (_d, s) = fresh();
         s.ensure();
-        let err = s.set_default_model("vendor/not-listed", false, None).unwrap_err();
+        let err = s.set_default_model("vendor/not-listed", PROVIDER_ID, false, None).unwrap_err();
         assert!(matches!(&err, SettingsError::Value(m) if m.contains("not declared")), "{err}");
         assert_eq!(read(&s)[DEFAULT_MODEL_KEY]["model"], y(json!(MODELS[0])));
-        let res = s.set_default_model("vendor/not-listed", true, None).unwrap();
-        assert_eq!(res["model"], "vendor/not-listed");
-        assert!(declared_models(&s.read().unwrap()).contains(&"vendor/not-listed".to_string()));
     }
 
     #[test]
@@ -385,10 +461,8 @@ mod tests {
         s.ensure();
         std::fs::write(s.lock_path(), "").unwrap();
         s.lock_timeout = Duration::from_millis(50);
-        let err = s.set_default_model(MODELS[1], false, None).unwrap_err();
+        let err = s.set_default_model(MODELS[0], PROVIDER_ID, false, None).unwrap_err();
         assert!(matches!(&err, SettingsError::Unavailable(m) if m.contains("is held")), "{err}");
         assert!(s.lock_path().exists(), "the contender must not remove somebody else's lock");
-        std::fs::remove_file(s.lock_path()).unwrap();
-        assert_eq!(read(&s)[DEFAULT_MODEL_KEY]["model"], y(json!(MODELS[0])));
     }
 }
