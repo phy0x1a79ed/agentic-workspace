@@ -1412,13 +1412,12 @@ impl Gateway {
         }
     }
 
-    /// Whether `service`'s plugin declares `tool` and its stable build does not serve it: a
-    /// stable twin lists only the tools its kept build declared.
+    /// Whether `service` has a stable twin whose kept build does not serve `tool`. With no twin, a
+    /// service registered as stable is the only one, and it serves what the plugin declares.
     fn stable_lacks(&self, service: &str, tool: &str) -> bool {
         let load = self.read_load();
-        let Some(p) = load.plugins.iter().find(|p| p.services.iter().any(|s| s.name == service)) else { return false };
-        let stable_lists = p.services.iter().any(|s| s.build == awm_proto::mesh::Build::Stable && s.name == service && s.tools.iter().any(|t| t == tool));
-        p.tools.iter().any(|t| t.name == tool) && !stable_lists
+        let twin = load.plugins.iter().flat_map(|p| &p.services).find(|s| s.name == service && s.build == awm_proto::mesh::Build::Stable);
+        twin.is_some_and(|s| !s.tools.iter().any(|t| t == tool))
     }
 
     /// Rebuild this node's catalogue from the loaded plugins and their registered services.
