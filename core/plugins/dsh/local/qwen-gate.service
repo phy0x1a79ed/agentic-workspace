@@ -1,0 +1,13 @@
+[Unit]
+Description=On-demand local Qwen4 35B server (holds no GPU while idle)
+After=network-online.target
+
+[Service]
+EnvironmentFile=%h/.config/qwen-gate/qwen.env
+ExecStart=/usr/bin/python3 %h/.local/share/qwen-gate/gate.py
+ExecStopPost=-/usr/bin/python3 %h/.local/share/qwen-gate/gate.py stop
+Restart=on-failure
+KillMode=control-group
+
+[Install]
+WantedBy=default.target
