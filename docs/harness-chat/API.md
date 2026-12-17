@@ -12,6 +12,7 @@ This file fixes the interfaces that Houston's parts are built against: the harne
 | The page and its modules | `core/plugins/houston/pages/app` | the browser |
 | `read`, per harness | `core/plugins/{cch,cxh,dsh}/src` | every node |
 | The passkey tap for acting, and the open approvals | `core/plugins/operations` | alcor |
+| `stt`: audio to text | `core/plugins/stt` | alcor |
 | `houston-node`: files and terminal | `core/plugins/houston-node` | every node but alcor and deneb |
 
 The server calls other plugins through the SDK's `Hub` (`hub.call_with(tool, verb, args, CallOpts{node, timeout})`), and `hub.nodes_with(tool)` lists the nodes.
@@ -132,6 +133,9 @@ Acting: each `POST` marked *act* needs an open lock, else it answers 423 `{error
 | `POST /api/files/<node>/mkdir {path}`, `rename {path, to}`, `delete {path}` *act* | `{}`. `rename` never replaces a file |
 | `POST /api/files/<node>/upload?dir=&name=` *act* | `{path}`. The body is the file, up to 64 MB, as `application/octet-stream`. A taken name gets a number |
 | `GET /api/term/<node>?cwd=&cols=&rows=` (WebSocket) *act* | below |
+| `GET /api/machines?node=&after=` | `telemetry metrics` of alcor. With `node` it holds until that node sends a sample, at most 20 s |
+| `GET /api/fleet` | `{nodes, services}`: `telemetry nodes` and `services` |
+| `GET /api/voice` (WebSocket) | below |
 | `GET /api/live` (WebSocket) | below |
 
 Errors are `{error: <code>, detail}`. Times in `me`, `lock` and the sessions are epoch milliseconds. `GET .../read` answers 409 `stale_cursor` for a cursor that no longer fits, 404 `gone` for a session that is gone, and 501 `unsupported` for a harness with no `read`.
@@ -161,6 +165,19 @@ The types are in `core/plugins/houston/pages/app/src/lib/types.ts`.
 
 It shows the tmux session `houston` of one node, which stays when the page goes. Binary frames carry the terminal's bytes both ways. A text frame from the page is `{op: "resize", cols, rows}`. A text frame to the page is `{t: "end", reason}`, and then the socket closes. It opens only with an open lock. Input keeps the lock open, and the socket ends when the lock closes.
 
+### The voice WebSocket
+
+It needs the sign-in and this origin, and no lock, because the text only fills the message box. The page sends binary frames of audio, 16-bit little-endian mono at 16 kHz, and then `{op: "stop"}`, or `{op: "cancel"}`. Houston passes the frames to `stt`'s direct session `listen` on alcor, and its answers back:
+
+- `{t: "ready"}`: the dictation listens. Audio sent before this is kept, up to 10 s.
+- `{t: "partial", text}`: the whole text so far. Each one replaces the last.
+- `{t: "final", text}`: the tidied text, and then the socket closes.
+- `{t: "error", code, detail}`: `busy`, `signed_out`, `too_long`, `silent` or `failed`, and then the socket closes.
+
+## `stt`
+
+A singleton on alcor. It serves the direct session `listen` as above, and the verb `status` (`{ready, busy, signed_in_until, restarts, last_error}`). One recording runs at a time. It keeps no audio and no text. Only plugins may open `listen`.
+
 ## `houston-node`
 
 The plugin runs on every node but alcor and deneb. Its tool `houston-node` has the verbs `list`, `text`, `raw` (pieces of at most 1 MB), `changes`, `diff`, `write`, `mkdir`, `rename`, `delete`, `upload` (pieces), and its direct session `terminal`. All answer only the plugin `houston`, so no agent reaches them.
@@ -169,6 +186,10 @@ The plugin runs on every node but alcor and deneb. Its tool `houston-node` has t
 - It refuses the stores of sign-ins and keys in both directions, such as `~/.ssh`, `~/.claude/.credentials.json` and `.codex/auth.json`.
 - It hides what `awm_plugin_sdk::privacy::hidden_path` marks private from a call that comes from another node.
 - The terminal has no such limits, because it is a shell.
+
+## The switches and the 2FA window
+
+Service switches and the 2FA window keep their own passkey tap on alcor. Houston frames alcor's pages `/modal/service?node=&service=&on=` and `/modal/twofa?count=&device=`, and hears `{type: "awm-approval", ok}` from them. Houston has no route that flips a switch.
 
 ## The page
 
