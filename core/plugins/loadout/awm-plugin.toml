@@ -11,7 +11,32 @@ name = "loadout"
 node = true
 major = 1
 level = "public"
-verbs = ["context"]
+verbs = ["check", "context", "fetch", "manifest", "sync"]
+
+# What a session loads and what the sync does stay on this node. check shows names and
+# checksums only.
+[tool.verb.check]
+level = "local"
+
+[tool.verb.context]
+level = "local"
+
+[tool.verb.sync]
+level = "local"
+
+# The other nodes pull these. They are not for an agent.
+[tool.verb.manifest]
+user = false
+
+[tool.verb.fetch]
+user = false
+
+# A node follows the source node's copy of this tool.
+[[calls]]
+tool = "loadout"
+verbs = ["fetch", "manifest"]
+emits = ["changed"]
+soft = true
 
 [needs]
 secrets = []
