@@ -18,6 +18,7 @@
   const ctx = { space, api };
   const sessions = fact(space, 'sessions');
   const selected = fact(space, 'selected');
+  const events = fact(space, 'events');
 
   const wide = matchMedia('(min-width: 1100px)');
   let desk = $state(wide.matches);
@@ -33,11 +34,13 @@
   const session = $derived(
     selected.value ? sessions.value?.sessions.find((s) => s.node === selected.value!.node && s.id === selected.value!.id) : undefined,
   );
+  const waiting = $derived((events.value ?? []).filter((e) => e.node === selected.value?.node && e.session === selected.value?.id).length);
   const shownTab = $derived(desk && tab === 'chat' ? 'events' : tab);
   const leftView = $derived(desk && home === 'machines' ? 'tree' : home);
   const titles: Record<Home, string> = { tree: 'Sessions', events: 'Events', machines: 'Machines' };
 
   space.set('selected', null);
+  space.set('events', []);
   space.set('lock', { open: false, until: null });
   space.set('view', 'home');
 
@@ -133,7 +136,9 @@
       if (cols?.[0]) app.style.setProperty('--wl', cols[0]);
       if (cols?.[1]) app.style.setProperty('--wr', cols[1]);
     } catch { /* ignore a damaged value */ }
-    const off = api.onPush((p) => { if (p.t === 'sessions') space.set('sessions', { sessions: p.sessions, nodes: p.nodes }); });
+    const off = api.onPush((p) => { if (p.t === 'sessions') space.set('sessions', { sessions: p.sessions, nodes: p.nodes });
+      else if (p.t === 'events') space.set('events', p.open);
+    });
     void api.me().catch(() => {});
     void refreshSessions();
     api.startLive();
@@ -181,7 +186,7 @@
     </header>
     <div id="stabs" role="tablist">
       {#each tabs as t (t.id)}
-        <button class="tb {t.id}" class:on={shownTab === t.id} role="tab" aria-selected={shownTab === t.id} onclick={() => setTab(t.id)}>{t.label}</button>
+        <button class="tb {t.id}" class:on={shownTab === t.id} role="tab" aria-selected={shownTab === t.id} onclick={() => setTab(t.id)}>{t.label}{#if t.id === 'events' && waiting}<span class="bdg" aria-label="{waiting} waiting">{waiting}</span>{/if}</button>
       {/each}
     </div>
     <div id="pager" bind:this={pager} onscroll={onPagerScroll}>

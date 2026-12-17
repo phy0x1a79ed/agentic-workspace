@@ -10,6 +10,8 @@
 #nav { display: grid; grid-template-columns: repeat(5, 1fr); align-items: center; border-top: 1px solid var(--bd); background: var(--s1); padding-bottom: env(safe-area-inset-bottom); flex: none; height: 62px; }
 .nb { background: none; border: 0; border-radius: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 11px; color: var(--tx2); height: 100%; position: relative; padding: 0; }
 .nb.on { color: var(--ac); }
+.bdg { position: absolute; top: 5px; left: calc(50% + 6px); background: var(--dng); color: #fff; border-radius: 9px; min-width: 18px; height: 18px; font-size: 11px; font-weight: 700; display: grid; place-items: center; padding: 0 4px; }
+.tb .bdg { position: static; display: inline-grid; margin-left: 5px; vertical-align: 1px; }
 .nb.add .circ { width: 52px; height: 52px; border-radius: 50%; background: var(--ac); color: var(--acx); display: grid; place-items: center; margin-top: -18px; box-shadow: 0 2px 10px #0008; border: 3px solid var(--s1); }
 .nb.add svg { width: 26px; height: 26px; }
 .treebar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 12px; border-bottom: 1px solid var(--bd); flex: none; min-height: 48px; }
@@ -52,6 +54,7 @@
   #nav { order: -1; border: 0; border-bottom: 1px solid var(--bd); height: 52px; display: flex; justify-content: flex-start; padding: 0 6px; gap: 2px; overflow-x: auto; scrollbar-width: none; }
   .nb { flex: none; flex-direction: row; font-size: 13.5px; gap: 6px; height: 38px; border-radius: 8px; padding: 0 9px; }
   .nb:hover, .nb.on { background: var(--s2); }
+  .nb .bdg { position: static; margin-left: 2px; }
   .nb svg { display: none; }
   .nb.add { background: var(--ac); color: var(--acx); order: 9; margin-left: auto; padding: 0 12px; }
   .nb.add:hover { background: var(--ac); filter: brightness(1.1); }

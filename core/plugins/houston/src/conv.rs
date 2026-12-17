@@ -17,6 +17,7 @@ const WAIT_S: u64 = 25;
 /// The shorter hold right after news: a state that changed between two calls shows once this ends.
 const WAIT_AFTER_NEWS_S: u64 = 2;
 const QUIET_MIN: Duration = Duration::from_secs(1);
+const START_TIMEOUT: Duration = Duration::from_secs(120);
 const PAGE_MAX: u64 = 200;
 const PAGE_DEFAULT: u64 = 60;
 
@@ -67,7 +68,7 @@ impl From<Failure> for ApiError {
 }
 
 /// A harness verb's result. The verb's own refusal is read from its `code` and `reason`.
-async fn harness(fleet: &dyn Fleet, t: &Target, verb: &str, mut args: Value, timeout: Duration) -> Result<Value, Failure> {
+pub async fn harness(fleet: &dyn Fleet, t: &Target, verb: &str, mut args: Value, timeout: Duration) -> Result<Value, Failure> {
     args["session_id"] = json!(t.id);
     let answer = fleet.call(t.tool, verb, args, &t.node, timeout).await.map_err(|e| match e {
         CallError::Unsupported => Failure::Unsupported,
@@ -93,11 +94,13 @@ pub struct ReadQuery {
     pub after: Option<String>,
     pub limit: Option<u64>,
     pub wait_s: u64,
+    /// A subagent's work id: read its conversation and not the session's.
+    pub agent: Option<String>,
 }
 
 pub async fn read(fleet: &dyn Fleet, t: &Target, q: &ReadQuery) -> Result<Value, Failure> {
     let mut args = json!({"limit": q.limit.unwrap_or(PAGE_DEFAULT).clamp(1, PAGE_MAX)});
-    for (key, cursor) in [("before", &q.before), ("after", &q.after)] {
+    for (key, cursor) in [("before", &q.before), ("after", &q.after), ("agent", &q.agent)] {
         if let Some(cursor) = cursor {
             args[key] = json!(cursor);
         }
@@ -114,6 +117,11 @@ pub async fn send(fleet: &dyn Fleet, t: &Target, text: &str) -> Result<Value, Fa
     let done = harness(fleet, t, "send", json!({"text": text}), CALL_TIMEOUT).await?;
     let confirmed = matches!(done.get("confirmed").and_then(Value::as_str), Some("record" | "enqueued"));
     Ok(json!({"submitted": done.get("submitted").and_then(Value::as_bool).unwrap_or(true), "confirmed": confirmed}))
+}
+
+/// Answer a stopped session by bringing it back with `text` as its first message.
+pub async fn resume(fleet: &dyn Fleet, t: &Target, text: &str) -> Result<(), Failure> {
+    harness(fleet, t, "resume", json!({"prompt": text}), START_TIMEOUT).await.map(|_| ())
 }
 
 pub async fn interrupt(fleet: &dyn Fleet, t: &Target) -> Result<Value, Failure> {

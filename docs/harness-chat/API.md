@@ -90,8 +90,8 @@ An `Entry` is `{id, kind, node, session, name, title, text, options, path, frame
 - `kind` is `question`, `product`, `plan` or `approval`. `state` is `open`, `answered`, `dismissed` or `withdrawn`.
 - Questions and products are kept in Houston's state folder. The newest 500 closed ones stay as history.
 - Plans come from `plan`, asked of each session that `list` shows as `waiting`. An answered plan stays in the history.
-- Approvals come from alcor's `operations` `open_requests`, a verb for plugins. `frame` is the address of the request's own page on alcor, which takes the passkey tap. Houston answers no approval itself.
-- An answer goes to the session with the harness's `send`, and with `resume` when the session has stopped. The text starts with `Answer to "<title>" (<id>): `. A dismissal is sent the same way. The entry closes only when the message went through.
+- Approvals come from alcor's `operations` `open_requests`, a verb for plugins that answers only the plugin `houston`. It gives `{requests: [{request_id, type, node, reason, session_id, session_node, asked_at, expires_at, modal_url}]}`, with times in epoch seconds, and leaves out asks, device enrolments and the Ops page's own switches. `frame` is `modal_url`, the request's own page on alcor, which takes the passkey tap and then tells its parent `{type: "awm-approval", request_id, ok}`. Houston asks alcor at most every 15 s while a browser is connected, and again after `POST /api/events/refresh`, which needs no lock. Houston answers no approval itself.
+- An answer goes to the session with the harness's `send`, and with `resume` when the session has stopped. The text starts with `Answer to "<title>" (<id>): `. A dismissal is sent the same way, as `Answer to "<title>" (<id>): dismissed, no answer needed.` The entry closes only when the message went through.
 
 ## Houston's HTTP API
 
@@ -117,9 +117,10 @@ Acting: each `POST` marked *act* needs an open lock, else it answers 423 `{error
 | `GET /api/events?closed=50` | `{entries: [Entry]}`: every open entry, then the newest closed ones |
 | `GET /api/event/<id>` | `Entry` with its whole `text`. The list cuts `text` at 600 characters and says so with `cut` |
 | `POST /api/event/<id>/answer {text?, option?, approve?}` *act* | the closed `Entry`. `approve` is for a plan, with `text` as the reason when false |
+| `POST /api/events/refresh {}` | `{}`. The page says that an approval was decided, and the list asks alcor again. Needs the sign-in and no lock |
 | `POST /api/event/<id>/dismiss {}` *act* | the closed `Entry`. A plan and an approval answer 409 `cannot_dismiss` |
 | `GET /api/session/<node>/<id>/work` | the harness's `work` |
-| `GET /api/session/<node>/<id>/work/<work id>/read` | a subagent's `read`, with its query |
+| `GET /api/session/<node>/<id>/work/<work id>/read?before=&after=&limit=&wait_s=` | a subagent's `read`, with its query |
 | `GET /api/session/<node>/<id>/work/<work id>/output?after=&wait_s=` | a task's `work_output` |
 | `POST /api/session/<node>/<id>/work/<work id>/stop {}` *act* | `{stopped}` |
 | `GET /api/files/<node>/list?path=` | `{path, parent, entries: [{name, dir, link, size, mtime}], cut}`. No `path` gives the home folder |
