@@ -313,7 +313,7 @@ mod tests {
     }
 
     fn titled(id: &str, title: Option<&str>, cwd: &str) -> Value {
-        json!({"sessionId": id, "running": false, "cwd": cwd, "projections": {"values": {"title": title}}})
+        json!({"sessionId": id, "running": true, "cwd": cwd, "projections": {"values": {"title": title}}})
     }
 
     fn default_items() -> Vec<Value> {
@@ -419,8 +419,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_set_at_boot_sends_nothing() {
+    async fn the_set_at_boot_and_an_old_conversation_send_nothing() {
         let w = World::new(FakeReflection::default()).await;
+        let mut old = titled(OTHER_FORK, Some("old"), "/w");
+        old["running"] = json!(false);
+        w.stub.with(|g| g.items.push(old));
         w.push(created()).await;
         w.list().await.unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;

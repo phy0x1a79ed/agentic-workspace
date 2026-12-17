@@ -109,19 +109,24 @@ pub fn card_todos(todos: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// A `session.list` item as a harness@1 row, or None for an item with no R9 id.
+/// A `session.list` item as a harness@1 row, or None for an item with no R9 id. The fork lists
+/// every conversation it ever kept, so one dsh has no record of is live only while it runs or waits.
 pub fn row(item: &Value, rec: Option<&Record>, waiting: &Waiting, home: &Path) -> Option<Value> {
     let fork_id = item.get("sessionId").and_then(Value::as_str).unwrap_or("");
     let sid = r9(fork_id)?;
     let values = item.pointer("/projections/values").cloned().unwrap_or(Value::Null);
     let cwd = item.get("cwd").cloned().unwrap_or(Value::Null);
     let place = cwd.as_str().and_then(scope_of);
-    let retired = rec.and_then(|r| r.phase).map_or_else(|| truthy(item.get("archived")), Phase::stopped);
     let asks = waiting.of(fork_id);
+    let running = truthy(item.get("running"));
+    let stopped = match rec {
+        Some(r) => r.phase.map_or_else(|| truthy(item.get("archived")), Phase::stopped),
+        None => !running && asks.is_empty(),
+    };
     let state = match () {
-        _ if retired => "stopped",
+        _ if stopped => "stopped",
         _ if !asks.is_empty() => "waiting",
-        _ if truthy(item.get("running")) => "busy",
+        _ if running => "busy",
         _ => "idle",
     };
     let parent = rec.and_then(|r| r.parent.clone()).or_else(|| nonempty(item.get("parentSessionId")).and_then(r9));
@@ -130,7 +135,7 @@ pub fn row(item: &Value, rec: Option<&Record>, waiting: &Waiting, home: &Path) -
     Some(json!({
         "session_id": sid, "fork_session_id": fork_id, "job": null,
         "name": nonempty(values.get("title")),
-        "kind": "web", "live": !retired, "alive": !retired, "pid": null,
+        "kind": "web", "live": !stopped, "alive": !stopped, "pid": null,
         "state": state, "needs": asks.first().map(|p| p.needs()),
         "cwd": cwd, "project": project, "scope": scope,
         "parent": parent, "preset": item.get("agentPreset").cloned().unwrap_or(Value::Null),
@@ -996,9 +1001,10 @@ pub mod tests {
         pub dir: tempfile::TempDir,
     }
 
-    /// Sessions over a stub fork that lists the recorded busy session.
+    /// Sessions over a stub fork that lists `items`, each with a record.
     pub async fn world(items: Vec<Value>) -> World {
         let stub = Stub::default();
+        let ids: Vec<String> = items.iter().filter_map(|i| i["sessionId"].as_str().map(str::to_string)).collect();
         stub.with(|g| g.items = items);
         let port = stub::serve(stub.clone()).await;
         let dir = tempfile::tempdir().unwrap();
@@ -1008,6 +1014,9 @@ pub mod tests {
         std::fs::create_dir_all(paths.workspace.join("projects/awm/cxh-dsh")).unwrap();
         let (reporter, seen) = recording(paths.spool(), true);
         let (records, waiting) = (Arc::new(Records::new(paths.records_dir())), Arc::new(Waiting::default()));
+        for id in &ids {
+            records.update(&r9(id).unwrap(), id, |_| ());
+        }
         let (lifecycle, _events) = Lifecycle::new(records.clone(), waiting.clone(), paths.home.clone());
         let s = Arc::new(Sessions {
             fork: Fork::new(port),
@@ -1051,6 +1060,15 @@ pub mod tests {
         waiting.apply(&recorded("approval/requested"));
         r = row(&busy(), None, &waiting, home).unwrap();
         assert_eq!((r["state"].as_str(), r["needs"].as_str().map(|n| n.starts_with("approve bash"))), (Some("waiting"), Some(true)));
+        for (item, rec, asks, state, live) in [
+            (item("list_idle"), None, &Waiting::default(), "stopped", false),
+            (item("list_idle"), None, &waiting, "waiting", true),
+            (busy(), None, &Waiting::default(), "busy", true),
+            (item("list_idle"), Some(Record::default()), &Waiting::default(), "idle", true),
+        ] {
+            let r = row(&item, rec.as_ref(), asks, home).unwrap();
+            assert_eq!((r["state"].as_str(), r["live"].as_bool()), (Some(state), Some(live)), "record: {rec:?}");
+        }
         let rec = Record { session_id: R9.into(), phase: Some(Phase::Retired), pinned: true, model: Some("m".into()), effort: Some("high".into()), ..Record::default() };
         r = row(&item("list_idle"), Some(&rec), &waiting, home).unwrap();
         assert_eq!((r["state"].as_str(), r["live"].clone(), r["pinned"].clone()), (Some("stopped"), json!(false), json!(true)));
