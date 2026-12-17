@@ -164,6 +164,7 @@ All three serve every required verb. The differences:
 | `set` with `cwd` | yes | from the next turn | an idle session only |
 | `mcp` | one session | `reconnect`, for every session of the server | `reconnect`, for every session of the fork |
 | `models`, `allowance`, `pending`, `revive_pinned`, `revive_report`, `live_session_ids` | yes | yes | yes |
+| `work_output`, `work_stop` of a background command | see `API.md` | see `API.md` | `unsupported`: the fork lists its commands and does neither. `work_stop` interrupts a continuable subagent |
 
 ## dsh
 
@@ -179,3 +180,4 @@ dsh drives the deepseek-harness web fork. The fork serves one RPC API on `127.0.
 8. **Compact.** `/compact` is refused unless the session is idle, so dsh waits for the turn to end. The fork writes `compaction/start`, `compaction/summary` and `compaction/end`. dsh sends `done` once `/compact` answers and the follow-up is queued, and `lost` with the reason when either fails.
 9. **Context and hooks.** dsh writes the fork's hook file, and its `context` hook adds the brief and loadout's sections to the first prompt after a start, a compact or a model change. The state is in dsh's record of the session.
 10. **Routes.** `openrouter` serves one model, pinned to a provider through a loopback proxy in dsh. `local` is the model on capella, `named_only`, and available by what its `/status` says. The fork starts only when a session starts.
+11. **Plans and work.** The fork asks a plan's review as a question with the intent `plan-review`, so the session reads `waiting`. `plan_answer` approves with the label the intent names and rejects with the other label and the reason as the answer's free text, which the plan tool hands the agent. `work` lists subagents from `subagent.list` and commands from the `session/jobs` snapshots on `events.mux`, so a subagent has `started_at` and `ended_at` null. `read` with `agent` goes through `subagent.history`. A call of the tool `basic` with the verb `file` reads as a `file` item, and its result is dropped when the call is in the pages read.
