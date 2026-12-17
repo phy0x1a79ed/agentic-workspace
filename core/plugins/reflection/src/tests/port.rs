@@ -165,7 +165,7 @@ async fn a_ticket_that_names_a_path_writes_nothing_outside_tickets() {
 }
 
 #[tokio::test]
-async fn list_other_names_each_failing_provider_and_fills_every_row_key() {
+async fn list_other_names_each_failing_provider_and_each_rows_node_and_fills_every_row_key() {
     let fx = Fx::new();
     let ds_on = |node: &str| Some(Ok(vec![json!({"name": "harness-cc", "major": 1}), json!({"name": "harness-ds", "major": 1, "node": node})]));
     *fx.gw().rows.lock().unwrap() = ds_on("lyra");
@@ -188,6 +188,18 @@ async fn list_other_names_each_failing_provider_and_fills_every_row_key() {
     fx.run("list_other", json!({})).await;
     fx.run("list_other", json!({})).await;
     assert_eq!(fx.ds().calls_of("list").len(), 3, "a local provider is never marked down");
+
+    // telemetry reads a row with no node as its own node's, and every node lists every harness.
+    fx.ds().down.store(false, std::sync::atomic::Ordering::SeqCst);
+    fx.ds().set("d1", json!({"session_id": "ds00000000000000000000000000000001"}));
+    *fx.gw().rows.lock().unwrap() = ds_on("altair");
+    *fx.app.table.rows.lock().unwrap() = None;
+    let out = fx.run("list_other", json!({})).await;
+    let rows = out["sessions"].as_array().unwrap();
+    for (harness, node) in [("harness-cc", "here"), ("harness-ds", "altair")] {
+        assert!(rows.iter().any(|r| r["harness"] == harness), "{out}");
+        assert!(rows.iter().filter(|r| r["harness"] == harness).all(|r| r["node"] == node), "{out}");
+    }
 }
 
 #[tokio::test]
