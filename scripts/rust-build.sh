@@ -10,7 +10,8 @@
 # The default target dir is ~/.cache/awm-target/<worktree>, so build output stays out of the
 # worktree. --gc keeps <worktree> and <worktree>-* for the worktree of each live session that
 # `awm reflection list_other` lists, and deletes nothing when it cannot list them. Without --yes
-# it prints what it would delete.
+# it prints what it would delete. list_other leaves out a private project's sessions unless the
+# caller runs inside that project, so --gc does not keep their target dirs.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 cache="${HOME:?}/.cache/awm-target"

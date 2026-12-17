@@ -97,7 +97,7 @@ async fn a_peer_meets_a_private_scope_name_as_no_worktree() {
 }
 
 #[tokio::test]
-async fn a_peer_gc_never_names_or_reaches_a_private_project() {
+async fn gc_never_names_a_private_project_to_a_caller_outside_it() {
     let m = marked();
     for args in [json!({"projects": ["proj", "avatar"]}), json!({"projects": ["proj"], "exclude": ["avatar"]})] {
         let e = m.dvc.handle("gc", args.clone(), Sight::peer()).await.unwrap_err();
@@ -110,8 +110,12 @@ async fn a_peer_gc_never_names_or_reaches_a_private_project() {
         common::git_in(&m.w.root, &["init", "-q", "--bare", bare.to_str().unwrap()]);
         git(&bare, &["config", "merge.dvc.driver", "/bin/true merge-driver"]);
     }
-    let out = m.dvc.handle("gc", json!({"projects": ["proj"]}), Sight::peer()).await.unwrap();
-    assert_eq!(out["result"], "refused");
-    assert!(!out.to_string().contains("avatar"), "{out}");
+    for sight in [Sight::peer(), Sight::local(Some("proj/dev"))] {
+        let out = m.dvc.handle("gc", json!({"projects": ["proj"]}), sight).await.unwrap();
+        assert_eq!(out["result"], "refused");
+        assert!(!out.to_string().contains("avatar"), "{out}");
+    }
+    let inside = m.dvc.handle("gc", json!({"projects": ["proj"]}), Sight::local(Some("avatar/dev"))).await.unwrap();
+    assert!(inside["detail"].as_str().unwrap().contains("avatar"), "{inside}");
 }
 

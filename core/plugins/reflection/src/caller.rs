@@ -24,6 +24,8 @@ pub struct Frame {
     pub plugin_node: Option<String>,
     /// The call came over an edge from another node.
     pub remote: bool,
+    /// The private projects the caller may not be shown.
+    pub sight: awm_sight::Sight,
     /// The caller as its harness described it, so one call asks the providers once.
     pub(crate) actor: tokio::sync::OnceCell<Option<Value>>,
 }
@@ -38,6 +40,7 @@ impl Frame {
             plugin: call.caller_plugin().map(str::to_string),
             plugin_node: call.caller_plugin().map(|_| call.caller.node.clone()),
             remote: call.remote(),
+            sight: awm_sight::Sight::of(call),
             ..Self::default()
         }
     }

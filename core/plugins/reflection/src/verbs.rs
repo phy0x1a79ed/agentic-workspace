@@ -110,7 +110,7 @@ impl<G: Gateway> App<G> {
             "stop" => self.stop(frame, args).await,
             "link" => self.on_target(frame, args, "link", None, json!({})).await,
             "message" => self.message(frame, args).await,
-            "pending" => Ok(self.pending().await),
+            "pending" => Ok(self.pending(frame).await),
             "whoami" => self.whoami(frame).await,
             "session_of" => self.session_of(args).await,
             "start_other" => self.start_other(frame, args).await,
@@ -120,7 +120,7 @@ impl<G: Gateway> App<G> {
             "resume_other" => self.resume_other(frame, args).await,
             "adopt_other" => self.on_other(frame, args, "adopt", "start_other", json!({})).await.map(|(out, _)| out),
             "wait" => self.wait(frame, args).await,
-            "waits" => Ok(self.holders_of_claims().await),
+            "waits" => Ok(frame.sight.trim(self.holders_of_claims().await, "waits")),
             "models" => Ok(self.models().await),
             "retired" => Ok(self.retired(args).await),
             "trust_set" => self.trust_set(frame, args).await,
@@ -411,7 +411,9 @@ impl<G: Gateway> App<G> {
         Ok(out)
     }
 
-    async fn pending(&self) -> Value {
+    /// Every change that waits or was lost. A caller that may not see all projects gets the rows of
+    /// the sessions it can list.
+    async fn pending(&self, frame: &Frame) -> Value {
         let mut rows = vec![];
         for (p, out) in self.answers("pending", &json!({})).await {
             for r in out.get("pending").and_then(Value::as_array).cloned().unwrap_or_default() {
@@ -421,7 +423,14 @@ impl<G: Gateway> App<G> {
             }
         }
         let lost: Vec<Value> = self.recent_lost().await.iter().map(|e| merged(e, &json!({"state": "lost"}))).collect();
-        json!({"ok": true, "pending": rows, "tickets": self.open_tickets().await, "lost": lost})
+        let mut lists = [rows, self.open_tickets().await, lost];
+        if !frame.sight.is_open() {
+            let listed = self.list_other(frame, &json!({"include_stopped": true})).await;
+            let ids: Vec<&str> = listed["sessions"].as_array().into_iter().flatten().filter_map(|r| text(r, "session_id")).collect();
+            lists.iter_mut().for_each(|l| l.retain(|r| text(r, "session_id").is_some_and(|id| ids.contains(&id))));
+        }
+        let [rows, tickets, lost] = lists;
+        json!({"ok": true, "pending": rows, "tickets": tickets, "lost": lost})
     }
 
     // --- lifecycle ---------------------------------------------------------------
@@ -580,7 +589,9 @@ impl<G: Gateway> App<G> {
                 }
             }
         }
-        // A call from another node sees no row a private mark covers, no transcript and no pool.
+        rows = frame.sight.visible_rows(rows);
+        // Another node also sees no session that ever entered a private folder, no transcript and
+        // no pool.
         if frame.remote {
             rows = awm_plugin_sdk::privacy::visible_rows(rows, true);
             rows.iter_mut().filter_map(Value::as_object_mut).for_each(|r| drop(r.remove("transcript")));
