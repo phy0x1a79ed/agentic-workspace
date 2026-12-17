@@ -166,23 +166,26 @@ pub fn brief(input: &[u8], hub: &dyn awm_harness::hooks::hub::Hub, paths: &Paths
     let model = field(&p, "model");
     let seen = model_file(paths, &thread);
     let before = std::fs::read_to_string(&seen).ok();
-    if let Some(m) = &model {
-        let _ = std::fs::create_dir_all(paths.hook_state_dir()).and_then(|()| std::fs::write(&seen, m));
-    }
     let mut ask = ContextAsk { harness: PLATFORM.into(), model: model.clone(), cwd: field(&p, "cwd")?, session_id: r9(&thread), event: "start".into() };
-    match event.as_str() {
+    let (text, hook) = match event.as_str() {
         "SessionStart" => {
             if field(&p, "source").as_deref() == Some("compact") {
                 ask.event = "compact".into();
             }
-            Some(start::answer("SessionStart", &start::context(hub, &ask)?))
+            (start::context(hub, &ask)?, "SessionStart")
         }
-        "UserPromptSubmit" if model.is_some() && before.is_some() && before != model => {
+        // A model the sections were not fetched for: a change through awm or the terminal, or a start whose fetch failed.
+        "UserPromptSubmit" if model.is_some() && before != model => {
             ask.event = "model".into();
-            Some(start::answer("UserPromptSubmit", &start::sections(hub, &ask)?))
+            (start::sections(hub, &ask)?, "UserPromptSubmit")
         }
-        _ => None,
+        _ => return None,
+    };
+    // Remember the model only once the session has the sections for it, so a failed fetch is tried again.
+    if let Some(m) = &model {
+        let _ = std::fs::create_dir_all(paths.hook_state_dir()).and_then(|()| std::fs::write(&seen, m));
     }
+    Some(start::answer(hook, &text))
 }
 
 fn subagents_dir(paths: &Paths) -> std::path::PathBuf {
@@ -269,5 +272,34 @@ mod tests {
         assert!(file["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap().contains("cxh\" hook brief"));
         assert_eq!(file["hooks"]["PreToolUse"][0]["matcher"], "collaborationspawn_agent");
         assert_eq!(reconcile(&paths, &rpc).await.changes, Vec::<String>::new(), "a second run changes nothing");
+    }
+
+    /// The model is remembered only once its sections were fetched, so a fetch that failed is tried
+    /// again on the next prompt.
+    #[test]
+    fn the_seen_model_is_written_only_after_the_sections_came_back() {
+        use awm_harness::hooks::hub::{Hub, PostError};
+        use std::cell::Cell;
+        struct Loadout(Cell<bool>);
+        impl Hub for Loadout {
+            fn invoke(&self, _: &str, _: &Value, _: u32, _: std::time::Duration) -> Result<Value, PostError> {
+                Err(PostError::Failed("no gateway".into()))
+            }
+            fn call_as_plugin(&self, tool: &str, _: &str, _: &Value, _: std::time::Duration) -> Result<Value, PostError> {
+                match (tool, self.0.get()) {
+                    ("loadout", true) => Ok(json!({"text": "the sections", "sections": []})),
+                    _ => Err(PostError::Failed("down".into())),
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::under(dir.path());
+        let start = json!({"session_id": "t1", "hook_event_name": "SessionStart", "model": "m", "cwd": "/w", "source": "startup"}).to_string();
+        let hub = Loadout(Cell::new(false));
+        assert_eq!(brief(start.as_bytes(), &hub, &paths), None);
+        assert!(!model_file(&paths, "t1").exists(), "a failed fetch leaves no mark");
+        hub.0.set(true);
+        assert!(brief(start.as_bytes(), &hub, &paths).unwrap().contains("the sections"));
+        assert_eq!(std::fs::read_to_string(model_file(&paths, "t1")).unwrap(), "m");
     }
 }

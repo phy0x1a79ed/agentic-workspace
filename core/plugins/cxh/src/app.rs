@@ -71,6 +71,19 @@ pub type Done<T = Value> = Result<T, Fail>;
 #[derive(Debug, Clone, Default)]
 pub struct Who {
     pub session: Option<String>,
+    /// The call runs at the trusted level.
+    pub trusted: bool,
+    /// A plugin made the call, not an agent through the gateway.
+    pub plugin: bool,
+}
+
+impl Who {
+    /// Whether this caller may approve a plan: a person's trusted call, or a plugin acting for
+    /// one, and never a call that names a session. A session that drops its key arrives with no
+    /// session and no trust, so it is not let in by being unnamed.
+    pub fn may_approve(&self) -> bool {
+        self.session.is_none() && (self.trusted || self.plugin)
+    }
 }
 
 pub struct App {
@@ -187,12 +200,15 @@ impl App {
     /// A session as `status` and `list` show it.
     pub fn row(&self, rec: &Record) -> Value {
         let live = self.live(rec);
-        let up = live.loaded() && !rec.retired;
+        // A session that is neither retired nor parked is live, loaded in the server or not: an idle
+        // thread unloads about a minute after its last subscriber, and its scope is still its.
+        let up = rec.is_live();
+        let state = if !up { "stopped" } else if live.loaded() { live.state() } else { "idle" };
         let place = if rec.project.is_some() { json!(format!("{}/{}", rec.project.as_deref().unwrap_or(""), rec.scope.as_deref().unwrap_or(""))) } else { Value::Null };
         json!({
             "session_id": rec.session_id(), "job": null, "name": rec.name, "pid": null,
             "live": up, "alive": up, "kind": awm_plugin_sdk::holders::kind_of(Some("background")),
-            "state": if up { live.state() } else { "stopped" },
+            "state": state, "loaded": live.loaded(),
             "cwd": rec.cwd, "project": rec.project, "scope": rec.scope, "place": place,
             "parent": rec.parent, "transcript": rec.rollout, "pinned": rec.pinned, "started_by": rec.started_by,
             "model": live.model.as_ref().unwrap_or(&rec.model), "effort": live.effort.clone().or_else(|| rec.effort.clone()),

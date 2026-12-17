@@ -189,7 +189,7 @@ pub mod fake {
         tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else { return };
-                let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let Ok(ws) = tokio_tungstenite::accept_async(stream).await else { continue };
                 let (mut sink, mut stream) = ws.split();
                 let (tx, mut rx) = mpsc::unbounded_channel::<String>();
                 shared.lock().await.push(tx.clone());

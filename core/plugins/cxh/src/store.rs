@@ -42,6 +42,11 @@ pub struct Record {
 }
 
 impl Record {
+    /// Neither retired nor parked with `stop keep`.
+    pub fn is_live(&self) -> bool {
+        !self.retired && !self.stopped
+    }
+
     pub fn session_id(&self) -> String {
         r9(&self.thread).unwrap_or_default()
     }

@@ -29,26 +29,28 @@ fn target_plus(extra: &[(&str, &str)]) -> Value {
     Value::Array(out)
 }
 
+// A verb's timeout is the sum of its slowest steps: a cold server (90 s), the connection's setup
+// (about three calls of 60 s), then its own calls of 60 s each. `start` adds a scope creation of up to 600 s.
 const VERBS: [(&str, &str, u64); 19] = [
     ("platform", "The harness's name, its optional verbs and the arguments its start honours.", 10),
     ("resolve", "Whose session a process or key is. A key signed for a Codex thread names it, and a Codex process with none names no session.", 10),
     ("find", "The sessions answering to a name.", 10),
-    ("status", "One session's row.", 30),
-    ("list", "The sessions this plugin started or resumed.", 30),
-    ("send", "Type text into a session: a turn when it is idle, the server's queue when it is busy.", 60),
-    ("interrupt", "Stop the turn a session is running.", 30),
-    ("start", "Start a Codex session in a scope's worktree or the lobby.", 120),
-    ("stop", "Archive a session, or with keep let its thread go and keep it resumable.", 60),
-    ("resume", "Bring a stopped session back, with its key and instructions.", 60),
-    ("set", "Change a session's model, effort, name, folder or mode (default or plan), from its next turn. Mode default after a plan counts as the plan's approval.", 60),
-    ("compact", "Compact a session, then type the follow-up when it ends.", 60),
-    ("models", "The models a Codex session can start on, with their effort levels.", 30),
-    ("allowance", "What is left of the ChatGPT plan's Codex limits.", 40),
-    ("mcp", "Reload the tools of every Codex session on the node.", 60),
+    ("status", "One session's row.", 200),
+    ("list", "The sessions this plugin started or resumed.", 200),
+    ("send", "Type text into a session: a turn when it is idle, the server's queue when it is busy.", 400),
+    ("interrupt", "Stop the turn a session is running.", 330),
+    ("start", "Start a Codex session in a scope's worktree or the lobby.", 1500),
+    ("stop", "Archive a session, or with keep let its thread go and keep it resumable.", 400),
+    ("resume", "Bring a stopped session back, with its key and instructions.", 450),
+    ("set", "Change a session's model, effort, name, folder or mode (default or plan), from its next turn. Mode default after a plan counts as the plan's approval.", 800),
+    ("compact", "Compact a session, then type the follow-up when it ends.", 330),
+    ("models", "The models a Codex session can start on, with their effort levels.", 330),
+    ("allowance", "What is left of the ChatGPT plan's Codex limits.", 330),
+    ("mcp", "Reload the tools of every Codex session on the node.", 330),
     ("pending", "The follow-ups cxh still owes.", 10),
     ("revive_pinned", "Bring back each pinned session the server does not hold.", 600),
     ("revive_report", "The report of the last revive after a reboot, and whether it is this boot's.", 10),
-    ("live_session_ids", "The Codex thread ids a running process holds.", 30),
+    ("live_session_ids", "The Codex thread ids a running process holds.", 200),
 ];
 
 fn params(verb: &str) -> Value {
@@ -115,5 +117,21 @@ impl App {
             "live_session_ids" => answer(self.live_session_ids().await),
             other => contract::refusal(format!("{HARNESS_TOOL} has no verb {other}")),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A verb outlasts the steps it can wait on: a cold server, a scope creation, and its calls.
+    #[test]
+    fn start_outlasts_a_scope_creation_and_a_cold_server_and_resume_a_cold_server() {
+        let timeout = |verb: &str| specs().iter().find(|s| s.verb == verb).unwrap().timeout;
+        let (server, scope) = (crate::server::SOCKET_WAIT.as_secs(), crate::start::SCOPE_CREATE_TIMEOUT.as_secs());
+        assert!(timeout("start") > scope + server + 4 * 60);
+        for verb in ["resume", "send", "set", "compact", "stop"] {
+            assert!(timeout(verb) > server + 2 * 60, "{verb}");
+        }
     }
 }

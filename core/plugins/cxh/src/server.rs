@@ -15,7 +15,7 @@ use crate::paths::{Paths, CODEX_VERSION};
 use crate::rpc::{Rpc, RpcError};
 use crate::threads::{Effect, Tracker};
 
-const SOCKET_WAIT: Duration = Duration::from_secs(90);
+pub const SOCKET_WAIT: Duration = Duration::from_secs(90);
 
 pub struct Server {
     paths: Paths,
@@ -61,6 +61,24 @@ pub fn check_version(found: &str, source: &str) -> Result<(), Unavailable> {
     }
 }
 
+/// What to do with a server of the wrong release.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Stale {
+    Replace,
+    /// Turns are running: leave it, and say how many.
+    Wait(usize),
+    /// Not ours to replace, or the caller may not start one.
+    Refuse,
+}
+
+pub fn stale_verdict(active: usize, ours: bool, may_spawn: bool) -> Stale {
+    match (ours && may_spawn, active) {
+        (false, _) => Stale::Refuse,
+        (true, 0) => Stale::Replace,
+        (true, n) => Stale::Wait(n),
+    }
+}
+
 impl Server {
     pub fn new(paths: Paths, effects: mpsc::UnboundedSender<Effect>) -> Self {
         Self { paths, conn: Mutex::new(None), tracker: Arc::default(), effects }
@@ -77,26 +95,86 @@ impl Server {
         Path::new(&format!("/proc/{pid}")).exists().then_some(pid)
     }
 
+    /// The recorded server pid, if it is alive and is a Codex.
+    fn running(&self) -> Option<u32> {
+        let pid = self.pid()?;
+        awm_plugin_sdk::procfs::exe(pid).is_some_and(|exe| exe.rsplit('/').next().is_some_and(|n| n.starts_with("codex"))).then_some(pid)
+    }
+
     /// A connection to a running server, starting the server when none runs and `spawn` is set.
     /// The flag says this call made the connection, so the caller sets up what a new one needs.
+    ///
+    /// Only a socket that is missing or refuses means there is no server. A server that answers
+    /// badly is a live one, and spawning would delete its socket out from under it.
     pub async fn connect(&self, spawn: bool) -> Result<(Arc<Rpc>, bool), Unavailable> {
         let mut held = self.conn.lock().await;
         if let Some(rpc) = held.clone().filter(|r| !r.is_closed()) {
             return Ok((rpc, false));
         }
-        let socket = self.paths.socket();
-        let rpc = match Rpc::connect(&socket).await {
-            Ok(rpc) => rpc,
-            Err(e) if !spawn => return Err(e.into()),
-            Err(_) => {
-                self.spawn().await?;
-                Rpc::connect(&socket).await?
-            }
-        };
-        check_version(&rpc.agent, "the running Codex server")?;
+        let mut rpc = self.open(spawn).await?;
+        if let Err(stale) = check_version(&rpc.agent, "the running Codex server") {
+            rpc = self.replace(rpc, stale, spawn).await?;
+        }
         self.watch(&rpc);
         *held = Some(rpc.clone());
         Ok((rpc, true))
+    }
+
+    async fn open(&self, spawn: bool) -> Result<Arc<Rpc>, Unavailable> {
+        let socket = self.paths.socket();
+        match tokio::net::UnixStream::connect(&socket).await {
+            Ok(probe) => {
+                drop(probe);
+                Ok(Rpc::connect(&socket).await?)
+            }
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) => {
+                if !spawn {
+                    return Err(Unavailable(format!("no Codex server answers on {}", socket.display())));
+                }
+                // A server this plugin started that has not opened its socket yet is waited for, not replaced.
+                if self.running().is_some() {
+                    self.wait_for_socket().await?;
+                } else {
+                    self.spawn().await?;
+                }
+                Ok(Rpc::connect(&socket).await?)
+            }
+            Err(e) => Err(Unavailable(format!("{}: {e}", socket.display()))),
+        }
+    }
+
+    /// The server on the socket is another release than the pinned one, as after a bump of
+    /// `CODEX_VERSION`. Replace it once none of its threads is running a turn, and until then say why not.
+    async fn replace(&self, old: Arc<Rpc>, stale: Unavailable, spawn: bool) -> Result<Arc<Rpc>, Unavailable> {
+        let mut active = 0;
+        let loaded = old.call("thread/loaded/list", serde_json::json!({})).await.map_err(|_| stale.clone())?;
+        for id in loaded["data"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
+            let read = old.call("thread/read", serde_json::json!({"threadId": id})).await;
+            if read.map_or(true, |r| r["thread"]["status"]["type"] == "active") {
+                active += 1;
+            }
+        }
+        match stale_verdict(active, self.running().is_some(), spawn) {
+            Stale::Refuse => Err(stale),
+            Stale::Wait(n) => Err(Unavailable(format!("{}; it will be replaced once its {n} running turns have ended", stale.0))),
+            Stale::Replace => {
+                let pid = self.running().ok_or_else(|| stale.clone())?;
+                drop(old);
+                // SAFETY: a signal to the recorded Codex server of this plugin.
+                unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                while self.running().is_some() && tokio::time::Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                if self.running().is_some() {
+                    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+                }
+                self.spawn().await?;
+                let rpc = Rpc::connect(&self.paths.socket()).await?;
+                check_version(&rpc.agent, "the new Codex server")?;
+                Ok(rpc)
+            }
+        }
     }
 
     /// Feed the connection's notifications to the tracker until it closes.
@@ -167,6 +245,11 @@ impl Server {
         std::thread::spawn(move || {
             let _ = child.wait();
         });
+        self.wait_for_socket().await
+    }
+
+    async fn wait_for_socket(&self) -> Result<(), Unavailable> {
+        let socket = self.paths.socket();
         let deadline = tokio::time::Instant::now() + SOCKET_WAIT;
         while tokio::net::UnixStream::connect(&socket).await.is_err() {
             if tokio::time::Instant::now() >= deadline {
@@ -189,5 +272,33 @@ mod tests {
         let e = check_version("codex-cli 0.162.1", "/h/.local/bin/codex").unwrap_err().0;
         assert!(e.contains("0.162.1") && e.contains(CODEX_VERSION) && e.contains("/h/.local/bin/codex"), "{e}");
         assert!(check_version("", "x").unwrap_err().0.contains("unknown"));
+    }
+
+    #[test]
+    fn an_old_server_is_replaced_only_when_it_is_ours_and_no_turn_runs() {
+        assert_eq!(stale_verdict(0, true, true), Stale::Replace);
+        assert_eq!(stale_verdict(2, true, true), Stale::Wait(2));
+        assert_eq!(stale_verdict(0, false, true), Stale::Refuse, "a server this plugin did not start");
+        assert_eq!(stale_verdict(0, true, false), Stale::Refuse, "a call that may not start a server");
+    }
+
+    /// A server that answers badly is alive: the socket stays, and nothing is spawned in its place.
+    #[tokio::test]
+    async fn a_live_socket_that_fails_the_handshake_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::under(dir.path());
+        std::fs::create_dir_all(&paths.state_dir).unwrap();
+        let listener = tokio::net::UnixListener::bind(paths.socket()).unwrap();
+        tokio::spawn(async move {
+            while let Ok((s, _)) = listener.accept().await {
+                drop(s);
+            }
+        });
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let server = Server::new(paths.clone(), tx);
+        let err = server.connect(true).await.err().expect("the handshake fails").0;
+        assert!(!err.contains("cannot run"), "it tried to start a server: {err}");
+        assert!(paths.socket().exists());
+        assert!(!paths.state_dir.join("app-server.pid").exists());
     }
 }
