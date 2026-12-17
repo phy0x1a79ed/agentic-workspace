@@ -6,22 +6,25 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use awm_harness::contract::{self, args::bool_lenient, args::int_lenient, args::text, find_params, target_params};
-use awm_plugin_sdk::{CallOpts, Hub, VerbError};
+use awm_plugin_sdk::{CallOpts, VerbError};
 use serde_json::{json, Value};
 
 use crate::fork::ForkError;
+use crate::records::Phase;
 use crate::sessions::{pid_arg, Sessions, Who, NAME, PLATFORM};
 use crate::settings::{Settings, SettingsError};
 use crate::supervisor::{listening, Supervisor};
 
 pub const HARNESS_TOOL: &str = "harness-ds";
 const FRONT_TIMEOUT: Duration = Duration::from_secs(5);
+const REVIVE_TRIES: usize = 5;
+/// The wait between two tries of the boot revive.
+pub const REVIVE_WAIT: Duration = Duration::from_secs(30);
 
 pub struct App {
     pub sup: Supervisor,
     pub sessions: Arc<Sessions>,
     pub settings: Settings,
-    pub hub: Hub,
     pub awm_dir: PathBuf,
     pub pin: Arc<crate::pin::Pin>,
 }
@@ -163,7 +166,7 @@ impl App {
     /// The `front` block of `status`, from `auth`. A failure reads as a front not serving.
     pub async fn front(&self) -> Value {
         let opts = CallOpts { timeout: FRONT_TIMEOUT, ..CallOpts::default() };
-        let why = match self.hub.call_with("auth", "front", json!({"service": "dsh"}), &opts).await {
+        let why = match self.sessions.hub.call_with("auth", "front", json!({"service": "dsh"}), &opts).await {
             Ok(v @ Value::Object(_)) if v.get("ok") != Some(&Value::Bool(false)) => return v,
             Ok(v) => v.get("error").and_then(Value::as_str).unwrap_or("no front block").to_string(),
             Err(e) => e.to_string(),
@@ -329,30 +332,43 @@ impl App {
         }
     }
 
-    /// Bring back each pinned session after a reboot: launch the fork and check it holds them.
+    /// Check that the fork holds each pinned session. With none pinned the fork is not started.
     /// The fork keeps its sessions on disk, so there is no process to resume.
     pub async fn revive(self: &Arc<Self>) -> Value {
-        let pinned: Vec<_> = self.sessions.records.all().into_iter().filter(|r| r.pinned && !r.retired).collect();
-        let boot = awm_plugin_sdk::procfs::boot_id().unwrap_or_default();
-        let report = if pinned.is_empty() {
-            json!({"ok": true, "revived": [], "missing": []})
-        } else if let Err(e) = self.ensure_fork().await {
-            let failed: Vec<_> = pinned.iter().map(|r| r.session_id.clone()).collect();
-            json!({"ok": false, "error": e.0, "revived": [], "missing": failed, "failed": failed})
-        } else {
-            let rows = self.sessions.rows().await.unwrap_or_default();
-            let (found, missing): (Vec<_>, Vec<_>) = pinned.iter().map(|r| r.session_id.clone()).partition(|id| rows.iter().any(|r| r["session_id"] == id.as_str() && r["live"] == true));
-            json!({"ok": missing.is_empty(), "revived": found, "missing": missing, "failed": missing})
-        };
-        // A report with failures is still this boot's report: without it, boot standby waits out
-        // its whole limit for one that never comes.
-        let record = json!({"boot": boot, "report": report});
-        if let Err(e) = std::fs::write(self.sup.paths.revive_file(), record.to_string()) {
+        let pinned: Vec<String> = self.sessions.records.all().into_iter().filter(|r| r.pinned && !r.phase.is_some_and(Phase::stopped)).map(|r| r.session_id).collect();
+        if pinned.is_empty() {
+            return json!({"ok": true, "revived": [], "failed": []});
+        }
+        if let Err(e) = self.ensure_fork().await {
+            return json!({"ok": false, "error": e.0, "revived": [], "failed": pinned});
+        }
+        let rows = self.sessions.rows().await.unwrap_or_default();
+        let (found, failed): (Vec<_>, Vec<_>) = pinned.into_iter().partition(|id| rows.iter().any(|r| r["session_id"] == id.as_str() && r["live"] == true));
+        json!({"ok": failed.is_empty(), "revived": found, "failed": failed})
+    }
+
+    /// Once per boot id, revive the pinned sessions, trying up to `REVIVE_TRIES` times `wait`
+    /// apart. The report goes on record after the last try, with its failures, so the gateway's
+    /// boot standby reads an answer and does not wait out its limit.
+    pub async fn revive_after_boot(self: &Arc<Self>, wait: Duration) {
+        let Some(boot) = awm_plugin_sdk::procfs::boot_id() else { return };
+        if self.revive_report()["this_boot"] == true {
+            return;
+        }
+        let mut report = Value::Null;
+        for try_no in 0..REVIVE_TRIES {
+            report = self.revive().await;
+            if report["ok"] == true {
+                break;
+            }
+            if try_no + 1 < REVIVE_TRIES {
+                tokio::time::sleep(wait).await;
+            }
+        }
+        tracing::info!("dsh: after the reboot, revived {}, failed {}", report["revived"], report["failed"]);
+        if let Err(e) = std::fs::write(self.sup.paths.revive_file(), json!({"boot": boot, "report": report}).to_string()) {
             tracing::warn!("dsh: could not record the boot revive: {e}");
         }
-        let mut out = report;
-        out["boot"] = json!(boot);
-        out
     }
 
     pub fn revive_report(&self) -> Value {

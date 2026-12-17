@@ -36,15 +36,6 @@ pub struct Supervisor {
     state: tokio::sync::Mutex<State>,
 }
 
-/// Python's rendering of a float: `60.0`, `0.5`.
-fn py_float(f: f64) -> String {
-    if f.fract() == 0.0 {
-        format!("{f:.1}")
-    } else {
-        format!("{f}")
-    }
-}
-
 fn exit_code(status: std::process::ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     status.code().unwrap_or_else(|| -status.signal().unwrap_or(0))
@@ -297,7 +288,7 @@ impl Supervisor {
             tokio::time::sleep(Duration::from_millis(400)).await;
         }
         self.state.lock().await.last_error =
-            Some(format!("the harness did not bind {} within {}s", p.port, py_float(p.start_timeout.as_secs_f64())));
+            Some(format!("the harness did not bind {} within {}s", p.port, p.start_timeout.as_secs()));
     }
 
     /// Stop the harness group and keep it down until the next `start`.

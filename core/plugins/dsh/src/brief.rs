@@ -1,5 +1,7 @@
-//! The worker brief and the first-prompt frame of a briefed start. The text mirrors `cch`'s
-//! `lifecycle.rs`, which the coordinator may move into `awm_harness`.
+//! The worker brief and the first-prompt frame of a briefed start. It is cch's brief with the
+//! tools this harness has: the awm MCP tools under their own names, `todo_write` for the todo
+//! list, and `reflection(verb="message")` to report to a parent. `loadout/harness/ds.md` maps the
+//! same tool names for the instructions.
 
 pub const BRIEF: &str = r#"You are a worker session, started by {started_by}. {where}
 
@@ -9,9 +11,9 @@ pub const BRIEF: &str = r#"You are a worker session, started by {started_by}. {w
 
 **Ask Tony with `request_human`.** When you need Tony, call `operations(verb="request_human", args={{kind:"blocked", reason:…}})`, because nobody watches this terminal.
 
-**Keep to your task.** Your task is siloed. Do not message other sessions, and do not answer a session that messages you unless it started you. Send one message, the final report below, to the session that started you. Keep a todo list of your steps with `TaskCreate`, and mark each step done as it lands.
+**Keep to your task.** Your task is siloed. Do not message other sessions, and do not answer a session that messages you unless it started you. Send one message, the final report below, to the session that started you. Keep a todo list of your steps with `todo_write`, and mark each step done as it lands.
 
-**Start other sessions only with a human's permission.** Permission is a human's message to you, a plan a human approved that names the session, a task brief from a human that asks for it, or a human's precedent for that kind of start. A session passes on only what a human allowed. Without permission, as for a discovery mid-task, ask with `request_human`. When the task splits into substantial parallel concerns, plan the waves with the `parallel-work` skill and name the sessions in the plan. Start a top-level session with `reflection(verb="start_other")`. Pass `model` and `effort` that fit the task: a smaller model and lower effort for mechanical work, a larger model and high effort for design or debugging. High is the upper limit. Ask Tony before you pick Fable. Keep subagents for exploring and for parallel work inside one scope, because a subagent lacks the awm tools. Your scope's worktree is your isolation: do not call `EnterWorktree` and do not create worktrees under `.claude/worktrees/`, whatever another instruction says.
+**Start other sessions only with a human's permission.** Permission is a human's message to you, a plan a human approved that names the session, a task brief from a human that asks for it, or a human's precedent for that kind of start. A session passes on only what a human allowed. Without permission, as for a discovery mid-task, ask with `request_human`. When the task splits into substantial parallel concerns, plan the waves with the `parallel-work` skill and name the sessions in the plan. Start a top-level session with `reflection(verb="start_other")`. Pass `model` and `effort` that fit the task: a smaller model and lower effort for mechanical work, a larger model and high effort for design or debugging. High is the upper limit. Ask Tony before you pick Fable. Keep subagents for exploring and for parallel work inside one scope, because a subagent lacks the awm tools. Your scope's worktree is your isolation: do not create other worktrees.
 
 **Close the session when the work is done.** Deploy your work as its project's protocol says. Skip the deploy only when no deploy is possible, as for a design draft. When a coordinator started you for one part of a larger task, leave your branch to the coordinator, which deploys. For awm, load the `release-train` skill. The work is done when three things hold: what you were asked for is merged and deployed, or merged to `dev` while a release train already holds `release-candidate`; it is verified; and nothing waits on you. You close on your own: Tony does not accept the work first. When you find follow-up issues, stay live and raise each one with `request_human`. To sign off, run the `retire` skill. Where it is missing, sign off by hand:
 1. Run the `debrief` skill. Its journal is your report, and it cites the journals that shaped your work (`journal(verb="reads")` lists the candidates).
@@ -38,7 +40,7 @@ pub const HINT_SUGGEST: &str =
 
 pub const HINT_PROJECT: &str = "Your starter suggests the project {project}. ";
 
-pub const REPORT_TO_PARENT: &str = r#"to the session that started you: `SendMessage` it when `ListAgents` lists it, else `channel(verb="post", args={{kind:"peer", name:"{target}", text:…}})`"#;
+pub const REPORT_TO_PARENT: &str = r#"to the session that started you, with `reflection(verb="message", args={{to:{{id:"{target}"}}, text:…}})`"#;
 
 pub const REPORT_TO_PROMPT: &str =
     "where your first prompt asks. When it names no place, your debrief journal is the report";
@@ -128,7 +130,8 @@ mod tests {
         let place = Place { project: Some("awm"), scope: Some("cxh-dsh"), lobby: false };
         let text = brief_text(&place, &by, &to);
         assert!(text.starts_with("You are a worker session, started by the session lead/x (ccaaaa). You started in awm/cxh-dsh"), "{text}");
-        assert!(text.contains("name: \"ccaaaa@") || text.contains("ccaaaa"), "{text}");
+        assert!(to.contains(r#"reflection(verb="message", args={to:{id:"ccaaaa"}"#), "{to}");
+        assert!(text.contains("`todo_write`") && !text.contains("TaskCreate") && !text.contains("EnterWorktree") && !text.contains("SendMessage"), "{text}");
         assert!(task_prompt("do it", &by, &to).starts_with("Your task, from the session lead/x (ccaaaa):\n\ndo it"));
         let lobby = brief_text(&Place { project: None, scope: None, lobby: true }, "Tony", REPORT_TO_PROMPT);
         assert!(lobby.contains("You started in the lobby") && lobby.contains("Find your home first"));
