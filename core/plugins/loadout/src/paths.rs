@@ -35,7 +35,8 @@ impl Paths {
         }
     }
 
-    /// Everything under one root, for tests and scratch runs.
+    /// Everything under one root, for tests.
+    #[cfg(test)]
     pub fn under(root: &Path) -> Self {
         Self {
             claude: root.join(".claude"),
