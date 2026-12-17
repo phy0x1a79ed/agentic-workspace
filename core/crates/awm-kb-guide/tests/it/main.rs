@@ -206,25 +206,3 @@ async fn a_peer_query_is_veiled_and_finds_every_tool() {
     assert_eq!(asked["exact"].as_array().unwrap().len(), 2);
     assert!(r.guide.get("tool:alphatool.graze", &peer()).await.unwrap().is_some());
 }
-
-/// The only test here that reads the process-wide `AWM_DIR`.
-#[tokio::test]
-async fn a_private_plugins_docs_answer_only_inside_its_project() {
-    let r = rig().await;
-    std::env::set_var("AWM_DIR", r.dir.path().join("awm"));
-    awm_plugin_sdk::privacy::write_marks(&[json!({"project": "hush", "path": "/p/hush"})]).unwrap();
-    r.write(&r.plugin_dir("quiet").join("README.md"), "# Quiet\n\nThe quiet page sorts pangolins.\n");
-    r.set(&["quiet"], &[]);
-    r.hub.snapshot.lock().unwrap()["homes"] = json!({"quiet": {"project": "hush", "scope": "dev"}});
-    r.guide.reconcile().await.unwrap();
-    let emb: Arc<dyn Embedder> = r.stub.clone();
-    let restarted = Guide::open(&r.dir.path().join("awm"), &r.ws(), Some(emb), r.hub.clone()).await.unwrap();
-    let id = "doc:quiet/plugins/quiet/README.md#quiet";
-    for (scope, seen) in [(Some("hush/side"), true), (Some("awm/dev"), false), (None, false)] {
-        let reader = || Reader { node: None, session: None, sight: awm_sight::Sight::local(scope) };
-        let found = r.ask(json!({"$contains": "pangolins"}), json!({}), reader()).await;
-        assert_eq!(!found["exact"].as_array().unwrap().is_empty(), seen, "a search from {scope:?}");
-        assert_eq!(r.guide.get(id, &reader()).await.unwrap().is_some(), seen, "a read from {scope:?}");
-        assert_eq!(restarted.get(id, &reader()).await.unwrap().is_some(), seen, "a read after a restart, before any reconcile, from {scope:?}");
-    }
-}

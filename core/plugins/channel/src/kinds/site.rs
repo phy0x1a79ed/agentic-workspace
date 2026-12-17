@@ -332,7 +332,6 @@ impl Kind for Site {
         }
         let fronts = join_all(self.mesh.nodes(call).into_iter().map(|node| async move { self.mesh.sites(call, &node, "list", json!({})).await })).await;
         let mut rows: Vec<Value> = fronts.into_iter().filter_map(Result::ok).flat_map(|f| f["sites"].as_array().cloned().unwrap_or_default()).collect();
-        rows = awm_sight::Sight::of(call).visible_rows(rows);
         for vault in rows.iter_mut().filter(|r| r["owner"] == "trilium" && r["plugin_page"] == true) {
             let node = vault["node"].as_str().unwrap_or_default().to_string();
             vault["live"] = self.mesh.trilium_state(call, &node).await;

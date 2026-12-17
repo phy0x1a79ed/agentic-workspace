@@ -97,9 +97,6 @@ pub struct PluginRow {
     pub version: Option<String>,
     #[serde(default)]
     pub core: bool,
-    /// Whether a private mark covers it. It and its services are shown only to a local plugin.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub private: bool,
 }
 
 /// One tool a node can use: its own, or a singleton behind another host's door.
@@ -431,14 +428,13 @@ impl Roster {
     }
 
     /// `telemetry nodes`: each node with its role, last seen, sessions, 7-day count and the
-    /// services it can use. Private sessions and plugins show only when `private` is set.
+    /// services it can use. Private sessions show only when `private` is set.
     pub fn nodes_view(&self, only: Option<&str>, private: bool, now: Ts) -> Value {
         let rows: Vec<Value> = self
             .nodes
             .iter()
             .filter(|(name, _)| only.is_none_or(|o| o == name.as_str()))
             .map(|(name, n)| {
-                let hidden = |plugin: Option<&str>| !private && n.plugins.iter().any(|p| p.private && Some(p.name.as_str()) == plugin);
                 let mut row = json!({
                     "node": name,
                     "role": n.role,
@@ -446,10 +442,10 @@ impl Roster {
                     "last_seen": n.last_seen,
                     "sessions_7d": self.sessions_in_window(name, now),
                     "sessions": n.sessions.values().filter(|s| s.pool.as_deref() != Some("spare") && (private || !s.private)).collect::<Vec<_>>(),
-                    "services": n.services.iter().filter(|(_, st)| !hidden(st.plugin.as_deref())).map(|(s, st)| json!({
+                    "services": n.services.iter().map(|(s, st)| json!({
                         "service": s, "plugin": st.plugin, "tools": st.tools, "up": st.up, "since": st.since, "enabled": st.enabled,
                     })).collect::<Vec<_>>(),
-                    "plugins": n.plugins.iter().filter(|p| !hidden(Some(&p.name))).collect::<Vec<_>>(),
+                    "plugins": n.plugins,
                     "providers": n.providers,
                     "down": n.down,
                     "uses": n.tools.iter().map(|(t, u)| json!({
@@ -781,8 +777,7 @@ fn apply_item(state: &mut NodeState, node: &str, item: Item, silent_from: Option
             }
         }
         Item::Service { service, plugin, up, ts } => {
-            // A service the node has not listed stays out: only its listing says whether its plugin is private.
-            let Some(s) = state.services.get_mut(&service) else { return };
+            let s = state.services.entry(service).or_default();
             if s.up != up || s.since.is_none() {
                 (s.up, s.since) = (up, Some(ts.unwrap_or(now)));
                 out.changed.insert("services");
