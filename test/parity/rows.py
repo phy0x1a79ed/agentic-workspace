@@ -688,3 +688,188 @@ def own_web(run):
 @row("local_model", "the uncensored local model")
 def local_model(run):
     raise Skip("the local model waits for capella, which stays off")
+
+
+# --- lifecycle across restarts, claims, moves ---------------------------------------------------------
+
+AWM_BIN = "/tmp/scratch/cxh-parity/bin/awm"
+SANDBOX_ENV = {"AWM_DIR": "/tmp/scratch/cxh-parity/ws/.awm", "AWM_HUB_URL": "http://127.0.0.1:7861", "AWM_PORT": "7861",
+               "AWM_NODE_NAME": "altair-parity", "AWM_WORKSPACE": "/tmp/scratch/cxh-parity/ws"}
+STASH = f"{RUN_ROOT}/boot-stash.json"
+
+
+def plugin_name(run):
+    return {"cx": "cxh", "ds": "dsh"}[run.harness]
+
+
+def restart_plugin(name):
+    """Restart one plugin through the reload path, the way an operator does, from a shell with no session."""
+    import subprocess
+    env = {**os.environ, **SANDBOX_ENV}
+    p = subprocess.run([AWM_BIN, "restart", name], capture_output=True, text=True, env=env, timeout=120)
+    return p.returncode == 0 and name in p.stdout, (p.stdout + p.stderr)[-300:]
+
+
+def harness_call(run, verb, **args):
+    return run.gw.call(f"harness-{run.harness}", verb, args)
+
+
+def wait_plugin(run, timeout=90):
+    end = time.time() + timeout
+    while time.time() < end:
+        out = harness_call(run, "revive_report")
+        if ok(out):
+            return out
+        time.sleep(2)
+    raise Fail(f"harness-{run.harness} did not answer {timeout} s after its restart")
+
+
+@row("revive_plugin", "a pinned session survives a restart of its plugin, remembers, and revive_report answers")
+def revive_plugin(run):
+    word = f"REV{run.nonce}"
+    sid, _ = worker(run, "rev", pinned=True)
+    run.idle(sid)
+    chat(run, sid, f"Remember this word for later: {word}. Reply with the word ready.")
+    run.idle(sid)
+    before = harness_call(run, "revive_report")
+    done, why = restart_plugin(plugin_name(run))
+    check(done, f"awm restart {plugin_name(run)} failed: {why}")
+    after = wait_plugin(run)
+    check(ok(after) and "this_boot" in after, f"revive_report gave no this_boot field: {call_text(after)}")
+    state = run.wait_state(sid, {"idle", "busy"}, 150, settle=3)
+    r = run.row(sid)
+    check(r and r.get("live") is not False, f"the pinned session is not live after the restart: {r and (r.get('state'), r.get('live'))}")
+    chat(run, sid, write_cmd(run.path("rev.txt"), "the word I asked you to remember"))
+    got = run.read("rev.txt", wait=120)
+    check(got and word in got, f"the revived session lost its conversation: file holds {got!r}")
+    return f"restarted {plugin_name(run)}; session {state} again with its memory; revive_report this_boot={after['this_boot']} (before {before.get('this_boot')})"
+
+
+@row("claim_idle", "an idle session keeps its scope claim for longer than 90 seconds")
+def claim_idle(run):
+    sid, scope = worker(run, "clm")
+    run.idle(sid)
+    held = []
+    for wait in (30, 65):
+        time.sleep(wait)
+        claims = run.gw.call("scope", "claims", {"project": run.project, "scope": scope})
+        held.append(sid in json.dumps(claims))
+        check(held[-1], f"the idle session lost its claim after {sum((30, 65)[:len(held)])} s: {call_text(claims)}")
+    check(run.state(sid) == "idle", f"the session is {run.state(sid)} not idle")
+    return "claim still held by the idle session at 30 s and 95 s"
+
+
+@row("stop_keep", "stop with keep lets the process go and keeps the session resumable with its memory")
+def stop_keep(run):
+    sid, scope = worker(run, "kep")
+    word = f"KEEP{run.nonce}"
+    run.idle(sid)
+    chat(run, sid, f"Remember this word for later: {word}. Reply with the word ready.")
+    run.idle(sid)
+    out = harness_call(run, "stop", session_id=sid, keep=True, confirm=True)
+    check(ok(out), f"stop keep refused: {call_text(out)}")
+    time.sleep(3)
+    r = run.row(sid)
+    check(r is not None, "a kept session is not listed by list_other with include_stopped")
+    check(r.get("state") in ("stopped", "kept") or r.get("live") is False, f"after stop keep the session reads {r.get('state')}, live {r.get('live')}")
+    out = run.r("resume_other", to={"id": sid}, prompt=write_cmd(run.path("keep.txt"), "the word I asked you to remember"))
+    check(ok(out), f"resume_other refused a kept session: {call_text(out)}")
+    got = run.read("keep.txt", wait=120)
+    check(got and word in got, f"the resumed session lost its conversation: file holds {got!r}")
+    return f"state after stop keep: {r.get('state')}; resumed with the word"
+
+
+@row("cd_self", "a session moves itself with reflection cd: the result it reads is plain, and its record agrees")
+def cd_self(run):
+    sid, a = worker(run, "cds")
+    b = run.scope("cdt")
+    run.idle(sid)
+    dest = os.path.join("/tmp/scratch/cxh-parity/ws/projects", run.project, b)
+    result = run.path("cd-result.txt")
+    bg = ""
+    if run.harness == "ds":
+        bg = ("First start a background command with your tool for background commands: sleep 120 . "
+              "Do not wait for it. ")
+    chat(run, sid, (
+        f"{bg}Then call the awm MCP tool reflection with verb cd and args {{path:'{dest}'}}. "
+        f"Using your shell, write the whole text the tool answered, word for word, into the file {result}. "
+        f"If the tool gave an error, write the error text. Then reply done."))
+    run.idle(sid, 240)
+    got = run.read("cd-result.txt", wait=60)
+    check(got, "the session never recorded what reflection cd answered")
+    bad = [w for w in ("Traceback", "[object Object]", "-32000", "panicked", "undefined", "FileNotFoundError") if w in got]
+    check(not bad, f"the answer the session read is not plain: {bad} in {got[:200]!r}")
+    r = run.row(sid)
+    moved = r.get("cwd") == dest
+    refused = '"ok": false' in got or "refus" in got.lower() or "cannot" in got.lower() or "can't" in got.lower() or "not " in got.lower()
+    if run.harness == "ds":
+        check(not moved and refused, f"with a background shell running the move was not refused: moved={moved}, text {got[:200]!r}")
+        return f"refused with a readable answer, folder unchanged: {got[:160]!r}"
+    check(moved, f"cd said {got[:160]!r} but list_other cwd is {r.get('cwd')!r}")
+    return "the session moved itself and its record shows the new folder"
+
+
+@row("identity_subagent", "a call from a subagent with no valid key is untrusted, like a call from its parent")
+def identity_subagent(run):
+    a, _ = worker(run, "sba")
+    b, _ = worker(run, "sbb")
+    run.idle(a)
+    run.idle(b)
+    path, out = probe_script(run, a, b, delay=5)
+    chat(run, a, (
+        f"Use your subagent feature to start one subagent whose only task is to run exactly this shell command and wait for it to end: bash {path} . "
+        f"Wait for the subagent, then reply done."))
+    end = time.time() + 420
+    while time.time() < end and not os.path.exists(out + ".done"):
+        time.sleep(3)
+    check(os.path.exists(out + ".done"), "the subagent never ran the probe")
+    own = slurp(out + ".own.txt")
+    problems = [p for p in judge_probe(a, b, out) if " own " not in p]
+    check(not problems, " | ".join(problems))
+    return f"unkeyed, forged and named-id calls from the subagent got no session and no private text; its inherited key answered {own[:80]!r}"
+
+
+def stash_load():
+    try:
+        return json.load(open(STASH))
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+@row("boot_seed", "pass one of the node restart: leave a pinned session, with a remembered word, for boot_check")
+def boot_seed(run):
+    """Starts a session that the run's cleanup does not touch. `boot_check` or `rollback.sh` ends it."""
+    project, scope, word = "bootp", f"b{run.harness}", f"BOOT{run.nonce}"
+    run.gw.call("scope", "create", {"project": project, "scope": scope, "new_project": True})
+    out = run.r("start_other", model=run.model, platform=run.harness, project=project, scope=scope, name=f"boot-{run.harness}", brief=False, pinned=True)
+    check(ok(out) and out.get("session_id"), f"start failed: {call_text(out)}")
+    sid = out["session_id"]
+    run.idle(sid)
+    chat(run, sid, f"Remember this word for later: {word}. Reply with the word ready.")
+    run.idle(sid)
+    stash = stash_load()
+    stash[run.harness] = {"session_id": sid, "word": word, "project": project, "scope": scope}
+    json.dump(stash, open(STASH, "w"))
+    return f"left {sid} pinned and idle holding {word}"
+
+
+@row("boot_check", "pass two of the node restart: the pinned session is back and remembers, and revive_report answers")
+def boot_check(run):
+    mine = stash_load().get(run.harness)
+    if not mine:
+        raise Skip("no boot_seed pass left a session for this harness")
+    sid, word = mine["session_id"], mine["word"]
+    report = wait_plugin(run, 180)
+    check(report.get("this_boot") is True, f"revive_report does not say this boot: {call_text(report)}")
+    run.wait_state(sid, {"idle", "busy"}, 240, settle=3)
+    r = run.row(sid)
+    check(r and r.get("live") is not False, f"the pinned session is not live after the restart: {r and (r.get('state'), r.get('live'))}")
+    out = run.send(sid, write_cmd(run.path("boot.txt"), "the word I asked you to remember"))
+    got = run.read("boot.txt", wait=150)
+    run.r("stop_other", to={"id": sid})
+    run.gw.call("scope", "delete", {"project": mine["project"], "scope": mine["scope"], "force": True})
+    stash = stash_load()
+    stash.pop(run.harness, None)
+    json.dump(stash, open(STASH, "w"))
+    check(got and word in got, f"the revived session lost its conversation: file holds {got!r}")
+    return f"back after the node restart, memory intact; revive_report: {json.dumps(report.get('report'))[:160]}"
