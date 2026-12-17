@@ -162,7 +162,7 @@ async fn run(args: Vec<String>) -> anyhow::Result<()> {
     let svc = Service::from_env()?;
     let paths = Paths::from_env();
     let reporter = Reporter::new(svc.context().hub().clone(), paths.spool());
-    let pin = pin::Pin::new(OPENROUTER.into());
+    let pin = pin::Pin::new(OPENROUTER.into(), std::env::var("DSH_OPENROUTER_PROVIDER").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| "deepseek".into()));
     let (app, session_events) = assemble(&paths, svc.context().hub().clone(), reporter, awm_dir, pin.clone())?;
     let (boot, ready, down) = (app.clone(), app.clone(), app.clone());
     service(svc, app)
@@ -226,7 +226,7 @@ mod tests {
         std::fs::write(paths.spool(), "{\"session_id\":\"ds00\",\"kind\":\"done\",\"ticket\":\"t\"}\n").unwrap();
         let (reporter, seen) = recording(paths.spool(), true);
         let hub = awm_plugin_sdk::Hub::new(dir.path(), "test", "dsh", dir.path().join("dsh.key"));
-        let (app, _events) = assemble(&paths, hub, reporter, dir.path().to_path_buf(), pin::Pin::new(String::new())).unwrap();
+        let (app, _events) = assemble(&paths, hub, reporter, dir.path().to_path_buf(), pin::Pin::new(String::new(), "deepseek".into())).unwrap();
         app.boot().await;
         assert!(paths.settings_file().is_file(), "boot seeds the route");
         assert!(paths.hooks_file().is_file(), "boot writes the fork's hooks");

@@ -5,9 +5,9 @@ Run: python3 -m unittest discover -s core/hooks/tests
 The table drives the test: each entry of each hook, on each platform, meets the check for that
 hook and event, so an entry with no check fails. The payloads in `payloads/` are recordings.
 `cc-*` came from Claude Code 2.x run with a capture hook, `cx-*` from Codex 0.178.0
-(`docs/cxh/probes/codex/codex-hooks-s3.jsonl`). The DeepSeek fork records no hook traffic yet, so
-`ds-*` follows the payload code of its `hooks-claude-code` package around a `bash` call recorded in
-`docs/cxh/probes/dsh/d1-main.jsonl`. `ExitPlanMode` and `PermissionRequest` payloads are the
+(`docs/cxh/probes/codex/codex-hooks-s3.jsonl`). `ds-*` is the payload the fork's
+`hooks-claude-code` bridge sent for a `bash` call on a scratch server (2026-12-17), with the
+command swapped for the one the checks use. `ExitPlanMode` and `PermissionRequest` payloads are the
 recorded `Bash` ones with the other tool or event name.
 """
 import copy

@@ -25,6 +25,7 @@ const SCAN: usize = 16 * 1024;
 pub struct Pin {
     client: reqwest::Client,
     upstream: String,
+    provider: String,
     seen: Mutex<VecDeque<String>>,
 }
 
@@ -35,10 +36,10 @@ pub fn base_url(port: u16) -> String {
 }
 
 /// `body` with the routing pin set, or unchanged when it is not a chat request.
-pub fn pinned(body: &[u8]) -> Vec<u8> {
+pub fn pinned(body: &[u8], provider: &str) -> Vec<u8> {
     match serde_json::from_slice::<Value>(body) {
         Ok(Value::Object(mut chat)) => {
-            chat.insert("provider".into(), json!({"order": ["deepseek"], "allow_fallbacks": false}));
+            chat.insert("provider".into(), json!({"order": [provider], "allow_fallbacks": false}));
             serde_json::to_vec(&chat).unwrap_or_else(|_| body.to_vec())
         }
         _ => body.to_vec(),
@@ -54,9 +55,12 @@ pub fn provider_in(text: &str) -> Option<String> {
 }
 
 impl Pin {
-    pub fn new(upstream: String) -> Arc<Self> {
+    /// A pin to OpenRouter's `provider`, which `DSH_OPENROUTER_PROVIDER` sets and `deepseek` is
+    /// by default. An account whose data policy excludes that endpoint gets a 404 from OpenRouter,
+    /// never another provider.
+    pub fn new(upstream: String, provider: String) -> Arc<Self> {
         let client = reqwest::Client::builder().no_proxy().build().expect("an HTTP client builds");
-        Arc::new(Self { client, upstream, seen: Mutex::default() })
+        Arc::new(Self { client, upstream, provider, seen: Mutex::default() })
     }
 
     /// The providers that answered the last requests, newest last.
@@ -81,7 +85,7 @@ async fn forward(State(pin): State<Arc<Pin>>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let Ok(body) = axum::body::to_bytes(body, BODY_LIMIT).await else { return refuse("the request body was too large".into()) };
     let chat = parts.uri.path().ends_with("/chat/completions");
-    let body = if chat { pinned(&body) } else { body.to_vec() };
+    let body = if chat { pinned(&body, &pin.provider) } else { body.to_vec() };
     let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
     let mut ask = pin.client.request(parts.method.clone(), format!("{}{path}", pin.upstream.trim_end_matches('/'))).body(body);
     for name in FORWARDED {
@@ -130,7 +134,7 @@ mod tests {
 
     #[test]
     fn a_chat_body_is_pinned_and_the_answering_provider_is_read() {
-        let out: Value = serde_json::from_slice(&pinned(br#"{"model":"m","provider":{"order":["x"]},"stream":true}"#)).unwrap();
+        let out: Value = serde_json::from_slice(&pinned(br#"{"model":"m","provider":{"order":["x"]},"stream":true}"#, "deepseek")).unwrap();
         assert_eq!(out["provider"], json!({"order": ["deepseek"], "allow_fallbacks": false}));
         assert_eq!(out["model"], "m");
         assert_eq!(provider_in("data: {\"id\":\"g\",\"provider\":\"DeepSeek\",\"choices\":[]}"), Some("DeepSeek".into()));
@@ -154,7 +158,7 @@ mod tests {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let up = format!("http://{}", l.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(l, upstream).await.unwrap() });
-        let pin = Pin::new(up);
+        let pin = Pin::new(up, "deepseek".into());
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let ours = format!("http://{}/api/v1/chat/completions", l.local_addr().unwrap());
         tokio::spawn(serve(l, pin.clone()));
