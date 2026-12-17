@@ -33,7 +33,7 @@ Nothing enumerable goes here, with one exception: a table that records a decisio
 
 `awm scope heal` repairs scopes. It is idempotent. Run it with `--dry-run` first to preview. It drops an untracked `AGENTS.md` or `CLAUDE.md` and brings a DVC project's data view in line with its checkout. It also lists worktrees that no scope row names and live rows whose worktree is gone. It registers and retires neither. Register a listed worktree with `scope repair`, which reads its branch from the worktree. Retire a listed row with `scope complete`.
 
-`scope private` hides a project or scope from every other node. `FEDERATION.md` § *Private projects* covers what it hides.
+`scope private` hides a project or scope from every session that does not work inside it. `FEDERATION.md` § *Private projects* covers what it hides.
 
 `scope tag` labels a project, a scope or a scope group such as `metasmith/lab`, and `scope search` and the command center filter by it. A scope takes the tags of its nearest tagged level, and a nearer set replaces a farther one. Tag Tony's own work `tony`. Tag work `lab` when it came in through a Slack seat from someone who is not Tony. Pass `tags` to `scope create` or `reflection start_other` when you start such work, because a new project starts with no tags. A seat added to `social.toml` gets no tags from its keeper, so tag its scope by hand.
 

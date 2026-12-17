@@ -2,13 +2,13 @@
 
 ## Purpose & Contents
 
-This file is the design of everything in awm that crosses nodes. It covers the edge list, how a call crosses an edge, who may call what, single-host tools, how people sign in, trust across nodes, private projects, search across nodes, messaging, the ssh connection-slot arbiter and the deploy route. `docs/redux/fleet.md` holds the requirements with Tony's words. This file says how the built system meets them.
+This file is the design of everything in awm that crosses nodes. It covers the edge list, how a call crosses an edge, who may call what, single-host tools, how people sign in, trust across nodes, private projects, search across nodes, the offline journal copies, messaging, the ssh connection-slot arbiter and the deploy route. `docs/redux/fleet.md` holds the requirements with Tony's words. This file says how the built system meets them.
 
 Gateway internals live in `ARCHITECTURE.md`. Host setup (firewalls, ssh keys, users, the Tailscale policy) lives in the cloud project, which installs awm on each node (`fleet.md` R140).
 
 ## Nodes and edges
 
-Each node is authoritative for its own state. Nothing replicates databases between nodes. A node uses another node's services on demand, across an edge.
+Each node is authoritative for its own state. One copy crosses nodes: each journal's, for when its owner is off (§ *Offline journal copies*). A node uses another node's services on demand, across an edge.
 
 An edge `a -> b` lets a's user key log in to b over ssh, and lets a's agents work with b's agents as if they ran on a. Edges are directional and the list is not symmetric (`fleet.md` R87). A station reaches no node (R88).
 
@@ -92,27 +92,53 @@ awm gives each session a trust level from what started it: Tony, a seat's channe
 
 ## Private projects
 
-A node can mark a project or one scope of it private. Run `scope private project=<p> [scope=<s>] private=true` on the node that holds it. Every caller stamped `peer:<node>` then loses everything the mark covers. Local callers and a person signed in at the edge (`user:<sub>`) see no change. `private=false` restores it on the next call.
+A node can mark a project or one scope of it private. Run `scope private project=<p> [scope=<s>] private=true` on the node that holds it. Every caller that does not work inside the marked folder then loses everything the mark covers, on this node and on every other (`fleet.md` R151). `private=false` restores it on the next call.
+
+- **Who is inside.** A session is inside by the folder it runs in, never by a claim. A call that no known session made, such as one from a plain shell, is outside. awm's own services see everything, because each filters for whoever asked it. `awm_sight::Sight` is the one rule, and kb and `scopes` apply it.
+- **What an outsider keeps.** A session may still post to a private scope it can name, read the replies to its own thread, and read its own inbox whole. Without this a private project could not answer the session that started it.
 
 - **What a mark covers.** A project mark covers the project's directory, each scope in it and each path below it. A scope mark covers that scope and the scopes nested under it. Journal posts in the project count, and so do precedent posts tagged with its name. A Claude transcript counts when its folder name is the slug of a covered path, or when any of its lines ran with a `cwd` under one.
-- **How a node loses it.** The callee's SDK refuses a cross-node call whose arguments name a covered project, scope or path, with the error an unknown tool gets. Each service drops covered rows from the lists it gives another node, so a call that names nothing still hides them.
-- **Where the mark lives.** `<AWM_DIR>/private.json`. `scope private` owns the writes. `awm_trust::privacy` and `awm.config.privacy` read it. Every process rereads the file when it changes. A file that exists and does not parse hides everything from other nodes. The mark is per node.
+- **How another node loses it.** The callee's SDK refuses a cross-node call whose arguments name a covered project, scope or path, with the error an unknown tool gets. Each service drops covered rows from the lists it gives, so a call that names nothing still hides them.
+- **Where the mark lives.** `<AWM_DIR>/private.json`. `scope private` owns the writes. `awm_trust::privacy` and `awm.config.privacy` read it. Every process rereads the file when it changes. A file that exists and does not parse hides everything from every caller but awm's own services. The mark is per node.
 - **Slug collisions.** Claude names a transcript folder by turning every non-alphanumeric character of the path into `-`. A mark on `metasmith` would also cover `metasmith-libraries`. `scope private` refuses a mark whose slug prefixes another project's or scope's directory.
 
-**CAUTION** A mark is visibility hygiene, not a security boundary. Text about the project in another project's records stays visible, and so do papers and Trilium notes. A session started here across an edge reads with a local stamp.
+**CAUTION** A mark is visibility hygiene, not a security boundary. Text about the project in another project's records stays visible, and so do papers and Trilium notes. An agent that opens the files reads them.
+
+**CAUTION** `channel list`, `reflection list_other` and `dvc coverage` still name private projects to a session outside them.
+
+### Private search
+
+`private: true` on `search query` or `search get` also searches the private journals of every node the caller's node may read. The first such call in a session files a request on Tony's board and waits up to 10 minutes. On approval the same call returns. The approval serves that session alone for 8 hours. With no answer the call says so, and the request stays open.
+
+- Private hits always come from the copies on the standby node, this node's own included. That node checks Tony's signed grant itself, so it believes no caller. A private search therefore needs the standby node.
+- Only a trusted session on the asking node may ask.
+- A refusal reads the same whether or not a private journal exists. Keep it so.
 
 ## Search across nodes
 
 `search query` names each source as `kind` or `kind@node`. A bare `kind` means this node when it serves the kind, else the first peer whose `search sources` lists it. Search groups the sources by node and asks each other node once, across the edge, with the same text and each source's filter under its bare `kind`. The answer keys each section as the caller wrote it, and a section a bare kind sent to a peer adds `node`, so `get` can follow its hits.
 
 - Search asks a peer only over an edge that opens `search`: a user edge, or a service edge that names it. Search reports `kind@node` over any other edge as `no edge … opens search`, and a bare kind never reaches that peer.
-- A node that is down, refuses or times out never fails the search or hides local hits. Its sources show the status.
+- A node that is down, refuses or times out never fails the search or hides local hits. Its sources show the status, and its journals come from their copy (§ *Offline journal copies*).
 - Each source answers apart. Scores from different nodes never meet.
 - A call that arrives from another node searches that node only. No node relays a search onward, and a relayed bare kind never goes to a peer.
 - `search sources` adds a `mode: peer` row for each kind a peer serves, and a `peers` map with each peer's kinds or error. A relayed call sees this node's rows only, so two nodes never list each other in a loop.
 - Two nodes whose journal tag vocabularies clash do not search each other. Search marks each `name@node` source of a clashed node refused and does not ask it, until the newer tag is renamed.
 
 A post that arrives across an edge carries the stamp `peer:<node>` as its author. The `author` argument moves to `meta.claimed_author`, so a post proves its origin.
+
+## Offline journal copies
+
+The node whose role in the edge list is `standby` keeps a copy of every journal, so a journal stays readable while its owner is off. Search uses a copy only when the owner does not answer, and marks the section `cached` with the time the owner last confirmed it.
+
+- **The owner pushes.** Every node that holds a journal has an edge to the standby node, and a push needs no edge back. A write, a new private mark and a link that comes up each wake the sender. A write never waits for it.
+- **A position names what the copy holds.** The owner numbers each change and sends what follows the copy's position. A journal restored from a backup numbers under a new run, so its copy starts over. A new node fills from position zero.
+- **Posts cross, vectors do not.** The standby node embeds what it takes.
+- **The reader list travels with each page.** It holds the nodes with an edge to the owner. The standby node refuses a copy to any other node, so a copy opens nothing that its owner would not.
+- **Private posts sit in a store of their own.** No ordinary search opens it. A post that becomes private leaves the open store and its files with the owner's next page. While the owner is off, the open store keeps it.
+- **No node copies the standby node's own journal.** It is unreadable while that node is off.
+
+**CAUTION** The private store is out of sight, not locked. It is not encrypted, and an agent on the standby node that goes looking can read it. Vector search needs the plain text.
 
 ## Messaging
 
@@ -179,4 +205,4 @@ altair does no awm work. It only receives each release.
 
 ## Not done
 
-**Cross-node data sync.** Each node owns its own journal and `scopes` databases, and nothing reconciles them. Reach across with the `node` argument when you need to. The journal's tag vocabulary is the one exception: each add or edit goes to every node this node has an edge to, and a name clash blocks journal reads between the two nodes until the newer tag is renamed (`awm/journal/tagsync.py`).
+**Cross-node data sync.** Each node owns its own journal and `scopes` databases, and nothing reconciles them. A copy of a journal is read-only. Reach across with the `node` argument when you need to. The journal's tag vocabulary is the one exception: each add or edit goes to every node this node has an edge to, and a name clash blocks journal reads between the two nodes until the newer tag is renamed (`awm/journal/tagsync.py`).
