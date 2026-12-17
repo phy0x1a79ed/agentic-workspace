@@ -8,7 +8,7 @@
 security-gaps
 
 ## Waiting on the user
-- security-gaps: which to fix. Suggested: the five that let one session or program act as another.
+nothing
 
 ## Preferences
 - 2026-12-17: plain chat text with lettered options, one topic at a time, bare URLs. Close a topic only when Tony says so.
@@ -17,10 +17,10 @@ security-gaps
 - board-popup: look at the New agent popup, then start one Codex and one DeepSeek session from it
 - old-deepseek-sessions: delete three sessions of 2026-08-20 on altair?
 - telemetry-retry: found by the worker. When one harness fails, telemetry-node on altair retries its report about every 100 ms. Not fixed.
-- security-gaps: which of the gaps in journal d9769aaf to fix. "can you do all from 9". Done on 2026-12-17: the model port on capella takes only the tailnet, altair has mizar's scatter-gather skill, and altair already trusted deepseek-harness.
+- security-gaps: decided, worker running.
 
 ## Workers
-- none running. dsh-phantom-sessions finished on 2026-12-17: dsh c428dde6 and reflection 4f69c4f1, merged to `dev` as b057c4e8, wait for the next release train, because feat/page-backends holds release-candidate. After it, run the merge's Live-check, which must print `{"live":0,"no_node":0}`. Until then, leave the fork on altair stopped.
+- security-fixes (subagent, 2026-12-17): gaps 2 (a token on the DeepSeek fork's port that dsh manages), 4 (the trust check across nodes, and the sender's level in the message prefix when it differs) and 8 (text typed into a running Codex shell passes the hooks), then the release train. Earlier: dsh-phantom-sessions merged to dev as b057c4e8, waiting for a train; after it, run its Live-check, which must print `{"live":0,"no_node":0}`.
 
 ## Closed
 - codex-mizar

@@ -45,3 +45,23 @@
 **Tony.** "delte capella scratch, sure".
 
 **Landed.** Deleted. It held the test of the RTX 3060 Ti and the RX 6900 XT together. The results are in journal 286636bd. The live server's files in `/mnt/q/qwen` are untouched.
+
+## security-gaps (2026-12-17)
+
+**Question.** Which of the gaps in journal d9769aaf get fixed?
+
+**Tony.** "ds internal port needs some sort of security, but not a password since I will not manage this"; "maybe cross session messaging should prefix with the trust level of sender if they differ?"; "then we can do 2 4 8?"
+
+**Decided.**
+- **Fix 2:** the DeepSeek fork's port takes a token that dsh makes and passes on itself.
+- **Fix 4:** compare trust levels for a steer from another node too. A message shows the sender's level when it differs from the receiver's.
+- **Fix 8:** text typed into a running Codex shell passes the same shell hooks.
+
+**Accepted, and why.**
+- **1, session keys:** a key is worked out from a private secret and lives in the session's environment until the session ends.
+- **3, a caller's pid:** a caller that sends no pid already counts as the user's shell. Ordinary sessions run as the user's own account, so the real boundary is the isolated container.
+- **5, false events:** the harnesses are ours.
+- **6, direct harness calls:** only trusted sessions can make them.
+- **7, plan mode:** Claude can also step outside plan mode.
+
+**Landed.** Worker security-fixes.
