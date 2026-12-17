@@ -3,6 +3,7 @@
 //! own listing shows the set may have changed. Nothing polls.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,8 +16,10 @@ use tokio::sync::{mpsc, Notify};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::fork::Fork;
-use crate::sessions::{list_all, row};
+use crate::records::Records;
+use crate::sessions::{list_all, r9, row};
 use crate::supervisor::listening;
+use crate::waiting::Waiting;
 
 /// How long one `harness_event` call may take.
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -84,6 +87,8 @@ pub fn can_change_the_set(frame: &Value) -> bool {
 struct Seen {
     name: Value,
     cwd: Value,
+    state: String,
+    needs: Value,
 }
 
 #[derive(Default)]
@@ -101,18 +106,54 @@ pub struct Lifecycle {
     out: mpsc::UnboundedSender<Value>,
     kick: Notify,
     dirty: Notify,
+    records: Arc<Records>,
+    waiting: Arc<Waiting>,
+    home: PathBuf,
 }
 
 fn event(kind: &str, session_id: &str, s: &Seen) -> Value {
     json!({"kind": kind, "session_id": session_id, "name": s.name, "cwd": s.cwd, "session_kind": SESSION_KIND})
 }
 
+/// What a card calls each state of the fork's.
+fn card_state(state: &str) -> &'static str {
+    match state {
+        "busy" => "working",
+        "waiting" => "blocked",
+        _ => "done",
+    }
+}
+
 impl Lifecycle {
     /// A lifecycle and the events it emits, for [`report`] to send.
-    pub fn new() -> (Arc<Self>, mpsc::UnboundedReceiver<Value>) {
+    pub fn new(records: Arc<Records>, waiting: Arc<Waiting>, home: PathBuf) -> (Arc<Self>, mpsc::UnboundedReceiver<Value>) {
         let (out, rx) = mpsc::unbounded_channel();
-        let lc = Self { state: Mutex::default(), tickets: AtomicU64::new(0), out, kick: Notify::new(), dirty: Notify::new() };
+        let lc = Self { state: Mutex::default(), tickets: AtomicU64::new(0), out, kick: Notify::new(), dirty: Notify::new(), records, waiting, home };
         (Arc::new(lc), rx)
+    }
+
+    /// A session was retired: look again, so it is reported stopped.
+    pub fn retired(&self, _session_id: &str) {
+        self.dirty.notify_one();
+    }
+
+    /// One frame of the fork's stream. A compaction's end makes the next prompt carry the
+    /// context again, and a frame that changes the set, a turn or a pending ask makes dsh look.
+    pub fn frame(&self, frame: &Value) {
+        let waiting_changed = self.waiting.apply(frame);
+        let event = (frame.get("method").and_then(Value::as_str) == Some("session/event"))
+            .then(|| frame.pointer("/payload/event/type").and_then(Value::as_str))
+            .flatten();
+        if event == Some("compaction/end") {
+            if let Some(fork_id) = frame.pointer("/payload/sessionId").and_then(Value::as_str) {
+                if let Some(sid) = r9(fork_id) {
+                    self.records.update(&sid, fork_id, |rec| rec.due = Some("compact".into()));
+                }
+            }
+        }
+        if waiting_changed || matches!(event, Some("turn/start" | "turn/end")) || can_change_the_set(frame) {
+            self.dirty.notify_one();
+        }
     }
 
     /// Taken before a listing starts, so listings apply in the order they began.
@@ -133,16 +174,31 @@ impl Lifecycle {
     }
 
     fn emit(&self, kind: &str, session_id: &str, s: &Seen) {
-        let _ = self.out.send(event(kind, session_id, s));
+        let mut ev = event(kind, session_id, s);
+        if kind == "state" {
+            ev["state"] = json!(card_state(&s.state));
+            if s.state == "waiting" {
+                ev["needs"] = s.needs.clone();
+            }
+        }
+        if kind == "stopped" && self.records.get(session_id).is_some_and(|r| r.retired) {
+            ev["retired"] = json!(true);
+        }
+        let _ = self.out.send(ev);
     }
 
     fn observe(&self, ticket: u64, items: &[Value]) {
         let now: BTreeMap<String, Seen> = items
             .iter()
-            .filter_map(row)
+            .filter_map(|item| {
+                let rec = r9(item.get("sessionId")?.as_str()?).and_then(|s| self.records.get(&s));
+                row(item, rec.as_ref(), &self.waiting, &self.home)
+            })
+            .filter(|r| r["live"] == true)
             .filter_map(|r| {
                 let sid = r["session_id"].as_str()?.to_string();
-                Some((sid, Seen { name: r["name"].clone(), cwd: r["cwd"].clone() }))
+                let state = r["state"].as_str().unwrap_or("idle").to_string();
+                Some((sid, Seen { name: r["name"].clone(), cwd: r["cwd"].clone(), state, needs: r["needs"].clone() }))
             })
             .collect();
         let mut st = self.state.lock().unwrap();
@@ -155,6 +211,7 @@ impl Lifecycle {
             match before.get(sid) {
                 None => self.emit("started", sid, s),
                 Some(b) if b.name != s.name => self.emit("renamed", sid, s),
+                Some(b) if b.state != s.state => self.emit("state", sid, s),
                 Some(_) => {}
             }
         }
@@ -206,12 +263,13 @@ pub async fn follow(lc: Arc<Lifecycle>, fork: Fork) {
     loop {
         match tokio_tungstenite::connect_async(url.as_str()).await {
             Ok((mut ws, _)) => {
+                lc.waiting.reset();
                 lc.refresh(&fork).await;
                 while let Some(Ok(msg)) = ws.next().await {
                     match msg {
                         Message::Text(text) => {
-                            if serde_json::from_str::<Value>(text.as_str()).is_ok_and(|v| can_change_the_set(&v)) {
-                                lc.dirty.notify_one();
+                            if let Ok(v) = serde_json::from_str::<Value>(text.as_str()) {
+                                lc.frame(&v);
                             }
                         }
                         Message::Close(_) => break,
@@ -239,9 +297,20 @@ pub fn spawn<R: Reflection>(lc: Arc<Lifecycle>, events: mpsc::UnboundedReceiver<
 mod tests {
     use super::*;
     use crate::fork::stub::{self, Down, Stub};
-    use crate::sessions::tests::{default_items, recording, FakeProcs, FORK, R9};
-    use crate::sessions::{Sessions, COMPACT_WAIT, POLL};
+    use crate::fixtures::{FORK, R9};
     use std::time::Instant;
+
+    fn lifecycle(dir: &std::path::Path) -> (Arc<Lifecycle>, mpsc::UnboundedReceiver<Value>) {
+        Lifecycle::new(Arc::new(Records::new(dir.join("sessions"))), Arc::new(Waiting::default()), dir.to_path_buf())
+    }
+
+    fn titled(id: &str, title: Option<&str>, cwd: &str) -> Value {
+        json!({"sessionId": id, "running": false, "cwd": cwd, "projections": {"values": {"title": title}}})
+    }
+
+    fn default_items() -> Vec<Value> {
+        vec![titled(FORK, Some("web"), "/w/projects/awm/redux-harness"), json!({"sessionId": "odd-id", "running": true})]
+    }
 
     const OTHER_FORK: &str = "session-11111111-1111-4111-8111-111111111111";
     const OTHER_R9: &str = "ds11111111111141118111111111111111";
@@ -298,9 +367,10 @@ mod tests {
             let stub = Stub::default();
             stub.with(|g| g.items = default_items());
             let (port, down) = stub::serve_until(stub.clone()).await;
-            let (lc, rx) = Lifecycle::new();
+            let dir = tempfile::tempdir().unwrap();
+            let (lc, rx) = lifecycle(dir.path());
             spawn(lc.clone(), rx, Fork::new(port), reflection.clone());
-            let w = World { stub, down, port, lc, reflection, _dir: tempfile::tempdir().unwrap() };
+            let w = World { stub, down, port, lc, reflection, _dir: dir };
             w.until_open().await;
             w
         }
@@ -323,16 +393,12 @@ mod tests {
             until(&format!("{n} sent"), || self.reflection.sent().len() >= n).await;
         }
 
-        fn sessions(&self) -> Sessions {
-            let (reporter, _) = recording(self._dir.path().join("unsent.jsonl"), true);
-            Sessions {
-                fork: Fork::new(self.port),
-                procs: Box::new(FakeProcs::default()),
-                reporter,
-                lifecycle: self.lc.clone(),
-                compact_wait: COMPACT_WAIT,
-                poll: POLL,
-            }
+        /// A verb's own full listing, which Sessions hands to the diff.
+        async fn list(&self) -> Result<(), crate::fork::ForkError> {
+            let ticket = self.lc.ticket();
+            let items = list_all(&Fork::new(self.port)).await?;
+            self.lc.listed(ticket, &items);
+            Ok(())
         }
     }
 
@@ -348,7 +414,7 @@ mod tests {
     async fn the_set_at_boot_sends_nothing() {
         let w = World::new(FakeReflection::default()).await;
         w.push(created()).await;
-        w.sessions().rows().await.unwrap();
+        w.list().await.unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(w.reflection.sent().is_empty(), "{:?}", w.reflection.sent());
     }
@@ -356,7 +422,7 @@ mod tests {
     #[tokio::test]
     async fn a_created_session_is_started_with_the_event_body() {
         let w = World::new(FakeReflection::default()).await;
-        w.stub.with(|g| g.items.push(json!({"sessionId": OTHER_FORK, "title": "fresh", "cwd": "/w/projects/p/s"})));
+        w.stub.with(|g| g.items.push(titled(OTHER_FORK, Some("fresh"), "/w/projects/p/s")));
         w.push(created()).await;
         w.until_sent(1).await;
         assert_eq!(
@@ -368,7 +434,7 @@ mod tests {
     #[tokio::test]
     async fn a_new_title_is_renamed() {
         let w = World::new(FakeReflection::default()).await;
-        w.stub.with(|g| g.items[0]["title"] = json!("retitled"));
+        w.stub.with(|g| g.items[0]["projections"]["values"]["title"] = json!("retitled"));
         w.push(json!({"method": "session/projection", "payload": {"type": "session/projection", "sessionId": FORK, "key": "title", "value": "retitled"}})).await;
         w.until_sent(1).await;
         let ev = &w.reflection.sent()[0];
@@ -389,8 +455,8 @@ mod tests {
     #[tokio::test]
     async fn a_verbs_own_listing_is_diffed() {
         let w = World::new(FakeReflection::default()).await;
-        w.stub.with(|g| g.items.push(json!({"sessionId": OTHER_FORK})));
-        w.sessions().rows().await.unwrap();
+        w.stub.with(|g| g.items.push(titled(OTHER_FORK, None, "/w")));
+        w.list().await.unwrap();
         w.until_sent(1).await;
         assert_eq!(kinds(&w.reflection.sent()), ["started"]);
     }
@@ -398,8 +464,8 @@ mod tests {
     #[tokio::test]
     async fn the_fork_going_down_stops_every_session_once() {
         let w = World::new(FakeReflection::default()).await;
-        w.stub.with(|g| g.items.push(json!({"sessionId": OTHER_FORK})));
-        w.sessions().rows().await.unwrap();
+        w.stub.with(|g| g.items.push(titled(OTHER_FORK, None, "/w")));
+        w.list().await.unwrap();
         w.until_sent(1).await;
         w.down.down();
         w.until_sent(3).await;
@@ -407,8 +473,8 @@ mod tests {
         let mut stopped: Vec<&str> = sent[1..].iter().map(|e| e["session_id"].as_str().unwrap()).collect();
         stopped.sort();
         assert_eq!(kinds(&sent[1..]), ["stopped", "stopped"]);
-        assert_eq!(stopped, [R9, OTHER_R9]);
-        assert!(w.sessions().rows().await.is_err());
+        assert_eq!(stopped, [OTHER_R9, R9]);
+        assert!(w.list().await.is_err());
         w.lc.kick();
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(w.reflection.sent().len(), 3, "a second look at a down fork stops nothing again");
@@ -428,11 +494,11 @@ mod tests {
     async fn a_failed_send_is_dropped_not_retried_or_spooled() {
         let w = World::new(FakeReflection::default()).await;
         w.reflection.set(|g| g.failing = true);
-        w.stub.with(|g| g.items.push(json!({"sessionId": OTHER_FORK})));
+        w.stub.with(|g| g.items.push(titled(OTHER_FORK, None, "/w")));
         w.push(created()).await;
         w.until_sent(1).await;
         w.reflection.set(|g| g.failing = false);
-        w.stub.with(|g| g.items[0]["title"] = json!("again"));
+        w.stub.with(|g| g.items[0]["projections"]["values"]["title"] = json!("again"));
         w.push(json!({"type": "session/renamed"})).await;
         w.until_sent(2).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -445,7 +511,7 @@ mod tests {
         let w = World::new(FakeReflection::default()).await;
         w.stub.hang_up();
         until("the stream to close", || w.stub.sockets() == 0).await;
-        w.stub.with(|g| g.items.push(json!({"sessionId": OTHER_FORK})));
+        w.stub.with(|g| g.items.push(titled(OTHER_FORK, None, "/w")));
         w.lc.kick();
         w.until_sent(1).await;
         assert_eq!(kinds(&w.reflection.sent()), ["started"]);
@@ -454,7 +520,8 @@ mod tests {
 
     #[test]
     fn a_stale_listing_is_not_applied() {
-        let (lc, mut rx) = Lifecycle::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (lc, mut rx) = lifecycle(dir.path());
         let (old, new) = (lc.ticket(), lc.ticket());
         lc.observe(new, &default_items());
         lc.observe(old, &[]);

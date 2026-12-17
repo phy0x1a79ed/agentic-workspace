@@ -84,10 +84,6 @@ impl Waiting {
     pub fn of(&self, session: &str) -> Vec<Pending> {
         self.0.lock().unwrap().iter().filter(|p| p.session == session).cloned().collect()
     }
-
-    pub fn all(&self) -> Vec<Pending> {
-        self.0.lock().unwrap().clone()
-    }
 }
 
 #[cfg(test)]

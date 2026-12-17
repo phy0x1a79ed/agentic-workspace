@@ -341,11 +341,6 @@ impl Settings {
                   "provider": provider_id, "model": model, "selection": now, "models": declared_models_of(&doc, provider_id)}))
     }
 
-    /// The selected provider, or None when the document cannot say.
-    pub fn provider_name(&self) -> Option<String> {
-        let doc = self.read().ok()?;
-        selection(&doc).get("provider").and_then(Value::as_str).filter(|p| !p.is_empty()).map(str::to_string)
-    }
 }
 
 #[cfg(test)]

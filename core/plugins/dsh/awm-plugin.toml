@@ -1,6 +1,6 @@
 [plugin]
 name = "dsh"
-version = "0.3.0"
+version = "0.4.0"
 exclusive = true
 
 [[service]]
@@ -15,7 +15,7 @@ rewrite_origin = true
 [[tool]]
 name = "dsh"
 major = 1
-verbs = ["logs", "model", "restart", "start", "status", "stop", "url"]
+verbs = ["logs", "model", "respond", "restart", "start", "status", "stop", "url"]
 
 [[tool]]
 name = "harness-ds"
@@ -23,9 +23,38 @@ major = 1
 implements = ["harness@1"]
 level = "public"
 verbs = [
-    "compact", "find", "interrupt", "list", "platform", "resolve", "resume", "send", "set",
-    "start", "status", "stop",
+    "allowance", "compact", "find", "interrupt", "list", "live_session_ids", "mcp", "models", "pending",
+    "platform", "resolve", "resume", "revive_pinned", "revive_report", "send", "set", "start", "status",
+    "stop",
 ]
+
+# The verbs that act on the calling session, or check who it is.
+[tool.verb.compact]
+identity = true
+
+[tool.verb.interrupt]
+identity = true
+
+[tool.verb.mcp]
+identity = true
+
+[tool.verb.resume]
+identity = true
+
+[tool.verb.send]
+identity = true
+
+[tool.verb.set]
+identity = true
+
+[tool.verb.start]
+identity = true
+
+[tool.verb.status]
+identity = true
+
+[tool.verb.stop]
+identity = true
 
 [[page]]
 name = "dsh"
@@ -38,7 +67,27 @@ platform = ["linux"]
 
 [[calls]]
 tool = "reflection"
-verbs = ["harness_event"]
+verbs = ["harness_event", "whoami"]
+soft = true
+
+[[calls]]
+tool = "scope"
+verbs = ["tag"]
+soft = true
+
+[[calls]]
+tool = "journal"
+verbs = ["brief_read"]
+soft = true
+
+[[calls]]
+tool = "operations"
+verbs = ["hook_plan_approved", "hook_todos"]
+soft = true
+
+[[calls]]
+tool = "loadout"
+verbs = ["context"]
 soft = true
 
 [[calls]]

@@ -43,6 +43,13 @@ pub struct Record {
     /// The model the sections were last fetched for.
     #[serde(default)]
     pub sent_model: Option<String>,
+    /// The model the session runs on now, as dsh last saw it.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 pub struct Records {

@@ -1,42 +1,69 @@
 //! dsh's side of harness@1 (harness-contract.md § dsh): the fork's sessions.
 //!
 //! A fork session id is `session-<uuid>`, and its R9 id is `ds` plus the 32 hex digits of that
-//! UUID. A verb the fork cannot serve answers `unsupported`.
+//! UUID. A verb the fork cannot serve answers `unsupported`. What the fork does not keep, such as
+//! who started a session or whether it is retired, lives in dsh's own record of it (`records.rs`).
 
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use awm_harness::contract::keys::Keys;
 use awm_harness::contract::{self, HarnessEvent, Kind, Reporter};
 use awm_plugin_sdk::ids::{Name, Platform, SessionId};
 use serde_json::{json, Map, Value};
 
+use crate::brief::{self, Place};
+use crate::catalogue::Catalogue;
 use crate::fork::{Fork, ForkError};
 use crate::lifecycle::Lifecycle;
+use crate::paths::Paths;
+use crate::records::{Record, Records};
+use crate::waiting::{Ask, Waiting};
 
 pub const PLATFORM: &str = Platform::DeepSeek.code();
 pub const NAME: &str = "DeepSeek harness";
-pub const COMPACT_WAIT: Duration = Duration::from_secs(1800);
-pub const POLL: Duration = Duration::from_secs(3);
+/// How long a command waits for the session's turn to end before it runs.
+pub const IDLE_WAIT: Duration = Duration::from_secs(1800);
+pub const POLL: Duration = Duration::from_secs(2);
+/// The one permission a start may ask for: reflection passes `plan` and nothing else.
+const PERMISSIONS: [&str; 1] = ["plan"];
 
-/// What `resolve` reads of other processes. The live one is `/proc`; tests pass a fake.
+/// What `resolve` and `mcp` read of other processes. The live one is `/proc`; tests pass a fake.
 pub trait Procs: Send + Sync {
-    fn environ(&self, pid: u32) -> HashMap<String, String>;
     /// The parent pid, 0 when unreadable.
     fn ppid(&self, pid: u32) -> u32;
+    /// The processes under `root` that run an awm MCP server.
+    fn mcp_servers(&self, root: u32) -> Vec<u32>;
 }
 
 pub struct ProcFs;
 
 impl Procs for ProcFs {
-    fn environ(&self, pid: u32) -> HashMap<String, String> {
-        awm_plugin_sdk::procfs::environ(pid).unwrap_or_default()
-    }
-
     fn ppid(&self, pid: u32) -> u32 {
         awm_plugin_sdk::procfs::ppid(pid).unwrap_or(0)
     }
+
+    fn mcp_servers(&self, root: u32) -> Vec<u32> {
+        let kids = awm_plugin_sdk::procfs::children();
+        awm_plugin_sdk::procfs::all_cmdlines()
+            .into_iter()
+            .filter(|(pid, argv)| {
+                awm_plugin_sdk::procfs::subtree_contains(root, *pid, &kids)
+                    && argv.iter().any(|a| a == "mcp")
+                    && argv.first().is_some_and(|a| a.rsplit('/').next().is_some_and(|n| n.starts_with("awm")))
+            })
+            .map(|(pid, _)| pid)
+            .collect()
+    }
+}
+
+/// Who called a verb, from the call and never from its arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Who {
+    pub session: Option<String>,
+    pub name: Option<String>,
+    pub peer: Option<String>,
 }
 
 /// The R9 id of a fork id, or None when it holds no hex id.
@@ -46,11 +73,6 @@ pub fn r9(fork_id: &str) -> Option<String> {
 
 pub fn unsupported(what: &str) -> Value {
     contract::unsupported(format!("the DeepSeek harness cannot {what}"))
-}
-
-/// Python's `repr` of a string, as the error texts quote a ref.
-fn repr(s: &str) -> String {
-    format!("'{s}'")
 }
 
 fn truthy(v: Option<&Value>) -> bool {
@@ -76,23 +98,61 @@ fn scope_of(cwd: &str) -> Option<(String, String)> {
     (rest.len() >= 2).then(|| (rest[0].to_string(), rest[1..].join("/")))
 }
 
+/// Where the fork keeps a session's transcript: `sessions/--<cwd as a slug>--/<session>/`.
+pub fn transcript(home: &Path, cwd: &str, fork_id: &str) -> Option<std::path::PathBuf> {
+    let slug = cwd.trim_start_matches('/').replace('/', "-");
+    let file = home.join("sessions").join(format!("--{slug}--")).join(fork_id).join("session.jsonl.zstd");
+    file.is_file().then_some(file)
+}
+
+/// The todo rows of a card from the fork's `{content, status}` list.
+pub fn card_todos(todos: &Value) -> Vec<Value> {
+    todos
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(i, t)| json!({"id": (i + 1).to_string(), "subject": t["content"], "status": t["status"]}))
+        .collect()
+}
+
 /// A `session.list` item as a harness@1 row, or None for an item with no R9 id.
-pub fn row(item: &Value) -> Option<Value> {
+pub fn row(item: &Value, rec: Option<&Record>, waiting: &Waiting, home: &Path) -> Option<Value> {
     let fork_id = item.get("sessionId").and_then(Value::as_str).unwrap_or("");
     let sid = r9(fork_id)?;
+    let values = item.pointer("/projections/values").cloned().unwrap_or(Value::Null);
     let cwd = item.get("cwd").cloned().unwrap_or(Value::Null);
     let place = cwd.as_str().and_then(scope_of);
-    let parent = nonempty(item.get("parentSessionId")).and_then(r9);
+    let retired = rec.is_some_and(|r| r.retired) || truthy(item.get("archived"));
+    let asks = waiting.of(fork_id);
+    let state = match () {
+        _ if retired => "stopped",
+        _ if !asks.is_empty() => "waiting",
+        _ if truthy(item.get("running")) => "busy",
+        _ => "idle",
+    };
+    let parent = rec.and_then(|r| r.parent.clone()).or_else(|| nonempty(item.get("parentSessionId")).and_then(r9));
+    let project = rec.and_then(|r| r.project.clone()).or_else(|| place.as_ref().map(|p| p.0.clone()));
+    let scope = rec.and_then(|r| r.scope.clone()).or_else(|| place.as_ref().map(|p| p.1.clone()));
     Some(json!({
-        "session_id": sid, "fork_session_id": fork_id,
-        "name": nonempty(item.get("title")),
-        "kind": "web", "live": true,
-        "state": if truthy(item.get("running")) { "busy" } else { "idle" },
-        "cwd": cwd,
-        "project": place.as_ref().map(|p| &p.0), "scope": place.as_ref().map(|p| &p.1),
-        "parent": parent,
-        "preset": item.get("agentPreset").cloned().unwrap_or(Value::Null),
+        "session_id": sid, "fork_session_id": fork_id, "job": null,
+        "name": nonempty(values.get("title")),
+        "kind": "web", "live": !retired, "alive": !retired, "pid": null,
+        "state": state, "needs": asks.first().map(|p| p.needs()),
+        "cwd": cwd, "project": project, "scope": scope,
+        "parent": parent, "preset": item.get("agentPreset").cloned().unwrap_or(Value::Null),
+        "pinned": rec.is_some_and(|r| r.pinned), "started_by": rec.and_then(|r| r.started_by.clone()),
+        "todos": card_todos(values.get("todos").unwrap_or(&Value::Null)),
+        "plan": values.get("plan").cloned().unwrap_or(Value::Null),
+        "transcript": cwd.as_str().and_then(|c| transcript(home, c, fork_id)),
     }))
+}
+
+fn stopped_row(rec: &Record) -> Value {
+    json!({"session_id": rec.session_id, "fork_session_id": rec.fork_session_id, "job": null, "name": rec.name,
+           "kind": "web", "live": false, "alive": false, "pid": null, "state": "stopped", "needs": null,
+           "cwd": rec.cwd, "project": rec.project, "scope": rec.scope, "parent": rec.parent, "preset": null,
+           "pinned": rec.pinned, "started_by": rec.started_by, "todos": [], "plan": null, "transcript": null})
 }
 
 fn text_of(row: &Value, k: &str) -> String {
@@ -104,8 +164,16 @@ pub struct Sessions {
     pub procs: Box<dyn Procs>,
     pub reporter: Reporter,
     pub lifecycle: Arc<Lifecycle>,
-    pub compact_wait: Duration,
+    pub records: Arc<Records>,
+    pub waiting: Arc<Waiting>,
+    pub keys: Keys,
+    pub catalogue: Arc<Catalogue>,
+    pub paths: Paths,
+    pub hub: Option<awm_plugin_sdk::Hub>,
+    pub idle_wait: Duration,
     pub poll: Duration,
+    /// The follow-ups still owed, by ticket.
+    pub tickets: Mutex<Vec<Value>>,
 }
 
 /// Every `session.list` item, page by page.
@@ -126,8 +194,52 @@ pub async fn list_all(fork: &Fork) -> Result<Vec<Value>, ForkError> {
     Ok(items)
 }
 
+/// The record a start makes of a session.
+struct Started {
+    fork_id: String,
+    sid: String,
+    cwd: String,
+}
+
+/// Everything a start asks for, checked before anything is created.
+struct StartSpec {
+    project: Option<String>,
+    scope: Option<String>,
+    lobby: bool,
+    name: Option<String>,
+    prompt: Option<String>,
+    system_prompt: Option<String>,
+    model: Option<(String, &'static str)>,
+    plan: bool,
+    pin: bool,
+    brief: bool,
+    started_by: Option<String>,
+    replaces: Option<String>,
+    tags: Vec<String>,
+    preset: Option<String>,
+}
+
+fn plain(part: &str) -> bool {
+    !part.is_empty() && !part.starts_with('.') && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn flag(v: Option<&Value>, field: &str, default: bool) -> Result<bool, String> {
+    match v {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("{field} must be true or false")),
+    }
+}
+
+fn text_arg(v: Option<&Value>, field: &str) -> Result<Option<String>, String> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone()).filter(|s| !s.is_empty())),
+        Some(_) => Err(format!("{field} must be a string")),
+    }
+}
+
 impl Sessions {
-    /// Every item; each full listing also goes to the session-event diff.
     async fn all(&self) -> Result<Vec<Value>, ForkError> {
         let ticket = self.lifecycle.ticket();
         let items = list_all(&self.fork).await?;
@@ -135,87 +247,205 @@ impl Sessions {
         Ok(items)
     }
 
-    pub async fn rows(&self) -> Result<Vec<Value>, ForkError> {
-        Ok(self.all().await?.iter().filter_map(row).collect())
+    fn row_of(&self, item: &Value) -> Option<Value> {
+        let rec = r9(item.get("sessionId")?.as_str()?).and_then(|s| self.records.get(&s));
+        row(item, rec.as_ref(), &self.waiting, &self.paths.home)
     }
 
-    /// The one session `reference` names: its R9 id, fork id, an R9 prefix of 8 or more, or its
-    /// exact title. Two hits are a refusal.
-    /// The session whose canonical id is `session_id`.
+    /// Every session: the fork's, and the retired ones it no longer lists.
+    pub async fn rows(&self) -> Result<Vec<Value>, ForkError> {
+        let mut rows: Vec<Value> = self.all().await?.iter().filter_map(|i| self.row_of(i)).collect();
+        for rec in self.records.all().into_iter().filter(|r| r.retired) {
+            if !rows.iter().any(|r| r["session_id"] == rec.session_id.as_str()) {
+                rows.push(stopped_row(&rec));
+            }
+        }
+        Ok(rows)
+    }
+
     pub async fn by_id(&self, session_id: &str) -> Result<Option<Value>, ForkError> {
         Ok(self.rows().await?.into_iter().find(|row| text_of(row, "session_id") == session_id))
     }
 
-    /// Every session whose whole title is `name`, any case.
+    /// Every live session whose whole name is `name`, any case.
     pub async fn named(&self, name: &str) -> Result<Vec<Value>, ForkError> {
         let Ok(name) = Name::new(name) else { return Ok(vec![]) };
-        Ok(self.rows().await?.into_iter().filter(|row| name.matches(&text_of(row, "name"))).collect())
+        Ok(self.rows().await?.into_iter().filter(|row| row["live"] == true && name.matches(&text_of(row, "name"))).collect())
     }
 
-    /// Whether `pid` is a fork session, walking up to the fork's node process.
-    pub async fn resolve(&self, pid: Option<i64>, fork_pid: Option<u32>) -> Value {
-        let Some(mut pid) = pid else { return json!({"ok": true, "mine": false, "error": "no pid"}) };
-        let mut seen = 0;
-        while pid > 1 && seen < 64 {
-            let p = pid as u32;
-            if fork_pid == Some(p) {
-                return self.the_running_session(p).await;
+    /// Who is calling, from a valid key and from nothing else. A key names its session. A caller
+    /// with no valid key is the fork's own process or not dsh's, and a session id is no proof.
+    pub async fn resolve(&self, pid: Option<i64>, key: Option<&str>, fork_pid: Option<u32>) -> Value {
+        let owned = || {
+            let (Some(mut pid), Some(root)) = (pid, fork_pid) else { return false };
+            for _ in 0..64 {
+                if pid <= 1 {
+                    return false;
+                }
+                if pid as u32 == root {
+                    return true;
+                }
+                pid = self.procs.ppid(pid as u32) as i64;
             }
-            if let Some(fork_id) = self.procs.environ(p).get("DSH_SESSION_ID").filter(|v| !v.is_empty()) {
-                return json!({"ok": true, "mine": true, "session_id": r9(fork_id), "hosting": "web",
-                              "fork_session_id": fork_id, "pid": p, "mode": null});
-            }
-            pid = self.procs.ppid(p) as i64;
-            seen += 1;
+            false
+        };
+        let untrusted = |why: &str| json!({"ok": true, "mine": true, "session_id": null, "hosting": "web", "pid": fork_pid,
+            "error": format!("{why}, so dsh cannot say which session called")});
+        if let Some(key) = key.filter(|k| !k.is_empty()) {
+            return match self.keys.verify(key) {
+                Some(subject) if subject.starts_with(PLATFORM) => match self.by_id(subject).await {
+                    Ok(Some(row)) if row["live"] == true => json!({"ok": true, "mine": true, "session_id": row["session_id"],
+                        "name": row["name"], "cwd": row["cwd"], "hosting": "web", "fork_session_id": row["fork_session_id"],
+                        "pid": fork_pid, "mode": null}),
+                    Ok(_) => untrusted("the key names a session that is not live"),
+                    Err(e) => untrusted(&format!("the fork did not list its sessions ({e})")),
+                },
+                Some(_) => json!({"ok": true, "mine": false}),
+                None if key.rsplit_once('.').is_some_and(|(s, _)| s.starts_with(PLATFORM)) || owned() => untrusted("the key did not verify"),
+                None => json!({"ok": true, "mine": false}),
+            };
+        }
+        if owned() {
+            return untrusted("the call carries no session key");
         }
         json!({"ok": true, "mine": false})
     }
 
-    /// The caller behind the fork's one MCP client: the only session with a turn running. The
-    /// client carries no session id, so with none or several running dsh cannot tell.
-    async fn the_running_session(&self, fork_pid: u32) -> Value {
-        let (running, why) = match self.rows().await {
-            Ok(rows) => {
-                let running: Vec<Value> = rows.into_iter().filter(|r| r["state"] == "busy").collect();
-                let why = if running.is_empty() {
-                    "no session has a turn running".to_string()
-                } else {
-                    format!("{} sessions have a turn running", running.len())
-                };
-                (running, why)
-            }
-            Err(e) => (vec![], format!("the fork did not list its sessions: {e}")),
-        };
-        if let [row] = running.as_slice() {
-            return json!({"ok": true, "mine": true, "session_id": row["session_id"], "hosting": "web",
-                          "fork_session_id": row["fork_session_id"], "name": row["name"], "cwd": row["cwd"],
-                          "pid": fork_pid, "mode": null});
+    /// The row a verb names by `session_id`, or the caller's own session when it names none.
+    pub async fn target(&self, args: &Value, who: &Who) -> Result<Value, ForkError> {
+        let reference = contract::args::text(args.get("session_id")).or_else(|| who.session.clone());
+        let Some(reference) = reference else { return Err(ForkError("name a session with session_id".into())) };
+        self.by_id(&reference).await?.ok_or_else(|| ForkError(format!("no DeepSeek harness session matches '{reference}'")))
+    }
+
+    fn live(row: &Value) -> Result<(), ForkError> {
+        match row["live"] == true {
+            true => Ok(()),
+            false => Err(ForkError(format!("{} is stopped; resume it first", text_of(row, "session_id")))),
         }
-        json!({"ok": true, "mine": true, "session_id": null,
-               "error": format!("the call came through the DeepSeek harness's one MCP client, which carries no session id, \
-                                 and {why}, so dsh cannot tell which session called")})
     }
 
-    /// The row a verb names by `session_id`.
-    pub async fn target(&self, args: &Value) -> Result<Value, ForkError> {
-        let Some(reference) = contract::args::text(args.get("session_id")) else {
-            return Err(ForkError("name a session with session_id".into()));
-        };
-        self.by_id(&reference).await?.ok_or_else(|| ForkError(format!("no DeepSeek harness session matches {}", repr(&reference))))
-    }
-
-    pub async fn send(&self, row: &Value, text: &str) -> Result<Value, ForkError> {
+    /// Note the model a prompt goes out on, and that its sections are due when it changed.
+    async fn note_model(&self, row: &Value) {
         let fork_id = text_of(row, "fork_session_id");
-        let confirmed = if text.starts_with('/') {
-            self.fork.rpc("commands/execute", json!({"agentId": fork_id, "line": text})).await?;
-            "executed"
-        } else {
-            self.fork
-                .rpc("session.prompt", json!({"sessionId": fork_id, "mode": "queue", "content": [{"type": "text", "text": text}]}))
-                .await?;
-            "enqueued"
+        let Ok(models) = self.fork.rpc("session.models", json!({"sessionId": fork_id})).await else { return };
+        let Some(model) = models.pointer("/current/model").and_then(Value::as_str) else { return };
+        self.records.update(&text_of(row, "session_id"), &fork_id, |rec| {
+            if rec.due.is_none() && rec.sent_model.as_deref().is_some_and(|m| m != model) {
+                rec.due = Some("model".into());
+            }
+            rec.model = Some(model.to_string());
+        });
+    }
+
+    async fn prompt(&self, row: &Value, text: &str) -> Result<(), ForkError> {
+        self.note_model(row).await;
+        let id = text_of(row, "fork_session_id");
+        self.fork.rpc("session.prompt", json!({"sessionId": id, "mode": "queue", "content": [{"type": "text", "text": text}]})).await?;
+        Ok(())
+    }
+
+    /// Wait for the session's turn to end. The caller of a compact is the session itself, still
+    /// mid-turn when it asks.
+    async fn until_idle(&self, fork_id: &str) -> Result<(), String> {
+        let deadline = Instant::now() + self.idle_wait;
+        loop {
+            let items = list_all(&self.fork).await.map_err(|e| e.0)?;
+            let busy = items.iter().find(|i| i["sessionId"] == fork_id).map(|i| truthy(i.get("running")));
+            match busy {
+                None => return Err("the session is gone".into()),
+                Some(false) => return Ok(()),
+                Some(true) if Instant::now() >= deadline => return Err(format!("its turn did not end within {} minutes", self.idle_wait.as_secs() / 60)),
+                Some(true) => tokio::time::sleep(self.poll).await,
+            }
+        }
+    }
+
+    fn owe(&self, ticket: &str, row: &Value, command: &str, followup: &str) {
+        self.tickets.lock().unwrap().push(json!({"ticket": ticket, "session_id": row["session_id"], "command": command, "followup": followup}));
+    }
+
+    /// Run `line` once the turn ends, then queue `followup` and tell reflection how it ended.
+    pub async fn run_then(&self, row: Value, line: String, followup: Option<String>, ticket: Option<String>) -> Kind {
+        let fork_id = text_of(&row, "fork_session_id");
+        let report = |kind: Kind, reason: Option<String>| {
+            let mut e = HarnessEvent::new(text_of(&row, "session_id"), kind);
+            e.ticket = ticket.clone();
+            e.command = Some(line.clone());
+            e.followup = followup.clone();
+            e.cwd = row.get("cwd").and_then(Value::as_str).map(str::to_string);
+            e.name = Some(text_of(&row, "name"));
+            e.reason = reason;
+            e
         };
-        Ok(json!({"ok": true, "submitted": true, "confirmed": confirmed, "session": row["session_id"], "text": text}))
+        let outcome = async {
+            self.until_idle(&fork_id).await?;
+            self.fork.command(&fork_id, &line).await.map_err(|e| e.0)?;
+            if line == "/compact" {
+                self.records.update(&text_of(&row, "session_id"), &fork_id, |rec| rec.due = Some("compact".into()));
+            }
+            match &followup {
+                Some(f) => self.prompt(&row, f).await.map_err(|e| format!("the follow-up did not go in: {e}")),
+                None => Ok(()),
+            }
+        }
+        .await;
+        let kind = if outcome.is_ok() { Kind::Done } else { Kind::Lost };
+        if let Some(t) = &ticket {
+            self.tickets.lock().unwrap().retain(|v| v["ticket"] != t.as_str());
+            self.reporter.report(&report(kind, outcome.err())).await;
+        } else if let Err(e) = outcome {
+            tracing::warn!("dsh: {line} on {} failed: {e}", text_of(&row, "session_id"));
+        }
+        kind
+    }
+
+    /// A text or slash command into a session. A command runs to its end. With a `followup` it
+    /// runs in the background and the answer carries a ticket.
+    pub async fn send(self: &Arc<Self>, row: &Value, text: &str, followup: Option<&str>) -> Result<Value, ForkError> {
+        Self::live(row)?;
+        let fork_id = text_of(row, "fork_session_id");
+        if !text.starts_with('/') {
+            if followup.is_some() {
+                return Ok(unsupported("hold a follow-up behind plain text; only a command has an end"));
+            }
+            self.prompt(row, text).await?;
+            return Ok(json!({"ok": true, "submitted": true, "confirmed": "enqueued", "session": row["session_id"], "text": text}));
+        }
+        if text == "/compact" || followup.is_some() {
+            return self.background(row, text, followup).await;
+        }
+        let answer = self.fork.command(&fork_id, text).await?;
+        Ok(json!({"ok": true, "submitted": true, "confirmed": "executed", "session": row["session_id"], "text": text, "output": answer}))
+    }
+
+    async fn background(self: &Arc<Self>, row: &Value, line: &str, followup: Option<&str>) -> Result<Value, ForkError> {
+        let followup = followup.filter(|f| !f.is_empty()).map(str::to_string);
+        let ticket = followup.as_ref().map(|_| uuid::Uuid::new_v4().simple().to_string());
+        if let (Some(t), Some(f)) = (&ticket, &followup) {
+            self.owe(t, row, line, f);
+        }
+        let (me, row_c, line_c, f_c, t_c) = (self.clone(), row.clone(), line.to_string(), followup.clone(), ticket.clone());
+        tokio::spawn(async move {
+            me.run_then(row_c, line_c, f_c, t_c).await;
+        });
+        let mut out = json!({"ok": true, "submitted": true, "text": line, "followup": followup});
+        if let Some(t) = ticket {
+            out["ticket"] = json!(t);
+            out["followup_deferred"] = json!(true);
+        }
+        Ok(out)
+    }
+
+    pub async fn compact(self: &Arc<Self>, row: &Value, followup: Option<&str>, who: &Who) -> Result<Value, ForkError> {
+        if who.session.as_deref().is_some_and(|s| s != text_of(row, "session_id")) {
+            return Ok(contract::refusal("a session compacts only itself; name no other session"));
+        }
+        Self::live(row)?;
+        if row.get("preset").and_then(Value::as_str) == Some("minimal") {
+            return Ok(unsupported("compact a session of the minimal preset"));
+        }
+        self.background(row, "/compact", followup).await
     }
 
     pub async fn interrupt(&self, row: &Value) -> Result<Value, ForkError> {
@@ -223,145 +453,374 @@ impl Sessions {
         Ok(json!({"ok": true, "interrupted": true}))
     }
 
-    pub async fn stop(&self, row: &Value) -> Result<Value, ForkError> {
-        self.fork.rpc("session.cancel", json!({"sessionId": row["fork_session_id"]})).await?;
-        Ok(json!({"ok": true, "stopped": true, "unloaded": false,
-                  "note": "the fork has no route that unloads a session; its turn is cancelled"}))
+    /// Stop the session's turn. Without `keep`, retire it too: unload it from the fork, archive
+    /// it, and mark dsh's record, which outranks the fork's own flag.
+    pub async fn stop(&self, row: &Value, keep: bool, confirm: bool, who: &Who) -> Result<Value, ForkError> {
+        let sid = text_of(row, "session_id");
+        if who.session.as_deref() == Some(sid.as_str()) && !confirm {
+            return Ok(contract::refusal("this is your own session; stopping it ends you. Pass confirm to do it"));
+        }
+        if row["pinned"] == true && !keep && !confirm {
+            return Ok(contract::refusal("the session is pinned; pass confirm to retire it"));
+        }
+        let id = text_of(row, "fork_session_id");
+        if row["live"] == true {
+            self.fork.rpc("session.cancel", json!({"sessionId": id})).await?;
+        }
+        if keep {
+            return Ok(json!({"ok": true, "stopped": true, "kept": true}));
+        }
+        let unloaded = self.fork.rpc("session.unload", json!({"sessionId": id})).await.map_err(|e| tracing::warn!("dsh: {e}")).is_ok();
+        let archived = self.fork.rpc("workspace.archiveSession", json!({"sessionId": id})).await.map_err(|e| tracing::warn!("dsh: {e}")).is_ok();
+        self.records.update(&sid, &id, |rec| rec.retired = true);
+        self.lifecycle.retired(&sid);
+        Ok(json!({"ok": true, "stopped": true, "retired": true, "unloaded": unloaded, "archived": archived}))
     }
 
-    pub async fn set(&self, row: &Value, args: &Value, provider: Option<String>) -> Result<Value, ForkError> {
-        if truthy(args.get("cwd")) {
-            return Ok(unsupported("move a session: its folder is fixed when it is created"));
-        }
+    pub async fn set(&self, row: &Value, args: &Value) -> Result<Value, ForkError> {
+        Self::live(row)?;
+        let id = text_of(row, "fork_session_id");
         let mut applied = Map::new();
-        if truthy(args.get("model")) || truthy(args.get("effort")) {
-            let mut payload = json!({"sessionId": row["fork_session_id"], "provider": provider,
-                                     "model": args.get("model").cloned().unwrap_or(Value::Null)});
-            if truthy(args.get("effort")) {
-                payload["reasoningEffort"] = args["effort"].clone();
-            }
-            applied.insert("model".into(), self.fork.rpc("session.selectModel", payload).await?);
+        if truthy(args.get("effort")) && !truthy(args.get("model")) {
+            return Ok(contract::refusal("the DeepSeek models take no effort level"));
         }
-        if truthy(args.get("name")) {
-            let payload = json!({"sessionId": row["fork_session_id"], "title": args["name"]});
-            applied.insert("name".into(), self.fork.rpc("session.rename", payload).await?);
+        if let Some(model) = nonempty(args.get("model")) {
+            if truthy(args.get("effort")) {
+                return Ok(contract::refusal("the DeepSeek models take no effort level"));
+            }
+            let Some(provider) = self.catalogue.provider_of(model) else {
+                return Ok(contract::refusal(format!("the DeepSeek harness has no model {model}; models lists them")));
+            };
+            let payload = json!({"sessionId": id, "provider": provider, "model": model});
+            applied.insert("model".into(), self.fork.rpc("session.selectModel", payload).await?);
+            self.records.update(&text_of(row, "session_id"), &id, |rec| {
+                if rec.due.is_none() {
+                    rec.due = Some("model".into());
+                }
+                rec.model = Some(model.to_string());
+            });
+        }
+        if let Some(name) = nonempty(args.get("name")) {
+            applied.insert("name".into(), self.fork.rpc("session.rename", json!({"sessionId": id, "title": name})).await?);
+        }
+        if let Some(cwd) = nonempty(args.get("cwd")) {
+            if !Path::new(cwd).is_dir() {
+                return Ok(contract::refusal(format!("no folder {cwd}")));
+            }
+            applied.insert("cwd".into(), self.fork.rpc("session.move", json!({"sessionId": id, "cwd": cwd})).await?);
+            let place = scope_of(cwd);
+            self.records.update(&text_of(row, "session_id"), &id, |rec| {
+                rec.cwd = Some(cwd.to_string());
+                rec.project = place.as_ref().map(|p| p.0.clone());
+                rec.scope = place.as_ref().map(|p| p.1.clone());
+                rec.lobby = place.is_none();
+            });
         }
         if applied.is_empty() {
-            return Ok(contract::refusal("set needs one of model, effort or name"));
+            return Ok(contract::refusal("set needs one of model, name or cwd"));
         }
         Ok(json!({"ok": true, "applied": applied}))
     }
 
-    pub async fn start(&self, args: &Value, workspace: &Path, provider: Option<String>) -> Result<Value, ForkError> {
-        let (Some(project), Some(scope)) = (nonempty(args.get("project")), nonempty(args.get("scope"))) else {
-            return Ok(json!({"ok": false, "reason": "start needs project and scope"}));
+    pub async fn resume(self: &Arc<Self>, row: &Value, prompt: Option<&str>) -> Result<Value, ForkError> {
+        let (sid, id) = (text_of(row, "session_id"), text_of(row, "fork_session_id"));
+        self.records.update(&sid, &id, |rec| rec.retired = false);
+        let row = self.by_id(&sid).await?.ok_or_else(|| ForkError(format!("{sid} is not in the fork any more")))?;
+        if let Some(p) = prompt.filter(|p| !p.is_empty()) {
+            self.send(&row, p, None).await?;
+        }
+        Ok(json!({"ok": true, "session_id": sid, "live": true}))
+    }
+
+    // --- start -----------------------------------------------------------------------
+
+    async fn parse_start(&self, args: &Value) -> Result<StartSpec, String> {
+        let given = |k: &str| args.get(k).filter(|v| truthy(Some(v)));
+        let project = text_arg(given("project"), "project")?;
+        let scope = text_arg(given("scope"), "scope")?;
+        if project.as_deref().is_some_and(|p| !plain(p)) {
+            return Err("project must be a plain project name".into());
+        }
+        if scope.as_deref().is_some_and(|s| !s.split('/').all(plain)) {
+            return Err("scope must be a scope name (nested scopes use '/')".into());
+        }
+        if scope.is_some() && project.is_none() {
+            return Err("a scope needs its project".into());
+        }
+        let suggest = flag(given("suggest"), "suggest", false)?;
+        let plan = match text_arg(given("permission"), "permission")?.as_deref() {
+            None => false,
+            Some("plan") => true,
+            Some(other) => return Err(format!("permission {other} is not one the DeepSeek harness takes: only {} (it runs with full access otherwise)", PERMISSIONS.join(", "))),
         };
-        if truthy(args.get("pin")) || truthy(args.get("isolated")) {
-            return Ok(unsupported("pin or isolate a session"));
+        let name = text_arg(given("name"), "name")?;
+        if let Some(n) = &name {
+            Name::new(n).map_err(|e| e.to_string())?;
+            if n.starts_with('-') {
+                return Err("name must not start with '-'".into());
+            }
+            if !self.named(n).await.map_err(|e| e.0)?.is_empty() {
+                return Err(format!("a live session is already named {n}"));
+            }
         }
-        let cwd = workspace.join("projects").join(project).join(scope);
-        if !cwd.is_dir() {
-            return Ok(json!({"ok": false, "reason": format!("no worktree at {}", cwd.display())}));
+        let model = match text_arg(given("model"), "model")? {
+            None => None,
+            Some(m) => {
+                let Some(provider) = self.catalogue.provider_of(&m) else {
+                    let known: Vec<String> = self.catalogue.models().await.into_iter().map(|m| m.id).collect();
+                    return Err(format!("the DeepSeek harness has no model {m}; it offers {}", known.join(", ")));
+                };
+                if let Some(row) = self.catalogue.models().await.into_iter().find(|x| x.id == m).filter(|x| !x.available) {
+                    return Err(format!("{m} is not available: {}", row.reason.unwrap_or_default()));
+                }
+                Some((m, provider))
+            }
+        };
+        if truthy(args.get("effort")) {
+            return Err("the DeepSeek models take no effort level".into());
         }
+        let replaces = match text_arg(given("replaces"), "replaces")? {
+            None => None,
+            Some(r) if SessionId::parse(&r).is_ok_and(|id| id.platform() == Platform::DeepSeek) => Some(r),
+            Some(_) => return Err("replaces must be the session_id of a DeepSeek session".into()),
+        };
+        let tags = match given("tags") {
+            None => vec![],
+            Some(Value::Array(a)) if a.iter().all(Value::is_string) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+            Some(Value::String(s)) => s.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
+            Some(_) => return Err("tags must be a list of strings".into()),
+        };
+        Ok(StartSpec {
+            lobby: scope.is_none() || suggest,
+            project,
+            scope,
+            name,
+            prompt: text_arg(given("prompt"), "prompt")?,
+            system_prompt: text_arg(given("system_prompt"), "system_prompt")?,
+            model,
+            plan,
+            pin: flag(given("pin"), "pin", false)?,
+            brief: flag(args.get("brief"), "brief", true)?,
+            started_by: text_arg(given("started_by"), "started_by")?,
+            replaces,
+            tags,
+            preset: text_arg(given("preset"), "preset")?,
+        })
+    }
+
+    /// The last turns of a session `old`, for a start that replaces it.
+    async fn tail_of(&self, old: &str) -> Option<String> {
+        let row = self.by_id(old).await.ok()??;
+        let page = self.fork.rpc("session.history", json!({"sessionId": row["fork_session_id"], "maxMessages": 40})).await.ok()?;
+        let mut turns: Vec<String> = vec![];
+        for e in page.get("events")?.as_array()? {
+            let ev = &e["event"];
+            let role = match ev["type"].as_str() {
+                Some("user/message") if ev.pointer("/data/source/kind") == Some(&json!("user")) => "user",
+                Some("assistant/message") => "assistant",
+                _ => continue,
+            };
+            let content = ev.pointer("/data/content").or_else(|| ev.pointer("/data/message/content"))?;
+            let text: Vec<&str> = content.as_array()?.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect();
+            if !text.is_empty() {
+                turns.push(format!("{role}: {}", text.join("\n")));
+            }
+        }
+        let tail: String = turns.iter().rev().take(6).rev().cloned().collect::<Vec<_>>().join("\n\n");
+        let tail: String = tail.chars().rev().take(6000).collect::<Vec<_>>().into_iter().rev().collect();
+        (!tail.is_empty()).then(|| format!("The session you replace ({old}) ended with these turns:\n\n{tail}"))
+    }
+
+    fn lobby_dir(&self) -> std::path::PathBuf {
+        self.paths.state_dir.join("lobby")
+    }
+
+    /// Start a session. Every option is checked first, so a refusal creates nothing, and a later
+    /// failure retires what was created.
+    pub async fn start(self: &Arc<Self>, args: &Value, who: &Who) -> Result<Value, ForkError> {
+        let spec = match self.parse_start(args).await {
+            Ok(s) => s,
+            Err(why) => return Ok(contract::refusal(why)),
+        };
+        let cwd = if spec.lobby {
+            let dir = self.lobby_dir();
+            std::fs::create_dir_all(&dir).map_err(|e| ForkError(format!("cannot make the lobby {}: {e}", dir.display())))?;
+            let _ = std::fs::write(dir.join("AGENTS.md"), brief::LOBBY_AGENTS_MD);
+            dir
+        } else {
+            let (Some(p), Some(s)) = (&spec.project, &spec.scope) else { return Ok(contract::refusal("start needs project and scope, or neither for the lobby")) };
+            let dir = self.paths.workspace.join("projects").join(p).join(s);
+            if !dir.is_dir() {
+                return Ok(contract::refusal(format!("no worktree at {}", dir.display())));
+            }
+            dir
+        };
         let fork_id = format!("session-{}", uuid::Uuid::new_v4());
-        let mut payload = json!({"cwd": cwd, "sessionId": fork_id});
-        if truthy(args.get("preset")) {
-            payload["agentPreset"] = args["preset"].clone();
+        let Some(sid) = r9(&fork_id) else { return Ok(contract::refusal("the new session has no id")) };
+        let made = Started { fork_id, sid, cwd: cwd.display().to_string() };
+        let mut payload = json!({"cwd": made.cwd, "sessionId": made.fork_id});
+        if let Some(p) = &spec.preset {
+            payload["agentPreset"] = json!(p);
         }
         self.fork.rpc("session.create", payload).await?;
-        let row = json!({"session_id": r9(&fork_id), "fork_session_id": fork_id});
-        if ["name", "model", "effort"].iter().any(|k| truthy(args.get(*k))) {
-            let wanted: Map<String, Value> =
-                ["name", "model", "effort"].iter().map(|k| (k.to_string(), args.get(*k).cloned().unwrap_or(Value::Null))).collect();
-            self.set(&row, &Value::Object(wanted), provider).await?;
+        match self.finish_start(&spec, &made, who).await {
+            Ok(out) => Ok(out),
+            Err(e) => {
+                let _ = self.fork.rpc("session.cancel", json!({"sessionId": made.fork_id})).await;
+                let _ = self.fork.rpc("session.unload", json!({"sessionId": made.fork_id})).await;
+                let _ = self.fork.rpc("workspace.archiveSession", json!({"sessionId": made.fork_id})).await;
+                self.records.remove(&made.sid);
+                Err(e)
+            }
         }
-        if let Some(prompt) = nonempty(args.get("prompt")) {
-            self.send(&row, prompt).await?;
+    }
+
+    async fn finish_start(self: &Arc<Self>, spec: &StartSpec, made: &Started, who: &Who) -> Result<Value, ForkError> {
+        let id = &made.fork_id;
+        let parent_name = who.session.clone().map(|s| (s, who.name.clone()));
+        let (started_by, report_to) = brief::starter(spec.started_by.as_deref(), parent_name.as_ref());
+        let place = Place { project: spec.project.as_deref(), scope: spec.scope.as_deref(), lobby: spec.lobby };
+        let mut context = vec![];
+        if spec.brief {
+            context.push(brief::brief_text(&place, &started_by, &report_to));
         }
-        Ok(json!({"ok": true, "session_id": row["session_id"], "fork_session_id": fork_id,
-                  "name": args.get("name").cloned().unwrap_or(Value::Null), "cwd": cwd}))
-    }
-
-    pub async fn resume(&self, row: &Value, prompt: Option<&str>) -> Result<Value, ForkError> {
-        if let Some(p) = prompt.filter(|p| !p.is_empty()) {
-            self.send(row, p).await?;
+        context.extend(spec.system_prompt.clone());
+        let model = spec.model.as_ref().map(|(m, _)| m.clone());
+        self.records.put(&Record {
+            session_id: made.sid.clone(),
+            fork_session_id: id.clone(),
+            project: spec.project.clone(),
+            scope: spec.scope.clone(),
+            lobby: spec.lobby,
+            parent: who.session.clone(),
+            started_by: Some(started_by.clone()),
+            pinned: spec.pin,
+            replaces: spec.replaces.clone(),
+            tags: spec.tags.clone(),
+            extra_context: Some(context.join("\n\n")).filter(|c| !c.is_empty()),
+            started_ms: now_ms(),
+            due: Some("start".into()),
+            cwd: Some(made.cwd.clone()),
+            name: spec.name.clone(),
+            model: model.clone(),
+            ..Record::default()
+        })
+        .map_err(|e| ForkError(format!("cannot record the session: {e}")))?;
+        if let Some((m, provider)) = &spec.model {
+            self.fork.rpc("session.selectModel", json!({"sessionId": id, "provider": provider, "model": m})).await?;
         }
-        Ok(json!({"ok": true, "session_id": row["session_id"], "live": true}))
+        let name = spec.name.clone().or_else(|| spec.lobby.then(|| format!("lobby-{}", &made.sid[2..6])));
+        if let Some(n) = &name {
+            self.fork.rpc("session.rename", json!({"sessionId": id, "title": n})).await?;
+        }
+        if spec.plan {
+            self.fork.command(id, "/plan on").await?;
+        }
+        let mut warning = None;
+        if !spec.tags.is_empty() && !spec.lobby {
+            warning = self.tag_scope(spec).await;
+        }
+        let row = json!({"session_id": made.sid, "fork_session_id": id, "live": true, "cwd": made.cwd, "name": name});
+        let mut prompt = spec.prompt.clone();
+        if let Some(old) = &spec.replaces {
+            let tail = self.tail_of(old).await;
+            prompt = Some([prompt, tail].into_iter().flatten().collect::<Vec<_>>().join("\n\n")).filter(|p| !p.is_empty());
+            let old_row = self.by_id(old).await.ok().flatten();
+            if let Some(old_row) = old_row {
+                let _ = self.stop(&old_row, false, true, &Who::default()).await;
+            }
+        }
+        if let Some(p) = prompt {
+            let text = if spec.brief { brief::task_prompt(&p, &started_by, &report_to) } else { p };
+            self.prompt(&row, &text).await?;
+        }
+        let mut out = json!({"ok": true, "session_id": made.sid, "fork_session_id": id, "job": null, "name": name, "cwd": made.cwd,
+                             "project": spec.project, "scope": spec.scope, "pinned": spec.pin, "parent": who.session});
+        if let Some(w) = warning {
+            out["warning"] = json!(w);
+        }
+        Ok(out)
     }
 
-    async fn events_since(&self, fork_id: &str, seq: Option<i64>) -> Result<Vec<Value>, ForkError> {
-        let page = self.fork.rpc("session.history", json!({"sessionId": fork_id, "maxMessages": 200})).await?;
-        let events = page.get("events").and_then(Value::as_array).cloned().unwrap_or_default();
-        Ok(events.into_iter().filter(|e| seq.is_none_or(|s| e.get("seq").and_then(Value::as_i64).unwrap_or(0) > s)).collect())
+    /// Set the scope's tags through the scope service. A failure is a warning.
+    async fn tag_scope(&self, spec: &StartSpec) -> Option<String> {
+        let args = json!({"project": spec.project, "scope": spec.scope, "tags": spec.tags});
+        self.catalogue_hub_call("scope", "tag", args).await.err().map(|e| format!("the session started, but its scope was not tagged: {e}"))
     }
 
-    async fn last_seq(&self, fork_id: &str) -> Result<Option<i64>, ForkError> {
-        Ok(self.events_since(fork_id, None).await?.iter().filter_map(|e| e.get("seq").and_then(Value::as_i64)).max())
+    async fn catalogue_hub_call(&self, tool: &str, verb: &str, args: Value) -> Result<Value, String> {
+        match &self.hub {
+            Some(hub) => hub.call(tool, verb, args, None).await.map_err(|e| e.to_string()),
+            None => Err("no hub".into()),
+        }
     }
 
-    /// Wait for `compaction/end`, queue the follow-up, and report to reflection how it ended.
-    pub async fn watch_compaction(&self, row: &Value, followup: &str, ticket: &str, since: Option<i64>) -> Kind {
+    // --- the optional verbs ----------------------------------------------------------
+
+    pub fn pending(&self) -> Value {
+        json!({"ok": true, "pending": self.tickets.lock().unwrap().clone()})
+    }
+
+    /// The fork's own ids of the sessions it holds that dsh has not retired.
+    pub async fn live_session_ids(&self) -> Result<Value, ForkError> {
+        let rows = self.rows().await?;
+        let ids: Vec<String> = rows.iter().filter(|r| r["live"] == true).filter_map(|r| r["fork_session_id"].as_str()?.strip_prefix("session-").map(str::to_string)).collect();
+        Ok(json!({"ok": true, "session_ids": ids}))
+    }
+
+    /// Answer what a session waits on. `decision` is `allow` or `reject` for an approval, and
+    /// `answer` the chosen labels for a question.
+    pub async fn respond(&self, row: &Value, args: &Value) -> Result<Value, ForkError> {
         let fork_id = text_of(row, "fork_session_id");
-        let report = |kind: Kind, reason: Option<String>| {
-            let mut e = HarnessEvent::new(text_of(row, "session_id"), kind);
-            e.ticket = Some(ticket.into());
-            e.command = Some("/compact".into());
-            e.followup = Some(followup.into());
-            e.cwd = row.get("cwd").and_then(Value::as_str).map(str::to_string);
-            e.name = Some(text_of(row, "name"));
-            e.reason = reason;
-            e
+        let Some(pending) = self.waiting.of(&fork_id).into_iter().next() else {
+            return Ok(contract::refusal("the session is waiting on nothing"));
         };
-        let deadline = Instant::now() + self.compact_wait;
-        let ended = loop {
-            if Instant::now() >= deadline {
-                let why = format!("the compaction did not end within {} minutes", self.compact_wait.as_secs() / 60);
-                self.reporter.report(&report(Kind::Lost, Some(why))).await;
-                return Kind::Lost;
+        let value = match &pending.ask {
+            Ask::Approval { approval_id, .. } => {
+                let outcome = match nonempty(args.get("decision")) {
+                    Some("allow") => "allowed-once",
+                    Some("reject") => "rejected",
+                    _ => return Ok(contract::refusal("the session waits on an approval: pass decision allow or reject")),
+                };
+                json!({"sessionId": fork_id, "approvalId": approval_id, "outcome": outcome})
             }
-            match self.events_since(&fork_id, since).await {
-                Ok(events) => {
-                    let kind = |e: &Value| {
-                        nonempty(e.get("type")).or_else(|| nonempty(e.get("kind"))).unwrap_or("").to_string()
-                    };
-                    if let Some(end) = events.into_iter().find(|e| kind(e) == "compaction/end") {
-                        break end;
-                    }
+            Ask::Question { questions } => {
+                let labels: Vec<String> = match args.get("answer") {
+                    Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                    Some(Value::String(s)) if !s.is_empty() => vec![s.clone()],
+                    _ => return Ok(contract::refusal("the session waits on a question: pass answer, the label to select")),
+                };
+                let first = questions.get(0).and_then(|q| q["id"].as_str()).unwrap_or_default();
+                let mut one = json!({"id": first, "selected": labels});
+                if let Some(custom) = nonempty(args.get("custom")) {
+                    one["custom"] = json!(custom);
                 }
-                Err(e) => tracing::warn!("dsh: {e}"),
+                json!({"sessionId": fork_id, "answer": {"answers": [one]}})
             }
-            tokio::time::sleep(self.poll).await;
         };
-        let body = ended.get("payload").filter(|p| truthy(Some(p))).unwrap_or(&ended);
-        if let Some(error) = body.get("error").filter(|e| truthy(Some(e))) {
-            let error = error.as_str().map(str::to_string).unwrap_or_else(|| error.to_string());
-            self.reporter.report(&report(Kind::Lost, Some(format!("the compaction failed: {error}")))).await;
-            return Kind::Lost;
-        }
-        if let Err(e) = self.send(row, followup).await {
-            self.reporter.report(&report(Kind::Lost, Some(format!("the follow-up did not go in: {e}")))).await;
-            return Kind::Lost;
-        }
-        self.reporter.report(&report(Kind::Done, None)).await;
-        Kind::Done
+        self.fork.respond(&pending.rpc_id, value).await?;
+        Ok(json!({"ok": true, "answered": pending.needs()}))
     }
 
-    /// Send `/compact`. With a follow-up, answer a ticket and hand back the watch to run.
-    pub async fn compact(&self, row: &Value, followup: Option<&str>) -> Result<(Value, Option<(String, Option<i64>)>), ForkError> {
-        if row.get("preset").and_then(Value::as_str) == Some("minimal") {
-            return Ok((unsupported("compact a session of the minimal preset"), None));
+    /// Reconnect the tools of the fork's sessions by stopping its awm MCP server. The fork's MCP
+    /// client starts it again. One server serves every session, so every session reconnects.
+    pub fn mcp(&self, args: &Value, fork_pid: Option<u32>) -> Value {
+        match nonempty(args.get("action")) {
+            Some("reconnect") => {}
+            Some(other) => return unsupported(&format!("{other} an MCP server: the fork runs one for every session; only reconnect works")),
+            None => return contract::refusal("mcp needs action: reconnect"),
         }
-        let since = self.last_seq(&text_of(row, "fork_session_id")).await?;
-        self.send(row, "/compact").await?;
-        let mut out = json!({"ok": true, "submitted": true, "text": "/compact", "followup": followup});
-        let watch = followup.filter(|f| !f.is_empty()).map(|_| {
-            let ticket = uuid::Uuid::new_v4().simple().to_string();
-            out["ticket"] = json!(ticket);
-            out["followup_deferred"] = json!(true);
-            (ticket, since)
-        });
-        Ok((out, watch))
+        let Some(root) = fork_pid else { return contract::refusal("the DeepSeek harness is not running, so no tools are connected") };
+        let servers = self.procs.mcp_servers(root);
+        for pid in &servers {
+            unsafe { libc::kill(*pid as i32, libc::SIGTERM) };
+        }
+        json!({"ok": true, "action": "reconnect", "stopped": servers, "applies": "all sessions"})
     }
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 /// A `pid` argument as Python's `int()` reads it: an integer, an integer string or a bool.
@@ -377,24 +836,21 @@ pub fn pid_arg(v: Option<&Value>) -> Option<i64> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::fixtures::{item, recorded, value, FORK, R9};
     use crate::fork::stub::{self, Stub};
-    use std::sync::Mutex;
-
-    pub const FORK: &str = "session-0e380e38-0e38-4e38-8e38-0e380e380e38";
-    pub const R9: &str = "ds0e380e380e384e388e380e380e380e38";
+    use std::collections::HashMap;
 
     #[derive(Default)]
     pub struct FakeProcs {
-        pub env: HashMap<u32, HashMap<String, String>>,
         pub parents: HashMap<u32, u32>,
     }
 
     impl Procs for FakeProcs {
-        fn environ(&self, pid: u32) -> HashMap<String, String> {
-            self.env.get(&pid).cloned().unwrap_or_default()
-        }
         fn ppid(&self, pid: u32) -> u32 {
             self.parents.get(&pid).copied().unwrap_or(0)
+        }
+        fn mcp_servers(&self, _: u32) -> Vec<u32> {
+            vec![]
         }
     }
 
@@ -411,185 +867,227 @@ pub mod tests {
         (Reporter::with_sender(send, spool), seen)
     }
 
-    pub fn default_items() -> Vec<Value> {
-        vec![
-            json!({"sessionId": FORK, "running": false, "title": "web", "cwd": "/w/projects/awm/redux-harness", "agentPreset": "code"}),
-            json!({"sessionId": "odd-id", "running": true}),
-        ]
-    }
-
-    pub struct Rig {
+    pub struct World {
         pub stub: Stub,
-        pub s: Sessions,
-        pub events: Seen,
-        pub _dir: tempfile::TempDir,
+        pub s: Arc<Sessions>,
+        pub seen: Seen,
+        pub dir: tempfile::TempDir,
     }
 
-    pub async fn rig_with(procs: FakeProcs, items: Vec<Value>) -> Rig {
+    /// Sessions over a stub fork that lists the recorded busy session.
+    pub async fn world(items: Vec<Value>) -> World {
         let stub = Stub::default();
         stub.with(|g| g.items = items);
         let port = stub::serve(stub.clone()).await;
         let dir = tempfile::tempdir().unwrap();
-        let (reporter, events) = recording(dir.path().join("unsent.jsonl"), true);
-        let s = Sessions {
+        let paths = Paths::under(dir.path(), port);
+        std::fs::create_dir_all(&paths.state_dir).unwrap();
+        std::fs::create_dir_all(paths.workspace.join("projects/awm/cxh-dsh")).unwrap();
+        let (reporter, seen) = recording(paths.spool(), true);
+        let (records, waiting) = (Arc::new(Records::new(paths.records_dir())), Arc::new(Waiting::default()));
+        let (lifecycle, _events) = Lifecycle::new(records.clone(), waiting.clone(), paths.home.clone());
+        let s = Arc::new(Sessions {
             fork: Fork::new(port),
-            procs: Box::new(procs),
+            procs: Box::new(FakeProcs { parents: [(30, 20), (20, 10)].into() }),
             reporter,
-            lifecycle: Lifecycle::new().0,
-            compact_wait: COMPACT_WAIT,
-            poll: Duration::from_millis(5),
-        };
-        Rig { stub, s, events, _dir: dir }
-    }
-
-    pub async fn rig() -> Rig {
-        rig_with(FakeProcs::default(), default_items()).await
-    }
-
-    #[tokio::test]
-    async fn list_leaves_out_a_session_with_no_uuid() {
-        let r = rig().await;
-        let rows = r.s.rows().await.unwrap();
-        assert_eq!(rows.len(), 1);
-        let row = &rows[0];
-        assert_eq!((row["session_id"].as_str(), row["project"].as_str(), row["scope"].as_str(), row["state"].as_str()),
-                   (Some(R9), Some("awm"), Some("redux-harness"), Some("idle")));
-    }
-
-    #[tokio::test]
-    async fn by_id_takes_the_whole_id_and_named_the_whole_title() {
-        let r = rig().await;
-        assert_eq!(r.s.by_id(R9).await.unwrap().unwrap()["session_id"], R9);
-        assert!(r.s.by_id(&R9[..10]).await.unwrap().is_none());
-        assert_eq!(r.s.named("WEB").await.unwrap()[0]["session_id"], R9);
-        assert!(r.s.named("we").await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn plain_text_is_queued_and_a_slash_command_is_executed() {
-        let r = rig().await;
-        let row = r.s.by_id(R9).await.unwrap().unwrap();
-        assert_eq!(r.s.send(&row, "hello").await.unwrap()["confirmed"], "enqueued");
-        assert_eq!(r.stub.last(), ("session.prompt".into(),
-                   json!({"sessionId": FORK, "mode": "queue", "content": [{"type": "text", "text": "hello"}]})));
-        r.s.send(&row, "/compact").await.unwrap();
-        assert_eq!(r.stub.last(), ("commands/execute".into(), json!({"agentId": FORK, "line": "/compact"})));
-    }
-
-    #[tokio::test]
-    async fn model_and_effort_go_in_one_select() {
-        let r = rig().await;
-        let row = r.s.by_id(R9).await.unwrap().unwrap();
-        r.s.set(&row, &json!({"model": "deepseek-v4", "effort": "high"}), Some("or".into())).await.unwrap();
-        assert_eq!(r.stub.last(), ("session.selectModel".into(),
-                   json!({"sessionId": FORK, "provider": "or", "model": "deepseek-v4", "reasoningEffort": "high"})));
-    }
-
-    #[tokio::test]
-    async fn start_preallocates_the_id_so_it_knows_the_r9_first() {
-        let r = rig().await;
-        let ws = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(ws.path().join("projects/awm/x")).unwrap();
-        let out = r.s.start(&json!({"project": "awm", "scope": "x", "name": "n", "prompt": "go"}), ws.path(), None).await.unwrap();
-        let (method, payload) = r.stub.calls()[0].clone();
-        assert_eq!(method, "session.create");
-        assert_eq!(payload["sessionId"], out["fork_session_id"]);
-        assert_eq!(out["session_id"].as_str(), r9(out["fork_session_id"].as_str().unwrap()).as_deref());
-        assert_eq!(r.stub.methods(), ["session.create", "session.rename", "session.prompt"]);
-    }
-
-    #[tokio::test]
-    async fn start_refuses_a_missing_worktree_and_pins() {
-        let r = rig().await;
-        let ws = tempfile::tempdir().unwrap();
-        assert_eq!(r.s.start(&json!({"project": "a", "scope": "b"}), ws.path(), None).await.unwrap()["ok"], false);
-        assert_eq!(r.s.start(&json!({"project": "a", "scope": "b", "pin": true}), ws.path(), None).await.unwrap()["unsupported"], true);
-    }
-
-    #[tokio::test]
-    async fn compact_queues_the_followup_after_compaction_end_and_reports_done() {
-        let r = rig().await;
-        r.stub.with(|g| g.history = vec![json!({"seq": 4, "type": "message"})]);
-        let row = r.s.by_id(R9).await.unwrap().unwrap();
-        let (out, watch) = r.s.compact(&row, Some("carry on")).await.unwrap();
-        assert!(out["ticket"].as_str().is_some_and(|t| !t.is_empty()));
-        assert_eq!(out["followup_deferred"], true);
-        let (ticket, since) = watch.unwrap();
-        assert_eq!(since, Some(4));
-        r.stub.with(|g| {
-            g.history.push(json!({"seq": 5, "type": "compaction/start"}));
-            g.history.push(json!({"seq": 6, "type": "compaction/end", "payload": {}}));
+            lifecycle,
+            records,
+            waiting,
+            keys: Keys::new(vec![7u8; 32]),
+            catalogue: Arc::new(Catalogue::new(paths.local_route_file(), String::new())),
+            paths,
+            hub: None,
+            idle_wait: Duration::from_secs(5),
+            poll: Duration::from_millis(10),
+            tickets: Default::default(),
         });
-        assert_eq!(r.s.watch_compaction(&row, "carry on", &ticket, since).await, Kind::Done);
-        assert_eq!(r.stub.last().1["content"][0]["text"], "carry on");
-        let ev = r.events.lock().unwrap().last().cloned().unwrap();
-        assert_eq!((ev["kind"].as_str(), ev["ticket"].as_str()), (Some("done"), out["ticket"].as_str()));
+        World { stub, s, seen, dir }
+    }
+
+    pub fn busy() -> Value {
+        item("list_busy_todos")
+    }
+
+    async fn until(what: &str, f: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !f() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[test]
+    fn a_row_reads_title_todos_and_plan_from_the_recorded_projections_and_waits_on_an_approval() {
+        let waiting = Waiting::default();
+        let home = Path::new("/none");
+        let mut r = row(&busy(), None, &waiting, home).unwrap();
+        assert_eq!((r["session_id"].as_str(), r["name"].as_str(), r["state"].as_str(), r["pid"].clone()), (Some(R9), Some("probe/dsh"), Some("busy"), Value::Null));
+        assert_eq!(r["todos"][1], json!({"id": "2", "subject": "Run the bash probe command and report results", "status": "pending"}));
+        assert_eq!(r["plan"], json!({"active": false, "pending": false}));
+        waiting.apply(&recorded("approval/requested"));
+        r = row(&busy(), None, &waiting, home).unwrap();
+        assert_eq!((r["state"].as_str(), r["needs"].as_str().map(|n| n.starts_with("approve bash"))), (Some("waiting"), Some(true)));
+        let rec = Record { session_id: R9.into(), retired: true, pinned: true, ..Record::default() };
+        r = row(&item("list_idle"), Some(&rec), &waiting, home).unwrap();
+        assert_eq!((r["state"].as_str(), r["live"].clone(), r["pinned"].clone()), (Some("stopped"), json!(false), json!(true)));
     }
 
     #[tokio::test]
-    async fn a_failed_compaction_is_lost_and_types_nothing() {
-        let r = rig().await;
-        let row = r.s.by_id(R9).await.unwrap().unwrap();
-        r.stub.with(|g| g.history = vec![json!({"seq": 9, "type": "compaction/end", "payload": {"error": "overflow"}})]);
-        assert_eq!(r.s.watch_compaction(&row, "carry on", "t", Some(8)).await, Kind::Lost);
-        assert!(r.events.lock().unwrap().last().unwrap()["reason"].as_str().unwrap().contains("overflow"));
-        assert!(!r.stub.methods().iter().any(|m| m == "session.prompt"));
+    async fn a_command_goes_in_the_recorded_shape_and_a_failed_or_unknown_one_is_refused() {
+        let w = world(vec![busy()]).await;
+        w.stub.with(|g| {
+            g.commands.push(("/permission danger-full-access".into(), value("command /permission danger-full-access")));
+            g.commands.push(("/compact".into(), value("command /compact")));
+            g.commands.push(("/nosuch".into(), Value::Null));
+        });
+        let row = w.s.target(&json!({"session_id": R9}), &Who::default()).await.unwrap();
+        let ok = w.s.send(&row, "/permission danger-full-access", None).await.unwrap();
+        assert_eq!(ok["confirmed"], "executed");
+        assert_eq!(w.stub.last(), ("commands/execute".into(), json!({"args": {"agentId": FORK, "line": "/permission danger-full-access", "images": []}})));
+        assert!(w.s.send(&row, "/nosuch", None).await.unwrap_err().0.contains("no command"));
+        w.stub.with(|g| g.commands.push(("/plan on".into(), json!({"commandId": "c", "result": {"kind": "error", "text": "Cannot run while busy"}}))));
+        assert!(w.s.send(&row, "/plan on", None).await.unwrap_err().0.contains("Cannot run while busy"));
     }
 
     #[tokio::test]
-    async fn an_event_reflection_refuses_is_spooled() {
-        let mut r = rig().await;
-        let spool = r._dir.path().join("refused.jsonl");
-        let (reporter, _) = recording(spool.clone(), false);
-        r.s.reporter = reporter;
-        let row = r.s.by_id(R9).await.unwrap().unwrap();
-        r.stub.with(|g| g.history = vec![json!({"seq": 2, "type": "compaction/end"})]);
-        assert_eq!(r.s.watch_compaction(&row, "carry on", "t1", Some(1)).await, Kind::Done);
-        let line: Value = serde_json::from_str(std::fs::read_to_string(&spool).unwrap().trim()).unwrap();
-        assert_eq!((line["kind"].as_str(), line["ticket"].as_str(), line["session_id"].as_str()), (Some("done"), Some("t1"), Some(R9)));
+    async fn a_compact_with_a_follow_up_waits_for_the_turn_then_runs_and_reports_done_with_its_ticket() {
+        let w = world(vec![busy()]).await;
+        let row = w.s.target(&json!({"session_id": R9}), &Who { session: Some(R9.into()), ..Who::default() }).await.unwrap();
+        let out = w.s.compact(&row, Some("carry on"), &Who { session: Some(R9.into()), ..Who::default() }).await.unwrap();
+        let ticket = out["ticket"].as_str().unwrap().to_string();
+        assert_eq!(w.s.pending()["pending"][0]["ticket"], ticket.as_str());
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(w.stub.count("commands/execute"), 0, "the turn is still running");
+        w.stub.with(|g| g.items = vec![item("list_idle")]);
+        until("the report", || !w.seen.lock().unwrap().is_empty()).await;
+        let sent = w.seen.lock().unwrap()[0].clone();
+        assert_eq!((sent["kind"].as_str(), sent["ticket"].as_str(), sent["command"].as_str(), sent["followup"].as_str()), (Some("done"), Some(ticket.as_str()), Some("/compact"), Some("carry on")));
+        let methods = w.stub.methods();
+        let run = methods.iter().position(|m| m == "commands/execute").unwrap();
+        assert!(methods[run..].contains(&"session.prompt".to_string()), "{methods:?}");
+        assert_eq!(w.s.records.get(R9).unwrap().due.as_deref(), Some("compact"));
+        assert!(w.s.pending()["pending"].as_array().unwrap().is_empty());
+        let other = w.s.compact(&row, None, &Who { session: Some("ds00".into()), ..Who::default() }).await.unwrap();
+        assert_eq!(other["ok"], false);
     }
 
     #[tokio::test]
-    async fn resolve_reads_the_bash_tools_session_id() {
-        let procs = FakeProcs {
-            env: HashMap::from([(100, HashMap::from([("DSH_SESSION_ID".to_string(), FORK.to_string())])), (200, HashMap::new())]),
-            parents: HashMap::from([(300, 200), (200, 100), (100, 1)]),
+    async fn a_refused_compact_is_reported_lost() {
+        let w = world(vec![item("list_idle")]).await;
+        w.stub.with(|g| g.commands.push(("/compact".into(), value("command /compact"))));
+        let row = w.s.target(&json!({"session_id": R9}), &Who::default()).await.unwrap();
+        w.s.compact(&row, Some("go"), &Who::default()).await.unwrap();
+        until("the report", || !w.seen.lock().unwrap().is_empty()).await;
+        let sent = w.seen.lock().unwrap()[0].clone();
+        assert_eq!(sent["kind"], "lost");
+        assert!(sent["reason"].as_str().unwrap().contains("compact"), "{sent}");
+        assert_eq!(w.stub.count("session.prompt"), 0);
+    }
+
+    #[tokio::test]
+    async fn only_a_valid_ds_key_names_a_session_and_a_pid_alone_never_does() {
+        let w = world(vec![item("list_idle")]).await;
+        let resolve = |pid: Option<i64>, key: Option<String>| {
+            let s = w.s.clone();
+            async move { s.resolve(pid, key.as_deref(), Some(10)).await }
         };
-        let r = rig_with(procs, default_items()).await;
-        let out = r.s.resolve(Some(300), Some(50)).await;
-        assert_eq!((out["mine"].clone(), out["session_id"].clone()), (json!(true), json!(R9)));
-        assert_eq!(out.get("mode"), Some(&Value::Null), "a missing mode reads as unknown and locks the session out");
-    }
-
-    fn two_items(running: &[usize]) -> Vec<Value> {
-        ["00000000-0000-4000-8000-000000000000", "11111111-1111-4111-8111-111111111111"]
-            .iter()
-            .enumerate()
-            .map(|(i, u)| json!({"sessionId": format!("session-{u}"), "running": running.contains(&i), "cwd": "/w"}))
-            .collect()
-    }
-
-    fn under_the_fork() -> FakeProcs {
-        FakeProcs { env: HashMap::new(), parents: HashMap::from([(60, 50)]) }
-    }
-
-    #[tokio::test]
-    async fn the_only_running_session_is_the_mcp_caller() {
-        let items = two_items(&[1]);
-        let want = r9(items[1]["sessionId"].as_str().unwrap());
-        let r = rig_with(under_the_fork(), items).await;
-        let out = r.s.resolve(Some(60), Some(50)).await;
-        assert_eq!(out["mine"], true);
-        assert_eq!(out["session_id"].as_str(), want.as_deref());
-        assert_eq!(out.get("mode"), Some(&Value::Null));
+        let good = w.s.keys.sign(R9);
+        let r = resolve(Some(30), Some(good.clone())).await;
+        assert_eq!((r["mine"].clone(), r["session_id"].as_str()), (json!(true), Some(R9)));
+        let r = resolve(None, Some(good)).await;
+        assert_eq!(r["session_id"].as_str(), Some(R9), "a detached shell with a key resolves itself");
+        let mut forged = w.s.keys.sign(R9);
+        forged.replace_range(forged.len() - 2.., "00");
+        let r = resolve(Some(30), Some(forged)).await;
+        assert_eq!((r["mine"].clone(), r["session_id"].clone()), (json!(true), Value::Null), "{r}");
+        let other = Keys::new(vec![9u8; 32]).sign(R9);
+        assert_eq!(resolve(Some(30), Some(other)).await["session_id"], Value::Null);
+        let r = resolve(Some(30), None).await;
+        assert_eq!((r["mine"].clone(), r["session_id"].clone()), (json!(true), Value::Null), "a fork process with no key is untrusted: {r}");
+        assert_eq!(resolve(Some(99), None).await["mine"], false);
+        assert_eq!(resolve(None, Some(w.s.keys.sign("cc0e38"))).await["mine"], false, "another harness's key is not ours");
+        let gone = w.s.keys.sign("ds00000000000000000000000000000000");
+        assert_eq!(resolve(None, Some(gone)).await["session_id"], Value::Null);
+        std::env::set_var("DSH_SESSION_ID", FORK);
+        assert_eq!(resolve(Some(99), None).await["mine"], false, "no variable names a session");
     }
 
     #[tokio::test]
-    async fn resolve_disowns_a_stranger() {
-        let procs = FakeProcs { env: HashMap::new(), parents: HashMap::from([(77, 1)]) };
-        let r = rig_with(procs, default_items()).await;
-        assert_eq!(r.s.resolve(Some(77), Some(50)).await, json!({"ok": true, "mine": false}));
-        assert_eq!(r.s.resolve(None, Some(50)).await, json!({"ok": true, "mine": false, "error": "no pid"}));
+    async fn an_approval_is_answered_with_the_recorded_body_and_a_stale_one_is_refused() {
+        let w = world(vec![busy()]).await;
+        w.s.waiting.apply(&recorded("approval/requested"));
+        let row = w.s.target(&json!({"session_id": R9}), &Who::default()).await.unwrap();
+        assert_eq!(w.s.respond(&row, &json!({})).await.unwrap()["ok"], false, "a decision is needed");
+        w.s.respond(&row, &json!({"decision": "allow"})).await.unwrap();
+        let body = w.stub.with(|g| g.responses[0].clone());
+        let approval = recorded("approval/requested");
+        assert_eq!(body, json!({"type": "client-response", "rpcId": approval["rpcId"], "result": {"ok": true, "value":
+            {"sessionId": FORK, "approvalId": approval["payload"]["approvalId"], "outcome": "allowed-once"}}}));
+        w.stub.with(|g| g.receipt = Some(json!({"accepted": false, "reason": "not-pending"})));
+        assert!(w.s.respond(&row, &json!({"decision": "reject"})).await.unwrap_err().0.contains("not-pending"));
+        w.s.waiting.reset();
+        assert_eq!(w.s.respond(&row, &json!({"decision": "reject"})).await.unwrap()["ok"], false);
     }
 
+    #[tokio::test]
+    async fn a_start_with_an_option_it_cannot_honour_is_refused_by_name_and_creates_nothing() {
+        let w = world(vec![]).await;
+        let caller = Who::default();
+        for (args, named) in [
+            (json!({"project": "awm", "scope": "cxh-dsh", "permission": "auto"}), "permission auto"),
+            (json!({"project": "awm", "scope": "cxh-dsh", "effort": "high"}), "effort"),
+            (json!({"project": "awm", "scope": "cxh-dsh", "model": "gpt-9"}), "model gpt-9"),
+            (json!({"project": "awm", "scope": "nowhere"}), "no worktree"),
+            (json!({"scope": "x"}), "needs its project"),
+        ] {
+            let out = w.s.start(&args, &caller).await.unwrap();
+            assert!(out["error"].as_str().unwrap().contains(named), "{named}: {out}");
+        }
+        assert_eq!(w.stub.count("session.create"), 0);
+        assert!(w.s.records.all().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_pinned_briefed_start_is_recorded_and_a_failing_step_leaves_no_session_behind() {
+        let w = world(vec![]).await;
+        let by = Who { session: Some("ds11111111111141118111111111111111".into()), name: Some("lead/x".into()), peer: None };
+        let out = w.s.start(&json!({"project": "awm", "scope": "cxh-dsh", "name": "worker", "pin": true, "permission": "plan",
+                                    "prompt": "do it", "system_prompt": "be brief", "tags": ["a"]}), &by).await.unwrap();
+        assert_eq!(out["ok"], true, "{out}");
+        let rec = w.s.records.get(out["session_id"].as_str().unwrap()).unwrap();
+        assert_eq!((rec.pinned, rec.parent.as_deref(), rec.due.as_deref()), (true, Some("ds11111111111141118111111111111111"), Some("start")));
+        let extra = rec.extra_context.unwrap();
+        assert!(extra.contains("started by the session lead/x") && extra.ends_with("be brief"), "{extra}");
+        assert_eq!(w.stub.with(|g| g.commands.len()), 0);
+        let methods = w.stub.methods();
+        assert_eq!(methods[0], "session.list", "the name was checked first");
+        assert!(methods.contains(&"commands/execute".to_string()), "plan mode: {methods:?}");
+        let prompt = w.stub.calls().into_iter().find(|(m, _)| m == "session.prompt").unwrap().1;
+        assert!(prompt["content"][0]["text"].as_str().unwrap().contains("do it"));
+        w.stub.with(|g| g.refuse.push("session.rename".into()));
+        let before = w.s.records.all().len();
+        let failed = w.s.start(&json!({"project": "awm", "scope": "cxh-dsh", "name": "other"}), &by).await.unwrap_err();
+        assert!(failed.0.contains("session.rename"));
+        assert_eq!(w.s.records.all().len(), before, "the record of the failed start is gone");
+        let m = w.stub.methods();
+        assert!(m.ends_with(&["session.cancel".to_string(), "session.unload".to_string(), "workspace.archiveSession".to_string()]), "{m:?}");
+        let _ = &w.dir;
+    }
+
+    #[tokio::test]
+    async fn stopping_retires_the_session_and_resume_brings_it_back() {
+        let w = world(vec![item("list_idle")]).await;
+        let row = w.s.target(&json!({"session_id": R9}), &Who::default()).await.unwrap();
+        let out = w.s.stop(&row, false, false, &Who::default()).await.unwrap();
+        assert_eq!((out["retired"].clone(), out["archived"].clone()), (json!(true), json!(true)));
+        assert!(w.s.records.get(R9).unwrap().retired);
+        let row = w.s.by_id(R9).await.unwrap().unwrap();
+        assert_eq!((row["live"].clone(), row["state"].as_str()), (json!(false), Some("stopped")));
+        assert!(w.s.send(&row, "hi", None).await.unwrap_err().0.contains("resume it first"));
+        w.s.resume(&row, Some("back")).await.unwrap();
+        assert_eq!(w.stub.last().0, "session.prompt");
+        assert!(!w.s.records.get(R9).unwrap().retired);
+        let own = w.s.stop(&row, false, false, &Who { session: Some(R9.into()), ..Who::default() }).await.unwrap();
+        assert_eq!(own["ok"], false, "stopping oneself needs confirm");
+    }
 }

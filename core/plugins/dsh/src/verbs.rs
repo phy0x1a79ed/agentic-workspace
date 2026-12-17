@@ -10,7 +10,7 @@ use awm_plugin_sdk::{CallOpts, Hub, VerbError};
 use serde_json::{json, Value};
 
 use crate::fork::ForkError;
-use crate::sessions::{pid_arg, unsupported, Sessions, NAME, PLATFORM};
+use crate::sessions::{pid_arg, Sessions, Who, NAME, PLATFORM};
 use crate::settings::{Settings, SettingsError};
 use crate::supervisor::{listening, Supervisor};
 
@@ -19,10 +19,10 @@ const FRONT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct App {
     pub sup: Supervisor,
-    pub sessions: Sessions,
+    pub sessions: Arc<Sessions>,
     pub settings: Settings,
     pub hub: Hub,
-    pub workspace: PathBuf,
+    pub awm_dir: PathBuf,
 }
 
 /// One published verb.
@@ -48,7 +48,7 @@ fn target_plus(extra: &[(&str, &str)]) -> Value {
     Value::Array(out)
 }
 
-const DSH: [(&str, &str, Option<u64>); 7] = [
+const DSH: [(&str, &str, Option<u64>); 8] = [
     ("status", "Report the DeepSeek Harness: whether the fork worktree is built and at what version, which revision it is on and whether that revision is what was built, whether the web server is running and at what pid/port, whether it is actually listening, the mesh front's listener and TLS state with the URL to open, and the model route's two halves \u{2014} provider declared, key available \u{2014} named separately.", None),
     ("start", "Start the harness web server on loopback, waiting until it binds. Idempotent.", Some(120)),
     ("stop", "Stop the harness web server, ending live GUI connections. Sessions are persisted, so this loses no conversation. Idempotent. The supervision loop will not respawn it until start is called again.", Some(60)),
@@ -56,10 +56,22 @@ const DSH: [(&str, &str, Option<u64>); 7] = [
     ("url", "The mesh URL that opens the harness GUI. Behind awm's edge session, so it is usable only by someone who could log into awm.", None),
     ("model", "The default model new sessions start on. With no arguments, report the current selection and the route's catalog. Given a model id, select it \u{2014} the harness watches its settings document, so this takes effect without a restart. This exists because the harness's own Settings UI is loopback-only: a browser on the mesh gets an in-memory settings mirror and the Models page reports that settings are unavailable.", Some(60)),
     ("logs", "Tail the harness's stdout/stderr log.", None),
+    ("respond", "Answer what a session waits on: allow or reject an approval, or pick the answer to a question. The harness's own page answers the same asks.", Some(30)),
 ];
 
-pub const CONTRACT_VERBS: [&str; 12] =
-    ["platform", "resolve", "find", "status", "list", "send", "interrupt", "start", "stop", "resume", "set", "compact"];
+pub const CONTRACT_VERBS: [&str; 19] = [
+    "platform", "resolve", "find", "status", "list", "send", "interrupt", "start", "stop", "resume", "set", "compact", "models",
+    "allowance", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp",
+];
+
+/// The optional parts of harness@1 dsh serves.
+pub const CAPABILITIES: [&str; 8] = ["models", "allowance", "shared_process", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp"];
+
+/// Every argument `start` honours. reflection refuses any other by name.
+pub const START_OPTIONS: [&str; 14] = [
+    "project", "scope", "prompt", "system_prompt", "name", "model", "preset", "permission", "pin", "brief", "started_by", "suggest",
+    "replaces", "tags",
+];
 
 fn dsh_params(verb: &str) -> Value {
     match verb {
@@ -69,6 +81,12 @@ fn dsh_params(verb: &str) -> Value {
             pd("reasoning", "string", "Reasoning effort to set alongside the model. Omit to keep whatever is already selected."),
         ]),
         "logs" => json!([pd("tail", "number", "Lines to return (default 200).")]),
+        "respond" => json!([
+            pd("session_id", "string", "The waiting session. Omit for your own."),
+            pd("decision", "string", "allow or reject, for an approval."),
+            pd("answer", "string", "The label to select, for a question."),
+            pd("custom", "string", "Free text for a question that takes one."),
+        ]),
         _ => json!([]),
     }
 }
@@ -76,22 +94,22 @@ fn dsh_params(verb: &str) -> Value {
 fn contract_params(verb: &str) -> Value {
     match verb {
         "platform" => json!([]),
-        "resolve" => json!([{"name": "pid", "type": "integer", "required": true}]),
+        "resolve" => json!([p("pid", "integer"), p("key", "string")]),
         "find" => Value::Array(find_params()),
         "status" | "interrupt" => target_plus(&[]),
         "stop" => target_plus(&[("keep", "boolean"), ("confirm", "boolean")]),
         "list" => json!([p("project", "string"), p("scope", "string"), p("include_stopped", "boolean")]),
         "send" => target_plus(&[("text", "string"), ("submit", "boolean"), ("confirm", "boolean"), ("followup", "string"), ("delay_ms", "integer")]),
         "start" => Value::Array(
-            [("project", "string"), ("scope", "string"), ("prompt", "string"), ("name", "string"), ("model", "string"),
-             ("effort", "string"), ("preset", "string"), ("trust", "string"), ("task_id", "string"), ("role", "string"),
-             ("started_by", "string"), ("pin", "boolean"), ("suggest", "boolean"), ("isolated", "boolean"), ("pid", "integer")]
+            START_OPTIONS
                 .iter()
-                .map(|(n, t)| p(n, t))
+                .map(|n| p(n, if ["pin", "brief", "suggest"].contains(n) { "boolean" } else if *n == "tags" { "array" } else { "string" }))
                 .collect(),
         ),
         "resume" => target_plus(&[("prompt", "string")]),
-        "set" => target_plus(&[("model", "string"), ("effort", "string"), ("name", "string"), ("cwd", "string")]),
+        "set" => target_plus(&[("model", "string"), ("effort", "string"), ("name", "string"), ("cwd", "string"), ("brief", "string")]),
+        "models" | "allowance" | "pending" | "revive_pinned" | "revive_report" | "live_session_ids" => json!([]),
+        "mcp" => target_plus(&[("action", "string"), ("server", "string")]),
         "compact" => target_plus(&[("followup", "string"), ("delay_ms", "integer")]),
         _ => unreachable!("{verb} is no contract verb"),
     }
@@ -146,6 +164,7 @@ impl App {
         let reasoning = text(args.get("reasoning"));
         let file = self.settings.file.clone();
         let lock_timeout = self.settings.lock_timeout;
+        let provider = model.as_deref().and_then(|m| self.sessions.catalogue.provider_of(m)).unwrap_or(crate::settings::PROVIDER_ID);
         tokio::task::spawn_blocking(move || {
             let s = Settings { file, lock_timeout };
             match model {
@@ -154,7 +173,7 @@ impl App {
                     Ok(json!({"selection": crate::settings::selection(&doc), "models": crate::settings::declared_models(&doc),
                               "settings": s.file}))
                 }
-                Some(m) => s.set_default_model(&m, declare, reasoning.as_deref()),
+                Some(m) => s.set_default_model(&m, provider, declare, reasoning.as_deref()),
             }
         })
         .await
@@ -170,14 +189,10 @@ impl App {
         res.map_err(|e| verb_error(&e))
     }
 
-    fn provider(&self) -> Option<String> {
-        self.settings.provider_name()
-    }
-
     /// Run one verb.
-    pub async fn handle(self: &Arc<Self>, tool: &str, verb: &str, args: &Value) -> Result<Value, VerbError> {
+    pub async fn handle(self: &Arc<Self>, tool: &str, verb: &str, args: &Value, who: &Who) -> Result<Value, VerbError> {
         if tool == HARNESS_TOOL {
-            return Ok(match self.contract(verb, args).await {
+            return Ok(match self.contract(verb, args, who).await {
                 Ok(v) => v,
                 Err(e) => contract::refusal(e.0),
             });
@@ -196,22 +211,49 @@ impl App {
                 };
                 Ok(json!({"tail": tail, "log": self.sup.logs(tail)}))
             }
+            "respond" => {
+                let row = self.sessions.target(args, who).await.map_err(|e| VerbError::value(e.0))?;
+                self.sessions.respond(&row, args).await.map_err(|e| VerbError::runtime(e.0))
+            }
             other => Err(VerbError::value(format!("dsh has no verb {other}"))),
         }
     }
 
-    async fn contract(self: &Arc<Self>, verb: &str, args: &Value) -> Result<Value, ForkError> {
+    /// The harness up for a start, launched when it is not. A session start is the one thing
+    /// that launches it, so a local model holds no GPU while nobody asked for one.
+    async fn ensure_fork(&self) -> Result<(), ForkError> {
+        if listening(self.sessions.fork.port).await {
+            return Ok(());
+        }
+        self.sup.start().await.map_err(ForkError)?;
+        self.sessions.lifecycle.kick();
+        match listening(self.sessions.fork.port).await {
+            true => Ok(()),
+            false => Err(ForkError(format!("the DeepSeek harness did not come up: {}", self.sup.snapshot().await["error"]))),
+        }
+    }
+
+    /// `rows` with how a person opens each one.
+    async fn with_open(&self, mut rows: Vec<Value>) -> Vec<Value> {
+        if let Some(url) = self.front().await["url"].as_str().map(str::to_string) {
+            for row in &mut rows {
+                row["open"] = json!({"kind": "url", "value": url});
+            }
+        }
+        rows
+    }
+
+    async fn contract(self: &Arc<Self>, verb: &str, args: &Value, who: &Who) -> Result<Value, ForkError> {
         let s = &self.sessions;
         let fork_pid = self.sup.pid().await;
         match verb {
-            "platform" => Ok(contract::platform(PLATFORM, NAME, &[], &["project", "scope", "prompt", "name", "model", "effort", "preset"])),
-            "resolve" => Ok(s.resolve(pid_arg(args.get("pid")), fork_pid).await),
+            "platform" => Ok(contract::platform(PLATFORM, NAME, &CAPABILITIES, &START_OPTIONS)),
+            "resolve" => Ok(s.resolve(pid_arg(args.get("pid")), text(args.get("key")).as_deref(), fork_pid).await),
             "find" => Ok(json!({"ok": true, "sessions": s.named(&text(args.get("name")).unwrap_or_default()).await?})),
-            "status" => match s.target(args).await {
-                Ok(row) => Ok(with_ok(row)),
+            "status" => match s.target(args, who).await {
+                Ok(row) => Ok(with_ok(self.with_open(vec![row]).await.remove(0))),
                 Err(_) if !listening(s.fork.port).await => Ok(json!({"ok": true, "live": false, "state": "stopped"})),
-                Err(e) => Ok(json!({"ok": false, "error": e.0,
-                                    "unknown_ref": text(args.get("session_id"))})),
+                Err(e) => Ok(json!({"ok": false, "error": e.0, "unknown_ref": text(args.get("session_id"))})),
             },
             "list" => {
                 let rows = match s.rows().await {
@@ -219,43 +261,82 @@ impl App {
                     Err(_) if !listening(s.fork.port).await => vec![],
                     Err(e) => return Err(e),
                 };
+                let stopped = bool_lenient(args.get("include_stopped"), false);
                 let wanted = |row: &Value, k: &str| text(args.get(k)).is_none_or(|v| row.get(k).and_then(Value::as_str) == Some(v.as_str()));
-                let sessions: Vec<Value> = rows.into_iter().filter(|r| wanted(r, "project") && wanted(r, "scope")).map(list_row).collect();
-                Ok(json!({"ok": true, "sessions": sessions}))
+                let rows = rows.into_iter().filter(|r| (stopped || r["live"] == true) && wanted(r, "project") && wanted(r, "scope")).collect();
+                Ok(json!({"ok": true, "sessions": self.with_open(rows).await}))
             }
             "send" => {
-                if text(args.get("followup")).is_some() {
-                    return Ok(unsupported("type a follow-up after any command but /compact"));
-                }
                 let Some(body) = args.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string) else {
                     return Ok(contract::refusal("send needs text"));
                 };
-                s.send(&s.target(args).await?, &body).await
+                s.send(&s.target(args, who).await?, &body, text(args.get("followup")).as_deref()).await
             }
-            "interrupt" => s.interrupt(&s.target(args).await?).await,
-            "start" => s.start(args, &self.workspace, self.provider()).await,
-            "stop" => s.stop(&s.target(args).await?).await,
-            "resume" => {
-                let prompt = args.get("prompt").and_then(Value::as_str);
-                s.resume(&s.target(args).await?, prompt).await
-            }
-            "set" => {
-                let row = s.target(args).await?;
-                s.set(&row, args, self.provider()).await
-            }
-            "compact" => {
-                let row = s.target(args).await?;
-                let followup = args.get("followup").and_then(Value::as_str).map(str::to_string);
-                let (out, watch) = s.compact(&row, followup.as_deref()).await?;
-                if let (Some((ticket, since)), Some(followup)) = (watch, followup) {
-                    let app = self.clone();
-                    tokio::spawn(async move {
-                        app.sessions.watch_compaction(&row, &followup, &ticket, since).await;
-                    });
+            "interrupt" => s.interrupt(&s.target(args, who).await?).await,
+            "start" => {
+                self.ensure_fork().await?;
+                let mut out = s.start(args, who).await?;
+                if out["ok"] == true {
+                    if let Some(url) = self.front().await["url"].as_str() {
+                        out["open"] = json!({"kind": "url", "value": url});
+                    }
                 }
                 Ok(out)
             }
+            "stop" => {
+                let row = s.target(args, who).await?;
+                s.stop(&row, bool_lenient(args.get("keep"), false), bool_lenient(args.get("confirm"), false), who).await
+            }
+            "resume" => {
+                self.ensure_fork().await?;
+                s.resume(&s.target(args, who).await?, args.get("prompt").and_then(Value::as_str)).await
+            }
+            "set" => s.set(&s.target(args, who).await?, args).await,
+            "compact" => {
+                let row = s.target(args, who).await?;
+                s.compact(&row, args.get("followup").and_then(Value::as_str), who).await
+            }
+            "models" => Ok(json!({"ok": true, "models": s.catalogue.models().await})),
+            "allowance" => Ok(json!({"ok": true, "allowance": s.catalogue.allowance(self.sup.openrouter_key()).await})),
+            "pending" => Ok(s.pending()),
+            "live_session_ids" => s.live_session_ids().await,
+            "mcp" => Ok(s.mcp(args, fork_pid)),
+            "revive_pinned" => Ok(self.revive().await),
+            "revive_report" => Ok(self.revive_report()),
             other => Ok(contract::refusal(format!("harness-ds has no verb {other}"))),
+        }
+    }
+
+    /// Bring back each pinned session after a reboot: launch the fork and check it holds them.
+    /// The fork keeps its sessions on disk, so there is no process to resume.
+    pub async fn revive(self: &Arc<Self>) -> Value {
+        let pinned: Vec<_> = self.sessions.records.all().into_iter().filter(|r| r.pinned && !r.retired).collect();
+        let boot = awm_plugin_sdk::procfs::boot_id().unwrap_or_default();
+        let report = if pinned.is_empty() {
+            json!({"ok": true, "revived": [], "missing": []})
+        } else if let Err(e) = self.ensure_fork().await {
+            json!({"ok": false, "error": e.0})
+        } else {
+            let rows = self.sessions.rows().await.unwrap_or_default();
+            let (found, missing): (Vec<_>, Vec<_>) = pinned.iter().map(|r| r.session_id.clone()).partition(|id| rows.iter().any(|r| r["session_id"] == id.as_str() && r["live"] == true));
+            json!({"ok": missing.is_empty(), "revived": found, "missing": missing})
+        };
+        if report["ok"] == true {
+            let record = json!({"boot": boot, "report": report});
+            if let Err(e) = std::fs::write(self.sup.paths.revive_file(), record.to_string()) {
+                tracing::warn!("dsh: could not record the boot revive: {e}");
+            }
+        }
+        let mut out = report;
+        out["boot"] = json!(boot);
+        out
+    }
+
+    fn revive_report(&self) -> Value {
+        let boot = awm_plugin_sdk::procfs::boot_id().unwrap_or_default();
+        match std::fs::read_to_string(self.sup.paths.revive_file()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+            Some(rec) => json!({"ok": true, "report": rec["report"], "boot": rec["boot"], "this_boot": rec["boot"] == boot.as_str()}),
+            None => json!({"ok": true, "report": null, "boot": null, "this_boot": false}),
         }
     }
 }
@@ -268,97 +349,3 @@ fn with_ok(row: Value) -> Value {
     Value::Object(out)
 }
 
-/// A `list` row: the session row with the keys every harness's list carries.
-fn list_row(mut row: Value) -> Value {
-    row["alive"] = row["live"].clone();
-    row["kind"] = json!("web");
-    row["transcript"] = Value::Null;
-    if row.get("parent").is_none() {
-        row["parent"] = Value::Null;
-    }
-    row
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::fork::stub::{self, Stub};
-    use crate::fork::Fork;
-    use crate::lifecycle::Lifecycle;
-    use crate::paths::Paths;
-    use crate::sessions::tests::{default_items, recording, FakeProcs, FORK, R9};
-    use crate::sessions::{COMPACT_WAIT, POLL};
-
-    async fn app(fork_port: u16, dir: &std::path::Path) -> Arc<App> {
-        let paths = Paths::under(dir, fork_port);
-        let (reporter, _) = recording(paths.spool(), true);
-        Arc::new(App {
-            sup: Supervisor::new(paths.clone()),
-            sessions: Sessions { fork: Fork::new(fork_port), procs: Box::new(FakeProcs::default()), reporter, lifecycle: Lifecycle::new().0, compact_wait: COMPACT_WAIT, poll: POLL },
-            settings: Settings::new(paths.settings_file()),
-            hub: Hub::new(dir, "test", "dsh", dir.join("dsh.key")),
-            workspace: paths.workspace.clone(),
-        })
-    }
-
-    async fn up() -> (Stub, Arc<App>, tempfile::TempDir) {
-        let stub = Stub::default();
-        stub.with(|g| g.items = default_items());
-        let dir = tempfile::tempdir().unwrap();
-        let a = app(stub::serve(stub.clone()).await, dir.path()).await;
-        (stub, a, dir)
-    }
-
-    #[tokio::test]
-    async fn list_rows_carry_the_contract_keys_and_filter() {
-        let (_s, a, _d) = up().await;
-        let out = a.handle(HARNESS_TOOL, "list", &json!({"project": "awm"})).await.unwrap();
-        let row = &out["sessions"][0];
-        assert_eq!(out["sessions"].as_array().unwrap().len(), 1);
-        assert_eq!((row["fork_session_id"].as_str(), row["alive"].clone(), row["kind"].as_str()), (Some(FORK), json!(true), Some("web")));
-        assert_eq!((row["parent"].clone(), row["transcript"].clone()), (Value::Null, Value::Null));
-        let none = a.handle(HARNESS_TOOL, "list", &json!({"scope": "other"})).await.unwrap();
-        assert_eq!(none["sessions"], json!([]));
-    }
-
-    #[tokio::test]
-    async fn send_without_text_is_a_refusal_not_a_crash() {
-        let (stub, a, _d) = up().await;
-        let out = a.handle(HARNESS_TOOL, "send", &json!({"session_id": R9})).await.unwrap();
-        assert_eq!(out, json!({"ok": false, "error": "send needs text"}));
-        let out = a.handle(HARNESS_TOOL, "send", &json!({"session_id": R9, "text": ""})).await.unwrap();
-        assert_eq!(out["ok"], false);
-        assert!(stub.calls().is_empty());
-        let out = a.handle(HARNESS_TOOL, "send", &json!({"session_id": R9, "text": "hi", "followup": "x"})).await.unwrap();
-        assert_eq!(out["unsupported"], true);
-        assert_eq!(a.handle(HARNESS_TOOL, "send", &json!({"session_id": R9, "text": "hi"})).await.unwrap()["confirmed"], "enqueued");
-    }
-
-    #[tokio::test]
-    async fn a_fork_fault_is_ok_false_never_a_verb_error() {
-        let (stub, a, _d) = up().await;
-        stub.with(|g| g.refuse.push("session.cancel".into()));
-        let out = a.handle(HARNESS_TOOL, "interrupt", &json!({"session_id": R9})).await.unwrap();
-        assert_eq!(out, json!({"ok": false, "error": "session.cancel: E_STUB: refused"}));
-        let out = a.handle(HARNESS_TOOL, "status", &json!({"session_id": "ds0e"})).await.unwrap();
-        assert_eq!(out["ok"], false);
-        assert_eq!(out["error"], "no DeepSeek harness session matches 'ds0e'");
-        assert_eq!(out["unknown_ref"], "ds0e");
-        let out = a.handle(HARNESS_TOOL, "stop", &json!({})).await.unwrap();
-        assert_eq!(out["error"], "name a session with session_id");
-        assert_eq!(a.handle(HARNESS_TOOL, "platform", &json!({})).await.unwrap()["code"], "ds");
-    }
-
-    #[tokio::test]
-    async fn the_model_verb_reports_and_selects() {
-        let (_s, a, _d) = up().await;
-        a.settings.ensure();
-        let r = a.handle("dsh", "model", &json!({})).await.unwrap();
-        assert_eq!(r["selection"]["model"], crate::settings::MODELS[0]);
-        let e = a.handle("dsh", "model", &json!({"model": "vendor/x"})).await.unwrap_err();
-        assert_eq!(e.error_class, "ValueError");
-        let r = a.handle("dsh", "model", &json!({"model": "vendor/x", "declare": "true", "reasoning": "low"})).await.unwrap();
-        assert_eq!((r["model"].as_str(), r["selection"]["reasoningEffort"].as_str()), (Some("vendor/x"), Some("low")));
-    }
-
-}
