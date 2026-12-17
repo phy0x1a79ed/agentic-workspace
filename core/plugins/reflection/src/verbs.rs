@@ -549,7 +549,10 @@ impl<G: Gateway> App<G> {
         let answers = join_all(asks).await;
         let mut errors: Vec<Value> = down
             .iter()
-            .map(|tool| json!({"harness": tool, "error": format!("{tool} failed a call lately; it is skipped for {} s", DOWN_FOR.as_secs())}))
+            .map(|p| {
+                let at = p.node.as_deref().unwrap_or("this node");
+                json!({"harness": p.tool, "node": p.node, "error": format!("{} on {at} failed a call lately; it is skipped for {} s", p.tool, DOWN_FOR.as_secs())})
+            })
             .collect();
         let (mut rows, mut extras) = (vec![], Map::new());
         for (p, got) in providers.iter().zip(answers) {

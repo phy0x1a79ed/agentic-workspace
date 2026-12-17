@@ -65,18 +65,15 @@ dsh sends `started`, `stopped` (with `retired` for a retired session), `renamed`
 
 ## Tracked configuration
 
-`config/` holds the hand-authored `$DSH_HOME` content, so every node runs one reviewed configuration. `$DSH_HOME` reaches it through relative symlinks.
+`config/` holds the hand-authored `$DSH_HOME` content, so every node runs one reviewed configuration. dsh links these entries each time it launches the harness. It keeps a file it finds in the way as `<name>.replaced`.
 
 | `$DSH_HOME` entry | kind | tracked as |
 |---|---|---|
 | `.agent-presets` | directory symlink | `config/agent-presets/` |
 | `profiles/web/cordis.patch.yml` | file symlink | `config/profiles/web/cordis.patch.yml` |
 | `profiles/web/plugins` | directory symlink | `config/profiles/web/plugins/` |
-| `settings.yaml` | copy | `config/settings.yaml` |
 
-`settings.yaml` is a copy because the fork's atomic write replaces a symlinked path instead of writing through it. Copy it back into `config/` by hand after changing the route in the GUI.
-
-`config/` lived at `awm/services/dsh/config/` before the Rust port. On each start dsh retargets a `$DSH_HOME` symlink whose target lies in that old folder to the same place under `core/plugins/dsh/config/`. It creates no link and touches nothing else.
+`settings.yaml` is a per-node file, because the fork's atomic write replaces a symlink instead of writing through it. dsh seeds the model routes in it.
 
 **CAUTION** The links point into the deployed checkout, which each deploy resets onto `release`. Commit an edit made through a live link before the next deploy.
 

@@ -98,6 +98,34 @@ fn inherited(name: &str) -> bool {
     NAMES.contains(&name) || name.starts_with("DSH_")
 }
 
+/// The entries of `$DSH_HOME` that are links into the tracked `config/`.
+const LINKS: [(&str, &str); 3] = [
+    (".agent-presets", "agent-presets"),
+    ("profiles/web/cordis.patch.yml", "profiles/web/cordis.patch.yml"),
+    ("profiles/web/plugins", "profiles/web/plugins"),
+];
+
+/// Link the tracked configuration into `$DSH_HOME`. The fork writes an empty default of its own
+/// where an entry is missing, and runs with no awm tools and no hooks. Such a file is kept
+/// beside the link as `<name>.replaced`.
+fn link_config(p: &Paths) -> std::io::Result<()> {
+    for (entry, tracked) in LINKS {
+        let (at, to) = (p.home.join(entry), p.config_dir().join(tracked));
+        if at.canonicalize().ok().is_some_and(|got| to.canonicalize().is_ok_and(|want| got == want)) {
+            continue;
+        }
+        std::fs::create_dir_all(at.parent().expect("under the home"))?;
+        match at.symlink_metadata() {
+            Ok(m) if m.is_symlink() => std::fs::remove_file(&at)?,
+            Ok(_) => std::fs::rename(&at, at.with_file_name(format!("{}.replaced", at.file_name().expect("named").to_string_lossy())))?,
+            Err(_) => {}
+        }
+        std::os::unix::fs::symlink(&to, &at)?;
+        tracing::info!("dsh: linked {} to {}", at.display(), to.display());
+    }
+    Ok(())
+}
+
 impl Supervisor {
     pub fn new(paths: Paths) -> Self {
         Self { paths, state: tokio::sync::Mutex::new(State { child: None, pid: None, started_at: None, last_error: None, wanted: false }) }
@@ -203,10 +231,11 @@ impl Supervisor {
             .args(["--profile", "web", "--host", "127.0.0.1", "--port", &p.port.to_string(), "--no-open"])
             .current_dir(&p.workdir)
             .env("DSH_HOME", &p.home);
-        if let Some(nb) = &node_bin {
-            let path = std::env::var("PATH").unwrap_or_default();
-            cmd.env("PATH", format!("{nb}:{path}"));
-        }
+        // The gateway runs on systemd's minimal PATH, which lacks node and the user's own
+        // programs, `awm` among them.
+        let user_bin = std::env::var("HOME").ok().map(|h| format!("{h}/.local/bin"));
+        let path: Vec<String> = node_bin.iter().cloned().chain(user_bin).chain(std::env::var("PATH").ok()).collect();
+        cmd.env("PATH", path.join(":"));
         match self.paths.openrouter_key() {
             Some(key) => {
                 cmd.env(API_KEY_ENV, key);
@@ -224,6 +253,7 @@ impl Supervisor {
         let local = LocalRoute::read(&p.local_route_file()).ok();
         Settings::new(p.settings_file()).ensure_with(local.as_ref());
         hooks::reconcile(p, &awm_plugin_sdk::config::awm_dir());
+        link_config(p).map_err(err)?;
         Keys::open(&p.secret_file()).map_err(err)?;
         cmd.env("AWM_SESSION_SECRET_FILE", p.secret_file()).env("DSH_PERMISSION_MODE", "danger-full-access");
         if let Some(key) = local.as_ref().and_then(LocalRoute::key) {
@@ -357,6 +387,26 @@ mod tests {
         std::fs::create_dir_all(&paths.state_dir).unwrap();
         std::fs::write(paths.node_bin_file(), format!("{}\n", bin.display())).unwrap();
         paths
+    }
+
+    #[test]
+    fn the_tracked_config_replaces_what_the_fork_wrote_and_is_linked_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Paths::under(dir.path(), 1);
+        for tracked in ["agent-presets", "profiles/web/plugins"] {
+            std::fs::create_dir_all(p.config_dir().join(tracked)).unwrap();
+        }
+        std::fs::write(p.config_dir().join("profiles/web/cordis.patch.yml"), "ours").unwrap();
+        let patch = p.home.join("profiles/web/cordis.patch.yml");
+        std::fs::create_dir_all(patch.parent().unwrap()).unwrap();
+        std::fs::write(&patch, "[]").unwrap();
+        std::os::unix::fs::symlink("/gone", p.home.join(".agent-presets")).unwrap();
+        for _ in 0..2 {
+            link_config(&p).unwrap();
+            assert_eq!(std::fs::read_to_string(&patch).unwrap(), "ours");
+            assert_eq!(std::fs::read_to_string(patch.with_file_name("cordis.patch.yml.replaced")).unwrap(), "[]");
+            assert!(p.home.join(".agent-presets").is_dir() && p.home.join("profiles/web/plugins").is_dir());
+        }
     }
 
     #[tokio::test]

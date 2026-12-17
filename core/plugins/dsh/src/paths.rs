@@ -121,6 +121,11 @@ impl Paths {
         self.workspace.join("core").join("hooks")
     }
 
+    /// The tracked `$DSH_HOME` content, in the deployed checkout.
+    pub fn config_dir(&self) -> PathBuf {
+        self.workspace.join("core/plugins/dsh/config")
+    }
+
     /// Where the local model's address and key are kept (`local-route.yaml`).
     pub fn local_route_file(&self) -> PathBuf {
         self.state_dir.join("local-route.yaml")
