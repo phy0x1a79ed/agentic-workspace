@@ -18,12 +18,14 @@ Tony, 2026-12-17: "I can't use the Claude app and Claude like remote control to 
 
 The interview is closed, and the build starts. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways". This ends the hold on building and replaces the long plan review. It also changes "one release with everything" in `DECISIONS.md` § order: ship the first usable version, then grow it release by release.
 
-State, 2026-12-17 16:10:
-- **Live:** https://houston.tony-xy-liu.com reaches a trial copy of Houston on mizar through deneb, with alcor's real key. Sign-in, the tree and the list work there. Uninstall the trial (`gateway uninstall houston`) when the release brings the core plugin.
-- **On awm `dev` (2c5dcee9), not released:** every part of the first version. `read`, `plan`, `plan_answer`, `work`, `work_output` and `work_stop` in cch, cxh and dsh; Houston with Events, `basic`, Status, Files, the terminal, voice and Machines; the new plugins `houston-node` and `stt`; `operations open_requests` and `/modal/service`; `telemetry fleet`. The session page-backends/build holds the release train and waits on two decisions of Tony's.
-- **Tested so far:** unit tests of every part; real runs of the cch plan dialog and work verbs on scratch sessions, of cxh's against a private Codex server, of the stt dictation on alcor with synthetic clips, of houston-node's tmux on mizar; page screenshots against stubs. dsh rests on the fork's source only.
-- **The cloud project must add before rollout:** `houston-node` to the plugin lists of mizar and altair (and capella, lyra), `stt` on alcor with its rootless Docker user, unit, memory cap, image and the grant `stt: [mizar]`, and the copy of the stt sign-in folder to the singleton's user. The list of what stt needs is in the voice agent's report, kept in `tmp/scratch-stt/cloud.md`.
-- **Left on alcor:** about 814 MB of Docker build cache from the stt image build. Removing it needs a prune: Tony's call.
+State, 2026-12-17 16:45:
+- **Live:** awm release 46e99806 on every node but lyra (asleep). Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair and capella; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`.
+- **The train:** page-backends' merge e8c15460 is reverted on release and dev (4c15b561). One test assertion that needs its private plugins (417d5925) returns with their rework.
+- **Checked live from an agent:** harness-cc `work` and `read`; `plan_answer` and `work_stop` refuse an agent; houston-node lists no verbs to agents; `basic mine` answers.
+- **Not checked live:** anything behind the sign-in: chat, the lock, Events, plans, Files, the terminal, voice and Machines through the page. They need Tony's passkey in a browser.
+- **On feat/harness-chat, not released:** part/simp-houston (merged, 3b502bbd). **Held on its branch:** part/simp-harness, which moves the shared read and work code into awm-harness and needs SDK 0.4.1 (untagged): an SDK release of its own, with small behaviour fixes (cxh work_output past the end refuses instead of hanging; dsh error and stopped states).
+- **Later, from the simplify review:** a manifest-level caller list in the SDK instead of the hand-written houston gates; plan asked once per wait; a cheap stat for file cards instead of a 1 MiB read; cch transcript scan caching; refresh only the node whose sessions changed; incremental tree journal pulls; dsh tail by seq.
+- **Left on alcor:** none beyond the stt image (814 MB, in use).
 
 Build order:
 1. First running version: the `houston` plugin on mizar with sign-in and the acting lock, the home page with the session tree, the chat (read, follow, send, stop) and the new session form. Claude sessions first, then Codex and DeepSeek.
