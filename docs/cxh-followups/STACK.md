@@ -20,10 +20,11 @@ openrouter-key-mizar
 - board-popup: look at the New agent popup, then start one Codex and one DeepSeek session from it
 - old-deepseek-sessions: delete three sessions of 2026-08-20 on altair?
 - qwen-scratch: delete /mnt/q/qwen-dual-gpu-scratch on capella? Its maker, session 35c93e91 of awm/qwen-dual-gpu, retired on 2026-12-17 at 09:15 and left nothing to do there. The live server uses /mnt/q/qwen. The big files are hard links to that folder, so a delete frees about 5 GB, not 47.
+- telemetry-retry: found by the worker. When one harness fails, telemetry-node on altair retries its report about every 100 ms. Not fixed.
 - security-gaps: which of the gaps in journal d9769aaf to fix. "can you do all from 9". Done on 2026-12-17: the model port on capella takes only the tailnet, altair has mizar's scatter-gather skill, and altair already trusted deepseek-harness.
 
 ## Workers
-- dsh-phantom-sessions (subagent, 2026-12-17): 55 old DeepSeek conversations on altair counted as live whenever the fork ran. Fix the rule and take it through the release train. Until it lands, the fork on altair is stopped to keep the board clear.
+- none running. dsh-phantom-sessions finished on 2026-12-17: dsh c428dde6 and reflection 4f69c4f1, merged to `dev` as b057c4e8, wait for the next release train, because feat/page-backends holds release-candidate. After it, run the merge's Live-check, which must print `{"live":0,"no_node":0}`. Until then, leave the fork on altair stopped.
 
 ## Closed
 - codex-mizar
