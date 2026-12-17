@@ -23,21 +23,18 @@
           maxDelayMs: 30000
           maxAttempts: 10
 
-    # --- T2 (global-prompt): `name` is relative to the profile directory.
-    # Plugin matches the persona row's registration pattern
-    # (release/packages/preset/persona/src/index.ts:60-67).
+    # The shared instructions loadout renders for this harness. The tool-name mapping that
+    # used to prefix them now arrives with the sections from loadout's `context` call.
     - id: global-instructions
       name: ./plugins/global-instructions.mjs
       config:
         path: /home/tony/agentic_workspace/.awm/services/dsh/home/global-instructions.md
         maxBytes: 65536
-        required: true
-        prefix: |
-          This file was authored as global instructions for Claude Code, a different
-          agent harness, and is layered here on top of the DeepSeek Harness system
-          prompt. Follow its substance, adapted to this harness's tools: TaskCreate
-          and TodoWrite map to `todo_write`; the Explore agent and the Task tool map
-          to `subagent`; Read, Write, and Edit map to `read`, `write`, and `edit`;
-          Bash maps to `bash`. Skip any directive that names a Claude-Code-only
-          capability (slash commands, IDE integrations, hooks, MCP tool listings,
-          etc.) with no equivalent in this harness.
+        required: false
+
+    # The hooks dsh writes to hooks.json: its own context, report and cap hooks and the
+    # tracked table. The bridge reads the file once, when the harness starts.
+    - id: hooks-claude-code
+      name: '@deepseek-ai/dsh-hooks-claude-code'
+      config:
+        configPath: /home/tony/agentic_workspace/.awm/services/dsh/home/hooks.json
