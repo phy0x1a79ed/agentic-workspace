@@ -75,8 +75,9 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Tony's words.** "instead of like a flat list, I think my real work exists as like a DAG." "I'm really liking the radial tree view." "I really like what you did with the time going outwards radially." "We just do like a phylogenetic layout with horizontal lines being arc segments. That's good enough."
 
 **Design.**
-- One circular tree. Time runs outwards and the rim is now. A branch is an arc along a ring plus a straight stretch outwards. There is no second panel.
+- One circular tree, read as a phylogenetic tree: "radius means, I guess, time, and then x-axis is like somehow similarity". The rim is now, and neighbours around the ring are the most related. There is no second panel.
+- Only two kinds of line exist. A line of sessions goes straight outwards, and a branch leaves its parent as an arc along the ring. Nothing is drawn diagonally or across the circle.
 - Branches come from links and not from projects, which only set the colour. Links are: started by, cites, next in the same scope, journals read, messages sent, and git merges. Weaker relations join what is left as faint branches. A session with no relation sits in a tray.
 - Dragging turns the tree and moves in time, and pinching zooms. Zooming in straightens the tree. A slider folds sessions that are close together into one node with a count.
-- A session's other links show only when it is selected.
+- Selecting a session highlights the sessions it also links to and lists them. No line is drawn for these.
 - Later, not now: close sessions sliding into a straight Git-style line at high zoom.
