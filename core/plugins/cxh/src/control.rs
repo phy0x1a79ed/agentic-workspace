@@ -82,20 +82,28 @@ impl App {
         Err(Fail::refused("the session stayed archived"))
     }
 
-    /// The collaboration mode for the next turn, and what leaving plan mode owes the board.
+    /// The collaboration mode the next turn carries. A session in plan mode stays there whatever is
+    /// sent; one that left it must say so once, because Codex keeps the thread's last mode.
     fn collaboration(&self, rec: &Record) -> Option<Value> {
-        if !rec.plan_mode {
-            return None;
-        }
         let live = self.live(rec);
-        let approved = live.plan.clone();
-        let mode = if approved.is_some() { "default" } else { "plan" };
-        if let Some(plan) = approved {
-            self.store.update(&rec.thread, |r| r.plan_mode = false);
+        let mode = match (rec.plan_mode, live.mode.as_deref()) {
+            (true, _) => "plan",
+            (false, Some("plan")) => "default",
+            (false, _) => return None,
+        };
+        Some(json!({"mode": mode, "settings": {"model": rec.model, "reasoning_effort": rec.effort, "developer_instructions": null}}))
+    }
+
+    /// The person accepted the plan: leave plan mode and tell the board the plan the session last
+    /// wrote was approved. Without a plan nothing is reported. A message never reaches here.
+    pub fn approve(&self, thread: &str) {
+        let Some(rec) = self.store.get(thread).filter(|r| r.plan_mode) else { return };
+        self.store.update(thread, |r| r.plan_mode = false);
+        let plan = self.server.tracker.change(thread, |l| l.plan.take());
+        if let Some(plan) = plan {
             let sid = rec.session_id();
             tokio::task::spawn_blocking(move || card::plan_approved(&HttpHub::here("cxh"), &sid, &plan));
         }
-        Some(json!({"mode": mode, "settings": {"model": rec.model, "reasoning_effort": rec.effort, "developer_instructions": null}}))
     }
 
     /// Type `body` into the session: a turn when it is idle, the server's queue when it is busy.
@@ -226,6 +234,18 @@ impl App {
                 settings["effort"] = json!(e);
                 applied.insert("effort".into(), json!("applies from the next turn"));
             }
+        }
+        match text(args, "mode") {
+            None => {}
+            Some("default") => {
+                self.approve(&rec.thread);
+                applied.insert("mode".into(), json!("default: applies from the next turn; a plan written before counts as approved"));
+            }
+            Some("plan") => {
+                self.store.update(&rec.thread, |r| r.plan_mode = true);
+                applied.insert("mode".into(), json!("plan: applies from the next turn"));
+            }
+            Some(other) => return Err(Fail::refused(format!("mode {other}: it is default or plan"))),
         }
         let cwd = text(args, "cwd").map(str::to_string);
         if let Some(cwd) = &cwd {

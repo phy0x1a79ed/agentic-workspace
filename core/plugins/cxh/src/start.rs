@@ -208,6 +208,12 @@ impl App {
                 ask["collaborationMode"] = json!({"mode": "plan", "settings": {"model": rec.model, "reasoning_effort": rec.effort, "developer_instructions": null}});
             }
             rpc.call("turn/start", ask).await?;
+        } else {
+            // Codex writes a thread's rollout at its first record, and `thread/resume`, which a terminal's
+            // `codex resume` and a server restart both need, fails until it exists. This item is that
+            // record, written with no model turn.
+            let note = json!([{"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "This session was started by awm and waits for its first message."}]}]);
+            rpc.call("thread/inject_items", json!({"threadId": rec.thread, "items": note})).await?;
         }
         Ok(())
     }
