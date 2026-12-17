@@ -433,6 +433,8 @@ impl<G: Gateway> App<G> {
             return Ok(refused);
         }
         let mut fwd = declared(args);
+        // The gateway routed the call by it and leaves it in the arguments.
+        fwd.remove("node");
         let p = match self.choose(&mut fwd).await? {
             Ok(p) => p,
             Err(why) => return Ok(reason(&why)),

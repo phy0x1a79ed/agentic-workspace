@@ -47,7 +47,7 @@ impl Paths {
             port: PORT,
             workdir: var("DSH_WORKDIR").map(PathBuf::from).unwrap_or_else(|| workspace.clone()),
             health_interval: secs("DSH_HEALTH_INTERVAL_S", 20.0),
-            start_timeout: secs("DSH_START_TIMEOUT_S", 60.0),
+            start_timeout: secs("DSH_START_TIMEOUT_S", 300.0),
             auth_json: var("DSH_AUTH_JSON")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| user_home().join(".local/share/opencode/auth.json")),

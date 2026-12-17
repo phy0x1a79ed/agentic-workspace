@@ -108,7 +108,7 @@ The fork carries awm patches on its `feat/cxh` line: a session key on tool calls
 | `DSH_FORK_DIR` | `<workspace>/projects/deepseek-harness/release` | the fork worktree dsh serves |
 | `DSH_WORKDIR` | the workspace root | the harness's cwd, so any project is pickable |
 | `DSH_HEALTH_INTERVAL_S` | `20` | how often a dead, wanted harness is respawned |
-| `DSH_START_TIMEOUT_S` | `60` | how long `start` waits for the port to bind |
+| `DSH_START_TIMEOUT_S` | `300` | how long `start` waits for the port to bind |
 | `DSH_AUTH_JSON` | `~/.local/share/opencode/auth.json` | where the OpenRouter key is read from |
 | `DSH_OPENROUTER_PROVIDER` | `deepseek` | the OpenRouter provider every hosted request is pinned to |
 
