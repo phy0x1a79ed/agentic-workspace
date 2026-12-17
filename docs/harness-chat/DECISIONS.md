@@ -112,3 +112,17 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - Files that need no answer stay in the chat, as cases/images-and-files says.
 
 **Evidence.** Sending a plan back through a hook and approving one by key press each worked on mizar. Picking the option by its words worked in five of five approvals, kept the context, and pressed nothing in three mismatch tests. Details are in `STACK.md`. Codex's plan mode is read from its schema only.
+
+## cases/subagents-and-status, 2026-12-17
+
+**Question.** What does Tony see and control of a session's background work?
+
+**Tony's words.** "a separate status window for the session itself, which should list its current context limits. You know, if the agent is working or waiting, how many background tasks are running, how many background agents are running, stuff like that. Like a separate panel. Right, and this is per session." "I haven't had to talk to a sub-agent directly, and I don't think that's really needed." On the list below: "if it's just a text description, yeah, that looks right."
+
+**Design.**
+- A status module per session shows: working, waiting or idle; how full the context is; the running subagents and background tasks, with counts; the agent's to-do list; the model and effort.
+- Opening a subagent shows its transcript, read only. Opening a task shows its output live. Each has its own stop button. Tony does not write to a subagent.
+- Subagents do not appear in the session tree.
+- The session view holds four elements: chat, the question and show-me list, status, and files with the terminal. "We can work out like how the tabbing and layout looks later."
+
+**Not tested.** Stopping one subagent or task from outside, on any harness. How DeepSeek reports its context use.
