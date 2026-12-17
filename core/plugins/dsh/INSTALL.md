@@ -56,11 +56,15 @@ Credentials live in `$DSH_HOME/.credentials.yaml`, never in `config/`. `sessions
 
 ## The fork and its node
 
-`projects/deepseek-harness` forks upstream into `master` (an upstream mirror with no worktree), `dev` (our changes) and `release` (what a node serves). Run `./bootstrap-fork.sh` once per node to create it. No deploy clones it.
+`projects/deepseek-harness` forks upstream into `master` (an upstream mirror with no worktree), `dev` (our changes) and `release` (what a node serves). No deploy clones or builds it.
 
-dsh launches `<fork>/apps/cli/lib/bin.js` with the node binary in the directory that `<state>/node-bin` names. The service runs under systemd's minimal PATH, which holds no suitable node. The harness needs node 22.19 or later.
+Run `bootstrap-fork.sh` to create and build the fork. It takes the steps `layout` (create the project), `build` and `register`, and runs `layout` and `build` with no argument. `build` downloads a pinned node and the pnpm version the fork's `package.json` names into `~/.cache/dsh-toolchain`, then installs and builds one worktree. It writes the build stamp `<fork git-dir>/awm/dsh-build-stamp` as `head=<sha> dirty=<0|1> lock=<lockfile hash>`. `dsh status` compares the stamp with the checkout under `source.built_current`. `register` points `<state>/node-bin` at the pinned node. Its header lists the variables, including `DSH_BUILD_SCOPE`.
 
-How a node builds the fork after the port is an open decision. Until it is settled, build `release` by hand: `pnpm install --frozen-lockfile` and `pnpm run build` under the fork's pinned pnpm. Record the build in `<fork git-dir>/awm/dsh-build-stamp` as `head=<sha> dirty=<0|1> lock=<lockfile hash>`. `dsh status` compares the stamp with the checkout under `source.built_current`.
+dsh launches `<fork>/apps/cli/lib/bin.js` with the node binary in the directory that `<state>/node-bin` names. The service runs under systemd's minimal PATH, which holds no suitable node.
+
+The fork carries awm patches on its `feat/cxh` line: a session key on tool calls, `archived` in `session.list`, the routes `session.unload` and `session.move`, and a first model request that waits for the SessionStart hook. The key exists only when the harness starts with `AWM_SESSION_SECRET_FILE` set, and only an `mcp-client` row with `sessionKey: true` sends it. **CAUTION** The file's 32 bytes sign every session key. The harness never passes the variable on to a shell tool or an MCP server.
+
+The harness's `release` worktree always reports `dirty` true. awm's scope healing deletes the tracked `CLAUDE.md` symlink there, and the fork does not need the file.
 
 **WARNING** The fork's session format carries no compatibility promise. Back up `$DSH_HOME` before moving the fork to a new upstream version.
 
