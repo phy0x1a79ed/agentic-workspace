@@ -101,7 +101,7 @@ impl Journals {
     /// `render.generate_history_md`: the scope's own journal entries, then its project's.
     pub async fn history_md(&self, project: &str, scope: &str, sight: &Sight, inbox: &Sight) -> Result<String> {
         let mut preface = format!("# Project History: {project}\n\n");
-        let unread = self.unread_count(project, scope, None, inbox).await?;
+        let unread = self.unread_count(project, scope, inbox).await?;
         if unread > 0 {
             preface.push_str(&format!(
                 "**Inbox:** {unread} unread message{} at render time. Read the digest with `journal(verb=\"inbox\", args={{project:\"{project}\", scope:\"{scope}\"}})`.\n\n",

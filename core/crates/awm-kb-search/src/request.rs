@@ -53,7 +53,6 @@ pub struct Request {
     /// The sources named on other nodes, by node label.
     pub remote: IndexMap<String, Vec<SourceReq>>,
     pub max: usize,
-    pub relayed: bool,
     pub reader: Reader,
     /// A trusted caller on this node: only it reaches a trusted-only source.
     pub trusted: bool,
@@ -62,6 +61,11 @@ pub struct Request {
 }
 
 impl Request {
+    /// Whether another node asks.
+    pub fn relayed(&self) -> bool {
+        self.reader.node.is_some()
+    }
+
     /// The arguments a peer is asked with: the same question over its own sources, by bare kind.
     pub fn forwarded(&self, node: &str) -> Value {
         let mut body = Map::new();
@@ -76,7 +80,7 @@ impl Request {
 
     /// The same question of a journal's copy, with the filter of `source`.
     pub fn copy_args(&self, source: Option<&SourceReq>) -> Value {
-        json!({"text": self.text.as_ref().map(|t| &t.raw), "filter": source.map_or_else(|| json!({}), SourceReq::asked), "max": self.max})
+        json!({"query": self.text.as_ref().map(|t| &t.raw), "filter": source.map_or_else(|| json!({}), SourceReq::asked), "max": self.max})
     }
 }
 
@@ -308,7 +312,7 @@ pub fn parse(args: &Value, ctx: Context) -> Result<Request, QueryError> {
         }
     }
     let trusted = trusted_here(args, relayed);
-    Ok(Request { text, sources: here, remote, max, relayed, reader: ctx.reader.clone(), trusted, elsewhere })
+    Ok(Request { text, sources: here, remote, max, reader: ctx.reader.clone(), trusted, elsewhere })
 }
 
 /// Whether the caller of `args` is a trusted caller on this node. A relayed call reads as

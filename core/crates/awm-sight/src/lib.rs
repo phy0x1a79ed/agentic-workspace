@@ -92,6 +92,12 @@ impl Sight {
         self.peer
     }
 
+    /// What the caller may act on by naming it. A session on this node may name a private project
+    /// that no list shows it, so two projects can answer each other.
+    pub fn reach(&self) -> Sight {
+        if self.peer { self.clone() } else { Sight::service() }
+    }
+
     /// Whether nothing on this node is hidden from the caller.
     pub fn is_open(&self) -> bool {
         !self.peer && !self.blind && self.hidden.is_empty()

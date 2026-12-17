@@ -90,7 +90,7 @@ impl Journals {
             project = root.project;
             scope = root.scope;
         }
-        if project.is_empty() || scope.is_empty() {
+        if scope.is_empty() || (project.is_empty() && scope != "workspace") {
             return Err(Fail::value("a post needs project and scope, or a reply_to to comment on"));
         }
         self.check_write(&self.bound(who)?, &project, &scope)?;
@@ -180,7 +180,7 @@ impl Journals {
         let (mut posts, degraded, semantic) = if query.is_some() {
             let (mut posts, degraded, semantic) = self.search(&q).await?;
             if !sight.is_open() {
-                for p in &mut posts {
+                for p in posts.iter_mut().filter(|p| p.comments.is_some_and(|n| n > 0)) {
                     let thread = nest(p, &self.thread_posts(&p.id).await?, &visible, &names);
                     p.comments = Some(count(&thread));
                 }
@@ -333,18 +333,17 @@ impl Journals {
 
     pub async fn h_tag_list(&self, a: &Value, who: &Who) -> Result<Value> {
         let hidden = self.hidden_tags(&who.sight()).await?;
-        let hides_id = |id: &str| hidden.contains(id);
         if let Some(t) = truthy_str(a, "tag") {
-            if self.tag_ref(&t)?.is_some_and(|tag| hides_id(&tag.id)) {
+            if self.tag_ref(&t)?.is_some_and(|tag| hidden.contains(&tag.id)) {
                 return Err(Fail::tag(format!("unknown tag {}.", awm_pycompat::repr::str_repr(&t))));
             }
             return Ok(json!({"tag": a["tag"], "versions": self.tag_versions(&t)?}));
         }
-        let vocab: Vec<Value> = self.vocabulary()?.into_iter().filter(|t| !hides_id(&t.id)).map(|t| t.to_dict()).collect();
+        let vocab: Vec<Value> = self.vocabulary()?.into_iter().filter(|t| !hidden.contains(&t.id)).map(|t| t.to_dict()).collect();
         let clashes: Vec<Value> = self
             .clashes(true)?
             .into_iter()
-            .filter(|c| !hides_id(c["older_id"].as_str().unwrap_or("")) && !hides_id(c["newer_id"].as_str().unwrap_or("")))
+            .filter(|c| !["older_id", "newer_id"].iter().any(|k| c[k].as_str().is_some_and(|id| hidden.contains(id))))
             .collect();
         Ok(json!({"tags": vocab, "total": vocab.len(), "clashes": clashes}))
     }
@@ -444,6 +443,29 @@ impl Journals {
         }
     }
 
+    /// The cache's verbs, which every node's kb calls on the standby node, for itself and over
+    /// its own connection.
+    async fn h_cache(&self, verb: &str, call: &Call) -> Result<Value> {
+        if call.plugin != "kb" || call.caller.origin.is_some() {
+            return Err(Fail::permission("only kb calls the cache, for its own node"));
+        }
+        let (a, node) = (&call.args, awm_plugin_sdk::config::label(&call.caller.node));
+        let bad = |e: awm_plugin_sdk::VerbError| Fail::value(e.to_string());
+        let approval = call.arg::<Approval>("approval").map_err(bad)?;
+        let cache = self.cache().await?;
+        match verb {
+            "push" if call.caller.lane == Lane::Edge => Ok(json!({"held": cache.take(&node, call.arg("page").map_err(bad)?).await?})),
+            "push" => Err(Fail::permission("a node sends its own journal here")),
+            "query" => cache.query(&req_str(a, "owner"), &node, a).await,
+            "private" => {
+                let approval = approval.ok_or_else(|| Fail::permission("a private search needs Tony's approval"))?;
+                cache.private_query(&node, &approval, a).await
+            }
+            "get" => cache.get(&req_str(a, "owner"), &node, approval.as_ref(), &req_str(a, "id")).await,
+            other => Err(Fail::runtime(format!("unknown function {}", awm_pycompat::repr::str_repr(other)))),
+        }
+    }
+
     /// Dispatch one verb by name, for tests and the CLI.
     pub async fn call_verb(&self, verb: &str, a: &Value, who: &Who) -> Result<Value> {
         match verb {
@@ -481,6 +503,11 @@ impl Journals {
 pub fn specs() -> Vec<(&'static str, String, Value)> {
     let where_ = || vec![p("project", "string", true, ""), p("scope", "string", true, "")];
     let author = p("author", "string", false, "Who writes it. Defaults to agent:<project>/<scope>.");
+    let query = json!({"name": "query", "type": ["string", "object"], "required": false, "description": "The text to rank by: a string, or one of {$about}, {$contains}, {$and}, {$or}. Without it, posts are listed by their fields."});
+    let filter = p("filter", "object", false, "The journals fields to filter by, as search's per-source filter.");
+    let max = p("max", "integer", false, "Maximum hits per section. Default 10, at most 100.");
+    let owner = p("owner", "string", true, "The node whose journal it is.");
+    let approval = |required| p("approval", "object", required, "Tony's signed approval for the session that asks.");
     vec![
         ("edit", "Correct a post in place. Give old and new to replace one passage, or body for the whole text. The journal keeps every earlier version with its diff; reads show the latest. Use this instead of posting an addendum.".into(),
          json!([p("post_id", "string", true, ""), p("reason", "string", false, ""),
@@ -527,10 +554,15 @@ pub fn specs() -> Vec<(&'static str, String, Value)> {
          json!([where_()[0].clone(), where_()[1].clone(), author, p("old", "string", true, "The passage to replace. It must occur exactly once."),
                 p("new", "string", true, "Its replacement. Pass this argument last.")])),
         ("render", "A scope's history from the journal, as markdown: its own latest journal entries first, then its project's. The startup ritual reads it.".into(), json!(where_())),
+        ("cache_push", "Store one page of the calling node's journal in the cache, and answer where the copy stands.".into(),
+         json!([p("page", "object", false, "What moved since the position it names. Without it, only the position is answered.")])),
+        ("cache_query", "Search the copy of one node's journal, for a node that may read that journal.".into(), json!([owner, query, filter, max])),
+        ("cache_private", "Search the private posts of every copy the calling node may read, for a session with Tony's approval.".into(),
+         json!([approval(true), query, filter, max])),
+        ("cache_get", "One post of the copy of one node's journal, for a node that may read that journal. A private post needs the approval.".into(),
+         json!([owner, p("id", "string", true, "The post id."), approval(false)])),
         ("journal_query", "Posts for search's live `journals` source and for other services, in search's sections: `exact` holds the posts that match the text, best first, and `related` those near it in meaning. query is search's text (a string, or {$about} and {$contains}); filter holds the journals fields (project, scope, ts, tag by name, replies_to) and $sort. A filter that names no tag ranks thread first posts tagged journal, message or precedent. Each hit carries its id, title, ts, project and scope. The marks apply for the caller, and the answer says veiled. search query calls it; call that instead.".into(),
-         json!([json!({"name": "query", "type": ["string", "object"], "required": false, "description": "The text to rank by: a string, or one of {$about}, {$contains}, {$and}, {$or}. Without it, posts are listed by their fields."}),
-                p("filter", "object", false, "The journals fields to filter by, as search's per-source filter."),
-                p("max", "integer", false, "Maximum hits per section. Default 10, at most 100.")])),
+         json!([query, filter, max])),
         ("journal_get", "One post in full, for `search get` on the `journals` source: its title, its thread's text, date, project, scope, tags and citations. The marks apply for the caller.".into(),
          json!([p("id", "string", true, "The post id.")])),
         ("precedent_import", "Import precedence.db once: each decision becomes a workspace post tagged precedent, its notes comments, its supersedes replies. A rerun adds nothing. dry_run reports without writing.".into(),
@@ -552,6 +584,8 @@ fn options(verb: &str) -> (Option<&'static [&'static str]>, Option<u64>) {
         "note_read" | "session_parent" | "lineage_import" => (Some(HIDDEN), None),
         "precedent_import" => (Some(HIDDEN), Some(600)),
         "journal_query" | "journal_get" => (Some(HIDDEN), Some(30)),
+        "cache_push" => (Some(HIDDEN), Some(PUSH_TIMEOUT_S)),
+        "cache_query" | "cache_private" | "cache_get" => (Some(HIDDEN), None),
         "tag_receive" => (Some(&["http"]), None),
         _ => (None, None),
     }
@@ -565,8 +599,11 @@ pub fn register(svc: Service, j: Arc<Journals>) -> Service {
         svc = svc.verb(TOOL, name, &desc, params, move |call: Call| {
             let j = jj.clone();
             async move {
-                let who = Who::from_call(&call);
-                j.call_verb(name, &call.args, &who).await.map_err(Fail::into_verb)
+                let out = match name.strip_prefix("cache_") {
+                    Some(verb) => j.h_cache(verb, &call).await,
+                    None => j.call_verb(name, &call.args, &Who::from_call(&call)).await,
+                };
+                out.map_err(Fail::into_verb)
             }
         });
         let (surfaces, timeout) = options(name);
@@ -577,88 +614,5 @@ pub fn register(svc: Service, j: Arc<Journals>) -> Service {
             svc = svc.timeout(Duration::from_secs(t));
         }
     }
-    cached(svc, j)
-}
-
-/// The node a cache verb answers. Only kb calls them, for itself, over its own connection.
-fn kb_of(call: &Call) -> Result<String> {
-    if call.plugin != "kb" || call.caller.origin.is_some() {
-        return Err(Fail::permission("only kb calls the cache, for its own node"));
-    }
-    Ok(awm_plugin_sdk::config::label(&call.caller.node))
-}
-
-/// The cache's verbs, which other nodes' kb calls on the standby node.
-fn cached(svc: Service, j: Arc<Journals>) -> Service {
-    let (push, query, private, get) = (j.clone(), j.clone(), j.clone(), j);
-    let owner = || p("owner", "string", true, "The node whose journal it is.");
-    let asked = || {
-        [json!({"name": "text", "type": ["string", "object"], "required": false, "description": "search's text."}),
-         p("filter", "object", false, "The journals fields to filter by."), p("max", "integer", false, "Hits per section.")]
-    };
-    let approval = |required| p("approval", "object", required, "Tony's signed approval for the session that asks.");
-    svc.verb(
-        TOOL,
-        "cache_push",
-        "Store one page of the calling node's journal in the cache, and answer where the copy stands.",
-        json!([p("page", "object", false, "What moved since the position it names. Without it, only the position is answered.")]),
-        move |call: Call| {
-            let j = push.clone();
-            async move {
-                let owner = kb_of(&call).map_err(Fail::into_verb)?;
-                if call.caller.lane != Lane::Edge {
-                    return Err(Fail::permission("a node sends its own journal here").into_verb());
-                }
-                let page = call.arg::<crate::changes::Page>("page")?;
-                let taken = j.cache().map_err(Fail::into_verb)?.take(&owner, page).await.map_err(Fail::into_verb)?;
-                Ok::<_, awm_plugin_sdk::VerbError>(json!(taken))
-            }
-        },
-    )
-    .timeout(Duration::from_secs(PUSH_TIMEOUT_S))
-    .hidden()
-    .verb(
-        TOOL,
-        "cache_query",
-        "Search the copy of one node's journal, for a node that may read that journal.",
-        Value::Array(std::iter::once(owner()).chain(asked()).collect()),
-        move |call: Call| {
-            let j = query.clone();
-            async move {
-                let node = kb_of(&call).map_err(Fail::into_verb)?;
-                j.cache().map_err(Fail::into_verb)?.query(&req_str(&call.args, "owner"), &node, &call.args).await.map_err(Fail::into_verb)
-            }
-        },
-    )
-    .hidden()
-    .verb(
-        TOOL,
-        "cache_private",
-        "Search the private posts of every copy the calling node may read, for a session with Tony's approval.",
-        Value::Array(std::iter::once(approval(true)).chain(asked()).collect()),
-        move |call: Call| {
-            let j = private.clone();
-            async move {
-                let node = kb_of(&call).map_err(Fail::into_verb)?;
-                let approval = call.req::<Approval>("approval")?;
-                j.cache().map_err(Fail::into_verb)?.private_query(&node, &approval, &call.args).await.map_err(Fail::into_verb)
-            }
-        },
-    )
-    .hidden()
-    .verb(
-        TOOL,
-        "cache_get",
-        "One post of the copy of one node's journal, for a node that may read that journal. A private post needs the approval.",
-        json!([owner(), p("id", "string", true, "The post id."), approval(false)]),
-        move |call: Call| {
-            let j = get.clone();
-            async move {
-                let node = kb_of(&call).map_err(Fail::into_verb)?;
-                let (a, approval) = (&call.args, call.arg::<Approval>("approval")?);
-                j.cache().map_err(Fail::into_verb)?.get(&req_str(a, "owner"), &node, approval.as_ref(), &req_str(a, "id")).await.map_err(Fail::into_verb)
-            }
-        },
-    )
-    .hidden()
+    svc
 }

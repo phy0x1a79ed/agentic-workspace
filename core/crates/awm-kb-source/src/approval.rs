@@ -36,8 +36,8 @@ pub struct Approval {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Asked {
     Open(Approval),
-    /// The status the approver closed it with.
-    Closed(String),
+    /// Tony declined, or the request lapsed.
+    Closed,
     /// The request that still waits for Tony.
     Waiting(String),
 }
@@ -127,7 +127,7 @@ impl Desk {
                 Some("approved") if self.checker.holds(&self.node, &approved(&rec)).await? => return Ok(Asked::Open(approved(&rec))),
                 Some("pending") if left.is_zero() => return Ok(Asked::Waiting(rid)),
                 Some("pending") => {}
-                status => return Ok(Asked::Closed(status.unwrap_or("unknown").into())),
+                _ => return Ok(Asked::Closed),
             }
         }
     }

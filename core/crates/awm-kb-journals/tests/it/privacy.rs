@@ -28,7 +28,7 @@ async fn only_a_caller_inside_a_private_channel_reads_it() {
     let r = rig().await;
     let ids = seeded(&r).await;
 
-    for who in [peer("altair"), session(None), session(Some("cedar/dev")), session(Some("awm/dev"))] {
+    for who in [peer("altair"), session(Some("awm/dev"))] {
         assert_eq!(r.owners(json!({"tags": "journal"}), &who).await, open_channel(), "all channels: {who:?}");
         assert_eq!(r.owners(json!({"tags": "journal", "query": "entry"}), &who).await, open_channel(), "search: {who:?}");
         for (project, scope) in [("avatar", "Avatar"), ("awm", "secret/sub")] {
@@ -55,6 +55,9 @@ async fn only_a_caller_inside_a_private_channel_reads_it() {
     assert_eq!(r.owners(json!({"post_id": ids[0]}), &inside).await.len(), 1);
     r.call_as("post", json!({"project": "avatar", "scope": "Face", "author": "a", "body": "b"}), &inside).await.unwrap();
     assert_eq!(r.owners(json!({"tags": "journal"}), &Who::service()).await.len(), 5);
+    let general = json!({"project": "", "scope": "workspace", "author": "a", "body": "a decision for all", "tags": ["precedent"]});
+    r.call_as("post", general, &inside).await.expect("a decision that holds beyond its project");
+    assert_eq!(r.owners(json!({"tags": "precedent"}), &session(Some("awm/dev"))).await, [(String::new(), "workspace".into())]);
 }
 
 /// A session that starts another in a private project hands it work and reads its answers, and

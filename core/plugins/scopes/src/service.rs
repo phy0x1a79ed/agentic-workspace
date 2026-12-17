@@ -120,7 +120,7 @@ fn heal(op: &Op, a: &Value, sight: &Sight) -> Result<Value, Fail> {
     let dry_run = flag(a, "dry_run");
     let project = str_or_none(a, "project");
     if let Some(p) = &project {
-        if sight.is_peer() && sight.hides(p, None) {
+        if sight.reach().hides(p, None) {
             return Ok(json!({"scopes": [], "count": 0, "dry_run": dry_run, "unregistered_worktrees": [], "orphaned_rows": [], "audit_errors": []}));
         }
     }
@@ -245,7 +245,7 @@ pub fn service(svc: Service, app: Arc<App>) -> Service {
     let svc = verb!(svc, app, "resolve", "Validate-only read: does this (project, scope) exist and what is its status? Returns {exists, project, scope, status, private} when found, {exists: false, project, scope} when not found.", json!([p("project", "string", true, ""), p("scope", "string", true, "")]), |op, a, sight| {
         let (project, scope) = (req_str(a, "project")?, req_str(a, "scope")?);
         let rec = op.agent_record(&project, &scope, false)?;
-        if rec.is_none() || (sight.is_peer() && sight.hides(&project, Some(&scope))) {
+        if rec.is_none() || sight.reach().hides(&project, Some(&scope)) {
             return Ok(json!({"exists": false, "project": project, "scope": scope}));
         }
         let rec = rec.expect("checked");
@@ -254,9 +254,9 @@ pub fn service(svc: Service, app: Arc<App>) -> Service {
     });
     let svc = verb!(svc, app, "ref_resolve", "Resolve a literal author/recipient string to its natural-key identity. Returns {kind, project?, scope?, username?} or null.", json!([p("literal", "string", true, "")]), |op, a, sight| {
         let found = resolve_ref(op, &req_str(a, "literal")?)?;
-        if found.get("kind").and_then(Value::as_str) == Some("agent") && sight.is_peer() {
+        if found.get("kind").and_then(Value::as_str) == Some("agent") {
             let (p, s) = (py_str(&found["project"]), py_str(&found["scope"]));
-            if sight.hides(&p, Some(&s)) {
+            if sight.reach().hides(&p, Some(&s)) {
                 return Ok(Value::Null);
             }
         }

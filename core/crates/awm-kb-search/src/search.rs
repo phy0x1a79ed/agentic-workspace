@@ -269,7 +269,7 @@ impl Search {
         let serves = |k: &str| self.sources.contains_key(k);
         let ctx = request::Context { kinds: &self.kinds, here: &self.node, defaults: &defaults, reader, serves: &serves, served: None };
         let req = request::parse(args, ctx.clone())?;
-        if req.relayed || req.sources.iter().all(|s| serves(&s.kind)) {
+        if req.relayed() || req.sources.iter().all(|s| serves(&s.kind)) {
             return Ok(req);
         }
         let served = self.served().await;
@@ -322,7 +322,7 @@ impl Search {
             return Err(Fail::new("PermissionError", "a private search needs a trusted session on this node"));
         };
         let closed = |why: String| Fail::new("ConnectionError", format!("a private search needs Tony's approval, and he cannot be asked now: {why}"));
-        if let Some(n) = awm_kb_source::cache_node(&self.peers.edges()).filter(|n| !self.is_here(n) && !self.peers.linked(n)) {
+        if let Some(n) = awm_kb_source::cache_node(&self.peers.edges()).filter(|n| !self.peers.linked(n)) {
             return Err(closed(format!("the link to {n} is down")));
         }
         desk.ask(session).await.map_err(|e| closed(format!("{e:#}")))
@@ -372,7 +372,7 @@ impl Search {
         }
         let out = match self.sources.get(&src.kind) {
             Some(source) => self.local(source.clone(), src, req, vector).await,
-            None if req.relayed || src.name.contains('@') => failed(format!("this node has no {} source", src.kind)),
+            None if req.relayed() || src.name.contains('@') => failed(format!("this node has no {} source", src.kind)),
             None => failed(format!("no reachable node serves {}", src.kind)),
         };
         self.answered(&src.kind, out.get("error").map(py_str));
@@ -422,7 +422,7 @@ impl Search {
     /// The sections of the sources asked of `node`. A source routed there by its bare kind
     /// names the node that answered.
     async fn there(&self, node: &str, srcs: &[SourceReq], req: &Request, clashed: &HashSet<String>) -> Map<String, Value> {
-        let asked = match self.known_off(node) {
+        let mut asked = match self.known_off(node) {
             Some(why) => PeerResult::failed(&label(node), "off", why),
             None => {
                 let asked = federation::ask_home(self.peers.as_ref(), &self.node, node, req.forwarded(node), req.max, &self.kinds, clashed.contains(&label(node))).await;
@@ -432,22 +432,14 @@ impl Search {
                 asked
             }
         };
-        let copied = match srcs.iter().find(|s| s.kind == "journals") {
-            Some(src) if asked.status == "off" && req.trusted => {
-                Some(federation::ask_copy(self.peers.as_ref(), node, req.copy_args(Some(src)), req.max, &self.kinds.hit_fields(&src.kind)).await)
-            }
-            _ => None,
-        };
+        let missing = asked.error.clone().unwrap_or_else(|| "the node did not answer for it".into());
+        if let Some(src) = srcs.iter().find(|s| s.kind == "journals").filter(|_| asked.status == "off" && req.trusted) {
+            let copy = federation::ask_copy(self.peers.as_ref(), node, req.copy_args(Some(src)), req.max, &self.kinds.hit_fields(&src.kind)).await;
+            asked.found.insert(src.kind.clone(), copy.unwrap_or_else(|e| failed(format!("{missing}; no copy answered: {}", e.describe()))));
+        }
         srcs.iter()
             .map(|s| {
-                let mut got = if let (Some(copy), "journals") = (&copied, s.kind.as_str()) {
-                    let off = asked.error.as_deref().unwrap_or("off");
-                    copy.clone().unwrap_or_else(|e| failed(format!("{off}; no copy answered: {}", e.describe())))
-                } else if asked.status != "ok" {
-                    failed(asked.error.clone().unwrap_or_else(|| asked.status.clone()))
-                } else {
-                    asked.found.get(&s.kind).cloned().unwrap_or_else(|| failed("the node did not answer for it"))
-                };
+                let mut got = asked.found.remove(&s.kind).unwrap_or_else(|| failed(missing.as_str()));
                 if !s.name.contains('@') {
                     got["node"] = json!(asked.name);
                 }

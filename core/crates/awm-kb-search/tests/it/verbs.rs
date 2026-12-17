@@ -48,8 +48,8 @@ async fn describe_matches_the_baseline_with_the_listed_changes() {
         v["description"] = json!(d);
         if let "query" | "get" = v["verb"].as_str().unwrap() {
             let live = functions.iter().find(|f| f["tool"] == format!("search_{}", v["verb"].as_str().unwrap())).unwrap();
-            let private = live["params"].as_array().unwrap().iter().find(|p| p["name"] == "private").unwrap().clone();
-            v["params"].as_array_mut().unwrap().push(private);
+            let said = &live["params"].as_array().unwrap().last().unwrap()["description"];
+            v["params"].as_array_mut().unwrap().push(json!({"name": "private", "type": "boolean", "required": false, "description": said}));
         }
     }
     assert_eq!(json!({"plugin": "search", "tool": "search", "verbs": verbs}), want);

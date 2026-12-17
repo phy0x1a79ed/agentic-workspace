@@ -83,6 +83,16 @@ fn any_tag(ids: &[&str]) -> String {
     format!("({})", ids.iter().map(|t| has_tag(t)).collect::<Vec<_>>().join(" OR "))
 }
 
+/// A verb's `query`, `filter` and `max`.
+pub(crate) fn parse_ask(args: &Value, fields: &Fields) -> Result<(Option<Text>, SourceFilter, usize)> {
+    let bad = |e: awm_index::QueryError| Fail::value(e.0);
+    let given = |k: &str| args.get(k).filter(|v| !v.is_null());
+    let text = given("query").map(parse_text).transpose().map_err(bad)?;
+    let source = parse_source(args.get("filter").unwrap_or(&json!({})), fields, "journals", "query.journals").map_err(bad)?;
+    let max = given("max").map(awm_index::grammar::parse_max).transpose().map_err(bad)?;
+    Ok((text, source, max.unwrap_or(awm_index::grammar::DEFAULT_MAX)))
+}
+
 /// One journal's posts as a search reads them: this node's own, or a copy of another node's.
 pub(crate) struct Shelf<'a> {
     pub index: &'a Index,
@@ -170,16 +180,7 @@ impl Journals {
 
     /// The `journal_query` verb: the search grammar's `query` text and the journals filter.
     pub async fn query_verb(&self, args: &Value, sight: &Sight) -> Result<Value> {
-        let text = match args.get("query") {
-            None | Some(Value::Null) => None,
-            Some(v) => Some(parse_text(v).map_err(|e| Fail::value(e.0))?),
-        };
-        let filter = args.get("filter").cloned().unwrap_or(json!({}));
-        let source = parse_source(&filter, &self.index.spec.fields, "journals", "query.journals").map_err(|e| Fail::value(e.0))?;
-        let max = match args.get("max") {
-            None | Some(Value::Null) => awm_index::grammar::DEFAULT_MAX,
-            Some(v) => awm_index::grammar::parse_max(v).map_err(|e| Fail::value(e.0))?,
-        };
+        let (text, source, max) = parse_ask(args, &self.index.spec.fields)?;
         let answer = self.answer(text.as_ref(), &source, sight, max, None, Scope::Posts).await?;
         let mut out = answer.to_json();
         let ids: Vec<String> = answer.exact.iter().chain(answer.related.iter().flatten()).filter_map(|h| h["id"].as_str().map(str::to_string)).collect();

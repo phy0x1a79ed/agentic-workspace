@@ -192,7 +192,7 @@ async fn journals_of_a_node_that_is_off_come_from_its_copy() {
     assert_eq!(asked("capella"), 1, "a node whose link is down is not called");
     let sent = r.peers.calls.lock().unwrap().last().unwrap().clone();
     assert_eq!((sent.0.as_str(), sent.1.as_str()), ("alcor", "journal_cache_query"));
-    assert_eq!(sent.2, json!({"owner": "capella", "text": "s", "filter": {"project": "cedar", "$sort": "-ts"}, "max": 5}));
+    assert_eq!(sent.2, json!({"owner": "capella", "query": "s", "filter": {"project": "cedar", "$sort": "-ts"}, "max": 5}));
     let doc = r.search.get(&trusted(json!({"source": "journals", "id": "c1", "node": "capella"})), &from(None)).await.unwrap();
     assert_eq!((&doc["document"]["text"], &doc["document"]["origin"]["node"]), (&json!("from the copy"), &json!("capella")));
     assert!(doc["document"]["cached"].is_string());

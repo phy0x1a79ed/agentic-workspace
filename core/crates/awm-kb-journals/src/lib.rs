@@ -42,7 +42,7 @@ use awm_plugin_sdk::{holders::row_live, sessions::tell, CallOpts, Context};
 use awm_store::Store;
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, OnceCell};
 
 pub use caller::Who;
 pub use cutover::{export_back, Cutover};
@@ -292,9 +292,9 @@ pub struct Journals {
     moved: Notify,
     /// The link to the cache may have come up.
     linked: Notify,
-    /// A sweep is due: a tag's name or a private mark changed.
+    /// A sweep is due: this process just started, or a tag's name or a private mark changed.
     stale: AtomicBool,
-    cache: OnceLock<cache::Cache>,
+    cache: OnceCell<cache::Cache>,
 }
 
 /// How long a scope the scopes service confirmed stays confirmed.
@@ -343,8 +343,8 @@ impl Journals {
             cutover: Cutover::default(),
             moved: Notify::new(),
             linked: Notify::new(),
-            stale: AtomicBool::new(false),
-            cache: OnceLock::new(),
+            stale: AtomicBool::new(true),
+            cache: OnceCell::new(),
         };
         j.start_run()?;
         j.seq.store(j.max_seq().await?, Ordering::SeqCst);
@@ -374,16 +374,15 @@ impl Journals {
     }
 
     /// The copies of other nodes' journals, which only the standby node keeps.
-    pub fn cache(&self) -> Result<&cache::Cache> {
+    pub async fn cache(&self) -> Result<&cache::Cache> {
         if awm_kb_source::cache_node(&self.edges()) != Some(self.here()) {
             return Err(Fail::refused("this node keeps no copies of other journals"));
         }
-        if self.cache.get().is_none() {
+        let open = || async {
             let hub = self.ctx.get().ok_or_else(|| Fail::runtime("the journal is not started"))?.hub().clone();
-            let checker = awm_kb_source::approval::Checker::new(Arc::new(hub));
-            let _ = self.cache.set(cache::Cache::open(&self.awm_dir, self.embedder(), checker)?);
-        }
-        self.cache.get().ok_or_else(|| Fail::runtime("the cache did not open"))
+            cache::Cache::open(&self.awm_dir, self.embedder(), awm_kb_source::approval::Checker::new(Arc::new(hub)))
+        };
+        self.cache.get_or_try_init(open).await
     }
 
     /// Replace what the journal calls outside itself; tests stand in for the gateway with it.

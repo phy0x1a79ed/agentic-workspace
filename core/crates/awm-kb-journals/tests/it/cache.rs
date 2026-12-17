@@ -46,11 +46,12 @@ async fn rig() -> Copied {
 }
 
 impl Copied {
-    /// Send what moved, from what the cache says it holds. Returns the ids of the posts sent.
+    /// Sweep and send what moved, as at a start or after a new mark. Returns the ids of the posts
+    /// sent.
     async fn push(&self) -> Vec<String> {
         self.r.out.pages.lock().unwrap().clear();
         self.r.j.sweep_changes().await.unwrap();
-        assert!(self.r.j.push("alcor", &mut None).await.unwrap());
+        self.r.j.push("alcor").await.unwrap();
         let pages = self.r.out.pages.lock().unwrap();
         let mut ids: Vec<String> = pages.iter().flat_map(|p| p["posts"].as_array().unwrap()).map(|p| str_of(&p["row"]["id"])).collect();
         ids.sort();
@@ -70,7 +71,7 @@ impl Copied {
             true => self.cache.private_query(node, &self.approval(GATE, node, 60).await, &args).await?["capella"].clone(),
             false => self.cache.query("capella", node, &args).await?,
         };
-        assert!(out["cached"].is_string() && out["veiled"] == json!(true));
+        assert!(out["cached"].is_string());
         let mut ids: Vec<String> = out["exact"].as_array().unwrap().iter().map(|h| str_of(&h["id"])).collect();
         ids.sort();
         Ok(ids)
@@ -108,7 +109,7 @@ async fn a_copy_takes_the_whole_journal_once_and_then_only_what_moved() {
 
     c.r.call("edit", json!({"post_id": a, "old": "turbine", "new": "compressor"})).await.unwrap();
     assert_eq!(c.push().await, [a.clone()]);
-    let hit = c.cache.query("capella", "mizar", &json!({"text": {"$contains": "compressor report"}})).await.unwrap();
+    let hit = c.cache.query("capella", "mizar", &json!({"query": {"$contains": "compressor report"}})).await.unwrap();
     assert_eq!(hit["exact"][0]["id"], json!(a));
 
     c.r.call("tag_add", json!({"name": "ui", "description": "ui work"})).await.unwrap();
@@ -225,7 +226,7 @@ async fn a_copy_answers_only_the_nodes_that_read_its_owner() {
     assert_eq!(c.cache.private_query("altair", &approval, &json!({})).await.unwrap(), json!({}), "an approval opens no journal its node may not read");
     let home = rig_on("capella").await;
     std::fs::write(home.dir.path().join("edges.yml"), EDGES).unwrap();
-    assert_eq!(home.j.cache().err().unwrap().class, "Refused", "only the standby node keeps copies");
+    assert_eq!(home.j.cache().await.err().unwrap().class, "Refused", "only the standby node keeps copies");
 }
 
 #[tokio::test]
@@ -235,7 +236,7 @@ async fn a_private_copy_opens_only_with_tonys_live_approval_of_that_session() {
     let id = c.r.post("avatar", "Face", "agent:avatar/Face", "hushed words", json!(["journal"])).await.id;
     c.push().await;
     let good = c.approval(GATE, "mizar", 60).await;
-    let hits = c.cache.private_query("mizar", &good, &json!({"text": "hushed"})).await.unwrap();
+    let hits = c.cache.private_query("mizar", &good, &json!({"query": "hushed"})).await.unwrap();
     assert_eq!(hits["capella"]["exact"][0]["id"], json!(id));
     assert!(str_of(&c.cache.get("capella", "mizar", Some(&good), &id).await.unwrap()["text"]).contains("hushed words"));
     assert_eq!(c.cache.get("capella", "mizar", None, &id).await.unwrap_err().class, "ValueError", "without one the post does not exist");

@@ -17,7 +17,6 @@ use awm_sight::Sight;
 use awm_store::rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 
 use crate::caller::hides_post;
 use crate::posts::{Names, Post};
@@ -85,7 +84,7 @@ pub(crate) struct Change {
 }
 
 fn digest(v: &Value) -> String {
-    Sha256::digest(v.to_string()).iter().take(16).map(|b| format!("{b:02x}")).collect()
+    awm_trust::mesh::sha256_hex(v.to_string().as_bytes())
 }
 
 /// The changes of one thread. A thread is private whole when one post of it is, since its first
@@ -100,6 +99,12 @@ pub(crate) fn thread_changes(root: Option<&Post>, comments: &[Post], names: &Nam
         written: written.contains(p.id.as_str()),
     };
     root.map(|p| change(p, comments)).into_iter().chain(comments.iter().map(|p| change(p, &[]))).collect()
+}
+
+/// What another node may see of this one. Nothing is sent on a guess about the marks.
+fn peer_sight() -> Result<Sight> {
+    let sight = Sight::peer();
+    sight.marks().is_some().then_some(sight).ok_or_else(|| Fail::runtime("the private marks cannot be read"))
 }
 
 fn link_key(l: &Value) -> String {
@@ -128,9 +133,8 @@ fn last(c: &Connection) -> Result<i64> {
     Ok(c.query_row("SELECT COALESCE(MAX(seq), 0) FROM changes", [], |r| r.get(0))?)
 }
 
-fn number(tx: &Transaction, changes: &[Change]) -> Result<usize> {
-    let first = last(tx)?;
-    let mut next = first;
+fn number(tx: &Transaction, changes: &[Change]) -> Result<()> {
+    let mut next = last(tx)?;
     let mut held = tx.prepare("SELECT digest FROM changes WHERE key = ?")?;
     let mut put = tx.prepare(
         "INSERT INTO changes (key, seq, private, digest) VALUES (?,?,?,?) \
@@ -143,7 +147,7 @@ fn number(tx: &Transaction, changes: &[Change]) -> Result<usize> {
         next += 1;
         put.execute(params![c.key, next, c.private, c.digest])?;
     }
-    Ok((next - first) as usize)
+    Ok(())
 }
 
 impl Journals {
@@ -157,13 +161,13 @@ impl Journals {
         })
     }
 
-    pub(crate) fn number(&self, changes: Vec<Change>) -> Result<usize> {
+    pub(crate) fn number(&self, changes: Vec<Change>) -> Result<()> {
         self.db.blocking_write(|tx| number(tx, &changes))
     }
 
-    /// Number every post and link whose digest is not the recorded one; returns how many. A
-    /// sweep that fails stays due.
-    pub async fn sweep_changes(&self) -> Result<usize> {
+    /// Number every post and link whose digest is not the recorded one. A sweep that
+    /// fails stays due.
+    pub async fn sweep_changes(&self) -> Result<()> {
         self.stale.store(false, Ordering::SeqCst);
         let swept = self.number_strays().await;
         if swept.is_err() {
@@ -172,10 +176,8 @@ impl Journals {
         swept
     }
 
-    async fn number_strays(&self) -> Result<usize> {
-        if Sight::peer().marks().is_none() {
-            return Err(Fail::runtime("the private marks cannot be read"));
-        }
+    async fn number_strays(&self) -> Result<()> {
+        peer_sight()?;
         let _w = self.write.lock().await;
         let names = self.tag_names()?;
         let mut threads: BTreeMap<String, (Option<Post>, Vec<Post>)> = BTreeMap::new();
@@ -203,10 +205,7 @@ impl Journals {
 
     /// What moved after `held`, at most one page of it.
     pub async fn page(&self, held: Option<Position>) -> Result<Page> {
-        let sight = Sight::peer();
-        if sight.marks().is_none() {
-            return Err(Fail::runtime("the private marks cannot be read"));
-        }
+        let sight = peer_sight()?;
         let after = self.resume(held)?;
         let from = after.as_ref().map_or(0, |p| p.seq);
         let _w = self.write.lock().await;

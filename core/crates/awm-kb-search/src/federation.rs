@@ -26,7 +26,7 @@ pub const CLASH_REFUSAL: &str = "an open tag clash stands between this node and 
 /// The nodes this node holds an edge to, and the call to one. Tests stand in for both.
 pub trait Peers: Send + Sync {
     fn edges(&self) -> EdgeList;
-    /// Whether the link to `node` is up.
+    /// Whether `node` can be called: this one, or one whose link is up.
     fn linked(&self, node: &str) -> bool;
     /// `tool`'s `verb` on `peer`, through this node's gateway.
     fn invoke<'a>(&'a self, peer: &'a str, tool: &'a str, verb: &'a str, args: Value, timeout: Duration) -> BoxFut<'a, Result<Value, CallError>>;
@@ -44,7 +44,7 @@ impl Peers for HubPeers {
     }
 
     fn linked(&self, node: &str) -> bool {
-        self.0.catalogue().nodes.get(node).is_some_and(|n| n.connected)
+        label(node) == label(&awm_plugin_sdk::config::node_name()) || self.0.catalogue().nodes.get(node).is_some_and(|n| n.connected)
     }
 
     fn invoke<'a>(&'a self, peer: &'a str, tool: &'a str, verb: &'a str, args: Value, timeout: Duration) -> BoxFut<'a, Result<Value, CallError>> {
@@ -77,15 +77,15 @@ fn record(edges: &EdgeList, here: &str, name: &str) -> Option<String> {
     edges.reachable_from(&here).into_iter().find(|r| label(r) == label(name))
 }
 
-/// `search <verb>` on `node`: the reply taken out of the gateway's `result` when `has` does not
+/// `tool`'s `verb` on `node`: the reply taken out of the gateway's `result` when `has` does not
 /// find the verb's own keys, refused over [`MAX_REPLY_BYTES`], and decoded from a JSON string.
-async fn call(peers: &dyn Peers, node: &str, verb: &str, args: Value, has: impl Fn(&Map<String, Value>) -> bool) -> Result<Value, CallError> {
+async fn call(peers: &dyn Peers, node: &str, tool: &str, verb: &str, args: Value, has: impl Fn(&Map<String, Value>) -> bool) -> Result<Value, CallError> {
     if !peers.linked(node) {
-        return Err(CallError::unreachable( format!("the link to {node} is down")));
+        return Err(CallError::unreachable(format!("the link to {node} is down")));
     }
-    let call = peers.invoke(node, "search", verb, args, PEER_TIMEOUT);
+    let call = peers.invoke(node, tool, verb, args, PEER_TIMEOUT);
     let mut raw = match tokio::time::timeout(PEER_TIMEOUT + Duration::from_secs(1), call).await {
-        Err(_) => return Err(CallError::unreachable( format!("timeout after {}s", PEER_TIMEOUT.as_secs()))),
+        Err(_) => return Err(CallError::unreachable(format!("timeout after {}s", PEER_TIMEOUT.as_secs()))),
         Ok(r) => r?,
     };
     if let Value::Object(m) = &raw {
@@ -141,7 +141,7 @@ pub async fn ask_home(peers: &dyn Peers, here: &str, home: &str, args: Value, li
         return PeerResult::failed(&name, "station", "a station runs no search".into());
     }
     let names: Vec<String> = args["query"].as_object().map(|q| q.keys().filter(|k| *k != "text").cloned().collect()).unwrap_or_default();
-    let reply = match call(peers, &name, "query", args, |m| names.iter().any(|n| m.contains_key(n))).await {
+    let reply = match call(peers, &name, "search", "query", args, |m| names.iter().any(|n| m.contains_key(n))).await {
         Ok(Value::Object(m)) if names.iter().any(|n| m.get(n).is_some_and(Value::is_object)) => m,
         Ok(other) => return PeerResult::failed(&name, "error", refusal(&other, "reply names none of the sources asked").describe()),
         Err(e) => return PeerResult::failed(&name, if e.unreached() { "off" } else { "error" }, e.describe()),
@@ -153,7 +153,7 @@ pub async fn ask_home(peers: &dyn Peers, here: &str, home: &str, args: Value, li
 /// `journal <verb>` on the node that keeps the copies of other nodes' journals.
 async fn copy_call(peers: &dyn Peers, verb: &str, args: Value) -> Result<Value, CallError> {
     let cache = awm_kb_source::cache_node(&peers.edges()).ok_or_else(|| CallError::new("ValueError", "no node keeps copies of journals"))?;
-    peers.invoke(&cache, "journal", verb, args, PEER_TIMEOUT).await
+    call(peers, &cache, "journal", verb, args, |_| false).await
 }
 
 /// One copy's answer, trimmed to what a hit shows, with when its owner last confirmed it.
@@ -196,7 +196,7 @@ pub type Served = IndexMap<String, Result<Vec<String>, String>>;
 
 /// The kinds one peer's `search sources` lists as its own.
 async fn kinds_of(peers: &dyn Peers, name: &str) -> Result<Vec<String>, String> {
-    let raw = call(peers, name, "sources", json!({}), |m| m.contains_key("sources")).await.map_err(|e| e.describe())?;
+    let raw = call(peers, name, "search", "sources", json!({}), |m| m.contains_key("sources")).await.map_err(|e| e.describe())?;
     let rows = raw.get("sources").and_then(Value::as_array).ok_or("reply lists no sources")?;
     Ok(rows.iter().filter(|r| r.get("mode").and_then(Value::as_str) != Some("peer")).filter_map(|r| r.get("kind").and_then(Value::as_str)).map(String::from).collect())
 }
@@ -223,7 +223,7 @@ pub async fn fetch(peers: &dyn Peers, here: &str, name: &str, source: &str, id: 
     let Some(node) = record(&edges, here, name) else {
         return Err(CallError::new("ValueError", format!("no edge from {} to {name}", label(here))));
     };
-    let raw = call(peers, &node, "get", json!({"source": source, "id": id}), |m| m.contains_key("document")).await?;
+    let raw = call(peers, &node, "search", "get", json!({"source": source, "id": id}), |m| m.contains_key("document")).await?;
     let Some(Value::Object(doc)) = raw.get("document") else {
         return Err(refusal(&raw, "reply has no document"));
     };

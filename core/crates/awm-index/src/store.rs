@@ -721,8 +721,8 @@ impl Index {
 
     /// Remove entries so that no file of the source holds them after: the delete, then every data
     /// file and index written again without them, and every older version dropped.
-    pub async fn purge(&self, ids: &[String]) -> Result<usize> {
-        let n = self.delete(ids).await?;
+    pub async fn purge(&self, ids: &[String]) -> Result<()> {
+        self.delete(ids).await?;
         self.settle().await;
         let _w = self.write.lock().await;
         for sec in self.sections() {
@@ -739,7 +739,7 @@ impl Index {
                 table.optimize(OptimizeAction::Prune { older_than, delete_unverified: Some(true), error_if_tagged_old_versions: None }).await?;
             }
         }
-        Ok(n)
+        Ok(())
     }
 
     /// Remove the entries `cond` selects in every section, with their chunks, and return how

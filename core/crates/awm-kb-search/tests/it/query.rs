@@ -28,9 +28,9 @@ async fn short_forms() {
     let req = parse(&r, json!({"query": "trigram budget"})).await.unwrap();
     assert_eq!(req.sources.iter().map(|s| (s.kind.as_str(), s.node.as_str())).collect::<Vec<_>>(), [("journals", "")]);
     assert!(req.sources[0].filter.filter.is_empty());
-    let t = req.text.unwrap();
+    let t = req.text.clone().unwrap();
     assert_eq!((t.about.as_deref(), t.under_or, t.contains, t.raw), (Some("trigram budget"), true, Some(lit("trigram budget")), json!("trigram budget")));
-    assert_eq!((req.max, req.relayed, req.remote.len(), req.elsewhere.len()), (10, false, 0, 0));
+    assert_eq!((req.max, req.relayed(), req.remote.len(), req.elsewhere.len()), (10, false, 0, 0));
 
     let req = parse(&r, json!({"query": {"text": {"$contains": "HNSW"}}})).await.unwrap();
     assert_eq!(req.sources[0].name, "journals");
@@ -78,12 +78,12 @@ async fn sources_and_nodes() {
 async fn relayed_calls_and_the_veil() {
     let r = rig().await;
     let req = r.search.parse(&json!({"query": {"journals": {}, "papers@altair": {}, "journals@vega": {}}}), &from(Some("altair"))).await.unwrap();
-    assert!(req.relayed && req.remote.is_empty());
+    assert!(req.relayed() && req.remote.is_empty());
     assert_eq!(req.elsewhere, ["papers@altair", "journals@vega"]);
     assert_eq!(req.sources.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["journals"]);
     assert!(req.reader.sight.is_peer());
     let req = r.search.parse(&json!({"query": "x"}), &from(None)).await.unwrap();
-    assert!(!req.relayed && req.reader.sight.is_open());
+    assert!(!req.relayed() && req.reader.sight.is_open());
 }
 
 #[tokio::test]

@@ -124,7 +124,7 @@ async fn one_call_asks_waits_and_answers_and_the_approval_serves_the_next() {
 
     let calls = a.private_calls();
     assert_eq!(calls.len(), 4);
-    assert_eq!((&calls[0]["text"], &calls[0]["filter"], &calls[0]["max"]), (&json!("sink"), &json!({"project": "cedar"}), &json!(3)));
+    assert_eq!((&calls[0]["query"], &calls[0]["filter"], &calls[0]["max"]), (&json!("sink"), &json!({"project": "cedar"}), &json!(3)));
     let sent: Approval = serde_json::from_value(calls[0]["approval"].clone()).unwrap();
     assert!(Checker::new(a.tony.clone()).holds(HERE, &sent).await.unwrap(), "the copies' node can check what it is sent");
 }

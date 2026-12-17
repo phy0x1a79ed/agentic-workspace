@@ -69,7 +69,7 @@ impl Who {
 
     /// What the caller may write to by naming it.
     pub fn reach(&self) -> Sight {
-        if self.peer() { self.sight() } else { Sight::service() }
+        self.sight().reach()
     }
 
     /// Whether the caller is a session on this node that works in `project/scope`.
@@ -85,11 +85,6 @@ impl Who {
     /// Whether the caller's own scope wrote the post.
     pub fn wrote(&self, p: &Post) -> bool {
         !self.peer() && self.scope.as_deref().and_then(|s| s.split_once('/')).is_some_and(|(project, scope)| p.author == crate::inbox::self_ref(project, scope))
-    }
-
-    pub fn from_node(mut self, node: Option<&str>) -> Who {
-        self.remote = node.map(str::to_string);
-        self
     }
 }
 

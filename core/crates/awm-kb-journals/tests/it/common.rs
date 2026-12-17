@@ -62,12 +62,12 @@ impl Outside for Fake {
         Box::pin(async move {
             let cache = self.cache.lock().unwrap().clone().ok_or("the link is down")?;
             let page = args.get("page").cloned().map(|p| serde_json::from_value(p).unwrap());
-            let taken = cache.take("capella", page).await.map_err(|e| e.message)?;
+            let held = cache.take("capella", page).await.map_err(|e| e.message)?;
             if let Some(p) = args.get("page") {
                 self.pages.lock().unwrap().push(p.clone());
                 self.paged.notify_one();
             }
-            Ok(json!(taken))
+            Ok(json!({"held": held}))
         })
     }
 }
@@ -122,7 +122,7 @@ pub async fn from_dir(dir: tempfile::TempDir, node: &str) -> Rig {
 }
 
 pub fn peer(node: &str) -> Who {
-    Who::service().from_node(Some(node))
+    Who { remote: Some(node.into()), ..Who::service() }
 }
 
 /// A trusted session on this node that works in `scope`, or a plain shell.

@@ -2,21 +2,19 @@
 //! `standby`. Nothing here runs inside a write. A write, a new private mark, a new edge list and
 //! the link to the cache coming up each wake the one task that sends.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
 
+use awm_plugin_sdk::Backoff;
+use awm_trust::edges::edges_path;
 use futures_util::StreamExt;
 use inotify::{Inotify, WatchMask};
 use serde_json::json;
+use tokio::task::JoinSet;
 
-use crate::cache::Taken;
 use crate::changes::Position;
 use crate::Journals;
-
-/// The wait after a failed send while the link is up, doubled up to the second value.
-const RETRY: (Duration, Duration) = (Duration::from_secs(5), Duration::from_secs(600));
 
 impl Journals {
     /// The node that holds the cache, unless it is this one.
@@ -30,31 +28,26 @@ impl Journals {
         self.moved.notify_one();
     }
 
-    /// Send every change after `held`, the position the cache last confirmed, page by page.
-    /// False when a sweep came due first, since it may withdraw a post.
-    pub async fn push(&self, node: &str, held: &mut Option<Option<Position>>) -> Result<bool, String> {
+    /// Send every change the cache on `node` does not hold, page by page. A sweep that comes due
+    /// runs before the next page, since it may withdraw a post.
+    pub async fn push(&self, node: &str) -> Result<(), String> {
         let outside = self.outside();
-        let send = |args| async { serde_json::from_value::<Taken>(outside.cache_push(node, args).await?).map_err(|e| e.to_string()) };
-        let mut refused = false;
+        let send = |args| async {
+            let mut answer = outside.cache_push(node, args).await?;
+            serde_json::from_value::<Option<Position>>(answer["held"].take()).map_err(|e| e.to_string())
+        };
+        let mut held = send(json!({})).await?;
         loop {
             if self.stale.load(Ordering::SeqCst) {
-                return Ok(false);
+                self.sweep_changes().await.map_err(|e| e.message)?;
             }
-            let at = match held.clone() {
-                Some(at) => at,
-                None => send(json!({})).await?.held,
-            };
-            let page = self.page(at).await.map_err(|e| e.message)?;
-            let taken = send(json!({"page": page})).await?;
-            *held = Some(taken.held);
-            if !taken.taken {
-                if std::mem::replace(&mut refused, true) {
-                    return Err(format!("{node} refused two pages in a row"));
-                }
-                continue;
+            let page = self.page(held).await.map_err(|e| e.message)?;
+            held = send(json!({"page": page})).await?;
+            if held.as_ref() != Some(&page.to) {
+                return Err(format!("{node} refused a page"));
             }
             if !page.more {
-                return Ok(true);
+                return Ok(());
             }
         }
     }
@@ -62,9 +55,9 @@ impl Journals {
     /// Keep the cache current for as long as this process runs.
     pub async fn follow(self: Arc<Self>) -> anyhow::Result<()> {
         let mut files = Files::watch(&self.awm_dir)?;
-        self.stale.store(true, Ordering::SeqCst);
         let me = self.clone();
-        let _watch = AbortOnDrop(tokio::spawn(async move {
+        let mut watch = JoinSet::new();
+        watch.spawn(async move {
             while let Some(changed) = files.next().await {
                 match changed {
                     Changed::Link => me.linked.notify_one(),
@@ -72,42 +65,33 @@ impl Journals {
                     Changed::Marks => me.sweep_soon(),
                 }
             }
-        }));
-        let (mut held, mut owed, mut wait) = (None, true, RETRY.0);
+        });
+        // The wait after a failed send while the link is up.
+        let mut backoff = Backoff::doubling(5.0, 600.0);
+        let mut owed = true;
         loop {
-            let mut failed = None;
-            if self.stale.load(Ordering::SeqCst) {
-                owed = true;
-                failed = self.sweep_changes().await.err().map(|e| e.message);
-            }
-            let up = self.cache_node().filter(|n| self.outside().takes_pages(n));
-            match up {
-                None => (owed, wait) = (true, RETRY.0),
-                Some(node) if owed && failed.is_none() => match self.push(&node, &mut held).await {
-                    Ok(true) => (owed, wait) = (false, RETRY.0),
-                    Ok(false) => continue,
-                    Err(e) => (held, failed) = (None, Some(e)),
+            let mut retry = None;
+            match self.cache_node().filter(|n| self.outside().takes_pages(n)) {
+                None => owed = true,
+                Some(node) if owed => match self.push(&node).await {
+                    Ok(()) => owed = false,
+                    Err(e) => {
+                        let wait = backoff.wait();
+                        tracing::warn!("journal: the cache is behind, trying again in {}s: {e}", wait.as_secs());
+                        retry = Some(wait);
+                    }
                 },
                 Some(_) => {}
             }
-            if let Some(e) = &failed {
-                tracing::warn!("journal: the cache is behind, trying again in {}s: {e}", wait.as_secs());
+            if retry.is_none() {
+                backoff.reset();
             }
             tokio::select! {
                 _ = self.moved.notified() => owed = true,
                 _ = self.linked.notified() => {}
-                _ = tokio::time::sleep(wait), if failed.is_some() => wait = (wait * 2).min(RETRY.1),
+                _ = tokio::time::sleep(retry.unwrap_or_default()), if retry.is_some() => {}
             }
         }
-    }
-}
-
-/// The watch ends with the task that started it.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }
 
@@ -119,13 +103,18 @@ enum Changed {
 
 /// The files whose change wakes the sender. Each is replaced by a rename, so their folders are
 /// watched.
-struct Files(inotify::EventStream<[u8; 4096]>, std::path::PathBuf);
+struct Files {
+    events: inotify::EventStream<[u8; 4096]>,
+    awm_dir: PathBuf,
+    edges: PathBuf,
+}
 
 impl Files {
     fn watch(awm_dir: &Path) -> anyhow::Result<Files> {
         let inotify = Inotify::init()?;
-        let files = Files(inotify.into_event_stream([0; 4096])?, awm_dir.to_path_buf());
+        let files = Files { events: inotify.into_event_stream([0; 4096])?, awm_dir: awm_dir.to_path_buf(), edges: edges_path(awm_dir) };
         files.add(awm_dir)?;
+        files.add(files.edges.parent().unwrap_or(awm_dir))?;
         files.add(&awm_dir.join("run"))?;
         files.add(&awm_dir.join(awm_plugin_sdk::privacy::DIRNAME))?;
         Ok(files)
@@ -134,14 +123,14 @@ impl Files {
     /// Watch a folder that exists. One that does not yet is added when it appears.
     fn add(&self, dir: &Path) -> anyhow::Result<()> {
         if dir.is_dir() {
-            self.0.watches().add(dir, WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO | WatchMask::CREATE)?;
+            self.events.watches().add(dir, WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO | WatchMask::CREATE)?;
         }
         Ok(())
     }
 
     async fn next(&mut self) -> Option<Changed> {
         loop {
-            let event = match self.0.next().await? {
+            let event = match self.events.next().await? {
                 Ok(e) => e,
                 Err(e) => {
                     tracing::warn!("journal: the file watch failed: {e}");
@@ -151,10 +140,10 @@ impl Files {
             let name = event.name.as_deref().and_then(|n| n.to_str()).unwrap_or("").to_string();
             match name.as_str() {
                 "catalogue.json" => return Some(Changed::Link),
-                "edges.yml" => return Some(Changed::Edges),
+                _ if self.edges.file_name().is_some_and(|f| f == name.as_str()) => return Some(Changed::Edges),
                 awm_plugin_sdk::privacy::FILENAME => return Some(Changed::Marks),
                 "run" | awm_plugin_sdk::privacy::DIRNAME => {
-                    if let Err(e) = self.add(&self.1.join(&name)) {
+                    if let Err(e) = self.add(&self.awm_dir.join(&name)) {
                         tracing::warn!("journal: cannot watch {name}: {e}");
                     }
                     return Some(Changed::Marks);

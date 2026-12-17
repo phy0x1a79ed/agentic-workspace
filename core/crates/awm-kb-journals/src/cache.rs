@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use awm_embed::Embedder;
-use awm_index::grammar::{parse_source, parse_text};
 use awm_index::sql::id_list;
 use awm_index::{Index, Store as Lance};
 use awm_kb_source::approval::{Approval, Checker};
@@ -23,13 +22,12 @@ use awm_pycompat::time::{ms_to_iso, now_ms};
 use awm_sight::Sight;
 use awm_store::rusqlite::{params, OptionalExtension};
 use awm_store::Store;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::sync::Mutex;
 
 use crate::changes::{Copied, Page, Position};
 use crate::posts::{spec, Names};
-use crate::source::{Scope, Shelf};
+use crate::source::{parse_ask, Scope, Shelf};
 use crate::{Fail, Result};
 
 const SQL: &str = "\
@@ -61,13 +59,6 @@ CREATE TABLE IF NOT EXISTS links (
 );
 ";
 const BATCH: usize = 500;
-
-/// The answer to a page: whether it was stored, and the position the copy now stands at.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Taken {
-    pub taken: bool,
-    pub held: Option<Position>,
-}
 
 /// What the cache knows of one owner's copy.
 #[derive(Debug, Clone, PartialEq)]
@@ -118,15 +109,16 @@ impl Cache {
         })
     }
 
-    /// Store one page of `owner`'s journal. Without a page, only answer where the copy stands.
-    pub async fn take(&self, owner: &str, page: Option<Page>) -> Result<Taken> {
+    /// Store one page of `owner`'s journal, and answer where the copy stands then: at the page's
+    /// end, or where it stood when the page does not extend it.
+    pub async fn take(&self, owner: &str, page: Option<Page>) -> Result<Option<Position>> {
         let _w = self.write.lock().await;
         let held = self.copy(owner)?.map(|c| c.held);
-        let Some(page) = page else { return Ok(Taken { taken: false, held }) };
+        let Some(page) = page else { return Ok(held) };
         if page.after.is_none() {
             self.start_over(owner).await?;
         } else if page.after != held {
-            return Ok(Taken { taken: false, held });
+            return Ok(held);
         }
         let (open, private) = (self.index(owner, false).await?, self.index(owner, true).await?);
         self.withdraw(owner, &open, &page).await?;
@@ -156,7 +148,7 @@ impl Cache {
             )?;
             Ok::<_, Fail>(())
         })?;
-        Ok(Taken { taken: true, held: Some(page.to) })
+        Ok(Some(page.to))
     }
 
     /// Take every post that is private now out of the open index and out of its files, and the
@@ -260,18 +252,14 @@ impl Cache {
 
     async fn section(&self, owner: &str, copy: Copy, private: bool, args: &Value) -> Result<Value> {
         let (index, names) = (self.index(owner, private).await?, self.names(owner, private)?);
-        let bad = |e: awm_index::QueryError| Fail::value(e.0);
-        let text = args.get("text").filter(|v| !v.is_null()).map(parse_text).transpose().map_err(bad)?;
-        let source = parse_source(args.get("filter").unwrap_or(&json!({})), &index.spec.fields, "journals", "query.journals").map_err(bad)?;
-        let max = args.get("max").filter(|v| !v.is_null()).map(awm_index::grammar::parse_max).transpose().map_err(bad)?;
+        let (text, source, max) = parse_ask(args, &index.spec.fields)?;
         let shelf = Shelf { index: &index, names: &names, embedder: self.embedder.as_deref() };
-        let answer = shelf.answer(text.as_ref(), &source, &Sight::service(), max.unwrap_or(awm_index::grammar::DEFAULT_MAX), None, Scope::Threads).await?;
+        let answer = shelf.answer(text.as_ref(), &source, &Sight::service(), max, None, Scope::Threads).await?;
         let mut out = answer.to_json();
         out["cached"] = json!(ms_to_iso(copy.at));
         if copy.partial {
             out["partial"] = json!(true);
         }
-        out["veiled"] = json!(true);
         Ok(out)
     }
 

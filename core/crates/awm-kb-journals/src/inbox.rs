@@ -178,9 +178,9 @@ impl Journals {
         Ok(move |p: &Post| p.author != me && cur.as_ref().is_none_or(|(ts, id)| p.ms > *ts || (p.ms == *ts && p.id > *id)))
     }
 
-    pub async fn unread_count(&self, project: &str, scope: &str, tags: Option<&Value>, sight: &Sight) -> Result<i64> {
+    pub async fn unread_count(&self, project: &str, scope: &str, sight: &Sight) -> Result<i64> {
         let unread = self.unread_test(project, scope)?;
-        Ok(self.inbox_base(project, scope, tags, sight).await?.iter().filter(|p| unread(p)).count() as i64)
+        Ok(self.inbox_base(project, scope, None, sight).await?.iter().filter(|p| unread(p)).count() as i64)
     }
 
     /// `inbox.digest`: the newest `limit` unread posts, one line each, with the counts around them.
@@ -276,7 +276,7 @@ impl Journals {
         Ok(json!({
             "project": project, "scope": scope, "moved": moved,
             "cursor": self.cursor(project, scope)?,
-            "unread": self.unread_count(project, scope, None, &Sight::service()).await?,
+            "unread": self.unread_count(project, scope, &Sight::service()).await?,
         }))
     }
 }

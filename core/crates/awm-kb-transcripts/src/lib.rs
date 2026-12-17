@@ -223,9 +223,9 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tokio::task::spawn_blocking(f).await.map_err(|e| Fail::new("RuntimeError", e.to_string()))
 }
 
-fn tally(root: &std::path::Path, side: Side, days: f64, hide: Option<&dyn Fn(&str) -> bool>) -> serde_json::Map<String, Value> {
-    let all = sessions(root, side, hide);
-    let old = sweep::aged(root, side, days, hide);
+fn tally(root: &std::path::Path, side: Side, days: f64, hide: &dyn Fn(&str) -> bool) -> serde_json::Map<String, Value> {
+    let all = sessions(root, side, Some(hide));
+    let old = sweep::aged(root, side, days, Some(hide));
     let mut m = serde_json::Map::new();
     m.insert("sessions".into(), json!(all.len()));
     m.insert("orphans".into(), json!(all.iter().filter(|s| s.transcript.is_none()).count()));
@@ -237,7 +237,7 @@ fn tally(root: &std::path::Path, side: Side, days: f64, hide: Option<&dyn Fn(&st
 
 /// What the live tree and the archive hold. `past_retention` is the backlog: a sweep that runs
 /// while it grows is not working.
-pub fn status_report(tree: &Tree, days: f64, prune_days: Option<f64>, hide: Option<&dyn Fn(&str) -> bool>) -> Value {
+pub fn status_report(tree: &Tree, days: f64, prune_days: Option<f64>, hide: &dyn Fn(&str) -> bool) -> Value {
     let mut live = serde_json::Map::new();
     live.insert("path".into(), json!(tree.projects.to_string_lossy()));
     live.insert("retention_days".into(), json!(days));
@@ -318,7 +318,7 @@ impl App {
             _ => None,
         };
         let (tree, sight) = (self.tree.clone(), sight.clone());
-        blocking(move || status_report(&tree, days, prune_days, Some(&|slug: &str| sight.hides_slug(slug)))).await
+        blocking(move || status_report(&tree, days, prune_days, &|slug: &str| sight.hides_slug(slug))).await
     }
 
     /// Sweep with the live list fetched first; no list, no sweep.
