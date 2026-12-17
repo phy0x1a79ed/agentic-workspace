@@ -21,14 +21,15 @@ cases (walk the real cases through the module design)
 ## Waiting on the user
 
 - voice: whether the phone keyboard's dictation is enough for the first version
-- tree: how the session graph is laid out
+- session graph: which layout, once the mocks are in
+- names: "module" for a part of Houston, "slot" for a place a module fills
 
 ## Stack (top first)
 
 - cases: "I want to walk through it more ... by thinking through how the real cases and features would fit". One case per message. It also settles what the first version must do.
   - Tony's framing for this topic: "the basic features that are required and see how they plug into the harness system". For each case, say which module shows it and what each harness must provide.
+  - session graph (current): "instead of like a flat list, I think my real work exists as like a DAG ... it should look like the Git history branch ... Metasmith's DAG view renderer also is a good example", with projects as clusters. Doubt: the Git view "kind of forces all of the sessions to still be in a line. And for projects, I think that they do kind of go sideways".
   - files and terminal: "what I'm lacking is some way to manipulate files and run terminal commands through my phone, and I think this Houston should help us with that. That would allow me to do things like log into Codex". Widens what a stolen sign-in can do, so it goes with the sign-in topic.
-  - session graph: "instead of like a flat list, I think my real work exists as like a DAG ... it should look like the Git history branch ... Metasmith's DAG view renderer also is a good example", with projects as clusters. Doubt: the Git view "kind of forces all of the sessions to still be in a line. And for projects, I think that they do kind of go sideways".
   - question, plan review, approval. Requirement from Tony's own use: a question never blocks reading the chat history.
   - subagents and background tasks: "this also like huge sub-agent and background task infrastructure that Claude Code has that we also need to somehow copy over"
   - workspace view: "just looking at the workspace". Lift or fork? "I don't know if it would be worth forking something like Visual Studio Code"
@@ -91,6 +92,10 @@ cases (walk the real cases through the module design)
 - Subagents and jobs: Claude keeps each subagent's transcript in `<session>/subagents/agent-<id>.jsonl` with a `.meta.json` (type, description, depth, finished). Remote Control shows running subagents and workflows and can stop one. DeepSeek has a job registry and a subagent API, with small UIs (395 and 1,353 lines) that show the pattern: a button with a running count that appears only when the session has jobs.
 - The contract draft has no verb for subagents or background tasks.
 
+- Session graph data (mizar and altair, 2026-12-17): 2,671 journals. Citations began in November 2026, and since then 173 of 921 journals cite another. All 306 citations resolve, 29 cross projects and none crosses machines. Since 2026-11-17, 336 of 457 journals stand alone if citations are the only link. `journal lineage` also records which session started which. So the graph needs a third link: the next session in the same scope.
+- awm already draws with Metasmith's graph renderer: `awm/services/scopeview/awm/scopeview/layout.py`.
+- ROMA: Tony's framework spark (February to March 2026, on capella) had a ROMA-style recursive planner: atomizer, plan or execute, aggregator, verifier (`projects/media/first-video/docs/first-video/TIMELINE.md`). It predates awm's journals, so its record is capella's Claude prompt history and the spark code, not journals.
+
 ## Workers
 
 Sonnet subagents of cxh/unified-chat, in scratch folders. Evidence goes to `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
@@ -98,6 +103,7 @@ Sonnet subagents of cxh/unified-chat, in scratch folders. Evidence goes to `/hom
 - codex-probe: a second client on a Codex thread, against a mock model (stream, approvals, steer, reconnect, audio methods).
 - claude-probe: answer questions, plans and approvals from outside a Claude session, send while busy, send now, subagent files, a virtual microphone.
 - vscode-probe: VS Code at phone size, against Monaco and CodeMirror.
+- graph: mocks of the session graph on real data, in three layouts (Git history, project columns, project map).
 
 Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes that are off. Started on Tony's word. It is outside this interview.
 
