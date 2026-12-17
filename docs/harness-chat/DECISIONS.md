@@ -20,7 +20,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - A new awm plugin, `houston`, in Svelte, with its own release. Nothing of the DeepSeek client is adapted. A few hundred lines of its plain TypeScript (terminal colours, streaming markdown) may be copied under MIT.
 - Houston is a hub of its own modules. First modules: chat, session tree, question, model and effort, new agent.
 - Modules never call each other. They post to a shared message board, started from Dex's `space.ts`. Standing facts replay to a module that arrives late.
-- A module is swapped in an open page, with no awm release, and its previous version is kept.
+- A module updates on its own, with no awm release, and its previous version is kept. An open page gets the new version when it is refreshed (changed by cases/module-update).
 
 ## cases/send-and-read, 2026-12-17
 
@@ -178,3 +178,14 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Design.**
 - Houston sends no notifications, and a new entry in Events does not send one.
 - An agent that needs Tony's attention calls `request_human`, which sends the Discord or Slack message as it does now.
+
+## cases/module-update, 2026-12-17
+
+**Question.** What happens to an open page when a module is updated?
+
+**Tony's words.** "swap on refresh is fine".
+
+**Design.**
+- An open page keeps the modules it loaded. A refresh loads the new ones. Houston needs no mark, no prompt and no swapping inside a running page.
+- A refresh keeps the place in the chat and the unsent text.
+- The previous version stays installed, so a broken module can go back to it.

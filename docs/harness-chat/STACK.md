@@ -20,7 +20,6 @@ cases (walk the real cases through the module design)
 
 ## Waiting on the user
 
-- update a module while the page is open: swap at once, or on a tap (asked 2026-12-17).
 - voice: how to renew sign-ins that end (asked 2026-12-17).
 - mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
 
@@ -33,8 +32,7 @@ cases (walk the real cases through the module design)
     - Found: awm's `scopeview` service already has this as a Svelte page. Sentences cite down to table rows through question, figure, interpretation, point and prose. The page takes node, project and scope from its address.
     - Proposed: the tab frames that page for the session's scope, so it has one home and Houston follows its changes. Not checked: how it looks on a phone. Its panels sit side by side.
     - The service is switched off on mizar and altair (`.awm/enabled.json`), so it must be switched on again first. Why it is off is not known. The example study is on altair, `projects/cyanoverse/engcyc-visualizer`.
-  - update a module while the page is open (current)
-  - voice, reopened by Tony 2026-12-17 for two points:
+  - voice (current), reopened by Tony 2026-12-17 for two points:
     - live text: "it would be great if the in progress dictation gets streamed back, and so that I can see what I've said". Possible, tested: `stt` sends the words on as they appear, and Houston replaces them with the final text.
     - sign-in renewal: "Why can't it just be like a normal sign-in from the other ones?" It is one. Every claude.ai sign-in ends after about a month, and use does not extend it. The docs give no reason and no setting. Proposed: Houston watches the end dates of all machines, reminds Tony some days before, and runs the renewal as a link to open and a code to paste. The one-year token is the other choice, untested for dictation, and it cannot do Remote Control.
 - migrate-panel: "we should probably just migrate all of the fleet view over to this new control panel". Reverses the 2026-11-01 choice to keep the Control panel in Trilium (`docs/redux/queue.md` R61).
@@ -145,4 +143,4 @@ Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes 
 
 ## Closed
 
-- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification
+- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update
