@@ -108,41 +108,15 @@ impl<G: Gateway> App<G> {
         self.store.read_object(File::Trust).await
     }
 
-    /// The level recorded for `session_id`; None for no record.
-    pub async fn recorded_level(&self, session_id: Option<&str>) -> Option<String> {
-        recorded_in(&self.trust_data().await, session_id)
-    }
-
-    async fn harness_knows(&self, session_id: &str) -> bool {
-        self.for_session(session_id).await.is_ok()
-    }
-
-    /// The level of `session_id`. `known` says a harness already answered for it.
-    pub async fn level_of(&self, session_id: Option<&str>, known: bool) -> String {
-        let Some(sid) = session_id.filter(|s| !s.is_empty()) else { return DEFAULT_LEVEL.into() };
-        if let Some(level) = self.recorded_level(Some(sid)).await {
-            return level;
-        }
-        if let Some(level) = self.starting_level(sid) {
-            return level;
-        }
-        if known || self.harness_knows(sid).await {
-            DEFAULT_LEVEL.into()
-        } else {
-            UNKNOWN_SESSION_LEVEL.into()
-        }
-    }
-
     /// The level of a session as a harness described it. A session with no record, such as a
     /// subagent its harness started, has the level of the nearest parent that has one.
     pub async fn level(&self, who: &Value) -> String {
+        let Some(sid) = text(who, "session_id") else { return DEFAULT_LEVEL.into() };
         let data = self.trust_data().await;
         let mut at = who.clone();
         for _ in 0..MAX_PARENTS {
-            if let Some(level) = recorded_in(&data, text(&at, "session_id")) {
-                return level;
-            }
-            if let Some(level) = text(&at, "session_id").and_then(|sid| self.starting_level(sid)) {
+            let Some(here) = text(&at, "session_id") else { break };
+            if let Some(level) = recorded_in(&data, Some(here)).or_else(|| self.starting_level(here)) {
                 return level;
             }
             let Some(parent) = text(&at, "parent").map(str::to_string) else { break };
@@ -152,7 +126,7 @@ impl<G: Gateway> App<G> {
             };
         }
         let known = who.get("known").is_none_or(|k| truthy(Some(k)));
-        self.level_of(text(who, "session_id"), known).await
+        if known || self.for_session(sid).await.is_ok() { DEFAULT_LEVEL } else { UNKNOWN_SESSION_LEVEL }.into()
     }
 
     /// Record `level` for a new session.
