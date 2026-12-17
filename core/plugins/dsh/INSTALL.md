@@ -57,7 +57,7 @@ The fork loads `$DSH_HOME/hooks.json` through its `hooks-claude-code` bridge, on
 | `report` | `PostToolUse` `todo_write`, `exit_plan_mode` | puts todos and an approved plan on the card |
 | `cap` | `PreToolUse` `subagent`, `SubagentStart`, `SubagentStop` | caps subagents, counting a child against its parent. Every hook signs a key for the payload's session into `AWM_SESSION_KEY` when dsh has a record of it, so a trusted session is not capped. |
 
-**CAUTION** The bridge package `@deepseek-ai/dsh-hooks-claude-code` is not a dependency of `apps/cli`, and the fork fails to boot on the `hooks-claude-code` row of the profile patch until it is. The fork changes a model only through dsh or its own page, and the page's change reaches the next prompt only after the next compact.
+The fork changes a model only through dsh or its own page, and the page's change reaches the next prompt only after the next compact.
 
 ## Session events
 
@@ -90,7 +90,7 @@ Run `bootstrap-fork.sh` to create and build the fork. It takes the steps `layout
 
 dsh launches `<fork>/apps/cli/lib/bin.js` with the node binary in the directory that `<state>/node-bin` names. The service runs under systemd's minimal PATH, which holds no suitable node.
 
-The fork carries awm patches on its `feat/cxh` line: a session key on tool calls, `archived` in `session.list`, the routes `session.unload` and `session.move`, and a first model request that waits for the SessionStart hook. The key exists only when the harness starts with `AWM_SESSION_SECRET_FILE` set, and only an `mcp-client` row with `sessionKey: true` sends it. **CAUTION** The file's 32 bytes sign every session key. The harness never passes the variable on to a shell tool or an MCP server.
+The fork carries awm patches on its `feat/cxh` line: a session key on tool calls, `archived` in `session.list`, the routes `session.unload` and `session.move`, and a first model request that waits for the SessionStart hook. The key exists only when the harness starts with `AWM_SESSION_SECRET_FILE` set, and only an `mcp-client` row with `sessionKey: true` sends it. **CAUTION** The file's 32 bytes sign every session key. The harness never passes the variable on to a shell tool or an MCP server. dsh counts a key only when the caller runs inside the fork's process tree or sends no pid, so a key held by another process or harness names nothing. The fork starts with `AWM_HARNESS=ds` and only a listed set of the service's environment: `PATH`, `HOME`, the `AWM_*` locators and the `DSH_*` variables (see `inherited` in `supervisor.rs`), never the service's hub token.
 
 The harness's `release` worktree always reports `dirty` true. awm's scope healing deletes the tracked `CLAUDE.md` symlink there, and the fork does not need the file.
 

@@ -515,10 +515,19 @@ impl Sessions {
         Ok(json!({"ok": true, "stopped": true, "retired": true, "unloaded": unloaded, "archived": archived}))
     }
 
+    /// Cancel a session's turn. The fork answers `session-not-found` for a session with no loaded
+    /// agent, as after a restart of the fork or a move, and that is nothing to cancel.
+    async fn cancel(&self, id: &str) -> Result<(), ForkError> {
+        match self.fork.rpc("session.cancel", json!({"sessionId": id})).await {
+            Err(e) if e.0.contains("session-not-found") => Ok(()),
+            other => other.map(|_| ()),
+        }
+    }
+
     /// Cancel the turn and, without `keep`, unload and archive the session in the fork.
     async fn retire_in_fork(&self, id: &str, live: bool, keep: bool) -> Result<(bool, bool), ForkError> {
         if live {
-            self.fork.rpc("session.cancel", json!({"sessionId": id})).await?;
+            self.cancel(id).await?;
         }
         if keep {
             return Ok((false, false));
@@ -1177,6 +1186,15 @@ pub mod tests {
         w.s.stop(&back, false, false, &Who::default()).await.unwrap();
         assert_eq!(w.s.by_id(R9).await.unwrap().unwrap()["live"], false, "a later stop retires it again");
         w.s.resume(&row, None).await.unwrap();
+        // A session with no loaded agent has nothing to cancel, and is still unloaded and archived.
+        w.stub.with(|g| g.errors.push(("session.cancel".into(), "session-not-found".into(), "no agent".into())));
+        let archives = w.stub.count("workspace.archiveSession");
+        let out = w.s.stop(&back, false, false, &Who::default()).await.unwrap();
+        assert_eq!((out["retired"].clone(), out["archived"].clone()), (json!(true), json!(true)), "{out}");
+        assert_eq!(w.stub.count("workspace.archiveSession"), archives + 1);
+        assert!(w.s.records.get(R9).unwrap().retired);
+        w.s.resume(&row, None).await.unwrap();
+        w.stub.with(|g| g.errors.clear());
         let me = Who { session: Some(R9.into()), ..Who::default() };
         let own = w.s.stop(&row, false, false, &me).await.unwrap();
         assert_eq!(own["ok"], false, "stopping oneself needs confirm");
@@ -1206,6 +1224,13 @@ pub mod tests {
         let out = w.s.set(&row, &json!({"cwd": to})).await.unwrap();
         assert_eq!(out["ok"], false, "{out}");
         assert_eq!(w.stub.count("session.move"), moved, "a move that cannot be noted is not made");
+        // A refusal from the fork reaches the caller as it came and leaves the record's folder alone.
+        std::fs::remove_dir(&moves).unwrap();
+        w.stub.with(|g| g.errors.push(("session.move".into(), "session-busy".into(), "a compaction is running".into())));
+        let before = w.s.records.get(R9).and_then(|r| r.cwd);
+        let refused = w.s.set(&row, &json!({"cwd": to})).await.unwrap_err();
+        assert!(refused.0.contains("session-busy") && refused.0.contains("a compaction is running"), "{refused:?}");
+        assert_eq!(w.s.records.get(R9).and_then(|r| r.cwd), before);
     }
 
     #[tokio::test]
