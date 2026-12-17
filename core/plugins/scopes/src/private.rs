@@ -47,14 +47,14 @@ impl Op {
             return Err(Fail::not_found(format!("Project '{project}' not found")));
         }
         match scope {
-            None => Ok(self.paths.projects.join(project)),
+            None => Ok(self.paths.projects.dir(project)),
             Some(s) => self.scope_worktree(project, s),
         }
     }
 
     /// Every registered project directory and scope worktree but `project`'s own directory.
     fn other_dirs(&self, project: &str) -> Result<Vec<PathBuf>, Fail> {
-        let mut dirs: Vec<PathBuf> = self.known_projects()?.into_iter().filter(|n| n != project).map(|n| self.paths.projects.join(n)).collect();
+        let mut dirs: Vec<PathBuf> = self.known_projects()?.into_iter().filter(|n| n != project).map(|n| self.paths.projects.dir(&n)).collect();
         let rows: Vec<(String, String, String)> = self.read(|c| {
             let mut stmt = c.prepare("SELECT p.name AS project, a.scope, a.worktree FROM agents a JOIN projects p ON p.id = a.project_id")?;
             let it = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
@@ -79,20 +79,23 @@ impl Op {
         Ok(clashes.into_iter().collect())
     }
 
+    /// Change the marks file under its lock.
+    pub fn edit_marks(&self, change: impl FnOnce(&mut Vec<privacy::Mark>) -> Result<(), Fail>) -> Result<(), Fail> {
+        let _held = WRITE.lock().unwrap_or_else(|p| p.into_inner());
+        let mut marks = privacy::marks().map_err(unreadable)?;
+        change(&mut marks)?;
+        privacy::write_marks(&marks.iter().map(|m| json!(m)).collect::<Vec<_>>()).map_err(unreadable)?;
+        Ok(())
+    }
+
     /// Mark or unmark a project, or one scope of it, private. Returns the project's marks.
     pub fn set_private(&self, project: &str, scope: Option<&str>, private: bool) -> Result<Value, Fail> {
         let scope = scope.filter(|s| !s.is_empty());
         {
-            let _held = WRITE.lock().unwrap_or_else(|p| p.into_inner());
-            let current = privacy::marks().map_err(unreadable)?;
-            let mut rest: Vec<Value> = current
-                .iter()
-                .filter(|m| !(m.project == project && m.scope.as_deref() == scope))
-                .map(|m| json!({"project": m.project, "scope": m.scope, "path": m.path}))
-                .collect();
-            if private {
-                let path = self.target_path(project, scope)?;
-                let clashes = self.slug_collisions(project, &path)?;
+            let target = |m: &privacy::Mark| m.project == project && m.scope.as_deref() == scope;
+            let path = if private { Some(self.target_path(project, scope)?) } else { None };
+            if let Some(path) = &path {
+                let clashes = self.slug_collisions(project, path)?;
                 if !clashes.is_empty() {
                     return Err(Fail::value(format!(
                         "cannot mark {} private: transcripts of {} share its slug prefix and would be hidden too",
@@ -100,11 +103,19 @@ impl Op {
                         clashes.join(", ")
                     )));
                 }
-                rest.push(json!({"project": project, "scope": scope, "path": path_str(&path)}));
-            } else if rest.len() == current.len() {
-                self.target_path(project, scope)?;
             }
-            privacy::write_marks(&rest).map_err(unreadable)?;
+            self.edit_marks(|marks| {
+                let Some(path) = path else {
+                    let before = marks.len();
+                    marks.retain(|m| !target(m));
+                    return if marks.len() == before { self.target_path(project, scope).map(drop) } else { Ok(()) };
+                };
+                let mark = privacy::Mark { project: project.into(), scope: scope.map(str::to_string), path: path_str(&path) };
+                if !marks.contains(&mark) {
+                    marks.push(mark);
+                }
+                Ok(())
+            })?;
         }
         let marks: Vec<Value> = privacy::marks()
             .map_err(unreadable)?

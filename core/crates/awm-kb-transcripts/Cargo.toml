@@ -13,6 +13,7 @@ awm-pycompat.workspace = true
 awm-store.workspace = true
 awm-index.workspace = true
 awm-kb-source = { path = "../awm-kb-source" }
+awm-sight = { path = "../awm-sight" }
 anyhow.workspace = true
 futures-util.workspace = true
 lancedb = { version = "0.41", default-features = false }

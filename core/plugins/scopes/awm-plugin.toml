@@ -15,9 +15,13 @@ major = 1
 level = "public"
 verbs = [
     "awm_sweep", "claim", "claims", "complete", "create", "delete", "ensure", "git_gather",
-    "git_scatter", "heal", "private", "project_ensure", "ref_resolve", "release", "repair",
-    "resolve", "search", "sync", "tag", "withdraw",
+    "git_scatter", "heal", "private", "project_ensure", "ref_resolve", "release", "relocate",
+    "repair", "resolve", "search", "sync", "tag", "withdraw",
 ]
+
+# Moves folders on this node's disk.
+[tool.verb.relocate]
+level = "local"
 
 [needs]
 secrets = []

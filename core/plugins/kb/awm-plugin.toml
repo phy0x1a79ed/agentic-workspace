@@ -17,13 +17,27 @@ node = true
 major = 1
 level = "public"
 verbs = [
-    "ack", "addenda", "brief_edit", "brief_history", "brief_read", "brief_set", "edit",
+    "ack", "addenda", "brief_edit", "brief_history", "brief_read", "brief_set", "cache_get",
+    "cache_private", "cache_push", "cache_query", "edit",
     "fetch", "history", "inbox", "journal_get", "journal_query", "lineage", "lineage_import",
     "note_read", "post", "precedent_import", "reads", "render", "retag", "session_parent",
     "tag_add", "tag_edit", "tag_list", "tag_receive", "transcript_prune", "transcript_query",
     "transcript_restore", "transcript_runs", "transcript_search", "transcript_status",
     "transcript_sweep",
 ]
+
+# The standby node's copies of other journals face the other nodes' kb, never an agent.
+[tool.verb.cache_get]
+user = false
+
+[tool.verb.cache_private]
+user = false
+
+[tool.verb.cache_push]
+user = false
+
+[tool.verb.cache_query]
+user = false
 
 # The archive's upkeep faces plugins, and never another node.
 [tool.verb.transcript_prune]
@@ -51,6 +65,13 @@ major = 1
 implements = ["search@1"]
 level = "public"
 verbs = ["get", "judge", "judgements", "query", "sources", "status"]
+
+# A private search asks Tony in the calling session's name.
+[tool.verb.get]
+identity = true
+
+[tool.verb.query]
+identity = true
 
 [needs]
 secrets = []
@@ -87,7 +108,13 @@ soft = true
 
 [[calls]]
 tool = "journal"
-verbs = ["tag_list", "tag_receive"]
+verbs = ["cache_get", "cache_private", "cache_push", "cache_query", "tag_list", "tag_receive"]
+soft = true
+
+# Tony's approval of a private search.
+[[calls]]
+tool = "operations"
+verbs = ["approval_get", "approval_request", "approval_wait", "keys"]
 soft = true
 
 [[calls]]

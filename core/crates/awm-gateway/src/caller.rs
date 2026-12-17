@@ -11,6 +11,7 @@
 
 use std::path::Path;
 
+use awm_projects::Projects;
 use awm_proto::Caller;
 use serde_json::Value;
 
@@ -83,30 +84,15 @@ pub fn ppid_of(pid: u32) -> Option<u32> {
     stat[stat.rfind(')')? + 2..].split_whitespace().nth(1)?.parse().ok()
 }
 
-/// `<project>/<scope>` of a directory under `projects`, as `awm.config.scope_of` reads it:
-/// the deepest enclosing git worktree, the directory that holds a `.git`, else the path below
-/// the project.
-pub fn scope_of(cwd: &Path, projects: &Path) -> Option<String> {
-    let root = projects.canonicalize().ok()?;
-    let cwd = cwd.canonicalize().ok()?;
-    let parts: Vec<String> =
-        cwd.strip_prefix(&root).ok()?.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-    if parts.len() < 2 {
-        return None;
-    }
-    let depth = (2..=parts.len()).rev().find(|&d| root.join(parts[..d].join("/")).join(".git").exists()).unwrap_or(parts.len());
-    Some(format!("{}/{}", parts[0], parts[1..depth].join("/")))
-}
-
 /// Fill `session`, `trust` and `scope` of a local caller from what the walk found, and
 /// return the mode the session runs in, when a mode may gate it.
-pub fn fill(caller: &mut Caller, lookup: &Lookup, projects: &Path) -> Option<String> {
+pub fn fill(caller: &mut Caller, lookup: &Lookup, projects: &Projects) -> Option<String> {
     let text = |a: &Value, k: &str| a.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
     match lookup {
         Lookup::Session(a) => {
             caller.session = text(a, "session_id");
             caller.trust = Some(text(a, "trust").unwrap_or_else(|| FAILED_LOOKUP_TRUST.to_string()));
-            caller.scope = text(a, "cwd").and_then(|cwd| scope_of(Path::new(&cwd), projects));
+            caller.scope = text(a, "cwd").and_then(|cwd| projects.scope_of(Path::new(&cwd))).map(|(p, s)| format!("{p}/{s}"));
             caller.name = text(a, "name");
             caller.kind = text(a, "kind");
             // reflection says `null` for a session no restricted mode started, and leaves the
@@ -153,12 +139,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn projects() -> (tempfile::TempDir, std::path::PathBuf) {
+    fn projects() -> (tempfile::TempDir, Projects) {
         let tmp = tempfile::tempdir().unwrap();
         let projects = tmp.path().join("projects");
         std::fs::create_dir_all(projects.join("awm/redux-x/core/src")).unwrap();
         std::fs::write(projects.join("awm/redux-x/.git"), "gitdir: ../.bare/worktrees/redux-x\n").unwrap();
-        std::fs::create_dir_all(projects.join("loose/a/b")).unwrap();
+        let projects = Projects::of(tmp.path());
         (tmp, projects)
     }
 
@@ -177,7 +163,7 @@ mod tests {
     #[test]
     fn a_lookup_answer_fills_the_caller_and_names_its_mode() {
         let (_tmp, projects) = projects();
-        let cwd = projects.join("awm/redux-x/core/src");
+        let cwd = projects.dir("awm").join("redux-x/core/src");
         let answer = json!({"ok": true, "known": true, "session_id": "cc0f1e", "trust": "cooperative", "mode": null, "cwd": cwd,
                             "name": "redux/x"});
         let unread = json!({"known": true, "session_id": "cc0f1e", "trust": "cooperative", "cwd": cwd});
@@ -229,46 +215,6 @@ mod tests {
         });
         assert!(lookup_expected(&refused, &config(&["*"])), "refused at load");
         assert!(lookup_expected(&load, &config(&["journal", "reflection"])), "named but in no root");
-    }
-
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git").current_dir(dir).args(args).output().expect("git runs");
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
-    }
-
-    /// The workspace layout: a bare repo per project, a worktree per scope, a scope nested
-    /// inside another, and a session whose cwd is a subfolder.
-    #[test]
-    fn a_scope_is_the_deepest_enclosing_worktree_of_a_bare_repo() {
-        let tmp = tempfile::tempdir().unwrap();
-        let projects = tmp.path().join("projects");
-        let p = projects.join("proj");
-        std::fs::create_dir_all(&p).unwrap();
-        git(&p, &["init", "-q", "--bare", ".bare"]);
-        let bare = p.join(".bare");
-        let tree = git(&bare, &["mktree"]);
-        let commit = git(&bare, &["-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "-m", "root", &tree]);
-        git(&bare, &["branch", "dev", &commit]);
-        git(&bare, &["branch", "feat/build", &commit]);
-        git(&bare, &["branch", "feat/build-x", &commit]);
-        git(&bare, &["worktree", "add", "-q", "../dev", "dev"]);
-        git(&bare, &["worktree", "add", "-q", "../redux-build", "feat/build"]);
-        git(&bare, &["worktree", "add", "-q", "../redux-build/x", "feat/build-x"]);
-        std::fs::create_dir_all(p.join("redux-build/x/core/src")).unwrap();
-        std::fs::create_dir_all(p.join("redux-build/docs")).unwrap();
-        std::fs::create_dir_all(p.join("dev/.awm")).unwrap();
-        std::fs::create_dir_all(p.join("loose/a")).unwrap();
-        let at = |rel: &str| scope_of(&p.join(rel), &projects);
-        assert_eq!(at("dev").as_deref(), Some("proj/dev"));
-        assert_eq!(at("dev/.awm").as_deref(), Some("proj/dev"), "a leftover .awm/ marks nothing");
-        assert_eq!(at("redux-build").as_deref(), Some("proj/redux-build"));
-        assert_eq!(at("redux-build/docs").as_deref(), Some("proj/redux-build"));
-        assert_eq!(at("redux-build/x").as_deref(), Some("proj/redux-build/x"), "the nested worktree wins");
-        assert_eq!(at("redux-build/x/core/src").as_deref(), Some("proj/redux-build/x"));
-        assert_eq!(at("loose/a").as_deref(), Some("proj/loose/a"), "under no worktree: its own path");
-        assert_eq!(at("").as_deref(), None);
-        assert_eq!(scope_of(tmp.path(), &projects), None);
     }
 
     #[test]

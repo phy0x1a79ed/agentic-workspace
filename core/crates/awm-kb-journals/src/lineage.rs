@@ -12,9 +12,11 @@ use std::path::Path;
 use awm_plugin_sdk::ids::SessionId;
 use awm_pycompat::repr::str_repr;
 use awm_pycompat::time::now_ms;
+use awm_sight::Sight;
 use awm_store::rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Map, Value};
 
+use crate::caller::hides_post;
 use crate::posts::{and, eq, has_tag, Post};
 use crate::schema::JOURNAL;
 use crate::{py_repr, truthy, Fail, Journals, Result};
@@ -143,7 +145,7 @@ impl Journals {
     }
 
     /// The journals `session` read, newest read first.
-    pub async fn reads(&self, session: &str, limit: i64) -> Result<Vec<Value>> {
+    pub async fn reads(&self, session: &str, limit: i64, sight: &Sight) -> Result<Vec<Value>> {
         let s = session.to_string();
         let rows: Vec<(String, i64, i64, i64)> = self.db.blocking_read(move |c| {
             let mut stmt = c.prepare("SELECT post_id, first_read, last_read, times FROM session_reads WHERE session=? ORDER BY last_read DESC")?;
@@ -151,11 +153,11 @@ impl Journals {
             Ok::<_, Fail>(rows)
         })?;
         let ids: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
-        let posts = self.posts_by_id(&ids).await?;
+        let (posts, names) = (self.posts_by_id(&ids).await?, self.tag_names()?);
         Ok(rows
             .into_iter()
             .filter_map(|(id, first, last, times)| {
-                let p = posts.get(&id)?;
+                let p = posts.get(&id).filter(|p| !hides_post(sight, p, &names))?;
                 Some(json!({
                     "journal": id, "project": p.project, "scope": p.scope, "title": first_line_title(p),
                     "session": p.meta().get("session").cloned().unwrap_or(Value::Null),
@@ -167,15 +169,17 @@ impl Journals {
     }
 
     /// The journals that `session`'s own journals cite, with the session each covers.
-    pub async fn cited_by_session(&self, session: &str) -> Result<Vec<Value>> {
+    pub async fn cited_by_session(&self, session: &str, sight: &Sight) -> Result<Vec<Value>> {
+        let names = self.tag_names()?;
         let mut own = self.scan(&and(&[eq("session", session), has_tag(JOURNAL)])).await?;
+        own.retain(|p| !hides_post(sight, p, &names));
         own.sort_by_key(|p| (p.ms, p.seq));
         let cited: Vec<String> = own.iter().flat_map(|p| p.cites.clone()).collect();
         let targets = self.posts_by_id(&cited).await?;
         let mut out = Vec::new();
         for p in &own {
             for c in &p.cites {
-                if let Some(t) = targets.get(c) {
+                if let Some(t) = targets.get(c).filter(|t| !hides_post(sight, t, &names)) {
                     out.push(json!({"journal": c, "session": t.meta().get("session").cloned().unwrap_or(Value::Null), "from": p.id}));
                 }
             }
@@ -184,9 +188,9 @@ impl Journals {
     }
 
     /// The union of the citations of every journal `session` wrote.
-    pub async fn cites_of(&self, session: &str) -> Result<Vec<Value>> {
+    pub async fn cites_of(&self, session: &str, sight: &Sight) -> Result<Vec<Value>> {
         let mut seen = HashSet::new();
-        Ok(self.cited_by_session(session).await?.into_iter().filter(|c| seen.insert(c["journal"].to_string())).collect())
+        Ok(self.cited_by_session(session, sight).await?.into_iter().filter(|c| seen.insert(c["journal"].to_string())).collect())
     }
 
     /// Record who started a session. The first link wins; false when nothing changed.
@@ -201,14 +205,20 @@ impl Journals {
             return Ok(false);
         }
         let at = at.unwrap_or_else(|| awm_pycompat::time::now_us() as f64 / 1e6);
+        let link = json!({"session": session, "parent": parent, "how": how, "node": node, "at": at});
         let (how, node) = (how.to_string(), node.to_string());
-        self.db.blocking_write(move |tx| {
+        let new = self.db.blocking_write(move |tx| {
             let n = tx.execute(
                 "INSERT OR IGNORE INTO session_parents (session, parent, how, node, at) VALUES (?,?,?,?,?)",
                 params![session, parent, how, node, at],
             )?;
             Ok::<_, Fail>(n > 0)
-        })
+        })?;
+        if new {
+            self.number(vec![crate::changes::link_change(&link)])?;
+            self.moved.notify_one();
+        }
+        Ok(new)
     }
 
     pub fn parent_of(&self, session: &str) -> Result<Option<Value>> {
@@ -225,7 +235,7 @@ impl Journals {
     }
 
     /// Every edge reachable forward from `session_id`: parents, then what each debrief cites.
-    pub async fn walk(&self, session_id: &str, limit: usize) -> Result<Value> {
+    pub async fn walk(&self, session_id: &str, limit: usize, sight: &Sight) -> Result<Value> {
         let start = SessionId::checked(session_id).ok_or_else(|| Fail::value(format!("{} is not a session id", str_repr(session_id))))?;
         let mut edges = Vec::new();
         let mut seen = HashSet::from([start.clone()]);
@@ -241,7 +251,7 @@ impl Journals {
                     queue.push_back(parent);
                 }
             }
-            for c in self.cited_by_session(&s).await? {
+            for c in self.cited_by_session(&s, sight).await? {
                 edges.push(json!({"from": s, "to": c["journal"], "kind": "cite", "via": c["from"], "session": c["session"]}));
                 if let Some(cs) = c["session"].as_str().filter(|x| !x.is_empty()) {
                     if seen.insert(cs.to_string()) {

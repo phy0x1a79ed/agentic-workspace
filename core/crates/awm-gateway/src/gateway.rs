@@ -1023,9 +1023,9 @@ impl Gateway {
                "how": "A picked tool lists with every session. tools(verb=\"load\", args={name:<tool>}) lists any other tool in this session; tools(verb=\"describe\", args={name:<tool>}) gives a tool's params, loaded or not."})
     }
 
-    /// `<workspace>/projects`. The workspace defaults to the parent of the state dir, `<workspace>/.awm`.
-    pub fn projects_dir(&self) -> PathBuf {
-        self.cfg().workspace_dir(&self.state).join("projects")
+    /// The workspace's projects. The workspace defaults to the parent of the state dir, `<workspace>/.awm`.
+    pub fn projects(&self) -> awm_projects::Projects {
+        awm_projects::Projects::of(&self.cfg().workspace_dir(&self.state))
     }
 
     pub fn status(&self) -> Value {

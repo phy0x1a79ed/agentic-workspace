@@ -27,9 +27,13 @@ The deploy unpacks the model files from the artifact in `scripts/models.pin` to 
 | `services/transcripts/transcripts.db` | transcripts' own store |
 | `services/kb/lance/papers/` | the papers generations and `CURRENT`, about 28 GB each, on altair only |
 | `services/kb/lance/<source>/` | the derived index of each other search source |
+| `services/kb/cache/` | on the standby node, the copies of other nodes' journals, with private posts in their own indexes |
+| `services/search/private-requests.json` | each session's last request for a private search |
 | `services/kb/trilium.json` | the digest of each vault note the trilium index holds |
 
 **CAUTION** `services/kb/lance/trilium/` holds a copy of the vault's notes, on every node whose trilium serves a vault. Only a trusted caller on that node reads it through search. To drop it, delete the directory and `trilium.json`. kb's next start builds it again.
+
+Each owner of a copy refills it on its next push when `services/kb/cache/` is gone, so no backup needs it.
 
 At its first start kb copies every post of the frozen tables into LanceDB. It refuses to serve until LanceDB holds each post and, with the model loaded, every post has its chunks. A marker file records the pass, so no later start copies again. Run `kb state --help` for the state check subcommands.
 

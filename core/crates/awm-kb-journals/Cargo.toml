@@ -14,14 +14,18 @@ awm-index.workspace = true
 awm-embed.workspace = true
 awm-trust = { path = "../../sdk/0.4.0/awm-trust" }
 awm-kb-source = { path = "../awm-kb-source" }
+awm-sight = { path = "../awm-sight" }
 anyhow.workspace = true
 futures-util.workspace = true
 lancedb = { version = "0.41", default-features = false }
+inotify = "0.11"
 regex = "1"
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+awm-trust = { path = "../../sdk/0.4.0/awm-trust", features = ["testing"] }
 tempfile.workspace = true

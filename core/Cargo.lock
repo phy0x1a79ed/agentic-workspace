@@ -700,6 +700,7 @@ name = "awm-gateway"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "awm-projects",
  "awm-proto 0.1.0",
  "awm-trust 0.1.0",
  "axum",
@@ -785,6 +786,7 @@ dependencies = [
  "awm-kb-source",
  "awm-plugin-sdk 0.4.0",
  "awm-pycompat",
+ "awm-sight",
  "futures-util",
  "serde_json",
  "sha2 0.10.9",
@@ -803,11 +805,14 @@ dependencies = [
  "awm-kb-source",
  "awm-plugin-sdk 0.4.0",
  "awm-pycompat",
+ "awm-sight",
  "awm-store",
  "awm-trust 0.4.0",
  "futures-util",
+ "inotify",
  "lancedb",
  "regex",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -845,7 +850,9 @@ dependencies = [
  "awm-kb-source",
  "awm-plugin-sdk 0.4.0",
  "awm-pycompat",
+ "awm-sight",
  "awm-store",
+ "awm-trust 0.4.0",
  "futures-util",
  "indexmap 2.14.2",
  "serde",
@@ -860,9 +867,16 @@ dependencies = [
 name = "awm-kb-source"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "awm-index",
+ "awm-plugin-sdk 0.4.0",
+ "awm-sight",
+ "awm-trust 0.4.0",
  "futures-util",
+ "serde",
  "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -875,6 +889,7 @@ dependencies = [
  "awm-kb-source",
  "awm-plugin-sdk 0.4.0",
  "awm-pycompat",
+ "awm-sight",
  "awm-store",
  "fancy-regex",
  "flate2",
@@ -900,6 +915,7 @@ dependencies = [
  "awm-kb-source",
  "awm-plugin-sdk 0.4.0",
  "awm-pycompat",
+ "awm-sight",
  "futures-util",
  "serde_json",
  "sha2 0.10.9",
@@ -1019,6 +1035,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "awm-plugin-sdk 0.4.0",
+ "awm-projects",
  "awm-statecheck",
  "base64 0.22.1",
  "chacha20poly1305",
@@ -1110,6 +1127,8 @@ dependencies = [
  "anyhow",
  "awm-dvcdata",
  "awm-plugin-sdk 0.4.0",
+ "awm-projects",
+ "awm-sight",
  "awm-statecheck",
  "base64 0.22.1",
  "chrono",
@@ -1292,7 +1311,9 @@ dependencies = [
  "anyhow",
  "awm-dvcdata",
  "awm-plugin-sdk 0.4.0",
+ "awm-projects",
  "awm-pycompat",
+ "awm-sight",
  "awm-statecheck",
  "awm-store",
  "clap",
@@ -1419,6 +1440,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "awm-projects"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "awm-proto"
 version = "0.1.0"
 dependencies = [
@@ -1462,6 +1490,17 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "awm-sight"
+version = "0.1.0"
+dependencies = [
+ "awm-plugin-sdk 0.4.0",
+ "awm-pycompat",
+ "serde_json",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]
@@ -4222,6 +4261,28 @@ dependencies = [
  "hashbrown 0.17.1",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "inotify"
+version = "0.11.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4cc00ea907cab49550b7da656f80ebb97be1b997d931fbcd28d39734e17ce592"
+dependencies = [
+ "bitflags 2.13.2",
+ "futures-util",
+ "inotify-sys",
+ "libc",
+ "tokio",
+]
+
+[[package]]
+name = "inotify-sys"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c033f80b2c113cdf91ab7a33faa9cbc014726dcad99880c8609af2a370edf37d"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

@@ -134,10 +134,10 @@ fn a_made_branch_that_moved_survives_the_rollback() {
     let moved = Arc::new(std::sync::Mutex::new(None::<String>));
     let seen = moved.clone();
     let r = common::rig_with(move |app| {
-        let ws = app.paths.projects.clone();
+        let ws = app.paths.projects.dir(P);
         app.fault = Some(Arc::new(move |p| {
             if p == "registered" {
-                *seen.lock().unwrap() = Some(commit(&ws.join(P).join("fresh"), "late"));
+                *seen.lock().unwrap() = Some(commit(&ws.join("fresh"), "late"));
                 return Err(Fail::runtime("index down"));
             }
             Ok(())
