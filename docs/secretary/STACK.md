@@ -34,8 +34,9 @@ conversation
 - watching: "help me keep track of key events and help me schedule"
   - Wealthsimple: "I kind of don't want to watch stocks every day because it's bad for my heart." Proposed: no daily moves, only things to act on or things that are wrong.
 - memory: what it keeps between conversations, and where.
-- sight: "Absolutely everything." Includes private projects. Who can read its own transcripts is settled in hidden.
+- sight: "Absolutely everything." Includes private projects. Open: who can read its transcripts.
 - distance: "there will maybe be like multiple models running this, just so there can be some distance between things like email and all the power."
+  - Proposed: the helper runs under its own system account or container on mizar, so a session that runs as `tony` cannot read its files and passwords.
   - Proposed: a reader model with no power handles mail and other outside text, and passes a summary to the model that can act.
 - name: "I want like a real person name."
 - order: how it ships beside the Houston build.
@@ -57,4 +58,4 @@ None is running.
 
 ## Closed
 
-- gate, action-window, hidden
+- gate, action-window, peers

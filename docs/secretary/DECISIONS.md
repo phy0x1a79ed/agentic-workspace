@@ -36,15 +36,18 @@ This file holds one section per closed topic of the helper agent interview, in t
 
 **Where it lands.** Houston does not exist yet. Its session, cxh/unified-chat, needs to know that Events takes an entry kind that one agent alone can create.
 
-## hidden, 2026-12-17
+## peers, 2026-12-17
 
-**Question.** Can other sessions see the helper?
+**Question.** How do the helper and the worker sessions reach each other, and who may stop the helper?
 
-**Tony's words.** "the secretary shouldn't be listed as like a peer session."
+**Tony's words.** "Communication across agents, so like from the helper to actual worker sessions, and then from worker sessions to the helper, should be possible. But I think this is more like speak when spoken to." "The helper wouldn't need like constant updates back though. The helper can just go and check if it wants to." "I guess retire should be possible. Maybe just like guarded somehow. Maybe none of this actually matters".
 
 **Design.**
-- The helper is in no session list that another agent can read. No agent can message it, and its journals and transcripts are in no agent's search. Tony sees it in Houston.
-- A stuck session posts its request to Events, as it does for Tony. The helper reads Events. When a sign-in is done, the session gets the answer on its own entry, with no mention of the helper.
-- Claude Code lists local sessions by itself, outside awm. So the helper needs its own system account or container on mizar. That also keeps its files and passwords from sessions that run as `tony`.
+- The helper is an ordinary peer that workers can see and message. This replaces the earlier plan to hide it. Its power to create an action stays unknown to other sessions, as action-window says.
+- The helper messages a worker at key points: to start it, to correct it, and to tell it that a sign-in is done.
+- A worker answers when the helper asks it something, and sends no progress updates. The helper reads the worker's state and journals when it wants to know.
+- A worker that needs Tony posts to Events, as before.
+- The helper runs as a seat. Its memory is on disk, so a new session can take over.
+- A worker's request to stop or interrupt the helper needs Tony's OK. Tony can restart it from Houston.
 
-**Not tested.** That a separate account keeps it out of Claude Code's own list.
+**Evidence, read from source.** A seat has no stop guard today. Any trusted session may stop any session (`core/plugins/reflection/src/trust.rs`), and `stop_other` refuses only a job that `start_other` did not create. After such a stop, the seat starts a new agent on its next message and does not resume the old conversation (`core/plugins/channel/src/seat/engine.rs`).
