@@ -451,7 +451,7 @@ fn heal_worktree_drops_untracked_chrome_and_keeps_tracked_files() {
     init(&wt, &["AGENTS.md"]);
     std::os::unix::fs::symlink("AGENTS.md", wt.join("CLAUDE.md")).unwrap();
     let dry = r.op.heal_worktree(&wt, "proj-a", "s1", true).unwrap();
-    assert_eq!(dry["claude_md"], json!("deleted:symlink"));
+    assert_eq!(dry["claude_md"], json!("deleted:untracked"));
     assert!(std::fs::symlink_metadata(wt.join("CLAUDE.md")).is_ok());
     r.op.heal_worktree(&wt, "proj-a", "s1", false).unwrap();
     assert!(std::fs::symlink_metadata(wt.join("CLAUDE.md")).is_err());
@@ -462,6 +462,12 @@ fn heal_worktree_drops_untracked_chrome_and_keeps_tracked_files() {
     init(&wt, &["CLAUDE.md"]);
     assert_eq!(r.op.heal_worktree(&wt, "proj-a", "s1", false).unwrap()["claude_md"], Value::Null);
     assert!(wt.join("CLAUDE.md").exists());
+
+    let wt = r.tmp.path().join("wt4");
+    init(&wt, &["AGENTS.md"]);
+    std::os::unix::fs::symlink("AGENTS.md", wt.join("CLAUDE.md")).unwrap();
+    git(&wt, &["add", "CLAUDE.md"]);
+    assert_eq!(r.op.heal_worktree(&wt, "proj-a", "s1", false).unwrap()["claude_md"], Value::Null, "a tracked link stays");
 }
 
 // ---- projects ----------------------------------------------------------------------------

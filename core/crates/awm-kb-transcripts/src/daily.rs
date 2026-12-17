@@ -63,6 +63,7 @@ pub async fn run_once(ctx: &Context, app: &App) {
                 None => false,
                 Some((result, moved)) => {
                     app.index_moved(moved).await;
+                    app.mirror(false).await;
                     if let Err(e) = runs::record(&app.store, "sweep", &result, "timer").await {
                         tracing::error!("transcripts: the daily sweep ran but its row was not written: {e}");
                     }

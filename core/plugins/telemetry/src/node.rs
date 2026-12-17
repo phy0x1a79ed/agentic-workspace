@@ -99,6 +99,7 @@ pub fn message(service: &str, topic: &str, payload: &Value, here: &str) -> Optio
 pub fn session_of(v: &Value) -> Option<Session> {
     let s = |k: &str| v.get(k).and_then(Value::as_str).filter(|x| !x.is_empty()).map(str::to_string);
     let link = s("rc_url").or_else(|| s("link"));
+    let open = v.get("open").filter(|o| ["kind", "value"].iter().all(|k| o.get(*k).is_some_and(Value::is_string))).cloned();
     let state = s("state").filter(|x| ["working", "blocked", "done"].contains(&x.as_str()));
     Some(Session {
         session_id: s("session_id")?,
@@ -108,6 +109,7 @@ pub fn session_of(v: &Value) -> Option<Session> {
         kind: s("kind").or_else(|| s("mode")),
         remote_control: v.get("remote_control").and_then(Value::as_bool).unwrap_or(link.is_some()),
         link,
+        open,
         started: parse_ts(v.get("started_at")).or_else(|| parse_ts(v.get("started"))),
         needs: s("needs").filter(|_| state.as_deref() == Some("blocked")),
         state,
@@ -326,6 +328,17 @@ pub fn services_and_tools(table: &Value, plugins: &Value, doors: &[(String, Stri
     (services, tools, loaded.collect())
 }
 
+/// The reports of every harness as one: the sessions each revived, found live and failed. One
+/// report stands as it is.
+pub fn merge_revive(mut reports: Vec<Value>) -> Option<Value> {
+    if reports.len() <= 1 {
+        return reports.pop();
+    }
+    let join = |key: &str| Value::Array(reports.iter().flat_map(|r| r[key].as_array().cloned().unwrap_or_default()).collect());
+    let ok = reports.iter().all(|r| r["ok"] != false);
+    Some(json!({"ok": ok, "revived": join("revived"), "live": join("live"), "failed": join("failed")}))
+}
+
 /// This boot's id and time.
 pub fn this_boot() -> anyhow::Result<(String, Ts)> {
     let id = procfs::boot_id().ok_or_else(|| anyhow::anyhow!("no boot id"))?;
@@ -334,6 +347,42 @@ pub fn this_boot() -> anyhow::Result<(String, Ts)> {
 }
 
 impl GatewayProbe {
+    /// The harness plugins of this node: a peer's would report that node's sessions.
+    async fn local_harnesses(&self) -> Vec<String> {
+        let rows = self.hub.providers("harness", 1).await.unwrap_or_default();
+        rows.iter().filter(|r| r["node"].as_str().is_some_and(|n| config::label(n) == self.node)).filter_map(|r| r["name"].as_str().map(str::to_string)).collect()
+    }
+
+    /// Every harness's revive report, once all of them say it is this boot's.
+    async fn revive(&self) -> Option<Value> {
+        let mut reports = vec![];
+        for tool in self.local_harnesses().await {
+            match self.hub.call(&tool, "revive_report", json!({}), None).await {
+                Ok(v) if v["unsupported"] == true => {}
+                Ok(v) if v["this_boot"] == true => reports.push(v["report"].clone()),
+                Ok(_) => return None,
+                Err(e) => {
+                    tracing::debug!("{tool} revive_report: {e}");
+                    return None;
+                }
+            }
+        }
+        merge_revive(reports)
+    }
+
+    /// The `harnesses` of `reflection models`, or None when reflection did not answer: a node
+    /// that cannot be asked keeps the figures it reported last.
+    async fn harnesses(&self) -> Option<Vec<Value>> {
+        let opts = awm_plugin_sdk::CallOpts { timeout: Duration::from_secs(60), ..Default::default() };
+        match self.hub.call_with("reflection", "models", json!({}), &opts).await {
+            Ok(v) => v.get("harnesses").and_then(Value::as_array).cloned(),
+            Err(e) => {
+                tracing::debug!("reflection models: {e}");
+                None
+            }
+        }
+    }
+
     /// Send the node's boot and its outsource providers to the roster every [`BEAT`], with the
     /// harness's revive report once it says the report is this boot's, and the whole state every [`RESYNC_BEATS`].
     pub async fn beat(self: Arc<Self>, tx: mpsc::UnboundedSender<Msg>) {
@@ -347,16 +396,16 @@ impl GatewayProbe {
             if beat % RESYNC_BEATS == 0 && tx.send(Msg::Resync).is_err() {
                 return;
             }
-            let revive = match self.hub.call("harness-cc", "revive_report", json!({}), None).await {
-                Ok(v) if v["this_boot"] == true => Some(v["report"].clone()),
-                Ok(_) => None,
-                Err(e) => {
-                    tracing::debug!("harness-cc revive_report: {e}");
-                    None
-                }
-            };
+            let revive = self.revive().await;
             if tx.send(Msg::Item(Box::new(Item::Boot(Boot { id: id.clone(), at, revive })))).is_err() {
                 return;
+            }
+            if beat % RESYNC_BEATS == 1 {
+                if let Some(rows) = self.harnesses().await {
+                    if tx.send(Msg::Item(Box::new(Item::Harnesses { rows }))).is_err() {
+                        return;
+                    }
+                }
             }
             // The gateway routes a node's call to another node's outsource when it has none. That
             // answer names the other node, and this node hosts no providers.
@@ -448,6 +497,25 @@ mod tests {
         assert_eq!(own["node"], "mizar");
         assert_eq!(own["entries"][0]["verbs"], json!([{"name": "list", "level": "public"}]));
         assert_eq!(own["entries"][0]["builds"], json!([{"build": "stable", "up": true}]));
+    }
+
+    #[test]
+    fn the_revive_reports_of_all_harnesses_are_one() {
+        let cc = json!({"ok": true, "revived": ["a1"], "live": ["l1"], "failed": []});
+        let cx = json!({"ok": false, "revived": ["c1"], "live": [], "failed": [{"session_id": "c2", "error": "no thread"}]});
+        assert_eq!(merge_revive(vec![cc.clone()]), Some(cc.clone()));
+        assert_eq!(merge_revive(vec![cc, cx]), Some(json!({"ok": false, "revived": ["a1", "c1"], "live": ["l1"], "failed": [{"session_id": "c2", "error": "no thread"}]})));
+        assert_eq!(merge_revive(vec![]), None);
+    }
+
+    #[test]
+    fn a_session_row_keeps_how_to_open_it_only_when_it_has_one() {
+        let url = json!({"session_id": "cx1", "open": {"kind": "command", "value": "cxh cx1"}});
+        assert_eq!(session_of(&url).unwrap().open, Some(json!({"kind": "command", "value": "cxh cx1"})));
+        for bare in [json!({"session_id": "cc1"}), json!({"session_id": "cc1", "open": null}), json!({"session_id": "cc1", "open": {"kind": "url"}})] {
+            let row = session_of(&bare).unwrap();
+            assert!(row.open.is_none() && serde_json::to_value(&row).unwrap().get("open").is_none(), "{bare}");
+        }
     }
 
     #[test]

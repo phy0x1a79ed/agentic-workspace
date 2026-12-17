@@ -377,7 +377,7 @@ async fn agent(State(v): S, method: Method, h: HeaderMap, Json(b): Json<Value>) 
     }
     let pick = |key| b.get(key).and_then(Value::as_str);
     let note = pick("note_id").filter(|s| !s.is_empty());
-    ok(v.approver.agent(sv(&b, "node"), pick("model"), pick("effort"), note).await)
+    ok(v.approver.agent(sv(&b, "node"), pick("platform").filter(|s| !s.is_empty()), pick("model"), pick("effort"), note).await)
 }
 
 async fn seat_rc(State(v): S, method: Method, h: HeaderMap, Json(b): Json<Value>) -> Response {

@@ -330,21 +330,7 @@ impl Op {
         }
 
         let claude = worktree.join("CLAUDE.md");
-        let is_link = std::fs::symlink_metadata(&claude).is_ok_and(|m| m.file_type().is_symlink());
-        if is_link {
-            let target = std::fs::read_link(&claude).map(|t| t.to_string_lossy().into_owned()).unwrap_or_default();
-            if target == "AGENTS.md" {
-                claude_md = json!("deleted:symlink");
-                if !dry_run {
-                    rm(&claude)?;
-                }
-            } else if !self.is_tracked(worktree, "CLAUDE.md")? {
-                claude_md = json!("deleted:untracked-symlink");
-                if !dry_run {
-                    rm(&claude)?;
-                }
-            }
-        } else if claude.exists() && !self.is_tracked(worktree, "CLAUDE.md")? {
+        if std::fs::symlink_metadata(&claude).is_ok() && !self.is_tracked(worktree, "CLAUDE.md")? {
             claude_md = json!("deleted:untracked");
             if !dry_run {
                 rm(&claude)?;

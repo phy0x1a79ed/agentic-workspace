@@ -86,12 +86,13 @@ def test_the_record_carries_the_session_link_asks_and_approvals_pending_first(wo
     asks = [{"at": 1, "text": "sign in: https://x.test/viewer/vnc.html", "ended_at": 2, "ended_how": "superseded"},
             {"at": 2, "text": "look", "ended_at": None, "ended_how": None}]
     w.upsert(card("a", "needs_you", status="review", reason="look", rc_url="https://claude.ai/code/session_x",
-                  todos=[{"id": "1", "subject": "s", "status": "pending"}], asks=asks,
+                  open={"kind": "command", "value": "cxh --resume x"}, todos=[{"id": "1", "subject": "s", "status": "pending"}], asks=asks,
                   approvals=[{"request_id": "r1", "state": "approved", "summary": "old", "requested_at": 1},
                              {"request_id": "r2", "state": "pending", "summary": "now", "requested_at": 2},
                              {"request_id": "r3", "state": "rejected", "summary": "mid", "requested_at": 3}]))
     rec = json.loads(fake.notes[ids.record_note_id("a")]["content"])
     assert (rec["rc_url"], rec["reason"], rec["section"]) == ("https://claude.ai/code/session_x", "look", "needs_you")
+    assert rec["open"] == {"kind": "command", "value": "cxh --resume x"}
     assert [a["request_id"] for a in rec["approvals"]] == ["r2", "r3", "r1"]
     assert rec["asks"] == asks
 

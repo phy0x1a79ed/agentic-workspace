@@ -24,11 +24,35 @@ fn place(st: &Store, id: &str) -> (String, Value) {
     (s(&c["section"]), c["status"].clone())
 }
 
+/// alcor's queue file predates the `open_how` column: opening it adds the column and keeps its cards.
+#[test]
+fn a_queue_made_before_cards_carried_open_still_opens_and_takes_writes() {
+    let (d, st) = fresh();
+    let path = d.path().join("q.db");
+    st.reconcile(&roster("mizar", vec![live("ccOld", Some("working"))])).unwrap();
+    drop(st);
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute("ALTER TABLE cards DROP COLUMN open_how", []).unwrap();
+    assert!(raw.prepare("SELECT open_how FROM cards").is_err(), "the file now has the previous schema");
+    drop(raw);
+
+    let st = Store::open(&path, false).unwrap();
+    let old = st.card_get("ccOld").unwrap();
+    assert_eq!((s(&old["section"]), old["open"].clone()), ("working".into(), Value::Null), "the old row reads with no open");
+    let with_open = LiveSession { open: Some(json!({"kind": "url", "value": "http://127.0.0.1:9/x"})), ..live("ccOld", Some("working")) };
+    st.reconcile(&roster("mizar", vec![with_open, live("ccNew", Some("blocked"))])).unwrap();
+    assert_eq!(st.card_get("ccOld").unwrap()["open"], json!({"kind": "url", "value": "http://127.0.0.1:9/x"}));
+    assert_eq!(place(&st, "ccNew").0, "needs_you");
+    drop(st);
+    Store::open(&path, false).unwrap().card_get("ccOld").unwrap();
+}
+
 #[test]
 fn the_roster_gives_every_session_a_card_placed_by_its_state() {
     let (_d, st) = fresh();
     let full = LiveSession {
         session_id: "ccA".into(), name: Some("fix-tunnel".into()), link: Some("https://claude.ai/code/a".into()),
+        open: Some(json!({"kind": "command", "value": "cxh --resume ccA"})),
         project: Some("awm".into()), scope: Some("dev".into()), state: Some("working".into()), private: true, ..LiveSession::default()
     };
     let blocked_again = || LiveSession { needs: Some("approve the edit".into()), ..live("ccB", Some("blocked")) };
@@ -37,6 +61,7 @@ fn the_roster_gives_every_session_a_card_placed_by_its_state() {
     let a = st.card_get("ccA").unwrap();
     assert_eq!((s(&a["title"]), s(&a["node"]), s(&a["rc_url"]), s(&a["scope"])), ("fix-tunnel".into(), "mizar".into(), "https://claude.ai/code/a".into(), "dev".into()));
     assert_eq!((a["private"].clone(), s(&a["section"])), (json!(true), "working".into()));
+    assert_eq!((a["open"].clone(), st.card_get("ccC").unwrap()["open"].clone()), (json!({"kind": "command", "value": "cxh --resume ccA"}), Value::Null));
     assert_eq!(place(&st, "ccB"), ("needs_you".into(), json!("blocked")));
     assert_eq!(st.card_get("ccB").unwrap()["reason"], "approve the edit");
     assert_eq!(place(&st, "ccC"), ("idle".into(), Value::Null));
@@ -64,7 +89,7 @@ fn an_ask_waits_in_needs_you_until_the_session_works_again() {
     let mizar = |state| roster("mizar", vec![live("ccA", Some(state))]);
     st.reconcile(&mizar("working")).unwrap();
     let out = st.card_ask("ccA", Some("mizar"), "review", "look at the diff", None).unwrap();
-    assert_eq!(out, json!({"card_id": "ccA", "section": "needs_you", "status": "review", "rc_url": null}));
+    assert_eq!(out, json!({"card_id": "ccA", "section": "needs_you", "status": "review", "rc_url": null, "open": null}));
     st.reconcile(&mizar("working")).unwrap();
     assert_eq!(place(&st, "ccA"), ("needs_you".into(), json!("review")), "the turn that asked is still working: no answer yet");
     st.reconcile(&mizar("done")).unwrap();

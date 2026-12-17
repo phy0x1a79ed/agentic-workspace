@@ -94,6 +94,41 @@ impl Paths {
         self.fork_dir.join("apps/cli/lib/bin.js")
     }
 
+    /// The secret that signs each session's key. The fork reads it through `AWM_SESSION_SECRET_FILE`.
+    pub fn secret_file(&self) -> PathBuf {
+        self.state_dir.join("session.secret")
+    }
+
+    /// One record per session dsh started or has seen a prompt in.
+    pub fn records_dir(&self) -> PathBuf {
+        self.state_dir.join("sessions")
+    }
+
+    /// The hook configuration the fork's Claude Code bridge reads.
+    pub fn hooks_file(&self) -> PathBuf {
+        self.home.join("hooks.json")
+    }
+
+    /// The tracked hook files and their table, in the deployed checkout.
+    pub fn hooks_dir(&self) -> PathBuf {
+        self.workspace.join("core").join("hooks")
+    }
+
+    /// Where the local model's address and key are kept (`local-route.yaml`).
+    pub fn local_route_file(&self) -> PathBuf {
+        self.state_dir.join("local-route.yaml")
+    }
+
+    /// The last boot's revive of pinned sessions.
+    pub fn revive_file(&self) -> PathBuf {
+        self.state_dir.join("revive.json")
+    }
+
+    /// Subagent counters of the cap hook.
+    pub fn subagents_dir(&self) -> PathBuf {
+        self.state_dir.join("subagents")
+    }
+
     pub fn pkg_json(&self) -> PathBuf {
         self.fork_dir.join("package.json")
     }

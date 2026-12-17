@@ -7,7 +7,7 @@ ENV="${AWM_ENV:-awm-wake}"
 
 . "$AWM/plugin-env.sh"
 run "$AWM/service_components/config" --no-deps
-run "$AWM/../core/sdk/0.3.2/gatewayclient" --no-deps
+run "$AWM/../core/sdk/0.4.0/gatewayclient" --no-deps
 run "$HERE"
 
 bake_runtime_env

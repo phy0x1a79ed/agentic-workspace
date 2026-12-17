@@ -524,17 +524,17 @@ async fn an_ask_is_the_cards_ask_until_its_requester_ends_it_or_a_newer_one_come
 #[tokio::test]
 async fn agent_opens_a_card_and_an_order_the_node_verifies() {
     let e = env();
-    assert_eq!(code(e.ap.agent("deneb", None, None, None).await), "not_allowed");
-    assert_eq!(code(e.ap.agent("Bad Node", None, None, None).await), "not_allowed");
+    assert_eq!(code(e.ap.agent("deneb", None, None, None, None).await), "not_allowed");
+    assert_eq!(code(e.ap.agent("Bad Node", None, None, None, None).await), "not_allowed");
     let long = "n".repeat(65);
     for bad in ["", "has space", "x/../y", long.as_str()] {
-        assert_eq!(code(e.ap.agent(AGENT_NODE, None, None, Some(bad)).await), "bad_request", "{bad:?}");
+        assert_eq!(code(e.ap.agent(AGENT_NODE, None, None, None, Some(bad)).await), "bad_request", "{bad:?}");
     }
     for (model, effort) in [(Some("gpt"), None), (Some(""), None), (None, Some("xhigh")), (None, Some("High"))] {
-        assert_eq!(code(e.ap.agent(AGENT_NODE, model, effort, None).await), "bad_request", "{model:?} {effort:?}");
+        assert_eq!(code(e.ap.agent(AGENT_NODE, None, model, effort, None).await), "bad_request", "{model:?} {effort:?}");
     }
     assert!(e.ap.order_pull(AGENT_NODE, None, 0.0).await.unwrap().as_array().unwrap().is_empty(), "a refused agent issues no order");
-    let out = e.ap.agent(AGENT_NODE, None, None, Some("note_1-x")).await.unwrap();
+    let out = e.ap.agent(AGENT_NODE, None, None, None, Some("note_1-x")).await.unwrap();
     assert!(out.get("task_id").is_none() && out.get("card_id").is_none(), "an order makes no card: {out}");
     let envs = e.ap.order_pull(AGENT_NODE, None, 0.0).await.unwrap();
     let envs = envs.as_array().unwrap();
@@ -550,10 +550,40 @@ async fn agent_opens_a_card_and_an_order_the_node_verifies() {
     let row = e.ap.order_get(s(&body["order_id"])).unwrap().unwrap();
     assert!(row["pulled_at"].as_f64().is_some());
 
-    let plain = e.ap.agent(AGENT_NODE, Some("sonnet"), Some("low"), None).await.unwrap();
+    let plain = e.ap.agent(AGENT_NODE, None, Some("sonnet"), Some("low"), None).await.unwrap();
     let envs = e.ap.order_pull(AGENT_NODE, None, 0.0).await.unwrap();
     let last = envs.as_array().unwrap().iter().find(|x| x["order"]["order_id"] == plain["order_id"]).unwrap().clone();
     assert_eq!(last["order"]["payload"], json!({"node": AGENT_NODE, "model": "sonnet", "effort": "low"}));
+}
+
+/// The three harnesses of `reflection models`, as a status report carries them (hand-written for Codex and DeepSeek).
+fn report_of_three(e: &crate::vault_common::Env) {
+    let report: Value = serde_json::from_str(include_str!("../fixtures/harnesses_report.json")).unwrap();
+    let nodes = json!({"nodes": [{"node": AGENT_NODE, "harnesses": report["harnesses"]}, {"node": "silent"}]});
+    e.ap.set_harnesses(awm_plugin_operations::service::harnesses_of(&nodes));
+}
+
+#[tokio::test]
+async fn a_start_must_match_the_target_nodes_catalogue_exactly() {
+    let e = env();
+    report_of_three(&e);
+    // (platform, model, effort): a model the node does not list, an effort the model lacks, a model of
+    // another harness, a model that cannot start now, a harness the node lacks, a non-Claude start with no model.
+    for (platform, model, effort) in [
+        (None, Some("opus-5"), None), (Some("cx"), Some("gpt-9"), None),
+        (Some("ds"), Some("deepseek/deepseek-v4.1-flash-1214"), Some("high")), (None, Some("gpt-5.2-codex"), None),
+        (Some("cc"), Some("gpt-5.2-codex"), None), (Some("cx"), Some("opus"), None), (Some("cx"), Some("gpt-5.2-mini"), None),
+        (Some("ds"), Some("qwen4-35b-heretic"), None), (Some("zz"), Some("opus"), None), (Some("cx"), None, None),
+    ] {
+        assert_eq!(code(e.ap.agent(AGENT_NODE, platform, model, effort, None).await), "bad_request", "{platform:?} {model:?} {effort:?}");
+    }
+    assert!(e.ap.order_pull(AGENT_NODE, None, 0.0).await.unwrap().as_array().unwrap().is_empty(), "a refused start issues no order");
+    for (platform, model, effort) in [(None, Some("fable"), Some("high")), (None, None, None), (Some("cx"), Some("gpt-5.2-codex"), Some("medium")), (Some("ds"), Some("deepseek/deepseek-v4.1-flash-1214"), None)] {
+        e.ap.agent(AGENT_NODE, platform, model, effort, None).await.unwrap_or_else(|x| panic!("{platform:?} {model:?} {effort:?}: {x:?}"));
+    }
+    let envs = e.ap.order_pull(AGENT_NODE, None, 0.0).await.unwrap();
+    let payload = &envs.as_array().unwrap()[2]["order"]["payload"];
+    assert_eq!(payload, &json!({"node": AGENT_NODE, "platform": "cx", "model": "gpt-5.2-codex", "effort": "medium"}));
 }
 
 #[tokio::test]
@@ -574,14 +604,14 @@ async fn retire_issues_an_order_naming_the_session_and_opens_no_card() {
 #[tokio::test]
 async fn a_started_agent_order_gives_its_sessions_card_the_note() {
     let e = env();
-    let out = e.ap.agent(AGENT_NODE, None, None, Some("note_1-x")).await.unwrap();
+    let out = e.ap.agent(AGENT_NODE, None, None, None, Some("note_1-x")).await.unwrap();
     e.ap.order_done(s(&out["order_id"]), false, "no harness").unwrap();
     assert!(e.store.card_get("cc01").is_err(), "a failed order touches no card");
-    let out = e.ap.agent(AGENT_NODE, None, None, Some("note_1-x")).await.unwrap();
+    let out = e.ap.agent(AGENT_NODE, None, None, None, Some("note_1-x")).await.unwrap();
     e.ap.order_done(s(&out["order_id"]), true, "session cc01").unwrap();
     let card = e.store.card_get("cc01").unwrap();
     assert_eq!((card["source_note"].as_str(), card["node"].as_str()), (Some("note_1-x"), Some(AGENT_NODE)));
-    let plain = e.ap.agent(AGENT_NODE, None, None, None).await.unwrap();
+    let plain = e.ap.agent(AGENT_NODE, None, None, None, None).await.unwrap();
     e.ap.order_done(s(&plain["order_id"]), true, "session cc02").unwrap();
     assert!(e.store.card_get("cc02").is_err(), "an order with no note leaves the card to the roster");
 }

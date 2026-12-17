@@ -11,6 +11,10 @@ use serde_json::{json, Value};
 #[error("{0}")]
 pub struct ForkError(pub String);
 
+/// How long a call that runs to the end of a command may take: a compaction reads the whole
+/// conversation.
+pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(1800);
+
 #[derive(Clone)]
 pub struct Fork {
     client: reqwest::Client,
@@ -36,11 +40,19 @@ impl Fork {
     }
 
     pub async fn rpc(&self, method: &str, payload: Value) -> Result<Value, ForkError> {
+        self.rpc_within(method, payload, None).await
+    }
+
+    async fn rpc_within(&self, method: &str, payload: Value, within: Option<Duration>) -> Result<Value, ForkError> {
         let body = json!({"type": "client-request", "rpcId": uuid::Uuid::new_v4().simple().to_string(),
                           "method": method, "payload": payload});
         let url = format!("http://127.0.0.1:{}/api/{method}", self.port);
         let down = |e: &dyn std::fmt::Display| ForkError(format!("the DeepSeek harness did not answer {method}: {e}"));
-        let resp = self.client.post(&url).json(&body).send().await.map_err(|e| down(&e))?;
+        let mut req = self.client.post(&url).json(&body);
+        if let Some(t) = within {
+            req = req.timeout(t);
+        }
+        let resp = req.send().await.map_err(|e| down(&e))?;
         let reply: Value = resp.json().await.map_err(|e| down(&e))?;
         let result = reply.get("result").filter(|r| !r.is_null()).cloned().unwrap_or_else(|| json!({}));
         if result.get("ok").and_then(Value::as_bool) != Some(true) {
@@ -48,6 +60,37 @@ impl Fork {
             return Err(ForkError(format!("{method}: {}: {}", py(err.get("code")), py(err.get("message")))));
         }
         Ok(result.get("value").cloned().unwrap_or(Value::Null))
+    }
+
+    /// Run a slash command and wait for it to end. The fork answers a command's own failure as a
+    /// successful reply whose result has `kind: "error"`, and an unknown command as no value at
+    /// all: both come back as an error here. The answer is the command's text.
+    pub async fn command(&self, session: &str, line: &str) -> Result<String, ForkError> {
+        let payload = json!({"args": {"agentId": session, "line": line, "images": []}});
+        let value = self.rpc_within("commands/execute", payload, Some(COMMAND_TIMEOUT)).await?;
+        let result = value.get("result").filter(|r| r.is_object());
+        let Some(result) = result else {
+            return Err(ForkError(format!("the DeepSeek harness has no command {line:?}")));
+        };
+        let text = result.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
+        match result.get("kind").and_then(Value::as_str) {
+            Some("error") => Err(ForkError(format!("{line}: {text}"))),
+            _ => Ok(text),
+        }
+    }
+
+    /// Answer a request the fork asked of its client, by the `rpcId` it came with. The fork
+    /// answers with a receipt, and a request nobody waits on any more is `not-pending`.
+    pub async fn respond(&self, rpc_id: &str, value: Value) -> Result<(), ForkError> {
+        let body = json!({"type": "client-response", "rpcId": rpc_id, "result": {"ok": true, "value": value}});
+        let url = format!("http://127.0.0.1:{}/api/respond", self.port);
+        let down = |e: &dyn std::fmt::Display| ForkError(format!("the DeepSeek harness did not answer respond: {e}"));
+        let resp = self.client.post(&url).json(&body).send().await.map_err(|e| down(&e))?;
+        let receipt: Value = resp.json().await.map_err(|e| down(&e))?;
+        match receipt.get("accepted").and_then(Value::as_bool) {
+            Some(true) => Ok(()),
+            _ => Err(ForkError(format!("the DeepSeek harness did not take the answer: {}", py(receipt.get("reason"))))),
+        }
     }
 }
 
@@ -70,10 +113,22 @@ pub mod stub {
         pub history: Vec<Value>,
         /// Methods the stub refuses, with `{code, message}`.
         pub refuse: Vec<String>,
+        /// Methods the stub refuses with a code and message of their own.
+        pub errors: Vec<(String, String, String)>,
+        /// Like `errors`, but each entry refuses one call only.
+        pub once: Vec<(String, String, String)>,
         /// One sender per open `events.mux` socket; `None` closes it.
         pub feeds: Vec<mpsc::UnboundedSender<Option<Value>>>,
         /// Set by [`Down::down`]: a call on a connection still open gets no answer.
         pub down: bool,
+        /// A command's answer by its line. A line with no entry succeeds with no text.
+        pub commands: Vec<(String, Value)>,
+        /// The values of `session.*` calls that answer something other than `{accepted: true}`.
+        pub values: Vec<(String, Value)>,
+        /// Each body posted to `/api/respond`.
+        pub responses: Vec<Value>,
+        /// What `/api/respond` answers, `{accepted: true}` when unset.
+        pub receipt: Option<Value>,
     }
 
     #[derive(Clone, Default)]
@@ -147,15 +202,38 @@ pub mod stub {
         if g.down {
             return Json(json!({}));
         }
+        if let Some(i) = g.once.iter().position(|(m, _, _)| *m == method) {
+            let (_, code, message) = g.once.remove(i);
+            return Json(json!({"result": {"ok": false, "error": {"code": code, "message": message}}}));
+        }
+        if let Some((_, code, message)) = g.errors.iter().find(|(m, _, _)| *m == method) {
+            return Json(json!({"result": {"ok": false, "error": {"code": code, "message": message}}}));
+        }
         if g.refuse.contains(&method) {
             return Json(json!({"result": {"ok": false, "error": {"code": "E_STUB", "message": "refused"}}}));
         }
-        let value = match method.as_str() {
-            "session.list" => json!({"items": g.items}),
-            "session.history" => json!({"events": g.history}),
+        let given = g.values.iter().rev().find(|(m, _)| *m == method).map(|(_, v)| v.clone());
+        let value = match (method.as_str(), given) {
+            (_, Some(v)) => v,
+            ("session.list", _) => json!({"items": g.items}),
+            ("session.history", _) => json!({"events": g.history, "hasMore": false}),
+            ("commands/execute", _) => {
+                let line = body["payload"]["args"]["line"].as_str().unwrap_or_default();
+                match g.commands.iter().rev().find(|(l, _)| l == line) {
+                    Some((_, Value::Null)) => return Json(json!({"type": "server-response", "rpcId": body["rpcId"], "result": {"ok": true}})),
+                    Some((_, v)) => v.clone(),
+                    None => json!({"commandId": "cmd-stub-1", "result": {"kind": "success", "text": ""}}),
+                }
+            }
             _ => json!({"accepted": true}),
         };
-        Json(json!({"type": "client-response", "rpcId": body["rpcId"], "result": {"ok": true, "value": value}}))
+        Json(json!({"type": "server-response", "rpcId": body["rpcId"], "result": {"ok": true, "value": value}}))
+    }
+
+    async fn respond(State(stub): State<Stub>, Json(body): Json<Value>) -> Json<Value> {
+        let mut g = stub.0.lock().unwrap();
+        g.responses.push(body);
+        Json(g.receipt.clone().unwrap_or_else(|| json!({"accepted": true})))
     }
 
     /// Serve the stub on an ephemeral loopback port and answer the port.
@@ -178,6 +256,7 @@ pub mod stub {
     pub async fn serve_until(stub: Stub) -> (u16, Down) {
         let app = axum::Router::new()
             .route("/api/events.mux", axum::routing::get(mux))
+            .route("/api/respond", axum::routing::post(respond))
             .route("/api/{*method}", axum::routing::post(api))
             .with_state(stub.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

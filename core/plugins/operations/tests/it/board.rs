@@ -40,8 +40,8 @@ fn board_changes_pages_by_event_with_one_card_per_session() {
     assert_eq!((one["mark"].clone(), one["more"].clone()), (json!(1), json!(true)), "a limit under 1 reads 1");
 }
 
-const CARD_KEYS: [&str; 22] = ["card_id", "session_id", "node", "title", "name", "section", "status", "reason", "state", "plan", "todos",
-                               "rc_url", "project", "scope", "private", "source_note", "created", "updated", "ended_at", "asks", "approvals", "deleted"];
+const CARD_KEYS: [&str; 23] = ["card_id", "session_id", "node", "title", "name", "section", "status", "reason", "state", "plan", "todos",
+                               "rc_url", "open", "project", "scope", "private", "source_note", "created", "updated", "ended_at", "asks", "approvals", "deleted"];
 
 fn key_set(v: &Value) -> BTreeSet<String> {
     v.as_object().unwrap().keys().cloned().collect()
