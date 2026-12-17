@@ -17,3 +17,21 @@ This file holds one section per closed topic of the helper agent interview, in t
 - A hook blocks the gated actions on every other route and tells the helper to propose an action instead. A hook sees a browser click as an element number, so the check for buttons such as Send and Place order belongs in the browser plugin, which knows the label.
 
 **Not tested.** The hook and the browser check.
+
+## action-window, 2026-12-17
+
+**Question.** What does Tony see when the helper wants to send something, and who may use it?
+
+**Tony's words.** "for the events page, all the agents can use it, but the helper is special and has like special piping that can, you know, push a message draft with a send button that gets piped to the actual channel. Normal agents shouldn't have access to that." On the undo wait: "B makes sense. You can even get like a bar that slides across the bottom to indicate when it happens." "other sessions don't have this, don't even know it exists."
+
+**Design.**
+- Houston's Events module is the framework. The helper adds one kind of entry, an action, with a Send button that goes to the real channel.
+- Only the helper can create an action. The tool that creates one is not listed, described or callable in any other session. Other agents keep questions, plans and products.
+- An action shows the channel, the account, the recipient, the content and the attachments. It appears in Events and in the helper's chat.
+- Tony edits the content in place, adds files, or tells the helper what to change, and the same draft updates. Houston sends exactly what the screen shows.
+- A reaction shows the original message and the emoji. An order shows the items and the total. A delete shows what goes.
+- Send waits about 10 seconds with an Undo button and a bar that slides across the bottom. An order skips the wait.
+- Reject sends nothing. Tony can tell the helper why.
+- Houston's passkey lock covers Send, as it covers every action there.
+
+**Where it lands.** Houston does not exist yet. Its session, cxh/unified-chat, needs to know that Events takes an entry kind that one agent alone can create.

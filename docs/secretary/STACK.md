@@ -10,32 +10,33 @@ Tony, 2026-12-17: "I want like a special persistent agent for me that could act 
 
 ## Current
 
-action-window
+conversation
 
 ## Waiting on the user
 
-- action-window: who may put an action in the window. A: only the helper. B: any trusted session (recommended). Asked 2026-12-17.
+- conversation: the first question, asked 2026-12-17. See the chat.
 
 ## Preferences
 
 - 2026-12-17: depth-first interview. "Let's just DFS interview and scope this out for now."
 - 2026-12-17: "We don't have to be too stringent on the mechanisms", because Houston may bring new approval systems.
 - From the Houston interview, 2026-12-17: ask in plain text with options A, B, C. Never use the question tool, because he reads on his phone.
-- 2026-12-17: short, conversational messages. He often talks to agents while driving.
+- 2026-12-17: the conversation rules are for the skill, not for this interview. "You keep doing you."
 
 ## Stack (top first)
 
-- action-window: "It would show me the text, and then I would hit OK or reject. And on OK, it would pipe that through to the correct channel." It is editable, with attachments and emoji reactions.
 - conversation: "some mechanism which probably involves like a skill among other infrastructure to allow conversations", with "no long essays", "knowing when to talk, knowing when I've finished saying what I needed to say, taking turns". Other agents reuse it. He uses it "mostly from like when I'm driving", and this agent pilots it.
   - Houston's voice decision covers speech to text that Tony checks before he sends it. It has no speech out and no hands-free turn taking.
 - passwords: "we probably need a password manager, honestly. It's got to move off of Google. Currently all my passwords live in Chrome."
 - sign-ins: "Please, do this sign in for me with that agent"
 - purchases: "can you help me buy peanuts on Amazon? ... bring it all the way up, and then I just do one approval and it goes through." and "buying stays off. That's reasonable."
-  - Read as: it never orders unprompted, and only his click places an order. Stated to him 2026-12-17, not yet confirmed.
-- accounts: "I want this to be plugged in to everything that I can plug into." He named UBC mail, Google Calendar and Slack. Text messages: his phone is unknown.
+- accounts: "I want this to be plugged in to everything that I can plug into." He named UBC mail, Google Calendar, Slack and Wealthsimple. Text messages: his phone is unknown.
 - watching: "help me keep track of key events and help me schedule"
+  - Wealthsimple: "I kind of don't want to watch stocks every day because it's bad for my heart." Proposed: no daily moves, only things to act on or things that are wrong.
 - memory: what it keeps between conversations, and where.
-- sight: "Absolutely everything." Includes private projects. Open: who can read its transcripts, and how text from strangers reaches it.
+- sight: "Absolutely everything." Includes private projects. Open: who can read its transcripts.
+- distance: "there will maybe be like multiple models running this, just so there can be some distance between things like email and all the power."
+  - Proposed: a reader model with no power handles mail and other outside text, and passes a summary to the model that can act.
 - name: "I want like a real person name."
 - order: how it ships beside the Houston build.
 
@@ -56,4 +57,4 @@ None is running.
 
 ## Closed
 
-- gate
+- gate, action-window
