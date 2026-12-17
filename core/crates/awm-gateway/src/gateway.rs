@@ -8,13 +8,11 @@ use std::time::{Duration, Instant};
 
 use awm_proto::mesh::{CallBody, Face, GATEWAY_PLUGIN};
 use awm_proto::{native, CallContext, Caller, Lane, Surface, UsageEvent};
-use awm_sight::Sight;
 use awm_trust::edges::EdgeList;
 use serde_json::{json, Value};
 
 use crate::config::Config;
 use crate::hub::{CallError, Hub, Verb};
-use crate::install::Home;
 use crate::isolated::{Holder, TokenCache};
 use crate::loader::{self, LoadResult, Owner, RemoteTool};
 use crate::native::is_native;
@@ -287,12 +285,22 @@ impl Gateway {
         if let Some(twin) = twin.filter(|_| build == Build::Stable) {
             return (twin.tools.clone(), true);
         }
-        match specs.first() {
-            // Its functions answer its plugin's pages ([`Gateway::page_call`]) and publish no verb.
-            Some(spec) if spec.tools.is_empty() => (vec![], true),
-            Some(spec) => (spec.tools.clone(), false),
-            None => (vec![service.to_string()], false),
+        (self.service_bindings(service), false)
+    }
+
+    fn service_bindings(&self, service: &str) -> Vec<String> {
+        let load = self.read_load();
+        let mut out: Vec<String> = load
+            .plugins
+            .iter()
+            .flat_map(|p| p.tools.iter())
+            .filter(|t| t.services.iter().any(|s| s == service))
+            .map(|t| t.name.clone())
+            .collect();
+        if out.is_empty() {
+            out.push(service.to_string());
         }
+        out
     }
 
     pub fn page_dir(&self, plugin: &str, page: &str) -> Option<(PathBuf, String)> {
@@ -306,41 +314,8 @@ impl Gateway {
             .map(|pg| (pg.dir.clone(), pg.entry.clone()))
     }
 
-    /// The plugins the private marks hide from `caller`.
-    pub(crate) fn hidden_plugins(&self, caller: &Caller) -> BTreeSet<String> {
-        let sight = match caller.lane {
-            _ if caller.off_node() => Sight::peer(),
-            Lane::Service => Sight::service(),
-            _ => Sight::local(caller.scope.as_deref()),
-        };
-        self.read_load().homes.iter().filter(|(_, h)| sight.hides(&h.project, h.scope.as_deref())).map(|(name, _)| name.clone()).collect()
-    }
-
-    /// Every plugin the loader read, as `caller` may see them.
-    pub fn plugins_view(&self, caller: &Caller) -> Value {
-        let hidden = self.hidden_plugins(caller);
-        let mut load = (*self.read_load()).clone();
-        load.plugins.retain(|p| !hidden.contains(&p.name));
-        for r in &mut load.refused {
-            if let Some(alias) = alias(&hidden, &r.plugin, &r.plugin) {
-                (r.plugin, r.dir, r.reason) = (alias, PathBuf::new(), "read inside its project".into());
-            }
-        }
-        load.skipped.retain(|s| !hidden.contains(s));
-        load.shadowed.retain(|d| !d.file_name().is_some_and(|n| hidden.contains(&*n.to_string_lossy())));
-        load.warnings.retain(|w| !hidden.iter().any(|h| w.starts_with(&format!("plugin {h}: "))));
-        load.homes.retain(|name, _| !hidden.contains(name));
-        json!(load)
-    }
-
-    /// The last `days` days of use, as `caller` may see them.
-    pub fn usage_view(&self, days: i64, caller: &Caller) -> Value {
-        let hidden = self.hidden_plugins(caller);
-        let mut tally = self.usage.tally(days);
-        tally.plugins.retain(|name, _| !hidden.contains(name));
-        tally.detail.retain(|name, _| !hidden.contains(name));
-        tally.calls.retain(|name, _| !hidden.contains(name));
-        json!(tally)
+    pub fn load_snapshot(&self) -> Value {
+        serde_json::to_value(&*self.read_load()).unwrap_or(Value::Null)
     }
 
     /// The tools this node's plugins serve, as `/hub/table` gives them.
@@ -508,7 +483,7 @@ impl Gateway {
     /// its commits (R116 item 2): without `approval` the install asks for one, loads nothing,
     /// and finishes on Tony's answer, telling the `waiting` session. With the request id, it
     /// loads once the grant names exactly the change's commits.
-    pub async fn install(&self, sources: &[String], approval: Option<&str>, home: Option<Home>, by: &Caller) -> Result<Value, ApiError> {
+    pub async fn install(&self, sources: &[String], approval: Option<&str>, waiting: Option<&str>) -> Result<Value, ApiError> {
         use crate::install::{installed_root, source_of, Pending, Pin, Pins};
         if sources.is_empty() {
             return Err(ApiError::new(400, "install needs `source` or `sources`"));
@@ -561,7 +536,7 @@ impl Gateway {
                 cleanup(&stage);
                 if let Ok(Some(asked)) = &approved {
                     let id = asked["approval"]["request_id"].as_str().unwrap_or_default();
-                    self.finish_on_approval(sources.to_vec(), id.to_string(), home, by.clone());
+                    self.finish_on_approval(sources.to_vec(), id.to_string(), waiting.map(str::to_string));
                 }
                 return approved.map(|asked| asked.unwrap_or_default());
             }
@@ -589,18 +564,6 @@ impl Gateway {
             moved.push((f.name.clone(), live, old, had, was));
         }
         cleanup(&stage);
-        // Recorded before the load, which reads each plugin's home from the pins: a private
-        // plugin is never listed without it.
-        let before = Pins::load(&self.state);
-        let mut pins = before.clone();
-        let installed_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        for (_, f, spec) in &fetched {
-            let held = spec.strip_prefix("folder:").and_then(|dir| Home::holding(&self.projects(), Path::new(dir)));
-            let was = || before.plugin.iter().find(|p| p.name == f.name).and_then(|p| p.home.clone());
-            let home = home.clone().or(held).or_else(was).or_else(|| by.scope.as_deref().map(Home::parse));
-            pins.set(Pin { name: f.name.clone(), source: spec.clone(), commit: f.commit.clone(), image: None, installed_at: installed_at.clone(), home });
-        }
-        pins.save(&self.state).map_err(|e| ApiError::new(500, e.to_string()))?;
         // The install names what it replaced: those plugins restart, and no other.
         let replaced = ReloadRequest { restart: moved.iter().filter(|m| m.3).map(|m| m.0.clone()).collect(), force: false };
         let report = self.reload(&replaced).await?;
@@ -619,13 +582,16 @@ impl Gateway {
                 }
                 self.builds.restore(name, was.clone());
             }
-            before.save(&self.state).map_err(|e| ApiError::new(500, e.to_string()))?;
             self.reload(&replaced).await?;
             return Err(ApiError::new(409, format!("install refused, nothing changed: {}", refused.join("; "))));
         }
-        for (_, _, old, ..) in &moved {
+        let mut pins = Pins::load(&self.state);
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        for ((name, _, old, ..), (_, f, spec)) in moved.iter().zip(&fetched) {
             cleanup(old);
+            pins.set(Pin { name: name.clone(), source: spec.clone(), commit: f.commit.clone(), image: None, installed_at: now.clone() });
         }
+        pins.save(&self.state).map_err(|e| ApiError::new(500, e.to_string()))?;
         Ok(json!({"installed": moved.iter().map(|(n, ..)| n).collect::<Vec<_>>(), "reload": report}))
     }
 
@@ -665,8 +631,8 @@ impl Gateway {
 
     /// Wait for Tony's answer to `request_id`, then run the install again with it, so the
     /// gateway checks the grant and loads the whole change or none of it. The outcome goes to
-    /// the session that asked as one line. Nothing is staged while the request waits.
-    fn finish_on_approval(&self, sources: Vec<String>, request_id: String, home: Option<Home>, by: Caller) {
+    /// the `waiting` session as one line. Nothing is staged while the request waits.
+    fn finish_on_approval(&self, sources: Vec<String>, request_id: String, waiting: Option<String>) {
         const WAIT_UP_TO: Duration = Duration::from_secs(24 * 3600);
         let (Some(gw), false) = (self.me.upgrade(), request_id.is_empty()) else { return };
         tokio::spawn(async move {
@@ -687,7 +653,7 @@ impl Gateway {
                 }
             };
             let line = if status == "approved" {
-                match Box::pin(gw.install(&sources, Some(&request_id), home, &by)).await {
+                match Box::pin(gw.install(&sources, Some(&request_id), None)).await {
                     Ok(out) => format!("Tony approved request {request_id}: the gateway on {} installed {}.", gw.node, out["installed"]),
                     Err(e) => format!("Tony approved request {request_id}, but the install on {} refused it, and nothing changed: {}", gw.node, e.detail),
                 }
@@ -695,7 +661,7 @@ impl Gateway {
                 format!("Request {request_id} for the install on {} is {status}, so nothing was installed.", gw.node)
             };
             tracing::info!("install: {line}");
-            if let Some(session) = by.session {
+            if let Some(session) = waiting {
                 let deliver = json!({"verb": "deliver", "args": {"to": session, "text": line, "from": {"name": "gateway", "node": gw.node}}});
                 if let Err(e) = Box::pin(gw.invoke("channel", deliver, &ctx)).await {
                     tracing::warn!("install: the line for {session} was not delivered: {}", e.detail);
@@ -1062,8 +1028,7 @@ impl Gateway {
         awm_projects::Projects::of(&self.cfg().workspace_dir(&self.state))
     }
 
-    pub fn status(&self, caller: &Caller) -> Value {
-        let hidden = self.hidden_plugins(caller);
+    pub fn status(&self) -> Value {
         let load = self.read_load();
         let catalogues = self.catalogue.peers();
         // Each singleton this node reaches through a face, per host: up while the host's link
@@ -1090,56 +1055,53 @@ impl Gateway {
             "services": self.hub.services().len(),
             "connected": self.hub.connected(),
             "hold": self.supervisor.held(),
-            "tripped": self.supervisor.failed().into_iter().map(|s| alias(&hidden, &self.plugin_of_service(&s), &s).unwrap_or(s)).collect::<Vec<_>>(),
+            "tripped": self.supervisor.failed(),
             "links": links,
             "singletons": singletons,
         })
     }
 
-    /// Wait until `look` finds what serves a call, up to the configured wait (R117 item 7). An error
-    /// from `look` is final: what it seeks will not come up.
-    async fn wait_up<T>(&self, what: &str, look: impl Fn() -> Result<Option<T>, ApiError>) -> Result<T, ApiError> {
+    /// Wait for `tool`'s `verb` to be served, up to the configured wait (R117 item 7).
+    async fn wait_for_verb(&self, tool: &str, verb: &str, user: bool) -> Result<(String, Verb), ApiError> {
+        let view = || if user { self.tools() } else { self.service_tools() };
         let deadline = Instant::now() + Duration::from_secs_f64(self.cfg().tool_wait_s);
         loop {
             let notified = self.hub.changed.notified();
-            if let Some(found) = look()? {
-                return Ok(found);
+            let tools = view();
+            let Some(entry) = tools.get(tool) else {
+                return Err(ApiError::not_installed(tool));
+            };
+            if let Some(found) = entry.verbs.iter().find(|(_, v)| v.verb == verb) {
+                return Ok(found.clone());
+            }
+            if self.tool_settled(tool) {
+                // The service may have turned ready since the snapshot above.
+                if let Some(found) = view().get(tool).and_then(|e| e.verbs.iter().find(|(_, v)| v.verb == verb).cloned()) {
+                    return Ok(found);
+                }
+                return Err(ApiError::new(404, format!("Unknown verb {verb:?} for domain {tool:?}")));
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(ApiError::new(503, format!("{what} is not up after {:.0}s", self.cfg().tool_wait_s)));
+                return Err(ApiError::new(503, format!("tool {tool:?} is not up after {:.0}s", self.cfg().tool_wait_s)));
             }
             let _ = tokio::time::timeout(left.min(Duration::from_millis(500)), notified).await;
         }
     }
 
-    async fn wait_for_verb(&self, tool: &str, verb: &str, user: bool) -> Result<(String, Verb), ApiError> {
-        let find = || -> Result<Option<(String, Verb)>, ApiError> {
-            let tools = if user { self.tools() } else { self.service_tools() };
-            let entry = tools.get(tool).ok_or_else(|| ApiError::not_installed(tool))?;
-            Ok(entry.verbs.iter().find(|(_, v)| v.verb == verb).cloned())
-        };
-        self.wait_up(&format!("tool {tool:?}"), || match find()? {
-            None if self.tool_settled(tool) => {
-                // The service may have turned ready since the look above.
-                find()?.map(Some).ok_or_else(|| ApiError::new(404, format!("Unknown verb {verb:?} for domain {tool:?}")))
-            }
-            found => Ok(found),
-        })
-        .await
-    }
-
     /// True when every enabled service behind `tool` has sent its `ready` (or was refused).
     fn tool_settled(&self, tool: &str) -> bool {
         let load = self.read_load();
-        let names: BTreeSet<&String> = load.plugins.iter().flat_map(|p| &p.tools).filter(|t| t.name == tool).flat_map(|t| &t.services).collect();
-        load.plugins.iter().flat_map(|p| &p.services).filter(|s| s.enabled && names.contains(&s.name)).all(|s| self.settled(s))
-    }
-
-    /// Whether a service has sent its `ready`, or was refused.
-    fn settled(&self, spec: &loader::ServiceSpec) -> bool {
-        use crate::hub::Status;
-        matches!(self.hub.status(&spec.instance()), Some(Status::Ready | Status::Refused))
+        let services: Vec<String> = load
+            .plugins
+            .iter()
+            .flat_map(|p| p.tools.iter().filter(|t| t.name == tool).flat_map(|t| t.services.clone()))
+            .flat_map(|s| load.plugins.iter().flat_map(|p| &p.services).filter(|svc| svc.name == s && svc.enabled).map(|svc| svc.instance()).collect::<Vec<_>>())
+            .collect();
+        drop(load);
+        services.iter().all(|s| {
+            matches!(self.hub.status(s), Some(crate::hub::Status::Ready) | Some(crate::hub::Status::Refused))
+        })
     }
 
     /// `POST /invoke`. `name` is a tool with a `{verb, args}` envelope, or a flat `<tool>_<verb>`.
@@ -1226,55 +1188,6 @@ impl Gateway {
             }
         };
         *self.pick.write().unwrap_or_else(|p| p.into_inner()) = pick;
-    }
-
-    /// A page's call to its own plugin: `function` of a service that serves no tool. A tool's
-    /// verbs answer only `/invoke`, which gates each by the caller's mode and level. A function has
-    /// no such policy, so only a trusted caller in no restricted mode may call one.
-    pub async fn page_call(&self, plugin: &str, page: &str, function: &str, mut args: Value, ctx: &CallContext) -> Result<Value, ApiError> {
-        let level = awm_trust::stamped_level(ctx.caller.trust.as_deref(), ctx.caller.lane != Lane::Edge);
-        if level != awm_trust::Level::Trusted || crate::modes::is_restricted(ctx.mode.as_deref()) {
-            return Err(ApiError::new(403, "only a trusted caller may call a page's service"));
-        }
-        if self.page_dir(plugin, page).is_none() {
-            return Err(ApiError::new(404, "no such page"));
-        }
-        if !args.is_object() {
-            return Err(ApiError::new(400, "a page call's body is the arguments, a JSON object"));
-        }
-        let (service, timeout) = self.wait_for_function(plugin, function).await?;
-        crate::caller::stamp(&mut args, &ctx.caller);
-        args["_caller_plugin"] = json!(plugin);
-        let body = CallBody { function: Some(function.into()), args, caller: Some(ctx.caller.clone()), ..CallBody::default() };
-        let started = Instant::now();
-        let result = self.dial(&service, &body, timeout).await;
-        let mut ev = UsageEvent::new(plugin, Surface::Page);
-        ev.name = Some(format!("{page} {function}"));
-        ev.ok = Some(result.is_ok());
-        ev.ms = Some(started.elapsed().as_millis() as u64);
-        self.record_usage(ev);
-        Ok(result?.0)
-    }
-
-    /// The service of `plugin` with no tool that has `function`, and the call's timeout.
-    async fn wait_for_function(&self, plugin: &str, function: &str) -> Result<(String, Duration), ApiError> {
-        self.wait_up(&format!("the service of {plugin:?}"), || {
-            let load = self.read_load();
-            let specs: Vec<_> = load.plugins.iter().filter(|p| p.name == plugin).flat_map(|p| &p.services).filter(|s| s.enabled && s.tools.is_empty()).collect();
-            // Read before the functions: a service that settles in between is looked at again.
-            let settled = specs.iter().all(|s| self.settled(s));
-            for spec in &specs {
-                let api = self.hub.api_of(&spec.instance());
-                if let Some(f) = api["functions"].as_array().into_iter().flatten().find(|f| f["name"] == function) {
-                    return Ok(Some((spec.name.clone(), Duration::from_secs_f64(f["timeout"].as_f64().unwrap_or(DEFAULT_CALL_TIMEOUT_S)))));
-                }
-            }
-            if settled {
-                return Err(ApiError::new(404, format!("no service of {plugin:?} answers its pages with {function:?}")));
-            }
-            Ok(None)
-        })
-        .await
     }
 
     /// Append `ev` to the usage log and publish it, as written, on `awm/usage`.
@@ -1469,8 +1382,8 @@ impl Gateway {
         use awm_proto::mesh::{instance, instance_parts, Build};
         let service = instance_parts(service).0;
         let up = |build| self.hub.socket_of(&instance(service, build)).map(|socket| (socket, build));
-        // A stable twin serves only the tools its kept build declared. A call by function names none.
-        let serving = |build| up(build).filter(|_| build == Build::Experimental || body.function.is_some() || !self.stable_lacks(service, &body.tool));
+        // A stable twin serves only the tools its kept build declared.
+        let serving = |build| up(build).filter(|_| build == Build::Experimental || !self.stable_lacks(service, &body.tool));
         let chosen = if body.stable { serving(Build::Stable) } else { serving(Build::Experimental).or_else(|| serving(Build::Stable)) };
         let (socket, build) = match chosen {
             Some(found) => found,
@@ -1848,24 +1761,9 @@ fn load_plugins(
     });
     let pins = cfg.workspace_dir(state).join(PLUGIN_PINS);
     crate::lifecycle::stamp_all(&mut load, &core_roots, &pins);
-    load.homes = homes(&load, state, &awm_projects::Projects::of(&cfg.workspace_dir(state)));
     builds.add_twins(&mut load, &pins);
     crate::faces::add(&mut load, peers, &awm_proto::mesh::Paths::new(state).faces());
     load
-}
-
-/// What a caller outside a private project reads in place of a plugin's or its service's `name`:
-/// a failed one still shows in a health check. A service keeps its build's suffix.
-pub(crate) fn alias(hidden: &BTreeSet<String>, plugin: &str, name: &str) -> Option<String> {
-    let at = hidden.iter().position(|h| h == plugin)?;
-    Some(format!("private-{}{}", at + 1, name.find('.').map_or("", |dot| &name[dot..])))
-}
-
-/// The project and scope of each plugin that has one.
-fn homes(load: &LoadResult, state: &Path, projects: &awm_projects::Projects) -> BTreeMap<String, Home> {
-    let held = load.dirs().filter_map(|(name, dir)| Some((name.to_string(), Home::holding(projects, dir)?)));
-    let pinned = crate::install::Pins::load(state).plugin.into_iter().filter_map(|p| Some((p.name, p.home?)));
-    held.chain(pinned).collect()
 }
 
 #[cfg(test)]

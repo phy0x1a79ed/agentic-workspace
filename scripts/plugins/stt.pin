@@ -1,0 +1,5 @@
+# The stt core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/stt.
+# Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
+version=stt-418f2d60e054
+file=awm-plugin-stt-418f2d60e054-linux-x86_64-musl
+sha256=aec00c743d09b4bc347a724eeffeb6c374907455a292812a3e0850b9b2d2e3e2

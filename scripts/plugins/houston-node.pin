@@ -1,0 +1,5 @@
+# The houston-node core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/houston-node.
+# Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
+version=houston-node-21f1f1fa282a
+file=awm-plugin-houston-node-21f1f1fa282a-linux-x86_64-musl
+sha256=75924ba954a7240fda2a13756d99618d975e882290db6e480d75eb7d8f256107

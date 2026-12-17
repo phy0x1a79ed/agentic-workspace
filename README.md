@@ -176,18 +176,6 @@ Use `@awm/client`. Never hand-roll a `fetch`.
 
 A page may call any tool. The gateway knows the page's plugin by its `Referer` and stamps it on the call.
 
-### Giving a page its own backend
-
-A page that saves needs a service, not a tool. Publish a tool only when an agent or another plugin calls it.
-
-1. Declare a `[[service]]` and the `[[page]]` in `awm-plugin.toml`. Declare no `[[tool]]`.
-2. Register each function in the service, as for a tool.
-3. Post the arguments as a JSON object to `/p/<plugin>/<page>/<function>`. Use `apiFetch` from `@awm/client`, or a plain `fetch` in a page with no build. The reply is the function's result as JSON. A refusal is `{"detail": …}`.
-
-**CAUTION** A service that publishes a tool answers no page call, because the call would skip the tool's level and mode checks.
-
-Keep the plugin of a private project in that project's own repository. Run `awm install <folder>` on it. The install records the project and scope that hold the folder, and sessions outside a private one do not see the plugin. Pass `--project` and `--scope` for a folder that no scope holds.
-
 ## Running the gateway
 
 The `awm` user unit runs `awm gateway serve --state <workspace>/.awm` on `127.0.0.1:7819`. It logs to `.awm/awm.log`, and each service logs to `.awm/logs/<service>.log`.

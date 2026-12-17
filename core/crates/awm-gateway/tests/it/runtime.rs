@@ -218,7 +218,7 @@ async fn an_external_plugins_hook_runs_in_the_gateway_then_restarts_it() {
     let shutdowns = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>| {
         std::iter::from_fn(|| rx.try_recv().ok()).filter(|f| f.contains("shutdown")).count()
     };
-    let installing = |gw: &Gateway| gw.services_view(&Caller::default()).as_array().unwrap().iter().any(|r| r["installing"] == json!(true));
+    let installing = |gw: &Gateway| gw.services_view().as_array().unwrap().iter().any(|r| r["installing"] == json!(true));
 
     awm_gateway::supervisor::start_all(&gw, false).await;
     assert!(installing(&gw), "the flag is up before the hook ends");
@@ -371,7 +371,7 @@ async fn a_service_row_shows_the_breaker_of_the_build_it_runs() {
         let services = json!({broken: {"tripped": true, "exits": []}});
         std::fs::write(node.state.join("services.json"), json!({"boot_id": "old-boot", "services": services}).to_string()).unwrap();
         let gw = node.open().await;
-        let rows = gw.services_view(&Caller::default());
+        let rows = gw.services_view();
         let row = rows.as_array().unwrap().iter().find(|r| r["name"] == "idle").unwrap();
         assert_eq!(row["tripped"], json!(want), "{broken}: {row}");
     }
