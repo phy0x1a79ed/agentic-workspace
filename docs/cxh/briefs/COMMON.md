@@ -13,7 +13,7 @@ The rules and facts that the eight workers of `docs/cxh/PLAN.md` share. Each wor
 
 ## Who owns what
 
-Edit only the files your brief lists. The coordinator alone edits `core/crates/`, `core/sdk/`, `core/plugins/reflection`, `core/plugins/cch` and the contract document. When you need a change there, send the coordinator the exact change you want and why.
+Edit only the files your brief lists. The coordinator alone edits `core/crates/`, `core/sdk/`, `core/plugins/reflection`, `core/plugins/cch` and the contract document. When you need a change there, give the coordinator the exact change you want and why.
 
 SDK `0.4.0` is frozen at `core/sdk/0.4.0`. Pin your plugin to it. A fix to a shared crate goes to the coordinator.
 
@@ -26,8 +26,14 @@ SDK `0.4.0` is frozen at `core/sdk/0.4.0`. Pin your plugin to it. A fix to a sha
 - **WARNING** Live sessions run on mizar and altair. Do not restart a service, change `~/.claude`, `~/.codex` or a live `.awm` folder, or enable a plugin. Test against scratch folders and scratch ports.
 - **WARNING** Never start or wake capella or lyra.
 
+## You are a subagent
+
+- The coordinator is the session that started you, `cxh/codex-harness`. Your final answer is your report to it. Nobody else reads it.
+- The shell starts in the coordinator's worktree. Use absolute paths, and change nothing outside your own worktree. When the edit tool refuses a path in your worktree, edit it through the shell.
+- The awm tools are the CLI, `/home/tony/.local/bin/awm <tool> <verb>`. A call from it counts as the coordinator's session, so run no `reflection` verb that acts on the calling session.
+- Start no agents and no sessions.
+- Commit as you go, so that work survives if you stop.
+
 ## Finishing
 
-Report once, when your section is done, with `SendMessage` to `cxh/codex-harness` (or `reflection` `message`-style channel post when you run on another node). State the branch and commit, which acceptance rows you tested and how, and what does not work. Say plainly what you did not test. Then stay live: the coordinator may send fixes. Do not retire until it says so.
-
-Ask the coordinator when a choice would change what Tony gets. Decide the rest yourself and name the choice in your report.
+Finish your section before you answer. State the branch and commit, which acceptance rows you tested and how, and what does not work. Say plainly what you did not test. When a choice would change what Tony gets, or you need a change in a file you do not own, finish what does not depend on it and put the question in your answer. The coordinator resumes you with the reply. Decide the rest yourself and name the choice.
