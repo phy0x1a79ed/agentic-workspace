@@ -24,6 +24,24 @@ pub struct TermLink {
     pub output: mpsc::Receiver<WsMsg>,
 }
 
+/// What the page sends into a dictation.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ToVoice {
+    Audio(Vec<u8>),
+    /// `stop` or `cancel`.
+    Op(&'static str),
+}
+
+/// One open `listen` session of `stt`. The answers are its JSON frames; the channel ends with the session.
+pub struct Voice {
+    pub to: mpsc::Sender<ToVoice>,
+    pub from: mpsc::Receiver<Value>,
+}
+
+/// The node `stt` runs on.
+const STT_NODE: &str = "alcor";
+const STT_OPEN: Duration = Duration::from_secs(10);
+
 #[async_trait]
 pub trait Fleet: Send + Sync + 'static {
     /// Every harness plugin of the fleet.
@@ -37,6 +55,8 @@ pub trait Fleet: Send + Sync + 'static {
 
     /// Open the terminal of `node`'s `houston-node`, in a folder and at a size.
     async fn terminal(&self, node: &str, cwd: &str, cols: u16, rows: u16) -> Result<TermLink, CallError>;
+    /// Open a dictation: `stt`'s direct session `listen`.
+    async fn open_voice(&self) -> Result<Voice, CallError>;
 }
 
 const CONTRACT: &str = "harness@1";
@@ -130,6 +150,43 @@ fn write_half(mut bridge: awm_plugin_sdk::Bridge, mut from: mpsc::Receiver<WsMsg
         }
         bridge.close().await;
     });
+    async fn open_voice(&self) -> Result<Voice, CallError> {
+        let mut bridge = self.0.open_session("stt", "listen", &json!({}), Some(STT_NODE), STT_OPEN).await.map_err(|e| match e {
+            HubError::NotInstalled { .. } => CallError::Unsupported,
+            other => CallError::Failed(other.to_string()),
+        })?;
+        let (to, mut outgoing) = mpsc::channel::<ToVoice>(64);
+        let (incoming, from) = mpsc::channel(16);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    out = outgoing.recv() => {
+                        let sent = match out {
+                            Some(ToVoice::Audio(pcm)) => bridge.send(WsMsg::Binary(pcm)).await,
+                            Some(ToVoice::Op(op)) => bridge.send_json(&json!({"op": op})).await,
+                            None => break,
+                        };
+                        if sent.is_err() {
+                            break;
+                        }
+                    }
+                    msg = bridge.recv() => match msg {
+                        Some(WsMsg::Text(t)) => {
+                            if let Ok(v) = serde_json::from_str::<Value>(&t) {
+                                if incoming.send(v).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        Some(WsMsg::Binary(_)) => {}
+                        Some(WsMsg::Close(_)) | None => break,
+                    },
+                }
+            }
+            bridge.close().await;
+        });
+        Ok(Voice { to, from })
+    }
 }
 
 #[cfg(test)]
@@ -148,6 +205,8 @@ pub mod tests {
         nodes: Vec<(String, bool)>,
         scripts: Mutex<HashMap<(String, String), Script>>,
         stalls: Mutex<HashMap<String, Duration>>,
+        /// The dictation the next `open_voice` hands out.
+        pub voice: Mutex<Option<Voice>>,
         /// Every call made: node, tool, verb, args.
         pub calls: Mutex<Vec<(String, String, String, Value)>>,
         /// The far ends of the terminals opened: what the browser typed comes out of `.0`, and `.1` sends bytes back.
@@ -158,6 +217,7 @@ pub mod tests {
         pub fn new(nodes: &[(&str, bool)]) -> Arc<Fake> {
             let nodes = nodes.iter().map(|(n, up)| (n.to_string(), *up)).collect();
             Arc::new(Fake { nodes, scripts: Mutex::default(), stalls: Mutex::default(), calls: Mutex::default(), terminals: Mutex::default() })
+            Arc::new(Fake { nodes, scripts: Mutex::default(), stalls: Mutex::default(), voice: Mutex::default(), calls: Mutex::default() })
         }
 
         pub fn say(&self, node: &str, verb: &str, answer: Value) {
@@ -199,6 +259,8 @@ pub mod tests {
             let ((to_node, from_page), (to_page, from_node)) = (mpsc::channel(8), mpsc::channel(8));
             self.terminals.lock().unwrap().push((format!("{node}:{cwd}"), from_page, to_page));
             Ok(TermLink { input: to_node, output: from_node })
+        async fn open_voice(&self) -> Result<Voice, CallError> {
+            self.voice.lock().unwrap().take().ok_or(CallError::Unsupported)
         }
     }
 }

@@ -81,3 +81,10 @@ tool = "houston-node"
 verbs = ["list", "text", "raw", "changes", "diff", "write", "mkdir", "rename", "delete", "upload"]
 sessions = ["terminal"]
 soft = true
+
+# The dictation on alcor: voice.rs opens its direct session `listen` for a browser's microphone.
+[[calls]]
+tool = "stt"
+verbs = []
+sessions = ["listen"]
+soft = true

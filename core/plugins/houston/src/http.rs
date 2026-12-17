@@ -21,6 +21,7 @@ use crate::fleet::Fleet;
 use crate::gate::{Browser, Gate, Lock, Refusal};
 use crate::live::{self, Live};
 use crate::machines;
+use crate::voice;
 use crate::sessions::{platform_of, RunState, Sessions};
 use crate::term;
 use crate::tree::TreeCache;
@@ -537,6 +538,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/live", get(live::upgrade))
         .merge(files::routes())
         .route("/api/term/{node}", get(term::upgrade))
+        .route("/api/voice", get(voice::upgrade))
         .fallback(web::serve)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn_with_state(app.clone(), guard))

@@ -17,6 +17,8 @@ const paths = {
   clip: '<path d="M20 11l-8 8a5 5 0 01-7-7l8-8a3.5 3.5 0 015 5l-8 8a2 2 0 01-3-3l7-7"/>',
   more: '<path d="M12 5h.01M12 12h.01M12 19h.01"/>',
   download: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
   down: '<path d="M6 9l6 6 6-6"/>',
 } as const;
 

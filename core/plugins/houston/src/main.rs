@@ -15,6 +15,7 @@ mod machines;
 mod sessions;
 mod term;
 mod tree;
+mod voice;
 mod web;
 
 use std::net::{Ipv4Addr, SocketAddr};

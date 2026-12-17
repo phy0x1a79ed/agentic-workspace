@@ -4,6 +4,7 @@
   import { store } from '../../lib/format';
   import type { ModuleContext } from '../../lib/types';
   import Icon from '../../shell/Icon.svelte';
+  import VoiceButton from './VoiceButton.svelte';
 
   let { draftKey, onsend, ctx, node }: { draftKey: string; onsend: (text: string) => void; ctx: ModuleContext; node: string } = $props();
   // svelte-ignore state_referenced_locally
@@ -82,6 +83,7 @@
     onkeydown={key}
     onpaste={pasted}
   ></textarea>
+  <VoiceButton value={text} onchange={(t) => { text = t; draft.set(t); void tick().then(grow); }} />
   <button class="pri send" onclick={submit} disabled={!text.trim()} aria-label="Send"><Icon name="send" /></button>
 </div>
 

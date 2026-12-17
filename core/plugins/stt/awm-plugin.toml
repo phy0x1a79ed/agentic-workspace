@@ -1,0 +1,23 @@
+# Speech to text for the fleet: Claude Code's own dictation, kept hot in a container on alcor,
+# fed audio through a stand-in `arecord`. Houston's voice socket is its caller (docs/harness-chat).
+# Its direct session `listen` answers plugins only, and `status` is its one verb.
+[plugin]
+name = "stt"
+version = "0.1.0"
+exclusive = true
+
+[[service]]
+name = "stt"
+path = "."
+run = "run.sh"
+
+[[tool]]
+name = "stt"
+major = 1
+user = false
+verbs = ["status"]
+
+[needs]
+secrets = []
+network = ["*"]
+platform = ["linux"]
