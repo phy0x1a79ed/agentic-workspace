@@ -23,6 +23,7 @@ pub struct App {
     pub settings: Settings,
     pub hub: Hub,
     pub awm_dir: PathBuf,
+    pub pin: Arc<crate::pin::Pin>,
 }
 
 /// One published verb.
@@ -198,7 +199,8 @@ impl App {
             });
         }
         match verb {
-            "status" => Ok(json!({"harness": self.sup.snapshot().await, "front": self.front().await})),
+            "status" => Ok(json!({"harness": self.sup.snapshot().await, "front": self.front().await,
+                                  "pin": {"port": crate::pin::PORT, "answered": self.pin.answered()}})),
             "start" => self.started(self.sup.start().await),
             "stop" => Ok(self.sup.stop().await),
             "restart" => self.started(self.sup.restart().await),

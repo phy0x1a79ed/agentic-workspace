@@ -408,7 +408,7 @@ mod tests {
         let sup = Supervisor::new(paths.clone());
         let r = sup.route_state();
         assert_eq!((r["provider_declared"].clone(), r["default_model"].clone(), r["key_available"].clone()), (json!(false), Value::Null, json!(false)));
-        Settings::new(paths.settings_file()).ensure();
+        Settings::new(paths.settings_file()).ensure_with(None);
         std::fs::write(&paths.auth_json, r#"{"openrouter": {"key": " test-not-a-key "}}"#).unwrap();
         let r = sup.route_state();
         assert_eq!(r["provider_declared"], true);

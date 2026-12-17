@@ -14,6 +14,7 @@ path = "src/main.rs"
 awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
 awm-harness = { path = "../../sdk/0.4.0/awm-harness", default-features = false, features = ["hooks"] }
 anyhow.workspace = true
+axum.workspace = true
 awm-statecheck = { path = "../../crates/awm-statecheck" }
 clap.workspace = true
 futures-util.workspace = true
@@ -28,6 +29,3 @@ tokio.workspace = true
 tokio-tungstenite.workspace = true
 tracing.workspace = true
 uuid.workspace = true
-
-[dev-dependencies]
-axum.workspace = true

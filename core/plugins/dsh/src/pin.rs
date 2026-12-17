@@ -29,6 +29,7 @@ pub struct Pin {
 }
 
 /// The `base URL` the fork's route names.
+#[cfg(test)]
 pub fn base_url(port: u16) -> String {
     format!("http://127.0.0.1:{port}/api/v1")
 }

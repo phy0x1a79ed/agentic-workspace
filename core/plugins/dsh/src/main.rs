@@ -113,7 +113,7 @@ fn health(app: Arc<App>) -> awm_plugin_sdk::Supervised {
 }
 
 /// The app over `paths`, and the session events it emits for reflection.
-fn assemble(paths: &Paths, hub: awm_plugin_sdk::Hub, reporter: Reporter, awm_dir: std::path::PathBuf) -> anyhow::Result<(Arc<App>, tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>)> {
+fn assemble(paths: &Paths, hub: awm_plugin_sdk::Hub, reporter: Reporter, awm_dir: std::path::PathBuf, pin: Arc<pin::Pin>) -> anyhow::Result<(Arc<App>, tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>)> {
     std::fs::create_dir_all(&paths.state_dir)?;
     let (records, waiting) = (Arc::new(Records::new(paths.records_dir())), Arc::new(Waiting::default()));
     let (lifecycle, events) = Lifecycle::new(records.clone(), waiting.clone(), paths.home.clone());
@@ -137,6 +137,7 @@ fn assemble(paths: &Paths, hub: awm_plugin_sdk::Hub, reporter: Reporter, awm_dir
         settings: Settings::new(paths.settings_file()),
         hub,
         awm_dir,
+        pin,
         sup: Supervisor::new(paths.clone()),
     });
     Ok((app, events))
@@ -161,9 +162,9 @@ async fn run(args: Vec<String>) -> anyhow::Result<()> {
     let svc = Service::from_env()?;
     let paths = Paths::from_env();
     let reporter = Reporter::new(svc.context().hub().clone(), paths.spool());
-    let (app, session_events) = assemble(&paths, svc.context().hub().clone(), reporter, awm_dir)?;
-    let (boot, ready, down) = (app.clone(), app.clone(), app.clone());
     let pin = pin::Pin::new(OPENROUTER.into());
+    let (app, session_events) = assemble(&paths, svc.context().hub().clone(), reporter, awm_dir, pin.clone())?;
+    let (boot, ready, down) = (app.clone(), app.clone(), app.clone());
     service(svc, app)
         .on_start(async move {
             boot.boot().await;
@@ -225,7 +226,7 @@ mod tests {
         std::fs::write(paths.spool(), "{\"session_id\":\"ds00\",\"kind\":\"done\",\"ticket\":\"t\"}\n").unwrap();
         let (reporter, seen) = recording(paths.spool(), true);
         let hub = awm_plugin_sdk::Hub::new(dir.path(), "test", "dsh", dir.path().join("dsh.key"));
-        let (app, _events) = assemble(&paths, hub, reporter, dir.path().to_path_buf()).unwrap();
+        let (app, _events) = assemble(&paths, hub, reporter, dir.path().to_path_buf(), pin::Pin::new(String::new())).unwrap();
         app.boot().await;
         assert!(paths.settings_file().is_file(), "boot seeds the route");
         assert!(paths.hooks_file().is_file(), "boot writes the fork's hooks");

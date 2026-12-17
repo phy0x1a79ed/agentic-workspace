@@ -264,11 +264,6 @@ impl Settings {
         Ok(seeded)
     }
 
-    /// [`Settings::ensure_with`], with no local route.
-    pub fn ensure(&self) -> Value {
-        self.ensure_with(None)
-    }
-
     /// Declare the routes and the default selection. A document this cannot read is left alone
     /// and reported.
     pub fn ensure_with(&self, local: Option<&LocalRoute>) -> Value {
@@ -373,7 +368,7 @@ mod tests {
     #[test]
     fn a_missing_file_is_seeded_once_with_the_credential_by_env_name() {
         let (_d, s) = fresh();
-        assert_eq!(s.ensure()["changed"], true);
+        assert_eq!(s.ensure_with(None)["changed"], true);
         let doc = read(&s);
         let p = &doc[PLUGIN_KEY]["providers"]["openrouter"];
         assert_eq!(p["baseURL"], y(json!(BASE_URL)));
@@ -383,7 +378,7 @@ mod tests {
         assert!(before.contains("apiKeyEnv: OPENROUTER_API_KEY") && !before.contains("apiKey:"));
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&s.file).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(s.ensure()["changed"], false);
+        assert_eq!(s.ensure_with(None)["changed"], false);
         assert_eq!(std::fs::read_to_string(&s.file).unwrap(), before);
     }
 
@@ -393,18 +388,18 @@ mod tests {
         let mine = json!({"providers": {"openrouter": {"baseURL": "https://openrouter.ai/api/v1", "retryPolicy": {"mode": "x"},
                           "models": [{"id": "deepseek/deepseek-v4.1-flash"}]}}});
         put(&s, json!({PLUGIN_KEY: mine, "theme": "dark", DEFAULT_MODEL_KEY: {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash"}}));
-        assert_eq!(s.ensure()["seeded"], json!(["provider", "default_model"]), "the pin comes back");
+        assert_eq!(s.ensure_with(None)["seeded"], json!(["provider", "default_model"]), "the pin comes back");
         let doc = read(&s);
         let p = &doc[PLUGIN_KEY]["providers"]["openrouter"];
         assert_eq!((&p["baseURL"], &p["retryPolicy"], &doc["theme"]), (&y(json!(BASE_URL)), &y(json!({"mode": "x"})), &y(json!("dark"))));
         assert_eq!(doc[DEFAULT_MODEL_KEY]["model"], y(json!(MODELS[0])));
-        assert_eq!(s.ensure()["changed"], false);
+        assert_eq!(s.ensure_with(None)["changed"], false);
     }
 
     #[test]
     fn the_local_route_is_declared_only_when_configured() {
         let (_d, s) = fresh();
-        s.ensure();
+        s.ensure_with(None);
         assert!(read(&s)[PLUGIN_KEY]["providers"].get("local").is_none());
         assert_eq!(s.ensure_with(Some(&local()))["seeded"], json!(["local_provider"]));
         let p = &read(&s)[PLUGIN_KEY]["providers"]["local"];
@@ -418,7 +413,7 @@ mod tests {
         let (_d, s) = fresh();
         std::fs::create_dir_all(s.file.parent().unwrap()).unwrap();
         std::fs::write(&s.file, "this: [is: not: yaml\n").unwrap();
-        let res = s.ensure();
+        let res = s.ensure_with(None);
         assert_eq!(res["changed"], false);
         assert!(res["error"].as_str().is_some_and(|e| !e.is_empty()));
         let err = s.set_default_model("anything", PROVIDER_ID, true, None).unwrap_err();
@@ -429,7 +424,7 @@ mod tests {
     #[test]
     fn selecting_a_model_moves_only_the_default() {
         let (_d, s) = fresh();
-        s.ensure();
+        s.ensure_with(None);
         let mut doc: Value = serde_json::to_value(read(&s)).unwrap();
         doc["some-other-plugin"] = json!({"kept": true});
         doc[DEFAULT_MODEL_KEY]["reasoningEffort"] = json!("high");
@@ -444,7 +439,7 @@ mod tests {
     #[test]
     fn an_undeclared_model_is_refused_unless_declared() {
         let (_d, s) = fresh();
-        s.ensure();
+        s.ensure_with(None);
         let err = s.set_default_model("vendor/not-listed", PROVIDER_ID, false, None).unwrap_err();
         assert!(matches!(&err, SettingsError::Value(m) if m.contains("not declared")), "{err}");
         assert_eq!(read(&s)[DEFAULT_MODEL_KEY]["model"], y(json!(MODELS[0])));
@@ -453,7 +448,7 @@ mod tests {
     #[test]
     fn a_write_never_lands_while_the_harness_holds_the_lock() {
         let (_d, mut s) = fresh();
-        s.ensure();
+        s.ensure_with(None);
         std::fs::write(s.lock_path(), "").unwrap();
         s.lock_timeout = Duration::from_millis(50);
         let err = s.set_default_model(MODELS[0], PROVIDER_ID, false, None).unwrap_err();
