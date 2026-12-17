@@ -578,9 +578,10 @@ impl<G: Gateway> App<G> {
                 }
                 Ok(got) => got,
             };
+            let node = p.node.clone().unwrap_or_else(|| self.node.name());
             for r in got.get("sessions").and_then(Value::as_array).cloned().unwrap_or_default() {
                 if r.is_object() {
-                    rows.push(merged(&r, &json!({"harness": p.tool})));
+                    rows.push(merged(&r, &json!({"harness": p.tool, "node": node})));
                 }
             }
             for key in ["pool", "daemon"] {
