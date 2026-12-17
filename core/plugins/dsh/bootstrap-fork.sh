@@ -3,8 +3,8 @@
 #
 #   bootstrap-fork.sh [layout] [build] [register]    no argument runs layout and build
 #
-#   layout    create the project: `master` (upstream mirror, no worktree), `dev` and
-#             `release` (cut from $DSH_BASE_REF)
+#   layout    clone our fork as a project: `master` (upstream mirror, no worktree), `dev` and
+#             `release`, each on the fork's branch of that name
 #   build     install the pinned toolchain, then install and build one worktree
 #   register  point dsh's `node-bin` at the pinned node
 #
@@ -12,7 +12,7 @@
 # your back. The dsh service reports the harness unbuilt until the fork is built.
 #
 # Environment:
-#   DSH_BASE_REF     the tag `layout` cuts from (default dsh-v0.1.1-rc.2)
+#   DSH_FORK_URL     the fork `layout` clones
 #   DSH_BUILD_SCOPE  the worktree `build` builds, a scope under projects/deepseek-harness
 #                    (default release)
 #   DSH_BUILD_DIR    an absolute worktree path, instead of DSH_BUILD_SCOPE
@@ -46,7 +46,7 @@ WS="$(workspace_root "$HERE")"
 
 PROJECT="deepseek-harness"
 UPSTREAM_URL="https://github.com/deepseek-ai/${PROJECT}"
-BASE_REF="${DSH_BASE_REF:-dsh-v0.1.1-rc.2}"
+FORK_URL="${DSH_FORK_URL:-https://github.com/phy0x1a79ed/${PROJECT}.git}"
 BARE="$WS/projects/$PROJECT/.bare"
 TOOLCHAIN="${DSH_TOOLCHAIN:-$HOME/.cache/dsh-toolchain}"
 
@@ -54,28 +54,20 @@ layout() {
     if [ -d "$BARE" ]; then
         echo "Project '$PROJECT' exists at $BARE."
     else
-        echo "Forking $UPSTREAM_URL …"
-        awm scope create --project "$PROJECT" --new-project --fork-url "$UPSTREAM_URL"
+        echo "Cloning $FORK_URL …"
+        awm scope create --project "$PROJECT" --new-project --clone-url "$FORK_URL"
+        git -C "$BARE" remote add upstream "$UPSTREAM_URL"
     fi
-
     git -C "$BARE" fetch --tags --quiet origin
     git -C "$BARE" fetch --tags --quiet upstream || true
 
-    if ! git -C "$BARE" rev-parse --verify --quiet "$BASE_REF" >/dev/null; then
-        echo "error: base ref '$BASE_REF' not found in $BARE" >&2
-        echo "  available: $(git -C "$BARE" tag --sort=-creatordate | head -4 | tr '\n' ' ')" >&2
-        exit 1
-    fi
-    local base_sha scope
-    base_sha="$(git -C "$BARE" rev-parse "$BASE_REF")"
-
+    local scope
     for scope in dev release; do
         if [ -d "$WS/projects/$PROJECT/$scope" ]; then
             echo "Scope '$scope' exists."
         else
-            echo "Creating scope '$scope' at $BASE_REF …"
-            awm scope create --project "$PROJECT" --scope "$scope" \
-                --branch-name "$scope" --from-branch "$BASE_REF"
+            echo "Creating scope '$scope' …"
+            awm scope create --project "$PROJECT" --scope "$scope" --branch-name "$scope"
         fi
     done
 
@@ -105,8 +97,6 @@ layout() {
     test ! -d "$WS/projects/$PROJECT/$default_branch"
     for scope in dev release; do
         test -e "$WS/projects/$PROJECT/$scope/.git"
-        test "$(git -C "$WS/projects/$PROJECT/$scope" rev-parse "$scope")" = "$base_sha" \
-            || echo "note: $scope has moved past $BASE_REF, which is expected once it carries commits."
     done
     echo "Project:  $WS/projects/$PROJECT"
     git -C "$BARE" branch -v
