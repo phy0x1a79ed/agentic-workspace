@@ -21,7 +21,7 @@ while :; do
         exec 9>"/tmp/scratch/cxh-target-\$n.lock"
         if flock -n 9; then
             export CARGO_TARGET_DIR=/tmp/scratch/cxh-target-\$n
-            cargo $args
+            cargo $args </dev/null
             exit
         fi
     done
