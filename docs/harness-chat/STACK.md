@@ -21,7 +21,8 @@ cases (walk the real cases through the module design)
 ## Waiting on the user
 
 - voice: whether the phone keyboard's dictation is enough for the first version
-- session graph: his reaction to the radial tree, once the mocks are in
+- session graph: his reaction to the radial tree (pictures sent 2026-12-17)
+- the split between harness plugins and Houston, proposed 2026-12-17: A (recommended) the table under harness-side, or B move something
 
 ## Stack (top first)
 
@@ -40,7 +41,10 @@ cases (walk the real cases through the module design)
   - new session, todos, notification
   - update a module while the page is open
 - migrate-panel: "we should probably just migrate all of the fleet view over to this new control panel". Reverses the 2026-11-01 choice to keep the Control panel in Trilium (`docs/redux/queue.md` R61).
-- harness-side: "the harnesses somehow need to take over the functionality for remote control". The contract additions, owed to cxh/codex-harness.
+- harness-side: "the harnesses somehow need to take over the functionality for remote control". The contract additions, owed to cxh/codex-harness. That session told us its contract update (feat/cxh 9ea57f30) and waits for our verb names. It was told to add nothing yet.
+  - Tony, 2026-12-17: files and terminal "needs to be a Houston specific module", because "We don't want to re-implement this for all 3 harnesses". "Sub-agents is telemetry, so we have no way beyond plugging that into each harness". "you need to like partition what goes into each of the harness plugins versus what gets aggregated in Houston".
+  - Proposed rule: what concerns the machine is built once in Houston, and what the agent is doing comes from its harness plugin, in one shared format. Plugins: read and follow, send, force now, stop, questions, plans and approvals, subagents, tasks and todos, model and effort, start and resume. Houston: chat display, files, terminal, voice, session tree, notifications, with a small part on every machine.
+  - Voice, proposed: one path for all three. A spare Claude session turns speech into text, and Houston sends the text to any harness.
 - deneb-endpoint: "served on Deneb, so that it's reachable publicly but requires the same login system that Trillium uses"
   - sign-in and who may type into a session
 - order: how it ships beside the harness work
@@ -103,15 +107,24 @@ cases (walk the real cases through the module design)
 - awm already draws with Metasmith's graph renderer: `awm/services/scopeview/awm/scopeview/layout.py`.
 - ROMA: Tony's framework spark (February to March 2026, on capella) had a ROMA-style recursive planner: atomizer, plan or execute, aggregator, verifier (`projects/media/first-video/docs/first-video/TIMELINE.md`). It predates awm's journals, so its record is capella's Claude prompt history and the spark code, not journals.
 
+- Claude Code, tested on mizar with 2.1.351 in scratch sessions (evidence in `tmp/claude-probe/`):
+  - Question: a `PreToolUse` hook can hold it and return Tony's answer. No dialog is drawn while the hook waits, so the terminal cannot answer.
+  - Approval: a `PermissionRequest` hook runs beside the open dialog, and the first answer wins. "Deny" with a reason is tested, "allow" is not. When the terminal answers first, the hook keeps running and must be cleaned up.
+  - Plan: a hook can send a plan back with feedback. A hook cannot approve one. Pressing the option's key in the dialog approves it.
+  - Sent while busy: the message goes in after the current tool ends. A long Bash command moves to the background within about a second, so the message gets in at once. "Send now" exists as `chat:sendNow`, default key unknown.
+  - Subagents and tasks: transcripts and `.meta.json` under `<session>/subagents/`, live output under `/tmp/claude-1000/<project>/<session>/tasks/`, counts in `jobs/<id>/state.json`.
+  - Voice: not tested. mizar has no sound server and no recorder program. Claude falls back to the `arecord` or `rec` program, so a stand-in program of that name could feed it audio.
+- Session tree mock (`tmp/graph/d-radial.html`, real data, last 14 days): 97 sessions and 36 links. 70 lines, 20 with two or more sessions, the largest with 5. 43 sessions link to nothing. 3 of 20 connected trees mix projects. The tree reads well on a phone with the history open below it. The loose sessions are what spoils it.
+
 ## Workers
 
-codex-probe has reported, and its findings are above. Three subagents still run, and each reports by itself when it finishes. Their ids: claude-probe a67aeb8ba21b8bce3, vscode-probe a122ae265be44450e, graph a5b88ad89b7142562.
+codex-probe, claude-probe and graph have reported, and their findings are above. Running now: claude-probe a67aeb8ba21b8bce3 (second round), vscode-probe a122ae265be44450e, graph a5b88ad89b7142562 (second round). Each reports by itself.
 
 Sonnet subagents of cxh/unified-chat, in scratch folders. Evidence goes to `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
 
-- claude-probe: answer questions, plans and approvals from outside a Claude session, send while busy, send now, subagent files, a virtual microphone.
+- claude-probe, second round: voice through a stand-in recorder program, and the "send now" key.
 - vscode-probe: VS Code at phone size, against Monaco and CodeMirror.
-- graph: mocks of the session graph on real data, a radial tree first, with a Git history as its detail view.
+- graph, second round: which existing records (journals read, messages, git) could link the loose sessions.
 
 Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes that are off. Started on Tony's word. It is outside this interview.
 
