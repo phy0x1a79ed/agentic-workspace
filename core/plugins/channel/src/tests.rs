@@ -1110,20 +1110,8 @@ impl crate::kinds::site::Backends for Fronts {
     }
 }
 
-/// Give the process a state folder with no private marks: without one the marks are unreadable,
-/// which hides every row.
-pub fn no_marks() {
-    static DIR: std::sync::LazyLock<tempfile::TempDir> = std::sync::LazyLock::new(|| {
-        let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("AWM_DIR", dir.path());
-        dir
-    });
-    assert!(DIR.path().is_dir());
-}
-
 #[tokio::test]
 async fn a_site_is_bound_listed_replaced_and_closed_through_the_six_verbs() {
-    no_marks();
     use crate::site::{sites_service, Sites};
     let tmp = tempfile::tempdir().unwrap();
     let node = MemberNode::new(tmp.path(), NODE, Arc::new(|_, _, _| Box::pin(async { Err("no relay".to_string()) })), Captured::default(), Sessions::default());

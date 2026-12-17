@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use awm_plugin_sdk::{Call, Hub, Service, VerbError};
+use awm_plugin_sdk::{Call, Service, VerbError};
 use serde_json::{json, Value};
 
 use crate::edge::{self, Edge, EdgeConfig};
@@ -81,22 +81,21 @@ pub async fn serve() -> anyhow::Result<()> {
         "relay_mounts": upstreams.tether.as_ref().map(|_| [policy::tether::PREFIX, policy::tether::ROOMS]),
     });
     let _watch = fronts::watch(fronts.clone(), service.context().hub().clone());
-    let cards = Arc::new(Landing::open(&state.join("landing.db"))?);
+    let cards = Arc::new((Landing::open(&state.join("landing.db"))?, env.hub_url.clone()));
     register(service, Arc::new(store), status, fronts)
-        .verb(verbs::TOOL, "landing", LANDING, json!([]), move |c: Call| {
+        .verb(verbs::TOOL, "landing", LANDING, json!([]), move |_: Call| {
             let cards = cards.clone();
-            async move { landing_cards(&cards, c.hub()).await }
+            async move { landing_cards(&cards.0, &cards.1).await }
         })
         .hidden()
         .run()
         .await
 }
 
-/// `landing`: every plugin page's card, with the tags and display name the landing keeps for it,
-/// and the project and scope the plugin belongs to.
-async fn landing_cards(landing: &Landing, hub: &Hub) -> Result<Value, VerbError> {
-    let snapshot = crate::front::plugin_snapshot(hub).await;
-    let entries = crate::pages::page_entries(&snapshot);
+/// `landing`: every plugin page's card, with the tags and display name the landing keeps for it.
+async fn landing_cards(landing: &Landing, gateway: &str) -> Result<Value, VerbError> {
+    let client = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(10)).build().map_err(|e| VerbError::runtime(e.to_string()))?;
+    let entries = crate::front::plugin_pages(&client, gateway).await;
     let keys: Vec<String> = entries.iter().map(|e| e.key.clone()).collect();
     let db = |e: rusqlite::Error| VerbError::runtime(e.to_string());
     let (mut tags, names) = (landing.tags_by_page(&keys).map_err(db)?, landing.display_names(&keys).map_err(db)?);
@@ -105,8 +104,7 @@ async fn landing_cards(landing: &Landing, hub: &Hub) -> Result<Value, VerbError>
         .map(|e| {
             let (plugin, page) = e.key.split_once('/').unwrap_or((&e.key, &e.name));
             let display = names.iter().rev().find(|(k, _)| *k == e.key).map(|(_, n)| n.clone());
-            let home = &snapshot["homes"][plugin];
-            json!({"project": home["project"], "scope": home["scope"], "key": e.key, "plugin": plugin, "page": page, "display": display.unwrap_or_else(|| e.name.clone()), "href": e.href, "tags": tags.remove(&e.key).unwrap_or_default()})
+            json!({"key": e.key, "plugin": plugin, "page": page, "display": display.unwrap_or_else(|| e.name.clone()), "href": e.href, "tags": tags.remove(&e.key).unwrap_or_default()})
         })
         .collect();
     Ok(json!({"cards": cards}))

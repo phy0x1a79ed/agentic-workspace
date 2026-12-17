@@ -86,29 +86,9 @@ impl Gateway {
         let Some((what, service, name)) = parts(path) else { return Err(ApiError::new(404, format!("no stream at {path}"))) };
         let remote = node.filter(|n| *n != self.node);
         if remote.is_none() && what == "emit" && service == crate::lifecycle::SERVICE {
-            let mut all = self.topics.subscribe(service, name);
+            let rx = self.topics.subscribe(service, name);
             // A subscriber sends nothing: its messages go nowhere.
             let (tx, _) = mpsc::unbounded_channel();
-            let (seen, rx) = mpsc::unbounded_channel();
-            let (gw, caller) = (self.weak(), ctx.caller.clone());
-            tokio::spawn(async move {
-                // A private plugin's events reach only the callers its listings do.
-                let hides = |m: &WsMsg| {
-                    let WsMsg::Text(text) = m else { return false };
-                    let event: Value = serde_json::from_str(text).unwrap_or_default();
-                    event["plugin"].as_str().is_some_and(|p| gw.upgrade().is_some_and(|gw| gw.hidden_plugins(&caller).contains(p)))
-                };
-                loop {
-                    tokio::select! {
-                        m = all.recv() => match m {
-                            Some(m) if hides(&m) => {}
-                            Some(m) => if seen.send(m).is_err() { return },
-                            None => return,
-                        },
-                        _ = seen.closed() => return,
-                    }
-                }
-            });
             return Ok(WsPipe { tx, rx });
         }
         let at = match remote {
