@@ -919,10 +919,11 @@ pub async fn cd<E: Effects>(
     Ok(out)
 }
 
+/// The session's folder as its record writes it. A session that reached its folder through a link
+/// still has to move to the folder itself.
 async fn cwd(home: &ClaudeHome, t: &Target) -> Option<String> {
     let record = target::read_session_record(home, t.pid).await.ok()?;
-    let cwd = record.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty())?;
-    Some(realpath(cwd).await.to_string_lossy().into_owned())
+    record.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string)
 }
 
 async fn await_cwd(home: &ClaudeHome, t: &Target, want: &str, wait: Wait) -> bool {
@@ -2582,6 +2583,19 @@ mod tests {
                 (OTHER_JOB.to_string(), RECONNECT_AFTER_MOVE.to_string(), sender::ATTEMPTS),
             ]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_cd_moves_a_session_whose_folder_is_a_link_to_the_new_one() {
+        let w = World::new();
+        let there = moves(&w);
+        let link = w.root.join("old-place");
+        std::os::unix::fs::symlink(&there, &link).unwrap();
+        w.set_cwd(parent(), &shown(&link));
+        let out = cd(&w, &shown(&link), Some(sid(OTHER_JOB).as_str()), me_(), "").await.unwrap();
+        assert!(out["moved"] == json!(true) && out["cwd"] == json!(shown(&there)), "{out}");
+        let again = cd(&w, &shown(&there), Some(sid(OTHER_JOB).as_str()), me_(), "").await.unwrap();
+        assert_eq!(again["changed"], json!(false), "{again}");
     }
 
     #[tokio::test]

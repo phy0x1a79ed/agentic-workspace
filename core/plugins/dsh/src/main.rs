@@ -70,7 +70,8 @@ fn service(svc: Service, app: Arc<App>) -> Service {
             let who = Who { session: c.caller_session().map(str::to_string), name: c.caller.name.clone().filter(|n| !n.is_empty()) };
             async move {
                 refuse_caller(tool, verb, &c)?;
-                app.handle(tool, verb, &c.args, &who).await
+                let out = app.handle(tool, verb, &c.args, &who).await?;
+                Ok::<_, VerbError>(if (tool, verb) == (HARNESS_TOOL, "list") { awm_sight::Sight::of(&c).trim(out, "sessions") } else { out })
             }
         });
         if tool == HARNESS_TOOL {
