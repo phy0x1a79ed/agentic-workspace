@@ -20,6 +20,12 @@ pub const LOCAL_PROVIDER: &str = "local";
 /// The environment variable that carries the local server's key to the fork.
 pub const LOCAL_KEY_ENV: &str = "DSH_LOCAL_API_KEY";
 
+/// The effort levels the hosted model takes, lowest first, and the one a start gets by default.
+/// OpenRouter lists `reasoning` and `reasoning_effort` for it and answers each level without
+/// error.
+pub const HOSTED_EFFORTS: [&str; 3] = ["low", "medium", "high"];
+pub const HOSTED_DEFAULT_EFFORT: &str = "medium";
+
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 const STATUS_TTL: Duration = Duration::from_secs(20);
 const ALLOWANCE_TTL: Duration = Duration::from_secs(5 * 60);
@@ -99,6 +105,29 @@ impl Catalogue {
         LocalRoute::read(&self.local_file)
     }
 
+    /// The effort levels `model` takes. The local server honours none.
+    pub fn efforts(&self, model: &str) -> &'static [&'static str] {
+        if model == HOSTED_MODEL {
+            &HOSTED_EFFORTS
+        } else {
+            &[]
+        }
+    }
+
+    /// The effort a request for `model` runs at: `asked` when the model lists it, the model's
+    /// default when nothing is asked, and an error naming the level when it is not listed.
+    pub fn effort_for(&self, model: &str, asked: Option<&str>) -> Result<Option<&'static str>, String> {
+        let levels = self.efforts(model);
+        match asked {
+            None => Ok(levels.contains(&HOSTED_DEFAULT_EFFORT).then_some(HOSTED_DEFAULT_EFFORT)),
+            Some(e) => match levels.iter().find(|l| **l == e) {
+                Some(l) => Ok(Some(l)),
+                None if levels.is_empty() => Err(format!("{model} takes no effort level, so {e} is refused")),
+                None => Err(format!("{model} takes the effort levels {}, not {e}", levels.join(", "))),
+            },
+        }
+    }
+
     /// The fork's provider that serves `model`, None for a model dsh does not offer.
     pub fn provider_of(&self, model: &str) -> Option<&'static str> {
         if model == HOSTED_MODEL {
@@ -133,6 +162,8 @@ impl Catalogue {
         let hosted = Model {
             id: HOSTED_MODEL.into(),
             label: HOSTED_LABEL.into(),
+            efforts: HOSTED_EFFORTS.iter().map(|e| e.to_string()).collect(),
+            default_effort: Some(HOSTED_DEFAULT_EFFORT.into()),
             available: true,
             ..Model::default()
         };

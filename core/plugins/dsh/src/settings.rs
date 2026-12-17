@@ -99,8 +99,17 @@ pub fn selection(doc: &Mapping) -> Value {
     }
 }
 
-fn route_block(key_env: &str, base_url: &str, models: &[(&str, u64)]) -> Mapping {
-    let models: Vec<Yaml> = models.iter().map(|(m, w)| serde_yaml::to_value(json!({"id": m, "contextWindow": w})).expect("yaml")).collect();
+fn route_block(key_env: &str, base_url: &str, models: &[(&str, u64)], efforts: &[&str]) -> Mapping {
+    let models: Vec<Yaml> = models
+        .iter()
+        .map(|(m, w)| {
+            let mut entry = json!({"id": m, "contextWindow": w});
+            if !efforts.is_empty() {
+                entry["reasoningEfforts"] = efforts.iter().map(|e| (e.to_string(), json!(e))).collect::<serde_json::Map<_, _>>().into();
+            }
+            serde_yaml::to_value(entry).expect("yaml")
+        })
+        .collect();
     let mut block = Mapping::new();
     block.insert(key("apiKeyEnv"), key(key_env));
     block.insert(key("api"), key("openai-completions"));
@@ -108,6 +117,10 @@ fn route_block(key_env: &str, base_url: &str, models: &[(&str, u64)]) -> Mapping
     let mut compat = Mapping::new();
     compat.insert(key("supportsDeveloperRole"), Yaml::Bool(false));
     compat.insert(key("maxTokensField"), key("max_tokens"));
+    if !efforts.is_empty() {
+        // OpenRouter reads the level as `reasoning: {effort}`.
+        compat.insert(key("thinkingFormat"), key("openrouter"));
+    }
     block.insert(key("compat"), Yaml::Mapping(compat));
     block.insert(key("models"), Yaml::Sequence(models));
     block
@@ -115,18 +128,19 @@ fn route_block(key_env: &str, base_url: &str, models: &[(&str, u64)]) -> Mapping
 
 /// The provider block of the hosted route.
 pub fn provider_block() -> Yaml {
-    Yaml::Mapping(route_block(API_KEY_ENV, BASE_URL, &[(MODELS[0], crate::catalogue::HOSTED_CONTEXT)]))
+    Yaml::Mapping(route_block(API_KEY_ENV, BASE_URL, &[(MODELS[0], crate::catalogue::HOSTED_CONTEXT)], &crate::catalogue::HOSTED_EFFORTS))
 }
 
 /// The provider block of the local route.
 pub fn local_block(route: &LocalRoute) -> Yaml {
-    Yaml::Mapping(route_block(crate::catalogue::LOCAL_KEY_ENV, &route.base_url(), &[(route.model.as_str(), route.context_window)]))
+    Yaml::Mapping(route_block(crate::catalogue::LOCAL_KEY_ENV, &route.base_url(), &[(route.model.as_str(), route.context_window)], &[]))
 }
 
 /// Whether `have` is `want` in the two fields dsh owns on a route: its address and its models.
 /// Anything else on the route, a retry policy included, is the user's.
 fn route_is(have: &Yaml, want: &Yaml) -> bool {
     ["baseURL", "models", "apiKeyEnv"].iter().all(|k| have.get(k) == want.get(k))
+        && have.get("compat").and_then(|c| c.get("thinkingFormat")) == want.get("compat").and_then(|c| c.get("thinkingFormat"))
 }
 
 /// Put `want`'s owned fields on the route `id`. True when the route changed.
@@ -137,6 +151,14 @@ fn own_route(providers: &mut Mapping, id: &str, want: Yaml) -> bool {
             for k in ["baseURL", "models", "apiKeyEnv", "api"] {
                 if let Some(v) = want.get(k) {
                     have.insert(key(k), v.clone());
+                }
+            }
+            // The thinking format travels with the models' effort levels.
+            if let Some(format) = want.get("compat").and_then(|c| c.get("thinkingFormat")) {
+                if let Some(Yaml::Mapping(compat)) = have.get_mut("compat") {
+                    compat.insert(key("thinkingFormat"), format.clone());
+                } else {
+                    have.insert(key("compat"), want.get("compat").cloned().unwrap_or(Yaml::Null));
                 }
             }
             true
@@ -372,7 +394,8 @@ mod tests {
         let doc = read(&s);
         let p = &doc[PLUGIN_KEY]["providers"]["openrouter"];
         assert_eq!(p["baseURL"], y(json!(BASE_URL)));
-        assert_eq!(p["models"][0], y(json!({"id": MODELS[0], "contextWindow": 1048576})));
+        assert_eq!(p["models"][0], y(json!({"id": MODELS[0], "contextWindow": 1048576, "reasoningEfforts": {"low": "low", "medium": "medium", "high": "high"}})));
+        assert_eq!(p["compat"]["thinkingFormat"], y(json!("openrouter")));
         assert_eq!(doc[DEFAULT_MODEL_KEY], y(json!({"provider": "openrouter", "model": MODELS[0]})));
         let before = std::fs::read_to_string(&s.file).unwrap();
         assert!(before.contains("apiKeyEnv: OPENROUTER_API_KEY") && !before.contains("apiKey:"));

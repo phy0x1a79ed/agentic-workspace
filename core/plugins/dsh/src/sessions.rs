@@ -209,7 +209,8 @@ struct StartSpec {
     name: Option<String>,
     prompt: Option<String>,
     system_prompt: Option<String>,
-    model: Option<(String, &'static str)>,
+    model: (String, &'static str),
+    effort: Option<&'static str>,
     plan: bool,
     pin: bool,
     brief: bool,
@@ -477,27 +478,41 @@ impl Sessions {
         Ok(json!({"ok": true, "stopped": true, "retired": true, "unloaded": unloaded, "archived": archived}))
     }
 
+    /// Select a model and effort for a session. An absent effort clears the one it had.
+    async fn select(&self, id: &str, model: &str, provider: &str, effort: Option<&str>) -> Result<Value, ForkError> {
+        let mut payload = json!({"sessionId": id, "provider": provider, "model": model});
+        if let Some(e) = effort {
+            payload["reasoningEffort"] = json!(e);
+        }
+        self.fork.rpc("session.selectModel", payload).await
+    }
+
     pub async fn set(&self, row: &Value, args: &Value) -> Result<Value, ForkError> {
         Self::live(row)?;
         let id = text_of(row, "fork_session_id");
         let mut applied = Map::new();
-        if truthy(args.get("effort")) && !truthy(args.get("model")) {
-            return Ok(contract::refusal("the DeepSeek models take no effort level"));
-        }
-        if let Some(model) = nonempty(args.get("model")) {
-            if truthy(args.get("effort")) {
-                return Ok(contract::refusal("the DeepSeek models take no effort level"));
-            }
-            let Some(provider) = self.catalogue.provider_of(model) else {
+        let (asked_model, asked_effort) = (nonempty(args.get("model")), nonempty(args.get("effort")));
+        if asked_model.is_some() || asked_effort.is_some() {
+            let model = match asked_model {
+                Some(m) => m.to_string(),
+                None => {
+                    let current = self.fork.rpc("session.models", json!({"sessionId": id})).await?;
+                    current.pointer("/current/model").and_then(Value::as_str).unwrap_or_default().to_string()
+                }
+            };
+            let Some(provider) = self.catalogue.provider_of(&model) else {
                 return Ok(contract::refusal(format!("the DeepSeek harness has no model {model}; models lists them")));
             };
-            let payload = json!({"sessionId": id, "provider": provider, "model": model});
-            applied.insert("model".into(), self.fork.rpc("session.selectModel", payload).await?);
+            let effort = match self.catalogue.effort_for(&model, asked_effort) {
+                Ok(e) => e,
+                Err(why) => return Ok(contract::refusal(why)),
+            };
+            applied.insert("model".into(), self.select(&id, &model, provider, effort).await?);
             self.records.update(&text_of(row, "session_id"), &id, |rec| {
-                if rec.due.is_none() {
+                if asked_model.is_some() && rec.due.is_none() {
                     rec.due = Some("model".into());
                 }
-                rec.model = Some(model.to_string());
+                rec.model = Some(model.clone());
             });
         }
         if let Some(name) = nonempty(args.get("name")) {
@@ -564,7 +579,7 @@ impl Sessions {
             }
         }
         let model = match text_arg(given("model"), "model")? {
-            None => None,
+            None => (crate::catalogue::HOSTED_MODEL.to_string(), crate::catalogue::HOSTED_PROVIDER),
             Some(m) => {
                 let Some(provider) = self.catalogue.provider_of(&m) else {
                     let known: Vec<String> = self.catalogue.models().await.into_iter().map(|m| m.id).collect();
@@ -573,12 +588,10 @@ impl Sessions {
                 if let Some(row) = self.catalogue.models().await.into_iter().find(|x| x.id == m).filter(|x| !x.available) {
                     return Err(format!("{m} is not available: {}", row.reason.unwrap_or_default()));
                 }
-                Some((m, provider))
+                (m, provider)
             }
         };
-        if truthy(args.get("effort")) {
-            return Err("the DeepSeek models take no effort level".into());
-        }
+        let effort = self.catalogue.effort_for(&model.0, text_arg(given("effort"), "effort")?.as_deref())?;
         let replaces = match text_arg(given("replaces"), "replaces")? {
             None => None,
             Some(r) if SessionId::parse(&r).is_ok_and(|id| id.platform() == Platform::DeepSeek) => Some(r),
@@ -598,6 +611,7 @@ impl Sessions {
             prompt: text_arg(given("prompt"), "prompt")?,
             system_prompt: text_arg(given("system_prompt"), "system_prompt")?,
             model,
+            effort,
             plan,
             pin: flag(given("pin"), "pin", false)?,
             brief: flag(args.get("brief"), "brief", true)?,
@@ -685,7 +699,7 @@ impl Sessions {
             context.push(brief::brief_text(&place, &started_by, &report_to));
         }
         context.extend(spec.system_prompt.clone());
-        let model = spec.model.as_ref().map(|(m, _)| m.clone());
+        let model = Some(spec.model.0.clone());
         self.records.put(&Record {
             session_id: made.sid.clone(),
             fork_session_id: id.clone(),
@@ -706,9 +720,7 @@ impl Sessions {
             ..Record::default()
         })
         .map_err(|e| ForkError(format!("cannot record the session: {e}")))?;
-        if let Some((m, provider)) = &spec.model {
-            self.fork.rpc("session.selectModel", json!({"sessionId": id, "provider": provider, "model": m})).await?;
-        }
+        self.select(id, &spec.model.0, spec.model.1, spec.effort).await?;
         let name = spec.name.clone().or_else(|| spec.lobby.then(|| format!("lobby-{}", &made.sid[2..6])));
         if let Some(n) = &name {
             self.fork.rpc("session.rename", json!({"sessionId": id, "title": n})).await?;
@@ -1035,7 +1047,7 @@ pub mod tests {
         let caller = Who::default();
         for (args, named) in [
             (json!({"project": "awm", "scope": "cxh-dsh", "permission": "auto"}), "permission auto"),
-            (json!({"project": "awm", "scope": "cxh-dsh", "effort": "high"}), "effort"),
+            (json!({"project": "awm", "scope": "cxh-dsh", "effort": "max"}), "low, medium, high, not max"),
             (json!({"project": "awm", "scope": "cxh-dsh", "model": "gpt-9"}), "model gpt-9"),
             (json!({"project": "awm", "scope": "nowhere"}), "no worktree"),
             (json!({"scope": "x"}), "needs its project"),
@@ -1089,5 +1101,24 @@ pub mod tests {
         assert!(!w.s.records.get(R9).unwrap().retired);
         let own = w.s.stop(&row, false, false, &Who { session: Some(R9.into()), ..Who::default() }).await.unwrap();
         assert_eq!(own["ok"], false, "stopping oneself needs confirm");
+    }
+
+    #[tokio::test]
+    async fn effort_is_honoured_at_start_and_set_and_a_level_the_model_lacks_is_refused() {
+        let w = world(vec![item("list_idle")]).await;
+        let select = |w: &World| w.stub.calls().into_iter().rev().find(|(m, _)| m == "session.selectModel").unwrap().1;
+        let by = Who::default();
+        w.s.start(&json!({"project": "awm", "scope": "cxh-dsh", "effort": "high"}), &by).await.unwrap();
+        assert_eq!((select(&w)["model"].as_str(), select(&w)["reasoningEffort"].as_str()), (Some("deepseek/deepseek-v4.1-flash-1214"), Some("high")));
+        w.s.start(&json!({"project": "awm", "scope": "cxh-dsh"}), &by).await.unwrap();
+        assert_eq!(select(&w)["reasoningEffort"], "medium", "no effort asked: the model's default");
+        let row = w.s.target(&json!({"session_id": R9}), &by).await.unwrap();
+        w.stub.with(|g| g.values.push(("session.models".into(), json!({"current": {"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214"}}))));
+        w.s.set(&row, &json!({"effort": "low"})).await.unwrap();
+        assert_eq!((select(&w)["model"].as_str(), select(&w)["reasoningEffort"].as_str()), (Some("deepseek/deepseek-v4.1-flash-1214"), Some("low")));
+        let refused = w.s.set(&row, &json!({"effort": "xhigh"})).await.unwrap();
+        assert!(refused["error"].as_str().unwrap().contains("not xhigh"), "{refused}");
+        let models = w.s.catalogue.models().await;
+        assert_eq!((models[0].efforts.clone(), models[0].default_effort.as_deref()), (vec!["low".to_string(), "medium".into(), "high".into()], Some("medium")));
     }
 }

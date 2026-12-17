@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use awm_harness::contract::context::ContextAsk;
+use awm_harness::contract::keys::Keys;
 use awm_harness::hooks::cap::subagent_cap;
 use awm_harness::hooks::hub::{level, HttpHub, Hub};
 use awm_harness::hooks::install::{install, unknown, Entry, Hook};
@@ -174,8 +175,22 @@ pub fn cap(input: &[u8], hub: &dyn Hub, dir: &Path, port: u16) -> Option<String>
     subagent_cap(&payload, &["subagent"], dir, epoch_now, || level(hub))
 }
 
+/// Put the payload session's own key in the environment, where `HttpHub` reads it, so the
+/// gateway answers for that session and its trust level counts. The fork's hooks run without
+/// the variable. Only a session dsh has a record of gets a key: no record, no claim.
+pub fn sign_in(paths: &Paths, input: &[u8]) {
+    let Some(sid) = object(input).and_then(|p| r9(p.get("session_id")?.as_str()?)) else { return };
+    if Records::new(paths.records_dir()).get(&sid).is_none() || !paths.secret_file().is_file() {
+        return;
+    }
+    if let Ok(keys) = Keys::open(&paths.secret_file()) {
+        std::env::set_var("AWM_SESSION_KEY", keys.sign(&sid));
+    }
+}
+
 pub fn dispatch(name: &str, input: &[u8]) -> Option<String> {
     let paths = Paths::from_env();
+    sign_in(&paths, input);
     let hub = HttpHub::here("dsh");
     match name {
         "context" => context(input, &hub, &Records::new(paths.records_dir())),
@@ -279,5 +294,49 @@ mod tests {
         let missing = pre.iter().find(|c| c.contains("est.py")).unwrap();
         assert!(std::process::Command::new("sh").args(["-c", missing]).status().unwrap().success(), "est.py is absent and the call passes");
         assert!(reconcile(&paths, dir.path())["changes"].as_array().unwrap().is_empty(), "a second run changes nothing");
+    }
+
+    #[test]
+    fn a_trusted_session_is_not_capped_and_an_untrusted_one_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::under(dir.path(), 1);
+        std::fs::create_dir_all(&paths.state_dir).unwrap();
+        let keys = Keys::open(&paths.secret_file()).unwrap();
+        Records::new(paths.records_dir()).update(crate::fixtures::R9, crate::fixtures::FORK, |_| ());
+        // reflection's answer: the level of the session the key names, untrusted without one.
+        struct Gateway(Keys);
+        impl Hub for Gateway {
+            fn invoke(&self, name: &str, _: &Value, _: u32, _: Duration) -> Result<Value, PostError> {
+                assert_eq!(name, "reflection_whoami");
+                let key = std::env::var("AWM_SESSION_KEY").unwrap_or_default();
+                let trusted = self.0.verify(&key) == Some(crate::fixtures::R9);
+                Ok(json!({"result": {"trust": if trusted { "trusted" } else { "untrusted" }}}))
+            }
+            fn call_as_plugin(&self, _: &str, _: &str, _: &Value, _: Duration) -> Result<Value, PostError> {
+                Ok(json!({}))
+            }
+        }
+        let hub = Gateway(keys);
+        let counters = dir.path().join("subagents");
+        let other = "session-11111111-1111-4111-8111-111111111111";
+        let event = |sid: &str, name: &str, agent: &str| {
+            json!({"session_id": sid, "hook_event_name": name, "tool_name": "subagent", "agent_id": agent}).to_string().into_bytes()
+        };
+        for sid in [crate::fixtures::FORK, other] {
+            for n in 0..5 {
+                assert!(cap(&event(sid, "SubagentStart", &format!("a{n}")), &hub, &counters, 1).is_none());
+            }
+        }
+        std::env::remove_var("AWM_SESSION_KEY");
+        let ask = |sid: &str| {
+            let input = event(sid, "PreToolUse", "");
+            sign_in(&paths, &input);
+            let out = cap(&input, &hub, &counters, 1);
+            std::env::remove_var("AWM_SESSION_KEY");
+            out
+        };
+        assert!(ask(crate::fixtures::FORK).is_none(), "a session dsh knows signs in, and its trust lifts the cap");
+        let denied = ask(other).expect("a session dsh has no record of stays untrusted and is capped");
+        assert!(denied.contains("deny") && denied.contains("at most 5"), "{denied}");
     }
 }

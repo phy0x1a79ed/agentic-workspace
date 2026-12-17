@@ -69,8 +69,8 @@ pub const CONTRACT_VERBS: [&str; 19] = [
 pub const CAPABILITIES: [&str; 8] = ["models", "allowance", "shared_process", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp"];
 
 /// Every argument `start` honours. reflection refuses any other by name.
-pub const START_OPTIONS: [&str; 14] = [
-    "project", "scope", "prompt", "system_prompt", "name", "model", "preset", "permission", "pin", "brief", "started_by", "suggest",
+pub const START_OPTIONS: [&str; 15] = [
+    "project", "scope", "prompt", "system_prompt", "name", "model", "effort", "preset", "permission", "pin", "brief", "started_by", "suggest",
     "replaces", "tags",
 ];
 

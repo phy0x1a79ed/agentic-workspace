@@ -7,9 +7,14 @@ llm-pi-ai:
       compat:
         supportsDeveloperRole: false
         maxTokensField: max_tokens
+        thinkingFormat: openrouter
       models:
         - id: deepseek/deepseek-v4.1-flash-1214
           contextWindow: 1048576
+          reasoningEfforts:
+            low: low
+            medium: medium
+            high: high
 agent-default-model:
   provider: openrouter
   model: deepseek/deepseek-v4.1-flash-1214

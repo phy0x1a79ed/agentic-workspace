@@ -28,6 +28,7 @@ The fork's client admits its settings store only on a loopback or an `https:` pa
 dsh declares two providers under `llm-pi-ai` in `$DSH_HOME/settings.yaml`, and `models` offers one model on each.
 
 - `openrouter` serves `deepseek/deepseek-v4.1-flash-1214`. The fork's route points at a loopback proxy in dsh (port 12312, `pin.rs`), because the fork's settings refuse OpenRouter's routing switch. The proxy adds `provider: {order: [deepseek], allow_fallbacks: false}` to every chat request, so a quantized copy at another host can never answer. `DSH_OPENROUTER_PROVIDER` changes the slug. `dsh status` lists the providers that answered the last requests.
+- Effort: `reasoningEfforts` low, medium and high on the hosted model, with `thinkingFormat: openrouter`, so the fork sends `reasoning: {effort}`. The fork refuses any other level (`max` answers `model-unavailable`). `models` lists the three with `medium` the default, `start` applies the default when none is asked, and `set` refuses a level the model does not list. OpenRouter accepts each level, but reasoning length on a probe problem did not change with the level, so the setting may do little. The local server honours none, so its model lists none.
 - `local` serves T13's model on capella. Its address and key live in `<state>/local-route.yaml` (`address`, `key_file`, optional `model` and `context_window`), never in code. With no file there is no local route. `models` marks it `named_only` and asks `GET <address>/status`: `stopped`, `starting` and `ready` are available, `busy` is not, with its reason, and a server that does not answer within two seconds reads as "capella is off or unreachable". A chat request wakes the server, so dsh never starts it.
 
 **CAUTION** OpenRouter answers 404 to the `deepseek` pin while the account's data policy excludes that endpoint ("Paid model training violation"). Allow the endpoint in the account settings, or set `DSH_OPENROUTER_PROVIDER`. dsh never falls back to another provider.
@@ -54,7 +55,7 @@ The fork loads `$DSH_HOME/hooks.json` through its `hooks-claude-code` bridge, on
 |---|---|---|
 | `context` | `UserPromptSubmit` | on the first prompt after a start or a compact, adds the scope brief, loadout's sections and the worker brief. After a model change it adds the model's sections alone. |
 | `report` | `PostToolUse` `todo_write`, `exit_plan_mode` | puts todos and an approved plan on the card |
-| `cap` | `PreToolUse` `subagent`, `SubagentStart`, `SubagentStop` | caps subagents, counting a child against its parent |
+| `cap` | `PreToolUse` `subagent`, `SubagentStart`, `SubagentStop` | caps subagents, counting a child against its parent. Every hook signs a key for the payload's session into `AWM_SESSION_KEY` when dsh has a record of it, so a trusted session is not capped. |
 
 **CAUTION** The bridge package `@deepseek-ai/dsh-hooks-claude-code` is not a dependency of `apps/cli`, and the fork fails to boot on the `hooks-claude-code` row of the profile patch until it is. The fork changes a model only through dsh or its own page, and the page's change reaches the next prompt only after the next compact.
 
