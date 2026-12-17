@@ -126,3 +126,23 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - The session view holds four elements: chat, the question and show-me list, status, and files with the terminal. "We can work out like how the tabbing and layout looks later."
 
 **Not tested.** Stopping one subagent or task from outside, on any harness. How DeepSeek reports its context use.
+
+## cases/workspace-view, 2026-12-17
+
+**Question.** How does Tony look around a session's workspace, and is a fork of VS Code worth it?
+
+**Tony's words.** "we probably also want the file and terminal viewer. So that's 4 elements." "light viewer it is."
+
+**Design.**
+- No fork of VS Code. Houston's files module is a light viewer: a folder list, files with code colouring and simple editing, a view of what the agent changed, and the terminal beside it. It builds on CodeMirror and follows cases/files-and-terminal.
+- A button that opens unmodified code-server on a desktop can come later.
+
+**Evidence.** code-server at phone size was unusable, and cost 0.7 to 1.5 GB of memory per open window. CodeMirror with its diff view is 177 KB and opened in under a second at phone size.
+
+## names/events, 2026-12-17
+
+**Question.** What is the shared space for questions, plans, products and approvals called?
+
+**Tony's words.** "It's really like a space to share things." "instead of desk, which is pretty close, let's call it just events."
+
+**Design.** The module is called Events. The home page shows the entries of all sessions, and a session view shows only its own. It is not the event stream of a harness, so in code and docs write "Events module" where the two could be confused.

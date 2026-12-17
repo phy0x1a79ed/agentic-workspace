@@ -20,8 +20,7 @@ cases (walk the real cases through the module design)
 
 ## Waiting on the user
 
-- name of the question and show-me list (asked 2026-12-17: Desk, Airlock or Share).
-- workspace view: no VS Code fork (asked 2026-12-17).
+- model and effort (asked 2026-12-17).
 - voice: how to renew sign-ins that end (asked 2026-12-17).
 - mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
 
@@ -29,12 +28,9 @@ cases (walk the real cases through the module design)
 
 - cases: "I want to walk through it more ... by thinking through how the real cases and features would fit". One case per message. It also settles what the first version must do.
   - Tony's framing for this topic: "the basic features that are required and see how they plug into the harness system". For each case, say which module shows it and what each harness must provide.
-  - workspace view (current): "just looking at the workspace". Lift or fork? "I don't know if it would be worth forking something like Visual Studio Code"
-    - Tony, 2026-12-17: the session view "probably also want the file and terminal viewer. So that's 4 elements."
-  - model and effort
+  - model and effort (current)
   - new session, todos, notification
   - layout of the session view: "We can work out like how the tabbing and layout looks later." Proposed: swipe between the four on a phone, side by side on a desktop.
-  - name of the question and show-me list: Tony likes none of Handoffs, Deliverables and Inbox, and "dashboard ... kind of interferes with status". "It's really like a space to share things." It shows all sessions on the home page and one session in the session view (proposed).
   - update a module while the page is open
   - voice, reopened by Tony 2026-12-17 for two points:
     - live text: "it would be great if the in progress dictation gets streamed back, and so that I can see what I've said". Possible, tested: `stt` sends the words on as they appear, and Houston replaces them with the final text.
@@ -146,4 +142,4 @@ Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes 
 
 ## Closed
 
-- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status
+- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events
