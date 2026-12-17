@@ -19,6 +19,7 @@ Nothing enumerable goes here, with one exception: a table that records a decisio
 | `awm/` | The awm package tree |
 | `data/` | The shared DVC cache and legacy per-project data |
 | `projects/` | Project bare repos and their scope worktrees |
+| `private/projects/` | The same for private projects moved out of sight |
 | `tasks/` | DAG node execution sandboxes, gitignored |
 | `.awm/` | Workspace runtime state |
 | `.mcp.json` | The canonical MCP server registry |
@@ -34,6 +35,13 @@ Nothing enumerable goes here, with one exception: a table that records a decisio
 `awm scope heal` repairs scopes. It is idempotent. Run it with `--dry-run` first to preview. It drops an untracked `AGENTS.md` or `CLAUDE.md` and brings a DVC project's data view in line with its checkout. It also lists worktrees that no scope row names and live rows whose worktree is gone. It registers and retires neither. Register a listed worktree with `scope repair`, which reads its branch from the worktree. Retire a listed row with `scope complete`.
 
 `scope private` hides a project or scope from every session that does not work inside it. `FEDERATION.md` § *Private projects* covers what it hides.
+
+`awm scope relocate --project <p> --private true` moves a private project's folder to `private/projects/`, so a listing of `projects/` does not show it. `--private false` moves it back.
+
+1. Mark the project private first. The move refuses an unmarked project.
+2. Run the move when no session in the project has a command running. It leaves a link at the old path for anything that still uses that path.
+3. Move each live session with `reflection(verb="cd")`. Its conversation continues in the new folder.
+4. Run the move again with `--link false` once nothing uses the old path. The link shows the project's name until then.
 
 `scope tag` labels a project, a scope or a scope group such as `metasmith/lab`, and `scope search` and the command center filter by it. A scope takes the tags of its nearest tagged level, and a nearer set replaces a farther one. Tag Tony's own work `tony`. Tag work `lab` when it came in through a Slack seat from someone who is not Tony. Pass `tags` to `scope create` or `reflection start_other` when you start such work, because a new project starts with no tags. A seat added to `social.toml` gets no tags from its keeper, so tag its scope by hand.
 
@@ -102,7 +110,7 @@ A project without a tracked `.dvc/config` has no data wiring. Its scopes report 
 
 ### Shared chunks
 
-A large reference chunk that scopes read but rarely re-pin can be shared. List its path, relative to `data/`, in the tracked `data/.awm-shared`. Each scope then holds one symlink to a copy in `projects/<project>/data/<chunk>/<md5>/`, built once per node per pin. `metasmith` is the worked example.
+A large reference chunk that scopes read but rarely re-pin can be shared. List its path, relative to `data/`, in the tracked `data/.awm-shared`. Each scope then holds one symlink to a copy in the project folder's `data/<chunk>/<md5>/`, built once per node per pin. `metasmith` is the worked example.
 
 - After a sync that moves a shared pin, run `scope heal` when `dvc scope_status` reports `missing-copy`. It builds the copy for the new md5.
 - **WARNING** Never run `dvc checkout` on a shared chunk whose link and pin disagree. DVC writes through the link into the copy every other scope reads. Run `scope heal` instead.
@@ -119,7 +127,7 @@ Every mirror destination sits under `…/workspace/`. A delete-enabled transfer 
 
 Keep a regenerable directory out of the mirror with a `CACHEDIR.TAG` file, per the [Cache Directory Tagging spec](https://bford.info/cachedir/). Tag package caches, run scratch and shard pulls that a pinned file already reassembles. The mirror pays per file, not per byte: about a million small files make a run take most of a day.
 
-**WARNING** A `CACHEDIR.TAG` at `projects/<p>/` takes the whole project off every remote. The mirror skips it, its DVC cache moves to `projects/<p>/.dvc_cache` where the archive never looks, and `dvc push` and `pull` refuse it. Use it for data that must never leave the machine, such as licensed assets. A lost disk loses that data. Removing the tag sends the next scope provisioning back to the shared cache.
+**WARNING** A `CACHEDIR.TAG` in a project's folder takes the whole project off every remote. The mirror skips it, its DVC cache moves to `.dvc_cache` in that folder where the archive never looks, and `dvc push` and `pull` refuse it. Use it for data that must never leave the machine, such as licensed assets. A lost disk loses that data. Removing the tag sends the next scope provisioning back to the shared cache.
 
 Neither job replaces pushing a branch. `dvc(verb="coverage")` reports what exists on no remote.
 

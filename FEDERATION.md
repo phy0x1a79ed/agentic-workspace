@@ -94,17 +94,16 @@ awm gives each session a trust level from what started it: Tony, a seat's channe
 
 A node can mark a project or one scope of it private. Run `scope private project=<p> [scope=<s>] private=true` on the node that holds it. Every caller that does not work inside the marked folder then loses everything the mark covers, on this node and on every other (`fleet.md` R151). `private=false` restores it on the next call.
 
-- **Who is inside.** A session is inside by the folder it runs in, never by a claim. A call that no known session made, such as one from a plain shell, is outside. awm's own services see everything, because each filters for whoever asked it. `awm_sight::Sight` is the one rule, and kb and `scopes` apply it.
+- **Who is inside.** A session is inside by the folder it runs in, never by a claim. A call that no known session made, such as one from a plain shell, is outside. awm's own services see everything, because each filters for whoever asked it. `awm_sight::Sight` is the one rule, and kb, `scopes` and `dvc` apply it.
 - **What an outsider keeps.** A session may still post to a private scope it can name, read the replies to its own thread, and read its own inbox whole. Without this a private project could not answer the session that started it.
-
-- **What a mark covers.** A project mark covers the project's directory, each scope in it and each path below it. A scope mark covers that scope and the scopes nested under it. Journal posts in the project count, and so do precedent posts tagged with its name. A Claude transcript counts when its folder name is the slug of a covered path, or when any of its lines ran with a `cwd` under one.
+- **What a mark covers.** A project mark covers the project's directory, each scope in it and each path below it. It covers the directory's place in both `projects/` and `private/projects/`, because a project that moves leaves transcripts named for its old path. A scope mark covers that scope and the scopes nested under it. Journal posts in the project count, and so do precedent posts tagged with its name. A Claude transcript counts when its folder name is the slug of a covered path, or when any of its lines ran with a `cwd` under one.
 - **How another node loses it.** The callee's SDK refuses a cross-node call whose arguments name a covered project, scope or path, with the error an unknown tool gets. Each service drops covered rows from the lists it gives, so a call that names nothing still hides them.
 - **Where the mark lives.** `<AWM_DIR>/private.json`. `scope private` owns the writes. `awm_trust::privacy` and `awm.config.privacy` read it. Every process rereads the file when it changes. A file that exists and does not parse hides everything from every caller but awm's own services. The mark is per node.
 - **Slug collisions.** Claude names a transcript folder by turning every non-alphanumeric character of the path into `-`. A mark on `metasmith` would also cover `metasmith-libraries`. `scope private` refuses a mark whose slug prefixes another project's or scope's directory.
 
 **CAUTION** A mark is visibility hygiene, not a security boundary. Text about the project in another project's records stays visible, and so do papers and Trilium notes. An agent that opens the files reads them.
 
-**CAUTION** `channel list`, `reflection list_other` and `dvc coverage` still name private projects to a session outside them.
+**CAUTION** `channel list`, `reflection list_other` and a refused `dvc gc` still name private projects to a session outside them. So does a listing of `projects/`, until `scope relocate` moves the project and its link is gone (`PROTOCOLS.md` § *Scope lifecycle*).
 
 ### Private search
 
