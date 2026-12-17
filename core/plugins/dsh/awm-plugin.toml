@@ -62,7 +62,7 @@ dir = "pages/dsh/dist"
 
 [needs]
 secrets = []
-network = ["openrouter.ai", "github.com", "api.github.com"]
+network = ["openrouter.ai", "github.com", "api.github.com", "capella"]
 platform = ["linux"]
 
 [[calls]]

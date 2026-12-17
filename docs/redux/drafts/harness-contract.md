@@ -151,18 +151,16 @@ A plugin that cannot reach reflection keeps a `done`, `lost` or `clear` event an
 
 ## What each harness serves
 
-| Verb | cch | dsh |
-|---|---|---|
-| `platform`, `find`, `list` | yes | yes |
-| `resolve` | yes | partly: a CLI caller, or an MCP caller while it is the only session with a turn running (§ dsh, item 2) |
-| `status` | yes | yes. `waiting` comes from the event stream. |
-| `send`, `interrupt` | yes | yes |
-| `start`, `resume` | yes | yes, with the arguments in its `start_options` |
-| `stop` | yes | partly: cancels the turn only (§ dsh, item 5) |
-| `set` | yes | model, effort and name. `cwd` is unsupported. |
-| `compact` | yes | yes, for a preset that mounts compaction |
-| optional verbs | all in the table above | none |
-| lifecycle events | all four | `started`, `stopped` and `renamed`, diffed from the fork's event stream. A session started and stopped between two reads goes unreported. |
+All three serve every required verb. The differences:
+
+| Verb | cch | cxh | dsh |
+|---|---|---|---|
+| `resolve` | by process | by session key | by session key |
+| `start` | every option | the options in its `start_options` | the options in its `start_options` |
+| `send` of a slash command | any | `/compact` only | any the fork knows |
+| `set` with `cwd` | yes | from the next turn | an idle session only |
+| `mcp` | one session | `reconnect`, for every session of the server | `reconnect`, for every session of the fork |
+| `models`, `allowance`, `pending`, `revive_pinned`, `revive_report`, `live_session_ids` | yes | yes | yes |
 
 ## dsh
 
