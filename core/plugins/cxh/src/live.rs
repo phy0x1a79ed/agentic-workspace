@@ -363,7 +363,7 @@ async fn live_misc() {
     eprintln!("SET mode default with no trust and no session: {refused}");
     assert_eq!(refused["ok"], false);
     // replaces naming the caller itself: the answer comes first, the old session is cut after the delay.
-    let me = Who { session: Some(sb.clone()), trusted: false, plugin: true };
+    let me = Who { session: Some(sb.clone()), trusted: false, plugin: true, remote: false };
     let n = app.handle("start", &json!({"model": "gpt-5.6-luna", "effort": "low", "name": "live-next", "brief": false, "replaces": sb, "prompt": "Reply with only the word hi."}), &me).await.unwrap();
     assert_eq!(n["ok"], true, "{n}");
     let right_after = app.row(&app.store.get(&rec.thread).unwrap())["live"].clone();

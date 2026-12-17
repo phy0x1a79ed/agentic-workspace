@@ -77,6 +77,8 @@ pub struct Who {
     pub trusted: bool,
     /// A plugin made the call, not an agent through the gateway.
     pub plugin: bool,
+    /// The call came from another node.
+    pub remote: bool,
 }
 
 impl Who {
@@ -200,13 +202,17 @@ impl App {
         json!(Open::Command(self.paths.open_command(&rec.thread)))
     }
 
+    /// The contract's `state`. A session that is neither retired nor parked is live, loaded in the
+    /// server or not: an idle thread unloads about a minute after its last subscriber, and its scope is still its.
+    pub fn state_of(&self, rec: &Record) -> &'static str {
+        let live = self.live(rec);
+        if !rec.is_live() { "stopped" } else if live.loaded() { live.state() } else { "idle" }
+    }
+
     /// A session as `status` and `list` show it.
     pub fn row(&self, rec: &Record) -> Value {
         let live = self.live(rec);
-        // A session that is neither retired nor parked is live, loaded in the server or not: an idle
-        // thread unloads about a minute after its last subscriber, and its scope is still its.
-        let up = rec.is_live();
-        let state = if !up { "stopped" } else if live.loaded() { live.state() } else { "idle" };
+        let (up, state) = (rec.is_live(), self.state_of(rec));
         let place = rec.project.as_ref().zip(rec.scope.as_ref()).map(|(p, s)| format!("{p}/{s}"));
         json!({
             "session_id": rec.session_id(), "job": null, "name": rec.name, "pid": null,
