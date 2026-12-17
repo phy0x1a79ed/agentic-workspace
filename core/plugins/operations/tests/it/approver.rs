@@ -728,6 +728,23 @@ async fn burst_binds_count_and_device() {
 }
 
 #[tokio::test]
+async fn the_tap_for_a_switch_names_its_node_service_and_state() {
+    let e = env();
+    let (device, mut pk) = e.enrol("phone");
+    let off = e.ap.service_toggle(&device, "mizar", "dsh", false).await.unwrap();
+    let on = e.ap.service_toggle(&device, "mizar", "dsh", true).await.unwrap();
+    assert_ne!(off["request_id"], on["request_id"], "another state is another request");
+    assert_eq!(e.ap.service_toggle(&device, "mizar", "dsh", false).await.unwrap()["request_id"], off["request_id"], "the same switch reuses its pending request");
+    let view = e.ap.approval_view(s(&off["request_id"])).unwrap();
+    assert_eq!(view["payload"], json!({"gate": "service_window", "node": "mizar", "service": "dsh", "on": false}));
+    assert!(s(&view["reason"]).contains("dsh on mizar off"));
+    let rid = s(&off["request_id"]).to_string();
+    let other = s(&on["request_id"]).to_string();
+    let wrong = e.approval_assertion(&mut pk, &other);
+    assert_eq!(code(e.ap.approve(&rid, &wrong).await), "bad_passkey", "a tap signed for the other switch decides nothing");
+}
+
+#[tokio::test]
 async fn a_passkey_opens_the_service_switches_for_this_device_for_five_minutes() {
     let e = env();
     let (device, mut pk) = e.enrol("phone");

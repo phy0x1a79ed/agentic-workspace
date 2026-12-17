@@ -11,6 +11,7 @@
   import NotBuilt from './NotBuilt.svelte';
   import SessionList from './SessionList.svelte';
   import Slot from './Slot.svelte';
+  import TwofaDialog from './TwofaDialog.svelte';
   import UnlockDialog from './UnlockDialog.svelte';
 
   const space = new Space();
@@ -26,6 +27,7 @@
   let tab = $state<Tab>('chat');
   let newOpen = $state(false);
   let listOpen = $state(false);
+  let twofaOpen = $state(false);
   let chatLoaded = $state(false);
   let treeMissing = $state(false);
   let pager: HTMLElement | undefined = $state();
@@ -152,7 +154,10 @@
       <section class="hv fill" class:on={leftView === 'tree'}>
         <div class="treebar">
           <span class="mut sm">{sessions.value?.sessions.length ?? 0} sessions</span>
-          {#if !treeMissing}<button onclick={() => (listOpen = true)}><Icon name="list" /> List</button>{/if}
+          <span class="acts">
+            <button onclick={() => (twofaOpen = true)} aria-label="Arm 2FA approvals">2FA</button>
+            {#if !treeMissing}<button onclick={() => (listOpen = true)}><Icon name="list" /> List</button>{/if}
+          </span>
         </div>
         <Slot name="tree" {ctx} bind:missing={treeMissing}>
           {#snippet fallback()}<SessionList {space} />{/snippet}
@@ -219,4 +224,5 @@
       </div>
     </div>
   {/if}
+  {#if twofaOpen}<TwofaDialog {api} onclose={() => (twofaOpen = false)} />{/if}
   <UnlockDialog {space} {api} />

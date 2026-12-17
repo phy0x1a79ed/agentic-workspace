@@ -606,10 +606,20 @@ pub async fn sync_verb(desk: &Desk, swarm: Option<&str>, c: &Call) -> Result<Val
     Ok(desk.sync(&node, samples.into_iter().take(RING).collect(), c.arg("ssh")?, HOLD).await)
 }
 
-/// The `metrics` verb: for a plugin on this node, as operations serves the page.
+/// Whether a call may read the page's figures: a plugin of this node, or Houston's plugin from another.
+/// The verbs that serve a page are public in the manifest, so this is the whole gate.
+pub fn serves_pages(c: &Call) -> bool {
+    if c.remote() {
+        c.caller_plugin() == Some("houston") && c.caller.session.is_none()
+    } else {
+        c.caller.node == c.ctx.env().node
+    }
+}
+
+/// The `metrics` verb: for a plugin on this node, as operations serves the page, and for Houston.
 pub async fn ask_verb(desk: &Desk, c: &Call) -> Result<Value, VerbError> {
-    if c.caller.node != c.ctx.env().node || c.remote() {
-        return Err(VerbError::permission("metrics answers this node's own plugins only"));
+    if !serves_pages(c) {
+        return Err(VerbError::permission("metrics answers this node's own plugins and houston only"));
     }
     let Some(node) = c.arg::<String>("node")? else { return Ok(desk.ask_all()) };
     let node = awm_plugin_sdk::config::label(&node);

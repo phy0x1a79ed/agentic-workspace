@@ -67,3 +67,9 @@ soft = true
 tool = "operations"
 verbs = ["open_requests"]
 soft = true
+
+# alcor's machine samples and roster, for the Machines page. The verbs answer this plugin and the plugins of alcor only.
+[[calls]]
+tool = "telemetry"
+verbs = ["fleet", "metrics"]
+soft = true

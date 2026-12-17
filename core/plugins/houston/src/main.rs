@@ -10,6 +10,7 @@ mod fleet;
 mod gate;
 mod http;
 mod live;
+mod machines;
 mod sessions;
 mod tree;
 mod web;

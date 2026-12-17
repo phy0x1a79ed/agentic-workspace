@@ -1,7 +1,7 @@
 import { Live } from './live';
 import type { Space } from './space';
 import type {
-  ConvPage, EventAnswer, EventEntry, HarnessRow, Lock, LivePush, Me, Session, NodeStatus, Platform, Tree, WorkList, WorkOutput,
+  ConvPage, EventAnswer, Fleet, MachinesAnswer, EventEntry, HarnessRow, Lock, LivePush, Me, Session, NodeStatus, Platform, Tree, WorkList, WorkOutput,
 } from './types';
 
 export class ApiError extends Error {
@@ -121,6 +121,24 @@ export class Api {
 
   stopWork(node: string, id: string, work: string): Promise<{ stopped: boolean }> {
     return this.request('POST', `${this.sessionPath(node, id)}/work/${encodeURIComponent(work)}/stop`, {}, true);
+  }
+
+  // Machines.
+  /** With a node, its samples after `after`, held until it sends one. Without, every node's held samples. */
+  machines(node?: string, after?: number): Promise<MachinesAnswer> {
+    const q = new URLSearchParams();
+    if (node) q.set('node', node);
+    if (after) q.set('after', String(after));
+    return this.request('GET', `/api/machines?${q}`);
+  }
+
+  fleet(): Promise<Fleet> {
+    return this.request('GET', '/api/fleet');
+  }
+
+  /** Alcor's origin, which frames its own passkey pages. */
+  async approverOrigin(): Promise<string> {
+    return new URL((await this.me()).unlock_url, location.href).origin;
   }
 
   private sessionPath(node: string, id: string): string {
