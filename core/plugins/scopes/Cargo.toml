@@ -16,6 +16,7 @@ awm-pycompat.workspace = true
 awm-sight = { path = "../../crates/awm-sight" }
 awm-store.workspace = true
 awm-dvcdata = { path = "../../crates/awm-dvcdata" }
+awm-projects = { path = "../../crates/awm-projects" }
 awm-statecheck = { path = "../../crates/awm-statecheck" }
 anyhow.workspace = true
 clap.workspace = true

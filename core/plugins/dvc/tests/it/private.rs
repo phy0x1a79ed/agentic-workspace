@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use awm_plugin_dvc::service::Dvc;
 use awm_plugin_sdk::privacy;
 use common::git;
+use awm_sight::Sight;
 use serde_json::{json, Value};
 
 pub static ENV: Mutex<()> = Mutex::new(());
@@ -51,21 +52,25 @@ fn marked() -> Marked {
     Marked { _lock: lock, w, dvc, avatar }
 }
 
-async fn listed(m: &Marked, peer: bool) -> (Vec<String>, Value) {
-    let out = m.dvc.handle("coverage", json!({"all": true}), peer).await.unwrap();
+async fn listed(m: &Marked, sight: Sight) -> (Vec<String>, Value) {
+    let out = m.dvc.handle("coverage", json!({"all": true}), sight).await.unwrap();
     let names = out["worktrees"].as_array().unwrap().iter().map(|r| r["scope"].as_str().unwrap().to_string()).collect();
     (names, out)
 }
 
 #[tokio::test]
-async fn a_peer_coverage_lists_no_private_worktree_and_a_broken_marks_file_hides_all() {
+async fn coverage_lists_no_private_worktree_to_a_caller_outside_it_and_a_broken_marks_file_hides_all() {
     let m = marked();
-    let (names, out) = listed(&m, true).await;
-    assert_eq!(names, ["projects/proj/dev"]);
-    assert_eq!((out["scopes"].as_u64(), out["scopes_at_risk"].as_u64()), (Some(1), Some(1)));
-    assert_eq!(listed(&m, false).await.0, ["projects/avatar/dev", "projects/proj/dev"], "the owner sees every worktree");
+    for outside in [Sight::peer(), Sight::local(None), Sight::local(Some("proj/dev"))] {
+        let (names, out) = listed(&m, outside).await;
+        assert_eq!(names, ["projects/proj/dev"]);
+        assert_eq!((out["scopes"].as_u64(), out["scopes_at_risk"].as_u64()), (Some(1), Some(1)));
+    }
+    for inside in [Sight::local(Some("avatar/dev")), Sight::service()] {
+        assert_eq!(listed(&m, inside).await.0, ["projects/avatar/dev", "projects/proj/dev"]);
+    }
     std::fs::write(privacy::marks_path(), "{broken").unwrap();
-    assert!(listed(&m, true).await.0.is_empty(), "a broken marks file shows a peer nothing");
+    assert!(listed(&m, Sight::peer()).await.0.is_empty(), "a broken marks file shows a peer nothing");
 }
 
 
@@ -74,7 +79,7 @@ async fn a_peer_meets_a_private_scope_path_as_no_scope() {
     let m = marked();
     for verb in ["status", "resolve", "pull", "push"] {
         for scope in [m.avatar.to_string_lossy().into_owned(), "projects/avatar/dev".to_string()] {
-            let e = m.dvc.handle(verb, json!({"scope": scope}), true).await.unwrap_err();
+            let e = m.dvc.handle(verb, json!({"scope": scope}), Sight::peer()).await.unwrap_err();
             assert_eq!(e.error_class, "DvcScopeError", "{verb} {scope}");
             assert!(e.message.contains("not a DVC scope"), "{verb} {scope}: {e}");
         }
@@ -85,7 +90,7 @@ async fn a_peer_meets_a_private_scope_path_as_no_scope() {
 async fn a_peer_meets_a_private_scope_name_as_no_worktree() {
     let m = marked();
     for verb in ["scope_status", "mount"] {
-        let e = m.dvc.handle(verb, json!({"project": "avatar", "scope": "dev"}), true).await.unwrap_err();
+        let e = m.dvc.handle(verb, json!({"project": "avatar", "scope": "dev"}), Sight::peer()).await.unwrap_err();
         assert_eq!(e.error_class, "FileNotFoundError", "{verb}");
         assert!(e.message.contains("No worktree directory"), "{verb}: {e}");
     }
@@ -95,7 +100,7 @@ async fn a_peer_meets_a_private_scope_name_as_no_worktree() {
 async fn a_peer_gc_never_names_or_reaches_a_private_project() {
     let m = marked();
     for args in [json!({"projects": ["proj", "avatar"]}), json!({"projects": ["proj"], "exclude": ["avatar"]})] {
-        let e = m.dvc.handle("gc", args.clone(), true).await.unwrap_err();
+        let e = m.dvc.handle("gc", args.clone(), Sight::peer()).await.unwrap_err();
         assert_eq!(e.error_class, "FileNotFoundError", "{args}");
         assert!(e.message.contains("no bare repo"), "{args}: {e}");
     }
@@ -105,7 +110,7 @@ async fn a_peer_gc_never_names_or_reaches_a_private_project() {
         common::git_in(&m.w.root, &["init", "-q", "--bare", bare.to_str().unwrap()]);
         git(&bare, &["config", "merge.dvc.driver", "/bin/true merge-driver"]);
     }
-    let out = m.dvc.handle("gc", json!({"projects": ["proj"]}), true).await.unwrap();
+    let out = m.dvc.handle("gc", json!({"projects": ["proj"]}), Sight::peer()).await.unwrap();
     assert_eq!(out["result"], "refused");
     assert!(!out.to_string().contains("avatar"), "{out}");
 }
