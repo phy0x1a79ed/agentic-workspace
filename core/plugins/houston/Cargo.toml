@@ -14,6 +14,8 @@ path = "src/main.rs"
 awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
 awm-trust = { path = "../../sdk/0.4.0/awm-trust" }
 anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
 axum.workspace = true
 futures-util.workspace = true
 mime_guess.workspace = true
@@ -30,4 +32,5 @@ url = "2"
 [dev-dependencies]
 ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

@@ -29,6 +29,7 @@ soft = true
 [[calls]]
 tool = "reflection"
 verbs = ["list_other", "models", "start_other"]
+emits = ["sessions"]
 soft = true
 
 [[calls]]

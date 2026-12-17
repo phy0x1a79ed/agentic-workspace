@@ -1179,6 +1179,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "awm-plugin-houston"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "awm-plugin-sdk 0.4.0",
+ "awm-trust 0.4.0",
+ "axum",
+ "chrono",
+ "ed25519-dalek",
+ "futures-util",
+ "hex",
+ "mime_guess",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tower",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "awm-plugin-kb"
 version = "0.1.0"
 dependencies = [

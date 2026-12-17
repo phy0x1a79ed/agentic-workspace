@@ -71,7 +71,7 @@ Acting: each `POST` marked *act* needs an open lock, else it answers 423 `{error
 | `POST /api/start {node, platform, model, effort}` *act* | `{node, session_id, name}` |
 | `GET /api/live` (WebSocket) | below |
 
-Errors are `{error: <code>, detail}`.
+Errors are `{error: <code>, detail}`. Times in `me`, `lock` and the sessions are epoch milliseconds. `GET .../read` answers 409 `stale_cursor` for a cursor that no longer fits, 404 `gone` for a session that is gone, and 501 `unsupported` for a harness with no `read`.
 
 ### The live WebSocket
 
@@ -86,6 +86,7 @@ The server sends:
 - `{t: "conv", node, id, items, end, state, queued, live, model, effort, context}`: news of the watched conversation.
 - `{t: "stale", node, id}`: the cursor no longer fits. The page reads again from the end.
 - `{t: "lock", open, until}`: on connect and on each change.
+- `{t: "error", node, id, error: "unsupported"}`: the watched session's harness has no `read`. The watch has ended.
 
 After a lost connection the browser connects again and sends its last `end` as `after`.
 

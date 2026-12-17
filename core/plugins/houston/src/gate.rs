@@ -191,7 +191,7 @@ impl Gate {
     /// The browser behind a request that changes something here: signed in, and from Houston's own
     /// page, because another page's request carries the cookie too. A WebSocket counts, because no
     /// browser rule keeps another page from reading one.
-    pub fn from_own_page(&self, headers: &HeaderMap) -> Result<Browser, Refusal> {
+    pub fn own_page(&self, headers: &HeaderMap) -> Result<Browser, Refusal> {
         let browser = self.may_read(headers)?;
         let own = headers.get(header::ORIGIN).is_some_and(|o| o.as_bytes() == self.origin().as_bytes());
         own.then_some(browser).ok_or(Refusal::Origin)
@@ -199,7 +199,7 @@ impl Gate {
 
     /// The browser behind an act. A success moves the lock's end to an hour from now.
     pub fn may_act(&self, headers: &HeaderMap) -> Result<Browser, Refusal> {
-        let browser = self.from_own_page(headers)?;
+        let browser = self.own_page(headers)?;
         let now = (self.clock)();
         let mut state = self.state();
         let until = state.locks.get_mut(&browser.id).filter(|until| **until > now).ok_or(Refusal::Locked)?;
@@ -357,7 +357,7 @@ pub mod tests {
         headers.insert(header::ORIGIN, HeaderValue::from_static("https://evil.test"));
         assert_eq!(rig.gate.may_act(&headers), Err(Refusal::Origin));
         headers.remove(header::ORIGIN);
-        assert_eq!(rig.gate.from_own_page(&headers), Err(Refusal::Origin));
+        assert_eq!(rig.gate.own_page(&headers), Err(Refusal::Origin));
         assert!(rig.gate.may_read(&headers).is_ok());
     }
 }
