@@ -1,5 +1,5 @@
 # The dvc core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/dvc.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=dvc-1d01dc9feeba
-file=awm-plugin-dvc-1d01dc9feeba-linux-x86_64-musl
-sha256=8d4c3c8890a18e171753e974d2ff7f1d7c6e28af76365cfe983893744e68cdc4
+version=dvc-91e9a66a3b64
+file=awm-plugin-dvc-91e9a66a3b64-linux-x86_64-musl
+sha256=b5ebad02927244b7394a8b5591aedff8ef4bd6c2af8a8abd84702df9450c3b59
