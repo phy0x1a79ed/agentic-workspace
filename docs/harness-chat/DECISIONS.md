@@ -53,3 +53,30 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Tony's words.** "let's lock in Houston modules and they fill slots." "AWM has plugins that offer services while Houston has modules that fill slots."
 
 **Design.** awm has plugins that offer services. Houston has modules that fill slots. Where the slot does not matter, say only "module".
+
+## cases/voice, 2026-12-17
+
+**Question.** How does Tony talk to an agent of any harness from his phone?
+
+**Tony's words.** "Using Claude to run the speech to text is pretty clever." "looks like a singleton pattern. And so it'll run on Alcor. So we might as well just bring back the speech to text plugin ... in name only, since we're re-implementing it using this clever Claude hack. I probably want it to be hot rather than only there when we need it. I mean, you can even run in a container."
+
+**Design.**
+- An awm plugin `stt`, a singleton on alcor, takes audio and returns text. Any plugin can call it. Nothing of the old `stt` comes back but the name.
+- It keeps one Claude Code process running in a container and uses its dictation. A stand-in `arecord` feeds it the audio. The process has no tools, saves nothing that stays, shows in no session list, and restarts when it dies. The text is read from the input box and never submitted, so no model runs.
+- Houston's voice module records on the phone, calls `stt`, and puts the text in the message box, where Tony checks it before he sends it.
+- The phone keyboard's dictation is the fallback, because feeding Claude's dictation from a program is not a documented use and an update can break it.
+
+**Evidence.** Two synthetic clips came back right on mizar, about 0.3 s after the key was released. Facts and limits are in `STACK.md`. A container on alcor is under test.
+
+## cases/session-tree, 2026-12-17 (first version, "We can iterate on the tree later")
+
+**Question.** How does Houston show how sessions relate to each other?
+
+**Tony's words.** "instead of like a flat list, I think my real work exists as like a DAG." "I'm really liking the radial tree view." "I really like what you did with the time going outwards radially." "We just do like a phylogenetic layout with horizontal lines being arc segments. That's good enough."
+
+**Design.**
+- One circular tree. Time runs outwards and the rim is now. A branch is an arc along a ring plus a straight stretch outwards. There is no second panel.
+- Branches come from links and not from projects, which only set the colour. Links are: started by, cites, next in the same scope, journals read, messages sent, and git merges. Weaker relations join what is left as faint branches. A session with no relation sits in a tray.
+- Dragging turns the tree and moves in time, and pinching zooms. Zooming in straightens the tree. A slider folds sessions that are close together into one node with a count.
+- A session's other links show only when it is selected.
+- Later, not now: close sessions sliding into a straight Git-style line at high zoom.

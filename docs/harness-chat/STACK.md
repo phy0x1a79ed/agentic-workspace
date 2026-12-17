@@ -20,27 +20,16 @@ cases (walk the real cases through the module design)
 
 ## Waiting on the user
 
-- voice: whether the topic is closed (asked 2026-12-17)
-- session graph: his reaction to the single radial tree, once it is redrawn
+- files and terminal: whether they need a passkey tap of their own (asked 2026-12-17)
 
 ## Stack (top first)
 
 - cases: "I want to walk through it more ... by thinking through how the real cases and features would fit". One case per message. It also settles what the first version must do.
   - Tony's framing for this topic: "the basic features that are required and see how they plug into the harness system". For each case, say which module shows it and what each harness must provide.
-  - session graph (current): "instead of like a flat list, I think my real work exists as like a DAG ... it should look like the Git history branch ... Metasmith's DAG view renderer also is a good example", with projects as clusters. Doubt: the Git view "kind of forces all of the sessions to still be in a line. And for projects, I think that they do kind of go sideways".
-    - Tony's direction, 2026-12-17: a combined view. "map with like an outward branching radial tree, and we can kind of rotate between these like emergent lines as they come up, which can maybe be grouped into like a Git style history". Project columns are out: "I don't think it'll be as clean cut as that".
-    - Being mocked: rings are dates and the outer edge is now. Lines come from the links, not from the project field. Turning the tree brings a line to the top, and that line opens as a Git-style history.
-    - Chosen 2026-12-17: one single radial view, and no second panel. "I'm really liking the radial tree view". "I really like what you did with the time going outwards radially." Panning turns the tree and moves in and out. "As we zoom in, maybe the tree can become more linear." A slider "groups nodes that are close together", so that a group draws locally as a Git-style graph, "but overall it's still ... almost like a phylogenetic tree". "the horizontal tree branches should be arc segments rather than point to point".
-    - ROMA is inspiration only: "I don't want to bring back Roma".
-  - files and terminal: "what I'm lacking is some way to manipulate files and run terminal commands through my phone, and I think this Houston should help us with that. That would allow me to do things like log into Codex". Widens what a stolen sign-in can do, so it goes with the sign-in topic.
+  - files and terminal (current): "what I'm lacking is some way to manipulate files and run terminal commands through my phone, and I think this Houston should help us with that. That would allow me to do things like log into Codex". Widens what a stolen sign-in can do, so it goes with the sign-in topic.
   - question, plan review, approval. Requirement from Tony's own use: a question never blocks reading the chat history.
   - subagents and background tasks: "this also like huge sub-agent and background task infrastructure that Claude Code has that we also need to somehow copy over"
   - workspace view: "just looking at the workspace". Lift or fork? "I don't know if it would be worth forking something like Visual Studio Code"
-  - voice: "some way to stream voice to each of the harnesses that support it. We probably want to forego doing our own speech to text for now" Tony: "we could probably cheat it somehow through like a virtual mic system". To test: a virtual microphone on the node, fed from the phone, while a terminal attached to the Claude session holds the dictation key.
-    - Direction, 2026-12-17: one path for all three harnesses. One hidden Claude session turns speech into text, and Houston sends the text to any session on any machine. Tony: "pretty clever", "It'll probably be the best speech to text result we can get though, so probably worth it". His conditions: no real agent run ("we could do Haiku, I guess"), no scope, not visible anywhere. His worry: "May cause leakage or waste".
-    - Tony, 2026-12-17: it is a singleton, so "it'll run on Alcor". "we might as well just bring back the speech to text plugin ... in name only, since we're re-implementing it using this clever Claude hack. I probably want it to be hot rather than only there when we need it. I mean, you can even run in a container."
-    - Shape: an awm plugin `stt` on alcor, whose one verb takes audio and returns text. The hidden Claude process stays running in a container, with no tools, and restarts when it dies. Houston's voice module records on the phone and calls it. Any other plugin can call it too. The old `stt` was dropped in R134 (2a8fc7ce).
-    - alcor, checked 2026-12-17: 4 cores, 14 GB of memory free, docker, Claude Code 2.1.351 with a sign-in on disk. Not tested: voice in a container there.
   - model and effort
   - new session, todos, notification
   - update a module while the page is open
@@ -132,14 +121,15 @@ cases (walk the real cases through the module design)
 
 ## Workers
 
-All four have reported, and their findings are above. Running now: graph a5b88ad89b7142562 (fourth round). It reports by itself.
+All four have reported, and their findings are above. Running now: graph a5b88ad89b7142562 (last round) and claude-probe. Each reports by itself.
 
 Sonnet subagents of cxh/unified-chat, in scratch folders. Evidence goes to `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
 
-- graph, fourth round: `f-radial.html`. The third round (`e-radial.html`) has the movement, the zoom that straightens, the slider and the tray, and works by touch. Two faults are being fixed: opened groups were drawn upright and ignored the circle, and 22 small trees did not make one tree. Weak relations (same project or scope, reads, messages, time) now join them as faint branches, and the slider cuts that one tree. The branches that crossed the circle were secondary links, now shown only for the selected session.
+- graph, last round: `f-radial.html`, the plain circular phylogenetic tree with arc segments. Send Tony the page when it is in. No further rounds.
+- claude-probe a67aeb8ba21b8bce3: dictation in a container on alcor.
 
 Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes that are off. Started on Tony's word. It is outside this interview.
 
 ## Closed
 
-- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names
+- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version)
