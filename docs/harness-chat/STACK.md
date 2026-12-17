@@ -21,14 +21,16 @@ cases (walk the real cases through the module design)
 ## Waiting on the user
 
 - voice: whether the phone keyboard's dictation is enough for the first version
-- session graph: which layout, once the mocks are in
-- names, asked 2026-12-17: A (recommended) "module" for a part of Houston and "slot" for a place a module fills, or B another word for the parts
+- session graph: his reaction to the radial tree, once the mocks are in
 
 ## Stack (top first)
 
 - cases: "I want to walk through it more ... by thinking through how the real cases and features would fit". One case per message. It also settles what the first version must do.
   - Tony's framing for this topic: "the basic features that are required and see how they plug into the harness system". For each case, say which module shows it and what each harness must provide.
   - session graph (current): "instead of like a flat list, I think my real work exists as like a DAG ... it should look like the Git history branch ... Metasmith's DAG view renderer also is a good example", with projects as clusters. Doubt: the Git view "kind of forces all of the sessions to still be in a line. And for projects, I think that they do kind of go sideways".
+    - Tony's direction, 2026-12-17: a combined view. "map with like an outward branching radial tree, and we can kind of rotate between these like emergent lines as they come up, which can maybe be grouped into like a Git style history". Project columns are out: "I don't think it'll be as clean cut as that".
+    - Being mocked: rings are dates and the outer edge is now. Lines come from the links, not from the project field. Turning the tree brings a line to the top, and that line opens as a Git-style history.
+    - ROMA is inspiration only: "I don't want to bring back Roma".
   - files and terminal: "what I'm lacking is some way to manipulate files and run terminal commands through my phone, and I think this Houston should help us with that. That would allow me to do things like log into Codex". Widens what a stolen sign-in can do, so it goes with the sign-in topic.
   - question, plan review, approval. Requirement from Tony's own use: a question never blocks reading the chat history.
   - subagents and background tasks: "this also like huge sub-agent and background task infrastructure that Claude Code has that we also need to somehow copy over"
@@ -105,10 +107,10 @@ Sonnet subagents of cxh/unified-chat, in scratch folders. Evidence goes to `/hom
 - codex-probe: a second client on a Codex thread, against a mock model (stream, approvals, steer, reconnect, audio methods).
 - claude-probe: answer questions, plans and approvals from outside a Claude session, send while busy, send now, subagent files, a virtual microphone.
 - vscode-probe: VS Code at phone size, against Monaco and CodeMirror.
-- graph: mocks of the session graph on real data, in three layouts (Git history, project columns, project map).
+- graph: mocks of the session graph on real data, a radial tree first, with a Git history as its detail view.
 
 Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes that are off. Started on Tony's word. It is outside this interview.
 
 ## Closed
 
-- scope, front-end (tentative), cases/send-and-read, cases/images-and-files
+- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names

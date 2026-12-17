@@ -45,3 +45,11 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - A shown file is a link to its real path on its machine. No copy is kept. The chat shows the file as it is now, and says so when it is gone.
 - A file from Tony lands as a real file on the session's machine, and the agent gets its path.
 - Images show in the chat. Other files show as a card.
+
+## names, 2026-12-17
+
+**Question.** What are Houston's parts called, so that they are not confused with awm plugins?
+
+**Tony's words.** "let's lock in Houston modules and they fill slots." "AWM has plugins that offer services while Houston has modules that fill slots."
+
+**Design.** awm has plugins that offer services. Houston has modules that fill slots. Where the slot does not matter, say only "module".
