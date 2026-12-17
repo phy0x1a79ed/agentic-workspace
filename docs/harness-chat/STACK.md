@@ -121,6 +121,7 @@ cases (walk the real cases through the module design)
   - Voice limits, from the docs: needs the claude.ai sign-in, 10 minutes a recording, stops after 60 s with no words, no SSH variables set. The audio goes to Anthropic. No words appear while speaking. Feeding it from another program is not a documented use. Not tested: real speech, a phone's audio, awm's session list.
 - Session tree mock (`tmp/graph/d-radial.html`, real data, last 14 days): 97 sessions and 36 links. 70 lines, 20 with two or more sessions, the largest with 5. 43 sessions link to nothing. 3 of 20 connected trees mix projects. The tree reads well on a phone with the history open below it. The loose sessions are what spoils it.
 - More links from records awm already has, same 97 sessions (`tmp/graph/combine.py`): journals a session read (only when it read at most 3 authors, within 3 days), messages between sessions, and git merges. Links go from 36 to 82, loose sessions from 43 to 25, the largest line from 5 to 7 sessions, lines that mix projects from 2 to 6. Of the 43, 23 are the only session ever in their scope. Messages are matched by name, so a few links may be wrong.
+- Session tree, first version (`tmp/graph/f-radial.html`, sent to Tony 2026-12-17): one circular tree with only outward lines and ring arcs, checked in 12 views. 95 of 97 sessions are in it and 2 are loose. For the later iteration: count bubbles overlap near the centre on a phone, and sessions started minutes apart sit on top of each other, so a tap can pick the neighbour.
 - `journal lineage` misses some sessions started with `start_other`, for example journal-sync/plan. The starts are in the transcripts.
 - VS Code, tested on altair with code-server 4.151.0 in an emulated phone (evidence in `tmp/vscode-probe/`):
   - On a phone its layout is unusable: the sidebar and the editor share the width, and code is cut off. On desktop it works well, also inside another page and under a path prefix.
@@ -132,11 +133,7 @@ cases (walk the real cases through the module design)
 
 ## Workers
 
-All four have reported, and their findings are above. Running now: graph a5b88ad89b7142562 (last round). It reports by itself. claude-probe a67aeb8ba21b8bce3 can rerun the container test once alcor is signed in.
-
-Sonnet subagents of cxh/unified-chat, in scratch folders. Evidence goes to `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
-
-- graph, last round: `f-radial.html`, the plain circular phylogenetic tree with arc segments. Send Tony the page when it is in. No further rounds.
+All four have reported, and their findings are above. None is running. Their evidence is in `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`. claude-probe a67aeb8ba21b8bce3 can rerun the container test once alcor is signed in.
 
 Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes that are off. Started on Tony's word. It is outside this interview.
 
