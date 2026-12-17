@@ -157,3 +157,63 @@ async fn a_relayed_call_never_routes_onward() {
     assert_eq!(got["papers"], json!({"exact": [], "error": "this node has no papers source"}));
     assert!(r.peers.calls.lock().unwrap().is_empty());
 }
+
+/// A cache node that holds one post of capella's journal.
+fn copies(a: &serde_json::Value) -> Result<serde_json::Value, awm_kb_search::CallError> {
+    if a["owner"] != "capella" {
+        return Err(awm_kb_search::CallError::new("Refused", "no copy that this node may read"));
+    }
+    if a["id"].is_string() {
+        return Ok(json!({"id": a["id"], "text": "from the copy", "cached": "2026-12-01T10:00:00.000Z"}));
+    }
+    Ok(json!({"exact": [{"id": "c1", "title": "T", "ts": "", "secret": "dropped"}], "cached": "2026-12-01T10:00:00.000Z", "veiled": true}))
+}
+
+#[tokio::test]
+async fn journals_of_a_node_that_is_off_come_from_its_copy() {
+    let trusted = |mut args: serde_json::Value| {
+        args["_caller_trust"] = json!("trusted");
+        args
+    };
+    let r = loaded(vec![]).await;
+    r.peers.add("alcor", true, "standby", copies);
+    r.peers.add("capella", true, "desktop", serving(&["journals"]));
+    r.peers.add("lyra", true, "laptop", |_| Err(awm_kb_search::CallError::unreachable("dial: timed out")));
+    let asked = |node: &str| r.peers.asked().iter().filter(|n| *n == node).count();
+    let query = trusted(json!({"query": {"text": "s", "journals@capella": {"project": "cedar", "$sort": "-ts"}}, "max": 5}));
+
+    let live = r.ask(query.clone()).await;
+    assert_eq!(ids(&live["journals@capella"]["exact"]), ["journals-1"], "the owner answers while it is on");
+    assert!(live["journals@capella"].get("cached").is_none() && asked("alcor") == 0);
+
+    r.peers.down.lock().unwrap().push("capella".into());
+    let got = r.ask(query.clone()).await;
+    assert_eq!(got["journals@capella"], json!({"exact": [{"id": "c1", "title": "T", "ts": ""}], "cached": "2026-12-01T10:00:00.000Z"}));
+    assert_eq!(asked("capella"), 1, "a node whose link is down is not called");
+    let sent = r.peers.calls.lock().unwrap().last().unwrap().clone();
+    assert_eq!((sent.0.as_str(), sent.1.as_str()), ("alcor", "journal_cache_query"));
+    assert_eq!(sent.2, json!({"owner": "capella", "text": "s", "filter": {"project": "cedar", "$sort": "-ts"}, "max": 5}));
+    let doc = r.search.get(&trusted(json!({"source": "journals", "id": "c1", "node": "capella"})), &from(None)).await.unwrap();
+    assert_eq!((&doc["document"]["text"], &doc["document"]["origin"]["node"]), (&json!("from the copy"), &json!("capella")));
+    assert!(doc["document"]["cached"].is_string());
+
+    // A link that looks up and answers nothing costs one wait a minute.
+    for _ in 0..3 {
+        let got = r.ask(trusted(json!({"query": {"journals@lyra": {}, "transcripts@lyra": {}}}))).await;
+        let error = got["journals@lyra"]["error"].as_str().unwrap();
+        assert!(error.contains("timed out") && error.contains("no copy that this node may read"), "{error}");
+        assert!(got["transcripts@lyra"]["error"].as_str().unwrap().contains("timed out"), "only journals are copied");
+    }
+    assert_eq!(asked("lyra"), 1);
+    assert!(r.ask(json!({"query": {"journals@capella": {}}})).await["journals@capella"].get("cached").is_none(), "a copy answers only a trusted caller");
+}
+
+#[tokio::test]
+async fn a_copy_never_stands_in_for_a_node_that_refuses() {
+    let r = loaded(vec![]).await;
+    r.peers.add("alcor", true, "standby", copies);
+    r.peers.add("capella", true, "desktop", |_| Err(awm_kb_search::CallError::new("PermissionError", "an open tag clash")));
+    let got = r.ask(json!({"query": {"journals@capella": {}}, "_caller_trust": "trusted"})).await;
+    assert_eq!(got["journals@capella"], json!({"exact": [], "error": "PermissionError: an open tag clash"}));
+    assert!(!r.peers.asked().contains(&"alcor".to_string()));
+}

@@ -2,7 +2,9 @@
 //! tag-clash refusal. Ported from `test_privacy.py`. The marks live in one AWM_DIR per process,
 //! so the cases run in order in one test.
 
+use awm_kb_source::Reader;
 use awm_plugin_sdk::privacy;
+use awm_sight::Sight;
 use crate::common::*;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -54,9 +56,15 @@ async fn a_peer_never_sees_what_a_mark_covers() {
     let hidden = s(&["j2", "j6", "j7", "j9", "p2"]);
     let visible: BTreeSet<String> = all.difference(&hidden).cloned().collect();
 
-    // A local caller sees everything; a peer, nothing marked, in either section.
+    // awm's own services see everything; a peer, nothing marked, in either section.
     assert_eq!(found(&r, None).await, all);
     assert_eq!(found(&r, PEER).await, visible);
+    // A session on this node sees the private work it runs inside, and no other.
+    for (scope, want) in [(None, visible.clone()), (Some("awm/dev"), visible.clone()), (Some("avatar/dev"), &all - &s(&["j6", "j7"]))] {
+        let reader = Reader { node: None, session: None, sight: Sight::local(scope) };
+        let got = r.search.query(&json!({"query": {"text": "kitchen sink", "journals": {}}, "max": 50}), &reader).await.unwrap();
+        assert_eq!(every_ids(&got), want, "{scope:?}");
+    }
     let out = ask(&r, "kitchen sink", PEER, json!({})).await;
     assert_eq!(out["journals"].as_object().unwrap().keys().collect::<Vec<_>>(), ["exact", "related"]);
     let listed = r.ask_as(json!({"query": {"text": {"$contains": "kitchen"}, "journals": {}}, "max": 50}), PEER).await.unwrap();

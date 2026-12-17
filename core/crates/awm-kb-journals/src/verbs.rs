@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use awm_kb_source::approval::Approval;
 use awm_plugin_sdk::{Call, Lane, Service};
 use awm_sight::Sight;
 use serde_json::{json, Value};
@@ -18,6 +19,8 @@ use crate::tags::parse_filter;
 use crate::{int_arg, opt_str, py_repr, py_str, truthy, truthy_str, Fail, Journals, Result};
 
 const TOOL: &str = "journal";
+/// alcor embeds a page before it answers.
+pub const PUSH_TIMEOUT_S: u64 = 120;
 
 /// A param as describe lists it: the type only when it is not a string.
 fn p(name: &str, ty: &str, required: bool, description: &str) -> Value {
@@ -574,5 +577,88 @@ pub fn register(svc: Service, j: Arc<Journals>) -> Service {
             svc = svc.timeout(Duration::from_secs(t));
         }
     }
-    svc
+    cached(svc, j)
+}
+
+/// The node a cache verb answers. Only kb calls them, for itself, over its own connection.
+fn kb_of(call: &Call) -> Result<String> {
+    if call.plugin != "kb" || call.caller.origin.is_some() {
+        return Err(Fail::permission("only kb calls the cache, for its own node"));
+    }
+    Ok(awm_plugin_sdk::config::label(&call.caller.node))
+}
+
+/// The cache's verbs, which other nodes' kb calls on the standby node.
+fn cached(svc: Service, j: Arc<Journals>) -> Service {
+    let (push, query, private, get) = (j.clone(), j.clone(), j.clone(), j);
+    let owner = || p("owner", "string", true, "The node whose journal it is.");
+    let asked = || {
+        [json!({"name": "text", "type": ["string", "object"], "required": false, "description": "search's text."}),
+         p("filter", "object", false, "The journals fields to filter by."), p("max", "integer", false, "Hits per section.")]
+    };
+    let approval = |required| p("approval", "object", required, "Tony's signed approval for the session that asks.");
+    svc.verb(
+        TOOL,
+        "cache_push",
+        "Store one page of the calling node's journal in the cache, and answer where the copy stands.",
+        json!([p("page", "object", false, "What moved since the position it names. Without it, only the position is answered.")]),
+        move |call: Call| {
+            let j = push.clone();
+            async move {
+                let owner = kb_of(&call).map_err(Fail::into_verb)?;
+                if call.caller.lane != Lane::Edge {
+                    return Err(Fail::permission("a node sends its own journal here").into_verb());
+                }
+                let page = call.arg::<crate::changes::Page>("page")?;
+                let taken = j.cache().map_err(Fail::into_verb)?.take(&owner, page).await.map_err(Fail::into_verb)?;
+                Ok::<_, awm_plugin_sdk::VerbError>(json!(taken))
+            }
+        },
+    )
+    .timeout(Duration::from_secs(PUSH_TIMEOUT_S))
+    .hidden()
+    .verb(
+        TOOL,
+        "cache_query",
+        "Search the copy of one node's journal, for a node that may read that journal.",
+        Value::Array(std::iter::once(owner()).chain(asked()).collect()),
+        move |call: Call| {
+            let j = query.clone();
+            async move {
+                let node = kb_of(&call).map_err(Fail::into_verb)?;
+                j.cache().map_err(Fail::into_verb)?.query(&req_str(&call.args, "owner"), &node, &call.args).await.map_err(Fail::into_verb)
+            }
+        },
+    )
+    .hidden()
+    .verb(
+        TOOL,
+        "cache_private",
+        "Search the private posts of every copy the calling node may read, for a session with Tony's approval.",
+        Value::Array(std::iter::once(approval(true)).chain(asked()).collect()),
+        move |call: Call| {
+            let j = private.clone();
+            async move {
+                let node = kb_of(&call).map_err(Fail::into_verb)?;
+                let approval = call.req::<Approval>("approval")?;
+                j.cache().map_err(Fail::into_verb)?.private_query(&node, &approval, &call.args).await.map_err(Fail::into_verb)
+            }
+        },
+    )
+    .hidden()
+    .verb(
+        TOOL,
+        "cache_get",
+        "One post of the copy of one node's journal, for a node that may read that journal. A private post needs the approval.",
+        json!([owner(), p("id", "string", true, "The post id."), approval(false)]),
+        move |call: Call| {
+            let j = get.clone();
+            async move {
+                let node = kb_of(&call).map_err(Fail::into_verb)?;
+                let (a, approval) = (&call.args, call.arg::<Approval>("approval")?);
+                j.cache().map_err(Fail::into_verb)?.get(&req_str(a, "owner"), &node, approval.as_ref(), &req_str(a, "id")).await.map_err(Fail::into_verb)
+            }
+        },
+    )
+    .hidden()
 }

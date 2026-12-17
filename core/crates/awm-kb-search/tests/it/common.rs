@@ -228,6 +228,8 @@ pub struct FakePeers {
     pub fleet: Mutex<Value>,
     pub answers: Mutex<HashMap<String, Handler>>,
     pub calls: Mutex<Vec<(String, String, Value)>>,
+    /// The nodes whose link is down.
+    pub down: Mutex<Vec<String>>,
 }
 
 impl FakePeers {
@@ -236,6 +238,7 @@ impl FakePeers {
             fleet: Mutex::new(json!({"nodes": {HERE: {"role": "homebase"}}, "edges": {HERE: {}}})),
             answers: Mutex::new(HashMap::new()),
             calls: Mutex::new(vec![]),
+            down: Mutex::default(),
         })
     }
 
@@ -256,6 +259,9 @@ impl FakePeers {
 impl Peers for FakePeers {
     fn edges(&self) -> EdgeList {
         EdgeList::parse(&serde_yaml::to_string(&*self.fleet.lock().unwrap()).unwrap()).unwrap()
+    }
+    fn linked(&self, node: &str) -> bool {
+        !self.down.lock().unwrap().iter().any(|n| n == node)
     }
     fn invoke<'a>(&'a self, peer: &'a str, tool: &'a str, verb: &'a str, args: Value, _t: Duration) -> BoxFut<'a, Result<Value, CallError>> {
         Box::pin(async move {

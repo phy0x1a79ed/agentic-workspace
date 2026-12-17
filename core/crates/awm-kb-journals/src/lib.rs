@@ -12,13 +12,16 @@
 //! LanceDB write merges on the post id, so a replay never duplicates a post.
 
 pub mod briefs;
+pub mod cache;
 pub mod caller;
+pub mod changes;
 pub mod channel;
 pub mod cutover;
 pub mod inbox;
 pub mod lineage;
 pub mod posts;
 pub mod precedents;
+pub mod push;
 pub mod render;
 pub mod schema;
 pub mod source;
@@ -29,7 +32,7 @@ pub mod versions;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -39,7 +42,7 @@ use awm_plugin_sdk::{holders::row_live, sessions::tell, CallOpts, Context};
 use awm_store::Store;
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 pub use caller::Who;
 pub use cutover::{export_back, Cutover};
@@ -110,6 +113,12 @@ impl From<awm_index::IndexError> for Fail {
     }
 }
 
+impl From<std::io::Error> for Fail {
+    fn from(e: std::io::Error) -> Self {
+        Fail::new("OSError", e.to_string())
+    }
+}
+
 impl From<lancedb::Error> for Fail {
     fn from(e: lancedb::Error) -> Self {
         Fail::runtime(e.to_string())
@@ -132,6 +141,10 @@ pub trait Outside: Send + Sync {
     fn start_agent<'a>(&'a self, args: Value) -> BoxFuture<'a, Result<Value, String>>;
     /// Type `text` into each live session of `project/scope` on this node but `skip`; returns the ids reached.
     fn wake<'a>(&'a self, project: &'a str, scope: &'a str, skip: &'a str, text: String) -> BoxFuture<'a, Result<Vec<String>, String>>;
+    /// Whether the link to `node` is up and its journal takes cache pages.
+    fn takes_pages(&self, node: &str) -> bool;
+    /// `journal cache_push` on `node`.
+    fn cache_push<'a>(&'a self, node: &'a str, args: Value) -> BoxFuture<'a, Result<Value, String>>;
 }
 
 fn edge_peers(awm_dir: &Path, here: &str) -> Vec<String> {
@@ -165,6 +178,12 @@ impl Outside for Detached {
         Box::pin(async { Err("no gateway connection".to_string()) })
     }
     fn wake<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str, _: String) -> BoxFuture<'a, Result<Vec<String>, String>> {
+        Box::pin(async { Err("no gateway connection".to_string()) })
+    }
+    fn takes_pages(&self, _: &str) -> bool {
+        false
+    }
+    fn cache_push<'a>(&'a self, _: &'a str, _: Value) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async { Err("no gateway connection".to_string()) })
     }
 }
@@ -222,6 +241,14 @@ impl Outside for HubOutside {
             Ok(woke)
         })
     }
+    fn takes_pages(&self, node: &str) -> bool {
+        let catalogue = self.ctx.hub().catalogue();
+        let entry = catalogue.nodes.get(node).filter(|n| n.connected).and_then(|n| n.entry("journal"));
+        entry.is_some_and(|e| e.verb("cache_push").is_some() && e.dial_build(false).is_some())
+    }
+    fn cache_push<'a>(&'a self, node: &'a str, args: Value) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(self.call("journal", "cache_push", args, Some(node), verbs::PUSH_TIMEOUT_S))
+    }
 }
 
 /// Where and how to open the journal.
@@ -261,6 +288,13 @@ pub struct Journals {
     known_scopes: StdMutex<HashMap<(String, String), Instant>>,
     /// The cutover's outcome at open.
     pub cutover: Cutover,
+    /// A numbered change waits to be sent.
+    moved: Notify,
+    /// The link to the cache may have come up.
+    linked: Notify,
+    /// A sweep is due: a tag's name or a private mark changed.
+    stale: AtomicBool,
+    cache: OnceLock<cache::Cache>,
 }
 
 /// How long a scope the scopes service confirmed stays confirmed.
@@ -307,7 +341,12 @@ impl Journals {
             outside: RwLock::new(Arc::new(Detached { awm_dir: awm_dir.to_path_buf(), here })),
             known_scopes: StdMutex::new(HashMap::new()),
             cutover: Cutover::default(),
+            moved: Notify::new(),
+            linked: Notify::new(),
+            stale: AtomicBool::new(false),
+            cache: OnceLock::new(),
         };
+        j.start_run()?;
         j.seq.store(j.max_seq().await?, Ordering::SeqCst);
         let mut j = j;
         j.cutover = j.run_cutover().await?;
@@ -320,6 +359,7 @@ impl Journals {
     pub fn start(self: &Arc<Self>, ctx: Context) {
         let here = self.here();
         self.set_outside(Arc::new(HubOutside { ctx: ctx.clone(), awm_dir: self.awm_dir.clone(), here }));
+        ctx.spawn("journal-cache", self.clone().follow());
         let _ = self.ctx.set(ctx);
         let me = self.clone();
         tokio::spawn(async move { me.sync_at_start().await });
@@ -331,6 +371,19 @@ impl Journals {
                 }
             });
         }
+    }
+
+    /// The copies of other nodes' journals, which only the standby node keeps.
+    pub fn cache(&self) -> Result<&cache::Cache> {
+        if awm_kb_source::cache_node(&self.edges()) != Some(self.here()) {
+            return Err(Fail::refused("this node keeps no copies of other journals"));
+        }
+        if self.cache.get().is_none() {
+            let hub = self.ctx.get().ok_or_else(|| Fail::runtime("the journal is not started"))?.hub().clone();
+            let checker = awm_kb_source::approval::Checker::new(Arc::new(hub));
+            let _ = self.cache.set(cache::Cache::open(&self.awm_dir, self.embedder(), checker)?);
+        }
+        self.cache.get().ok_or_else(|| Fail::runtime("the cache did not open"))
     }
 
     /// Replace what the journal calls outside itself; tests stand in for the gateway with it.

@@ -205,14 +205,20 @@ impl Journals {
             return Ok(false);
         }
         let at = at.unwrap_or_else(|| awm_pycompat::time::now_us() as f64 / 1e6);
+        let link = json!({"session": session, "parent": parent, "how": how, "node": node, "at": at});
         let (how, node) = (how.to_string(), node.to_string());
-        self.db.blocking_write(move |tx| {
+        let new = self.db.blocking_write(move |tx| {
             let n = tx.execute(
                 "INSERT OR IGNORE INTO session_parents (session, parent, how, node, at) VALUES (?,?,?,?,?)",
                 params![session, parent, how, node, at],
             )?;
             Ok::<_, Fail>(n > 0)
-        })
+        })?;
+        if new {
+            self.number(vec![crate::changes::link_change(&link)])?;
+            self.moved.notify_one();
+        }
+        Ok(new)
     }
 
     pub fn parent_of(&self, session: &str) -> Result<Option<Value>> {

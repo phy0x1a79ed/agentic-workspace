@@ -1,7 +1,7 @@
 //! The `search` tool's verbs, as the gateway sees them.
 
 use crate::search::Search;
-use awm_kb_source::Reader;
+use awm_kb_source::{approval, Reader};
 use awm_plugin_sdk::{Call, Service, VerbError};
 use awm_sight::Sight;
 use serde_json::{json, Value};
@@ -33,6 +33,12 @@ const SOURCES_DESCRIPTION: &str = "Every source a query reaches, on this node an
 
 const STATUS_DESCRIPTION: &str = "search's health: documents per source, each source's last answer and error, and whether semantic ranking is available.";
 
+const PRIVATE: &str = "Only when the user asks for it: also search private journals. The call waits up to 10 minutes for Tony's approval, which then serves this session for 8 hours. Their hits come under `private`.";
+
+/// A private search's wait for Tony, and then the search. Every other call ends within its
+/// sources' own limits.
+const TIMEOUT: Duration = Duration::from_secs(approval::WAIT.as_secs() + 60);
+
 /// A param as describe lists it: the type only when it is not a string.
 fn p(name: &str, ty: &str, required: bool, description: &str) -> Value {
     let mut v = json!({"name": name, "type": ty, "required": required, "description": description});
@@ -40,6 +46,10 @@ fn p(name: &str, ty: &str, required: bool, description: &str) -> Value {
         v.as_object_mut().map(|m| m.remove("type"));
     }
     v
+}
+
+fn private(call: &Call) -> Result<bool, VerbError> {
+    Ok(call.arg::<bool>("private")?.unwrap_or(false))
 }
 
 fn reader(call: &Call) -> Reader {
@@ -61,13 +71,20 @@ pub fn register(svc: Service, s: Arc<Search>) -> Service {
             {"name": "query", "type": ["string", "object"], "required": true,
              "description": "A string, or an object {\"text\"?: T, \"<source>\": F, ...}."},
             p("max", "integer", false, "Hits per source per section, 1-100. Default 10."),
+            p("private", "boolean", false, PRIVATE),
         ]),
         move |call: Call| {
             let s = q.clone();
-            async move { s.query(&call.args, &reader(&call)).await.map_err(VerbError::from) }
+            async move {
+                let out = match private(&call)? {
+                    true => s.query_private(&call.args, &reader(&call), call.identity.as_ref()).await,
+                    false => s.query(&call.args, &reader(&call)).await,
+                };
+                out.map_err(VerbError::from)
+            }
         },
     )
-    .timeout(Duration::from_secs(60))
+    .timeout(TIMEOUT)
     .verb(
         TOOL,
         "get",
@@ -77,12 +94,20 @@ pub fn register(svc: Service, s: Arc<Search>) -> Service {
             p("id", "string", true, "The hit's id."),
             p("node", "string", false, "The node that holds the document. Default: this node."),
             p("query", "string", false, "The query whose hit this is."),
+            p("private", "boolean", false, "Set it for a hit under `private`."),
         ]),
         move |call: Call| {
             let s = g.clone();
-            async move { s.get(&call.args, &reader(&call)).await.map_err(VerbError::from) }
+            async move {
+                let out = match private(&call)? {
+                    true => s.get_private(&call.args, call.identity.as_ref()).await,
+                    false => s.get(&call.args, &reader(&call)).await,
+                };
+                out.map_err(VerbError::from)
+            }
         },
     )
+    .timeout(TIMEOUT)
     .verb(TOOL, "sources", SOURCES_DESCRIPTION, json!([]), move |call: Call| {
         let s = so.clone();
         async move { Ok::<Value, VerbError>(s.sources(&reader(&call)).await) }

@@ -176,7 +176,11 @@ impl Journals {
                 params![id, version, py_str(&tag["name"]), description, now, format!("sync:{origin}")],
             )?;
             Ok::<_, Fail>(())
-        })
+        })?;
+        if existed {
+            self.sweep_soon();
+        }
+        Ok(())
     }
 
     /// Record a clash between the tag here and one from a peer under one name. Returns the
@@ -201,6 +205,9 @@ impl Journals {
             }
             Ok::<_, Fail>(())
         })?;
+        if holder_newer {
+            self.sweep_soon();
+        }
         tracing::warn!(
             "tag clash on {}: {} ({}) is newer than {} ({})",
             str_repr(&base),
@@ -353,6 +360,9 @@ reaches every node and ends the clash. Change nothing else, then stop.",
             }
         };
         let tags: Vec<Value> = vocabulary.iter().filter(|t| !hidden.contains(&t.id)).map(Tag::to_dict).collect();
+        if tags.is_empty() {
+            return;
+        }
         let out = self.outside();
         for peer in out.peers() {
             out.tag_receive(&peer, tags.clone());

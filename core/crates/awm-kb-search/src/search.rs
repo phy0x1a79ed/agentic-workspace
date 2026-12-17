@@ -1,13 +1,15 @@
 //! The federation: which sources a query reaches, asking each apart, and the views of them.
 
-use crate::federation::{self, Peers, Served};
+use crate::federation::{self, PeerResult, Peers, Served};
 use crate::hits::{self, py_str, truthy};
 use crate::request::{self, label, Kinds, Request, SourceReq};
 use crate::store::{self, Use, Verdict};
 use crate::{BoxFut, CallError, Fail};
 use awm_embed::Embedder;
 use awm_index::fields::Class;
+use awm_kb_source::approval::{Asked, Desk};
 use awm_kb_source::{Ask, Reader, Source};
+use awm_plugin_sdk::Identity;
 use awm_sight::Sight;
 use awm_store::Store;
 use indexmap::IndexMap;
@@ -23,6 +25,8 @@ pub const SOURCE_TIMEOUT: Duration = Duration::from_secs(15);
 pub const CLASHES_TTL: Duration = Duration::from_secs(60);
 /// How long the kinds each peer serves are trusted before they are read again.
 pub const SERVED_TTL: Duration = Duration::from_secs(300);
+/// How long a node that could not be reached is taken to be off, and not asked again.
+pub const OFF_TTL: Duration = Duration::from_secs(60);
 /// The usage log's name for this node.
 pub const THIS_NODE: &str = "local";
 
@@ -64,6 +68,9 @@ pub struct Search {
     served: tokio::sync::Mutex<Option<(Instant, Arc<Served>)>>,
     clashes: Mutex<Option<(Instant, HashSet<String>)>>,
     answers: Mutex<BTreeMap<String, Answered>>,
+    /// The nodes the last call did not reach, with when and why.
+    off: Mutex<BTreeMap<String, (Instant, String)>>,
+    desk: Option<Desk>,
 }
 
 fn timeout_text(d: Duration) -> String {
@@ -77,6 +84,15 @@ fn timeout_text(d: Duration) -> String {
 
 fn only_trusted(kind: &str) -> String {
     format!("{kind} answers only a trusted caller on this node")
+}
+
+/// The answer to a private search that Tony has not approved.
+fn still_closed(asked: Asked) -> Result<Value, Fail> {
+    match asked {
+        Asked::Waiting(rid) => Ok(json!({"pending": true, "request_id": rid,
+            "why": "Tony has not decided yet. The request stays on his board, and a line arrives in this session when he does. Search again then."})),
+        _ => Err(Fail::new("PermissionError", "Tony did not approve a private search for this session")),
+    }
 }
 
 fn failed(error: impl Into<String>) -> Value {
@@ -126,12 +142,23 @@ impl Search {
             served: tokio::sync::Mutex::new(None),
             clashes: Mutex::new(None),
             answers: Mutex::new(BTreeMap::new()),
+            off: Mutex::default(),
+            desk: None,
         })
     }
 
     /// [`Search::new`] over the gateway at `hub`.
     pub fn with_hub(state_dir: &Path, sources: Vec<Arc<dyn Source>>, known: Kinds, embedder: Option<Arc<dyn Embedder>>, hub: awm_plugin_sdk::Hub) -> anyhow::Result<Search> {
-        Self::new(state_dir, sources, known, embedder, Arc::new(HubGateway(hub.clone())), Arc::new(federation::HubPeers(hub)))
+        let gateway = Arc::new(HubGateway(hub.clone()));
+        let search = Self::new(state_dir, sources, known, embedder, gateway, Arc::new(federation::HubPeers(hub.clone())))?;
+        let desk = Desk::open(&search.node, Arc::new(hub), state_dir.join("private-requests.json"));
+        Ok(search.with_desk(desk))
+    }
+
+    /// Where a session asks Tony for a private search. Without one, every private search is refused.
+    pub fn with_desk(mut self, desk: Desk) -> Self {
+        self.desk = Some(desk);
+        self
     }
 
     /// The same search under another node name, for tests.
@@ -167,6 +194,15 @@ impl Search {
         let served = Arc::new(federation::served(self.peers.as_ref(), &self.node, &clashed).await);
         *held = Some((Instant::now(), served.clone()));
         served
+    }
+
+    /// Why `node` is taken to be off, when a call did not reach it within [`OFF_TTL`].
+    fn known_off(&self, node: &str) -> Option<String> {
+        self.off.lock().unwrap().get(&label(node)).filter(|(at, _)| at.elapsed() < OFF_TTL).map(|(_, why)| why.clone())
+    }
+
+    fn found_off(&self, node: &str, why: String) {
+        self.off.lock().unwrap().insert(label(node), (Instant::now(), why));
     }
 
     fn defaults(&self) -> Vec<(String, Value)> {
@@ -244,6 +280,52 @@ impl Search {
     pub async fn query(&self, args: &Value, reader: &Reader) -> Result<Value, Fail> {
         let req = self.parse(args, reader).await?;
         self.answer(&req).await
+    }
+
+    /// [`Search::query`], with the private posts of every journal this node may read beside the
+    /// answer once Tony has approved the session. Until he decides, the answer says so.
+    pub async fn query_private(&self, args: &Value, reader: &Reader, who: Option<&Identity>) -> Result<Value, Fail> {
+        let req = self.parse(args, reader).await?;
+        let approval = match self.approval(who).await? {
+            Asked::Open(a) => a,
+            asked => return still_closed(asked),
+        };
+        let journals = req.sources.iter().chain(req.remote.values().flatten()).find(|s| s.kind == "journals");
+        let ask = req.copy_args(journals);
+        let fields = self.kinds.hit_fields("journals");
+        let (out, private) = tokio::join!(self.answer(&req), federation::ask_private(self.peers.as_ref(), &approval, ask, req.max, &fields));
+        let mut out = out?;
+        out["private"] = private?;
+        Ok(out)
+    }
+
+    /// [`Search::get`] of a private post, from its journal's copy.
+    pub async fn get_private(&self, args: &Value, who: Option<&Identity>) -> Result<Value, Fail> {
+        let text = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default();
+        if text("source").split('@').next() != Some("journals") {
+            return Err(Fail::value("private: only a journals hit is private"));
+        }
+        let named = Some(text("node")).filter(|n| !n.is_empty()).or(text("source").split_once('@').map(|(_, n)| n));
+        match self.approval(who).await? {
+            Asked::Open(a) => Ok(federation::fetch_copy(self.peers.as_ref(), named.unwrap_or(&self.node), text("id"), Some(&a)).await?),
+            asked => still_closed(asked),
+        }
+    }
+
+    /// Tony's approval for the calling session. Every refusal reads the same whether or not a
+    /// private journal exists.
+    async fn approval(&self, who: Option<&Identity>) -> Result<Asked, Fail> {
+        let session = who
+            .filter(|id| id.trust.as_deref() == Some("trusted") && label(&id.node) == label(&self.node))
+            .and_then(|id| id.session.as_deref().filter(|s| !s.is_empty()));
+        let (Some(session), Some(desk)) = (session, &self.desk) else {
+            return Err(Fail::new("PermissionError", "a private search needs a trusted session on this node"));
+        };
+        let closed = |why: String| Fail::new("ConnectionError", format!("a private search needs Tony's approval, and he cannot be asked now: {why}"));
+        if let Some(n) = awm_kb_source::cache_node(&self.peers.edges()).filter(|n| !self.is_here(n) && !self.peers.linked(n)) {
+            return Err(closed(format!("the link to {n} is down")));
+        }
+        desk.ask(session).await.map_err(|e| closed(format!("{e:#}")))
     }
 
     /// The answer to a parsed request.
@@ -340,10 +422,28 @@ impl Search {
     /// The sections of the sources asked of `node`. A source routed there by its bare kind
     /// names the node that answered.
     async fn there(&self, node: &str, srcs: &[SourceReq], req: &Request, clashed: &HashSet<String>) -> Map<String, Value> {
-        let asked = federation::ask_home(self.peers.as_ref(), &self.node, node, req.forwarded(node), req.max, &self.kinds, clashed.contains(&label(node))).await;
+        let asked = match self.known_off(node) {
+            Some(why) => PeerResult::failed(&label(node), "off", why),
+            None => {
+                let asked = federation::ask_home(self.peers.as_ref(), &self.node, node, req.forwarded(node), req.max, &self.kinds, clashed.contains(&label(node))).await;
+                if asked.status == "off" {
+                    self.found_off(node, asked.error.clone().unwrap_or_default());
+                }
+                asked
+            }
+        };
+        let copied = match srcs.iter().find(|s| s.kind == "journals") {
+            Some(src) if asked.status == "off" && req.trusted => {
+                Some(federation::ask_copy(self.peers.as_ref(), node, req.copy_args(Some(src)), req.max, &self.kinds.hit_fields(&src.kind)).await)
+            }
+            _ => None,
+        };
         srcs.iter()
             .map(|s| {
-                let mut got = if asked.status != "ok" {
+                let mut got = if let (Some(copy), "journals") = (&copied, s.kind.as_str()) {
+                    let off = asked.error.as_deref().unwrap_or("off");
+                    copy.clone().unwrap_or_else(|e| failed(format!("{off}; no copy answered: {}", e.describe())))
+                } else if asked.status != "ok" {
                     failed(asked.error.clone().unwrap_or_else(|| asked.status.clone()))
                 } else {
                     asked.found.get(&s.kind).cloned().unwrap_or_else(|| failed("the node did not answer for it"))
@@ -366,6 +466,7 @@ impl Search {
         let id = args.get("id").map(py_str).ok_or_else(|| Fail::new("KeyError", "'id'"))?;
         let node = text("node");
         let peer = reader.node.is_some();
+        let trusted = request::trusted_here(args.as_object().unwrap_or(&Map::new()), peer);
         if !peer {
             let (project, scope) = match text("_caller_scope").split_once('/') {
                 Some((p, s)) => (p.to_string(), s.to_string()),
@@ -387,9 +488,19 @@ impl Search {
         self.refuse_clashed(reader.node.as_deref()).await?;
         if !self.is_here(&node) && !peer {
             self.refuse_clashed(Some(&node)).await?;
-            return Ok(federation::fetch(self.peers.as_ref(), &self.node, &node, &source, &id).await?);
+            let got = match self.known_off(&node) {
+                Some(why) => Err(CallError::unreachable(why)),
+                None => federation::fetch(self.peers.as_ref(), &self.node, &node, &source, &id).await.inspect_err(|e| {
+                    if e.unreached() {
+                        self.found_off(&node, e.message.clone());
+                    }
+                }),
+            };
+            return match got {
+                Err(e) if e.unreached() && source == "journals" && trusted => Ok(federation::fetch_copy(self.peers.as_ref(), &node, &id, None).await?),
+                got => Ok(got?),
+            };
         }
-        let trusted = request::trusted_here(args.as_object().unwrap_or(&Map::new()), peer);
         self.local_get(&source, &id, reader, trusted).await
     }
 

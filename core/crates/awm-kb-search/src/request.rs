@@ -73,6 +73,11 @@ impl Request {
         }
         json!({"query": body, "max": self.max})
     }
+
+    /// The same question of a journal's copy, with the filter of `source`.
+    pub fn copy_args(&self, source: Option<&SourceReq>) -> Value {
+        json!({"text": self.text.as_ref().map(|t| &t.raw), "filter": source.map_or_else(|| json!({}), SourceReq::asked), "max": self.max})
+    }
 }
 
 /// A node name as the edge list writes it.
@@ -267,8 +272,8 @@ pub fn parse(args: &Value, ctx: Context) -> Result<Request, QueryError> {
     let empty = Map::new();
     let args = args.as_object().unwrap_or(&empty);
     for key in args.keys() {
-        if key != "query" && key != "max" && !key.starts_with("_caller_") {
-            return Err(fail(key, "unknown argument", &["query", "max"]));
+        if !["query", "max", "private"].contains(&key.as_str()) && !key.starts_with("_caller_") {
+            return Err(fail(key, "unknown argument", &["query", "max", "private"]));
         }
     }
     let Some(q) = args.get("query") else {

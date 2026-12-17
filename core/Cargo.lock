@@ -791,6 +791,7 @@ dependencies = [
  "awm-kb-source",
  "awm-plugin-sdk 0.3.2",
  "awm-pycompat",
+ "awm-sight",
  "futures-util",
  "serde_json",
  "sha2 0.10.9",
@@ -813,9 +814,12 @@ dependencies = [
  "awm-store",
  "awm-trust 0.3.2",
  "futures-util",
+ "inotify",
  "lancedb",
  "regex",
+ "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tracing",
@@ -854,6 +858,7 @@ dependencies = [
  "awm-pycompat",
  "awm-sight",
  "awm-store",
+ "awm-trust 0.3.2",
  "futures-util",
  "indexmap 2.14.2",
  "serde",
@@ -868,10 +873,16 @@ dependencies = [
 name = "awm-kb-source"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "awm-index",
+ "awm-plugin-sdk 0.3.2",
  "awm-sight",
+ "awm-trust 0.3.2",
  "futures-util",
+ "serde",
  "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -909,6 +920,7 @@ dependencies = [
  "awm-kb-source",
  "awm-plugin-sdk 0.3.2",
  "awm-pycompat",
+ "awm-sight",
  "futures-util",
  "serde_json",
  "sha2 0.10.9",
@@ -4254,6 +4266,28 @@ dependencies = [
  "hashbrown 0.17.1",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "inotify"
+version = "0.11.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4cc00ea907cab49550b7da656f80ebb97be1b997d931fbcd28d39734e17ce592"
+dependencies = [
+ "bitflags 2.13.2",
+ "futures-util",
+ "inotify-sys",
+ "libc",
+ "tokio",
+]
+
+[[package]]
+name = "inotify-sys"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c033f80b2c113cdf91ab7a33faa9cbc014726dcad99880c8609af2a370edf37d"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

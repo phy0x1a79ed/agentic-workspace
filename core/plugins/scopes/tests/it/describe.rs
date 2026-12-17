@@ -1,5 +1,6 @@
 //! scope's describe equals the baseline captured from the Python at release 49232bf9, with
-//! the plan's two changes: `create` gains one sentence on the create hook, `reindex` goes.
+//! the listed changes: `create` gains one sentence on the create hook, `reindex` goes, and
+//! `private` says that a mark hides the project from outside sessions too.
 
 use crate::common;
 
@@ -28,6 +29,10 @@ fn describe_matches_the_baseline() {
     for v in list.iter_mut() {
         if v["verb"] == "claim" {
             v["params"].as_array_mut().unwrap().retain(|p| p["name"] != "job");
+        }
+        if v["verb"] == "private" {
+            let d = v["description"].as_str().unwrap().replace("calls from other nodes; callers on this node see it as before.", "calls from other nodes and to every session on this node that works outside it.");
+            v["description"] = json!(d);
         }
         if v["verb"] == "create" {
             let d = format!("{} {}", v["description"].as_str().unwrap(), awm_plugin_scopes::service::CREATE_HOOK_SENTENCE);

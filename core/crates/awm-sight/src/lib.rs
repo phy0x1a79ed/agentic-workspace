@@ -164,7 +164,7 @@ mod tests {
     #[test]
     fn a_session_sees_only_the_private_work_it_runs_inside() {
         for (who, s, want) in [
-            ("another node", sight(true, Some("avatar/Face")), [true, true, true, false, true, true]),
+            ("another node", sight(true, None), [true, true, true, false, true, true]),
             ("no known session", sight(false, None), [true, true, true, false, true, true]),
             ("a session elsewhere", sight(false, Some("cedar/dev")), [true, true, true, false, true, true]),
             ("inside a private project", sight(false, Some("avatar/Face")), [false, false, false, false, true, true]),

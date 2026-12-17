@@ -313,6 +313,7 @@ impl Journals {
         })?;
         let out = self.tag(&tag.id)?.ok_or_else(|| Fail::runtime("the tag vanished"))?;
         self.resolved_by_edit(&out.id)?;
+        self.sweep_soon();
         self.push_tag(&out).await;
         Ok(out)
     }

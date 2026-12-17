@@ -719,6 +719,29 @@ impl Index {
         Ok(held.section.len())
     }
 
+    /// Remove entries so that no file of the source holds them after: the delete, then every data
+    /// file and index written again without them, and every older version dropped.
+    pub async fn purge(&self, ids: &[String]) -> Result<usize> {
+        let n = self.delete(ids).await?;
+        self.settle().await;
+        let _w = self.write.lock().await;
+        for sec in self.sections() {
+            for table in [&sec.entries, &sec.chunks] {
+                let options = CompactionOptions { materialize_deletions_threshold: 0.0, ..Default::default() };
+                table.optimize(OptimizeAction::Compact { options, remap_options: None }).await?;
+                for i in table.list_indices().await? {
+                    table.drop_index(&i.name).await?;
+                }
+            }
+            ensure_indexes(&self.spec, &sec, &self.store.path).await?;
+            for table in [&sec.entries, &sec.chunks] {
+                let older_than = lancedb::table::Duration::try_seconds(0);
+                table.optimize(OptimizeAction::Prune { older_than, delete_unverified: Some(true), error_if_tagged_old_versions: None }).await?;
+            }
+        }
+        Ok(n)
+    }
+
     /// Remove the entries `cond` selects in every section, with their chunks, and return how
     /// many went. `cond` may name any entry column; the chunks go by the ids it selects.
     pub async fn delete_where(&self, cond: &str) -> Result<usize> {

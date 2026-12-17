@@ -2,12 +2,19 @@
 //! named source takes vectors, and asks each named source in parallel. Each source answers from
 //! its own LanceDB database and applies the caller's sight itself.
 
+pub mod approval;
+
 use awm_index::fields::Fields;
 use awm_index::grammar::{SourceFilter, Text};
 use awm_index::sql::{Mark, Veil};
 use awm_sight::Sight;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
+
+/// The node that keeps a copy of every other node's journal: the one whose role is `standby`.
+pub fn cache_node(edges: &awm_plugin_sdk::config::EdgeList) -> Option<String> {
+    edges.nodes.iter().find(|(_, n)| n.role == "standby").map(|(name, _)| name.clone())
+}
 
 /// Who asks, and what the private marks hide from them.
 #[derive(Debug, Clone, Default)]

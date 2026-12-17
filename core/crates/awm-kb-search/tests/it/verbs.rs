@@ -31,7 +31,7 @@ async fn describe_matches_the_baseline_with_the_listed_changes() {
     // The listed changes: reindex and api_export go; sources and status describe the live
     // sources; query and get name guide where they named the retired awm source, and query routes a
     // bare kind to a peer; query's first
-    // line is its summary sentence.
+    // line is its summary sentence; query and get take `private`.
     let list = want["verbs"].as_array_mut().unwrap();
     list.retain(|v| v["verb"] != "reindex" && v["verb"] != "api_export");
     for v in list.iter_mut() {
@@ -46,6 +46,11 @@ async fn describe_matches_the_baseline_with_the_listed_changes() {
             _ => d,
         };
         v["description"] = json!(d);
+        if let "query" | "get" = v["verb"].as_str().unwrap() {
+            let live = functions.iter().find(|f| f["tool"] == format!("search_{}", v["verb"].as_str().unwrap())).unwrap();
+            let private = live["params"].as_array().unwrap().iter().find(|p| p["name"] == "private").unwrap().clone();
+            v["params"].as_array_mut().unwrap().push(private);
+        }
     }
     assert_eq!(json!({"plugin": "search", "tool": "search", "verbs": verbs}), want);
     let text = functions[0]["description"].as_str().unwrap();
@@ -59,7 +64,7 @@ async fn describe_matches_the_baseline_with_the_listed_changes() {
         assert!(d.contains("last answer and error"));
     }
     assert!(functions.iter().find(|f| f["tool"] == "search_sources").unwrap()["description"].as_str().unwrap().contains("`default`"));
-    assert_eq!(functions[0]["timeout"], json!(60.0));
+    assert_eq!(functions[0]["timeout"], json!(660.0), "a private search waits for Tony");
     let mcp: Vec<&str> = functions.iter().filter(|f| f.get("surfaces").is_none()).map(|f| f["name"].as_str().unwrap()).collect();
     assert_eq!(mcp, ["query", "get", "sources"]);
 }
