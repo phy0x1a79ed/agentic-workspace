@@ -42,6 +42,12 @@ fn describe_matches_the_baseline() {
     }
     assert_eq!(json!({"plugin": "scopes", "tool": "scope", "verbs": verbs}), want);
 
+    let manifest: toml::Value = toml::from_str(include_str!("../../awm-plugin.toml")).unwrap();
+    let declared: Vec<&str> = manifest["tool"][0]["verbs"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    let mut served: Vec<&str> = functions.iter().filter_map(|f| f["name"].as_str()).collect();
+    served.sort();
+    assert_eq!(declared, served, "the gateway serves only the verbs the manifest names");
+
     for f in functions {
         assert_eq!(f["tool"], json!(format!("scope_{}", f["name"].as_str().unwrap())), "every verb publishes under the scope tool");
         assert!(f.get("category").is_none());
