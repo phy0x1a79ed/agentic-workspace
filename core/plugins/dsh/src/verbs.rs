@@ -63,9 +63,9 @@ const DSH: [(&str, &str, Option<u64>); 8] = [
     ("respond", "Answer what a session waits on: allow or reject an approval, or pick the answer to a question. The harness's own page answers the same asks.", Some(30)),
 ];
 
-pub const CONTRACT_VERBS: [&str; 19] = [
+pub const CONTRACT_VERBS: [&str; 20] = [
     "platform", "resolve", "find", "status", "list", "send", "interrupt", "start", "stop", "resume", "set", "compact", "models",
-    "allowance", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp",
+    "allowance", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp", "read",
 ];
 
 /// The optional parts of harness@1 dsh serves.
@@ -114,6 +114,13 @@ fn contract_params(verb: &str) -> Value {
         "set" => target_plus(&[("model", "string"), ("effort", "string"), ("name", "string"), ("cwd", "string"), ("brief", "string")]),
         "models" | "allowance" | "pending" | "revive_pinned" | "revive_report" | "live_session_ids" => json!([]),
         "mcp" => target_plus(&[("action", "string"), ("server", "string")]),
+        "read" => json!([
+            {"name": "session_id", "type": "string", "required": true, "description": "The session to read, live or stopped."},
+            pd("limit", "integer", "Items to return. Default 60, at most 200."),
+            pd("before", "string", "A cursor: the items that end there. Excludes `after`."),
+            pd("after", "string", "A cursor: the items past it, oldest first. Excludes `before`."),
+            pd("wait_s", "integer", "With `after`, wait up to this many seconds (at most 25) for an item, the live text, the state or the queue to change."),
+        ]),
         "compact" => target_plus(&[("followup", "string"), ("delay_ms", "integer")]),
         _ => unreachable!("{verb} is no contract verb"),
     }
@@ -141,7 +148,10 @@ pub fn specs() -> Vec<Spec> {
     out.extend(CONTRACT_VERBS.iter().map(|verb| Spec {
         tool: HARNESS_TOOL,
         verb,
-        description: format!("Harness contract verb `{verb}` for DeepSeek harness sessions."),
+        description: match *verb {
+            "read" => "Pages a session's conversation from its end, and follows it. Never writes. The cursors are opaque; a cursor that no longer fits answers code stale_cursor.".into(),
+            _ => format!("Harness contract verb `{verb}` for DeepSeek harness sessions."),
+        },
         params: contract_params(verb),
         timeout: Some(contract_timeout(verb)),
     }));
@@ -326,6 +336,7 @@ impl App {
             "pending" => Ok(s.pending()),
             "live_session_ids" => s.live_session_ids().await,
             "mcp" => Ok(s.mcp(args, fork_pid)),
+            "read" => s.read(args, who).await,
             "revive_pinned" => Ok(self.revive().await),
             "revive_report" => Ok(self.revive_report()),
             other => Ok(contract::refusal(format!("harness-ds has no verb {other}"))),

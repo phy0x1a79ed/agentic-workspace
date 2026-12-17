@@ -20,6 +20,7 @@ use crate::catalogue::Catalogue;
 use crate::fork::{Fork, ForkError};
 use crate::lifecycle::{Lifecycle, Seen};
 use crate::paths::Paths;
+use crate::read;
 use crate::records::{Phase, Record, Records};
 use crate::waiting::{Ask, Waiting};
 
@@ -65,6 +66,8 @@ impl Procs for ProcFs {
 pub struct Who {
     pub session: Option<String>,
     pub name: Option<String>,
+    /// Whether the caller runs on another node.
+    pub peer: bool,
 }
 
 /// The R9 id of a fork id, or None when it holds no hex id.
@@ -345,6 +348,23 @@ impl Sessions {
         let reference = contract::args::text(args.get("session_id")).or_else(|| who.session.clone());
         let Some(reference) = reference else { return Err(ForkError("name a session with session_id".into())) };
         self.by_id(&reference).await?.ok_or_else(|| ForkError(format!("no DeepSeek harness session matches '{reference}'")))
+    }
+
+    /// Page the conversation of the session `session_id` names, live or stopped. Another node
+    /// reads nothing of a session a private mark covers.
+    pub async fn read(&self, args: &Value, who: &Who) -> Result<Value, ForkError> {
+        if contract::args::text(args.get("session_id")).is_none() {
+            return Ok(contract::refusal("read needs a session_id"));
+        }
+        let request = match read::Request::parse(args) {
+            Ok(request) => request,
+            Err(why) => return Ok(contract::refusal(why)),
+        };
+        let row = self.target(args, who).await?;
+        if who.peer && read::private(&row, awm_plugin_sdk::privacy::hidden_path, awm_plugin_sdk::privacy::hidden) {
+            return Ok(contract::refusal("no such session here for another node"));
+        }
+        read::serve(self, &row, request).await
     }
 
     fn live(row: &Value) -> Result<(), ForkError> {
@@ -1201,7 +1221,7 @@ pub mod tests {
     #[tokio::test]
     async fn a_pinned_briefed_start_is_recorded_and_a_failing_step_leaves_no_session_behind() {
         let w = world(vec![]).await;
-        let by = Who { session: Some("ds11111111111141118111111111111111".into()), name: Some("lead/x".into()) };
+        let by = Who { session: Some("ds11111111111141118111111111111111".into()), name: Some("lead/x".into()), ..Who::default() };
         let out = w.s.start(&json!({"project": "awm", "scope": "cxh-dsh", "name": "worker", "pin": true, "permission": "plan",
                                     "prompt": "do it", "system_prompt": "be brief", "tags": ["a"]}), &by).await.unwrap();
         assert_eq!(out["ok"], true, "{out}");
