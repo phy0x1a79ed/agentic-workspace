@@ -80,6 +80,8 @@ pub struct Catalogue {
     cache: Mutex<Cache>,
 }
 
+const NO_KEY: &str = "no OpenRouter key on this node";
+
 fn local_model(route: &LocalRoute, available: bool, reason: Option<String>) -> Model {
     Model {
         id: route.model.clone(),
@@ -154,13 +156,15 @@ impl Catalogue {
         }
     }
 
-    pub async fn models(&self) -> Vec<Model> {
+    /// `key` is this node's OpenRouter key. Without one the hosted model cannot run.
+    pub async fn models(&self, key: Option<String>) -> Vec<Model> {
         let hosted = Model {
             id: HOSTED_MODEL.into(),
             label: HOSTED_LABEL.into(),
             efforts: HOSTED_EFFORTS.iter().map(|e| e.to_string()).collect(),
             default_effort: Some(HOSTED_DEFAULT_EFFORT.into()),
-            available: true,
+            available: key.is_some(),
+            reason: key.is_none().then(|| NO_KEY.to_string()),
             ..Model::default()
         };
         let Ok(route) = self.local() else { return vec![hosted] };
@@ -184,7 +188,7 @@ impl Catalogue {
             }
         }
         let row = match key {
-            None => failed("no OpenRouter key on this node"),
+            None => failed(NO_KEY),
             Some(key) => self.balance(&key).await.unwrap_or_else(|why| failed(&why)),
         };
         let rows = vec![row];
@@ -263,14 +267,15 @@ pub mod tests {
             (json!({"state": "busy", "reason": "the card runs a game"}), false, Some("the local model cannot start now: the card runs a game")),
         ] {
             let url = serve(state, json!({}), json!({})).await;
-            let models = catalogue(dir.path(), &url, &url).models().await;
+            let models = catalogue(dir.path(), &url, &url).models(Some("k".into())).await;
             assert_eq!(models.len(), 2);
             assert_eq!((models[0].id.as_str(), models[0].available, models[0].named_only), (HOSTED_MODEL, true, false));
             assert_eq!((models[1].available, models[1].reason.as_deref(), models[1].named_only), (available, reason, true));
         }
-        let off = catalogue(dir.path(), "http://127.0.0.1:9", "http://127.0.0.1:9").models().await;
+        let off = catalogue(dir.path(), "http://127.0.0.1:9", "http://127.0.0.1:9").models(None).await;
         assert_eq!((off[1].available, off[1].reason.as_deref()), (false, Some("capella is off or unreachable")));
-        let none = Catalogue::new(dir.path().join("absent.yaml"), String::new()).models().await;
+        assert_eq!((off[0].available, off[0].reason.as_deref()), (false, Some(NO_KEY)));
+        let none = Catalogue::new(dir.path().join("absent.yaml"), String::new()).models(None).await;
         assert_eq!(none.len(), 1, "no local route configured, no local chip");
     }
 
@@ -286,6 +291,6 @@ pub mod tests {
         let rows = catalogue(dir.path(), &unlimited, &unlimited).allowance(Some("k".into())).await;
         assert_eq!(rows[0].windows[0].used_percent, 40.0);
         let rows = catalogue(dir.path(), &unlimited, &unlimited).allowance(None).await;
-        assert_eq!(rows[0].error.as_deref(), Some("no OpenRouter key on this node"));
+        assert_eq!(rows[0].error.as_deref(), Some(NO_KEY));
     }
 }

@@ -42,7 +42,7 @@ class GateTest(unittest.TestCase):
         env = dict(os.environ, QWEN_BIND="127.0.0.1", QWEN_PORT=str(self.port), QWEN_KEY_FILE=f"{self.dir}/key",
                    QWEN_BACKEND_PORT=str(self.backend_port), QWEN_IDLE_SECONDS="2", QWEN_START_TIMEOUT="20",
                    QWEN_BACKEND_LOG=f"{self.dir}/backend.log",
-                   QWEN_BACKEND_CMD=f"{sys.executable} {self.dir}/fake.py {{port}}",
+                   QWEN_START_CMD=f"{sys.executable} {self.dir}/fake.py {{port}}",
                    QWEN_BUSY_CMD=f"[ -f {self.busy_flag} ] && {{ echo 'Blender holds 9000 MiB'; exit 1; }}; exit 0")
         self.gate = subprocess.Popen([sys.executable, f"{HERE}/gate.py"], env=env)
         for _ in range(50):
@@ -88,6 +88,23 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.call("POST", "/v1/chat/completions"), (200, "echo"))
         self.assertTrue(self.backend_up())
         self.assertEqual(json.loads(self.call("GET", "/status")[1])["state"], "ready")
+        for _ in range(100):
+            if not self.backend_up():
+                break
+            time.sleep(0.2)
+        self.assertFalse(self.backend_up())
+
+    def test_a_detached_engine_is_started_and_stopped_by_commands(self):
+        self.gate.terminate()
+        self.gate.wait(10)
+        pidfile = f"{self.dir}/engine.pid"
+        env = dict(os.environ, QWEN_BIND="127.0.0.1", QWEN_PORT=str(self.port), QWEN_KEY_FILE=f"{self.dir}/key",
+                   QWEN_BACKEND_PORT=str(self.backend_port), QWEN_IDLE_SECONDS="2", QWEN_BACKEND_LOG=f"{self.dir}/b.log",
+                   QWEN_START_CMD=f"sh -c '{sys.executable} {self.dir}/fake.py {self.backend_port} & echo $! > {pidfile}'",
+                   QWEN_STOP_CMD=f"kill $(cat {pidfile})")
+        self.gate = subprocess.Popen([sys.executable, f"{HERE}/gate.py"], env=env)
+        time.sleep(1)
+        self.assertEqual(self.call("POST", "/v1/chat/completions"), (200, "echo"))
         for _ in range(100):
             if not self.backend_up():
                 break

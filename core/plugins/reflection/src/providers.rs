@@ -214,8 +214,8 @@ impl<G: Gateway> App<G> {
         lock(&self.table.down).get(&(tool.to_string(), node.map(str::to_string))).is_some_and(|until| *until > Instant::now())
     }
 
-    /// Every provider reflection may call, and the tools left out because a call failed lately.
-    pub async fn providers_and_down(&self) -> (Vec<Provider>, Vec<String>) {
+    /// Every provider reflection may call, and those left out because a call failed lately.
+    pub async fn providers_and_down(&self) -> (Vec<Provider>, Vec<Provider>) {
         let tool = |row: &Value| text(row, "name").unwrap_or_default().to_string();
         let (up, down): (Vec<Value>, Vec<Value>) = self.contract_rows().await.into_iter().partition(|r| !self.is_down(&tool(r), text(r, "node")));
         let platforms = join_all(up.iter().map(|r| async move { self.platform_of(&tool(r), text(r, "node")).await })).await;
@@ -232,7 +232,7 @@ impl<G: Gateway> App<G> {
                 Some(p)
             })
             .collect();
-        (live, down.iter().map(tool).collect())
+        (live, down.iter().map(|r| Provider::new(&tool(r), None, text(r, "node"))).collect())
     }
 
     /// Every provider reflection may call, the ones marked down left out.

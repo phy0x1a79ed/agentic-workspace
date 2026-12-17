@@ -445,10 +445,10 @@ fn two_catalogues() -> Fx {
 async fn the_model_picks_the_harness_and_a_start_it_cannot_honour_creates_nothing() {
     let fx = two_catalogues();
     let ask = |given: Value| crate::app::merged(&json!({"name": "n"}), &given);
-    let out = fx.run_me("start_other", ask(json!({"model": "flash"}))).await;
-    assert_eq!((&out["ok"], &out["harness"]), (&json!(true), &json!("harness-ds")), "{out}");
+    let out = fx.run_me("start_other", ask(json!({"model": "flash", "node": "far"}))).await;
+    assert_eq!((&out["ok"], &out["harness"]), (&json!(true), &json!("harness-ds")), "a start on another node keeps its `node` argument: {out}");
     let start = fx.ds().calls_of("start").pop().unwrap();
-    assert_eq!((start["model"].clone(), start.get("effort"), start.get("platform")), (json!("flash"), None, None), "no Claude default reaches another harness");
+    assert_eq!((start["model"].clone(), start.get("effort"), start.get("platform"), start.get("node")), (json!("flash"), None, None, None), "no Claude default reaches another harness");
     let out = fx.run_me("start_other", ask(json!({"model": "claude-opus-5-5"}))).await;
     assert_eq!(out["harness"], "harness-cc", "{out}");
     let (cc, ds) = (fx.cc().calls_of("start").len(), fx.ds().calls_of("start").len());

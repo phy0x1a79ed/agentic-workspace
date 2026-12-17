@@ -107,6 +107,9 @@ impl App {
             let on_offer: Vec<&str> = catalogue.iter().map(|m| m.id.as_str()).collect();
             return Err(Fail::refused(format!("Codex does not offer the model {model}. On offer: {}", on_offer.join(", "))));
         };
+        if let Some(why) = found.reason.as_deref().filter(|_| !found.available) {
+            return Err(Fail::refused(why));
+        }
         match effort.filter(|e| !found.efforts.iter().any(|x| x == e)) {
             Some(e) => Err(Fail::refused(format!("{} does not take effort {e}; it takes {}", found.label, found.efforts.join(", ")))),
             None => Ok(()),

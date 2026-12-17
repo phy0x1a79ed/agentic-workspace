@@ -261,7 +261,8 @@ impl App {
 
     /// The models the server offers this account.
     pub async fn catalogue(&self, rpc: &Rpc) -> Done<Vec<Model>> {
-        Ok(catalogue::models(&rpc.call("model/list", json!({})).await?))
+        let account = rpc.call("account/read", json!({"refreshToken": false})).await?;
+        Ok(catalogue::models(&rpc.call("model/list", json!({})).await?, &account))
     }
 
     pub async fn allowance(&self) -> Done {
