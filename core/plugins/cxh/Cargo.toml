@@ -1,0 +1,29 @@
+[package]
+name = "awm-plugin-cxh"
+description = "The cxh plugin: drives one Codex app-server per node and serves its harness@1 tool."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "cxh"
+path = "src/main.rs"
+
+[dependencies]
+awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
+awm-proto = { path = "../../sdk/0.4.0/awm-proto" }
+awm-harness = { path = "../../sdk/0.4.0/awm-harness", default-features = false, features = ["hooks"] }
+anyhow.workspace = true
+futures-util.workspace = true
+libc.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

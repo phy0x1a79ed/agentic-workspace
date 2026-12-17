@@ -1043,6 +1043,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "awm-plugin-cxh"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "awm-harness 0.4.0",
+ "awm-plugin-sdk 0.4.0",
+ "awm-proto 0.4.0",
+ "futures-util",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.26.2",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "awm-plugin-dev"
 version = "0.1.0"
 dependencies = [

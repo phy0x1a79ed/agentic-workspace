@@ -1,0 +1,381 @@
+//! The verbs that act on a session that exists: load, send, interrupt, stop, resume, set, compact
+//! and the tools reload.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use awm_harness::contract::{self, HarnessEvent, Kind};
+use awm_harness::hooks::{card, hub::HttpHub};
+use serde_json::{json, Value};
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::app::{now_ms, text, App, Done, Fail, Who};
+use crate::rpc::{Notice, Rpc, RpcError};
+use crate::store::Record;
+use crate::threads::Status;
+
+/// How long a compaction and the turns before it may take before the follow-up is given up.
+pub const COMPACT_WAIT: Duration = Duration::from_secs(1800);
+/// Both a stop of the caller's own session and a move wait this long, so the verb's answer is
+/// delivered before the session is cut.
+const OWN_STOP_DELAY: Duration = Duration::from_secs(2);
+
+/// `"..."` as a TOML key.
+fn quoted_key(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+impl App {
+    /// The per-thread configuration that gives a session its own key in its tools and its shell.
+    pub fn thread_config(&self, rec: &Record) -> Value {
+        let key = self.store.key_of(&rec.launch);
+        json!({
+            "mcp_servers": {"awm": {
+                "command": self.paths.awm_bin, "args": ["mcp"],
+                "env": {"AWM_WORKSPACE": self.paths.workspace, "AWM_SESSION_KEY": key},
+            }},
+            "shell_environment_policy": {"inherit": "all", "set": {"AWM_SESSION_KEY": key}},
+            "tools": {"update_plan": {"enabled": true}},
+            // Codex stops reading instructions at 32 KB, and the global and workspace files alone take 26.
+            "project_doc_max_bytes": 262144,
+        })
+    }
+
+    /// Mark a folder trusted, so a terminal that opens a session in it does not stop to ask.
+    pub async fn trust_cwd(&self, rpc: &Rpc, cwd: &str) {
+        let edit = json!({"keyPath": format!("projects.{}.trust_level", quoted_key(cwd)), "value": "trusted", "mergeStrategy": "replace"});
+        if let Err(e) = rpc.call("config/batchWrite", json!({"edits": [edit]})).await {
+            tracing::warn!("cxh: could not trust {cwd}: {e}");
+        }
+    }
+
+    /// Have the server hold the session's thread, resuming it with its key and instructions again.
+    pub async fn ensure_loaded(&self, rpc: &Rpc, rec: &Record) -> Done<()> {
+        if self.live(rec).loaded() && !rec.retired {
+            return Ok(());
+        }
+        let mut retired = rec.retired;
+        for _ in 0..2 {
+            if retired {
+                rpc.call("thread/unarchive", json!({"threadId": rec.thread})).await?;
+                self.store.update(&rec.thread, |r| r.retired = false);
+            }
+            let mut ask = json!({
+                "threadId": rec.thread, "excludeTurns": true, "config": self.thread_config(rec),
+                "approvalPolicy": "never", "sandbox": "danger-full-access",
+            });
+            if let Some(text) = &rec.instructions {
+                ask["developerInstructions"] = json!(text);
+            }
+            match rpc.call("thread/resume", ask).await {
+                Ok(got) => {
+                    self.server.tracker.set_status(&rec.thread, &got["thread"]["status"]);
+                    self.store.update(&rec.thread, |r| r.stopped = false);
+                    return Ok(());
+                }
+                Err(RpcError::Server { message, .. }) if message.contains("archived") => retired = true,
+                Err(e) => {
+                    return Err(Fail::refused(format!(
+                        "cannot bring the session back: {e}. A Codex thread resumes only after its first turn has started"
+                    )))
+                }
+            }
+        }
+        Err(Fail::refused("the session stayed archived"))
+    }
+
+    /// The collaboration mode for the next turn, and what leaving plan mode owes the board.
+    fn collaboration(&self, rec: &Record) -> Option<Value> {
+        if !rec.plan_mode {
+            return None;
+        }
+        let live = self.live(rec);
+        let approved = live.plan.clone();
+        let mode = if approved.is_some() { "default" } else { "plan" };
+        if let Some(plan) = approved {
+            self.store.update(&rec.thread, |r| r.plan_mode = false);
+            let sid = rec.session_id();
+            tokio::task::spawn_blocking(move || card::plan_approved(&HttpHub::here("cxh"), &sid, &plan));
+        }
+        Some(json!({"mode": mode, "settings": {"model": rec.model, "reasoning_effort": rec.effort, "developer_instructions": null}}))
+    }
+
+    /// Type `body` into the session: a turn when it is idle, the server's queue when it is busy.
+    pub async fn send_text(&self, rec: &Record, body: &str) -> Done {
+        if rec.retired {
+            return Err(Fail::refused("that session was retired; resume it first"));
+        }
+        let rpc = self.rpc().await?;
+        self.ensure_loaded(&rpc, rec).await?;
+        let live = self.live(rec);
+        let input = json!([{"type": "text", "text": body}]);
+        if live.status == Status::Active {
+            rpc.call("thread/queue/add", json!({"threadId": rec.thread, "clientUserMessageId": uuid::Uuid::new_v4().to_string(), "input": input})).await?;
+            return Ok(json!({"ok": true, "submitted": true, "confirmed": "enqueued", "text": body}));
+        }
+        let mut ask = json!({"threadId": rec.thread, "input": input});
+        if let Some(mode) = self.collaboration(rec) {
+            ask["collaborationMode"] = mode;
+        }
+        rpc.call("turn/start", ask).await?;
+        Ok(json!({"ok": true, "submitted": true, "confirmed": "started", "text": body}))
+    }
+
+    pub async fn send(self: &Arc<Self>, args: &Value, who: &Who) -> Done {
+        let rec = self.target(args, who)?;
+        let Some(body) = args.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()) else { return Err(Fail::refused("send needs text")) };
+        let followup = text(args, "followup").map(str::to_string);
+        if args.get("submit").is_some_and(|s| matches!(s, Value::Bool(false)) || s.as_str() == Some("false")) {
+            return Err(Fail::Unsupported("leave text in the prompt unsent".into()));
+        }
+        if body.trim() == "/compact" {
+            return self.compact(args, who).await;
+        }
+        if body.starts_with('/') {
+            return Err(Fail::Unsupported(format!("run the slash command {}: send plain text, or use the awm verb for it", body.split_whitespace().next().unwrap_or(body))));
+        }
+        if followup.is_some() {
+            return Err(Fail::Unsupported("type a follow-up after anything but /compact".into()));
+        }
+        self.send_text(&rec, body).await
+    }
+
+    pub async fn interrupt(&self, args: &Value, who: &Who) -> Done {
+        let rec = self.target(args, who)?;
+        self.attached().await;
+        let Some(turn) = self.live(&rec).turn else { return Ok(json!({"ok": true, "interrupted": false})) };
+        self.rpc().await?.call("turn/interrupt", json!({"threadId": rec.thread, "turnId": turn})).await?;
+        Ok(json!({"ok": true, "interrupted": true}))
+    }
+
+    /// Archive the thread and keep the record, so a resume can bring it back.
+    pub async fn retire(&self, rec: &Record) -> Done<()> {
+        if let Some(rpc) = self.attached().await {
+            if self.live(rec).loaded() || !rec.retired {
+                if let Err(e) = rpc.call("thread/archive", json!({"threadId": rec.thread})).await {
+                    // A thread with no turn yet was never saved, so it has nothing to archive.
+                    tracing::info!("cxh: archive of {} said: {e}", rec.thread);
+                }
+            }
+        }
+        self.server.tracker.set_status(&rec.thread, &json!({"type": "notLoaded"}));
+        if let Some(r) = self.store.update(&rec.thread, |r| (r.retired, r.stopped) = (true, false)) {
+            self.announce("stopped", &r);
+        }
+        Ok(())
+    }
+
+    pub async fn stop(self: &Arc<Self>, args: &Value, who: &Who) -> Done {
+        let rec = self.target(args, who)?;
+        let own = who.session.as_deref() == Some(rec.session_id().as_str());
+        let confirmed = args.get("confirm").is_some_and(|c| matches!(c, Value::Bool(true)) || c.as_str() == Some("true"));
+        if own && !confirmed {
+            return Err(Fail::refused("this stops your own session: pass confirm"));
+        }
+        let keep = args.get("keep").is_some_and(|c| matches!(c, Value::Bool(true)) || c.as_str() == Some("true"));
+        let app = self.clone();
+        let stopping = async move {
+            if keep {
+                if let Some(rpc) = app.attached().await {
+                    let _ = rpc.call("thread/unsubscribe", json!({"threadId": rec.thread})).await;
+                }
+                app.server.tracker.set_status(&rec.thread, &json!({"type": "notLoaded"}));
+                if let Some(r) = app.store.update(&rec.thread, |r| r.stopped = true) {
+                    app.announce("stopped", &r);
+                }
+            } else {
+                let _ = app.retire(&rec).await;
+            }
+        };
+        // A confirmed stop is the caller's own, so the answer goes out before the thread is cut.
+        if own || confirmed {
+            tokio::spawn(async move {
+                tokio::time::sleep(OWN_STOP_DELAY).await;
+                stopping.await;
+            });
+        } else {
+            stopping.await;
+        }
+        Ok(json!({"ok": true, "stopped": true, "kept": keep}))
+    }
+
+    pub async fn resume(self: &Arc<Self>, args: &Value, who: &Who) -> Done {
+        let rec = self.target(args, who)?;
+        let rpc = self.rpc().await?;
+        self.ensure_loaded(&rpc, &rec).await?;
+        let rec = self.store.get(&rec.thread).unwrap_or(rec);
+        self.announce("started", &rec);
+        if let Some(prompt) = text(args, "prompt") {
+            self.send_text(&rec, prompt).await?;
+        }
+        Ok(json!({"ok": true, "session_id": rec.session_id(), "job": null, "live": true, "open": self.open_of(&rec)}))
+    }
+
+    pub async fn set(self: &Arc<Self>, args: &Value, who: &Who) -> Done {
+        let rec = self.target(args, who)?;
+        let rpc = self.rpc().await?;
+        self.ensure_loaded(&rpc, &rec).await?;
+        let mut applied = serde_json::Map::new();
+        let mut settings = json!({"threadId": rec.thread});
+        let (model, effort) = (text(args, "model"), text(args, "effort"));
+        if model.is_some() || effort.is_some() {
+            let catalogue = self.catalogue(&rpc).await?;
+            let target = model.unwrap_or(&rec.model);
+            let Some(found) = catalogue.iter().find(|m| m.id == target) else {
+                let on_offer: Vec<&str> = catalogue.iter().map(|m| m.id.as_str()).collect();
+                return Err(Fail::refused(format!("Codex does not offer the model {target}. On offer: {}", on_offer.join(", "))));
+            };
+            if let Some(e) = effort.filter(|e| !found.efforts.iter().any(|x| x == e)) {
+                return Err(Fail::refused(format!("{} does not take effort {e}; it takes {}", found.label, found.efforts.join(", "))));
+            }
+            if let Some(m) = model {
+                settings["model"] = json!(m);
+                applied.insert("model".into(), json!("applies from the next turn"));
+            }
+            if let Some(e) = effort {
+                settings["effort"] = json!(e);
+                applied.insert("effort".into(), json!("applies from the next turn"));
+            }
+        }
+        let cwd = text(args, "cwd").map(str::to_string);
+        if let Some(cwd) = &cwd {
+            if !std::path::Path::new(cwd).is_dir() {
+                return Err(Fail::refused(format!("{cwd} is not a directory")));
+            }
+            self.trust_cwd(&rpc, cwd).await;
+            settings["cwd"] = json!(cwd);
+            applied.insert("cwd".into(), json!("applies from the next turn"));
+        }
+        if settings.as_object().is_some_and(|s| s.len() > 1) {
+            rpc.call("thread/settings/update", settings).await?;
+        }
+        if let Some(name) = text(args, "name") {
+            awm_plugin_sdk::ids::Name::new(name).map_err(|e| Fail::refused(e.to_string()))?;
+            rpc.call("thread/name/set", json!({"threadId": rec.thread, "name": name})).await?;
+            applied.insert("name".into(), json!("applied"));
+        }
+        let place = cwd.as_deref().map(|c| awm_harness::hooks::start::scope_of(c));
+        let updated = self.store.update(&rec.thread, |r| {
+            r.model = model.map(str::to_string).unwrap_or_else(|| r.model.clone());
+            r.effort = effort.map(str::to_string).or(r.effort.take());
+            if let Some(n) = text(args, "name") {
+                r.name = n.to_string();
+            }
+            if let Some(c) = &cwd {
+                r.cwd = c.clone();
+                let (project, scope) = place.clone().flatten().unzip();
+                (r.project, r.scope) = (project, scope);
+            }
+        });
+        let mut out = json!({"ok": true, "applied": applied});
+        if let (Some(line), Some(_), Some(r)) = (text(args, "brief"), &cwd, &updated) {
+            out["brief_sent"] = json!(self.send_text(r, line).await.is_ok());
+        }
+        if applied.contains_key("name") {
+            if let Some(r) = &updated {
+                self.announce("renamed", r);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Every Codex session of the node, because Codex reloads tools for all threads at once.
+    pub async fn mcp(&self, args: &Value) -> Done {
+        match text(args, "action") {
+            Some("reconnect") => {
+                self.rpc().await?.call("config/mcpServer/reload", json!({})).await?;
+                Ok(json!({"ok": true, "reloaded": "the tools of every Codex session on this node"}))
+            }
+            Some(other) => Err(Fail::Unsupported(format!("{other} one session's tools: it can only reload them all"))),
+            None => Err(Fail::refused("mcp needs an action")),
+        }
+    }
+
+    /// Compact the session, then type `followup`, and tell reflection how it went.
+    pub async fn compact(self: &Arc<Self>, args: &Value, who: &Who) -> Done {
+        let rec = self.target(args, who)?;
+        if let Some(caller) = &who.session {
+            if *caller != rec.session_id() {
+                return Err(Fail::refused("a session compacts only itself"));
+            }
+        }
+        let followup = text(args, "followup").map(str::to_string);
+        let delay = Duration::from_millis(args.get("delay_ms").and_then(|d| d.as_u64().or_else(|| d.as_str()?.parse().ok())).unwrap_or(0));
+        let mut out = json!({"ok": true, "submitted": true, "text": "/compact", "followup": followup});
+        let ticket = followup.as_ref().map(|_| uuid::Uuid::new_v4().simple().to_string());
+        if let Some(t) = &ticket {
+            out["ticket"] = json!(t);
+            out["followup_deferred"] = json!(true);
+        }
+        self.rpc().await?;
+        let app = self.clone();
+        tokio::spawn(async move { app.run_compaction(rec, followup, ticket, delay).await });
+        Ok(out)
+    }
+
+    fn promise_file(&self, ticket: &str) -> std::path::PathBuf {
+        self.paths.promises_dir().join(format!("{ticket}.json"))
+    }
+
+    async fn run_compaction(self: Arc<Self>, rec: Record, followup: Option<String>, ticket: Option<String>, delay: Duration) {
+        if let (Some(f), Some(t)) = (&followup, &ticket) {
+            let promise = json!({"ticket": t, "session_id": rec.session_id(), "name": rec.name, "command": "/compact", "followup": f, "cwd": rec.cwd, "created_ms": now_ms()});
+            let _ = std::fs::create_dir_all(self.paths.promises_dir()).and_then(|()| std::fs::write(self.promise_file(t), promise.to_string()));
+        }
+        let outcome = tokio::time::timeout(COMPACT_WAIT, self.compact_steps(&rec, followup.as_deref(), delay)).await;
+        let failure = match outcome {
+            Ok(Ok(())) => None,
+            Ok(Err(why)) => Some(why),
+            Err(_) => Some(format!("the compaction did not end within {} minutes", COMPACT_WAIT.as_secs() / 60)),
+        };
+        if let (Some(f), Some(t)) = (&followup, &ticket) {
+            let mut e = HarnessEvent::new(rec.session_id(), if failure.is_some() { Kind::Lost } else { Kind::Done });
+            e.ticket = Some(t.clone());
+            e.command = Some("/compact".into());
+            e.followup = Some(f.clone());
+            e.cwd = Some(rec.cwd.clone());
+            e.name = Some(rec.name.clone());
+            if let Some(why) = &failure {
+                e.reason = Some(why.clone());
+                let notice = contract::lost_notice("/compact", f, why);
+                e.told_session = Some(self.send_text(&rec, &notice).await.is_ok());
+            }
+            self.reporter.report(&e).await;
+            let _ = std::fs::remove_file(self.promise_file(t));
+        } else if let Some(why) = failure {
+            tracing::warn!("cxh: the compaction of {} failed: {why}", rec.session_id());
+        }
+    }
+
+    async fn compact_steps(&self, rec: &Record, followup: Option<&str>, delay: Duration) -> Result<(), String> {
+        let rpc = self.rpc().await.map_err(|f| format!("{f:?}"))?;
+        let mut sub = rpc.subscribe();
+        // The caller is mid-turn when it asks: the compaction runs once that turn has ended.
+        if self.live(rec).status == Status::Active {
+            next(&mut sub, |n| n.method == "turn/completed" && n.params["threadId"] == rec.thread.as_str()).await?;
+        }
+        tokio::time::sleep(delay).await;
+        let mut sub = rpc.subscribe();
+        rpc.call("thread/compact/start", json!({"threadId": rec.thread})).await.map_err(|e| e.to_string())?;
+        let done = next(&mut sub, |n| n.method == "turn/completed" && n.params["threadId"] == rec.thread.as_str()).await?;
+        let status = done.params["turn"]["status"].as_str().unwrap_or("");
+        if status != "completed" {
+            return Err(format!("the compaction turn ended as {status}: {}", done.params["turn"]["error"]));
+        }
+        if let Some(f) = followup {
+            self.send_text(rec, f).await.map_err(|e| format!("the follow-up did not go in: {e:?}"))?;
+        }
+        Ok(())
+    }
+}
+
+/// The next notice that satisfies `pred`.
+async fn next(sub: &mut tokio::sync::broadcast::Receiver<Notice>, pred: impl Fn(&Notice) -> bool) -> Result<Notice, String> {
+    loop {
+        match sub.recv().await {
+            Ok(n) if pred(&n) => return Ok(n),
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => return Err("the connection to the Codex server closed".into()),
+        }
+    }
+}
