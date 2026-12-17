@@ -33,18 +33,46 @@ pub struct Record {
     /// The rollout file Codex writes, which the transcript archive reads.
     pub rollout: Option<String>,
     pub created_ms: i64,
-    /// Archived: the thread is gone from the server until a resume unarchives it.
     #[serde(default)]
-    pub retired: bool,
+    pub phase: Phase,
+}
+
+/// Where a session is in its life.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    #[default]
+    Live,
     /// Stopped with `keep`: unloaded, still resumable.
-    #[serde(default)]
-    pub stopped: bool,
+    Parked,
+    /// Archived: the thread is gone from the server until a resume unarchives it.
+    Retired,
 }
 
 impl Record {
-    /// Neither retired nor parked with `stop keep`.
     pub fn is_live(&self) -> bool {
-        !self.retired && !self.stopped
+        self.phase == Phase::Live
+    }
+
+    /// A record from its file. A record written before `phase` held two booleans, which it replaces.
+    pub fn parse(bytes: &[u8]) -> serde_json::Result<Self> {
+        let mut doc: serde_json::Value = serde_json::from_slice(bytes)?;
+        if let Some(map) = doc.as_object_mut() {
+            let (retired, parked) = ["retired", "stopped"].map(|k| map.remove(k).and_then(|v| v.as_bool()).unwrap_or(false)).into();
+            let old = if retired { "retired" } else if parked { "parked" } else { "live" };
+            map.entry("phase").or_insert_with(|| old.into());
+        }
+        serde_json::from_value(doc)
+    }
+
+    /// Take the settings the thread now has. A folder names the scope it is a worktree of.
+    pub fn take(&mut self, model: Option<&str>, effort: Option<&str>, cwd: Option<&str>) {
+        self.model = model.map_or_else(|| self.model.clone(), str::to_string);
+        self.effort = effort.map(str::to_string).or(self.effort.take());
+        if let Some(cwd) = cwd.filter(|c| *c != self.cwd) {
+            self.cwd = cwd.to_string();
+            (self.project, self.scope) = awm_harness::hooks::start::scope_of(cwd).unzip();
+        }
     }
 
     pub fn session_id(&self) -> String {
@@ -85,7 +113,7 @@ impl Store {
         let mut map = BTreeMap::new();
         for entry in std::fs::read_dir(&sessions)?.flatten() {
             let Ok(bytes) = std::fs::read(entry.path()) else { continue };
-            match serde_json::from_slice::<Record>(&bytes) {
+            match Record::parse(&bytes) {
                 Ok(r) => {
                     map.insert(r.thread.clone(), r);
                 }
@@ -148,6 +176,17 @@ pub mod tests {
 
     pub fn store(dir: &std::path::Path) -> Store {
         Store::open(dir, &dir.join("session.key"), dir.join("sessions")).unwrap()
+    }
+
+    /// A record written before `phase` held `retired` and `stopped`.
+    #[test]
+    fn an_old_record_loads_with_the_phase_its_booleans_meant() {
+        let old = |extra: &str| format!(r#"{{"launch":"l","thread":"{THREAD}","name":"n","cwd":"/w","model":"m","pinned":true,"created_ms":1{extra}}}"#);
+        let phase = |extra: &str| Record::parse(old(extra).as_bytes()).unwrap().phase;
+        assert_eq!(phase(""), Phase::Live);
+        assert_eq!(phase(r#","stopped":true"#), Phase::Parked);
+        assert_eq!(phase(r#","retired":true,"stopped":true"#), Phase::Retired);
+        assert_eq!(phase(r#","phase":"parked""#), Phase::Parked);
     }
 
     #[test]

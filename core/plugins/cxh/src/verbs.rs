@@ -60,7 +60,7 @@ fn params(verb: &str) -> Value {
         "status" | "interrupt" => target_plus(&[]),
         "stop" => target_plus(&[("keep", "boolean"), ("confirm", "boolean")]),
         "list" => json!([p("project", "string"), p("scope", "string"), p("include_stopped", "boolean")]),
-        "send" => target_plus(&[("text", "string"), ("submit", "boolean"), ("confirm", "boolean"), ("followup", "string"), ("delay_ms", "integer")]),
+        "send" => target_plus(&[("text", "string"), ("submit", "boolean"), ("followup", "string"), ("delay_ms", "integer")]),
         "start" => Value::Array(
             START_OPTIONS
                 .iter()
@@ -70,7 +70,7 @@ fn params(verb: &str) -> Value {
         "resume" => target_plus(&[("prompt", "string")]),
         "set" => target_plus(&[("model", "string"), ("effort", "string"), ("name", "string"), ("cwd", "string"), ("brief", "string"), ("mode", "string")]),
         "compact" => target_plus(&[("followup", "string"), ("delay_ms", "integer")]),
-        "mcp" => target_plus(&[("action", "string"), ("server", "string")]),
+        "mcp" => target_plus(&[("action", "string")]),
         _ => json!([]),
     }
 }
@@ -96,10 +96,7 @@ impl App {
                 crate::identity::resolve(self, pid, arg_text(args.get("key")).as_deref())
             }
             "find" => self.find(&arg_text(args.get("name")).unwrap_or_default()),
-            "status" => answer(self.status(args, who).await.map(|mut v| {
-                v["ok"] = json!(true);
-                v
-            })),
+            "status" => answer(self.status(args, who).await),
             "list" => self.list(args).await,
             "send" => answer(self.send(args, who).await),
             "interrupt" => answer(self.interrupt(args, who).await),
