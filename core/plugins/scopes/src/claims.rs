@@ -59,7 +59,7 @@ impl Op {
                 return true;
             }
         }
-        holders.holds(&row.session)
+        holders.holds(&row.session, row.pid.is_some())
     }
 
     /// The live claim on the scope. A dead one is dropped here.

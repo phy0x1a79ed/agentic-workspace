@@ -41,9 +41,14 @@ fn span(mins: i64) -> String {
     }
 }
 
-/// What is left of the ChatGPT plan, one window per limit the server reports.
-pub fn allowance(read: &Value, now_ms: i64) -> Allowance {
+/// What is left of the ChatGPT plan, one window per limit `account/rateLimits/read` reports, or the
+/// reason there are none.
+pub fn allowance(read: Result<Value, String>, now_ms: i64) -> Allowance {
     let mut out = Allowance { service: "chatgpt".into(), label: "ChatGPT".into(), at_ms: now_ms, ..Allowance::default() };
+    let read = match read {
+        Ok(read) => read,
+        Err(why) => return Allowance { error: Some(why), ..out },
+    };
     let by_id = read["rateLimitsByLimitId"].as_object().filter(|m| !m.is_empty());
     let limits: Vec<(&str, &Value)> = match by_id {
         Some(m) => m.iter().map(|(k, v)| (k.as_str(), v)).collect(),
@@ -87,9 +92,10 @@ mod tests {
         assert_eq!(got[0].efforts, ["low", "medium", "high", "xhigh", "max"]);
         assert_eq!(got[0].default_effort.as_deref(), Some("medium"));
         assert!(got.iter().all(|m| m.available && !m.named_only));
-        let a = allowance(&result(3), 5);
+        let a = allowance(Ok(result(3)), 5);
         assert_eq!((a.service.as_str(), a.windows.len(), a.error), ("chatgpt", 1, None));
         assert_eq!((a.windows[0].label.as_str(), a.windows[0].resets_at_ms), ("Codex 30-day", Some(1800092987000)));
-        assert!(allowance(&json!({}), 5).error.is_some(), "no figure says why");
+        assert!(allowance(Ok(json!({})), 5).error.is_some(), "no figure says why");
+        assert_eq!(allowance(Err("not signed in".into()), 5).error.as_deref(), Some("not signed in"));
     }
 }

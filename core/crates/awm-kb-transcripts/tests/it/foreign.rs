@@ -209,3 +209,29 @@ async fn a_mirrored_session_is_not_restored_into_claudes_tree() {
     }
     assert!(names(&h.rig.projects()).is_empty());
 }
+
+/// The veil reads the folders from the lines, so the archive must show every folder a moved
+/// session worked in.
+#[tokio::test]
+async fn a_moved_session_keeps_every_folder_it_worked_in() {
+    let h = harnesses(PerKind { claude: none(), codex: none(), deepseek: none() });
+    let path = put_codex(&h, THREAD, "summarise the plan", 30.0);
+    let moved = [
+        json!({"type": "turn_context", "payload": {"cwd": "/private/x"}}),
+        json!({"timestamp": "2026-10-12T10:00:00.000Z", "type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "AgentMessage", "content": [{"type": "Text", "text": "now elsewhere"}]}}}),
+    ];
+    write(&path, &(rollout(THREAD, "summarise the plan") + &moved.iter().map(|l| format!("{l}\n")).collect::<String>()), 30.0);
+    put_fork(&h, "write a todo list", 30.0);
+    let left = json!({"session_id": FORK, "from": "/private/y", "to": CWD, "at": 1787359048000_i64});
+    std::fs::write(h.fork.join("awm-moves.jsonl"), format!("{left}\n")).unwrap();
+
+    h.rig.app.sweep(&json!({}), false, "manual").await.unwrap();
+
+    let folders = |id: &str| -> Vec<String> {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(std::fs::File::open(copy(&h, id)).unwrap()), &mut text).unwrap();
+        text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["cwd"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(folders(THREAD_R9), [CWD, CWD, "/private/x"]);
+    assert_eq!(folders(FORK_R9), ["/private/y", CWD]);
+}

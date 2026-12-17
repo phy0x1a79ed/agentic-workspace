@@ -16,7 +16,7 @@ use crate::app::{now_ms, text, App, Done, Fail, Who};
 use crate::brief::{self, Start};
 use crate::store::{new_launch_id, Record};
 
-const SCOPE_CREATE_TIMEOUT: Duration = Duration::from_secs(600);
+pub const SCOPE_CREATE_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// A project or one segment of a scope: no dot-dot, no slash, no leading dash.
 fn part_ok(p: &str) -> bool {
@@ -113,7 +113,7 @@ impl App {
     }
 
     fn name_taken(&self, name: &str) -> bool {
-        self.store.all().iter().any(|r| !r.retired && !r.stopped && r.name.to_lowercase() == name.to_lowercase())
+        self.store.all().iter().any(|r| r.is_live() && r.name.to_lowercase() == name.to_lowercase())
     }
 
     pub async fn start(self: &Arc<Self>, args: &Value, who: &Who) -> Done {
@@ -164,22 +164,21 @@ impl App {
         let started = rpc.call("thread/start", ask).await?;
         rec.thread = started["thread"]["id"].as_str().ok_or_else(|| Fail::refused("Codex started no thread"))?.to_string();
         rec.rollout = started["thread"]["path"].as_str().map(str::to_string);
-        self.server.tracker.set_status(&rec.thread, &started["thread"]["status"]);
+        self.server.tracker.attached(&rec.thread, &started["thread"]["status"]);
         // The key in the thread's tools is signed from the launch id, which the record now pairs with the thread.
         if let Err(e) = self.store.save(&rec) {
             self.abandon(&rpc, &rec).await;
             return Err(Fail::refused(format!("cannot record the session: {e}")));
         }
-        if let Err(f) = self.finish_start(&rpc, &rec, &spec, prompt.as_deref()).await {
+        if let Err(f) = self.finish_start(&rpc, &rec, prompt.as_deref()).await {
             self.abandon(&rpc, &rec).await;
             return Err(f);
         }
         drop(held);
         let mut warnings: Vec<String> = vec![];
         if let Some(old) = text(args, "replaces").and_then(crate::store::thread_of).and_then(|t| self.store.get(&t)) {
-            if self.retire(&old).await.is_err() {
-                warnings.push(format!("could not stop the session it replaces, {}", old.session_id()));
-            }
+            let own = who.session.as_deref() == Some(old.session_id().as_str());
+            self.detach(&old, crate::store::Phase::Retired, own).await;
         } else if text(args, "replaces").is_some() {
             warnings.push("the session it replaces is not one of cxh's, so it was left running".into());
         }
@@ -200,14 +199,11 @@ impl App {
     }
 
     /// The steps after the thread exists: its name, then the first prompt.
-    async fn finish_start(&self, rpc: &crate::rpc::Rpc, rec: &Record, spec: &Spec, prompt: Option<&str>) -> Done<()> {
+    async fn finish_start(&self, rpc: &crate::rpc::Rpc, rec: &Record, prompt: Option<&str>) -> Done<()> {
         rpc.call("thread/name/set", json!({"threadId": rec.thread, "name": rec.name})).await?;
         if let Some(prompt) = prompt {
-            let mut ask = json!({"threadId": rec.thread, "input": [{"type": "text", "text": prompt}]});
-            if spec.plan {
-                ask["collaborationMode"] = json!({"mode": "plan", "settings": {"model": rec.model, "reasoning_effort": rec.effort, "developer_instructions": null}});
-            }
-            rpc.call("turn/start", ask).await?;
+            let input = json!([{"type": "text", "text": prompt}]);
+            rpc.call("turn/start", json!({"threadId": rec.thread, "input": input, "collaborationMode": crate::app::App::collaboration(rec)})).await?;
         } else {
             // Codex writes a thread's rollout at its first record, and `thread/resume`, which a terminal's
             // `codex resume` and a server restart both need, fails until it exists. This item is that
@@ -221,7 +217,7 @@ impl App {
     /// Undo a start that failed after its thread existed.
     async fn abandon(&self, rpc: &crate::rpc::Rpc, rec: &Record) {
         let _ = rpc.call("thread/archive", json!({"threadId": rec.thread})).await;
-        self.server.tracker.set_status(&rec.thread, &json!({"type": "notLoaded"}));
+        self.server.tracker.detached(&rec.thread);
         self.store.remove(&rec.thread);
     }
 }

@@ -33,24 +33,28 @@ pub struct Holders {
     sessions: HashSet<String>,
     /// Platform codes whose harness did not answer. Their claims hold until it does.
     unsure: Vec<String>,
+    /// reflection did not answer, so a claim with no process to watch holds until it does.
+    silent: bool,
 }
 
 impl Holders {
-    pub fn holds(&self, session: &str) -> bool {
-        self.sessions.contains(session) || self.unsure.iter().any(|code| session.starts_with(code.as_str()))
+    /// Whether the claim of `session` holds. `watched` says the claim names a process.
+    pub fn holds(&self, session: &str, watched: bool) -> bool {
+        (self.silent && !watched) || self.sessions.contains(session) || self.unsure.iter().any(|code| session.starts_with(code.as_str()))
     }
 }
 
-/// What reflection says of [`Holders`]. No answer means there are none.
+/// What reflection says of [`Holders`].
 pub fn holders(out: &dyn Outbound) -> Holders {
     let Ok(v) = out.call("reflection", "waits", json!({}), Duration::from_secs(10)) else {
-        return Holders::default();
+        return Holders { silent: true, ..Holders::default() };
     };
     let list = |key: &str| v.get(key).and_then(Value::as_array).into_iter().flatten().cloned().collect::<Vec<_>>();
     let waits = list("waits").into_iter().filter_map(|r| r.get("session_id").filter(|s| crate::args::truthy(s)).map(crate::args::py_str));
     Holders {
         sessions: waits.chain(list("live").iter().map(crate::args::py_str)).collect(),
         unsure: list("unsure").iter().map(crate::args::py_str).collect(),
+        silent: false,
     }
 }
 
@@ -80,7 +84,8 @@ mod tests {
     #[test]
     fn a_claim_holds_for_a_waiter_a_live_session_and_a_silent_harness() {
         let got = holders(&Says(Ok(json!({"waits": [{"session_id": "cc1"}], "live": ["cx1"], "unsure": ["ds"]}))));
-        assert_eq!(["cc1", "cx1", "ds9", "cx2", "cc2"].map(|s| got.holds(s)), [true, true, true, false, false]);
-        assert!(!holders(&Says(Err("down".into()))).holds("cc1"));
+        assert_eq!(["cc1", "cx1", "ds9", "cx2", "cc2"].map(|s| got.holds(s, false)), [true, true, true, false, false]);
+        let silent = holders(&Says(Err("down".into())));
+        assert_eq!((silent.holds("cx1", false), silent.holds("cc1", true)), (true, false), "only a claim with no process outlives a silent reflection");
     }
 }

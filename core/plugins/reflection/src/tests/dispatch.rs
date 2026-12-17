@@ -101,10 +101,10 @@ async fn test_a_peer_inside_to_says_where_it_goes() {
 #[tokio::test]
 async fn test_a_session_no_harness_knows_reads_untrusted() {
     let fx = Fx::new();
-    assert_eq!(fx.app.level_of(Some(&my_id()), false).await, "trusted");
+    assert_eq!(fx.app.level(&json!({"session_id": my_id(), "known": false})).await, "trusted");
     fx.cc().answer("status", json!({"ok": false, "reason": "no such session"}));
-    assert_eq!(fx.app.level_of(Some(&format!("cc{}", "9".repeat(32))), false).await, "untrusted");
-    assert_eq!(fx.app.level_of(None, false).await, "trusted", "a caller that is no session");
+    assert_eq!(fx.app.level(&json!({"session_id": format!("cc{}", "9".repeat(32)), "known": false})).await, "untrusted");
+    assert_eq!(fx.app.level(&json!({"known": false})).await, "trusted", "a caller that is no session");
 }
 
 #[tokio::test]
@@ -118,7 +118,7 @@ async fn test_start_other_passes_the_spec_through_and_records_trust() {
     assert_eq!(starts.len(), 1);
     assert!(starts[0]["name"] == "ana" && starts[0].get("pid").is_none(), "{}", starts[0]);
     assert_eq!(out["trust"], "cooperative", "{out}");
-    assert_eq!(fx.app.level_of(Some(&new_id()), false).await, "cooperative");
+    assert_eq!(fx.app.level(&json!({"session_id": new_id(), "known": false})).await, "cooperative");
     assert!(fx.trust_file().await[new_id()]["origin"].as_str().unwrap().starts_with("session:"));
 }
 
@@ -544,10 +544,13 @@ async fn a_session_that_appears_while_a_lowered_start_runs_has_the_lowered_level
     let (p, _) = fx.app.for_session(&my_id()).await.unwrap();
     fx.cc().answer("list", json!({"ok": true, "sessions": [{"session_id": my_id()}]}));
     let held = fx.app.starting(&p, "untrusted").await;
-    assert_eq!(fx.app.level_of(Some(&new_id()), true).await, "untrusted");
-    assert_eq!(fx.app.level_of(Some(&my_id()), true).await, "trusted", "it was there before");
+    assert_eq!(fx.app.level(&json!({"session_id": new_id(), "known": true})).await, "untrusted");
+    assert_eq!(fx.app.level(&json!({"session_id": my_id(), "known": true})).await, "trusted", "it was there before");
+    fx.app.record_trust(&my_id(), "trusted", "test").await;
+    let child = json!({"session_id": new_id(), "parent": my_id()});
+    assert_eq!(fx.app.level(&child).await, "untrusted", "a trusted starter named as the parent does not raise it");
     drop(held);
-    assert_eq!(fx.app.level_of(Some(&new_id()), true).await, "trusted");
+    assert_eq!(fx.app.level(&json!({"session_id": new_id(), "known": true})).await, "trusted");
 }
 
 #[tokio::test]

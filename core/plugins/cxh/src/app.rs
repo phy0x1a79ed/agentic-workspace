@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use awm_harness::contract::args::bool_lenient;
 use awm_harness::contract::catalogue::{Allowance, Model, Open};
 use awm_harness::contract::{self, Reporter};
 use awm_plugin_sdk::{CallOpts, Hub};
@@ -15,13 +16,14 @@ use crate::hooks;
 use crate::paths::Paths;
 use crate::rpc::{Rpc, RpcError};
 use crate::server::{Server, Unavailable};
-use crate::store::{thread_of, Record, Store};
+use crate::store::{thread_of, Phase, Record, Store};
 use crate::threads::{Effect, Live};
 
 pub const PLATFORM: &str = "cx";
 pub const NAME: &str = "Codex";
-/// Each read of the allowance is a server call, so one answer serves this long.
+/// Codex's default of 32 KB would cut off loadout's rendered `AGENTS.md`.
 const DOC_MAX_BYTES: u64 = 131072;
+/// Each read of the allowance is a server call, so one answer serves this long.
 const USAGE_TTL_MS: i64 = 5 * 60 * 1000;
 
 pub const CAPABILITIES: [&str; 8] =
@@ -71,6 +73,19 @@ pub type Done<T = Value> = Result<T, Fail>;
 #[derive(Debug, Clone, Default)]
 pub struct Who {
     pub session: Option<String>,
+    /// The call runs at the trusted level.
+    pub trusted: bool,
+    /// A plugin made the call, not an agent through the gateway.
+    pub plugin: bool,
+}
+
+impl Who {
+    /// Whether this caller may approve a plan: a person's trusted call, or a plugin acting for
+    /// one, and never a call that names a session. A session that drops its key arrives with no
+    /// session and no trust, so it is not let in by being unnamed.
+    pub fn may_approve(&self) -> bool {
+        self.session.is_none() && (self.trusted || self.plugin)
+    }
 }
 
 pub struct App {
@@ -187,17 +202,20 @@ impl App {
     /// A session as `status` and `list` show it.
     pub fn row(&self, rec: &Record) -> Value {
         let live = self.live(rec);
-        let up = live.loaded() && !rec.retired;
-        let place = if rec.project.is_some() { json!(format!("{}/{}", rec.project.as_deref().unwrap_or(""), rec.scope.as_deref().unwrap_or(""))) } else { Value::Null };
+        // A session that is neither retired nor parked is live, loaded in the server or not: an idle
+        // thread unloads about a minute after its last subscriber, and its scope is still its.
+        let up = rec.is_live();
+        let state = if !up { "stopped" } else if live.loaded() { live.state() } else { "idle" };
+        let place = rec.project.as_ref().zip(rec.scope.as_ref()).map(|(p, s)| format!("{p}/{s}"));
         json!({
             "session_id": rec.session_id(), "job": null, "name": rec.name, "pid": null,
             "live": up, "alive": up, "kind": awm_plugin_sdk::holders::kind_of(Some("background")),
-            "state": if up { live.state() } else { "stopped" },
+            "state": state, "loaded": live.loaded(),
             "cwd": rec.cwd, "project": rec.project, "scope": rec.scope, "place": place,
             "parent": rec.parent, "transcript": rec.rollout, "pinned": rec.pinned, "started_by": rec.started_by,
-            "model": live.model.as_ref().unwrap_or(&rec.model), "effort": live.effort.clone().or_else(|| rec.effort.clone()),
+            "model": rec.model, "effort": rec.effort,
             "mode": if rec.plan_mode { "plan" } else { "default" },
-            "retired": rec.retired,
+            "retired": rec.phase == Phase::Retired,
             "open": self.open_of(rec),
         })
     }
@@ -215,7 +233,7 @@ impl App {
             .store
             .all()
             .into_iter()
-            .filter(|r| !r.retired && r.name.trim().to_lowercase() == name.trim().to_lowercase())
+            .filter(|r| r.phase != Phase::Retired && r.name.trim().to_lowercase() == name.trim().to_lowercase())
             .map(|r| {
                 let row = self.row(&r);
                 json!({"session_id": row["session_id"], "name": row["name"], "job": null, "live": row["live"]})
@@ -226,27 +244,21 @@ impl App {
 
     pub async fn list(&self, args: &Value) -> Value {
         self.attached().await;
-        let stopped = args.get("include_stopped").is_some_and(|v| matches!(v, Value::Bool(true)) || v.as_str() == Some("true"));
+        let stopped = bool_lenient(args.get("include_stopped"), false);
         let wanted = |k: &str, v: &Option<String>| text(args, k).is_none_or(|w| v.as_deref() == Some(w));
-        let mut rows: Vec<Value> = self
-            .store
-            .all()
-            .iter()
-            .filter(|r| wanted("project", &r.project) && wanted("scope", &r.scope))
+        let mut rows: Vec<Value> = (self.store.all().iter())
+            .filter(|r| wanted("project", &r.project) && wanted("scope", &r.scope) && (stopped || r.is_live()))
             .map(|r| self.row(r))
-            .filter(|row| stopped || row["live"] == true)
             .collect();
         rows.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
         json!({"ok": true, "sessions": rows})
     }
 
     pub async fn models(&self) -> Done {
-        let rpc = self.rpc().await?;
-        let list = rpc.call("model/list", json!({})).await?;
-        Ok(json!({"ok": true, "models": catalogue::models(&list)}))
+        Ok(json!({"ok": true, "models": self.catalogue(&self.rpc().await?).await?}))
     }
 
-    /// The catalogue as `choose` of a start needs it.
+    /// The models the server offers this account.
     pub async fn catalogue(&self, rpc: &Rpc) -> Done<Vec<Model>> {
         Ok(catalogue::models(&rpc.call("model/list", json!({})).await?))
     }
@@ -257,14 +269,12 @@ impl App {
         if let Some(a) = held.as_ref().filter(|a| now - a.at_ms < USAGE_TTL_MS) {
             return Ok(json!({"ok": true, "allowance": [a]}));
         }
-        let got = match self.rpc().await {
-            Ok(rpc) => match rpc.call("account/rateLimits/read", json!({})).await {
-                Ok(read) => catalogue::allowance(&read, now),
-                Err(e) => Allowance { service: "chatgpt".into(), label: "ChatGPT".into(), at_ms: now, error: Some(format!("{e}")), ..Allowance::default() },
-            },
-            Err(Fail::Refused(why)) => Allowance { service: "chatgpt".into(), label: "ChatGPT".into(), at_ms: now, error: Some(why), ..Allowance::default() },
+        let read = match self.rpc().await {
+            Ok(rpc) => rpc.call("account/rateLimits/read", json!({})).await.map_err(|e| e.to_string()),
+            Err(Fail::Refused(why)) => Err(why),
             Err(f) => return Err(f),
         };
+        let got = catalogue::allowance(read, now);
         *held = got.error.is_none().then(|| got.clone());
         Ok(json!({"ok": true, "allowance": [got]}))
     }

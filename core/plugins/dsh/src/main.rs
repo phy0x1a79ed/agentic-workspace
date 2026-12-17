@@ -11,7 +11,6 @@ mod lifecycle;
 mod paths;
 mod pin;
 mod records;
-mod relink;
 mod sessions;
 mod settings;
 mod snapshot;
@@ -68,7 +67,7 @@ fn service(svc: Service, app: Arc<App>) -> Service {
         let (tool, verb, app) = (spec.tool, spec.verb, app.clone());
         let mut svc = svc.verb(tool, verb, &spec.description, spec.params, move |c: Call| {
             let app = app.clone();
-            let who = Who { session: c.caller_session().map(str::to_string), name: c.caller.name.clone().filter(|n| !n.is_empty()), peer: None };
+            let who = Who { session: c.caller_session().map(str::to_string), name: c.caller.name.clone().filter(|n| !n.is_empty()) };
             async move {
                 refuse_caller(tool, verb, &c)?;
                 app.handle(tool, verb, &c.args, &who).await
@@ -90,7 +89,6 @@ impl App {
         let paths = self.sup.paths.clone();
         let awm_dir = self.awm_dir.clone();
         let done = tokio::task::spawn_blocking(move || {
-            relink::relink(&paths.home);
             let local = LocalRoute::read(&paths.local_route_file()).ok();
             (Settings::new(paths.settings_file()).ensure_with(local.as_ref()), hooks::reconcile(&paths, &awm_dir))
         })
@@ -145,15 +143,15 @@ fn assemble(paths: &Paths, hub: awm_plugin_sdk::Hub, reporter: Reporter, awm_dir
         keys: Keys::open(&paths.secret_file())?,
         catalogue: Arc::new(Catalogue::new(paths.local_route_file(), OPENROUTER.into())),
         paths: paths.clone(),
-        hub: Some(hub.clone()),
+        hub,
         idle_wait: IDLE_WAIT,
         poll: POLL,
+        retire_delay: Duration::from_secs(2),
         tickets: Default::default(),
     });
     let app = Arc::new(App {
         sessions,
         settings: Settings::new(paths.settings_file()),
-        hub,
         awm_dir,
         pin,
         sup: Supervisor::new(paths.clone()),
@@ -196,8 +194,10 @@ async fn run(args: Vec<String>) -> anyhow::Result<()> {
         })
         .on_ready(async move {
             ready.after_ready().await;
-            let reflection = HubReflection(ready.hub.clone());
+            let reflection = HubReflection(ready.sessions.hub.clone());
             lifecycle::spawn(ready.sessions.lifecycle.clone(), session_events, ready.sessions.fork.clone(), reflection);
+            let boot = ready.clone();
+            tokio::spawn(async move { boot.revive_after_boot(verbs::REVIVE_WAIT).await });
             health(ready);
         })
         .on_shutdown(async move {
@@ -235,8 +235,44 @@ mod tests {
         assert_eq!(settings::BASE_URL, pin::base_url(pin::PORT));
     }
 
+    #[test]
+    fn a_verb_may_run_as_long_as_the_steps_it_holds_and_as_long_as_reflection_waits_for_it() {
+        let timeout = |verb: &str| specs().into_iter().find(|s| s.tool == HARNESS_TOOL && s.verb == verb).unwrap().timeout.unwrap();
+        // start: the fork's bind wait (60 s) and the calls after it; revive: the same, then a look at every pin.
+        assert!(timeout("start") >= 600 && timeout("revive_pinned") >= 600);
+        // stop makes up to three fork calls of 30 s each.
+        assert!(timeout("stop") > 90 && timeout("resume") >= 90 && timeout("set") >= 120);
+        assert!(CONTRACT_VERBS.iter().all(|v| timeout(v) >= 60));
+    }
+
     #[tokio::test]
-    async fn the_spool_is_resent_after_ready_and_boot_relinks_and_seeds() {
+    async fn a_revive_that_fails_still_leaves_this_boots_report_with_its_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::under(dir.path(), stub::dead_port().await);
+        std::fs::create_dir_all(&paths.state_dir).unwrap();
+        let (reporter, _seen) = recording(paths.spool(), true);
+        let hub = awm_plugin_sdk::Hub::new(dir.path(), "test", "dsh", dir.path().join("dsh.key"));
+        let (app, _events) = assemble(&paths, hub, reporter, dir.path().to_path_buf(), pin::Pin::new(String::new(), "deepseek".into())).unwrap();
+        let pinned = crate::records::Record { session_id: crate::fixtures::R9.into(), fork_session_id: crate::fixtures::FORK.into(), pinned: true, ..Default::default() };
+        app.sessions.records.put(&pinned).unwrap();
+        assert_eq!(app.revive_report()["this_boot"], false);
+        app.revive_after_boot(Duration::from_millis(10)).await;
+        let report = app.revive_report();
+        assert_eq!(report["this_boot"], true, "boot standby has a report to read: {report}");
+        assert_eq!(report["report"]["failed"], json!([crate::fixtures::R9]));
+        // With nothing pinned the report is written at once, and the fork is not started.
+        let idle = tempfile::tempdir().unwrap();
+        let paths = Paths::under(idle.path(), stub::dead_port().await);
+        let (reporter, _seen) = recording(paths.spool(), true);
+        let hub = awm_plugin_sdk::Hub::new(idle.path(), "test", "dsh", idle.path().join("dsh.key"));
+        let (app, _events) = assemble(&paths, hub, reporter, idle.path().to_path_buf(), pin::Pin::new(String::new(), "deepseek".into())).unwrap();
+        app.revive_after_boot(Duration::from_secs(60)).await;
+        assert_eq!((app.revive_report()["this_boot"].clone(), app.revive_report()["report"]["ok"].clone()), (json!(true), json!(true)));
+        assert!(!crate::supervisor::listening(paths.port).await);
+    }
+
+    #[tokio::test]
+    async fn the_spool_is_resent_after_ready_and_boot_seeds() {
         let dir = tempfile::tempdir().unwrap();
         let port = stub::dead_port().await;
         let paths = Paths::under(dir.path(), port);
@@ -251,6 +287,5 @@ mod tests {
         assert_eq!(app.after_ready().await, 1);
         assert_eq!(seen.lock().unwrap()[0]["ticket"], "t");
         assert!(!paths.spool().exists());
-        let _ = json!(null);
     }
 }

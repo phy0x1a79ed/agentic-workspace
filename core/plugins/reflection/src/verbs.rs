@@ -484,10 +484,8 @@ impl<G: Gateway> App<G> {
                 None => frame.plugin.clone().unwrap_or_else(|| "service".into()),
             };
             if !self.record_trust(&sid, &level, &origin).await && lowered {
-                let stop = json!({"session_id": sid, "keep": false, "confirm": true});
-                let stopped = self.harness_call(&p, "stop", stop).await.is_ok_and(|st| ok_or_absent(&st));
                 let why = format!("could not record that {sid} runs as {level}, so the start was undone");
-                return Ok(json!({"ok": false, "stopped": if stopped { json!(sid) } else { Value::Null }, "reason": why}));
+                return Ok(json!({"ok": false, "stopped": self.undo_start(&p, &sid).await, "reason": why}));
             }
             out["trust"] = json!(level);
         }
@@ -495,6 +493,17 @@ impl<G: Gateway> App<G> {
             self.record_parent(&sid, parent, "start").await;
         }
         Ok(out)
+    }
+
+    /// Stop a session whose start could not be finished: its id, or null when it did not stop.
+    async fn undo_start(&self, p: &Provider, sid: &str) -> Value {
+        match self.harness_call(p, "stop", json!({"session_id": sid, "keep": false, "confirm": true})).await {
+            Ok(st) if ok_or_absent(&st) => json!(sid),
+            got => {
+                tracing::warn!("reflection: could not stop {sid}, whose start failed: {got:?}");
+                Value::Null
+            }
+        }
     }
 
     /// Claim the scope a started session runs in, or stop the session (scopes.md R42). The claim
@@ -515,17 +524,8 @@ impl<G: Gateway> App<G> {
         if ok_or_absent(&got) || truthy(got.get("claimed")) {
             return merged(&out, &json!({"claim": got}));
         }
-        let stop = json!({"session_id": sid, "keep": false, "confirm": true});
-        let stopped = match self.harness_call(p, "stop", stop).await {
-            Ok(st) => ok_or_absent(&st),
-            Err(e) => {
-                tracing::warn!("reflection: could not stop {sid} after its claim was refused: {e}");
-                false
-            }
-        };
         let why = text(&got, "reason").map_or_else(|| format!("{project}/{scope} is held by {}", shown(got.get("holder"))), str::to_string);
-        let stopped = if stopped { json!(sid) } else { Value::Null };
-        json!({"ok": false, "claim": got, "stopped": stopped, "reason": why})
+        json!({"ok": false, "claim": got, "stopped": self.undo_start(p, &sid).await, "reason": why})
     }
 
     /// Whether the caller may learn how to open a session as a person: a plugin, or a trusted

@@ -33,7 +33,7 @@ fn open(target: &str) -> anyhow::Result<()> {
     let store = store::Store::open(&paths.state_dir, &paths.secret(), paths.sessions_dir())?;
     let rec = store::thread_of(target)
         .and_then(|t| store.get(&t))
-        .or_else(|| store.all().into_iter().find(|r| r.name.eq_ignore_ascii_case(target) && !r.retired))
+        .or_else(|| store.all().into_iter().find(|r| r.name.eq_ignore_ascii_case(target) && r.phase != store::Phase::Retired))
         .ok_or_else(|| anyhow::anyhow!("no Codex session matches '{target}'"))?;
     let mut cmd = std::process::Command::new(&paths.codex_bin);
     cmd.args(["resume", &rec.thread, "--remote", &format!("unix://{}", paths.socket().display())]);
@@ -60,7 +60,7 @@ async fn main() -> anyhow::Result<()> {
         let (verb, app) = (spec.verb, app.clone());
         svc.verb(HARNESS_TOOL, verb, &spec.description, spec.params, move |c: Call| {
             let app = app.clone();
-            async move { app.handle(verb, &c.args, &Who { session: c.caller_session().map(str::to_string) }).await }
+            async move { app.handle(verb, &c.args, &Who { session: c.caller_session().map(str::to_string), trusted: c.trusted(), plugin: c.caller_plugin().is_some() }).await }
         })
         .function(&format!("harness_{verb}"))
         .surfaces(["cli", "http"])

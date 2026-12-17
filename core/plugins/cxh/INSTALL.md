@@ -16,7 +16,9 @@ Sign in on each node with `codex login`. The sign-in belongs to that node: never
 
 ## The server and the `cxh` command
 
-cxh starts one Codex server per node on a private socket, `<AWM_DIR>/services/cxh/app.sock`, when the first verb needs it. The server outlives the plugin: restarting cxh does not end a session. The folder is mode 0700, because Codex refuses a socket whose folder others can write to. On a node signed in to Codex, cxh starts the server when the plugin starts, so the first board start does not wait for it. A server is about 90 to 100 MB resident while idle. A warm `CODEX_HOME` brings it up in about half a second. A fresh one takes 25 to 60 seconds, because Codex builds its databases and fetches its plugin cache then.
+cxh starts one Codex server per node on a private socket, `<AWM_DIR>/services/cxh/app.sock`, when the first verb needs it. The server outlives the plugin: restarting cxh does not end a session. A new plugin process holds no subscription to any thread, so it resumes each pinned session when it starts, and Codex would otherwise unload them about a minute later. An unpinned session lets its thread go when a turn ends and is resumed by the next verb that needs it. A `list` row calls such a session `live` with `loaded: false`.
+
+After a bump of the pinned release, the old server keeps answering until no thread runs a turn. Every verb says so and counts the running turns. The first verb after that replaces the server, which cuts any terminal attached to it. A server this plugin did not start is never replaced. The folder is mode 0700, because Codex refuses a socket whose folder others can write to. On a node signed in to Codex, cxh starts the server when the plugin starts, so the first board start does not wait for it. A server is about 90 to 100 MB resident while idle. A warm `CODEX_HOME` brings it up in about half a second. A fresh one takes 25 to 60 seconds, because Codex builds its databases and fetches its plugin cache then.
 
 Each `start` and `resume` returns `open`, a command that attaches a terminal to the thread:
 
@@ -28,7 +30,7 @@ Each `start` and `resume` returns `open`, a command that attaches a terminal to 
 
 | Path | What |
 |---|---|
-| `<AWM_DIR>/services/cxh/sessions/<thread>.json` | one record per session: its launch id, name, folder, scope, model, instructions, and whether it is pinned or retired |
+| `<AWM_DIR>/services/cxh/sessions/<thread>.json` | one record per session: its launch id, name, folder, scope, model, instructions, its phase (live, parked or retired) and whether it is pinned |
 | `<AWM_DIR>/services/cxh/session.key` | the secret that signs each session's key |
 | `<AWM_DIR>/services/cxh/pending/` | one record per compaction that owes a follow-up, and `unsent.jsonl`, the events reflection did not take |
 | `<AWM_DIR>/services/cxh/revive.json` | the boot the last revive ran in |
@@ -56,7 +58,9 @@ Each time cxh connects to a server, it does these in order:
 2. It installs awm's hook entries in `hooks.json`: its own `brief` and `subagent-cap`, and the `cx` entries of `core/hooks/table.json`, run from the deployed checkout's `core/hooks`. It keeps a backup as `hooks.json.<epoch>.cxh` and touches no other entry.
 3. It trusts those entries, and only those, through `config/batchWrite`. Codex's flag that skips the trust check does nothing on `app-server`. An entry cxh did not install stays untrusted and is logged.
 
-A missing hook file blocks nothing. A block by a hook is exit code 2 with the reason on stderr.
+A missing hook file blocks nothing. Each verb's timeout in `src/verbs.rs` is the sum of its slowest steps: a cold server, the connection's setup, and its own calls. reflection's `timeout_of` in `providers.rs` is lower for `resume`, `set` and the 60 s default, which a cold node can exceed.
+
+A block by a hook is exit code 2 with the reason on stderr.
 
 ## Verify
 

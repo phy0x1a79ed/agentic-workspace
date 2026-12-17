@@ -80,10 +80,6 @@ pub struct Catalogue {
     cache: Mutex<Cache>,
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
-}
-
 fn local_model(route: &LocalRoute, available: bool, reason: Option<String>) -> Model {
     Model {
         id: route.model.clone(),
@@ -224,13 +220,13 @@ impl Catalogue {
             label: "OpenRouter".into(),
             windows: vec![Window { label, used_percent: (used / limit * 100.0).clamp(0.0, 100.0), resets_at_ms: None }],
             error: None,
-            at_ms: now_ms(),
+            at_ms: crate::sessions::now_ms(),
         })
     }
 }
 
 fn failed(why: &str) -> Allowance {
-    Allowance { service: "openrouter".into(), label: "OpenRouter".into(), windows: vec![], error: Some(why.into()), at_ms: now_ms() }
+    Allowance { service: "openrouter".into(), label: "OpenRouter".into(), windows: vec![], error: Some(why.into()), at_ms: crate::sessions::now_ms() }
 }
 
 #[cfg(test)]

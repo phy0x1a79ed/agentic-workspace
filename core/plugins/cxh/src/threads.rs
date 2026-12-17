@@ -22,14 +22,15 @@ pub enum Status {
 #[derive(Debug, Clone, Default)]
 pub struct Live {
     pub status: Status,
+    /// This connection holds a subscription to the thread. Codex unloads an idle thread about a
+    /// minute after its last subscriber leaves, and a connection that has not resumed a thread is
+    /// not one, so a loaded thread is not necessarily a subscribed one.
+    pub subscribed: bool,
     /// A question or an approval holds the turn.
     pub waiting: bool,
     pub turn: Option<String>,
-    /// `plan` or `default`.
+    /// The mode the server last reported, `plan` or `default`: a change in it is somebody's act.
     pub mode: Option<String>,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub cwd: Option<String>,
     /// The last plan the model proposed in plan mode.
     pub plan: Option<String>,
 }
@@ -59,10 +60,9 @@ pub enum Effect {
     Renamed { thread: String, name: String },
     /// A turn ended: an unpinned session lets go of its thread now, so the server can unload it.
     TurnDone { thread: String },
-    /// The thread's collaboration mode went from plan to default: the person accepted the plan.
-    LeftPlan { thread: String },
-    /// The thread entered plan mode, by awm or from a terminal.
-    EnteredPlan { thread: String },
+    /// The thread's settings changed, by awm or from a terminal. The record takes them. `mode` is
+    /// set only when the server's mode went between plan and default.
+    Settings { thread: String, model: Option<String>, effort: Option<String>, cwd: Option<String>, mode: Option<String> },
 }
 
 #[derive(Default)]
@@ -121,6 +121,18 @@ impl Tracker {
         });
     }
 
+    /// This connection started or resumed `thread`, so it is subscribed, with the status the server gave.
+    pub fn attached(&self, thread: &str, status: &Value) {
+        self.set_status(thread, status);
+        self.change(thread, |l| l.subscribed = true);
+    }
+
+    /// This connection let `thread` go, by an unsubscribe or an archive.
+    pub fn detached(&self, thread: &str) {
+        self.set_status(thread, &json!({"type": "notLoaded"}));
+        self.change(thread, |l| l.subscribed = false);
+    }
+
     /// Forget everything: the connection to the server dropped, so no thread is known loaded.
     pub fn clear(&self) {
         lock(&self.map).clear();
@@ -140,7 +152,7 @@ impl Tracker {
                 None
             }
             ("thread/closed" | "thread/archived", Some(t)) => {
-                self.set_status(&t, &json!({"type": "notLoaded"}));
+                self.detached(&t);
                 None
             }
             ("turn/started", Some(t)) => {
@@ -154,18 +166,10 @@ impl Tracker {
             }
             ("thread/settings/updated", Some(t)) => {
                 let s = &p["threadSettings"];
-                let was_plan = self.get(&t).is_some_and(|l| l.mode.as_deref() == Some("plan"));
-                self.change(&t, |l| {
-                    l.mode = s["collaborationMode"]["mode"].as_str().map(str::to_string).or(l.mode.take());
-                    l.model = text(s, "model").or(l.model.take());
-                    l.effort = text(s, "effort").or(l.effort.take());
-                    l.cwd = text(s, "cwd").or(l.cwd.take());
-                });
-                match (was_plan, s["collaborationMode"]["mode"].as_str()) {
-                    (true, Some("default")) => Some(Effect::LeftPlan { thread: t }),
-                    (false, Some("plan")) => Some(Effect::EnteredPlan { thread: t }),
-                    _ => None,
-                }
+                let now = text(&s["collaborationMode"], "mode");
+                let was = self.change(&t, |l| now.clone().map_or(l.mode.clone(), |m| l.mode.replace(m)));
+                let mode = now.filter(|m| (was.as_deref() == Some("plan")) != (m == "plan"));
+                Some(Effect::Settings { thread: t, model: text(s, "model"), effort: text(s, "effort"), cwd: text(s, "cwd"), mode })
             }
             ("item/completed", Some(t)) if p["item"]["type"] == "plan" => {
                 let plan = text(&p["item"], "text").filter(|t| !t.is_empty());
@@ -228,23 +232,30 @@ pub mod tests {
         assert!(t.get(plan_thread).unwrap().plan.unwrap().starts_with("# Create a greeting file"));
     }
 
+    #[test]
+    fn a_start_or_resume_subscribes_and_a_close_or_an_unsubscribe_does_not() {
+        let t = Tracker::default();
+        let held = |t: &Tracker| t.get("t1").map(|l| (l.loaded(), l.subscribed));
+        t.attached("t1", &json!({"type": "idle"}));
+        assert_eq!(held(&t), Some((true, true)));
+        t.detached("t1");
+        assert_eq!(held(&t), Some((false, false)));
+    }
+
     const LIFE: &str = include_str!("../../../../docs/cxh/probes/codex/s3-plan-ask-life.jsonl");
 
-    /// A thread that goes from plan to default mode is the person accepting the plan, and one that
-    /// enters plan mode is seen from the terminal too. Nothing else is read as either.
+    /// The thread's settings arrive whole, and a mode change shows in them.
     #[test]
-    fn leaving_plan_mode_and_entering_it_are_seen_and_only_those() {
+    fn a_settings_update_carries_the_mode_the_thread_changed_to() {
         let t = Tracker::default();
-        let effects: Vec<Effect> = notices(LIFE).iter().filter_map(|n| t.apply(n)).collect();
-        let kinds: Vec<&str> = effects
+        let modes: Vec<String> = notices(LIFE)
             .iter()
-            .filter_map(|e| match e {
-                Effect::EnteredPlan { .. } => Some("entered"),
-                Effect::LeftPlan { .. } => Some("left"),
+            .filter_map(|n| match t.apply(n) {
+                Some(Effect::Settings { mode: Some(m), .. }) => Some(m),
                 _ => None,
             })
             .collect();
-        assert_eq!(kinds, ["entered", "left"]);
+        assert_eq!(modes, ["plan", "default"]);
     }
 
     #[test]

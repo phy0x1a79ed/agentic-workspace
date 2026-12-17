@@ -14,8 +14,7 @@ use crate::app::{text, App};
 use crate::threads::Effect;
 
 const REVIVE_TRIES: usize = 5;
-const REVIVE_WAIT: Duration = Duration::from_secs(30);
-const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
+const REVIVE_WAIT: Duration = if cfg!(test) { Duration::from_millis(10) } else { Duration::from_secs(30) };
 
 pub async fn run(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Effect>) {
     while let Some(effect) = rx.recv().await {
@@ -33,28 +32,22 @@ pub async fn run(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Effect>) {
                     }
                 }
             }
-            Effect::LeftPlan { thread } => app.approve(&thread),
-            Effect::EnteredPlan { thread } => {
-                app.store.update(&thread, |r| r.plan_mode = true);
-            }
+            Effect::Settings { thread, model, effort, cwd, mode } => app.settings_changed(&thread, model, effort, cwd, mode),
             Effect::TurnDone { thread } => {
-                let Some(rec) = app.store.get(&thread).filter(|r| !r.pinned && !r.retired) else { continue };
+                let Some(rec) = app.store.get(&thread).filter(|r| r.is_live() && !r.pinned) else { continue };
                 if let (Some(rpc), true) = (app.server.peek().await, app.live(&rec).state() == "idle") {
                     let _ = rpc.call("thread/unsubscribe", json!({"threadId": thread})).await;
+                    app.server.tracker.detached(&thread);
                 }
             }
         }
     }
 }
 
-fn boot_id() -> Option<String> {
-    std::fs::read_to_string(BOOT_ID).ok().map(|b| b.trim().to_string()).filter(|b| !b.is_empty())
-}
-
 impl App {
     /// Bring each pinned session back that the server does not hold.
     pub async fn revive_pinned(self: &Arc<Self>) -> Value {
-        let wanted: Vec<_> = self.store.all().into_iter().filter(|r| r.pinned && !r.retired && !r.stopped).collect();
+        let wanted: Vec<_> = self.store.all().into_iter().filter(|r| r.pinned && r.is_live()).collect();
         if wanted.is_empty() {
             return json!({"ok": true, "revived": [], "live": [], "failed": []});
         }
@@ -65,7 +58,7 @@ impl App {
         let (mut revived, mut live, mut failed) = (vec![], vec![], vec![]);
         for rec in wanted {
             let sid = rec.session_id();
-            if self.live(&rec).loaded() {
+            if self.live(&rec).subscribed {
                 live.push(sid);
                 continue;
             }
@@ -82,26 +75,33 @@ impl App {
 
     pub fn revive_report(&self) -> Value {
         let rec: Value = std::fs::read(self.paths.revive_record()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
-        let this_boot = boot_id().is_some() && rec["boot"].as_str() == boot_id().as_deref();
+        let boot = awm_plugin_sdk::procfs::boot_id();
+        let this_boot = boot.is_some() && rec["boot"].as_str() == boot.as_deref();
         json!({"ok": true, "this_boot": this_boot, "report": rec.get("report")})
     }
 
     /// After a reboot the server is gone with every thread it held: bring the pinned ones back.
-    /// Only a revive that ends `ok` records its boot, so a pass the process died in runs again.
+    /// The pass is recorded when it succeeds, and after the last try when it does not, with its
+    /// failures, so boot standby reads a report and does not wait for one. A pass the process died in
+    /// leaves no record and runs again.
     async fn revive_after_boot(self: &Arc<Self>) {
-        let Some(boot) = boot_id() else { return };
+        let Some(boot) = awm_plugin_sdk::procfs::boot_id() else { return };
         if self.revive_report()["this_boot"] == true {
             return;
         }
-        for _ in 0..REVIVE_TRIES {
-            let report = self.revive_pinned().await;
+        let mut report = Value::Null;
+        for try_no in 0..REVIVE_TRIES {
+            report = self.revive_pinned().await;
             tracing::info!("cxh: after the reboot, revived {}, still live {}, failed {}", report["revived"], report["live"], report["failed"]);
             if report["ok"] == true {
-                let _ = std::fs::write(self.paths.revive_record(), json!({"boot": boot, "report": report}).to_string());
-                return;
+                break;
             }
-            tokio::time::sleep(REVIVE_WAIT).await;
+            if try_no + 1 < REVIVE_TRIES {
+                tokio::time::sleep(REVIVE_WAIT).await;
+            }
         }
+        let (file, tmp) = (self.paths.revive_record(), self.paths.revive_record().with_extension("tmp"));
+        let _ = std::fs::write(&tmp, json!({"boot": boot, "report": report}).to_string()).and_then(|()| std::fs::rename(&tmp, file));
     }
 
     /// A follow-up owed when the plugin last stopped cannot be traced to its end: say it is lost.
@@ -130,7 +130,7 @@ impl App {
                     rpc.closed().await;
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
-                None if self.store.all().iter().any(|r| r.pinned && !r.retired && !r.stopped) => {
+                None if self.store.all().iter().any(|r| r.pinned && r.is_live()) => {
                     if self.revive_pinned().await["ok"] != true {
                         tokio::time::sleep(REVIVE_WAIT).await;
                     }
@@ -161,5 +161,27 @@ impl App {
             app.revive_after_boot().await;
             keeper.keep().await;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::App;
+    use crate::store::tests::{record, THREAD};
+
+    /// A session that cannot be revived still ends the pass with a report that names it, so boot
+    /// standby has an answer after the last try and does not wait on one.
+    #[tokio::test]
+    async fn a_revive_that_never_succeeds_still_leaves_a_report_with_its_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = awm_plugin_sdk::Hub::new(dir.path(), "test", "cxh", dir.path().join("cxh.key"));
+        let (app, _e, _v) = App::new(crate::paths::Paths::under(dir.path()), hub).unwrap();
+        app.store.save(&crate::store::Record { pinned: true, ..record("launch-a", THREAD) }).unwrap();
+        assert_eq!(app.revive_report()["this_boot"], false);
+        app.revive_after_boot().await;
+        let got = app.revive_report();
+        assert_eq!(got["this_boot"], true);
+        assert_eq!(got["report"]["ok"], false);
+        assert!(got["report"]["failed"][0]["error"].is_string(), "{got}");
     }
 }

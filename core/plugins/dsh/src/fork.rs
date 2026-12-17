@@ -113,6 +113,10 @@ pub mod stub {
         pub history: Vec<Value>,
         /// Methods the stub refuses, with `{code, message}`.
         pub refuse: Vec<String>,
+        /// Methods the stub refuses with a code and message of their own.
+        pub errors: Vec<(String, String, String)>,
+        /// Like `errors`, but each entry refuses one call only.
+        pub once: Vec<(String, String, String)>,
         /// One sender per open `events.mux` socket; `None` closes it.
         pub feeds: Vec<mpsc::UnboundedSender<Option<Value>>>,
         /// Set by [`Down::down`]: a call on a connection still open gets no answer.
@@ -197,6 +201,13 @@ pub mod stub {
         g.calls.push((method.clone(), body["payload"].clone()));
         if g.down {
             return Json(json!({}));
+        }
+        if let Some(i) = g.once.iter().position(|(m, _, _)| *m == method) {
+            let (_, code, message) = g.once.remove(i);
+            return Json(json!({"result": {"ok": false, "error": {"code": code, "message": message}}}));
+        }
+        if let Some((_, code, message)) = g.errors.iter().find(|(m, _, _)| *m == method) {
+            return Json(json!({"result": {"ok": false, "error": {"code": code, "message": message}}}));
         }
         if g.refuse.contains(&method) {
             return Json(json!({"result": {"ok": false, "error": {"code": "E_STUB", "message": "refused"}}}));
