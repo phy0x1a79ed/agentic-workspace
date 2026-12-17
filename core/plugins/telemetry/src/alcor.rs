@@ -452,6 +452,7 @@ mod tests {
             assert!(t.call_from("reflection", verb, json!({}), edge.clone(), None).await.is_err(), "{verb} for another node's plugin");
             assert!(t.call_from("houston", verb, json!({}), Caller { session: Some("s9".into()), ..edge.clone() }, None).await.is_err(), "{verb} for an agent");
             assert!(t.call_from("operations", verb, json!({}), from("alcor"), None).await.is_ok(), "{verb} for a plugin here");
+            assert!(t.call_as(verb, json!({}), from("alcor"), None).await.is_err(), "{verb} for an agent here");
         }
     }
 

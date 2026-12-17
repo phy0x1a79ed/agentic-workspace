@@ -608,11 +608,12 @@ pub async fn sync_verb(desk: &Desk, swarm: Option<&str>, c: &Call) -> Result<Val
 
 /// Whether a call may read the page's figures: a plugin of this node, or Houston's plugin from another.
 /// The verbs that serve a page are public in the manifest, so this is the whole gate.
+/// A plugin of this node, or Houston from another node: never an agent.
 pub fn serves_pages(c: &Call) -> bool {
-    if c.remote() {
-        c.caller_plugin() == Some("houston") && c.caller.session.is_none()
-    } else {
-        c.caller.node == c.ctx.env().node
+    match c.caller_plugin() {
+        Some("houston") if c.remote() => c.caller.session.is_none(),
+        Some(_) => !c.remote() && c.caller.node == c.ctx.env().node,
+        None => false,
     }
 }
 
