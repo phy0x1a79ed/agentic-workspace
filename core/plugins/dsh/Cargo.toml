@@ -22,6 +22,7 @@ awm-statecheck = { path = "../../crates/awm-statecheck" }
 clap.workspace = true
 futures-util.workspace = true
 libc.workspace = true
+regex = "1"
 reqwest = { workspace = true, features = ["blocking", "stream"] }
 serde.workspace = true
 serde_json.workspace = true

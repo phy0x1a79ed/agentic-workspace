@@ -110,7 +110,10 @@ pub mod stub {
     pub struct Inner {
         pub calls: Vec<(String, Value)>,
         pub items: Vec<Value>,
+        /// The session's events as `session.history` entries, `{event, view?}`, oldest first.
         pub history: Vec<Value>,
+        /// The `projections.values` the tail page carries.
+        pub projections: Value,
         /// Methods the stub refuses, with `{code, message}`.
         pub refuse: Vec<String>,
         /// Methods the stub refuses with a code and message of their own.
@@ -216,7 +219,7 @@ pub mod stub {
         let value = match (method.as_str(), given) {
             (_, Some(v)) => v,
             ("session.list", _) => json!({"items": g.items}),
-            ("session.history", _) => json!({"events": g.history, "hasMore": false}),
+            ("session.history", _) => history_page(&g.history, &g.projections, &body["payload"]),
             ("commands/execute", _) => {
                 let line = body["payload"]["args"]["line"].as_str().unwrap_or_default();
                 match g.commands.iter().rev().find(|(l, _)| l == line) {
@@ -228,6 +231,33 @@ pub mod stub {
             _ => json!({"accepted": true}),
         };
         Json(json!({"type": "server-response", "rpcId": body["rpcId"], "result": {"ok": true, "value": value}}))
+    }
+
+    /// A `session.history` answer as the fork cuts it: the newest `maxMessages` append-origin
+    /// messages below `beforeSeq`, with every raw event from the oldest one's first source on.
+    fn history_page(history: &[Value], projections: &Value, payload: &Value) -> Value {
+        let before = payload["beforeSeq"].as_i64();
+        let window: Vec<&Value> = history.iter().filter(|e| before.is_none_or(|b| e["event"]["seq"].as_i64().unwrap_or(0) < b)).collect();
+        let (mut count, mut cut) = (0, 0);
+        for e in window.iter().rev() {
+            let ev = &e["event"];
+            if !matches!(ev["type"].as_str(), Some("user/message" | "assistant/message" | "tool/result")) || ev["surfaceOp"] != "append" {
+                continue;
+            }
+            count += 1;
+            let from = ev["sourceEventSeqs"].as_array().into_iter().flatten().filter_map(Value::as_i64).chain([ev["seq"].as_i64().unwrap()]).min().unwrap();
+            if count >= payload["maxMessages"].as_i64().unwrap_or(i64::MAX) {
+                cut = from;
+                break;
+            }
+        }
+        let events: Vec<&&Value> = window.iter().filter(|e| e["event"]["seq"].as_i64().unwrap_or(0) >= cut).collect();
+        let mut out = json!({"events": events, "hasMore": cut > 0});
+        if before.is_none() {
+            let as_of = history.last().and_then(|e| e["event"]["seq"].as_i64()).unwrap_or(-1);
+            out["projections"] = json!({"asOfSeq": as_of, "values": projections});
+        }
+        out
     }
 
     async fn respond(State(stub): State<Stub>, Json(body): Json<Value>) -> Json<Value> {

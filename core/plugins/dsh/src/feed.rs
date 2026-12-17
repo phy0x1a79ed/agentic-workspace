@@ -1,0 +1,112 @@
+//! What the fork's `events.mux` stream tells of a session that its history does not: the messages
+//! waiting in its inbox, which are no event until the session takes them up, and that something
+//! happened, which wakes a reader that follows the session.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use serde_json::{json, Value};
+use tokio::sync::broadcast;
+
+use crate::sessions::now_ms;
+
+/// How many session ids a slow reader may miss before it counts as woken by all of them.
+const BACKLOG: usize = 256;
+
+/// A message in an inbox, dated from the first frame that held it.
+struct Held {
+    id: String,
+    text: String,
+    at: i64,
+}
+
+pub struct Feed {
+    /// The pending messages by fork session id.
+    queues: Mutex<HashMap<String, Vec<Held>>>,
+    news: broadcast::Sender<String>,
+}
+
+impl Default for Feed {
+    fn default() -> Self {
+        Self { queues: Mutex::default(), news: broadcast::channel(BACKLOG).0 }
+    }
+}
+
+fn text_of(message: &Value) -> String {
+    let blocks = message.get("content").and_then(Value::as_array).into_iter().flatten();
+    blocks.filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n")
+}
+
+impl Feed {
+    /// Take one `events.mux` frame: keep a session's queue snapshot, and tell readers which
+    /// session the frame was about.
+    pub fn apply(&self, frame: &Value) {
+        let Some(session) = frame.pointer("/payload/sessionId").and_then(Value::as_str) else { return };
+        if frame.get("method").and_then(Value::as_str) == Some("session/queue") {
+            let items = frame.pointer("/payload/items").and_then(Value::as_array).into_iter().flatten();
+            let mut queues = self.queues.lock().unwrap();
+            let before = queues.remove(session).unwrap_or_default();
+            // The frame names no time, so a message dates from the first frame that held it.
+            let held: Vec<Held> = items
+                .filter(|i| i["placement"] != "context")
+                .map(|i| {
+                    let id = i["id"].as_str().unwrap_or_default().to_string();
+                    let at = before.iter().find(|h| h.id == id).map_or_else(now_ms, |h| h.at);
+                    Held { id, text: text_of(&i["message"]), at }
+                })
+                .collect();
+            if !held.is_empty() {
+                queues.insert(session.to_string(), held);
+            }
+        }
+        let _ = self.news.send(session.to_string());
+    }
+
+    /// The stream opened again: it replays the queues that are not empty.
+    pub fn reset(&self) {
+        self.queues.lock().unwrap().clear();
+    }
+
+    /// The messages `session` has not taken up yet, oldest first.
+    pub fn queued(&self, session: &str) -> Vec<Value> {
+        let queues = self.queues.lock().unwrap();
+        queues.get(session).into_iter().flatten().map(|h| json!({"text": h.text, "at": h.at})).collect()
+    }
+
+    /// The fork session ids that frames name, from now on.
+    pub fn subscribe(&self) -> broadcast::Receiver<String> {
+        self.news.subscribe()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue(session: &str, items: Value) -> Value {
+        json!({"type": "server-request", "method": "session/queue", "payload": {"type": "session/queue", "sessionId": session, "items": items}})
+    }
+
+    fn item(id: &str, placement: &str, text: &str) -> Value {
+        json!({"id": id, "placement": placement, "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
+    }
+
+    #[tokio::test]
+    async fn a_queue_snapshot_replaces_the_last_keeps_first_seen_times_and_skips_context() {
+        let feed = Feed::default();
+        let mut news = feed.subscribe();
+        feed.apply(&queue("s1", json!([item("m1", "queued", "one"), item("c1", "context", "hidden")])));
+        let first = feed.queued("s1");
+        assert_eq!(first.iter().map(|q| q["text"].as_str().unwrap()).collect::<Vec<_>>(), ["one"]);
+        assert_eq!(news.recv().await.unwrap(), "s1");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        feed.apply(&queue("s1", json!([item("m1", "queued", "one"), item("m2", "steering", "two")])));
+        let second = feed.queued("s1");
+        assert_eq!((second[0]["at"].clone(), second.len()), (first[0]["at"].clone(), 2), "m1 keeps the time it was first held");
+        feed.apply(&queue("s1", json!([])));
+        assert!(feed.queued("s1").is_empty());
+        feed.apply(&queue("s2", json!([item("m3", "queued", "x")])));
+        feed.reset();
+        assert!(feed.queued("s2").is_empty());
+    }
+}

@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, Notify};
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::feed::Feed;
 use crate::fork::Fork;
 use crate::records::{Phase, Records};
 use crate::sessions::{list_all, r9, row};
@@ -111,6 +112,8 @@ pub struct Lifecycle {
     dirty: Notify,
     records: Arc<Records>,
     waiting: Arc<Waiting>,
+    /// What the stream says of each session beyond its history.
+    pub feed: Feed,
     home: PathBuf,
 }
 
@@ -131,7 +134,7 @@ impl Lifecycle {
     /// A lifecycle and the events it emits, for [`report`] to send.
     pub fn new(records: Arc<Records>, waiting: Arc<Waiting>, home: PathBuf) -> (Arc<Self>, mpsc::UnboundedReceiver<Value>) {
         let (out, rx) = mpsc::unbounded_channel();
-        let lc = Self { state: Mutex::default(), tickets: AtomicU64::new(0), out, kick: Notify::new(), dirty: Notify::new(), records, waiting, home };
+        let lc = Self { state: Mutex::default(), tickets: AtomicU64::new(0), out, kick: Notify::new(), dirty: Notify::new(), records, waiting, feed: Feed::default(), home };
         (Arc::new(lc), rx)
     }
 
@@ -149,6 +152,7 @@ impl Lifecycle {
     /// context again, and a frame that changes the set, a turn or a pending ask makes dsh look.
     pub fn frame(&self, frame: &Value) {
         let waiting_changed = self.waiting.apply(frame);
+        self.feed.apply(frame);
         let event = (frame.get("method").and_then(Value::as_str) == Some("session/event"))
             .then(|| frame.pointer("/payload/event/type").and_then(Value::as_str))
             .flatten();
@@ -272,6 +276,7 @@ pub async fn follow(lc: Arc<Lifecycle>, fork: Fork) {
         match tokio_tungstenite::connect_async(url.as_str()).await {
             Ok((mut ws, _)) => {
                 lc.waiting.reset();
+                lc.feed.reset();
                 lc.refresh(&fork).await;
                 while let Some(Ok(msg)) = ws.next().await {
                     match msg {
