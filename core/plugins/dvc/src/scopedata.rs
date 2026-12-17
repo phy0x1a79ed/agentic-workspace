@@ -40,7 +40,7 @@ pub fn check_name(name: &str, kind: &str, nested: bool) -> Result<(), VerbError>
 /// from this list is one whose pins fall out of gc's keep-set, so this fails rather than
 /// returning a short list.
 pub fn worktree_entries(paths: &Paths, project: &str) -> Result<Vec<(PathBuf, Option<String>)>, VerbError> {
-    let bare = paths.projects().dir(project).join(".bare");
+    let bare = paths.projects().bare(project);
     if !bare.exists() {
         return Err(not_found(format!("Project '{project}' has no bare repo at {}", bare.display())));
     }
@@ -85,7 +85,7 @@ fn resolved(p: &Path) -> PathBuf {
 /// The scope's worktree, confirmed against the bare repo's own list. Acting on a wrong
 /// directory reads as "this scope has no data", so anything else is an error naming it.
 pub fn scope_worktree(paths: &Paths, project: &str, scope: &str) -> Result<PathBuf, VerbError> {
-    let derived = paths.projects().dir(project).join(scope);
+    let derived = paths.projects().scope(project, scope);
     if !derived.is_dir() {
         return Err(not_found(format!("No worktree directory for scope '{project}/{scope}' at {}", derived.display())));
     }
@@ -186,7 +186,7 @@ pub fn gc(paths: &Paths, a: GcArgs) -> Result<Value, VerbError> {
                 "project '{p}' has worktrees that cannot be read: {bad:?}. Their pins would fall out of the keep-set and their objects would be collected. Run `scope heal` or `git worktree prune` on the project, then retry."
             )}));
         }
-        listed.push(GcProject { name: p.clone(), bare: paths.projects().dir(p).join(".bare"), worktrees: wts });
+        listed.push(GcProject { name: p.clone(), bare: paths.projects().bare(p), worktrees: wts });
     }
     for p in &a.exclude {
         check_name(p, "project name", false)?;

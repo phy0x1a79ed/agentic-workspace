@@ -15,10 +15,10 @@ Nothing enumerable goes here. If a list changes without this file changing, the 
 
 ## Where you are
 
-Each project is a bare repo at `projects/<project>/.bare/` with one git worktree per scope. You start in the worktree:
+Each project is a folder that holds a bare repo and one git worktree per scope. You start in the worktree:
 
 ```
-projects/<project>/
+<project>/
   .bare/                  # bare git repo
   <scope>/                # git worktree and your cwd. <scope> may nest
     data/                 # versioned data, see § Data
@@ -68,7 +68,7 @@ The CLI (`awm <tool> <verb>`) and HTTP (`POST /invoke`) surfaces keep one comman
   - Run it on mizar. The `dev` worktree is `projects/awm/dev`, and the backup remote is `github`.
   - Build: `scripts/refresh-pins.sh`, with `AWM_DIR` set to `<workspace>/.awm`. Smoke tests: `scripts/run-tests.sh --smoke --changed release`. Rollout: `scripts/rollout.sh --restart <list> <sha>`.
 - Do not open pull requests. Open one only when Tony asks for it.
-- **WARNING** Never commit in the workspace root checkout. On a node that deploys awm, each deploy resets `<workspace>/` onto upstream `release` and discards local commits without a warning. Work in a scope worktree under `projects/` and push the branch. A `reset: moving to …` entry in `git -C <workspace> reflog` shows a deploy ran.
+- **WARNING** Never commit in the workspace root checkout. On a node that deploys awm, each deploy resets `<workspace>/` onto upstream `release` and discards local commits without a warning. Work in a scope worktree and push the branch. A `reset: moving to …` entry in `git -C <workspace> reflog` shows a deploy ran.
 - A push to mizar fails with *branch is currently checked out* when a worktree there holds the branch. This is not a permissions fault. See `PROTOCOLS.md` § *Pushing to mizar*.
 - Do not submodule another project's code. Put a consumer and the library it moves with in one repository, as directories. A stale gitlink fails silently. `projects/metasmith/` is the model.
 

@@ -92,7 +92,7 @@ pub fn fill(caller: &mut Caller, lookup: &Lookup, projects: &Projects) -> Option
         Lookup::Session(a) => {
             caller.session = text(a, "session_id");
             caller.trust = Some(text(a, "trust").unwrap_or_else(|| FAILED_LOOKUP_TRUST.to_string()));
-            caller.scope = text(a, "cwd").and_then(|cwd| projects.scope_of(Path::new(&cwd))).map(|(p, s)| format!("{p}/{s}"));
+            caller.scope = text(a, "cwd").and_then(|cwd| projects.scope_of(Path::new(&cwd))).and_then(|(p, s)| Some(format!("{p}/{}", s?)));
             caller.name = text(a, "name");
             caller.kind = text(a, "kind");
             // reflection says `null` for a session no restricted mode started, and leaves the

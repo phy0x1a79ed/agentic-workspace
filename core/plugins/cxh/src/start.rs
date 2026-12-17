@@ -10,6 +10,7 @@ use std::time::Duration;
 use awm_harness::contract::args::bool_lenient;
 use awm_plugin_sdk::ids::Name;
 use awm_plugin_sdk::CallOpts;
+use awm_projects::Projects;
 use serde_json::{json, Value};
 
 use crate::app::{now_ms, text, App, Done, Fail, Who};
@@ -80,7 +81,7 @@ impl App {
     /// The folder the session starts in, making the scope's worktree when it is absent.
     async fn start_dir(&self, spec: &Spec) -> Done<PathBuf> {
         if let (false, Some(project), Some(scope)) = (spec.lobby, &spec.project, &spec.scope) {
-            let cwd = self.paths.projects_dir().join(project).join(scope);
+            let cwd = Projects::of(&self.paths.workspace).scope(project, scope);
             if !cwd.is_dir() {
                 let opts = CallOpts { timeout: SCOPE_CREATE_TIMEOUT, ..CallOpts::default() };
                 if let Err(e) = self.hub.call_with("scope", "create", json!({"project": project, "scope": scope}), &opts).await {

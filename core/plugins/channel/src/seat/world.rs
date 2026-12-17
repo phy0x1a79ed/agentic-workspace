@@ -119,7 +119,7 @@ impl World for Live {
     }
 
     async fn cd(&self, session: &str, project: &str, scope: &str) -> Result<(), String> {
-        let path = awm_projects::Projects::of(&awm_plugin_sdk::config::workspace_root()).dir(project).join(scope);
+        let path = awm_projects::Projects::of(&awm_plugin_sdk::config::workspace_root()).scope(project, scope);
         if !path.is_dir() {
             return Ok(());
         }

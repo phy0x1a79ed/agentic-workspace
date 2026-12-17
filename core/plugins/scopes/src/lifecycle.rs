@@ -354,7 +354,7 @@ impl Op {
     pub fn resolve_worktree(&self, project: &str, scope: &str, recorded: Option<&str>) -> PathBuf {
         let raw = recorded.map(awm_pycompat::pystr::strip).unwrap_or("");
         if raw.is_empty() {
-            return self.paths.scope(project, scope);
+            return self.paths.projects.scope(project, scope);
         }
         let p = PathBuf::from(raw);
         if p.is_absolute() {
@@ -414,12 +414,12 @@ impl Op {
         })?;
         let mut found = BTreeMap::new();
         for name in names {
-            let bare = self.paths.bare(&name);
+            let bare = self.paths.projects.bare(&name);
             if !bare.is_dir() {
                 continue;
             }
             let Some(branch) = crate::git::head_branch(&bare) else { continue };
-            let worktree = self.paths.scope(&name, &branch);
+            let worktree = self.paths.projects.scope(&name, &branch);
             if worktree.is_dir() && !named.contains(&(name.clone(), branch.clone())) {
                 let wt = path_str(&worktree);
                 found.insert(
@@ -496,7 +496,7 @@ impl Op {
         if report.get("mode").and_then(Value::as_str) == Some("unknown") {
             tracing::warn!("scope {project}/{scope}: {}", report.get("detail").map(crate::args::py_str).unwrap_or_default());
         }
-        let bare = path_str(&self.paths.bare(project));
+        let bare = path_str(&self.paths.projects.bare(project));
         let worktree = path_str(repo_dir);
         self.write(|c| {
             db::ensure_project(c, project, &bare, None)?;
@@ -657,7 +657,7 @@ impl Op {
     }
 
     fn create_locked(&self, req: &CreateReq, tags: &[String]) -> Result<Action, Fail> {
-        let bare = self.paths.bare(&req.project);
+        let bare = self.paths.projects.bare(&req.project);
         if !bare.exists() {
             if req.project == VAGRANT_PROJECT {
                 return Err(Fail::not_found(format!("Vagrant-scopes repo not initialized at {}. Run `awm vagrant-init` first.", bare.display())));
@@ -680,7 +680,7 @@ impl Op {
         }
         let project = req.project.as_str();
         let scope = req.scope.as_deref().expect("checked above");
-        let repo_dir = self.paths.scope(project, scope);
+        let repo_dir = self.paths.projects.scope(project, scope);
         let branch = req.branch_name.clone().filter(|b| !b.is_empty()).unwrap_or_else(|| format!("feat/{scope}"));
 
         let bare_s = path_str(&bare);
@@ -754,11 +754,11 @@ impl Op {
         validate_project(project)?;
         validate_scope(scope)?;
         self.locked(project, || {
-            let bare = self.paths.bare(project);
+            let bare = self.paths.projects.bare(project);
             if !bare.exists() {
                 return Err(Fail::not_found(format!("Project '{project}' has no bare repo at {} — nothing to repair against", bare.display())));
             }
-            let repo_dir = self.paths.scope(project, scope);
+            let repo_dir = self.paths.projects.scope(project, scope);
             if !repo_dir.is_dir() {
                 return Err(Fail::not_found(format!("Worktree not found at {}", repo_dir.display())));
             }
@@ -798,8 +798,8 @@ impl Op {
         validate_project(project)?;
         validate_scope(scope)?;
         self.locked(project, || {
-            let bare = self.paths.bare(project);
-            let repo_dir = self.paths.scope(project, scope);
+            let bare = self.paths.projects.bare(project);
+            let repo_dir = self.paths.projects.scope(project, scope);
             if !bare.exists() {
                 return Err(Fail::not_found(format!("Bare repository not found at {}", bare.display())));
             }
@@ -816,7 +816,7 @@ impl Op {
             let mut merge_msg = String::new();
             if merge {
                 let default = self.default_branch(&bare)?;
-                let main = self.paths.scope(project, &default);
+                let main = self.paths.projects.scope(project, &default);
                 if !main.exists() {
                     return Err(Fail::not_found(format!("Main worktree not found at {}", main.display())));
                 }
@@ -854,8 +854,8 @@ impl Op {
         validate_project(project)?;
         validate_scope(scope)?;
         self.locked(project, || {
-            let bare = self.paths.bare(project);
-            let repo_dir = self.paths.scope(project, scope);
+            let bare = self.paths.projects.bare(project);
+            let repo_dir = self.paths.projects.scope(project, scope);
             let branch = self.scope_branch(project, scope, Some(&repo_dir))?;
             if !bare.exists() {
                 return Err(Fail::not_found(format!("Bare repository not found at {}", bare.display())));
@@ -926,7 +926,7 @@ impl Op {
     fn record(&self, project: &str, scope: &str) -> Result<(String, PathBuf), Fail> {
         Ok(match self.agent_record(project, scope, false)? {
             Some(rec) => (rec.branch, PathBuf::from(rec.worktree)),
-            None => (format!("feat/{scope}"), self.paths.scope(project, scope)),
+            None => (format!("feat/{scope}"), self.paths.projects.scope(project, scope)),
         })
     }
 
@@ -939,7 +939,7 @@ impl Op {
             return Err(Fail::value("gather only supports strategy='merge' (rebase is not meaningful for a shared hub)."));
         }
         self.locked(project, || {
-            let bare = self.paths.bare(project);
+            let bare = self.paths.projects.bare(project);
             if !bare.exists() {
                 return Err(Fail::not_found(format!("Bare repository not found at {}", bare.display())));
             }
@@ -983,7 +983,7 @@ impl Op {
             return Err(Fail::value("scatter only supports strategy='merge' (rebase is not meaningful for fan-out)."));
         }
         self.locked(project, || {
-            let bare = self.paths.bare(project);
+            let bare = self.paths.projects.bare(project);
             if !bare.exists() {
                 return Err(Fail::not_found(format!("Bare repository not found at {}", bare.display())));
             }
@@ -1021,8 +1021,8 @@ impl Op {
         validate_project(project)?;
         validate_scope(scope)?;
         self.locked(project, || {
-            let bare = self.paths.bare(project);
-            let repo_dir = self.paths.scope(project, scope);
+            let bare = self.paths.projects.bare(project);
+            let repo_dir = self.paths.projects.scope(project, scope);
             let branch = self.scope_branch(project, scope, Some(&repo_dir))?;
             if !bare.exists() {
                 return Err(Fail::not_found(format!("Bare repository not found at {}", bare.display())));

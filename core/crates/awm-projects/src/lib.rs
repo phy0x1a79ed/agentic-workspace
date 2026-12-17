@@ -29,6 +29,15 @@ impl Projects {
         if private.is_dir() && !private.is_symlink() { private } else { self.place(project, false) }
     }
 
+    pub fn bare(&self, project: &str) -> PathBuf {
+        self.dir(project).join(".bare")
+    }
+
+    /// Where a scope's worktree goes.
+    pub fn scope(&self, project: &str, scope: &str) -> PathBuf {
+        self.dir(project).join(scope)
+    }
+
     /// Every project's folder, by name.
     pub fn all(&self) -> BTreeMap<String, PathBuf> {
         [&self.open, &self.private]
@@ -41,20 +50,31 @@ impl Projects {
             .collect()
     }
 
-    /// `<project>, <scope>` of a directory inside a project. The scope is the deepest enclosing
-    /// directory that holds a `.git`, else the directory's own path below the project.
-    pub fn scope_of(&self, cwd: &Path) -> Option<(String, String)> {
-        let cwd = cwd.canonicalize().ok()?;
+    /// The folder that holds the project which holds `path`; `projects/` for a path in neither.
+    pub fn root_of(&self, path: &Path) -> &Path {
+        if resolve(path).starts_with(resolve(&self.private)) { &self.private } else { &self.open }
+    }
+
+    /// The project and scope that hold a directory. The scope is the deepest enclosing directory
+    /// with a `.git`, else the directory's own path below the project, and none at the project's
+    /// top.
+    pub fn scope_of(&self, cwd: &Path) -> Option<(String, Option<String>)> {
+        let cwd = resolve(cwd);
         [&self.open, &self.private].into_iter().find_map(|root| {
-            let root = root.canonicalize().ok()?;
+            let root = resolve(root);
             let parts: Vec<String> = cwd.strip_prefix(&root).ok()?.iter().map(|c| c.to_string_lossy().into_owned()).collect();
-            if parts.len() < 2 {
-                return None;
-            }
             let depth = (2..=parts.len()).rev().find(|&d| root.join(parts[..d].join("/")).join(".git").exists()).unwrap_or(parts.len());
-            Some((parts[0].clone(), parts[1..depth].join("/")))
+            Some((parts.first()?.clone(), (depth > 1).then(|| parts[1..depth].join("/"))))
         })
     }
+}
+
+/// `path` with its links followed as far as it exists, and the rest kept.
+pub fn resolve(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => resolve(parent).join(name),
+        _ => path.to_path_buf(),
+    })
 }
 
 #[cfg(test)]
@@ -72,7 +92,7 @@ mod tests {
             std::fs::write(ws.join(wt).join(".git"), "gitdir: x\n").unwrap();
         }
         let at = Projects::of(&ws);
-        let scope = |rel: &str| at.scope_of(&ws.join(rel)).map(|(p, s)| format!("{p}/{s}"));
+        let scope = |rel: &str| at.scope_of(&ws.join(rel)).map(|(p, s)| format!("{p}/{}", s.unwrap_or_default()));
         let check = || {
             assert_eq!(at.dir("open"), ws.join("projects/open"));
             assert_eq!(at.dir("hid"), ws.join("private/projects/hid"));
@@ -82,13 +102,17 @@ mod tests {
             assert_eq!(scope("projects/open/dev/x/src").as_deref(), Some("open/dev/x"), "the nested worktree wins");
             assert_eq!(scope("private/projects/hid/group/one/src").as_deref(), Some("hid/group/one"));
             assert_eq!(scope("private/projects/hid/loose/a").as_deref(), Some("hid/loose/a"), "under no worktree: its own path");
-            assert_eq!(scope("private/projects/hid"), None);
+            assert_eq!(scope("private/projects/hid").as_deref(), Some("hid/"), "a project's top is in no scope");
+            assert_eq!(scope("projects/open/gone/a").as_deref(), Some("open/gone/a"), "a folder that is gone");
+            assert_eq!(at.root_of(&ws.join("private/projects/hid/group/one")), ws.join("private/projects"));
+            assert_eq!(at.root_of(&ws.join("projects/open/dev")), ws.join("projects"));
             assert_eq!(scope("private"), None);
         };
         check();
         std::os::unix::fs::symlink(ws.join("private/projects/hid"), ws.join("projects/hid")).unwrap();
         check();
         assert_eq!(scope("projects/hid/group/one/src").as_deref(), Some("hid/group/one"));
+        assert_eq!(at.root_of(&ws.join("projects/hid/group/one")), ws.join("private/projects"), "the link is followed");
 
         std::os::unix::fs::symlink(ws.join("projects/open"), ws.join("private/projects/open")).unwrap();
         check();

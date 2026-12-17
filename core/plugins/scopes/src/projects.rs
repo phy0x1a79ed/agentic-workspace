@@ -99,7 +99,7 @@ impl Op {
                 awm_pycompat::repr::str_repr(name)
             )));
         }
-        let bare = self.paths.bare(name);
+        let bare = self.paths.projects.bare(name);
         if bare.exists() {
             return Err(Fail::exists(format!("Project '{name}' already exists at {}", bare.display())));
         }
@@ -151,7 +151,7 @@ impl Op {
             std::fs::create_dir_all(&p).map_err(|e| crate::os_fail(&e, &p))?;
         }
         let default = self.default_branch(&bare)?;
-        let worktree = self.paths.scope(name, &default);
+        let worktree = self.paths.projects.scope(name, &default);
         if !worktree.exists() {
             let rel = format!("../{default}");
             let exists = self.git_in(&bare, &["rev-parse", "--verify", &format!("refs/heads/{default}")])?.ok();

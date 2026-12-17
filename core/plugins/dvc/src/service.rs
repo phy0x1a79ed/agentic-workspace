@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use awm_plugin_sdk::{privacy, Call, Hub, Service, VerbError};
+use awm_plugin_sdk::{Call, Hub, Service, VerbError};
 use awm_sight::Sight;
 use serde_json::{json, Value};
 
@@ -182,19 +182,19 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 
 impl Dvc {
     /// The `scope` path, which a peer caller meets as no scope when a mark covers it.
-    fn scope_path(&self, a: &Value, peer: bool) -> Result<String, VerbError> {
+    fn scope_path(&self, a: &Value, reach: &Sight) -> Result<String, VerbError> {
         let s = req_str(a, "scope")?;
-        if peer && privacy::hidden_path(s) {
+        if reach.hides_path(s) {
             return Err(scope_err(format!("not a DVC scope (no .dvc/): {s}")));
         }
         Ok(s.to_string())
     }
 
     /// `(project, scope)`, which a peer caller meets as no worktree when a mark covers it.
-    fn project_scope(&self, a: &Value, peer: bool) -> Result<(String, String), VerbError> {
+    fn project_scope(&self, a: &Value, reach: &Sight) -> Result<(String, String), VerbError> {
         let (project, scope) = (req_str(a, "project")?, req_str(a, "scope")?);
-        if peer && privacy::hidden(project, Some(scope)) {
-            return Err(not_found(format!("No worktree directory for scope '{project}/{scope}' at {}", self.paths.projects().dir(project).join(scope).display())));
+        if reach.hides(project, Some(scope)) {
+            return Err(not_found(format!("No worktree directory for scope '{project}/{scope}' at {}", self.paths.projects().scope(project, scope).display())));
         }
         Ok((project.into(), scope.into()))
     }
@@ -338,18 +338,14 @@ impl Dvc {
         blocking(move || if wait > 0 { globus::wait(api.as_ref(), &id, wait as u64, 15) } else { globus::task_status(api.as_ref(), &id) }).await.map_err(globus_err)
     }
 
-    pub async fn gc(self: &Arc<Self>, a: &Value, peer: bool) -> Result<Value, VerbError> {
+    pub async fn gc(self: &Arc<Self>, a: &Value, reach: Sight) -> Result<Value, VerbError> {
         let projects = match a.get("projects") {
             None | Some(Value::Null) => return Err(VerbError::value("missing required argument: projects")),
             _ => str_list(a, "projects")?,
         };
         let exclude = str_list(a, "exclude")?;
-        if peer {
-            for n in projects.iter().chain(exclude.iter()) {
-                if privacy::hidden(n, None) {
-                    return Err(not_found(format!("Project '{n}' has no bare repo at {}", self.paths.projects().dir(n).join(".bare").display())));
-                }
-            }
+        if let Some(n) = projects.iter().chain(exclude.iter()).find(|n| reach.hides(n, None)) {
+            return Err(not_found(format!("Project '{n}' has no bare repo at {}", self.paths.projects().bare(n).display())));
         }
         let me = self.clone();
         let args = scopedata::GcArgs {
@@ -360,7 +356,7 @@ impl Dvc {
             accept_missing: str_list(a, "accept_missing")?,
         };
         blocking(move || {
-            if peer && scopedata::dvc_wired_projects(&me.paths).iter().any(|n| privacy::hidden(n, None)) {
+            if reach.is_peer() && scopedata::dvc_wired_projects(&me.paths).iter().any(|n| reach.hides(n, None)) {
                 return Ok(json!({"result": "refused", "detail": "gc runs only from this node while it has private projects"}));
             }
             scopedata::gc(&me.paths, args)
@@ -369,18 +365,18 @@ impl Dvc {
     }
 
     pub async fn handle(self: &Arc<Self>, verb: &str, a: Value, sight: Sight) -> Result<Value, VerbError> {
-        let (me, peer) = (self.clone(), sight.is_peer());
+        let (me, reach) = (self.clone(), sight.reach());
         match verb {
             "status" => {
-                let s = self.scope_path(&a, peer)?;
+                let s = self.scope_path(&a, &reach)?;
                 blocking(move || transfer::status(&me.paths, &s)).await
             }
             "resolve" => {
-                let s = self.scope_path(&a, peer)?;
+                let s = self.scope_path(&a, &reach)?;
                 blocking(move || transfer::resolve(&me.paths, &s)).await
             }
             "pull" | "push" => {
-                let s = self.scope_path(&a, peer)?;
+                let s = self.scope_path(&a, &reach)?;
                 let dry = truthy(a.get("dry_run"));
                 let pull = verb == "pull";
                 blocking(move || if pull { transfer::pull(&me.paths, me.api.as_ref(), &s, dry) } else { transfer::push(&me.paths, me.api.as_ref(), &s, dry) }).await
@@ -396,18 +392,18 @@ impl Dvc {
             "runs" => self.runs(&a).await,
             "schedule" => self.schedule(&a).await,
             "scope_status" => {
-                let (p, s) = self.project_scope(&a, peer)?;
+                let (p, s) = self.project_scope(&a, &reach)?;
                 blocking(move || scopedata::scope_status(&me.paths, &p, &s)).await
             }
             "mount" => {
-                let (p, s) = self.project_scope(&a, peer)?;
+                let (p, s) = self.project_scope(&a, &reach)?;
                 let chunks = match a.get("chunks") {
                     None | Some(Value::Null) => None,
                     _ => Some(str_list(&a, "chunks")?),
                 };
                 blocking(move || scopedata::mount(&me.paths, &me.hook_bin, &p, &s, chunks)).await
             }
-            "gc" => self.gc(&a, peer).await,
+            "gc" => self.gc(&a, reach).await,
             other => Err(VerbError::value(format!("unknown verb {other}"))),
         }
     }
