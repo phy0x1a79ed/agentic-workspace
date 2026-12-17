@@ -156,3 +156,15 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Design.**
 - Houston has no model switch and no handoff action. Status shows the model and effort as text.
 - To move work to another model or harness, Tony tells the agent in the chat. The agent starts the new session with `start_other` and closes itself with `retire`.
+
+## cases/new-session, 2026-12-17
+
+**Question.** How does Tony start a session from his phone?
+
+**Tony's words.** "can we have a harness selector -> this shows what models can select". On choosing a workspace: "no workspce, same as now".
+
+**Design.**
+- The form asks for machine, harness, model and effort, in that order. Each choice narrows the next: the harnesses installed on that machine, the models of that harness, the efforts of that model. It remembers the last choices.
+- The remaining allowance shows beside each harness. A model that cannot run now is greyed out with its reason.
+- The form does not ask for a workspace. The first message says what Tony wants, and the agent finds or creates the workspace.
+- A start opens the empty chat.

@@ -20,7 +20,7 @@ cases (walk the real cases through the module design)
 
 ## Waiting on the user
 
-- new session: whether the form asks for a workspace (asked 2026-12-17).
+- notification: Discord or Slack message as now, or push from Houston (asked 2026-12-17).
 - voice: how to renew sign-ins that end (asked 2026-12-17).
 - mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
 
@@ -28,9 +28,7 @@ cases (walk the real cases through the module design)
 
 - cases: "I want to walk through it more ... by thinking through how the real cases and features would fit". One case per message. It also settles what the first version must do.
   - Tony's framing for this topic: "the basic features that are required and see how they plug into the harness system". For each case, say which module shows it and what each harness must provide.
-  - new session (current). Today's New popup in the Trilium panel asks for node, model and effort, remembers the last choice, and starts a blank session (`board.js`). Open: whether Tony also picks a workspace, or the agent finds it from the first message (recommended).
-    - Tony, 2026-12-17: "can we have a harness selector -> this shows what models can select". So the form asks for machine, harness, model and effort, in that order. The harness sets the models, and the model sets the efforts.
-  - notification. The to-do list is settled: it is in Status.
+  - notification (current). The to-do list is settled: it is in Status.
   - layout of the session view: "We can work out like how the tabbing and layout looks later." Proposed: swipe between the four on a phone, side by side on a desktop.
   - provenance tab, pushed by Tony 2026-12-17: "if you find the scope view, I think it shows like provenance and how certain things were generated ... I think the examples with AB48 project where there's like the paragraph and then you can see how each of the lines were traced back to tables. It'd be great if we can just add this as another tab ... Just so it's there and I don't forget about it." He hopes "this doesn't cause a lot of maintenance".
     - Found: awm's `scopeview` service already has this as a Svelte page. Sentences cite down to table rows through question, figure, interpretation, point and prose. The page takes node, project and scope from its address.
@@ -148,4 +146,4 @@ Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes 
 
 ## Closed
 
-- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort
+- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session
