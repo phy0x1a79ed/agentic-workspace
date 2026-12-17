@@ -128,12 +128,15 @@ cases (walk the real cases through the module design)
   - Recommendation for the workspace view: no fork. A file and diff module on CodeMirror for phone and desktop, with unmodified code-server as a later desktop extra. Not tested: a real phone's keyboard and touch scrolling.
 - The stt container's Claude sign-in on alcor is in `~/.local/state/awm/stt/claude`, its own config folder, because a shared `~/.claude` made the container write to alcor's files. `auth status` says it ends 2027-01-15. Use does not renew it: the docs say "Using Claude Code doesn't extend the login", and the date did not move in the test. `claude setup-token` gives a one-year token, but whether dictation works with it is neither documented nor tested. Not tested in the container: real speech, a phone's audio, hours of idling. That no model request was made there rests on the missing transcript, not on network traffic.
 
+- Asking Tony today, read from source (`core/plugins/operations/src/`): `request_human` stores one open ask per session in alcor's `asks` table with how it ended, shows it as "Needs you", and sends a Discord or Slack DM. A reply to the DM is typed into the session as a line (`front.rs` `dm_reply`, `service.rs` `tell`). The panel has no answer box. A newer ask supersedes the older one, so a session cannot hold two.
+- Approvals today: `approval_request` has the types ask, window and credential, in the `requests` table, for 24 h. Windows and credentials need a passkey in alcor's frame and return a signed grant. Plugin commits, browser profiles, SSH certificates and service switches go this way. Claude tool permissions do not exist here, because the sessions run in bypass mode.
+- The Trilium pages are plain scripts in code notes, not Svelte and not frames: Control panel 669 lines, Fleet status 773 lines (nodes, services, edges, call graph, plugins). The nodes, services and edges come from alcor's `/api/metrics`, pulled while the page is visible. The session cards come from vault notes. A port needs the same alcor sign-in, alcor's passkey frame, and new styling on `@awm/primitives`.
+
 ## Workers
 
 All four have reported, and their findings are above. Their evidence is in `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
 
 - claude-probe a67aeb8ba21b8bce3: live dictation text, and why sign-ins end.
-- explore a7a81e37a82dc0bf9: request_human, approvals and the fleet pages as they are today.
 
 Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes that are off. Started on Tony's word. It is outside this interview.
 
