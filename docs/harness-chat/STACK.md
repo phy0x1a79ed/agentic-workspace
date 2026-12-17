@@ -20,7 +20,7 @@ cases (walk the real cases through the module design)
 
 ## Waiting on the user
 
-- question, plan review and approval: which products go into the list (asked 2026-12-17).
+- question, plan review and approval: whether the topic is closed (asked 2026-12-17).
 - voice: how to renew sign-ins that end (asked 2026-12-17).
 - mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
 
@@ -32,7 +32,8 @@ cases (walk the real cases through the module design)
     - So the harness's own question dialogs are not shown: "let's skip questions for now ... just having the model ask is probably fine". A model asks through a verb of `basic`, the same for all harnesses.
     - Plans go in the same list. Tony, 2026-12-17: "Plans are slightly different though. They work more like attachments than anything. It's like the agent producing something and then ... handing it out here as like a product, like here, take a look at this. Maybe that can be like a general thing." "there's entries, I click on one, I can read the question, I can answer back. And that closes the specific question. I don't want like a separate chat." A plan opens as its full markdown, and approving it is "operationally, same as a question".
     - Plan mode stays the harness's own: "if we don't use the plan mode, we want to replicate some of its safeguards, which I think is more hassle than it's worth ... we should just try to link the plan mode into the Houston format". For Claude "it boils down into pressing the correct number key": "just continue without compacting on approval or reject with whatever reason". claude-probe tests the key press. Codex, from its schema only: plan mode is a collaboration mode, the plan streams as an item, and no approval request exists, so approving is the next message in default mode.
-    - Open: which handed-over products go in the list, all shown files or only those that want a look (recommended).
+    - Only what an agent adds on purpose: "I think we want this to be intentional, so the agent needs to literally call something for it to be added to this list. And I guess this should be editable and removable. And then the normal files, I guess, stays in chat as we discussed." Read as: the agent can change or withdraw its own open entry, and Tony can dismiss any entry.
+    - Plans and passkey approvals enter by themselves, because the harness or awm raises them.
   - subagents and background tasks: "this also like huge sub-agent and background task infrastructure that Claude Code has that we also need to somehow copy over"
   - workspace view: "just looking at the workspace". Lift or fork? "I don't know if it would be worth forking something like Visual Studio Code"
   - model and effort
