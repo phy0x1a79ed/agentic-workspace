@@ -66,7 +66,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - Houston's voice module records on the phone, calls `stt`, and puts the text in the message box, where Tony checks it before he sends it.
 - The phone keyboard's dictation is the fallback, because feeding Claude's dictation from a program is not a documented use and an update can break it.
 
-**Evidence.** Two synthetic clips came back right on mizar, about 0.3 s after the key was released. Facts and limits are in `STACK.md`. A container on alcor is not tested yet, because alcor's Claude sign-in has expired. The container gets a sign-in of its own.
+**Evidence.** Two synthetic clips came back right on mizar, about 0.3 s after the key was released. Facts and limits are in `STACK.md`. The container on alcor has a sign-in of its own since 2026-12-17, valid until 2027-01-15. Its test is running.
 
 ## cases/session-tree, 2026-12-17 (first version, "We can iterate on the tree later")
 
@@ -81,3 +81,16 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - Dragging turns the tree and moves in time, and pinching zooms. Zooming in straightens the tree. A slider folds sessions that are close together into one node with a count.
 - Selecting a session highlights the sessions it also links to and lists them. No line is drawn for these.
 - Later, not now: close sessions sliding into a straight Git-style line at high zoom.
+
+## cases/files-and-terminal, 2026-12-17
+
+**Question.** How does Tony change files and run commands on his machines from his phone?
+
+**Tony's words.** "what I'm lacking is some way to manipulate files and run terminal commands through my phone, and I think this Houston should help us with that. That would allow me to do things like log into Codex". "We don't want to re-implement this for all 3 harnesses. That needs to be a Houston specific module." "option A for security makes sense. We may just want to have the page show like a tmux terminal."
+
+**Design.**
+- Two Houston modules, files and terminal, with a small part on every machine. The harness plugins provide nothing here.
+- The terminal shows a tmux session on the machine. It stays when the page closes, and a computer can attach to the same one. A row of keys gives what a phone lacks: Esc, Tab, Ctrl and the arrows.
+- Files: browse from the session's folder, open, edit, upload, download, rename, and delete after a confirmation. The editor is CodeMirror.
+- Both work on every machine that is on, except alcor, which holds the sign-ins and approvals, and deneb, which is public.
+- One lock covers everything that acts. Reading works on the 12-hour sign-in. Sending a message, using the terminal or changing a file needs a passkey tap, which lasts until one hour after the last action. This also settles who may type into a session, under deneb-endpoint.

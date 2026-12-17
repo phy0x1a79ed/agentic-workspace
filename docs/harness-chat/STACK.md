@@ -20,24 +20,13 @@ cases (walk the real cases through the module design)
 
 ## Waiting on the user
 
-- files and terminal: whether the topic is closed. Its one question is answered.
-- voice: the code from the Claude sign-in on alcor. Tony has the link and pastes the code in this chat. The sign-in waits in the tmux session `stt-signin` on alcor. Steps once the code is here:
-  1. `ssh alcor`, type the code with `tmux send-keys -l`, then Enter, and read the pane.
-  2. Check with `CLAUDE_CONFIG_DIR=~/.local/state/awm/stt/claude ~/.local/bin/claude auth status`. Never read or print the credential file.
-  3. End the tmux session `stt-signin` by name.
-  4. Resume claude-probe for the container test, with that folder mounted read-write as the container's own config folder and nothing else of `~/.claude`.
-  5. If the link has expired, start the sign-in again the same way and send a new link.
+- question, plan review and approval: how they show on the phone (asked 2026-12-17).
 
 ## Stack (top first)
 
 - cases: "I want to walk through it more ... by thinking through how the real cases and features would fit". One case per message. It also settles what the first version must do.
   - Tony's framing for this topic: "the basic features that are required and see how they plug into the harness system". For each case, say which module shows it and what each harness must provide.
-  - files and terminal (current): "what I'm lacking is some way to manipulate files and run terminal commands through my phone, and I think this Houston should help us with that. That would allow me to do things like log into Codex". Widens what a stolen sign-in can do, so it goes with the sign-in topic.
-    - Agreed 2026-12-17: one lock for everything that acts ("option A for security makes sense"). Reading works on the 12-hour sign-in. Sending a message, using the terminal or changing a file needs a passkey tap, which lasts until one hour after the last action. This also answers "who may type into a session" under deneb-endpoint.
-    - Terminal: "We may just want to have the page show like a tmux terminal". So the module shows a tmux session on the machine. It stays when the page closes, and a computer can attach to the same one. A row of keys a phone lacks: Esc, Tab, Ctrl, arrows.
-    - Files, proposed: browse from the session's folder, open, edit (CodeMirror), upload, download, rename, delete with a confirmation.
-    - Every machine that is on, except alcor and deneb, proposed. alcor holds the sign-ins and approvals, and deneb is public.
-  - question, plan review, approval. Requirement from Tony's own use: a question never blocks reading the chat history.
+  - question, plan review, approval (current). Requirement from Tony's own use: a question never blocks reading the chat history.
   - subagents and background tasks: "this also like huge sub-agent and background task infrastructure that Claude Code has that we also need to somehow copy over"
   - workspace view: "just looking at the workspace". Lift or fork? "I don't know if it would be worth forking something like Visual Studio Code"
   - model and effort
@@ -130,14 +119,14 @@ cases (walk the real cases through the module design)
   - Monaco, its editor alone, is 850 KB, and its README says mobile browsers are not supported. CodeMirror 6 with its diff view is 177 KB and ready in under a second on the emulated phone.
   - A fork means a patch set on a project that releases every week. code-server carries 29 patches. All of these are MIT. Non-Microsoft builds may not use Microsoft's extension store.
   - Recommendation for the workspace view: no fork. A file and diff module on CodeMirror for phone and desktop, with unmodified code-server as a later desktop extra. Not tested: a real phone's keyboard and touch scrolling.
-- alcor's Claude sign-in has expired, since about 2026-11-25, so dictation in a container there is not tested. The container itself started Claude in about 12 s. The service should get its own sign-in and its own config folder, because a shared `~/.claude` made the container write to alcor's files.
+- The stt container's Claude sign-in on alcor is in `~/.local/state/awm/stt/claude`, its own config folder, because a shared `~/.claude` made the container write to alcor's files. `auth status` says it ends 2027-01-15. Whether use renews it is open.
 
 ## Workers
 
-All four have reported, and their findings are above. None is running. Their evidence is in `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`. claude-probe a67aeb8ba21b8bce3 can rerun the container test once alcor is signed in.
+All four have reported, and their findings are above. claude-probe a67aeb8ba21b8bce3 is running the container test on alcor again, and checks whether the sign-in renews. Their evidence is in `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
 
 Session journal-sync/plan (scope awm/journal-sync): readable journals for nodes that are off. Started on Tony's word. It is outside this interview.
 
 ## Closed
 
-- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version)
+- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal
