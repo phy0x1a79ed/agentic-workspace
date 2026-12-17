@@ -112,17 +112,14 @@ pub fn dvc_output_paths(root: &Path) -> Vec<String> {
     out.into_iter().collect()
 }
 
-/// Each project's shared-chunk store, `projects/<p>/data`. No pin names it.
+/// Each project's shared-chunk store, `data` in its folder. No pin names it.
 pub fn shared_store_paths(root: &Path) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    if let Ok(rd) = fs::read_dir(root.join("projects")) {
-        for e in rd.flatten() {
-            let proj = e.path();
-            if proj.join(".bare").exists() && proj.join("data").is_dir() {
-                out.push(normpath(&proj.join("data")).to_string_lossy().into_owned());
-            }
-        }
-    }
+    let mut out: Vec<String> = awm_projects::Projects::of(root)
+        .all()
+        .into_values()
+        .filter(|p| p.join(".bare").exists() && p.join("data").is_dir())
+        .map(|p| normpath(&p.join("data")).to_string_lossy().into_owned())
+        .collect();
     out.sort();
     out
 }

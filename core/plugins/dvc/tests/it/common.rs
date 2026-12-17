@@ -27,7 +27,7 @@ impl Ws {
     }
 
     pub fn projects(&self) -> PathBuf {
-        self.paths.projects()
+        self.paths.workspace.join("projects")
     }
 
     pub fn dao(&self) -> Arc<RunsDao> {

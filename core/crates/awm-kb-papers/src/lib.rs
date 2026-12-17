@@ -14,7 +14,7 @@ use awm_index::fields::{Class, Field, Fields};
 use awm_index::grammar::SourceFilter;
 use awm_index::sql::{id_list, Veil};
 use awm_index::{Index, Spec, Store};
-use awm_kb_source::{Ask, Source, SourceError};
+use awm_kb_source::{Ask, Reader, Source, SourceError};
 use futures::future::BoxFuture;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -195,7 +195,7 @@ impl Source for Papers {
         })
     }
 
-    fn get<'a>(&'a self, id: &'a str, _veil: &'a Veil, _session: Option<&'a str>) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>> {
+    fn get<'a>(&'a self, id: &'a str, _reader: &'a Reader) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>> {
         Box::pin(async move { self.generation().await?.index.document(id, "true").await.map_err(SourceError::of) })
     }
 

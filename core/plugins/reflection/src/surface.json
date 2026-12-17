@@ -277,7 +277,7 @@
   {
    "name": "start_other",
    "tool": "reflection_start_other",
-   "description": "Start a new top-level agent (session), in a scope or the lobby. With a human's permission, start a named background Claude Code session in a scope's worktree, creating the worktree if it is absent, and return its job id and the `claude attach` command. Get a human's permission before you start a session. Permission is a human's message to you, a plan a human approved that names the session, a task brief from a human that asks for it, or a human's precedent for that kind of start. A chat line counts only at level trusted. A session passes on only what a human allowed. Without permission, ask in the chat, or with `operations request_human` in a background session. Refuses on a station, for a caller that is not a domestic peer, when no Claude Code daemon runs, when the worktree is untrusted, or when a live session already holds the name or the scope. The new session claims its scope, and a stop ends the claim. A lobby start claims nothing until its `cd`. A worktree of an awm project is trusted first, not refused. The session defaults to skip-permissions. `model` defaults to opus and `effort` to medium. Pick a smaller model and lower effort for mechanical work. High is the upper limit, so xhigh and max are refused on any model. A call that names Fable needs the user to agree first: ask in the chat. When a human asks for a new agent with no task, pass suggest:true, pin:true and no prompt. Every caller gets the same session, whoever it is. Reflection starts the typed line with `from <session name>@<node> [job <id>]: `, built from the caller the gateway stamped, so the receiver sees who sent it.",
+   "description": "Start a new top-level agent (session), in a scope or the lobby. With a human's permission, start a named background session in a scope's worktree, creating the worktree if it is absent, and return its job id and the `claude attach` command. Get a human's permission before you start a session. Permission is a human's message to you, a plan a human approved that names the session, a task brief from a human that asks for it, or a human's precedent for that kind of start. A chat line counts only at level trusted. A session passes on only what a human allowed. Without permission, ask in the chat, or with `operations request_human` in a background session. Refuses on a station, for a caller that is not a domestic peer, when no Claude Code daemon runs, when the worktree is untrusted, or when a live session already holds the name or the scope. The new session claims its scope, and a stop ends the claim. A lobby start claims nothing until its `cd`. A worktree of an awm project is trusted first, not refused. The session defaults to skip-permissions. `model` picks the harness: opus, sonnet, haiku or fable run on Claude Code, and `models` lists what Codex and the DeepSeek harness offer. Without a model, the session runs opus at medium effort on Claude Code. A harness refuses an argument it cannot honour, by name, and starts nothing. Name a model that `models` marks named_only only when Tony named it. Pick a smaller model and lower effort for mechanical work. High is the upper limit, so xhigh and max are refused on any model. A call that names Fable needs the user to agree first: ask in the chat. When a human asks for a new agent with no task, pass suggest:true, pin:true and no prompt. Every caller gets the same session, whoever it is. Reflection starts the typed line with `from <session name>@<node> [job <id>]: `, built from the caller the gateway stamped, so the receiver sees who sent it.",
    "params": [
     {
      "name": "project",
@@ -312,16 +312,25 @@
      "description": "The session's name; defaults to the scope."
     },
     {
+     "name": "platform",
+     "enum": [
+      "cc",
+      "cx",
+      "ds"
+     ],
+     "description": "The harness: cc Claude Code, cx Codex, ds DeepSeek. Needed only when two harnesses offer the model."
+    },
+    {
      "name": "model",
      "type": "string",
      "required": false,
-     "description": "A model alias or full name. Defaults to opus."
+     "description": "A model alias or full name. It picks the harness. Defaults to opus on Claude Code."
     },
     {
      "name": "effort",
      "type": "string",
      "required": false,
-     "description": "low, medium or high. Defaults to medium. High is the upper limit; xhigh and max are refused."
+     "description": "low, medium or high. Defaults to medium on Claude Code and to the model's own default elsewhere. High is the upper limit; xhigh and max are refused."
     },
     {
      "name": "permission",
@@ -405,6 +414,12 @@
     }
    ],
    "timeout": 1800
+  },
+  {
+   "name": "models",
+   "tool": "reflection_models",
+   "description": "The models that each harness on this node offers, with their effort levels, whether each can run now and why not, and what is left of each paid allowance. start_other takes a model from here.",
+   "params": []
   },
   {
    "name": "list_other",
@@ -612,12 +627,15 @@
   {
    "name": "session_of",
    "tool": "reflection_session_of",
-   "description": "The session that a process on this node belongs to, for a service that holds a stamped caller pid. Asks every harness plugin.",
+   "description": "The session that a process on this node belongs to, or that holds a session key, for a service that holds a stamped caller pid. Asks every harness plugin.",
    "params": [
     {
      "name": "pid",
-     "type": "integer",
-     "required": true
+     "type": "integer"
+    },
+    {
+     "name": "key",
+     "description": "The key that a harness gave the session. It names the session when the process runs several."
     }
    ],
    "surfaces": [

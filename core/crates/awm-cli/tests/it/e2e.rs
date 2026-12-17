@@ -464,6 +464,27 @@ fn gateway_end_to_end() {
     assert!(far.to_string().contains("may not run a verb on another node (alcor)"), "a `node` argument is gated too: {far}");
     write(&node.state.join("sessions.json"), "{}");
 
+    // A harness that runs many sessions in one process owns the pid, and a key says which one
+    // calls. No key, or another session's id in its place, is untrusted and never the shell.
+    let other = format!("cx{}", "01a28369f5f77a33a3faa3ab390c8acb");
+    write(&node.state.join("sessions.json"), &json!({
+        "4242": {"ok": true, "known": false, "owned": true, "mode": null, "reason": "no key"},
+        "4242:key-a": {"ok": true, "known": true, "session_id": other, "trust": "trusted", "mode": null, "cwd": "/"},
+        "key-a": {"ok": true, "known": true, "session_id": other, "trust": "trusted", "mode": null, "cwd": "/"},
+    }).to_string());
+    let keyed = |pid: &str, key: &str| -> Value {
+        http().post(format!("{url}/invoke")).header("X-Awm-Session-Pid", pid).header("X-Awm-Session-Key", key)
+            .json(&json!({"name": "fake", "args": {"verb": "whoami"}})).send().unwrap().json().unwrap()
+    };
+    for (pid, why) in [("4242", "the pid's harness knows the key"), ("999999", "a detached shell keeps its key")] {
+        let who: Value = serde_json::from_str(keyed(pid, "key-a")["result"].as_str().unwrap()).unwrap();
+        assert_eq!(who["caller"]["session"], json!(other), "{why}: {who}");
+    }
+    for refused in [as_session(json!({"verb": "whoami"})), keyed("4242", &other), keyed("999999", "forged")] {
+        assert!(refused["result"].is_null() && refused.to_string().contains("may not call fake.whoami"), "{refused}");
+    }
+    write(&node.state.join("sessions.json"), "{}");
+
     // A plugin gets the secrets its manifest lists, and nothing else of the node's (R116 item 1).
     let env_of = |tool: &str, name: &str| -> String {
         let (code, out, errout) = cli(&url, &[tool, "env", "--name", name]);

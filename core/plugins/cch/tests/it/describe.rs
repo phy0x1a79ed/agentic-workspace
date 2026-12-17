@@ -58,12 +58,17 @@ fn differences() -> Vec<String> {
 }
 
 /// The listed changes against the baseline. `start` drops both copies of `task_id` and `role`,
-/// which cards no longer take, and its duplicate `suggest`. `private` is new. `stop` also types /exit into a terminal session. `resume` gains `model` and `effort`. `daemon_ensure` names `awm gateway service-restart`. Every verb but `resolve` drops `pid`: the call's identity names the caller. The rows of `list` gain `session_id`, `parent`, `alive`, `transcript` and `task_id`,
+/// which cards no longer take, and its duplicate `suggest`. `private`, `models` and `allowance` are new, and `resolve` takes `key`. `stop` also types /exit into a terminal session. `resume` gains `model` and `effort`. `daemon_ensure` names `awm gateway service-restart`. Every verb but `resolve` drops `pid`: the call's identity names the caller. The rows of `list` gain `session_id`, `parent`, `alive`, `transcript` and `task_id`,
 /// which the describe does not show: `verbs.rs` tests them.
 #[test]
 fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
     let want = [
+        "models: new verb",
+        "allowance: new verb",
         "private: new verb",
+        r#"resolve: param "pid" changed or moved"#,
+        r#"resolve: param "key" changed or moved"#,
+        "resolve: drops param pid",
         "status: drops param pid",
         "send: drops param pid",
         "interrupt: drops param pid",
@@ -92,7 +97,7 @@ fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
 
 #[test]
 fn the_timeouts_match_the_python_manifest() {
-    let want: [(&str, Option<u64>); 31] = [
+    let want: [(&str, Option<u64>); 33] = [
         ("platform", None),
         ("resolve", Some(30)),
         ("find", Some(30)),
@@ -108,6 +113,8 @@ fn the_timeouts_match_the_python_manifest() {
         ("mode", Some(60)),
         ("remote_control", Some(60)),
         ("mcp", Some(60)),
+        ("models", None),
+        ("allowance", Some(40)),
         ("link", Some(30)),
         ("adopt", Some(30)),
         ("revive_pinned", Some(600)),

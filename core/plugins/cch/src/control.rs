@@ -206,8 +206,6 @@ pub trait Effects: Clone + Send + Sync + 'static {
     fn home(&self) -> &ClaudeHome;
     /// The promise store the caller's own `/model`/`/effort` outcome is written onto.
     fn promises(&self) -> &Promises;
-    /// The workspace's projects directory: a worktree under it is one awm created.
-    fn projects_root(&self) -> PathBuf;
     /// Open `t`'s screen to read it and press keys.
     fn open_screen(&self, t: &Target) -> impl Future<Output = Result<Screen<Self::Lane>, ControlError>> + Send;
     /// Type `text` into another session and submit it.
@@ -228,8 +226,8 @@ pub trait Effects: Clone + Send + Sync + 'static {
     fn await_output(&self, t: &Target, line: &str, since_ms: i64) -> impl Future<Output = Option<String>> + Send;
     /// Whether `/cd dir` would move without opening Claude Code's trust dialog.
     fn trusted(&self, dir: &Path) -> impl Future<Output = bool> + Send;
-    /// Record trust for an awm worktree under `projects_root`; the entries added.
-    fn grant_awm_worktree(&self, dir: &Path, projects_root: &Path) -> impl Future<Output = Vec<String>> + Send;
+    /// Record trust for a worktree awm created; the entries added.
+    fn grant_awm_worktree(&self, dir: &Path) -> impl Future<Output = Vec<String>> + Send;
     /// Run `job` detached.
     fn spawn(&self, job: Detached);
 }
@@ -858,7 +856,7 @@ pub async fn cd<E: Effects>(
         return Ok(reason(format!("{shown} is not a directory on this node")));
     }
     if !fx.trusted(&want).await {
-        let granted = fx.grant_awm_worktree(&want, &fx.projects_root()).await;
+        let granted = fx.grant_awm_worktree(&want).await;
         if !granted.is_empty() {
             tracing::info!("reflection: trusted awm worktree {shown} ({})", granted.join(", "));
         }
@@ -921,10 +919,11 @@ pub async fn cd<E: Effects>(
     Ok(out)
 }
 
+/// The session's folder as its record writes it. A session that reached its folder through a link
+/// still has to move to the folder itself.
 async fn cwd(home: &ClaudeHome, t: &Target) -> Option<String> {
     let record = target::read_session_record(home, t.pid).await.ok()?;
-    let cwd = record.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty())?;
-    Some(realpath(cwd).await.to_string_lossy().into_owned())
+    record.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string)
 }
 
 async fn await_cwd(home: &ClaudeHome, t: &Target, want: &str, wait: Wait) -> bool {
@@ -1747,10 +1746,6 @@ impl<W: ResumeWatch<Tail> + Clone + Send + Sync + 'static> Effects for Live<W> {
         &self.parts.promises
     }
 
-    fn projects_root(&self) -> PathBuf {
-        self.parts.paths.projects_dir()
-    }
-
     async fn open_screen(&self, t: &Target) -> Result<Screen<AnyLane>, ControlError> {
         let lane = self.parts.host.resolve(t.pid, None).await?;
         let lock = walk_lock(&lane);
@@ -1801,8 +1796,8 @@ impl<W: ResumeWatch<Tail> + Clone + Send + Sync + 'static> Effects for Live<W> {
         trust::trusted(dir, self.home()).await
     }
 
-    async fn grant_awm_worktree(&self, dir: &Path, projects_root: &Path) -> Vec<String> {
-        trust::grant_awm_worktree(dir, projects_root, self.home()).await
+    async fn grant_awm_worktree(&self, dir: &Path) -> Vec<String> {
+        trust::grant_awm_worktree(dir, self.parts.paths.projects().root_of(dir), self.home()).await
     }
 
     fn spawn(&self, job: Detached) {
@@ -1978,8 +1973,6 @@ mod tests {
         trust_all: bool,
         trusted: HashSet<PathBuf>,
         grant_works: bool,
-        grants: Vec<(PathBuf, PathBuf)>,
-        projects_root: PathBuf,
         output: Option<String>,
         output_seen: Vec<String>,
         output_forbidden: bool,
@@ -2050,8 +2043,6 @@ mod tests {
                 trust_all: false,
                 trusted: HashSet::new(),
                 grant_works: false,
-                grants: Vec::new(),
-                projects_root: root.join("projects"),
                 output: None,
                 output_seen: Vec::new(),
                 output_forbidden: false,
@@ -2178,10 +2169,6 @@ mod tests {
             &self.promises
         }
 
-        fn projects_root(&self) -> PathBuf {
-            self.s().projects_root.clone()
-        }
-
         async fn open_screen(&self, t: &Target) -> Result<Screen<FakeScreen>, ControlError> {
             let mut s = self.s();
             s.opened.push(t.clone());
@@ -2233,9 +2220,8 @@ mod tests {
             s.trust_all || s.trusted.contains(dir)
         }
 
-        async fn grant_awm_worktree(&self, dir: &Path, projects_root: &Path) -> Vec<String> {
+        async fn grant_awm_worktree(&self, dir: &Path) -> Vec<String> {
             let mut s = self.s();
-            s.grants.push((dir.to_path_buf(), projects_root.to_path_buf()));
             if !s.grant_works {
                 return Vec::new();
             }
@@ -2597,6 +2583,19 @@ mod tests {
                 (OTHER_JOB.to_string(), RECONNECT_AFTER_MOVE.to_string(), sender::ATTEMPTS),
             ]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_cd_moves_a_session_whose_folder_is_a_link_to_the_new_one() {
+        let w = World::new();
+        let there = moves(&w);
+        let link = w.root.join("old-place");
+        std::os::unix::fs::symlink(&there, &link).unwrap();
+        w.set_cwd(parent(), &shown(&link));
+        let out = cd(&w, &shown(&link), Some(sid(OTHER_JOB).as_str()), me_(), "").await.unwrap();
+        assert!(out["moved"] == json!(true) && out["cwd"] == json!(shown(&there)), "{out}");
+        let again = cd(&w, &shown(&there), Some(sid(OTHER_JOB).as_str()), me_(), "").await.unwrap();
+        assert_eq!(again["changed"], json!(false), "{again}");
     }
 
     #[tokio::test]

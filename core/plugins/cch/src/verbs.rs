@@ -1,4 +1,4 @@
-//! Tool `harness-cc`, the harness contract over Claude Code sessions: its 29 verbs as one table of
+//! Tool `harness-cc`, the harness contract over Claude Code sessions: its verbs as one table of
 //! specs, and the dispatcher that maps each verb's arguments onto the module that does the work.
 //!
 //! A verb that acts on a session names it with `session_id` (R9). Without one it acts on the
@@ -13,6 +13,7 @@ use awm_harness::contract::args::{bool_lenient, int_lenient};
 use awm_harness::contract::{self, find_params, target_params};
 use awm_plugin_sdk::{privacy, procfs, Call, Service, VerbError};
 use awm_plugin_sdk::ids::{Platform, SessionId};
+use awm_sight::Sight;
 use serde_json::{json, Map, Value};
 
 use crate::app::{Backend, Life, Op, PeerCall, PoolOp, Who};
@@ -23,7 +24,7 @@ use crate::lifecycle;
 use crate::resume::{r9, PLATFORM};
 use crate::sender::{SendError, SendRequest};
 use crate::target::ResolveError;
-use crate::{transcript, watcher};
+use crate::{catalogue, transcript, watcher};
 
 pub const TOOL: &str = "harness-cc";
 pub const NAME: &str = "Claude Code";
@@ -35,7 +36,9 @@ pub const DESCRIPTION: &str = "The Claude Code harness: finds, starts, stops, re
 pub const CONTRACT_VERBS: [&str; 12] =
     ["platform", "resolve", "find", "status", "list", "send", "interrupt", "start", "stop", "resume", "set", "compact"];
 /// The optional verbs `platform` lists as capabilities: every verb outside the contract.
-pub const OPTIONAL_VERBS: [&str; 19] = [
+pub const OPTIONAL_VERBS: [&str; 21] = [
+    "models",
+    "allowance",
     "mode",
     "remote_control",
     "mcp",
@@ -127,7 +130,7 @@ pub fn specs() -> Vec<Spec> {
         spec(
             "resolve",
             "Whether the session at pid is a Claude Code session, and which.",
-            json!([req("pid", "integer", "")]),
+            json!([opt("pid", "integer", ""), opt("key", "string", "Not read: a Claude Code process runs one session.")]),
             Some(30),
         ),
         spec("find", "The sessions, live or stopped, whose whole name is name, any case.", Value::Array(find_params()), Some(30)),
@@ -212,6 +215,8 @@ pub fn specs() -> Vec<Spec> {
             ]),
             Some(60),
         ),
+        spec("models", "The models a session can start on, with their effort levels.", json!([]), None),
+        spec("allowance", "What is left of the Claude plan, as Claude Code's own /usage prints it.", json!([]), Some(40)),
         spec("link", "A session's claude.ai link.", targeted(vec![]), Some(30)),
         spec("adopt", "Take on a job started outside start.", targeted(vec![]), Some(30)),
         spec("revive_pinned", "Resume each pinned job whose process is gone.", json!([]), Some(600)),
@@ -300,7 +305,10 @@ pub fn serve<B: Backend>(svc: Service, app: Arc<App<B>>) -> Service {
         let (verb, app) = (spec.verb, app.clone());
         let svc = svc.verb(TOOL, verb, spec.description, spec.params, move |c: Call| {
             let app = app.clone();
-            async move { app.handle(verb, &c.args, &Who::of(&c)).await }
+            async move {
+                let out = app.handle(verb, &c.args, &Who::of(&c)).await?;
+                Ok::<Value, VerbError>(if verb == "list" { Sight::of(&c).trim(out, "sessions") } else { out })
+            }
         });
         match spec.timeout {
             Some(t) => svc.timeout(Duration::from_secs(t)),
@@ -609,17 +617,24 @@ fn named(args: &Value, who: &Who) -> Result<Option<String>, ResolveError> {
 /// The verb table over its effects.
 pub struct App<B> {
     pub backend: B,
+    usage: catalogue::Usage,
 }
 
 impl<B: Backend> App<B> {
     pub fn new(backend: B) -> Self {
-        Self { backend }
+        Self { backend, usage: catalogue::Usage::default() }
     }
 
     /// Run one verb for `who`.
     pub async fn handle(&self, verb: &str, args: &Value, who: &Who) -> Result<Value, VerbError> {
         let out = match verb {
-            "platform" => Ok(contract::platform(PLATFORM, NAME, &OPTIONAL_VERBS)),
+            "platform" => {
+                let options = start_params();
+                let names: Vec<&str> = options.as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()).collect();
+                Ok(contract::platform(PLATFORM, NAME, &OPTIONAL_VERBS, &names))
+            }
+            "models" => Ok(json!({"ok": true, "models": catalogue::models()})),
+            "allowance" => Ok(json!({"ok": true, "allowance": [self.usage.read(self.backend.paths()).await]})),
             "resolve" => self.resolve(args).await,
             "find" => self.find(args).await,
             "status" => self.status(args, who).await,

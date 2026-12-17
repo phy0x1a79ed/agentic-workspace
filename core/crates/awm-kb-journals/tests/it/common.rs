@@ -22,6 +22,12 @@ pub struct Fake {
     pub live: Mutex<Vec<String>>,
     /// Each wake as `(project/scope, skipped session, text)`.
     pub woken: Mutex<Vec<(String, String, String)>>,
+    /// The node that keeps the copies, while the link to it is up.
+    pub cache: Mutex<Option<Arc<awm_kb_journals::cache::Cache>>>,
+    /// Each page sent to it.
+    pub pages: Mutex<Vec<Value>>,
+    /// Told after each page the cache answered.
+    pub paged: tokio::sync::Notify,
 }
 
 impl Outside for Fake {
@@ -47,6 +53,21 @@ impl Outside for Fake {
         Box::pin(async move {
             self.woken.lock().unwrap().push((format!("{project}/{scope}"), skip.into(), text));
             Ok(self.live.lock().unwrap().iter().filter(|s| *s != skip).cloned().collect())
+        })
+    }
+    fn takes_pages(&self, _: &str) -> bool {
+        self.cache.lock().unwrap().is_some()
+    }
+    fn cache_push<'a>(&'a self, _: &'a str, args: Value) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let cache = self.cache.lock().unwrap().clone().ok_or("the link is down")?;
+            let page = args.get("page").cloned().map(|p| serde_json::from_value(p).unwrap());
+            let held = cache.take("capella", page).await.map_err(|e| e.message)?;
+            if let Some(p) = args.get("page") {
+                self.pages.lock().unwrap().push(p.clone());
+                self.paged.notify_one();
+            }
+            Ok(json!({"held": held}))
         })
     }
 }
@@ -101,12 +122,17 @@ pub async fn from_dir(dir: tempfile::TempDir, node: &str) -> Rig {
 }
 
 pub fn peer(node: &str) -> Who {
-    Who::trusted().from_node(Some(node))
+    Who { remote: Some(node.into()), ..Who::service() }
+}
+
+/// A trusted session on this node that works in `scope`, or a plain shell.
+pub fn session(scope: Option<&str>) -> Who {
+    Who { trust: Some("trusted".into()), scope: scope.map(str::to_string), ..Who::default() }
 }
 
 impl Rig {
     pub async fn call(&self, verb: &str, args: Value) -> Result<Value, Fail> {
-        self.j.call_verb(verb, &args, &Who::trusted()).await
+        self.j.call_verb(verb, &args, &Who::service()).await
     }
 
     pub async fn call_as(&self, verb: &str, args: Value, who: &Who) -> Result<Value, Fail> {

@@ -3,10 +3,11 @@
 
 use std::sync::LazyLock;
 
+use awm_sight::Sight;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
-use crate::caller::Exclusion;
+use crate::caller::{hides_post, Who};
 use crate::posts::{and, eq, Post};
 use crate::schema::JOURNAL;
 use crate::{py_str, py_repr, truthy, Fail, Journals, Result};
@@ -98,9 +99,9 @@ fn entry(p: &Post, tag_scope: bool) -> Vec<String> {
 
 impl Journals {
     /// `render.generate_history_md`: the scope's own journal entries, then its project's.
-    pub async fn history_md(&self, project: &str, scope: &str, exclude: &Exclusion) -> Result<String> {
+    pub async fn history_md(&self, project: &str, scope: &str, sight: &Sight, inbox: &Sight) -> Result<String> {
         let mut preface = format!("# Project History: {project}\n\n");
-        let unread = self.unread_count(project, scope, None, exclude).await?;
+        let unread = self.unread_count(project, scope, inbox).await?;
         if unread > 0 {
             preface.push_str(&format!(
                 "**Inbox:** {unread} unread message{} at render time. Read the digest with `journal(verb=\"inbox\", args={{project:\"{project}\", scope:\"{scope}\"}})`.\n\n",
@@ -112,7 +113,7 @@ impl Journals {
             .scan(&and(&[eq("owner_project", project), crate::posts::has_tag(JOURNAL)]))
             .await?
             .into_iter()
-            .filter(|p| !exclude.hides(p, &names))
+            .filter(|p| !hides_post(sight, p, &names))
             .collect();
         journals.sort_by_key(|p| std::cmp::Reverse((p.ms, p.seq)));
         let (own, others): (Vec<&Post>, Vec<&Post>) = journals.iter().partition(|p| p.scope == scope);
@@ -150,8 +151,8 @@ impl Journals {
         Ok(format!("{preface}{}", sections.join("\n")))
     }
 
-    /// `render.render`: the history as the caller may see it: a caller over an edge sees no marked channel.
-    pub async fn render(&self, project: &Value, scope: &Value, remote: bool) -> Result<Value> {
+    /// `render.render`: the history as the caller may see it.
+    pub async fn render(&self, project: &Value, scope: &Value, who: &Who) -> Result<Value> {
         let (Value::String(project), Value::String(scope)) = (project, scope) else {
             let bad = if project.is_string() { scope } else { project };
             let which = if project.is_string() { "scope" } else { "project" };
@@ -160,7 +161,7 @@ impl Journals {
         };
         validate_project(project)?;
         validate_scope(scope)?;
-        let content = self.history_md(project, scope, &Exclusion::of(remote)).await?;
+        let content = self.history_md(project, scope, &who.sight(), &who.inbox_sight(project, scope)).await?;
         let lines = awm_pycompat::pystr::splitlines(&content, false).len();
         Ok(json!({"content": content, "history_lines": lines}))
     }

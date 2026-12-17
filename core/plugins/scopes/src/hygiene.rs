@@ -75,8 +75,8 @@ impl Op {
         let mut held = vec![];
         for (project, scope, branch) in rows {
             let hold = |held: &mut Vec<Value>, why: String| held.push(json!({"project": project, "scope": scope, "why": why}));
-            let bare = self.paths.bare(&project);
-            let worktree = self.paths.projects.join(&project).join(&scope);
+            let bare = self.paths.projects.bare(&project);
+            let worktree = self.paths.projects.scope(&project, &scope);
             if !bare.is_dir() || !worktree.is_dir() {
                 continue;
             }

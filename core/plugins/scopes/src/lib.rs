@@ -20,6 +20,7 @@ pub mod names;
 pub mod outbound;
 pub mod private;
 pub mod projects;
+pub mod relocate;
 pub mod search;
 pub mod service;
 pub mod sweep;
@@ -30,6 +31,7 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use awm_projects::Projects;
 use awm_plugin_sdk::{CancelToken, VerbError};
 use awm_store::Store;
 
@@ -116,20 +118,13 @@ pub type Result<T, E = Fail> = std::result::Result<T, E>;
 #[derive(Debug, Clone)]
 pub struct Paths {
     pub workspace: PathBuf,
-    /// `<workspace>/projects`
-    pub projects: PathBuf,
-    /// `<workspace>/data`
-    pub data: PathBuf,
+    pub projects: Projects,
 }
 
 impl Paths {
     pub fn new(workspace: impl Into<PathBuf>) -> Self {
         let workspace = workspace.into();
-        Self { projects: workspace.join("projects"), data: workspace.join("data"), workspace }
-    }
-
-    pub fn bare(&self, project: &str) -> PathBuf {
-        self.projects.join(project).join(".bare")
+        Self { projects: Projects::of(&workspace), workspace }
     }
 }
 

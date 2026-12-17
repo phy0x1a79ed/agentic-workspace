@@ -18,6 +18,7 @@ use awm_harness::claude::{kept, pins, trust};
 use awm_plugin_sdk::config::{self, EdgeList};
 use awm_plugin_sdk::privacy;
 use awm_plugin_sdk::ids::{Name, Platform, SessionId};
+use awm_projects::resolve;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -856,7 +857,7 @@ async fn start_inner<E: Effects>(fx: &E, args: &Value, who: &Who) -> Result<Valu
     let cwd = match (spec.lobby, spec.project.clone(), spec.scope.clone()) {
         (false, Some(project), Some(scope)) => {
             let cwd = resolve_worktree(fx, &project, &scope).await?;
-            trust::grant_awm_worktree(&cwd, fx.paths().projects_dir(), home).await;
+            trust::grant_awm_worktree(&cwd, fx.paths().projects().root_of(&cwd), home).await;
             cwd
         }
         _ => {
@@ -1087,11 +1088,9 @@ pub fn write_mcp_config(paths: &Paths) -> Result<PathBuf, Refused> {
 
 /// The scope's worktree, created through the scopes service when absent.
 pub async fn resolve_worktree<E: Effects>(fx: &E, project: &str, scope: &str) -> Result<PathBuf, Failure> {
-    let root = fx.paths().projects_dir();
-    let cwd = root.join(project).join(scope);
-    let (c, r) = (cwd.clone(), root.clone());
-    let inside = blocking(fx, move |_| Ok::<_, std::io::Error>(resolve(&c)?.starts_with(resolve(&r)?))).await.map_err(os)?;
-    if !inside {
+    let projects = fx.paths().projects();
+    let cwd = projects.scope(project, scope);
+    if !resolve(&cwd).starts_with(resolve(projects.root_of(&projects.dir(project)))) {
         return Err(Refused::new("the scope resolves outside the projects directory").into());
     }
     if is_dir(&cwd).await {
@@ -1110,19 +1109,6 @@ pub async fn resolve_worktree<E: Effects>(fx: &E, project: &str, scope: &str) ->
 pub async fn create_scope<E: Effects>(fx: &E, project: &str, scope: &str) -> Result<Value, String> {
     let call = Call::new("scope", "create", json!({"project": project, "scope": scope})).timeout(SCOPE_CREATE_TIMEOUT);
     fx.gateway().call(call).await
-}
-
-/// Python's lenient `Path.resolve()`: symlinks resolved as far as the path exists, the rest kept.
-fn resolve(path: &Path) -> std::io::Result<PathBuf> {
-    let path = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir()?.join(path) };
-    match std::fs::canonicalize(&path) {
-        Ok(p) => Ok(p),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match (path.parent(), path.file_name()) {
-            (Some(parent), Some(name)) => Ok(resolve(parent)?.join(name)),
-            _ => Ok(path),
-        },
-        Err(e) => Err(e),
-    }
 }
 
 async fn is_dir(path: &Path) -> bool {
@@ -1930,7 +1916,7 @@ fn interactive_row<E: Effects>(fx: &E, rec: &Object, panes: &BTreeMap<u32, Strin
 /// Project and scope of a directory under the projects tree, else None for each.
 pub fn project_scope(paths: &Paths, cwd: Option<&str>) -> (Option<String>, Option<String>) {
     let Some(cwd) = cwd.filter(|c| !c.is_empty()) else { return (None, None) };
-    match config::scope_of(Path::new(cwd), &paths.projects_dir()) {
+    match paths.projects().scope_of(Path::new(cwd)) {
         Some((project, scope)) => (Some(project), scope),
         None => (None, None),
     }
@@ -2213,10 +2199,9 @@ mod tests {
             let dir = TempDir::new().unwrap();
             let root = dir.path().canonicalize().unwrap();
             let mut paths = Paths::under(&root);
-            paths.projects = Some(root.join("projects"));
             paths.mcp_source = Some(root.join("workspace.mcp.json"));
             configure(&root, &mut paths);
-            for d in [paths.home.daemon_dir(), paths.home.jobs(), paths.home.sessions(), root.join("projects/awm/demo")] {
+            for d in [paths.home.daemon_dir(), paths.home.jobs(), paths.home.sessions(), root.join("workspace/projects/awm/demo")] {
                 std::fs::create_dir_all(d).unwrap();
             }
             let trust = json!({"projects": {root.display().to_string(): {"hasTrustDialogAccepted": true}}});
@@ -2256,7 +2241,7 @@ mod tests {
 
     impl World {
         fn projects(&self) -> PathBuf {
-            self.root.join("projects")
+            self.root.join("workspace/projects")
         }
 
         fn proc_start(&self, pid: u32) -> String {
@@ -2673,6 +2658,28 @@ mod tests {
         let out = start_fit(&w, base()).await;
         assert!(refused(&out) && reason(&out).contains("trust"));
         assert!(w.launched().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_start_follows_a_project_that_left_the_projects_folder_and_trusts_it() {
+        let w = Fx::new();
+        std::fs::write(&w.paths.home.trust_file, json!({"projects": {}}).to_string()).unwrap();
+        let home = w.root.join("workspace/private/projects/hid");
+        std::fs::create_dir_all(&home).unwrap();
+        for args in [
+            "init -q seed",
+            "-C seed -c user.name=t -c user.email=t@t commit -q --allow-empty -m x",
+            "clone -q --bare seed .bare",
+            "-C .bare worktree add -q -b feat/one ../one",
+        ] {
+            let done = std::process::Command::new("git").args(args.split(' ')).current_dir(&home).output().unwrap();
+            assert!(done.status.success(), "{args}: {done:?}");
+        }
+        std::os::unix::fs::symlink(&home, w.projects().join("hid")).unwrap();
+        let out = start_fit(&w, on(json!({"project": "hid", "scope": "one"}))).await;
+        assert_eq!((&out["ok"], &out["cwd"]), (&json!(true), &json!(home.join("one").display().to_string())), "{out}");
+        let up = start_fit(&w, on(json!({"project": "..", "scope": "one", "name": "up"}))).await;
+        assert!(refused(&up) && w.launched().len() == 1, "{up}");
     }
 
     #[tokio::test]

@@ -53,7 +53,7 @@ pub struct Gateway {
     pub identities: Arc<crate::tokens::Tokens>,
     reloading: tokio::sync::Mutex<()>,
     /// reflection's `session_of` answers by pid, with when they were fetched.
-    sessions: std::sync::Mutex<HashMap<u32, (Instant, Value)>>,
+    sessions: std::sync::Mutex<HashMap<(Option<u32>, Option<String>), (Instant, Value)>>,
     installing: tokio::sync::Mutex<()>,
     /// Each plugin's install hook runs and failures (plugin-contract § Runtime).
     pub hooks: crate::hooks::Hooks,
@@ -281,9 +281,9 @@ impl Gateway {
         let (service, build) = instance_parts(instance);
         let load = self.read_load();
         let specs: Vec<_> = load.plugins.iter().flat_map(|p| &p.services).filter(|s| s.name == service).collect();
-        if build == Build::Stable && specs.iter().any(|s| s.build == Build::Experimental) {
-            let twin = specs.iter().find(|s| s.build == Build::Stable).map(|s| s.tools.clone()).unwrap_or_default();
-            return (twin, true);
+        let twin = specs.iter().find(|s| s.build == Build::Stable).filter(|_| specs.len() > 1);
+        if let Some(twin) = twin.filter(|_| build == Build::Stable) {
+            return (twin.tools.clone(), true);
         }
         (self.service_bindings(service), false)
     }
@@ -370,24 +370,32 @@ impl Gateway {
         json!({"tools": tools, "contracts": contracts})
     }
 
-    /// Who owns `pid`: reflection's `session_of` answer, or `None` when reflection stays down or
+    /// Who owns `pid`, or holds the session key `key`: reflection's `session_of` answer, or `None` when reflection stays down or
     /// silent for `lookup_wait_s`. While reflection or a harness restarts (not registered, its
     /// call fails, or its answer holds an `unknown` mode) the lookup holds and retries until
     /// `lookup_wait_s` runs out. Only a definite answer is kept.
-    pub async fn session_of(&self, pid: u32) -> Option<Value> {
+    pub async fn session_of(&self, pid: Option<u32>, key: Option<&str>) -> Option<Value> {
+        let cached = (pid, key.map(str::to_string));
         let ttl = Duration::from_secs_f64(self.cfg().session_cache_s);
-        if let Some((at, v)) = self.sessions.lock().unwrap_or_else(|p| p.into_inner()).get(&pid) {
+        if let Some((at, v)) = self.sessions.lock().unwrap_or_else(|p| p.into_inner()).get(&cached) {
             if at.elapsed() < ttl {
                 return Some(v.clone());
             }
         }
         let caller = awm_proto::Caller { node: self.node.clone(), lane: Lane::Service, ..Default::default() };
         let deadline = Instant::now() + Duration::from_secs_f64(self.cfg().lookup_wait_s);
+        let mut asked = json!({});
+        if let Some(pid) = pid {
+            asked["pid"] = json!(pid);
+        }
+        if let Some(key) = key {
+            asked["key"] = json!(key);
+        }
         let mut last = None;
         let answer = loop {
             let notified = self.hub.changed.notified();
             if let Some((service, verb)) = self.lookup_target() {
-                let body = call_body(&verb.tool, &verb.verb, json!({"pid": pid}), &caller, false);
+                let body = call_body(&verb.tool, &verb.verb, asked.clone(), &caller, false);
                 if let Ok((v, _)) = self.dial(&service, &body, Duration::from_secs(5)).await {
                     let v = match v {
                         Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
@@ -406,7 +414,9 @@ impl Gateway {
             let _ = tokio::time::timeout(left.min(Duration::from_millis(250)), notified).await;
         };
         if !ttl.is_zero() {
-            self.sessions.lock().unwrap_or_else(|p| p.into_inner()).insert(pid, (Instant::now(), answer.clone()));
+            let mut kept = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            kept.retain(|_, (at, _)| at.elapsed() < ttl);
+            kept.insert(cached, (Instant::now(), answer.clone()));
         }
         Some(answer)
     }
@@ -418,8 +428,11 @@ impl Gateway {
         entry.verbs.iter().find(|(_, v)| v.verb == crate::caller::LOOKUP_VERB).map(|(s, v)| (s.clone(), v.clone()))
     }
 
-    /// Walk from `pid` up its ancestors to the nearest session a harness claims (`caller.rs`).
-    pub async fn resolve_caller(&self, pid: u32) -> crate::caller::Lookup {
+    /// Walk from `pid` up its ancestors to the nearest process a harness owns (`caller.rs`). A
+    /// process that runs several sessions needs `key` to say which one calls. A `key` that no
+    /// ancestor answers for, as in a detached shell, is looked up by itself. A bad key is never
+    /// Tony's shell.
+    pub async fn resolve_caller(&self, pid: u32, key: Option<&str>) -> crate::caller::Lookup {
         use crate::caller::Lookup;
         {
             let load = self.read_load();
@@ -431,20 +444,36 @@ impl Gateway {
                 }
             }
         }
-        let mut first_mode = None;
+        let (mut first_mode, mut in_harness) = (None, false);
         let mut at = Some(pid);
         for hop in 0..crate::caller::MAX_HOPS {
             let Some(p) = at.filter(|p| *p > 1) else { break };
-            let Some(answer) = self.session_of(p).await.filter(Value::is_object) else { return Lookup::Unreachable };
+            let Some(answer) = self.session_of(Some(p), key).await.filter(Value::is_object) else { return Lookup::Unreachable };
             if answer.get("known").and_then(Value::as_bool) == Some(true) {
                 let mut answer = answer;
                 answer[crate::caller::FOUND_PID] = json!(p);
                 return Lookup::Session(answer);
             }
+            if answer.get(crate::caller::OWNED).and_then(Value::as_bool) == Some(true) {
+                tracing::warn!("a call from pid {p} carries no valid session key: {}", answer.get("reason").and_then(|v| v.as_str()).unwrap_or(""));
+                return Lookup::Failed;
+            }
             if hop == 0 {
                 first_mode = answer.get("mode").and_then(Value::as_str).map(str::to_string);
             }
+            in_harness |= crate::caller::in_harness(p);
             at = crate::caller::ppid_of(p);
+        }
+        if key.is_some() {
+            return match self.session_of(None, key).await.filter(Value::is_object) {
+                None => Lookup::Unreachable,
+                Some(a) if a.get("known").and_then(Value::as_bool) == Some(true) => Lookup::Session(a),
+                Some(_) => Lookup::Failed,
+            };
+        }
+        if in_harness {
+            tracing::warn!("a call from pid {pid} comes from inside a harness whose plugin does not answer for it");
+            return Lookup::Failed;
         }
         Lookup::NoOwner { mode: first_mode }
     }
@@ -994,9 +1023,9 @@ impl Gateway {
                "how": "A picked tool lists with every session. tools(verb=\"load\", args={name:<tool>}) lists any other tool in this session; tools(verb=\"describe\", args={name:<tool>}) gives a tool's params, loaded or not."})
     }
 
-    /// `<workspace>/projects`. The workspace defaults to the parent of the state dir, `<workspace>/.awm`.
-    pub fn projects_dir(&self) -> PathBuf {
-        self.cfg().workspace_dir(&self.state).join("projects")
+    /// The workspace's projects. The workspace defaults to the parent of the state dir, `<workspace>/.awm`.
+    pub fn projects(&self) -> awm_projects::Projects {
+        awm_projects::Projects::of(&self.cfg().workspace_dir(&self.state))
     }
 
     pub fn status(&self) -> Value {
@@ -1094,7 +1123,7 @@ impl Gateway {
             // The event may move the caller's pid to a new session, as a clear does: the next
             // call asks reflection again rather than reading the old session from the cache.
             if let Some(pid) = ctx.pid {
-                self.sessions.lock().unwrap_or_else(|p| p.into_inner()).remove(&pid);
+                self.sessions.lock().unwrap_or_else(|p| p.into_inner()).retain(|(p, _), _| *p != Some(pid));
             }
         }
         // A restricted session may not run a verb on another node, by any route: a `node`
@@ -1383,13 +1412,12 @@ impl Gateway {
         }
     }
 
-    /// Whether `service`'s plugin declares `tool` and its stable build does not serve it: a
-    /// stable twin lists only the tools its kept build declared.
+    /// Whether `service` has a stable twin whose kept build does not serve `tool`. With no twin, a
+    /// service registered as stable is the only one, and it serves what the plugin declares.
     fn stable_lacks(&self, service: &str, tool: &str) -> bool {
         let load = self.read_load();
-        let Some(p) = load.plugins.iter().find(|p| p.services.iter().any(|s| s.name == service)) else { return false };
-        let stable_lists = p.services.iter().any(|s| s.build == awm_proto::mesh::Build::Stable && s.name == service && s.tools.iter().any(|t| t == tool));
-        p.tools.iter().any(|t| t.name == tool) && !stable_lists
+        let twin = load.plugins.iter().flat_map(|p| &p.services).find(|s| s.name == service && s.build == awm_proto::mesh::Build::Stable);
+        twin.is_some_and(|s| !s.tools.iter().any(|t| t == tool))
     }
 
     /// Rebuild this node's catalogue from the loaded plugins and their registered services.

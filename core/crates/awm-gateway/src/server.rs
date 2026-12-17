@@ -232,14 +232,14 @@ async fn context(gw: &Gateway, h: &HeaderMap, default: Surface) -> Result<CallCo
         // A local request with no pid comes from no session: a user's tool on this node.
         // A service that forwards a session's pid acts for that session.
         let lookup = match pid.map(str::parse::<u32>) {
-            Some(Ok(pid)) => gw.resolve_caller(pid).await,
+            Some(Ok(pid)) => gw.resolve_caller(pid, header(h, awm_proto::native::SESSION_KEY_HEADER)).await,
             Some(Err(_)) => crate::caller::Lookup::Failed,
             None => crate::caller::Lookup::NoOwner { mode: None },
         };
         if let crate::caller::Lookup::Session(a) = &lookup {
             session_pid = a.get(crate::caller::FOUND_PID).and_then(Value::as_u64).map(|p| p as u32);
         }
-        mode = crate::caller::fill(&mut caller, &lookup, &gw.projects_dir());
+        mode = crate::caller::fill(&mut caller, &lookup, &gw.projects());
     }
     let as_ = header(h, "x-awm-as").map(str::to_string);
     Ok(CallContext { caller, as_, surface, plugin, mode, pid: session_pid, stable: false })

@@ -567,10 +567,10 @@ dependencies = [
 
 [[package]]
 name = "awm-cdp"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
- "awm-plugin-sdk 0.3.2",
+ "awm-plugin-sdk 0.4.0",
  "futures-util",
  "reqwest",
  "serde_json",
@@ -597,9 +597,9 @@ dependencies = [
 
 [[package]]
 name = "awm-chat"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
- "awm-plugin-sdk 0.3.2",
+ "awm-plugin-sdk 0.4.0",
  "base64 0.22.1",
  "reqwest",
  "serde",
@@ -689,7 +689,7 @@ name = "awm-fake-plugin"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-plugin-sdk 0.3.2",
+ "awm-plugin-sdk 0.4.0",
  "serde_json",
  "tokio",
  "toml",
@@ -700,6 +700,7 @@ name = "awm-gateway"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "awm-projects",
  "awm-proto 0.1.0",
  "awm-trust 0.1.0",
  "axum",
@@ -727,7 +728,9 @@ name = "awm-harness"
 version = "0.1.0"
 dependencies = [
  "awm-plugin-sdk 0.1.0",
+ "awm-proto 0.1.0",
  "chrono",
+ "hmac",
  "libc",
  "serde",
  "serde_json",
@@ -736,26 +739,17 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
 name = "awm-harness"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
- "awm-plugin-sdk 0.3.2",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "awm-harness"
-version = "0.3.3"
-dependencies = [
- "awm-plugin-sdk 0.3.3",
+ "awm-plugin-sdk 0.4.0",
+ "awm-proto 0.4.0",
  "chrono",
+ "hmac",
  "libc",
  "serde",
  "serde_json",
@@ -763,6 +757,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -789,8 +784,9 @@ dependencies = [
  "awm-embed",
  "awm-index",
  "awm-kb-source",
- "awm-plugin-sdk 0.3.2",
+ "awm-plugin-sdk 0.4.0",
  "awm-pycompat",
+ "awm-sight",
  "futures-util",
  "serde_json",
  "sha2 0.10.9",
@@ -807,13 +803,16 @@ dependencies = [
  "awm-embed",
  "awm-index",
  "awm-kb-source",
- "awm-plugin-sdk 0.3.2",
+ "awm-plugin-sdk 0.4.0",
  "awm-pycompat",
+ "awm-sight",
  "awm-store",
- "awm-trust 0.3.2",
+ "awm-trust 0.4.0",
  "futures-util",
+ "inotify",
  "lancedb",
  "regex",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -829,7 +828,7 @@ dependencies = [
  "awm-embed",
  "awm-index",
  "awm-kb-source",
- "awm-plugin-sdk 0.3.2",
+ "awm-plugin-sdk 0.4.0",
  "awm-pycompat",
  "futures",
  "lancedb",
@@ -849,9 +848,11 @@ dependencies = [
  "awm-embed",
  "awm-index",
  "awm-kb-source",
- "awm-plugin-sdk 0.3.2",
+ "awm-plugin-sdk 0.4.0",
  "awm-pycompat",
+ "awm-sight",
  "awm-store",
+ "awm-trust 0.4.0",
  "futures-util",
  "indexmap 2.14.2",
  "serde",
@@ -866,9 +867,16 @@ dependencies = [
 name = "awm-kb-source"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "awm-index",
+ "awm-plugin-sdk 0.4.0",
+ "awm-sight",
+ "awm-trust 0.4.0",
  "futures-util",
+ "serde",
  "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -879,8 +887,9 @@ dependencies = [
  "awm-embed",
  "awm-index",
  "awm-kb-source",
- "awm-plugin-sdk 0.3.2",
+ "awm-plugin-sdk 0.4.0",
  "awm-pycompat",
+ "awm-sight",
  "awm-store",
  "fancy-regex",
  "flate2",
@@ -893,6 +902,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+ "zstd 0.13.4",
 ]
 
 [[package]]
@@ -903,8 +913,9 @@ dependencies = [
  "awm-embed",
  "awm-index",
  "awm-kb-source",
- "awm-plugin-sdk 0.3.2",
+ "awm-plugin-sdk 0.4.0",
  "awm-pycompat",
+ "awm-sight",
  "futures-util",
  "serde_json",
  "sha2 0.10.9",
@@ -930,12 +941,12 @@ name = "awm-plugin-auth"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-plugin-sdk 0.3.2",
- "awm-proto 0.3.2",
+ "awm-plugin-sdk 0.4.0",
+ "awm-proto 0.4.0",
  "awm-pycompat",
  "awm-statecheck",
  "awm-store",
- "awm-trust 0.3.2",
+ "awm-trust 0.4.0",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -978,8 +989,8 @@ name = "awm-plugin-browser"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-cdp 0.3.2",
- "awm-plugin-sdk 0.3.2",
+ "awm-cdp 0.4.0",
+ "awm-plugin-sdk 0.4.0",
  "awm-statecheck",
  "base64 0.22.1",
  "futures-util",
@@ -999,9 +1010,11 @@ name = "awm-plugin-cch"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-harness 0.3.3",
- "awm-plugin-sdk 0.3.3",
- "awm-proto 0.3.3",
+ "awm-harness 0.4.0",
+ "awm-plugin-sdk 0.4.0",
+ "awm-projects",
+ "awm-proto 0.4.0",
+ "awm-sight",
  "awm-statecheck",
  "chrono",
  "clap",
@@ -1023,7 +1036,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "awm-plugin-sdk 0.3.2",
+ "awm-plugin-sdk 0.4.0",
+ "awm-projects",
+ "awm-sight",
  "awm-statecheck",
  "base64 0.22.1",
  "chacha20poly1305",
@@ -1049,11 +1064,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "awm-plugin-cxh"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "awm-harness 0.4.0",
+ "awm-plugin-sdk 0.4.0",
+ "awm-projects",
+ "awm-proto 0.4.0",
+ "awm-sight",
+ "futures-util",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.26.2",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "awm-plugin-dev"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-plugin-sdk 0.3.2",
+ "awm-plugin-sdk 0.4.0",
  "axum",
  "clap",
  "reqwest",
@@ -1068,14 +1105,18 @@ name = "awm-plugin-dsh"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-harness 0.3.2",
- "awm-plugin-sdk 0.3.2",
+ "awm-harness 0.4.0",
+ "awm-plugin-sdk 0.4.0",
+ "awm-projects",
+ "awm-proto 0.4.0",
+ "awm-sight",
  "awm-statecheck",
  "axum",
  "clap",
  "futures-util",
  "libc",
  "reqwest",
+ "serde",
  "serde_json",
  "serde_yaml",
  "tempfile",
@@ -1092,7 +1133,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "awm-dvcdata",
- "awm-plugin-sdk 0.3.2",
+ "awm-plugin-sdk 0.4.0",
+ "awm-projects",
+ "awm-sight",
  "awm-statecheck",
  "base64 0.22.1",
  "chrono",
@@ -1119,8 +1162,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "awm-chat 0.3.2",
- "awm-plugin-sdk 0.3.2",
+ "awm-chat 0.4.0",
+ "awm-plugin-sdk 0.4.0",
  "awm-store",
  "base64 0.22.1",
  "chrono",
@@ -1148,10 +1191,30 @@ dependencies = [
  "awm-kb-source",
  "awm-kb-transcripts",
  "awm-kb-trilium",
- "awm-plugin-sdk 0.3.2",
+ "awm-plugin-sdk 0.4.0",
  "awm-statecheck",
  "clap",
  "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "awm-plugin-loadout"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "awm-harness 0.4.0",
+ "awm-plugin-sdk 0.4.0",
+ "base64 0.22.1",
+ "chrono",
+ "hex",
+ "libc",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "tempfile",
  "tokio",
  "tracing",
 ]
@@ -1161,7 +1224,7 @@ name = "awm-plugin-mic"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-plugin-sdk 0.3.2",
+ "awm-plugin-sdk 0.4.0",
  "awm-pycompat",
  "awm-statecheck",
  "clap",
@@ -1177,10 +1240,10 @@ name = "awm-plugin-operations"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-plugin-sdk 0.3.2",
- "awm-proto 0.3.2",
+ "awm-plugin-sdk 0.4.0",
+ "awm-proto 0.4.0",
  "awm-statecheck",
- "awm-trust 0.3.2",
+ "awm-trust 0.4.0",
  "axum",
  "base64 0.22.1",
  "chrono",
@@ -1212,8 +1275,8 @@ name = "awm-plugin-outsource"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-plugin-sdk 0.3.2",
- "awm-trust 0.3.2",
+ "awm-plugin-sdk 0.4.0",
+ "awm-trust 0.4.0",
  "clap",
  "outsource",
  "outsource-market",
@@ -1229,11 +1292,13 @@ name = "awm-plugin-reflection"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-harness 0.3.2",
- "awm-plugin-sdk 0.3.2",
+ "awm-harness 0.4.0",
+ "awm-plugin-sdk 0.4.0",
+ "awm-projects",
  "awm-pycompat",
+ "awm-sight",
  "awm-statecheck",
- "awm-trust 0.3.2",
+ "awm-trust 0.4.0",
  "chrono",
  "clap",
  "ed25519-dalek",
@@ -1254,8 +1319,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "awm-dvcdata",
- "awm-plugin-sdk 0.3.2",
+ "awm-plugin-sdk 0.4.0",
+ "awm-projects",
  "awm-pycompat",
+ "awm-sight",
  "awm-statecheck",
  "awm-store",
  "clap",
@@ -1294,33 +1361,11 @@ dependencies = [
 
 [[package]]
 name = "awm-plugin-sdk"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
- "awm-proto 0.3.2",
- "awm-trust 0.3.2",
- "axum",
- "base64 0.22.1",
- "futures-util",
- "libc",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite 0.26.2",
- "toml",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "awm-plugin-sdk"
-version = "0.3.3"
-dependencies = [
- "anyhow",
- "awm-proto 0.3.3",
- "awm-trust 0.3.3",
+ "awm-proto 0.4.0",
+ "awm-trust 0.4.0",
  "axum",
  "base64 0.22.1",
  "futures-util",
@@ -1343,10 +1388,10 @@ dependencies = [
  "anyhow",
  "async-imap",
  "async-trait",
- "awm-chat 0.3.2",
- "awm-plugin-sdk 0.3.2",
+ "awm-chat 0.4.0",
+ "awm-plugin-sdk 0.4.0",
  "awm-statecheck",
- "awm-trust 0.3.2",
+ "awm-trust 0.4.0",
  "axum",
  "base64 0.22.1",
  "chrono",
@@ -1381,7 +1426,7 @@ name = "awm-plugin-telemetry"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-plugin-sdk 0.3.2",
+ "awm-plugin-sdk 0.4.0",
  "chrono",
  "futures-util",
  "libc",
@@ -1398,9 +1443,16 @@ name = "awm-plugin-telemetry-node"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "awm-plugin-sdk 0.3.2",
+ "awm-plugin-sdk 0.4.0",
  "awm-plugin-telemetry",
  "tokio",
+]
+
+[[package]]
+name = "awm-projects"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]
@@ -1417,19 +1469,7 @@ dependencies = [
 
 [[package]]
 name = "awm-proto"
-version = "0.3.2"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "toml",
-]
-
-[[package]]
-name = "awm-proto"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1459,6 +1499,17 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "awm-sight"
+version = "0.1.0"
+dependencies = [
+ "awm-plugin-sdk 0.4.0",
+ "awm-pycompat",
+ "serde_json",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]
@@ -1518,29 +1569,10 @@ dependencies = [
 
 [[package]]
 name = "awm-trust"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
- "awm-proto 0.3.2",
- "base64 0.22.1",
- "chrono",
- "ed25519-dalek",
- "hex",
- "serde",
- "serde_json",
- "serde_yaml",
- "sha2 0.10.9",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "awm-trust"
-version = "0.3.3"
-dependencies = [
- "anyhow",
- "awm-proto 0.3.3",
+ "awm-proto 0.4.0",
  "base64 0.22.1",
  "chrono",
  "ed25519-dalek",
@@ -1559,9 +1591,9 @@ name = "awm-wire-compat"
 version = "0.1.0"
 dependencies = [
  "awm-proto 0.1.0",
- "awm-proto 0.3.3",
+ "awm-proto 0.4.0",
  "awm-trust 0.1.0",
- "awm-trust 0.3.3",
+ "awm-trust 0.4.0",
  "serde",
  "serde_json",
 ]
@@ -4238,6 +4270,28 @@ dependencies = [
  "hashbrown 0.17.1",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "inotify"
+version = "0.11.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4cc00ea907cab49550b7da656f80ebb97be1b997d931fbcd28d39734e17ce592"
+dependencies = [
+ "bitflags 2.13.2",
+ "futures-util",
+ "inotify-sys",
+ "libc",
+ "tokio",
+]
+
+[[package]]
+name = "inotify-sys"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c033f80b2c113cdf91ab7a33faa9cbc014726dcad99880c8609af2a370edf37d"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

@@ -101,10 +101,10 @@ async fn test_a_peer_inside_to_says_where_it_goes() {
 #[tokio::test]
 async fn test_a_session_no_harness_knows_reads_untrusted() {
     let fx = Fx::new();
-    assert_eq!(fx.app.level_of(Some(&my_id()), false).await, "trusted");
+    assert_eq!(fx.app.level(&json!({"session_id": my_id(), "known": false})).await, "trusted");
     fx.cc().answer("status", json!({"ok": false, "reason": "no such session"}));
-    assert_eq!(fx.app.level_of(Some(&format!("cc{}", "9".repeat(32))), false).await, "untrusted");
-    assert_eq!(fx.app.level_of(None, false).await, "trusted", "a caller that is no session");
+    assert_eq!(fx.app.level(&json!({"session_id": format!("cc{}", "9".repeat(32)), "known": false})).await, "untrusted");
+    assert_eq!(fx.app.level(&json!({"known": false})).await, "trusted", "a caller that is no session");
 }
 
 #[tokio::test]
@@ -118,7 +118,7 @@ async fn test_start_other_passes_the_spec_through_and_records_trust() {
     assert_eq!(starts.len(), 1);
     assert!(starts[0]["name"] == "ana" && starts[0].get("pid").is_none(), "{}", starts[0]);
     assert_eq!(out["trust"], "cooperative", "{out}");
-    assert_eq!(fx.app.level_of(Some(&new_id()), false).await, "cooperative");
+    assert_eq!(fx.app.level(&json!({"session_id": new_id(), "known": false})).await, "cooperative");
     assert!(fx.trust_file().await[new_id()]["origin"].as_str().unwrap().starts_with("session:"));
 }
 
@@ -425,6 +425,71 @@ async fn test_a_stop_releases_the_sessions_claims() {
     }
 }
 
+/// Both harnesses with a catalogue; DeepSeek also runs its sessions in one process.
+fn two_catalogues() -> Fx {
+    let fx = Fx::new();
+    let caps = |c: &[&str]| c.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    fx.gw().capabilities.lock().unwrap().extend([
+        ("harness-cc".to_string(), caps(&["models"])),
+        ("harness-ds".to_string(), caps(&["models", "shared_process"])),
+    ]);
+    fx.gw().start_options.lock().unwrap().insert("harness-ds".into(), caps(&["project", "scope", "prompt", "name", "model", "effort", "pin", "suggest"]));
+    fx.cc().answer("models", json!({"ok": true, "models": [{"id": "opus", "label": "Opus", "efforts": ["low"], "available": true}]}));
+    fx.ds().answer("models", json!({"ok": true, "models": [
+        {"id": "flash", "label": "Flash", "efforts": ["high"], "available": true},
+        {"id": "local", "label": "Local", "available": false, "reason": "capella is off", "named_only": true}]}));
+    fx
+}
+
+#[tokio::test]
+async fn the_model_picks_the_harness_and_a_start_it_cannot_honour_creates_nothing() {
+    let fx = two_catalogues();
+    let ask = |given: Value| crate::app::merged(&json!({"name": "n"}), &given);
+    let out = fx.run_me("start_other", ask(json!({"model": "flash", "node": "far"}))).await;
+    assert_eq!((&out["ok"], &out["harness"]), (&json!(true), &json!("harness-ds")), "a start on another node keeps its `node` argument: {out}");
+    let start = fx.ds().calls_of("start").pop().unwrap();
+    assert_eq!((start["model"].clone(), start.get("effort"), start.get("platform"), start.get("node")), (json!("flash"), None, None, None), "no Claude default reaches another harness");
+    let out = fx.run_me("start_other", ask(json!({"model": "claude-opus-5-5"}))).await;
+    assert_eq!(out["harness"], "harness-cc", "{out}");
+    let (cc, ds) = (fx.cc().calls_of("start").len(), fx.ds().calls_of("start").len());
+    for (given, why) in [
+        (json!({"model": "gpt-9"}), "cc: opus; ds: flash, local"),
+        (json!({"platform": "ds"}), "names its model"),
+        (json!({"platform": "ds", "model": "opus"}), "does not offer the model opus"),
+        (json!({"model": "local"}), "capella is off"),
+        (json!({"model": "flash", "effort": "low"}), "it takes high"),
+        (json!({"model": "flash", "remote_control": true, "isolated": true}), "cannot honour remote_control, isolated"),
+    ] {
+        let out = fx.run_me("start_other", ask(given.clone())).await;
+        assert!(out["ok"] == json!(false) && out["reason"].as_str().unwrap().contains(why), "{given}: {out}");
+    }
+    assert_eq!((fx.cc().calls_of("start").len(), fx.ds().calls_of("start").len()), (cc, ds), "a refused start creates nothing");
+    fx.app.settle().await;
+}
+
+#[tokio::test]
+async fn a_process_of_many_sessions_is_owned_until_a_key_names_one() {
+    let fx = two_catalogues();
+    fx.ds().answer("resolve", json!({"ok": true, "mine": true, "session_id": null, "error": "no valid session key"}));
+    let out = fx.run("session_of", json!({"pid": 99})).await;
+    assert_eq!((&out["known"], &out["owned"]), (&json!(false), &json!(true)), "{out}");
+    let sid = format!("ds{}", "4".repeat(32));
+    fx.ds().answer("resolve", json!({"ok": true, "mine": true, "session_id": sid, "mode": null}));
+    let out = fx.run("session_of", json!({"pid": 99, "key": "k"})).await;
+    assert_eq!((&out["known"], &out["session_id"]), (&json!(true), &json!(sid)), "{out}");
+    assert_eq!(fx.ds().last().1, json!({"pid": 99, "key": "k"}));
+}
+
+#[tokio::test]
+async fn claims_hold_for_live_sessions_of_a_shared_process_and_for_a_silent_harness() {
+    let fx = two_catalogues();
+    fx.ds().answer("list", json!({"ok": true, "sessions": [{"session_id": "dsaa", "live": true}, {"session_id": "dsbb", "live": false}]}));
+    let out = fx.run("waits", json!({})).await;
+    assert_eq!((&out["live"], &out["unsure"]), (&json!(["dsaa"]), &json!([])), "{out}");
+    fx.ds().down.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(fx.run("waits", json!({})).await["unsure"], json!(["ds"]));
+}
+
 #[tokio::test]
 async fn test_start_other_defaults_to_opus_at_medium_effort() {
     for (given, want) in [(json!({}), ("opus", "medium")), (json!({"model": "sonnet"}), ("sonnet", "medium")), (json!({"effort": "low"}), ("opus", "low"))] {
@@ -457,4 +522,75 @@ async fn test_session_of_asks_only_this_nodes_harnesses() {
     let out = fx.run("session_of", json!({"pid": 31337})).await;
     assert_eq!(out["known"], false, "{out}");
     assert!(fx.ds().calls_of("resolve").is_empty(), "asked a peer's harness about a local pid");
+}
+
+/// A subagent its harness started has no record of its own, and neither has a cleared session.
+#[tokio::test]
+async fn a_session_with_no_record_has_the_level_of_its_nearest_recorded_parent() {
+    let fx = Fx::new();
+    let (child, grandchild) = (format!("cc{}", "7".repeat(32)), format!("cc{}", "8".repeat(32)));
+    fx.app.record_trust(&my_id(), "cooperative", "test").await;
+    fx.cc().answer("status", json!({"ok": true, "session_id": child, "parent": my_id()}));
+    assert_eq!(fx.app.level(&json!({"session_id": grandchild, "parent": child})).await, "cooperative");
+    assert_eq!(fx.app.level(&json!({"session_id": child, "parent": null})).await, "trusted");
+    let hook = Frame::service("cch");
+    fx.app.handle("harness_event", &hook, &json!({"kind": "clear", "session_id": new_id(), "parent": my_id()})).await;
+    assert_eq!(fx.trust_file().await[new_id()]["level"], "cooperative", "a clear keeps the level");
+}
+
+#[tokio::test]
+async fn a_session_that_appears_while_a_lowered_start_runs_has_the_lowered_level() {
+    let fx = Fx::new();
+    let (p, _) = fx.app.for_session(&my_id()).await.unwrap();
+    fx.cc().answer("list", json!({"ok": true, "sessions": [{"session_id": my_id()}]}));
+    let held = fx.app.starting(&p, "untrusted").await;
+    assert_eq!(fx.app.level(&json!({"session_id": new_id(), "known": true})).await, "untrusted");
+    assert_eq!(fx.app.level(&json!({"session_id": my_id(), "known": true})).await, "trusted", "it was there before");
+    fx.app.record_trust(&my_id(), "trusted", "test").await;
+    let child = json!({"session_id": new_id(), "parent": my_id()});
+    assert_eq!(fx.app.level(&child).await, "untrusted", "a trusted starter named as the parent does not raise it");
+    drop(held);
+    assert_eq!(fx.app.level(&json!({"session_id": new_id(), "known": true})).await, "trusted");
+}
+
+#[tokio::test]
+async fn only_a_trusted_caller_learns_how_to_open_a_session() {
+    let fx = Fx::new();
+    let open = json!({"kind": "url", "value": "http://x"});
+    fx.cc().answer("list", json!({"ok": true, "sessions": [{"session_id": other(), "open": open}]}));
+    assert_eq!(fx.run_me("list_other", json!({})).await["sessions"][0]["open"], open);
+    fx.app.record_trust(&my_id(), "untrusted", "test").await;
+    assert_eq!(fx.run_me("list_other", json!({})).await["sessions"][0]["open"], Value::Null);
+}
+
+/// The only test here that reads the process-wide `AWM_DIR`.
+#[tokio::test]
+async fn a_session_outside_a_private_project_is_not_shown_its_sessions() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::env::set_var("AWM_DIR", tmp.path().join("state"));
+    awm_plugin_sdk::privacy::write_marks(&[json!({"project": "zqsecret", "path": tmp.path().join("zqsecret")})]).unwrap();
+    let fx = Fx::new();
+    fx.cc().answer("list", json!({"ok": true, "sessions": [
+        {"session_id": my_id(), "project": "awm", "scope": "dev"},
+        {"session_id": other(), "project": "zqsecret", "scope": "dev"},
+    ]}));
+    let row = |id: String| json!({"session_id": id, "command": "/compact"});
+    fx.cc().answer("pending", json!({"ok": true, "pending": [row(my_id()), row(other())]}));
+    let seen = |scope: Option<&'static str>| Frame { sight: awm_sight::Sight::local(scope), ..Frame::default() };
+    for (frame, want) in [(seen(Some("awm/dev")), 1), (seen(None), 1), (seen(Some("zqsecret/dev")), 2), (Frame::default(), 2)] {
+        for (verb, key) in [("list_other", "sessions"), ("pending", "pending")] {
+            let out = fx.app.handle(verb, &frame, &json!({})).await;
+            assert_eq!(out[key].as_array().unwrap().len(), want, "{verb}: {out}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_key_nobody_claims_reads_as_a_harness_that_may_be_restarting() {
+    let fx = two_catalogues();
+    for code in [fx.cc(), fx.ds()] {
+        code.answer("resolve", json!({"ok": true, "mine": false, "mode": null}));
+    }
+    assert_eq!(fx.run("session_of", json!({"key": "cx1.00"})).await["mode"], "unknown");
+    assert_eq!(fx.run("session_of", json!({"pid": 99, "key": "cx1.00"})).await["mode"], Value::Null);
 }

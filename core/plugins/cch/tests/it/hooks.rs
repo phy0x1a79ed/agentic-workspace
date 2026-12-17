@@ -143,25 +143,6 @@ fn test_garbage_on_standard_input_costs_nobody_a_prompt() {
 }
 
 #[test]
-fn brief_reaches_the_gateway_with_the_parent_pid_and_prints_the_line() {
-    let tmp = tempfile::tempdir().unwrap();
-    let wt = tmp.path().join("ws/projects/demo/main");
-    std::fs::create_dir_all(&wt).unwrap();
-    std::fs::write(wt.join(".git"), "gitdir: x").unwrap();
-    let (url, got) = gateway(r#"{"result": {"brief": {"line": "The brief of demo/main."}}}"#);
-    let input = json!({"cwd": wt, "source": "startup", "session_id": "00000000-0000-4000-8000-000000000001"});
-    let (state, claude) = (tmp.path().join("state"), tmp.path().join("claude"));
-    let env = [("HOME", tmp.path()), ("XDG_STATE_HOME", &state), ("CLAUDE_CONFIG_DIR", &claude), ("AWM_HUB_URL", Path::new(&url))];
-    let (out, _) = hook(&["brief"], &input.to_string(), &env);
-    assert!(out.status.success());
-    let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(printed["hookSpecificOutput"]["additionalContext"], "The brief of demo/main.");
-    let request = got.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(body(&request), json!({"name": "journal_brief_read", "args": {"project": "demo", "scope": "main"}}));
-    assert_eq!(header_pid(&request), std::process::id());
-}
-
-#[test]
 fn plan_mode_sends_its_own_pid_and_prints_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let (url, got) = gateway(r#"{"result": {"ok": true, "mode": "bypassPermissions"}}"#);

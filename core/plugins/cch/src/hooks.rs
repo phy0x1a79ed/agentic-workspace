@@ -2,24 +2,22 @@
 //! an exit 0 on every path, a panic included, so a hook never costs a session a turn.
 
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::net::{TcpStream, ToSocketAddrs};
-use std::os::fd::AsRawFd;
+use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use awm_harness::claude::ClaudeHome;
+use awm_harness::contract::context::ContextAsk;
+use awm_harness::hooks::cap::subagent_cap;
+use awm_harness::hooks::hub::{level, parent_pid, truthy, HttpHub, Hub, PostError};
+use awm_harness::hooks::{epoch_now, payload as object, start};
 use serde_json::{json, Map, Value};
 
 use crate::ledger::{self, Stage};
 use crate::paths::Paths;
+use crate::resume::PLATFORM;
 
-/// The hub a hook calls when `AWM_HUB_URL` is unset.
-pub const DEFAULT_HUB_URL: &str = "http://127.0.0.1:7819";
-
-/// The brief's journal call gets 4 s of the SessionStart hook's 6.
-pub const BRIEF_TIMEOUT: Duration = Duration::from_millis(4000);
 /// The clear's report shares the hook's 6-second budget with the brief.
 pub const CLEAR_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -41,247 +39,14 @@ pub const MIN_ATTEMPT_S: f64 = 3.0;
 /// What vendor Claude Code truncates an intent to.
 pub const INTENT_MAX: usize = 500;
 
-/// The most subagents a session below trusted runs at a time (channels.md R125 item 7).
-pub const CAP: usize = 5;
-/// A reservation whose subagent never starts, because another hook refused the call, lapses.
-pub const RESERVE_S: f64 = 60.0;
-/// A running subagent whose stop never comes, because the session was killed, lapses.
-pub const RUNNING_S: f64 = 4.0 * 3600.0;
-/// The trust lookup's timeout.
-pub const WHOAMI_TIMEOUT: Duration = Duration::from_millis(3000);
 /// The tools that start a subagent.
-pub const AGENT_TOOLS: [&str; 2] = ["Agent", "Task"];
-
-/// Why a gateway call gave no answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PostError {
-    /// The call ran out of time: it may still be running on the server.
-    Timeout,
-    /// The gateway answered with this non-2xx status.
-    Status(u16),
-    /// Nothing reached the gateway, or its answer was not JSON.
-    Failed(String),
-}
-
-impl std::fmt::Display for PostError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Timeout => f.write_str("timed out"),
-            Self::Status(code) => write!(f, "HTTP {code}"),
-            Self::Failed(why) => f.write_str(why),
-        }
-    }
-}
-
-/// The gateway's flat `/invoke` surface. The CLI sends no headers, so the gateway would strip
-/// `_caller_pid` and every caller-scoped call would refuse.
-pub trait Hub {
-    /// POSTs `{name, args}` with `X-Awm-Caller-Pid: caller_pid`, and answers the response body.
-    fn invoke(&self, name: &str, args: &Value, caller_pid: u32, timeout: Duration) -> Result<Value, PostError>;
-
-    /// Calls `tool`'s `verb` as the cch plugin over the mesh, and answers the verb's result: the
-    /// route to a verb that faces plugins, such as operations' hooks.
-    fn call_as_plugin(&self, tool: &str, verb: &str, args: &Value, timeout: Duration) -> Result<Value, PostError>;
-}
-
-/// [`Hub`] over a raw HTTP/1.1 POST on a blocking `TcpStream`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HttpHub {
-    base: String,
-}
-
-impl HttpHub {
-    /// The hub at `url`, a plain `http://` URL.
-    pub fn new(url: &str) -> Self {
-        Self { base: url.trim_end_matches('/').to_string() }
-    }
-
-    /// The hub `AWM_HUB_URL` names, else [`DEFAULT_HUB_URL`].
-    pub fn from_env() -> Self {
-        Self::new(&std::env::var("AWM_HUB_URL").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| DEFAULT_HUB_URL.into()))
-    }
-}
-
-fn io_error(e: io::Error) -> PostError {
-    match e.kind() {
-        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => PostError::Timeout,
-        _ => PostError::Failed(e.to_string()),
-    }
-}
-
-fn remaining(deadline: Instant) -> Result<Duration, PostError> {
-    deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or(PostError::Timeout)
-}
-
-fn connect(authority: &str, deadline: Instant) -> Result<TcpStream, PostError> {
-    let has_port = match authority.rfind(']') {
-        Some(end) => authority[end..].contains(':'),
-        None => authority.contains(':'),
-    };
-    let target = if has_port { authority.to_string() } else { format!("{authority}:80") };
-    let addrs = target.to_socket_addrs().map_err(|e| PostError::Failed(e.to_string()))?;
-    let mut last = PostError::Failed(format!("{authority} resolves to no address"));
-    for addr in addrs {
-        match TcpStream::connect_timeout(&addr, remaining(deadline)?) {
-            Ok(stream) => return Ok(stream),
-            Err(e) => last = io_error(e),
-        }
-    }
-    Err(last)
-}
-
-fn dechunk(mut body: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    loop {
-        let end = body.windows(2).position(|w| w == b"\r\n")?;
-        let size = std::str::from_utf8(&body[..end]).ok()?.split(';').next()?.trim();
-        let size = usize::from_str_radix(size, 16).ok()?;
-        body = &body[end + 2..];
-        if size == 0 {
-            return Some(out);
-        }
-        out.extend_from_slice(body.get(..size)?);
-        body = body.get(size + 2..)?;
-    }
-}
-
-fn parse_response(raw: &[u8]) -> Result<Value, PostError> {
-    let bad = || PostError::Failed("the gateway's answer is not HTTP".into());
-    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(bad)?;
-    let head = std::str::from_utf8(&raw[..split]).map_err(|_| bad())?;
-    let mut lines = head.split("\r\n");
-    let status: u16 = lines.next().and_then(|l| l.split_whitespace().nth(1)).and_then(|c| c.parse().ok()).ok_or_else(bad)?;
-    if !(200..300).contains(&status) {
-        return Err(PostError::Status(status));
-    }
-    let chunked = lines.any(|l| {
-        l.split_once(':')
-            .is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked"))
-    });
-    let body = &raw[split + 4..];
-    let body = if chunked { dechunk(body).ok_or_else(bad)? } else { body.to_vec() };
-    let text = String::from_utf8(body).map_err(|e| PostError::Failed(e.to_string()))?;
-    let text = if text.is_empty() { "{}" } else { text.as_str() };
-    serde_json::from_str(text).map_err(|e| PostError::Failed(e.to_string()))
-}
-
-impl Hub for HttpHub {
-    fn invoke(&self, name: &str, args: &Value, caller_pid: u32, timeout: Duration) -> Result<Value, PostError> {
-        let deadline = Instant::now() + timeout;
-        let rest = self
-            .base
-            .strip_prefix("http://")
-            .ok_or_else(|| PostError::Failed(format!("{} is not an http:// URL", self.base)))?;
-        let (authority, prefix) = match rest.split_once('/') {
-            Some((a, p)) => (a, format!("/{p}")),
-            None => (rest, String::new()),
-        };
-        let mut stream = connect(authority, deadline)?;
-        let body = json!({"name": name, "args": args}).to_string();
-        let request = format!(
-            "POST {prefix}/invoke HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\n\
-             Content-Length: {}\r\nX-Awm-Caller-Pid: {caller_pid}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        stream.set_write_timeout(Some(remaining(deadline)?)).map_err(io_error)?;
-        stream.write_all(request.as_bytes()).map_err(io_error)?;
-        let mut raw = Vec::new();
-        let mut buf = [0u8; 8192];
-        loop {
-            stream.set_read_timeout(Some(remaining(deadline)?)).map_err(io_error)?;
-            match stream.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => raw.extend_from_slice(&buf[..n]),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(io_error(e)),
-            }
-        }
-        parse_response(&raw)
-    }
-
-    fn call_as_plugin(&self, tool: &str, verb: &str, args: &Value, timeout: Duration) -> Result<Value, PostError> {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(io_error)?;
-        let opts = awm_plugin_sdk::CallOpts { timeout, ..awm_plugin_sdk::CallOpts::default() };
-        runtime.block_on(mesh().call_with(tool, verb, args.clone(), &opts)).map_err(|e| PostError::Failed(e.to_string()))
-    }
-}
-
-/// cch on this node's mesh, signing with its plugin key.
-fn mesh() -> awm_plugin_sdk::Hub {
-    let awm_dir = awm_plugin_sdk::config::awm_dir();
-    let key = awm_proto::mesh::Paths::new(&awm_dir).plugin_key(PLUGIN);
-    awm_plugin_sdk::Hub::new(awm_dir, &awm_plugin_sdk::config::node_name(), PLUGIN, key)
-}
-
-const PLUGIN: &str = "cch";
-
-/// The `result` of an `/invoke` answer, parsed once more when the gateway sent it as a string.
-pub(crate) fn result_of(payload: &Value) -> Option<Value> {
-    match payload.get("result")? {
-        Value::String(s) => serde_json::from_str(s).ok(),
-        other => Some(other.clone()),
-    }
-}
-
-/// Python's truthiness of a JSON value.
-fn truthy(v: Option<&Value>) -> bool {
-    match v {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Array(a)) => !a.is_empty(),
-        Some(Value::Object(o)) => !o.is_empty(),
-    }
-}
-
-fn parent_pid() -> u32 {
-    // SAFETY: getppid has no preconditions and cannot fail.
-    u32::try_from(unsafe { libc::getppid() }).unwrap_or(0)
-}
-
-fn object(input: &[u8]) -> Option<Map<String, Value>> {
-    match serde_json::from_slice(input).ok()? {
-        Value::Object(m) => Some(m),
-        _ => None,
-    }
-}
+const AGENT_TOOLS: [&str; 2] = ["Agent", "Task"];
 
 fn state_home() -> PathBuf {
     std::env::var_os("XDG_STATE_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into())).join(".local").join("state"))
-}
-
-/// `(project, scope)` of the git worktree under a `projects/` folder that holds `cwd`, or None.
-pub fn scope_of(cwd: &str) -> Option<(String, String)> {
-    let path = fs::canonicalize(cwd).unwrap_or_else(|_| PathBuf::from(cwd));
-    let text = path.to_string_lossy().into_owned();
-    let parts: Vec<&str> = text.split('/').collect();
-    let root = parts.iter().rposition(|p| *p == "projects")? + 1;
-    let mut here = path;
-    loop {
-        let here_text = here.to_string_lossy().into_owned();
-        let rel: Vec<&str> = here_text.split('/').skip(root).collect();
-        if rel.len() < 2 || rel[0].starts_with('.') {
-            return None;
-        }
-        if here.join(".git").exists() {
-            return Some((rel[0].to_string(), rel[1..].join("/")));
-        }
-        here = here.parent()?.to_path_buf();
-    }
-}
-
-/// The brief line journal gives the scope, or empty when it gives none or does not answer.
-pub fn brief_line(hub: &dyn Hub, project: &str, scope: &str) -> Value {
-    let args = json!({"project": project, "scope": scope});
-    let result = hub.invoke("journal_brief_read", &args, parent_pid(), BRIEF_TIMEOUT).ok().and_then(|p| result_of(&p));
-    match result.as_ref().and_then(|r| r.get("brief")) {
-        Some(Value::Object(got)) if truthy(got.get("line")) => got["line"].clone(),
-        _ => Value::String(String::new()),
-    }
 }
 
 /// The Claude Code process that ran this hook: the nearest ancestor with a session record.
@@ -343,12 +108,15 @@ pub fn brief(input: &[u8], hub: &dyn Hub, seen: &Path, claude_pid: impl FnOnce()
             }
         }
     }
-    let cwd = payload.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty())?;
-    let (project, scope) = scope_of(cwd)?;
-    let line = brief_line(hub, &project, &scope);
-    truthy(Some(&line)).then(|| {
-        json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": line}}).to_string()
-    })
+    let field = |key: &str| payload.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    let ask = ContextAsk {
+        harness: PLATFORM.into(),
+        model: field("model"),
+        cwd: field("cwd")?,
+        session_id: session_id.and_then(ledger::key),
+        event: if field("source").as_deref() == Some("compact") { "compact" } else { "start" }.into(),
+    };
+    Some(start::answer("SessionStart", &start::context(hub, &ask)?))
 }
 
 /// The plan-mode hook's clock: monotonic seconds and a sleep.
@@ -539,155 +307,22 @@ pub fn subagents_dir() -> PathBuf {
     state_home().join("awm").join("cch").join("subagents")
 }
 
-/// The calling session's trust level, or untrusted when reflection cannot say (fleet.md R103
-/// item 2).
-pub fn level(hub: &dyn Hub) -> String {
-    let who = hub.invoke("reflection_whoami", &json!({}), parent_pid(), WHOAMI_TIMEOUT).ok().and_then(|p| result_of(&p));
-    match who.as_ref().and_then(|w| w.get("trust")).and_then(Value::as_str) {
-        Some(t @ ("trusted" | "cooperative" | "untrusted")) => t.to_string(),
-        _ => "untrusted".to_string(),
-    }
-}
-
-/// One session's subagents: the running ones by agent id with their start, and the reservations.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct CapState {
-    /// Agent id to start, in epoch seconds.
-    pub running: Map<String, Value>,
-    /// When each reservation was made, oldest first.
-    pub reserved: Vec<f64>,
-}
-
-/// Applies `change` to the session's counter under `flock`, dropping lapsed entries first, and
-/// saves it.
-fn update<T>(dir: &Path, session_id: &str, now: f64, change: impl FnOnce(&mut CapState, f64) -> T) -> io::Result<T> {
-    fs::create_dir_all(dir)?;
-    let mut fh = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(format!("{session_id}.json")))?;
-    // SAFETY: flock on an fd this function owns; the lock drops with the file.
-    if unsafe { libc::flock(fh.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let mut text = String::new();
-    fh.read_to_string(&mut text)?;
-    let old: Value = serde_json::from_str(if text.is_empty() { "{}" } else { &text }).unwrap_or_else(|_| json!({}));
-    let running = match old.get("running") {
-        Some(Value::Object(r)) => r
-            .iter()
-            .filter(|(_, t)| t.as_f64().is_some_and(|t| now - t < RUNNING_S))
-            .map(|(a, t)| (a.clone(), t.clone()))
-            .collect(),
-        _ => Map::new(),
-    };
-    let mut reserved: Vec<f64> = old
-        .get("reserved")
-        .and_then(Value::as_array)
-        .map(|r| r.iter().filter_map(Value::as_f64).filter(|t| now - t < RESERVE_S).collect())
-        .unwrap_or_default();
-    reserved.sort_by(f64::total_cmp);
-    let mut state = CapState { running, reserved };
-    let out = change(&mut state, now);
-    fh.seek(SeekFrom::Start(0))?;
-    fh.set_len(0)?;
-    fh.write_all(json!({"running": state.running, "reserved": state.reserved}).to_string().as_bytes())?;
-    Ok(out)
-}
-
-fn started(state: &mut CapState, agent_id: Option<&str>, now: f64) {
-    let id = match agent_id.filter(|a| !a.is_empty()) {
-        Some(a) => a.to_string(),
-        None => format!("anon-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
-    };
-    state.running.insert(id, json!(now));
-    if !state.reserved.is_empty() {
-        state.reserved.remove(0);
-    }
-}
-
-/// A stop with no agent id stands for the oldest running subagent.
-fn stopped(state: &mut CapState, agent_id: Option<&str>) {
-    match agent_id {
-        None => {
-            let oldest = state
-                .running
-                .iter()
-                .filter_map(|(a, t)| Some((a, t.as_f64()?)))
-                .fold(None::<(&String, f64)>, |min, (a, t)| match min {
-                    Some((_, m)) if m <= t => min,
-                    _ => Some((a, t)),
-                })
-                .map(|(a, _)| a.clone());
-            if let Some(a) = oldest {
-                state.running.shift_remove(&a);
-            }
-        }
-        Some(a) => {
-            state.running.shift_remove(a);
-        }
-    }
-}
-
-/// Reserves a slot, or answers why not. The level is asked only when the cap is full.
-fn reserve(state: &mut CapState, now: f64, level: impl FnOnce() -> String) -> Option<String> {
-    let busy = state.running.len() + state.reserved.len();
-    if busy >= CAP {
-        let lv = level();
-        if lv != "trusted" {
-            return Some(format!(
-                "A {lv} session runs at most {CAP} subagents at a time, and {busy} are running or starting. \
-                 Wait for one to finish (channels.md R125 item 7)."
-            ));
-        }
-    }
-    state.reserved.push(now);
-    None
-}
-
-/// `cch hook subagent-cap` on a PreToolUse, SubagentStart or SubagentStop payload: the deny it
-/// prints, if any. `now` is the wall clock in epoch seconds.
-pub fn subagent_cap(input: &[u8], dir: &Path, now: impl FnOnce() -> f64, level: impl FnOnce() -> String) -> Option<String> {
-    let payload = object(input)?;
-    let session_id = payload.get("session_id").and_then(Value::as_str).filter(|s| !s.is_empty() && !s.contains('/'))?;
-    let agent_id = payload.get("agent_id").and_then(Value::as_str);
-    match payload.get("hook_event_name").and_then(Value::as_str) {
-        Some("SubagentStart") => {
-            let _ = update(dir, session_id, now(), |s, t| started(s, agent_id, t));
-            None
-        }
-        Some("SubagentStop") => {
-            let _ = update(dir, session_id, now(), |s, _| stopped(s, agent_id));
-            None
-        }
-        Some("PreToolUse") if payload.get("tool_name").and_then(Value::as_str).is_some_and(|t| AGENT_TOOLS.contains(&t)) => {
-            let why = update(dir, session_id, now(), |s, t| reserve(s, t, level)).ok()??;
-            Some(
-                json!({"hookSpecificOutput": {
-                    "hookEventName": "PreToolUse", "permissionDecision": "deny",
-                    "permissionDecisionReason": why}})
-                .to_string(),
-            )
-        }
-        _ => None,
-    }
-}
+const PLUGIN: &str = "cch";
 
 /// The hook names `cch hook <name>` accepts.
 pub const HOOKS: [&str; 5] = ["brief", "plan-mode", "name", "subagent-cap", "report"];
-
-fn epoch_now() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
-}
 
 /// Runs hook `name` on `input` against the real environment, and answers what it prints.
 pub fn dispatch(name: &str, input: &[u8]) -> Option<String> {
     match name {
         "brief" => {
             let home = ClaudeHome::from_env();
-            brief(input, &HttpHub::from_env(), &seen_dir(), || claude_pid(&home.sessions()))
+            brief(input, &HttpHub::here(PLUGIN), &seen_dir(), || claude_pid(&home.sessions()))
         }
         "plan-mode" => {
             let pace = RealPace::default();
             let log = log_path(&ClaudeHome::from_env());
-            let hub = HttpHub::from_env();
+            let hub = HttpHub::here(PLUGIN);
             plan_mode(input, &pace, |sid| {
                 ensure_bypass(sid, &mut |s, t| call_mode(&hub, s, t), &pace, &mut |m| note(&log, m))
             })
@@ -696,32 +331,19 @@ pub fn dispatch(name: &str, input: &[u8]) -> Option<String> {
             let job = std::env::var_os("CLAUDE_JOB_DIR").map(PathBuf::from);
             self::name(input, job.as_deref(), &Paths::from_env().ledger_path())
         }
-        "subagent-cap" => subagent_cap(input, &subagents_dir(), epoch_now, || level(&HttpHub::from_env())),
+        "subagent-cap" => subagent_cap(&object(input)?, &AGENT_TOOLS, &subagents_dir(), epoch_now, || level(&HttpHub::here(PLUGIN))),
         "report" => {
             let payload = serde_json::from_slice(input).ok()?;
-            crate::hook_report::handle(&HttpHub::from_env(), &ClaudeHome::from_env().root, &payload);
+            crate::hook_report::handle(&HttpHub::here(PLUGIN), &ClaudeHome::from_env().root, &payload);
             None
         }
         _ => None,
     }
 }
 
-/// `cch hook <name>`: reads the payload from stdin, runs the hook, prints its output. Always
-/// answers exit code 0 and prints nothing on failure, a panic included.
+/// `cch hook <name>`.
 pub fn main(name: Option<&str>) -> i32 {
-    std::panic::set_hook(Box::new(|_| {}));
-    let _ = std::panic::catch_unwind(|| {
-        let mut input = Vec::new();
-        if io::stdin().read_to_end(&mut input).is_err() {
-            return;
-        }
-        if let Some(out) = name.and_then(|n| dispatch(n, &input)) {
-            let mut stdout = io::stdout().lock();
-            let _ = writeln!(stdout, "{out}");
-            let _ = stdout.flush();
-        }
-    });
-    0
+    awm_harness::hooks::main(|input| dispatch(name?, input))
 }
 
 #[cfg(test)]
@@ -757,75 +379,6 @@ mod tests {
             self.calls.borrow_mut().push((name.clone(), args.clone(), 0, timeout));
             (self.answer)(&name, args)
         }
-    }
-
-    /// A gateway on a local port that answers one request with `response` and hands back what it got.
-    fn serve_once(response: &'static str) -> (String, std::thread::JoinHandle<String>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let handle = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let mut got = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                let n = stream.read(&mut buf).unwrap();
-                got.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&got).into_owned();
-                if let Some(split) = text.find("\r\n\r\n") {
-                    let length = text[..split]
-                        .lines()
-                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
-                        .unwrap_or(0);
-                    if got.len() >= split + 4 + length {
-                        break;
-                    }
-                }
-                if n == 0 {
-                    break;
-                }
-            }
-            let body = response.to_string();
-            let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
-            stream.write_all(reply.as_bytes()).unwrap();
-            String::from_utf8_lossy(&got).into_owned()
-        });
-        (url, handle)
-    }
-
-    fn tree() -> (tempfile::TempDir, PathBuf) {
-        let tmp = tempfile::tempdir().unwrap();
-        let wt = tmp.path().join("ws/projects/awm/redux/harness");
-        fs::create_dir_all(wt.join("src")).unwrap();
-        fs::write(wt.join(".git"), "gitdir: x").unwrap();
-        fs::create_dir_all(tmp.path().join("ws/projects/awm/.bare")).unwrap();
-        (tmp, wt)
-    }
-
-    fn brief_answer(line: &'static str) -> FakeHub {
-        FakeHub::new(move |name, _| match name {
-            "journal_brief_read" => Ok(json!({"result": {"brief": {"line": line}}})),
-            _ => Ok(json!({})),
-        })
-    }
-
-    fn start(hub: &FakeHub, cwd: &Path) -> Option<String> {
-        let seen = tempfile::tempdir().unwrap();
-        let input = json!({"cwd": cwd, "source": "startup"}).to_string();
-        brief(input.as_bytes(), hub, seen.path(), || None)
-    }
-
-    #[test]
-    fn test_a_session_in_a_scope_gets_its_brief() {
-        let (_tmp, wt) = tree();
-        let line = "The brief of awm/redux/harness: For the harness lane.";
-        let hub = brief_answer(line);
-        let out: Value = serde_json::from_str(&start(&hub, &wt).unwrap()).unwrap();
-        assert_eq!(out["hookSpecificOutput"], json!({"hookEventName": "SessionStart", "additionalContext": line}));
-        let calls = hub.calls.borrow();
-        assert_eq!(calls[0].1, json!({"project": "awm", "scope": "redux/harness"}));
-        assert_eq!(calls[0].2, parent_pid());
-        assert_eq!(calls[0].3, BRIEF_TIMEOUT);
     }
 
     fn fire(hub: &FakeHub, seen: &Path, source: &str, session_id: &str) {
@@ -880,19 +433,6 @@ mod tests {
         assert!(!should_act(&payload(json!({"tool_response": null}))));
     }
 
-    #[test]
-    fn test_the_call_carries_the_hooks_own_pid_and_expected_session() {
-        let (url, got) = serve_once(r#"{"result": {"ok": true, "mode": "bypassPermissions"}}"#);
-        let result = call_mode(&HttpHub::new(&url), "sid-1", HTTP_TIMEOUT_S).unwrap();
-        assert_eq!(result, json!({"ok": true, "mode": "bypassPermissions"}));
-        let request = got.join().unwrap();
-        assert!(request.starts_with("POST /invoke HTTP/1.1\r\n"), "{request}");
-        // Without the header the gateway strips `_caller_pid` and the call refuses.
-        assert!(request.contains(&format!("\r\nX-Awm-Caller-Pid: {}\r\n", std::process::id())));
-        let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
-        assert_eq!(body, json!({"name": "reflection_mode", "args": {"expect_session": "sid-1"}}));
-    }
-
     /// A clock that moves only when slept on.
     #[derive(Default)]
     struct FakePace(Cell<f64>);
@@ -942,7 +482,7 @@ mod tests {
     #[test]
     fn test_a_timed_out_call_is_never_retried_socket() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let hub = HttpHub::new(&format!("http://{}", listener.local_addr().unwrap()));
+        let hub = HttpHub::new(&format!("http://{}", listener.local_addr().unwrap()), PLUGIN);
         timed_out_call_is_never_retried(&|| call_mode(&hub, "sid-1", 0.2));
     }
 
@@ -977,75 +517,5 @@ mod tests {
         let pace = FakePace::default();
         assert_eq!(plan_mode(b"not json", &pace, |_| panic!("acted on junk")), None);
         assert_eq!(dispatch("plan-mode", b"not json"), None);
-    }
-
-    struct Cap {
-        dir: tempfile::TempDir,
-        clock: Cell<f64>,
-        level: &'static str,
-    }
-
-    impl Cap {
-        fn new(level: &'static str) -> Self {
-            Self { dir: tempfile::tempdir().unwrap(), clock: Cell::new(epoch_now()), level }
-        }
-
-        fn fire(&self, event: &str, extra: Value) -> Option<Value> {
-            let mut input = json!({"session_id": "s1", "hook_event_name": event});
-            for (k, v) in extra.as_object().unwrap() {
-                input[k] = v.clone();
-            }
-            let dir = self.dir.path().join("awm/cch/subagents");
-            let out = subagent_cap(input.to_string().as_bytes(), &dir, || self.clock.get(), || self.level.to_string())?;
-            Some(serde_json::from_str::<Value>(&out).unwrap()["hookSpecificOutput"].clone())
-        }
-
-        fn agent(&self) -> Option<Value> {
-            self.fire("PreToolUse", json!({"tool_name": "Agent", "tool_input": {}}))
-        }
-
-        fn advance(&self, secs: f64) {
-            self.clock.set(self.clock.get() + secs);
-        }
-    }
-
-    #[test]
-    fn test_a_cooperative_session_gets_five_at_a_time() {
-        let cap = Cap::new("cooperative");
-        for _ in 0..5 {
-            assert_eq!(cap.agent(), None);
-            cap.fire("SubagentStart", json!({}));
-        }
-        let denied = cap.agent().unwrap();
-        assert_eq!(denied["permissionDecision"], "deny");
-        assert!(denied["permissionDecisionReason"].as_str().unwrap().contains("at most 5"));
-        cap.fire("SubagentStop", json!({}));
-        assert_eq!(cap.agent(), None);
-    }
-
-    #[test]
-    fn test_a_reservation_that_never_starts_lapses() {
-        let cap = Cap::new("cooperative");
-        cap.clock.set(1000.0);
-        for _ in 0..5 {
-            cap.agent();
-        }
-        assert!(cap.agent().is_some());
-        cap.advance(RESERVE_S + 1.0);
-        assert_eq!(cap.agent(), None);
-    }
-
-    #[test]
-    fn test_a_trusted_session_is_not_capped() {
-        let cap = Cap::new("trusted");
-        for _ in 0..7 {
-            assert_eq!(cap.agent(), None);
-            cap.fire("SubagentStart", json!({}));
-        }
-    }
-
-    #[test]
-    fn test_an_unreachable_gateway_reads_as_untrusted() {
-        assert_eq!(level(&HttpHub::new("http://127.0.0.1:9")), "untrusted");
     }
 }

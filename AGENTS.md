@@ -15,10 +15,10 @@ Nothing enumerable goes here. If a list changes without this file changing, the 
 
 ## Where you are
 
-Each project is a bare repo at `projects/<project>/.bare/` with one git worktree per scope. You start in the worktree:
+Each project is a folder that holds a bare repo and one git worktree per scope. You start in the worktree:
 
 ```
-projects/<project>/
+<project>/
   .bare/                  # bare git repo
   <scope>/                # git worktree and your cwd. <scope> may nest
     data/                 # versioned data, see § Data
@@ -55,7 +55,7 @@ Five tools change how you work:
 
 - `search` — one ranked search over journals, precedent posts, papers, transcripts and the awm tools, on this node and across its edges. Query it before you ask what the swarm already knows. Read a whole hit with `get`.
 - `journal` precedents — past user decisions on preferences, as journal posts tagged `precedent`. Search them before you ask the user a preference question. Post one when the user makes or overrides such a decision.
-- `reflection` — acts on your own session, and starts and retires other sessions. `reflection(verb="compact", args={followup:"<next task>"})` queues a compaction after this turn, then sends the follow-up prompt. A full context is a seam to cross, not a reason to stop.
+- `reflection` — acts on your own session, and starts and retires other sessions. `start_other` takes the model of any harness on the node, and `reflection(verb="models")` lists them. `reflection(verb="compact", args={followup:"<next task>"})` queues a compaction after this turn, then sends the follow-up prompt. A full context is a seam to cross, not a reason to stop.
 - `operations` — reaches Tony. When you need him in a background session, call `operations(verb="request_human", args={kind:"blocked", reason:<why>})` instead of `AskUserQuestion`, because nobody watches that terminal. Call it with `kind:"review"` when the work is ready to look at.
 - `outsource` — the compute market. Send a job expected to take over about 10 minutes or 4 cores there instead of running it locally. Load the `outsource` skill first.
 
@@ -68,7 +68,7 @@ The CLI (`awm <tool> <verb>`) and HTTP (`POST /invoke`) surfaces keep one comman
   - Run it on mizar. The `dev` worktree is `projects/awm/dev`, and the backup remote is `github`.
   - Build: `scripts/refresh-pins.sh`, with `AWM_DIR` set to `<workspace>/.awm`. Smoke tests: `scripts/run-tests.sh --smoke --changed release`. Rollout: `scripts/rollout.sh --restart <list> <sha>`.
 - Do not open pull requests. Open one only when Tony asks for it.
-- **WARNING** Never commit in the workspace root checkout. On a node that deploys awm, each deploy resets `<workspace>/` onto upstream `release` and discards local commits without a warning. Work in a scope worktree under `projects/` and push the branch. A `reset: moving to …` entry in `git -C <workspace> reflog` shows a deploy ran.
+- **WARNING** Never commit in the workspace root checkout. On a node that deploys awm, each deploy resets `<workspace>/` onto upstream `release` and discards local commits without a warning. Work in a scope worktree and push the branch. A `reset: moving to …` entry in `git -C <workspace> reflog` shows a deploy ran.
 - A push to mizar fails with *branch is currently checked out* when a worktree there holds the branch. This is not a permissions fault. See `PROTOCOLS.md` § *Pushing to mizar*.
 - Do not submodule another project's code. Put a consumer and the library it moves with in one repository, as directories. A stale gitlink fails silently. `projects/metasmith/` is the model.
 

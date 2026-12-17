@@ -43,5 +43,6 @@ pub mod hooks;
 pub mod hooks_reconcile;
 pub mod session_events;
 
+pub mod catalogue;
 pub mod verbs;
 pub mod app;

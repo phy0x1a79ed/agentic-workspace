@@ -1,0 +1,94 @@
+[
+  {
+    "name": "runtime-estimate",
+    "file": "runtime-estimate-hook.py",
+    "with": "python3 -S",
+    "entries": {
+      "cc": [
+        {"event": "PreToolUse", "matcher": "Bash", "timeout": 5},
+        {"event": "PostToolUse", "matcher": "Bash", "timeout": 5}
+      ],
+      "cx": [
+        {"event": "PreToolUse", "matcher": "Bash", "timeout": 5, "args": "--late"},
+        {"event": "PostToolUse", "matcher": "Bash", "timeout": 5, "args": "--late"}
+      ],
+      "ds": [
+        {"event": "PreToolUse", "matcher": "bash", "timeout": 5},
+        {"event": "PostToolUse", "matcher": "bash", "timeout": 5}
+      ]
+    }
+  },
+  {
+    "name": "no-pr-create",
+    "file": "no-pr-create-hook.py",
+    "with": "python3 -S",
+    "entries": {
+      "cc": [{"event": "PreToolUse", "matcher": "Bash", "timeout": 10}],
+      "cx": [{"event": "PreToolUse", "matcher": "Bash", "timeout": 10}],
+      "ds": [{"event": "PreToolUse", "matcher": "bash", "timeout": 10}]
+    }
+  },
+  {
+    "name": "no-tmux-kill-server",
+    "file": "no-tmux-kill-server-hook.py",
+    "with": "python3 -S",
+    "was": ["kill-server"],
+    "entries": {
+      "cc": [{"event": "PreToolUse", "matcher": "Bash", "timeout": 10}],
+      "cx": [{"event": "PreToolUse", "matcher": "Bash", "timeout": 10}],
+      "ds": [{"event": "PreToolUse", "matcher": "bash", "timeout": 10}]
+    }
+  },
+  {
+    "name": "compute-watchdog",
+    "file": "awm-compute-hook.py",
+    "with": "python3 -S",
+    "entries": {
+      "cc": [
+        {"event": "PreToolUse", "matcher": "Bash", "timeout": 5},
+        {"event": "PostToolUse", "matcher": "Bash", "timeout": 5}
+      ],
+      "cx": [
+        {"event": "PreToolUse", "matcher": "Bash", "timeout": 5},
+        {"event": "PostToolUse", "matcher": "Bash", "timeout": 5}
+      ],
+      "ds": [{"event": "PostToolUse", "matcher": "bash", "timeout": 5}]
+    }
+  },
+  {
+    "name": "plan-exit-hold",
+    "file": "subagent-track.sh",
+    "with": "bash",
+    "was": ["hook-state/subagents"],
+    "entries": {
+      "cc": [
+        {"event": "PreToolUse", "matcher": "ExitPlanMode", "timeout": 10, "args": "check"},
+        {"event": "SubagentStart", "timeout": 10, "args": "start"},
+        {"event": "SubagentStop", "timeout": 10, "args": "stop"}
+      ]
+    }
+  },
+  {
+    "name": "rm-var-guard",
+    "file": "rm-var-guard-hook.py",
+    "with": "python3 -S",
+    "entries": {
+      "cc": [
+        {"event": "PreToolUse", "matcher": "Bash", "timeout": 10},
+        {"event": "PermissionRequest", "matcher": "Bash", "timeout": 10}
+      ]
+    }
+  },
+  {
+    "name": "no-fork",
+    "file": "no-fork-hook.py",
+    "with": "python3 -S",
+    "was": ["subagent_type // empty"],
+    "entries": {
+      "cc": [{"event": "PreToolUse", "matcher": "Agent", "timeout": 10}]
+    }
+  },
+  {"name": "retired-reporting", "file": "awm-reporting-hook.py"},
+  {"name": "retired-admin-gate", "file": "awm-admin-gate-hook.py"},
+  {"name": "retired-operations", "file": "awm-operations-hook.py"}
+]

@@ -125,7 +125,7 @@ async fn rehydrate(gw: &Arc<Gateway>, specs: &[ServiceSpec]) -> HashMap<String, 
             gw.supervisor.journal.update_existing(&name, |e| (e.pid, e.pgid, e.start_time, e.service_id) = (None, None, None, None));
             continue;
         }
-        let wanted = specs.iter().find(|s| s.name == name).filter(|s| s.enabled && gw.cfg().external(&s.name).is_none());
+        let wanted = specs.iter().find(|s| s.instance() == name).filter(|s| s.enabled && gw.cfg().external(&s.name).is_none());
         match wanted {
             Some(spec) => {
                 let claimed = match e.egress_port {

@@ -3,7 +3,8 @@
 //!
 //! The harness persists its sessions to `$DSH_HOME`, so a dsh restart costs a browser
 //! reconnect, not a conversation. `wanted` is what keeps a `stop` stopped: the health tick
-//! respawns a dead harness only while it is wanted, and only `start` wants it again.
+//! respawns a dead harness only while it is wanted, and only `start` wants it. A fresh dsh
+//! does not want it, so the harness never comes up on its own.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,10 @@ use std::time::{Duration, Instant};
 use awm_plugin_sdk::proc::{in_group, stop_group};
 use serde_json::{json, Value};
 
+use awm_harness::contract::keys::Keys;
+
+use crate::catalogue::{LocalRoute, LOCAL_KEY_ENV};
+use crate::hooks;
 use crate::paths::Paths;
 use crate::settings::{self, Settings, API_KEY_ENV, PLUGIN_KEY, PROVIDER_ID};
 
@@ -29,15 +34,6 @@ struct State {
 pub struct Supervisor {
     pub paths: Paths,
     state: tokio::sync::Mutex<State>,
-}
-
-/// Python's rendering of a float: `60.0`, `0.5`.
-fn py_float(f: f64) -> String {
-    if f.fract() == 0.0 {
-        format!("{f:.1}")
-    } else {
-        format!("{f}")
-    }
 }
 
 fn exit_code(status: std::process::ExitStatus) -> i32 {
@@ -92,9 +88,47 @@ pub async fn source_state(fork: &Path) -> Value {
     })
 }
 
+/// What a harness's own server inherits from this service. The rest stays out of its sessions:
+/// the service's hub token, its sockets and the proxy that holds it to the plugin's hosts.
+fn inherited(name: &str) -> bool {
+    const NAMES: [&str; 16] = [
+        "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TZ", "TMPDIR", "XDG_RUNTIME_DIR", "TERM",
+        "AWM_DIR", "AWM_WORKSPACE", "AWM_HUB_URL", "AWM_PORT", "AWM_NODE_NAME",
+    ];
+    NAMES.contains(&name) || name.starts_with("DSH_")
+}
+
+/// The entries of `$DSH_HOME` that are links into the tracked `config/`.
+const LINKS: [(&str, &str); 3] = [
+    (".agent-presets", "agent-presets"),
+    ("profiles/web/cordis.patch.yml", "profiles/web/cordis.patch.yml"),
+    ("profiles/web/plugins", "profiles/web/plugins"),
+];
+
+/// Link the tracked configuration into `$DSH_HOME`. The fork writes an empty default of its own
+/// where an entry is missing, and runs with no awm tools and no hooks. Such a file is kept
+/// beside the link as `<name>.replaced`.
+fn link_config(p: &Paths) -> std::io::Result<()> {
+    for (entry, tracked) in LINKS {
+        let (at, to) = (p.home.join(entry), p.config_dir().join(tracked));
+        if at.canonicalize().ok().is_some_and(|got| to.canonicalize().is_ok_and(|want| got == want)) {
+            continue;
+        }
+        std::fs::create_dir_all(at.parent().expect("under the home"))?;
+        match at.symlink_metadata() {
+            Ok(m) if m.is_symlink() => std::fs::remove_file(&at)?,
+            Ok(_) => std::fs::rename(&at, at.with_file_name(format!("{}.replaced", at.file_name().expect("named").to_string_lossy())))?,
+            Err(_) => {}
+        }
+        std::os::unix::fs::symlink(&to, &at)?;
+        tracing::info!("dsh: linked {} to {}", at.display(), to.display());
+    }
+    Ok(())
+}
+
 impl Supervisor {
     pub fn new(paths: Paths) -> Self {
-        Self { paths, state: tokio::sync::Mutex::new(State { child: None, pid: None, started_at: None, last_error: None, wanted: true }) }
+        Self { paths, state: tokio::sync::Mutex::new(State { child: None, pid: None, started_at: None, last_error: None, wanted: false }) }
     }
 
     pub fn installed(&self) -> bool {
@@ -111,13 +145,6 @@ impl Supervisor {
     pub fn node_bin_dir(&self) -> Option<String> {
         let v = std::fs::read_to_string(self.paths.node_bin_file()).ok()?;
         Some(v.trim().to_string()).filter(|v| !v.is_empty())
-    }
-
-    /// The OpenRouter key from opencode's auth store. Never logged or written anywhere.
-    pub fn openrouter_key(&self) -> Option<String> {
-        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&self.paths.auth_json).ok()?).ok()?;
-        let key = doc.get(PROVIDER_ID)?.get("key")?.as_str()?.trim().to_string();
-        Some(key).filter(|k| !k.is_empty())
     }
 
     /// The model route in the three parts that fail alike: provider declared, key available, and
@@ -138,7 +165,7 @@ impl Supervisor {
             "default_model": has_selection.then(|| format!("{}/{}", text("provider"), text("model"))),
             "default_model_ours": selected.get("provider").and_then(Value::as_str) == Some(PROVIDER_ID),
             "key_env": API_KEY_ENV,
-            "key_available": self.openrouter_key().is_some(),
+            "key_available": self.paths.openrouter_key().is_some(),
             "key_source": self.paths.auth_json,
         })
     }
@@ -197,18 +224,19 @@ impl Supervisor {
         let node_bin = self.node_bin_dir();
         let node = node_bin.as_ref().map(|d| Path::new(d).join("node")).unwrap_or_else(|| PathBuf::from("node"));
         let mut cmd = tokio::process::Command::new(node);
-        cmd.arg(p.cli())
+        cmd.env_clear()
+            .envs(std::env::vars_os().filter(|(name, _)| name.to_str().is_some_and(inherited)))
+            .env("AWM_HARNESS", crate::sessions::PLATFORM)
+            .arg(p.cli())
             .args(["--profile", "web", "--host", "127.0.0.1", "--port", &p.port.to_string(), "--no-open"])
             .current_dir(&p.workdir)
             .env("DSH_HOME", &p.home);
-        if let Some(home) = std::env::var_os("HOME") {
-            cmd.env("HOME", home);
-        }
-        if let Some(nb) = &node_bin {
-            let path = std::env::var("PATH").unwrap_or_default();
-            cmd.env("PATH", format!("{nb}:{path}"));
-        }
-        match self.openrouter_key() {
+        // The gateway runs on systemd's minimal PATH, which lacks node and the user's own
+        // programs, `awm` among them.
+        let user_bin = std::env::var("HOME").ok().map(|h| format!("{h}/.local/bin"));
+        let path: Vec<String> = node_bin.iter().cloned().chain(user_bin).chain(std::env::var("PATH").ok()).collect();
+        cmd.env("PATH", path.join(":"));
+        match self.paths.openrouter_key() {
             Some(key) => {
                 cmd.env(API_KEY_ENV, key);
             }
@@ -220,6 +248,17 @@ impl Supervisor {
         let err = |e: std::io::Error| format!("{}: {e}", if e.kind() == std::io::ErrorKind::NotFound { "FileNotFoundError" } else { "OSError" });
         std::fs::create_dir_all(&p.home).map_err(err)?;
         std::fs::create_dir_all(&p.state_dir).map_err(err)?;
+        // What the fork reads at boot: its two routes, its hooks, the secret that signs session
+        // keys, full access, and the local model's key. Each is settled before the fork starts.
+        let local = LocalRoute::read(&p.local_route_file()).ok();
+        Settings::new(p.settings_file()).ensure_with(local.as_ref());
+        hooks::reconcile(p, &awm_plugin_sdk::config::awm_dir());
+        link_config(p).map_err(err)?;
+        Keys::open(&p.secret_file()).map_err(err)?;
+        cmd.env("AWM_SESSION_SECRET_FILE", p.secret_file()).env("DSH_PERMISSION_MODE", "danger-full-access");
+        if let Some(key) = local.as_ref().and_then(LocalRoute::key) {
+            cmd.env(LOCAL_KEY_ENV, key);
+        }
         // Append: the log is the only account of a crash between two `status` calls.
         let log = std::fs::OpenOptions::new().create(true).append(true).open(p.log_file()).map_err(err)?;
         let out = log.try_clone().map_err(err)?;
@@ -272,7 +311,7 @@ impl Supervisor {
             tokio::time::sleep(Duration::from_millis(400)).await;
         }
         self.state.lock().await.last_error =
-            Some(format!("the harness did not bind {} within {}s", p.port, py_float(p.start_timeout.as_secs_f64())));
+            Some(format!("the harness did not bind {} within {}s", p.port, p.start_timeout.as_secs()));
     }
 
     /// Stop the harness group and keep it down until the next `start`.
@@ -350,12 +389,34 @@ mod tests {
         paths
     }
 
+    #[test]
+    fn the_tracked_config_replaces_what_the_fork_wrote_and_is_linked_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Paths::under(dir.path(), 1);
+        for tracked in ["agent-presets", "profiles/web/plugins"] {
+            std::fs::create_dir_all(p.config_dir().join(tracked)).unwrap();
+        }
+        std::fs::write(p.config_dir().join("profiles/web/cordis.patch.yml"), "ours").unwrap();
+        let patch = p.home.join("profiles/web/cordis.patch.yml");
+        std::fs::create_dir_all(patch.parent().unwrap()).unwrap();
+        std::fs::write(&patch, "[]").unwrap();
+        std::os::unix::fs::symlink("/gone", p.home.join(".agent-presets")).unwrap();
+        for _ in 0..2 {
+            link_config(&p).unwrap();
+            assert_eq!(std::fs::read_to_string(&patch).unwrap(), "ours");
+            assert_eq!(std::fs::read_to_string(patch.with_file_name("cordis.patch.yml.replaced")).unwrap(), "[]");
+            assert!(p.home.join(".agent-presets").is_dir() && p.home.join("profiles/web/plugins").is_dir());
+        }
+    }
+
     #[tokio::test]
     async fn stop_is_not_undone_by_the_health_tick() {
         let dir = tempfile::tempdir().unwrap();
         let mut paths = fake_fork(dir.path(), "echo up; exec sleep 30");
         paths.start_timeout = Duration::from_millis(300);
         let sup = Supervisor::new(paths);
+        assert_eq!(sup.reconcile().await["action"], "none", "a fresh dsh leaves the harness down");
+        assert!(sup.pid().await.is_none());
         sup.start().await.unwrap();
         assert!(sup.pid().await.is_some());
         assert_eq!(sup.stop().await["action"], "stopped");
@@ -391,14 +452,14 @@ mod tests {
         let sup = Supervisor::new(paths.clone());
         let r = sup.route_state();
         assert_eq!((r["provider_declared"].clone(), r["default_model"].clone(), r["key_available"].clone()), (json!(false), Value::Null, json!(false)));
-        Settings::new(paths.settings_file()).ensure();
+        Settings::new(paths.settings_file()).ensure_with(None);
         std::fs::write(&paths.auth_json, r#"{"openrouter": {"key": " test-not-a-key "}}"#).unwrap();
         let r = sup.route_state();
         assert_eq!(r["provider_declared"], true);
         assert_eq!(r["default_model"], format!("openrouter/{}", crate::settings::MODELS[0]));
         assert_eq!(r["default_model_ours"], true);
         assert_eq!(r["key_available"], true);
-        assert_eq!(sup.openrouter_key().as_deref(), Some("test-not-a-key"));
+        assert_eq!(sup.paths.openrouter_key().as_deref(), Some("test-not-a-key"));
     }
 
 }

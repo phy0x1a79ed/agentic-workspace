@@ -4,14 +4,14 @@
 use std::sync::Arc;
 
 use awm_index::grammar::{parse_source, parse_text};
-use awm_index::sql::Veil;
-use awm_kb_source::{Ask, Source};
+use awm_kb_source::{Ask, Reader, Source};
 use awm_kb_transcripts::source::Transcripts;
 use crate::common::*;
+use awm_sight::Sight;
 use serde_json::{json, Value};
 
 async fn hits(r: &Rig, words: &str) -> Vec<String> {
-    let out = r.app.query(&json!({"query": words}), false).await.unwrap();
+    let out = r.app.query(&json!({"query": words}), &Sight::service()).await.unwrap();
     let mut v: Vec<String> = out["hits"].as_array().unwrap().iter().map(|h| h["id"].as_str().unwrap().to_string()).collect();
     v.sort();
     v
@@ -24,12 +24,12 @@ async fn a_sweep_indexes_what_it_archived() {
     let p = r.projects().join("proj");
     write(&p.join("sess.jsonl"), &msgs(&["swept words here", "second line"]), 30.0);
     write(&p.join("fresh.jsonl"), &msgs(&["swept words, but live"]), 0.0);
-    let out = r.app.sweep(&json!({}), false, "manual").await.unwrap();
+    let out = r.app.sweep(&json!({}), &Sight::service(), "manual").await.unwrap();
     assert_eq!(out["sessions"], 1);
     assert_eq!(hits(&r, "swept words").await, ["fresh:1", "sess:1"], "the live session is caught up by the query");
     let rec = r.app.ix().unwrap().record("proj", "sess").unwrap();
     assert_eq!((rec.rows, rec.lines, rec.error), (2, 2, None));
-    let dry = r.app.sweep(&json!({"dry_run": true}), false, "manual").await.unwrap();
+    let dry = r.app.sweep(&json!({"dry_run": true}), &Sight::service(), "manual").await.unwrap();
     assert_eq!(dry["sessions"], 0);
 }
 
@@ -40,14 +40,14 @@ async fn a_prune_forgets_what_it_deleted_and_a_restore_keeps_it() {
     write_gz(&r.archive().join("proj/new.jsonl.gz"), &msgs(&["kept words"]), 30.0);
     r.indexed().await;
     assert_eq!(hits(&r, "words").await, ["new:1", "old:1"]);
-    r.app.prune(&json!({"days": 365}), false).await.unwrap();
+    r.app.prune(&json!({"days": 365}), &Sight::service()).await.unwrap();
     assert_eq!(hits(&r, "words").await, ["new:1", "old:1"], "a dry run deletes nothing");
-    let out = r.app.prune(&json!({"days": 365, "dry_run": false}), false).await.unwrap();
+    let out = r.app.prune(&json!({"days": 365, "dry_run": false}), &Sight::service()).await.unwrap();
     assert_eq!(out["sessions"], 1);
     assert_eq!(hits(&r, "words").await, ["new:1"]);
     assert!(r.app.ix().unwrap().record("proj", "old").is_none());
     // A restore copies the session out and keeps the archived copy, so its rows stay.
-    r.app.restore(&json!({"project": "proj", "session": "new"}), false).await.unwrap();
+    r.app.restore(&json!({"project": "proj", "session": "new"}), &Sight::service()).await.unwrap();
     assert!(r.archive().join("proj/new.jsonl.gz").exists());
     assert_eq!(hits(&r, "kept").await, ["new:1"]);
 }
@@ -83,9 +83,9 @@ async fn a_reconcile_indexes_new_and_changed_sessions_and_forgets_gone_ones() {
     assert_eq!((st["rows"].clone(), st["sessions"].clone(), st["reconcile"]["indexed"].clone(), st["reconcile"]["total"].clone()), (json!(4), json!(3), json!(2), json!(2)));
 }
 
-fn ask(text: Value, source: Value, veil: Veil, max: usize) -> Ask {
+fn ask(text: Value, source: Value, reader: Reader, max: usize) -> Ask {
     let fields = awm_kb_transcripts::index::spec().fields;
-    Ask { text: Some(parse_text(&text).unwrap()), source: parse_source(&source, &fields, "transcripts", "query.sources.transcripts").unwrap(), max, vector: None, veil, session: None }
+    Ask { text: Some(parse_text(&text).unwrap()), source: parse_source(&source, &fields, "transcripts", "query.sources.transcripts").unwrap(), max, vector: None, reader }
 }
 
 fn exact(out: &Value) -> Vec<String> {
@@ -106,25 +106,21 @@ async fn the_source_answers_from_the_index() {
     assert_eq!((src.name(), src.default().is_some(), src.takes_vectors()), ("transcripts", false, false));
     assert_eq!(src.fields().1, ["title", "ts"]);
 
-    let out = src.query(ask(json!({"$contains": "kitchen sink"}), json!({}), Veil::None, 10)).await.unwrap();
+    let out = src.query(ask(json!({"$contains": "kitchen sink"}), json!({}), Reader::default(), 10)).await.unwrap();
     assert_eq!(exact(&out), ["s1:1"]);
     assert_eq!(out["exact"][0], json!({"id": "s1:1", "title": "the orange kitchen sink", "ts": "2025-05-01T00:00:00Z"}));
-    let out = src.query(ask(json!({"$about": "kitchen sink"}), json!({}), Veil::None, 10)).await.unwrap();
+    let out = src.query(ask(json!({"$about": "kitchen sink"}), json!({}), Reader::default(), 10)).await.unwrap();
     assert_eq!(exact(&out), ["s1:1", "s1:2", "s2:1"]);
-    let out = src.query(ask(json!({"$contains": "kitchen"}), json!({"project": "-home-b"}), Veil::None, 10)).await.unwrap();
+    let out = src.query(ask(json!({"$contains": "kitchen"}), json!({"project": "-home-b"}), Reader::default(), 10)).await.unwrap();
     assert_eq!(exact(&out), ["s2:1"]);
-    let out = src.query(ask(json!({"$contains": "kitchen"}), json!({"ts": {"$lt": "2025-05-02"}}), Veil::None, 10)).await.unwrap();
+    let out = src.query(ask(json!({"$contains": "kitchen"}), json!({"ts": {"$lt": "2025-05-02"}}), Reader::default(), 10)).await.unwrap();
     assert_eq!(exact(&out), ["s1:1"]);
-    let out = src.query(ask(json!("kitchen sink"), json!({}), Veil::None, 10)).await.unwrap();
+    let out = src.query(ask(json!("kitchen sink"), json!({}), Reader::default(), 10)).await.unwrap();
     assert!(out.get("related").is_some(), "the string form answers in two sections");
 
-    let doc = src.get("s1:2", &Veil::None, None).await.unwrap().unwrap();
+    let doc = src.get("s1:2", &Reader::default()).await.unwrap().unwrap();
     assert_eq!((doc["text"].clone(), doc["title"].clone(), doc["session"].clone(), doc["line"].clone(), doc["project"].clone()), (json!("kitchen tiles"), json!("kitchen tiles"), json!("s1"), json!(2), json!(["-home-a"])));
-    assert!(src.get("s9:1", &Veil::None, None).await.unwrap().is_none());
-    // Marks unreadable: a peer sees nothing.
-    assert!(src.get("s1:2", &Veil::Unreadable, None).await.unwrap().is_none());
-    let out = src.query(ask(json!({"$contains": "kitchen"}), json!({}), Veil::Unreadable, 10)).await.unwrap();
-    assert_eq!(out["exact"], json!([]));
+    assert!(src.get("s9:1", &Reader::default()).await.unwrap().is_none());
     let st = src.status().await;
     assert_eq!((st["rows"].clone(), st["sessions"].clone()), (json!(3), json!(2)));
 }

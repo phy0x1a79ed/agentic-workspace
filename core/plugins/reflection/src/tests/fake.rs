@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::{json, Value};
 
+use awm_projects::Projects;
+
 use crate::app::App;
 use crate::caller::Frame;
 use crate::gateway::{Call, CallError, Gateway, Node};
@@ -223,6 +225,7 @@ pub struct FakeGateway {
     pub rows: Mutex<Option<Result<Vec<Value>, String>>>,
     pub codes: Mutex<HashMap<String, String>>,
     pub capabilities: Mutex<HashMap<String, Vec<String>>>,
+    pub start_options: Mutex<HashMap<String, Vec<String>>>,
     pub table_reads: AtomicUsize,
     /// Every call but `platform`, providers included.
     pub sent: Mutex<Vec<Call>>,
@@ -241,7 +244,7 @@ pub struct FakeGateway {
 
 impl FakeGateway {
     pub fn new() -> Self {
-        let me = json!({"session_id": my_id(), "name": "me", "pid": ME, "hosting": "background"});
+        let me = json!({"session_id": my_id(), "name": "me", "pid": ME});
         let codes = [("harness-cc", "cc"), ("harness-ds", "ds")].into_iter().map(|(t, c)| (t.to_string(), c.to_string())).collect();
         Self {
             cc: Fake::new("harness-cc", vec![("j1", me)]),
@@ -250,6 +253,7 @@ impl FakeGateway {
             rows: Mutex::default(),
             codes: Mutex::new(codes),
             capabilities: Mutex::default(),
+            start_options: Mutex::default(),
             table_reads: AtomicUsize::new(0),
             sent: Mutex::default(),
             others: Mutex::default(),
@@ -306,7 +310,11 @@ impl Gateway for FakeGateway {
         if let Some(code) = code {
             if call.verb == "platform" {
                 let caps = lock(&self.capabilities).get(&call.tool).cloned().unwrap_or_default();
-                return Ok(json!({"ok": true, "code": code, "capabilities": caps}));
+                let mut out = json!({"ok": true, "code": code, "capabilities": caps});
+                if let Some(options) = lock(&self.start_options).get(&call.tool) {
+                    out["start_options"] = json!(options);
+                }
+                return Ok(out);
             }
             lock(&self.sent).push(call.clone());
             return match call.tool.as_str() {
@@ -352,7 +360,7 @@ impl Gateway for FakeGateway {
 pub struct FakeNode {
     pub peers: Mutex<Result<Vec<String>, String>>,
     pub now: Mutex<Option<i64>>,
-    pub projects: Mutex<PathBuf>,
+    pub workspace: Mutex<PathBuf>,
     pub emitted: Mutex<Vec<(String, Value)>>,
 }
 
@@ -365,8 +373,8 @@ impl Node for FakeNode {
         lock(&self.peers).clone()
     }
 
-    fn projects_dir(&self) -> PathBuf {
-        lock(&self.projects).clone()
+    fn projects(&self) -> Projects {
+        Projects::of(&lock(&self.workspace))
     }
 
     fn emit(&self, topic: &str, payload: Value) {
@@ -414,7 +422,7 @@ pub struct Fx {
 impl Fx {
     pub fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let node = Arc::new(FakeNode { peers: Mutex::new(Ok(vec![])), now: Mutex::default(), projects: Mutex::new(PathBuf::from("/w/projects")), emitted: Mutex::default() });
+        let node = Arc::new(FakeNode { peers: Mutex::new(Ok(vec![])), now: Mutex::default(), workspace: Mutex::new(PathBuf::from("/w")), emitted: Mutex::default() });
         let trust = Arc::new(FakeTrust::default());
         let app = Arc::new(App::new(FakeGateway::new(), node.clone(), trust.clone(), Store::new(tmp.path().join("state"))));
         Self { app, node, trust, _tmp: tmp }

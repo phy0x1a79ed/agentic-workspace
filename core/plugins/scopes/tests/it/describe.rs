@@ -1,5 +1,6 @@
 //! scope's describe equals the baseline captured from the Python at release 49232bf9, with
-//! the plan's two changes: `create` gains one sentence on the create hook, `reindex` goes.
+//! the listed changes: `create` gains one sentence on the create hook, `reindex` goes, and
+//! `private` says that a mark hides the project from outside sessions too.
 
 use crate::common;
 
@@ -12,6 +13,7 @@ fn describe_matches_the_baseline() {
     let functions = api["functions"].as_array().unwrap();
     let mut verbs: Vec<Value> = functions
         .iter()
+        .filter(|f| f["name"] != "relocate")
         .map(|f| {
             let mut v = json!({"description": f["description"], "params": f["params"], "verb": f["name"]});
             if let Some(s) = f.get("surfaces") {
@@ -29,12 +31,22 @@ fn describe_matches_the_baseline() {
         if v["verb"] == "claim" {
             v["params"].as_array_mut().unwrap().retain(|p| p["name"] != "job");
         }
+        if v["verb"] == "private" {
+            let d = v["description"].as_str().unwrap().replace("calls from other nodes; callers on this node see it as before.", "calls from other nodes and to every session on this node that works outside it.");
+            v["description"] = json!(d);
+        }
         if v["verb"] == "create" {
             let d = format!("{} {}", v["description"].as_str().unwrap(), awm_plugin_scopes::service::CREATE_HOOK_SENTENCE);
             v["description"] = json!(d);
         }
     }
     assert_eq!(json!({"plugin": "scopes", "tool": "scope", "verbs": verbs}), want);
+
+    let manifest: toml::Value = toml::from_str(include_str!("../../awm-plugin.toml")).unwrap();
+    let declared: Vec<&str> = manifest["tool"][0]["verbs"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    let mut served: Vec<&str> = functions.iter().filter_map(|f| f["name"].as_str()).collect();
+    served.sort();
+    assert_eq!(declared, served, "the gateway serves only the verbs the manifest names");
 
     for f in functions {
         assert_eq!(f["tool"], json!(format!("scope_{}", f["name"].as_str().unwrap())), "every verb publishes under the scope tool");

@@ -261,10 +261,10 @@ async fn a_to_is_an_id_or_a_whole_name_and_an_ambiguous_name_lists_the_ids() {
 async fn each_lifecycle_kind_emits_once_and_keeps_no_ledger_row() {
     let fx = Fx::new();
     let tmp = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(tmp.path().join("awm/redux-x/core")).unwrap();
-    std::fs::write(tmp.path().join("awm/redux-x/.git"), "gitdir: ../.bare/worktrees/redux-x\n").unwrap();
-    *fx.node.projects.lock().unwrap() = tmp.path().to_path_buf();
-    let cwd = tmp.path().join("awm/redux-x/core").display().to_string();
+    std::fs::create_dir_all(tmp.path().join("projects/awm/redux-x/core")).unwrap();
+    std::fs::write(tmp.path().join("projects/awm/redux-x/.git"), "gitdir: ../.bare/worktrees/redux-x\n").unwrap();
+    *fx.node.workspace.lock().unwrap() = tmp.path().to_path_buf();
+    let cwd = tmp.path().join("projects/awm/redux-x/core").display().to_string();
     for kind in LIFECYCLE {
         let event = json!({"session_id": my_id(), "kind": kind, "name": "n", "cwd": cwd, "session_kind": "bg", "rc_url": "u",
                            "state": "blocked", "needs": "pick", "retired": true});
