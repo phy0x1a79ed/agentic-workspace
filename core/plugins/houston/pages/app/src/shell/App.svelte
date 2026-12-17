@@ -134,10 +134,11 @@
       if (cols?.[1]) app.style.setProperty('--wr', cols[1]);
     } catch { /* ignore a damaged value */ }
     const off = api.onPush((p) => { if (p.t === 'sessions') space.set('sessions', { sessions: p.sessions, nodes: p.nodes }); });
+    const offFile = space.listen('open_file', () => setTab('files'));
     void api.me().catch(() => {});
     void refreshSessions();
     api.startLive();
-    return () => { wide.removeEventListener('change', onWide); window.removeEventListener('hashchange', readHash); off(); };
+    return () => { wide.removeEventListener('change', onWide); window.removeEventListener('hashchange', readHash); off(); offFile(); };
   });
 </script>
 

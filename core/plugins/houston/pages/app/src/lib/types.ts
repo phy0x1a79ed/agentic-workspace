@@ -10,6 +10,8 @@ export interface Session {
   name: string;
   project: string | null;
   scope: string | null;
+  /** The folder the session works in. */
+  cwd: string | null;
   state: RunState;
   /** What the session waits for, when it waits. */
   needs: string | null;
@@ -111,3 +113,11 @@ export interface ModuleContext {
   space: import('./space').Space;
   api: import('./api').Api;
 }
+
+// Files and the terminal.
+export interface FileEntry { name: string; dir: boolean; link: boolean; size: number; mtime: number }
+export interface FolderList { path: string; parent: string | null; entries: FileEntry[]; cut: boolean }
+export interface FileText { path: string; text: string; size: number; mtime: number; hash: string; writable: boolean }
+export type ChangeStatus = 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'conflict';
+export interface Changes { root: string | null; branch?: string | null; files?: { path: string; status: ChangeStatus }[]; cut?: boolean }
+export interface FileDiff { path: string; before: string; after: string }

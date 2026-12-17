@@ -162,7 +162,9 @@ It shows the tmux session `houston` of one node, which stays when the page goes.
 
 ## `houston-node`
 
-The plugin runs on every node but alcor and deneb. Its tool `houston-node` has the verbs `list`, `text`, `raw` (pieces of at most 1 MB), `changes`, `diff`, `write`, `mkdir`, `rename`, `delete`, `upload` (pieces), and its direct session `terminal`. All answer only the plugin `houston`, so no agent reaches them.
+The plugin runs on every node but alcor and deneb. Its tool `houston-node` has the verbs `list`, `text`, `raw` (pieces of at most 1 MB), `changes`, `diff`, `write`, `mkdir`, `rename`, `delete`, `upload` (pieces), and its direct session `terminal`. All answer only the plugin `houston`, so no agent reaches them. A refusal is an answer, `{ok: false, code, detail}`, with the codes `not_found`, `not_repo`, `denied`, `bad_*`, `not_text`, `too_big`, `changed`, `exists`, `busy` and `git`. Houston turns each into an HTTP status.
+- An upload piece is `{id?, dir, name, offset, b64, last}`. A `raw` call is `{path, offset, len}`. `mkdir` takes `parents`.
+- The terminal is two direct sessions, because a bridge cannot be read and written at once. Houston opens both with the same `id` in their init: `half: "out"` (with `cwd`, `cols`, `rows`) starts the shell client and sends its output, and `half: "in"` takes input and `{op: "resize"}` frames. The `out` session sends `{t: "end", reason}` when the shell ends.
 
 - A path is absolute, or starts with `~/`. Links are resolved before any check.
 - It refuses the stores of sign-ins and keys in both directions, such as `~/.ssh`, `~/.claude/.credentials.json` and `.codex/auth.json`.
