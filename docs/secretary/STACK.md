@@ -10,11 +10,11 @@ Tony, 2026-12-17: "I want like a special persistent agent for me that could act 
 
 ## Current
 
-conversation
+passwords
 
 ## Waiting on the user
 
-- conversation: how he talks while driving. A: a voice mode in the Houston page (recommended first). B: a phone call to the agent. C: typed chat only, with the manners skill. Asked 2026-12-17.
+- passwords: which password manager, and how much of it the helper reaches. Asked 2026-12-17.
 
 ## Preferences
 
@@ -25,8 +25,6 @@ conversation
 
 ## Stack (top first)
 
-- conversation: "some mechanism which probably involves like a skill among other infrastructure to allow conversations", with "no long essays", "knowing when to talk, knowing when I've finished saying what I needed to say, taking turns". Other agents reuse it. He uses it "mostly from like when I'm driving", and this agent pilots it.
-  - Houston's voice decision covers speech to text that Tony checks before he sends it. It has no speech out and no hands-free turn taking.
 - passwords: "we probably need a password manager, honestly. It's got to move off of Google. Currently all my passwords live in Chrome."
 - sign-ins: "Please, do this sign in for me with that agent"
 - purchases: "can you help me buy peanuts on Amazon? ... bring it all the way up, and then I just do one approval and it goes through." and "buying stays off. That's reasonable."
@@ -40,6 +38,11 @@ conversation
   - Proposed: a reader model with no power handles mail and other outside text, and passes a summary to the model that can act.
 - name: "I want like a real person name."
 - order: how it ships beside the Houston build.
+- conversation: "some mechanism which probably involves like a skill among other infrastructure to allow conversations", with "no long essays", "knowing when to talk, knowing when I've finished saying what I needed to say, taking turns". Other agents reuse it. He uses it "mostly from like when I'm driving", and this agent pilots it.
+  - Houston's voice decision covers speech to text that Tony checks before he sends it. It has no speech out and no hands-free turn taking.
+  - Tony, 2026-12-17: "Let's do the conversation skill at the end."
+  - Proposed: two parts. A manners skill that any agent can load, and turn timing built into what carries the voice.
+  - Open: how he talks in the car. A: a voice mode in the Houston page (recommended first). B: a phone call to the agent. C: typed chat only, with the manners skill.
 
 ## Facts found
 
