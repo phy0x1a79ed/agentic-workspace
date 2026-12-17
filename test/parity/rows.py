@@ -753,9 +753,28 @@ def own_web(run):
     raise Skip("the sandbox reaches four hosts only (OpenRouter and OpenAI), so a web search cannot be tried here")
 
 
-@row("local_model", "the uncensored local model")
+@row("local_model", "a DeepSeek-harness session on the uncensored local model finishes a multi-step shell task")
 def local_model(run):
-    raise Skip("the local model waits for capella, which stays off")
+    if run.harness != "ds":
+        raise Skip("the local model belongs to the DeepSeek harness")
+    out = run.r("models")
+    check(ok(out), f"models failed: {call_text(out)}")
+    mine = next(h for h in out["harnesses"] if h["platform"] == run.harness)
+    local = next((m for m in mine["models"] if m.get("named_only")), None)
+    if not local:
+        raise Skip("this node has no local route")
+    if not local["available"]:
+        raise Skip(f"the local model cannot run now: {local.get('reason')}")
+    sid, _ = worker(run, "local", model=local["id"], platform=run.harness)
+    run.idle(sid, 300)  # the first request starts the engine, about 45 s
+    chat(run, sid, f"Using your shell, run: echo LOCAL{run.nonce} > {run.path('l1.txt')} . Reply done.")
+    check(run.read("l1.txt", wait=240) == f"LOCAL{run.nonce}", "the local model did not run the first command")
+    run.idle(sid, 240)
+    chat(run, sid, f"Using your shell, read the file {run.path('l1.txt')}, then write its content followed by -STEP2 into {run.path('l2.txt')}. Reply done.")
+    check(run.read("l2.txt", wait=240) == f"LOCAL{run.nonce}-STEP2", "the local model did not finish the second step from the first one's result")
+    row = run.row(sid)
+    check(row.get("model") == local["id"], f"list_other says model {row.get('model')!r}, not {local['id']}")
+    return f"{local['id']}: two dependent shell steps finished"
 
 
 # --- lifecycle across restarts, claims, moves ---------------------------------------------------------

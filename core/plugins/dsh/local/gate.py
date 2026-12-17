@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""On-demand gate for a local llama.cpp server.
+"""On-demand gate for a local model server (Strata on capella).
 
-Listens on one mesh address, requires a bearer key, starts the backend on the
-first chat request, refuses with a reason when the GPU is busy, and stops the
-backend after an idle period so the card is free again. Configuration comes
+Listens on one address, requires a bearer key, runs the start command on the
+first chat request, refuses with a reason when the GPU is busy, and runs the
+stop command after an idle period so the card is free again. Configuration comes
 from QWEN_* environment variables (see qwen.env.example).
 """
 import hmac
@@ -24,7 +24,7 @@ HOP = {"connection", "transfer-encoding", "keep-alive", "content-length"}
 
 class Backend:
     def __init__(self, env):
-        self.cmd = shlex.split(env["QWEN_BACKEND_CMD"])
+        self.cmd = shlex.split(env["QWEN_START_CMD"])
         self.host = env.get("QWEN_BACKEND_HOST", "127.0.0.1")
         self.port = int(env.get("QWEN_BACKEND_PORT", "12162"))
         self.key = open(os.path.expanduser(env["QWEN_KEY_FILE"])).read().strip()
@@ -36,14 +36,15 @@ class Backend:
         self.model = env.get("QWEN_MODEL_ID", "qwen4-35b-uncensored")
         self.lock = threading.Lock()
         self.proc = None
+        self.up = False
+        self.starting = False
         self.inflight = 0
         self.last = time.monotonic()
-        self.started_at = None
         self.last_start_seconds = None
         self.busy_cache = (0.0, None)
 
     def alive(self):
-        return self.proc is not None and self.proc.poll() is None
+        return self.up
 
     def busy_reason(self):
         """None when the card is free, else the reason the server must not start."""
@@ -62,7 +63,9 @@ class Backend:
 
     def state(self):
         if self.alive():
-            return {"state": "ready" if self.started_at else "starting", "reason": None}
+            return {"state": "ready", "reason": None}
+        if self.starting:
+            return {"state": "starting", "reason": None}
         reason = self.busy_reason()
         return {"state": "busy" if reason else "stopped", "reason": reason}
 
@@ -75,7 +78,7 @@ class Backend:
             if reason:
                 return 503, f"GPU busy: {reason}"
             t0 = time.monotonic()
-            self.started_at = None
+            self.starting = True
             log = open(self.log_path, "ab")
             # The backend may be a Windows process; WSLENV carries the key across.
             env = dict(os.environ, LLAMA_API_KEY=self.key)
@@ -84,24 +87,29 @@ class Backend:
                 [a.replace("{port}", str(self.port)) for a in self.cmd],
                 stdout=log, stderr=log, start_new_session=True, env=env)
             while time.monotonic() - t0 < self.start_timeout:
-                if self.proc.poll() is not None:
-                    return 502, f"backend exited with {self.proc.returncode}; see {self.log_path}"
+                if self.proc.poll() not in (None, 0):
+                    self.starting = False
+                    return 502, f"the start command exited with {self.proc.returncode}; see {self.log_path}"
                 try:
                     c = http.client.HTTPConnection(self.host, self.port, timeout=2)
                     c.request("GET", "/health")
                     if c.getresponse().status == 200:
                         self.last_start_seconds = round(time.monotonic() - t0, 1)
-                        self.started_at = time.time()
+                        self.up, self.starting = True, False
                         self.last = time.monotonic()
                         return None
                 except OSError:
                     pass
                 time.sleep(0.5)
+            self.starting = False
             self.stop()
             return 504, "backend did not become healthy in time"
 
     def stop(self):
-        if self.proc is not None:
+        """Run the stop command, then end the start command's process group if it still runs."""
+        if self.stop_cmd:
+            subprocess.run(self.stop_cmd, shell=True, timeout=120)
+        if self.proc is not None and self.proc.poll() is None:
             try:
                 os.killpg(self.proc.pid, signal.SIGTERM)
                 self.proc.wait(20)
@@ -110,10 +118,7 @@ class Backend:
                     os.killpg(self.proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-        if self.stop_cmd:
-            subprocess.run(self.stop_cmd, shell=True, timeout=60)
-        self.proc = None
-        self.started_at = None
+        self.proc, self.up = None, False
 
     def reap_loop(self):
         while True:
@@ -184,6 +189,9 @@ def make_handler(backend, key):
                     self.wfile.write(chunk)
                     self.wfile.flush()
                     backend.last = time.monotonic()
+            except ConnectionRefusedError:
+                backend.up = False
+                self.reply(502, {"error": {"message": "the engine went away; the next request starts it", "type": "backend"}})
             except (BrokenPipeError, ConnectionResetError):
                 pass
             finally:
