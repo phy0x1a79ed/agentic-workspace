@@ -14,6 +14,8 @@ cxh drives one Codex release, `0.178.0`, installed at `~/.local/lib/codex/0.178.
 
 Sign in on each node with `codex login`. The sign-in belongs to that node: never copy `auth.json` between nodes. On a node that is not signed in, Codex still lists its built-in models. cxh marks each one unavailable and refuses a `start` with the command to run. A free plan offers only the two Luna models, and `models` reports what the node's account offers.
 
+No change of account needs a server restart. cxh takes up a new `codex login` on the next `models` or `allowance` call. It notices a changed plan within five minutes, the time one allowance answer serves, and then renews the sign-in.
+
 ## The server and the `cxh` command
 
 cxh starts one Codex server per node on a private socket, `<AWM_DIR>/services/cxh/app.sock`, when the first verb needs it. The server outlives the plugin: restarting cxh does not end a session. A new plugin process holds no subscription to any thread, so it resumes each pinned session when it starts, and Codex would otherwise unload them about a minute later. An unpinned session lets its thread go when a turn ends and is resumed by the next verb that needs it. A `list` row calls such a session `live` with `loaded: false`.
