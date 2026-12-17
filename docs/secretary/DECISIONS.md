@@ -35,3 +35,16 @@ This file holds one section per closed topic of the helper agent interview, in t
 - Houston's passkey lock covers Send, as it covers every action there.
 
 **Where it lands.** Houston does not exist yet. Its session, cxh/unified-chat, needs to know that Events takes an entry kind that one agent alone can create.
+
+## hidden, 2026-12-17
+
+**Question.** Can other sessions see the helper?
+
+**Tony's words.** "the secretary shouldn't be listed as like a peer session."
+
+**Design.**
+- The helper is in no session list that another agent can read. No agent can message it, and its journals and transcripts are in no agent's search. Tony sees it in Houston.
+- A stuck session posts its request to Events, as it does for Tony. The helper reads Events. When a sign-in is done, the session gets the answer on its own entry, with no mention of the helper.
+- Claude Code lists local sessions by itself, outside awm. So the helper needs its own system account or container on mizar. That also keeps its files and passwords from sessions that run as `tony`.
+
+**Not tested.** That a separate account keeps it out of Claude Code's own list.

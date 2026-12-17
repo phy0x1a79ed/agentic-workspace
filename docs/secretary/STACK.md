@@ -14,7 +14,7 @@ conversation
 
 ## Waiting on the user
 
-- conversation: the first question, asked 2026-12-17. See the chat.
+- conversation: how he talks while driving. A: a voice mode in the Houston page (recommended first). B: a phone call to the agent. C: typed chat only, with the manners skill. Asked 2026-12-17.
 
 ## Preferences
 
@@ -34,7 +34,7 @@ conversation
 - watching: "help me keep track of key events and help me schedule"
   - Wealthsimple: "I kind of don't want to watch stocks every day because it's bad for my heart." Proposed: no daily moves, only things to act on or things that are wrong.
 - memory: what it keeps between conversations, and where.
-- sight: "Absolutely everything." Includes private projects. Open: who can read its transcripts.
+- sight: "Absolutely everything." Includes private projects. Who can read its own transcripts is settled in hidden.
 - distance: "there will maybe be like multiple models running this, just so there can be some distance between things like email and all the power."
   - Proposed: a reader model with no power handles mail and other outside text, and passes a summary to the model that can act.
 - name: "I want like a real person name."
@@ -57,4 +57,4 @@ None is running.
 
 ## Closed
 
-- gate, action-window
+- gate, action-window, hidden
