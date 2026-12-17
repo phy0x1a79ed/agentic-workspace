@@ -174,6 +174,22 @@ async fn test_a_trusted_sessions_stop_of_another_session_still_runs_the_check() 
 }
 
 #[tokio::test]
+async fn test_a_caller_on_another_node_steers_at_the_level_its_call_carries() {
+    for (trust, allowed) in [(Some("trusted"), true), (Some("cooperative"), false), (Some("bogus"), false), (None, false)] {
+        let fx = Fx::new();
+        fx.cc().set("j2", peer_row());
+        let far = Frame { session_id: Some(new_id()), node: Some("far".into()), remote: true, trust: trust.map(str::to_string), ..Frame::default() };
+        let out = fx.app.handle("stop_other", &far, &json!({"to": {"id": other()}, "confirm": true})).await;
+        assert_eq!(ok(&out), allowed, "{trust:?}: {out}");
+        assert_eq!(fx.cc().verbs().contains(&"stop".to_string()), allowed, "{trust:?}");
+    }
+    let fx = Fx::new();
+    let far = Frame { session_id: Some(new_id()), node: Some("far".into()), remote: true, trust: Some("cooperative".into()), ..Frame::default() };
+    let out = fx.app.handle("start_other", &far, &json!({"project": "awm", "scope": "x", "trust": "trusted"})).await;
+    assert!(refused(&out) && error(&out).contains("cannot start a trusted session"), "{out}");
+}
+
+#[tokio::test]
 async fn test_cd_claims_the_new_scope_and_releases_the_old() {
     let fx = Fx::new();
     *fx.gw().scope_fixed.lock().unwrap() = Some(json!({"ok": true, "claimed": true}));

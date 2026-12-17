@@ -369,6 +369,7 @@ async fn a_service_front_gates_relays_and_follows_the_table() {
         tls: None,
         san: None,
         sans_file: dir.path().join("sans"),
+        services_dir: dir.path().to_path_buf(),
     };
     let fronts = Fronts::new(base);
     let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -381,6 +382,8 @@ async fn a_service_front_gates_relays_and_follows_the_table() {
         {"name": "blocked", "enabled": true, "front": blocked},
         {"name": "off", "enabled": false, "front": off},
     ]);
+    std::fs::create_dir_all(dir.path().join("sci")).unwrap();
+    std::fs::write(dir.path().join("sci").join(fronts::API_TOKEN_FILE), "tok\n").unwrap();
     fronts.reconcile(fronts::declared(&table)).await;
 
     let alice = session("alice");
@@ -388,11 +391,12 @@ async fn a_service_front_gates_relays_and_follows_the_table() {
     assert_eq!(send(free, request("GET", "/a", &["Accept: application/json", origin]), "").await.status, 401);
     assert!(seen.try_recv().is_err(), "no session reaches the upstream");
 
-    let reply = send(free, request("GET", "/a%23b?x=1", &[alice.as_str(), origin, "X-Awm-As: user:root"]), "").await;
+    let reply = send(free, request("GET", "/a%23b?x=1", &[alice.as_str(), origin, "X-Awm-As: user:root", "X-Awm-Api-Token: forged"]), "").await;
     assert_eq!(reply.status, 200);
     let got = seen.try_recv().unwrap();
     assert_eq!(got.target, "/a%23b?x=1");
     assert_eq!(got.header("x-awm-as"), ["user:alice"]);
+    assert_eq!(got.header(fronts::API_TOKEN), ["tok"], "the service's own token, never the browser's");
     assert_eq!(got.header("origin"), [format!("http://{up}").as_str()]);
     assert_eq!(got.header("host"), [up.to_string().as_str()]);
     assert_eq!(got.header("x-forwarded-host"), ["node.test"]);
@@ -417,7 +421,7 @@ async fn a_service_front_gates_relays_and_follows_the_table() {
     assert!(head.starts_with("HTTP/1.1 101"), "{head}");
     let got = seen.recv().await.unwrap();
     assert_eq!((got.header("x-awm-as"), got.header("origin")), (vec!["user:alice"], vec![format!("http://{up}").as_str()]));
-    assert_eq!(got.header("x-forwarded-for"), ["127.0.0.1"]);
+    assert_eq!((got.header("x-forwarded-for"), got.header(fronts::API_TOKEN)), (vec!["127.0.0.1"], vec!["tok"]));
 
     let sci = fronts.state("sci", "gui").await;
     assert_eq!((&sci["serving"], &sci["listener_port"], &sci["error"]), (&json!(true), &json!(free.port()), &json!(null)));
@@ -442,6 +446,7 @@ async fn a_front_with_wake_wakes_on_authenticated_traffic_and_on_refusal() {
         tls: None,
         san: None,
         sans_file: dir.path().join("sans"),
+        services_dir: dir.path().to_path_buf(),
     };
     let fronts = Fronts::new(base);
     let up_port = |addr: SocketAddr| TcpListener::bind(addr);

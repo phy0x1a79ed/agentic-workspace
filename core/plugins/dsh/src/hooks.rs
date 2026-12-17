@@ -168,20 +168,21 @@ pub fn report(input: &[u8], hub: &dyn Hub) -> Option<String> {
 }
 
 /// The session that started the subagent session `child`, from the fork's list.
-fn parent_of(port: u16, child: &str) -> Option<String> {
+fn parent_of(port: u16, token: &str, child: &str) -> Option<String> {
     let client = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().ok()?;
     let body = json!({"type": "client-request", "rpcId": "dsh-hook", "method": "session.list", "payload": {}});
-    let got: Value = client.post(format!("http://127.0.0.1:{port}/api/session.list")).json(&body).send().ok()?.json().ok()?;
+    let url = format!("http://127.0.0.1:{port}/api/session.list");
+    let got: Value = client.post(url).header(crate::fork::TOKEN_HEADER, token).json(&body).send().ok()?.json().ok()?;
     got.pointer("/result/value/items")?.as_array()?.iter().find(|i| i["sessionId"] == child)?["parentSessionId"].as_str().map(str::to_string)
 }
 
 /// `dsh hook cap`: the subagent cap. A SubagentStart or SubagentStop payload names the child
 /// session, so the hook counts it against its parent.
-pub fn cap(input: &[u8], hub: &dyn Hub, dir: &Path, port: u16) -> Option<String> {
+pub fn cap(input: &[u8], hub: &dyn Hub, dir: &Path, port: u16, token: &str) -> Option<String> {
     let mut payload = object(input)?;
     let own = payload.get("session_id").and_then(Value::as_str)?.to_string();
     let counted = match payload.get("hook_event_name").and_then(Value::as_str) {
-        Some("SubagentStart" | "SubagentStop") => parent_of(port, &own).unwrap_or(own),
+        Some("SubagentStart" | "SubagentStop") => parent_of(port, token, &own).unwrap_or(own),
         _ => own,
     };
     payload.insert("session_id".into(), json!(r9(&counted)?));
@@ -208,7 +209,7 @@ pub fn dispatch(name: &str, input: &[u8]) -> Option<String> {
     match name {
         "context" => context(input, &hub, &Records::new(paths.records_dir())),
         "report" => report(input, &hub),
-        "cap" => cap(input, &hub, &paths.subagents_dir(), paths.port),
+        "cap" => cap(input, &hub, &paths.subagents_dir(), paths.port, &crate::fork::token(&paths.api_token_file()).unwrap_or_default()),
         _ => None,
     }
 }
@@ -389,14 +390,14 @@ mod tests {
         };
         for sid in [crate::fixtures::FORK, other] {
             for n in 0..5 {
-                assert!(cap(&event(sid, "SubagentStart", &format!("a{n}")), &hub, &counters, 1).is_none());
+                assert!(cap(&event(sid, "SubagentStart", &format!("a{n}")), &hub, &counters, 1, "").is_none());
             }
         }
         std::env::remove_var(awm_proto::native::SESSION_KEY_ENV);
         let ask = |sid: &str| {
             let input = event(sid, "PreToolUse", "");
             sign_in(&paths, &input);
-            let out = cap(&input, &hub, &counters, 1);
+            let out = cap(&input, &hub, &counters, 1, "");
             std::env::remove_var(awm_proto::native::SESSION_KEY_ENV);
             out
         };

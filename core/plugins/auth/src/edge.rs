@@ -131,6 +131,8 @@ pub struct Forward<'a> {
     pub unreachable: Option<&'a (dyn Fn() -> Response + Sync)>,
     /// See [`replace_origin`].
     pub origin: Option<HeaderValue>,
+    /// The upstream's own token, sent as [`crate::fronts::API_TOKEN`].
+    pub token: Option<HeaderValue>,
 }
 
 pub struct Edge {
@@ -277,6 +279,9 @@ impl Edge {
         };
         let mut headers = self.upstream_headers(&req, Some(sub));
         replace_origin(&mut headers, opts.origin);
+        if let Some(token) = opts.token {
+            headers.insert(crate::fronts::API_TOKEN, token);
+        }
         let (path, method) = (req.path.clone(), req.parts.method.clone());
         let body = match opts.body {
             Some(read) => {

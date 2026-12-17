@@ -68,6 +68,7 @@ pub async fn serve() -> anyhow::Result<()> {
         tls: tls_config.clone(),
         san: san.clone(),
         sans_file,
+        services_dir: env.awm_dir.join("services"),
     }));
     let edge = Arc::new(Edge::new(gate, grants, config, Box::new(front)));
     edge::start(edge, port, tls_config).await.map_err(|e| anyhow::anyhow!("the edge could not listen on :{port}: {e}"))?;

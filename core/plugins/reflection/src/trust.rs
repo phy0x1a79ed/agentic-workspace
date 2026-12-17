@@ -145,28 +145,25 @@ impl<G: Gateway> App<G> {
         true
     }
 
-    /// Refuse when the caller may not run `verb` on another session. `actor` is None for a
-    /// caller that is no session. A session acting on itself steers nobody.
-    pub async fn check_steer(&self, actor: Option<&Value>, verb: &str, target: Option<&Value>) -> Result<(), Failure> {
-        let Some(actor) = actor else { return Ok(()) };
+    /// Refuse when the caller may not run `verb` on another session. `caller` is the calling
+    /// session and its level, None for a caller that is no session. A session acting on itself
+    /// steers nobody.
+    pub async fn check_steer(&self, caller: Option<&(Value, String)>, verb: &str, target: Option<&Value>) -> Result<(), Failure> {
+        let Some((actor, actor_level)) = caller else { return Ok(()) };
         if target.is_some_and(|t| same_session(actor, t)) {
             return Ok(());
         }
-        let actor_level = self.level(actor).await;
         let target_level = match target.filter(|t| text(t, "session_id").is_some()) {
             Some(t) => Some(self.level(t).await),
             None => None,
         };
-        self.policy.may_steer(&actor_level, verb, target_level.as_deref()).map_err(Failure::Refused)
+        self.policy.may_steer(actor_level, verb, target_level.as_deref()).map_err(Failure::Refused)
     }
 
     /// The level a new session starts at, refused above the caller's.
-    pub async fn start_level(&self, actor: Option<&Value>, requested: Option<&str>) -> Result<String, Failure> {
-        let starter = match actor {
-            Some(a) => self.level(a).await,
-            None => DEFAULT_LEVEL.into(),
-        };
-        self.policy.level_for_start(&starter, requested).map_err(Failure::Refused)
+    pub async fn start_level(&self, caller: Option<&(Value, String)>, requested: Option<&str>) -> Result<String, Failure> {
+        let starter = caller.map_or(DEFAULT_LEVEL, |(_, level)| level.as_str());
+        self.policy.level_for_start(starter, requested).map_err(Failure::Refused)
     }
 
     /// The hint for a session's first awm message to a local session, once.
