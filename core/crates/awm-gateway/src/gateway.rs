@@ -414,7 +414,9 @@ impl Gateway {
             let _ = tokio::time::timeout(left.min(Duration::from_millis(250)), notified).await;
         };
         if !ttl.is_zero() {
-            self.sessions.lock().unwrap_or_else(|p| p.into_inner()).insert(cached, (Instant::now(), answer.clone()));
+            let mut kept = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            kept.retain(|_, (at, _)| at.elapsed() < ttl);
+            kept.insert(cached, (Instant::now(), answer.clone()));
         }
         Some(answer)
     }
@@ -442,7 +444,7 @@ impl Gateway {
                 }
             }
         }
-        let mut first_mode = None;
+        let (mut first_mode, mut in_harness) = (None, false);
         let mut at = Some(pid);
         for hop in 0..crate::caller::MAX_HOPS {
             let Some(p) = at.filter(|p| *p > 1) else { break };
@@ -459,6 +461,7 @@ impl Gateway {
             if hop == 0 {
                 first_mode = answer.get("mode").and_then(Value::as_str).map(str::to_string);
             }
+            in_harness |= crate::caller::in_harness(p);
             at = crate::caller::ppid_of(p);
         }
         if key.is_some() {
@@ -467,6 +470,10 @@ impl Gateway {
                 Some(a) if a.get("known").and_then(Value::as_bool) == Some(true) => Lookup::Session(a),
                 Some(_) => Lookup::Failed,
             };
+        }
+        if in_harness {
+            tracing::warn!("a call from pid {pid} comes from inside a harness whose plugin does not answer for it");
+            return Lookup::Failed;
         }
         Lookup::NoOwner { mode: first_mode }
     }

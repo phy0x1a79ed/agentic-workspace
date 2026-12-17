@@ -237,6 +237,9 @@ impl App {
         }
         match text(args, "mode") {
             None => {}
+            Some("default") if who.session.is_some() => {
+                return Err(Fail::refused("leaving plan mode approves the plan, which is for a person: a session may not do it"));
+            }
             Some("default") => {
                 self.approve(&rec.thread);
                 applied.insert("mode".into(), json!("default: applies from the next turn; a plan written before counts as approved"));

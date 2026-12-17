@@ -29,6 +29,16 @@ pub struct Server {
 #[error("{0}")]
 pub struct Unavailable(pub String);
 
+/// What a harness's own server inherits from this service. The rest stays out of its sessions:
+/// the service's hub token, its sockets and the proxy that holds it to the plugin's hosts.
+fn inherited(name: &str) -> bool {
+    const NAMES: [&str; 16] = [
+        "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TZ", "TMPDIR", "XDG_RUNTIME_DIR", "TERM",
+        "AWM_DIR", "AWM_WORKSPACE", "AWM_HUB_URL", "AWM_PORT", "AWM_NODE_NAME",
+    ];
+    NAMES.contains(&name) || name.starts_with("CXH_")
+}
+
 impl From<RpcError> for Unavailable {
     fn from(e: RpcError) -> Self {
         Self(e.to_string())
@@ -133,7 +143,10 @@ impl Server {
             .open(self.paths.server_log())
             .map_err(|e| Unavailable(format!("{}: {e}", self.paths.server_log().display())))?;
         let mut cmd = std::process::Command::new(bin);
-        cmd.args(["app-server", "--listen", &format!("unix://{}", socket.display())])
+        cmd.env_clear()
+            .envs(std::env::vars_os().filter(|(name, _)| name.to_str().is_some_and(inherited)))
+            .env("AWM_HARNESS", crate::app::PLATFORM)
+            .args(["app-server", "--listen", &format!("unix://{}", socket.display())])
             .stdin(std::process::Stdio::null())
             .stdout(log.try_clone().map_err(|e| Unavailable(e.to_string()))?)
             .stderr(log);

@@ -64,6 +64,18 @@ pub fn lookup_expected(load: &crate::loader::LoadResult, cfg: &crate::config::Co
     named || load.refused.iter().any(|r| r.plugin == LOOKUP_PLUGIN)
 }
 
+/// The variable a harness plugin sets on the process that runs its sessions. Their shells and
+/// tools inherit it, so a caller is a session's even while the plugin is down.
+pub const HARNESS_ENV: &str = "AWM_HARNESS";
+
+/// Whether `pid` started inside a process that runs a harness's sessions. The kernel keeps the
+/// environment a process started with, so a later `unset` hides nothing.
+pub fn in_harness(pid: u32) -> bool {
+    let prefix = format!("{HARNESS_ENV}=");
+    std::fs::read(format!("/proc/{pid}/environ"))
+        .is_ok_and(|env| env.split(|b| *b == 0).any(|v| v.starts_with(prefix.as_bytes()) && v.len() > prefix.len()))
+}
+
 /// The parent of `pid`, from `/proc/<pid>/stat` field 4. The comm field may hold spaces
 /// and parens, so the fields are counted from the last `)`.
 pub fn ppid_of(pid: u32) -> Option<u32> {
@@ -148,6 +160,18 @@ mod tests {
         std::fs::write(projects.join("awm/redux-x/.git"), "gitdir: ../.bare/worktrees/redux-x\n").unwrap();
         std::fs::create_dir_all(projects.join("loose/a/b")).unwrap();
         (tmp, projects)
+    }
+
+    /// A shell in a Codex or DeepSeek session that drops its key still runs below a marked one.
+    #[test]
+    fn a_process_started_in_a_harness_is_marked_and_a_shell_is_not() {
+        for (name, value, marked) in [(HARNESS_ENV, "cx", true), (HARNESS_ENV, "", false), ("XAWM_HARNESS", "cx", false)] {
+            let mut child = std::process::Command::new("sleep").arg("30").env_clear().env("PATH", "/usr/bin:/bin").env(name, value).spawn().unwrap();
+            let got = in_harness(child.id());
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert_eq!(got, marked, "{name}={value}");
+        }
     }
 
     #[test]
