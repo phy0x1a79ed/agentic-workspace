@@ -20,12 +20,7 @@ Copy each file to the path on its right, on every node that runs Claude Code.
 
 ## Hooks
 
-`awm/scripts/deploy-hooks.sh` is the one installer of awm's hooks in `~/.claude/settings.json`. It holds no draft here. On each node after the T27 deploy:
-
-1. Run `awm/scripts/deploy-hooks.sh --check`. Expect exit 0.
-2. Run `awm/scripts/deploy-hooks.sh`.
-
-It swaps `awm-reporting-hook.py` for `awm-operations-hook.py` and installs the subagent cap on the seat nodes.
+`core/hooks/table.json` lists every tracked hook and the harnesses it applies to. Each harness plugin installs its own entries from the table when it starts. `awm loadout check` reports a missing, doubled or unknown entry.
 
 ## Confirm with Tony at T27
 
