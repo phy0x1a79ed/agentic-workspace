@@ -37,7 +37,7 @@ The harness work (feat/cxh, SDK 0.4.0, the contract) is in `release` since 12e83
 
 ## Waiting on the user
 
-- 2026-12-18: tree/active. Asked: whether a tap on a session opens its chat at once.
+- 2026-12-18: tree/space. Asked: whether quiet stretches of time shrink.
 - First use of Houston behind the sign-in: chat, the lock, Events, plans, Files, the terminal, voice and Machines. His findings start the next round.
 - Whether to prune about 814 MB of Docker build cache on alcor.
 - mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
@@ -46,14 +46,15 @@ The harness work (feat/cxh, SDK 0.4.0, the contract) is in `release` since 12e83
 
 First use, 2026-12-18. Session "harness chat support" supports Tony while he tries Houston. He starts another top-level agent for major work only by asking for it.
 
-- first-use-fixes: built on feat/harness-chat, not released yet. A Codex or DeepSeek start no longer asks for Remote Control, a model with no effort levels can start, the form comes filled in and its model list is kept, dictation on alcor is visible to mizar, the dictation error closes, and the chat has no assistant bubbles and softer colours.
+- first-use-fixes: in release 869ccfc2. Tony has yet to try it. A Codex or DeepSeek start no longer asks for Remote Control, a model with no effort levels can start, the form comes filled in and its model list is kept, dictation on alcor is visible to mizar, the dictation error closes, and the chat has no assistant bubbles and softer colours.
 - machines-slow: "Machine's page is also dead slow". Reproduced: the page holds one request per machine for 20 s, seven fill the six HTTP/1.1 connections a browser gives a site, and any other request waited 18.8 s. The front on mizar now speaks HTTP/2 (cloud feat/houston). Check with Tony that the page fills.
 - tree-rework: "there's a fair bit of design rework I want from the large tree view".
-  - tree/active: "a show hide. For the currently active tasks, so that I can actually click on them. And when I do click on them, I think the text should already like show up".
+  - tree/space: "I think about how to best use the space. Because right now a lot of space is wasted due to just like aligning it with time". It must fit a side column.
   - tree/session-strip: "a timeline style visualization that just stays like a bottom panel that shows the current slice that the main window is showing. And this is just for the sessions. This is the other axis that's not time, but it'll look like a timeline scrubber thing". The strip holds every session in order of angle, and a window on it marks and moves the slice in view.
   - tree/colour: "The coloring by project is fine, but also coloring by active, inactive, waiting, like current status would also probably be good".
 - chat/look: "Honestly, I wonder if we can just copy the Claude.ai's chat aesthetic". A first pass is in first-use-fixes. Ask what is still off once he has seen it.
 - chat/sign-of-life: "I at least get to see like the number of tokens count up as like the model is thinking, so that I can get some sign of life". The page shows the turn's time and its current step. Open: live tokens and streamed text. Claude Code's screen prints them, and cch can read that screen (`lane.rs`). Codex and DeepSeek already stream their text.
+- qwen-start: "there's just like no response". The old form kept Start disabled for a model with no effort levels, and the start never left the page. Fixed in 869ccfc2. Check a real cold start with Tony: dsh waits 5 minutes, and Houston gives up after 2.
 - chat/search: "Some way to search history maybe would be nice".
 - private-remote-sessions: a private project's sessions on other nodes do not show in Houston, because each node hides them from a peer. Ask Tony after first use.
 - shared-read: cch, cxh and dsh hold close copies of the paging, the cursor and the sender rules. Lift them into `awm-harness` in the simplify task.
@@ -163,4 +164,4 @@ Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4
 
 ## Closed
 
-- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update, migrate-panel, deneb-endpoint, order, harness-side, layout, tree/layout, replaced-summary (given in the chat, nothing to record)
+- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update, migrate-panel, deneb-endpoint, order, harness-side, layout, tree/layout, tree/active, columns, replaced-summary (given in the chat, nothing to record)

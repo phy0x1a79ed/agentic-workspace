@@ -267,3 +267,28 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - Date labels sit along the right side.
 
 **Where it landed.** Not built. It waits for the other tree topics in `STACK.md`.
+
+## tree/active, 2026-12-18
+
+**Question.** What does a tap on a session do?
+
+**Tony's words.** "Opens the chat straight away. I think the chat should just be open persistently."
+
+**Design.**
+- A tap opens the session's chat at once, with no details panel between. Hovering shows the details.
+- The chat is always on screen. It starts with the last session that was open.
+- An "Active only" switch hides ended sessions and spreads the rest over the whole arc.
+
+**Where it landed.** Not built. Tony has not commented on the switch's form, which came from this session.
+
+## columns, 2026-12-18
+
+**Question.** How do the tree, the permanent chat and the other panels share the screen?
+
+**Tony's words.** "I think we can go with 3 columns." "for the phone view, since there's like 3 panels, that means maybe something like on the bottom where you can just click between the 3."
+
+**Design.** This changes § layout.
+- Desktop: the tree on the left, the chat in the middle, and Events, Status and Files on the right, at all times.
+- Phone: one column at a time, with a bar at the bottom that switches between the three.
+
+**Where it landed.** Not built. Where New, Machines and the lock go on the phone is open.
