@@ -1,7 +1,7 @@
 //! The WebSocket of `/api/live`: sessions, the lock and the one conversation a browser watches.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
@@ -142,15 +142,11 @@ pub async fn upgrade(State(app): State<Arc<App>>, headers: HeaderMap, ws: WebSoc
     }
 }
 
-pub fn now_s() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
-}
-
 /// How long until the sign-in or the open lock ends, whichever is first.
 pub fn next_end(app: &App, browser: &Browser) -> Duration {
     let ends = [Some(browser.until), app.gate.lock_of(browser).until];
     let soonest = ends.into_iter().flatten().min().unwrap_or(browser.until);
-    Duration::from_secs((soonest - now_s()).max(1) as u64)
+    Duration::from_secs((soonest - crate::util::now_s()).max(1) as u64)
 }
 
 fn sessions_push(snapshot: &Snapshot) -> Value {

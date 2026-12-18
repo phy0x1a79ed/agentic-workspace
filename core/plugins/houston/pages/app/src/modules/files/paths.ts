@@ -1,9 +1,5 @@
 export const IMAGE = /\.(png|jpe?g|gif|webp|avif)$/i;
 
-export const dirname = (path: string): string => path.replace(/\/[^/]*\/*$/, '') || '/';
-
-export const join = (dir: string, name: string): string => `${dir.replace(/\/+$/, '')}/${name}`;
-
 /** The folders of an absolute path, each with the path that opens it. */
 export function crumbs(path: string): { name: string; path: string }[] {
   const out = [{ name: '/', path: '/' }];

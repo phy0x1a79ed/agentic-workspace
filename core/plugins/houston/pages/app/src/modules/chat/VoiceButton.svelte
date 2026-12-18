@@ -10,6 +10,12 @@
   let phase = $state<'idle' | 'starting' | 'listening' | 'finishing'>('idle');
   let level = $state(0);
   let error = $state('');
+  const ERROR_MS = 8000;
+  $effect(() => {
+    if (!error) return;
+    const timer = setTimeout(() => { error = ''; }, ERROR_MS);
+    return () => clearTimeout(timer);
+  });
   let base = '';
 
   const join = (words: string) => (base && words ? `${base}${/\s$/.test(base) ? '' : ' '}${words}` : base || words);
@@ -49,7 +55,7 @@
 </script>
 
 <div class="voice">
-  {#if error}<p class="err" role="alert">{error}</p>{/if}
+  {#if error}<div class="err" role="alert">{error}<button class="ghost" onclick={() => (error = '')} aria-label="Dismiss"><Icon name="x" /></button></div>{/if}
   <button
     class="mic"
     class:rec={phase === 'listening'}
@@ -71,5 +77,6 @@
   .mic.rec { background: var(--dng); border-color: var(--dng); color: #fff; }
   .mic.wait { opacity: .6; }
   .lvl { position: absolute; inset: -4px; border-radius: 50%; border: 2px solid var(--dng); opacity: .7; pointer-events: none; transition: transform 90ms linear; }
-  .err { position: absolute; right: 0; bottom: calc(100% + 14px); width: max-content; max-width: min(320px, calc(100vw - 24px)); margin: 0; padding: 6px 10px; border-radius: 8px; background: var(--s3); border: 1px solid var(--dng); color: var(--tx); font-size: 13px; line-height: 1.3; }
+  .err button { min-height: 32px; width: 32px; padding: 0; display: grid; place-items: center; flex: none; }
+  .err { display: flex; align-items: center; gap: 6px; z-index: 4; position: absolute; right: 0; bottom: calc(100% + 14px); width: max-content; max-width: min(320px, calc(100vw - 24px)); margin: 0; padding: 6px 10px; border-radius: 8px; background: var(--s3); border: 1px solid var(--dng); color: var(--tx); font-size: 13px; line-height: 1.3; }
 </style>

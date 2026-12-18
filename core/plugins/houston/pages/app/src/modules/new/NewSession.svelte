@@ -5,6 +5,7 @@
   import type { HarnessRow, ModelRow, ModuleContext } from '../../lib/types';
 
   let { ctx }: { ctx: ModuleContext } = $props();
+  const HOME = 'mizar';
   const memory = store('houston.new');
   const last: { node?: string; harness?: string; model?: string; effort?: string } = JSON.parse(memory.get() ?? '{}');
   const sessions = fact(ctx.space, 'sessions');
@@ -21,7 +22,12 @@
   const nodes = $derived(sessions.value?.nodes ?? []);
   const harness = $derived(harnesses.find((h) => h.harness === harnessId));
   const model = $derived(harness?.models.find((m) => m.id === modelId));
-  const ready = $derived(!!(node && harness && model?.available && effort && model.efforts.includes(effort)));
+  const ready = $derived(!!(node && harness && model?.available && (model.efforts.length ? model.efforts.includes(effort) : true)));
+
+  // Every step starts filled in, so a start takes one press and a change takes one more.
+  $effect(() => {
+    if (!node) node = (nodes.find((n) => n.node === HOME && n.ok) ?? nodes.find((n) => n.ok))?.node ?? '';
+  });
 
   $effect(() => {
     const n = node;
@@ -29,7 +35,7 @@
     loading = true;
     error = '';
     ctx.api.models(n)
-      .then((a) => { if (n === node) harnesses = a.harnesses; })
+      .then((a) => { if (n === node) { harnesses = a.harnesses; fill(); } })
       .catch((e) => { error = e instanceof ApiError ? e.detail || e.code : 'Could not list the models'; harnesses = []; })
       .finally(() => { loading = false; });
   });
@@ -40,6 +46,13 @@
   }
   function pickHarness(h: HarnessRow) {
     harnessId = h.harness; modelId = ''; effort = '';
+    const first = h.models?.find((m) => m.available && !m.named_only) ?? h.models?.find((m) => m.available);
+    if (first) pickModel(first);
+  }
+  function fill() {
+    if (model?.available) return;
+    const h = harness ?? harnesses.find((x) => x.models?.some((m) => m.available));
+    if (h) pickHarness(h);
   }
   function pickModel(m: ModelRow) {
     if (!m.available) return;

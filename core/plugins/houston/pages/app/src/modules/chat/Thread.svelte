@@ -33,15 +33,30 @@
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
 
   const session = $derived(sessions.value?.sessions.find((s) => s.node === node && s.id === id));
-  const rows = $derived.by(() => {
-    const all = buildRows(conv.items);
-    for (const l of conv.live) all.push({ kind: 'message', key: l.id, item: { id: l.id, at: Date.now(), kind: 'text', text: l.text }, live: true });
-    return all;
-  });
+  const folded = $derived(buildRows(conv.items));
+  const rows = $derived(conv.live.length
+    ? [...folded, ...conv.live.map((l): RowData => ({ kind: 'message', key: l.id, item: { id: l.id, at: Date.now(), kind: 'text', text: l.text }, live: true }))]
+    : folded);
   const shown = $derived(rows.slice(from));
   const lastFold = $derived(rows.at(-1)?.kind === 'fold' ? rows.at(-1)!.key : '');
   const percent = $derived(conv.context ? Math.round((conv.context.used / conv.context.limit) * 100) : null);
   const tail = $derived(`${rows.length}:${conv.live.map((l) => l.text.length)}:${conv.queued.length}:${conv.pending.length}:${rows.at(-1)?.key}:${(rows.at(-1) as { steps?: unknown[] } | undefined)?.steps?.length}`);
+
+  // The turn runs from the last message that came in.
+  const turnStart = $derived(conv.items.findLast((it) => it.kind === 'user')?.at ?? null);
+  const step = $derived.by(() => { const r = rows.at(-1); return r?.kind === 'fold' ? r.steps.at(-1)?.title ?? '' : ''; });
+  let now = $state(Date.now());
+  $effect(() => {
+    if (conv.state !== 'busy') return;
+    now = Date.now();
+    const timer = setInterval(() => { now = Date.now(); }, 1000);
+    return () => clearInterval(timer);
+  });
+  const elapsed = $derived.by(() => {
+    if (turnStart === null) return '';
+    const s = Math.max(0, Math.floor((now - turnStart) / 1000));
+    return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  });
 
   const isEnd = () => !!box && box.scrollHeight - box.scrollTop - box.clientHeight < NEAR_END;
   const toEnd = () => { if (box) box.scrollTop = box.scrollHeight; };
@@ -193,7 +208,7 @@
   {/if}
   {#if actionError}<p class="err" role="alert">{actionError}</p>{/if}
   {#if conv.state === 'busy'}
-    <div class="wbar"><span>Working</span><button class="dng" onclick={stop}>Stop</button></div>
+    <div class="wbar"><i class="beat"></i><span>Working {elapsed}{step ? ` · ${step}` : ''}</span><button class="dng" onclick={stop}>Stop</button></div>
   {/if}
   <Composer draftKey="{node}/{id}" onsend={sendText} {ctx} {node} />
 </div>
@@ -206,12 +221,12 @@
   .bar i { display: block; height: 100%; background: var(--ac); }
   .bar.warn i { background: var(--warn); }
   .bar.bad i { background: var(--dng); }
-  .msgs { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; padding: 12px 12px 8px; display: flex; flex-direction: column; gap: 10px; overscroll-behavior: contain; }
+  .msgs { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; padding: 16px max(14px, calc((100% - 760px) / 2)) 8px; display: flex; flex-direction: column; gap: 16px; overscroll-behavior: contain; }
   .rw { display: flex; flex-direction: column; }
   .older { text-align: center; color: var(--tx3); font-size: 12px; margin: 0; }
   .m { max-width: 92%; align-self: flex-end; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
-  .m .b { padding: 9px 13px; border-radius: 14px; overflow-wrap: anywhere; white-space: pre-wrap; border-bottom-right-radius: 4px; }
-  .waiting .b, .sending .b { background: none; border: 1.5px dashed var(--ac); }
+  .m .b { padding: 9px 13px; border-radius: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .waiting .b, .sending .b { background: none; border: 1px dashed var(--bd2); color: var(--tx2); }
   .meta { font-size: 12px; color: var(--tx3); }
   .meta.fail { color: var(--dng); }
   .acts { display: flex; gap: 8px; }
@@ -219,5 +234,6 @@
   .jump { position: absolute; right: 12px; bottom: 124px; border-radius: 20px; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 2px 10px #0008; z-index: 3; }
   .err { margin: 0; padding: 6px 12px; color: var(--dng); font-size: 13px; background: var(--s1); }
   .wbar { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-top: 1px solid var(--bd); background: var(--s1); font-size: 13px; color: var(--tx2); flex: none; }
-  .wbar span { flex: 1; }
+  .wbar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .beat { width: 8px; height: 8px; border-radius: 50%; background: var(--ac); flex: none; animation: pulse 1s ease-in-out infinite alternate; }
 </style>

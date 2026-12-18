@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { basename, when } from '../../lib/format';
+  import { when } from '../../lib/format';
+  import { basename } from '../../lib/paths';
   import type { ModuleContext } from '../../lib/types';
   import Icon from '../../shell/Icon.svelte';
   import Fold from './Fold.svelte';
@@ -66,11 +67,13 @@
 <style>
   .m { max-width: 92%; display: flex; flex-direction: column; gap: 4px; }
   .m.u { align-self: flex-end; align-items: flex-end; }
-  .m.a, .m.peer, .m.file { align-self: flex-start; }
+  .m.a { max-width: 100%; align-self: stretch; }
+  .m.peer, .m.file { align-self: flex-start; }
   .b { padding: 9px 13px; border-radius: 14px; overflow-wrap: anywhere; white-space: pre-wrap; min-width: 0; max-width: 100%; }
-  .m.u .b { background: var(--ac); color: var(--acx); border-bottom-right-radius: 4px; }
-  .m.a .b { background: var(--s1); border: 1px solid var(--bd); border-bottom-left-radius: 4px; white-space: normal; }
-  .m.peer .b { background: var(--s1); border: 1px solid var(--agent); border-bottom-left-radius: 4px; }
+  .m.u { max-width: 80%; }
+  .m.u .b { background: var(--s2); }
+  .m.a .b { padding: 0; white-space: normal; line-height: 1.6; }
+  .m.peer .b { background: none; border-left: 2px solid var(--agent); border-radius: 0; padding: 2px 12px; }
   .meta { font-size: 12px; color: var(--tx3); }
   .meta.from { color: var(--agent); font-weight: 600; }
   .writing { animation: pulse 1s ease-in-out infinite alternate; }

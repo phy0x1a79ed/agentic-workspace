@@ -12,6 +12,9 @@ export class ApiError extends Error {
 }
 
 export interface ModelsAnswer { harnesses: HarnessRow[]; nodes: string[] }
+const qs = (o: Record<string, string | number | undefined>): URLSearchParams =>
+  new URLSearchParams(Object.entries(o).filter((e): e is [string, string | number] => e[1] !== undefined).map(([k, v]) => [k, String(v)]));
+
 export interface ReadOpts { before?: string; after?: string; limit?: number }
 export interface StartArgs { node: string; platform: Platform; model: string; effort: string }
 
@@ -57,15 +60,12 @@ export class Api {
   }
 
   async models(node: string): Promise<ModelsAnswer> {
-    const r = await this.request<{ harnesses?: HarnessRow[]; nodes?: (string | { node: string })[] }>(
-      'GET', `/api/models?node=${encodeURIComponent(node)}`);
-    return { harnesses: r.harnesses ?? [], nodes: (r.nodes ?? []).map((n) => (typeof n === 'string' ? n : n.node)) };
+    const r = await this.request<Partial<ModelsAnswer>>('GET', `/api/models?node=${encodeURIComponent(node)}`);
+    return { harnesses: r.harnesses ?? [], nodes: r.nodes ?? [] };
   }
 
   read(node: string, id: string, opts: ReadOpts = {}): Promise<ConvPage> {
-    const q = new URLSearchParams();
-    for (const [k, v] of Object.entries(opts)) if (v !== undefined) q.set(k, String(v));
-    return this.request('GET', `${this.sessionPath(node, id)}/read?${q}`);
+    return this.request('GET', `${this.sessionPath(node, id)}/read?${qs({ ...opts })}`);
   }
 
   send(node: string, id: string, text: string): Promise<{ submitted: boolean; confirmed: boolean }> {
@@ -108,9 +108,7 @@ export class Api {
 
   /** A subagent's conversation. With `after` and `wait_s` it waits for news. */
   readWork(node: string, id: string, work: string, opts: ReadOpts & { wait_s?: number } = {}): Promise<ConvPage> {
-    const q = new URLSearchParams();
-    for (const [k, v] of Object.entries(opts)) if (v !== undefined) q.set(k, String(v));
-    return this.request('GET', `${this.sessionPath(node, id)}/work/${encodeURIComponent(work)}/read?${q}`);
+    return this.request('GET', `${this.sessionPath(node, id)}/work/${encodeURIComponent(work)}/read?${qs({ ...opts })}`);
   }
 
   workOutput(node: string, id: string, work: string, after?: string, wait_s?: number): Promise<WorkOutput> {

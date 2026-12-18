@@ -24,7 +24,7 @@
     const css = getComputedStyle(document.documentElement);
     const term = new Terminal({
       cursorBlink: true, fontSize: 13, fontFamily: css.getPropertyValue('--mono') || 'monospace', scrollback: 5000, allowProposedApi: false,
-      theme: { background: css.getPropertyValue('--bg').trim() || '#0e0e10', foreground: css.getPropertyValue('--tx').trim() || '#e8e8ec', cursor: css.getPropertyValue('--ac').trim() || '#3b82f6' },
+      theme: { background: css.getPropertyValue('--bg').trim() || '#222220', foreground: css.getPropertyValue('--tx').trim() || '#d8d6cf', cursor: css.getPropertyValue('--ac').trim() || '#3b82f6' },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);

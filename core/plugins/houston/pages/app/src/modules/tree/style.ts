@@ -1,6 +1,6 @@
 /** Styles for the tree module. Every rule starts at `.hx-tree`, so nothing leaks into the page. */
 export const CSS = `
-.hx-tree{--bg:#0e0e10;--s1:#17171a;--s2:#1f1f24;--bd:#2a2a30;--bd2:#38383f;--tx:#e8e8ec;--tx2:#a0a0b0;--ac:#3b82f6;--warn:#ff5d4d;
+.hx-tree{--bg:#222220;--s1:#292927;--s2:#31312e;--bd:#363633;--bd2:#484844;--tx:#d8d6cf;--tx2:#aaa8a0;--ac:#3b82f6;--warn:#ff5d4d;
   display:flex;flex-direction:column;height:100%;min-height:0;background:var(--bg);color:var(--tx);
   font:14px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;position:relative;overflow:hidden;-webkit-tap-highlight-color:transparent}
 .hx-tree *{box-sizing:border-box}

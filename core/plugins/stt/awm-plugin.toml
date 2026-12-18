@@ -1,6 +1,7 @@
 # Speech to text for the fleet: Claude Code's own dictation, kept hot in a container on alcor,
 # fed audio through a stand-in `arecord`. Houston's voice socket is its caller (docs/harness-chat).
-# Its direct session `listen` answers plugins only, and `status` is its one verb.
+# Its direct session `listen` answers plugins only, and `status` is its one verb. `status` is public
+# because a node shows another node no service whose verbs are all local, its sessions included.
 [plugin]
 name = "stt"
 version = "0.1.0"
@@ -14,6 +15,7 @@ run = "run.sh"
 [[tool]]
 name = "stt"
 major = 1
+level = "public"
 user = false
 verbs = ["status"]
 

@@ -10,7 +10,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, MethodRouter};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
@@ -33,11 +33,11 @@ type Reply = Result<Json<Value>, ApiError>;
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
-        .route("/api/files/{node}/list", get(list))
-        .route("/api/files/{node}/text", get(text))
+        .route("/api/files/{node}/list", read_route("list", true))
+        .route("/api/files/{node}/text", read_route("text", false))
         .route("/api/files/{node}/raw", get(raw))
-        .route("/api/files/{node}/changes", get(changes))
-        .route("/api/files/{node}/diff", get(diff))
+        .route("/api/files/{node}/changes", read_route("changes", true))
+        .route("/api/files/{node}/diff", read_route("diff", false))
         .route("/api/files/{node}/write", post(write).layer(DefaultBodyLimit::max(WRITE_BODY)))
         .route("/api/files/{node}/mkdir", post(mkdir))
         .route("/api/files/{node}/rename", post(rename))
@@ -90,28 +90,14 @@ struct PathQuery {
     path: Option<String>,
 }
 
-async fn list(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, Query(q): Query<PathQuery>) -> Reply {
-    app.reader(&headers)?;
-    serving(&app, &node)?;
-    Ok(Json(ask(&app, &node, "list", json!({"path": path_arg(q.path.or(Some("~".into())))?})).await?))
-}
-
-async fn text(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, Query(q): Query<PathQuery>) -> Reply {
-    app.reader(&headers)?;
-    serving(&app, &node)?;
-    Ok(Json(ask(&app, &node, "text", json!({"path": path_arg(q.path)?})).await?))
-}
-
-async fn changes(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, Query(q): Query<PathQuery>) -> Reply {
-    app.reader(&headers)?;
-    serving(&app, &node)?;
-    Ok(Json(ask(&app, &node, "changes", json!({"path": path_arg(q.path.or(Some("~".into())))?})).await?))
-}
-
-async fn diff(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, Query(q): Query<PathQuery>) -> Reply {
-    app.reader(&headers)?;
-    serving(&app, &node)?;
-    Ok(Json(ask(&app, &node, "diff", json!({"path": path_arg(q.path)?})).await?))
+/// A read route: needs the sign-in, then asks the node for `verb`. A folder verb falls back to the home folder.
+fn read_route(verb: &'static str, home: bool) -> MethodRouter<Arc<App>> {
+    get(move |State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, Query(q): Query<PathQuery>| async move {
+        app.reader(&headers)?;
+        serving(&app, &node)?;
+        let path = path_arg(q.path.or_else(|| home.then(|| "~".into())))?;
+        Ok::<_, ApiError>(Json(ask(&app, &node, verb, json!({"path": path})).await?))
+    })
 }
 
 /// The raster image type a file's first bytes show, which is all a page may display. Its name and its type say nothing.
@@ -187,35 +173,30 @@ async fn raw(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<S
 }
 
 #[derive(Deserialize)]
-struct Write {
+struct PathBody {
     path: String,
-    text: String,
+    to: Option<String>,
+    text: Option<String>,
     hash: Option<String>,
 }
 
-async fn write(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, body: Bytes) -> Reply {
-    app.actor(&headers)?;
-    let Write { path, text, hash } = json_body(&headers, &body)?;
-    serving(&app, &node)?;
-    Ok(Json(ask(&app, &node, "write", json!({"path": path_arg(Some(path))?, "text": text, "hash": hash})).await?))
-}
-
-#[derive(Deserialize)]
-struct Target {
-    path: String,
-    to: Option<String>,
-}
-
+/// A change route: needs the open lock and a JSON body naming a path.
 async fn change(app: &App, node: &str, headers: &HeaderMap, body: &Bytes, verb: &str) -> Reply {
     app.actor(headers)?;
-    let Target { path, to } = json_body(headers, body)?;
+    let PathBody { path, to, text, hash } = json_body(headers, body)?;
     serving(app, node)?;
     let mut args = json!({"path": path_arg(Some(path))?});
-    if verb == "rename" {
-        args["to"] = json!(path_arg(to)?);
+    match verb {
+        "rename" => args["to"] = json!(path_arg(to)?),
+        "write" => (args["text"], args["hash"]) = (json!(text.ok_or_else(|| ApiError::new(400, "bad_json", "the body is not the JSON this call takes"))?), json!(hash)),
+        _ => {}
     }
-    ask(app, node, verb, args).await?;
-    Ok(Json(json!({})))
+    let answer = ask(app, node, verb, args).await?;
+    Ok(Json(if verb == "write" { answer } else { json!({}) }))
+}
+
+async fn write(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, body: Bytes) -> Reply {
+    change(&app, &node, &headers, &body, "write").await
 }
 
 async fn mkdir(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, body: Bytes) -> Reply {

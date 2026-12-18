@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,7 @@ use crate::conv::{self, Failure, Target};
 use crate::fleet::Fleet;
 use crate::http::App;
 use crate::sessions::{RunState, Snapshot};
+use crate::util::{cut, lock, now_ms};
 
 /// Closed questions, products and plans kept in the state folder.
 pub const KEEP_CLOSED: usize = 500;
@@ -69,6 +70,9 @@ pub struct Entry {
     /// Set on a list's copy whose `text` was cut.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
+    /// What a plan's harness calls it by. Held while the plan waits and never stored or sent.
+    #[serde(skip)]
+    pub harness_id: Option<String>,
 }
 
 /// What `ask` and `show` file.
@@ -92,11 +96,6 @@ pub struct Patch {
     pub path: Option<String>,
 }
 
-struct Plan {
-    harness_id: String,
-    entry: Entry,
-}
-
 /// An entry that one answer is sending. A second answer for it is refused until this one ends.
 pub struct Claim<'a> {
     events: &'a Events,
@@ -109,31 +108,17 @@ impl Drop for Claim<'_> {
     }
 }
 
-/// An open entry, and for a plan the id its harness knows it by.
-pub struct Found {
-    pub entry: Entry,
-    pub harness_id: Option<String>,
-}
-
 pub struct Events {
     file: PathBuf,
     /// Questions, products and answered plans, oldest first.
     kept: Mutex<Vec<Entry>>,
     /// The plan of each waiting session, as its harness last gave it. None: the harness has no `plan`.
-    plans: Mutex<HashMap<(String, String), Option<Plan>>>,
+    plans: Mutex<HashMap<(String, String), Option<Entry>>>,
     approvals: Mutex<Vec<Entry>>,
     sending: Mutex<HashSet<String>>,
     approvals_stale: AtomicBool,
     /// Rung when the list may have changed.
     pub poke: Notify,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-pub fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 fn short(parts: &[&str]) -> String {
@@ -143,13 +128,6 @@ fn short(parts: &[&str]) -> String {
         hash.update([0]);
     }
     hex::encode(&hash.finalize()[..6])
-}
-
-fn cut_at(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_string(),
-    }
 }
 
 fn checked_options(options: &[String]) -> Result<Vec<String>, String> {
@@ -215,6 +193,7 @@ impl Events {
             at: now_ms(),
             closed_at: None,
             cut: false,
+            harness_id: None,
         };
         let mut kept = lock(&self.kept);
         if kept.iter().filter(|e| e.state == State::Open && (&e.node, &e.session) == (&entry.node, &entry.session)).count() >= OPEN_PER_SESSION {
@@ -269,21 +248,19 @@ impl Events {
         lock(&self.sending).insert(id.to_string()).then(|| Claim { events: self, id: id.to_string() })
     }
 
-    pub fn find_open(&self, id: &str) -> Option<Found> {
-        if let Some(e) = lock(&self.kept).iter().find(|e| e.id == id && e.state == State::Open) {
-            return Some(Found { entry: e.clone(), harness_id: None });
+    /// The open entry `id`. A plan that was answered is in `kept` closed, so it is not open here.
+    pub fn find_open(&self, id: &str) -> Option<Entry> {
+        if let Some(e) = lock(&self.kept).iter().find(|e| e.id == id) {
+            return (e.state == State::Open).then(|| e.clone());
         }
-        if let Some(p) = lock(&self.plans).values().flatten().find(|p| p.entry.id == id) {
-            let closed = lock(&self.kept).iter().any(|e| e.id == id);
-            return (!closed).then(|| Found { entry: p.entry.clone(), harness_id: Some(p.harness_id.clone()) });
-        }
-        lock(&self.approvals).iter().find(|e| e.id == id).map(|e| Found { entry: e.clone(), harness_id: None })
+        let plan = lock(&self.plans).values().flatten().find(|p| p.id == id).cloned();
+        plan.or_else(|| lock(&self.approvals).iter().find(|e| e.id == id).cloned())
     }
 
     /// Any entry by id, open or closed, for `GET /api/event/<id>`.
     pub fn find(&self, id: &str) -> Option<Entry> {
         let kept = lock(&self.kept).iter().find(|e| e.id == id).cloned();
-        kept.or_else(|| self.find_open(id).map(|f| f.entry))
+        kept.or_else(|| self.find_open(id))
     }
 
     /// One entry whole, with its session's current name.
@@ -305,15 +282,17 @@ impl Events {
 
     /// Every open entry, newest first, then the newest `closed` closed ones. Names come from the sessions.
     pub fn list(&self, sessions: &Snapshot, closed: usize) -> Vec<Entry> {
-        let kept = lock(&self.kept).clone();
+        let kept = lock(&self.kept);
         let mut open: Vec<Entry> = kept.iter().filter(|e| e.state == State::Open).cloned().collect();
-        let known: HashSet<&str> = kept.iter().map(|e| e.id.as_str()).collect();
-        open.extend(lock(&self.plans).values().flatten().filter(|p| !known.contains(p.entry.id.as_str())).map(|p| p.entry.clone()));
-        open.extend(lock(&self.approvals).iter().cloned());
-        open.sort_by_key(|e| std::cmp::Reverse(e.at));
-        let mut shut: Vec<Entry> = kept.into_iter().filter(|e| e.state != State::Open).collect();
+        let mut shut: Vec<&Entry> = kept.iter().filter(|e| e.state != State::Open).collect();
         shut.sort_by_key(|e| std::cmp::Reverse(e.closed_at));
         shut.truncate(closed);
+        let shut: Vec<Entry> = shut.into_iter().cloned().collect();
+        let known: HashSet<&str> = kept.iter().map(|e| e.id.as_str()).collect();
+        open.extend(lock(&self.plans).values().flatten().filter(|p| !known.contains(p.id.as_str())).cloned());
+        drop(kept);
+        open.extend(lock(&self.approvals).iter().cloned());
+        open.sort_by_key(|e| std::cmp::Reverse(e.at));
         open.into_iter().chain(shut).map(|e| shown(e, sessions)).collect()
     }
 
@@ -364,21 +343,21 @@ fn shown(mut e: Entry, sessions: &Snapshot) -> Entry {
         e.name = s.name.clone();
     }
     if e.text.chars().count() > CUT {
-        (e.text, e.cut) = (cut_at(&e.text, CUT), true);
+        (e.text, e.cut) = (cut(&e.text, CUT), true);
     }
     e
 }
 
 fn plan_title(text: &str) -> String {
     let first = text.lines().map(|l| l.trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or("");
-    if first.is_empty() { "Plan".into() } else { format!("Plan: {}", cut_at(first, 120)) }
+    if first.is_empty() { "Plan".into() } else { format!("Plan: {}", cut(first, 120)) }
 }
 
-fn plan_of(node: &str, session: &str, plan: Option<&Value>) -> Option<Plan> {
+fn plan_of(node: &str, session: &str, plan: Option<&Value>) -> Option<Entry> {
     let plan = plan.filter(|p| p.is_object())?;
     let harness_id = plan.get("id").and_then(Value::as_str).filter(|i| !i.is_empty())?.to_string();
     let text = plan.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
-    let entry = Entry {
+    Some(Entry {
         id: format!("p{}", short(&[node, session, &harness_id])),
         kind: Kind::Plan,
         node: node.into(),
@@ -394,8 +373,8 @@ fn plan_of(node: &str, session: &str, plan: Option<&Value>) -> Option<Plan> {
         at: plan.get("at").and_then(Value::as_i64).unwrap_or_else(now_ms),
         closed_at: None,
         cut: false,
-    };
-    Some(Plan { harness_id, entry })
+        harness_id: Some(harness_id),
+    })
 }
 
 fn approval_of(row: &Value) -> Option<Entry> {
@@ -409,7 +388,7 @@ fn approval_of(row: &Value) -> Option<Entry> {
         node: text("session_node").or_else(|| text("node")).unwrap_or_default(),
         session: text("session_id").unwrap_or_default(),
         name: String::new(),
-        title: format!("{kind}: {}", cut_at(reason.lines().next().unwrap_or(""), 100)),
+        title: format!("{kind}: {}", cut(reason.lines().next().unwrap_or(""), 100)),
         text: reason,
         options: vec![],
         path: None,
@@ -419,6 +398,7 @@ fn approval_of(row: &Value) -> Option<Entry> {
         at: secs("asked_at").unwrap_or_else(now_ms),
         closed_at: None,
         cut: false,
+        harness_id: None,
     })
 }
 
@@ -489,7 +469,7 @@ mod tests {
         let patch = Patch { title: Some("Which one?".into()), ..Patch::default() };
         assert_eq!(events.edit("mizar", CC, &e.id, patch).unwrap().title, "Which one?");
         assert_eq!(events.mine("mizar", CC).len(), 1);
-        let found = events.find_open(&e.id).unwrap().entry;
+        let found = events.find_open(&e.id).unwrap();
         events.close(found, State::Answered, "a").unwrap();
         assert!(events.find_open(&e.id).is_none());
         assert!(events.withdraw("mizar", CC, &e.id).is_err(), "a closed entry stays closed");
@@ -552,7 +532,7 @@ mod tests {
 
         let found = events.find_open(&listed[1].id).unwrap();
         assert_eq!(found.harness_id.as_deref(), Some("pl1"));
-        events.close(found.entry, State::Answered, "approved").unwrap();
+        events.close(found, State::Answered, "approved").unwrap();
         assert_eq!(events.list(&snap.snapshot(), 5).iter().filter(|e| e.kind == Kind::Plan).count(), 1, "answered once, not also open");
         fake.say("mizar", "plan", json!({"ok": true, "plan": {"id": "pl2", "at": 6, "text": "# Build less"}}));
         events.refresh_plans(fake.as_ref(), &known, &snap.snapshot()).await;

@@ -5,7 +5,7 @@ import { R_OUT, TAU, fold, radiusAt, type Item, type Kind, type Layout } from '.
 import { Colors, WAITING_COLOR, dayText, isLive } from './look.ts';
 
 const FONT = 'system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
-const BG = '#0e0e10';
+const BG = '#222220';
 const RING_AGES = [1, 2, 4, 7, 14, 30, 60, 90, 180, 365];
 const DAY = 864e5;
 const ARC_WIDTH: Record<Kind, number> = { started: 2.8, git: 2.8, cites: 2.2, continues: 1.8, message: 1.3, read: 1.1, similar: 1 };

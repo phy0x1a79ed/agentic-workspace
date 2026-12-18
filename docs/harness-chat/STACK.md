@@ -18,12 +18,14 @@ Tony, 2026-12-17: "I can't use the Claude app and Claude like remote control to 
 
 The interview is closed, and the build starts. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways". This ends the hold on building and replaces the long plan review. It also changes "one release with everything" in `DECISIONS.md` § order: ship the first usable version, then grow it release by release.
 
-State, 2026-12-17 15:15:
-- **Live:** https://houston.tony-xy-liu.com reaches Houston on mizar through deneb, which never opens the TLS. Sign-in with alcor's passkey, the session tree, the list. The cloud project's `feat/houston` is released.
-- **A trial copy runs.** `gateway install` placed it from a local folder, with alcor's real key. Uninstall it (`gateway uninstall houston`) when the release brings the core plugin.
-- **Merged to awm `dev` (81cd0ff9), not released:** `read` in cch and cxh, Houston, and the approver's `/act` page for the acting lock. Until they run, the chat answers "unsupported" and the lock cannot open. The session page-backends/build holds the release train and waits on two decisions of Tony's.
-- **On `feat/harness-chat`, not on `dev`:** `read` in dsh (c4adab58).
-- Tested on mizar with a test key and real sessions: sign-in, every refusal of the lock, start, send, interrupt.
+State, 2026-12-17 16:45:
+- **Live:** awm release 46e99806 on every node but lyra (asleep). Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair and capella; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`.
+- **The train:** page-backends' merge e8c15460 is reverted on release and dev (4c15b561). One test assertion that needs its private plugins (417d5925) returns with their rework.
+- **Checked live from an agent:** harness-cc `work` and `read`; `plan_answer` and `work_stop` refuse an agent; houston-node lists no verbs to agents; `basic mine` answers.
+- **Not checked live:** anything behind the sign-in: chat, the lock, Events, plans, Files, the terminal, voice and Machines through the page. They need Tony's passkey in a browser.
+- **On feat/harness-chat, not released:** part/simp-houston (merged, 3b502bbd). **Held on its branch:** part/simp-harness, which moves the shared read and work code into awm-harness and needs SDK 0.4.1 (untagged): an SDK release of its own, with small behaviour fixes (cxh work_output past the end refuses instead of hanging; dsh error and stopped states).
+- **Later, from the simplify review:** a manifest-level caller list in the SDK instead of the hand-written houston gates; plan asked once per wait; a cheap stat for file cards instead of a 1 MiB read; cch transcript scan caching; refresh only the node whose sessions changed; incremental tree journal pulls; dsh tail by seq.
+- **Left on alcor:** about 814 MB of Docker build cache from the stt agent's trial build, apart from the stt image. Removing it needs a prune: Tony's call.
 
 Build order:
 1. First running version: the `houston` plugin on mizar with sign-in and the acting lock, the home page with the session tree, the chat (read, follow, send, stop) and the new session form. Claude sessions first, then Codex and DeepSeek.
@@ -35,12 +37,25 @@ The harness work (feat/cxh, SDK 0.4.0, the contract) is in `release` since 12e83
 
 ## Waiting on the user
 
-- The two decisions of page-backends/build, which hold the awm release train.
-- A CAA record for houston.tony-xy-liu.com, `0 issue "letsencrypt.org; validationmethods=dns-01"`, like auth's: add it through his Cloudflare tab on lyra? Recommended yes.
+- 2026-12-18: the tree's layout (tree-rework). Asked: what the 90-degree arc shows along its radius and its angle.
+- First use of Houston behind the sign-in: chat, the lock, Events, plans, Files, the terminal, voice and Machines. His findings start the next round.
+- Whether to prune about 814 MB of Docker build cache on alcor.
 - mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
 
 ## Stack (top first)
 
+First use, 2026-12-18. Session "harness chat support" supports Tony while he tries Houston. He starts another top-level agent for major work only by asking for it.
+
+- first-use-fixes: built on feat/harness-chat, not released yet. A Codex or DeepSeek start no longer asks for Remote Control, a model with no effort levels can start, the form comes filled in and its model list is kept, dictation on alcor is visible to mizar, the dictation error closes, and the chat has no assistant bubbles and softer colours.
+- machines-slow: "Machine's page is also dead slow". Reproduced: the page holds one request per machine for 20 s, seven fill the six HTTP/1.1 connections a browser gives a site, and any other request waited 18.8 s. The front on mizar now speaks HTTP/2 (cloud feat/houston). Check with Tony that the page fills.
+- tree-rework: "there's a fair bit of design rework I want from the large tree view".
+  - tree/layout: "when I scroll in, it kind of goes into the center and things move off screen"; "maybe like a 90-degree arc would be sufficient, and then we could have some better labels for the date that maybe go off to the right side. So 90-degree arc on the left corner".
+  - tree/active: "a show hide. For the currently active tasks, so that I can actually click on them. And when I do click on them, I think the text should already like show up".
+  - tree/session-strip: "a timeline style visualization that just stays like a bottom panel that shows the current slice that the main window is showing. And this is just for the sessions. This is the other axis that's not time, but it'll look like a timeline scrubber thing". The strip holds every session in order of angle, and a window on it marks and moves the slice in view.
+  - tree/colour: "The coloring by project is fine, but also coloring by active, inactive, waiting, like current status would also probably be good".
+- chat/look: "Honestly, I wonder if we can just copy the Claude.ai's chat aesthetic". A first pass is in first-use-fixes. Ask what is still off once he has seen it.
+- chat/sign-of-life: "I at least get to see like the number of tokens count up as like the model is thinking, so that I can get some sign of life". The page shows the turn's time and its current step. Open: live tokens and streamed text. Claude Code's screen prints them, and cch can read that screen (`lane.rs`). Codex and DeepSeek already stream their text.
+- chat/search: "Some way to search history maybe would be nice".
 - private-remote-sessions: a private project's sessions on other nodes do not show in Houston, because each node hides them from a peer. Ask Tony after first use.
 - shared-read: cch, cxh and dsh hold close copies of the paging, the cursor and the sender rules. Lift them into `awm-harness` in the simplify task.
 - later, after the first version or while it is built:

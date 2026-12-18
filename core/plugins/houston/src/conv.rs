@@ -129,18 +129,11 @@ pub async fn interrupt(fleet: &dyn Fleet, t: &Target) -> Result<Value, Failure> 
     Ok(json!({"interrupted": done.get("interrupted").and_then(Value::as_bool).unwrap_or(true)}))
 }
 
-/// The push for one `read` answer.
-fn conv_push(t: &Target, page: &Value) -> Value {
+/// What a `read` answer says besides its items: what the browser sees changing.
+fn status(page: &Value) -> Value {
     let field = |key: &str, empty: Value| page.get(key).cloned().unwrap_or(empty);
-    json!({"t": "conv", "node": t.node, "id": t.id, "items": field("items", json!([])), "end": field("end", Value::Null),
-           "state": field("state", json!("unknown")), "queued": field("queued", json!([])), "live": field("live", json!([])),
+    json!({"end": field("end", Value::Null), "state": field("state", json!("unknown")), "queued": field("queued", json!([])), "live": field("live", json!([])),
            "model": field("model", Value::Null), "effort": field("effort", Value::Null), "context": field("context", Value::Null)})
-}
-
-fn without_items(push: &Value) -> Value {
-    let mut rest = push.clone();
-    rest["items"] = json!([]);
-    rest
 }
 
 /// Follow the session from `after` and push each change to `tx` until the browser looks elsewhere (the task is aborted).
@@ -152,14 +145,10 @@ pub async fn follow(fleet: Arc<dyn Fleet>, t: Target, mut after: String, tx: mps
     loop {
         let asked = tokio::time::Instant::now();
         let q = ReadQuery { after: Some(after.clone()), limit: Some(PAGE_MAX), wait_s, ..ReadQuery::default() };
-        let push = match read(fleet.as_ref(), &t, &q).await {
+        let mut page = match read(fleet.as_ref(), &t, &q).await {
             Ok(page) => {
                 backoff.reset();
-                let push = conv_push(&t, &page);
-                if let Some(end) = push["end"].as_str() {
-                    after = end.to_string();
-                }
-                push
+                page
             }
             Err(Failure::Stale) => {
                 let _ = tx.send(json!({"t": "stale", "node": t.node, "id": t.id})).await;
@@ -174,10 +163,20 @@ pub async fn follow(fleet: Arc<dyn Fleet>, t: Target, mut after: String, tx: mps
                 continue;
             }
         };
-        let news = push["items"].as_array().is_some_and(|i| !i.is_empty()) || last.as_ref() != Some(&without_items(&push));
-        last = Some(without_items(&push));
+        let rest = status(&page);
+        if let Some(end) = rest["end"].as_str() {
+            after = end.to_string();
+        }
+        let items = page.get_mut("items").map(Value::take).unwrap_or_else(|| json!([]));
+        let news = items.as_array().is_some_and(|i| !i.is_empty()) || last.as_ref() != Some(&rest);
+        let push = news.then(|| {
+            let mut push = rest.clone();
+            (push["t"], push["node"], push["id"], push["items"]) = (json!("conv"), json!(t.node), json!(t.id), items);
+            push
+        });
+        last = Some(rest);
         wait_s = if news { WAIT_AFTER_NEWS_S } else { WAIT_S };
-        if news {
+        if let Some(push) = push {
             if tx.send(push).await.is_err() {
                 return;
             }
