@@ -524,8 +524,7 @@ async fn the_portal_serves_a_page_its_calls_and_its_sessions_from_the_directory(
     std::fs::write(site.join("app.js"), "go()").unwrap();
     let socket = awm.join("run/sock/quiet.stable.sock");
     stub_service(&socket);
-    let pages = json!({"plugins": [{"name": "quiet", "pages": [{"name": "main", "dir": site, "entry": "index.html"}], "service": "quiet",
-        "sockets": [awm.join("run/sock/quiet.experimental.sock"), socket]}], "homes": {}});
+    let pages = json!({"plugins": [{"name": "quiet", "pages": [{"name": "main", "dir": site, "entry": "index.html"}], "service": "quiet"}], "homes": {}});
     std::fs::create_dir_all(awm.join("run")).unwrap();
     std::fs::write(awm.join("run/pages.json"), pages.to_string()).unwrap();
     let (alice, operator) = (session("alice"), session("operator"));

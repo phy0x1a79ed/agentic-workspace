@@ -26,7 +26,7 @@ use crate::usage::UsageStore;
 pub const DESCRIBE: &str = "describe";
 const DEFAULT_CALL_TIMEOUT_S: f64 = 120.0;
 /// The pages directory under `<run>`, which the portal reads.
-pub const PAGES_FILE: &str = "pages.json";
+const PAGES_FILE: &str = "pages.json";
 /// Where the workspace keeps each core plugin's pin (plugin-contract § Runtime).
 const PLUGIN_PINS: &str = "scripts/plugins";
 
@@ -321,6 +321,9 @@ impl Gateway {
     /// Every plugin the loader read, as `caller` may see them.
     pub fn plugins_view(&self, caller: &Caller) -> Value {
         let hidden = self.hidden_plugins(caller);
+        if hidden.is_empty() {
+            return json!(*self.read_load());
+        }
         let mut load = (*self.read_load()).clone();
         load.plugins.retain(|p| !hidden.contains(&p.name));
         for r in &mut load.refused {
@@ -1098,50 +1101,47 @@ impl Gateway {
         })
     }
 
-    /// Wait until `look` finds what serves a call, up to the configured wait (R117 item 7). An error
-    /// from `look` is final: what it seeks will not come up.
-    async fn wait_up<T>(&self, what: &str, look: impl Fn() -> Result<Option<T>, ApiError>) -> Result<T, ApiError> {
+    /// Wait for `tool`'s `verb` to be served, up to the configured wait (R117 item 7).
+    async fn wait_for_verb(&self, tool: &str, verb: &str, user: bool) -> Result<(String, Verb), ApiError> {
+        let view = || if user { self.tools() } else { self.service_tools() };
         let deadline = Instant::now() + Duration::from_secs_f64(self.cfg().tool_wait_s);
         loop {
             let notified = self.hub.changed.notified();
-            if let Some(found) = look()? {
-                return Ok(found);
+            let tools = view();
+            let Some(entry) = tools.get(tool) else {
+                return Err(ApiError::not_installed(tool));
+            };
+            if let Some(found) = entry.verbs.iter().find(|(_, v)| v.verb == verb) {
+                return Ok(found.clone());
+            }
+            if self.tool_settled(tool) {
+                // The service may have turned ready since the snapshot above.
+                if let Some(found) = view().get(tool).and_then(|e| e.verbs.iter().find(|(_, v)| v.verb == verb).cloned()) {
+                    return Ok(found);
+                }
+                return Err(ApiError::new(404, format!("Unknown verb {verb:?} for domain {tool:?}")));
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(ApiError::new(503, format!("{what} is not up after {:.0}s", self.cfg().tool_wait_s)));
+                return Err(ApiError::new(503, format!("tool {tool:?} is not up after {:.0}s", self.cfg().tool_wait_s)));
             }
             let _ = tokio::time::timeout(left.min(Duration::from_millis(500)), notified).await;
         }
     }
 
-    async fn wait_for_verb(&self, tool: &str, verb: &str, user: bool) -> Result<(String, Verb), ApiError> {
-        let find = || -> Result<Option<(String, Verb)>, ApiError> {
-            let tools = if user { self.tools() } else { self.service_tools() };
-            let entry = tools.get(tool).ok_or_else(|| ApiError::not_installed(tool))?;
-            Ok(entry.verbs.iter().find(|(_, v)| v.verb == verb).cloned())
-        };
-        self.wait_up(&format!("tool {tool:?}"), || match find()? {
-            None if self.tool_settled(tool) => {
-                // The service may have turned ready since the look above.
-                find()?.map(Some).ok_or_else(|| ApiError::new(404, format!("Unknown verb {verb:?} for domain {tool:?}")))
-            }
-            found => Ok(found),
-        })
-        .await
-    }
-
     /// True when every enabled service behind `tool` has sent its `ready` (or was refused).
     fn tool_settled(&self, tool: &str) -> bool {
         let load = self.read_load();
-        let names: BTreeSet<&String> = load.plugins.iter().flat_map(|p| &p.tools).filter(|t| t.name == tool).flat_map(|t| &t.services).collect();
-        load.plugins.iter().flat_map(|p| &p.services).filter(|s| s.enabled && names.contains(&s.name)).all(|s| self.settled(s))
-    }
-
-    /// Whether a service has sent its `ready`, or was refused.
-    fn settled(&self, spec: &loader::ServiceSpec) -> bool {
-        use crate::hub::Status;
-        matches!(self.hub.status(&spec.instance()), Some(Status::Ready | Status::Refused))
+        let services: Vec<String> = load
+            .plugins
+            .iter()
+            .flat_map(|p| p.tools.iter().filter(|t| t.name == tool).flat_map(|t| t.services.clone()))
+            .flat_map(|s| load.plugins.iter().flat_map(|p| &p.services).filter(|svc| svc.name == s && svc.enabled).map(|svc| svc.instance()).collect::<Vec<_>>())
+            .collect();
+        drop(load);
+        services.iter().all(|s| {
+            matches!(self.hub.status(s), Some(crate::hub::Status::Ready) | Some(crate::hub::Status::Refused))
+        })
     }
 
     /// `POST /invoke`. `name` is a tool with a `{verb, args}` envelope, or a flat `<tool>_<verb>`.
@@ -1422,8 +1422,8 @@ impl Gateway {
         use awm_proto::mesh::{instance, instance_parts, Build};
         let service = instance_parts(service).0;
         let up = |build| self.hub.socket_of(&instance(service, build)).map(|socket| (socket, build));
-        // A stable twin serves only the tools its kept build declared. A call by function names none.
-        let serving = |build| up(build).filter(|_| build == Build::Experimental || body.function.is_some() || !self.stable_lacks(service, &body.tool));
+        // A stable twin serves only the tools its kept build declared.
+        let serving = |build| up(build).filter(|_| build == Build::Experimental || !self.stable_lacks(service, &body.tool));
         let chosen = if body.stable { serving(Build::Stable) } else { serving(Build::Experimental).or_else(|| serving(Build::Stable)) };
         let (socket, build) = match chosen {
             Some(found) => found,
@@ -1470,11 +1470,9 @@ impl Gateway {
         self.write_pages();
     }
 
-    /// `<run>/pages.json`: each plugin's pages and the sockets of its service with no tool, for the
-    /// portal, which serves them while the gateway is down. It names private plugins and never
-    /// leaves the node.
+    /// `<run>/pages.json`: each plugin's pages and its service with no tool, for the portal, which
+    /// serves them while the gateway is down. It names private plugins and never leaves the node.
     pub fn write_pages(&self) {
-        use awm_proto::mesh::Build;
         let load = self.read_load();
         let paths = &self.catalogue.paths;
         let plugins: Vec<Value> = load
@@ -1482,14 +1480,14 @@ impl Gateway {
             .iter()
             .filter(|p| !p.pages.is_empty())
             .map(|p| {
-                let service = p.services.iter().find(|s| s.enabled && s.tools.is_empty()).map(|s| s.name.clone());
-                let sockets: Vec<PathBuf> = service.iter().flat_map(|s| [Build::Experimental, Build::Stable].map(|b| paths.socket(s, b))).collect();
-                json!({"name": p.name, "pages": p.pages, "service": service, "sockets": sockets})
+                let service = p.page_service().map(|s| &s.name);
+                json!({"name": p.name, "pages": p.pages, "service": service})
             })
             .collect();
         let file = paths.run().join(PAGES_FILE);
         let pages = json!({"plugins": plugins, "homes": load.homes});
-        if std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).as_ref() == Some(&pages) {
+        drop(load);
+        if awm_proto::mesh::read_json::<Value>(&file) == pages {
             return;
         }
         if let Err(e) = awm_proto::mesh::write_json(&file, &pages) {

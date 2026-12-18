@@ -3,18 +3,20 @@
 //! call and session dials the service's socket, so an open page keeps working while the gateway
 //! is down.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use awm_plugin_sdk::Hub;
-use awm_proto::mesh::{CallBody, Op, Reply, SessionBody, MAX_LINE};
+use awm_proto::mesh::{Build, CallBody, Op, Paths, Reply, SessionBody, MAX_LINE};
+use awm_proto::usage::{Surface, UsageEvent};
 use awm_proto::wire::WsMsg;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use hyper::header::HeaderValue;
 use hyper::upgrade::OnUpgrade;
-use hyper::{Method, StatusCode};
+use hyper::Method;
 use hyper_util::rt::TokioIo;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -23,9 +25,9 @@ use tokio_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFr
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-use crate::edge::{empty, json_reply, not_found, redirect, refuse, reply, text, Req, Response};
+use crate::edge::{json_reply, not_found, redirect, refuse, reply, switching_protocols, text, Req, Response};
 
-/// The directory file, under `<AWM_DIR>/run`.
+/// The directory file, under `<AWM_DIR>/run`. The gateway's copy of the name is in its crate.
 const PAGES_FILE: &str = "pages.json";
 /// A page call's body: its arguments.
 const CALL_BODY_CAP: usize = 24 * 1024 * 1024;
@@ -58,12 +60,15 @@ struct Page {
     dir: PathBuf,
     entry: String,
     service: Option<String>,
-    sockets: Vec<PathBuf>,
 }
 
+/// The directory file's identity: a rewrite renames a new file into place.
+type Stamp = (SystemTime, u64, u64);
+
 pub struct PluginPages {
+    paths: Paths,
     file: PathBuf,
-    cache: Mutex<Option<(SystemTime, Arc<Value>)>>,
+    cache: Mutex<Option<(Stamp, Arc<Value>)>>,
     hub: Hub,
     /// The gateway's origin, which counts page use while it is up.
     upstream: String,
@@ -72,8 +77,10 @@ pub struct PluginPages {
 
 impl PluginPages {
     pub fn new(awm_dir: &Path, hub: Hub, upstream: &str) -> PluginPages {
+        let paths = Paths::new(awm_dir);
         PluginPages {
-            file: awm_dir.join("run").join(PAGES_FILE),
+            file: paths.run().join(PAGES_FILE),
+            paths,
             cache: Mutex::default(),
             hub,
             upstream: upstream.trim_end_matches('/').into(),
@@ -81,32 +88,28 @@ impl PluginPages {
         }
     }
 
-    /// The directory as the gateway last wrote it: `{plugins: [{name, pages, service, sockets}],
-    /// homes}`, private plugins included. Null before the gateway wrote one.
+    /// The directory as the gateway last wrote it: `{plugins: [{name, pages, service}], homes}`,
+    /// private plugins included. Null before the gateway wrote one.
     pub fn snapshot(&self) -> Arc<Value> {
-        let mtime = std::fs::metadata(&self.file).and_then(|m| m.modified()).ok();
-        let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
-        match (&*cache, mtime) {
-            (Some((at, v)), Some(m)) if *at == m => v.clone(),
-            (_, None) => Arc::new(Value::Null),
-            (_, Some(m)) => {
-                let v = Arc::new(std::fs::read(&self.file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null));
-                *cache = Some((m, v.clone()));
-                v
+        let Ok(stamp) = std::fs::metadata(&self.file).and_then(|m| Ok((m.modified()?, m.len(), m.ino()))) else { return Arc::new(Value::Null) };
+        if let Some((at, v)) = &*self.cache.lock().unwrap_or_else(|p| p.into_inner()) {
+            if *at == stamp {
+                return v.clone();
             }
         }
+        let v = Arc::new(awm_proto::mesh::read_json::<Value>(&self.file));
+        *self.cache.lock().unwrap_or_else(|p| p.into_inner()) = Some((stamp, v.clone()));
+        v
     }
 
     fn page(&self, plugin: &str, page: &str) -> Option<Page> {
         let snapshot = self.snapshot();
         let p = snapshot["plugins"].as_array()?.iter().find(|p| p["name"] == plugin)?;
         let pg = p["pages"].as_array()?.iter().find(|pg| pg["name"] == page)?;
-        let strings = |v: &Value| v.as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
         Some(Page {
             dir: PathBuf::from(pg["dir"].as_str()?),
             entry: pg["entry"].as_str()?.to_string(),
             service: p["service"].as_str().map(str::to_string),
-            sockets: strings(&p["sockets"]),
         })
     }
 
@@ -115,25 +118,29 @@ impl PluginPages {
         let Some(page) = self.page(&at.plugin, &at.page) else { return text(404, "no such page") };
         let Some(rest) = at.rest else { return redirect(308, &format!("{}/", String::from_utf8_lossy(&req.raw)), &[]) };
         match req.parts.method {
-            Method::GET | Method::HEAD => self.file(&page, &at.plugin, &at.page, &rest),
+            Method::GET | Method::HEAD => self.file(&page, &at.plugin, &at.page, &rest).await,
             Method::POST if !rest.is_empty() && !rest.contains('/') => self.call(req, &page, &at.plugin, &at.page, &rest).await,
             _ => text(405, "a page takes GET, and POST to a function"),
         }
     }
 
-    fn file(&self, page: &Page, plugin: &str, name: &str, path: &str) -> Response {
+    async fn file(&self, page: &Page, plugin: &str, name: &str, path: &str) -> Response {
         if path.split('/').any(|seg| seg == "..") {
             return text(400, "bad path");
         }
+        let is = |f: &Path, dir: bool| {
+            let f = f.to_path_buf();
+            async move { tokio::fs::metadata(f).await.is_ok_and(|m| m.is_dir() == dir) }
+        };
         let mut file = page.dir.join(path);
-        if path.is_empty() || file.is_dir() {
+        if path.is_empty() || is(&file, true).await {
             file = file.join(&page.entry);
         }
         // A client-side route has no extension: answer with the entry document.
-        if !file.is_file() && Path::new(path).extension().is_none() {
+        if Path::new(path).extension().is_none() && !is(&file, false).await {
             file = page.dir.join(&page.entry);
         }
-        let Ok(bytes) = std::fs::read(&file) else { return not_found() };
+        let Ok(bytes) = tokio::fs::read(&file).await else { return not_found() };
         let mime = mime_guess::from_path(&file).first_or_octet_stream();
         if mime.essence_str() == "text/html" {
             self.count(plugin, name.to_string(), None, None);
@@ -150,12 +157,12 @@ impl PluginPages {
         let Some(body) = crate::front::capped_body(&req.parts.headers, &mut req.body, CALL_BODY_CAP).await else { return text(413, "the call's body is too large") };
         let args = match serde_json::from_slice::<Value>(&body) {
             Ok(args @ Value::Object(_)) => args,
-            _ => return json_reply(400, &json!({"error": "a page call's body is the arguments, a JSON object"})),
+            _ => return json_reply(400, &json!({"detail": "a page call's body is the arguments, a JSON object"})),
         };
         let started = Instant::now();
         let body = CallBody { tool: service.clone(), verb: function.into(), args, ..CallBody::default() };
         let answer = tokio::time::timeout(CALL_TIMEOUT, async {
-            let mut conn = self.dial(page, service, Op::Call, &body).await?;
+            let mut conn = self.dial(service, Op::Call, &body).await?;
             conn.answer().await
         })
         .await
@@ -164,8 +171,8 @@ impl PluginPages {
         self.count(plugin, format!("{name} {function}"), Some(ok), Some(started.elapsed()));
         match answer {
             Ok(r) if r.ok => json_reply(200, &r.result),
-            Ok(r) => json_reply(r.status.unwrap_or(500), &json!({"error": r.error, "error_class": r.error_class})),
-            Err((status, error)) => json_reply(status, &json!({"error": error})),
+            Ok(r) => json_reply(r.status.unwrap_or(500), &json!({"detail": r.error.unwrap_or_default()})),
+            Err((status, error)) => json_reply(status, &json!({"detail": error})),
         }
     }
 
@@ -181,20 +188,16 @@ impl PluginPages {
         tokio::spawn(async move {
             let Ok(upgraded) = on_client.await else { return };
             let ws = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
-            me.session(ws, &page, &service, &kind).await;
+            me.session(ws, &service, &kind).await;
         });
-        let mut resp = hyper::Response::new(empty());
-        *resp.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
-        let h = resp.headers_mut();
-        h.insert("upgrade", HeaderValue::from_static("websocket"));
-        h.insert("connection", HeaderValue::from_static("Upgrade"));
+        let mut resp = switching_protocols();
         if let Ok(v) = HeaderValue::from_str(&accept) {
-            h.insert("sec-websocket-accept", v);
+            resp.headers_mut().insert("sec-websocket-accept", v);
         }
         resp
     }
 
-    async fn session<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(&self, mut ws: WebSocketStream<S>, page: &Page, service: &str, kind: &str) {
+    async fn session<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(&self, mut ws: WebSocketStream<S>, service: &str, kind: &str) {
         let close = |reason: String| Message::Close(Some(CloseFrame { code: CloseCode::Error, reason: reason.into() }));
         let init = match tokio::time::timeout(INIT_TIMEOUT, ws.next()).await {
             Ok(Some(Ok(Message::Text(t)))) => serde_json::from_str::<Value>(&t).unwrap_or(Value::Null),
@@ -205,7 +208,7 @@ impl PluginPages {
         };
         let body = SessionBody { kind: kind.into(), init, ..SessionBody::default() };
         let opened = tokio::time::timeout(OPEN_TIMEOUT, async {
-            let mut conn = self.dial(page, service, Op::Session, &body).await?;
+            let mut conn = self.dial(service, Op::Session, &body).await?;
             let reply = conn.answer().await?;
             Ok::<_, (u16, String)>((reply, conn))
         })
@@ -253,16 +256,16 @@ impl PluginPages {
         }
     }
 
-    /// Open `op` on the first of the page's sockets that answers, signed as this plugin. A
-    /// service that is starting has no socket yet, so the dial retries for [`START_WAIT`].
-    async fn dial(&self, page: &Page, service: &str, op: Op, body: &impl serde::Serialize) -> Result<Conn, (u16, String)> {
+    /// Open `op` on the service's experimental socket, else its stable one, signed as this plugin.
+    /// A service that is starting has no socket yet, so the dial retries for [`START_WAIT`].
+    async fn dial(&self, service: &str, op: Op, body: &impl serde::Serialize) -> Result<Conn, (u16, String)> {
         let line = serde_json::to_string(body).map_err(|e| (500, e.to_string()))?;
         let key = self.hub.key().map_err(|e| (500, e))?;
         let node = awm_plugin_sdk::config::node_name();
         let until = Instant::now() + START_WAIT;
         loop {
-            for socket in &page.sockets {
-                let Ok(stream) = UnixStream::connect(socket).await else { continue };
+            for build in [Build::Experimental, Build::Stable] {
+                let Ok(stream) = UnixStream::connect(self.paths.socket(service, build)).await else { continue };
                 let (r, writer) = stream.into_split();
                 let mut conn = Conn { lines: BufReader::new(r).lines(), writer };
                 let hello = awm_trust::mesh::hello(key, &node, crate::verbs::TOOL, service, op, &line);
@@ -283,7 +286,7 @@ impl PluginPages {
 
     /// Count one page load or call on the gateway's usage log. Dropped while the gateway is down.
     fn count(&self, plugin: &str, name: String, ok: Option<bool>, took: Option<Duration>) {
-        let ev = json!({"plugin": plugin, "surface": "page", "name": name, "ok": ok, "ms": took.map(|d| d.as_millis() as u64)});
+        let ev = UsageEvent { name: Some(name), ok, ms: took.map(|d| d.as_millis() as u64), ..UsageEvent::new(plugin, Surface::Page) };
         let (client, url) = (self.usage.clone(), format!("{}/usage", self.upstream));
         tokio::spawn(async move {
             if let Err(e) = client.post(url).json(&ev).send().await {
@@ -300,7 +303,8 @@ struct Conn {
 
 impl Conn {
     async fn send(&mut self, line: &str) -> std::io::Result<()> {
-        self.writer.write_all(format!("{line}\n").as_bytes()).await
+        self.writer.write_all(line.as_bytes()).await?;
+        self.writer.write_all(b"\n").await
     }
 
     async fn line(&mut self) -> std::io::Result<Option<String>> {

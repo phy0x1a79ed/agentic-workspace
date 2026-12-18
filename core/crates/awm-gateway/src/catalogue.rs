@@ -122,8 +122,8 @@ struct Inner {
     announce: PeerCallers,
     /// The local plugins' keys and calls, for the caller lists.
     plugin_calls: Vec<PluginCalls>,
-    /// The local services that publish no tool. Only the portal calls one, for a page of its plugin.
-    toolless: BTreeSet<String>,
+    /// The local services that publish no tool, each true when it answers its plugin's pages.
+    toolless: BTreeMap<String, bool>,
     policy: Policy,
     node_keys: NodeKeys,
 }
@@ -313,7 +313,10 @@ impl Catalogue {
                 });
             }
         }
-        let toolless = plugins.iter().flat_map(|p| &p.services).filter(|s| s.enabled && s.tools.is_empty()).map(|s| s.name.clone()).collect();
+        let toolless = plugins
+            .iter()
+            .flat_map(|p| p.services.iter().filter(|s| s.enabled && s.tools.is_empty()).map(|s| (s.name.clone(), p.page_service() == Some(s))))
+            .collect();
         let local = NodeCatalogue { node: self.node.clone(), connected: true, key: self.key.public(), entries };
         // The gateway announces the service verbs its own verbs call, so each host admits it.
         let gateway = PluginCalls { plugin: GATEWAY_PLUGIN.into(), key: self.key.public(), calls: crate::native::backend_calls() };
@@ -452,11 +455,11 @@ impl Catalogue {
             }],
             ..CallerList::default()
         };
-        // The portal serves each page and calls its plugin's tool-less service for it.
+        // The portal serves each page and calls the service that answers it.
         let portal = inner.plugin_calls.iter().find(|p| p.plugin == PORTAL_PLUGIN);
-        for s in &inner.toolless {
+        for (s, pages) in &inner.toolless {
             let mut list = own(s);
-            list.callers.extend(portal.map(|p| CallerEntry {
+            list.callers.extend(portal.filter(|_| *pages).map(|p| CallerEntry {
                 node: self.node.clone(),
                 plugin: p.plugin.clone(),
                 key: p.key.clone(),

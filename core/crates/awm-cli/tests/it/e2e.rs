@@ -1615,7 +1615,8 @@ fn a_page_reaches_its_service_with_no_gateway_and_a_private_plugin_is_listed_onl
     assert_eq!((row("quiet")["service"].as_str(), row("quiet")["pages"][0]["name"].as_str()), (Some("quiet"), Some("ui")), "{pages}");
     assert_eq!(row("tooled")["service"], Value::Null, "a service with a tool answers no page: {pages}");
     assert_eq!(pages["homes"]["quiet"]["project"], "hush", "{pages}");
-    let sockets: Vec<PathBuf> = row("quiet")["sockets"].as_array().unwrap().iter().map(|s| PathBuf::from(s.as_str().unwrap())).collect();
+    let paths = awm_proto::mesh::Paths::new(&state);
+    let sockets = [awm_proto::mesh::Build::Experimental, awm_proto::mesh::Build::Stable].map(|b| paths.socket("quiet", b));
     let key = awm_trust::mesh::Key::load_or_create(&state.join("keys/plugins/auth.key")).unwrap();
     // What the portal sends: the function as a verb of the service's own name, signed as auth.
     let portal = |op: awm_proto::mesh::Op, body: Value| -> (Value, std::io::BufReader<std::os::unix::net::UnixStream>) {

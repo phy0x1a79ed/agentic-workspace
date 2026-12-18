@@ -404,11 +404,8 @@ impl Edge {
             let status = resp.status().as_u16();
             return refuse(if (400..600).contains(&status) { status } else { 502 });
         }
-        let mut accepted = hyper::Response::new(empty());
-        *accepted.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+        let mut accepted = switching_protocols();
         let h = accepted.headers_mut();
-        h.insert("upgrade", HeaderValue::from_static("websocket"));
-        h.insert("connection", HeaderValue::from_static("Upgrade"));
         for name in ["sec-websocket-accept", "sec-websocket-protocol"] {
             if let Some(v) = resp.headers().get(name) {
                 h.insert(HeaderName::from_static(name), v.clone());
@@ -596,6 +593,16 @@ pub fn ws_headers(req: &Req) -> HeaderMap {
 
 pub fn full(bytes: impl Into<Bytes>) -> Body {
     Full::new(bytes.into()).map_err(|never| match never {}).boxed()
+}
+
+/// A 101 that upgrades to a WebSocket. The caller adds `sec-websocket-accept`.
+pub fn switching_protocols() -> Response {
+    let mut resp = hyper::Response::new(empty());
+    *resp.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+    let h = resp.headers_mut();
+    h.insert("upgrade", HeaderValue::from_static("websocket"));
+    h.insert("connection", HeaderValue::from_static("Upgrade"));
+    resp
 }
 
 pub fn empty() -> Body {
