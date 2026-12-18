@@ -122,7 +122,8 @@ struct Inner {
     announce: PeerCallers,
     /// The local plugins' keys and calls, for the caller lists.
     plugin_calls: Vec<PluginCalls>,
-    /// The local services that publish no tool, each true when it answers its plugin's pages.
+    /// The local services that publish no tool, each true when it answers its plugin's pages. A
+    /// stable twin has the same name as its experimental build, so both get the same answer.
     toolless: BTreeMap<String, bool>,
     policy: Policy,
     node_keys: NodeKeys,
@@ -315,7 +316,7 @@ impl Catalogue {
         }
         let toolless = plugins
             .iter()
-            .flat_map(|p| p.services.iter().filter(|s| s.enabled && s.tools.is_empty()).map(|s| (s.name.clone(), p.page_service() == Some(s))))
+            .flat_map(|p| p.services.iter().filter(|s| s.enabled && s.tools.is_empty()).map(|s| (s.name.clone(), p.page_service().is_some_and(|ps| ps.name == s.name))))
             .collect();
         let local = NodeCatalogue { node: self.node.clone(), connected: true, key: self.key.public(), entries };
         // The gateway announces the service verbs its own verbs call, so each host admits it.
