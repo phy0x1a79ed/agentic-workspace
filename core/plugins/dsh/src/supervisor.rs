@@ -249,13 +249,16 @@ impl Supervisor {
         std::fs::create_dir_all(&p.home).map_err(err)?;
         std::fs::create_dir_all(&p.state_dir).map_err(err)?;
         // What the fork reads at boot: its two routes, its hooks, the secret that signs session
-        // keys, full access, and the local model's key. Each is settled before the fork starts.
+        // keys, its API token, full access, and the local model's key. Each is settled before the
+        // fork starts.
         let local = LocalRoute::read(&p.local_route_file()).ok();
         Settings::new(p.settings_file()).ensure_with(local.as_ref());
         hooks::reconcile(p, &awm_plugin_sdk::config::awm_dir());
         link_config(p).map_err(err)?;
         Keys::open(&p.secret_file()).map_err(err)?;
-        cmd.env("AWM_SESSION_SECRET_FILE", p.secret_file()).env("DSH_PERMISSION_MODE", "danger-full-access");
+        crate::fork::token(&p.api_token_file()).map_err(err)?;
+        cmd.env("AWM_SESSION_SECRET_FILE", p.secret_file()).env("AWM_API_TOKEN_FILE", p.api_token_file());
+        cmd.env("DSH_PERMISSION_MODE", "danger-full-access");
         if let Some(key) = local.as_ref().and_then(LocalRoute::key) {
             cmd.env(LOCAL_KEY_ENV, key);
         }

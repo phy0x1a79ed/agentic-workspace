@@ -106,6 +106,12 @@ impl Paths {
         self.state_dir.join("session.secret")
     }
 
+    /// The token every call to the fork carries. Auth's front reads it by this name in the
+    /// service's state folder, `<AWM_DIR>/services/dsh`.
+    pub fn api_token_file(&self) -> PathBuf {
+        self.state_dir.join("api.token")
+    }
+
     /// One record per session dsh started or has seen a prompt in.
     pub fn records_dir(&self) -> PathBuf {
         self.state_dir.join("sessions")

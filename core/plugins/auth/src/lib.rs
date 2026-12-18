@@ -18,6 +18,7 @@ pub mod tls;
 
 pub mod landing;
 pub mod pages;
+pub mod plugin_pages;
 pub mod policy;
 pub mod portal;
 

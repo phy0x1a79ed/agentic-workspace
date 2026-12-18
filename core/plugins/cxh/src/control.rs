@@ -26,6 +26,7 @@ fn quoted_key(s: &str) -> String {
 
 impl App {
     /// The per-thread configuration that gives a session its own key in its tools and its shell.
+    /// A shell has no tty, so no text reaches a running command past the shell hooks.
     pub fn thread_config(&self, rec: &Record) -> Value {
         let key = self.store.key_of(&rec.launch);
         json!({
@@ -35,6 +36,7 @@ impl App {
             }},
             "shell_environment_policy": {"inherit": "all", "set": {"AWM_SESSION_KEY": key}},
             "tools": {"update_plan": {"enabled": true}},
+            "features": {"unified_exec_tty": false},
         })
     }
 
@@ -460,6 +462,8 @@ pub mod tests {
         app.ensure_loaded(&rpc, &app.store.get(THREAD).unwrap()).await.unwrap();
         assert_eq!(count(&srv, "thread/resume"), 1);
         assert_eq!(count(&srv, "thread/unarchive"), 1);
+        let resumed = srv.calls.lock().unwrap().iter().find(|c| c.0 == "thread/resume").unwrap().1.clone();
+        assert_eq!(resumed["config"]["features"]["unified_exec_tty"], false);
     }
 
     /// A session parked with `stop keep` while it works is interrupted first, and an idle unpinned

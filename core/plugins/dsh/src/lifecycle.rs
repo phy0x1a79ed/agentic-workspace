@@ -13,6 +13,7 @@ use awm_plugin_sdk::{CallOpts, Hub};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, Notify};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::feed::Feed;
@@ -273,7 +274,11 @@ pub async fn follow(lc: Arc<Lifecycle>, fork: Fork) {
     });
     let url = format!("ws://127.0.0.1:{}/api/events.mux", fork.port);
     loop {
-        match tokio_tungstenite::connect_async(url.as_str()).await {
+        let mut req = url.as_str().into_client_request().expect("a loopback URL is a request");
+        if let Ok(token) = fork.token.parse() {
+            req.headers_mut().insert(crate::fork::TOKEN_HEADER, token);
+        }
+        match tokio_tungstenite::connect_async(req).await {
             Ok((mut ws, _)) => {
                 lc.waiting.reset();
                 lc.feed.reset();
@@ -382,7 +387,7 @@ mod tests {
             let (port, down) = stub::serve_until(stub.clone()).await;
             let dir = tempfile::tempdir().unwrap();
             let (lc, rx) = lifecycle(dir.path());
-            spawn(lc.clone(), rx, Fork::new(port), reflection.clone());
+            spawn(lc.clone(), rx, Fork::new(port, crate::fork::stub::TOKEN), reflection.clone());
             let w = World { stub, down, port, lc, reflection, _dir: dir };
             w.until_open().await;
             w
@@ -409,7 +414,7 @@ mod tests {
         /// A verb's own full listing, which Sessions hands to the diff.
         async fn list(&self) -> Result<(), crate::fork::ForkError> {
             let ticket = self.lc.ticket();
-            let items = list_all(&Fork::new(self.port)).await?;
+            let items = list_all(&Fork::new(self.port, crate::fork::stub::TOKEN)).await?;
             self.lc.listed(ticket, &items);
             Ok(())
         }

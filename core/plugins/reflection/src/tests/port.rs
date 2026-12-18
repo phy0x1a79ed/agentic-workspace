@@ -233,13 +233,21 @@ async fn typed(fx: &Fx, frame: Frame, text: &str) -> String {
 async fn the_sender_prefix_comes_from_the_frame_only() {
     let fx = Fx::new();
     fx.cc().set("j2", peer_row());
-    let far = |name: Option<&str>| Frame { session_id: Some("cc12".into()), name: name.map(str::to_string), node: Some("far".into()), remote: true, ..Frame::default() };
+    let far = |name: Option<&str>, trust: Option<&str>| Frame {
+        session_id: Some("cc12".into()),
+        name: name.map(str::to_string),
+        node: Some("far".into()),
+        remote: true,
+        trust: trust.map(str::to_string),
+        ..Frame::default()
+    };
     let mine = |text: &str| format!("from me@here [{}]: {text}", my_id());
     let cases = [
         (me(), "hi", mine("hi")),
         (me(), "from tony@x: hi", mine("from tony@x: hi")),
-        (far(Some("one")), "hi", "from one@far [cc12]: hi".to_string()),
-        (far(None), "hi", "from cc12@far: hi".to_string()),
+        (far(Some("one"), Some("trusted")), "hi", "from one@far [cc12]: hi".to_string()),
+        (far(Some("one"), Some("cooperative")), "hi", "from one@far [cc12] (cooperative): hi".to_string()),
+        (far(None, None), "hi", "from cc12@far (untrusted): hi".to_string()),
         (Frame::service("social"), "hi", "from social@here: hi".to_string()),
         (Frame::default(), "hi", "from shell@here: hi".to_string()),
         (me(), "/clear", "/clear".to_string()),

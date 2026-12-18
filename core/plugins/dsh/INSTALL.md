@@ -8,12 +8,13 @@ The plugin is one static binary, `dsh`, which the deploy places at `<AWM_DIR>/bi
 
 ## How the GUI reaches a browser
 
-The harness is a node web server bound to loopback `12311` with no auth of its own. dsh parents it in its own process group, so it dies with dsh. Its sessions persist under `$DSH_HOME`, so a dsh restart costs a browser reconnect, not a conversation. dsh does not launch it at boot: it stays down until a `start` (the dsh page's Start button), and a `stop` keeps it down until the next one.
+The harness is a node web server bound to loopback `12311`. It takes only calls that carry dsh's token (below). dsh parents it in its own process group, so it dies with dsh. Its sessions persist under `$DSH_HOME`, so a dsh restart costs a browser reconnect, not a conversation. dsh does not launch it at boot: it stays down until a `start` (the dsh page's Start button), and a `stop` keeps it down until the next one.
 
 The path from a browser is: the `auth` origin front on port 12130 (TLS and the edge session), then the fork. dsh declares the front in its manifest, and holds no TLS and no mount of its own.
 
 - The fork needs an origin of its own: its frontend builds with an absolute asset base and has no base-path option.
 - The fork fences every `/api` call: `Host` must be loopback and a present `Origin` must equal it. The front drops `Host`, so its client sets it from the upstream URL. `rewrite_origin` in the manifest swaps `Origin` for `http://127.0.0.1:12311`.
+- The fork also refuses an `/api` call without `x-awm-api-token`. dsh makes the token once in `<state>/api.token` and passes the path as `AWM_API_TOKEN_FILE`. dsh's own calls send it, and so do its hooks. The `auth` front sends it because the file sits in dsh's state folder under the name auth looks for. Nobody else needs it. **CAUTION** With `DSH_STATE_DIR` outside `<AWM_DIR>/services/dsh`, the front cannot find the token and the GUI loads but every call fails with 403.
 
 **CAUTION** The rewrite covers the WebSocket upgrade too. A rewrite on HTTP alone gives a GUI that loads and never streams.
 
@@ -87,7 +88,7 @@ Run `bootstrap-fork.sh` to create and build the fork. It takes the steps `layout
 
 dsh launches `<fork>/apps/cli/lib/bin.js` with the node binary in the directory that `<state>/node-bin` names. The service runs under systemd's minimal PATH, which holds no suitable node.
 
-The fork carries awm patches on its `feat/cxh` line: a session key on tool calls, `archived` in `session.list`, the routes `session.unload` and `session.move`, and a first model request that waits for the SessionStart hook. The key exists only when the harness starts with `AWM_SESSION_SECRET_FILE` set, and only an `mcp-client` row with `sessionKey: true` sends it. **CAUTION** The file's 32 bytes sign every session key. The harness never passes the variable on to a shell tool or an MCP server. dsh counts a key only when the caller runs inside the fork's process tree or sends no pid, so a key held by another process or harness names nothing. The fork starts with `AWM_HARNESS=ds` and only a listed set of the service's environment: `PATH`, `HOME`, the `AWM_*` locators and the `DSH_*` variables (see `inherited` in `supervisor.rs`), never the service's hub token.
+The fork carries awm patches on its `feat/cxh` line: the API token, a session key on tool calls, `archived` in `session.list`, the routes `session.unload` and `session.move`, and a first model request that waits for the SessionStart hook. The key exists only when the harness starts with `AWM_SESSION_SECRET_FILE` set, and only an `mcp-client` row with `sessionKey: true` sends it. **CAUTION** The file's 32 bytes sign every session key. The harness never passes the variable on to a shell tool or an MCP server. dsh counts a key only when the caller runs inside the fork's process tree or sends no pid, so a key held by another process or harness names nothing. The fork starts with `AWM_HARNESS=ds` and only a listed set of the service's environment: `PATH`, `HOME`, the `AWM_*` locators and the `DSH_*` variables (see `inherited` in `supervisor.rs`), never the service's hub token.
 
 **WARNING** The fork's session format carries no compatibility promise. Back up `$DSH_HOME` before moving the fork to a new upstream version.
 
@@ -103,7 +104,7 @@ The fork carries awm patches on its `feat/cxh` line: a session key on tool calls
 
 | Var | Default | Effect |
 |---|---|---|
-| `DSH_STATE_DIR` | `<AWM_DIR>/services/dsh` | `home/`, `node-bin`, `dsh.log`, `unsent.jsonl`, `sessions/`, `session.secret`, `local-route.yaml` |
+| `DSH_STATE_DIR` | `<AWM_DIR>/services/dsh` | `home/`, `node-bin`, `dsh.log`, `unsent.jsonl`, `sessions/`, `session.secret`, `api.token`, `local-route.yaml` |
 | `DSH_HOME` | `<state>/home` | the harness's own data dir |
 | `DSH_FORK_DIR` | `<workspace>/projects/deepseek-harness/release` | the fork worktree dsh serves |
 | `DSH_WORKDIR` | the workspace root | the harness's cwd, so any project is pickable |

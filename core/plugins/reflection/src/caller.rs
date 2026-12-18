@@ -24,6 +24,8 @@ pub struct Frame {
     pub plugin_node: Option<String>,
     /// The call came over an edge from another node.
     pub remote: bool,
+    /// The level the mesh stamped on the call: what a session of another node runs at.
+    pub trust: Option<String>,
     /// The private projects the caller may not be shown.
     pub sight: awm_sight::Sight,
     /// The caller as its harness described it, so one call asks the providers once.
@@ -40,6 +42,7 @@ impl Frame {
             plugin: call.caller_plugin().map(str::to_string),
             plugin_node: call.caller_plugin().map(|_| call.caller.node.clone()),
             remote: call.remote(),
+            trust: call.caller_trust().map(str::to_string),
             sight: awm_sight::Sight::of(call),
             ..Self::default()
         }
@@ -66,13 +69,18 @@ impl Frame {
     }
 }
 
-/// A session's prefix. A session with no name goes by its session id.
-fn sender_prefix(name: Option<&str>, session_id: Option<&str>, node: &str) -> String {
-    match (name, session_id) {
-        (Some(n), Some(id)) => format!("from {n}@{node} [{id}]: "),
-        (Some(n), None) => format!("from {n}@{node}: "),
-        (None, Some(id)) => format!("from {id}@{node}: "),
-        (None, None) => format!("from shell@{node}: "),
+/// A session's prefix. A session with no name goes by its session id. `level` is shown only
+/// when it differs from the receiver's.
+fn sender_prefix(name: Option<&str>, session_id: Option<&str>, node: &str, level: Option<&str>) -> String {
+    let who = match (name, session_id) {
+        (Some(n), Some(id)) => format!("{n}@{node} [{id}]"),
+        (Some(n), None) => format!("{n}@{node}"),
+        (None, Some(id)) => format!("{id}@{node}"),
+        (None, None) => format!("shell@{node}"),
+    };
+    match level {
+        Some(l) => format!("from {who} ({l}): "),
+        None => format!("from {who}: "),
     }
 }
 
@@ -105,34 +113,48 @@ impl<G: Gateway> App<G> {
         frame.actor.get_or_init(resolve).await.clone()
     }
 
-    /// The text a provider is handed to type on behalf of `frame`'s caller. Every typed line
-    /// passes here. A slash command stays as it is, because a prefix would turn it into chat.
-    pub async fn provider_text(&self, frame: &Frame, typed: &str) -> String {
+    /// The calling session and its level, or None for a caller that is no session. A session of
+    /// another node runs at the level the mesh stamped on its call, untrusted when none came.
+    pub async fn caller_level(&self, frame: &Frame) -> Option<(Value, String)> {
+        if let (Some(_), Some(sid)) = (&frame.node, &frame.session_id) {
+            let level = awm_trust::stamped_level(frame.trust.as_deref(), false);
+            return Some((json!({"session_id": sid}), level.as_str().into()));
+        }
+        let actor = self.actor(frame).await?;
+        let level = self.level(&actor).await;
+        Some((actor, level))
+    }
+
+    /// The text a provider is handed to type on behalf of `frame`'s caller, for a session at
+    /// `receiver`, None for the caller's own. Every typed line passes here. A slash command stays
+    /// as it is, because a prefix would turn it into chat.
+    pub async fn provider_text(&self, frame: &Frame, typed: &str, receiver: Option<&str>) -> String {
         if typed.starts_with('/') {
             return typed.to_string();
         }
-        format!("{}{typed}", self.sender(frame).await)
+        format!("{}{typed}", self.sender(frame, receiver).await)
     }
 
     /// Who the line is from, built from the frame alone.
-    async fn sender(&self, frame: &Frame) -> String {
-        if let (Some(node), Some(_)) = (&frame.node, &frame.session_id) {
-            return sender_prefix(frame.name.as_deref(), frame.session_id.as_deref(), node);
+    async fn sender(&self, frame: &Frame, receiver: Option<&str>) -> String {
+        let here = self.node.name();
+        let far = frame.node.as_deref().filter(|_| frame.session_id.is_some());
+        if let (None, Some(plugin)) = (far, &frame.plugin) {
+            return format!("from {plugin}@{}: ", frame.plugin_node.as_deref().unwrap_or(&here));
         }
-        let node = self.node.name();
-        if let Some(plugin) = &frame.plugin {
-            return format!("from {plugin}@{}: ", frame.plugin_node.as_deref().unwrap_or(&node));
-        }
-        match self.actor(frame).await {
-            Some(who) => sender_prefix(text(&who, "name"), text(&who, "session_id"), &node),
-            None => format!("from shell@{node}: "),
-        }
+        let Some((who, level)) = self.caller_level(frame).await else { return format!("from shell@{here}: ") };
+        let (name, node) = match far {
+            Some(node) => (frame.name.as_deref(), node),
+            None => (text(&who, "name"), here.as_str()),
+        };
+        let shown = receiver.filter(|r| *r != level).map(|_| level.as_str());
+        sender_prefix(name, text(&who, "session_id"), node, shown)
     }
 
     /// [`App::provider_text`] of an optional argument: a string is built, anything else is kept.
-    pub async fn provider_value(&self, frame: &Frame, v: Option<&Value>) -> Value {
+    pub async fn provider_value(&self, frame: &Frame, v: Option<&Value>, receiver: Option<&str>) -> Value {
         match v {
-            Some(Value::String(s)) if !s.is_empty() => Value::String(self.provider_text(frame, s).await),
+            Some(Value::String(s)) if !s.is_empty() => Value::String(self.provider_text(frame, s, receiver).await),
             Some(other) => other.clone(),
             None => Value::Null,
         }

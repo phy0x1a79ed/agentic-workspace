@@ -56,7 +56,7 @@ pub fn router(gw: Arc<Gateway>) -> Router {
         .route("/hub/uninstall", post(uninstall))
         .route("/p/{plugin}/{page}", get(page_root))
         .route("/p/{plugin}/{page}/", get(page_root))
-        .route("/p/{plugin}/{page}/{*path}", get(page_file).post(page_call))
+        .route("/p/{plugin}/{page}/{*path}", get(page_file))
         // A call can carry a file inline (`files.rs`).
         .layer(DefaultBodyLimit::max(crate::files::MAX_REQUEST_BYTES))
         .layer(axum::middleware::from_fn_with_state(gw.clone(), admit))
@@ -607,14 +607,6 @@ async fn page_root(State(gw): Gw, Path((plugin, page)): Path<(String, String)>) 
 
 async fn page_file(State(gw): Gw, Path((plugin, page, path)): Path<(String, String, String)>) -> Response {
     serve_page(&gw, &plugin, &page, &path)
-}
-
-/// `POST /p/<plugin>/<page>/<function>`: a page calls its own plugin's service, with the
-/// arguments as the body. The JSON body type keeps another site's form from posting here.
-async fn page_call(State(gw): Gw, Path((plugin, page, function)): Path<(String, String, String)>, h: HeaderMap, Json(args): Json<Value>) -> Result<Json<Value>, ApiError> {
-    refuse_token(&h)?;
-    let ctx = context(&gw, &h, Surface::Page).await?;
-    gw.page_call(&plugin, &page, &function, args, &ctx).await.map(Json)
 }
 
 fn serve_page(gw: &Gateway, plugin: &str, page: &str, path: &str) -> Response {

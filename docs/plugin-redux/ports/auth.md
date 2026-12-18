@@ -36,7 +36,8 @@ Changes:
 - For each declaration, auth opens a TLS listener with the node's edge leaf and the same session gate. It follows tlsfront's header rules:
   - it drops `Host`;
   - it sends `X-Forwarded-Host` and `X-Forwarded-For`;
-  - it rewrites `Origin` when the declaration asks.
+  - it rewrites `Origin` when the declaration asks;
+  - it sends `x-awm-api-token` with the contents of `<AWM_DIR>/services/<service>/api.token`, read on each request, when the service keeps that file, in place of any the browser sent.
 - On WSL, `url` falls back to the mesh address in `sans`.
 
 The dsh change belongs to harness and comes after T9. claude-science (C2b) declares `gui` on 12211 and `sandbox` on 12212, which Tailscale serve publishes as 12201 and 12202, and `/_signin` moves behind `paths`. Its own front and its grant code go.

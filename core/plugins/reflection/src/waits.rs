@@ -239,7 +239,7 @@ impl<G: Gateway> App<G> {
     pub async fn wake(&self, row: Value) -> Result<Value, String> {
         let sid = waiter(&row).to_string();
         let p = self.for_platform(crate::providers::platform_of(&sid)).await.map_err(|e| format!("HarnessError: {e}"))?;
-        let line = self.provider_text(&Frame::service("reflection"), &wake_text(&row)).await;
+        let line = self.provider_text(&Frame::service("reflection"), &wake_text(&row), None).await;
         let out = if truthy(row.get("kept")) {
             self.harness_call(&p, "resume", json!({"session_id": sid, "adopt_lineage": true, "prompt": line})).await
         } else {

@@ -28,6 +28,13 @@ pub struct Plugin {
     pub install: Vec<PathBuf>,
 }
 
+impl Plugin {
+    /// The service that answers its pages: its first enabled service with no tool.
+    pub fn page_service(&self) -> Option<&ServiceSpec> {
+        self.services.iter().find(|s| s.enabled && s.tools.is_empty()).filter(|_| !self.pages.is_empty())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ServiceSpec {
     pub name: String,

@@ -1,7 +1,10 @@
 //! The fork's RPC API on loopback: `POST /api/<method>` with `{type: "client-request", rpcId,
-//! method, payload}`, answered `result: {ok, value | error{code, message}}`. It has no auth: a
-//! call passes from loopback with a JSON content type and no cross-site Origin.
+//! method, payload}`, answered `result: {ok, value | error{code, message}}`. A call passes from
+//! loopback with a JSON content type, no cross-site Origin, and the token of [`token`].
 
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -15,10 +18,28 @@ pub struct ForkError(pub String);
 /// conversation.
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(1800);
 
+/// The header every call to the fork carries the token in.
+pub const TOKEN_HEADER: &str = "x-awm-api-token";
+
+/// The token in `file`, made on first use and readable by its owner alone. The fork reads the
+/// file through `AWM_API_TOKEN_FILE`, and auth's front sends its contents with each request.
+pub fn token(file: &Path) -> std::io::Result<String> {
+    match std::fs::read_to_string(file) {
+        Ok(t) if !t.trim().is_empty() => return Ok(t.trim().to_string()),
+        Ok(_) => return Err(std::io::Error::other(format!("{} is empty", file.display()))),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        Err(_) => {}
+    }
+    let t = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+    std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(file)?.write_all(t.as_bytes())?;
+    Ok(t)
+}
+
 #[derive(Clone)]
 pub struct Fork {
     client: reqwest::Client,
     pub port: u16,
+    pub token: String,
 }
 
 fn py(v: Option<&Value>) -> String {
@@ -30,13 +51,13 @@ fn py(v: Option<&Value>) -> String {
 }
 
 impl Fork {
-    pub fn new(port: u16) -> Self {
+    pub fn new(port: u16, token: impl Into<String>) -> Self {
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(30))
             .build()
             .expect("an HTTP client builds");
-        Self { client, port }
+        Self { client, port, token: token.into() }
     }
 
     pub async fn rpc(&self, method: &str, payload: Value) -> Result<Value, ForkError> {
@@ -48,7 +69,7 @@ impl Fork {
                           "method": method, "payload": payload});
         let url = format!("http://127.0.0.1:{}/api/{method}", self.port);
         let down = |e: &dyn std::fmt::Display| ForkError(format!("the DeepSeek harness did not answer {method}: {e}"));
-        let mut req = self.client.post(&url).json(&body);
+        let mut req = self.client.post(&url).header(TOKEN_HEADER, &self.token).json(&body);
         if let Some(t) = within {
             req = req.timeout(t);
         }
@@ -85,7 +106,7 @@ impl Fork {
         let body = json!({"type": "client-response", "rpcId": rpc_id, "result": {"ok": true, "value": value}});
         let url = format!("http://127.0.0.1:{}/api/respond", self.port);
         let down = |e: &dyn std::fmt::Display| ForkError(format!("the DeepSeek harness did not answer respond: {e}"));
-        let resp = self.client.post(&url).json(&body).send().await.map_err(|e| down(&e))?;
+        let resp = self.client.post(&url).header(TOKEN_HEADER, &self.token).json(&body).send().await.map_err(|e| down(&e))?;
         let receipt: Value = resp.json().await.map_err(|e| down(&e))?;
         match receipt.get("accepted").and_then(Value::as_bool) {
             Some(true) => Ok(()),
@@ -101,7 +122,7 @@ pub mod stub {
 
     use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
     use axum::extract::{Path, State};
-    use axum::response::Response;
+    use axum::response::{IntoResponse, Response};
     use axum::Json;
     use serde_json::{json, Value};
     use tokio::sync::{mpsc, watch};
@@ -287,12 +308,23 @@ pub mod stub {
         }
     }
 
+    /// The token the stub takes, as the fork takes its own.
+    pub const TOKEN: &str = "stub-token";
+
+    async fn require_token(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+        if req.headers().get(super::TOKEN_HEADER).and_then(|v| v.to_str().ok()) != Some(TOKEN) {
+            return axum::http::StatusCode::FORBIDDEN.into_response();
+        }
+        next.run(req).await
+    }
+
     /// [`serve`], with a handle that takes the fork down.
     pub async fn serve_until(stub: Stub) -> (u16, Down) {
         let app = axum::Router::new()
             .route("/api/events.mux", axum::routing::get(mux))
             .route("/api/respond", axum::routing::post(respond))
             .route("/api/{*method}", axum::routing::post(api))
+            .layer(axum::middleware::from_fn(require_token))
             .with_state(stub.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -322,7 +354,9 @@ mod tests {
     #[tokio::test]
     async fn a_call_carries_the_envelope_and_a_refusal_names_the_code() {
         let s = stub::Stub::default();
-        let fork = Fork::new(stub::serve(s.clone()).await);
+        let port = stub::serve(s.clone()).await;
+        assert!(Fork::new(port, "wrong").rpc("session.cancel", json!({})).await.is_err(), "a call without the token");
+        let fork = Fork::new(port, stub::TOKEN);
         assert_eq!(fork.rpc("session.cancel", json!({"sessionId": "x"})).await.unwrap(), json!({"accepted": true}));
         assert_eq!(s.last(), ("session.cancel".into(), json!({"sessionId": "x"})));
         s.with(|g| g.refuse.push("session.rename".into()));

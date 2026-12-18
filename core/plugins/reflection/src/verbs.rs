@@ -188,18 +188,18 @@ impl<G: Gateway> App<G> {
 
     async fn message_self(&self, frame: &Frame, args: &Value) -> Result<Value, Failure> {
         let extra = json!({
-            "text": self.provider_value(frame, args.get("text")).await,
+            "text": self.provider_value(frame, args.get("text"), None).await,
             "submit": flag(args, "enter", true),
             "delay_ms": int(args, "delay_ms"),
             "confirm": flag(args, "confirm", false),
-            "followup": self.provider_value(frame, args.get("followup")).await,
+            "followup": self.provider_value(frame, args.get("followup"), None).await,
         });
         let (p, who, out) = self.own(frame, "send", extra).await?;
         Ok(self.with_ticket(&p, &who, out).await)
     }
 
     async fn compact(&self, frame: &Frame, args: &Value) -> Result<Value, Failure> {
-        let extra = json!({"delay_ms": int(args, "delay_ms"), "followup": self.provider_value(frame, args.get("followup")).await});
+        let extra = json!({"delay_ms": int(args, "delay_ms"), "followup": self.provider_value(frame, args.get("followup"), None).await});
         let (p, who, out) = self.own(frame, "compact", extra).await?;
         Ok(self.with_ticket(&p, &who, out).await)
     }
@@ -266,20 +266,25 @@ impl<G: Gateway> App<G> {
     }
 
     /// The one target-and-steer helper: the provider and target args of the session `to` names,
-    /// else of the caller's own session. A `to` is a steer, checked when `steer` names the verb.
-    async fn steer_target(&self, frame: &Frame, to: Option<&Ref>, steer: Option<&str>) -> Result<(Provider, Map<String, Value>), Failure> {
+    /// else of the caller's own session, and the level of a session the calling session names. A
+    /// `to` is a steer, checked when `steer` names the verb.
+    async fn steer_target(&self, frame: &Frame, to: Option<&Ref>, steer: Option<&str>) -> Result<(Provider, Map<String, Value>, Option<String>), Failure> {
         let (p, named) = self.target(to, frame).await?;
-        if let (Some(verb), Some(_)) = (steer, to) {
-            let actor = self.actor(frame).await;
-            let target = self.described(&p, &named).await;
-            self.check_steer(actor.as_ref(), verb, Some(&target)).await?;
+        let caller = self.caller_level(frame).await;
+        if to.is_none() || caller.is_none() {
+            return Ok((p, named, None));
         }
-        Ok((p, named))
+        let target = self.described(&p, &named).await;
+        if let Some(verb) = steer {
+            self.check_steer(caller.as_ref(), verb, Some(&target)).await?;
+        }
+        let receiver = self.level(&target).await;
+        Ok((p, named, Some(receiver)))
     }
 
     async fn on_target(&self, frame: &Frame, args: &Value, verb: &str, steer: Option<&str>, extra: Value) -> Result<Value, Failure> {
         let to = or_refuse!(to_arg(args));
-        let (p, named) = self.steer_target(frame, to.as_ref(), steer).await?;
+        let (p, named, _) = self.steer_target(frame, to.as_ref(), steer).await?;
         Ok(self.harness_call(&p, verb, merged(&Value::Object(named), &extra)).await?)
     }
 
@@ -289,7 +294,7 @@ impl<G: Gateway> App<G> {
             Ok(to) => to,
             Err(refused) => return Ok((refused, Map::new())),
         };
-        let (p, named) = self.steer_target(frame, Some(&to), Some(steer)).await?;
+        let (p, named, _) = self.steer_target(frame, Some(&to), Some(steer)).await?;
         let out = self.harness_call(&p, verb, merged(&Value::Object(named.clone()), &extra)).await?;
         Ok((out, named))
     }
@@ -307,7 +312,7 @@ impl<G: Gateway> App<G> {
             Ok(to) => to,
             Err(refused) => return Ok(refused),
         };
-        let (p, named) = self.steer_target(frame, Some(&to), None).await?;
+        let (p, named, _) = self.steer_target(frame, Some(&to), None).await?;
         let who = self.described(&p, &named).await;
         let Some(id) = text(&who, "session_id").map(str::to_string) else {
             return Ok(reason("no session answers that `to`"));
@@ -320,7 +325,7 @@ impl<G: Gateway> App<G> {
         let to = or_refuse!(to_arg(args));
         let confirm = flag(args, "confirm", false);
         let (p, named) = match &to {
-            Some(to) => self.steer_target(frame, Some(to), Some("stop")).await?,
+            Some(to) => self.steer_target(frame, Some(to), Some("stop")).await.map(|(p, named, _)| (p, named))?,
             None => {
                 let (p, who) = self.resolve_caller(frame).await?;
                 if !confirm {
@@ -349,8 +354,8 @@ impl<G: Gateway> App<G> {
 
     async fn message(&self, frame: &Frame, args: &Value) -> Result<Value, Failure> {
         let to = or_refuse!(required_to(args));
-        let (p, named) = self.steer_target(frame, Some(&to), None).await?;
-        let extra = json!({"text": self.provider_value(frame, args.get("text")).await, "confirm": flag(args, "confirm", false)});
+        let (p, named, receiver) = self.steer_target(frame, Some(&to), None).await?;
+        let extra = json!({"text": self.provider_value(frame, args.get("text"), receiver.as_deref()).await, "confirm": flag(args, "confirm", false)});
         let mut out = self.harness_call(&p, "send", merged(&Value::Object(named), &extra)).await?;
         if is_false(&out, "ok") && truthy(out.get("unknown_ref")) && out.get("code").is_none() {
             out["code"] = json!("gone");
@@ -369,7 +374,7 @@ impl<G: Gateway> App<G> {
     /// Move a session, claiming the scope it moves into (sessions lane, scope claims).
     async fn cd(&self, frame: &Frame, args: &Value) -> Result<Value, Failure> {
         let to = or_refuse!(to_arg(args));
-        let (p, named) = self.steer_target(frame, to.as_ref(), Some("cd")).await?;
+        let (p, named, _) = self.steer_target(frame, to.as_ref(), Some("cd")).await?;
         let before = self.harness_call(&p, "status", Value::Object(named.clone())).await?;
         let sid = text(&before, "session_id").or_else(|| named.get("session_id").and_then(Value::as_str)).unwrap_or_default().to_string();
         let path = args.get("path").and_then(Value::as_str);
@@ -436,8 +441,8 @@ impl<G: Gateway> App<G> {
     // --- lifecycle ---------------------------------------------------------------
 
     async fn start_other(&self, frame: &Frame, args: &Value) -> Result<Value, Failure> {
-        let actor = self.actor(frame).await;
-        self.check_steer(actor.as_ref(), "start_other", None).await?;
+        let caller = self.caller_level(frame).await;
+        self.check_steer(caller.as_ref(), "start_other", None).await?;
         if let Some(refused) = over_limit(args.get("effort")) {
             return Ok(refused);
         }
@@ -456,7 +461,7 @@ impl<G: Gateway> App<G> {
             None if truthy(args.get("isolated")) => Some(ISOLATED_TRUST.to_string()),
             None => None,
         };
-        let level = self.start_level(actor.as_ref(), requested.as_deref()).await?;
+        let level = self.start_level(caller.as_ref(), requested.as_deref()).await?;
         // A lobby start claims nothing until its own `cd`.
         let place = (truthy(args.get("project")) && truthy(args.get("scope")) && !truthy(args.get("suggest")))
             .then(|| (shown(args.get("project")), shown(args.get("scope"))));
@@ -470,7 +475,7 @@ impl<G: Gateway> App<G> {
             }
         }
         if fwd.contains_key("prompt") {
-            let prompt = self.provider_value(frame, args.get("prompt")).await;
+            let prompt = self.provider_value(frame, args.get("prompt"), Some(&level)).await;
             fwd.insert("prompt".into(), prompt);
         }
         let lowered = !level.is_empty() && level != crate::trust::DEFAULT_LEVEL;
@@ -500,7 +505,7 @@ impl<G: Gateway> App<G> {
             }
             out["trust"] = json!(level);
         }
-        if let Some(parent) = actor.as_ref().and_then(|a| text(a, "session_id")) {
+        if let Some(parent) = self.actor(frame).await.as_ref().and_then(|a| text(a, "session_id")) {
             self.record_parent(&sid, parent, "start").await;
         }
         Ok(out)
@@ -660,11 +665,13 @@ impl<G: Gateway> App<G> {
     }
 
     async fn resume_other(&self, frame: &Frame, args: &Value) -> Result<Value, Failure> {
+        let to = or_refuse!(required_to(args));
+        let (p, named, receiver) = self.steer_target(frame, Some(&to), Some("resume_other")).await?;
         let extra = json!({
-            "prompt": self.provider_value(frame, args.get("prompt")).await,
+            "prompt": self.provider_value(frame, args.get("prompt"), receiver.as_deref()).await,
             "model": args.get("model"), "effort": args.get("effort"),
         });
-        let (out, named) = self.on_other(frame, args, "resume", "resume_other", extra).await?;
+        let out = self.harness_call(&p, "resume", merged(&Value::Object(named.clone()), &extra)).await?;
         if is_ok(&out) {
             for sid in [named.get("session_id"), out.get("session_id")].into_iter().flatten().filter_map(Value::as_str) {
                 self.drop_wait(sid).await;

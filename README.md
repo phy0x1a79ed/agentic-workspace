@@ -183,6 +183,9 @@ A page that saves needs a service, not a tool. Publish a tool only when an agent
 1. Declare a `[[service]]` and the `[[page]]` in `awm-plugin.toml`. Declare no `[[tool]]`.
 2. Register each function in the service, as for a tool.
 3. Post the arguments as a JSON object to `/p/<plugin>/<page>/<function>`. Use `apiFetch` from `@awm/client`, or a plain `fetch` in a page with no build. The reply is the function's result as JSON. A refusal is `{"detail": …}`.
+4. Open a WebSocket at `/p/<plugin>/<page>/<kind>` for a session of that kind. Send the session's init object as the first frame.
+
+The portal sends each call and session straight to the service's socket, so an open page keeps working while the gateway restarts or stays down. Only a signed-in person reaches them.
 
 **CAUTION** A service that publishes a tool answers no page call, because the call would skip the tool's level and mode checks.
 
