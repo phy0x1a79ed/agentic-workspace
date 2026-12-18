@@ -104,6 +104,7 @@ Each plugin lists the verbs of other plugins it calls in `[[calls]]`: its edges 
 1. The callee knows the calling plugin from the hello, which the caller signs with its plugin key. A page's plugin comes from the `Referer` of a page under `/p/<plugin>/<page>/`, and the gateway sends it as `_caller_plugin`.
 2. The tool tier, the mode gate, the verb's level and the host's grants decide a call. The caller stamp tells the called plugin who called.
 3. A call to a tool that no plugin serves, on this node or a peer, fails at once with 404 and `{"detail": "<tool> not installed"}`.
+4. `POST /p/<plugin>/<page>/<function>` calls a function of the page's own plugin by name, with the body as its arguments (`README.md` § *Giving a page its own backend*). Only a service that publishes no tool answers it, and only a trusted caller in no restricted mode may make it.
 
 ### Network
 
@@ -137,7 +138,7 @@ Example: cch serves `harness-cc` and dsh serves `harness-ds`. Each implements th
 1. `awm install <folder>...` (`POST /hub/install {sources}`, the `awm` tool's `install` verb) copies each folder into `<AWM_DIR>/installed/<plugin>`. The copy leaves out `.git` and the folders the install stamp skips (§ Runtime). A later edit of the source changes nothing until the next install.
 2. All the folders of one install load as one change. A plugin the loader refuses rolls the whole change back, and the refusal names the reason.
 3. A plugin name that a core root or another plugin root already loads is refused.
-4. `<AWM_DIR>/installed.toml` pins each installed plugin: `name`, `source`, `commit` (the folder's git HEAD, when it has one), `image` and `installed_at`.
+4. `<AWM_DIR>/installed.toml` pins each installed plugin: `name`, `source`, `commit` (the folder's git HEAD, when it has one), `image`, `installed_at` and `home`. `home` is the `project` and `scope` the plugin belongs to: what the install names, else the scope that holds the source folder, else the last pin's, else the caller's scope.
 5. `awm uninstall <name>` removes the folder and the pin, then reloads.
 6. A source `git:<url>@<commit>` names a git repository at a full 40-hex commit (R115). The gateway fetches that commit, checks that `HEAD` is that commit, and copies the tree without `.git`.
 7. A change that holds a git source needs Tony's approval (R116 item 2). One approval covers the whole change. A local folder, a core or plugin root and the reload of a pinned plugin need none.
@@ -353,7 +354,7 @@ Who records each surface:
 | Surface | Recorded by |
 |---|---|
 | `mcp`, `cli`, `http`, `plugin` | the gateway, on each `/invoke`, from `X-Awm-Surface`. Only a valid service token gives `plugin`, the service face. |
-| `page` | the gateway, on each HTML document GET under `/p/<plugin>/<page>/` |
+| `page` | the gateway, on each HTML document GET under `/p/<plugin>/<page>/`, and on each page call, whose `name` is `<page> <function>` |
 | `background` | the plugin, as a control-WS frame `{"kind":"usage","surface":"background","name":"<job>","ok":true,"ms":840}` |
 | `code` | the library, as `POST /usage` with the event body, for use straight from another project's code |
 | `page` on its own origin | the plugin, as `POST /usage` with `surface = "page"` and the page `name`, for a page the gateway does not serve, such as the approver panel |

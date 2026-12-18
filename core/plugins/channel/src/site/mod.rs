@@ -363,6 +363,7 @@ impl Sites {
                 "owner": c["plugin"], "name": c["page"], "display": c["display"], "front": self.front, "node": self.node,
                 "address": href.trim_matches('/'), "hashed": false, "source": "service", "target": href,
                 "access": "members", "state": "live", "link": format!("{}{href}", self.base), "tags": c["tags"], "plugin_page": true,
+                "project": c["project"], "scope": c["scope"],
             }));
         }
         json!({"node": self.node, "front": self.front, "sites": rows})
@@ -375,7 +376,7 @@ impl Sites {
             tracing::debug!("sites: no landing cards: {e}");
             json!({})
         });
-        Ok(self.rows(&cards))
+        Ok(awm_sight::Sight::of(call).trim(self.rows(&cards), "sites"))
     }
 
     /// Close every binding whose expiry has passed. nginx keeps serving an expired static site

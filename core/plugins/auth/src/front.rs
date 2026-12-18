@@ -78,7 +78,6 @@ pub struct Front {
     tether: Option<String>,
     viewer: Option<String>,
     hub: Hub,
-    plugins: reqwest::Client,
     landing: Landing,
     peer_name: String,
     slices: Mutex<ResolveCache>,
@@ -110,7 +109,6 @@ impl Front {
             tether: upstreams.tether,
             viewer: if public { None } else { upstreams.viewer },
             hub,
-            plugins: reqwest::Client::builder().no_proxy().timeout(PLUGINS_TIMEOUT).build().expect("reqwest client builds"),
             landing,
             peer_name: title(hostname().split('.').next().unwrap_or_default()),
             slices: Mutex::new(HashMap::new()),
@@ -173,7 +171,7 @@ impl Front {
             Ok(refreshed) => refreshed,
             Err(denied) => return denied,
         };
-        let entries = self.page_entries(edge).await;
+        let entries = self.page_entries().await;
         let keys: Vec<String> = entries.iter().map(|e| e.key.clone()).collect();
         let view = (|| -> rusqlite::Result<LandingView> {
             Ok(LandingView {
@@ -189,8 +187,8 @@ impl Front {
         resp
     }
 
-    async fn page_entries(&self, edge: &Edge) -> Vec<pages::PageEntry> {
-        plugin_pages(&self.plugins, &edge.config.upstream).await
+    async fn page_entries(&self) -> Vec<pages::PageEntry> {
+        pages::page_entries(&plugin_snapshot(&self.hub).await)
     }
 
     /// `/__landing/*`: the tag, filter and name edits behind the session.
@@ -532,22 +530,13 @@ impl Dispatch for Front {
 
 // -- helpers --------------------------------------------------------------------------------
 
-/// The pages the gateway's loaded plugins serve. An unreachable gateway gives an empty index.
-pub async fn plugin_pages(client: &reqwest::Client, gateway: &str) -> Vec<pages::PageEntry> {
-    let fetched = async {
-        let resp = client.get(format!("{gateway}/hub/plugins")).send().await.ok()?;
-        if resp.status() != 200 {
-            return None;
-        }
-        serde_json::from_slice::<Value>(&resp.bytes().await.ok()?).ok()
-    };
-    match fetched.await {
-        Some(snapshot) => pages::page_entries(&snapshot),
-        None => {
-            tracing::debug!("landing: could not fetch the plugin snapshot");
-            Vec::new()
-        }
-    }
+/// The plugins the gateway loaded, private ones included. An unreachable gateway gives none.
+pub async fn plugin_snapshot(hub: &Hub) -> Value {
+    let opts = CallOpts { timeout: PLUGINS_TIMEOUT, ..CallOpts::default() };
+    hub.call_with("gateway", "plugins", json!({}), &opts).await.unwrap_or_else(|e| {
+        tracing::debug!("landing: could not fetch the plugin snapshot: {e}");
+        Value::Null
+    })
 }
 
 /// The slid-cookie token when the session holds, else the sign-in answer.

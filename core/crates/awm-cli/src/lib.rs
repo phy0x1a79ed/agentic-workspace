@@ -56,6 +56,12 @@ pub enum Command {
     /// Install or update plugins from folders or git:<url>@<commit>, as one change.
     Install {
         sources: Vec<String>,
+        /// The project the plugins belong to. Default: the one that holds each folder, else yours.
+        #[arg(long)]
+        project: Option<String>,
+        /// The scope of `--project` they belong to.
+        #[arg(long, requires = "project")]
+        scope: Option<String>,
         /// The approved request id of a git change.
         #[arg(long)]
         approval: Option<String>,
@@ -155,7 +161,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<i32> {
         Command::Plugins => get_and_print("/hub/plugins").await,
         Command::Reload { restart, force } => post_and_print("/hub/reload", json!({"restart": restart, "force": force})).await,
         Command::Restart { plugin, force } => post_and_print("/hub/reload", json!({"restart": [plugin], "force": force})).await,
-        Command::Install { sources, approval } => {
+        Command::Install { sources, project, scope, approval } => {
             let sources: Vec<String> = sources
                 .into_iter()
                 .map(|s| match std::path::Path::new(&s).canonicalize() {
@@ -163,7 +169,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<i32> {
                     _ => s,
                 })
                 .collect();
-            post_and_print("/hub/install", json!({"sources": sources, "approval": approval})).await
+            post_and_print("/hub/install", json!({"sources": sources, "project": project, "scope": scope, "approval": approval})).await
         }
         Command::Uninstall { name } => post_and_print("/hub/uninstall", json!({"name": name})).await,
         Command::Listen { service, topic, matches } => listen(&service, &topic, &matches).await,
@@ -176,18 +182,32 @@ pub async fn run(cli: Cli) -> anyhow::Result<i32> {
     }
 }
 
+/// A request to the gateway's `path` that names the calling process: the gateway walks its
+/// ancestors to the session, if any, that runs the CLI.
+pub(crate) fn request(method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+    let request = reqwest::Client::new()
+        .request(method, format!("{}{path}", gateway_url()))
+        .header("X-Awm-Surface", "cli")
+        .header("X-Awm-Caller-Pid", std::process::id().to_string());
+    match awm_proto::native::session_key() {
+        Some(key) => request.header(awm_proto::native::SESSION_KEY_HEADER, key),
+        None => request,
+    }
+}
+
+async fn send(request: reqwest::RequestBuilder) -> anyhow::Result<reqwest::Response> {
+    request.send().await.map_err(|e| anyhow::anyhow!("awm gateway unreachable at {}: {e}", gateway_url()))
+}
+
 async fn post_and_print(path: &str, body: Value) -> anyhow::Result<i32> {
-    let url = format!("{}{path}", gateway_url());
-    let resp = reqwest::Client::new().post(&url).json(&body).send().await.map_err(|e| anyhow::anyhow!("awm gateway unreachable at {url}: {e}"))?;
-    let ok = resp.status().is_success();
-    let body: Value = resp.json().await?;
-    println!("{}", serde_json::to_string_pretty(&body)?);
-    Ok(if ok { 0 } else { 1 })
+    print(send(request(reqwest::Method::POST, path).json(&body)).await?).await
 }
 
 async fn get_and_print(path: &str) -> anyhow::Result<i32> {
-    let url = format!("{}{path}", gateway_url());
-    let resp = reqwest::get(&url).await.map_err(|e| anyhow::anyhow!("awm gateway unreachable at {url}: {e}"))?;
+    print(send(request(reqwest::Method::GET, path)).await?).await
+}
+
+async fn print(resp: reqwest::Response) -> anyhow::Result<i32> {
     let ok = resp.status().is_success();
     let body: Value = resp.json().await?;
     println!("{}", serde_json::to_string_pretty(&body)?);
@@ -332,20 +352,7 @@ async fn run_tool(words: &[String]) -> anyhow::Result<i32> {
 }
 
 async fn invoke_and_print(body: &Value) -> anyhow::Result<i32> {
-    let url = format!("{}/invoke", gateway_url());
-    let mut request = reqwest::Client::new()
-        .post(&url)
-        .header("X-Awm-Surface", "cli")
-        // The gateway walks this pid's ancestors to the session, if any, that runs the CLI.
-        .header("X-Awm-Caller-Pid", std::process::id().to_string());
-    if let Some(key) = awm_proto::native::session_key() {
-        request = request.header(awm_proto::native::SESSION_KEY_HEADER, key);
-    }
-    let resp = request
-        .json(body)
-        .send()
-        .await
-        .map_err(|e| anyhow::anyhow!("awm gateway unreachable at {url}: {e}"))?;
+    let resp = send(request(reqwest::Method::POST, "/invoke").json(body)).await?;
     let status = resp.status();
     let body: Value = resp.json().await.unwrap_or(Value::Null);
     if let Some(notice) = body.get("notice").and_then(Value::as_str) {

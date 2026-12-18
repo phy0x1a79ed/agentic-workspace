@@ -323,7 +323,10 @@ pub fn services_and_tools(table: &Value, plugins: &Value, doors: &[(String, Stri
     let mut tools: Vec<ToolRow> = rows.iter().filter_map(|t| t.get("name").and_then(Value::as_str)).map(|n| ToolRow { tool: n.into(), host: None }).collect();
     tools.extend(doors.iter().map(|(tool, host)| ToolRow { tool: tool.clone(), host: Some(host.clone()) }));
     let loaded = plugins.get("plugins").and_then(Value::as_array).into_iter().flatten().filter_map(|p| {
-        Some(PluginRow { name: p.get("name")?.as_str()?.into(), version: p.get("version").and_then(Value::as_str).map(str::to_string), core: p.get("core").and_then(Value::as_bool).unwrap_or(false) })
+        let name = p.get("name")?.as_str()?;
+        let home = &plugins["homes"][name];
+        let private = home["project"].as_str().is_some_and(|project| awm_plugin_sdk::privacy::hidden(project, home["scope"].as_str()));
+        Some(PluginRow { name: name.into(), private, version: p.get("version").and_then(Value::as_str).map(str::to_string), core: p.get("core").and_then(Value::as_bool).unwrap_or(false) })
     });
     (services, tools, loaded.collect())
 }
