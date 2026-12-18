@@ -42,7 +42,7 @@ export interface Item {
 export interface Layout {
   items: Item[];
   index: Map<string, number>;
-  /** Sessions with no relation to any other. */
+  /** Ended sessions with no relation to any other. */
   tray: TreeNode[];
   links: Map<string, Link[]>;
   /** Epoch ms of the rim. */
@@ -97,7 +97,7 @@ export function buildLayout(tree: Tree): Layout {
   const roots: number[] = [];
   const tray: TreeNode[] = [];
   for (let i = 0; i < n; i++) {
-    if (!related[i]) tray.push(nodes[i]);
+    if (!related[i] && !nodes[i].live) tray.push(nodes[i]);
     else if (parent[i] < 0) roots.push(i);
     else children[parent[i]].push(i);
   }

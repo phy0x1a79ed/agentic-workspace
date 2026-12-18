@@ -19,6 +19,7 @@ awm-harness = { path = "../../sdk/0.4.0/awm-harness", default-features = false, 
 anyhow.workspace = true
 axum.workspace = true
 awm-statecheck = { path = "../../crates/awm-statecheck" }
+chrono.workspace = true
 clap.workspace = true
 futures-util.workspace = true
 libc.workspace = true

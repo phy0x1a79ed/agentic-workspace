@@ -57,7 +57,7 @@
   <div class="back" role="presentation">
     <div class="box" role="dialog" aria-modal="true" aria-label="Unlock Houston">
       <b>Unlock Houston</b>
-      <span class="mut sm">Sending, stopping and starting sessions need a passkey. Confirm once and it stays unlocked until an hour after your last action.</span>
+      <span class="mut sm">Sending, stopping and starting sessions need a passkey. Confirm once and this browser stays unlocked for 24 hours, or until you lock it.</span>
       {#if url}
         <iframe bind:this={frame} src={url} title="Passkey" allow="publickey-credentials-get"></iframe>
       {/if}

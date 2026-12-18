@@ -5,7 +5,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use awm_plugin_sdk::WsMsg;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -22,8 +22,6 @@ use crate::live::{next_end, write};
 
 const IN_MAX: usize = 64 * 1024;
 const PING: Duration = Duration::from_secs(25);
-/// Typing moves the lock's end at most this often.
-const TOUCH: Duration = Duration::from_secs(30);
 const CLOSING: Duration = Duration::from_secs(2);
 const OPEN_MAX: usize = 8;
 const SIZE_MAX: u64 = 500;
@@ -90,18 +88,14 @@ async fn run(app: Arc<App>, browser: Browser, headers: HeaderMap, node: String, 
             return;
         }
     };
-    let (mut locks, mut ping, mut touched) = (app.live.lock_news(), tokio::time::interval_at(tokio::time::Instant::now() + PING, PING), Instant::now());
+    let (mut locks, mut ping) = (app.live.lock_news(), tokio::time::interval_at(tokio::time::Instant::now() + PING, PING));
     let reason = loop {
         let deadline = next_end(&app, &browser);
         tokio::select! {
             msg = incoming.next() => match msg {
                 Some(Ok(Message::Binary(bytes))) => {
-                    if touched.elapsed() >= TOUCH {
-                        if !app.gate.touch(&browser) {
-                            break "locked";
-                        }
-                        app.live.locks_changed();
-                        touched = Instant::now();
+                    if !app.gate.lock_of(&browser).open {
+                        break "locked";
                     }
                     // A full queue means the node cannot keep up, and the terminal ends instead of growing.
                     if link.input.try_send(WsMsg::Binary(bytes.to_vec())).is_err() {

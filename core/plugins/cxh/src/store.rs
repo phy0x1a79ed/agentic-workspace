@@ -50,6 +50,12 @@ pub enum Phase {
 }
 
 impl Record {
+    /// Epoch seconds of the last line Codex wrote of the session, or of its start.
+    pub fn active_at(&self) -> f64 {
+        let written = self.rollout.as_ref().and_then(|p| std::fs::metadata(p).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok());
+        written.map_or(self.created_ms as f64 / 1000.0, |t| t.as_secs_f64())
+    }
+
     pub fn is_live(&self) -> bool {
         self.phase == Phase::Live
     }

@@ -228,6 +228,7 @@ impl App {
             "live": up, "alive": up, "kind": awm_plugin_sdk::holders::kind_of(Some("background")),
             "state": state, "loaded": live.loaded(),
             "cwd": rec.cwd, "project": rec.project, "scope": rec.scope, "place": place,
+            "started_at": rec.created_ms as f64 / 1000.0, "active_at": rec.active_at(),
             "parent": rec.parent, "transcript": rec.rollout, "pinned": rec.pinned, "started_by": rec.started_by,
             "model": rec.model, "effort": rec.effort,
             "mode": if rec.plan_mode { "plan" } else { "default" },

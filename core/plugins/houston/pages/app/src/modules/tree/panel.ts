@@ -58,7 +58,7 @@ export class Panel {
     this.trayButton.textContent = `${rows.length} loose${waiting ? ` · ${waiting} waiting` : ''}`;
     this.trayButton.classList.toggle('hx-w', waiting > 0);
     this.trayButton.hidden = rows.length === 0;
-    this.tray.innerHTML = `<h3>${rows.length} sessions with no link to another</h3>`
+    this.tray.innerHTML = `<h3>${rows.length} ended sessions with no link to another</h3>`
       + rows.map((r) => `<button type="button" data-go="${esc(r.id)}"${r.waiting ? ' class="hx-w"' : ''}><i style="background:${r.color}"></i><span>${esc(r.title)}</span><em>${esc(r.state)}</em></button>`).join('');
   }
 
