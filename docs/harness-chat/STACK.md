@@ -52,6 +52,7 @@ First use, 2026-12-18. Session "harness chat support" supports Tony while he tri
   - tree/active: "a show hide. For the currently active tasks, so that I can actually click on them. And when I do click on them, I think the text should already like show up".
   - tree/colour: "The coloring by project is fine, but also coloring by active, inactive, waiting, like current status would also probably be good".
 - chat/look: "Honestly, I wonder if we can just copy the Claude.ai's chat aesthetic". A first pass is in first-use-fixes. Ask what is still off once he has seen it.
+- chat/sign-of-life: "I at least get to see like the number of tokens count up as like the model is thinking, so that I can get some sign of life". The page shows the turn's time and its current step. Open: live tokens and streamed text. Claude Code's screen prints them, and cch can read that screen (`lane.rs`). Codex and DeepSeek already stream their text.
 - chat/search: "Some way to search history maybe would be nice".
 - private-remote-sessions: a private project's sessions on other nodes do not show in Houston, because each node hides them from a peer. Ask Tony after first use.
 - shared-read: cch, cxh and dsh hold close copies of the paging, the cursor and the sender rules. Lift them into `awm-harness` in the simplify task.

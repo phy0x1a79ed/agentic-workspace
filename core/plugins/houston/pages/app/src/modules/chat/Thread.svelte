@@ -42,6 +42,22 @@
   const percent = $derived(conv.context ? Math.round((conv.context.used / conv.context.limit) * 100) : null);
   const tail = $derived(`${rows.length}:${conv.live.map((l) => l.text.length)}:${conv.queued.length}:${conv.pending.length}:${rows.at(-1)?.key}:${(rows.at(-1) as { steps?: unknown[] } | undefined)?.steps?.length}`);
 
+  // The turn runs from the last message that came in.
+  const turnStart = $derived(conv.items.findLast((it) => it.kind === 'user')?.at ?? null);
+  const step = $derived.by(() => { const r = rows.at(-1); return r?.kind === 'fold' ? r.steps.at(-1)?.title ?? '' : ''; });
+  let now = $state(Date.now());
+  $effect(() => {
+    if (conv.state !== 'busy') return;
+    now = Date.now();
+    const timer = setInterval(() => { now = Date.now(); }, 1000);
+    return () => clearInterval(timer);
+  });
+  const elapsed = $derived.by(() => {
+    if (turnStart === null) return '';
+    const s = Math.max(0, Math.floor((now - turnStart) / 1000));
+    return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  });
+
   const isEnd = () => !!box && box.scrollHeight - box.scrollTop - box.clientHeight < NEAR_END;
   const toEnd = () => { if (box) box.scrollTop = box.scrollHeight; };
 
@@ -192,7 +208,7 @@
   {/if}
   {#if actionError}<p class="err" role="alert">{actionError}</p>{/if}
   {#if conv.state === 'busy'}
-    <div class="wbar"><span>Working</span><button class="dng" onclick={stop}>Stop</button></div>
+    <div class="wbar"><i class="beat"></i><span>Working {elapsed}{step ? ` · ${step}` : ''}</span><button class="dng" onclick={stop}>Stop</button></div>
   {/if}
   <Composer draftKey="{node}/{id}" onsend={sendText} {ctx} {node} />
 </div>
@@ -218,5 +234,6 @@
   .jump { position: absolute; right: 12px; bottom: 124px; border-radius: 20px; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 2px 10px #0008; z-index: 3; }
   .err { margin: 0; padding: 6px 12px; color: var(--dng); font-size: 13px; background: var(--s1); }
   .wbar { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-top: 1px solid var(--bd); background: var(--s1); font-size: 13px; color: var(--tx2); flex: none; }
-  .wbar span { flex: 1; }
+  .wbar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .beat { width: 8px; height: 8px; border-radius: 50%; background: var(--ac); flex: none; animation: pulse 1s ease-in-out infinite alternate; }
 </style>
