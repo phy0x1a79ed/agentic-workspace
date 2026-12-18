@@ -37,7 +37,8 @@ The harness work (feat/cxh, SDK 0.4.0, the contract) is in `release` since 12e83
 
 ## Waiting on the user
 
-- 2026-12-18: the tree's layout (tree-rework). Asked: what the 90-degree arc shows along its radius and its angle.
+- 2026-12-18: the tree. Tony is thinking: "let me think about the tree a little more". Wait for him, and do not repeat the question on quiet time (A squeeze it, recommended; B order only).
+- 2026-12-18: Tony's try of release 869ccfc2 after a reload: Qwen, Codex, dictation, Machines, the chat's look.
 - First use of Houston behind the sign-in: chat, the lock, Events, plans, Files, the terminal, voice and Machines. His findings start the next round.
 - Whether to prune about 814 MB of Docker build cache on alcor.
 - mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
@@ -46,15 +47,35 @@ The harness work (feat/cxh, SDK 0.4.0, the contract) is in `release` since 12e83
 
 First use, 2026-12-18. Session "harness chat support" supports Tony while he tries Houston. He starts another top-level agent for major work only by asking for it.
 
-- first-use-fixes: built on feat/harness-chat, not released yet. A Codex or DeepSeek start no longer asks for Remote Control, a model with no effort levels can start, the form comes filled in and its model list is kept, dictation on alcor is visible to mizar, the dictation error closes, and the chat has no assistant bubbles and softer colours.
+- first-use-fixes: in release 869ccfc2. Tony has yet to try it. A Codex or DeepSeek start no longer asks for Remote Control, a model with no effort levels can start, the form comes filled in and its model list is kept, dictation on alcor is visible to mizar, the dictation error closes, and the chat has no assistant bubbles and softer colours.
 - machines-slow: "Machine's page is also dead slow". Reproduced: the page holds one request per machine for 20 s, seven fill the six HTTP/1.1 connections a browser gives a site, and any other request waited 18.8 s. The front on mizar now speaks HTTP/2 (cloud feat/houston). Check with Tony that the page fills.
-- tree-rework: "there's a fair bit of design rework I want from the large tree view".
-  - tree/layout: "when I scroll in, it kind of goes into the center and things move off screen"; "maybe like a 90-degree arc would be sufficient, and then we could have some better labels for the date that maybe go off to the right side. So 90-degree arc on the left corner".
-  - tree/active: "a show hide. For the currently active tasks, so that I can actually click on them. And when I do click on them, I think the text should already like show up".
+- tree-rework (current): "there's a fair bit of design rework I want from the large tree view".
+  - tree/axes: "the labels go left to right, but if the timeline goes up and down, then when we want to have like a lot of density, which is we have a lot of sessions, right? So the sessions should actually go up and down, and then time can probably go left to right". Sessions stack vertically, one label line each, and time runs left to right. This reopens DECISIONS § tree/layout: ask whether the 90-degree arc stays or the tree becomes straight rows. The session strip then runs down the side, not along the bottom.
+  - tree/space: "I think about how to best use the space. Because right now a lot of space is wasted due to just like aligning it with time". It must fit a side column.
   - tree/session-strip: "a timeline style visualization that just stays like a bottom panel that shows the current slice that the main window is showing. And this is just for the sessions. This is the other axis that's not time, but it'll look like a timeline scrubber thing". The strip holds every session in order of angle, and a window on it marks and moves the slice in view.
   - tree/colour: "The coloring by project is fine, but also coloring by active, inactive, waiting, like current status would also probably be good".
 - chat/look: "Honestly, I wonder if we can just copy the Claude.ai's chat aesthetic". A first pass is in first-use-fixes. Ask what is still off once he has seen it.
-- chat/sign-of-life: "I at least get to see like the number of tokens count up as like the model is thinking, so that I can get some sign of life". The page shows the turn's time and its current step. Open: live tokens and streamed text. Claude Code's screen prints them, and cch can read that screen (`lane.rs`). Codex and DeepSeek already stream their text.
+- chat/streaming: its own topic, Tony 2026-12-18: "the working with the time count up. It's pretty good. I still would like to have or show a number of tokens streaming in. And also just like streaming of responses in general. That can be like its own thing that we talk about, all of that."
+  - Found in source: Codex and DeepSeek pass reply text to Houston as it is written. DeepSeek's reader skips the thinking text. No harness passes a live token count, only how full the context is. Claude passes whole messages. Its terminal screen prints a live count, which cch can read (`lane.rs`), untried.
+  - Decided, Tony 2026-12-18: "Yes, A makes sense." While the model thinks, the bar shows the time and the token count ("Working 1m 12s · 2.4k tokens"). A tap opens the live thinking text where the harness gives it. The thinking stays out of the chat. Not built: Tony wants the decisions recorded for now.
+- dictation-clear, 2026-12-18: "We probably want a X to clear the current text that was written." "It looks like dictation doesn't stop while or after I send ... it just started appending from the previous message." The message box has an X. X and Send both drop a running recording. stt now keeps its box empty until the late words of a dropped recording have come and gone, and empties it again before each recording. Tony checks it with a real microphone.
+- qwen-engine-restarts: fixed on capella 2026-12-18. Strata's saved launch config held `idle_unload_s: 1`, probably left by a test on 2026-12-17, so it unloaded the model one second after each reply and dropped the parked conversations. The start command now passes `--set idle-unload=0`. Tested with a 22,000-token conversation: the first text came within 0.2 to 0.8 s after pauses of 3, 8 and 20 s, with no reload. The copy before is `~/.config/qwen-gate/qwen.env.bak-idle` on capella.
+- capella-windows-logs, 2026-12-18: `strata.exe --info`, a short check that Strata runs at each cold start, crashes every time (access violation in ucrtbase.dll), and the engine then starts and works. No display driver error today. The NVIDIA card logged driver errors on 2026-12-11 19:18 and 2026-12-14 21:45 to 21:47. Windows saved a display watchdog dump on 2026-12-17 07:53. At 13:22 on 2026-12-18 Windows ran out of free TCP ports once, cause not looked into.
+- ds-move: a DeepSeek session's `reflection cd` failed once at the end of its turn, because `session.list` on 127.0.0.1:12311 did not answer. The same move worked on a second try 10 s later. `move_when_idle` (`core/plugins/dsh/src/sessions.rs`) does not try again.
+- slow-start-feedback: Qwen works from Houston (2026-12-18): 63 s to load, 22 s to read about 25,000 tokens of instructions, 1.5 s to write. The page must say "loading the model", "GPU busy" or the error during that wait. The gate's `GET /status` gives the state and the reason.
+- model-serving: a plugin of its own that serves models, after the tree work. Tony, 2026-12-18: "We need like a model serving plugin on Capella." "It could be like a general one because we may want to also have it host on the various like HPC platforms. One would be like a 3-hour allocation or so. Could be good for like defined tasks."
+  - Today: Strata on capella's RX 6900 XT behind `core/plugins/dsh/local/gate.py`, a user unit installed by hand, which only dsh is set up to use.
+  - Two lifetimes: on demand with an idle stop (capella), and a fixed allocation that ends at a set time (HPC). One address and one status for both.
+  - To ask when the walk reaches it: which models and clusters, who may start an allocation, what a session does when its allocation ends.
+  - model-serving/up-and-down: Tony, 2026-12-18: "While Strata is up, I think we should make it to where it never unloads. Except for, when another agent swaps in. We almost need like an up or down start or stop for this. Like a separate control to either bring it up or shut it down. And that should probably be it's not the DeepSeek harness because that also has an API call, but we draw the circle around the local LLM on Capella. So that needs to be like dynamic. So something that starts and stops local LLM services on whatever is providing them. That would include Capella and any HPC that we decide to set up later."
+    - So: one control that brings a local model up or down on the host that provides it. The list of hosts is open. The control belongs to the model service, not to the DeepSeek harness. A model that is up stays loaded.
+    - This replaces the idle stop of `docs/dsh-local/DECISIONS.md` ("the model must not hold the GPU while idle") once the control exists. Until then the gate's 10-minute stop stays, because nothing else frees capella's card.
+    - "Another agent swaps in" is another conversation on the same model. Tony: "I didn't want the no unload setting to block multiple conversations from being served on the same GPU."
+    - To ask: whether a request to a model that is down starts it or is refused.
+  - model-serving/conversations: "even though there's like one model, have it run multiple threads ... it can maybe start a sub-agent, and then the sub-agent can work in its own context, then like the service kind of switches over and handles that and then switches back to the main thread ... we need that option because of like context engineering".
+    - Found 2026-12-18: Strata already does this on capella. It parks a conversation and restores it. A test alternated two 7,000-token conversations while a third of 43,000 tokens was in use: each restore took 20 to 45 ms, and only the new tokens were read. One request runs at a time (`--parallel 1`), and the others wait for it. The log shows at most 4 parked in memory, then the oldest is dropped.
+    - Not tested: a Qwen session starting its own subagent in dsh, and whether parked conversations survive the idle stop. The plugin must keep this on any other engine it runs.
+  - To survey: how a cluster's compute node is reached from mizar, and what `outsource` already does for allocations.
 - chat/search: "Some way to search history maybe would be nice".
 - private-remote-sessions: a private project's sessions on other nodes do not show in Houston, because each node hides them from a peer. Ask Tony after first use.
 - shared-read: cch, cxh and dsh hold close copies of the paging, the cursor and the sender rules. Lift them into `awm-harness` in the simplify task.
@@ -67,6 +88,12 @@ First use, 2026-12-18. Session "harness chat support" supports Tony while he tri
 - artifacts (later): "in the future we may want to replicate other parts of Claude, like the artifact system"
 
 ## Facts found
+
+- 2026-12-18, releasing Houston: the Rust tests run from the `core` workspace as `scripts/rust-build.sh test -p awm-plugin-houston -p awm-plugin-stt`. capella ran them in under 4 minutes while altair was busy. The release build took about 5 minutes on mizar and the rollout 8.
+- Page checks with no sign-in: render `pages/app/dist` in headless Chromium with the API mocked. Python is `~/miniforge3/envs/awm-queue/bin/python` with `LD_LIBRARY_PATH` at that env's `lib`. The page builds with `awm/node_modules/.bin/vite build --config <worktree>/awm/vite.config.ts` from the page folder.
+- The tree logs "Invalid time value" in a mock with no sessions. Not looked into.
+- A node shows another node no service whose verbs are all local, so its sessions are hidden too. That hid `stt`.
+- The fronts' config is cloud `homelab/roles/auth_tunnel`, applied to mizar with `site.yml --tags houston_tunnel --limit mizar`. alcor's front takes HTTP/2 at its next `auth_tunnel` run.
 
 - `auth.tony-xy-liu.com` already reaches a phone through deneb with no Tailscale. deneb forwards the TLS unopened and alcor serves it (`docs/redux/queue.md` R64).
 - alcor's site has a passkey sign-in that lasts 12 hours, a vault API and signed orders to nodes (`core/plugins/operations/src/server.rs`, `core/plugins/reflection/src/orders.rs`).
@@ -164,4 +191,4 @@ Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4
 
 ## Closed
 
-- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update, migrate-panel, deneb-endpoint, order, harness-side, layout, replaced-summary (given in the chat, nothing to record)
+- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update, migrate-panel, deneb-endpoint, order, harness-side, layout, tree/layout, tree/active, columns, replaced-summary (given in the chat, nothing to record)

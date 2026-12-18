@@ -21,6 +21,8 @@ use crate::term::{Config, Hot, Term, CONTAINER};
 const TOOL: &str = "stt";
 /// How long a caller waits for a process that is still starting.
 const START_WAIT: Duration = Duration::from_secs(30);
+/// How long a caller waits for the recording before it to leave an empty box.
+const GATE_WAIT: Duration = Duration::from_secs(3);
 /// How long the process has to show its prompt.
 const BOOT: Duration = Duration::from_secs(120);
 /// A process that ran this long was healthy, so its next restart waits the shortest time.
@@ -83,7 +85,7 @@ impl<T: Term + 'static> Stt<T> {
             if plugin == GATEWAY_PLUGIN {
                 return Err(Fail::Failed("only plugins open listen".into()));
             }
-            let Ok(one) = self.gate.try_lock() else { return Err(Fail::Busy) };
+            let Ok(one) = tokio::time::timeout(GATE_WAIT, self.gate.lock()).await else { return Err(Fail::Busy) };
             Ok((one, self.running().await?))
         }
         .await;
