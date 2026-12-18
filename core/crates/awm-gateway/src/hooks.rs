@@ -129,7 +129,7 @@ pub async fn ensure(gw: &Gateway, plugin: &str) -> Result<bool, String> {
                 q.pages = pages;
             }
             drop(load);
-            gw.write_pages();
+            gw.refresh_catalogue();
         }
         Err(e) => tracing::warn!("plugin {plugin}: pages not resolved after install: {e}"),
     }

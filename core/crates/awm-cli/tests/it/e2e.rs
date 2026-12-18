@@ -1591,9 +1591,10 @@ fn a_page_reaches_its_service_with_no_gateway_and_a_private_plugin_is_listed_onl
         write(&hush.join(scope).join(".git"), "gitdir: ../.bare/worktrees/x\n");
     }
     let quiet = hush.join("dev/plugin");
-    write(&quiet.join("awm-plugin.toml"), &format!("[plugin]\nname = \"quiet\"\n\n[[service]]\nname = \"quiet\"\n{page}"));
+    // Its install hook builds its page, as the real page plugins do.
+    write(&quiet.join("awm-plugin.toml"), &format!("[plugin]\nname = \"quiet\"\n\n[[service]]\nname = \"quiet\"\ninstall = \"build.sh\"\n{page}"));
     write(&quiet.join("run.sh"), &exec("FAKE_TOOL=quiet"));
-    write(&quiet.join("ui/index.html"), "quiet page");
+    write(&quiet.join("build.sh"), "cd \"$(dirname \"$0\")\" && mkdir -p ui && echo 'quiet page' > ui/index.html\n");
     write(&state.join("private.json"), &json!({"version": 1, "marks": [{"project": "hush", "path": hush}]}).to_string());
     let (here, there) = (json!({"ok": true, "known": true, "session_id": format!("cc{:032x}", 1), "trust": "trusted", "mode": null, "cwd": hush.join("side")}), base.join("elsewhere"));
     let mut outside = here.clone();
@@ -1610,7 +1611,14 @@ fn a_page_reaches_its_service_with_no_gateway_and_a_private_plugin_is_listed_onl
     let pins = std::fs::read_to_string(state.join("installed.toml")).unwrap();
     assert!(pins.contains("project = \"hush\"") && pins.contains("scope = \"dev\""), "the install records where the plugin belongs: {pins}");
 
-    let pages: Value = serde_json::from_str(&std::fs::read_to_string(state.join("run/pages.json")).unwrap()).unwrap();
+    let read_pages = || -> Value { std::fs::read_to_string(state.join("run/pages.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default() };
+    let quiet_row = |pages: &Value| pages["plugins"].as_array().into_iter().flatten().find(|p| p["name"] == "quiet").cloned().unwrap_or_default();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while quiet_row(&read_pages())["pages"][0].is_null() {
+        assert!(Instant::now() < deadline, "the install hook's page never loaded: {}", log(&state));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let pages = read_pages();
     let row = |name: &str| pages["plugins"].as_array().unwrap().iter().find(|p| p["name"] == name).cloned().unwrap_or_default();
     assert_eq!((row("quiet")["service"].as_str(), row("quiet")["pages"][0]["name"].as_str()), (Some("quiet"), Some("ui")), "{pages}");
     assert_eq!(row("tooled")["service"], Value::Null, "a service with a tool answers no page: {pages}");
