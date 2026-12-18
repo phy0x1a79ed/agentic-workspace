@@ -445,6 +445,7 @@ mod tests {
         let mizar = seen["nodes"].as_array().unwrap().iter().find(|n| n["node"] == "mizar").unwrap();
         assert_eq!(mizar["sessions"], json!({"all": 1, "need": 1}), "counted, a private one left out");
         assert!(!seen.to_string().contains("invented"), "no session's name or project leaves alcor");
+        assert!(!seen.to_string().contains("\"hid\""), "nor a private plugin");
         assert!(seen["edges"].is_array() && seen["services"].is_array() && seen["mesh"]["nodes"].is_array());
         for verb in ["fleet", "metrics"] {
             assert!(t.call_from("houston", verb, json!({}), edge.clone(), None).await.is_ok(), "{verb} for houston");
