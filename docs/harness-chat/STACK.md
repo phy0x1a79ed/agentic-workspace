@@ -37,8 +37,8 @@ The harness work (feat/cxh, SDK 0.4.0, the contract) is in `release` since 12e83
 
 ## Waiting on the user
 
-- The two decisions of page-backends/build, which hold the awm release train.
-- A CAA record for houston.tony-xy-liu.com, `0 issue "letsencrypt.org; validationmethods=dns-01"`, like auth's: add it through his Cloudflare tab on lyra? Recommended yes.
+- First use of Houston behind the sign-in: chat, the lock, Events, plans, Files, the terminal, voice and Machines. His findings start the next round.
+- Whether to prune about 814 MB of Docker build cache on alcor.
 - mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
 
 ## Stack (top first)
