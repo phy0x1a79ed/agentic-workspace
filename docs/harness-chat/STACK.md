@@ -37,7 +37,8 @@ The harness work (feat/cxh, SDK 0.4.0, the contract) is in `release` since 12e83
 
 ## Waiting on the user
 
-- 2026-12-18: tree/space. Asked: whether quiet stretches of time shrink.
+- 2026-12-18: the tree. Tony is thinking: "let me think about the tree a little more". Wait for him, and do not repeat the question on quiet time (A squeeze it, recommended; B order only).
+- 2026-12-18: Tony's try of release 869ccfc2 after a reload: Qwen, Codex, dictation, Machines, the chat's look.
 - First use of Houston behind the sign-in: chat, the lock, Events, plans, Files, the terminal, voice and Machines. His findings start the next round.
 - Whether to prune about 814 MB of Docker build cache on alcor.
 - mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
@@ -48,7 +49,8 @@ First use, 2026-12-18. Session "harness chat support" supports Tony while he tri
 
 - first-use-fixes: in release 869ccfc2. Tony has yet to try it. A Codex or DeepSeek start no longer asks for Remote Control, a model with no effort levels can start, the form comes filled in and its model list is kept, dictation on alcor is visible to mizar, the dictation error closes, and the chat has no assistant bubbles and softer colours.
 - machines-slow: "Machine's page is also dead slow". Reproduced: the page holds one request per machine for 20 s, seven fill the six HTTP/1.1 connections a browser gives a site, and any other request waited 18.8 s. The front on mizar now speaks HTTP/2 (cloud feat/houston). Check with Tony that the page fills.
-- tree-rework: "there's a fair bit of design rework I want from the large tree view".
+- tree-rework (current): "there's a fair bit of design rework I want from the large tree view".
+  - tree/axes: "the labels go left to right, but if the timeline goes up and down, then when we want to have like a lot of density, which is we have a lot of sessions, right? So the sessions should actually go up and down, and then time can probably go left to right". Sessions stack vertically, one label line each, and time runs left to right. This reopens DECISIONS § tree/layout: ask whether the 90-degree arc stays or the tree becomes straight rows. The session strip then runs down the side, not along the bottom.
   - tree/space: "I think about how to best use the space. Because right now a lot of space is wasted due to just like aligning it with time". It must fit a side column.
   - tree/session-strip: "a timeline style visualization that just stays like a bottom panel that shows the current slice that the main window is showing. And this is just for the sessions. This is the other axis that's not time, but it'll look like a timeline scrubber thing". The strip holds every session in order of angle, and a window on it marks and moves the slice in view.
   - tree/colour: "The coloring by project is fine, but also coloring by active, inactive, waiting, like current status would also probably be good".
@@ -67,6 +69,12 @@ First use, 2026-12-18. Session "harness chat support" supports Tony while he tri
 - artifacts (later): "in the future we may want to replicate other parts of Claude, like the artifact system"
 
 ## Facts found
+
+- 2026-12-18, releasing Houston: the Rust tests run from the `core` workspace as `scripts/rust-build.sh test -p awm-plugin-houston -p awm-plugin-stt`. capella ran them in under 4 minutes while altair was busy. The release build took about 5 minutes on mizar and the rollout 8.
+- Page checks with no sign-in: render `pages/app/dist` in headless Chromium with the API mocked. Python is `~/miniforge3/envs/awm-queue/bin/python` with `LD_LIBRARY_PATH` at that env's `lib`. The page builds with `awm/node_modules/.bin/vite build --config <worktree>/awm/vite.config.ts` from the page folder.
+- The tree logs "Invalid time value" in a mock with no sessions. Not looked into.
+- A node shows another node no service whose verbs are all local, so its sessions are hidden too. That hid `stt`.
+- The fronts' config is cloud `homelab/roles/auth_tunnel`, applied to mizar with `site.yml --tags houston_tunnel --limit mizar`. alcor's front takes HTTP/2 at its next `auth_tunnel` run.
 
 - `auth.tony-xy-liu.com` already reaches a phone through deneb with no Tailscale. deneb forwards the TLS unopened and alcor serves it (`docs/redux/queue.md` R64).
 - alcor's site has a passkey sign-in that lasts 12 hours, a vault API and signed orders to nodes (`core/plugins/operations/src/server.rs`, `core/plugins/reflection/src/orders.rs`).

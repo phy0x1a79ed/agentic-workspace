@@ -266,7 +266,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - The corner stays fixed while the view zooms, so nothing slides off towards a centre.
 - Date labels sit along the right side.
 
-**Where it landed.** Not built. It waits for the other tree topics in `STACK.md`.
+**Where it landed.** Not built. Reopened the same day by tree/axes in `STACK.md`: sessions stack vertically and time runs left to right.
 
 ## tree/active, 2026-12-18
 
