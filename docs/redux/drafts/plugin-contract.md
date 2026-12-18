@@ -104,7 +104,7 @@ Each plugin lists the verbs of other plugins it calls in `[[calls]]`: its edges 
 1. The callee knows the calling plugin from the hello, which the caller signs with its plugin key. A page's plugin comes from the `Referer` of a page under `/p/<plugin>/<page>/`, and the gateway sends it as `_caller_plugin`.
 2. The tool tier, the mode gate, the verb's level and the host's grants decide a call. The caller stamp tells the called plugin who called.
 3. A call to a tool that no plugin serves, on this node or a peer, fails at once with 404 and `{"detail": "<tool> not installed"}`.
-4. `POST /p/<plugin>/<page>/<function>` calls a function of the page's own plugin by name, with the body as its arguments (`README.md` § *Giving a page its own backend*). Only a service that publishes no tool answers it, and only a trusted caller in no restricted mode may make it.
+4. `POST /p/<plugin>/<page>/<function>` on the portal calls a function of the page's own plugin by name, with the body as its arguments (`README.md` § *Giving a page its own backend*). The plugin's first enabled service that publishes no tool answers it, for a signed-in person only. The portal finds that service in `<AWM_DIR>/run/pages.json` and is on its caller list.
 
 ### Network
 
@@ -354,7 +354,7 @@ Who records each surface:
 | Surface | Recorded by |
 |---|---|
 | `mcp`, `cli`, `http`, `plugin` | the gateway, on each `/invoke`, from `X-Awm-Surface`. Only a valid service token gives `plugin`, the service face. |
-| `page` | the gateway, on each HTML document GET under `/p/<plugin>/<page>/`, and on each page call, whose `name` is `<page> <function>` |
+| `page` | whoever serves the page, portal or gateway, on each HTML document GET under `/p/<plugin>/<page>/`, and the portal on each page call, whose `name` is `<page> <function>` |
 | `background` | the plugin, as a control-WS frame `{"kind":"usage","surface":"background","name":"<job>","ok":true,"ms":840}` |
 | `code` | the library, as `POST /usage` with the event body, for use straight from another project's code |
 | `page` on its own origin | the plugin, as `POST /usage` with `surface = "page"` and the page `name`, for a page the gateway does not serve, such as the approver panel |
