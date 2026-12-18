@@ -24,6 +24,7 @@
       {#each steps as s (s.id)}
         <li>
           <button class="st" class:err={s.result?.error} aria-expanded={!!opened[s.id]} onclick={() => (opened[s.id] = !opened[s.id])}>
+            <Icon name="chevron" />
             <span class="t">{s.title}</span>
             {#if !s.result && s.tool}<span class="meta">running</span>{/if}
           </button>
@@ -45,9 +46,12 @@
 
 <style>
   .fold { align-self: stretch; max-width: 100%; }
-  .wk { display: flex; align-items: center; gap: 6px; background: none; border: 0; color: var(--tx2); font-size: 13px; padding: 0 4px; min-height: 40px; text-align: left; max-width: 100%; }
+  .wk { display: flex; align-items: center; gap: 6px; background: none; border: 1px solid var(--bd); border-radius: 10px; color: var(--tx2); font-size: 13px; padding: 0 12px 0 8px; min-height: 40px; text-align: left; max-width: 100%; }
   .wk :global(svg) { width: 16px; height: 16px; transition: transform .15s; }
   .wk.o :global(svg) { transform: rotate(90deg); }
+  .wk:hover, .st:hover { background: var(--s2); color: var(--tx); }
+  .st :global(svg) { width: 14px; height: 14px; color: var(--tx3); transition: transform .15s; }
+  .st[aria-expanded='true'] :global(svg) { transform: rotate(90deg); }
   .sum { white-space: nowrap; }
   .now { color: var(--tx3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .steps { margin: 0 0 4px 10px; padding: 2px 0 2px 10px; border-left: 2px solid var(--bd2); list-style: none; }

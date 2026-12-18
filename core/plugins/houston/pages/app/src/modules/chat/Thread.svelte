@@ -205,12 +205,12 @@
   .bar i { display: block; height: 100%; background: var(--ac); }
   .bar.warn i { background: var(--warn); }
   .bar.bad i { background: var(--dng); }
-  .msgs { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; padding: 12px 12px 8px; display: flex; flex-direction: column; gap: 10px; overscroll-behavior: contain; }
+  .msgs { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; padding: 16px max(14px, calc((100% - 760px) / 2)) 8px; display: flex; flex-direction: column; gap: 16px; overscroll-behavior: contain; }
   .rw { display: flex; flex-direction: column; }
   .older { text-align: center; color: var(--tx3); font-size: 12px; margin: 0; }
   .m { max-width: 92%; align-self: flex-end; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
-  .m .b { padding: 9px 13px; border-radius: 14px; overflow-wrap: anywhere; white-space: pre-wrap; border-bottom-right-radius: 4px; }
-  .waiting .b, .sending .b { background: none; border: 1.5px dashed var(--ac); }
+  .m .b { padding: 9px 13px; border-radius: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .waiting .b, .sending .b { background: none; border: 1px dashed var(--bd2); color: var(--tx2); }
   .meta { font-size: 12px; color: var(--tx3); }
   .meta.fail { color: var(--dng); }
   .acts { display: flex; gap: 8px; }

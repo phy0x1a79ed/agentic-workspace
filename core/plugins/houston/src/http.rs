@@ -1,7 +1,8 @@
 //! Houston's routes (docs/harness-chat/API.md), the Host check and the headers on every answer.
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
@@ -30,6 +31,10 @@ use crate::web::{self, Web};
 const BODY_LIMIT: usize = 256 * 1024;
 const FRESH: Duration = Duration::from_secs(3);
 const MODELS_TIMEOUT: Duration = Duration::from_secs(20);
+/// Past this, an answer is served and read again behind it.
+const MODELS_FRESH: Duration = Duration::from_secs(60);
+/// Past this, the form waits for a new answer.
+const MODELS_KEEP: Duration = Duration::from_secs(6 * 3600);
 const WORK_TIMEOUT: Duration = Duration::from_secs(30);
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 const DAYS_DEFAULT: u32 = 30;
@@ -54,6 +59,8 @@ pub struct App {
     pub tree: Arc<TreeCache>,
     pub web: Web,
     pub live: Live,
+    /// Each node's last `models` answer.
+    pub models: Mutex<HashMap<String, (Instant, Value)>>,
 }
 
 /// An error answer, `{error, detail}`.
@@ -188,14 +195,32 @@ struct ModelsQuery {
     node: Option<String>,
 }
 
+/// A node's models and allowances, kept for the next form. A cold read takes seconds: the node
+/// starts a `claude` process for the allowance.
+async fn read_models(app: &App, node: &str) -> Result<Value, ApiError> {
+    let answer = app.fleet.call("reflection", "models", json!({}), node, MODELS_TIMEOUT).await.map_err(|e| ApiError::new(502, "node", &e.to_string()))?;
+    if answer.get("ok") == Some(&Value::Bool(false)) {
+        return Err(ApiError::new(502, "node", "that node's models are not available"));
+    }
+    app.models.lock().unwrap_or_else(|e| e.into_inner()).insert(node.into(), (Instant::now(), answer.clone()));
+    Ok(answer)
+}
+
 async fn models(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<ModelsQuery>) -> Reply {
     app.reader(&headers)?;
     let node = q.node.unwrap_or_else(|| app.node.clone());
     app.known_node(&node)?;
-    let mut answer = app.fleet.call("reflection", "models", json!({}), &node, MODELS_TIMEOUT).await.map_err(|e| ApiError::new(502, "node", &e.to_string()))?;
-    if answer.get("ok") == Some(&Value::Bool(false)) {
-        return Err(ApiError::new(502, "node", "that node's models are not available"));
-    }
+    let held = app.models.lock().unwrap_or_else(|e| e.into_inner()).get(&node).cloned();
+    let mut answer = match held {
+        Some((at, answer)) if at.elapsed() < MODELS_KEEP => {
+            if at.elapsed() > MODELS_FRESH {
+                let (app, node) = (app.clone(), node.clone());
+                tokio::spawn(async move { read_models(&app, &node).await });
+            }
+            answer
+        }
+        _ => read_models(&app, &node).await?,
+    };
     answer["nodes"] = json!(app.sessions.known_nodes());
     Ok(Json(answer))
 }
@@ -415,6 +440,8 @@ struct Start {
     node: String,
     platform: String,
     model: String,
+    /// Empty for a model that takes no effort level.
+    #[serde(default)]
     effort: String,
 }
 
@@ -422,11 +449,12 @@ async fn start(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> 
     app.actor(&headers)?;
     let Start { node, platform, model, effort } = json_body(&headers, &body)?;
     app.known_node(&node)?;
-    if !["cc", "cx", "ds"].contains(&platform.as_str()) || !safe(&model, "._:/-", 64) || !safe(&effort, "._:/-", 64) {
+    if !["cc", "cx", "ds"].contains(&platform.as_str()) || !safe(&model, "._:/-", 64) || !(effort.is_empty() || safe(&effort, "._:/-", 64)) {
         return Err(ApiError::new(400, "bad_start", "platform, model or effort is not one `models` offers"));
     }
     let name = format!("agent {:06x}", rand::random::<u32>() & 0xff_ffff);
-    let args = json!({"platform": platform, "model": model, "effort": effort, "name": name, "remote_control": true, "suggest": true, "pin": true,
+    // Only Claude Code has Remote Control, and a harness refuses a start with an option it does not know.
+    let args = json!({"platform": platform, "model": model, "effort": effort, "name": name, "remote_control": platform == "cc", "suggest": true, "pin": true,
                       "brief": false, "started_by": "Tony from Houston"});
     let done = app.fleet.call("reflection", "start_other", args, &node, START_TIMEOUT).await.map_err(|e| ApiError::new(502, "node", &e.to_string()))?;
     let text = |key: &str| done.get(key).and_then(Value::as_str);
@@ -570,6 +598,7 @@ pub mod tests {
             tree: TreeCache::new(fleet.clone(), "mizar", Box::new(|_, _| false)),
             web: Web::new(state.path(), None),
             live: Live::new(),
+            models: Mutex::default(),
             fleet,
         });
         Site { router: router(app.clone()), app, fake, unlocked, locked, _state: state }
@@ -618,6 +647,24 @@ pub mod tests {
         assert_eq!(ask(&site, Method::POST, &uri, &foreign, HOST, say).await.0, StatusCode::FORBIDDEN);
         assert_eq!(ask(&site, Method::POST, &uri, &site.unlocked, HOST, say).await.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
         assert_eq!(ask(&site, Method::POST, "/api/session/elsewhere/x/send", &json_headers(&site.unlocked), HOST, say).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn only_a_claude_start_asks_for_remote_control_and_a_model_may_take_no_effort() {
+        let site = site();
+        site.fake.say("mizar", "list", json!({"ok": true, "sessions": []}));
+        site.app.sessions.refresh().await;
+        for (platform, id, body) in [
+            ("cc", CC, r#"{"node": "mizar", "platform": "cc", "model": "opus", "effort": "medium"}"#),
+            ("cx", "cx0a3b7e7bd495448ea3bea297269e91a8", r#"{"node": "mizar", "platform": "cx", "model": "gpt-6-sol", "effort": "low"}"#),
+            ("ds", "ds0a3b7e7bd495448ea3bea297269e91a8", r#"{"node": "mizar", "platform": "ds", "model": "qwen4"}"#),
+        ] {
+            site.fake.say("mizar", "start_other", json!({"ok": true, "session_id": id}));
+            let (status, _, answer) = ask(&site, Method::POST, "/api/start", &json_headers(&site.unlocked), HOST, body).await;
+            assert_eq!(status, StatusCode::OK, "{platform}: {answer}");
+            let sent = site.fake.calls.lock().unwrap().last().unwrap().3.clone();
+            assert_eq!(sent["remote_control"], json!(platform == "cc"), "{platform}");
+        }
     }
 
     fn event(site: &Site, kind: Kind, options: &[&str]) -> Entry {

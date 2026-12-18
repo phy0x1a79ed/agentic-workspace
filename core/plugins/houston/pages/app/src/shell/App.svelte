@@ -145,6 +145,7 @@
     void api.me().catch(() => {});
     void refreshSessions();
     api.startLive();
+    void api.models(JSON.parse(store('houston.new').get() ?? '{}').node ?? 'mizar').catch(() => {});
     return () => { wide.removeEventListener('change', onWide); window.removeEventListener('hashchange', readHash); off(); offFile(); };
   });
 </script>

@@ -59,6 +59,7 @@ async fn main() -> anyhow::Result<()> {
         tree: tree::TreeCache::new(fleet.clone(), &env.node, Box::new(|project, scope| awm_plugin_sdk::privacy::hidden(project, Some(scope).filter(|s| !s.is_empty())))),
         web: web::Web::new(&state_dir, env.plugin_dir.as_deref()),
         live: live::Live::new(),
+        models: Default::default(),
         fleet,
         settings,
     });
