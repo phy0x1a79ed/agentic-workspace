@@ -67,7 +67,7 @@
     <p class="empty">{error}</p>
   {:else}
     {#each rows as r (r.key)}
-      <div class="rw"><Row row={r} /></div>
+      <div class="rw"><Row row={r} {ctx} {node} /></div>
     {:else}
       <p class="empty">No messages yet</p>
     {/each}

@@ -37,12 +37,22 @@ The harness work (feat/cxh, SDK 0.4.0, the contract) is in `release` since 12e83
 
 ## Waiting on the user
 
+- 2026-12-18: the tree's layout (tree-rework). Asked: what the 90-degree arc shows along its radius and its angle.
 - First use of Houston behind the sign-in: chat, the lock, Events, plans, Files, the terminal, voice and Machines. His findings start the next round.
 - Whether to prune about 814 MB of Docker build cache on alcor.
 - mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
 
 ## Stack (top first)
 
+First use, 2026-12-18. Session "harness chat support" supports Tony while he tries Houston. He starts another top-level agent for major work only by asking for it.
+
+- first-use-fixes: built on feat/harness-chat, not released yet. A Codex or DeepSeek start no longer asks for Remote Control, a model with no effort levels can start, the form comes filled in and its model list is kept, dictation on alcor is visible to mizar, the dictation error closes, and the chat has no assistant bubbles and softer colours.
+- tree-rework: "there's a fair bit of design rework I want from the large tree view".
+  - tree/layout: "when I scroll in, it kind of goes into the center and things move off screen"; "maybe like a 90-degree arc would be sufficient, and then we could have some better labels for the date that maybe go off to the right side. So 90-degree arc on the left corner".
+  - tree/active: "a show hide. For the currently active tasks, so that I can actually click on them. And when I do click on them, I think the text should already like show up".
+  - tree/colour: "The coloring by project is fine, but also coloring by active, inactive, waiting, like current status would also probably be good".
+- chat/look: "Honestly, I wonder if we can just copy the Claude.ai's chat aesthetic". A first pass is in first-use-fixes. Ask what is still off once he has seen it.
+- chat/search: "Some way to search history maybe would be nice".
 - private-remote-sessions: a private project's sessions on other nodes do not show in Houston, because each node hides them from a peer. Ask Tony after first use.
 - shared-read: cch, cxh and dsh hold close copies of the paging, the cursor and the sender rules. Lift them into `awm-harness` in the simplify task.
 - later, after the first version or while it is built:
