@@ -17,11 +17,14 @@
     return () => clearTimeout(timer);
   });
   let base = '';
+  /** Which press a recording belongs to, so that a cancelled one that is still starting is dropped. */
+  let turn = 0;
 
   const join = (words: string) => (base && words ? `${base}${/\s$/.test(base) ? '' : ' '}${words}` : base || words);
 
   async function press() {
     if (phase === 'finishing') return;
+    if (phase === 'starting' && !rec) return cancel();
     if (rec) {
       phase = 'finishing';
       level = 0;
@@ -31,15 +34,19 @@
     error = '';
     base = value.trimEnd();
     phase = 'starting';
+    const mine = ++turn;
     try {
-      rec = await Recording.start({
+      const started = await Recording.start({
         ready: () => { phase = 'listening'; },
         partial: (t) => onchange(join(t)),
         final: (t) => { onchange(join(t)); reset(); },
         fail: (m) => { onchange(base); error = m; reset(); },
         level: (l) => { level = l; },
       });
+      if (mine === turn) rec = started;
+      else started.cancel();
     } catch (e) {
+      if (mine !== turn) return;
       error = e instanceof Error ? e.message : 'The microphone is not available.';
       reset();
     }
@@ -51,7 +58,14 @@
     level = 0;
   }
 
-  onDestroy(() => rec?.cancel());
+  /** Throw the recording away. No more words arrive. */
+  export function cancel() {
+    turn += 1;
+    rec?.cancel();
+    reset();
+  }
+
+  onDestroy(cancel);
 </script>
 
 <div class="voice">

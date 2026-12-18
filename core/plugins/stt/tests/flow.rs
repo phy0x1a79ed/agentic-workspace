@@ -219,6 +219,45 @@ async fn a_cancel_or_a_dropped_caller_ends_with_no_text_and_an_empty_box() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_late_words_of_a_cancelled_recording_stay_out_of_the_next_one() {
+    let fake = Fake::new(true);
+    let stt = stt(&fake);
+    let open = |stt: Arc<Stt<Fake>>| {
+        let (mut wire, tx, heard) = caller();
+        (tokio::spawn(async move { stt.listen(&mut wire, "houston").await }), tx, heard)
+    };
+    let (first, tx, _) = open(stt.clone());
+    pause().await;
+    fake.listening("old");
+    pause().await;
+    tx.send(Frame::Cancel).unwrap();
+    pause().await;
+    // The next recording is asked for while the old one still transcribes.
+    let (second, tx, heard) = open(stt.clone());
+    fake.show(|s| s.transcribing = true);
+    pause().await;
+    fake.show(|s| (s.transcribing, s.input) = (false, Some("old words".into())));
+    first.await.unwrap();
+    pause().await;
+    assert_eq!(fake.screen.borrow().input.as_deref(), Some(""));
+    assert!(heard.lock().unwrap().is_empty(), "it waits, and hears neither busy nor the old words");
+    fake.listening("new");
+    pause().await;
+    assert_eq!(last(&heard), json!({"t": "partial", "text": "new"}));
+    tx.send(Frame::Cancel).unwrap();
+    second.await.unwrap();
+    // Words that were left in the box in any other way go before a recording starts.
+    fake.show(|s| s.input = Some("left over".into()));
+    let (third, tx, heard) = open(stt);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(fake.screen.borrow().input.as_deref(), Some(""));
+    assert!(heard.lock().unwrap().is_empty());
+    tx.send(Frame::Cancel).unwrap();
+    third.await.unwrap();
+    assert!(!fake.restarted.load(Ordering::SeqCst));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_box_that_will_not_empty_restarts_the_process() {
     let fake = Fake::new(false);
     fails(&fake, "houston", async |f, tx| {

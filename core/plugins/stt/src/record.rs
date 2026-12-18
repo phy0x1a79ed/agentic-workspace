@@ -94,6 +94,9 @@ impl Fail {
 /// It sends the end before it empties the box, so the caller does not wait for that.
 pub async fn record(term: &impl Term, wire: &mut impl Wire, limits: Limits) -> Result<(), Fail> {
     let mut screen = term.screen();
+    if screen.borrow().input.as_deref().is_some_and(|t| !t.is_empty()) {
+        clear(term, &mut screen, limits.settle).await;
+    }
     let audio = match begin(term, &screen) {
         Ok(audio) => audio,
         Err(f) => {
@@ -110,7 +113,7 @@ pub async fn record(term: &impl Term, wire: &mut impl Wire, limits: Limits) -> R
         Err(f) => f.message(),
     })
     .await;
-    clear(term, &mut screen).await;
+    clear(term, &mut screen, if result.is_ok() { Duration::ZERO } else { limits.quiet }).await;
     result.map(drop)
 }
 
@@ -218,19 +221,26 @@ fn non_empty(text: String) -> Result<String, Fail> {
     if text.is_empty() { Err(Fail::Silent) } else { Ok(text) }
 }
 
-/// Empty the input box. Ctrl+U deletes one wrapped row at a time, so press it for every row.
-/// A box that stays full means the process is in no state to go on, and it restarts.
-async fn clear(term: &impl Term, screen: &mut watch::Receiver<Snapshot>) {
-    for _ in 0..5 {
-        let text = match screen.borrow_and_update().input.clone() {
-            Some(t) if t.is_empty() => return,
-            Some(t) => t,
-            None => break,
-        };
-        term.press(&vec![CTRL_U; text.len() / 100 + 2]);
-        let emptied = timeout(Duration::from_secs(2), screen.wait_for(|s| s.input.as_deref() == Some("") && !s.level)).await;
-        if matches!(emptied, Ok(Ok(_))) {
-            return;
+/// Empty the input box, and see it stay empty for `stay`: the last words of a thrown-away recording
+/// land after its release. Ctrl+U deletes one wrapped row at a time, so press it for every row.
+/// A box that does not settle means the process is in no state to go on, and it restarts.
+async fn clear(term: &impl Term, screen: &mut watch::Receiver<Snapshot>, stay: Duration) {
+    let by = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < by {
+        let s = screen.borrow_and_update().clone();
+        let Some(text) = s.input else { break };
+        if !text.is_empty() {
+            term.press(&vec![CTRL_U; text.len() / 100 + 2]);
+            if let Ok(Err(_)) = timeout(Duration::from_secs(2), screen.wait_for(|s| s.input.as_deref() == Some(""))).await {
+                break;
+            }
+            continue;
+        }
+        let settled = !s.level && !s.transcribing;
+        match timeout(if settled { stay } else { Duration::from_secs(2) }, screen.changed()).await {
+            Err(_) if settled => return,
+            Ok(Err(_)) => break,
+            _ => {}
         }
     }
     term.restart();
