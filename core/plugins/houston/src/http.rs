@@ -585,7 +585,7 @@ pub mod tests {
         let (unlocked, locked) = (rig.signed_in("g1"), rig.signed_in("g2"));
         rig.unlock("g3", &unlocked).unwrap();
         let fake = Fake::new(&[("mizar", true)]);
-        let state = tempfile::tempdir().unwrap();
+        let state = rig.dir;
         let fleet: Arc<dyn Fleet> = fake.clone();
         let app = Arc::new(App {
             settings: Settings { host: HOST.into(), port: 0, approver: "https://auth.example.test".into() },

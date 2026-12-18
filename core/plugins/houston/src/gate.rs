@@ -260,7 +260,7 @@ pub mod tests {
         pub gate: Gate,
         pub now: Arc<AtomicI64>,
         key: SigningKey,
-        _dir: tempfile::TempDir,
+        pub dir: tempfile::TempDir,
     }
 
     impl Rig {
@@ -276,7 +276,7 @@ pub mod tests {
                 state_file: dir.path().join("sign-ins.json"),
             };
             let at = now.clone();
-            Rig { gate: Gate::open(config, Box::new(move || at.load(Ordering::SeqCst))).unwrap(), now, key, _dir: dir }
+            Rig { gate: Gate::open(config, Box::new(move || at.load(Ordering::SeqCst))).unwrap(), now, key, dir }
         }
 
         fn grant(&self, id: &str, kind: &str, node: &str, payload: Value) -> String {
