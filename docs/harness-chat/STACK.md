@@ -56,7 +56,12 @@ First use, 2026-12-18. Session "harness chat support" supports Tony while he tri
   - tree/colour: "The coloring by project is fine, but also coloring by active, inactive, waiting, like current status would also probably be good".
 - chat/look: "Honestly, I wonder if we can just copy the Claude.ai's chat aesthetic". A first pass is in first-use-fixes. Ask what is still off once he has seen it.
 - chat/sign-of-life: "I at least get to see like the number of tokens count up as like the model is thinking, so that I can get some sign of life". The page shows the turn's time and its current step. Open: live tokens and streamed text. Claude Code's screen prints them, and cch can read that screen (`lane.rs`). Codex and DeepSeek already stream their text.
-- qwen-start: "there's just like no response". The old form kept Start disabled for a model with no effort levels, and the start never left the page. Fixed in 869ccfc2. Check a real cold start with Tony: dsh waits 5 minutes, and Houston gives up after 2.
+- slow-start-feedback: Qwen works from Houston (2026-12-18): 63 s to load, 22 s to read about 25,000 tokens of instructions, 1.5 s to write. The page must say "loading the model", "GPU busy" or the error during that wait. The gate's `GET /status` gives the state and the reason.
+- model-serving: a plugin of its own that serves models, after the tree work. Tony, 2026-12-18: "We need like a model serving plugin on Capella." "It could be like a general one because we may want to also have it host on the various like HPC platforms. One would be like a 3-hour allocation or so. Could be good for like defined tasks."
+  - Today: Strata on capella's RX 6900 XT behind `core/plugins/dsh/local/gate.py`, a user unit installed by hand, which only dsh is set up to use.
+  - Two lifetimes: on demand with an idle stop (capella), and a fixed allocation that ends at a set time (HPC). One address and one status for both.
+  - To ask when the walk reaches it: which models and clusters, who may start an allocation, what a session does when its allocation ends.
+  - To survey: how a cluster's compute node is reached from mizar, and what `outsource` already does for allocations.
 - chat/search: "Some way to search history maybe would be nice".
 - private-remote-sessions: a private project's sessions on other nodes do not show in Houston, because each node hides them from a peer. Ask Tony after first use.
 - shared-read: cch, cxh and dsh hold close copies of the paging, the cursor and the sender rules. Lift them into `awm-harness` in the simplify task.
