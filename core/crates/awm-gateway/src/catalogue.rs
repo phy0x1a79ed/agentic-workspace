@@ -17,6 +17,9 @@ use serde_json::Value;
 use crate::hub::ServiceView;
 use crate::loader::{CallSpec, Plugin};
 
+/// The plugin that serves the pages to browsers: the node's portal.
+pub const PORTAL_PLUGIN: &str = "auth";
+
 /// One plugin of a near node as it calls this one: its key and its declared calls.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -119,7 +122,7 @@ struct Inner {
     announce: PeerCallers,
     /// The local plugins' keys and calls, for the caller lists.
     plugin_calls: Vec<PluginCalls>,
-    /// The local services that publish no tool. Only the gateway calls one, for a page of its plugin.
+    /// The local services that publish no tool. Only the portal calls one, for a page of its plugin.
     toolless: BTreeSet<String>,
     policy: Policy,
     node_keys: NodeKeys,
@@ -449,7 +452,20 @@ impl Catalogue {
             }],
             ..CallerList::default()
         };
-        lists.extend(inner.toolless.iter().map(|s| (s.clone(), own(s))));
+        // The portal serves each page and calls its plugin's tool-less service for it.
+        let portal = inner.plugin_calls.iter().find(|p| p.plugin == PORTAL_PLUGIN);
+        for s in &inner.toolless {
+            let mut list = own(s);
+            list.callers.extend(portal.map(|p| CallerEntry {
+                node: self.node.clone(),
+                plugin: p.plugin.clone(),
+                key: p.key.clone(),
+                verbs: all.clone(),
+                sessions: all.clone(),
+                ..CallerEntry::default()
+            }));
+            lists.insert(s.clone(), list);
+        }
         for e in &inner.local.entries {
             let list = lists.entry(e.service.clone()).or_insert_with(|| own(&e.service));
             let policy = &inner.policy;

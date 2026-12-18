@@ -25,6 +25,8 @@ use crate::usage::UsageStore;
 
 pub const DESCRIBE: &str = "describe";
 const DEFAULT_CALL_TIMEOUT_S: f64 = 120.0;
+/// The pages directory under `<run>`, which the portal reads.
+pub const PAGES_FILE: &str = "pages.json";
 /// Where the workspace keeps each core plugin's pin (plugin-contract § Runtime).
 const PLUGIN_PINS: &str = "scripts/plugins";
 
@@ -288,7 +290,7 @@ impl Gateway {
             return (twin.tools.clone(), true);
         }
         match specs.first() {
-            // Its functions answer its plugin's pages ([`Gateway::page_call`]) and publish no verb.
+            // Its functions answer its plugin's pages through the portal and publish no verb.
             Some(spec) if spec.tools.is_empty() => (vec![], true),
             Some(spec) => (spec.tools.clone(), false),
             None => (vec![service.to_string()], false),
@@ -1228,55 +1230,6 @@ impl Gateway {
         *self.pick.write().unwrap_or_else(|p| p.into_inner()) = pick;
     }
 
-    /// A page's call to its own plugin: `function` of a service that serves no tool. A tool's
-    /// verbs answer only `/invoke`, which gates each by the caller's mode and level. A function has
-    /// no such policy, so only a trusted caller in no restricted mode may call one.
-    pub async fn page_call(&self, plugin: &str, page: &str, function: &str, mut args: Value, ctx: &CallContext) -> Result<Value, ApiError> {
-        let level = awm_trust::stamped_level(ctx.caller.trust.as_deref(), ctx.caller.lane != Lane::Edge);
-        if level != awm_trust::Level::Trusted || crate::modes::is_restricted(ctx.mode.as_deref()) {
-            return Err(ApiError::new(403, "only a trusted caller may call a page's service"));
-        }
-        if self.page_dir(plugin, page).is_none() {
-            return Err(ApiError::new(404, "no such page"));
-        }
-        if !args.is_object() {
-            return Err(ApiError::new(400, "a page call's body is the arguments, a JSON object"));
-        }
-        let (service, timeout) = self.wait_for_function(plugin, function).await?;
-        crate::caller::stamp(&mut args, &ctx.caller);
-        args["_caller_plugin"] = json!(plugin);
-        let body = CallBody { function: Some(function.into()), args, caller: Some(ctx.caller.clone()), ..CallBody::default() };
-        let started = Instant::now();
-        let result = self.dial(&service, &body, timeout).await;
-        let mut ev = UsageEvent::new(plugin, Surface::Page);
-        ev.name = Some(format!("{page} {function}"));
-        ev.ok = Some(result.is_ok());
-        ev.ms = Some(started.elapsed().as_millis() as u64);
-        self.record_usage(ev);
-        Ok(result?.0)
-    }
-
-    /// The service of `plugin` with no tool that has `function`, and the call's timeout.
-    async fn wait_for_function(&self, plugin: &str, function: &str) -> Result<(String, Duration), ApiError> {
-        self.wait_up(&format!("the service of {plugin:?}"), || {
-            let load = self.read_load();
-            let specs: Vec<_> = load.plugins.iter().filter(|p| p.name == plugin).flat_map(|p| &p.services).filter(|s| s.enabled && s.tools.is_empty()).collect();
-            // Read before the functions: a service that settles in between is looked at again.
-            let settled = specs.iter().all(|s| self.settled(s));
-            for spec in &specs {
-                let api = self.hub.api_of(&spec.instance());
-                if let Some(f) = api["functions"].as_array().into_iter().flatten().find(|f| f["name"] == function) {
-                    return Ok(Some((spec.name.clone(), Duration::from_secs_f64(f["timeout"].as_f64().unwrap_or(DEFAULT_CALL_TIMEOUT_S)))));
-                }
-            }
-            if settled {
-                return Err(ApiError::new(404, format!("no service of {plugin:?} answers its pages with {function:?}")));
-            }
-            Ok(None)
-        })
-        .await
-    }
-
     /// Append `ev` to the usage log and publish it, as written, on `awm/usage`.
     pub fn record_usage(&self, ev: UsageEvent) {
         let written = self.usage.record(ev);
@@ -1514,6 +1467,34 @@ impl Gateway {
             found.map(|s| (s.sdk, self.hub.api_of(&s.name))).unwrap_or_default()
         };
         self.catalogue.refresh(&self.read_load().plugins, &self.hub.services(), &self.hub.verbs(), &sdk_of);
+        self.write_pages();
+    }
+
+    /// `<run>/pages.json`: each plugin's pages and the sockets of its service with no tool, for the
+    /// portal, which serves them while the gateway is down. It names private plugins and never
+    /// leaves the node.
+    pub fn write_pages(&self) {
+        use awm_proto::mesh::Build;
+        let load = self.read_load();
+        let paths = &self.catalogue.paths;
+        let plugins: Vec<Value> = load
+            .plugins
+            .iter()
+            .filter(|p| !p.pages.is_empty())
+            .map(|p| {
+                let service = p.services.iter().find(|s| s.enabled && s.tools.is_empty()).map(|s| s.name.clone());
+                let sockets: Vec<PathBuf> = service.iter().flat_map(|s| [Build::Experimental, Build::Stable].map(|b| paths.socket(s, b))).collect();
+                json!({"name": p.name, "pages": p.pages, "service": service, "sockets": sockets})
+            })
+            .collect();
+        let file = paths.run().join(PAGES_FILE);
+        let pages = json!({"plugins": plugins, "homes": load.homes});
+        if std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).as_ref() == Some(&pages) {
+            return;
+        }
+        if let Err(e) = awm_proto::mesh::write_json(&file, &pages) {
+            tracing::warn!("{PAGES_FILE} not written: {e}");
+        }
     }
 
     /// Run a user verb of `tool` on `node`, which serves it: the gateway dials the host's socket

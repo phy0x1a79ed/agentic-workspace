@@ -598,7 +598,7 @@ pub fn full(bytes: impl Into<Bytes>) -> Body {
     Full::new(bytes.into()).map_err(|never| match never {}).boxed()
 }
 
-fn empty() -> Body {
+pub fn empty() -> Body {
     full(Bytes::new())
 }
 

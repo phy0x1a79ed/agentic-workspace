@@ -43,9 +43,9 @@ tool = "browser"
 verbs = ["viewer"]
 soft = true
 
-# The fronts each service declares, and the pages the landing lists.
+# The fronts each service declares.
 [[calls]]
 tool = "gateway"
 emits = ["awm/services"]
-verbs = ["services", "plugins"]
+verbs = ["services"]
 soft = true
