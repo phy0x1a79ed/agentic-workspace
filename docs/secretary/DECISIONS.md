@@ -52,20 +52,28 @@ This file holds one section per closed topic of the helper agent interview, in t
 
 **Evidence, read from source.** A seat has no stop guard today. Any trusted session may stop any session (`core/plugins/reflection/src/trust.rs`), and `stop_other` refuses only a job that `start_other` did not create. After such a stop, the seat starts a new agent on its next message and does not resume the old conversation (`core/plugins/channel/src/seat/engine.rs`).
 
-## passwords, 2026-12-17
+## passwords, 2026-12-18
 
-**Question.** Where do Tony's passwords live, and what may the helper use?
+**Question.** Where do Tony's passwords, keys and cards live, and what may the helper use?
 
-**Tony's words.** "Are there open source alternatives? We can host this by ourselves on Alcor." "vaultwarden, sure". "can this be a plugin? credentials?" "credentials needs access levels". "we need to somehow allow google account, but banks stay off limits". "helper gets more access to credentials."
+**Tony's words.** "We can host this by ourselves on Alcor." "vaultwarden, sure". "credentials needs access levels". "we need to somehow allow google account, but banks stay off limits". "helper gets more access to credentials." "payment card works". "API design works -> but prolly should fold into teh same secrets plugin for passwords, etc."
 
 **Design.**
-- Vaultwarden runs on alcor and answers only on Tailscale. Tony uses the normal Bitwarden apps and moves his passwords out of Chrome. It updates by itself, because recent releases fix security holes. An encrypted copy goes to another machine each night. Tony keeps the master password on paper.
-- A new awm plugin, `credentials`, runs on alcor in front of it. It fills a login into alcor's browser, renews sign-ins that expire, and lists what exists and when it ends. It returns no password to any agent. It checks that the page belongs to the login's site before it fills.
+- Vaultwarden runs on alcor and answers only on Tailscale. Tony uses the normal Bitwarden apps and moves his passwords out of Chrome. It updates by itself. An encrypted copy goes to another machine each night. Tony keeps the master password on paper.
+- One new awm plugin, `secrets`, runs on alcor in front of Vaultwarden. It holds passwords, API keys and one payment card. No other secret store is built.
+- `secrets` never returns a secret to an agent. It acts with the secret instead:
+  - It fills a login into alcor's browser, after it checks that the page belongs to the login's site.
+  - It fills the card into a payment page. Each use shows Tony the site and the amount in Events, and waits for his OK. A low-limit or virtual card is preferred.
+  - It gives an API key only to the program that needs it, on the node that needs it. Each node gets its own OpenRouter key with a spending limit.
+  - It renews sign-ins that expire, such as Claude and Codex on each node. Each node signs in itself, because a copied sign-in can log another node out.
+  - It lists what it holds and when each item ends, never the secret.
 - Only the helper can fill and renew. `auth` stays separate: it controls who gets into awm.
-- Each login has a level, and the plugin enforces it:
+- Each item has a level, and the plugin enforces it:
   - **open**: the helper uses it when Tony asks. This is the default.
-  - **confirm**: each use waits for Tony's OK in Events. His main Google account is here.
-  - **never**: the plugin has no copy. His banks and Wealthsimple are here. Tony signs in himself, and the helper reads what stays signed in.
-- The first uses are a Claude Code sign-in, which tests the renewal with no password, and DeviantArt, which tests a stored password. This replaces the Houston interview's choice to build nothing for Claude renewals.
+  - **confirm**: each use waits for Tony's OK in Events. His main Google account and the card are here.
+  - **never**: the plugin has no copy. His banks and Wealthsimple are here.
+- For an expired payment method, the helper tracks what each card pays for and when it expires, warns a month ahead, spots a failed-payment email, and takes the billing page up to Tony's OK.
+- First uses: a Claude Code renewal, a Codex renewal, the OpenRouter keys, DeviantArt and the Tencent billing page. This replaces the Houston interview's choice to build nothing for Claude renewals.
+- Today each plugin's manifest names its secrets, and the gateway passes them from the node's secrets file as variables at start. Whether `secrets` takes over that file is left to the build.
 
-**Open.** Whether the plugin fills a payment card. See `STACK.md`.
+**Where it landed.** Design only. The general pattern of passing a pointer instead of the thing is the topic `handles` in `STACK.md`.
