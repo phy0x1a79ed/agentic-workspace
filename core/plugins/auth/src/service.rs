@@ -14,6 +14,7 @@ use crate::portal::{Grants, GRANT_KEY_ENV};
 use crate::store::{AuthStore, INIT_ENV};
 use crate::verbs::{self, Caller};
 use crate::landing::{self, Landing};
+use crate::plugin_pages::PluginPages;
 use crate::{certs, policy, tls};
 
 const PUBLIC_PROFILE: &str = "public";
@@ -54,7 +55,8 @@ pub async fn serve() -> anyhow::Result<()> {
 
     let hub = service.context().hub().clone();
     let upstreams = Upstreams::from_env();
-    let front = Front::new(public, upstreams.clone(), hub, Landing::open(&state.join("landing.db"))?);
+    let plugin_pages = Arc::new(PluginPages::new(&env.awm_dir, hub.clone(), &env.hub_url));
+    let front = Front::new(public, upstreams.clone(), hub, Landing::open(&state.join("landing.db"))?, plugin_pages.clone());
 
     let grant_key = std::env::var(GRANT_KEY_ENV).ok();
     let gate = Arc::new(AuthGate::new(Arc::new(store.clone())));
@@ -82,21 +84,21 @@ pub async fn serve() -> anyhow::Result<()> {
         "relay_mounts": upstreams.tether.as_ref().map(|_| [policy::tether::PREFIX, policy::tether::ROOMS]),
     });
     let _watch = fronts::watch(fronts.clone(), service.context().hub().clone());
-    let cards = Arc::new((Landing::open(&state.join("landing.db"))?, env.hub_url.clone()));
+    let cards = Arc::new(Landing::open(&state.join("landing.db"))?);
     register(service, Arc::new(store), status, fronts)
         .verb(verbs::TOOL, "landing", LANDING, json!([]), move |_: Call| {
-            let cards = cards.clone();
-            async move { landing_cards(&cards.0, &cards.1).await }
+            let (cards, plugin_pages) = (cards.clone(), plugin_pages.clone());
+            async move { landing_cards(&cards, &plugin_pages.snapshot()) }
         })
         .hidden()
         .run()
         .await
 }
 
-/// `landing`: every plugin page's card, with the tags and display name the landing keeps for it.
-async fn landing_cards(landing: &Landing, gateway: &str) -> Result<Value, VerbError> {
-    let client = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(10)).build().map_err(|e| VerbError::runtime(e.to_string()))?;
-    let entries = crate::front::plugin_pages(&client, gateway).await;
+/// `landing`: every plugin page's card, with the tags and display name the landing keeps for it,
+/// and the project and scope the plugin belongs to.
+fn landing_cards(landing: &Landing, snapshot: &Value) -> Result<Value, VerbError> {
+    let entries = crate::pages::page_entries(snapshot);
     let keys: Vec<String> = entries.iter().map(|e| e.key.clone()).collect();
     let db = |e: rusqlite::Error| VerbError::runtime(e.to_string());
     let (mut tags, names) = (landing.tags_by_page(&keys).map_err(db)?, landing.display_names(&keys).map_err(db)?);
@@ -105,7 +107,8 @@ async fn landing_cards(landing: &Landing, gateway: &str) -> Result<Value, VerbEr
         .map(|e| {
             let (plugin, page) = e.key.split_once('/').unwrap_or((&e.key, &e.name));
             let display = names.iter().rev().find(|(k, _)| *k == e.key).map(|(_, n)| n.clone());
-            json!({"key": e.key, "plugin": plugin, "page": page, "display": display.unwrap_or_else(|| e.name.clone()), "href": e.href, "tags": tags.remove(&e.key).unwrap_or_default()})
+            let home = &snapshot["homes"][plugin];
+            json!({"project": home["project"], "scope": home["scope"], "key": e.key, "plugin": plugin, "page": page, "display": display.unwrap_or_else(|| e.name.clone()), "href": e.href, "tags": tags.remove(&e.key).unwrap_or_default()})
         })
         .collect();
     Ok(json!({"cards": cards}))

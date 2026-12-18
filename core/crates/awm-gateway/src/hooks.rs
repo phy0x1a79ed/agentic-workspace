@@ -128,6 +128,8 @@ pub async fn ensure(gw: &Gateway, plugin: &str) -> Result<bool, String> {
             if let Some(q) = Arc::make_mut(&mut load).plugins.iter_mut().find(|q| q.name == plugin) {
                 q.pages = pages;
             }
+            drop(load);
+            gw.write_pages();
         }
         Err(e) => tracing::warn!("plugin {plugin}: pages not resolved after install: {e}"),
     }

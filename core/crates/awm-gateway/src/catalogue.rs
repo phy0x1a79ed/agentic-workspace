@@ -17,6 +17,9 @@ use serde_json::Value;
 use crate::hub::ServiceView;
 use crate::loader::{CallSpec, Plugin};
 
+/// The plugin that serves the pages to browsers: the node's portal.
+pub const PORTAL_PLUGIN: &str = "auth";
+
 /// One plugin of a near node as it calls this one: its key and its declared calls.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -119,6 +122,8 @@ struct Inner {
     announce: PeerCallers,
     /// The local plugins' keys and calls, for the caller lists.
     plugin_calls: Vec<PluginCalls>,
+    /// The local services that publish no tool, each true when it answers its plugin's pages.
+    toolless: BTreeMap<String, bool>,
     policy: Policy,
     node_keys: NodeKeys,
 }
@@ -308,6 +313,10 @@ impl Catalogue {
                 });
             }
         }
+        let toolless = plugins
+            .iter()
+            .flat_map(|p| p.services.iter().filter(|s| s.enabled && s.tools.is_empty()).map(|s| (s.name.clone(), p.page_service() == Some(s))))
+            .collect();
         let local = NodeCatalogue { node: self.node.clone(), connected: true, key: self.key.public(), entries };
         // The gateway announces the service verbs its own verbs call, so each host admits it.
         let gateway = PluginCalls { plugin: GATEWAY_PLUGIN.into(), key: self.key.public(), calls: crate::native::backend_calls() };
@@ -316,7 +325,8 @@ impl Catalogue {
         let (served, callers) = {
             let mut inner = self.write();
             let served = inner.local != local;
-            let callers = inner.announce != announce;
+            let callers = inner.announce != announce || inner.toolless != toolless;
+            inner.toolless = toolless;
             inner.local = local;
             inner.plugin_calls = plugin_calls;
             inner.announce = announce;
@@ -432,20 +442,35 @@ impl Catalogue {
         let inner = self.read();
         let mut lists: BTreeMap<String, CallerList> = BTreeMap::new();
         let all = vec!["*".to_string()];
+        let own = |service: &str| CallerList {
+            service: service.into(),
+            callers: vec![CallerEntry {
+                node: self.node.clone(),
+                plugin: GATEWAY_PLUGIN.into(),
+                key: self.key.public(),
+                verbs: all.clone(),
+                user: all.clone(),
+                emits: all.clone(),
+                sessions: all.clone(),
+            }],
+            ..CallerList::default()
+        };
+        // The portal serves each page and calls the service that answers it.
+        let portal = inner.plugin_calls.iter().find(|p| p.plugin == PORTAL_PLUGIN);
+        for (s, pages) in &inner.toolless {
+            let mut list = own(s);
+            list.callers.extend(portal.filter(|_| *pages).map(|p| CallerEntry {
+                node: self.node.clone(),
+                plugin: p.plugin.clone(),
+                key: p.key.clone(),
+                verbs: all.clone(),
+                sessions: all.clone(),
+                ..CallerEntry::default()
+            }));
+            lists.insert(s.clone(), list);
+        }
         for e in &inner.local.entries {
-            let list = lists.entry(e.service.clone()).or_insert_with(|| CallerList {
-                service: e.service.clone(),
-                callers: vec![CallerEntry {
-                    node: self.node.clone(),
-                    plugin: GATEWAY_PLUGIN.into(),
-                    key: self.key.public(),
-                    verbs: all.clone(),
-                    user: all.clone(),
-                    emits: all.clone(),
-                    sessions: all.clone(),
-                }],
-                ..CallerList::default()
-            });
+            let list = lists.entry(e.service.clone()).or_insert_with(|| own(&e.service));
             let policy = &inner.policy;
             // The streams of `names` that `node`/`plugin` may open from another node.
             let streams = |names: &[String], have: &[String], node: &str, plugin: &str| -> Vec<String> {

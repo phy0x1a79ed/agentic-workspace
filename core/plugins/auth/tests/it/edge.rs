@@ -9,6 +9,7 @@ use awm_plugin_auth::front::{Front, Upstreams};
 use awm_plugin_auth::fronts::{self, Base, Fronts};
 use awm_plugin_auth::gate::{AuthGate, Material, MaterialSource, Used};
 use awm_plugin_auth::landing::Landing;
+use awm_plugin_auth::plugin_pages::PluginPages;
 use awm_plugin_auth::portal::{self, Grants};
 use awm_plugin_auth::tokens;
 use awm_plugin_sdk::testing::StubMesh;
@@ -111,7 +112,8 @@ async fn rig_with_browser(public: bool, browser: bool) -> Rig {
     std::fs::write(&ca_path, CA).unwrap();
     let origin = format!("http://{up}");
     let upstreams = Upstreams { vault: None, tether: None, viewer: Some(origin.clone()) };
-    let front = Front::new(public, upstreams, mesh.hub("auth"), Landing::open(&dir.path().join("landing.db")).unwrap());
+    let plugin_pages = Arc::new(PluginPages::new(&dir.path().join("awm"), mesh.hub("auth"), &origin));
+    let front = Front::new(public, upstreams, mesh.hub("auth"), Landing::open(&dir.path().join("landing.db")).unwrap(), plugin_pages);
     let config = EdgeConfig { upstream: origin, ca_path, ca_download: !public, same_site: if public { "strict" } else { "lax" }, behind_proxy: true, identity_cookies: &[] };
     let edge = Arc::new(Edge::new(Arc::new(AuthGate::new(Arc::new(Fixed))), Arc::new(Grants::new(None, "node")), config, Box::new(front)));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -479,4 +481,99 @@ async fn a_front_with_wake_wakes_on_authenticated_traffic_and_on_refusal() {
     assert_eq!(api.status, 503);
     assert!(!api.body.contains("<meta"));
     woken.recv().await.unwrap();
+}
+
+/// A service with no tool on a stub socket: it answers a call with what it was asked, and echoes
+/// each line of a session. Each hello must come from auth.
+fn stub_service(socket: &std::path::Path) {
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = tokio::net::UnixListener::bind(socket).unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                use tokio::io::AsyncBufReadExt;
+                let (r, mut w) = stream.into_split();
+                let mut lines = tokio::io::BufReader::new(r).lines();
+                let hello: serde_json::Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+                let body: serde_json::Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+                assert_eq!((hello["plugin"].as_str(), hello["to"].as_str()), (Some("auth"), Some("quiet")));
+                let answer = match hello["op"].as_str() {
+                    Some("call") => json!({"ok": true, "result": {"tool": body["tool"], "verb": body["verb"], "args": body["args"]}}),
+                    _ => json!({"ok": true}),
+                };
+                w.write_all(format!("{answer}\n").as_bytes()).await.unwrap();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    w.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+                }
+            });
+        }
+    });
+}
+
+/// A plugin page and its service, served by the portal from `pages.json` with no gateway: the
+/// rig's upstream sees only the usage counts.
+#[tokio::test]
+async fn the_portal_serves_a_page_its_calls_and_its_sessions_from_the_directory() {
+    use futures_util::{SinkExt, StreamExt};
+    let mut rig = rig(false).await;
+    let awm = rig._dir.path().join("awm");
+    let site = rig._dir.path().join("site");
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::write(site.join("index.html"), "<p>quiet</p>").unwrap();
+    std::fs::write(site.join("app.js"), "go()").unwrap();
+    let socket = awm.join("run/sock/quiet.stable.sock");
+    stub_service(&socket);
+    let pages = json!({"plugins": [{"name": "quiet", "pages": [{"name": "main", "dir": site, "entry": "index.html"}], "service": "quiet"}], "homes": {}});
+    std::fs::create_dir_all(awm.join("run")).unwrap();
+    std::fs::write(awm.join("run/pages.json"), pages.to_string()).unwrap();
+    let (alice, operator) = (session("alice"), session("operator"));
+    let json_type = "Content-Type: application/json";
+    let call = r#"{"n":1}"#;
+    let length = format!("Content-Length: {}", call.len());
+
+    let page = send(rig.edge, request("GET", "/p/quiet/main/", &[alice.as_str()]), "").await;
+    assert_eq!((page.status, page.body.as_str()), (200, "<p>quiet</p>"));
+    assert_eq!(rig.seen.recv().await.unwrap().target, "/usage", "a page load is counted");
+    let route = send(rig.edge, request("GET", "/p/quiet/main/some/route", &[alice.as_str()]), "").await;
+    assert_eq!(route.body, "<p>quiet</p>", "a client-side route answers the entry document");
+    rig.seen.recv().await.unwrap();
+    let asset = send(rig.edge, request("GET", "/p/quiet/main/app.js", &[alice.as_str()]), "").await;
+    assert_eq!((asset.status, asset.header("content-type")), (200, Some("text/javascript")));
+    assert_eq!(send(rig.edge, request("GET", "/p/quiet/main", &[alice.as_str()]), "").await.header("location"), Some("/p/quiet/main/"));
+
+    let answer = send(rig.edge, request("POST", "/p/quiet/main/echo", &[alice.as_str(), json_type, length.as_str()]), call).await;
+    assert_eq!(answer.status, 200);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&answer.body).unwrap(), json!({"tool": "quiet", "verb": "echo", "args": {"n": 1}}));
+    assert_eq!(rig.seen.recv().await.unwrap().target, "/usage", "a call is counted");
+
+    let refused: Vec<(&str, &str, &str, Vec<&str>, u16)> = vec![
+        ("a form post", "POST", "/p/quiet/main/echo", vec![alice.as_str(), "Content-Type: text/plain", length.as_str()], 415),
+        ("a machine", "GET", "/p/quiet/main/", vec![operator.as_str()], 404),
+        ("a machine's call", "POST", "/p/quiet/main/echo", vec![operator.as_str(), json_type, length.as_str()], 404),
+        ("no such page", "GET", "/p/quiet/other/", vec![alice.as_str()], 404),
+        ("signed out", "GET", "/p/quiet/main/", vec!["Accept: application/json"], 401),
+    ];
+    for (label, method, target, headers, status) in refused {
+        let body = if method == "POST" { call } else { "" };
+        assert_eq!(send(rig.edge, request(method, target, &headers), body).await.status, status, "{label}");
+    }
+    let not_object = send(rig.edge, request("POST", "/p/quiet/main/echo", &[alice.as_str(), json_type, "Content-Length: 2"]), "[]").await;
+    assert_eq!(not_object.status, 400);
+
+    let url = format!("ws://{}/p/quiet/main/feed", rig.edge);
+    let mut ws_req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(url.as_str()).unwrap();
+    ws_req.headers_mut().insert("cookie", alice.trim_start_matches("Cookie: ").parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws_req).await.unwrap();
+    ws.send(tokio_tungstenite::tungstenite::Message::Text(r#"{"from":"page"}"#.into())).await.unwrap();
+    ws.send(tokio_tungstenite::tungstenite::Message::Text("hello".into())).await.unwrap();
+    assert_eq!(ws.next().await.unwrap().unwrap().into_text().unwrap().as_str(), "hello", "a session frame reaches the service and back");
+    let (head, _) = handshake(rig.edge, websocket_to("/p/quiet/main/feed", &operator)).await;
+    assert!(head.starts_with("HTTP/1.1 403"), "a machine opens no session: {head}");
+    assert!(rig.seen.try_recv().is_err(), "nothing but usage reached the gateway");
+}
+
+fn websocket_to(target: &str, cookie: &str) -> String {
+    let upgrade = ["Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version: 13"];
+    request("GET", target, &upgrade).replace("Connection: close\r\n", "").replace("\r\n\r\n", &format!("\r\n{cookie}\r\n\r\n"))
 }

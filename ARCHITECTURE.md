@@ -66,7 +66,7 @@ The routes are in `server.rs` `router()`. Their roles:
 - `/hub/edge/<node>` is the catalogue link that `awm edge-serve` relays from the node across an edge.
 - `/hub/emit/<service>/<topic>` and `/hub/session/<service>/<kind>` are the WebSocket streams. A session sends its `init` as the first frame. Each opens on a local plugin's socket.
 - `/s/<service>/…` proxies to a plugin's own loopback HTTP listener, its `mount`. A mount answers only while its service is ready.
-- `/p/<plugin>/<page>/` serves a built page.
+- `/p/<plugin>/<page>/` serves a built page to loopback users and the public profile. The portal serves signed-in people itself (§ Serve contract).
 - `/hub/table`, `/hub/tool/<name>` and `/hub/contract/<c>` answer which node and plugin serve a name.
 - `/hub/plugins`, `/hub/reload`, `/hub/install` and `/hub/uninstall` back the native verbs.
 - `/usage` takes and reports usage events.
@@ -250,7 +250,7 @@ The `genai` plugin (`core/plugins/genai`) makes media in named styles over provi
 
 `supervisor.rs` starts every enabled service once the gateway binds, and holds it up. `survival.rs` holds what lets a service outlive the gateway.
 
-A gateway restart is not a stop. `awm.service` sets `KillMode=process`, SIGTERM ends only the gateway, and the services keep running. `awm gateway drain` is the one deliberate stop. It calls the `drain` verb, which stands every service down, empties the journal and ends the gateway. A plain `systemctl stop awm` therefore leaves the services running too, and each exits on its own after the adapter's deadline.
+A gateway restart is not a stop. `awm.service` sets `KillMode=process`, SIGTERM ends only the gateway, and the services keep running. `awm gateway drain` is the one deliberate stop. It calls the `drain` verb, which stands every service down, empties the journal and ends the gateway. A plain `systemctl stop awm` therefore leaves the services running too, until `awm gateway drain`.
 
 - **The journal.** `<AWM_DIR>/services.json` holds, per service, its pid, process group, process start time (`/proc/<pid>/stat` field 22, which guards against pid reuse), service id and breaker state. The supervisor writes it on spawn and on register. A deliberate stop removes the entry before it signals anything. Teardown writes use update-if-exists, so a loop that reports its exit late cannot bring a removed entry back.
 - **Adoption.** Before it spawns anything, the gateway matches each journaled pid and start time against `/proc`. A live match becomes a hub record with no lease and keeps its token file. The service's own register, with the correct token, takes the record over. A 409 answers only while a live control socket holds the name. An adopted pid cannot be waited on, so the supervisor polls `/proc`. An adopted process keeps the `HTTPS_PROXY` it was spawned with, so the journal records its egress port. The new gateway binds that same port, or stands the process down and respawns it. A service with no live journal entry spawns fresh. A journaled pid is never spawned a second time.
@@ -276,7 +276,7 @@ A Python service registers and sends `ready` before `on_start` runs, then finish
 
 ### Service-side give-up
 
-`ServiceAdapter.run()` exits 0 without retry on a stand-down signal: a 409 on register, a control close 4409 or 4404, or a `shutdown` frame. It also exits when the gateway stays unreachable past `AWM_RECONNECT_DEADLINE_S` (default 60 s, the gateway's `adopt_window_s`). The deadline counts from the first failure of the outage, not from the last inbound frame. An idle service receives no frames, so a control socket that stayed up for 5 s counts as a confirmed link, and a new outage starts its own clock and its backoff from 1 s. Without that, a second gateway restart inherited the first outage's clock and ended the service at once.
+`ServiceAdapter.run()` exits 0 without retry on a stand-down signal: a 409 on register, a control close 4409 or 4404, or a `shutdown` frame. It also exits when the gateway stays unreachable past `AWM_RECONNECT_DEADLINE_S` (SDK default 60 s). The supervisor sets it to 30 years for each service it spawns, unless the gateway's own environment sets it, so a supervised service outlives any outage and stands down only on a signal. The value is finite because the Rust SDK's `Duration` rejects infinity. An external service that systemd starts keeps the SDK default. The deadline counts from the first failure of the outage, not from the last inbound frame. An idle service receives no frames, so a control socket that stayed up for 5 s counts as a confirmed link, and a new outage starts its own clock and its backoff from 1 s. Without that, a second gateway restart inherited the first outage's clock and ended the service at once.
 
 ### Gotchas
 
@@ -284,6 +284,7 @@ A Python service registers and sends `ready` before `on_start` runs, then finish
 - **Use `gatewayclient.spawn_supervised` for every long-lived background task.** A bare `asyncio.create_task` whose handle nobody reads leaves the service looking healthy with that capability gone if the task raised on its first line. The wrapper logs at ERROR and respawns. It treats a return as a defect, so a supervised loop must never exit. Check the shutdown flag and skip the tick.
 - **A child that must outlive a drain or a reboot needs its own cgroup.** `KillMode=process` spares a restart, but `awm gateway drain`'s process-group kill does not spare a child in the service's group, and every descendant inherits the cgroup however it forks or `setsid`s. Place a survivor outside the `awm` unit with `systemd-run --user` in a transient unit, as `claude-science` does. The inverse trap is the Claude daemon: a background session inherits the cgroup and environment of whichever process first started the node's `claude daemon`. `cch` refuses to start a session unless its keep unit's daemon runs. Either failure is invisible in dev: the process is simply gone after the next drain.
 - **One gateway per port.** Sandboxes run in parallel on distinct ports.
+- **A service reconnects only to the address it was spawned with.** Its `AWM_HUB_URL` is fixed at spawn. A gateway that comes back on another port, such as a sandbox on `listen = "127.0.0.1:0"`, never hears from its adopted services, kills them as silent past `adopt_window_s` and respawns them. Give a sandbox that tests restarts a fixed port.
 
 ## Dev sandboxes
 
@@ -337,11 +338,15 @@ Resolution is one rule in two places, and they must agree:
 
 ### Serve contract
 
-The gateway serves a page's built `dist/` (the `[[page]]` `dir`, default `pages/<name>/dist`) at `/p/<plugin>/<page>/`. A path with no extension falls back to `index.html`. A page with no built bundle is reported and not served. A plugin's install hook may build its pages: the gateway resolves the plugin's pages again after the hook succeeds. Nothing in the serve path reads frontend source or config. `awm/scripts/build.sh` builds every page, and `awm deploy` runs it.
+The portal and the gateway serve a page's built `dist/` (the `[[page]]` `dir`, default `pages/<name>/dist`) at `/p/<plugin>/<page>/`. A path with no extension falls back to `index.html`. A page with no built bundle is reported and not served. A plugin's install hook may build its pages: the gateway resolves the plugin's pages again after the hook succeeds. Nothing in the serve path reads frontend source or config. `awm/scripts/build.sh` builds every page, and `awm deploy` runs it.
 
-A page reaches the gateway through `@awm/client`: `tool(name).call(verb, args)` posts to `/invoke`, and `openSession` opens `/hub/session/<service>/<kind>`. The needs gate knows the page's plugin by its `Referer`, so a page calls only what its plugin's manifest lists.
+A page reaches the gateway through `@awm/client`: `tool(name).call(verb, args)` posts to `/invoke`, and `openSession` opens `/hub/session/<service>/<kind>`. The gateway knows the page's plugin by its `Referer`.
 
-**CAUTION** The gateway serves a loaded plugin's pages whether or not its service is enabled. A page whose service is down loads and then fails its calls.
+A page reaches its own service with no tool and no gateway in between (`README.md` § *Giving a page its own backend*). The portal (`core/plugins/auth/src/plugin_pages.rs`) serves the page's files, its calls and its sessions from `<AWM_DIR>/run/pages.json`, which the gateway rewrites on each load change. A call dials the service's socket signed with the portal's plugin key, and sends the function name as a verb of the service's own name. The caller list of each plugin's page service (`Plugin::page_service`) names the portal, and no other list does. A function has no level or mode policy of its own, so only a signed-in person reaches one. A machine token gets 404, and the public profile passes none.
+
+**CAUTION** `pages.json` names private plugins. It stays on the node. Never fold it into `catalogue.json`, which crosses edges.
+
+**CAUTION** A loaded plugin's pages are served whether or not its service is enabled. A page whose service is down loads, and each call answers 503 after the portal retries the socket for 5 s.
 
 ## Federation
 

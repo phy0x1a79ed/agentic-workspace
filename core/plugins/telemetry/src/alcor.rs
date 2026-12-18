@@ -413,12 +413,18 @@ mod tests {
         let part = RosterPart::load(tmp.path().join("state"), Some("tony".into()), fleet()).unwrap();
         let mut t = service(Service::new(env(tmp.path(), "alcor")), part).into_test().await.unwrap();
         t.call_as("report", json!({"swarm": "tony", "node": "mizar", "items": [{"type": "hello",
-            "sessions": [{"session_id": "a1"}, {"session_id": "p1", "private": true}]}]}), from("mizar"), None).await.unwrap();
+            "sessions": [{"session_id": "a1"}, {"session_id": "p1", "private": true}],
+            "services": [{"service": "open"}, {"service": "hid", "plugin": "hid"}],
+            "plugins": [{"name": "open"}, {"name": "hid", "private": true}]},
+            {"type": "service", "service": "unlisted", "plugin": "unlisted", "up": true}]}), from("mizar"), None).await.unwrap();
         let events: Vec<_> = t.frames().into_iter().filter(|f| f["topic"] == "sessions").map(|f| f["payload"]["session_id"].clone()).collect();
         assert_eq!(events, [json!("a1")], "no stream names a private session");
 
         let ids = |v: Value| v["nodes"][0]["sessions"].as_array().unwrap().iter().map(|s| s["session_id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         let plugin = Caller { node: "alcor".into(), lane: Lane::Service, ..Caller::default() };
+        let names = |v: &Value| [("services", "service"), ("plugins", "name")].map(|(list, key)| v["nodes"][0][list].as_array().unwrap().iter().map(|r| r[key].as_str().unwrap().to_string()).collect::<Vec<_>>().join(" "));
+        assert_eq!(names(&t.call_as("nodes", json!({}), plugin.clone(), None).await.unwrap()), ["hid open", "open hid"]);
+        assert_eq!(names(&t.call_as("nodes", json!({}), from("alcor"), None).await.unwrap()), ["open", "open"], "nor a private plugin, nor a service no listing named");
         assert_eq!(ids(t.call_as("nodes", json!({}), plugin.clone(), None).await.unwrap()), ["a1", "p1"]);
         let session = Caller { session: Some("s9".into()), ..from("alcor") };
         assert_eq!(ids(t.call_as("nodes", json!({}), session, None).await.unwrap()), ["a1"]);
@@ -439,6 +445,7 @@ mod tests {
         let mizar = seen["nodes"].as_array().unwrap().iter().find(|n| n["node"] == "mizar").unwrap();
         assert_eq!(mizar["sessions"], json!({"all": 1, "need": 1}), "counted, a private one left out");
         assert!(!seen.to_string().contains("invented"), "no session's name or project leaves alcor");
+        assert!(!seen.to_string().contains("\"hid\""), "nor a private plugin");
         assert!(seen["edges"].is_array() && seen["services"].is_array() && seen["mesh"]["nodes"].is_array());
         for verb in ["fleet", "metrics"] {
             assert!(t.call_from("houston", verb, json!({}), edge.clone(), None).await.is_ok(), "{verb} for houston");

@@ -129,6 +129,8 @@ impl Gateway {
             .envs(env.iter().copied())
             .env_remove("AWM_EDGES_FILE")
             .env("AWM_LOG", "info")
+            // A test's services stand down soon after its gateway is killed.
+            .env("AWM_RECONNECT_DEADLINE_S", "10")
             .env("GATEWAY_ONLY_SECRET", "leaked")
             .stderr(std::fs::File::create(state.join("gateway.stderr")).unwrap())
             .spawn()
@@ -1561,4 +1563,125 @@ fn a_plugin_hears_service_and_usage_events() {
     let same_kind = |l: &Value| ["plugin", "surface", "tool", "verb"].iter().all(|k| l[k] == ev[k]);
     assert!(usage_log(&state).iter().any(same_kind), "no line written for the event's kind: {ev}");
     assert!(gw.stop().success());
+}
+
+/// A page posts to its own address and its plugin's service answers, with no tool to show for it.
+/// A plugin installed from a private project is listed only to the sessions inside that project.
+#[test]
+fn a_page_reaches_its_service_with_no_gateway_and_a_private_plugin_is_listed_only_in_its_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let (core, state) = (base.join("core"), base.join("state"));
+    let fake = fake_bin();
+    let exec = |extra: &str| format!("export {extra}\nexec '{}'\n", fake.display());
+    write(&core.join("reflection/awm-plugin.toml"), &fake_manifest("reflection", "reflection", "reflection", ""));
+    write(&core.join("reflection/run.sh"), &exec(&format!("FAKE_TOOL=reflection FAKE_SESSIONS_FILE='{}'", state.join("sessions.json").display())));
+    let page = "\n[[page]]\nname = \"ui\"\ndir = \"ui\"\n";
+    write(&core.join("tooled/awm-plugin.toml"), &fake_manifest("tooled", "tooled", "tooled", page));
+    write(&core.join("tooled/run.sh"), &exec("FAKE_TOOL=tooled"));
+    write(&core.join("tooled/ui/index.html"), "tooled");
+    // The portal: only its name and key matter here, for the caller list of a service with no tool.
+    write(&core.join("auth/awm-plugin.toml"), "[plugin]\nname = \"auth\"\n");
+    write(&state.join("config.toml"), &format!(
+        "node = \"e2e\"\nlisten = \"127.0.0.1:0\"\nworkspace = {base:?}\ncore_roots = [{core:?}]\ntool_wait_s = 30\nsession_cache_s = 0\n"));
+
+    // The private project `hush`, whose scope `dev` ships a page and a service with no tool.
+    let hush = base.join("private/projects/hush");
+    for scope in ["dev", "side"] {
+        write(&hush.join(scope).join(".git"), "gitdir: ../.bare/worktrees/x\n");
+    }
+    let quiet = hush.join("dev/plugin");
+    write(&quiet.join("awm-plugin.toml"), &format!("[plugin]\nname = \"quiet\"\n\n[[service]]\nname = \"quiet\"\n{page}"));
+    write(&quiet.join("run.sh"), &exec("FAKE_TOOL=quiet"));
+    write(&quiet.join("ui/index.html"), "quiet page");
+    write(&state.join("private.json"), &json!({"version": 1, "marks": [{"project": "hush", "path": hush}]}).to_string());
+    let (here, there) = (json!({"ok": true, "known": true, "session_id": format!("cc{:032x}", 1), "trust": "trusted", "mode": null, "cwd": hush.join("side")}), base.join("elsewhere"));
+    let mut outside = here.clone();
+    outside["cwd"] = json!(there);
+    let mut low = here.clone();
+    low["trust"] = json!("cooperative");
+    write(&state.join("sessions.json"), &json!({"41": here, "42": outside, "43": low}).to_string());
+
+    let outlive = [("AWM_DIR", state.to_str().unwrap()), ("AWM_RECONNECT_DEADLINE_S", "60")];
+    let gw = Gateway::start_with(&state, &outlive);
+    let url = gw.url.clone();
+    let (code, out, errout) = cli(&url, &["install", quiet.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out} {errout}\n{}", log(&state));
+    let pins = std::fs::read_to_string(state.join("installed.toml")).unwrap();
+    assert!(pins.contains("project = \"hush\"") && pins.contains("scope = \"dev\""), "the install records where the plugin belongs: {pins}");
+
+    let pages: Value = serde_json::from_str(&std::fs::read_to_string(state.join("run/pages.json")).unwrap()).unwrap();
+    let row = |name: &str| pages["plugins"].as_array().unwrap().iter().find(|p| p["name"] == name).cloned().unwrap_or_default();
+    assert_eq!((row("quiet")["service"].as_str(), row("quiet")["pages"][0]["name"].as_str()), (Some("quiet"), Some("ui")), "{pages}");
+    assert_eq!(row("tooled")["service"], Value::Null, "a service with a tool answers no page: {pages}");
+    assert_eq!(pages["homes"]["quiet"]["project"], "hush", "{pages}");
+    let paths = awm_proto::mesh::Paths::new(&state);
+    let sockets = [awm_proto::mesh::Build::Experimental, awm_proto::mesh::Build::Stable].map(|b| paths.socket("quiet", b));
+    let key = awm_trust::mesh::Key::load_or_create(&state.join("keys/plugins/auth.key")).unwrap();
+    // What the portal sends: the function as a verb of the service's own name, signed as auth.
+    let portal = |op: awm_proto::mesh::Op, body: Value| -> (Value, std::io::BufReader<std::os::unix::net::UnixStream>) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let stream = loop {
+            if let Some(s) = sockets.iter().find_map(|s| std::os::unix::net::UnixStream::connect(s).ok()) {
+                break s;
+            }
+            assert!(Instant::now() < deadline, "no socket of quiet answers: {}", log(&state));
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let line = body.to_string();
+        let hello = awm_trust::mesh::hello(&key, "e2e", "auth", "quiet", op, &line);
+        let mut w = stream.try_clone().unwrap();
+        writeln!(w, "{}\n{line}", serde_json::to_string(&hello).unwrap()).unwrap();
+        let mut r = BufReader::new(stream);
+        let mut answer = String::new();
+        r.read_line(&mut answer).unwrap();
+        (serde_json::from_str(&answer).unwrap(), r)
+    };
+    let call = |verb: &str, args: Value| portal(awm_proto::mesh::Op::Call, json!({"tool": "quiet", "verb": verb, "args": args})).0;
+    let page_works = |when: &str| {
+        assert_eq!(call("echo", json!({"text": "saved"}))["result"], "saved", "{when}: {}", log(&state));
+        let (opened, mut r) = portal(awm_proto::mesh::Op::Session, json!({"kind": "echo", "init": {"page": "ui"}}));
+        assert_eq!(opened["ok"], true, "{when}: {opened}");
+        let mut first = String::new();
+        r.read_line(&mut first).unwrap();
+        assert!(first.contains("\\\"page\\\":\\\"ui\\\""), "{when}: the session opens with its init: {first}");
+    };
+    page_works("with the gateway up");
+    let who = call("whoami", json!({}))["result"].clone();
+    assert_eq!((who["caller_plugin"].as_str(), who["trust"].as_str()), (Some("auth"), Some("trusted")), "{who}");
+    assert_eq!(call("nothing", json!({}))["status"], 404, "a function the service lacks");
+    let count = |plugin: &str| http().post(format!("{url}/usage")).json(&json!({"plugin": plugin, "surface": "page", "name": "ui"})).send().unwrap();
+    assert!(count("quiet").status().is_success(), "the portal counts a page's use");
+
+    let tools = http().get(format!("{url}/hub/table")).send().unwrap().text().unwrap();
+    assert!(tools.contains("tooled") && !tools.contains("quiet"), "a plugin with no tool is in no tool list: {tools}");
+    let listed = |pid: &str| ["plugins", "services", "usage"].map(|verb| {
+        let text = http().post(format!("{url}/invoke")).header("X-Awm-Session-Pid", pid)
+            .json(&json!({"name": "gateway", "args": {"verb": verb}})).send().unwrap().text().unwrap();
+        assert!(text.contains("tooled") || verb == "usage", "{verb} answers: {text}");
+        text.contains("quiet")
+    });
+    assert_eq!(listed("41"), [true; 3], "a session in the plugin's project");
+    assert_eq!(listed("42"), [false; 3], "a session outside it");
+    let (code, rows, _) = cli(&url, &["gateway", "services"]);
+    let rows: Value = serde_json::from_str(&rows).unwrap();
+    let unnamed = rows.as_array().unwrap().iter().find(|r| r["name"] == "private-1").expect("a health check still sees the service");
+    assert_eq!((code, unnamed["status"].as_str(), &unnamed["pid"]), (0, Some("ready"), &Value::Null), "{unnamed}");
+    let mut out = Stream::open_as(&format!("{url}/hub/emit/awm/usage"), &[("X-Awm-Session-Pid", "42".into())]).unwrap();
+    for plugin in ["quiet", "tooled"] {
+        assert!(count(plugin).status().is_success(), "{plugin}");
+    }
+    let Some(awm_proto::WsMsg::Text(first)) = out.next() else { panic!("no usage event") };
+    assert!(first.contains("tooled") && !first.contains("quiet"), "an outside stream skips the private plugin's event: {first}");
+    let bare = http().get(format!("{url}/hub/plugins")).send().unwrap().text().unwrap();
+    assert!(bare.contains("tooled") && !bare.contains("quiet") && !bare.contains("hush"), "a caller that is no session: {bare}");
+    assert!(gw.stop().success());
+
+    // Past the Rust SDK's own 10 s give-up: the supervisor passes the service its deadline.
+    std::thread::sleep(Duration::from_secs(12));
+    page_works("with the gateway down");
+    let gw = Gateway::start_with(&state, &outlive);
+    page_works("after a new gateway came up");
+    let drained = http().post(format!("{}/invoke", gw.url)).json(&json!({"name": "gateway", "args": {"verb": "drain"}})).send().unwrap();
+    assert!(drained.status().is_success(), "{}", drained.text().unwrap());
 }

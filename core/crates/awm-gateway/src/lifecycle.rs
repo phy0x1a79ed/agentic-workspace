@@ -97,13 +97,7 @@ pub fn diff(before: &LoadResult, after: &LoadResult) -> Vec<Change> {
 /// Fill `load.stamps` for every plugin it names. A core plugin with a pin at
 /// `<pins>/<name>.pin` takes the pin's `version`: its binary lives outside its folder.
 pub fn stamp_all(load: &mut LoadResult, core_roots: &[PathBuf], pins: &Path) {
-    let dirs: Vec<(String, PathBuf)> = load
-        .plugins
-        .iter()
-        .map(|p| (p.name.clone(), p.dir.clone()))
-        .chain(load.refused.iter().map(|r| (r.plugin.clone(), r.dir.clone())))
-        .chain(load.skipped_dirs.iter().map(|(n, d)| (n.clone(), d.clone())))
-        .collect();
+    let dirs: Vec<(String, PathBuf)> = load.dirs().map(|(name, dir)| (name.to_string(), dir.to_path_buf())).collect();
     for (name, dir) in dirs {
         let pinned = core_roots.iter().any(|r| dir.starts_with(r)).then(|| pin_field(&pins.join(format!("{name}.pin")), "version")).flatten();
         load.stamps.insert(name, pinned.unwrap_or_else(|| stamp(&dir)));

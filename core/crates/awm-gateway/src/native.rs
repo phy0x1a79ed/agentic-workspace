@@ -9,8 +9,9 @@ use awm_proto::mesh::{CallEntry, Face};
 use awm_proto::{native, CallContext, Caller, Lane, Surface};
 use serde_json::{json, Value};
 
-use crate::gateway::{ApiError, Gateway, ReloadRequest, DESCRIBE};
+use crate::gateway::{alias, ApiError, Gateway, ReloadRequest, DESCRIBE};
 use crate::hub::{Status, Verb};
+use crate::install::Home;
 use crate::loader::ServiceSpec;
 
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(10);
@@ -77,7 +78,7 @@ const GATEWAY_VERBS: [NativeVerb; 41] = [
     ("disable", "Disable the service `name` in <state>/enabled.json and stop it.", NAME, true, Shown::Everywhere),
     ("usage", "Usage per plugin and surface over the last `days` days (default 60).", &[("days", false)], false, Shown::Everywhere),
     ("reload", "Read the plugin roots and the install config again, with no gateway restart. Starts added plugins and stops removed or disabled ones. It restarts nothing unless `restart` (a list of plugin names) names it, with `force` to bypass the crash breaker. The result lists the running plugins whose `[env]` is stale.", &[("restart", false), ("force", false)], true, Shown::Everywhere),
-    ("install", "Install or update plugins from `sources` (a list) or `source`: each a plugin folder or git:<url>@<commit>. All of them load as one change, or none does. A git change asks for Tony's passkey approval first; run it again with `approval`=<request_id> once approved.", &[("source", false), ("sources", false), ("approval", false)], true, Shown::Everywhere),
+    ("install", "Install or update plugins from `sources` (a list) or `source`: each a plugin folder or git:<url>@<commit>. All of them load as one change, or none does. A git change asks for Tony's passkey approval first; run it again with `approval`=<request_id> once approved. They belong to the `project` and `scope` named, else to the scope that holds the folder, else to yours. A plugin of a private project is listed only inside it.", &[("source", false), ("sources", false), ("approval", false), ("project", false), ("scope", false)], true, Shown::Everywhere),
     ("uninstall", "Remove an installed plugin by `name` and stop its services.", NAME, true, Shown::Everywhere),
     ("machines", "Every machine each machines backend knows, up or down, with what it can do. Lists only; it wakes nothing.", &[], false, Shown::Machines),
     ("start", "Start the machine `name` through the backend that owns it. A guarded machine refuses until you ask Tony, then takes `confirm`=true.", MACHINE, true, Shown::Machines),
@@ -170,12 +171,12 @@ impl Gateway {
         let name = || args.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string);
         let named = || name().ok_or_else(|| ApiError::new(400, format!("{verb} needs `name`")));
         match verb {
-            "status" => Ok(self.status()),
-            "plugins" => Ok(self.load_snapshot()),
-            "services" => Ok(self.services_view()),
+            "status" => Ok(self.status(&ctx.caller)),
+            "plugins" => Ok(self.plugins_view(&ctx.caller)),
+            "services" => Ok(self.services_view(&ctx.caller)),
             "usage" => {
                 let days = args.get("days").and_then(Value::as_i64).unwrap_or(crate::usage::WINDOW_DAYS);
-                Ok(json!(self.usage.tally(days)))
+                Ok(self.usage_view(days, &ctx.caller))
             }
             "table" => Ok(self.table_view()),
             "catalogue" => Ok(json!(self.catalogue.files())),
@@ -192,7 +193,9 @@ impl Gateway {
                 let mut sources: Vec<String> =
                     args.get("sources").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
                 sources.extend(args.get("source").and_then(Value::as_str).map(str::to_string));
-                self.install(&sources, args.get("approval").and_then(Value::as_str), ctx.caller.session.as_deref()).await
+                let text = |k: &str| args.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
+                let home = text("project").map(|p| Home { project: p.into(), scope: text("scope").map(str::to_string) });
+                self.install(&sources, text("approval"), home, &ctx.caller).await
             }
             "uninstall" => self.uninstall(&named()?).await,
             "drain" => self.drain(),
@@ -346,8 +349,10 @@ impl Gateway {
         self.read_load().plugins.iter().flat_map(|p| p.services.iter()).find(|s| s.name == name).cloned()
     }
 
-    /// One row per service: each the loaded plugins run, then each other one the hub knows.
-    pub fn services_view(&self) -> Value {
+    /// One row per service: each the loaded plugins run, then each other one the hub knows. A
+    /// private plugin's carry only an alias and their state for a caller outside its project.
+    pub fn services_view(&self, caller: &Caller) -> Value {
+        let hidden = self.hidden_plugins(caller);
         let live: BTreeMap<String, crate::hub::ServiceView> = self.hub.services().into_iter().map(|s| (s.name.clone(), s)).collect();
         let failed = self.supervisor.failed();
         let mut rows = Vec::new();
@@ -377,6 +382,14 @@ impl Gateway {
                 "verbs": h.verbs, "refusal": h.refusal, "mount": h.mount, "tools": [], "front": [],
                 "external": false, "failed": false, "tripped": false, "installing": false,
             }));
+        }
+        for r in &mut rows {
+            let (plugin, name) = (r["plugin"].as_str().unwrap_or_default(), r["name"].as_str().unwrap_or_default());
+            if let Some(alias) = alias(&hidden, plugin, name) {
+                let state = ["enabled", "status", "external", "failed", "tripped", "installing"].map(|k| (k.to_string(), r[k].take()));
+                *r = Value::Object(state.into_iter().collect());
+                r["name"] = json!(alias);
+            }
         }
         json!(rows)
     }
