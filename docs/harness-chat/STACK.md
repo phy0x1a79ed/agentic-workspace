@@ -37,7 +37,7 @@ The harness work (feat/cxh, SDK 0.4.0, the contract) is in `release` since 12e83
 
 ## Waiting on the user
 
-- 2026-12-18: the tree's layout (tree-rework). Asked: what the 90-degree arc shows along its radius and its angle.
+- 2026-12-18: tree/active. Asked: whether a tap on a session opens its chat at once.
 - First use of Houston behind the sign-in: chat, the lock, Events, plans, Files, the terminal, voice and Machines. His findings start the next round.
 - Whether to prune about 814 MB of Docker build cache on alcor.
 - mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
@@ -49,7 +49,6 @@ First use, 2026-12-18. Session "harness chat support" supports Tony while he tri
 - first-use-fixes: built on feat/harness-chat, not released yet. A Codex or DeepSeek start no longer asks for Remote Control, a model with no effort levels can start, the form comes filled in and its model list is kept, dictation on alcor is visible to mizar, the dictation error closes, and the chat has no assistant bubbles and softer colours.
 - machines-slow: "Machine's page is also dead slow". Reproduced: the page holds one request per machine for 20 s, seven fill the six HTTP/1.1 connections a browser gives a site, and any other request waited 18.8 s. The front on mizar now speaks HTTP/2 (cloud feat/houston). Check with Tony that the page fills.
 - tree-rework: "there's a fair bit of design rework I want from the large tree view".
-  - tree/layout: "when I scroll in, it kind of goes into the center and things move off screen"; "maybe like a 90-degree arc would be sufficient, and then we could have some better labels for the date that maybe go off to the right side. So 90-degree arc on the left corner".
   - tree/active: "a show hide. For the currently active tasks, so that I can actually click on them. And when I do click on them, I think the text should already like show up".
   - tree/session-strip: "a timeline style visualization that just stays like a bottom panel that shows the current slice that the main window is showing. And this is just for the sessions. This is the other axis that's not time, but it'll look like a timeline scrubber thing". The strip holds every session in order of angle, and a window on it marks and moves the slice in view.
   - tree/colour: "The coloring by project is fine, but also coloring by active, inactive, waiting, like current status would also probably be good".
@@ -164,4 +163,4 @@ Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4
 
 ## Closed
 
-- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update, migrate-panel, deneb-endpoint, order, harness-side, layout, replaced-summary (given in the chat, nothing to record)
+- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update, migrate-panel, deneb-endpoint, order, harness-side, layout, tree/layout, replaced-summary (given in the chat, nothing to record)

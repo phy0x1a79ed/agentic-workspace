@@ -253,3 +253,17 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - Phone: a bottom bar with Tree, Events, New, Machines and the lock. A session replaces the screen, with Chat, Events, Status and Files as tabs that also swipe. The terminal is inside Files.
 - Desktop: with no session open, the tree fills the middle and all waiting events are on the right. An open session puts the tree or the events on the left, the chat in the middle, and Events, Status or Files on the right. The columns can be dragged. Machines shows in the middle.
 - For the tree in the build: fold fewer sessions by default, and narrow the sideways gaps as the view zooms in.
+
+## tree/layout, 2026-12-18
+
+**Question.** What replaces the circular session tree, whose zoom pulls to the centre and pushes things off screen?
+
+**Tony's words.** "maybe like a 90-degree arc would be sufficient, and then we could have some better labels for the date that maybe go off to the right side. So 90-degree arc on the left corner". On what the outer edge is, now or the past: "A", now.
+
+**Design.**
+- The tree is a 90-degree arc with its corner at the bottom left. This changes the circular tree of cases/session-tree.
+- Radius is still time, and the outer edge is now. Recent sessions get the most room. Angle still puts related sessions side by side.
+- The corner stays fixed while the view zooms, so nothing slides off towards a centre.
+- Date labels sit along the right side.
+
+**Where it landed.** Not built. It waits for the other tree topics in `STACK.md`.
