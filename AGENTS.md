@@ -39,7 +39,7 @@ Run this at session start. Run it again any time to refresh.
 
 ## MCP tools
 
-The `awm` MCP server (`awm mcp`) is registered in `<workspace>/.mcp.json`. Its surface comes live from the running feature services: one top-level tool per domain, such as `scope`, `journal` and `search`. Call each with `{ "verb": "<name>", "args": { … } }`. Every session lists `gateway`, which runs the node, `tools`, which runs this session's list, and the tools this node's agents call most.
+The `awm` MCP server (`awm mcp`) is registered in `<workspace>/.mcp.json`. Its surface comes live from the running feature services: one top-level tool per domain, such as `scope`, `journal` and `search`. Call each with `{ "verb": "<name>", "args": { … } }`. Every session lists `gateway`, which runs the node, `tools`, which runs this session's list, `basic`, which shows Tony a file, question or report in Houston, and the tools this node's agents call most.
 
 Discover the catalog. Do not memorize it.
 

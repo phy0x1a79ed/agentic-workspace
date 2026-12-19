@@ -39,7 +39,6 @@ The harness work (feat/cxh, SDK 0.4.0, the contract) is in `release` since 12e83
 ## Waiting on the user
 
 - 2026-12-19: Tony's look at the tree after his first findings (it goes round, keeps its colours, opens ended chats, links cleared sessions) at Codex pictures in the chat, at two waiting messages going in together, and at Retire.
-- basic-listed: no session is offered the tool `basic`. The gateway lists the 10 tools used most on a node, so a new one never gets in. Proposal: list it always, beside `gateway` and `tools`.
 - fork-link: a session in a scope branched from another scope has no link to it. Proposal: `scope create` with `from_branch` records the latest session of that scope as the parent.
 - 2026-12-18: Tony's try of release 869ccfc2 after a reload: Qwen, Codex, dictation, Machines, the chat's look.
 - altair's Claude sign-in ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17. He renewed mizar's on 2026-12-18, and it ends 2027-01-17.

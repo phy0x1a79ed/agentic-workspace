@@ -52,6 +52,12 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - The chat's header has Retire, with one confirmation. It calls `reflection stop`, which also wakes the sessions that wait on this one.
 - The chat stays readable. A message to a session that has stopped resumes it.
 
+## basic-listed, 2026-12-19
+
+Every session on every harness lists the tool `basic`, beside `gateway` and `tools`. Tony: "ok -> delegate to subagent". The gateway's daily pick keeps the 10 tools used most on a node, so a new tool never got in. `basic` is not ranked and takes no place in the pick.
+
+**Where it landed.** `core/crates/awm-gateway/src/pick.rs` and `session_list`.
+
 ## cases/images-and-files, 2026-12-17
 
 **Question.** How do files go both ways, and does the chat keep a copy or a link?
