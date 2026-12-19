@@ -2,7 +2,7 @@
 //!
 //! A scope is a channel. Every post lives once, as one row of the `journals` LanceDB source
 //! (`<AWM_DIR>/services/kb/lance/journals/`), with its tag ids and citations in that row.
-//! journal.db (`<AWM_DIR>/services/journal/journal.db`, schema v6, opened in place) keeps the
+//! journal.db (`<AWM_DIR>/services/journal/journal.db`, schema v7, opened in place) keeps the
 //! relational state: the tag registry, its history and clashes, edit history, inbox cursors,
 //! read receipts and session lineage. Its post tables are the pre-redux record, frozen after
 //! the cutover that copies them into LanceDB.
@@ -309,7 +309,7 @@ impl Journals {
         awm_dir.join("services").join("kb").join("lance").join("journals")
     }
 
-    /// Open journal.db in place (migrating a node below v6), open the `journals` source, run
+    /// Open journal.db in place (migrating a node below v7), open the `journals` source, run
     /// the cutover on the first start and the startup reconcile. The cutover gate refuses the
     /// open until the source holds every post of `scope_posts`.
     pub async fn open(awm_dir: &Path, embedder: Option<Arc<dyn Embedder>>, opts: Opts) -> Result<Arc<Journals>> {

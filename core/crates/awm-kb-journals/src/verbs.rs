@@ -56,8 +56,8 @@ impl Journals {
         Ok((move |p: &Post| self.visible(&bound, &sight, p, &n2), names))
     }
 
-    fn note_reads(&self, who: &Who, posts: &[Post]) {
-        if let Err(e) = self.record_reads(who.session.as_deref(), posts) {
+    fn note_reads(&self, who: &Who, posts: &[Post], opened: bool) {
+        if let Err(e) = self.record_reads(who.session.as_deref(), posts, opened) {
             tracing::info!("journal reads not recorded: {e}");
         }
     }
@@ -149,7 +149,7 @@ impl Journals {
             let (visible, names) = self.visible_fn(who, if answered { who.reach() } else { sight })?;
             let Some(mut p) = found.filter(|p| visible(p)) else { return Ok(json!({"posts": [], "total": 0})) };
             if !remote {
-                self.note_reads(who, std::slice::from_ref(&p));
+                self.note_reads(who, std::slice::from_ref(&p), true);
             }
             let thread = nest(&p, &self.thread_posts(p.root()).await?, &visible, &names);
             p.comments = Some(count(&thread));
@@ -190,7 +190,7 @@ impl Journals {
             (self.fetch(&q).await?, None, None)
         };
         if !remote {
-            self.note_reads(who, &posts);
+            self.note_reads(who, &posts, false);
         }
         let shown: Vec<Value> = posts.iter_mut().map(|p| p.to_dict(&names)).collect();
         let mut out = json!({"total": shown.len(), "posts": shown});
@@ -214,12 +214,16 @@ impl Journals {
             Lane::Service => truthy_str(a, "session").and_then(|s| awm_plugin_sdk::ids::SessionId::checked(&s)).or(who.session.clone()),
             _ => who.session.clone(),
         };
-        Ok(json!({"ok": true, "recorded": self.record_reads(session.as_deref(), &[post])?}))
+        Ok(json!({"ok": true, "recorded": self.record_reads(session.as_deref(), &[post], true)?}))
     }
 
     pub async fn h_reads(&self, a: &Value, who: &Who) -> Result<Value> {
         if who.peer() {
             return Err(Fail::permission("a session's reads stay on its own node"));
+        }
+        if let Some(many) = a.get("sessions").and_then(Value::as_array) {
+            let sessions: Vec<String> = many.iter().filter_map(Value::as_str).filter_map(awm_plugin_sdk::ids::SessionId::checked).map(|s| s.to_string()).collect();
+            return Ok(json!({"opened": self.opens(sessions, &who.sight()).await?}));
         }
         let named = a.get("session").filter(|v| truthy(v));
         let session = match named {
@@ -528,8 +532,8 @@ pub fn specs() -> Vec<(&'static str, String, Value)> {
                 p("query", "string", false, ""), p("author", "string", false, ""), p("post_id", "string", false, ""),
                 p("limit", "integer", false, ""), p("offset", "integer", false, ""), p("before_ts", "string", false, ""),
                 p("order", "string", false, "'asc' (oldest-first) or 'desc' (newest-first). Default: 'desc' for tags='journal', else 'asc' within one scope.")])),
-        ("reads", "The journals a session read through fetch, newest first: the candidates to cite at debrief. Also lists the citations its own journals already make. session defaults to yours.".into(),
-         json!([p("session", "string", false, ""), p("limit", "integer", false, "")])),
+        ("reads", "The journals a session read through fetch, newest first: the candidates to cite at debrief. Also lists the citations its own journals already make. `opened` is when the session first asked for that one journal, and null when only a list or a search handed it over. session defaults to yours.".into(),
+         json!([p("session", "string", false, ""), p("sessions", "array", false, "Session ids. Answers instead with the journals that each of them opened, first opened first."), p("limit", "integer", false, "")])),
         ("note_read", "Record that the calling session read one journal post through another service, such as search get (sessions.md R15). For services, not agents.".into(),
          json!([p("post_id", "string", true, ""), p("session", "string", false, "The session that read it. Honoured only from another service, which reads on a session's behalf.")])),
         ("inbox", "What a scope has not read yet: one line per post, newest first, bounded. Each line has the post id, author, age, a gist (its title, leading heading or first sentence), whether it looks like it asks for action, and its length. It also lists comments on threads the scope started, wherever they live. Read one in full with fetch(post_id=\u{2026}). The read cursor belongs to the scope, so the next session there starts where this one acknowledged. Posts the scope wrote itself are never unread. Mark read with ack(through=<ack_through>).".into(),

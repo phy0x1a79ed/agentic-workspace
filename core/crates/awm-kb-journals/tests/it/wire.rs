@@ -165,3 +165,26 @@ async fn failures_carry_the_class_the_python_raised() {
         assert_eq!(got.err().map(|e| e.class), Some(class), "{verb} {args}");
     }
 }
+
+#[tokio::test]
+async fn reads_tells_an_opened_journal_from_a_listed_one() {
+    let r = rig().await;
+    let reader = format!("cc{}", "1".repeat(32));
+    let me = Who { session: Some(reader.clone()), ..Who::service() };
+    let (a, b) = (r.post("awm", "dev", "agent:awm/dev", "a", json!(["journal"])).await, r.post("awm", "dev", "agent:awm/dev", "b", json!(["journal"])).await);
+    let opened = || async { r.call("reads", json!({"sessions": [reader, "not an id"]})).await.unwrap()["opened"].clone() };
+
+    r.call_as("fetch", json!({"project": "awm", "scope": "dev"}), &me).await.unwrap();
+    assert_eq!(opened().await, json!({}), "a list opens nothing");
+
+    r.call_as("fetch", json!({"post_id": b.id}), &me).await.unwrap();
+    r.call_as("fetch", json!({"project": "awm", "scope": "dev"}), &me).await.unwrap();
+    let got = opened().await;
+    let rows = got[&reader].as_array().unwrap();
+    assert_eq!((rows.len(), rows[0]["journal"].clone(), rows[0]["project"].clone()), (1, json!(b.id), json!("awm")));
+
+    let mine = r.call_as("reads", json!({}), &me).await.unwrap();
+    let marks: BTreeMap<String, bool> = mine["reads"].as_array().unwrap().iter().map(|x| (str_of(&x["journal"]), x["opened"].is_i64())).collect();
+    assert_eq!(marks, BTreeMap::from([(a.id, false), (b.id, true)]), "both stay candidates to cite, and a later list keeps the mark");
+    r.call_as("reads", json!({"sessions": [reader]}), &peer("away")).await.expect_err("reads stay on their node");
+}

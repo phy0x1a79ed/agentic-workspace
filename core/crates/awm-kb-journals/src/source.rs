@@ -199,12 +199,12 @@ impl Journals {
         Ok(out)
     }
 
-    /// One post as a search document, recorded as read by `session`.
+    /// One post as a search document, recorded as opened by `session`.
     pub async fn document(&self, id: &str, sight: &Sight, session: Option<&str>) -> Result<Option<Map<String, Value>>> {
         let names = self.tag_names()?;
         let doc = Shelf { index: &self.index, names: &names, embedder: None }.document(id, sight).await?;
         if let (Some(_), Some(_)) = (&doc, session) {
-            self.record_reads(session, self.get_post(id).await?.as_slice())?;
+            self.record_reads(session, self.get_post(id).await?.as_slice(), true)?;
         }
         Ok(doc)
     }
