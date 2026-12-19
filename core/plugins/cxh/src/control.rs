@@ -110,8 +110,11 @@ impl App {
         self.ensure_loaded(&rpc, rec).await?;
         let live = self.live(rec);
         let input = json!([{"type": "text", "text": body}]);
-        if live.status == Status::Active {
+        if live.status == Status::Active || !live.queued.is_empty() {
             self.enqueue(&rpc, &rec.thread, body, input).await?;
+            if live.status != Status::Active {
+                self.release_queue(&rpc, &rec.thread).await;
+            }
             return Ok(json!({"ok": true, "submitted": true, "confirmed": "enqueued", "text": body}));
         }
         let ask = json!({"threadId": rec.thread, "input": input, "collaborationMode": Self::collaboration(rec)});
@@ -167,8 +170,19 @@ impl App {
         let rec = self.target(args, who)?;
         self.attached().await;
         let Some(turn) = self.live(&rec).turn else { return Ok(json!({"ok": true, "interrupted": false})) };
-        self.rpc().await?.call("turn/interrupt", json!({"threadId": rec.thread, "turnId": turn})).await?;
+        let rpc = self.rpc().await?;
+        rpc.call("turn/interrupt", json!({"threadId": rec.thread, "turnId": turn})).await?;
+        if !self.live(&rec).queued.is_empty() {
+            self.release_queue(&rpc, &rec.thread).await;
+        }
         Ok(json!({"ok": true, "interrupted": true}))
+    }
+
+    /// Start the turn of the next waiting message. After an interrupt the server holds its queue until told to.
+    async fn release_queue(&self, rpc: &Rpc, thread: &str) {
+        if let Err(e) = rpc.call("thread/queue/start", json!({"threadId": thread})).await {
+            tracing::info!("cxh: the queue of {thread} was not started: {e}");
+        }
     }
 
     /// Let a session's thread go: stop its turn, then archive it (`Retired`, which a resume
@@ -456,6 +470,26 @@ pub mod tests {
         let waiting = app.live(&rec).queued;
         assert_eq!(waiting.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["one", "two", "three", "from sam@mizar [cx0a]: hi", "gone", "four"]);
         assert!(waiting[0].client_id == waiting[2].client_id && waiting[2].client_id != waiting[4].client_id);
+    }
+
+    /// The server holds its queue after an interrupt.
+    #[tokio::test]
+    async fn an_interrupt_lets_the_waiting_messages_in_and_so_does_a_message_to_a_held_queue() {
+        let (_dir, app, srv) = fixture().await;
+        let rec = record("launch-a", THREAD);
+        app.store.save(&rec).unwrap();
+        app.rpc().await.unwrap();
+        let args = json!({"session_id": crate::store::tests::R9});
+        let busy = || app.server.tracker.change(THREAD, |l| (l.status, l.turn, l.subscribed) = (Status::Active, Some("t1".into()), true));
+        busy();
+        app.interrupt(&args, &Who::default()).await.unwrap();
+        assert_eq!(count(&srv, "thread/queue/start"), 0, "nothing waits");
+        app.server.tracker.enqueued(THREAD, Queued { entry: "e1".into(), client_id: "q1".into(), text: "one".into(), at: 5 });
+        app.interrupt(&args, &Who::default()).await.unwrap();
+        assert_eq!(srv.calls.lock().unwrap().last().unwrap().0, "thread/queue/start");
+        app.server.tracker.change(THREAD, |l| (l.status, l.turn) = (Status::Idle, None));
+        app.send_text(&rec, "two").await.unwrap();
+        assert_eq!((count(&srv, "thread/queue/update"), count(&srv, "thread/queue/start"), count(&srv, "turn/start")), (1, 2, 0));
     }
 
     pub fn count(srv: &fake::Fake, method: &str) -> usize {

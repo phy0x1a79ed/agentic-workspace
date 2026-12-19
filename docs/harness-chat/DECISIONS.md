@@ -33,7 +33,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Design.**
 - Houston shows what each harness gives. Codex and DeepSeek stream word by word. Claude's messages appear whole, and streaming them is later work.
 - A message sent while the agent is busy goes in at the harness's own next good point, without stopping the agent. Houston does not hold it to the end of the turn.
-- A waiting message has a "force now" button. Stop is a separate button.
+- A waiting message has a "force now" button. Stop is a separate button. Both end the turn, and the waiting messages go in at once. Codex and DeepSeek hold their queue after an interrupt, so cxh and dsh start it again. Tony, 2026-12-19: "force didnt work", "the old message is still there".
 - The session tree posts "selected" to the board, and chat loads the latest page from that machine. A sent message shows sending, then received. One "working" line folds the steps. A reconnect asks only for what it missed.
 
 ## chat/waiting-messages, 2026-12-19
