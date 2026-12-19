@@ -14,6 +14,8 @@ name
 
 ## Waiting on the user
 
+- authenticator: pick Opus's build, and let its builder make the fixes before the phone test. Recommended 2026-12-19.
+- name: Iris, Milo, Wren, his own pick, or later with the secretary.
 - Tony renews mizar's Claude sign-in by hand between 2026-12-19 and 2026-12-22, because `credentials` will not exist by then. He was told on 2026-12-17.
 
 ## Preferences
@@ -49,12 +51,15 @@ name
 
 ## Workers
 
-Both started on 2026-12-18 from commit e892af2a of project `authenticator`, with the same prompt. Each reports to this session when done. Judging follows `briefs/authenticator.md` § Tests and judging.
+Both builders finished on 2026-12-19 and stay open. The start commit is e892af2a of project `authenticator`. The project has no backup remote.
 
-- `authenticator/opus`: Opus, medium, session cce7dcf8d766534e51b02064860d892183.
-- `authenticator/astra`: gpt-6.3-astra, medium, session cx01a28cca0b3b7902a60600abb1181f11.
-  - Reported 2026-12-18 at f8bec842: all 42 tests pass on altair in 23 min, by its own run. It did not fork the 2FAS app. It wrote a new app of 531 Kotlin lines that compiles only upstream's `core/otp`, with its own screens and storage. Judging must weigh this against the fork decision. Its USB socket accepts the root and adb shell users while the app is open.
-- The tests pass on a model build and catch 31 broken ones (`awm/acceptance/selfcheck` in scope `feat-acceptance`). The project has no backup remote yet.
+- `authenticator/opus` at 5b891d15, session cce7dcf8d766534e51b02064860d892183. The real 2FAS app, cut down. Build 1 in the reviews.
+- `authenticator/astra` at f8bec842, session cx01a28cca0b3b7902a60600abb1181f11. A new app around upstream's `core/otp`. Build 2 in the reviews.
+- This session rebuilt both commits and ran all tests again on altair: 42 of 42 each, in 77 and 22 minutes. Both blind reviews (`reviews/`) prefer Opus's build. Neither reviewer trusts either build with real codes yet.
+- Fixes for Opus's build, checked in its code by this session: the reminder makes the plugin drop every later answer until it reconnects (`service.py` `on_frame`, `pairing.py` `mark_reminded`), the inherited export can write all keys without a password, an answered code can still be collected after a cut-off, and `adb` is not limited to USB.
+- Fixes from the reviews, not checked: the unlocked app stays open for 30 s after leaving it, the pairing prompt does not name the relay, setup does not ask for the battery exemption, and the plugin needs an account of its own.
+- License: 107 upstream files carry BUSL-1.1 headers, the first from August 2026, while LICENSE and README say GPL-3.0. 105 of them are in Opus's build, the Keystore code included. Upstream has no BUSL text in the repository.
+- The signing keys of Opus's build exist only on altair under `/tmp/scratch/authenticator-opus`.
 
 ## Closed
 
