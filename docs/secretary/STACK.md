@@ -10,7 +10,7 @@ Tony, 2026-12-17: "I want like a special persistent agent for me that could act 
 
 ## Current
 
-watching
+memory
 
 ## Waiting on the user
 
@@ -26,8 +26,6 @@ watching
 
 ## Stack (top first)
 
-- watching: "help me keep track of key events and help me schedule"
-  - Wealthsimple: "I kind of don't want to watch stocks every day because it's bad for my heart." Proposed: no daily moves, only things to act on or things that are wrong.
 - memory: what it keeps between conversations, and where.
 - sight: "Absolutely everything." Includes private projects. Open: who can read its transcripts.
 - distance: "there will maybe be like multiple models running this, just so there can be some distance between things like email and all the power."
@@ -63,4 +61,4 @@ Both started on 2026-12-18 from commit e892af2a of project `authenticator`, with
 
 ## Closed
 
-- gate, action-window, peers, passwords, handles, authenticator, sign-ins, purchases, accounts
+- gate, action-window, peers, passwords, handles, authenticator, sign-ins, purchases, accounts, watching

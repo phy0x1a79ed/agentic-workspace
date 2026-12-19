@@ -146,3 +146,19 @@ This file holds one section per closed topic of the helper agent interview, in t
 - **Wealthsimple**: look only, in alcor's browser. Tony signs in himself, because `secrets` holds no copy.
 
 **Where it landed.** Design only. Not tested: Google Messages and Outlook in alcor's browser, and how long a Wealthsimple sign-in lasts there.
+
+## watching, 2026-12-18
+
+**Question.** What does the secretary tell Tony without being asked, and when?
+
+**Tony's words.** "help me keep track of key events and help me schedule". On Wealthsimple: "I kind of don't want to watch stocks every day because it's bad for my heart." On a morning and an evening summary: "B -> breif for today; summary/review of what happened".
+
+**Design.**
+- **Right away**: something goes wrong if he does not see it within a few hours, such as a meeting moved to today, a failed payment, a security alert, or a person who waits on him with a deadline. It goes to his phone.
+- **Morning brief**: today's calendar, who waits on a reply, and deadlines that come up.
+- **Evening review**: what happened today, what the secretary did, and what is still open.
+- **Only when asked**: everything else.
+- Wealthsimple never shows prices or daily moves. It speaks up about a failed deposit, a transfer or sign-in he may not have made, a tax form or a deadline.
+- "Don't tell me about these" and "always tell me about this" hold from then on.
+
+**Where it landed.** Design only. Both summaries are Events entries in Houston. The times are not set.
