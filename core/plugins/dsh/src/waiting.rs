@@ -100,7 +100,8 @@ impl Waiting {
         set.len() != before
     }
 
-    /// The stream opened again: the fork replays what is still pending.
+    /// The stream closed. The next one replays what is still pending, and a fork that restarted
+    /// holds none of it.
     pub fn reset(&self) {
         self.0.lock().unwrap().clear();
     }
