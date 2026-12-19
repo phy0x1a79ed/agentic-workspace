@@ -288,8 +288,11 @@ pub mod stub {
 
     async fn respond(State(stub): State<Stub>, Json(body): Json<Value>) -> Json<Value> {
         let mut g = stub.0.lock().unwrap();
+        // The fork's rule for a question that takes one label: a label or free text, never both.
+        let answers = body.pointer("/result/value/answer/answers").and_then(Value::as_array);
+        let both = answers.into_iter().flatten().any(|a| a.get("custom").is_some() && a["selected"] != json!([]));
         g.responses.push(body);
-        Json(g.receipt.clone().unwrap_or_else(|| json!({"accepted": true})))
+        Json(g.receipt.clone().unwrap_or_else(|| if both { json!({"accepted": false, "reason": "bad-response"}) } else { json!({"accepted": true}) }))
     }
 
     /// Serve the stub on an ephemeral loopback port and answer the port.
