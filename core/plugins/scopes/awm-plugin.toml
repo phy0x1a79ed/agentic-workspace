@@ -35,7 +35,7 @@ soft = true
 
 [[calls]]
 tool = "journal"
-verbs = ["brief_set", "journal_query"]
+verbs = ["brief_set", "journal_query", "session_parent"]
 soft = true
 
 [[calls]]

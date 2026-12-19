@@ -9,7 +9,7 @@ use awm_store::{Migration, Store};
 
 use crate::Fail;
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA_SQL: &str = "\
 -- Identity (kept relational — all in the scopes DB) -------------------
@@ -86,6 +86,19 @@ CREATE TABLE IF NOT EXISTS scope_counters (
 );
 ";
 
+/// `session` is the last to claim the scope. `forked_from` is the session whose scope this one
+/// was branched from, until the first claim turns it into that session's parent.
+const SESSIONS_SQL: &str = "\
+CREATE TABLE IF NOT EXISTS scope_sessions (
+    project      TEXT NOT NULL,
+    scope        TEXT NOT NULL,
+    session      TEXT,
+    forked_from  TEXT,
+    PRIMARY KEY (project, scope)
+);
+INSERT OR IGNORE INTO scope_sessions (project, scope, session) SELECT project, scope, session FROM scope_claims;
+";
+
 /// The Python's `EMBEDDINGS_DDL`, for a fresh database only.
 const EMBEDDINGS_SQL: &str = "\
 CREATE TABLE IF NOT EXISTS embeddings (
@@ -104,7 +117,7 @@ CREATE TABLE IF NOT EXISTS embeddings (
 CREATE VIRTUAL TABLE IF NOT EXISTS embeddings_fts USING fts5(text, tokenize='porter unicode61');
 ";
 
-const MIGRATIONS: [Migration; 4] = [
+const MIGRATIONS: [Migration; 5] = [
     Migration { from: 2, sql: "DROP INDEX IF EXISTS idx_agents_parent;\nALTER TABLE agents DROP COLUMN parent_id;\n" },
     Migration {
         from: 3,
@@ -113,12 +126,13 @@ const MIGRATIONS: [Migration; 4] = [
     Migration { from: 4, sql: CLAIMS_SQL },
     // v6 dropped the claims' `job` columns, which every v5 store has since lost.
     Migration { from: 5, sql: "" },
+    Migration { from: 6, sql: SESSIONS_SQL },
 ];
 
-/// Open `scopes.db` and bring it to v6.
+/// Open `scopes.db` and bring it to v7.
 pub fn open(path: &std::path::Path) -> Result<Store, Fail> {
     let store = Store::open(path)?;
-    let schema = format!("{SCHEMA_SQL}{CLAIMS_SQL}{EMBEDDINGS_SQL}");
+    let schema = format!("{SCHEMA_SQL}{CLAIMS_SQL}{SESSIONS_SQL}{EMBEDDINGS_SQL}");
     store.init(&schema, SCHEMA_VERSION, &MIGRATIONS)?;
     Ok(store)
 }

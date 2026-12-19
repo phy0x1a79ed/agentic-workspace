@@ -491,6 +491,10 @@ impl<G: Gateway> App<G> {
         if !is_ok(&out) {
             return Ok(out);
         }
+        // The first link wins, and the claim links a session to the one its scope was branched from.
+        if let Some(parent) = self.actor(frame).await.as_ref().and_then(|a| text(a, "session_id")) {
+            self.record_parent(&sid, parent, "start").await;
+        }
         if let Some(place) = &place {
             out = self.start_claim(&p, place, out).await;
             if !is_ok(&out) {
@@ -509,9 +513,6 @@ impl<G: Gateway> App<G> {
                 return Ok(json!({"ok": false, "stopped": self.undo_start(&p, &sid).await, "reason": why}));
             }
             out["trust"] = json!(level);
-        }
-        if let Some(parent) = self.actor(frame).await.as_ref().and_then(|a| text(a, "session_id")) {
-            self.record_parent(&sid, parent, "start").await;
         }
         Ok(out)
     }

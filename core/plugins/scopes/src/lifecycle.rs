@@ -731,6 +731,11 @@ impl Op {
         if !tags.is_empty() {
             self.set_tags(project, Some(scope), &json!(tags))?;
         }
+        if let Some(from) = req.from_branch.as_deref() {
+            if let Err(e) = self.default_branch(&bare).and_then(|default| self.note_fork(project, scope, from, &default)) {
+                tracing::warn!("scope {project}/{scope}: the fork from {from} was not noted: {e}");
+            }
+        }
         let warning = self.set_brief(project, scope, req.context.as_deref());
         if let Err(e) = self.after_create(true) {
             tracing::warn!("scope {project}/{scope}: hygiene count failed: {e}");
