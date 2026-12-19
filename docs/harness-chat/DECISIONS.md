@@ -376,6 +376,7 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 - A parent is always the older session.
 - A cleared session begins at its clear, not at the start of its job. It follows the session before it. Where that one wrote no journal and is not in the tree, it follows the one before that.
 - A session that only reads another session's files gets no link. The Codex fork of gen3d/topology showed this on 2026-12-19.
+- A scope branched from another scope remembers that scope's last session. The first session to claim the new scope gets it as its parent. Tony, 2026-12-19: "sure A". The session that started it wins over this link. A branch from the project's default branch links nothing. Forks made before this have no link.
 - Lines to the other parents show only for the selected session. Tony: "I can go with A."
 
 **Evidence.** Last 30 days, 100 sessions, with a lone fetch standing in for an open: of 55 opens with no citation, 41 stay and 14 cross projects. 46 sessions get a parent from a citation or an open, and 14 have two or more.

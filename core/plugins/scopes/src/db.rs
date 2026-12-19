@@ -1,4 +1,4 @@
-//! `scopes.db` at schema v6, unchanged from the Python, and the identity rows: projects,
+//! `scopes.db` at schema v7, and the identity rows: projects,
 //! users and agents (a scope's row).
 //!
 //! The `embeddings` tables are created on a fresh database, as the Python did, and never
