@@ -27,6 +27,8 @@ accounts
 ## Stack (top first)
 
 - accounts: "I want this to be plugged in to everything that I can plug into." He named UBC mail, Google Calendar, Slack and Wealthsimple. Text messages: his phone is unknown.
+  - texts: his phone is Android. He wants search only, with no sending. "it should be able to search at least. send can be off the table." Asked: A, Google Messages in alcor's browser, copied now and then into a private store (recommended, covers RCS), or B, a backup app that saves texts to Google Drive.
+  - WhatsApp: no official API reads personal chats. Asked whether he uses it.
 - watching: "help me keep track of key events and help me schedule"
   - Wealthsimple: "I kind of don't want to watch stocks every day because it's bad for my heart." Proposed: no daily moves, only things to act on or things that are wrong.
 - memory: what it keeps between conversations, and where.
@@ -56,9 +58,11 @@ accounts
 
 ## Workers
 
-- authenticator: approved 2026-12-18. Next: create the project, write the acceptance tests, then start Opus and gpt-6.3-astra, both medium. Tony: "no, start now". The project exists, with the tests in scope `feat-acceptance`.
+Both started on 2026-12-18 from commit e892af2a of project `authenticator`, with the same prompt. Each reports to this session when done. Judging follows `briefs/authenticator.md` § Tests and judging.
 
-None is running.
+- `authenticator/opus`: Opus, medium, session cce7dcf8d766534e51b02064860d892183.
+- `authenticator/astra`: gpt-6.3-astra, medium, session cx01a28cca0b3b7902a60600abb1181f11.
+- The tests pass on a model build and catch 31 broken ones (`awm/acceptance/selfcheck` in scope `feat-acceptance`). The project has no backup remote yet.
 
 ## Closed
 
