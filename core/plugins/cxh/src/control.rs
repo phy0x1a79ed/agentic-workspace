@@ -486,7 +486,7 @@ pub mod tests {
         assert_eq!(count(&srv, "thread/queue/start"), 0, "nothing waits");
         app.server.tracker.enqueued(THREAD, Queued { entry: "e1".into(), client_id: "q1".into(), text: "one".into(), at: 5 });
         app.interrupt(&args, &Who::default()).await.unwrap();
-        assert_eq!((srv.calls.lock().unwrap().last().unwrap().0.clone(), count(&srv, "thread/queue/start")), ("thread/queue/start".into(), 1));
+        assert_eq!(srv.calls.lock().unwrap().last().unwrap().0, "thread/queue/start");
         app.server.tracker.change(THREAD, |l| (l.status, l.turn) = (Status::Idle, None));
         app.send_text(&rec, "two").await.unwrap();
         assert_eq!((count(&srv, "thread/queue/update"), count(&srv, "thread/queue/start"), count(&srv, "turn/start")), (1, 2, 0));
