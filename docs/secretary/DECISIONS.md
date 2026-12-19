@@ -131,3 +131,18 @@ This file holds one section per closed topic of the helper agent interview, in t
 - A clear request goes straight to a filled cart. When the secretary is unsure, it asks first and gives options. This is judgement, as in any conversation with him, and not a rule for shopping alone.
 
 **Where it landed.** Design only. The asking rule also belongs to the `conversation` topic.
+
+## accounts, 2026-12-18
+
+**Question.** How does the secretary reach each of Tony's accounts?
+
+**Tony's words.** "I want this to be plugged in to everything that I can plug into." On texts: "it should be able to search at least. send can be off the table." On UBC mail in the browser or forwarded to Gmail: "A C is already done, but Id liek for a proper conenction as well".
+
+**Design.**
+- **Texts**: Google Messages in alcor's browser, paired once. awm copies new messages into a private, searchable store on alcor. The tool has no send function.
+- **UBC mail**: Outlook in alcor's browser, for search, replies and sending after Tony's OK. The mail that already forwards to his Gmail gives quick notice of new mail. A reply always goes out from the UBC address.
+- **Google Calendar**: Tony approves the Calendar scope once. The secretary reads freely and changes his own events when he asks. An event that notifies other people waits for his OK in Events.
+- **Gmail, Slack, Teams, Discord**: as awm reads them today. Sending goes through the action window.
+- **Wealthsimple**: look only, in alcor's browser. Tony signs in himself, because `secrets` holds no copy.
+
+**Where it landed.** Design only. Not tested: Google Messages and Outlook in alcor's browser, and how long a Wealthsimple sign-in lasts there.

@@ -10,7 +10,7 @@ Tony, 2026-12-17: "I want like a special persistent agent for me that could act 
 
 ## Current
 
-accounts
+watching
 
 ## Waiting on the user
 
@@ -26,9 +26,6 @@ accounts
 
 ## Stack (top first)
 
-- accounts: "I want this to be plugged in to everything that I can plug into." He named UBC mail, Google Calendar, Slack and Wealthsimple. Text messages: his phone is unknown.
-  - texts: his phone is Android. He wants search only, with no sending. "it should be able to search at least. send can be off the table." Asked: A, Google Messages in alcor's browser, copied now and then into a private store (recommended, covers RCS), or B, a backup app that saves texts to Google Drive.
-  - WhatsApp: no official API reads personal chats. Asked whether he uses it.
 - watching: "help me keep track of key events and help me schedule"
   - Wealthsimple: "I kind of don't want to watch stocks every day because it's bad for my heart." Proposed: no daily moves, only things to act on or things that are wrong.
 - memory: what it keeps between conversations, and where.
@@ -66,4 +63,4 @@ Both started on 2026-12-18 from commit e892af2a of project `authenticator`, with
 
 ## Closed
 
-- gate, action-window, peers, passwords, handles, authenticator, sign-ins, purchases
+- gate, action-window, peers, passwords, handles, authenticator, sign-ins, purchases, accounts
