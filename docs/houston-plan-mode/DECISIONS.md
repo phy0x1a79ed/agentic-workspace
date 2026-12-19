@@ -104,3 +104,13 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **To test first.** Whether a Codex agent in plan mode edits its plan doc when told to.
 
 **Where it landed.** Not built.
+
+## after-approval, 2026-12-18
+
+**Question.** What happens right after Approve?
+
+**Tony's words.** "A", for "Your rule applies to all three".
+
+**Design.** The agent lists its tasks, compacts itself and starts on the plan, as Tony's global instructions say, in all three harnesses. There is one Approve button. `core/plugins/loadout/harness/cx.md` tells Codex to skip directives about `ExitPlanMode`, so it must map that rule to Codex's own approval. `ds.md` gets the same check.
+
+**Where it landed.** Not built.

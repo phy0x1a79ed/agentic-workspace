@@ -4,11 +4,11 @@
 
 ## Current
 
-after-approval
+shipping
 
 ## Waiting on the user
 
-- after-approval: whether an approval compacts first in all three harnesses. The plan-file choice was shown to him with it, and he can object.
+- shipping: the Claude fix first, or everything together.
 
 ## Preferences
 
@@ -16,7 +16,6 @@ after-approval
 
 ## Stack (top first)
 
-- after-approval: carry on directly, or compact first.
 - shipping: the Claude fix first, or everything together.
 
 ## Facts
@@ -37,3 +36,4 @@ None.
 - approval-event
 - entering
 - plan-file
+- after-approval
