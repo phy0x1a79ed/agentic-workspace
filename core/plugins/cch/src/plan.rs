@@ -1,16 +1,21 @@
-//! The `plan` and `plan_answer` verbs: the plan that waits for a person, and the answer to it.
+//! The `plan`, `plan_answer` and `plan_mode` verbs: the session's plan doc, its state, and the
+//! person's answer to it.
 //!
-//! The plan is the last `ExitPlanMode` call in the transcript with no result yet. The answer is
-//! keys pressed in the dialog, found by the words of its options: their numbers move with the mode
-//! and the settings. A screen that does not read as the plan dialog gets no key, and an answer
-//! counts only once the transcript holds the call's result.
+//! The transcript says whether plan mode is on and whether an `ExitPlanMode` call waits. The text is
+//! the doc's, because the call's own input can be empty. The answer is keys pressed in the dialog,
+//! found by the words of its options: their numbers move with the mode and the settings. A screen
+//! that does not read as the plan dialog gets no key, and an answer counts only once the transcript
+//! holds the call's result.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
+use awm_harness::claude::home::ClaudeHome;
+use awm_plan::{self as plan, Doc, Mode};
 use regex::Regex;
 use serde_json::{json, Value};
 use tokio::time::{sleep, Instant};
@@ -32,21 +37,6 @@ const APPROVE: [&str; 3] = ["bypass permissions", "manually approve edits", "aut
 
 static OPTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*([❯›▶])?\s*(\d+)\.\s+(.*\S)\s*$").expect("valid regex"));
 
-/// The plan that waits.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Plan {
-    pub id: String,
-    pub at: i64,
-    pub text: String,
-    pub path: Option<String>,
-}
-
-impl Plan {
-    pub fn json(&self) -> Value {
-        json!({"id": self.id, "at": self.at, "text": self.text, "path": self.path})
-    }
-}
-
 /// The whole lines in the last `window` bytes of the file, and whether that reaches its start.
 pub(crate) fn tail_lines(file: &mut File, size: u64, window: u64) -> io::Result<(Vec<String>, bool)> {
     let from = size.saturating_sub(window);
@@ -61,57 +51,181 @@ pub(crate) fn tail_lines(file: &mut File, size: u64, window: u64) -> io::Result<
     Ok((pieces.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect(), from == 0))
 }
 
-fn plan_call(line: &str) -> Option<Plan> {
-    if !line.contains("ExitPlanMode") {
-        return None;
-    }
-    let Ok(Value::Object(entry)) = serde_json::from_str::<Value>(line) else { return None };
-    if str_of(entry.get("type")) != "assistant" || truthy(entry.get("isSidechain")) {
-        return None;
-    }
+/// The result of call `id` in `entry`: whether it is an error, and its text.
+fn answered(entry: &serde_json::Map<String, Value>, id: &str) -> Option<(bool, String)> {
     let blocks = entry.get("message")?.get("content")?.as_array()?;
-    let call = blocks.iter().rev().find(|b| str_of(b.get("type")) == "tool_use" && str_of(b.get("name")) == "ExitPlanMode")?;
-    let input = call.get("input")?;
-    Some(Plan {
-        id: str_of(call.get("id")).to_string(),
-        at: stamp_ms(&entry),
-        text: str_of(input.get("plan")).to_string(),
-        path: input.get("planFilePath").and_then(Value::as_str).map(str::to_string),
-    })
+    let block = blocks.iter().find(|b| str_of(b.get("type")) == "tool_result" && str_of(b.get("tool_use_id")) == id)?;
+    let text = match block.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts.iter().map(|p| str_of(p.get("text"))).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    };
+    Some((truthy(block.get("is_error")), text))
 }
 
-/// The result line of call `id` among `lines`: whether it is an error, and its text.
+/// The result line of call `id` among `lines`.
 fn result_of(lines: &[String], id: &str) -> Option<(bool, String)> {
     let key = format!("\"tool_use_id\":\"{id}\"");
     lines.iter().rev().filter(|l| l.contains(&key)).find_map(|l| {
         let Ok(Value::Object(entry)) = serde_json::from_str::<Value>(l) else { return None };
-        let blocks = entry.get("message")?.get("content")?.as_array()?;
-        let block = blocks.iter().find(|b| str_of(b.get("type")) == "tool_result" && str_of(b.get("tool_use_id")) == id)?;
-        let text = match block.get("content") {
-            Some(Value::String(s)) => s.clone(),
-            Some(Value::Array(parts)) => parts.iter().map(|p| str_of(p.get("text"))).collect::<Vec<_>>().join("\n"),
-            _ => String::new(),
-        };
-        Some((truthy(block.get("is_error")), text))
+        answered(&entry, id)
     })
 }
 
-/// The newest `ExitPlanMode` call of the transcript at `path` that has no result, if it is the last call.
-pub fn waiting(path: &Path) -> io::Result<Option<Plan>> {
+/// What a transcript says of plan mode, read forward line by line.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Trail {
+    pub mode: Mode,
+    /// The `ExitPlanMode` call that has no result.
+    pub call: Option<String>,
+    /// The text that call carried, when it carried any.
+    given: String,
+    path: Option<PathBuf>,
+    /// Whether any line named the mode, and whether a plan mode of the trail ended.
+    marked: bool,
+    ended: bool,
+}
+
+const MARKS: [&str; 4] = ["\"permission-mode\"", "\"plan_mode", "ExitPlanMode", "\"tool_result\""];
+
+impl Trail {
+    fn of(lines: &[String]) -> Trail {
+        let mut trail = Trail::default();
+        for line in lines.iter().filter(|l| MARKS.iter().any(|m| l.contains(m))) {
+            if let Ok(Value::Object(entry)) = serde_json::from_str::<Value>(line) {
+                if !truthy(entry.get("isSidechain")) {
+                    trail.take(&entry);
+                }
+            }
+        }
+        trail
+    }
+
+    fn turn(&mut self, on: bool, at: i64) {
+        self.marked = true;
+        if on && !self.mode.on {
+            (self.mode.on, self.mode.since) = (true, at);
+        } else if !on && self.mode.on {
+            self.end(false);
+        }
+    }
+
+    fn end(&mut self, approved: bool) {
+        self.mode = Mode { on: false, proposed: false, approved, ..self.mode };
+        (self.call, self.ended) = (None, true);
+    }
+
+    fn take(&mut self, entry: &serde_json::Map<String, Value>) {
+        let at = stamp_ms(entry);
+        match str_of(entry.get("type")) {
+            "permission-mode" => self.turn(str_of(entry.get("permissionMode")) == "plan", at),
+            "attachment" => {
+                let Some(mark) = entry.get("attachment") else { return };
+                let kind = str_of(mark.get("type"));
+                if !kind.starts_with("plan_mode") || truthy(mark.get("isSubAgent")) {
+                    return;
+                }
+                self.path = mark.get("planFilePath").and_then(Value::as_str).map(PathBuf::from).or(self.path.take());
+                self.turn(kind != "plan_mode_exit", at);
+            }
+            "assistant" => {
+                let blocks = entry.get("message").and_then(|m| m.get("content")).and_then(Value::as_array);
+                let asked = blocks.into_iter().flatten().rev().find(|b| str_of(b.get("type")) == "tool_use" && str_of(b.get("name")) == "ExitPlanMode");
+                if let Some(call) = asked {
+                    self.turn(true, at);
+                    (self.call, self.mode.proposed) = (Some(str_of(call.get("id")).to_string()), true);
+                    self.given = call.get("input").map(|i| str_of(i.get("plan")).to_string()).unwrap_or_default();
+                }
+            }
+            "user" => {
+                let Some(id) = self.call.clone() else { return };
+                match answered(entry, &id) {
+                    Some((true, _)) => (self.call, self.mode.proposed) = (None, false),
+                    Some((false, _)) => self.end(true),
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether the trail of the transcript's last `reach` bytes, widened until `enough`, is whole.
+fn trail(path: &Path, reach: u64, enough: impl Fn(&Trail) -> bool) -> io::Result<Trail> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
     let mut window = TAIL_START;
     loop {
         let (lines, whole) = tail_lines(&mut file, size, window)?;
-        if let Some(at) = lines.iter().rposition(|l| plan_call(l).is_some()) {
-            let plan = plan_call(&lines[at]).expect("found above");
-            return Ok(result_of(&lines[at + 1..], &plan.id).is_none().then_some(plan));
-        }
-        if whole || window >= TAIL_REACH {
-            return Ok(None);
+        let trail = Trail::of(&lines);
+        if whole || enough(&trail) || window >= reach {
+            return Ok(trail);
         }
         window *= 4;
     }
+}
+
+/// The mode this plugin switched a session to, with the transcript's size then. Claude Code writes
+/// the new mode into the transcript only with its next turn, and that line then replaces this.
+static SWITCHED: LazyLock<Mutex<HashMap<String, (bool, u64, i64)>>> = LazyLock::new(Mutex::default);
+
+fn switched(uuid: &str, path: &Path) -> Option<(bool, i64)> {
+    let (on, size, at) = *SWITCHED.lock().unwrap().get(uuid)?;
+    let mut file = File::open(path).ok()?;
+    let now = file.metadata().ok()?.len();
+    let since = tail_lines(&mut file, now, now.saturating_sub(size) + 1).ok()?.0;
+    if Trail::of(&since).marked {
+        SWITCHED.lock().unwrap().remove(uuid);
+        return None;
+    }
+    Some((on, at))
+}
+
+/// Remember that session `uuid` was switched, for [`look`] and [`planning`].
+pub fn note_switch(uuid: &str, path: Option<&Path>, on: bool) {
+    let size = path.and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len());
+    SWITCHED.lock().unwrap().insert(uuid.to_string(), (on, size, crate::watcher::now_ms()));
+}
+
+/// Whether the session is in plan mode, for a row of `list`.
+pub fn planning(uuid: &str, path: &Path) -> bool {
+    match switched(uuid, path) {
+        Some((on, _)) => on,
+        None => trail(path, 4 * TAIL_START, |t| t.marked).is_ok_and(|t| t.mode.on),
+    }
+}
+
+/// The plan doc Claude Code keeps for session `uuid`: its name ends with the id.
+fn doc_path(home: &ClaudeHome, uuid: &str) -> Option<PathBuf> {
+    let end = format!("-of-{uuid}.md");
+    std::fs::read_dir(home.root.join("plans")).ok()?.flatten().find(|f| f.file_name().to_string_lossy().ends_with(&end)).map(|f| f.path())
+}
+
+/// What `plan` answers with, and the call that waits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Look {
+    pub mode: Mode,
+    pub call: Option<String>,
+    pub doc: Option<Doc>,
+}
+
+/// Read the session's plan. `held` says that its process runs and may wait on a dialog.
+pub fn look(home: &ClaudeHome, uuid: &str, path: &Path, held: bool) -> io::Result<Look> {
+    let found = doc_path(home, uuid);
+    let reach = if found.is_some() { TAIL_REACH } else { 4 * TAIL_START };
+    let mut t = trail(path, reach, |t| t.mode.on || t.ended)?;
+    if !held {
+        (t.call, t.mode.proposed) = (None, false);
+    }
+    if let Some((on, at)) = switched(uuid, path) {
+        if on != t.mode.on {
+            t.mode = Mode { on, since: at, proposed: false, approved: on && t.mode.approved };
+            t.call = None;
+        }
+    }
+    let doc = found.or(t.path.take()).and_then(|p| Doc::read(&p));
+    let given = Some(t.given).filter(|g| t.call.is_some() && !g.trim().is_empty()).map(|text| Doc { text, path: None, at: t.mode.since });
+    Ok(Look { mode: t.mode, call: t.call, doc: doc.or(given) })
 }
 
 // --- the dialog ---------------------------------------------------------------
@@ -201,29 +315,31 @@ async fn confirmed(path: &Path, id: &str) -> Option<(bool, String)> {
     }
 }
 
-/// Answer plan `id` of the session `job` names, through the dialog on its screen.
+/// Answer the proposed plan of the session `job` names, through the dialog on its screen.
 pub async fn answer<E: Effects>(
     fx: &E,
-    id: &str,
+    version: &str,
     approve: bool,
     reason: &str,
     job: Option<&str>,
     caller: Option<&str>,
 ) -> Result<Value, ControlError> {
     let reason = reason.trim();
-    if !approve && reason.is_empty() {
-        return Ok(refused("rejecting a plan needs a reason"));
-    }
     let t = resolve(fx, job, caller).await?;
     require_running(&t)?;
-    let Some(path) = transcript::path_for(fx.home(), t.session_id.as_deref().unwrap_or_default()).await else {
+    let uuid = t.session_id.clone().unwrap_or_default();
+    let Some(path) = transcript::path_for(fx.home(), &uuid).await else {
         return Ok(refused("the session has no transcript here"));
     };
-    let wait = path.clone();
-    let plan = crate::verbs::blocking(move || waiting(&wait)).await;
-    if !matches!(&plan, Ok(Some(p)) if p.id == id) {
-        return Ok(refused("that plan is not the one waiting"));
+    let (home, from) = (fx.home().clone(), path.clone());
+    let seen = match crate::verbs::blocking(move || look(&home, &uuid, &from, true)).await {
+        Ok(seen) => seen,
+        Err(e) => return Ok(refused(e)),
+    };
+    if let Some(no) = plan::refusal(seen.mode, seen.doc.as_ref(), approve, reason, version) {
+        return Ok(no);
     }
+    let Some(id) = seen.call else { return Ok(refused("no plan waits for an answer")) };
     let mut sess = fx.open_screen(&t).await?;
     let _held = sess.hold().await?;
     let pressed = press_answer(&mut sess, approve, reason).await;
@@ -231,7 +347,7 @@ pub async fn answer<E: Effects>(
     if let Err(why) = pressed? {
         return Ok(refused(why));
     }
-    match confirmed(&path, id).await {
+    match confirmed(&path, &id).await {
         Some((error, _)) if error == approve => Ok(refused("the transcript holds the opposite answer to the one pressed")),
         Some(_) => Ok(json!({"ok": true, "answered": true})),
         None => Ok(refused("the keys were pressed, but the transcript shows no answer yet")),
@@ -296,30 +412,62 @@ mod tests {
         assert_eq!(parse_dialog("no dialog here\n 1. Yes\n 2. Tell Claude what to change\n"), None);
     }
 
-    fn write(dir: &Path, lines: &[Value]) -> PathBuf {
-        let path = dir.join("s.jsonl");
-        std::fs::write(&path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
-        path
-    }
+    const UUID: &str = "eb8e3f20-37a7-4a4a-8e2f-9e5374ae8869";
 
-    fn call(id: &str, plan: &str) -> Value {
-        json!({"type": "assistant", "timestamp": "2026-01-01T00:00:00.000Z", "message": {"content": [
-            {"type": "tool_use", "id": id, "name": "ExitPlanMode", "input": {"plan": plan, "planFilePath": "/p/plan.md"}}]}})
+    fn call(id: &str, input: Value) -> Value {
+        json!({"type": "assistant", "timestamp": "2026-01-01T00:00:02.000Z", "message": {"content": [{"type": "tool_use", "id": id, "name": "ExitPlanMode", "input": input}]}})
     }
 
     fn result(id: &str, error: bool) -> Value {
         json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "is_error": error, "content": "ok"}]}})
     }
 
+    fn pm(mode: &str) -> Value {
+        json!({"type": "permission-mode", "permissionMode": mode})
+    }
+
+    fn mark(kind: &str) -> Value {
+        json!({"type": "attachment", "timestamp": "2026-01-01T00:00:01.000Z", "attachment": {"type": kind, "planFilePath": "/gone.md"}})
+    }
+
+    /// The lines 2.1.353 writes, whose `ExitPlanMode` has an empty input: the text is the doc's.
     #[test]
-    fn the_waiting_plan_is_the_last_call_without_a_result() {
+    fn the_transcript_gives_the_state_and_the_doc_gives_the_text() {
         let dir = tempfile::tempdir().unwrap();
-        let path = write(dir.path(), &[call("p1", "# One"), result("p1", false), call("p2", "# Two")]);
-        let plan = waiting(&path).unwrap().unwrap();
-        assert_eq!((plan.id.as_str(), plan.text.as_str(), plan.path.as_deref()), ("p2", "# Two", Some("/p/plan.md")));
-        let path = write(dir.path(), &[call("p1", "# One"), call("p2", "# Two"), result("p2", true)]);
-        assert_eq!(waiting(&path).unwrap(), None);
-        let path = write(dir.path(), &[json!({"type": "user", "message": {"content": "hi"}})]);
-        assert_eq!(waiting(&path).unwrap(), None);
+        let home = ClaudeHome::at(dir.path(), dir.path().join("trust"));
+        std::fs::create_dir_all(dir.path().join("plans")).unwrap();
+        std::fs::write(dir.path().join(format!("plans/a-b-of-{UUID}.md")), "# One").unwrap();
+        std::fs::write(dir.path().join(format!("plans/a-b-of-{UUID}-agent-a1.md")), "# A subagent's").unwrap();
+        let path = dir.path().join("s.jsonl");
+        let state = |lines: &[Value], held: bool| {
+            std::fs::write(&path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+            let seen = look(&home, UUID, &path, held).unwrap();
+            let out = plan::answer(seen.mode, seen.doc.as_ref());
+            assert_eq!(out["plan"]["text"], "# One");
+            assert_eq!(planning(UUID, &path), seen.mode.on);
+            (seen.mode.on, out["plan"]["state"].as_str().unwrap().to_string(), seen.call)
+        };
+        let is = |on: bool, state: &str, call: Option<&str>| (on, state.to_string(), call.map(str::to_string));
+        let start = [pm("bypassPermissions"), mark("plan_mode")];
+        let with = |more: &[Value]| [&start[..], more].concat();
+        assert_eq!(state(&start, true), is(true, "drafting", None));
+        let asked = with(&[call("p1", json!({})), pm("plan")]);
+        assert_eq!(state(&asked, true), is(true, "proposed", Some("p1")));
+        assert_eq!(state(&asked, false), is(true, "drafting", None), "a stopped session waits for nothing");
+        assert_eq!(state(&with(&[call("p1", json!({})), result("p1", true)]), true), is(true, "drafting", None));
+        let done = with(&[call("p1", json!({})), result("p1", false), mark("plan_mode_exit"), pm("auto")]);
+        assert_eq!(state(&done, true), is(false, "approved", None));
+        assert_eq!(state(&with(&[pm("bypassPermissions")]), true), is(false, "dropped", None));
+    }
+
+    #[test]
+    fn a_switch_counts_until_the_transcript_names_the_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        std::fs::write(&path, format!("{}\n", pm("bypassPermissions"))).unwrap();
+        note_switch("switched", Some(&path), true);
+        assert!(planning("switched", &path));
+        std::fs::write(&path, format!("{}\n{}\n", pm("bypassPermissions"), pm("default"))).unwrap();
+        assert!(!planning("switched", &path));
     }
 }

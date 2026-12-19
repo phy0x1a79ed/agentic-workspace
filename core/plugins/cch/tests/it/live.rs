@@ -26,8 +26,8 @@ async fn the_plan_and_the_work_of_a_scratch_session() {
     let paths = Paths::from_env();
     let home = paths.home.clone();
     let path = transcript::path_for(&home, &uuid).await;
-    let waiting = plan::waiting(path.as_deref().unwrap()).unwrap();
-    println!("waiting: {:?}", waiting.as_ref().map(|p| (&p.id, p.text.len(), &p.path)));
+    let seen = plan::look(&home, &uuid, path.as_deref().unwrap(), true).unwrap();
+    println!("plan: {:?}", awm_plan::answer(seen.mode, seen.doc.as_ref()));
     let session = Session { home: &home, uuid: &uuid, transcript: path.as_deref(), job: Some(&job), pid: std::env::var("LIVE_PID").ok().and_then(|p| p.parse().ok()) };
     println!("work: {}", work::answer(&session));
     if let Ok(agent) = std::env::var("LIVE_AGENT") {
@@ -45,8 +45,8 @@ async fn the_plan_and_the_work_of_a_scratch_session() {
     }
     if act != "none" {
         let fx = Live::new(paths.clone(), Host::live(home.clone(), None), Promises::new(paths.promises_dir()), Never);
-        let id = waiting.expect("a plan waits").id;
-        let out = plan::answer(&fx, &id, act == "approve", "Use a different file name, notes.txt.", Some(&std::env::var("LIVE_REF").unwrap()), None).await;
+        let version = seen.doc.expect("a plan doc").version();
+        let out = plan::answer(&fx, &version, act == "approve", "Use a different file name, notes.txt.", Some(&std::env::var("LIVE_REF").unwrap()), None).await;
         println!("answer: {out:?}");
     }
 }

@@ -63,16 +63,16 @@ const DSH: [(&str, &str, Option<u64>); 8] = [
     ("respond", "Answer what a session waits on: allow or reject an approval, or pick the answer to a question. The harness's own page answers the same asks.", Some(30)),
 ];
 
-pub const CONTRACT_VERBS: [&str; 25] = [
+pub const CONTRACT_VERBS: [&str; 26] = [
     "platform", "resolve", "find", "status", "list", "send", "interrupt", "start", "stop", "resume", "set", "compact", "models",
-    "allowance", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp", "read", "plan", "plan_answer", "work",
+    "allowance", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp", "read", "plan", "plan_answer", "plan_mode", "work",
     "work_output", "work_stop",
 ];
 
 /// The optional parts of harness@1 dsh serves.
 /// `work_output` is left out: the fork shows a client no output of a background command.
-pub const CAPABILITIES: [&str; 13] =
-    ["models", "allowance", "shared_process", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp", "read", "plan", "plan_answer", "work", "work_stop"];
+pub const CAPABILITIES: [&str; 14] =
+    ["models", "allowance", "shared_process", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp", "read", "plan", "plan_answer", "plan_mode", "work", "work_stop"];
 
 /// Every argument `start` honours. reflection refuses any other by name.
 pub const START_OPTIONS: [&str; 15] = [
@@ -128,9 +128,13 @@ fn contract_params(verb: &str) -> Value {
         "plan" | "work" => json!([{"name": "session_id", "type": "string", "required": true, "description": "The session."}]),
         "plan_answer" => json!([
             {"name": "session_id", "type": "string", "required": true, "description": "The session."},
-            {"name": "id", "type": "string", "required": true, "description": "The id of the plan, from `plan`."},
+            pd("version", "string", "The version of the doc the person read, from `plan`. Required to approve."),
             {"name": "approve", "type": "boolean", "required": true, "description": "Approve the plan, or reject it."},
             pd("reason", "string", "What the agent reads when the plan is rejected. Required then."),
+        ]),
+        "plan_mode" => json!([
+            pd("session_id", "string", "The session. Left out, the caller's own."),
+            {"name": "on", "type": "boolean", "required": true, "description": "Enter plan mode, or leave it with nothing approved."},
         ]),
         "work_output" => json!([
             {"name": "session_id", "type": "string", "required": true, "description": "The session."},
@@ -171,8 +175,9 @@ pub fn specs() -> Vec<Spec> {
         verb,
         description: match *verb {
             "read" => "Pages a session's conversation from its end, and follows it. Never writes. The cursors are opaque; a cursor that no longer fits answers code stale_cursor.".into(),
-            "plan" => "The plan that waits for a person's review, or null.".into(),
+            "plan" => "The session's plan doc with its state, and whether plan mode is on.".into(),
             "plan_answer" => "Approve a plan, or reject it with a reason the agent reads. Only the plugin houston may call it.".into(),
+            "plan_mode" => "Put a session in plan mode, or take it out with nothing approved. Only the plugin houston may turn it off or name another session.".into(),
             "work" => "The session's todos, its subagents and its background commands. Never writes.".into(),
             "work_output" => "A background command's output. The fork shows a client none, so it answers unsupported.".into(),
             "work_stop" => "Interrupt a continuable subagent. Only the plugin houston may call it. A background command cannot be stopped.".into(),
@@ -365,6 +370,7 @@ impl App {
             "read" => s.read(args, who).await,
             "plan" => s.plan(args, who).await,
             "plan_answer" => s.plan_answer(args, who).await,
+            "plan_mode" => s.plan_mode(args, who).await,
             "work" => s.work(args, who).await,
             "work_output" => Ok(Sessions::work_output()),
             "work_stop" => s.work_stop(args, who).await,

@@ -58,7 +58,7 @@ fn differences() -> Vec<String> {
 }
 
 /// The listed changes against the baseline. `start` drops both copies of `task_id` and `role`,
-/// which cards no longer take, and its duplicate `suggest`. `private`, `models`, `allowance`, `plan`, `plan_answer`, `work`, `work_output` and `work_stop` are new, and `resolve` takes `key`. `stop` also types /exit into a terminal session. `resume` gains `model` and `effort`. `start`'s `brief` has new help text. `daemon_ensure` names `awm gateway service-restart`. Every verb but `resolve` drops `pid`: the call's identity names the caller. The rows of `list` gain `session_id`, `parent`, `alive`, `transcript` and `task_id`,
+/// which cards no longer take, and its duplicate `suggest`. `private`, `models`, `allowance`, `plan`, `plan_answer`, `plan_mode`, `work`, `work_output` and `work_stop` are new, and `resolve` takes `key`. `stop` also types /exit into a terminal session. `resume` gains `model` and `effort`. `start`'s `brief` has new help text. `daemon_ensure` names `awm gateway service-restart`. Every verb but `resolve` drops `pid`: the call's identity names the caller. The rows of `list` gain `session_id`, `parent`, `alive`, `transcript` and `task_id`,
 /// which the describe does not show: `verbs.rs` tests them.
 #[test]
 fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
@@ -69,6 +69,7 @@ fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
         "read: new verb",
         "plan: new verb",
         "plan_answer: new verb",
+        "plan_mode: new verb",
         "work: new verb",
         "work_output: new verb",
         "work_stop: new verb",
@@ -105,7 +106,7 @@ fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
 
 #[test]
 fn the_timeouts_match_the_python_manifest() {
-    let want: [(&str, Option<u64>); 39] = [
+    let want: [(&str, Option<u64>); 40] = [
         ("platform", None),
         ("resolve", Some(30)),
         ("find", Some(30)),
@@ -134,6 +135,7 @@ fn the_timeouts_match_the_python_manifest() {
         ("read", Some(40)),
         ("plan", Some(30)),
         ("plan_answer", Some(40)),
+        ("plan_mode", Some(60)),
         ("work", Some(30)),
         ("work_output", Some(40)),
         ("work_stop", Some(30)),

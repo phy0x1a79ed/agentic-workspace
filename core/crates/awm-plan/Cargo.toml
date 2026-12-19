@@ -1,0 +1,11 @@
+[package]
+name = "awm-plan"
+description = "A session's plan doc and its states, as every harness plugin answers `plan` with them."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde_json.workspace = true
+sha2 = "0.10"

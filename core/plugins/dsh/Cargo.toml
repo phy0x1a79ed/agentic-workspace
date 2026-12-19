@@ -15,6 +15,7 @@ awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
 awm-projects = { path = "../../crates/awm-projects" }
 awm-sight = { path = "../../crates/awm-sight" }
 awm-proto = { path = "../../sdk/0.4.0/awm-proto" }
+awm-plan = { path = "../../crates/awm-plan" }
 awm-harness = { path = "../../sdk/0.4.0/awm-harness", default-features = false, features = ["hooks"] }
 anyhow.workspace = true
 axum.workspace = true

@@ -25,6 +25,30 @@ impl Phase {
     }
 }
 
+/// What the fork's `plan` projections said of a session's plan mode.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlanMode {
+    pub on: bool,
+    pub since: i64,
+    /// A person's `/plan off` is on its way. Only a command leaves this mark, so a plan mode that
+    /// ends without it ended by an approval.
+    pub leaving: bool,
+    pub approved: bool,
+}
+
+impl PlanMode {
+    /// The state after a projection value `{active, pending}` seen at `now`.
+    pub fn after(&self, active: bool, pending: bool, now: i64) -> PlanMode {
+        match (self.on, active) {
+            (false, true) => PlanMode { on: true, since: now, leaving: pending, approved: self.approved },
+            (true, true) => PlanMode { leaving: pending, ..self.clone() },
+            (true, false) => PlanMode { on: false, leaving: false, approved: !self.leaving, since: self.since },
+            (false, false) => self.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     pub session_id: String,
@@ -65,6 +89,8 @@ pub struct Record {
     /// Absent for a session dsh did not start.
     #[serde(default)]
     pub created_ms: Option<i64>,
+    #[serde(default)]
+    pub plan: PlanMode,
 }
 
 pub struct Records {

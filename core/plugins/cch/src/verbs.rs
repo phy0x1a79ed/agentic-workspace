@@ -36,11 +36,12 @@ pub const DESCRIPTION: &str = "The Claude Code harness: finds, starts, stops, re
 pub const CONTRACT_VERBS: [&str; 12] =
     ["platform", "resolve", "find", "status", "list", "send", "interrupt", "start", "stop", "resume", "set", "compact"];
 /// The optional verbs `platform` lists as capabilities: every verb outside the contract.
-pub const OPTIONAL_VERBS: [&str; 27] = [
+pub const OPTIONAL_VERBS: [&str; 28] = [
     "models",
     "read",
     "plan",
     "plan_answer",
+    "plan_mode",
     "work",
     "work_output",
     "work_stop",
@@ -270,20 +271,27 @@ pub fn specs() -> Vec<Spec> {
         ),
         spec(
             "plan",
-            "The plan that waits for a person: its id, time, whole text and file path, or null. Never writes.",
+            "The session's plan doc with its state, and whether plan mode is on. Never writes.",
             json!([req("session_id", "string", "")]),
             Some(30),
         ),
         spec(
             "plan_answer",
-            "Approve or reject the waiting plan through the session's dialog. Only the plugin houston may call it.",
+            "Approve or reject the proposed plan through the session's dialog. Only the plugin houston may call it.",
             json!([
                 req("session_id", "string", ""),
-                req("id", "string", "The plan's id, from `plan`."),
+                opt("version", "string", "The version of the doc the person read, from `plan`. Required to approve."),
                 req("approve", "boolean", ""),
                 opt("reason", "string", "What the agent reads when the plan is rejected. Required then."),
             ]),
             Some(40),
+        ),
+        spec(
+            "plan_mode",
+            "Put a session in plan mode, or take it out with nothing approved. Only the plugin houston may turn it off or \
+             name another session.",
+            targeted(vec![req("on", "boolean", "")]),
+            Some(60),
         ),
         spec(
             "work",
@@ -748,6 +756,7 @@ impl<B: Backend> App<B> {
                 Ok(contract::refusal(format!("{verb} answers only the plugin houston")))
             }
             "plan_answer" => self.plan_answer(args, who).await,
+            "plan_mode" => self.plan_mode(args, who).await,
             "work_stop" => self.work_stop(args, who).await,
             "caller_of_token" => {
                 Ok(self.backend.isolated().caller_answer(args.get("token").unwrap_or(&Value::Null)).await)
@@ -933,23 +942,36 @@ impl<B: Backend> App<B> {
             Ok(v) => v,
             Err(refusal) => return Ok(refusal),
         };
-        let waiting = match (&v.target, &v.path) {
-            (Some(t), Some(path)) if watcher::read_status(self.backend.home(), t.pid).await.is_none_or(|(s, _)| s == "waiting") => {
-                let path = path.clone();
-                blocking(move || plan::waiting(&path)).await.map_err(Failure::refused)?
-            }
-            _ => None,
+        let Some(path) = v.path else { return Ok(awm_plan::answer(Default::default(), None)) };
+        let held = match &v.target {
+            Some(t) => watcher::read_status(self.backend.home(), t.pid).await.is_none_or(|(s, _)| s == "waiting"),
+            None => false,
         };
-        Ok(json!({"ok": true, "plan": waiting.map(|p| p.json())}))
+        let (home, uuid) = (self.backend.home().clone(), v.uuid);
+        let seen = blocking(move || plan::look(&home, &uuid, &path, held)).await.map_err(Failure::refused)?;
+        Ok(awm_plan::answer(seen.mode, seen.doc.as_ref()))
     }
 
     async fn plan_answer(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
-        let (id, reason) = (text_or_empty(args.get("id")), text_or_empty(args.get("reason")));
-        let op = Op::PlanAnswer { id, approve: bool_lenient(args.get("approve"), false), reason };
+        let (version, reason) = (text_or_empty(args.get("version")), text_or_empty(args.get("reason")));
+        let op = Op::PlanAnswer { version, approve: bool_lenient(args.get("approve"), false), reason };
         if let Err(refusal) = self.viewed(args, who).await? {
             return Ok(refusal);
         }
         self.control(args, who, op).await
+    }
+
+    async fn plan_mode(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
+        let on = bool_lenient(args.get("on"), false);
+        if who.plugin.as_deref() != Some("houston") && (!on || named(args, who)?.is_some()) {
+            return Ok(contract::refusal("an agent can only put its own session in plan mode"));
+        }
+        if session_ref(args)?.is_some() {
+            if let Err(refusal) = self.viewed(args, who).await? {
+                return Ok(refusal);
+            }
+        }
+        self.control(args, who, Op::PlanMode(on)).await
     }
 
     async fn work(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
@@ -1776,7 +1798,7 @@ mod tests {
     #[tokio::test]
     async fn only_houston_may_answer_a_plan_or_stop_work() {
         let b = rig(|f| f);
-        let args = json!({"session_id": R9, "id": "p1", "approve": true});
+        let args = json!({"session_id": R9, "version": "v1", "approve": true, "on": false});
         for (verb, plugin, refused) in [("plan_answer", None, true), ("work_stop", Some("cxh"), true), ("work_stop", Some("houston"), false)] {
             let who = Who { plugin: plugin.map(str::to_string), ..Who::default() };
             let out = b.app.handle(verb, &args, &who).await.unwrap();

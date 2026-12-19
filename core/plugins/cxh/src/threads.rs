@@ -39,14 +39,6 @@ pub struct Queued {
     pub at: i64,
 }
 
-/// The plan the model last proposed in plan mode, which a person has not answered.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Plan {
-    pub id: String,
-    pub at: i64,
-    pub text: String,
-}
-
 /// The longest output kept for one command, and the most commands kept per thread.
 const CMD_BYTES: usize = 256 * 1024;
 const CMDS: usize = 40;
@@ -105,7 +97,6 @@ pub struct Live {
     pub turn: Option<String>,
     /// The mode the server last reported, `plan` or `default`: a change in it is somebody's act.
     pub mode: Option<String>,
-    pub plan: Option<Plan>,
     /// The model's own todo list: `(step, state)` with the contract's state words.
     pub todos: Vec<(String, &'static str)>,
     pub cmds: Vec<Cmd>,
@@ -158,6 +149,8 @@ impl Live {
 /// What a notification asks the plugin to do beyond remembering it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
+    /// The agent proposed its plan with this text, or (None) a message ended the proposal.
+    Plan { thread: String, text: Option<String> },
     /// The model's own todo list changed: `{id, subject, status}` rows for the board card.
     Todos { thread: String, items: Vec<Value> },
     Renamed { thread: String, name: String },
@@ -336,14 +329,15 @@ impl Tracker {
                 let item = &p["item"];
                 let (id, client) = (text(item, "id"), text(item, "clientId"));
                 let at = item["completedAtMs"].as_i64().or(p["completedAtMs"].as_i64()).unwrap_or(0);
-                let plan = (item["type"] == "plan")
-                    .then(|| Some(Plan { id: id.clone()?, at, text: text(item, "text").filter(|t| !t.is_empty())? }))
-                    .flatten();
+                let plan = match item["type"].as_str() {
+                    Some("plan") => text(item, "text").filter(|t| !t.trim().is_empty()).map(Some),
+                    Some("userMessage") => Some(None),
+                    _ => None,
+                };
                 let (kind, exit, status) = (text(item, "type"), item["exitCode"].as_i64(), text(item, "status"));
                 let output = text(item, "aggregatedOutput");
                 let last_task = self.change(&t, |l| {
                     match kind.as_deref() {
-                        Some("userMessage") => l.plan = None,
                         Some("commandExecution") => {
                             let failed = status.is_some_and(|s| s != "completed") || exit.is_some_and(|c| c != 0);
                             if let Some(c) = id.as_deref().and_then(|id| l.cmd(id)) {
@@ -359,11 +353,13 @@ impl Tracker {
                     }
                     l.drafts.retain(|d| Some(&d.id) != id.as_ref());
                     l.queued.retain(|q| Some(&q.client_id) != client.as_ref());
-                    l.plan = plan.or(l.plan.take());
                     kind.as_deref() == Some("commandExecution") && l.status == Status::Idle && l.cmds.iter().all(|c| c.ended.is_some())
                 });
                 self.stir();
-                last_task.then_some(Effect::TurnDone { thread: t })
+                match plan {
+                    Some(text) => Some(Effect::Plan { thread: t, text }),
+                    None => last_task.then_some(Effect::TurnDone { thread: t }),
+                }
             }
             ("turn/plan/updated", Some(t)) => {
                 let steps: Vec<(String, &'static str)> = p["plan"]
@@ -404,10 +400,11 @@ pub mod tests {
     #[test]
     fn a_question_or_an_approval_reads_as_waiting_and_a_finished_turn_as_idle() {
         let t = Tracker::default();
-        let (mut seen, mut plan) = (vec![], None);
+        let (mut seen, mut plans) = (vec![], vec![]);
         for n in notices(ASK) {
-            t.apply(&n);
-            plan = plan.or(t.get("01a2836d-ab44-7441-9175-cb0ee199d9d2").and_then(|l| l.plan));
+            if let Some(Effect::Plan { thread, text }) = t.apply(&n) {
+                plans.push((thread, text));
+            }
             if n.method == "thread/status/changed" {
                 let id = n.params["threadId"].as_str().unwrap();
                 seen.push((id.to_string(), t.get(id).unwrap().state()));
@@ -420,8 +417,9 @@ pub mod tests {
         for id in [plan_thread, approval_thread] {
             assert_eq!(t.get(id).unwrap().state(), "idle");
         }
-        assert!(plan.unwrap().text.starts_with("# Create a greeting file"));
-        assert!(t.get(plan_thread).unwrap().plan.is_none(), "the answer that followed ended the wait");
+        let mut moves = plans.into_iter().filter(|(t, _)| t == plan_thread).map(|(_, text)| text).skip_while(Option::is_none);
+        assert!(moves.next().unwrap().unwrap().starts_with("# Create a greeting file"));
+        assert_eq!(moves.next(), Some(None), "the answer that followed ended the wait");
     }
 
     #[test]
@@ -454,7 +452,7 @@ pub mod tests {
     fn update_plan_becomes_the_cards_todos_with_the_boards_status_words() {
         let t = Tracker::default();
         let todos: Vec<Effect> = notices(PLAN).iter().filter_map(|n| t.apply(n)).collect();
-        let Some(Effect::Todos { items, .. }) = todos.first() else { panic!("no todos in {todos:?}") };
+        let Some(Effect::Todos { items, .. }) = todos.iter().find(|e| matches!(e, Effect::Todos { .. })) else { panic!("no todos in {todos:?}") };
         assert_eq!(items[0], json!({"id": "1", "subject": "Run identity and workspace probe checks", "status": "in_progress"}));
         assert_eq!(items[1]["status"], "pending");
     }
