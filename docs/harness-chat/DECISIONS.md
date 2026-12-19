@@ -326,7 +326,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - No line follows the task. The old one ("sign off ... Do not wait idle") beat a task that said to stay available.
 - Tony drives a session when he has messaged it, or when its task says that he will guide it or that it stays available. It asks him in the chat, and stays open until he or its starter tells it to close.
 - Any other session works alone. It asks with `request_human`, and reports and closes itself when the work is done.
-- A session messages another one only with explicit permission, from Tony or from a line in its task. The session that started it needs none.
+- A session messages another one only with explicit permission, from Tony or from a line in its task. The session that started it needs none. Tony: "that way it doesn't rest on a judgment call by the agent itself."
 - `start_other` gains no parameter.
 
 **Where.** The three copies of the text must agree: `core/plugins/cch/src/lifecycle.rs`, `core/plugins/cxh/src/brief.rs` and `core/plugins/dsh/src/brief.rs`.
