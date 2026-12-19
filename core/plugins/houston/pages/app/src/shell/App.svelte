@@ -207,9 +207,11 @@
         {:else if retiring.state === 'sent'}
           <span class="mut sm">Retiring…</span>
         {:else}
-          <span class="sm" class:mut={retiring.state === 'ask'} role="status">{retiring.why ?? 'Stop this session?'}</span>
-          <button class="pri" onclick={() => retire(session.node, session.id)}>Retire</button>
-          <button class="ghost" onclick={() => (retiring = null)}>Keep</button>
+          <div class="ask">
+            <span class="sm" class:mut={retiring.state === 'ask'} role="status">{retiring.why ?? 'Stop this session?'}</span>
+            <button class="pri" onclick={() => retire(session.node, session.id)}>Retire</button>
+            <button class="ghost" onclick={() => (retiring = null)}>Keep</button>
+          </div>
         {/if}
       {/if}
     </header>

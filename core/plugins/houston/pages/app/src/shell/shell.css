@@ -20,7 +20,9 @@
 
 #sess { position: absolute; inset: 0; background: var(--bg); display: none; flex-direction: column; z-index: 20; }
 #sess.open { display: flex; }
-#shead { display: flex; align-items: center; gap: 4px; padding: 0 6px; min-height: 52px; border-bottom: 1px solid var(--bd); flex: none; }
+#shead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 0 6px; min-height: 52px; border-bottom: 1px solid var(--bd); flex: none; }
+#shead .ask { display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex: 1 0 100%; padding: 0 0 6px 8px; }
+#shead .ask span { flex: 1; }
 #shead .nm { flex: 1; min-width: 0; padding: 5px 4px; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
 .sname { font-weight: 600; font-size: 15px; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 #shead .back { background: none; border: 0; min-width: 44px; padding: 0; display: grid; place-items: center; }
@@ -76,6 +78,7 @@
   #sess, #sess.open { display: contents; }
   #shead { grid-column: 3; grid-row: 1; }
   #shead .back { display: none; }
+  #shead .ask { flex: none; padding: 0; }
   #stabs { grid-column: 5; grid-row: 1; }
   #stabs .tb.chat { display: none; }
   #pager { display: contents; }
