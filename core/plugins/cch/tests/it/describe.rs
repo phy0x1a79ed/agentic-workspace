@@ -58,7 +58,7 @@ fn differences() -> Vec<String> {
 }
 
 /// The listed changes against the baseline. `start` drops both copies of `task_id` and `role`,
-/// which cards no longer take, and its duplicate `suggest`. `private`, `models`, `allowance`, `plan`, `plan_answer`, `work`, `work_output` and `work_stop` are new, and `resolve` takes `key`. `stop` also types /exit into a terminal session. `resume` gains `model` and `effort`. `daemon_ensure` names `awm gateway service-restart`. Every verb but `resolve` drops `pid`: the call's identity names the caller. The rows of `list` gain `session_id`, `parent`, `alive`, `transcript` and `task_id`,
+/// which cards no longer take, and its duplicate `suggest`. `private`, `models`, `allowance`, `plan`, `plan_answer`, `work`, `work_output` and `work_stop` are new, and `resolve` takes `key`. `stop` also types /exit into a terminal session. `resume` gains `model` and `effort`. `start`'s `brief` has new help text. `daemon_ensure` names `awm gateway service-restart`. Every verb but `resolve` drops `pid`: the call's identity names the caller. The rows of `list` gain `session_id`, `parent`, `alive`, `transcript` and `task_id`,
 /// which the describe does not show: `verbs.rs` tests them.
 #[test]
 fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
@@ -78,8 +78,10 @@ fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
         "status: drops param pid",
         "send: drops param pid",
         "interrupt: drops param pid",
+        r#"start: param "brief" changed or moved"#,
         "start: drops param task_id",
         "start: drops param role",
+        "start: drops param brief",
         "start: drops param pid",
         "start: drops param task_id",
         "start: drops param role",

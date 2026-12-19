@@ -120,7 +120,7 @@ fn start_params() -> Value {
         opt("strict_mcp", "boolean", "Load only the awm MCP server, from the workspace config."),
         opt("remote_control", "boolean", "Remote Control, on unless false, named for the session with each `/` as `-`; a plain label names it instead. The result's `link` is the claude.ai link, null with a `link_reason` if it has not connected within a few seconds."),
         opt("pin", "boolean", "Pin the job, so the daemon's idle retirement passes it over. Default true. Stopping a pinned job unpins it and removes it with `claude rm`."),
-        opt("brief", "boolean", "Append the worker lifecycle brief to the system prompt: work in the right scope, ask Tony through the board, sign off and stop when done. Default true."),
+        opt("brief", "boolean", "Append the worker lifecycle brief to the system prompt: work in the right scope, how to reach Tony, and close when done unless Tony drives the session. Default true."),
         opt("started_by", "string", "Who the brief says started the session when no session called, such as 'Tony from Discord'. A calling session is named instead."),
         opt("replaces", "string", "The session_id this session replaces. Its last turns are appended to the prompt, it is stopped (and removed when pinned) if cx started it, and the new session's lineage records it."),
         opt("tags", "array", "Tags to set on the scope (scope tag), such as ['lab', '<person>'] for work a lab member asked for. A tagging failure is returned as a warning and does not stop the start."),
