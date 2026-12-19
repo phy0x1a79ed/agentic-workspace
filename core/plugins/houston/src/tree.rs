@@ -115,11 +115,10 @@ pub fn parse_post(v: &Value) -> Option<Post> {
     })
 }
 
-/// One journal that a session opened: who wrote it, in which project, and when it was first opened.
+/// One journal that a session opened: who wrote it, and when it was first opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Open {
     pub by: String,
-    pub project: String,
     pub at: i64,
 }
 
@@ -131,8 +130,6 @@ pub struct Place {
     node: Option<String>,
     project: Option<String>,
     scope: Option<String>,
-    /// Every project it was seen in.
-    projects: BTreeSet<String>,
     started: Option<i64>,
     seen: i64,
 }
@@ -157,7 +154,6 @@ impl Places {
             let place = kept.entry(s.id.clone()).or_default();
             moved |= place.node.as_ref() != Some(&s.node) || (&place.project, &place.scope) != (&s.project, &s.scope);
             (place.node, place.project, place.scope, place.seen) = (Some(s.node.clone()), s.project.clone(), s.scope.clone(), now);
-            place.projects.extend(s.project.clone());
             place.started = place.started.into_iter().chain(s.started_at).min();
         }
         if !moved {
@@ -287,18 +283,16 @@ fn edges_of(nodes: &[TreeNode], written: &BTreeMap<&str, Vec<&Post>>, live: &[Se
     for child in nodes {
         let posts = written.get(child.id.as_str()).map(Vec::as_slice).unwrap_or_default();
         let opens = from.opens.get(&child.id).map(Vec::as_slice).unwrap_or_default();
-        let place = from.places.get(&child.id);
-        let worked = |project: &str| child.project.as_deref() == Some(project) || posts.iter().any(|p| p.project == project) || place.is_some_and(|p| p.projects.contains(project));
         let opened = |by: &str| opens.iter().filter(|o| o.by == by).map(|o| o.at).min();
-        let cites = posts.iter().flat_map(|p| p.reply_to.iter()).filter_map(|r| author.get(r.as_str())).map(|by| (*by, EdgeKind::Cites, opened(by).unwrap_or(i64::MAX), false));
-        let opens = opens.iter().map(|o| (o.by.as_str(), EdgeKind::Opened, o.at, !worked(&o.project)));
-        let started = started_by(&child.id).into_iter().map(|by| (by, EdgeKind::Started, 0, false));
+        let cites = posts.iter().flat_map(|p| p.reply_to.iter()).filter_map(|r| author.get(r.as_str())).map(|by| (*by, EdgeKind::Cites, opened(by).unwrap_or(i64::MAX)));
+        let opens = opens.iter().map(|o| (o.by.as_str(), EdgeKind::Opened, o.at));
+        let started = started_by(&child.id).into_iter().map(|by| (by, EdgeKind::Started, 0));
 
         let mut claims: BTreeMap<&str, Claim> = BTreeMap::new();
-        for (by, kind, at, aside) in cites.chain(opens).chain(started) {
+        for (by, kind, at) in cites.chain(opens).chain(started) {
             let Some(parent) = by_id.get(by).filter(|p| (p.first, &p.id) < (child.first, &child.id)) else { continue };
-            // Only a citation is made on purpose, so a session with no project gives or takes no other main parent.
-            let aside = aside || (kind != EdgeKind::Cites && (child.project.is_none() || parent.project.is_none()));
+            // A session sits in the project it works in. Among those with none, only a citation is made on purpose.
+            let aside = child.project != parent.project || (child.project.is_none() && kind != EdgeKind::Cites);
             let claim = Claim { aside, kind, at, parent: by.into() };
             if claims.get(by).is_none_or(|c| claim < *c) {
                 claims.insert(by, claim);
@@ -474,7 +468,7 @@ fn opens_of(answer: &Value) -> Opens {
     let rows = answer.get("opened").and_then(Value::as_object).into_iter().flatten();
     rows.map(|(reader, opened)| {
         let opened = opened.as_array().into_iter().flatten();
-        (reader.clone(), opened.filter_map(|o| Some(Open { by: text(o, "session")?, project: text(o, "project").unwrap_or_default(), at: o.get("opened")?.as_i64()? })).collect())
+        (reader.clone(), opened.filter_map(|o| Some(Open { by: text(o, "session")?, at: o.get("opened")?.as_i64()? })).collect())
     })
     .collect()
 }
@@ -508,8 +502,8 @@ mod tests {
         Post { id: pid.into(), session: id(n), project: project.into(), scope: pid.into(), at, title: None, first_line: "x".into(), reply_to, node: None }
     }
 
-    fn open(by: u8, project: &str, at: i64) -> Open {
-        Open { by: id(by), project: project.into(), at }
+    fn open(by: u8, at: i64) -> Open {
+        Open { by: id(by), at }
     }
 
     fn row(n: u8, extra: Value) -> Session {
@@ -523,12 +517,11 @@ mod tests {
     }
 
     /// The lines of a tree as `(parent, child, kind, main)`.
-    fn lines(posts: &[Post], parents: &[(u8, u8)], opens: &[(u8, Vec<Open>)], places: &[(u8, &[&str])]) -> Vec<(u8, u8, EdgeKind, bool)> {
+    fn lines(posts: &[Post], parents: &[(u8, u8)], opens: &[(u8, Vec<Open>)], places: &[(u8, &str)]) -> Vec<(u8, u8, EdgeKind, bool)> {
         let parents: Vec<Parent> = parents.iter().map(|(p, c)| started(*p, *c)).collect();
         let opens: Opens = opens.iter().map(|(n, o)| (id(*n), o.clone())).collect();
-        // The last project of a place is where the session is.
-        let place = |seen: &[&str]| Place { project: seen.last().map(|p| p.to_string()).filter(|p| !p.is_empty()), projects: seen.iter().map(|p| p.to_string()).collect(), ..Place::default() };
-        let places = places.iter().map(|(n, seen)| (id(*n), place(seen))).collect();
+        let place = |now: &str| Place { project: Some(now.to_string()).filter(|p| !p.is_empty()), ..Place::default() };
+        let places = places.iter().map(|(n, now)| (id(*n), place(now))).collect();
         let tree = assemble(&Sources { posts, parents: &parents, opens: &opens, places: &places, private: &|_, _| false }, &[], 1000);
         let short = |id: &str| u8::from_str_radix(&id[2..], 16).unwrap();
         tree.edges.iter().map(|e| (short(&e.from), short(&e.to), e.kind, e.main)).collect()
@@ -539,7 +532,7 @@ mod tests {
         use EdgeKind::*;
         let old = [post("a", 1, 10, "p", &[]), post("b", 2, 20, "p", &[]), post("c", 3, 30, "p", &[])];
         let with = |cites: &[&str]| [old.as_slice(), &[post("d", 4, 100, "p", cites)]].concat();
-        let opened = [(4, vec![open(2, "p", 50), open(1, "p", 60)])];
+        let opened = [(4, vec![open(2, 50), open(1, 60)])];
         assert_eq!(lines(&with(&["c"]), &[(3, 4)], &opened, &[]), [(3, 4, Cites, true), (2, 4, Opened, false), (1, 4, Opened, false)]);
         assert_eq!(lines(&with(&["a", "b"]), &[], &opened, &[]), [(2, 4, Cites, true), (1, 4, Cites, false)]);
         assert_eq!(lines(&with(&[]), &[(3, 4)], &opened, &[]), [(2, 4, Opened, true), (1, 4, Opened, false), (3, 4, Started, false)]);
@@ -547,25 +540,23 @@ mod tests {
     }
 
     #[test]
-    fn an_open_places_a_session_only_where_it_worked_and_a_citation_anywhere() {
+    fn a_parent_in_another_project_keeps_its_link_and_places_nothing() {
         use EdgeKind::*;
-        let posts = |cites: &[&str]| [post("a", 1, 10, "test", &[]), post("b", 2, 100, "awm", cites)];
-        let opened = [(2, vec![open(1, "test", 50)])];
-        assert_eq!(lines(&posts(&[]), &[], &opened, &[]), [(1, 2, Opened, false)]);
-        assert_eq!(lines(&posts(&[]), &[], &opened, &[(2, &["test", "awm"])]), [(1, 2, Opened, true)], "it moved on afterwards");
-        assert_eq!(lines(&posts(&["a"]), &[], &opened, &[]), [(1, 2, Cites, true)]);
+        let posts = [post("a", 1, 10, "awm", &[]), post("b", 2, 20, "avatar", &[]), post("c", 3, 100, "avatar", &["a"])];
+        let opened = [(3, vec![open(2, 50)])];
+        assert_eq!(lines(&posts, &[], &opened, &[]), [(2, 3, Opened, true), (1, 3, Cites, false)]);
+        assert_eq!(lines(&posts, &[], &[], &[]), [(1, 3, Cites, false)]);
+        assert_eq!(lines(&posts, &[], &[], &[(1, "avatar")]), [(1, 3, Cites, true)], "it works there now");
         let newer = [post("a", 1, 70, "p", &[]), post("b", 2, 40, "p", &[])];
-        assert_eq!(lines(&newer, &[], &[(2, vec![open(1, "p", 80)])], &[]), [], "a parent is the older of the two");
+        assert_eq!(lines(&newer, &[], &[(2, vec![open(1, 80)])], &[]), [], "a parent is the older of the two");
     }
 
     #[test]
-    fn a_session_with_no_project_is_a_main_parent_only_when_cited() {
+    fn among_sessions_with_no_project_only_a_citation_places_one() {
         use EdgeKind::*;
-        let posts = |cites: &[&str]| [post("a", 1, 10, "p", &[]), post("b", 2, 100, "p", cites)];
-        let opened = [(2, vec![open(1, "p", 50)])];
-        let hub: [(u8, &[&str]); 1] = [(1, &["p", ""])];
-        assert_eq!(lines(&posts(&[]), &[(1, 2)], &opened, &hub), [(1, 2, Opened, false)]);
-        assert_eq!(lines(&posts(&["a"]), &[], &opened, &hub), [(1, 2, Cites, true)]);
+        let posts = |cites: &[&str]| [post("a", 1, 10, "", &[]), post("b", 2, 100, "", cites)];
+        assert_eq!(lines(&posts(&[]), &[(1, 2)], &[(2, vec![open(1, 50)])], &[]), [(1, 2, Opened, false)]);
+        assert_eq!(lines(&posts(&["a"]), &[], &[], &[]), [(1, 2, Cites, true)]);
     }
 
     #[test]
@@ -592,7 +583,7 @@ mod tests {
         let posts = [post("a", 1, 100, "p", &[])];
         // Session 3 took up 2 at 500, and its row still holds the start of the job.
         let parents = [started(1, 2), Parent { cleared: Some(500), ..started(2, 3) }];
-        let live = [row(3, json!({"project": "q", "started_at": 0.05}))];
+        let live = [row(3, json!({"project": "p", "started_at": 0.05}))];
         let from = Sources { posts: &posts, parents: &parents, opens: &Opens::new(), places: &HashMap::new(), private: &|_, _| false };
         let tree = assemble(&from, &live, 1000);
         assert_eq!(tree.nodes.iter().map(|n| (n.first, n.node.as_str())).collect::<Vec<_>>(), [(100, ""), (500, "mizar")]);
@@ -603,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_is_remembered_in_every_project_it_was_seen_in() {
+    fn a_session_is_remembered_where_it_was_last() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("places.json");
         let places = Places::open(file.clone());
@@ -612,7 +603,6 @@ mod tests {
         places.note(&[row(1, json!({}))], 30);
         let kept = lock(&Places::open(file).kept)[&id(1)].clone();
         assert_eq!((kept.node.as_deref(), kept.project, kept.started), (Some("mizar"), None, Some(5000)));
-        assert_eq!(kept.projects, BTreeSet::from(["awm".to_string(), "test".to_string()]));
     }
 
     #[tokio::test]
