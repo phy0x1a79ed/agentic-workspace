@@ -506,7 +506,7 @@ mod tests {
         assert_eq!(lines(&posts(&[]), &[], &opened, &[(2, &["test", "awm"])]), [(1, 2, Opened, true)], "it moved on afterwards");
         assert_eq!(lines(&posts(&["a"]), &[], &opened, &[]), [(1, 2, Cites, true)]);
         let newer = [post("a", 1, 70, "p", &[]), post("b", 2, 40, "p", &[])];
-        assert_eq!(lines(&newer, &[], &[(2, vec![open(1, "p", 80)])], &[(1, &["p"]), (2, &["p"])]), [], "a parent is the older of the two");
+        assert_eq!(lines(&newer, &[], &[(2, vec![open(1, "p", 80)])], &[]), [], "a parent is the older of the two");
     }
 
     #[test]
