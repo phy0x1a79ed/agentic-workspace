@@ -896,7 +896,7 @@ impl Sessions {
             prompt = Some([prompt, tail].into_iter().flatten().collect::<Vec<_>>().join("\n\n")).filter(|p| !p.is_empty());
         }
         if let Some(p) = prompt {
-            let text = if spec.brief { brief::task_prompt(&p, &started_by, &report_to) } else { p };
+            let text = if spec.brief { brief::task_prompt(&p, &started_by) } else { p };
             self.prompt(&row, &text).await?;
         }
         // The old session goes only once the new one has taken its first prompt.
