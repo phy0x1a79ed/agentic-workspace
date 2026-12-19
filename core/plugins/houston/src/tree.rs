@@ -635,6 +635,6 @@ mod tests {
             assert_eq!(tree.edges, [TreeEdge { from: id(1), to: id(2), kind: want, main: true }], "{why}");
         }
         let asked: Vec<String> = fake.calls.lock().unwrap().iter().map(|c| c.2.clone()).collect();
-        assert_eq!(asked, ["fetch", "lineage", "lineage", "reads", "reads", "reads"]);
+        assert_eq!(asked, ["fetch", "reads", "lineage", "lineage", "reads", "reads"]);
     }
 }
