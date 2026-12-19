@@ -4,7 +4,6 @@
   import { fact } from '../../lib/facts.svelte';
   import { harnessLabel, store, tokens, when } from '../../lib/format';
   import type { EventEntry, ModuleContext } from '../../lib/types';
-  import Icon from '../../shell/Icon.svelte';
   import Composer from './Composer.svelte';
   import { Conversation } from './conversation.svelte';
   import { buildRows, type Row as RowData } from './fold';
@@ -26,7 +25,6 @@
   let box: HTMLElement | undefined = $state();
   let from = $state(0);
   let atEnd = $state(true);
-  let unseen = $state(false);
   let ready = $state(false);
   let loadingOlder = false;
   let actionError = $state('');
@@ -87,12 +85,10 @@
     atEnd = isEnd();
   }
 
-  // Follow the end while the reader is there, else flag what came in below.
+  // Follow the end while the reader is there.
   $effect(() => {
     void tail;
-    if (!ready) return;
-    if (atEnd) void tick().then(toEnd);
-    else unseen = true;
+    if (ready && atEnd) void tick().then(toEnd);
   });
 
   function savePlace() {
@@ -128,21 +124,13 @@
   function onScroll() {
     if (!box) return;
     atEnd = isEnd();
-    if (atEnd) {
-      unseen = false;
-      if (rows.length - from > MAX_ROWS) {
-        from = rows.length - START_ROWS;
-        void tick().then(toEnd);
-      }
+    if (atEnd && rows.length - from > MAX_ROWS) {
+      from = rows.length - START_ROWS;
+      void tick().then(toEnd);
     }
     if (box.scrollTop < 500) void earlier();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(savePlace, 250);
-  }
-
-  function jump() {
-    if (rows.length - from > MAX_ROWS) from = Math.max(0, rows.length - START_ROWS);
-    void tick().then(() => { toEnd(); atEnd = true; unseen = false; });
   }
 
   async function act(call: () => Promise<unknown>) {
@@ -223,9 +211,6 @@
     {/if}
   </div>
 
-  {#if !atEnd && conv.loaded}
-    <button class="jump pri" onclick={jump}><Icon name="down" /> {unseen ? 'New messages' : 'Latest'}</button>
-  {/if}
   {#if actionError}<p class="err" role="alert">{actionError}</p>{/if}
   {#if conv.state === 'busy'}
     <div class="wbar"><i class="beat"></i><span>Working {elapsed}{step ? ` · ${step}` : ''}</span><button class="dng" onclick={stop}>Stop</button></div>
@@ -258,7 +243,6 @@
   .meta.fail { color: var(--dng); }
   .acts { display: flex; gap: 8px; }
   .force { align-self: flex-end; }
-  .jump { position: absolute; right: 12px; bottom: 124px; border-radius: 20px; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 2px 10px #0008; z-index: 3; }
   .err { margin: 0; padding: 6px 12px; color: var(--dng); font-size: 13px; background: var(--s1); }
   .wbar { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-top: 1px solid var(--bd); background: var(--s1); font-size: 13px; color: var(--tx2); flex: none; }
   .wbar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
