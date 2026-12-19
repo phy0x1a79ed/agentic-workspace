@@ -162,3 +162,22 @@ This file holds one section per closed topic of the helper agent interview, in t
 - "Don't tell me about these" and "always tell me about this" hold from then on.
 
 **Where it landed.** Design only. Both summaries are Events entries in Houston. The times are not set.
+
+## memory, 2026-12-18
+
+**Question.** What does the secretary keep between conversations, and who can find it?
+
+**Tony's words.** On notes it writes by itself, listed in the evening review: "A". "can we make this a private source reachable through search?" "it can basically just be a segment of the current journal system?" "sure, we can add access levels to reveal approvals".
+
+**Design.**
+- The notebook is a private segment of the journal, as a private project of the secretary. It holds people, preferences, promises in both directions, and his corrections.
+- The secretary writes notes by itself. The evening review lists the notes of that day, and Tony removes one with a tap.
+- A note is short and holds a handle to the original. It never copies a message, password, code or card number.
+- The secretary searches its notebook freely. Another session sees nothing until Tony approves its request.
+- The journal gains two things:
+  - **Access levels on reveal approvals.** Today one approval opens every private journal to the session for 8 hours. Each private segment gets its own level and approval, and a request names the segment it wants.
+  - **Real deletion.** An edit keeps every earlier version, and no delete verb exists. A removed note leaves the history and the copies too.
+- Private posts are hidden from search today but not locked on disk (`FEDERATION.md` § *Private search*). The topic `distance` covers the lock.
+- The copied texts stay in their own store on alcor. Search treats them as another private source with its own approval.
+
+**Where it landed.** Design only. The two journal changes serve every private project.
