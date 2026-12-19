@@ -1,452 +1,463 @@
-/** Draws the ring on a canvas and turns touch, mouse and wheel into camera moves and taps. */
-import type { RunState } from '../../lib/types.ts';
-import { Camera, wrap } from './camera.ts';
-import { R_OUT, TAU, fold, radiusAt, type Item, type Kind, type Layout } from './layout.ts';
-import { Colors, WAITING_COLOR, dayText, isLive } from './look.ts';
+/** Draws the rows on a canvas and turns touch, mouse and wheel into scrolling, bending and taps. */
+import type { RunState, TreeNode } from '../../lib/types.ts';
+import { Bend, clamp, smooth } from './bend.ts';
+import { MARKS, countRoom, family, markFolds, place, type Group, type Layout, type Row } from './layout.ts';
+import { Colors, NO_PROJECT, STATE, titleOf } from './look.ts';
 
 const FONT = 'system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
 const BG = '#222220';
-const RING_AGES = [1, 2, 4, 7, 14, 30, 60, 90, 180, 365];
-const DAY = 864e5;
-const ARC_WIDTH: Record<Kind, number> = { started: 2.8, git: 2.8, cites: 2.2, continues: 1.8, message: 1.3, read: 1.1, similar: 1 };
-const REACH_MOUSE = 14;
-const REACH_TOUCH = 28;
-const NEAR_MAX = 6;
+const TEXT = '#eceae3';
+const MUTED = '#85827a';
+const MARKED = '#f4f1e6';
+const OPEN = '#6d9ee8';
+const READABLE_PX = 6;
+const COUNT_PX = 20;
+/** Share of the ring's radius at which a count sits. */
+const COUNT_AT = 0.55;
+const REACH = { mouse: 10, touch: 22 };
+/** Below this row height a finger cannot pick one session for sure. */
+const TIGHT_PX = 20;
+const DRAG_PX = 6;
+/** Pixels per frame. */
+const GLIDE_STOP = 0.2;
 
-/** A thing under a tap: a session or a fold, with its screen distance. */
-export interface Near { group: boolean; index: number; d: number }
-export interface Handlers { tap(near: Near[]): void }
+export interface Handlers {
+  /** `sure` is false when the rows are too tight for the finger. */
+  tap(id: string | null, sure: boolean): void;
+  zoomed(v: number): void;
+  shown(): void;
+}
+type Box = [x: number, y: number, w: number, h: number];
 
 export class TreeView {
-  readonly cam = new Camera();
   private canvas = document.createElement('canvas');
-  private pulses = document.createElement('div');
   private ctx = this.canvas.getContext('2d')!;
+  private geo = new Bend();
   private layout: Layout | null = null;
   private colors = new Colors([]);
-  private states = new Map<string, RunState>();
-  private selected = -1;
-  private group = -1;
-  private linked: ReadonlySet<number> = new Set();
-  private open: ReadonlySet<number> = new Set();
-  private foldValue = 0;
-  private dpr = 1;
+  private state: (n: TreeNode) => RunState = () => 'stopped';
+  private selected: string | null = null;
+  private open: string | null = null;
+  private unfolded = new Set<string | null>();
+  private room = 0;
   private frame = 0;
-  private anim = 0;
-  private mode: Uint8Array = new Uint8Array(0);
-  private pos = new Float32Array(0);
-  private pulseEls = new Map<number, HTMLElement>();
-  private widths = new Map<string, number>();
+  private goal: string | null = null;
+  private speed = 0;
   private pointers = new Map<number, [number, number]>();
-  private grab: { at: { th: number; r: number }; pinch?: { d: number; z: number } } | null = null;
-  private press: { x: number; y: number; t: number; moved: boolean; touch: boolean } | null = null;
+  private moved = 0;
+  private spread = 0;
+  private lastMove = 0;
   private watch: ResizeObserver;
-  private off: (() => void)[] = [];
 
   constructor(private host: HTMLElement, private on: Handlers) {
-    this.canvas.className = 'hx-canvas';
-    this.pulses.className = 'hx-pulses';
-    host.append(this.canvas, this.pulses);
+    host.append(this.canvas);
     this.watch = new ResizeObserver(() => this.resize());
     this.watch.observe(host);
     this.bindInput();
-    this.resize();
   }
 
   destroy() {
     this.watch.disconnect();
     cancelAnimationFrame(this.frame);
-    cancelAnimationFrame(this.anim);
-    this.off.forEach((f) => f());
     this.canvas.remove();
-    this.pulses.remove();
   }
 
-  setLayout(layout: Layout, colors: Colors, keepView: boolean) {
-    this.layout = layout;
+  /** Takes new rows. The row under the finger, else the one in the middle, keeps its place on the screen. */
+  setLayout(layout: Layout, colors: Colors, state: (n: TreeNode) => RunState) {
+    const first = !this.layout;
     this.colors = colors;
-    this.mode = new Uint8Array(layout.items.length);
-    this.pos = new Float32Array(layout.items.length * 4);
-    if (!keepView) this.home();
+    this.state = state;
+    this.anchored(() => { this.layout = layout; this.refold(); });
+    if (first) { this.geo.at = 0; this.settle(); }
     this.request();
   }
 
-  setStates(states: Map<string, RunState>) { this.states = states; this.request(); }
-  setSelection(selected: number, group: number, linked: ReadonlySet<number>, open: ReadonlySet<number>) {
-    this.selected = selected;
-    this.group = group;
-    this.linked = linked;
+  setMarks(selected: string | null, open: string | null) {
     this.open = open;
-    this.request();
-  }
-  setFold(v: number) { this.foldValue = v; this.request(); }
-
-  /** The start view: the whole ring, turned to the largest tree. */
-  home() {
-    this.cam.home(this.layout?.start ?? 0);
+    if (selected !== this.selected) {
+      this.selected = selected;
+      this.anchored(() => this.refold());
+    }
     this.request();
   }
 
-  /** Turns and zooms the view, with a short glide, so that session `i` sits in the upper middle. */
-  focus(i: number) {
-    const it = this.layout?.items[i];
-    if (!it) return;
-    const from = { z: this.cam.z, th: this.cam.th, rh: this.cam.rh };
-    this.cam.zoomTo(Math.max(from.z, this.cam.zmin * 2.2));
-    this.cam.pin(this.cam.w / 2, this.cam.h * 0.4, { th: it.th, r: (it.r0 + it.r1) / 2 });
-    const to = { z: this.cam.z, th: this.cam.th, rh: this.cam.rh };
-    const t0 = performance.now();
-    cancelAnimationFrame(this.anim);
-    const step = (t: number) => {
-      const q = Math.min(1, (t - t0) / 400), e = 1 - (1 - q) ** 3;
-      this.cam.z = from.z + (to.z - from.z) * e;
-      this.cam.th = from.th + wrap(to.th - from.th) * e;
-      this.cam.rh = from.rh + (to.rh - from.rh) * e;
-      this.draw();
-      if (q < 1) this.anim = requestAnimationFrame(step);
-    };
-    this.anim = requestAnimationFrame(step);
+  setZoom(v: number, y = this.geo.cy) {
+    const g = this.geo, before = (y - g.cy) / g.pitch;
+    g.zoom = clamp(v, 0, 1);
+    this.anchored(() => {});
+    g.at += (before - (y - g.cy) / g.pitch) * (1 - g.bend);
+    this.settle();
+    this.request();
+  }
+
+  /** Glides until the session sits in the middle, up and down. */
+  find(id: string) {
+    this.goal = id;
+    this.speed = 0;
+    this.request();
   }
 
   request() {
-    if (this.frame) return;
-    this.frame = requestAnimationFrame(() => { this.frame = 0; this.draw(); });
+    this.frame ||= requestAnimationFrame(() => { this.frame = 0; this.step(); this.draw(); });
+  }
+
+  private step() {
+    const g = this.geo, to = this.goal !== null && this.layout?.byId.get(this.goal);
+    if (to) {
+      let d = to.y - g.at;
+      if (g.bend > 0.5 && Math.abs(d) > g.total / 2) d -= Math.sign(d) * g.total;
+      if (Math.abs(d) < 0.03) { g.at = to.y; this.goal = null; } else { g.at += d * 0.2; this.request(); }
+    } else if (this.speed && !this.pointers.size) {
+      this.scroll(this.speed);
+      this.speed *= 0.95;
+      if (Math.abs(this.speed) * g.pitch < GLIDE_STOP) this.speed = 0; else this.request();
+    }
+  }
+
+  private scroll(rows: number) {
+    const g = this.geo, [lo, hi] = g.ends();
+    g.at = clamp(g.at + rows, Math.min(lo, g.at), Math.max(hi, g.at));
+  }
+
+  private settle() {
+    this.geo.fit();
+    this.geo.at = clamp(this.geo.at, ...this.geo.ends());
+  }
+
+  /** Runs `change`, lays out again, and moves the view so that the row at hand stays where it was. */
+  private anchored(change: () => void) {
+    const g = this.geo, finger = [...this.pointers.values()][0];
+    const y = g.at + (finger && g.bend < 0.3 ? (finger[1] - g.cy) / g.pitch : 0);
+    const rows = this.layout?.rows ?? [];
+    const near = [...rows].filter((r) => !r.folded || g.bend < 0.5).sort((a, b) => Math.abs(a.y - y) - Math.abs(b.y - y)).slice(0, 20).map((r) => ({ id: r.node.id, y: r.y }));
+    change();
+    this.arrange();
+    for (const n of near) {
+      const now = this.layout!.byId.get(n.id);
+      if (now) { g.at += now.y - n.y; break; }
+    }
+    g.fit();
+  }
+
+  private arrange() {
+    if (!this.layout) return;
+    const g = this.geo;
+    g.fit();
+    place(this.layout, smooth((g.bend - 0.55) / 0.35), this.room);
+    g.total = this.layout.total;
+  }
+
+  /** Chooses what the ring counts instead of drawing. It depends on the size and the rows, never on the zoom. */
+  private refold() {
+    const L = this.layout, g = this.geo;
+    if (!L) return;
+    place(L, 0, 0);
+    g.total = L.total;
+    g.fit();
+    markFolds(L, (u) => g.ringPitch(u), READABLE_PX, { projects: this.unfolded, row: this.selected ? L.byId.get(this.selected) : undefined });
+    this.room = countRoom(L, COUNT_PX, 2 * Math.PI * g.ring * COUNT_AT);
   }
 
   private resize() {
-    const r = this.host.getBoundingClientRect();
-    if (r.width < 1 || r.height < 1) return;
-    this.dpr = window.devicePixelRatio || 1;
-    this.canvas.width = Math.round(r.width * this.dpr);
-    this.canvas.height = Math.round(r.height * this.dpr);
-    const first = this.cam.w === 0;
-    this.cam.resize(r.width, r.height);
-    if (first) this.cam.home(this.layout?.start ?? 0);
-    this.request();
+    const r = this.host.getBoundingClientRect(), g = this.geo;
+    if (r.width < 1 || r.height < 1) { g.w = 0; return; }
+    const k = window.devicePixelRatio || 1, taller = r.height !== g.h, hidden = g.w === 0;
+    this.canvas.width = Math.round(r.width * k);
+    this.canvas.height = Math.round(r.height * k);
+    g.w = r.width;
+    g.h = r.height;
+    this.anchored(() => this.refold());
+    if (taller) this.settle();
+    this.draw();
+    if (hidden) this.on.shown();
   }
 
-  private stateOf(it: Item): RunState {
-    return this.states.get(it.node.id) ?? (it.node.live ? it.node.state : 'stopped');
-  }
+  // --- Drawing ---
 
-  private textWidth(s: string, weight: number) {
-    const key = weight + s;
-    let w = this.widths.get(key);
-    if (w === undefined) {
-      this.ctx.font = `${weight} 12px ${FONT}`;
-      w = this.ctx.measureText(s).width;
-      this.widths.set(key, w);
+  private arc(u: number, y0: number, y1: number) {
+    const { ctx, geo: g } = this;
+    const n = g.rho ? Math.max(2, Math.ceil((Math.abs(y1 - y0) * g.pitch) / g.rho / 0.05)) : 1;
+    for (let i = 0; i <= n; i++) {
+      const [x, y] = g.point(u, y0 + ((y1 - y0) * i) / n);
+      if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
     }
-    return w;
   }
 
-  private clip(s: string, px: number, weight: number) {
-    if (this.textWidth(s, weight) <= px) return s;
+  private line(u0: number, u1: number, y: number) {
+    const { ctx } = this, a = this.geo.point(u0, y), b = this.geo.point(u1, y);
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+  }
+
+  private dot(x: number, y: number, r: number, fill: string | null, stroke: string | null) {
+    const { ctx } = this;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, 7);
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.stroke(); }
+  }
+
+  private cut(s: string, px: number) {
+    const { ctx } = this;
+    if (ctx.measureText(s).width <= px) return s;
     let lo = 0, hi = s.length;
     while (lo < hi) {
       const m = (lo + hi + 1) >> 1;
-      if (this.textWidth(s.slice(0, m) + '…', weight) <= px) lo = m; else hi = m - 1;
+      if (ctx.measureText(s.slice(0, m) + '…').width <= px) lo = m; else hi = m - 1;
     }
-    return s.slice(0, lo) + '…';
+    return lo ? s.slice(0, lo) + '…' : '';
   }
 
-  draw() {
-    const { ctx, cam, layout } = this;
-    const W = cam.w, H = cam.h;
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.fillStyle = BG;
-    ctx.fillRect(0, 0, W, H);
-    if (!layout) return;
-    const { items } = layout;
-    const q = [0, 0], centre = [0, 0];
-    cam.centre(centre);
-
-    const s = this.foldValue;
-    const tau = s < 0.02 ? 0 : s > 0.97 ? Infinity : 8 * 100 ** s;
-    const mode = (this.mode = fold(layout, (th, r, out) => cam.map(th, r, out), tau, this.open));
-    const pos = this.pos;
-    const onScreen = (x: number, y: number, m = 30) => x > -m && x < W + m && y > -m && y < H + m;
-
+  private draw() {
+    const { ctx, geo: g } = this, k = window.devicePixelRatio || 1;
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+    ctx.clearRect(0, 0, g.w, g.h);
+    if (!this.layout || !g.w) return;
+    this.arrange();
+    const L = this.layout, b = g.bend, fold = smooth((b - 0.55) / 0.35);
+    const span = g.h / g.pitch, near = (y: number) => b > 0.3 || Math.abs(y - g.at) < span;
+    const at = this.selected ? L.byId.get(this.selected) : undefined;
+    const kin = at && family(L, at);
     ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    const rings = this.drawRings(q);
-
-    for (let i = 0; i < items.length; i++) {
-      if (!mode[i]) continue;
-      const it = items[i];
-      cam.map(it.th, it.r0, q); pos[4 * i] = q[0]; pos[4 * i + 1] = q[1];
-      if (mode[i] === 1) { cam.map(it.th, it.r1, q); pos[4 * i + 2] = q[0]; pos[4 * i + 3] = q[1]; }
-      else { pos[4 * i + 2] = pos[4 * i]; pos[4 * i + 3] = pos[4 * i + 1]; }
-    }
-
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      if (!mode[i] || it.parent < 0) continue;
-      const via = it.via ?? 'similar', weak = via === 'similar';
-      ctx.strokeStyle = weak ? '#8fa0b8' : this.colors.of(it.node.project);
-      ctx.globalAlpha = weak ? 0.35 : via === 'read' || via === 'message' ? 0.8 : 0.95;
-      ctx.lineWidth = ARC_WIDTH[via];
-      ctx.beginPath();
-      this.arc(items[it.parent].th, it.th, it.r0, q);
-      ctx.stroke();
-    }
-
-    for (let i = 0; i < items.length; i++) {
-      if (!mode[i] || mode[i] === 2) continue;
-      const it = items[i], x0 = pos[4 * i], y0 = pos[4 * i + 1], x1 = pos[4 * i + 2], y1 = pos[4 * i + 3];
-      if ((x0 < -40 && x1 < -40) || (x0 > W + 40 && x1 > W + 40) || (y0 < -40 && y1 < -40) || (y0 > H + 40 && y1 > H + 40)) continue;
-      const c = this.colors.of(it.node.project);
-      ctx.strokeStyle = c;
-      ctx.globalAlpha = 0.75;
-      ctx.lineWidth = 3.5;
-      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
-      if (it.reach > it.r1) {
-        cam.map(it.th, it.reach, q);
-        ctx.globalAlpha = 0.5;
-        ctx.lineWidth = 1.6;
-        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(q[0], q[1]); ctx.stroke();
-      }
-    }
-    ctx.globalAlpha = 1;
-
-    const boxes: number[][] = [], marks = new Map<number, [number, number]>();
-    const cands: { x: number; y: number; text: string; weight: number; fill: string; score: number; fold: boolean }[] = [];
-    const level = cam.level(), lv = level < 0.28 ? 0 : level < 0.6 ? 1 : 2;
-    const dot = (x: number, y: number, r: number, fill: string, stroke?: string, sw = 0) => {
-      ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fillStyle = fill; ctx.fill();
-      if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = sw; ctx.stroke(); }
-    };
-
-    for (let i = 0; i < items.length; i++) {
-      if (!mode[i]) continue;
-      const it = items[i], x = pos[4 * i], y = pos[4 * i + 1], c = this.colors.of(it.node.project);
-      if (mode[i] === 2) {
-        let waiting = 0, live = 0;
-        for (let j = i; j < it.end; j++) {
-          const st = this.stateOf(items[j]);
-          if (st === 'waiting') waiting++;
-          if (isLive(st)) live++;
-        }
-        const sel = this.group === i;
-        if (onScreen(x, y)) {
-          dot(x, y, 11, c, sel ? '#fff' : waiting ? WAITING_COLOR : live ? '#fff' : BG, sel || waiting || live ? 2.5 : 1.5);
-          ctx.fillStyle = BG; ctx.font = `700 12px ${FONT}`; ctx.textAlign = 'center';
-          ctx.fillText(String(it.end - i), x, y + 4.5);
-          boxes.push([x - 12, y - 12, x + 12, y + 12]);
-          if (waiting) marks.set(i, [x, y]);
-          cands.push({ x, y, text: `${this.nameOf(i)} · ${it.end - i}`, weight: 600, fill: c, score: 50 + it.end - i, fold: true });
-        }
-        continue;
-      }
-      const st = this.stateOf(it), waiting = st === 'waiting', live = isLive(st);
-      const tx = pos[4 * i + 2], ty = pos[4 * i + 3], sel = this.selected === i;
-      if (live && onScreen(tx, ty)) {
-        if (waiting) { dot(tx, ty, 9, c, WAITING_COLOR, 3); marks.set(i, [tx, ty]); }
-        else dot(tx, ty, st === 'busy' ? 6 : 5, BG, st === 'busy' ? '#fff' : '#8b93a1', 2);
-        boxes.push([tx - 8, ty - 8, tx + 8, ty + 8]);
-      }
-      if (!onScreen(x, y)) continue;
-      dot(x, y, 4.5, c);
-      boxes.push([x - 7, y - 7, x + 7, y + 7]);
-      if (sel) { ctx.beginPath(); ctx.arc(x, y, 11, 0, TAU); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke(); }
-      else if (this.linked.has(i)) {
-        ctx.beginPath(); ctx.arc(x, y, 10, 0, TAU); ctx.strokeStyle = '#ffd27a'; ctx.lineWidth = 2; ctx.setLineDash([3, 2]); ctx.stroke(); ctx.setLineDash([]);
-      }
-      const score = (waiting ? 5 : 0) + (live ? 2 : 0) + (sel ? 9 : 0) + (this.linked.has(i) ? 3 : 0) + it.r0 / R_OUT;
-      if (lv === 2 || (lv === 1 && score >= 2) || (lv === 0 && (waiting || sel))) {
-        cands.push({ x: live ? tx : x, y: live ? ty : y, text: it.node.title || it.node.id.slice(0, 8), weight: waiting ? 600 : 400, fill: waiting ? '#ffb4a8' : '#e6edf3', score, fold: false });
-      }
-    }
-
-    this.drawLabels(cands, boxes, rings, centre);
-    this.placePulses(marks);
-  }
-
-  private nameOf(i: number) {
-    const { items } = this.layout!;
-    const count = new Map<string, number>(), scopes = new Set<string | null>();
-    for (let j = i; j < items[i].end; j++) {
-      const n = items[j].node;
-      count.set(n.project ?? '', (count.get(n.project ?? '') ?? 0) + 1);
-      scopes.add(n.scope);
-    }
-    const names = [...count].sort((a, b) => b[1] - a[1]).map(([p]) => p);
-    if (scopes.size === 1) return (items[i].node.scope || names[0] || '').split('/').pop()!;
-    return names.length === 1 ? names[0] : `${names[0]} +${names.length - 1}`;
-  }
-
-  /** A polyline along a ring, cut where the view's seam at the far side of the circle would join its ends. */
-  private arc(th0: number, th1: number, r: number, q: number[]) {
-    const { ctx, cam } = this;
-    const n = Math.max(1, Math.min(60, Math.ceil(Math.abs(th1 - th0) / 0.05)));
-    let prev = NaN;
-    for (let k = 0; k <= n; k++) {
-      const th = th0 + ((th1 - th0) * k) / n, w = wrap(th - cam.th);
-      cam.map(th, r, q);
-      if (k === 0 || Math.abs(w - prev) > Math.PI) ctx.moveTo(q[0], q[1]); else ctx.lineTo(q[0], q[1]);
-      prev = w;
-    }
-  }
-
-  private drawRings(q: number[]) {
-    const { ctx, cam, layout } = this;
-    const out: { x: number; y: number; text: string }[] = [];
-    ctx.strokeStyle = '#202a38';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    const ages = [0, ...RING_AGES.filter((a) => a < layout!.days), layout!.days];
-    for (const age of ages) {
-      const r = radiusAt(age, layout!.days);
-      let best: number[] | null = null, bd = 1e9, prev = NaN;
-      for (let k = 0; k <= 120; k++) {
-        const th = cam.th + (k / 120 - 0.5) * TAU, w = wrap(th - cam.th);
-        cam.map(th, r, q);
-        if (k === 0 || Math.abs(w - prev) > Math.PI) ctx.moveTo(q[0], q[1]); else ctx.lineTo(q[0], q[1]);
-        prev = w;
-        if (q[0] < 8 || q[0] > cam.w - 60 || q[1] < 14 || q[1] > cam.h - 8) continue;
-        const d = Math.abs(q[0] - (cam.w < 600 ? 26 : 60)) + (q[1] < cam.h * 0.5 ? 0 : 30);
-        if (d < bd) { bd = d; best = [q[0], q[1]]; }
-      }
-      if (best) out.push({ x: best[0], y: best[1], text: age === 0 ? 'now' : dayText(layout!.at - age * DAY) });
-    }
-    ctx.stroke();
-    return out;
-  }
-
-  private drawLabels(
-    cands: { x: number; y: number; text: string; weight: number; fill: string; score: number; fold: boolean }[],
-    boxes: number[][], rings: { x: number; y: number; text: string }[], centre: number[],
-  ) {
-    const { ctx, cam } = this;
-    const W = cam.w, H = cam.h, maxw = W < 600 ? 160 : 280;
-    const free = (b: number[]) => b[0] >= 2 && b[2] <= W - 2 && b[1] >= 2 && b[3] <= H - 2
-      && !boxes.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
+    ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    ctx.lineWidth = 3.5;
-    ctx.strokeStyle = BG;
-    const put = (x: number, y: number, text: string, weight: number, fill: string) => {
-      let ux = x - centre[0], uy = y - centre[1];
-      const len = Math.hypot(ux, uy) || 1;
-      ux /= len; uy /= len;
-      const w = this.textWidth(text, weight) + 6;
-      for (const [dx, dy] of [[ux * 12, uy * 12], [12, 0], [-12, 0], [0, -14], [0, 16]]) {
-        const tx = x + dx, ty = y + dy + 4, left = dx > 4 ? tx : dx < -4 ? tx - w : tx - w / 2;
-        const b = [left, ty - 11, left + w, ty + 4];
-        if (!free(b)) continue;
-        boxes.push(b);
-        ctx.font = `${weight} 12px ${FONT}`;
-        ctx.strokeText(text, left + 3, ty);
-        ctx.fillStyle = fill;
-        ctx.fillText(text, left + 3, ty);
-        return;
-      }
-    };
-    cands.sort((a, b) => b.score - a.score);
-    let placed = 0;
-    for (const c of cands) {
-      if (!c.fold && placed++ > 90) break;
-      put(c.x, c.y, this.clip(c.text, maxw, c.weight), c.weight, c.fill);
+
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(236,234,227,.07)';
+    const half = b > 0.9 ? L.total / 2 : Math.min(L.total, span);
+    for (const m of MARKS) { ctx.beginPath(); this.arc(m.u, g.at - half, g.at + half); ctx.stroke(); }
+
+    for (const r of L.rows) {
+      if (!near(r.y) && !(r.up && Math.min(r.y, r.up.y) < g.at + span && Math.max(r.y, r.up.y) > g.at - span)) continue;
+      const seen = (kin && !kin.has(r) ? 0.6 : 1) * (r.faint ? 0.45 : r.live ? 1 : 0.65) * (r.folded ? 1 - fold : 1);
+      if (!seen) continue;
+      ctx.strokeStyle = this.colors.of(r.node.project);
+      ctx.lineWidth = (kin?.has(r) ? 2.6 : 1.7) * (1 - 0.35 * b);
+      if (!r.up && b > 0.02) { ctx.globalAlpha = 0.16 * b * seen; this.line(0, r.u0, r.y); }
+      ctx.globalAlpha = seen;
+      if (r.up) { ctx.beginPath(); this.arc(r.u0, r.up.y, r.y); ctx.stroke(); }
+      this.line(r.u0, r.u1, r.y);
+      if (r.reach > r.u1) { ctx.globalAlpha = seen * 0.4; ctx.lineWidth = 1; this.line(r.u1, r.reach, r.y); }
     }
-    ctx.font = `400 12px ${FONT}`;
-    for (const r of rings) {
-      const w = this.textWidth(r.text, 400), b = [r.x - 2, r.y - 12, r.x + w + 4, r.y + 4];
-      if (!free(b)) continue;
-      boxes.push(b);
-      ctx.strokeText(r.text, r.x + 1, r.y);
-      ctx.fillStyle = '#8a94a3';
-      ctx.fillText(r.text, r.x + 1, r.y);
+    if (at) this.drawOtherLinks(L, at);
+
+    for (const r of L.rows) {
+      const alpha = r.folded ? 1 - fold : 1;
+      if (!near(r.y) || !alpha) continue;
+      const [x, y] = g.point(r.u1, r.y), c = STATE[this.state(r.node)].color, size = (r.live ? 4.6 : r.faint ? 2.2 : 2.8) * (1 - 0.3 * b);
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = 1.4;
+      this.dot(x, y, size, c ?? BG, c ?? this.colors.of(r.node.project, 55));
+      const mark = r === at ? MARKED : r.node.id === this.open ? OPEN : null;
+      if (mark) this.dot(x, y, size + 3.6, null, mark);
+    }
+    if (fold) this.drawCounts(L, fold);
+    this.drawNames(L, at, near, b > 0.55 ? this.drawProjects(L, (b - 0.55) / 0.45) : []);
+    if (b < 0.4) this.drawAxis(1 - b / 0.4);
+    ctx.globalAlpha = 1;
+  }
+
+  /** The links that do not place the selected session, or that it does not place. */
+  private drawOtherLinks(L: Layout, at: Row) {
+    const { ctx, geo: g } = this;
+    ctx.strokeStyle = ctx.fillStyle = MARKED;
+    ctx.lineWidth = 1.2;
+    ctx.globalAlpha = 0.9;
+    for (const l of L.links.get(at.node.id) ?? []) {
+      const other = l.main ? undefined : L.byId.get(l.id);
+      if (!other) continue;
+      const [older, newer] = l.older ? [other, at] : [at, other];
+      const u = Math.min(newer.u0, older.u1), a = g.point(u, older.y), b = g.point(newer.u0, newer.y), m = g.point(Math.max(0, u - 0.09), (older.y + newer.y) / 2);
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.quadraticCurveTo(m[0], m[1], b[0], b[1]); ctx.stroke();
+      this.dot(a[0], a[1], 2.4, MARKED, null);
     }
   }
 
-  /** Rings of waiting sessions pulse by CSS, so a redraw does not restart them. */
-  private placePulses(marks: Map<number, [number, number]>) {
-    for (const [i, el] of this.pulseEls) if (!marks.has(i)) { el.remove(); this.pulseEls.delete(i); }
-    for (const [i, [x, y]] of marks) {
-      let el = this.pulseEls.get(i);
-      if (!el) { el = document.createElement('i'); el.className = 'hx-pulse'; this.pulses.append(el); this.pulseEls.set(i, el); }
-      el.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
+  private countPoint(q: Group) { return this.geo.point(this.geo.unshare(COUNT_AT), q.count); }
+
+  private drawCounts(L: Layout, fold: number) {
+    const { ctx, geo: g } = this;
+    ctx.font = `600 10px ${FONT}`;
+    for (const q of L.groups) {
+      if (!q.folded) continue;
+      const [x, y] = this.countPoint(q), c = g.point(0, q.count), color = this.colors.of(q.project);
+      ctx.globalAlpha = 0.35 * fold;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.lineTo(x, y); ctx.stroke();
+      ctx.globalAlpha = fold;
+      this.dot(x, y, COUNT_PX / 2 - 1, BG, color);
+      ctx.fillStyle = TEXT;
+      ctx.textAlign = 'center';
+      ctx.fillText(String(q.folded), x, y + 0.5);
+    }
+    ctx.textAlign = 'left';
+  }
+
+  /** Project names around the ring, the largest first, clear of the running sessions. A name that finds no place stays out. */
+  private drawProjects(L: Layout, alpha: number): Box[] {
+    const { ctx, geo: g } = this, put: Box[] = [];
+    const dots = L.rows.filter((r) => r.live).map((r) => g.point(r.u1, r.y));
+    ctx.font = `600 12px ${FONT}`;
+    ctx.globalAlpha = alpha;
+    for (const q of [...L.groups].sort((a, b) => b.y1 - b.y0 - (a.y1 - a.y0))) {
+      const [x0, y0, a] = g.point(1, (q.y0 + q.y1) / 2), c = Math.cos(a), s = Math.sin(a);
+      if (x0 < 0 || x0 > g.w || y0 < 0 || y0 > g.h) continue;
+      const text = q.project ?? NO_PROJECT, w = ctx.measureText(text).width;
+      for (const [out, dy] of [[13, 0], [13, 15], [13, -15], [26, 0], [26, 15], [26, -15]]) {
+        const px = x0 + c * out, y = clamp(y0 + s * (out + 2) + dy, 8, g.h - 8);
+        const x = clamp(c > 0.25 ? px : c < -0.25 ? px - w : px - w / 2, 4, g.w - w - 4);
+        if (put.some((o) => x < o[0] + o[2] + 6 && o[0] < x + w + 6 && Math.abs(o[1] - y) < 15)
+          || dots.some((d) => x < d[0] + 8 && d[0] < x + w + 8 && Math.abs(d[1] - y) < 13)) continue;
+        put.push([x, y, w, 14]);
+        ctx.fillStyle = this.colors.of(q.project, 74);
+        ctx.fillText(text, x, y);
+        break;
+      }
+    }
+    return put;
+  }
+
+  private drawNames(L: Layout, at: Row | undefined, near: (y: number) => boolean, taken: Box[]) {
+    const { ctx, geo: g } = this, b = g.bend, fits = clamp((g.pitch - 12) / 6, 0, 1), size = clamp(g.pitch * 0.75, 9, 14);
+    if (!fits) return;
+    if (b < 0.4) {
+      ctx.font = `600 13px ${FONT}`;
+      for (const q of L.groups) {
+        if (!near(q.head)) continue;
+        const [x, y, a] = g.point(0, q.head);
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(a);
+        ctx.globalAlpha = fits * (1 - b / 0.4);
+        ctx.fillStyle = this.colors.of(q.project, 74);
+        ctx.fillText(q.project ?? NO_PROJECT, 0, 2);
+        ctx.restore();
+      }
+    }
+    for (const r of L.rows) {
+      const bold = r === at || r.node.id === this.open, ended = !r.live && r !== at;
+      const alpha = fits * (ended ? 0.6 * clamp((0.75 - b) / 0.2, 0, 1) : 1);
+      if (!alpha || (r.faint && r !== at) || !near(r.y)) continue;
+      const [x, y, a] = g.point(1, r.y), c = Math.cos(a), s = Math.sin(a);
+      const edge = Math.min(c > 0 ? (g.w - x) / c : c < 0 ? -x / c : Infinity, s > 0 ? (g.h - y) / s : s < 0 ? -y / s : Infinity) - 17;
+      if (edge < 24) continue;
+      ctx.font = `${bold ? 600 : 400} ${size}px ${FONT}`;
+      const text = this.cut(titleOf(r.node), b > 0.3 ? Math.min(150, edge) : edge), w = ctx.measureText(text).width;
+      let clear = true;
+      for (let d = 13; clear && taken.length && d <= 13 + w; d += 6) {
+        const px = x + c * d, py = y + s * d;
+        clear = !taken.some((o) => px > o[0] - 6 && px < o[0] + o[2] + 6 && Math.abs(py - o[1]) < 14);
+      }
+      if (!clear) continue;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(c < 0 ? a + Math.PI : a);
+      ctx.textAlign = c < 0 ? 'right' : 'left';
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = TEXT;
+      ctx.fillText(text, c < 0 ? -13 : 13, 0);
+      ctx.restore();
     }
   }
 
-  /** The sessions and folds nearest to a screen point, nearest first. */
-  nearest(x: number, y: number, reach: number): Near[] {
-    const { items } = this.layout ?? { items: [] as Item[] };
-    const out: Near[] = [], pos = this.pos;
-    for (let i = 0; i < items.length; i++) {
-      const m = this.mode[i];
-      if (!m) continue;
-      const ax = pos[4 * i], ay = pos[4 * i + 1], bx = pos[4 * i + 2], by = pos[4 * i + 3];
-      let d: number;
-      if (m === 2) d = Math.hypot(x - ax, y - ay) - 8;
-      else {
-        const dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy;
-        const t = len ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / len)) : 0;
-        d = Math.hypot(x - (ax + t * dx), y - (ay + t * dy));
-      }
-      if (d <= reach) out.push({ group: m === 2, index: i, d });
+  private drawAxis(alpha: number) {
+    const { ctx, geo: g } = this;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = BG;
+    ctx.fillRect(0, 0, g.w, 22);
+    ctx.fillStyle = MUTED;
+    ctx.font = `11px ${FONT}`;
+    ctx.textAlign = 'center';
+    let free = Infinity;
+    for (const m of MARKS) {
+      const w = ctx.measureText(m.name).width / 2, x = Math.max(w + 2, g.point(m.u, g.at)[0]);
+      if (x + w > free) continue;
+      ctx.fillText(m.name, x, 12);
+      free = x - w - 3;
     }
-    return out.sort((a, b) => a.d - b.d).slice(0, NEAR_MAX);
+    ctx.textAlign = 'left';
+  }
+
+  // --- Input ---
+
+  private pick(x: number, y: number, reach: number): Row | Group | null {
+    const L = this.layout, g = this.geo;
+    if (!L) return null;
+    if (g.bend > 0.85) for (const q of L.groups) {
+      const p = this.countPoint(q);
+      if (q.folded && Math.hypot(p[0] - x, p[1] - y) < Math.max(reach, COUNT_PX) / 1.6) return q;
+    }
+    let best: Row | null = null, bd = Math.max(reach, g.pitch * 0.6);
+    for (const r of L.rows) {
+      if (r.folded && g.bend > 0.85) continue;
+      const a = g.point(r.u0, r.y), b = g.point(1, r.y);
+      const dx = b[0] - a[0], dy = b[1] - a[1], t = clamp(((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1), 0, 1.6);
+      const d = g.rho ? Math.hypot(a[0] + dx * t - x, a[1] + dy * t - y) : Math.abs(b[1] - y);
+      if (d < bd) { bd = d; best = r; }
+    }
+    return best;
+  }
+
+  private tap(x: number, y: number, touch: boolean) {
+    const hit = this.pick(x, y, touch ? REACH.touch : REACH.mouse);
+    if (hit && 'rows' in hit) {
+      this.unfolded.add(hit.project);
+      this.anchored(() => this.refold());
+      this.request();
+    } else this.on.tap(hit?.node.id ?? null, !touch || this.geo.pitch >= TIGHT_PX);
   }
 
   private bindInput() {
-    const c = this.canvas, { cam } = this;
-    const at = (e: { clientX: number; clientY: number }): [number, number] => {
-      const r = c.getBoundingClientRect();
-      return [e.clientX - r.left, e.clientY - r.top];
-    };
-    const regrab = () => {
-      const ps = [...this.pointers.values()];
-      if (ps.length === 1) this.grab = { at: cam.unmap(ps[0][0], ps[0][1]) };
-      else if (ps.length >= 2) {
-        const m = [(ps[0][0] + ps[1][0]) / 2, (ps[0][1] + ps[1][1]) / 2];
-        this.grab = { at: cam.unmap(m[0], m[1]), pinch: { d: Math.hypot(ps[0][0] - ps[1][0], ps[0][1] - ps[1][1]), z: cam.z } };
-      } else this.grab = null;
-    };
-    const listen = <K extends keyof HTMLElementEventMap>(k: K, f: (e: HTMLElementEventMap[K]) => void, opt?: AddEventListenerOptions) => {
-      c.addEventListener(k, f, opt);
-      this.off.push(() => c.removeEventListener(k, f));
-    };
-    listen('pointerdown', (e) => {
-      cancelAnimationFrame(this.anim);
+    const c = this.canvas, g = this.geo;
+    const at = (e: MouseEvent): [number, number] => { const r = c.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    c.onpointerdown = (e) => {
       c.setPointerCapture(e.pointerId);
       this.pointers.set(e.pointerId, at(e));
-      regrab();
-      this.press = this.pointers.size === 1 ? { x: e.clientX, y: e.clientY, t: performance.now(), moved: false, touch: e.pointerType !== 'mouse' } : null;
-    });
-    listen('pointermove', (e) => {
-      if (!this.pointers.has(e.pointerId)) return;
-      this.pointers.set(e.pointerId, at(e));
-      const g = this.grab;
-      if (!g) return;
-      if (this.press && Math.hypot(e.clientX - this.press.x, e.clientY - this.press.y) > 8) this.press.moved = true;
-      if (this.press && !this.press.moved) return;
-      const ps = [...this.pointers.values()];
-      if (g.pinch && ps.length >= 2) {
-        const d = Math.hypot(ps[0][0] - ps[1][0], ps[0][1] - ps[1][1]);
-        cam.zoomTo(g.pinch.z * (d / g.pinch.d));
-        cam.pin((ps[0][0] + ps[1][0]) / 2, (ps[0][1] + ps[1][1]) / 2, g.at);
-      } else if (!g.pinch) cam.pin(ps[0][0], ps[0][1], g.at);
-      this.request();
-    });
-    const release = (e: PointerEvent) => {
-      const was = this.pointers.size;
-      this.pointers.delete(e.pointerId);
-      const p = this.press;
-      if (e.type === 'pointerup' && p && !p.moved && was === 1 && performance.now() - p.t < 600) {
-        const [x, y] = at(e);
-        this.on.tap(this.nearest(x, y, p.touch ? REACH_TOUCH : REACH_MOUSE));
-      }
-      this.press = null;
-      regrab();
+      this.moved = this.pointers.size > 1 ? Infinity : 0;
+      this.spread = this.speed = 0;
+      this.goal = null;
     };
-    listen('pointerup', release);
-    listen('pointercancel', release);
-    listen('wheel', (e) => {
-      e.preventDefault();
-      const [x, y] = at(e), w = cam.unmap(x, y);
-      cam.zoomTo(cam.z * Math.exp(-e.deltaY * 0.0016));
-      cam.pin(x, y, w);
+    c.onpointermove = (e) => {
+      const from = this.pointers.get(e.pointerId), to = at(e);
+      if (!from) {
+        const hit = this.pick(...to, REACH.mouse);
+        c.title = hit && 'node' in hit ? `${titleOf(hit.node)}\n${hit.node.project ?? NO_PROJECT} · ${STATE[this.state(hit.node)].word}` : '';
+        c.style.cursor = hit ? 'pointer' : '';
+        return;
+      }
+      this.pointers.set(e.pointerId, to);
+      if (this.pointers.size === 2) {
+        const [a, b] = [...this.pointers.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+        if (this.spread) this.zoomBy(Math.log(d / this.spread) * 0.45, (a[1] + b[1]) / 2);
+        this.spread = d;
+        return;
+      }
+      this.moved += Math.hypot(to[0] - from[0], to[1] - from[1]);
+      if (this.moved < DRAG_PX) return;
+      const rows = g.dragged(from, to), dt = Math.max(1, e.timeStamp - this.lastMove);
+      this.lastMove = e.timeStamp;
+      this.scroll(rows);
+      this.speed = dt > 80 ? 0 : this.speed * 0.6 + (rows / dt) * 16 * 0.4;
       this.request();
+    };
+    c.onpointerup = c.onpointercancel = (e) => {
+      if (!this.pointers.delete(e.pointerId)) return;
+      this.spread = 0;
+      if (this.pointers.size) return;
+      if (e.timeStamp - this.lastMove > 80) this.speed = 0;
+      if (this.moved < DRAG_PX && e.type === 'pointerup') this.tap(...at(e), e.pointerType !== 'mouse');
+      else this.request();
+    };
+    c.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      this.goal = null;
+      this.speed = 0;
+      if (e.ctrlKey || e.metaKey) this.zoomBy(-e.deltaY * 0.003, at(e)[1]);
+      else { this.scroll((e.deltaY * (e.deltaMode ? 30 : 1)) / g.pitch); this.request(); }
     }, { passive: false });
+  }
+
+  private zoomBy(d: number, y: number) {
+    this.setZoom(this.geo.zoom + d, y);
+    this.on.zoomed(this.geo.zoom);
   }
 }

@@ -1,45 +1,41 @@
 /** Colours, words and times shown by the tree. */
 import { clock, dayName } from '../../lib/format.ts';
-import type { RunState, TreeNode } from '../../lib/types.ts';
-import type { Kind } from './layout.ts';
+import type { RunState, TreeEdge, TreeNode } from '../../lib/types.ts';
 
-export const WAITING_COLOR = '#ff5d4d';
-const NO_PROJECT = '#8b93a1';
-const PALETTE = ['#3b82f6', '#a855f7', '#10b981', '#f59e0b', '#ec4899', '#14b8a6', '#f97316', '#84cc16', '#06b6d4', '#e11d48', '#8b5cf6', '#eab308'];
+export const NO_PROJECT = 'No project';
 
+/** A hue per project, in the order the projects first appeared, so that a new one leaves the others alone. */
 export class Colors {
-  private by = new Map<string, string>();
-  counts = new Map<string, number>();
+  private hue = new Map<string, number>();
 
   constructor(nodes: TreeNode[]) {
-    for (const n of nodes) if (n.project) this.counts.set(n.project, (this.counts.get(n.project) ?? 0) + 1);
-    [...this.counts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).forEach(([p], i) => this.by.set(p, PALETTE[i % PALETTE.length]));
+    for (const n of [...nodes].sort((a, b) => a.first - b.first)) {
+      if (n.project && !this.hue.has(n.project)) this.hue.set(n.project, (this.hue.size * 137.5 + 205) % 360);
+    }
   }
 
-  of(project: string | null) { return (project && this.by.get(project)) || NO_PROJECT; }
+  of(project: string | null, light = 66) {
+    const h = project === null ? undefined : this.hue.get(project);
+    return h === undefined ? `hsl(45 6% ${light}%)` : `hsl(${h} 52% ${light}%)`;
+  }
 }
 
-export const STATE_WORD: Record<RunState, string> = {
-  busy: 'running', waiting: 'waiting for you', idle: 'idle', stopped: 'ended', unknown: 'unknown',
+export const STATE: Record<RunState, { word: string; color: string | null }> = {
+  waiting: { word: 'waiting for you', color: '#e5b04c' },
+  busy: { word: 'working', color: '#6d9ee8' },
+  idle: { word: 'idle', color: '#8fbf7f' },
+  unknown: { word: 'unknown', color: '#8fbf7f' },
+  stopped: { word: 'ended', color: null },
 };
-export const isLive = (s: RunState) => s === 'busy' || s === 'waiting' || s === 'idle';
 
 /** How a session names its link to an older session (`in`) or to a newer one (`out`). */
-export const LINK_WORD: Record<Kind, { in: string; out: string }> = {
-  started: { in: 'started by', out: 'started' },
+export const LINK_WORD: Record<TreeEdge['kind'], { in: string; out: string }> = {
   cites: { in: 'cites', out: 'cited by' },
-  read: { in: 'read journals of', out: 'journals read by' },
-  message: { in: 'messaged', out: 'messaged by' },
-  git: { in: 'merged with', out: 'merged with' },
-  continues: { in: 'continues', out: 'continued by' },
-  similar: { in: 'similar to', out: 'similar to' },
+  opened: { in: 'opened a journal of', out: 'journal opened by' },
+  started: { in: 'started by', out: 'started' },
+  continues: { in: 'same scope as', out: 'same scope as' },
 };
 
-export function dayText(ms: number) {
-  const o: Record<string, string> = {};
-  for (const p of dayName.formatToParts(ms)) o[p.type] = p.value;
-  return `${o.month} ${o.day}`;
-}
-export const clockText = (ms: number) => `${dayText(ms)} ${clock.format(ms)}`;
-
+export const titleOf = (n: TreeNode) => n.title.replace(/^#+\s*/, '') || n.id.slice(0, 8);
+export const clockText = (ms: number) => `${dayName.format(ms)} ${clock.format(ms)}`;
 export const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
