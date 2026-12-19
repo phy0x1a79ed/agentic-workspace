@@ -129,6 +129,7 @@ fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
         "start_other: description",
         "start_other: drops param role",
         "start_other: drops param task_id",
+        "start_other: param brief changed",
         "start_other: param effort changed",
         "start_other: param model changed",
         "start_other: param suggest changed",
