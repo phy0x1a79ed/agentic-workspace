@@ -41,7 +41,7 @@ identity = true
 identity = true
 
 [needs]
-# alcor's grant key, for the sign-in and the acting lock.
+# alcor's grant key, for portal sign-in.
 secrets = ["AWM_APPROVER_GRANT_PUBKEY"]
 network = []
 platform = ["linux"]

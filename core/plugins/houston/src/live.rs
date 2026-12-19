@@ -1,4 +1,4 @@
-//! The WebSocket of `/api/live`: sessions, the lock and the one conversation a browser watches.
+//! The WebSocket of `/api/live`: sessions and the one conversation a browser watches.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,12 +10,11 @@ use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::conv::{self, Target};
-use crate::gate::Browser;
-use crate::http::{lock_json, App};
+use crate::http::App;
 use crate::sessions::Snapshot;
 
 const PING: Duration = Duration::from_secs(25);
@@ -27,28 +26,17 @@ pub const WRITE: Duration = Duration::from_secs(10);
 const QUEUE: usize = 16;
 const IN_MAX: usize = 16 * 1024;
 
-/// What the sockets share: how many there are, the latest sessions and the lock's changes.
+/// What the sockets share: how many there are, the latest sessions and events.
 pub struct Live {
     browsers: watch::Sender<usize>,
     sessions: watch::Sender<Arc<Snapshot>>,
-    locks: broadcast::Sender<()>,
     /// The latest `events` push.
     events: watch::Sender<Value>,
 }
 
 impl Live {
     pub fn new() -> Live {
-        Live { browsers: watch::channel(0).0, sessions: watch::channel(Arc::new(Snapshot { sessions: vec![], nodes: vec![] })).0, locks: broadcast::channel(8).0, events: watch::channel(json!({"t": "events", "open": []})).0 }
-    }
-
-    /// News of each change to a lock.
-    pub fn lock_news(&self) -> broadcast::Receiver<()> {
-        self.locks.subscribe()
-    }
-
-    /// Tell the sockets that some browser's lock may have changed.
-    pub fn locks_changed(&self) {
-        let _ = self.locks.send(());
+        Live { browsers: watch::channel(0).0, sessions: watch::channel(Arc::new(Snapshot { sessions: vec![], nodes: vec![] })).0, events: watch::channel(json!({"t": "events", "open": []})).0 }
     }
 
     fn publish(&self, now: Snapshot) {
@@ -136,15 +124,12 @@ impl Drop for Following {
 }
 
 pub async fn upgrade(State(app): State<Arc<App>>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
-    match app.gate.own_page(&headers) {
-        Ok(browser) => ws.max_message_size(IN_MAX).on_upgrade(move |socket| run(app, browser, headers, socket)),
-        Err(refusal) => app.refuse(refusal).into_response(),
+    match app.own_page(&headers) {
+        Ok(browser) => ws.max_message_size(IN_MAX).on_upgrade(move |socket| async move {
+            app.gate.while_signed_in(&browser, run(app.clone(), socket)).await;
+        }),
+        Err(error) => error.into_response(),
     }
-}
-
-/// How long until the sign-in or the open lock ends, whichever is first.
-pub fn next_end(app: &App, browser: &Browser) -> Duration {
-    Duration::from_secs((app.gate.next_end(browser) - crate::util::now_s()).max(1) as u64)
 }
 
 fn sessions_push(snapshot: &Snapshot) -> Value {
@@ -153,25 +138,18 @@ fn sessions_push(snapshot: &Snapshot) -> Value {
     push
 }
 
-fn lock_push(app: &App, browser: &Browser) -> Value {
-    let mut push = lock_json(app.gate.lock_of(browser));
-    push["t"] = json!("lock");
-    push
-}
-
 pub async fn write(sink: &mut (impl SinkExt<Message> + Unpin), message: Message) -> bool {
     matches!(tokio::time::timeout(WRITE, sink.send(message)).await, Ok(Ok(())))
 }
 
-async fn run(app: Arc<App>, browser: Browser, headers: HeaderMap, socket: WebSocket) {
+async fn run(app: Arc<App>, socket: WebSocket) {
     let _joined = Joined::new(&app.live);
     app.sessions.wake.notify_one();
     let (mut sink, mut incoming) = socket.split();
     let (news, mut queue) = mpsc::channel::<Value>(QUEUE);
-    let (mut sessions, mut locks, mut events) = (app.live.sessions.subscribe(), app.live.locks.subscribe(), app.live.events.subscribe());
+    let (mut sessions, mut events) = (app.live.sessions.subscribe(), app.live.events.subscribe());
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING, PING);
     let mut _following: Option<Following> = None;
-    let mut last_lock = None;
     let first = sessions_push(&sessions.borrow_and_update());
     if !write(&mut sink, Message::text(first.to_string())).await {
         return;
@@ -181,14 +159,6 @@ async fn run(app: Arc<App>, browser: Browser, headers: HeaderMap, socket: WebSoc
         return;
     }
     loop {
-        let lock = lock_push(&app, &browser);
-        if last_lock.as_ref() != Some(&lock) {
-            if !write(&mut sink, Message::text(lock.to_string())).await {
-                return;
-            }
-            last_lock = Some(lock);
-        }
-        let end = next_end(&app, &browser);
         let message = tokio::select! {
             msg = incoming.next() => match msg {
                 Some(Ok(Message::Text(text))) => {
@@ -207,14 +177,7 @@ async fn run(app: Arc<App>, browser: Browser, headers: HeaderMap, socket: WebSoc
             Some(push) = queue.recv() => Some(Message::text(push.to_string())),
             Ok(()) = sessions.changed() => Some(Message::text(sessions_push(&sessions.borrow_and_update()).to_string())),
             Ok(()) = events.changed() => Some(Message::text(events.borrow_and_update().to_string())),
-            _ = locks.recv() => None,
             _ = ping.tick() => Some(Message::Ping(Default::default())),
-            _ = tokio::time::sleep(end) => {
-                if app.gate.may_read(&headers).is_err() {
-                    return;
-                }
-                None
-            }
         };
         if let Some(message) = message {
             if !write(&mut sink, message).await {

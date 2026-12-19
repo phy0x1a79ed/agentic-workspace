@@ -1,5 +1,7 @@
 # Houston: interview stack
 
+## Purpose & Contents
+
 The depth-first interview for Houston, the one interface to every agent session. Closed topics are in `DECISIONS.md` beside this file.
 
 ## Goal
@@ -22,14 +24,14 @@ State, 2026-12-17 16:45:
 - **Live:** awm release 46e99806 on every node but lyra (asleep). Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair and capella; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`.
 - **The train:** page-backends' merge e8c15460 is reverted on release and dev (4c15b561). One test assertion that needs its private plugins (417d5925) returns with their rework.
 - **Checked live from an agent:** harness-cc `work` and `read`; `plan_answer` and `work_stop` refuse an agent; houston-node lists no verbs to agents; `basic mine` answers.
-- **Not checked live:** anything behind the sign-in: chat, the lock, Events, plans, Files, the terminal, voice and Machines through the page. They need Tony's passkey in a browser.
+- **Not checked live:** anything behind the sign-in: chat, Events, plans, Files, the terminal, voice and Machines through the page. They need Tony's passkey in a browser.
 - **On feat/harness-chat, not released:** part/simp-houston (merged, 3b502bbd). **Held on its branch:** part/simp-harness, which moves the shared read and work code into awm-harness and needs SDK 0.4.1 (untagged): an SDK release of its own, with small behaviour fixes (cxh work_output past the end refuses instead of hanging; dsh error and stopped states).
 - **Later, from the simplify review:** a manifest-level caller list in the SDK instead of the hand-written houston gates; plan asked once per wait; a cheap stat for file cards instead of a 1 MiB read; cch transcript scan caching; refresh only the node whose sessions changed; incremental tree journal pulls; dsh tail by seq.
 - **Left on alcor:** about 814 MB of Docker build cache from the stt agent's trial build, apart from the stt image. Removing it needs a prune: Tony's call.
 
 Build order:
-1. First running version: the `houston` plugin on mizar with sign-in and the acting lock, the home page with the session tree, the chat (read, follow, send, stop) and the new session form. Claude sessions first, then Codex and DeepSeek.
-2. The route through deneb, so that the phone reaches it without Tailscale. Nothing goes public before the sign-in and the lock are tested.
+1. First running version: the `houston` plugin on mizar with sign-in, the home page with the session tree, the chat (read, follow, send, stop) and the new session form. Claude sessions first, then Codex and DeepSeek.
+2. The route through deneb, so that the phone reaches it without Tailscale. Nothing goes public before the sign-in and approval boundaries are tested.
 3. Events with `basic`, plans and approvals. Status. Files and terminal. Voice with `stt`. Machines, services and connections.
 4. The tree fixes, then whatever use brings up.
 
@@ -38,7 +40,7 @@ The harness work (feat/cxh, SDK 0.4.0, the contract) is in `release` since 12e83
 ## Waiting on the user
 
 - 2026-12-18: Tony's try of release 869ccfc2 after a reload: Qwen, Codex, dictation, Machines, the chat's look.
-- First use of Houston behind the sign-in: chat, the lock, Events, plans, Files, the terminal, voice and Machines. His findings start the next round.
+- First use of Houston behind the sign-in: chat, Events, plans, Files, the terminal, voice and Machines. His findings start the next round.
 - Whether to prune about 814 MB of Docker build cache on alcor.
 - mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
 
@@ -201,5 +203,5 @@ Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4
 
 ## Closed
 
-- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update, migrate-panel, deneb-endpoint, order, harness-side, layout, tree/layout, tree/active, columns, lock-length, tree/unlinked, replaced-summary (given in the chat, nothing to record)
+- scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update, migrate-panel, deneb-endpoint, order, harness-side, layout, tree/layout, tree/active, columns, single-sign-in, tree/unlinked, replaced-summary (given in the chat, nothing to record)
 - worker-brief: a session Tony drives stays open; messaging other sessions needs explicit permission.

@@ -1,6 +1,6 @@
 //! The file routes (docs/harness-chat/API.md): each asks the `houston-node` of a node, which does the work.
 //!
-//! Reading needs the sign-in, and a change needs the open lock. A file leaves as an image the page may show, or
+//! Reading needs the sign-in, and a change needs the page's own origin. A file leaves as an image the page may show, or
 //! as a download that no browser runs: the page's origin holds the sign-in, so no served file may run there.
 
 use std::sync::Arc;
@@ -137,8 +137,9 @@ async fn raw(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<S
     serving(&app, &node)?;
     let path = path_arg(q.path)?;
     let piece = move |offset: u64| {
-        let (app, node, path) = (app.clone(), node.clone(), path.clone());
+        let (app, node, path, headers) = (app.clone(), node.clone(), path.clone(), headers.clone());
         async move {
+            app.reader(&headers)?;
             let got = ask(&app, &node, "raw", json!({"path": path, "offset": offset, "len": RAW_PIECE})).await?;
             let bytes = B64.decode(got["b64"].as_str().unwrap_or_default()).map_err(|_| ApiError::new(502, "node", "a piece that is not base64"))?;
             Ok::<_, ApiError>((got, bytes))
@@ -180,9 +181,9 @@ struct PathBody {
     hash: Option<String>,
 }
 
-/// A change route: needs the open lock and a JSON body naming a path.
+/// A change route: needs the page's own origin and a JSON body naming a path.
 async fn change(app: &App, node: &str, headers: &HeaderMap, body: &Bytes, verb: &str) -> Reply {
-    app.actor(headers)?;
+    app.own_page(headers)?;
     let PathBody { path, to, text, hash } = json_body(headers, body)?;
     serving(app, node)?;
     let mut args = json!({"path": path_arg(Some(path))?});
@@ -219,7 +220,7 @@ struct UploadQuery {
 
 /// The body in pieces, each sent to the node as it fills, so no more than a piece or two is held here.
 async fn upload(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, Query(q): Query<UploadQuery>, body: Body) -> Reply {
-    app.actor(&headers)?;
+    app.own_page(&headers)?;
     let octets = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("application/octet-stream"));
     if !octets {
         return Err(ApiError::new(415, "content_type", "send application/octet-stream"));
@@ -231,8 +232,9 @@ async fn upload(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Pat
         return Err(too_big());
     }
     let send = |args: Value| {
-        let (app, node, dir) = (app.clone(), node.clone(), dir.clone());
+        let (app, node, dir, headers) = (app.clone(), node.clone(), dir.clone(), &headers);
         async move {
+            app.reader(headers)?;
             match ask(&app, &node, "upload", args.clone()).await {
                 Err(e) if e.status == 404 && args["id"].is_null() => {
                     ask(&app, &node, "mkdir", json!({"path": dir, "parents": true})).await?;
@@ -290,7 +292,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_route_wants_the_sign_in_and_each_change_wants_the_lock() {
+    async fn every_route_wants_the_sign_in_and_each_change_wants_the_pages_origin() {
         let site = site();
         let none = HeaderMap::new();
         for uri in ["list", "text?path=~/a", "raw?path=~/a", "changes", "diff?path=~/a"] {
@@ -301,21 +303,19 @@ mod tests {
         for verb in ["write", "mkdir", "rename", "delete"] {
             let uri = format!("/api/files/mizar/{verb}");
             assert_eq!(ask(&site, Method::POST, &uri, &json_headers(&none), HOST, body).await.0, StatusCode::UNAUTHORIZED, "{verb} with no sign-in");
-            assert_eq!(ask(&site, Method::POST, &uri, &json_headers(&site.locked), HOST, body).await.0, StatusCode::LOCKED, "{verb} with the lock closed");
-            let mut foreign = json_headers(&site.unlocked);
+            let mut foreign = json_headers(&site.signed_in);
             foreign.insert(header::ORIGIN, HeaderValue::from_static("https://evil.test"));
             assert_eq!(ask(&site, Method::POST, &uri, &foreign, HOST, body).await.0, StatusCode::FORBIDDEN, "{verb} from another page");
         }
         let up = "/api/files/mizar/upload?dir=~/d&name=n";
         assert_eq!(post_octets(&site, up, &none, vec![1]).await.0, StatusCode::UNAUTHORIZED);
-        assert_eq!(post_octets(&site, up, &site.locked, vec![1]).await.0, StatusCode::LOCKED);
         assert!(site.fake.calls.lock().unwrap().iter().all(|c| c.1 != TOOL), "nothing reached a node");
     }
 
     #[tokio::test]
     async fn a_node_that_does_not_serve_the_tool_is_unknown() {
         let site = site();
-        let (status, _, body) = ask(&site, Method::GET, "/api/files/elsewhere/list", &site.locked, HOST, "").await;
+        let (status, _, body) = ask(&site, Method::GET, "/api/files/elsewhere/list", &site.signed_in, HOST, "").await;
         assert_eq!((status, body["error"].as_str()), (StatusCode::NOT_FOUND, Some("no_node")));
     }
 
@@ -326,11 +326,11 @@ mod tests {
         let body = r#"{"path": "~/a", "text": "x", "hash": "old"}"#;
         for (code, status) in [("changed", 409), ("denied", 403), ("not_found", 404), ("too_big", 413), ("exists", 409)] {
             say(&site, "write", json!({"ok": false, "code": code, "detail": "d"}));
-            let (got, _, body) = ask(&site, Method::POST, uri, &json_headers(&site.unlocked), HOST, body).await;
+            let (got, _, body) = ask(&site, Method::POST, uri, &json_headers(&site.signed_in), HOST, body).await;
             assert_eq!((got.as_u16(), body["error"].as_str()), (status, Some(code)));
         }
         say(&site, "write", json!({"hash": "h2", "mtime": 5}));
-        let (got, _, body) = ask(&site, Method::POST, uri, &json_headers(&site.unlocked), HOST, body).await;
+        let (got, _, body) = ask(&site, Method::POST, uri, &json_headers(&site.signed_in), HOST, body).await;
         assert_eq!((got, body["hash"].as_str()), (StatusCode::OK, Some("h2")));
         let sent = site.fake.calls.lock().unwrap().last().cloned().unwrap();
         assert_eq!((sent.1.as_str(), sent.3["hash"].as_str()), (TOOL, Some("old")));
@@ -354,7 +354,7 @@ mod tests {
         ];
         for (name, bytes, mime, inline) in cases {
             say(&site, "raw", piece(bytes, bytes.len(), name));
-            let (status, h, body) = get_raw(&site, &format!("/api/files/mizar/raw?path=~/{name}"), &site.locked).await;
+            let (status, h, body) = get_raw(&site, &format!("/api/files/mizar/raw?path=~/{name}"), &site.signed_in).await;
             assert_eq!((status, body.as_slice()), (StatusCode::OK, bytes), "{name}");
             assert_eq!(h[header::CONTENT_TYPE], mime, "{name}");
             assert_eq!(h[header::CONTENT_DISPOSITION].to_str().unwrap().starts_with("inline"), inline, "{name}");
@@ -365,10 +365,10 @@ mod tests {
             }
         }
         say(&site, "raw", piece(png, png.len(), "pic.png"));
-        let (_, h, _) = get_raw(&site, "/api/files/mizar/raw?path=~/pic.png&download=1", &site.locked).await;
+        let (_, h, _) = get_raw(&site, "/api/files/mizar/raw?path=~/pic.png&download=1", &site.signed_in).await;
         assert_eq!((h[header::CONTENT_TYPE].to_str().unwrap(), h[header::CONTENT_DISPOSITION].to_str().unwrap().starts_with("attachment")), ("application/octet-stream", true));
         say(&site, "raw", piece(b"x", 1, "a\"b\r\nSet-Cookie: x.txt"));
-        let (_, h, _) = get_raw(&site, "/api/files/mizar/raw?path=~/n", &site.locked).await;
+        let (_, h, _) = get_raw(&site, "/api/files/mizar/raw?path=~/n", &site.signed_in).await;
         let line = h[header::CONTENT_DISPOSITION].to_str().unwrap();
         assert!(line.starts_with("attachment; filename=\"a_b__Set-Cookie_ x.txt\"") && !line.contains('\n'), "{line}");
     }
@@ -378,28 +378,28 @@ mod tests {
         let site = site();
         let all: Vec<u8> = (0..30u8).collect();
         site.fake.script("mizar", "raw", vec![Ok(piece(&all[..10], 30, "f")), Ok(piece(&all[10..20], 30, "f")), Ok(piece(&all[20..], 30, "f"))]);
-        let (status, h, body) = get_raw(&site, "/api/files/mizar/raw?path=~/f", &site.locked).await;
+        let (status, h, body) = get_raw(&site, "/api/files/mizar/raw?path=~/f", &site.signed_in).await;
         assert_eq!((status, body, h[header::CONTENT_LENGTH].to_str().unwrap()), (StatusCode::OK, all.clone(), "30"));
         site.fake.script("mizar", "raw", vec![Ok(piece(&all[..10], 30, "f")), Ok(piece(b"", 10, "f"))]);
         let mut request = Request::builder().uri("/api/files/mizar/raw?path=~/f").header(header::HOST, HOST).body(Body::empty()).unwrap();
-        request.headers_mut().extend(site.locked.clone());
+        request.headers_mut().extend(site.signed_in.clone());
         let res = site.router.clone().oneshot(request).await.unwrap();
         assert!(to_bytes(res.into_body(), usize::MAX).await.is_err(), "a short body is an error, not a complete file");
     }
 
     #[tokio::test]
-    async fn an_upload_goes_to_the_node_in_pieces_under_the_lock() {
+    async fn an_upload_goes_to_the_node_in_pieces() {
         let site = site();
         site.fake.script("mizar", "upload", vec![Ok(json!({"id": "u1"})), Ok(json!({"id": "u1"})), Ok(json!({"path": "/h/d/n (1)"}))]);
         let body = vec![7u8; PIECE * 2 + 5];
-        let (status, got) = post_octets(&site, "/api/files/mizar/upload?dir=~/d&name=n", &site.unlocked, body).await;
+        let (status, got) = post_octets(&site, "/api/files/mizar/upload?dir=~/d&name=n", &site.signed_in, body).await;
         assert_eq!((status, got["path"].as_str()), (StatusCode::OK, Some("/h/d/n (1)")));
         let calls: Vec<Value> = site.fake.calls.lock().unwrap().iter().filter(|c| c.2 == "upload").map(|c| c.3.clone()).collect();
         let shape: Vec<(Option<&str>, u64, bool)> = calls.iter().map(|c| (c["id"].as_str(), c["offset"].as_u64().unwrap(), c["last"].as_bool().unwrap())).collect();
         assert_eq!(shape, [(None, 0, false), (Some("u1"), PIECE as u64, false), (Some("u1"), 2 * PIECE as u64, true)]);
-        let (status, _) = post_octets(&site, "/api/files/mizar/upload?name=n", &site.unlocked, vec![1]).await;
+        let (status, _) = post_octets(&site, "/api/files/mizar/upload?name=n", &site.signed_in, vec![1]).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "a folder is needed");
-        let (status, _, _) = ask(&site, Method::POST, "/api/files/mizar/upload?dir=~/d&name=n", &json_headers(&site.unlocked), HOST, "x").await;
+        let (status, _, _) = ask(&site, Method::POST, "/api/files/mizar/upload?dir=~/d&name=n", &json_headers(&site.signed_in), HOST, "x").await;
         assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "only octet-stream");
     }
 

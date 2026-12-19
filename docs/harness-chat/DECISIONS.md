@@ -1,5 +1,7 @@
 # Houston: decisions
 
+## Purpose & Contents
+
 One section per closed topic, in the order they closed. Open topics are in `STACK.md`.
 
 ## scope, 2026-12-17
@@ -97,7 +99,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - The terminal shows a tmux session on the machine. It stays when the page closes, and a computer can attach to the same one. A row of keys gives what a phone lacks: Esc, Tab, Ctrl and the arrows.
 - Files: browse from the session's folder, open, edit, upload, download, rename, and delete after a confirmation. The editor is CodeMirror.
 - Both work on every machine that is on, except alcor, which holds the sign-ins and approvals, and deneb, which is public.
-- One lock covers everything that acts. Reading works on the sign-in. Sending a message, using the terminal or changing a file needs a passkey tap. § lock-length says how long each lasts. This also settles who may type into a session, under deneb-endpoint.
+- A signed-in browser can send messages, use the terminal and change files. See § single-sign-in.
 
 ## cases/questions-plans-approvals, 2026-12-17
 
@@ -215,8 +217,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Design.**
 - Houston's server runs on mizar, which reaches every node but macpro. When mizar is down, Houston is down.
 - It has an address of its own, proposed as `houston.tony-xy-liu.com`. The address points at deneb, and deneb forwards the encrypted traffic to mizar unopened, as it does for alcor's address. Only mizar holds that address's private key. Tony adds the DNS record.
-- The sign-in is alcor's passkey, the same as for Trilium. § lock-length says how long it lasts. Nothing but the sign-in shows before it.
-- Reading needs the sign-in. Everything that acts also needs the passkey tap of cases/files-and-terminal.
+- Use alcor's portal sign-in, as Trilium does. See § single-sign-in.
 
 ## order, 2026-12-17
 
@@ -250,7 +251,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Tony's words.** On a clickable mock: "A", good enough to build.
 
 **Design.** The mock is `docs/harness-chat/mock/index.html`.
-- Phone: a bottom bar with Tree, Events, New, Machines and the lock. A session replaces the screen, with Chat, Events, Status and Files as tabs that also swipe. The terminal is inside Files.
+- Phone: a bottom bar with Tree, Events, New, Machines and Settings. A session replaces the screen, with Chat, Events, Status and Files as tabs that also swipe. The terminal is inside Files.
 - Desktop: with no session open, the tree fills the middle and all waiting events are on the right. An open session puts the tree or the events on the left, the chat in the middle, and Events, Status or Files on the right. The columns can be dragged. Machines shows in the middle.
 - For the tree in the build: fold fewer sessions by default, and narrow the sideways gaps as the view zooms in.
 
@@ -291,26 +292,24 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - Desktop: the tree on the left, the chat in the middle, and Events, Status and Files on the right, at all times.
 - Phone: one column at a time, with a bar at the bottom that switches between the three.
 
-**Where it landed.** Not built. Where New, Machines and the lock go on the phone is open.
+**Where it landed.** Not built. Where New, Machines and Settings go on the phone is open.
 
-## lock-length, 2026-12-18
+## single-sign-in, 2026-12-18
 
-**Question.** How long does an unlock last?
+**Question.** What does a Houston sign-in authorize?
 
-**Tony's words.** "The lock and unlock also keeps coming back. That should be on like a 12 or 24 hour refresh, right?" On 24 hours, fixed from the tap: "a".
+**Tony's words.** "if logged in, that's full access except approvals" and "the button should be removed."
 
 **Design.**
-- An unlock lasts 24 hours from the passkey tap, used or not. A sign-in lasts as long, and an unlock renews it. This changes the one hour after the last action of § cases/files-and-terminal.
-- A restart of Houston keeps the unlock. The lock button closes it at once.
-- The cost: whoever holds an unlocked browser can act for up to a day. The device's own screen lock is the main guard.
-
-**Where it landed.** `core/plugins/houston/src/gate.rs`.
+- Give each browser 24 hours from sign-in. Keep that deadline across restarts. Settings lets the user sign out of Houston on that browser.
+- Discard previous sessions at the changeover. A cookie issued for reading alone must never gain write access.
+- Keep privileged approvals on alcor. Answer agent questions and plans within the Houston session.
 
 ## tree/unlinked, 2026-12-18
 
 **Question.** Where does a session with no link to another go?
 
-**Tony's words.** "It looks like the 2 test sessions I started on DeepSeek Harness and Codex didn't show up in the tree view." On showing the running ones in the tree: "a", in one reply with § lock-length.
+**Tony's words.** "It looks like the 2 test sessions I started on DeepSeek Harness and Codex didn't show up in the tree view." On showing the running ones in the tree: "a".
 
 **Design.** A running session is always in the tree. An ended one with no links goes to the loose list. The rule carries over to the tree's redesign.
 
