@@ -95,6 +95,8 @@ pub struct App {
     pub usage: Mutex<Option<(Value, Allowance)>>,
     /// Serialises the name check and the thread start, so two starts of one name cannot both pass.
     pub start_lock: Mutex<()>,
+    /// Serialises the sends into the server's queues, so two that join one entry both stay in it.
+    pub queue_lock: Mutex<()>,
 }
 
 pub fn now_ms() -> i64 {
@@ -121,6 +123,7 @@ impl App {
             connected: Notify::new(),
             usage: Mutex::default(),
             start_lock: Mutex::default(),
+            queue_lock: Mutex::default(),
         });
         Ok((app, effects, events_rx))
     }

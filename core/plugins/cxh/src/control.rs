@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::app::{now_ms, text, App, Done, Fail, Who};
+use crate::read::from_person;
 use crate::rpc::{Notice, Rpc};
 use crate::store::{Phase, Record};
 use crate::threads::{Queued, Status};
@@ -110,14 +111,37 @@ impl App {
         let live = self.live(rec);
         let input = json!([{"type": "text", "text": body}]);
         if live.status == Status::Active {
-            let client_id = uuid::Uuid::new_v4().to_string();
-            rpc.call("thread/queue/add", json!({"threadId": rec.thread, "clientUserMessageId": client_id, "input": input})).await?;
-            self.server.tracker.enqueued(&rec.thread, Queued { client_id, text: body.to_string(), at: now_ms() });
+            self.enqueue(&rpc, &rec.thread, body, input).await?;
             return Ok(json!({"ok": true, "submitted": true, "confirmed": "enqueued", "text": body}));
         }
         let ask = json!({"threadId": rec.thread, "input": input, "collaborationMode": Self::collaboration(rec)});
         rpc.call("turn/start", ask).await?;
         Ok(json!({"ok": true, "submitted": true, "confirmed": "started", "text": body}))
+    }
+
+    /// Put a message into the server's queue, which starts one turn per entry. A person's message joins
+    /// the person's message that waits last, so that all of them go in with the next turn.
+    async fn enqueue(&self, rpc: &Rpc, thread: &str, body: &str, input: Value) -> Done<()> {
+        let _one = self.queue_lock.lock().await;
+        let queued = self.server.tracker.get(thread).unwrap_or_default().queued;
+        let text = body.to_string();
+        if let Some(last) = queued.last().filter(|q| from_person(&q.text) && from_person(body)) {
+            let parts: Vec<&str> = queued.iter().filter(|q| q.entry == last.entry).map(|q| q.text.as_str()).chain([body]).collect();
+            let joined = json!([{"type": "text", "text": parts.join("\n\n")}]);
+            match rpc.call("thread/queue/update", json!({"threadId": thread, "queuedSubmissionId": last.entry, "input": joined})).await {
+                Ok(_) => {
+                    self.server.tracker.enqueued(thread, Queued { text, at: now_ms(), ..last.clone() });
+                    return Ok(());
+                }
+                // Its turn started meanwhile.
+                Err(e) => tracing::info!("cxh: a message of {thread} waits on its own: {e}"),
+            }
+        }
+        let client_id = uuid::Uuid::new_v4().to_string();
+        let added = rpc.call("thread/queue/add", json!({"threadId": thread, "clientUserMessageId": client_id, "input": input})).await?;
+        let entry = added["queuedSubmission"]["id"].as_str().unwrap_or_default().to_string();
+        self.server.tracker.enqueued(thread, Queued { entry, client_id, text, at: now_ms() });
+        Ok(())
     }
 
     pub async fn send(self: &Arc<Self>, args: &Value, who: &Who) -> Done {
@@ -409,6 +433,29 @@ pub mod tests {
         let hub = awm_plugin_sdk::Hub::new(dir.path(), "test", "cxh", dir.path().join("cxh.key"));
         let (app, _e, _v) = App::new(paths, hub).unwrap();
         (dir, app, srv)
+    }
+
+    /// Codex starts one turn per entry of its queue.
+    #[tokio::test]
+    async fn a_persons_waiting_messages_go_in_as_one_and_an_agents_apart() {
+        let (_dir, app, srv) = fixture_on(Arc::new(|m, p| match m {
+            "initialize" => Ok(json!({"userAgent": "x/0.178.0"})),
+            "thread/resume" => Ok(json!({"thread": {"status": {"type": "active", "activeFlags": []}}})),
+            "thread/queue/add" => Ok(json!({"queuedSubmission": {"id": format!("e:{}", p["input"][0]["text"].as_str().unwrap())}})),
+            "thread/queue/update" if p["queuedSubmissionId"] == "e:gone" => Err("no such entry".into()),
+            _ => Ok(json!({})),
+        }))
+        .await;
+        app.store.save(&record("launch-a", THREAD)).unwrap();
+        let rec = app.store.get(THREAD).unwrap();
+        for text in ["one", "two", "three", "from sam@mizar [cx0a]: hi", "gone", "four"] {
+            app.send_text(&rec, text).await.unwrap();
+        }
+        let sent: Vec<String> = srv.calls.lock().unwrap().iter().filter(|c| c.0.starts_with("thread/queue/")).map(|c| format!("{} {}", &c.0[13..], c.1["input"][0]["text"].as_str().unwrap())).collect();
+        assert_eq!(sent, ["add one", "update one\n\ntwo", "update one\n\ntwo\n\nthree", "add from sam@mizar [cx0a]: hi", "add gone", "update gone\n\nfour", "add four"]);
+        let waiting = app.live(&rec).queued;
+        assert_eq!(waiting.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["one", "two", "three", "from sam@mizar [cx0a]: hi", "gone", "four"]);
+        assert!(waiting[0].client_id == waiting[2].client_id && waiting[2].client_id != waiting[4].client_id);
     }
 
     pub fn count(srv: &fake::Fake, method: &str) -> usize {

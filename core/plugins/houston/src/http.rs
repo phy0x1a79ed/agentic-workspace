@@ -39,6 +39,7 @@ const MODELS_KEEP: Duration = Duration::from_secs(6 * 3600);
 const WORK_TIMEOUT: Duration = Duration::from_secs(30);
 /// Walking Claude Code's modes takes longer than another verb.
 const PLAN_MODE_WAIT_S: u64 = 30;
+const RETIRE_TIMEOUT: Duration = Duration::from_secs(60);
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 const DAYS_DEFAULT: u32 = 30;
 pub const DAYS_MAX: u32 = 365;
@@ -261,7 +262,20 @@ async fn send(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)):
     if planning(&app, &target) && reject_plan(&app, &target, &text).await? {
         return Ok(Json(json!({"submitted": true, "confirmed": true, "feedback": true})));
     }
+    if ended(&app, &target) {
+        conv::resume(app.fleet.as_ref(), &target, &text).await?;
+        return Ok(Json(json!({"submitted": true, "confirmed": true})));
+    }
     Ok(Json(conv::send(app.fleet.as_ref(), &target, &text).await?))
+}
+
+/// Whether the session has stopped: its node says so, or lists it no more.
+fn ended(app: &App, t: &Target) -> bool {
+    let now = app.sessions.snapshot();
+    match now.sessions.iter().find(|s| s.node == t.node && s.id == t.id) {
+        Some(s) => s.state == RunState::Stopped,
+        None => now.nodes.iter().any(|n| n.node == t.node && n.ok),
+    }
 }
 
 fn planning(app: &App, t: &Target) -> bool {
@@ -346,8 +360,7 @@ fn said(text: &Option<String>) -> Option<&str> {
 /// Put `message` into the session: `send`, or `resume` with it as the prompt when the session has stopped.
 async fn tell(app: &App, entry: &Entry, message: &str) -> Result<(), ApiError> {
     let target = app.target(&entry.node, &entry.session)?;
-    let stopped = app.sessions.snapshot().sessions.iter().any(|s| s.node == entry.node && s.id == entry.session && s.state == RunState::Stopped);
-    if stopped {
+    if ended(app, &target) {
         return Ok(conv::resume(app.fleet.as_ref(), &target, message).await?);
     }
     match conv::send(app.fleet.as_ref(), &target, message).await? {
@@ -516,6 +529,20 @@ async fn start(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> 
     }
 }
 
+/// Retire a session through reflection, which also wakes the sessions that wait on it.
+async fn retire(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>, body: Bytes) -> Reply {
+    app.own_page(&headers)?;
+    json_body::<Value>(&headers, &body)?;
+    app.target(&node, &id)?;
+    let args = json!({"to": {"id": id}, "confirm": true});
+    let done = app.fleet.call("reflection", "stop", args, &node, RETIRE_TIMEOUT).await.map_err(|e| ApiError::new(502, "node", &e.to_string()))?;
+    if done["ok"] != json!(true) {
+        let why = done["reason"].as_str().or(done["error"].as_str()).unwrap_or("the node did not retire the session");
+        return Err(ApiError::new(422, "refused", why));
+    }
+    Ok(Json(json!({})))
+}
+
 #[derive(Deserialize)]
 struct Portal {
     grant: Option<String>,
@@ -589,6 +616,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/session/{node}/{id}/read", get(read))
         .route("/api/session/{node}/{id}/send", post(send))
         .route("/api/session/{node}/{id}/interrupt", post(interrupt))
+        .route("/api/session/{node}/{id}/retire", post(retire))
         .route("/api/events", get(events_list))
         .route("/api/events/refresh", post(events_refresh))
         .route("/api/event/{id}", get(event_get))
@@ -733,6 +761,18 @@ pub mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_retire_stops_the_session_on_its_node_and_gives_a_refusals_reason() {
+        let site = site();
+        let uri = format!("/api/session/mizar/{CC}/retire");
+        site.fake.say("mizar", "stop", json!({"ok": true, "session_id": CC}));
+        assert_eq!(ask(&site, Method::POST, &uri, &json_headers(&site.signed_in), HOST, "{}").await.0, StatusCode::OK);
+        assert_eq!(site.fake.calls.lock().unwrap().last().unwrap().3, json!({"to": {"id": CC}, "confirm": true}));
+        site.fake.say("mizar", "stop", json!({"ok": false, "reason": "no such session"}));
+        let (status, _, body) = ask(&site, Method::POST, &uri, &json_headers(&site.signed_in), HOST, "{}").await;
+        assert_eq!((status, body["message"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("no such session")));
+    }
+
     fn event(site: &Site, kind: Kind, options: &[&str]) -> Entry {
         let new = events::New { kind, node: "mizar".into(), session: CC.into(), name: String::new(), title: "Which?".into(), text: "t".into(), options: options.iter().map(|o| o.to_string()).collect(), path: None };
         site.app.events.add(new).unwrap()
@@ -742,7 +782,7 @@ pub mod tests {
     async fn event_and_work_changes_require_sign_in_and_origin() {
         let site = site();
         let e = event(&site, Kind::Question, &["a"]);
-        let acts = [format!("/api/event/{}/answer", e.id), format!("/api/event/{}/dismiss", e.id), format!("/api/session/mizar/{CC}/work/w1/stop")];
+        let acts = [format!("/api/event/{}/answer", e.id), format!("/api/event/{}/dismiss", e.id), format!("/api/session/mizar/{CC}/work/w1/stop"), format!("/api/session/mizar/{CC}/retire")];
         for uri in &acts {
             let (status, _, body) = ask(&site, Method::POST, uri, &json_headers(&HeaderMap::new()), HOST, r#"{"text": "x"}"#).await;
             assert_eq!((status, body["error"].as_str()), (StatusCode::UNAUTHORIZED, Some("signin")), "{uri}");
@@ -808,6 +848,13 @@ pub mod tests {
         let verbs: Vec<&str> = calls.iter().map(|c| c.2.as_str()).filter(|v| *v != "list").collect();
         assert_eq!(verbs, ["resume"], "no send to a stopped session");
         assert!(calls.last().unwrap().3["prompt"].as_str().unwrap().starts_with(&format!("Answer to \"Which?\" ({}): ", e.id)));
+        drop(calls);
+        site.fake.say("mizar", "list", json!({"ok": true, "sessions": []}));
+        site.app.sessions.refresh().await;
+        let uri = format!("/api/session/mizar/{CC}/send");
+        assert_eq!(ask(&site, Method::POST, &uri, &json_headers(&site.signed_in), HOST, r#"{"text": "back to work"}"#).await.0, StatusCode::OK);
+        let last = site.fake.calls.lock().unwrap().last().unwrap().clone();
+        assert_eq!((last.2.as_str(), &last.3["prompt"]), ("resume", &json!("back to work")), "a retired session that its node lists no more");
     }
 
     #[tokio::test]

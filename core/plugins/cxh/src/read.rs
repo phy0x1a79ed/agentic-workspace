@@ -186,6 +186,11 @@ fn classify(raw: &str) -> Said {
     }
 }
 
+/// Whether a person wrote `raw`, and no agent or harness.
+pub fn from_person(raw: &str) -> bool {
+    matches!(classify(raw), Said::User { from: "person", .. })
+}
+
 fn image_mime(reference: &str) -> String {
     let ext = reference.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
     match (reference.strip_prefix("data:").and_then(|d| d.split([';', ',']).next()), ext.as_str()) {
@@ -954,7 +959,7 @@ mod tests {
         let delta = |text: &str| fx.notice("item/agentMessage/delta", json!({"threadId": THREAD, "turnId": "t1", "itemId": "a1", "delta": text}));
         delta("Hel");
         delta("lo");
-        fx.app.server.tracker.enqueued(THREAD, Queued { client_id: "q1".into(), text: "next".into(), at: 5 });
+        fx.app.server.tracker.enqueued(THREAD, Queued { entry: "e1".into(), client_id: "q1".into(), text: "next".into(), at: 5 });
         let page = fx.read(json!({})).await;
         assert_eq!((page["state"].clone(), page["live"].clone(), page["queued"].clone()), (json!("busy"), json!([{"id": "a1", "kind": "text", "text": "Hello"}]), json!([{"text": "next", "at": 5}])));
         fx.notice("item/completed", json!({"threadId": THREAD, "item": {"type": "agentMessage", "id": "a1", "text": "Hello"}}));

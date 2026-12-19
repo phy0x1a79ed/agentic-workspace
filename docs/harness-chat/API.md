@@ -126,6 +126,7 @@ Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST 
 | `GET /api/session/<node>/<id>/read?before=&after=&limit=` | the harness's `read` |
 | `POST /api/session/<node>/<id>/send {text}` | `{submitted, confirmed, feedback?}`. `feedback: true` says that `text` rejected a proposed plan and is not a message of its own |
 | `POST /api/session/<node>/<id>/interrupt` | `{interrupted}`. Also "force now": it ends the step, and the session takes up its queue |
+| `POST /api/session/<node>/<id>/retire {}` | `{}`. `reflection stop`: the session and its job end, and the chat stays. A later message resumes it. 422 `refused` with the reason |
 | `POST /api/start {node, platform, model, effort}` | `{node, session_id, name}` |
 | `GET /api/events?closed=50` | `{entries: [Entry]}`: every open entry, then the newest closed ones |
 | `GET /api/event/<id>` | `Entry` with its whole `text`. The list cuts `text` at 600 characters and says so with `cut` |

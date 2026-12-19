@@ -53,13 +53,13 @@ soft = true
 
 [[calls]]
 tool = "reflection"
-verbs = ["models", "start_other"]
+verbs = ["models", "start_other", "stop"]
 emits = ["sessions"]
 soft = true
 
 [[calls]]
 tool = "journal"
-verbs = ["fetch", "lineage"]
+verbs = ["fetch", "lineage", "reads"]
 soft = true
 
 # alcor's open approval requests, for the Events list.

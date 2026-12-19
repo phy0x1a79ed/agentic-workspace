@@ -153,6 +153,11 @@ fn classify(raw: &str, source: &Value) -> Option<Said> {
     })
 }
 
+/// Whether a person wrote `raw`, and no agent.
+pub fn from_person(raw: &str) -> bool {
+    classify(raw, &json!({"kind": "user"})).is_some_and(|s| s.from == "person")
+}
+
 fn user_items(seq: i64, at: i64, data: &Value) -> Vec<Value> {
     let (raw, images) = (texts(&data["content"]), images(&data["content"]));
     let Some(said) = classify(&raw, &data["source"]).filter(|s| !s.text.is_empty() || !images.is_empty()) else { return vec![] };

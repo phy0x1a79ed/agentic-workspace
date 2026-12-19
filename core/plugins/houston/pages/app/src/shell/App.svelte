@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Api } from '../lib/api';
+  import { Api, ApiError } from '../lib/api';
   import { fact } from '../lib/facts.svelte';
   import { homeHash, parseHash, sessionHash, tabs, type Home, type Tab } from '../lib/route';
   import { Space } from '../lib/space';
@@ -82,6 +82,19 @@
     app.classList.toggle('mach', home === 'machines');
     if (selected.value) newOpen = false;
   });
+
+  let retiring = $state<{ id: string; state: 'ask' | 'sent' | 'failed'; why?: string } | null>(null);
+
+  async function retire(node: string, id: string) {
+    retiring = { id, state: 'sent' };
+    try {
+      await api.retire(node, id);
+      retiring = null;
+      void refreshSessions();
+    } catch (e) {
+      retiring = { id, state: 'failed', why: e instanceof ApiError ? e.detail : String(e) };
+    }
+  }
 
   function back() {
     if (pushedSession) history.back();
@@ -188,6 +201,17 @@
         <div class="sname">{session?.name ?? selected.value?.id ?? ''}</div>
         {#if session}<span class="pill {session.state}"><i></i>{stateLabel[session.state]}</span>{/if}
       </div>
+      {#if session && session.state !== 'stopped'}
+        {#if retiring?.id !== session.id}
+          <button class="ghost" onclick={() => (retiring = { id: session.id, state: 'ask' })}>Retire</button>
+        {:else if retiring.state === 'sent'}
+          <span class="mut sm">Retiring…</span>
+        {:else}
+          <span class="sm" class:mut={retiring.state === 'ask'} role="status">{retiring.why ?? 'Stop this session?'}</span>
+          <button class="pri" onclick={() => retire(session.node, session.id)}>Retire</button>
+          <button class="ghost" onclick={() => (retiring = null)}>Keep</button>
+        {/if}
+      {/if}
     </header>
     <div id="stabs" role="tablist">
       {#each tabs as t (t.id)}

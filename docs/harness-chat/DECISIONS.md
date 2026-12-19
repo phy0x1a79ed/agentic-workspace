@@ -36,6 +36,22 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - A waiting message has a "force now" button. Stop is a separate button.
 - The session tree posts "selected" to the board, and chat loads the latest page from that machine. A sent message shows sending, then received. One "working" line folds the steps. A reconnect asks only for what it missed.
 
+## chat/waiting-messages, 2026-12-19
+
+**Tony's words.** "if I send 2 messages waiting, they should both send on next end turn."
+
+- Codex and the DeepSeek harness start one turn per waiting message. The plugin joins a person's new message to the person's message that waits last, so all of them go in with the next turn.
+- A message from another agent waits apart, because its first line names its sender.
+
+**Where it landed.** `cxh/src/control.rs` `enqueue`, `dsh/src/sessions.rs` `join_waiting`.
+
+## chat/retire, 2026-12-19
+
+**Tony's words.** "houston has no way to retire sessions"
+
+- The chat's header has Retire, with one confirmation. It calls `reflection stop`, which also wakes the sessions that wait on this one.
+- The chat stays readable. A message to a session that has stopped resumes it.
+
 ## cases/images-and-files, 2026-12-17
 
 **Question.** How do files go both ways, and does the chat keep a copy or a link?

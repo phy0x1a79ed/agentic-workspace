@@ -71,6 +71,10 @@ export class Api {
     return this.request('POST', `${this.sessionPath(node, id)}/interrupt`, {});
   }
 
+  retire(node: string, id: string): Promise<unknown> {
+    return this.request('POST', `${this.sessionPath(node, id)}/retire`, {});
+  }
+
   start(args: StartArgs): Promise<{ node: string; session_id: string; name: string }> {
     return this.request('POST', '/api/start', args);
   }
