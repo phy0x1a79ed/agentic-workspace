@@ -340,7 +340,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Design.**
 - The main parent is the strongest link: cited, then opened, then started, then same scope. The first one opened wins a tie.
 - Opened means that the session fetched that one journal in full. A search hit or a list does not count. awm must record the two apart: today `session_reads` also holds every journal of a list, and one session shows 88 parents.
-- An open counts only inside one project. A citation counts anywhere, because the agent made it on purpose.
+- An open counts only when the session has worked in the opened journal's project, now or before. Tony's test session opened the old test's journal in test-project and then moved to awm/houston-login, and its link must stay. A citation counts anywhere, because the agent made it on purpose.
 - A session with no project, such as misc or the secretary, stands apart in its own group. Its opens and starts make no main parent in either direction. The sessions it starts sit in their own projects. Selecting one shows the link. Its citations count.
 - "No project" is where the session itself is, not where it posted a journal.
 - A parent is always the older session.
