@@ -53,6 +53,7 @@ Both started on 2026-12-18 from commit e892af2a of project `authenticator`, with
 
 - `authenticator/opus`: Opus, medium, session cce7dcf8d766534e51b02064860d892183.
 - `authenticator/astra`: gpt-6.3-astra, medium, session cx01a28cca0b3b7902a60600abb1181f11.
+  - Reported 2026-12-18 at f8bec842: all 42 tests pass on altair in 23 min, by its own run. It did not fork the 2FAS app. It wrote a new app of 531 Kotlin lines that compiles only upstream's `core/otp`, with its own screens and storage. Judging must weigh this against the fork decision. Its USB socket accepts the root and adb shell users while the app is open.
 - The tests pass on a model build and catch 31 broken ones (`awm/acceptance/selfcheck` in scope `feat-acceptance`). The project has no backup remote yet.
 
 ## Closed
