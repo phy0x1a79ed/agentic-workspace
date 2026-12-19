@@ -4,11 +4,11 @@
 
 ## Current
 
-plan-space
+approval-event
 
 ## Waiting on the user
 
-- plan-space: how Events shows a large plan.
+- approval-event: whether plans and products become one type, and its name.
 
 ## Preferences
 
@@ -16,7 +16,6 @@ plan-space
 
 ## Stack (top first)
 
-- plan-space: "I wonder if there's a better way to show that. Give it more space."
 - approval-event: "this should be like one type of event that's generalizable, like an approval". Who may file one besides a plan, and its name, because `approval` already means alcor's passkey approvals.
 - entering: Tony's switch in Houston, and "can we get you able to enter plan mode by yourself? and a request exit?"
   - Only Tony approves. Claude has `EnterPlanMode`. Codex has `harness-cx set mode=plan`, from the next turn, and `thread/queue/add` carries no mode. DeepSeek has `/plan` and no tool to enter.
@@ -38,3 +37,4 @@ None.
 - placement
 - send-back
 - approve-moment
+- plan-space

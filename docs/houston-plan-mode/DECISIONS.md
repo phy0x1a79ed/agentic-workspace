@@ -46,3 +46,15 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - Approve counts for the version on the screen. When the doc changed since, Houston shows the new version and approves nothing. (Proposed to Tony, who did not object.)
 
 **Where it landed.** Not built.
+
+## plan-space, 2026-12-18
+
+**Question.** How does Events show a large plan?
+
+**Tony's words.** "A, as long as there a way to also view other events".
+
+**Design.**
+- Opening a plan fills the whole Events panel: a back arrow at the top, the doc at full height, and Approve fixed at the bottom. The chat stays usable beside it on a desktop, and a swipe away on a phone. A button widens the panel on a desktop.
+- The back arrow returns to the list of all events and shows how many others wait. A new event never replaces the open document.
+
+**Where it landed.** Not built.
