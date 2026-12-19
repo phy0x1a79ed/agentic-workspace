@@ -4,7 +4,7 @@
 //! (docs/harness-chat/DECISIONS.md § tree/parents). The journal posts are read in the background and
 //! kept. What each session opened and the live sessions are read at answer time.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -67,6 +67,8 @@ pub struct TreeEdge {
 pub struct Tree {
     pub nodes: Vec<TreeNode>,
     pub edges: Vec<TreeEdge>,
+    /// Every project ever shown. A project keeps its index, which gives its colour.
+    pub projects: Vec<String>,
     pub at: i64,
 }
 
@@ -89,6 +91,10 @@ pub struct Post {
 pub struct Parent {
     pub child: String,
     pub parent: String,
+    /// Where the child began.
+    pub node: Option<String>,
+    /// When a clear began the child. The child's own record then holds the start of the first session of its job.
+    pub cleared: Option<i64>,
 }
 
 pub fn parse_post(v: &Value) -> Option<Post> {
@@ -122,6 +128,7 @@ type Opens = HashMap<String, Vec<Open>>;
 /// Where a session was seen while it ran. The journal holds only where it posted.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Place {
+    node: Option<String>,
     project: Option<String>,
     scope: Option<String>,
     /// Every project it was seen in.
@@ -148,8 +155,8 @@ impl Places {
         let mut moved = false;
         for s in live {
             let place = kept.entry(s.id.clone()).or_default();
-            moved |= place.seen == 0 || (&place.project, &place.scope) != (&s.project, &s.scope);
-            (place.project, place.scope, place.seen) = (s.project.clone(), s.scope.clone(), now);
+            moved |= place.node.as_ref() != Some(&s.node) || (&place.project, &place.scope) != (&s.project, &s.scope);
+            (place.node, place.project, place.scope, place.seen) = (Some(s.node.clone()), s.project.clone(), s.scope.clone(), now);
             place.projects.extend(s.project.clone());
             place.started = place.started.into_iter().chain(s.started_at).min();
         }
@@ -157,12 +164,29 @@ impl Places {
             return;
         }
         kept.retain(|_, p| p.seen > now - PLACE_KEEP_MS);
-        let tmp = self.file.with_extension("tmp");
-        let written = serde_json::to_vec(&*kept).map_err(std::io::Error::other).and_then(|b| std::fs::write(&tmp, b)).and_then(|_| std::fs::rename(&tmp, &self.file));
-        if let Err(e) = written {
-            tracing::warn!("houston: the places of the sessions are not kept: {e}");
+        save(&self.file, &*kept);
+    }
+}
+
+fn save(file: &Path, kept: &impl Serialize) {
+    let tmp = file.with_extension("tmp");
+    let written = serde_json::to_vec(kept).map_err(std::io::Error::other).and_then(|b| std::fs::write(&tmp, b)).and_then(|_| std::fs::rename(&tmp, file));
+    if let Err(e) = written {
+        tracing::warn!("houston: {} is not kept: {e}", file.display());
+    }
+}
+
+/// `known` with the projects of `nodes` it lacks at its end, the oldest first. True when there was one.
+fn add_projects(known: &mut Vec<String>, nodes: &[TreeNode]) -> bool {
+    let before = known.len();
+    let mut by_age: Vec<&TreeNode> = nodes.iter().collect();
+    by_age.sort_by_key(|n| (n.first, &n.id));
+    for project in by_age.into_iter().filter_map(|n| n.project.as_ref()) {
+        if !known.contains(project) {
+            known.push(project.clone());
         }
     }
+    known.len() > before
 }
 
 /// What the tree is made of, beside the live sessions.
@@ -184,12 +208,13 @@ fn assemble(from: &Sources, live: &[Session], now: i64) -> Tree {
     }
     let running: HashMap<&str, &Session> = live.iter().map(|s| (s.id.as_str(), s)).collect();
     let ids: BTreeSet<&str> = written.keys().chain(running.keys()).copied().collect();
-    let nodes: Vec<TreeNode> = ids.iter().map(|id| node_of(id, written.get(id).map(Vec::as_slice).unwrap_or_default(), running.get(id).copied(), from, now)).collect();
-    let edges = edges_of(&nodes, &written, live, from);
-    Tree { nodes, edges, at: now }
+    let links: HashMap<&str, &Parent> = from.parents.iter().map(|l| (l.child.as_str(), l)).collect();
+    let nodes: Vec<TreeNode> = ids.iter().map(|id| node_of(id, written.get(id).map(Vec::as_slice).unwrap_or_default(), running.get(id).copied(), links.get(id).copied(), from, now)).collect();
+    let edges = edges_of(&nodes, &written, live, &links, from);
+    Tree { nodes, edges, projects: vec![], at: now }
 }
 
-fn node_of(id: &str, posts: &[&Post], row: Option<&Session>, from: &Sources, now: i64) -> TreeNode {
+fn node_of(id: &str, posts: &[&Post], row: Option<&Session>, link: Option<&Parent>, from: &Sources, now: i64) -> TreeNode {
     let place = from.places.get(id);
     let last_post = posts.last();
     let filled = |t: &String| Some(t.clone()).filter(|t| !t.is_empty());
@@ -205,14 +230,15 @@ fn node_of(id: &str, posts: &[&Post], row: Option<&Session>, from: &Sources, now
         .or_else(|| last_post.map(|p| cut(&p.first_line, TITLE_MAX)))
         .unwrap_or_default();
     let opened = from.opens.get(id).and_then(|o| o.iter().map(|o| o.at).min());
-    let signs = [posts.first().map(|p| p.at), row.and_then(|s| s.started_at), place.and_then(|p| p.started), opened];
+    let started = link.and_then(|l| l.cleared).or_else(|| [row.and_then(|s| s.started_at), place.and_then(|p| p.started)].into_iter().flatten().min());
+    let signs = [posts.first().map(|p| p.at), started, opened];
     let first = signs.into_iter().flatten().min().or(row.and_then(|s| s.active_at)).unwrap_or(now);
     let last = last_post.map(|p| p.at).into_iter().chain(row.and_then(|s| s.active_at)).max().unwrap_or(first).max(first);
     let hidden = |project: &str, scope: &str| (from.private)(project, scope);
     TreeNode {
         id: id.into(),
         title,
-        node: row.map(|s| s.node.clone()).or_else(|| posts.iter().find_map(|p| p.node.clone())).unwrap_or_default(),
+        node: row.map(|s| s.node.clone()).or_else(|| posts.iter().find_map(|p| p.node.clone())).or_else(|| place?.node.clone()).or_else(|| link?.node.clone()).unwrap_or_default(),
         platform: platform_of(id).unwrap_or("cc"),
         private: row.is_some_and(|s| s.private) || last_post.is_some_and(|p| hidden(&p.project, &p.scope)) || project.as_deref().is_some_and(|p| hidden(p, scope.as_deref().unwrap_or_default())),
         project,
@@ -235,13 +261,16 @@ struct Claim {
     parent: String,
 }
 
-fn edges_of(nodes: &[TreeNode], written: &BTreeMap<&str, Vec<&Post>>, live: &[Session], from: &Sources) -> Vec<TreeEdge> {
+fn edges_of(nodes: &[TreeNode], written: &BTreeMap<&str, Vec<&Post>>, live: &[Session], links: &HashMap<&str, &Parent>, from: &Sources) -> Vec<TreeEdge> {
     let by_id: HashMap<&str, &TreeNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let author: HashMap<&str, &str> = from.posts.iter().map(|p| (p.id.as_str(), p.session.as_str())).collect();
-    let mut starters: HashMap<&str, Vec<&str>> = HashMap::new();
-    for (child, parent) in from.parents.iter().map(|l| (&l.child, &l.parent)).chain(live.iter().filter_map(|s| Some((&s.id, s.parent.as_ref()?)))) {
-        starters.entry(child).or_default().push(parent);
-    }
+    let mut starter: HashMap<&str, &str> = live.iter().filter_map(|s| Some((s.id.as_str(), s.parent.as_deref()?))).collect();
+    starter.extend(links.iter().map(|(child, l)| (*child, l.parent.as_str())));
+    // A session that ended with no journal is not in the tree, so its child follows the one before it.
+    let started_by = |id: &str| {
+        let up = std::iter::successors(starter.get(id).copied(), |by| starter.get(by).copied());
+        up.take(starter.len()).find(|by| by_id.contains_key(by))
+    };
     let mut scopes: BTreeMap<(&str, &Option<String>), Vec<&TreeNode>> = BTreeMap::new();
     for n in nodes {
         if let Some(project) = &n.project {
@@ -263,7 +292,7 @@ fn edges_of(nodes: &[TreeNode], written: &BTreeMap<&str, Vec<&Post>>, live: &[Se
         let opened = |by: &str| opens.iter().filter(|o| o.by == by).map(|o| o.at).min();
         let cites = posts.iter().flat_map(|p| p.reply_to.iter()).filter_map(|r| author.get(r.as_str())).map(|by| (*by, EdgeKind::Cites, opened(by).unwrap_or(i64::MAX), false));
         let opens = opens.iter().map(|o| (o.by.as_str(), EdgeKind::Opened, o.at, !worked(&o.project)));
-        let started = starters.get(child.id.as_str()).into_iter().flatten().map(|by| (*by, EdgeKind::Started, 0, false));
+        let started = started_by(&child.id).into_iter().map(|by| (by, EdgeKind::Started, 0, false));
 
         let mut claims: BTreeMap<&str, Claim> = BTreeMap::new();
         for (by, kind, at, aside) in cites.chain(opens).chain(started) {
@@ -287,11 +316,10 @@ fn edges_of(nodes: &[TreeNode], written: &BTreeMap<&str, Vec<&Post>>, live: &[Se
     edges
 }
 
-/// The journal posts of one window, and who started their sessions.
+/// The journal posts of one window.
 #[derive(Clone)]
 struct Base {
     posts: Arc<Vec<Post>>,
-    parents: Arc<Vec<Parent>>,
     built: tokio::time::Instant,
     refreshing: bool,
 }
@@ -305,11 +333,14 @@ pub struct TreeCache {
     node: String,
     private: PrivateCheck,
     places: Places,
+    /// The projects in the order they first showed, kept across a restart.
+    projects: Mutex<Vec<String>>,
+    projects_file: PathBuf,
     /// Per window of days.
     bases: Mutex<HashMap<u32, Base>>,
     /// One build at a time, so a second browser waits for the first build instead of making another.
     building: tokio::sync::Mutex<()>,
-    /// What `lineage` said of each session. A session's parent is fixed when it starts.
+    /// What `lineage` said of each session. A session's parent is fixed soon after it starts.
     lineage: Mutex<HashMap<String, Vec<Parent>>>,
     /// The last good answer, which stands in when the journal does not answer.
     opens: Mutex<Arc<Opens>>,
@@ -318,7 +349,9 @@ pub struct TreeCache {
 impl TreeCache {
     pub fn new(fleet: Arc<dyn Fleet>, node: &str, state_dir: &Path, private: PrivateCheck) -> Arc<TreeCache> {
         let places = Places::open(state_dir.join("places.json"));
-        Arc::new(TreeCache { fleet, node: node.into(), private, places, bases: Mutex::default(), building: Default::default(), lineage: Mutex::default(), opens: Mutex::default() })
+        let projects_file = state_dir.join("projects.json");
+        let projects = std::fs::read(&projects_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Arc::new(TreeCache { fleet, node: node.into(), private, places, projects: Mutex::new(projects), projects_file, bases: Mutex::default(), building: Default::default(), lineage: Mutex::default(), opens: Mutex::default() })
     }
 
     /// Note where each live session works now.
@@ -354,10 +387,18 @@ impl TreeCache {
             None => self.build(days, false).await?,
         };
         self.note(live);
-        let opens = self.opens(&base, live).await;
+        let running: BTreeSet<&str> = live.sessions.iter().map(|s| s.id.as_str()).collect();
+        let shown: BTreeSet<&str> = base.posts.iter().map(|p| p.session.as_str()).chain(running.iter().copied()).collect();
+        let (opens, parents) = tokio::join!(self.opens(&shown), self.parents(&shown, &running));
         let places = lock(&self.places.kept);
-        let from = Sources { posts: &base.posts, parents: &base.parents, opens: &opens, places: &places, private: self.private.as_ref() };
-        Ok(assemble(&from, &live.sessions, now_ms()))
+        let from = Sources { posts: &base.posts, parents: &parents, opens: &opens, places: &places, private: self.private.as_ref() };
+        let mut tree = assemble(&from, &live.sessions, now_ms());
+        let mut projects = lock(&self.projects);
+        if add_projects(&mut projects, &tree.nodes) {
+            save(&self.projects_file, &*projects);
+        }
+        tree.projects = projects.clone();
+        Ok(tree)
     }
 
     async fn build(&self, days: u32, again: bool) -> Result<Base, String> {
@@ -368,16 +409,13 @@ impl TreeCache {
             }
         }
         let posts = self.posts(now_ms() - i64::from(days) * DAY_MS).await?;
-        let sessions: HashSet<&str> = posts.iter().map(|p| p.session.as_str()).collect();
-        let parents = self.parents(&sessions).await;
-        let base = Base { posts: Arc::new(posts), parents: Arc::new(parents), built: tokio::time::Instant::now(), refreshing: false };
+        let base = Base { posts: Arc::new(posts), built: tokio::time::Instant::now(), refreshing: false };
         lock(&self.bases).insert(days, base.clone());
         Ok(base)
     }
 
     /// What each session of the tree opened, asked anew so that a link shows as soon as it exists.
-    async fn opens(&self, base: &Base, live: &Snapshot) -> Arc<Opens> {
-        let sessions: BTreeSet<&str> = base.posts.iter().map(|p| p.session.as_str()).chain(live.sessions.iter().map(|s| s.id.as_str())).collect();
+    async fn opens(&self, sessions: &BTreeSet<&str>) -> Arc<Opens> {
         match self.fleet.call("journal", "reads", json!({"sessions": sessions}), &self.node, CALL_TIMEOUT).await {
             Ok(answer) => {
                 let opens = Arc::new(opens_of(&answer));
@@ -412,8 +450,9 @@ impl TreeCache {
         Ok(out)
     }
 
-    /// The parents of `sessions`, asking `lineage` only of those it has not answered for.
-    async fn parents(&self, sessions: &HashSet<&str>) -> Vec<Parent> {
+    /// The parents of `sessions` and of their parents, asking `lineage` only of those it has not answered for.
+    /// A running session with no parent is asked again, because its link can come after its first row.
+    async fn parents(&self, sessions: &BTreeSet<&str>, running: &BTreeSet<&str>) -> Vec<Parent> {
         let unknown: Vec<String> = {
             let known = lock(&self.lineage);
             sessions.iter().filter(|s| !known.contains_key(**s)).map(|s| s.to_string()).collect()
@@ -423,10 +462,9 @@ impl TreeCache {
             let answer = self.fleet.call("journal", "lineage", args, &self.node, CALL_TIMEOUT).await.ok()?;
             Some((session, parents_of(&answer)))
         });
-        for (session, parents) in asked.buffer_unordered(LINEAGE_PARALLEL).collect::<Vec<_>>().await.into_iter().flatten() {
-            lock(&self.lineage).insert(session, parents);
-        }
-        let known = lock(&self.lineage);
+        let answers = asked.buffer_unordered(LINEAGE_PARALLEL).collect::<Vec<_>>().await;
+        let mut known = lock(&self.lineage);
+        known.extend(answers.into_iter().flatten().filter(|(s, parents)| !parents.is_empty() || !running.contains(s.as_str())));
         sessions.iter().filter_map(|s| known.get(*s)).flatten().cloned().collect()
     }
 }
@@ -447,7 +485,10 @@ fn parents_of(answer: &Value) -> Vec<Parent> {
     edges
         .iter()
         .filter(|e| e.get("kind").and_then(Value::as_str) == Some("parent"))
-        .filter_map(|e| Some(Parent { child: text(e, "from")?, parent: text(e, "to")? }))
+        .filter_map(|e| {
+            let cleared = e.get("at").and_then(Value::as_f64).filter(|_| text(e, "how").as_deref() == Some("clear")).map(|at| (at * 1000.0) as i64);
+            Some(Parent { child: text(e, "from")?, parent: text(e, "to")?, node: text(e, "node"), cleared })
+        })
         .collect()
 }
 
@@ -477,9 +518,13 @@ mod tests {
         session_of("mizar", &row).unwrap()
     }
 
+    fn started(parent: u8, child: u8) -> Parent {
+        Parent { child: id(child), parent: id(parent), node: Some("altair".into()), cleared: None }
+    }
+
     /// The lines of a tree as `(parent, child, kind, main)`.
     fn lines(posts: &[Post], parents: &[(u8, u8)], opens: &[(u8, Vec<Open>)], places: &[(u8, &[&str])]) -> Vec<(u8, u8, EdgeKind, bool)> {
-        let parents: Vec<Parent> = parents.iter().map(|(p, c)| Parent { child: id(*c), parent: id(*p) }).collect();
+        let parents: Vec<Parent> = parents.iter().map(|(p, c)| started(*p, *c)).collect();
         let opens: Opens = opens.iter().map(|(n, o)| (id(*n), o.clone())).collect();
         // The last project of a place is where the session is.
         let place = |seen: &[&str]| Place { project: seen.last().map(|p| p.to_string()).filter(|p| !p.is_empty()), projects: seen.iter().map(|p| p.to_string()).collect(), ..Place::default() };
@@ -543,6 +588,21 @@ mod tests {
     }
 
     #[test]
+    fn a_cleared_session_follows_the_one_before_it_past_one_with_no_journal() {
+        let posts = [post("a", 1, 100, "p", &[])];
+        // Session 3 took up 2 at 500, and its row still holds the start of the job.
+        let parents = [started(1, 2), Parent { cleared: Some(500), ..started(2, 3) }];
+        let live = [row(3, json!({"project": "q", "started_at": 0.05}))];
+        let from = Sources { posts: &posts, parents: &parents, opens: &Opens::new(), places: &HashMap::new(), private: &|_, _| false };
+        let tree = assemble(&from, &live, 1000);
+        assert_eq!(tree.nodes.iter().map(|n| (n.first, n.node.as_str())).collect::<Vec<_>>(), [(100, ""), (500, "mizar")]);
+        assert_eq!(tree.edges, [TreeEdge { from: id(1), to: id(3), kind: EdgeKind::Started, main: true }]);
+        let mut projects = vec!["q".to_string()];
+        assert!(add_projects(&mut projects, &tree.nodes) && !add_projects(&mut projects, &tree.nodes));
+        assert_eq!(projects, ["q", "p"], "a project keeps its place");
+    }
+
+    #[test]
     fn a_session_is_remembered_in_every_project_it_was_seen_in() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("places.json");
@@ -551,7 +611,7 @@ mod tests {
         places.note(&[row(1, json!({"project": "awm", "started_at": 9}))], 20);
         places.note(&[row(1, json!({}))], 30);
         let kept = lock(&Places::open(file).kept)[&id(1)].clone();
-        assert_eq!((kept.project, kept.started), (None, Some(5000)));
+        assert_eq!((kept.node.as_deref(), kept.project, kept.started), (Some("mizar"), None, Some(5000)));
         assert_eq!(kept.projects, BTreeSet::from(["awm".to_string(), "test".to_string()]));
     }
 

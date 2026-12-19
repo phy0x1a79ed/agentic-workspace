@@ -2,7 +2,6 @@
  * Puts rows on the screen. One zoom value drives both the height of a row and the curve: at 1 the
  * rows are straight lines with now at the right, at 0 they close into a ring around one point.
  */
-const CLOSED = 0.985;
 const ROW_PX = 28;
 const RING_MARGIN = 44;
 const HEADER_PX = 18;
@@ -39,22 +38,24 @@ export class Bend {
     const mix = (p: number, q: number) => p + (q - p) * b;
     const label = Math.min(LABEL_MAX, w * LABEL_SHARE);
     this.ring = Math.max(20, Math.min(w, h) / 2 - RING_MARGIN);
-    const closed = (2 * Math.PI * CLOSED * this.ring) / total;
+    const closed = (2 * Math.PI * this.ring) / total;
     this.pitch = closed * (ROW_PX / closed) ** Math.min(1, z / 0.9) * (z > 0.9 ? 1 + (z - 0.9) * 3 : 1);
-    const turn = 2 * Math.PI * CLOSED * b;
+    const turn = 2 * Math.PI * b;
     this.rho = turn < 1e-3 ? 0 : (total * this.pitch) / turn;
     this.depth = mix(w - label - 14, this.ring);
     this.tip = mix(w - label, w / 2 + this.ring);
     this.cy = mix(h / 2 + HEADER_PX / 2, h / 2);
-    this.at = b > 0.5 ? ((this.at % total) + total) % total : clamp(this.at, 0, total);
+    this.at = this.loops ? ((this.at % total) + total) % total : total / 2;
   }
 
-  /** The first and the last position that leave no empty space above or below the rows. */
-  ends(): [number, number] {
-    if (this.bend > 0.5) return [-Infinity, Infinity];
-    const pad = ((this.h / 2 - 30) / this.pitch) * (1 - this.bend);
-    return [Math.min(pad, this.total / 2), Math.max(this.total - pad, this.total / 2)];
-  }
+  /** Whether the rows go round: always in the ring, and as rows when they do not all fit. */
+  get loops() { return this.bend > 0.5 || this.total * this.pitch > this.h; }
+
+  /** The copy of the position `y` nearest to the middle of the view. */
+  wrap(y: number) { return this.loops ? y + this.total * Math.round((this.at - y) / this.total) : y; }
+
+  /** Puts the first row at the top. */
+  home() { this.at = (this.h / 2 - 30) / this.pitch; }
 
   /** How far the old sessions have turned into counts, 0 to 1. */
   get fold() { return smooth((this.bend - 0.55) / 0.35); }
@@ -72,7 +73,7 @@ export class Bend {
   }
 
   /** Pixels between neighbours of a fully closed ring, at `u`. */
-  ringPitch(u: number) { return (2 * Math.PI * CLOSED * this.ring * u ** (1 + SQUEEZE)) / this.total; }
+  ringPitch(u: number) { return (2 * Math.PI * this.ring * u ** (1 + SQUEEZE)) / this.total; }
 
   /** How many rows a drag from one screen point to another moves the view. */
   dragged(from: [number, number], to: [number, number]): number {

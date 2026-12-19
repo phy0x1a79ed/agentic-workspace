@@ -2,7 +2,7 @@
 import { store, when } from '../../lib/format';
 import type { Module, ModuleContext, RunState, Tree, TreeNode } from '../../lib/types';
 import { buildLayout, type Layout } from './layout.ts';
-import { Colors, LINK_WORD, NO_PROJECT, STATE, titleOf } from './look.ts';
+import { colorOf, LINK_WORD, NO_PROJECT, STATE, titleOf } from './look.ts';
 import { Panel } from './panel.ts';
 import { CSS } from './style.ts';
 import { TreeView } from './view.ts';
@@ -21,7 +21,6 @@ function mount(target: HTMLElement, ctx: ModuleContext): () => void {
   const lastChat = store('houston.tree.chat');
   let tree: Tree | null = null;
   let layout: Layout | null = null;
-  let colors = new Colors([]);
   let nodes = new Map<string, TreeNode>();
   let states = new Map<string, RunState>();
   let known = '';
@@ -39,16 +38,23 @@ function mount(target: HTMLElement, ctx: ModuleContext): () => void {
   });
   root.prepend(Object.assign(document.createElement('style'), { textContent: CSS }));
   const view = new TreeView(panel.plot, {
-    tap: (id, sure) => { if (id && (sure || id === selected)) openChat(id); else select(id); },
+    tap: (id) => { if (id) openChat(id); else select(null); },
     zoomed: (v) => panel.setZoom(v),
     shown: () => refresh(),
   });
 
-  function openChat(id: string) {
+  /** An ended session can lack its machine, so the server then looks for the one that holds the chat. */
+  async function openChat(id: string) {
     const n = nodes.get(id);
     if (!n) return;
     select(id);
-    ctx.space.set('selected', { node: n.node, id });
+    try {
+      n.node ||= (await ctx.api.where(id)).node;
+    } catch {
+      if (selected === id) panel.hint('No machine that is on holds this chat any more.');
+      return;
+    }
+    if (selected === id) ctx.space.set('selected', { node: n.node, id });
   }
 
   function showRunningOnly(on: boolean) {
@@ -69,7 +75,7 @@ function mount(target: HTMLElement, ctx: ModuleContext): () => void {
     const n = id ? nodes.get(id) : undefined;
     if (!n || !layout) return panel.hint();
     panel.details({
-      title: titleOf(n), project: n.project ?? NO_PROJECT, color: colors.of(n.project), scope: n.scope, machine: n.node,
+      title: titleOf(n), project: n.project ?? NO_PROJECT, color: colorOf(tree!.projects, n.project), scope: n.scope, machine: n.node,
       state: STATE[stateOf(n)].word, started: when(n.first), last: when(n.last),
       links: layout.links.get(n.id)!.slice(0, MAX_LINKS).map((l) => ({ id: l.id, word: LINK_WORD[l.kind][l.older ? 'in' : 'out'], label: titleOf(nodes.get(l.id)!) })),
     });
@@ -79,8 +85,7 @@ function mount(target: HTMLElement, ctx: ModuleContext): () => void {
     if (!tree) return;
     layout = buildLayout(tree, (n) => stateOf(n) !== 'stopped', runningOnly);
     nodes = new Map(tree.nodes.map((n) => [n.id, n]));
-    colors = new Colors(tree.nodes);
-    view.setLayout(layout, colors, stateOf);
+    view.setLayout(layout, tree.projects, stateOf);
     panel.setFind(!!open && nodes.has(open));
     select(selected && nodes.has(selected) ? selected : null);
   }

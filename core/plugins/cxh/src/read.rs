@@ -305,6 +305,11 @@ fn event_items(it: &Map<String, Value>, line_at: i64) -> Vec<Value> {
             Call { id, tool: "web_search".into(), title: first_line(&query), input: query, started: at.0, result: Some((false, said.join("\n"))), ended: at.1 }.items()
         }
         "Extension" => plain_call(id, str_of(it.get("kind")).into(), str_of(it.get("kind")).into(), it, at).items(),
+        "ImageView" => {
+            let path = str_of(it.get("path"));
+            let path = path.strip_prefix("file://").and_then(|p| urlencoding::decode(p).ok()).unwrap_or(path.into());
+            vec![item(id.into(), at.0, "file", json!({"path": path, "caption": ""}))]
+        }
         "FileChange" => {
             let names = paths_of(it.get("changes").unwrap_or(&Value::Null)).join(", ");
             let title = if names.is_empty() { "apply_patch".into() } else { first_line(&names) };
@@ -798,6 +803,7 @@ mod tests {
             "user" => format!("user/{}/{}:{}:{}", s("from"), s("sender"), s("text"), item["images"].as_array().map_or(0, Vec::len)),
             "tool" => format!("tool:{}|{}", s("tool"), s("title")),
             "tool_result" => format!("result:{}|{}|{}", s("for"), item["error"], s("text")),
+            "file" => format!("file:{}", s("path")),
             kind => format!("{kind}:{}", s("text")),
         }
     }
@@ -883,6 +889,7 @@ mod tests {
             line("response_item", json!({"type": "function_call", "id": "q", "call_id": "k2", "name": "request_user_input", "arguments": r#"{"questions":[{"id":"a","question":"Which one?"}]}"#})),
             line("response_item", json!({"type": "function_call_output", "id": "q", "call_id": "k2", "output": "answered"})),
             line("retained_context", json!({"type": "verified_answer", "turn_id": "t1", "call_id": "k2", "questions": [{"question": "Which one?", "answer": "this"}], "acceptance_order": 1})),
+            done(json!({"type": "ImageView", "id": "v1", "path": "file:///w/two%20parts.png"})),
             done(json!({"type": "ContextCompaction", "id": "z1"})),
             line("event_msg", json!({"type": "turn_aborted", "turn_id": "t1", "reason": "interrupted"})),
             line("event_msg", json!({"type": "error", "message": "stream failed"})),
@@ -910,6 +917,7 @@ mod tests {
             "tool:apply_patch|c.rs",
             "tool:request_user_input|Which one?",
             "result:k2|false|Which one?\nthis",
+            "file:/w/two parts.png",
             "notice:The conversation was compacted",
             "notice:Interrupted",
             "notice:stream failed",

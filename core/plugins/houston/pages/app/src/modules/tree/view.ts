@@ -2,7 +2,7 @@
 import type { RunState, TreeNode } from '../../lib/types.ts';
 import { Bend, clamp } from './bend.ts';
 import { MARKS, countRoom, family, markFolds, place, type Group, type Layout, type Row } from './layout.ts';
-import { Colors, NO_PROJECT, STATE, titleOf } from './look.ts';
+import { colorOf, NO_PROJECT, STATE, titleOf } from './look.ts';
 
 const FONT = 'system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
 const BG = '#222220';
@@ -15,16 +15,14 @@ const COUNT_PX = 20;
 /** Share of the ring's radius at which a count sits. */
 const COUNT_AT = 0.55;
 const REACH = { mouse: 10, touch: 22 };
-/** Below this row height a finger cannot pick one session for sure. */
-const TIGHT_PX = 20;
-const DRAG_PX = 6;
+/** How far a press may wander and still be a tap. */
+const DRAG = { mouse: 6, touch: 12 };
 const CUTS_MAX = 5000;
 /** Pixels per frame. */
 const GLIDE_STOP = 0.2;
 
 export interface Handlers {
-  /** `sure` is false when the rows are too tight for the finger. */
-  tap(id: string | null, sure: boolean): void;
+  tap(id: string | null): void;
   zoomed(v: number): void;
   shown(): void;
 }
@@ -35,7 +33,8 @@ export class TreeView {
   private ctx = this.canvas.getContext('2d')!;
   private geo = new Bend();
   private layout: Layout | null = null;
-  private colors = new Colors([]);
+  private projects: string[] = [];
+  private fresh = true;
   private state: (n: TreeNode) => RunState = () => 'stopped';
   private selected: string | null = null;
   private open: string | null = null;
@@ -46,7 +45,8 @@ export class TreeView {
   private goal: string | null = null;
   private speed = 0;
   private pointers = new Map<number, [number, number]>();
-  private moved = 0;
+  private pressed: [number, number] = [0, 0];
+  private dragging = false;
   private spread = 0;
   private lastMove = 0;
   private watch: ResizeObserver;
@@ -65,12 +65,11 @@ export class TreeView {
   }
 
   /** Takes new rows. The row under the finger, else the one in the middle, keeps its place on the screen. */
-  setLayout(layout: Layout, colors: Colors, state: (n: TreeNode) => RunState) {
-    const first = !this.layout;
-    this.colors = colors;
+  setLayout(layout: Layout, projects: string[], state: (n: TreeNode) => RunState) {
+    this.projects = projects;
     this.state = state;
     this.anchored(() => { this.layout = layout; this.refold(); });
-    if (first) { this.geo.at = 0; this.settle(); }
+    this.start();
     this.request();
   }
 
@@ -88,7 +87,7 @@ export class TreeView {
     g.zoom = clamp(v, 0, 1);
     this.anchored();
     g.at += (before - (y - g.cy) / g.pitch) * (1 - g.bend);
-    this.settle();
+    g.fit();
     this.request();
   }
 
@@ -106,8 +105,7 @@ export class TreeView {
   private step() {
     const g = this.geo, to = this.goal !== null && this.layout?.byId.get(this.goal);
     if (to) {
-      let d = to.y - g.at;
-      if (g.bend > 0.5 && Math.abs(d) > g.total / 2) d -= Math.sign(d) * g.total;
+      const d = g.wrap(to.y) - g.at;
       if (Math.abs(d) < 0.03) { g.at = to.y; this.goal = null; } else { g.at += d * 0.2; this.request(); }
     } else if (this.speed && !this.pointers.size) {
       this.scroll(this.speed);
@@ -117,13 +115,15 @@ export class TreeView {
   }
 
   private scroll(rows: number) {
-    const g = this.geo, [lo, hi] = g.ends();
-    g.at = clamp(g.at + rows, Math.min(lo, g.at), Math.max(hi, g.at));
+    if (this.geo.loops) this.geo.at += rows;
   }
 
-  private settle() {
+  /** The first picture shows the newest project at the top. */
+  private start() {
+    if (!this.fresh || !this.layout || !this.geo.w) return;
+    this.fresh = false;
+    this.geo.home();
     this.geo.fit();
-    this.geo.at = clamp(this.geo.at, ...this.geo.ends());
   }
 
   /** Runs `change`, lays out again, and moves the view so that the row at hand stays where it was. */
@@ -131,12 +131,12 @@ export class TreeView {
     const g = this.geo, finger = [...this.pointers.values()][0];
     const y = g.at + (finger && g.bend < 0.3 ? (finger[1] - g.cy) / g.pitch : 0);
     const rows = this.layout?.rows ?? [];
-    const near = rows.filter((r) => !r.folded || g.bend < 0.5).sort((a, b) => Math.abs(a.y - y) - Math.abs(b.y - y)).slice(0, 20).map((r) => ({ id: r.node.id, y: r.y }));
+    const near = rows.filter((r) => !r.folded || g.bend < 0.5).map((r) => ({ id: r.node.id, off: g.wrap(r.y) - g.at, far: Math.abs(g.wrap(r.y) - y) })).sort((a, b) => a.far - b.far).slice(0, 20);
     change();
     this.arrange();
     for (const n of near) {
       const now = this.layout!.byId.get(n.id);
-      if (now) { g.at += now.y - n.y; break; }
+      if (now) { g.at = now.y - n.off; break; }
     }
     g.fit();
   }
@@ -163,18 +163,20 @@ export class TreeView {
   private resize() {
     const r = this.host.getBoundingClientRect(), g = this.geo;
     if (r.width < 1 || r.height < 1) { g.w = 0; return; }
-    const k = window.devicePixelRatio || 1, taller = r.height !== g.h, hidden = g.w === 0;
+    const k = window.devicePixelRatio || 1, hidden = g.w === 0;
     this.canvas.width = Math.round(r.width * k);
     this.canvas.height = Math.round(r.height * k);
     g.w = r.width;
     g.h = r.height;
     this.anchored(() => this.refold());
-    if (taller) this.settle();
+    this.start();
     this.draw();
     if (hidden) this.on.shown();
   }
 
   // --- Drawing ---
+
+  private color(project: string | null) { return colorOf(this.projects, project); }
 
   private arc(u: number, y0: number, y1: number) {
     const { ctx, geo: g } = this;
@@ -232,30 +234,34 @@ export class TreeView {
 
     ctx.lineWidth = 1;
     ctx.strokeStyle = 'rgba(236,234,227,.07)';
-    const half = b > 0.9 ? L.total / 2 : Math.min(L.total, span);
+    const half = Math.min(g.loops ? L.total / 2 : L.total, b > 0.9 ? Infinity : span);
     for (const m of MARKS) { ctx.beginPath(); this.arc(m.u, g.at - half, g.at + half); ctx.stroke(); }
 
     for (const r of L.rows) {
-      if (!near(r.y) && !(r.up && Math.min(r.y, r.up.y) < g.at + span && Math.max(r.y, r.up.y) > g.at - span)) continue;
+      const y = g.wrap(r.y), up = r.up && y + r.up.y - r.y, other = r.up && g.wrap(r.up.y);
+      const apart = other !== up && b < 0.9;
+      if (!near(y) && !(up !== null && Math.min(y, up) < g.at + span && Math.max(y, up) > g.at - span) && !(apart && near(other!))) continue;
       const seen = (kin && !kin.has(r) ? 0.6 : 1) * (r.faint ? 0.45 : r.live ? 1 : 0.65) * (r.folded ? 1 - fold : 1);
       if (!seen) continue;
-      ctx.strokeStyle = this.colors.of(r.node.project);
+      ctx.strokeStyle = this.color(r.node.project);
       ctx.lineWidth = (kin?.has(r) ? 2.6 : 1.7) * (1 - 0.35 * b);
-      if (!r.up && b > 0.02) { ctx.globalAlpha = 0.16 * b * seen; this.line(0, r.u0, r.y); }
+      if (!r.up && b > 0.02) { ctx.globalAlpha = 0.16 * b * seen; this.line(0, r.u0, y); }
       ctx.globalAlpha = seen;
-      if (r.up) { ctx.beginPath(); this.arc(r.u0, r.up.y, r.y); ctx.stroke(); }
-      this.line(r.u0, r.u1, r.y);
-      if (r.reach > r.u1) { ctx.globalAlpha = seen * 0.4; ctx.lineWidth = 1; this.line(r.u1, r.reach, r.y); }
+      if (up !== null) { ctx.beginPath(); this.arc(r.u0, up, y); ctx.stroke(); }
+      // The parent shows on the other side of where the rows close, so the branch leaves it there too.
+      if (apart) { ctx.beginPath(); this.arc(r.u0, other!, other! + y - up!); ctx.stroke(); }
+      this.line(r.u0, r.u1, y);
+      if (r.reach > r.u1) { ctx.globalAlpha = seen * 0.4; ctx.lineWidth = 1; this.line(r.u1, r.reach, y); }
     }
     if (at) this.drawOtherLinks(L, at);
 
     for (const r of L.rows) {
       const alpha = r.folded ? 1 - fold : 1;
-      if (!near(r.y) || !alpha) continue;
-      const [x, y] = g.point(r.u1, r.y), c = STATE[this.state(r.node)].color, size = (r.live ? 4.6 : r.faint ? 2.2 : 2.8) * (1 - 0.3 * b);
+      if (!near(g.wrap(r.y)) || !alpha) continue;
+      const [x, y] = g.point(r.u1, g.wrap(r.y)), c = STATE[this.state(r.node)].color, size = (r.live ? 4.6 : r.faint ? 2.2 : 2.8) * (1 - 0.3 * b);
       ctx.globalAlpha = alpha;
       ctx.lineWidth = 1.4;
-      this.dot(x, y, size, c ?? BG, c ?? this.colors.of(r.node.project, 55));
+      this.dot(x, y, size, c ?? BG, c ?? this.color(r.node.project));
       const mark = r === at ? MARKED : r.node.id === this.open ? OPEN : null;
       if (mark) this.dot(x, y, size + 3.6, null, mark);
     }
@@ -275,20 +281,21 @@ export class TreeView {
       const other = l.main ? undefined : L.byId.get(l.id);
       if (!other) continue;
       const [older, newer] = l.older ? [other, at] : [at, other];
-      const u = Math.min(newer.u0, older.u1), a = g.point(u, older.y), b = g.point(newer.u0, newer.y), m = g.point(Math.max(0, u - 0.09), (older.y + newer.y) / 2);
+      const u = Math.min(newer.u0, older.u1), y0 = g.wrap(older.y), y1 = g.wrap(newer.y);
+      const a = g.point(u, y0), b = g.point(newer.u0, y1), m = g.point(Math.max(0, u - 0.09), (y0 + y1) / 2);
       ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.quadraticCurveTo(m[0], m[1], b[0], b[1]); ctx.stroke();
       this.dot(a[0], a[1], 2.4, MARKED, null);
     }
   }
 
-  private countPoint(q: Group) { return this.geo.point(this.geo.unshare(COUNT_AT), q.count); }
+  private countPoint(q: Group) { return this.geo.point(this.geo.unshare(COUNT_AT), this.geo.wrap(q.count)); }
 
   private drawCounts(L: Layout, fold: number) {
     const { ctx, geo: g } = this;
     ctx.font = `600 10px ${FONT}`;
     for (const q of L.groups) {
       if (!q.folded) continue;
-      const [x, y] = this.countPoint(q), c = g.point(0, q.count), color = this.colors.of(q.project);
+      const [x, y] = this.countPoint(q), c = g.point(0, g.wrap(q.count)), color = this.color(q.project);
       ctx.globalAlpha = 0.35 * fold;
       ctx.strokeStyle = color;
       ctx.lineWidth = 1.5;
@@ -305,11 +312,11 @@ export class TreeView {
   /** Project names around the ring, the largest first, clear of the running sessions. A name that finds no place stays out. */
   private drawProjects(L: Layout, alpha: number): Box[] {
     const { ctx, geo: g } = this, put: Box[] = [];
-    const dots = L.rows.filter((r) => r.live).map((r) => g.point(r.u1, r.y));
+    const dots = L.rows.filter((r) => r.live).map((r) => g.point(r.u1, g.wrap(r.y)));
     ctx.font = `600 12px ${FONT}`;
     ctx.globalAlpha = alpha;
     for (const q of [...L.groups].sort((a, b) => b.y1 - b.y0 - (a.y1 - a.y0))) {
-      const [x0, y0, a] = g.point(1, (q.y0 + q.y1) / 2), c = Math.cos(a), s = Math.sin(a);
+      const [x0, y0, a] = g.point(1, g.wrap((q.y0 + q.y1) / 2)), c = Math.cos(a), s = Math.sin(a);
       if (x0 < 0 || x0 > g.w || y0 < 0 || y0 > g.h) continue;
       const text = q.project ?? NO_PROJECT, w = ctx.measureText(text).width;
       for (const [out, dy] of [[13, 0], [13, 15], [13, -15], [26, 0], [26, 15], [26, -15]]) {
@@ -318,7 +325,7 @@ export class TreeView {
         if (put.some((o) => x < o[0] + o[2] + 6 && o[0] < x + w + 6 && Math.abs(o[1] - y) < 15)
           || dots.some((d) => x < d[0] + 8 && d[0] < x + w + 8 && Math.abs(d[1] - y) < 13)) continue;
         put.push([x, y, w, 14]);
-        ctx.fillStyle = this.colors.of(q.project, 74);
+        ctx.fillStyle = this.color(q.project);
         ctx.fillText(text, x, y);
         break;
       }
@@ -332,13 +339,14 @@ export class TreeView {
     if (b < 0.4) {
       ctx.font = `600 13px ${FONT}`;
       for (const q of L.groups) {
-        if (!near(q.head)) continue;
-        const [x, y, a] = g.point(0, q.head);
+        const head = g.wrap(q.head);
+        if (!near(head)) continue;
+        const [x, y, a] = g.point(0, head);
         ctx.save();
         ctx.translate(x, y);
         ctx.rotate(a);
         ctx.globalAlpha = fits * (1 - b / 0.4);
-        ctx.fillStyle = this.colors.of(q.project, 74);
+        ctx.fillStyle = this.color(q.project);
         ctx.fillText(q.project ?? NO_PROJECT, 0, 2);
         ctx.restore();
       }
@@ -346,8 +354,8 @@ export class TreeView {
     for (const r of L.rows) {
       const bold = r === at || r.node.id === this.open, ended = !r.live && r !== at;
       const alpha = fits * (ended ? 0.6 * clamp((0.75 - b) / 0.2, 0, 1) : 1);
-      if (!alpha || (r.faint && r !== at) || !near(r.y)) continue;
-      const [x, y, a] = g.point(1, r.y), c = Math.cos(a), s = Math.sin(a);
+      if (!alpha || (r.faint && r !== at) || !near(g.wrap(r.y))) continue;
+      const [x, y, a] = g.point(1, g.wrap(r.y)), c = Math.cos(a), s = Math.sin(a);
       const edge = Math.min(c > 0 ? (g.w - x) / c : c < 0 ? -x / c : Infinity, s > 0 ? (g.h - y) / s : s < 0 ? -y / s : Infinity) - 17;
       if (edge < 24) continue;
       ctx.font = `${bold ? 600 : 400} ${size}px ${FONT}`;
@@ -399,7 +407,7 @@ export class TreeView {
     let best: Row | null = null, bd = Math.max(reach, g.pitch * 0.6);
     for (const r of L.rows) {
       if (r.folded && g.bend > 0.85) continue;
-      const a = g.point(r.u0, r.y), b = g.point(1, r.y);
+      const at = g.wrap(r.y), a = g.point(r.u0, at), b = g.point(1, at);
       const dx = b[0] - a[0], dy = b[1] - a[1], t = clamp(((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1), 0, 1.6);
       const d = g.rho ? Math.hypot(a[0] + dx * t - x, a[1] + dy * t - y) : Math.abs(b[1] - y);
       if (d < bd) { bd = d; best = r; }
@@ -413,7 +421,7 @@ export class TreeView {
       this.unfolded.add(hit.project);
       this.anchored(() => this.refold());
       this.request();
-    } else this.on.tap(hit?.node.id ?? null, !touch || this.geo.pitch >= TIGHT_PX);
+    } else this.on.tap(hit?.node.id ?? null);
   }
 
   private bindInput() {
@@ -422,7 +430,8 @@ export class TreeView {
     c.onpointerdown = (e) => {
       c.setPointerCapture(e.pointerId);
       this.pointers.set(e.pointerId, at(e));
-      this.moved = this.pointers.size > 1 ? Infinity : 0;
+      this.pressed = at(e);
+      this.dragging = this.pointers.size > 1;
       this.spread = this.speed = 0;
       this.goal = null;
     };
@@ -441,8 +450,8 @@ export class TreeView {
         this.spread = d;
         return;
       }
-      this.moved += Math.hypot(to[0] - from[0], to[1] - from[1]);
-      if (this.moved < DRAG_PX) return;
+      this.dragging ||= Math.hypot(to[0] - this.pressed[0], to[1] - this.pressed[1]) > (e.pointerType === 'mouse' ? DRAG.mouse : DRAG.touch);
+      if (!this.dragging) return;
       const rows = g.dragged(from, to), dt = Math.max(1, e.timeStamp - this.lastMove);
       this.lastMove = e.timeStamp;
       this.scroll(rows);
@@ -454,7 +463,7 @@ export class TreeView {
       this.spread = 0;
       if (this.pointers.size) return;
       if (e.timeStamp - this.lastMove > 80) this.speed = 0;
-      if (this.moved < DRAG_PX && e.type === 'pointerup') this.tap(...at(e), e.pointerType !== 'mouse');
+      if (!this.dragging && e.type === 'pointerup') this.tap(...at(e), e.pointerType !== 'mouse');
       else this.request();
     };
     c.addEventListener('wheel', (e) => {

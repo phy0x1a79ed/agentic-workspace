@@ -14,7 +14,7 @@ function node(id: string, daysAgo: number, project: string | null = 'p', live = 
   return { id, title: id, node: 'm', platform: 'cc', project, scope: null, first, last: live ? NOW : first + DAY / 4, live, state: 'idle', private: false };
 }
 const edge = (from: string, to: string, main = true): TreeEdge => ({ from, to, kind: 'cites', main });
-const build = (nodes: TreeNode[], edges: TreeEdge[] = [], runningOnly = false) => buildLayout({ nodes, edges, at: NOW }, (n) => n.live, runningOnly);
+const build = (nodes: TreeNode[], edges: TreeEdge[] = [], runningOnly = false) => buildLayout({ nodes, edges, projects: [], at: NOW }, (n) => n.live, runningOnly);
 const order = (l: Layout) => l.rows.map((r) => r.node.id).join(' ');
 
 test('an hour, a day, a week and a month take a quarter each', () => {
@@ -80,7 +80,7 @@ test('the rows are straight when zoomed in and close around one point when zoome
   const [x, y] = g.point(0, 10), [x2, y2] = g.point(0, 70);
   assert.ok(Math.hypot(x - x2, y - y2) < 0.01 && Math.abs(x - 195) < 0.01 && Math.abs(y - 250) < 0.01);
   const a = g.point(1, 0), b = g.point(1, 100);
-  assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.1 * g.ring);
+  assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.01, 'the ring has no gap');
   let last = -Infinity;
   for (g.zoom = 1; g.zoom > 0.01; g.zoom -= 0.02) {
     g.fit();
@@ -88,4 +88,16 @@ test('the rows are straight when zoomed in and close around one point when zoome
     assert.ok(bend >= last);
     last = bend;
   }
+});
+
+test('the rows go round when they do not fit, and stand still when they do', () => {
+  const g = new Bend();
+  g.w = 390; g.h = 500; g.total = 100;
+  g.fit();
+  g.at = -2;
+  g.fit();
+  assert.deepEqual([g.at, g.wrap(97), g.wrap(1)], [98, 97, 101]);
+  g.total = 10;
+  g.fit();
+  assert.deepEqual([g.at, g.wrap(0), g.wrap(9)], [5, 0, 9]);
 });

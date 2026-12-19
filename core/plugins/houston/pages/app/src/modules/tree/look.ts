@@ -3,21 +3,11 @@ import type { RunState, TreeEdge, TreeNode } from '../../lib/types.ts';
 
 export const NO_PROJECT = 'No project';
 
-/** A hue per project, in the order the projects first appeared, so that a new one leaves the others alone. */
-export class Colors {
-  private hue = new Map<string, number>();
-
-  constructor(nodes: TreeNode[]) {
-    for (const n of [...nodes].sort((a, b) => a.first - b.first)) {
-      if (n.project && !this.hue.has(n.project)) this.hue.set(n.project, (this.hue.size * 137.5 + 205) % 360);
-    }
-  }
-
-  of(project: string | null, light = 66) {
-    const h = project === null ? undefined : this.hue.get(project);
-    return h === undefined ? `hsl(45 6% ${light}%)` : `hsl(${h} 52% ${light}%)`;
-  }
-}
+/** A hue per project, from its place in the server's list, which never changes. */
+export const colorOf = (projects: string[], project: string | null) => {
+  const i = project === null ? -1 : projects.indexOf(project);
+  return i < 0 ? 'hsl(45 6% 68%)' : `hsl(${(i * 137.5 + 205) % 360} 52% 68%)`;
+};
 
 export const STATE: Record<RunState, { word: string; color: string | null }> = {
   waiting: { word: 'waiting for you', color: '#e5b04c' },

@@ -48,6 +48,8 @@ export class Api {
     return this.request('GET', '/api/sessions');
   }
 
+  /** The machine that holds a session's chat. */
+  where(id: string): Promise<{ node: string }> { return this.request('GET', `/api/where/${encodeURIComponent(id)}`); }
   tree(days = 30): Promise<Tree> {
     return this.request('GET', `/api/tree?days=${days}`);
   }

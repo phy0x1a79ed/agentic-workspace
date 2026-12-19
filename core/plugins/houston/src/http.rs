@@ -11,6 +11,7 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -229,6 +230,20 @@ async fn page(app: &App, target: &Target, q: ReadParams, agent: Option<String>) 
 async fn read(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>, Query(q): Query<ReadParams>) -> Reply {
     app.reader(&headers)?;
     page(&app, &app.target(&node, &id)?, q, None).await
+}
+
+/// The node that holds a session's conversation, for an ended session that no record places.
+async fn whereabouts(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>) -> Reply {
+    app.reader(&headers)?;
+    let targets = app.sessions.known_nodes().iter().map(|node| app.target(node, &id)).collect::<Result<Vec<_>, _>>()?;
+    let last = ReadQuery { limit: Some(1), ..ReadQuery::default() };
+    let mut asks: FuturesUnordered<_> = targets.iter().map(|t| async { conv::read(app.fleet.as_ref(), t, &last).await.is_ok().then_some(&t.node) }).collect();
+    while let Some(found) = asks.next().await {
+        if let Some(node) = found {
+            return Ok(Json(json!({"node": node})));
+        }
+    }
+    Err(ApiError::new(404, "gone", "no machine holds this conversation"))
 }
 
 #[derive(Deserialize)]
@@ -570,6 +585,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/sessions", get(sessions))
         .route("/api/tree", get(tree))
         .route("/api/models", get(models))
+        .route("/api/where/{id}", get(whereabouts))
         .route("/api/session/{node}/{id}/read", get(read))
         .route("/api/session/{node}/{id}/send", post(send))
         .route("/api/session/{node}/{id}/interrupt", post(interrupt))
@@ -765,6 +781,17 @@ pub mod tests {
         let (status, _, body) = ask(&site, Method::POST, &uri, &headers, HOST, r#"{"option": "a"}"#).await;
         assert_eq!((status, body["error"].as_str()), (StatusCode::CONFLICT, Some("closed")));
         assert_eq!(ask(&site, Method::POST, "/api/event/nope/answer", &headers, HOST, r#"{"text": "x"}"#).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn an_ended_session_is_found_on_the_node_that_holds_its_chat() {
+        let site = site();
+        let uri = format!("/api/where/{CC}");
+        site.fake.say("mizar", "read", json!({"ok": false, "error": "no session on this node has the id"}));
+        assert_eq!(ask(&site, Method::GET, &uri, &site.signed_in, HOST, "").await.0, StatusCode::NOT_FOUND);
+        site.fake.say("mizar", "read", json!({"ok": true, "items": []}));
+        let (status, _, body) = ask(&site, Method::GET, &uri, &site.signed_in, HOST, "").await;
+        assert_eq!((status, body), (StatusCode::OK, json!({"node": "mizar"})));
     }
 
     #[tokio::test]
