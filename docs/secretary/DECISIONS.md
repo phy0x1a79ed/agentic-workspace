@@ -111,3 +111,23 @@ This file holds one section per closed topic of the helper agent interview, in t
 - Opus and Astra, both at medium effort, build the whole thing from one brief. Tests decide first, then a blind review by both models, then Tony.
 
 **Where it landed.** The brief is `briefs/authenticator.md`. Tony approved it on 2026-12-18. The project is `authenticator`.
+
+## sign-ins, 2026-12-18
+
+**Question.** What does a sign-in need beyond `secrets` and the authenticator?
+
+**Design.** Nothing more. `secrets` fills the password, the authenticator gives the code, and a step that only Tony can do, such as a passkey, waits for him in Events.
+
+## purchases, 2026-12-18
+
+**Question.** How does the secretary buy something, and what does it do when the request is loose?
+
+**Tony's words.** "bring it all the way up, and then I just do one approval and it goes through." "If I give a request and it's clear, I mean, you basically just do it. But if you're unsure, you ask more questions. The same thing should happen here. And then the default is you like to give options, so we can just keep that."
+
+**Design.**
+- The secretary fills the cart in alcor's browser and stops at the last page. Events shows the items, shop, total, address, delivery date, card and product link. Only Tony's OK places the order.
+- When the total, an item or the address changed after he saw it, the order stops and he is asked again.
+- A subscription or a free trial counts as a purchase. Its entry names the renewal date and price.
+- A clear request goes straight to a filled cart. When the secretary is unsure, it asks first and gives options. This is judgement, as in any conversation with him, and not a rule for shopping alone.
+
+**Where it landed.** Design only. The asking rule also belongs to the `conversation` topic.

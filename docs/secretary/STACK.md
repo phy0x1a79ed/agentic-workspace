@@ -10,7 +10,7 @@ Tony, 2026-12-17: "I want like a special persistent agent for me that could act 
 
 ## Current
 
-sign-ins
+accounts
 
 ## Waiting on the user
 
@@ -26,9 +26,6 @@ sign-ins
 
 ## Stack (top first)
 
-- sign-ins: "Please, do this sign in for me with that agent"
-  - The authenticator is closed. What is left here: anything about sign-ins that `secrets` and the authenticator do not cover.
-- purchases: "can you help me buy peanuts on Amazon? ... bring it all the way up, and then I just do one approval and it goes through." and "buying stays off. That's reasonable."
 - accounts: "I want this to be plugged in to everything that I can plug into." He named UBC mail, Google Calendar, Slack and Wealthsimple. Text messages: his phone is unknown.
 - watching: "help me keep track of key events and help me schedule"
   - Wealthsimple: "I kind of don't want to watch stocks every day because it's bad for my heart." Proposed: no daily moves, only things to act on or things that are wrong.
@@ -59,10 +56,10 @@ sign-ins
 
 ## Workers
 
-- authenticator: approved 2026-12-18. Next: create the project, write the acceptance tests, then start Opus and gpt-6.3-astra, both medium, after Claude's weekly reset on 2026-12-19 at 15:00.
+- authenticator: approved 2026-12-18. Next: create the project, write the acceptance tests, then start Opus and gpt-6.3-astra, both medium. Tony: "no, start now". The project exists, with the tests in scope `feat-acceptance`.
 
 None is running.
 
 ## Closed
 
-- gate, action-window, peers, passwords, handles, authenticator
+- gate, action-window, peers, passwords, handles, authenticator, sign-ins, purchases
