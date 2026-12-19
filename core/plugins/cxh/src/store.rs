@@ -27,9 +27,20 @@ pub struct Record {
     pub parent: Option<String>,
     /// The developer instructions the thread started with, which a resume passes again.
     pub instructions: Option<String>,
-    /// The session started in plan mode and has not left it.
     #[serde(default)]
     pub plan_mode: bool,
+    /// When plan mode last began, in epoch ms.
+    #[serde(default)]
+    pub plan_since: i64,
+    /// The agent proposed its plan and no message came since.
+    #[serde(default)]
+    pub plan_proposed: bool,
+    /// The last plan mode that ended was ended by an approval.
+    #[serde(default)]
+    pub plan_approved: bool,
+    /// When the last message of a person or an agent came, in epoch ms.
+    #[serde(default)]
+    pub asked_ms: i64,
     /// The rollout file Codex writes, which the transcript archive reads.
     pub rollout: Option<String>,
     pub created_ms: i64,

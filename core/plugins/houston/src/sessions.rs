@@ -66,6 +66,7 @@ pub struct Session {
     pub started_at: Option<i64>,
     pub active_at: Option<i64>,
     pub private: bool,
+    pub plan_mode: bool,
     pub open: Option<Value>,
 }
 
@@ -120,6 +121,7 @@ pub fn session_of(node: &str, row: &Value) -> Option<Session> {
         started_at: epoch_ms(row, "started_at"),
         active_at: epoch_ms(row, "active_at"),
         private: row.get("private").and_then(Value::as_bool).unwrap_or(false),
+        plan_mode: row.get("plan_mode").and_then(Value::as_bool).unwrap_or(false),
         id,
         platform,
         state,

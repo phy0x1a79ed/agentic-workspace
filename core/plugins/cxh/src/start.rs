@@ -152,8 +152,9 @@ impl App {
             pinned: spec.pin,
             started_by: text(args, "started_by").map(str::to_string),
             parent: who.session.clone(),
-            instructions: instructions.clone(),
+            instructions,
             plan_mode: spec.plan,
+            plan_since: if spec.plan { now_ms() } else { 0 },
             created_ms: now_ms(),
             ..Record::default()
         };
@@ -161,10 +162,8 @@ impl App {
         if let Some(e) = &spec.effort {
             config["model_reasoning_effort"] = json!(e);
         }
-        let mut ask = json!({"cwd": cwd, "model": spec.model, "approvalPolicy": "never", "sandbox": "danger-full-access", "config": config});
-        if let Some(text) = &instructions {
-            ask["developerInstructions"] = json!(text);
-        }
+        let ask = json!({"cwd": cwd, "model": spec.model, "approvalPolicy": "never", "sandbox": "danger-full-access", "config": config,
+            "developerInstructions": self.instructions(&rec)});
         let started = rpc.call("thread/start", ask).await?;
         rec.thread = started["thread"]["id"].as_str().ok_or_else(|| Fail::refused("Codex started no thread"))?.to_string();
         rec.rollout = started["thread"]["path"].as_str().map(str::to_string);

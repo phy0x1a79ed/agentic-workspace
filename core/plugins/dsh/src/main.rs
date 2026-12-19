@@ -86,6 +86,7 @@ fn service(svc: Service, app: Arc<App>) -> Service {
                 session: c.caller_session().map(str::to_string),
                 name: c.caller.name.clone().filter(|n| !n.is_empty()),
                 peer: c.remote() || c.caller_node() != c.ctx.env().node,
+                houston: c.caller_plugin() == Some("houston"),
             };
             async move {
                 refuse_caller(tool, verb, &c)?;

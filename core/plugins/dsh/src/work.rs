@@ -1,18 +1,21 @@
-//! The plan under review and the background work of a session: the verbs `plan`, `plan_answer`,
+//! The plan and the background work of a session: the verbs `plan`, `plan_answer`, `plan_mode`,
 //! `work`, `work_output` and `work_stop`.
 //!
-//! The fork asks for a plan's review as a question marked `plan-review`, so a plan is a pending ask
-//! of [`crate::waiting::Waiting`]. Its todos come with the session's row, its background commands
+//! The agent keeps the plan in a plan doc, whose path the fork's plan-mode section tells it. The
+//! fork asks for a plan's review as a question marked `plan-review`, so a proposed plan is a pending
+//! ask of [`crate::waiting::Waiting`]. Its todos come with the session's row, its background commands
 //! with the `session/jobs` snapshots of `events.mux`, and its subagents from `subagent.list`. The
 //! fork lets a client read neither a command's output nor kill a command, only interrupt a
 //! continuable subagent's turn.
 
 use awm_harness::contract::args::{bool_lenient, text};
 use awm_harness::contract;
+use awm_plan::{self as plan, Doc, Mode, DROPPED};
 use serde_json::{json, Value};
 
 use crate::fork::ForkError;
 use crate::sessions::{text_of, unsupported, Sessions, Who};
+use crate::waiting::{Pending, Review};
 
 /// Work that ended, newest first, kept in an answer.
 const ENDED_KEPT: usize = 20;
@@ -36,39 +39,96 @@ impl Sessions {
         })
     }
 
-    /// The plan that waits for a person: one pending ask that reads as a plan review.
+    /// The plan review that waits for a person.
+    fn review(&self, row: &Value) -> Option<(Review, Pending)> {
+        self.waiting.of(&text_of(row, "fork_session_id")).into_iter().find_map(|p| Some((p.review()?, p)))
+    }
+
+    /// The plan mode of `row` and its doc. A proposal carries the whole plan, so it becomes the doc
+    /// when the agent left the file out of step.
+    fn plan_of(&self, row: &Value, review: Option<&Review>) -> (Mode, Option<Doc>) {
+        let state = &row["plan"];
+        // Only a person's `/plan off` reads as a pending exit, and it approves nothing.
+        let leaving = state["active"] == true && state["pending"] == true;
+        let mode = Mode {
+            on: row["plan_mode"] == true || review.is_some(),
+            since: state["since"].as_i64().unwrap_or(0),
+            proposed: review.is_some(),
+            approved: state["ended"] == "approved" && !leaving,
+        };
+        let path = std::path::Path::new(&text_of(row, "cwd")).join(".dsh/plans").join(format!("{}.md", text_of(row, "fork_session_id")));
+        let doc = Doc::read(&path);
+        match review.filter(|r| doc.as_ref().is_none_or(|d| d.text.trim() != r.plan.trim())) {
+            Some(r) => {
+                if let Err(e) = Doc::write(&path, &r.plan) {
+                    tracing::warn!("dsh: could not write the plan doc {}: {e}", path.display());
+                }
+                (mode, Doc::read(&path).or(Some(Doc { text: r.plan.clone(), path: None, at: mode.since })))
+            }
+            None => (mode, doc),
+        }
+    }
+
     pub async fn plan(&self, args: &Value, who: &Who) -> Result<Value, ForkError> {
         let row = match self.visible(args, who).await? {
             Ok(row) => row,
             Err(refusal) => return Ok(refusal),
         };
-        let found = self.waiting.of(&text_of(&row, "fork_session_id")).into_iter().find_map(|p| Some((p.review()?, p)));
-        let plan = found.map(|(review, p)| json!({"id": p.rpc_id, "at": p.at, "text": review.plan, "path": null}));
-        Ok(json!({"ok": true, "plan": plan}))
+        let (mode, doc) = self.plan_of(&row, self.review(&row).map(|r| r.0).as_ref());
+        Ok(plan::answer(mode, doc.as_ref()))
     }
 
-    /// Answer the plan `id` with the fork's own two labels. Rejecting sends the reason as the
+    /// Answer the proposed plan with the fork's own two labels. Rejecting sends the reason as the
     /// answer's free text, which the plan tool hands the agent as feedback.
     pub async fn plan_answer(&self, args: &Value, who: &Who) -> Result<Value, ForkError> {
         let row = match self.visible(args, who).await? {
             Ok(row) => row,
             Err(refusal) => return Ok(refusal),
         };
-        let fork_id = text_of(&row, "fork_session_id");
-        let asked = text(args.get("id"));
-        let waiting = self.waiting.of(&fork_id).into_iter().find_map(|p| Some((p.review()?, p)));
-        let Some((review, pending)) = waiting.filter(|(_, p)| asked.as_deref() == Some(p.rpc_id.as_str())) else {
-            return Ok(contract::refusal("that plan is not the one waiting any more"));
+        let found = self.review(&row);
+        let (mode, doc) = self.plan_of(&row, found.as_ref().map(|f| &f.0));
+        let (approve, reason) = (bool_lenient(args.get("approve"), false), text(args.get("reason")).unwrap_or_default());
+        if let Some(no) = plan::refusal(mode, doc.as_ref(), approve, &reason, &text(args.get("version")).unwrap_or_default()) {
+            return Ok(no);
+        }
+        let Some((review, pending)) = found else { return Ok(contract::refusal("no plan waits for an answer")) };
+        self.answer_review(&row, review, pending, (!approve).then_some(reason)).await
+    }
+
+    /// Reject `review` with `reason`, or approve it without one.
+    async fn answer_review(&self, row: &Value, review: Review, pending: Pending, reason: Option<String>) -> Result<Value, ForkError> {
+        let answer = match reason {
+            None => json!({"id": review.question_id, "selected": [review.approve]}),
+            Some(reason) => {
+                let Some(decline) = review.decline else { return Ok(contract::refusal("the plan offers no way to reject it")) };
+                json!({"id": review.question_id, "selected": [decline], "custom": reason})
+            }
         };
-        let answer = if bool_lenient(args.get("approve"), false) {
-            json!({"id": review.question_id, "selected": [review.approve]})
-        } else {
-            let Some(reason) = text(args.get("reason")).filter(|r| !r.trim().is_empty()) else { return Ok(contract::refusal("rejecting a plan needs a reason")) };
-            let Some(decline) = review.decline else { return Ok(contract::refusal("the plan offers no way to reject it")) };
-            json!({"id": review.question_id, "selected": [decline], "custom": reason})
-        };
-        self.fork.respond(&pending.rpc_id, json!({"sessionId": fork_id, "answer": {"answers": [answer]}})).await?;
+        self.fork.respond(&pending.rpc_id, json!({"sessionId": text_of(row, "fork_session_id"), "answer": {"answers": [answer]}})).await?;
         Ok(json!({"ok": true, "answered": true}))
+    }
+
+    /// Enter plan mode, or leave it with nothing approved, through the fork's `/plan`. The fork
+    /// tells the agent of either. An agent may only put its own session in plan mode.
+    pub async fn plan_mode(&self, args: &Value, who: &Who) -> Result<Value, ForkError> {
+        let on = bool_lenient(args.get("on"), false);
+        let row = match self.visible(args, who).await? {
+            Ok(row) => row,
+            Err(refusal) => return Ok(refusal),
+        };
+        let own = who.session.as_deref() == row["session_id"].as_str();
+        if let Some(no) = plan::switch_refusal(who.houston, own, on) {
+            return Ok(no);
+        }
+        Self::live(&row)?;
+        if let (false, Some((review, pending))) = (on, self.review(&row)) {
+            let out = self.answer_review(&row, review, pending, Some(DROPPED.into())).await?;
+            if out["ok"] != true {
+                return Ok(out);
+            }
+        }
+        self.fork.command(&text_of(&row, "fork_session_id"), if on { "/plan" } else { "/plan off" }).await?;
+        Ok(json!({"ok": true, "plan_mode": on}))
     }
 
     /// The direct subagents of the session `row`, as `(id, mode, running, label)`.
@@ -166,32 +226,86 @@ mod tests {
         match verb {
             "plan" => w.s.plan(&args, &who).await,
             "plan_answer" => w.s.plan_answer(&args, &who).await,
+            "plan_mode" => w.s.plan_mode(&args, &Who { houston: true, ..who }).await,
             "work" => w.s.work(&args, &who).await,
             _ => w.s.work_stop(&args, &who).await,
         }
         .unwrap()
     }
 
+    /// An idle session in a folder of its own, in plan mode or not.
+    fn planning(dir: &std::path::Path, active: bool) -> Value {
+        let mut item = listed("list_idle");
+        item["cwd"] = json!(dir);
+        item["projections"]["values"]["plan"] = json!({"active": active, "pending": false});
+        item
+    }
+
     #[tokio::test]
-    async fn a_plan_waits_as_a_waiting_session_and_each_answer_goes_back_in_the_forks_own_labels() {
-        let w = world(vec![listed("list_idle")]).await;
-        assert_eq!(call(&w, "plan", json!({})).await["plan"], Value::Null);
+    async fn a_proposed_plan_waits_and_each_answer_goes_back_in_the_forks_own_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = world(vec![planning(dir.path(), true)]).await;
+        assert_eq!(call(&w, "plan", json!({})).await, json!({"ok": true, "plan_mode": true, "plan": null}));
+        let doc = dir.path().join(format!(".dsh/plans/{FORK}.md"));
+        std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
+        std::fs::write(&doc, "# Draft").unwrap();
+        let draft = call(&w, "plan", json!({})).await["plan"].clone();
+        assert_eq!((&draft["state"], &draft["text"], &draft["path"]), (&json!("drafting"), &json!("# Draft"), &json!(doc)));
+        assert_eq!(call(&w, "plan_answer", json!({"version": draft["version"], "approve": true})).await["ok"], false, "a draft");
+
         w.s.lifecycle.frame(&ask("rpc-1", plan_question()));
         assert_eq!(w.s.rows().await.unwrap()[0]["state"], "waiting");
         let plan = call(&w, "plan", json!({})).await["plan"].clone();
-        assert_eq!((plan["id"].clone(), plan["text"].clone(), plan["path"].clone()), (json!("rpc-1"), json!("# Tidy\n1. step"), Value::Null));
-
-        let refused = |out: &Value| out["ok"] == false && out["unsupported"].is_null();
-        assert!(refused(&call(&w, "plan_answer", json!({"id": "rpc-0", "approve": true})).await), "an id that is not the waiting plan");
-        assert!(refused(&call(&w, "plan_answer", json!({"id": "rpc-1", "approve": false, "reason": "  "})).await), "a rejection without a reason");
+        assert_eq!((&plan["state"], &plan["text"]), (&json!("proposed"), &json!("# Tidy\n1. step")));
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), "# Tidy\n1. step", "the proposal is the doc");
+        assert_eq!(call(&w, "plan_answer", json!({"version": draft["version"], "approve": true})).await["code"], "changed");
+        assert_eq!(call(&w, "plan_answer", json!({"approve": false, "reason": "  "})).await["ok"], false, "a rejection without a reason");
         assert!(w.stub.with(|g| g.responses.is_empty()), "a refusal changes nothing");
 
-        assert_eq!(call(&w, "plan_answer", json!({"id": "rpc-1", "approve": false, "reason": "split step 1"})).await, json!({"ok": true, "answered": true}));
-        assert_eq!(call(&w, "plan_answer", json!({"id": "rpc-1", "approve": true})).await["ok"], true);
+        assert_eq!(call(&w, "plan_answer", json!({"approve": false, "reason": "split step 1"})).await, json!({"ok": true, "answered": true}));
+        assert_eq!(call(&w, "plan_answer", json!({"version": plan["version"], "approve": true})).await["ok"], true);
+        assert_eq!(call(&w, "plan_mode", json!({"on": false})).await["plan_mode"], false);
         let sent: Vec<Value> = w.stub.with(|g| g.responses.iter().map(|r| r["result"]["value"]["answer"]["answers"][0].clone()).collect());
         assert_eq!(sent[0], json!({"id": "plan-review", "selected": ["Keep planning"], "custom": "split step 1"}));
         assert_eq!(sent[1], json!({"id": "plan-review", "selected": ["Approve"]}));
+        assert_eq!((&sent[2]["selected"], &sent[2]["custom"]), (&json!(["Keep planning"]), &json!(DROPPED)), "a drop answers the review first");
+        assert_eq!(w.stub.last().1["args"]["line"], "/plan off");
         assert_eq!(w.stub.with(|g| g.responses[0]["rpcId"].clone()), "rpc-1");
+    }
+
+    #[tokio::test]
+    async fn the_forks_projection_says_how_a_plan_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = dir.path().join(format!(".dsh/plans/{FORK}.md"));
+        Doc::write(&doc, "# P").unwrap();
+        let (before, after) = (1, crate::sessions::now_ms() + 60_000);
+        let w = world(vec![planning(dir.path(), false)]).await;
+        for (name, plan, want) in [
+            ("approved", json!({"active": false, "pending": false, "since": before, "ended": "approved"}), (false, "approved")),
+            ("/plan off", json!({"active": false, "pending": false, "since": before, "ended": "dropped"}), (false, "dropped")),
+            ("feedback", json!({"active": true, "pending": false, "since": before}), (true, "drafting")),
+            ("re-entry, doc untouched", json!({"active": true, "pending": false, "since": after, "ended": "approved"}), (true, "approved")),
+            ("re-entry, doc edited", json!({"active": true, "pending": false, "since": before, "ended": "approved"}), (true, "drafting")),
+            ("re-entry, /plan off on its way", json!({"active": true, "pending": true, "since": after, "ended": "approved"}), (false, "dropped")),
+            ("a log that does not say", json!({"active": false, "pending": false, "since": before}), (false, "dropped")),
+        ] {
+            w.stub.with(|g| g.items[0]["projections"]["values"]["plan"] = plan);
+            let got = call(&w, "plan", json!({})).await;
+            assert_eq!((&got["plan_mode"], &got["plan"]["state"]), (&json!(want.0), &json!(want.1)), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agent_turns_plan_mode_on_for_itself_only() {
+        let w = world(vec![listed("list_idle")]).await;
+        let by = |session: &str, on: bool| {
+            let (s, who) = (w.s.clone(), Who { session: Some(session.into()), ..Who::default() });
+            async move { s.plan_mode(&json!({"session_id": R9, "on": on}), &who).await.unwrap()["ok"].clone() }
+        };
+        assert_eq!((by("ds00", true).await, by(R9, false).await), (json!(false), json!(false)));
+        assert_eq!(w.stub.count("commands/execute"), 0);
+        assert_eq!(by(R9, true).await, true);
+        assert_eq!(w.stub.last().1["args"]["line"], "/plan");
     }
 
     #[tokio::test]

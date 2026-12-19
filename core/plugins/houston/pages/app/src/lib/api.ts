@@ -61,7 +61,7 @@ export class Api {
     return this.request('GET', `${this.sessionPath(node, id)}/read?${qs({ ...opts })}`);
   }
 
-  send(node: string, id: string, text: string): Promise<{ submitted: boolean; confirmed: boolean }> {
+  send(node: string, id: string, text: string): Promise<{ submitted: boolean; confirmed: boolean; feedback?: boolean }> {
     return this.request('POST', `${this.sessionPath(node, id)}/send`, { text });
   }
 
@@ -93,6 +93,14 @@ export class Api {
   /** An approval was decided in alcor's frame: ask for the list again at once. */
   refreshEvents(): Promise<unknown> {
     return this.request('POST', '/api/events/refresh', {});
+  }
+
+  plan(node: string, id: string): Promise<{ plan_mode: boolean; entry: EventEntry | null }> {
+    return this.request('GET', `${this.sessionPath(node, id)}/plan`);
+  }
+
+  planMode(node: string, id: string, on: boolean): Promise<{ plan_mode: boolean }> {
+    return this.request('POST', `${this.sessionPath(node, id)}/plan_mode`, { on });
   }
 
   work(node: string, id: string): Promise<WorkList> {

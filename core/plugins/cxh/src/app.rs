@@ -26,9 +26,9 @@ const DOC_MAX_BYTES: u64 = 131072;
 /// Each read of the allowance is a server call, so one answer serves this long.
 const USAGE_TTL_MS: i64 = 5 * 60 * 1000;
 
-pub const CAPABILITIES: [&str; 14] = [
+pub const CAPABILITIES: [&str; 15] = [
     "models", "allowance", "shared_process", "mcp", "pending", "revive_pinned", "revive_report", "live_session_ids", "read", "plan",
-    "plan_answer", "work", "work_output", "work_stop",
+    "plan_answer", "plan_mode", "work", "work_output", "work_stop",
 ];
 /// Every argument `start` honours. A start that sets another is refused by name before it begins.
 pub const START_OPTIONS: [&str; 14] = [
@@ -75,23 +75,10 @@ pub type Done<T = Value> = Result<T, Fail>;
 #[derive(Debug, Clone, Default)]
 pub struct Who {
     pub session: Option<String>,
-    /// The call runs at the trusted level.
-    pub trusted: bool,
-    /// A plugin made the call, not an agent through the gateway.
-    pub plugin: bool,
     /// The call came from another node.
     pub remote: bool,
     /// The plugin `houston` made the call: the one caller that may answer a plan or stop work.
     pub houston: bool,
-}
-
-impl Who {
-    /// Whether this caller may approve a plan: a person's trusted call, or a plugin acting for
-    /// one, and never a call that names a session. A session that drops its key arrives with no
-    /// session and no trust, so it is not let in by being unnamed.
-    pub fn may_approve(&self) -> bool {
-        self.session.is_none() && (self.trusted || self.plugin)
-    }
 }
 
 pub struct App {
@@ -212,7 +199,7 @@ impl App {
         let live = self.live(rec);
         match (rec.is_live(), live.loaded()) {
             (false, _) => "stopped",
-            _ if rec.plan_mode && live.plan.is_some() && live.status != Status::Active => "waiting",
+            _ if rec.plan_mode && rec.plan_proposed && live.status != Status::Active => "waiting",
             (_, true) => live.state(),
             _ => "idle",
         }
@@ -231,7 +218,7 @@ impl App {
             "started_at": rec.created_ms as f64 / 1000.0, "active_at": rec.active_at(),
             "parent": rec.parent, "transcript": rec.rollout, "pinned": rec.pinned, "started_by": rec.started_by,
             "model": rec.model, "effort": rec.effort,
-            "mode": if rec.plan_mode { "plan" } else { "default" },
+            "mode": if rec.plan_mode { "plan" } else { "default" }, "plan_mode": rec.plan_mode,
             "retired": rec.phase == Phase::Retired,
             "open": self.open_of(rec),
         })

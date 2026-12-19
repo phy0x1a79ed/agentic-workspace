@@ -3,7 +3,7 @@ import type { ConvPage, Item, LiveText, LivePush, Queued, RunState } from '../..
 
 const PAGE = 60;
 
-export interface Pending { key: number; text: string; at: number; after: string | null; status: 'sending' | 'sent' | 'failed'; error?: string }
+export interface Pending { key: number; text: string; at: number; after: string | null; status: 'sending' | 'sent' | 'feedback' | 'failed'; error?: string }
 
 type News = Omit<ConvPage, 'start'>;
 
@@ -88,8 +88,8 @@ export class Conversation {
   private async deliver(p: Pending): Promise<void> {
     this.setPending(p.key, { status: 'sending', error: undefined });
     try {
-      await this.api.send(this.node, this.id, p.text);
-      this.setPending(p.key, { status: 'sent' });
+      const done = await this.api.send(this.node, this.id, p.text);
+      this.setPending(p.key, { status: done.feedback ? 'feedback' : 'sent' });
     } catch (e) {
       this.setPending(p.key, { status: 'failed', error: e instanceof ApiError ? e.detail || e.code : 'Not sent' });
     }
@@ -141,7 +141,8 @@ export class Conversation {
       const from = p.after === null ? 0 : (this.index.get(p.after) ?? -1) + 1;
       for (let i = Math.max(from, 0); i < this.items.length; i++) {
         const it = this.items[i];
-        if (it.kind === 'user' && it.from === 'person' && !taken.has(it.id) && it.text.trim() === text) {
+        const said = it.kind === 'user' ? it.from === 'person' && it.text.trim() === text : p.status === 'feedback' && it.kind === 'tool_result' && it.text.includes(text);
+        if (said && !taken.has(it.id)) {
           taken.add(it.id);
           return false;
         }

@@ -6,8 +6,6 @@ use std::sync::Mutex;
 
 use serde_json::Value;
 
-use crate::sessions::now_ms;
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ask {
     Approval { approval_id: String, tool: String, reason: String },
@@ -19,8 +17,6 @@ pub struct Pending {
     pub rpc_id: String,
     pub session: String,
     pub ask: Ask,
-    /// Epoch ms when dsh first saw the ask.
-    pub at: i64,
 }
 
 /// A question the fork marked `plan-review`: the plan, and the two labels that answer it.
@@ -88,7 +84,7 @@ impl Waiting {
                     Ask::Question { questions: payload.get("questions").cloned().unwrap_or(Value::Null) }
                 };
                 set.retain(|p| p.rpc_id != rpc_id);
-                set.push(Pending { rpc_id, session, ask, at: now_ms() });
+                set.push(Pending { rpc_id, session, ask });
                 return true;
             }
             "approval/resolved" => {
@@ -104,7 +100,8 @@ impl Waiting {
         set.len() != before
     }
 
-    /// The stream opened again: the fork replays what is still pending.
+    /// The stream closed. The next one replays what is still pending, and a fork that restarted
+    /// holds none of it.
     pub fn reset(&self) {
         self.0.lock().unwrap().clear();
     }

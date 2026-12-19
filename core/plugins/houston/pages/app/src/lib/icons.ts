@@ -6,6 +6,7 @@ const paths = {
   tree: '<circle cx="12" cy="12" r="2"/><circle cx="12" cy="12" r="6"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>',
   events: '<path d="M5 4h14v12H9l-4 4z"/>',
   machines: '<rect x="3" y="4" width="18" height="6" rx="1"/><rect x="3" y="14" width="18" height="6" rx="1"/><path d="M7 7h.01M7 17h.01"/>',
+  wide: '<path d="M8 7l-5 5 5 5M16 7l5 5-5 5M3 12h18"/>',
   chevron: '<path d="M9 5l7 7-7 7"/>',
   x: '<path d="M6 6l12 12M18 6L6 18"/>',
   file: '<path d="M6 3h8l4 4v14H6zM14 3v4h4"/>',

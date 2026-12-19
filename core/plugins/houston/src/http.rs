@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::conv::{self, ReadQuery, Target};
+use crate::conv::{self, Failure, ReadQuery, Target};
 use crate::events::{self, Entry, Events, Kind, State as Closed};
 use crate::files;
 use crate::fleet::Fleet;
@@ -36,6 +36,8 @@ const MODELS_FRESH: Duration = Duration::from_secs(60);
 /// Past this, the form waits for a new answer.
 const MODELS_KEEP: Duration = Duration::from_secs(6 * 3600);
 const WORK_TIMEOUT: Duration = Duration::from_secs(30);
+/// Walking Claude Code's modes takes longer than another verb.
+const PLAN_MODE_WAIT_S: u64 = 30;
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 const DAYS_DEFAULT: u32 = 30;
 pub const DAYS_MAX: u32 = 365;
@@ -241,7 +243,45 @@ async fn send(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)):
         return Err(ApiError::new(400, "empty", "there is nothing to send"));
     }
     let target = app.target(&node, &id)?;
+    if planning(&app, &target) && reject_plan(&app, &target, &text).await? {
+        return Ok(Json(json!({"submitted": true, "confirmed": true, "feedback": true})));
+    }
     Ok(Json(conv::send(app.fleet.as_ref(), &target, &text).await?))
+}
+
+fn planning(app: &App, t: &Target) -> bool {
+    app.sessions.snapshot().sessions.iter().any(|s| s.node == t.node && s.id == t.id && s.plan_mode)
+}
+
+/// A message to a session whose plan is proposed is feedback on the plan. False: no plan took it.
+async fn reject_plan(app: &App, t: &Target, text: &str) -> Result<bool, ApiError> {
+    match conv::harness(app.fleet.as_ref(), t, "plan_answer", json!({"approve": false, "reason": text}), WORK_TIMEOUT).await {
+        Ok(_) => {
+            app.events.poke.notify_one();
+            Ok(true)
+        }
+        Err(Failure::NotProposed) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn plan(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>) -> Reply {
+    app.reader(&headers)?;
+    let (on, entry) = app.events.read_plan(app.fleet.as_ref(), &app.target(&node, &id)?).await?;
+    Ok(Json(json!({"plan_mode": on, "entry": entry.and_then(|e| app.events.get(&e.id, &app.sessions.snapshot()))})))
+}
+
+#[derive(Deserialize)]
+struct Switch {
+    on: bool,
+}
+
+async fn plan_mode(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>, body: Bytes) -> Reply {
+    app.own_page(&headers)?;
+    let Switch { on } = json_body(&headers, &body)?;
+    let done = passed(&app, &app.target(&node, &id)?, "plan_mode", json!({"on": on}), PLAN_MODE_WAIT_S).await?;
+    app.sessions.wake.notify_one();
+    Ok(done)
 }
 
 async fn interrupt(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>, body: Bytes) -> Reply {
@@ -281,6 +321,7 @@ struct EventAnswer {
     text: Option<String>,
     option: Option<String>,
     approve: Option<bool>,
+    version: Option<String>,
 }
 
 fn said(text: &Option<String>) -> Option<&str> {
@@ -300,20 +341,25 @@ async fn tell(app: &App, entry: &Entry, message: &str) -> Result<(), ApiError> {
     }
 }
 
-/// What a plan's harness is told, and the line kept as the answer.
-async fn answer_plan(app: &App, entry: &Entry, harness_id: &str, a: &EventAnswer) -> Result<String, ApiError> {
-    let approve = a.approve.ok_or_else(|| ApiError::new(400, "bad_answer", "a plan takes approve"))?;
+/// Answer a plan through its harness, and give its entry as the harness has it then.
+async fn answer_plan(app: &App, entry: &Entry, a: &EventAnswer) -> Result<Entry, ApiError> {
+    let (approve, reason) = verdict(a)?;
+    let target = app.target(&entry.node, &entry.session)?;
+    let args = json!({"version": a.version, "approve": approve, "reason": reason});
+    let done = conv::harness(app.fleet.as_ref(), &target, "plan_answer", args, WORK_TIMEOUT).await;
+    let now = app.events.read_plan(app.fleet.as_ref(), &target).await;
+    done?;
+    Ok(now?.1.unwrap_or_else(|| entry.clone()))
+}
+
+/// What `approve` and `text` say of a plan or a review. Only an explicit `approve` approves.
+fn verdict(a: &EventAnswer) -> Result<(bool, &str), ApiError> {
+    let approve = a.approve.unwrap_or(false);
     let reason = said(&a.text).unwrap_or_default();
     if !approve && reason.is_empty() {
-        return Err(ApiError::new(400, "bad_answer", "rejecting a plan needs a reason"));
+        return Err(ApiError::new(400, "bad_answer", "an answer needs approve or text"));
     }
-    let target = app.target(&entry.node, &entry.session)?;
-    let args = json!({"id": harness_id, "approve": approve, "reason": reason});
-    let done = conv::harness(app.fleet.as_ref(), &target, "plan_answer", args, WORK_TIMEOUT).await?;
-    if done["answered"] != json!(true) {
-        return Err(ApiError::new(422, "refused", "the harness did not take the answer"));
-    }
-    Ok(if approve { "approved".into() } else { reason.into() })
+    Ok((approve, reason))
 }
 
 fn reply_to(entry: &Entry, a: &EventAnswer) -> Result<String, ApiError> {
@@ -341,17 +387,34 @@ async fn close_event(app: &App, id: &str, answer: Option<EventAnswer>) -> Reply 
         let known = app.events.find(id).is_some();
         return Err(if known { ApiError::new(409, "closed", "this entry is closed") } else { ApiError::new(404, "no_event", "no such entry") });
     };
-    let (state, said_line) = match (entry.kind, &answer, entry.harness_id.as_deref()) {
-        (Kind::Approval, _, _) if answer.is_some() => return Err(ApiError::new(409, "cannot_answer", "an approval takes the passkey tap in alcor's frame")),
-        (Kind::Approval | Kind::Plan, None, _) => return Err(ApiError::new(409, "cannot_dismiss", "the agent waits for this one")),
-        (Kind::Plan, Some(a), Some(hid)) => (Closed::Answered, answer_plan(app, &entry, hid, a).await?),
-        (_, Some(a), _) => {
+    let head = format!("Answer to \"{}\" ({}): ", entry.title, entry.id);
+    let (state, said_line) = match (entry.kind, &answer) {
+        (Kind::Approval, Some(_)) => return Err(ApiError::new(409, "cannot_answer", "an approval takes the passkey tap in alcor's frame")),
+        (Kind::Approval | Kind::Plan | Kind::Review, None) => return Err(ApiError::new(409, "cannot_dismiss", "the agent waits for this one")),
+        (Kind::Plan, Some(a)) => {
+            let now = answer_plan(app, &entry, a).await?;
+            return Ok(Json(serde_json::to_value(now).unwrap_or_default()));
+        }
+        (Kind::Review, Some(a)) => {
+            let (approve, reason) = verdict(a)?;
+            if !approve {
+                tell(app, &entry, &format!("{head}not approved yet. {reason}")).await?;
+                return Ok(Json(serde_json::to_value(entry).unwrap_or_default()));
+            }
+            if a.version != entry.version {
+                return Err(Failure::Changed.into());
+            }
+            tell(app, &entry, format!("{head}approved. {reason}").trim_end()).await?;
+            (Closed::Answered, "approved".into())
+        }
+        (_, Some(a)) => {
             let reply = reply_to(&entry, a)?;
-            tell(app, &entry, &format!("Answer to \"{}\" ({}): {reply}", entry.title, entry.id)).await?;
+            tell(app, &entry, &format!("{head}{reply}")).await?;
             (Closed::Answered, reply)
         }
-        (_, None, _) => {
-            tell(app, &entry, &format!("Answer to \"{}\" ({}): dismissed, no answer needed.", entry.title, entry.id)).await?;
+        (Kind::Report, None) => (Closed::Dismissed, "done".into()),
+        (Kind::Question, None) => {
+            tell(app, &entry, &format!("{head}dismissed, no answer needed.")).await?;
             (Closed::Dismissed, "dismissed".into())
         }
     };
@@ -515,6 +578,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/event/{id}", get(event_get))
         .route("/api/event/{id}/answer", post(event_answer))
         .route("/api/event/{id}/dismiss", post(event_dismiss))
+        .route("/api/session/{node}/{id}/plan", get(plan))
+        .route("/api/session/{node}/{id}/plan_mode", post(plan_mode))
         .route("/api/session/{node}/{id}/work", get(work))
         .route("/api/session/{node}/{id}/work/{wid}/read", get(work_read))
         .route("/api/session/{node}/{id}/work/{wid}/output", get(work_output))
@@ -708,10 +773,10 @@ pub mod tests {
         site.fake.say("mizar", "list", json!({"ok": true, "sessions": [{"session_id": CC, "alive": false, "state": "idle"}]}));
         site.fake.say("mizar", "resume", json!({"ok": true}));
         site.app.sessions.refresh().await;
-        let e = event(&site, Kind::Product, &[]);
-        let uri = format!("/api/event/{}/dismiss", e.id);
-        let (status, _, body) = ask(&site, Method::POST, &uri, &json_headers(&site.signed_in), HOST, "{}").await;
-        assert_eq!((status, body["state"].as_str()), (StatusCode::OK, Some("dismissed")));
+        let e = event(&site, Kind::Report, &[]);
+        let uri = format!("/api/event/{}/answer", e.id);
+        let (status, _, body) = ask(&site, Method::POST, &uri, &json_headers(&site.signed_in), HOST, r#"{"text": "go on"}"#).await;
+        assert_eq!((status, body["state"].as_str()), (StatusCode::OK, Some("answered")));
         let calls = site.fake.calls.lock().unwrap();
         let verbs: Vec<&str> = calls.iter().map(|c| c.2.as_str()).filter(|v| *v != "list").collect();
         assert_eq!(verbs, ["resume"], "no send to a stopped session");
@@ -719,29 +784,80 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn a_plan_is_answered_through_its_harness_and_an_approval_not_at_all() {
+    async fn a_review_stays_open_until_it_is_approved_and_done_on_a_report_says_nothing() {
         let site = site();
-        site.fake.say("mizar", "list", json!({"ok": true, "sessions": [{"session_id": CC, "state": "blocked"}]}));
-        site.fake.say("mizar", "plan", json!({"ok": true, "plan": {"id": "pl1", "at": 5, "text": "# Do it"}}));
-        site.fake.say("mizar", "plan_answer", json!({"ok": true, "answered": true}));
+        let headers = json_headers(&site.signed_in);
+        site.fake.say("mizar", "send", json!({"ok": true, "submitted": true, "confirmed": "record"}));
+        let on = |what: &str, id: &str| format!("/api/event/{id}/{what}");
+        let report = event(&site, Kind::Report, &[]);
+        let (status, _, body) = ask(&site, Method::POST, &on("dismiss", &report.id), &headers, HOST, "{}").await;
+        assert_eq!((status, body["state"].as_str()), (StatusCode::OK, Some("dismissed")));
+        assert!(site.fake.calls.lock().unwrap().is_empty(), "Done is not a message");
+        let review = event(&site, Kind::Review, &[]);
+        assert_eq!(ask(&site, Method::POST, &on("dismiss", &review.id), &headers, HOST, "{}").await.0, StatusCode::CONFLICT);
+        let stale = ask(&site, Method::POST, &on("answer", &review.id), &headers, HOST, r#"{"approve": true, "version": "old"}"#).await;
+        assert_eq!((stale.0, stale.2["error"].as_str()), (StatusCode::CONFLICT, Some("changed")));
+        for (said, state) in [(json!({"text": "shorter"}), "open"), (json!({"approve": true, "version": review.version}), "answered")] {
+            let (status, _, body) = ask(&site, Method::POST, &on("answer", &review.id), &headers, HOST, &said.to_string()).await;
+            assert_eq!((status, body["state"].as_str()), (StatusCode::OK, Some(state)));
+        }
+        let sent: Vec<Value> = site.fake.calls.lock().unwrap().iter().filter(|c| c.2 == "send").map(|c| c.3["text"].clone()).collect();
+        assert_eq!(sent, [json!(format!("Answer to \"Which?\" ({}): not approved yet. shorter", review.id)), json!(format!("Answer to \"Which?\" ({}): approved.", review.id))]);
+    }
+
+    #[tokio::test]
+    async fn only_the_approve_click_approves_a_plan_and_a_chat_message_rejects_it() {
+        let site = site();
+        let plan = |state: &str, version: &str| json!({"ok": true, "plan_mode": state == "proposed", "plan": {"at": 5, "text": "# Do it", "path": null, "state": state, "version": version}});
+        site.fake.say("mizar", "list", json!({"ok": true, "sessions": [{"session_id": CC, "state": "blocked", "plan_mode": true}]}));
+        site.fake.say("mizar", "plan", plan("proposed", "v2"));
         site.fake.say("alcor", "open_requests", json!({"ok": true, "requests": [{"request_id": "qab", "type": "window", "reason": "gate", "session_id": CC, "session_node": "mizar", "asked_at": 1.0, "modal_url": "https://a.test/modal/approve/qab"}]}));
         site.app.sessions.refresh().await;
-        let known = site.app.sessions.known_nodes();
-        site.app.events.refresh_plans(site.fake.as_ref(), &known, &site.app.sessions.snapshot()).await;
         site.app.events.refresh_approvals(site.fake.as_ref()).await;
-        let listed = site.app.events.list(&site.app.sessions.snapshot(), 0);
-        let plan = listed.iter().find(|e| e.kind == Kind::Plan).unwrap().id.clone();
         let headers = json_headers(&site.signed_in);
+        let of = |what: &str| format!("/api/session/mizar/{CC}/{what}");
         let on = |what: &str, id: &str| format!("/api/event/{id}/{what}");
-        assert_eq!(ask(&site, Method::POST, &on("dismiss", &plan), &headers, HOST, "{}").await.0, StatusCode::CONFLICT);
+        let (_, _, opened) = ask(&site, Method::GET, &of("plan"), &site.signed_in, HOST, "").await;
+        assert_eq!((&opened["plan_mode"], &opened["entry"]["waiting"], &opened["entry"]["version"]), (&json!(true), &json!(true), &json!("v2")));
+        let id = opened["entry"]["id"].as_str().unwrap().to_string();
+
+        assert_eq!(ask(&site, Method::POST, &on("dismiss", &id), &headers, HOST, "{}").await.0, StatusCode::CONFLICT);
         assert_eq!(ask(&site, Method::POST, &on("answer", "qab"), &headers, HOST, r#"{"approve": true}"#).await.0, StatusCode::CONFLICT);
         assert_eq!(ask(&site, Method::POST, &on("dismiss", "qab"), &headers, HOST, "{}").await.0, StatusCode::CONFLICT);
-        assert_eq!(ask(&site, Method::POST, &on("answer", &plan), &headers, HOST, r#"{"approve": false}"#).await.0, StatusCode::BAD_REQUEST, "a rejection needs its reason");
-        let (status, _, body) = ask(&site, Method::POST, &on("answer", &plan), &headers, HOST, r#"{"approve": true}"#).await;
+        assert_eq!(ask(&site, Method::POST, &on("answer", &id), &headers, HOST, r#"{"approve": false}"#).await.0, StatusCode::BAD_REQUEST, "a rejection needs its reason");
+
+        site.fake.script("mizar", "plan_answer", vec![Ok(json!({"ok": true, "answered": true})), Ok(json!({"ok": false, "code": "changed", "error": "e"})), Ok(json!({"ok": true, "answered": true}))]);
+        let (status, _, said) = ask(&site, Method::POST, &of("send"), &headers, HOST, r#"{"text": "yes, go"}"#).await;
+        assert_eq!((status, &said["feedback"]), (StatusCode::OK, &json!(true)));
+        let (status, _, body) = ask(&site, Method::POST, &on("answer", &id), &headers, HOST, r#"{"approve": true, "version": "v1"}"#).await;
+        assert_eq!((status, body["error"].as_str()), (StatusCode::CONFLICT, Some("changed")));
+        assert!(site.app.events.find_open(&id).is_some());
+        site.fake.say("mizar", "plan", plan("approved", "v2"));
+        let (status, _, body) = ask(&site, Method::POST, &on("answer", &id), &headers, HOST, r#"{"approve": true, "version": "v2"}"#).await;
         assert_eq!((status, body["state"].as_str(), body["answer"].as_str()), (StatusCode::OK, Some("answered"), Some("approved")));
-        let calls = site.fake.calls.lock().unwrap();
-        assert_eq!(calls.iter().find(|c| c.2 == "plan_answer").unwrap().3, json!({"id": "pl1", "approve": true, "reason": "", "session_id": CC}));
+
+        let calls = site.fake.calls.lock().unwrap().clone();
+        let answers: Vec<Value> = calls.iter().filter(|c| c.2 == "plan_answer").map(|c| c.3.clone()).collect();
+        assert_eq!(answers[0], json!({"approve": false, "reason": "yes, go", "session_id": CC}), "a message never approves");
+        assert_eq!(answers[2], json!({"version": "v2", "approve": true, "reason": "", "session_id": CC}));
         assert!(calls.iter().all(|c| c.2 != "send"), "a plan answer is not a chat message");
+    }
+
+    #[tokio::test]
+    async fn a_message_in_plan_mode_with_nothing_proposed_is_a_message_and_the_switch_reaches_the_harness() {
+        let site = site();
+        let headers = json_headers(&site.signed_in);
+        site.fake.say("mizar", "list", json!({"ok": true, "sessions": [{"session_id": CC, "state": "idle", "plan_mode": true}]}));
+        site.fake.say("mizar", "plan_answer", json!({"ok": false, "code": "not_proposed", "error": "e"}));
+        site.fake.say("mizar", "send", json!({"ok": true, "submitted": true, "confirmed": "record"}));
+        site.fake.say("mizar", "plan_mode", json!({"ok": true, "plan_mode": false}));
+        site.app.sessions.refresh().await;
+        assert_eq!(ask(&site, Method::POST, &format!("/api/session/mizar/{CC}/send"), &headers, HOST, r#"{"text": "hi"}"#).await.0, StatusCode::OK);
+        assert_eq!(site.fake.calls.lock().unwrap().last().unwrap().2, "send");
+        let uri = format!("/api/session/mizar/{CC}/plan_mode");
+        assert_eq!(ask(&site, Method::POST, &uri, &json_headers(&HeaderMap::new()), HOST, r#"{"on": false}"#).await.0, StatusCode::UNAUTHORIZED);
+        let (status, _, body) = ask(&site, Method::POST, &uri, &headers, HOST, r#"{"on": false}"#).await;
+        assert_eq!((status, body), (StatusCode::OK, json!({"plan_mode": false})));
     }
 
     #[tokio::test]

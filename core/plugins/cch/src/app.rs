@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use awm_plan::DROPPED;
 use awm_harness::claude::cli::{self, JobProbe, Probe, ProcessRunner, Runner, StopOutcome};
 use awm_harness::claude::launch::LaunchError;
 use awm_harness::claude::roster::{self, JobId};
@@ -29,6 +30,7 @@ use crate::lineage::{self, Mode, Procfs};
 use crate::memwatch::{self, MemWatch, Notify, SystemNode};
 use crate::paths::{JobsMax, Paths};
 use crate::permission_mode::{self, ModeResult};
+use crate::target::Resolve;
 use crate::pool::{self, LiveTerminals, Pool};
 use crate::promises::{Pending, Promises};
 use crate::reconcile::{self, Bookkeeping, LivePool};
@@ -63,8 +65,10 @@ pub enum Op {
     RemoteControl { on: bool, name: Option<String> },
     Mcp { action: String, server: String },
     Link,
-    /// Answer the plan `id` that waits in the dialog.
-    PlanAnswer { id: String, approve: bool, reason: String },
+    /// Answer the plan that waits in the dialog. An approval counts for `version` of the doc.
+    PlanAnswer { version: String, approve: bool, reason: String },
+    /// Put the session in plan mode, or take it out with nothing approved.
+    PlanMode(bool),
     /// Stop the session. Without `keep` its job is removed; with it the job stays to resume.
     Stop { confirm: bool, keep: bool },
 }
@@ -545,6 +549,46 @@ fn epoch_now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
+impl Live {
+    /// Walk the session's permission mode to plan mode, or out of it. Leaving rejects a proposed
+    /// plan first, because its dialog covers the prompt, and the rejection tells the agent.
+    async fn plan_mode(&self, on: bool, job: Option<&str>, caller: Option<&str>) -> Result<Value, ControlError> {
+        let t = control::resolve(&self.fx, job, caller).await?;
+        let uuid = t.session_id.clone().unwrap_or_default();
+        let path = crate::transcript::path_for(&self.paths.home, &uuid).await;
+        let mut told = false;
+        if !on {
+            let (home, id, from) = (self.paths.home.clone(), uuid.clone(), path.clone());
+            let seen = crate::verbs::blocking(move || from.and_then(|p| crate::plan::look(&home, &id, &p, true).ok())).await;
+            match seen {
+                Some(seen) if seen.call.is_some() => {
+                    let out = crate::plan::answer(&self.fx, "", false, DROPPED, job, caller).await?;
+                    if out["ok"] != json!(true) {
+                        return Ok(out);
+                    }
+                    told = true;
+                }
+                Some(seen) if !seen.mode.on => return Ok(json!({"ok": true, "plan_mode": false})),
+                _ => {}
+            }
+        }
+        let want = if on { "plan" } else { permission_mode::TARGET_MODE };
+        let lane = self.host.resolve(t.pid, None).await?;
+        let walked = permission_mode::switch(&self.host, &lane, want).await?;
+        if !walked.ok {
+            return Ok(json!({"ok": false, "error": walked.error.unwrap_or_else(|| "the mode did not change".into())}));
+        }
+        crate::plan::note_switch(&uuid, path.as_deref(), on);
+        if !on && !told {
+            let sent = control::message(&self.fx, t.job.as_deref().or(job), DROPPED, caller, false).await?;
+            if sent["ok"] == json!(false) {
+                tracing::warn!("cch: the session was not told that its plan was dropped: {sent}");
+            }
+        }
+        Ok(json!({"ok": true, "plan_mode": on}))
+    }
+}
+
 impl Backend for Live {
     type Docker = isolated::DockerCli;
 
@@ -593,7 +637,8 @@ impl Backend for Live {
             Op::RemoteControl { on, name } => control::remote_control(fx, on, name.as_deref(), job, caller).await,
             Op::Mcp { action, server } => control::mcp(fx, &action, &server, job, caller).await,
             Op::Link => control::link(fx, job, caller).await,
-            Op::PlanAnswer { id, approve, reason } => crate::plan::answer(fx, &id, approve, &reason, job, caller).await,
+            Op::PlanAnswer { version, approve, reason } => crate::plan::answer(fx, &version, approve, &reason, job, caller).await,
+            Op::PlanMode(on) => self.plan_mode(on, job, caller).await,
             Op::Stop { confirm, keep: false } => {
                 let remove = RemoveJob { home: self.paths.home.clone(), claude: self.paths.claude_bin.clone() };
                 control::stop(fx, job, caller, confirm, remove).await

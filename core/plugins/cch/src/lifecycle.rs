@@ -1832,8 +1832,11 @@ pub fn collect_rows<E: Effects>(
     out.into_iter().map(Value::Object).collect()
 }
 
-fn transcript_of(paths: &Paths, session_id: Option<&str>) -> Value {
-    json!(session_id.and_then(|sid| find_transcript(paths, sid)).map(|p| p.display().to_string()))
+/// The row's `transcript`, and whether that transcript says a live session is in plan mode.
+fn transcript_of(paths: &Paths, session_id: Option<&str>, alive: bool) -> (Value, bool) {
+    let found = session_id.and_then(|sid| Some((sid, find_transcript(paths, sid)?)));
+    let planning = alive && found.as_ref().is_some_and(|(sid, path)| crate::plan::planning(sid, path));
+    (json!(found.map(|(_, p)| p.display().to_string())), planning)
 }
 
 fn job_row<E: Effects>(fx: &E, sessions: &Sessions, s: &Session, rec: Option<&Object>, node: &str) -> Object {
@@ -1859,6 +1862,7 @@ fn job_row<E: Effects>(fx: &E, sessions: &Sessions, s: &Session, rec: Option<&Ob
         json!("gone")
     };
     let started_at = rec.get("started_at").filter(|v| truthy(Some(v))).cloned().unwrap_or_else(|| json!(iso_ms(s.started_at_ms)));
+    let (transcript, planning) = transcript_of(paths, s.session_id.as_deref(), alive);
     let row = json!({
         "kind": "bg", "tmux": null, "name": s.name, "node": node,
         "project": project, "scope": scope, "cwd": s.cwd,
@@ -1875,7 +1879,7 @@ fn job_row<E: Effects>(fx: &E, sessions: &Sessions, s: &Session, rec: Option<&Ob
         "tags": field("tags"),
         "session_id": s.canonical(),
         "alive": alive,
-        "transcript": transcript_of(paths, s.session_id.as_deref()),
+        "transcript": transcript, "plan_mode": planning,
         "private": private_session(paths, s.cwd.as_deref(), Some(&s.short), s.session_id.as_deref()),
     });
     let Value::Object(row) = row else { unreachable!("a json! object") };
@@ -1893,6 +1897,7 @@ fn interactive_row<E: Effects>(fx: &E, rec: &Object, panes: &BTreeMap<u32, Strin
     let tmux = tmux_session_of(fx.procs(), pid, panes);
     let bridge = text(rec.get("bridgeSessionId")).filter(|b| !b.is_empty());
     let session_id = text(rec.get("sessionId"));
+    let (transcript, planning) = transcript_of(paths, session_id, true);
     let row = json!({
         "kind": "interactive", "tmux": tmux, "name": rec.get("name"), "node": node,
         "project": project, "scope": scope, "cwd": rec.get("cwd"),
@@ -1906,7 +1911,7 @@ fn interactive_row<E: Effects>(fx: &E, rec: &Object, panes: &BTreeMap<u32, Strin
         "pool": null, "pinned": false, "brief": false,
         "session_id": session_id.and_then(ledger::key),
         "alive": true,
-        "transcript": transcript_of(paths, session_id),
+        "transcript": transcript, "plan_mode": planning,
         "private": private_session(paths, text(rec.get("cwd")), None, session_id),
     });
     let Value::Object(row) = row else { unreachable!("a json! object") };

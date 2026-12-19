@@ -156,7 +156,7 @@ mod tests {
         assert!(r.get("../x").is_none());
         assert_eq!(r.all().len(), 1);
         std::fs::write(dir.path().join("ds01.json"), r#"{"session_id":"ds01","fork_session_id":"session-1","retired":true,"tags":["a"]}"#).unwrap();
-        std::fs::write(dir.path().join("ds02.json"), r#"{"session_id":"ds02","fork_session_id":"session-2","resumed":true}"#).unwrap();
+        std::fs::write(dir.path().join("ds02.json"), r#"{"session_id":"ds02","fork_session_id":"session-2","resumed":true,"plan":{"on":true,"since":5,"leaving":false,"approved":true}}"#).unwrap();
         assert_eq!((r.get("ds01").unwrap().phase, r.get("ds02").unwrap().phase, got.phase), (Some(Phase::Retired), Some(Phase::Live), None), "an old record still loads");
     }
 }

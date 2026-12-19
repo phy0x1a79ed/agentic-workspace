@@ -26,3 +26,17 @@ test('a fold names its tools, and lumps them together only from the sixth on', (
   for (const [tools, failed, want] of cases) assert.equal(summarize(steps(tools, failed)), want);
   assert.equal(summarize(steps(['Bash', 'Bash']), true), 'Working, ran Bash 2 times');
 });
+
+test('feedback on a plan shows as a message of the person, in the words each harness wraps it in', () => {
+  const cases: [string, string, string | null][] = [
+    ['ExitPlanMode', 'The tool use was rejected. To tell you how to proceed, the user said:\nuse notes.txt', 'use notes.txt'],
+    ['exit_plan_mode', 'The user chose to keep planning; their feedback: split step 1', 'split step 1'],
+    ['ExitPlanMode', 'User has approved your plan.', null],
+    ['Bash', 'the user said:\nno', null],
+  ];
+  for (const [tool, text, want] of cases) {
+    const items = [{ id: 't', at: 1, kind: 'tool', tool, title: tool, input: '' }, { id: 'r', at: 2, kind: 'tool_result', for: 't', text, error: false }] as Item[];
+    const row = buildRows(items)[1];
+    assert.equal(row?.kind === 'message' && row.item.kind === 'user' ? row.item.text : null, want);
+  }
+});

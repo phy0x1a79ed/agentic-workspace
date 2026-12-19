@@ -34,13 +34,14 @@
   const session = $derived(
     selected.value ? sessions.value?.sessions.find((s) => s.node === selected.value!.node && s.id === selected.value!.id) : undefined,
   );
-  const waiting = $derived((events.value ?? []).filter((e) => e.node === selected.value?.node && e.session === selected.value?.id).length);
+  const waiting = $derived((events.value ?? []).filter((e) => e.waiting && e.node === selected.value?.node && e.session === selected.value?.id).length);
   const shownTab = $derived(desk && tab === 'chat' ? 'events' : tab);
   const leftView = $derived(desk && home === 'machines' ? 'tree' : home);
   const titles: Record<Home, string> = { tree: 'Sessions', events: 'Events', machines: 'Machines' };
 
   space.set('selected', null);
   space.set('events', []);
+  space.set('plan', null);
   space.set('view', 'home');
 
   function readHash() {
@@ -139,11 +140,12 @@
       else if (p.t === 'events') space.set('events', p.open);
     });
     const offFile = space.listen('open_file', () => setTab('files'));
+    const offEvent = space.listen('open_event', () => setTab('events'));
     void api.me().catch(() => {});
     void refreshSessions();
     api.startLive();
     void api.models(JSON.parse(store('houston.new').get() ?? '{}').node ?? 'mizar').catch(() => {});
-    return () => { wide.removeEventListener('change', onWide); window.removeEventListener('hashchange', readHash); off(); offFile(); };
+    return () => { wide.removeEventListener('change', onWide); window.removeEventListener('hashchange', readHash); off(); offFile(); offEvent(); };
   });
 </script>
 

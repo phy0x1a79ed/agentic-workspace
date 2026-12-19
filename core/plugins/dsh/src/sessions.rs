@@ -68,6 +68,8 @@ pub struct Who {
     pub name: Option<String>,
     /// Whether the caller runs on another node.
     pub peer: bool,
+    /// The plugin `houston` made the call, for a person.
+    pub houston: bool,
 }
 
 /// The R9 id of a fork id, or None when it holds no hex id.
@@ -136,6 +138,8 @@ pub fn row(item: &Value, rec: Option<&Record>, waiting: &Waiting, home: &Path) -
         _ if running => "busy",
         _ => "idle",
     };
+    // A pending `/plan` holds from the session's next step.
+    let planning = (values["plan"]["active"] == true) != (values["plan"]["pending"] == true);
     let parent = rec.and_then(|r| r.parent.clone()).or_else(|| nonempty(item.get("parentSessionId")).and_then(r9));
     let project = rec.and_then(|r| r.project.clone()).or_else(|| place.as_ref().map(|p| p.0.clone()));
     let scope = rec.and_then(|r| r.scope.clone()).or_else(|| place.as_ref().map(|p| p.1.clone()));
@@ -150,7 +154,7 @@ pub fn row(item: &Value, rec: Option<&Record>, waiting: &Waiting, home: &Path) -
         "pinned": rec.is_some_and(|r| r.pinned), "started_by": rec.and_then(|r| r.started_by.clone()),
         "model": rec.and_then(|r| r.model.clone()), "effort": rec.and_then(|r| r.effort.clone()),
         "todos": card_todos(values.get("todos").unwrap_or(&Value::Null)),
-        "plan": values.get("plan").cloned().unwrap_or(Value::Null),
+        "plan_mode": !stopped && planning, "plan": values["plan"],
         "transcript": cwd.as_str().and_then(|c| transcript(home, c, fork_id)),
     }))
 }
@@ -160,7 +164,7 @@ fn stopped_row(rec: &Record) -> Value {
            "kind": "web", "live": false, "alive": false, "pid": null, "state": "stopped", "needs": null,
            "cwd": rec.cwd, "project": rec.project, "scope": rec.scope, "parent": rec.parent, "preset": null,
            "started_at": secs(rec.created_ms), "active_at": null,
-           "pinned": rec.pinned, "started_by": rec.started_by, "model": rec.model, "effort": rec.effort, "todos": [], "plan": null, "transcript": null})
+           "pinned": rec.pinned, "started_by": rec.started_by, "model": rec.model, "effort": rec.effort, "todos": [], "plan_mode": false, "transcript": null})
 }
 
 /// A session dsh holds while the fork is down. Its conversation sits on disk and the next prompt
@@ -384,7 +388,7 @@ impl Sessions {
             .then(|| contract::refusal("no such session here for another node"))
     }
 
-    fn live(row: &Value) -> Result<(), ForkError> {
+    pub(crate) fn live(row: &Value) -> Result<(), ForkError> {
         match row["live"] == true {
             true => Ok(()),
             false => Err(ForkError(format!("{} is stopped; resume it first", text_of(row, "session_id")))),
@@ -1094,7 +1098,7 @@ pub mod tests {
         let mut r = row(&busy(), None, &waiting, home).unwrap();
         assert_eq!((r["session_id"].as_str(), r["name"].as_str(), r["state"].as_str(), r["pid"].clone()), (Some(R9), Some("probe/dsh"), Some("busy"), Value::Null));
         assert_eq!(r["todos"][1], json!({"id": "2", "subject": "Run the bash probe command and report results", "status": "pending"}));
-        assert_eq!(r["plan"], json!({"active": false, "pending": false}));
+        assert_eq!(r["plan_mode"], false);
         waiting.apply(&recorded("approval/requested"));
         r = row(&busy(), None, &waiting, home).unwrap();
         assert_eq!((r["state"].as_str(), r["needs"].as_str().map(|n| n.starts_with("approve bash"))), (Some("waiting"), Some(true)));

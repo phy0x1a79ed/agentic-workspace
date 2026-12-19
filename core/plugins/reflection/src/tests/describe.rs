@@ -90,6 +90,7 @@ fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
         "compact: description",
         "effort: adds param to",
         "effort: drops param job",
+        "enter_plan: new verb",
         "harness_event: adds param needs",
         "harness_event: adds param private",
         "harness_event: adds param rc_url",
@@ -148,13 +149,14 @@ fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
 /// `surface.FUNCTIONS` timeouts in the Python reflection, plus `probe` and `trust_set`.
 #[test]
 fn the_timeouts_match_the_python_verb_table() {
-    let want: [(&str, Option<u64>); 29] = [
+    let want: [(&str, Option<u64>); 30] = [
         ("message_self", Some(60)),
         ("compact", Some(60)),
         ("mode", Some(60)),
         ("remote_control", Some(60)),
         ("model", Some(60)),
         ("effort", Some(60)),
+        ("enter_plan", Some(60)),
         ("rename", Some(60)),
         ("cd", Some(60)),
         ("mcp", Some(60)),

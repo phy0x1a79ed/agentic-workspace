@@ -1,25 +1,44 @@
 //! The verbs for plans and background work, which Houston asks and which act only for it.
 //!
 //! Codex's plan mode ends the turn with a `plan` item and holds no dialog, so a plan "waits" while
-//! the session is in plan mode and no message has come since. Approving leaves plan mode and sends
-//! "Implement the plan." into the same thread, as Codex's own terminal does. A subagent is a thread
+//! the session is in plan mode and no message has come since. The agent keeps the plan in its plan
+//! doc, as its instructions tell it, and the record says whether it is proposed. Approving leaves
+//! plan mode and sends a message into the same thread, as Codex's own terminal does. A subagent is a thread
 //! whose `parentThreadId` is the session's. A background task is a command still running when its
 //! turn ends.
 
+use std::path::Path;
 use std::time::Duration;
 
 use awm_harness::contract::args::{bool_lenient, int_lenient};
+use awm_harness::hooks::{card, hub::HttpHub};
+use awm_plan::{self as plan, Doc, Mode, DROPPED};
 use serde_json::{json, Value};
 use tokio::time::Instant;
 
-use crate::app::{text, App, Done, Fail, Who};
+use crate::app::{now_ms, text, App, Done, Fail, Who};
 use crate::store::Record;
 use crate::threads::{Cmd, Status};
 
 const OUTPUT_TAIL: usize = 64 * 1024;
 const MAX_WAIT_S: i64 = 25;
 const ENDED_SHOWN: usize = 20;
-const IMPLEMENT: &str = "Implement the plan.";
+const ENTERED: &str = "Plan mode is on, as you asked. Go on with the plan.";
+
+fn implement(doc: &Path) -> String {
+    format!("Tony approved the plan in {}. Plan mode is off. Do what your instructions say for an approved plan.", doc.display())
+}
+
+/// What every session's instructions say of its plan doc. Codex's own plan mode forbids all edits.
+fn doc_rule(doc: &Path) -> String {
+    format!(
+        "# Your plan doc\n\nIn plan mode, keep your plan in one markdown file: {}. Writing this file is planning, so plan mode allows it and \
+         requires it. It is the one exception to the rule against edits. Write the first draft early, and update the file each time the plan \
+         changes, because Tony reads it while you work. Before you propose a plan in <proposed_plan>, make the file hold the same whole plan. \
+         A later plan of this session replaces the text of the same file.",
+        doc.display()
+    )
+}
 
 fn only_houston(who: &Who, what: &str) -> Done<()> {
     if who.houston {
@@ -58,33 +77,121 @@ impl App {
         all.into_iter().find(|t| t["id"] == id).ok_or_else(|| Fail::refused(format!("{id} is no subagent of this session")))
     }
 
+    /// The developer instructions of `rec`'s thread. They name its plan doc, whose folder must
+    /// exist: an agent in plan mode writes that one file and makes no folder.
+    pub fn instructions(&self, rec: &Record) -> String {
+        let doc = self.paths.plan_doc(&rec.launch);
+        if let Some(Err(e)) = doc.parent().map(std::fs::create_dir_all) {
+            tracing::warn!("cxh: could not make the folder of {}: {e}", doc.display());
+        }
+        let rule = doc_rule(&doc);
+        rec.instructions.iter().cloned().chain([rule]).collect::<Vec<_>>().join("\n\n")
+    }
+
+    fn plan_of(&self, rec: &Record) -> (Mode, Option<Doc>) {
+        let proposed = rec.is_live() && rec.plan_proposed && self.live(rec).status != Status::Active;
+        let mode = Mode { on: rec.plan_mode, since: rec.plan_since, proposed, approved: rec.plan_approved };
+        (mode, Doc::read(&self.paths.plan_doc(&rec.launch)))
+    }
+
+    /// The agent proposed its plan, or a message ended the proposal. A proposal whose agent left the
+    /// doc alone since the last message becomes the doc.
+    pub fn plan_moved(&self, thread: &str, proposal: Option<String>) {
+        let Some(rec) = self.store.get(thread) else { return };
+        let Some(text) = proposal else {
+            self.store.update(thread, |r| (r.plan_proposed, r.asked_ms) = (false, now_ms()));
+            return;
+        };
+        let path = self.paths.plan_doc(&rec.launch);
+        if Doc::read(&path).is_none_or(|d| d.at < rec.asked_ms) {
+            if let Err(e) = Doc::write(&path, &text) {
+                tracing::warn!("cxh: could not write the plan doc {}: {e}", path.display());
+            }
+        }
+        self.store.update(thread, |r| r.plan_proposed = true);
+    }
+
+    pub fn begin_plan(&self, thread: &str) {
+        self.store.update(thread, |r| (r.plan_mode, r.plan_since, r.plan_proposed) = (true, now_ms(), false));
+    }
+
+    /// Plan mode ended. An approval also goes to the board.
+    pub fn end_plan(&self, thread: &str, approved: bool) {
+        let Some(rec) = self.store.update(thread, |r| (r.plan_mode, r.plan_proposed, r.plan_approved) = (false, false, approved)) else { return };
+        if let (true, Some(doc)) = (approved, self.plan_of(&rec).1) {
+            let sid = rec.session_id();
+            tokio::task::spawn_blocking(move || card::plan_approved(&HttpHub::here("cxh"), &sid, &doc.text));
+        }
+    }
+
     pub async fn plan(&self, args: &Value, who: &Who) -> Done {
         let (rec, _) = self.visible(args, who)?;
-        let plan = self.live(&rec).plan.filter(|_| rec.is_live() && rec.plan_mode);
-        Ok(json!({"ok": true, "plan": plan.map(|p| json!({"id": p.id, "at": p.at, "text": p.text, "path": null}))}))
+        let (mode, doc) = self.plan_of(&rec);
+        Ok(plan::answer(mode, doc.as_ref()))
     }
 
     pub async fn plan_answer(&self, args: &Value, who: &Who) -> Done {
         only_houston(who, "answer a plan")?;
         let (rec, _) = self.visible(args, who)?;
-        let waiting = self.live(&rec).plan.filter(|_| rec.is_live() && rec.plan_mode);
-        let Some(plan) = waiting.filter(|p| text(args, "id") == Some(p.id.as_str())) else {
-            return Err(Fail::refused("that plan no longer waits for an answer"));
-        };
-        if bool_lenient(args.get("approve"), false) {
-            self.approve(&rec.thread);
-            let now = self.store.get(&rec.thread).unwrap_or_else(|| rec.clone());
-            if let Err(e) = self.send_text(&now, IMPLEMENT).await {
+        let (mode, doc) = self.plan_of(&rec);
+        let (approve, reason) = (bool_lenient(args.get("approve"), false), text(args, "reason").unwrap_or_default());
+        if let Some(no) = plan::refusal(mode, doc.as_ref(), approve, reason, text(args, "version").unwrap_or_default()) {
+            return Ok(no);
+        }
+        if approve {
+            self.store.update(&rec.thread, |r| r.plan_mode = false);
+            if let Err(e) = self.send_text(&rec, &implement(&self.paths.plan_doc(&rec.launch))).await {
                 self.store.update(&rec.thread, |r| r.plan_mode = true);
-                self.server.tracker.change(&rec.thread, |l| l.plan = Some(plan));
                 return Err(e);
             }
+            self.end_plan(&rec.thread, true);
         } else {
-            let Some(reason) = text(args, "reason") else { return Err(Fail::refused("rejecting a plan needs a reason")) };
             self.send_text(&rec, reason).await?;
-            self.server.tracker.change(&rec.thread, |l| l.plan = None);
+            self.plan_moved(&rec.thread, None);
         }
         Ok(json!({"ok": true, "answered": true}))
+    }
+
+    /// A mode the server is told during a turn holds from the next one, queued messages included.
+    pub async fn plan_mode(&self, args: &Value, who: &Who) -> Done {
+        let on = bool_lenient(args.get("on"), false);
+        let (rec, _) = self.visible(args, who)?;
+        let own = who.session.as_deref() == Some(rec.session_id().as_str());
+        if let Some(no) = plan::switch_refusal(who.houston, own, on) {
+            return Ok(no);
+        }
+        if !rec.is_live() {
+            return Err(Fail::refused("that session is stopped; resume it first"));
+        }
+        if rec.plan_mode == on {
+            return Ok(json!({"ok": true, "plan_mode": on}));
+        }
+        let rpc = self.rpc().await?;
+        self.ensure_loaded(&rpc, &rec).await?;
+        if on {
+            self.begin_plan(&rec.thread);
+        } else {
+            self.end_plan(&rec.thread, false);
+        }
+        let now = self.store.get(&rec.thread).unwrap_or_else(|| rec.clone());
+        let told = rpc.call("thread/settings/update", json!({"threadId": rec.thread, "collaborationMode": Self::collaboration(&now)})).await;
+        if let Err(e) = told {
+            self.store.update(&rec.thread, |r| *r = rec.clone());
+            return Err(e.into());
+        }
+        let mut out = json!({"ok": true, "plan_mode": on});
+        if own {
+            self.send_text(&now, ENTERED).await?;
+            out["next"] = json!("Plan mode starts with your next turn, which begins by itself. End this turn now.");
+        } else if !on {
+            if self.live(&now).status == Status::Active {
+                self.send_text(&now, DROPPED).await?;
+            } else {
+                let note = json!([{"type": "message", "role": "developer", "content": [{"type": "input_text", "text": DROPPED}]}]);
+                rpc.call("thread/inject_items", json!({"threadId": rec.thread, "items": note})).await?;
+            }
+        }
+        Ok(out)
     }
 
     pub async fn work(&self, args: &Value, who: &Who) -> Done {
@@ -222,11 +329,13 @@ mod tests {
     use crate::store::tests::{record, R9, THREAD};
 
     fn houston() -> Who {
-        Who { houston: true, plugin: true, ..Who::default() }
+        Who { houston: true, ..Who::default() }
     }
 
     fn notice(app: &App, method: &str, params: Value) {
-        app.server.tracker.apply(&Notice { method: method.into(), params });
+        if let Some(crate::threads::Effect::Plan { thread, text }) = app.server.tracker.apply(&Notice { method: method.into(), params }) {
+            app.plan_moved(&thread, text);
+        }
     }
 
     async fn planning() -> (tempfile::TempDir, Arc<App>, crate::rpc::fake::Fake) {
@@ -243,41 +352,82 @@ mod tests {
         (dir, app, srv)
     }
 
+    async fn ask(app: &Arc<App>, verb: &str, who: &Who, mut args: Value) -> Value {
+        args["session_id"] = json!(R9);
+        app.handle(verb, &args, who).await.unwrap()
+    }
+
+    fn propose(app: &App, text: &str) {
+        notice(app, "item/completed", json!({"threadId": THREAD, "item": {"type": "plan", "id": "p", "text": text}}));
+    }
+
     #[tokio::test]
     async fn a_proposed_plan_waits_until_a_message_comes_and_the_row_says_waiting() {
         let (_dir, app, _srv) = planning().await;
-        let got = app.handle("plan", &json!({"session_id": R9}), &Who::default()).await.unwrap();
-        assert_eq!(got["plan"], json!({"id": "p1", "at": 7, "text": "# Plan\n- one", "path": null}));
-        assert_eq!(app.handle("status", &json!({"session_id": R9}), &Who::default()).await.unwrap()["state"], "waiting");
+        let who = Who::default();
+        let got = ask(&app, "plan", &who, json!({})).await;
+        assert_eq!((&got["plan_mode"], &got["plan"]["state"], &got["plan"]["text"]), (&json!(true), &json!("proposed"), &json!("# Plan\n- one")));
+        let doc = app.paths.plan_doc("launch-a");
+        assert_eq!(got["plan"]["path"], json!(doc));
+        assert_eq!(ask(&app, "status", &who, json!({})).await["state"], "waiting");
         notice(&app, "item/completed", json!({"threadId": THREAD, "item": {"type": "userMessage", "id": "u1", "content": []}}));
-        assert_eq!(app.handle("plan", &json!({"session_id": R9}), &Who::default()).await.unwrap()["plan"], Value::Null);
+        assert_eq!(ask(&app, "plan", &who, json!({})).await["plan"]["state"], "drafting");
+        assert_eq!(ask(&app, "status", &who, json!({})).await["plan_mode"], true);
+        app.store.update(THREAD, |r| r.asked_ms = 1);
+        std::fs::write(&doc, "# The agent's own edit").unwrap();
+        propose(&app, "see the doc");
+        assert_eq!(ask(&app, "plan", &who, json!({})).await["plan"]["text"], "# The agent's own edit");
+        std::fs::remove_dir_all(doc.parent().unwrap()).unwrap();
+        assert!(app.instructions(&app.store.get(THREAD).unwrap()).contains(doc.to_str().unwrap()));
+        assert!(doc.parent().unwrap().is_dir(), "the agent makes no folder in plan mode");
     }
 
     /// Approving leaves plan mode and implements in the same thread. Rejecting stays in it. Only Houston may.
     #[tokio::test]
     async fn only_houston_answers_a_plan_and_an_approval_implements_it_in_default_mode() {
         let (_dir, app, srv) = planning().await;
-        let ask = |who: Who, a: Value| {
-            let app = app.clone();
-            async move { app.handle("plan_answer", &json!({"session_id": R9, "id": a["id"], "approve": a["approve"], "reason": a["reason"]}), &who).await.unwrap() }
-        };
-        let agent = Who { session: Some(R9.into()), trusted: true, plugin: true, ..Who::default() };
-        assert_eq!(ask(agent, json!({"id": "p1", "approve": true})).await["ok"], false);
-        assert_eq!(ask(houston(), json!({"id": "old", "approve": true})).await["ok"], false, "a plan that is no longer the waiting one");
-        assert_eq!(ask(houston(), json!({"id": "p1", "approve": false})).await["ok"], false, "a rejection needs a reason");
+        let version = ask(&app, "plan", &houston(), json!({})).await["plan"]["version"].clone();
+        let agent = Who { session: Some(R9.into()), ..Who::default() };
+        assert_eq!(ask(&app, "plan_answer", &agent, json!({"version": version, "approve": true})).await["ok"], false);
+        assert_eq!(ask(&app, "plan_answer", &houston(), json!({"version": "old", "approve": true})).await["code"], "changed");
+        assert_eq!(ask(&app, "plan_answer", &houston(), json!({"approve": false})).await["ok"], false, "a rejection needs a reason");
         assert_eq!(count(&srv, "turn/start"), 0);
 
-        assert_eq!(ask(houston(), json!({"id": "p1", "approve": false, "reason": "use two steps"})).await["answered"], true);
+        assert_eq!(ask(&app, "plan_answer", &houston(), json!({"approve": false, "reason": "use two steps"})).await["answered"], true);
         let sent = srv.last("turn/start").unwrap();
-        assert_eq!((sent["input"][0]["text"].clone(), sent["collaborationMode"]["mode"].clone()), (json!("use two steps"), json!("plan")));
-        assert!(app.store.get(THREAD).unwrap().plan_mode);
+        assert_eq!((&sent["input"][0]["text"], &sent["collaborationMode"]["mode"]), (&json!("use two steps"), &json!("plan")));
+        assert_eq!(ask(&app, "plan", &houston(), json!({})).await["plan"]["state"], "drafting");
+        assert_eq!(ask(&app, "plan_answer", &houston(), json!({"version": version, "approve": true})).await["ok"], false, "a draft cannot be approved");
 
-        notice(&app, "item/completed", json!({"threadId": THREAD, "item": {"type": "plan", "id": "p2", "text": "# Plan 2"}}));
-        assert_eq!(ask(houston(), json!({"id": "p2", "approve": true})).await["answered"], true);
+        propose(&app, "# Plan 2");
+        let version = ask(&app, "plan", &houston(), json!({})).await["plan"]["version"].clone();
+        assert_eq!(ask(&app, "plan_answer", &houston(), json!({"version": version, "approve": true})).await["answered"], true);
         let sent = srv.last("turn/start").unwrap();
-        assert_eq!((sent["input"][0]["text"].clone(), sent["collaborationMode"]["mode"].clone()), (json!("Implement the plan."), json!("default")));
-        assert!(!app.store.get(THREAD).unwrap().plan_mode);
-        assert_eq!(ask(houston(), json!({"id": "p2", "approve": true})).await["ok"], false, "answered once");
+        assert!(sent["input"][0]["text"].as_str().unwrap().starts_with("Tony approved the plan in "));
+        assert_eq!(sent["collaborationMode"]["mode"], "default");
+        let after = ask(&app, "plan", &houston(), json!({})).await;
+        assert_eq!((&after["plan_mode"], &after["plan"]["state"]), (&json!(false), &json!("approved")));
+        assert_eq!(ask(&app, "plan_answer", &houston(), json!({"version": version, "approve": true})).await["ok"], false, "answered once");
+    }
+
+    #[tokio::test]
+    async fn an_agent_enters_plan_mode_for_itself_and_only_houston_turns_it_off() {
+        let (_dir, app, srv) = planning().await;
+        app.end_plan(THREAD, false);
+        let agent = Who { session: Some(R9.into()), ..Who::default() };
+        let other = Who { session: Some("cx00000000000000000000000000000000".into()), ..Who::default() };
+        assert_eq!(ask(&app, "plan_mode", &other, json!({"on": true})).await["ok"], false);
+        app.server.tracker.attached(THREAD, &json!({"type": "active", "activeFlags": []}));
+        assert_eq!(ask(&app, "plan_mode", &agent, json!({"on": true})).await["plan_mode"], true);
+        assert_eq!(srv.last("thread/settings/update").unwrap()["collaborationMode"]["mode"], "plan");
+        assert_eq!(count(&srv, "thread/queue/add"), 1, "its next turn starts by itself");
+        assert_eq!(ask(&app, "plan_mode", &agent, json!({"on": false})).await["ok"], false);
+
+        notice(&app, "thread/status/changed", json!({"threadId": THREAD, "status": {"type": "idle"}}));
+        assert_eq!(ask(&app, "plan_mode", &houston(), json!({"on": false})).await["plan_mode"], false);
+        assert_eq!(srv.last("thread/settings/update").unwrap()["collaborationMode"]["mode"], "default");
+        assert_eq!((count(&srv, "thread/inject_items"), count(&srv, "turn/start")), (1, 0), "an idle session is told without a turn");
+        assert_eq!(ask(&app, "plan", &houston(), json!({})).await["plan"]["state"], "dropped");
     }
 
     #[tokio::test]
