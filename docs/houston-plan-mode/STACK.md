@@ -38,6 +38,8 @@ One release (shipping). The session that held the interview builds it on feat/ho
 
 - `ExitPlanMode` has an empty input in both calls found on Claude Code 2.1.353, so cch `plan` returns an id with no text and no path. Up to 2.1.352 the input nearly always held `plan` and `planFilePath`. The transcript's `plan_mode` attachment holds `planFilePath`.
 - `plan` and `plan_answer` exist in cch, cxh and dsh. None was tested through the signed-in page.
+- T1, Codex 0.178.0 on gpt-6.3-astra: a thread's `developerInstructions` that name a plan doc make an agent in plan mode write it before the first proposal and revise it after feedback. `thread/settings/update` takes `collaborationMode` during a turn, and the next turn with no mode of its own starts in it. An ephemeral thread refuses `thread/queue/add`, so a queued message after a mid-turn switch is unproven until T15.
+- T1, DeepSeek: live sessions run the fork's `standard` preset, whose plan-mode section forbids every file write. Only awm's `plan-first` and `team` presets keep `.dsh/plans/`. T5 changes the fork too: the preset, and a tool to enter plan mode.
 
 ## Workers
 
