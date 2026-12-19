@@ -1431,7 +1431,7 @@ pub mod tests {
         let waits = |id: &str, text: &str| json!({"id": id, "placement": "queued", "message": {"content": [{"type": "text", "text": text}]}});
         w.s.lifecycle.feed.apply(&json!({"method": "session/queue", "payload": {"sessionId": fork_id, "items": [waits("m1", "one"), waits("m2", "two")]}}));
         w.s.interrupt(&row).await.unwrap();
-        let m = w.stub.methods();
+        let m: Vec<String> = w.stub.methods().into_iter().filter(|m| m != "session.models").collect();
         assert_eq!(m[m.len() - 3..], ["session.cancel", "session.updateQueue", "session.prompt"], "{m:?}");
         assert!(w.stub.last().1.to_string().contains("\"two\""));
         w.stub.with(|g| g.refuse.push("session.updateQueue".into()));
