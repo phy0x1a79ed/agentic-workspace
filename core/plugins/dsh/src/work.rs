@@ -78,8 +78,8 @@ impl Sessions {
         Ok(plan::answer(mode, doc.as_ref()))
     }
 
-    /// Answer the proposed plan with the fork's own two labels. Rejecting sends the reason as the
-    /// answer's free text, which the plan tool hands the agent as feedback.
+    /// Answer the proposed plan: with the fork's own label to approve it, and to reject it with the reason
+    /// as the answer's free text, which the plan tool hands the agent as feedback.
     pub async fn plan_answer(&self, args: &Value, who: &Who) -> Result<Value, ForkError> {
         let row = match self.visible(args, who).await? {
             Ok(row) => row,
@@ -99,10 +99,8 @@ impl Sessions {
     async fn answer_review(&self, row: &Value, review: Review, pending: Pending, reason: Option<String>) -> Result<Value, ForkError> {
         let answer = match reason {
             None => json!({"id": review.question_id, "selected": [review.approve]}),
-            Some(reason) => {
-                let Some(decline) = review.decline else { return Ok(contract::refusal("the plan offers no way to reject it")) };
-                json!({"id": review.question_id, "selected": [decline], "custom": reason})
-            }
+            // The fork takes a label or free text for this question, never both.
+            Some(reason) => json!({"id": review.question_id, "selected": [], "custom": reason}),
         };
         self.fork.respond(&pending.rpc_id, json!({"sessionId": text_of(row, "fork_session_id"), "answer": {"answers": [answer]}})).await?;
         Ok(json!({"ok": true, "answered": true}))
@@ -266,9 +264,9 @@ mod tests {
         assert_eq!(call(&w, "plan_answer", json!({"version": plan["version"], "approve": true})).await["ok"], true);
         assert_eq!(call(&w, "plan_mode", json!({"on": false})).await["plan_mode"], false);
         let sent: Vec<Value> = w.stub.with(|g| g.responses.iter().map(|r| r["result"]["value"]["answer"]["answers"][0].clone()).collect());
-        assert_eq!(sent[0], json!({"id": "plan-review", "selected": ["Keep planning"], "custom": "split step 1"}));
+        assert_eq!(sent[0], json!({"id": "plan-review", "selected": [], "custom": "split step 1"}));
         assert_eq!(sent[1], json!({"id": "plan-review", "selected": ["Approve"]}));
-        assert_eq!((&sent[2]["selected"], &sent[2]["custom"]), (&json!(["Keep planning"]), &json!(DROPPED)), "a drop answers the review first");
+        assert_eq!((&sent[2]["selected"], &sent[2]["custom"]), (&json!([]), &json!(DROPPED)), "a drop answers the review first");
         assert_eq!(w.stub.last().1["args"]["line"], "/plan off");
         assert_eq!(w.stub.with(|g| g.responses[0]["rpcId"].clone()), "rpc-1");
     }
