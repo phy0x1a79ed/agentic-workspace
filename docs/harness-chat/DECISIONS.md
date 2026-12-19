@@ -54,9 +54,15 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 ## basic-listed, 2026-12-19
 
-Every session on every harness lists the tool `basic`, beside `gateway` and `tools`. Tony: "ok -> delegate to subagent". The gateway's daily pick keeps the 10 tools used most on a node, so a new tool never got in. `basic` is not ranked and takes no place in the pick.
+Every session on every harness lists the tool `basic`, beside `gateway` and `tools`. Tony: "ok -> delegate to subagent". The gateway's daily pick keeps the 10 tools used most on a node, so a new tool never got in. `basic` is not ranked and takes no place in the pick. altair and shogun have no edge to mizar, where `basic` runs, and they get no grant for it. Tony: "lets just keep this local to mizar".
 
 **Where it landed.** `core/crates/awm-gateway/src/pick.rs` and `session_list`.
+
+## files/zoom, 2026-12-19
+
+**Tony's words.** "images shown in file tab cant be zommed/panned"
+
+An image zooms by pinch, wheel or double tap, and pans with one finger or a drag. While it fits, a swipe still changes the tab. Fit brings the whole image back. `modules/files/Picture.svelte`.
 
 ## cases/images-and-files, 2026-12-17
 
@@ -364,8 +370,8 @@ Every session on every harness lists the tool `basic`, beside `gateway` and `too
 **Design.**
 - The main parent is the strongest link: cited, then opened, then started, then same scope. The first one opened wins a tie.
 - Opened means that the session fetched that one journal in full. A search hit or a list does not count. A list once gave one session 88 parents.
-- An open counts only when the session has worked in the opened journal's project, now or before. Tony's test session opened the old test's journal in test-project and then moved to awm/houston-login, and its link must stay. A citation counts anywhere, because the agent made it on purpose.
-- A session with no project, such as misc or the secretary, stands apart in its own group. Its opens and starts make no main parent in either direction. The sessions it starts sit in their own projects. Selecting one shows the link. Its citations count.
+- A main parent is in the project where the session works. Tony, 2026-12-19: "the gen3d sessions are listed under awm project, despite working in avatar". A session once sat under its oldest ancestor's project. A link to another project shows for the selected session and places nothing, a citation included.
+- A session with no project, such as misc or the secretary, stands apart in its own group. The sessions it starts sit in their own projects. Selecting one shows the link. Between two sessions with no project, only a citation makes a main parent.
 - "No project" is where the session itself is, not where it posted a journal.
 - A parent is always the older session.
 - A cleared session begins at its clear, not at the start of its job. It follows the session before it. Where that one wrote no journal and is not in the tree, it follows the one before that.

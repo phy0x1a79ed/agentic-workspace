@@ -4,6 +4,7 @@
   import Icon from '../../shell/Icon.svelte';
   import type { FileText, ModuleContext } from '../../lib/types';
   import Dialog from './Dialog.svelte';
+  import Picture from './Picture.svelte';
   import type { Editor } from './editor';
   import { IMAGE, size } from './paths';
 
@@ -160,7 +161,7 @@
 {:else if kind === 'gone'}
   <p class="empty">This file is gone</p>
 {:else if kind === 'image'}
-  <div class="img"><img src={ctx.api.rawUrl(node, path)} alt={name} /></div>
+  {#key path}<Picture src={ctx.api.rawUrl(node, path)} alt={name} />{/key}
 {:else if kind === 'other'}
   <p class="empty">{why} Download it to look at it.</p>
 {:else}
@@ -191,8 +192,6 @@
   .cm { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
   .cm :global(.cm-editor) { flex: 1; min-height: 0; }
   .cm.hide { display: none; }
-  .img { flex: 1; min-height: 0; overflow: auto; display: grid; place-items: center; padding: 12px; }
-  .img img { max-width: 100%; max-height: 100%; object-fit: contain; }
   .err, .conflict { margin: 0; padding: 8px 12px; font-size: 13px; }
   .err { color: var(--dng); }
   .conflict { background: var(--s1); border-bottom: 1px solid var(--warn); display: flex; flex-direction: column; gap: 8px; }
