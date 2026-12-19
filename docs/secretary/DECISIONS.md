@@ -181,3 +181,19 @@ This file holds one section per closed topic of the helper agent interview, in t
 - The copied texts stay in their own store on alcor. Search treats them as another private source with its own approval.
 
 **Where it landed.** Design only. The two journal changes serve every private project.
+
+## sight, 2026-12-18
+
+**Question.** What may the secretary see, and what may get back out?
+
+**Tony's words.** "Absolutely everything." On leaving private details out of a message to someone else and telling him: "A by default, but it should really ask if unsure".
+
+**Design.**
+- The secretary reads every channel, project and private segment without asking each time.
+- Its own conversations are private, with their own access level. Another session needs Tony's approval to read them.
+- It answers another agent with only what the task needs. It asks Tony first when the answer reveals something private.
+- A worker it starts gets only what the job needs, by handle where possible. A handle opens nothing that the worker could not already open.
+- Its public journal entries say what was done and leave out private details.
+- In a message to another person, it leaves the private part out and tells Tony so beside the draft. When it is unsure, it asks before it drafts.
+
+**Where it landed.** Design only.

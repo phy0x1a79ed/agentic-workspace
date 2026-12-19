@@ -10,7 +10,7 @@ Tony, 2026-12-17: "I want like a special persistent agent for me that could act 
 
 ## Current
 
-sight
+distance
 
 ## Waiting on the user
 
@@ -26,7 +26,6 @@ sight
 
 ## Stack (top first)
 
-- sight: "Absolutely everything." Includes private projects. Open: who can read its transcripts.
 - distance: "there will maybe be like multiple models running this, just so there can be some distance between things like email and all the power."
   - Proposed: the helper runs under its own system account or container on mizar, so a session that runs as `tony` cannot read its files and passwords.
   - Proposed: a reader model with no power handles mail and other outside text, and passes a summary to the model that can act.
@@ -60,4 +59,4 @@ Both started on 2026-12-18 from commit e892af2a of project `authenticator`, with
 
 ## Closed
 
-- gate, action-window, peers, passwords, handles, authenticator, sign-ins, purchases, accounts, watching, memory
+- gate, action-window, peers, passwords, handles, authenticator, sign-ins, purchases, accounts, watching, memory, sight
