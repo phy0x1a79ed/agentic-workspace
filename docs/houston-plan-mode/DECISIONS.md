@@ -10,7 +10,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Design.** The plan is read and answered in the Events module. The chat shows one line that links to its entry.
 
-**Where it landed.** Not built.
+**Where it landed.** Houston's `modules/events` and the link line in `modules/chat/Thread.svelte`.
 
 ## send-back, 2026-12-18
 
@@ -24,7 +24,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - Events shows the current version of the plan doc in a panel that expands.
 - Only the Approve click in Events approves a plan. It ends plan mode. No message approves.
 
-**Where it landed.** Not built.
+**Where it landed.** `send` in Houston's `http.rs`, and `plan_answer` in cch, cxh and dsh.
 
 ## approve-moment, 2026-12-18
 
@@ -45,7 +45,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - The panel stays for good, also after approval. A new draft returns the session to drafting.
 - Approve counts for the version on the screen. When the doc changed since, Houston shows the new version and approves nothing. (Proposed to Tony, who did not object.)
 
-**Where it landed.** Not built.
+**Where it landed.** The crate `awm-plan`, which all three harness plugins use.
 
 ## plan-space, 2026-12-18
 
@@ -57,7 +57,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - Opening a plan fills the whole Events panel: a back arrow at the top, the doc at full height, and Approve fixed at the bottom. The chat stays usable beside it on a desktop, and a swipe away on a phone. A button widens the panel on a desktop.
 - The back arrow returns to the list of all events and shows how many others wait. A new event never replaces the open document.
 
-**Where it landed.** Not built.
+**Where it landed.** `modules/events/Document.svelte`.
 
 ## approval-event, 2026-12-18
 
@@ -79,7 +79,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - The kind `product` goes. Agents file both through `basic show`, the verb they use now.
 - `approval` keeps meaning alcor's passkey approvals.
 
-**Where it landed.** Not built. It changes Houston's cases/questions-plans-approvals in `docs/harness-chat/DECISIONS.md`.
+**Where it landed.** `basic show` with `review`, and Houston's `events.rs`.
 
 ## entering, 2026-12-18
 
@@ -93,7 +93,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - A Codex or DeepSeek agent can enter plan mode by itself, when asked or on its own judgment, as Claude can. No agent can leave it.
 - Codex takes a mode only at the start of a turn. The agent's turn ends, and awm starts the next one in plan mode.
 
-**Where it landed.** Not built.
+**Where it landed.** `plan_mode` in the three harness plugins, `reflection enter_plan`, and the switch in `Thread.svelte`.
 
 ## plan-file, 2026-12-18 (this session's choice, shown to Tony)
 
@@ -101,9 +101,9 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Design.** Each keeps its own folder: `~/.claude/plans/` for Claude, `<cwd>/.dsh/plans/` for DeepSeek, and a new `~/.codex/plans/` for Codex. The harness's `plan` verb gives Houston the path and the current text, so Houston needs no common folder. The file is the plan: a proposal shows what the file holds.
 
-**To test first.** Whether a Codex agent in plan mode edits its plan doc when told to.
+**Evidence.** A Codex agent in plan mode edits its plan doc when told to. See `docs/cxh/PROBES.md`.
 
-**Where it landed.** Not built.
+**Where it landed.** `plan` in the three harness plugins. The DeepSeek fork's presets name the same file.
 
 ## after-approval, 2026-12-18
 
@@ -111,9 +111,9 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Tony's words.** "A", for "Your rule applies to all three".
 
-**Design.** The agent lists its tasks, compacts itself and starts on the plan, as Tony's global instructions say, in all three harnesses. There is one Approve button. `core/plugins/loadout/harness/cx.md` tells Codex to skip directives about `ExitPlanMode`, so it must map that rule to Codex's own approval. `ds.md` gets the same check.
+**Design.** The agent lists its tasks, compacts itself and starts on the plan, as Tony's global instructions say, in all three harnesses. There is one Approve button. `cx.md` and `ds.md` in `core/plugins/loadout/harness/` map the rule about `ExitPlanMode` to the approval of each harness.
 
-**Where it landed.** Not built.
+**Where it landed.** `core/plugins/loadout/harness/cx.md` and `ds.md`.
 
 ## shipping, 2026-12-18
 
@@ -123,4 +123,4 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Design.** One release. Answering a plan on claude.ai keeps working, and Houston follows that answer.
 
-**Where it landed.** The build order is in `STACK.md` § Build.
+**Where it landed.** One release of awm, with the DeepSeek fork's release beside it.

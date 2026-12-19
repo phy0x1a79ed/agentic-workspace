@@ -12,11 +12,11 @@ The server is `codex app-server --listen unix://PATH`. It speaks WebSocket over 
 |---|---|---|
 | Identity | `thread/start` with `config.mcp_servers.<name>.env` and `config.shell_environment_policy.set` | Each thread spawns its own tool process with its own environment. Two threads mid-turn each saw only their own key. `thread/resume` needs the same config again. Each MCP call also carries `_meta.threadId`. |
 | Full access | `approvalPolicy: "never"`, `sandbox: "danger-full-access"` | The terminal shows "YOLO mode". Writes outside the folder work. |
-| Message while busy | `thread/queue/add` | Codex holds the queue and runs it when the turn ends. awm needs no queue of its own. |
+| Message while busy | `thread/queue/add` | Codex holds the queue and runs it when the turn ends. An ephemeral thread refuses it. awm needs no queue of its own. |
 | Compact | `thread/compact/start` | Runs as a turn. It ends with a `contextCompaction` item and `turn/completed`. |
 | Folder, model, effort | `thread/settings/update` | Applies to the next turn. The `AGENTS.md` of the new folder loads. |
 | Todos | `config.tools.update_plan.enabled: true` | Off by default, and the model then has no todo tool. Emits `turn/plan/updated`. |
-| Plan mode | `collaborationMode: {mode: "plan", settings}` on `turn/start` | The finished plan arrives as an item of type `plan`. The mode persists until a turn sets `default`. |
+| Plan mode | `collaborationMode: {mode: "plan", settings}` on `turn/start` | The finished plan arrives as an item of type `plan`. The mode persists until a turn sets `default`. `thread/settings/update` takes `collaborationMode` during a turn, and it holds from the next turn. An agent in plan mode writes a plan file that its `developerInstructions` name, before the first proposal and after feedback. |
 | Waiting | `thread/status/changed` with `waitingOnUserInput` or `waitingOnApproval` | The question arrives as a server request, and the answer is its response. |
 | Retire | `thread/archive` | Unloads the thread at once. `thread/resume` refuses an archived thread until `thread/unarchive`. |
 | Idle unload | `thread/unsubscribe` | The thread closes about 60 seconds later and its tool processes exit. |

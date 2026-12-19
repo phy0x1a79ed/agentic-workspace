@@ -4,7 +4,7 @@
 
 ## Current
 
-The interview is closed. The build runs from § Build.
+The interview is closed and the build is in release. What remains is T15, the live checks, and T16.
 
 ## Waiting on the user
 
