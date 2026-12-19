@@ -4,11 +4,11 @@
 
 ## Current
 
-entering
+after-approval
 
 ## Waiting on the user
 
-- entering: whether Houston has a plan mode switch. Agents entering by themselves was put to him as settled, and he can object.
+- after-approval: whether an approval compacts first in all three harnesses. The plan-file choice was shown to him with it, and he can object.
 
 ## Preferences
 
@@ -16,9 +16,6 @@ entering
 
 ## Stack (top first)
 
-- entering: Tony's switch in Houston, and "can we get you able to enter plan mode by yourself? and a request exit?"
-  - Only Tony approves. Claude has `EnterPlanMode`. Codex has `harness-cx set mode=plan`, from the next turn, and `thread/queue/add` carries no mode. DeepSeek has `/plan` and no tool to enter.
-- plan-file: every agent edits one persistent markdown (send-back). Open: where Codex and DeepSeek keep it, and whether their plan modes let them edit it. Claude has `~/.claude/plans/`. DeepSeek's plan-first preset already tells the agent to keep the plan at `<cwd>/.dsh/plans/`.
 - after-approval: carry on directly, or compact first.
 - shipping: the Claude fix first, or everything together.
 
@@ -38,3 +35,5 @@ None.
 - approve-moment
 - plan-space
 - approval-event
+- entering
+- plan-file

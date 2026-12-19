@@ -80,3 +80,27 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - `approval` keeps meaning alcor's passkey approvals.
 
 **Where it landed.** Not built. It changes Houston's cases/questions-plans-approvals in `docs/harness-chat/DECISIONS.md`.
+
+## entering, 2026-12-18
+
+**Question.** How does a session enter plan mode, and how does Tony call it off?
+
+**Tony's words.** To Codex: "can we get you able to enter plan mode by yourself? and a request exit?" On the switch: "ok A".
+
+**Design.**
+- A Plan switch sits by the chat's message box. It is lit while the session is in plan mode, whoever turned it on.
+- Turning it on puts the session in plan mode before the next message. Turning it off leaves plan mode with nothing approved: the agent is told that the plan was dropped and not to start on it, and the plan doc stays.
+- A Codex or DeepSeek agent can enter plan mode by itself, when asked or on its own judgment, as Claude can. No agent can leave it.
+- Codex takes a mode only at the start of a turn. The agent's turn ends, and awm starts the next one in plan mode.
+
+**Where it landed.** Not built.
+
+## plan-file, 2026-12-18 (this session's choice, shown to Tony)
+
+**Question.** Where does each harness keep its plan doc?
+
+**Design.** Each keeps its own folder: `~/.claude/plans/` for Claude, `<cwd>/.dsh/plans/` for DeepSeek, and a new `~/.codex/plans/` for Codex. The harness's `plan` verb gives Houston the path and the current text, so Houston needs no common folder. The file is the plan: a proposal shows what the file holds.
+
+**To test first.** Whether a Codex agent in plan mode edits its plan doc when told to.
+
+**Where it landed.** Not built.
