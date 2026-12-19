@@ -485,7 +485,8 @@ impl Sessions {
                 return Ok(unsupported("hold a follow-up behind plain text; only a command has an end"));
             }
             let _one = self.lifecycle.feed.sending.lock().await;
-            if !self.join_waiting(&fork_id, text).await {
+            // A queue held by an interrupt starts only with a new prompt.
+            if row["state"] == "idle" || !self.join_waiting(&fork_id, text).await {
                 self.prompt(row, text).await?;
             }
             return Ok(json!({"ok": true, "submitted": true, "confirmed": "enqueued", "session": row["session_id"], "text": text}));
@@ -542,7 +543,17 @@ impl Sessions {
     }
 
     pub async fn interrupt(&self, row: &Value) -> Result<Value, ForkError> {
-        self.fork.rpc("session.cancel", json!({"sessionId": row["fork_session_id"]})).await?;
+        let fork_id = text_of(row, "fork_session_id");
+        let feed = &self.lifecycle.feed;
+        let _one = feed.sending.lock().await;
+        self.fork.rpc("session.cancel", json!({"sessionId": fork_id})).await?;
+        // The fork now holds its queue until a prompt comes, so the message that waits last goes in again as one.
+        if let Some((item, text)) = feed.last(&fork_id) {
+            let remove = json!({"sessionId": fork_id, "itemId": item, "action": {"kind": "remove"}});
+            if self.fork.rpc("session.updateQueue", remove).await.is_ok() {
+                self.prompt(row, &text).await?;
+            }
+        }
         Ok(json!({"ok": true, "interrupted": true}))
     }
 
@@ -1390,7 +1401,8 @@ pub mod tests {
     #[tokio::test]
     async fn a_persons_waiting_messages_go_in_as_one_and_an_agents_apart() {
         let w = world(vec![item("list_idle")]).await;
-        let row = w.s.target(&json!({"session_id": R9}), &Who::default()).await.unwrap();
+        let mut row = w.s.target(&json!({"session_id": R9}), &Who::default()).await.unwrap();
+        row["state"] = json!("busy");
         let fork_id = text_of(&row, "fork_session_id");
         let held = |text: &str| json!({"method": "session/queue", "payload": {"sessionId": fork_id, "items": [{"id": "m1", "placement": "queued", "message": {"content": [{"type": "text", "text": text}]}}]}});
         w.s.lifecycle.feed.apply(&held("one"));
@@ -1403,6 +1415,28 @@ pub mod tests {
         w.stub.with(|g| g.refuse.push("session.updateQueue".into()));
         w.s.send(&row, "four", None).await.unwrap();
         assert_eq!(w.stub.count("session.prompt"), 2, "its turn started, so the message waits on its own");
+        let edits = w.stub.count("session.updateQueue");
+        row["state"] = json!("idle");
+        w.s.send(&row, "five", None).await.unwrap();
+        assert_eq!((w.stub.count("session.updateQueue"), w.stub.count("session.prompt")), (edits, 3), "a held queue starts with a prompt");
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_sends_the_last_waiting_message_again_which_starts_the_held_queue() {
+        let w = world(vec![item("list_idle")]).await;
+        let row = w.s.target(&json!({"session_id": R9}), &Who::default()).await.unwrap();
+        let fork_id = text_of(&row, "fork_session_id");
+        w.s.interrupt(&row).await.unwrap();
+        assert_eq!((w.stub.count("session.cancel"), w.stub.count("session.prompt")), (1, 0), "nothing waits");
+        let waits = |id: &str, text: &str| json!({"id": id, "placement": "queued", "message": {"content": [{"type": "text", "text": text}]}});
+        w.s.lifecycle.feed.apply(&json!({"method": "session/queue", "payload": {"sessionId": fork_id, "items": [waits("m1", "one"), waits("m2", "two")]}}));
+        w.s.interrupt(&row).await.unwrap();
+        let m = w.stub.methods();
+        assert_eq!(m[m.len() - 3..], ["session.cancel", "session.updateQueue", "session.prompt"], "{m:?}");
+        assert!(w.stub.last().1.to_string().contains("\"two\""));
+        w.stub.with(|g| g.refuse.push("session.updateQueue".into()));
+        w.s.interrupt(&row).await.unwrap();
+        assert_eq!(w.stub.count("session.prompt"), 1, "its turn had started");
     }
 
     #[tokio::test]
