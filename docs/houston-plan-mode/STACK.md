@@ -4,11 +4,11 @@
 
 ## Current
 
-shipping
+The interview is closed. The build runs from § Build.
 
 ## Waiting on the user
 
-- shipping: the Claude fix first, or everything together.
+Nothing.
 
 ## Preferences
 
@@ -16,7 +16,23 @@ shipping
 
 ## Stack (top first)
 
-- shipping: the Claude fix first, or everything together.
+Empty.
+
+## Build
+
+One release (shipping). The session that held the interview builds it on feat/houston-plan-mode.
+
+- T1. Probe Codex: does an agent in plan mode edit its plan doc, and can awm end its turn and start the next in plan mode. Probe DeepSeek: does the live preset keep `.dsh/plans/`.
+- T2. Write the contract in `docs/harness-chat/API.md`: the plan doc from its first draft, proposed or not, with a version. Entering and dropping plan mode. The session's mode.
+- T3. Build it in cch, with the empty `ExitPlanMode` input read from the plan doc. An answer given on claude.ai must show in Houston.
+- T4. Build it in cxh, with the agent's own entry.
+- T5. Build it in dsh, with the agent's own entry.
+- T6. Compact.
+- T7. Build Houston's server: the state machine, reports and reviews, a chat message that rejects a waiting plan, the Plan switch. Entries of the kind `product` in the stored history must still load.
+- T8. Build Houston's page: the document view, the link line in the chat, the Plan switch.
+- T9. Correct `cx.md` and `ds.md` in loadout, for plan mode and the compaction on approval.
+- T10. Merge dev, and check with the session on feat/harness-chat before touching what it changes. Test on altair, and the page in a browser with mocked answers.
+- T11. Compact. T12. Simplify. T13. Docs. T14. Release with `release-train`. T15. Check each harness live, and hand Tony the signed-in checks. T16. Debrief.
 
 ## Facts
 
@@ -37,3 +53,4 @@ None.
 - entering
 - plan-file
 - after-approval
+- shipping

@@ -114,3 +114,13 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Design.** The agent lists its tasks, compacts itself and starts on the plan, as Tony's global instructions say, in all three harnesses. There is one Approve button. `core/plugins/loadout/harness/cx.md` tells Codex to skip directives about `ExitPlanMode`, so it must map that rule to Codex's own approval. `ds.md` gets the same check.
 
 **Where it landed.** Not built.
+
+## shipping, 2026-12-18
+
+**Question.** Does the Claude fix ship first, or everything together?
+
+**Tony's words.** "we can do B", for one release with everything. "I'm mainly using claude.ai until houston is stable".
+
+**Design.** One release. Answering a plan on claude.ai keeps working, and Houston follows that answer.
+
+**Where it landed.** The build order is in `STACK.md` § Build.
