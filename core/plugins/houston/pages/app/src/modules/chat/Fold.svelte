@@ -1,23 +1,22 @@
 <script lang="ts">
   import Icon from '../../shell/Icon.svelte';
-  import type { Step } from './fold';
+  import { summarize, type Step } from './fold';
 
   let { steps, running }: { steps: Step[]; running: boolean } = $props();
   let open = $state(false);
   let opened = $state<Record<string, boolean>>({});
 
-  const failed = $derived(steps.filter((s) => s.result?.error).length);
   const newest = $derived(steps[steps.length - 1]);
-  const summary = $derived(
-    `${running ? 'Working' : 'Ran'} ${steps.length} ${steps.length === 1 ? 'step' : 'steps'}${failed ? `, ${failed} failed` : ''}`,
-  );
+  const summary = $derived(summarize(steps, running));
 </script>
 
 <div class="fold">
   <button class="wk" class:o={open} aria-expanded={open} onclick={() => (open = !open)}>
     <Icon name="chevron" />
-    <span class="sum">{summary}</span>
-    {#if running}<span class="now">{newest.title}</span>{/if}
+    <span class="txt">
+      <span>{summary}</span>
+      {#if running}<span class="now">{newest.title}</span>{/if}
+    </span>
   </button>
   {#if open}
     <ul class="steps">
@@ -46,14 +45,14 @@
 
 <style>
   .fold { align-self: stretch; max-width: 100%; }
-  .wk { display: flex; align-items: center; gap: 6px; background: none; border: 1px solid var(--bd); border-radius: 10px; color: var(--tx2); font-size: 13px; padding: 0 12px 0 8px; min-height: 40px; text-align: left; max-width: 100%; }
-  .wk :global(svg) { width: 16px; height: 16px; transition: transform .15s; }
+  .wk { display: flex; align-items: center; gap: 6px; background: none; border: 1px solid var(--bd); border-radius: 10px; color: var(--tx2); font-size: 13px; padding: 4px 12px 4px 8px; min-height: 40px; text-align: left; max-width: 100%; }
+  .wk :global(svg) { flex: none; width: 16px; height: 16px; transition: transform .15s; }
   .wk.o :global(svg) { transform: rotate(90deg); }
   .wk:hover, .st:hover { background: var(--s2); color: var(--tx); }
   .st :global(svg) { width: 14px; height: 14px; color: var(--tx3); transition: transform .15s; }
   .st[aria-expanded='true'] :global(svg) { transform: rotate(90deg); }
-  .sum { white-space: nowrap; }
-  .now { color: var(--tx3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .txt { display: flex; flex-wrap: wrap; gap: 0 8px; min-width: 0; overflow-wrap: anywhere; }
+  .now { color: var(--tx3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
   .steps { margin: 0 0 4px 10px; padding: 2px 0 2px 10px; border-left: 2px solid var(--bd2); list-style: none; }
   .st { display: flex; gap: 8px; width: 100%; text-align: left; background: none; border: 0; border-radius: 6px; min-height: 40px; padding: 4px 8px; font-size: 12.5px; color: var(--tx2); font-family: var(--mono); align-items: center; }
   .st.err { color: var(--dng); }
