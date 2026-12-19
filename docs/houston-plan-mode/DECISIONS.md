@@ -58,3 +58,25 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - The back arrow returns to the list of all events and shows how many others wait. A new event never replaces the open document.
 
 **Where it landed.** Not built.
+
+## approval-event, 2026-12-18
+
+**Question.** How general is the approval type, and what becomes of products?
+
+**Tony's words.** "this should be like one type of event that's generalizable, like an approval." "some products dont require approval though, and more like reports". "yes" to the split below.
+
+**Design.** A document event is a report or a review, and the agent says which when it files one. With no word it is a report. Both open as a document that fills the Events panel.
+
+| | Report | Review |
+|---|---|---|
+| For | something to read | something that needs Tony's yes |
+| Button | Done | Approve |
+| Counts as waiting | no | yes |
+| Reply | optional, goes to the agent as a message | not yet, with the feedback |
+| Closes | on Done | on Approve |
+
+- A plan is a review whose approval also ends plan mode. A chat message rejects only a plan. The agent of any other review keeps working, so its feedback is given on the review.
+- The kind `product` goes. Agents file both through `basic show`, the verb they use now.
+- `approval` keeps meaning alcor's passkey approvals.
+
+**Where it landed.** Not built. It changes Houston's cases/questions-plans-approvals in `docs/harness-chat/DECISIONS.md`.
