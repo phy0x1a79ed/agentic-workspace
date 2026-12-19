@@ -21,6 +21,9 @@ const PING: Duration = Duration::from_secs(25);
 const POLL: Duration = Duration::from_secs(15);
 /// News from several nodes within this window becomes one refresh.
 const COALESCE: Duration = Duration::from_millis(300);
+/// The same with no browser to show it to. The tree still learns where each session worked.
+const UNSEEN: Duration = Duration::from_secs(30);
+const UNSEEN_POLL: Duration = Duration::from_secs(600);
 /// A browser that takes longer than this to accept a message is let go.
 pub const WRITE: Duration = Duration::from_secs(10);
 const QUEUE: usize = 16;
@@ -87,22 +90,24 @@ impl Drop for Joined<'_> {
     }
 }
 
-/// Keep the sessions fresh while a browser is connected: at a node's news, else every few seconds.
+/// Keep the sessions fresh at a node's news, and at intervals: short ones while a browser is connected.
 pub async fn keep_fresh(app: Arc<App>) {
     let mut watched = app.live.browsers.subscribe();
     loop {
-        while *watched.borrow_and_update() == 0 {
-            if watched.changed().await.is_err() {
-                return;
-            }
-        }
+        let seen = *watched.borrow_and_update() > 0;
         app.sessions.watch_events();
         app.sessions.refresh().await;
-        app.live.publish(app.sessions.snapshot());
+        let now = app.sessions.snapshot();
+        app.tree.note(&now);
+        app.live.publish(now);
+        let news = async {
+            app.sessions.wake.notified().await;
+            tokio::time::sleep(if seen { COALESCE } else { UNSEEN }).await;
+        };
         tokio::select! {
-            _ = app.sessions.wake.notified() => tokio::time::sleep(COALESCE).await,
-            _ = tokio::time::sleep(POLL) => {}
-            _ = watched.changed() => {}
+            _ = news => {}
+            _ = tokio::time::sleep(if seen { POLL } else { UNSEEN_POLL }) => {}
+            gone = watched.changed() => if gone.is_err() { return },
         }
     }
 }
