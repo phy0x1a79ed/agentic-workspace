@@ -27,6 +27,7 @@ export class Conversation {
   private index = new Map<string, number>();
   private off: () => void;
   private closed = false;
+  private unreached = false;
   private seq = 0;
 
   constructor(private api: Api, readonly node: string, readonly id: string) {
@@ -52,7 +53,9 @@ export class Conversation {
       this.error = '';
       this.api.watch(this.node, this.id, page.end);
     } catch (e) {
-      if (!this.closed) this.error = e instanceof ApiError ? e.detail || e.code : 'Could not read this session';
+      if (this.closed) return;
+      this.unreached = e instanceof ApiError && [0, 502, 503, 504].includes(e.status);
+      this.error = e instanceof ApiError ? e.detail || e.code : 'Could not read this session';
     }
   }
 
@@ -105,7 +108,11 @@ export class Conversation {
 
   private receive(p: LivePush): void {
     if (p.t === 'conv' && p.node === this.node && p.id === this.id) this.merge(p);
-    else if (p.t === 'stale' && p.node === this.node && p.id === this.id) void this.open();
+    // The live connection is back, or a machine's list changed.
+    else if (p.t === 'sessions' && this.unreached) {
+      this.unreached = false;
+      void this.open();
+    } else if (p.t === 'stale' && p.node === this.node && p.id === this.id) void this.open();
   }
 
   private merge(news: News): void {

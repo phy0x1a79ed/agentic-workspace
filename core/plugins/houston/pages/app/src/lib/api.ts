@@ -207,13 +207,13 @@ export class Api {
         body: body === undefined ? undefined : body instanceof Blob ? body : JSON.stringify(body),
       });
     } catch (e) {
-      throw new ApiError(0, 'network', e instanceof Error ? e.message : 'request failed');
+      throw new ApiError(0, 'network', 'No connection to Houston');
     }
     const text = await res.text();
     let data: Record<string, unknown> = {};
-    try { data = text ? JSON.parse(text) : {}; } catch { /* a non-JSON error page */ }
+    try { data = text ? JSON.parse(text) : {}; } catch { data = { detail: 'Houston does not answer. It may be restarting.' }; }
     if (res.status === 401) location.replace('/signed-out');
-    if (!res.ok) throw new ApiError(res.status, String(data.error ?? res.statusText), String(data.detail ?? text.slice(0, 200)));
+    if (!res.ok) throw new ApiError(res.status, String(data.error ?? res.statusText), String(data.detail ?? ''));
     return data as T;
   }
 }
