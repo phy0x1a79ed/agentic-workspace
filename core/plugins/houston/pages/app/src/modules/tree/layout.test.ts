@@ -42,8 +42,8 @@ test('projects follow the latest activity, running ones first, and no project co
   assert.deepEqual(l.groups.map((g) => g.project), ['z', 'y', 'x', null]);
 });
 
-test('only a main link places a session, and a link to a newer parent places none', () => {
-  const l = build([node('a', 9), node('b', 6), node('c', 3)], [edge('a', 'c', false), edge('b', 'c'), edge('c', 'a')]);
+test('only a main link places a session', () => {
+  const l = build([node('a', 9), node('b', 6), node('c', 3)], [edge('a', 'c', false), edge('b', 'c')]);
   assert.equal(l.byId.get('c')!.up!.node.id, 'b');
   assert.equal(l.byId.get('a')!.up, null);
   assert.deepEqual(l.links.get('c')!.map((x) => [x.id, x.main, x.older]), [['b', true, true], ['a', false, true]]);

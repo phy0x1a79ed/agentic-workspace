@@ -1,5 +1,4 @@
 /** Colours, words and times shown by the tree. */
-import { clock, dayName } from '../../lib/format.ts';
 import type { RunState, TreeEdge, TreeNode } from '../../lib/types.ts';
 
 export const NO_PROJECT = 'No project';
@@ -37,5 +36,4 @@ export const LINK_WORD: Record<TreeEdge['kind'], { in: string; out: string }> = 
 };
 
 export const titleOf = (n: TreeNode) => n.title.replace(/^#+\s*/, '') || n.id.slice(0, 8);
-export const clockText = (ms: number) => `${dayName.format(ms)} ${clock.format(ms)}`;
 export const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);

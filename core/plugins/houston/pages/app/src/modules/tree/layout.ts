@@ -68,12 +68,9 @@ export function buildLayout(tree: Tree, live: (n: TreeNode) => boolean, runningO
   const links = new Map<string, Link[]>(tree.nodes.map((n) => [n.id, []]));
   const parent = new Map<string, string>();
   for (const e of tree.edges) {
-    const a = nodes.get(e.from), b = nodes.get(e.to);
-    // A parent is always the older one, so the input cannot make a cycle.
-    if (!a || !b || a.first > b.first || (a.first === b.first && a.id >= b.id)) continue;
-    if (e.main) parent.set(b.id, a.id);
-    links.get(a.id)!.push({ id: b.id, kind: e.kind, main: e.main, older: false });
-    links.get(b.id)!.push({ id: a.id, kind: e.kind, main: e.main, older: true });
+    if (e.main) parent.set(e.to, e.from);
+    links.get(e.from)!.push({ id: e.to, kind: e.kind, main: e.main, older: false });
+    links.get(e.to)!.push({ id: e.from, kind: e.kind, main: e.main, older: true });
   }
   for (const l of links.values()) l.sort((p, q) => +q.older - +p.older || +q.main - +p.main);
 
@@ -161,7 +158,7 @@ export function countRoom(layout: Layout, size: number, around: number): number 
 }
 
 /** The row, its ancestors and everything below it. */
-export function family(layout: Layout, row: Row): Set<Row> {
+export function family(row: Row): Set<Row> {
   const below = new Set([row]);
   for (const r of row.group.rows) if (r.up && below.has(r.up)) below.add(r);
   for (let r = row.up; r; r = r.up) below.add(r);

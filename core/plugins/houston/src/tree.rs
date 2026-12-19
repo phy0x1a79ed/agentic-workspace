@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use crate::fleet::Fleet;
 use crate::sessions::{platform_of, RunState, Session, Snapshot};
-use crate::util::{lock, now_ms, text};
+use crate::util::{cut, lock, now_ms, text};
 
 const TTL: Duration = Duration::from_secs(300);
 const PAGE: usize = 200;
@@ -107,10 +107,6 @@ pub fn parse_post(v: &Value) -> Option<Post> {
         session,
         at,
     })
-}
-
-fn cut(text: &str) -> String {
-    text.chars().take(TITLE_MAX).collect()
 }
 
 /// One journal that a session opened: who wrote it, in which project, and when it was first opened.
@@ -205,8 +201,8 @@ fn node_of(id: &str, posts: &[&Post], row: Option<&Session>, from: &Sources, now
     };
     let title = row
         .map(|s| s.name.clone())
-        .or_else(|| posts.iter().rev().find_map(|p| p.title.clone()).map(|t| cut(&t)))
-        .or_else(|| last_post.map(|p| cut(&p.first_line)))
+        .or_else(|| posts.iter().rev().find_map(|p| p.title.clone()).map(|t| cut(&t, TITLE_MAX)))
+        .or_else(|| last_post.map(|p| cut(&p.first_line, TITLE_MAX)))
         .unwrap_or_default();
     let opened = from.opens.get(id).and_then(|o| o.iter().map(|o| o.at).min());
     let signs = [posts.first().map(|p| p.at), row.and_then(|s| s.started_at), place.and_then(|p| p.started), opened];
@@ -275,7 +271,9 @@ fn edges_of(nodes: &[TreeNode], written: &BTreeMap<&str, Vec<&Post>>, live: &[Se
             // Only a citation is made on purpose, so a session with no project gives or takes no other main parent.
             let aside = aside || (kind != EdgeKind::Cites && (child.project.is_none() || parent.project.is_none()));
             let claim = Claim { aside, kind, at, parent: by.into() };
-            claims.entry(by).and_modify(|c| *c = claim.clone().min(c.clone())).or_insert(claim);
+            if claims.get(by).is_none_or(|c| claim < *c) {
+                claims.insert(by, claim);
+            }
         }
         if claims.values().all(|c| c.aside) {
             if let Some(by) = previous.get(child.id.as_str()) {
@@ -381,10 +379,16 @@ impl TreeCache {
     async fn opens(&self, base: &Base, live: &Snapshot) -> Arc<Opens> {
         let sessions: BTreeSet<&str> = base.posts.iter().map(|p| p.session.as_str()).chain(live.sessions.iter().map(|s| s.id.as_str())).collect();
         match self.fleet.call("journal", "reads", json!({"sessions": sessions}), &self.node, CALL_TIMEOUT).await {
-            Ok(answer) => *lock(&self.opens) = Arc::new(opens_of(&answer)),
-            Err(e) => tracing::warn!("houston: the opened journals did not come: {e}"),
+            Ok(answer) => {
+                let opens = Arc::new(opens_of(&answer));
+                *lock(&self.opens) = opens.clone();
+                opens
+            }
+            Err(e) => {
+                tracing::warn!("houston: the opened journals did not come: {e}");
+                lock(&self.opens).clone()
+            }
         }
-        lock(&self.opens).clone()
     }
 
     /// The journal posts since `cutoff`, newest first, paged back through `before_ts`.

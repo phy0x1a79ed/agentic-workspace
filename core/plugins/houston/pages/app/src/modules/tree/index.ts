@@ -1,8 +1,8 @@
 /** The session tree: rows of sessions over time, next to the sessions they continue. */
-import { store } from '../../lib/format';
+import { store, when } from '../../lib/format';
 import type { Module, ModuleContext, RunState, Tree, TreeNode } from '../../lib/types';
 import { buildLayout, type Layout } from './layout.ts';
-import { Colors, LINK_WORD, NO_PROJECT, STATE, clockText, titleOf } from './look.ts';
+import { Colors, LINK_WORD, NO_PROJECT, STATE, titleOf } from './look.ts';
 import { Panel } from './panel.ts';
 import { CSS } from './style.ts';
 import { TreeView } from './view.ts';
@@ -21,6 +21,7 @@ function mount(target: HTMLElement, ctx: ModuleContext): () => void {
   const lastChat = store('houston.tree.chat');
   let tree: Tree | null = null;
   let layout: Layout | null = null;
+  let colors = new Colors([]);
   let nodes = new Map<string, TreeNode>();
   let states = new Map<string, RunState>();
   let known = '';
@@ -68,8 +69,8 @@ function mount(target: HTMLElement, ctx: ModuleContext): () => void {
     const n = id ? nodes.get(id) : undefined;
     if (!n || !layout) return panel.hint();
     panel.details({
-      title: titleOf(n), project: n.project ?? NO_PROJECT, color: new Colors(tree!.nodes).of(n.project), scope: n.scope, machine: n.node,
-      state: STATE[stateOf(n)].word, started: clockText(n.first), last: clockText(n.last),
+      title: titleOf(n), project: n.project ?? NO_PROJECT, color: colors.of(n.project), scope: n.scope, machine: n.node,
+      state: STATE[stateOf(n)].word, started: when(n.first), last: when(n.last),
       links: layout.links.get(n.id)!.slice(0, MAX_LINKS).map((l) => ({ id: l.id, word: LINK_WORD[l.kind][l.older ? 'in' : 'out'], label: titleOf(nodes.get(l.id)!) })),
     });
   }
@@ -78,7 +79,8 @@ function mount(target: HTMLElement, ctx: ModuleContext): () => void {
     if (!tree) return;
     layout = buildLayout(tree, (n) => stateOf(n) !== 'stopped', runningOnly);
     nodes = new Map(tree.nodes.map((n) => [n.id, n]));
-    view.setLayout(layout, new Colors(tree.nodes), stateOf);
+    colors = new Colors(tree.nodes);
+    view.setLayout(layout, colors, stateOf);
     panel.setFind(!!open && nodes.has(open));
     select(selected && nodes.has(selected) ? selected : null);
   }

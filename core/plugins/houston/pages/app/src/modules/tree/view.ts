@@ -1,6 +1,6 @@
 /** Draws the rows on a canvas and turns touch, mouse and wheel into scrolling, bending and taps. */
 import type { RunState, TreeNode } from '../../lib/types.ts';
-import { Bend, clamp, smooth } from './bend.ts';
+import { Bend, clamp } from './bend.ts';
 import { MARKS, countRoom, family, markFolds, place, type Group, type Layout, type Row } from './layout.ts';
 import { Colors, NO_PROJECT, STATE, titleOf } from './look.ts';
 
@@ -18,6 +18,7 @@ const REACH = { mouse: 10, touch: 22 };
 /** Below this row height a finger cannot pick one session for sure. */
 const TIGHT_PX = 20;
 const DRAG_PX = 6;
+const CUTS_MAX = 5000;
 /** Pixels per frame. */
 const GLIDE_STOP = 0.2;
 
@@ -40,6 +41,7 @@ export class TreeView {
   private open: string | null = null;
   private unfolded = new Set<string | null>();
   private room = 0;
+  private cuts = new Map<string, string>();
   private frame = 0;
   private goal: string | null = null;
   private speed = 0;
@@ -84,7 +86,7 @@ export class TreeView {
   setZoom(v: number, y = this.geo.cy) {
     const g = this.geo, before = (y - g.cy) / g.pitch;
     g.zoom = clamp(v, 0, 1);
-    this.anchored(() => {});
+    this.anchored();
     g.at += (before - (y - g.cy) / g.pitch) * (1 - g.bend);
     this.settle();
     this.request();
@@ -125,11 +127,11 @@ export class TreeView {
   }
 
   /** Runs `change`, lays out again, and moves the view so that the row at hand stays where it was. */
-  private anchored(change: () => void) {
+  private anchored(change = () => {}) {
     const g = this.geo, finger = [...this.pointers.values()][0];
     const y = g.at + (finger && g.bend < 0.3 ? (finger[1] - g.cy) / g.pitch : 0);
     const rows = this.layout?.rows ?? [];
-    const near = [...rows].filter((r) => !r.folded || g.bend < 0.5).sort((a, b) => Math.abs(a.y - y) - Math.abs(b.y - y)).slice(0, 20).map((r) => ({ id: r.node.id, y: r.y }));
+    const near = rows.filter((r) => !r.folded || g.bend < 0.5).sort((a, b) => Math.abs(a.y - y) - Math.abs(b.y - y)).slice(0, 20).map((r) => ({ id: r.node.id, y: r.y }));
     change();
     this.arrange();
     for (const n of near) {
@@ -143,7 +145,7 @@ export class TreeView {
     if (!this.layout) return;
     const g = this.geo;
     g.fit();
-    place(this.layout, smooth((g.bend - 0.55) / 0.35), this.room);
+    place(this.layout, g.fold, this.room);
     g.total = this.layout.total;
   }
 
@@ -195,15 +197,23 @@ export class TreeView {
     if (stroke) { ctx.strokeStyle = stroke; ctx.stroke(); }
   }
 
+  /** `s` cut to `px` pixels in the current font. */
   private cut(s: string, px: number) {
-    const { ctx } = this;
-    if (ctx.measureText(s).width <= px) return s;
-    let lo = 0, hi = s.length;
-    while (lo < hi) {
-      const m = (lo + hi + 1) >> 1;
-      if (ctx.measureText(s.slice(0, m) + '…').width <= px) lo = m; else hi = m - 1;
+    const { ctx } = this, key = `${ctx.font} ${Math.round(px)} ${s}`;
+    let text = this.cuts.get(key);
+    if (text !== undefined) return text;
+    text = s;
+    if (ctx.measureText(s).width > px) {
+      let lo = 0, hi = s.length;
+      while (lo < hi) {
+        const m = (lo + hi + 1) >> 1;
+        if (ctx.measureText(s.slice(0, m) + '…').width <= px) lo = m; else hi = m - 1;
+      }
+      text = lo ? s.slice(0, lo) + '…' : '';
     }
-    return lo ? s.slice(0, lo) + '…' : '';
+    if (this.cuts.size > CUTS_MAX) this.cuts.clear();
+    this.cuts.set(key, text);
+    return text;
   }
 
   private draw() {
@@ -212,10 +222,10 @@ export class TreeView {
     ctx.clearRect(0, 0, g.w, g.h);
     if (!this.layout || !g.w) return;
     this.arrange();
-    const L = this.layout, b = g.bend, fold = smooth((b - 0.55) / 0.35);
+    const L = this.layout, b = g.bend, fold = g.fold;
     const span = g.h / g.pitch, near = (y: number) => b > 0.3 || Math.abs(y - g.at) < span;
     const at = this.selected ? L.byId.get(this.selected) : undefined;
-    const kin = at && family(L, at);
+    const kin = at && family(at);
     ctx.lineCap = 'round';
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';

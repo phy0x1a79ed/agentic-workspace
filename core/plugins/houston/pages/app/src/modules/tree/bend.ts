@@ -56,6 +56,9 @@ export class Bend {
     return [Math.min(pad, this.total / 2), Math.max(this.total - pad, this.total / 2)];
   }
 
+  /** How far the old sessions have turned into counts, 0 to 1. */
+  get fold() { return smooth((this.bend - 0.55) / 0.35); }
+
   /** The share of the depth at `u`, and back. */
   share(u: number) { return u ** (1 + SQUEEZE * this.bend); }
   unshare(d: number) { return d ** (1 / (1 + SQUEEZE * this.bend)); }

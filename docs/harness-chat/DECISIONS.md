@@ -80,13 +80,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Tony's words.** "instead of like a flat list, I think my real work exists as like a DAG." "I'm really liking the radial tree view." "I really like what you did with the time going outwards radially." "We just do like a phylogenetic layout with horizontal lines being arc segments. That's good enough."
 
-**Design.**
-- One circular tree, read as a phylogenetic tree: "radius means, I guess, time, and then x-axis is like somehow similarity". The rim is now, and neighbours around the ring are the most related. There is no second panel.
-- Only two kinds of line exist. A line of sessions goes straight outwards, and a branch leaves its parent as an arc along the ring. Nothing is drawn diagonally or across the circle.
-- Branches come from links and not from projects, which only set the colour. Links are: started by, cites, next in the same scope, journals read, messages sent, and git merges. Weaker relations join what is left as faint branches. An ended session with no relation sits in a tray (§ tree/unlinked).
-- Dragging turns the tree and moves in time, and pinching zooms. Zooming in straightens the tree. A slider folds sessions that are close together into one node with a count.
-- Selecting a session highlights the sessions it also links to and lists them. No line is drawn for these.
-- Later, not now: close sessions sliding into a straight Git-style line at high zoom.
+**Design.** A phylogenetic tree: time runs outwards, related sessions are neighbours, and a branch leaves its parent's line. It is changed by tree/layout (its form and its controls) and tree/parents (its links).
 
 ## cases/files-and-terminal, 2026-12-17
 
@@ -257,17 +251,23 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 ## tree/layout, 2026-12-18
 
-**Question.** What replaces the circular session tree, whose zoom pulls to the centre and pushes things off screen?
+**Question.** What replaces the circular session tree, whose zoom pulls to the centre and where a running session is hard to find?
 
-**Tony's words.** "maybe like a 90-degree arc would be sufficient, and then we could have some better labels for the date that maybe go off to the right side. So 90-degree arc on the left corner". On what the outer edge is, now or the past: "A", now.
+**Tony's words.** "I want to change so that the center is on the left instead. Then the scroll goes vertically, and then time is still radial outwards." "sessions just get a single dot, and the dot is like current now." "as I zoom out, becomes more curved and then eventually turns into the full ring tree. It lets me see like the phylogeny of all projects."
 
-**Design.**
-- The tree is a 90-degree arc with its corner at the bottom left. This changes the circular tree of cases/session-tree.
-- Radius is still time, and the outer edge is now. Recent sessions get the most room. Angle still puts related sessions side by side.
-- The corner stays fixed while the view zooms, so nothing slides off towards a centre.
-- Date labels sit along the right side.
+**Design.** This replaces cases/session-tree and the 90-degree arc of the first answer.
+- Zoomed in, each session has one row. Time runs left to right, the names stand in a column at the right, and the view scrolls up and down.
+- A session has one dot, at now or at its last activity. Its line starts where the session started, on its parent's line.
+- Time is squeezed: the last hour, day, week and month each get the same width.
+- A project groups the sessions that have no parent. The project with the latest running session comes first, and "No project" comes last.
+- Zooming out bends the rows until they close into a ring around one point. The order never changes.
+- In the ring, the sessions older than a week that are too small to read become one count per project. A tap on the count opens them. Rows never become a count.
+- The line has the colour of the project. The dot has the colour of the status.
+- "Running only" hides ended sessions and keeps the ended ancestors of running ones as faint lines.
+- "Find my chat" puts the open chat's row in the middle, up and down.
+- A session that starts or ends does not move the row at hand.
 
-**Where it landed.** Not built. Reopened the same day by tree/axes in `STACK.md`: sessions stack vertically and time runs left to right.
+**Where it landed.** `core/plugins/houston/pages/app/src/modules/tree/`.
 
 ## tree/active, 2026-12-18
 
@@ -276,11 +276,11 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Tony's words.** "Opens the chat straight away. I think the chat should just be open persistently."
 
 **Design.**
-- A tap opens the session's chat at once, with no details panel between. Hovering shows the details.
+- A tap opens the session's chat at once. The details of the selected session stay below the tree. Hovering with a mouse shows the name, the project and the status.
+- Where the ring is too tight for a finger, the first tap selects and the second one opens.
 - The chat is always on screen. It starts with the last session that was open.
-- An "Active only" switch hides ended sessions and spreads the rest over the whole arc.
 
-**Where it landed.** Not built. Tony has not commented on the switch's form, which came from this session.
+**Where it landed.** The tap is in the tree module. The chat that is always on screen is not built (§ columns).
 
 ## columns, 2026-12-18
 
@@ -309,11 +309,11 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Question.** Where does a session with no link to another go?
 
-**Tony's words.** "It looks like the 2 test sessions I started on DeepSeek Harness and Codex didn't show up in the tree view." On showing the running ones in the tree: "a".
+**Tony's words.** "It looks like the 2 test sessions I started on DeepSeek Harness and Codex didn't show up in the tree view."
 
-**Design.** A running session is always in the tree. An ended one with no links goes to the loose list. The rule carries over to the tree's redesign.
+**Design.** Every session has a row, under its project or under "No project". There is no separate list of loose sessions.
 
-**Where it landed.** `core/plugins/houston/pages/app/src/modules/tree/layout.ts`. The Codex and DeepSeek session rows also gained their start and last-activity times.
+**Where it landed.** § tree/layout. The Codex and DeepSeek session rows also gained their start and last-activity times.
 
 ## worker-brief (2026-12-18)
 
@@ -338,7 +338,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Design.**
 - The main parent is the strongest link: cited, then opened, then started, then same scope. The first one opened wins a tie.
-- Opened means that the session fetched that one journal in full. A search hit or a list does not count. awm must record the two apart: today `session_reads` also holds every journal of a list, and one session shows 88 parents.
+- Opened means that the session fetched that one journal in full. A search hit or a list does not count. A list once gave one session 88 parents.
 - An open counts only when the session has worked in the opened journal's project, now or before. Tony's test session opened the old test's journal in test-project and then moved to awm/houston-login, and its link must stay. A citation counts anywhere, because the agent made it on purpose.
 - A session with no project, such as misc or the secretary, stands apart in its own group. Its opens and starts make no main parent in either direction. The sessions it starts sit in their own projects. Selecting one shows the link. Its citations count.
 - "No project" is where the session itself is, not where it posted a journal.
@@ -346,3 +346,5 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - Lines to the other parents show only for the selected session. Tony: "I can go with A."
 
 **Evidence.** Last 30 days, 100 sessions, with a lone fetch standing in for an open: of 55 opens with no citation, 41 stay and 14 cross projects. 46 sessions get a parent from a citation or an open, and 14 have two or more.
+
+**Where it landed.** `core/plugins/houston/src/tree.rs`. The journal service tells an opened journal from a listed one in `core/crates/awm-kb-journals`.

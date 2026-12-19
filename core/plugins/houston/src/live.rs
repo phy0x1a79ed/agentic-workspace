@@ -94,7 +94,7 @@ impl Drop for Joined<'_> {
 pub async fn keep_fresh(app: Arc<App>) {
     let mut watched = app.live.browsers.subscribe();
     loop {
-        let seen = *watched.borrow_and_update() > 0;
+        let (settle, poll) = if *watched.borrow_and_update() > 0 { (COALESCE, POLL) } else { (UNSEEN, UNSEEN_POLL) };
         app.sessions.watch_events();
         app.sessions.refresh().await;
         let now = app.sessions.snapshot();
@@ -102,11 +102,11 @@ pub async fn keep_fresh(app: Arc<App>) {
         app.live.publish(now);
         let news = async {
             app.sessions.wake.notified().await;
-            tokio::time::sleep(if seen { COALESCE } else { UNSEEN }).await;
+            tokio::time::sleep(settle).await;
         };
         tokio::select! {
             _ = news => {}
-            _ = tokio::time::sleep(if seen { POLL } else { UNSEEN_POLL }) => {}
+            _ = tokio::time::sleep(poll) => {}
             gone = watched.changed() => if gone.is_err() { return },
         }
     }
