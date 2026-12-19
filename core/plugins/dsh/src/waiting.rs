@@ -19,13 +19,12 @@ pub struct Pending {
     pub ask: Ask,
 }
 
-/// A question the fork marked `plan-review`: the plan, and the two labels that answer it.
+/// A question the fork marked `plan-review`: the plan, and the label that approves it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Review {
     pub question_id: String,
     pub plan: String,
     pub approve: String,
-    pub decline: Option<String>,
 }
 
 impl Pending {
@@ -39,11 +38,10 @@ impl Pending {
             return None;
         }
         let labels: Vec<&str> = q["options"].as_array()?.iter().filter_map(|o| o["label"].as_str()).collect();
-        let decline = labels.iter().find(|l| **l != approve).map(|l| l.to_string());
         if !labels.contains(&approve) || labels.len() > 2 {
             return None;
         }
-        Some(Review { question_id: q["id"].as_str()?.to_string(), plan: q["detail"].as_str()?.to_string(), approve: approve.to_string(), decline })
+        Some(Review { question_id: q["id"].as_str()?.to_string(), plan: q["detail"].as_str()?.to_string(), approve: approve.to_string() })
     }
 
     /// What the card says the session needs.
@@ -145,7 +143,7 @@ mod tests {
         let w = Waiting::default();
         w.apply(&plan_question(serde_json::json!({})));
         let review = w.of("s1")[0].review().unwrap();
-        assert_eq!((review.plan.as_str(), review.approve.as_str(), review.decline.as_deref()), ("# P\nstep", "Approve", Some("Keep planning")));
+        assert_eq!((review.plan.as_str(), review.approve.as_str()), ("# P\nstep", "Approve"));
         for odd in [serde_json::json!({"multiSelect": true}), serde_json::json!({"intent": {"kind": "other", "approve": "Approve"}}), serde_json::json!({"detail": null})] {
             let w = Waiting::default();
             w.apply(&plan_question(odd));
