@@ -54,9 +54,17 @@ Reasoning is left out. A `system` message is text that the harness or a hook put
 
 All are optional verbs of `harness@1`. A private session refuses another node the same way `read` does. `plan_answer` and `work_stop` act, so they answer only the plugin `houston` (`call.caller_plugin()`), never an agent. Otherwise an agent could approve its own plan.
 
-**`plan {session_id}`** gives `{ok, plan: {id, at, text, path} | null}`: the plan that waits for a person now. `text` is the plan's whole markdown. `id` is stable for one plan and changes when the agent proposes another.
+A session keeps one plan doc, a markdown file that the agent edits through every round. A later plan of the same session reuses it. Each harness has its own folder: `~/.claude/plans/`, `~/.codex/plans/` and `<cwd>/.dsh/plans/`. A row of `list` carries `plan_mode: true` while the session is in plan mode.
 
-**`plan_answer {session_id, id, approve, reason?}`** gives `{ok: true, answered: true}`. Approving continues the work, keeps the context and leaves the session in the mode it started with. Rejecting needs a `reason`, which the agent reads. When `id` is no longer the waiting plan, or the harness's dialog does not read as expected, it changes nothing and answers `{ok: false, error}`.
+**`plan {session_id}`** gives `{ok, plan_mode, plan: {text, path, at, state, version} | null}`. `plan` is null until the doc has text.
+
+- `text` is the doc's whole markdown as it is now. `at` is when it last changed.
+- `version` is a hash of `text`.
+- `state` is `drafting` in plan mode, `proposed` while the agent waits for the answer, `approved` after an approval, and `dropped` after plan mode ended with nothing approved. The answer can come from any client, such as claude.ai or a terminal.
+
+**`plan_answer {session_id, version, approve, reason?}`** gives `{ok: true, answered: true}`. Approving ends plan mode, continues the work and keeps the context. Rejecting needs a `reason`, which the agent reads, and leaves the session in plan mode. The verb changes nothing and answers `{ok: false, error}` when no plan is proposed or when the harness's dialog does not read as expected. An approval whose `version` is not the doc's answers `{ok: false, code: "changed", error}`. A rejection needs no `version`.
+
+**`plan_mode {session_id?, on}`** gives `{ok, plan_mode}`. `on: true` puts the session in plan mode before its next message, and an agent may ask it for its own session. `on: false` answers only the plugin `houston`. It leaves plan mode with nothing approved, rejects a proposed plan, tells the agent that the plan was dropped, and keeps the doc.
 
 **`work {session_id}`** gives `{ok, todos: [Todo], work: [Work]}`.
 
@@ -78,7 +86,7 @@ Houston's plugin serves a second tool, `basic`, to the agents of every node. An 
 | Verb | Arguments | Does |
 |---|---|---|
 | `ask` | `title`, `text?` (markdown), `options?` (strings) | adds a question, and answers `{id}` at once. The answer arrives in the session as a message. |
-| `show` | `title`, `text?` (markdown), `path?` | adds a product that the agent wants a look at |
+| `show` | `title`, `text?` (markdown), `path?`, `review?` | adds a report, which the person reads. With `review: true` it adds a review, which needs the person's approval. |
 | `file` | `path` (absolute), `caption?` | shows a file in the chat. Keeps nothing: the chat item is the call itself |
 | `edit` | `id`, and any of `title`, `text`, `options`, `path` | changes the session's own open entry |
 | `withdraw` | `id` | closes the session's own open entry |
@@ -86,13 +94,16 @@ Houston's plugin serves a second tool, `basic`, to the agents of every node. An 
 
 ## Events
 
-An `Entry` is `{id, kind, node, session, name, title, text, options, path, frame, state, answer, at, closed_at}`.
+An `Entry` is `{id, kind, node, session, name, title, text, options, path, frame, version, waiting, state, answer, at, closed_at}`.
 
-- `kind` is `question`, `product`, `plan` or `approval`. `state` is `open`, `answered`, `dismissed` or `withdrawn`.
-- Questions and products are kept in Houston's state folder. The newest 500 closed ones stay as history.
-- Plans come from `plan`, asked of each session that `list` shows as `waiting`. An answered plan stays in the history.
+- `kind` is `question`, `report`, `review`, `plan` or `approval`. `state` is `open`, `answered`, `dismissed` or `withdrawn`. The stored history can hold `product`, the old name of `report`.
+- `waiting` says that the entry needs the person. It is true for an open question, review or approval, and for a plan while it is proposed. The page counts these and no others.
+- Questions, reports, reviews and plans are kept in Houston's state folder. The newest 500 closed ones stay as history.
+- A session has at most one plan entry, filled from the harness's `plan`. Houston asks each session whose row says `plan_mode`, once more when that ends, and a session whose chat opens. A drafting or proposed plan is open. An approved one is answered and a dropped one is withdrawn. A new draft opens the entry again. `version` is the harness's.
+- A message to a session from Houston's chat rejects its proposed plan, with the message as the reason. No message approves a plan. A message answers no review.
+- A review closes on its approval. A reply to it goes to the agent and leaves it open. A report closes on Done, with or without a reply.
 - Approvals come from alcor's `operations` `open_requests`, a verb for plugins that answers only the plugin `houston`. It gives `{requests: [{request_id, type, node, reason, session_id, session_node, asked_at, expires_at, modal_url}]}`, with times in epoch seconds, and leaves out asks, device enrolments and the Ops page's own switches. `frame` is `modal_url`, the request's own page on alcor, which takes the passkey tap and then tells its parent `{type: "awm-approval", request_id, ok}`. Houston asks alcor at most every 15 s while a browser is connected, and again after `POST /api/events/refresh`. Houston answers no approval itself.
-- An answer goes to the session with the harness's `send`, and with `resume` when the session has stopped. The text starts with `Answer to "<title>" (<id>): `. A dismissal is sent the same way, as `Answer to "<title>" (<id>): dismissed, no answer needed.` The entry closes only when the message went through.
+- Any other answer goes to the session with the harness's `send`, and with `resume` when the session has stopped. The text starts with `Answer to "<title>" (<id>): `. A dismissal is sent the same way, as `Answer to "<title>" (<id>): dismissed, no answer needed.` Done on a report with no reply sends nothing. The entry closes only when the message went through.
 
 ## Houston's HTTP API
 
@@ -111,14 +122,16 @@ Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST 
 | `GET /api/tree?days=30` | `{nodes: [TreeNode], edges: [TreeEdge], at}` |
 | `GET /api/models?node=` | `reflection models` of that node, and `nodes` |
 | `GET /api/session/<node>/<id>/read?before=&after=&limit=` | the harness's `read` |
-| `POST /api/session/<node>/<id>/send {text}` | `{submitted, confirmed}` |
+| `POST /api/session/<node>/<id>/send {text}` | `{submitted, confirmed}`. A proposed plan is rejected with `text` |
 | `POST /api/session/<node>/<id>/interrupt` | `{interrupted}`. Also "force now": it ends the step, and the session takes up its queue |
 | `POST /api/start {node, platform, model, effort}` | `{node, session_id, name}` |
 | `GET /api/events?closed=50` | `{entries: [Entry]}`: every open entry, then the newest closed ones |
 | `GET /api/event/<id>` | `Entry` with its whole `text`. The list cuts `text` at 600 characters and says so with `cut` |
-| `POST /api/event/<id>/answer {text?, option?, approve?}` | the closed `Entry`. `approve` is for a plan, with `text` as the reason when false |
+| `POST /api/event/<id>/answer {text?, option?, approve?, version?}` | the `Entry` as it is now. `approve` is for a plan or a review, with `text` as the feedback when false. Approving a plan needs the `version` on the screen. 409 `changed` when the doc differs now, and the entry then holds the new one |
 | `POST /api/events/refresh {}` | `{}`. The page says that an approval was decided, and the list asks alcor again |
-| `POST /api/event/<id>/dismiss {}` | the closed `Entry`. A plan and an approval answer 409 `cannot_dismiss` |
+| `POST /api/event/<id>/dismiss {}` | the closed `Entry`. A plan, a review and an approval answer 409 `cannot_dismiss` |
+| `GET /api/session/<node>/<id>/plan` | `{plan_mode, entry}`: the harness's `plan`, asked now, and the plan's `Entry` or null |
+| `POST /api/session/<node>/<id>/plan_mode {on}` | `{plan_mode}` |
 | `GET /api/session/<node>/<id>/work` | the harness's `work` |
 | `GET /api/session/<node>/<id>/work/<work id>/read?before=&after=&limit=&wait_s=` | a subagent's `read`, with its query |
 | `GET /api/session/<node>/<id>/work/<work id>/output?after=&wait_s=` | a task's `work_output` |
