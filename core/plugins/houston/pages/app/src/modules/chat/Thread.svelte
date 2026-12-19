@@ -266,8 +266,8 @@
   .pbar + :global(.composer) { border-top: 0; }
   .sw { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 12px 0 10px; border-radius: 18px; color: var(--tx2); font-size: 13px; flex: none; }
   .sw i { width: 8px; height: 8px; border-radius: 50%; background: var(--bd2); }
-  .sw.on { color: var(--tx); border-color: #a855f7; }
-  .sw.on i { background: #a855f7; }
+  .sw.on { color: var(--tx); border-color: var(--agent); }
+  .sw.on i { background: var(--agent); }
   .plink { flex: 1; min-width: 0; min-height: 36px; padding: 0 4px; text-align: left; background: none; border: 0; color: var(--tx2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: underline; text-decoration-color: var(--bd2); text-underline-offset: 3px; }
   .plink.wait { color: var(--tx); font-weight: 600; }
   .beat { width: 8px; height: 8px; border-radius: 50%; background: var(--ac); flex: none; animation: pulse 1s ease-in-out infinite alternate; }

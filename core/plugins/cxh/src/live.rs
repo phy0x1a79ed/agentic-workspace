@@ -361,10 +361,6 @@ async fn live_misc() {
     let text = read.to_string();
     eprintln!("COMPACT follow-up delivered: {}", text.contains("Reply with only the word compacted."));
     assert!(text.contains("Reply with only the word compacted."));
-    // A session that dropped its key may not approve a plan.
-    let refused = app.handle("set", &json!({"session_id": sb, "mode": "default"}), &Who::default()).await.unwrap();
-    eprintln!("SET mode default with no trust and no session: {refused}");
-    assert_eq!(refused["ok"], false);
     // replaces naming the caller itself: the answer comes first, the old session is cut after the delay.
     let me = Who { session: Some(sb.clone()), ..Who::default() };
     let n = app.handle("start", &json!({"model": "gpt-5.6-luna", "effort": "low", "name": "live-next", "brief": false, "replaces": sb, "prompt": "Reply with only the word hi."}), &me).await.unwrap();

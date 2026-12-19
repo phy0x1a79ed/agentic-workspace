@@ -1,5 +1,6 @@
 //! A session's plan doc, as every harness answers `plan` with it (docs/harness-chat/API.md).
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -59,12 +60,16 @@ impl Doc {
     }
 
     pub fn version(&self) -> String {
-        hex(&Sha256::digest(self.text.as_bytes())[..8])
+        hex::encode(&Sha256::digest(self.text.as_bytes())[..8])
     }
-}
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    /// Make `text` the doc at `path`, whole through a rename, because a reader may look at any time.
+    pub fn write(path: &Path, text: &str) -> io::Result<()> {
+        std::fs::create_dir_all(path.parent().unwrap_or(Path::new("")))?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, path)
+    }
 }
 
 /// The result of `plan`.
@@ -84,7 +89,7 @@ pub fn answer(mode: Mode, doc: Option<&Doc>) -> Value {
 /// Why `plan_answer` may not act on `doc`, or None when it may.
 pub fn refusal(mode: Mode, doc: Option<&Doc>, approve: bool, reason: &str, version: &str) -> Option<Value> {
     if !mode.on || !mode.proposed {
-        return Some(json!({"ok": false, "error": "no plan waits for an answer"}));
+        return Some(json!({"ok": false, "code": "not_proposed", "error": "no plan waits for an answer"}));
     }
     if !approve && reason.trim().is_empty() {
         return Some(json!({"ok": false, "error": "rejecting a plan needs a reason"}));
@@ -93,6 +98,12 @@ pub fn refusal(mode: Mode, doc: Option<&Doc>, approve: bool, reason: &str, versi
         return Some(json!({"ok": false, "code": "changed", "error": "the plan doc is not the version that was read"}));
     }
     None
+}
+
+/// Why `plan_mode` may not switch, or None when it may. `houston` and `own` say who asks: the
+/// person, or the agent of that same session.
+pub fn switch_refusal(houston: bool, own: bool, on: bool) -> Option<Value> {
+    (!houston && !(on && own)).then(|| json!({"ok": false, "error": "an agent can only put its own session in plan mode"}))
 }
 
 #[cfg(test)]
@@ -125,6 +136,23 @@ mod tests {
         assert_eq!(refusal(mode, None, true, "", "").unwrap()["code"], "changed");
         assert_eq!(refusal(mode, Some(&doc), false, "shorter", ""), None);
         assert!(refusal(mode, Some(&doc), false, " ", "").is_some());
-        assert!(refusal(Mode { proposed: false, ..mode }, Some(&doc), true, "", &v).is_some());
+        assert!(refusal(Mode { proposed: false, ..mode }, Some(&doc), true, "", &v).unwrap()["code"] == "not_proposed");
+    }
+
+    #[test]
+    fn an_agent_can_only_put_its_own_session_in_plan_mode() {
+        for (houston, own, on, may) in [(true, false, false, true), (false, true, true, true), (false, true, false, false), (false, false, true, false)] {
+            assert_eq!(switch_refusal(houston, own, on).is_none(), may, "{houston} {own} {on}");
+        }
+    }
+
+    #[test]
+    fn a_written_doc_reads_back() {
+        let dir = std::env::temp_dir().join(format!("awm-plan-{}", std::process::id()));
+        let path = dir.join("plans/a.md");
+        Doc::write(&path, "# One").unwrap();
+        Doc::write(&path, "# Two").unwrap();
+        assert_eq!(Doc::read(&path).unwrap().text, "# Two");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

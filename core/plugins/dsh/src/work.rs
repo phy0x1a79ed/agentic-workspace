@@ -54,8 +54,7 @@ impl Sessions {
         let doc = Doc::read(&path);
         match review.filter(|r| doc.as_ref().is_none_or(|d| d.text.trim() != r.plan.trim())) {
             Some(r) => {
-                let written = std::fs::create_dir_all(path.parent().expect("a file in a folder")).and_then(|()| std::fs::write(&path, &r.plan));
-                if let Err(e) = written {
+                if let Err(e) = Doc::write(&path, &r.plan) {
                     tracing::warn!("dsh: could not write the plan doc {}: {e}", path.display());
                 }
                 (mode, Doc::read(&path).or(Some(Doc { text: r.plan.clone(), path: None, at: rec.since })))
@@ -112,8 +111,8 @@ impl Sessions {
             Err(refusal) => return Ok(refusal),
         };
         let own = who.session.as_deref() == row["session_id"].as_str();
-        if !who.houston && !(on && own) {
-            return Ok(contract::refusal("an agent can only put its own session in plan mode"));
+        if let Some(no) = plan::switch_refusal(who.houston, own, on) {
+            return Ok(no);
         }
         Self::live(&row)?;
         if let (false, Some((review, pending))) = (on, self.review(&row)) {

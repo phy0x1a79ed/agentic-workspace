@@ -110,7 +110,7 @@
 
 <style>
   .e { --c: #3b82f6; border-bottom: 1px solid var(--bd); }
-  .e.plan { --c: #a855f7; }
+  .e.plan { --c: var(--agent); }
   .e.report { --c: #10b981; }
   .e.review { --c: #ec4899; }
   .e.approval { --c: #f59e0b; }

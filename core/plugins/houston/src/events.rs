@@ -167,6 +167,13 @@ impl Events {
         Events { file, kept: Mutex::new(kept), approvals: Mutex::default(), sending: Mutex::default(), approvals_stale: AtomicBool::new(false), poke: Notify::new() }
     }
 
+    /// Keep a change that the browsers have to hear of.
+    fn changed(&self, kept: &mut Vec<Entry>) -> Result<(), String> {
+        self.persist(kept)?;
+        self.poke.notify_one();
+        Ok(())
+    }
+
     /// Write the file whole through a rename, after the oldest closed entries beyond the bound are dropped.
     fn persist(&self, kept: &mut Vec<Entry>) -> Result<(), String> {
         let extra = kept.iter().filter(|e| e.state != State::Open).count().saturating_sub(KEEP_CLOSED);
@@ -178,9 +185,7 @@ impl Events {
         }
         let tmp = self.file.with_extension("tmp");
         let bytes = serde_json::to_vec(&*kept).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, &self.file)).map_err(|e| format!("could not keep the entry: {e}"))?;
-        self.poke.notify_one();
-        Ok(())
+        std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, &self.file)).map_err(|e| format!("could not keep the entry: {e}"))
     }
 
     pub fn add(&self, new: New) -> Result<Entry, String> {
@@ -208,7 +213,7 @@ impl Events {
             return Err(format!("{OPEN_PER_SESSION} entries of yours are open: withdraw some first"));
         }
         kept.push(entry.clone());
-        self.persist(&mut kept)?;
+        self.changed(&mut kept)?;
         Ok(entry)
     }
 
@@ -235,7 +240,7 @@ impl Events {
             next.path = Some(p).filter(|p| !p.is_empty());
         }
         *entry = next.clone();
-        self.persist(&mut kept)?;
+        self.changed(&mut kept)?;
         Ok(next)
     }
 
@@ -244,7 +249,7 @@ impl Events {
         let entry = Self::own(&mut kept, node, session, id)?;
         (entry.state, entry.closed_at, entry.waiting) = (State::Withdrawn, Some(now_ms()), false);
         let closed = entry.clone();
-        self.persist(&mut kept)?;
+        self.changed(&mut kept)?;
         Ok(closed)
     }
 
@@ -280,11 +285,10 @@ impl Events {
     pub fn close(&self, mut entry: Entry, state: State, answer: &str) -> Result<Entry, String> {
         (entry.state, entry.closed_at, entry.answer, entry.waiting) = (state, Some(now_ms()), Some(answer.to_string()), false);
         let mut kept = lock(&self.kept);
-        match kept.iter_mut().find(|e| e.id == entry.id) {
-            Some(slot) => *slot = entry.clone(),
-            None => kept.push(entry.clone()),
+        if let Some(slot) = kept.iter_mut().find(|e| e.id == entry.id) {
+            *slot = entry.clone();
         }
-        self.persist(&mut kept)?;
+        self.changed(&mut kept)?;
         Ok(entry)
     }
 
@@ -308,7 +312,7 @@ impl Events {
         let open: HashSet<String> = lock(&self.kept).iter().filter(|e| e.kind == Kind::Plan && e.state == State::Open).map(|e| e.id.clone()).collect();
         let asked = sessions.sessions.iter().filter(|s| s.plan_mode || open.contains(&plan_id(&s.node, &s.id)));
         let targets: Vec<Target> = asked.filter_map(|s| Target::new(known, &s.node, &s.id).ok()).collect();
-        for done in join_all(targets.iter().map(|t| self.read_plan(fleet, t))).await {
+        for done in join_all(targets.iter().map(|t| self.ask_plan(fleet, t))).await {
             if let Err(Failure::Refused(why)) = done {
                 tracing::warn!("houston: a plan was not read: {why}");
             }
@@ -317,64 +321,36 @@ impl Events {
 
     /// Ask the harness for the session's plan and bring its entry up to date. Gives whether plan mode is on, and the entry.
     pub async fn read_plan(&self, fleet: &dyn Fleet, t: &Target) -> Result<(bool, Option<Entry>), Failure> {
-        let answer = conv::harness(fleet, t, "plan", json!({}), CALL_TIMEOUT).await?;
-        let entry = self.take_plan(&t.node, &t.id, &answer["plan"]).map_err(Failure::Refused)?;
-        Ok((answer["plan_mode"] == true, entry))
+        let (on, entry, changed) = self.ask_plan(fleet, t).await?;
+        if changed {
+            self.poke.notify_one();
+        }
+        Ok((on, entry))
     }
 
-    /// Make the session's one plan entry say what its harness said.
-    fn take_plan(&self, node: &str, session: &str, plan: &Value) -> Result<Option<Entry>, String> {
-        let id = plan_id(node, session);
+    /// [`Events::read_plan`] without the ring, for the loop that publishes the list itself. The last value says whether the entry changed.
+    async fn ask_plan(&self, fleet: &dyn Fleet, t: &Target) -> Result<(bool, Option<Entry>, bool), Failure> {
+        let answer = conv::harness(fleet, t, "plan", json!({}), CALL_TIMEOUT).await?;
+        let (entry, changed) = self.take_plan(&t.node, &t.id, &answer["plan"]).map_err(Failure::Refused)?;
+        Ok((answer["plan_mode"] == true, entry, changed))
+    }
+
+    /// Make the session's one plan entry say what its harness said. Gives the entry, and whether it changed.
+    fn take_plan(&self, node: &str, session: &str, plan: &Value) -> Result<(Option<Entry>, bool), String> {
         let mut kept = lock(&self.kept);
+        let id = plan_id(node, session);
         let slot = kept.iter().position(|e| e.id == id);
         let was = slot.map(|i| kept[i].clone());
-        let text = |key: &str| plan.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
-        let Some(body) = text("text") else {
-            // The doc is gone, and its plan with it.
-            return match was.filter(|w| w.state == State::Open) {
-                Some(w) => {
-                    let gone = Entry { state: State::Withdrawn, waiting: false, closed_at: Some(now_ms()), ..w };
-                    kept[slot.expect("it was found")] = gone.clone();
-                    self.persist(&mut kept).map(|()| Some(gone))
-                }
-                None => Ok(None),
-            };
-        };
-        let at = plan.get("at").and_then(Value::as_i64).unwrap_or_else(now_ms);
-        let (state, waiting, answer) = match plan["state"].as_str() {
-            Some("proposed") => (State::Open, true, None),
-            Some("approved") => (State::Answered, false, Some("approved".to_string())),
-            Some("dropped") => (State::Withdrawn, false, None),
-            _ => (State::Open, false, None),
-        };
-        let closed_at = (state != State::Open).then(|| was.as_ref().map_or(at, |w| w.closed_at.filter(|_| w.state == state).unwrap_or_else(now_ms)));
-        let entry = Entry {
-            id,
-            kind: Kind::Plan,
-            node: node.into(),
-            session: session.into(),
-            name: was.as_ref().map(|w| w.name.clone()).unwrap_or_default(),
-            title: plan_title(&body),
-            text: body,
-            options: vec![],
-            path: text("path"),
-            frame: None,
-            state,
-            answer,
-            at,
-            closed_at,
-            cut: false,
-            version: text("version"),
-            waiting,
-        };
-        if was.as_ref() != Some(&entry) {
-            match slot {
-                Some(i) => kept[i] = entry.clone(),
-                None => kept.push(entry.clone()),
-            }
-            self.persist(&mut kept)?;
+        let Some(entry) = plan_entry(id, node, session, was.as_ref(), plan) else { return Ok((None, false)) };
+        if was.as_ref() == Some(&entry) {
+            return Ok((was, false));
         }
-        Ok(Some(entry))
+        match slot {
+            Some(i) => kept[i] = entry.clone(),
+            None => kept.push(entry.clone()),
+        }
+        self.persist(&mut kept)?;
+        Ok((Some(entry), true))
     }
 
     /// Ask alcor for the open approvals. A failed call keeps the last list.
@@ -400,6 +376,48 @@ fn shown(mut e: Entry, sessions: &Snapshot) -> Entry {
         (e.text, e.cut) = (cut(&e.text, CUT), true);
     }
     e
+}
+
+/// The entry for what `plan` answered, after the entry that `was`. None: there is no plan to show.
+fn plan_entry(id: String, node: &str, session: &str, was: Option<&Entry>, plan: &Value) -> Option<Entry> {
+    let text = |key: &str| plan.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+    let Some(body) = text("text") else {
+        // The doc is gone, and its plan with it.
+        let open = was.filter(|w| w.state == State::Open)?;
+        return Some(Entry { state: State::Withdrawn, waiting: false, closed_at: Some(now_ms()), ..open.clone() });
+    };
+    let at = plan.get("at").and_then(Value::as_i64).unwrap_or_else(now_ms);
+    let (state, waiting, answer) = match plan["state"].as_str() {
+        Some("proposed") => (State::Open, true, None),
+        Some("approved") => (State::Answered, false, Some("approved".to_string())),
+        Some("dropped") => (State::Withdrawn, false, None),
+        _ => (State::Open, false, None),
+    };
+    let closed_at = match was {
+        _ if state == State::Open => None,
+        None => Some(at),
+        Some(w) if w.state == state => w.closed_at.or_else(|| Some(now_ms())),
+        Some(_) => Some(now_ms()),
+    };
+    Some(Entry {
+        id,
+        kind: Kind::Plan,
+        node: node.into(),
+        session: session.into(),
+        name: was.map(|w| w.name.clone()).unwrap_or_default(),
+        title: plan_title(&body),
+        text: body,
+        options: vec![],
+        path: text("path"),
+        frame: None,
+        state,
+        answer,
+        at,
+        closed_at,
+        cut: false,
+        version: text("version"),
+        waiting,
+    })
 }
 
 fn plan_title(text: &str) -> String {

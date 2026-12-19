@@ -24,7 +24,7 @@ use crate::control::{require_running, resolve, ControlError, Effects, Screen, KE
 use crate::guards::current_screen;
 use crate::lane::{Key, Lane};
 use crate::read::Wake;
-use crate::transcript::{self, stamp_ms, str_of, truthy};
+use crate::transcript::{self, content_blocks, stamp_ms, str_of, truthy};
 
 pub(crate) const TAIL_START: u64 = 1024 * 1024;
 pub(crate) const TAIL_REACH: u64 = 64 * 1024 * 1024;
@@ -51,20 +51,14 @@ pub(crate) fn tail_lines(file: &mut File, size: u64, window: u64) -> io::Result<
     Ok((pieces.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect(), from == 0))
 }
 
-/// The result of call `id` in `entry`: whether it is an error, and its text.
-fn answered(entry: &serde_json::Map<String, Value>, id: &str) -> Option<(bool, String)> {
-    let blocks = entry.get("message")?.get("content")?.as_array()?;
-    let block = blocks.iter().find(|b| str_of(b.get("type")) == "tool_result" && str_of(b.get("tool_use_id")) == id)?;
-    let text = match block.get("content") {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(parts)) => parts.iter().map(|p| str_of(p.get("text"))).collect::<Vec<_>>().join("\n"),
-        _ => String::new(),
-    };
-    Some((truthy(block.get("is_error")), text))
+/// Whether the result of call `id` in `entry` is an error, when `entry` holds it.
+fn answered(entry: &serde_json::Map<String, Value>, id: &str) -> Option<bool> {
+    let block = content_blocks(entry).find(|b| str_of(b.get("type")) == "tool_result" && str_of(b.get("tool_use_id")) == id)?;
+    Some(truthy(block.get("is_error")))
 }
 
-/// The result line of call `id` among `lines`.
-fn result_of(lines: &[String], id: &str) -> Option<(bool, String)> {
+/// The same for call `id` among `lines`.
+fn result_of(lines: &[String], id: &str) -> Option<bool> {
     let key = format!("\"tool_use_id\":\"{id}\"");
     lines.iter().rev().filter(|l| l.contains(&key)).find_map(|l| {
         let Ok(Value::Object(entry)) = serde_json::from_str::<Value>(l) else { return None };
@@ -75,6 +69,7 @@ fn result_of(lines: &[String], id: &str) -> Option<(bool, String)> {
 /// What a transcript says of plan mode, read forward line by line.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Trail {
+    /// Its `proposed` is left to [`look`], which knows whether the session can still wait.
     pub mode: Mode,
     /// The `ExitPlanMode` call that has no result.
     pub call: Option<String>,
@@ -86,12 +81,15 @@ pub struct Trail {
     ended: bool,
 }
 
-const MARKS: [&str; 4] = ["\"permission-mode\"", "\"plan_mode", "ExitPlanMode", "\"tool_result\""];
+const MARKS: [&str; 3] = ["\"permission-mode\"", "\"plan_mode", "ExitPlanMode"];
 
 impl Trail {
     fn of(lines: &[String]) -> Trail {
         let mut trail = Trail::default();
-        for line in lines.iter().filter(|l| MARKS.iter().any(|m| l.contains(m))) {
+        for line in lines {
+            if !MARKS.iter().any(|m| line.contains(m)) && !trail.call.as_ref().is_some_and(|id| line.contains(id)) {
+                continue;
+            }
             if let Ok(Value::Object(entry)) = serde_json::from_str::<Value>(line) {
                 if !truthy(entry.get("isSidechain")) {
                     trail.take(&entry);
@@ -111,7 +109,7 @@ impl Trail {
     }
 
     fn end(&mut self, approved: bool) {
-        self.mode = Mode { on: false, proposed: false, approved, ..self.mode };
+        self.mode = Mode { on: false, approved, ..self.mode };
         (self.call, self.ended) = (None, true);
     }
 
@@ -129,19 +127,17 @@ impl Trail {
                 self.turn(kind != "plan_mode_exit", at);
             }
             "assistant" => {
-                let blocks = entry.get("message").and_then(|m| m.get("content")).and_then(Value::as_array);
-                let asked = blocks.into_iter().flatten().rev().find(|b| str_of(b.get("type")) == "tool_use" && str_of(b.get("name")) == "ExitPlanMode");
+                let asked = content_blocks(entry).rev().find(|b| str_of(b.get("type")) == "tool_use" && str_of(b.get("name")) == "ExitPlanMode");
                 if let Some(call) = asked {
                     self.turn(true, at);
-                    (self.call, self.mode.proposed) = (Some(str_of(call.get("id")).to_string()), true);
+                    self.call = Some(str_of(call.get("id")).to_string());
                     self.given = call.get("input").map(|i| str_of(i.get("plan")).to_string()).unwrap_or_default();
                 }
             }
             "user" => {
-                let Some(id) = self.call.clone() else { return };
-                match answered(entry, &id) {
-                    Some((true, _)) => (self.call, self.mode.proposed) = (None, false),
-                    Some((false, _)) => self.end(true),
+                match self.call.as_ref().and_then(|id| answered(entry, id)) {
+                    Some(true) => self.call = None,
+                    Some(false) => self.end(true),
                     None => {}
                 }
             }
@@ -150,11 +146,10 @@ impl Trail {
     }
 }
 
-/// Whether the trail of the transcript's last `reach` bytes, widened until `enough`, is whole.
-fn trail(path: &Path, reach: u64, enough: impl Fn(&Trail) -> bool) -> io::Result<Trail> {
+/// The trail of the transcript's last `window` bytes, widened until `enough` and at most to `reach`.
+fn trail(path: &Path, mut window: u64, reach: u64, enough: impl Fn(&Trail) -> bool) -> io::Result<Trail> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
-    let mut window = TAIL_START;
     loop {
         let (lines, whole) = tail_lines(&mut file, size, window)?;
         let trail = Trail::of(&lines);
@@ -187,12 +182,22 @@ pub fn note_switch(uuid: &str, path: Option<&Path>, on: bool) {
     SWITCHED.lock().unwrap().insert(uuid.to_string(), (on, size, crate::watcher::now_ms()));
 }
 
-/// Whether the session is in plan mode, for a row of `list`.
+/// What each transcript said of plan mode at the size it was read.
+static PLANNING: LazyLock<Mutex<HashMap<String, (u64, bool)>>> = LazyLock::new(Mutex::default);
+
+/// Whether the session is in plan mode, for a row of `list`. Every list asks this of every live
+/// session, so a transcript that did not grow is not read again.
 pub fn planning(uuid: &str, path: &Path) -> bool {
-    match switched(uuid, path) {
-        Some((on, _)) => on,
-        None => trail(path, 4 * TAIL_START, |t| t.marked).is_ok_and(|t| t.mode.on),
+    if let Some((on, _)) = switched(uuid, path) {
+        return on;
     }
+    let Ok(size) = std::fs::metadata(path).map(|m| m.len()) else { return false };
+    if let Some((_, on)) = PLANNING.lock().unwrap().get(uuid).filter(|(at, _)| *at == size) {
+        return *on;
+    }
+    let on = trail(path, TAIL_START / 16, 4 * TAIL_START, |t| t.marked).is_ok_and(|t| t.mode.on);
+    PLANNING.lock().unwrap().insert(uuid.to_string(), (size, on));
+    on
 }
 
 /// The plan doc Claude Code keeps for session `uuid`: its name ends with the id.
@@ -213,9 +218,9 @@ pub struct Look {
 pub fn look(home: &ClaudeHome, uuid: &str, path: &Path, held: bool) -> io::Result<Look> {
     let found = doc_path(home, uuid);
     let reach = if found.is_some() { TAIL_REACH } else { 4 * TAIL_START };
-    let mut t = trail(path, reach, |t| t.mode.on || t.ended)?;
+    let mut t = trail(path, TAIL_START, reach, |t| t.mode.on || t.ended)?;
     if !held {
-        (t.call, t.mode.proposed) = (None, false);
+        t.call = None;
     }
     if let Some((on, at)) = switched(uuid, path) {
         if on != t.mode.on {
@@ -223,6 +228,7 @@ pub fn look(home: &ClaudeHome, uuid: &str, path: &Path, held: bool) -> io::Resul
             t.call = None;
         }
     }
+    t.mode.proposed = t.call.is_some();
     let doc = found.or(t.path.take()).and_then(|p| Doc::read(&p));
     let given = Some(t.given).filter(|g| t.call.is_some() && !g.trim().is_empty()).map(|text| Doc { text, path: None, at: t.mode.since });
     Ok(Look { mode: t.mode, call: t.call, doc: doc.or(given) })
@@ -293,8 +299,8 @@ fn refused(why: impl std::fmt::Display) -> Value {
     json!({"ok": false, "error": why.to_string()})
 }
 
-/// Wait for the transcript to hold the result of call `id`.
-async fn confirmed(path: &Path, id: &str) -> Option<(bool, String)> {
+/// Wait for the transcript to hold the result of call `id`, and give whether it is an error.
+async fn confirmed(path: &Path, id: &str) -> Option<bool> {
     let dir_name = path.parent().zip(path.file_name())?;
     let wake = Wake::new(&[(dir_name.0.to_path_buf(), dir_name.1.to_string_lossy().into_owned())]).ok()?;
     let deadline = Instant::now() + ANSWER_WAIT;
@@ -348,7 +354,7 @@ pub async fn answer<E: Effects>(
         return Ok(refused(why));
     }
     match confirmed(&path, &id).await {
-        Some((error, _)) if error == approve => Ok(refused("the transcript holds the opposite answer to the one pressed")),
+        Some(error) if error == approve => Ok(refused("the transcript holds the opposite answer to the one pressed")),
         Some(_) => Ok(json!({"ok": true, "answered": true})),
         None => Ok(refused("the keys were pressed, but the transcript shows no answer yet")),
     }

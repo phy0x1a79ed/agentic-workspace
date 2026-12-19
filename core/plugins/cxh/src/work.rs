@@ -99,8 +99,7 @@ impl App {
         };
         let path = self.paths.plan_doc(&rec.launch);
         if Doc::read(&path).is_none_or(|d| d.at < rec.asked_ms) {
-            let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, text));
-            if let Err(e) = written {
+            if let Err(e) = Doc::write(&path, &text) {
                 tracing::warn!("cxh: could not write the plan doc {}: {e}", path.display());
             }
         }
@@ -153,8 +152,8 @@ impl App {
         let on = bool_lenient(args.get("on"), false);
         let (rec, _) = self.visible(args, who)?;
         let own = who.session.as_deref() == Some(rec.session_id().as_str());
-        if !who.houston && !(on && own) {
-            return Err(Fail::refused("an agent can only put its own session in plan mode"));
+        if let Some(no) = plan::switch_refusal(who.houston, own, on) {
+            return Ok(no);
         }
         if !rec.is_live() {
             return Err(Fail::refused("that session is stopped; resume it first"));

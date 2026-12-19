@@ -963,8 +963,8 @@ impl<B: Backend> App<B> {
 
     async fn plan_mode(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
         let on = bool_lenient(args.get("on"), false);
-        if who.plugin.as_deref() != Some("houston") && (!on || named(args, who)?.is_some()) {
-            return Ok(contract::refusal("an agent can only put its own session in plan mode"));
+        if let Some(no) = awm_plan::switch_refusal(who.plugin.as_deref() == Some("houston"), named(args, who)?.is_none(), on) {
+            return Ok(no);
         }
         if session_ref(args)?.is_some() {
             if let Err(refusal) = self.viewed(args, who).await? {

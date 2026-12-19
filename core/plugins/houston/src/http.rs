@@ -255,18 +255,14 @@ fn planning(app: &App, t: &Target) -> bool {
 
 /// A message to a session whose plan is proposed is feedback on the plan. False: no plan took it.
 async fn reject_plan(app: &App, t: &Target, text: &str) -> Result<bool, ApiError> {
-    let (_, entry) = app.events.read_plan(app.fleet.as_ref(), t).await?;
-    if !entry.is_some_and(|e| e.waiting) {
-        return Ok(false);
-    }
     match conv::harness(app.fleet.as_ref(), t, "plan_answer", json!({"approve": false, "reason": text}), WORK_TIMEOUT).await {
-        Ok(_) => {}
-        // Someone answered it in between, so the message is a message.
-        Err(Failure::Refused(_)) => return Ok(false),
-        Err(e) => return Err(e.into()),
+        Ok(_) => {
+            app.events.poke.notify_one();
+            Ok(true)
+        }
+        Err(Failure::NotProposed) => Ok(false),
+        Err(e) => Err(e.into()),
     }
-    app.events.poke.notify_one();
-    Ok(true)
 }
 
 async fn plan(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>) -> Reply {
@@ -284,8 +280,7 @@ async fn plan_mode(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, 
     app.own_page(&headers)?;
     let Switch { on } = json_body(&headers, &body)?;
     let done = passed(&app, &app.target(&node, &id)?, "plan_mode", json!({"on": on}), PLAN_MODE_WAIT_S).await?;
-    app.sessions.refresh().await;
-    app.events.poke.notify_one();
+    app.sessions.wake.notify_one();
     Ok(done)
 }
 
@@ -853,7 +848,7 @@ pub mod tests {
         let site = site();
         let headers = json_headers(&site.signed_in);
         site.fake.say("mizar", "list", json!({"ok": true, "sessions": [{"session_id": CC, "state": "idle", "plan_mode": true}]}));
-        site.fake.say("mizar", "plan", json!({"ok": true, "plan_mode": true, "plan": null}));
+        site.fake.say("mizar", "plan_answer", json!({"ok": false, "code": "not_proposed", "error": "e"}));
         site.fake.say("mizar", "send", json!({"ok": true, "submitted": true, "confirmed": "record"}));
         site.fake.say("mizar", "plan_mode", json!({"ok": true, "plan_mode": false}));
         site.app.sessions.refresh().await;

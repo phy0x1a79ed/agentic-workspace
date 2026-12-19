@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { ApiError } from '../../lib/api';
   import { when } from '../../lib/format';
   import { markdown } from '../../lib/markdown';
@@ -27,7 +27,7 @@
   $effect(() => {
     if (!want) return;
     let live = true;
-    ctx.api.event(entry.id).then((e) => { if (live) whole = e; }).catch(() => { if (live) problem = 'Could not load the whole text.'; });
+    ctx.api.event(untrack(() => entry.id)).then((e) => { if (live) whole = e; }).catch(() => { if (live) problem = 'Could not load the whole text.'; });
     return () => { live = false; };
   });
 
