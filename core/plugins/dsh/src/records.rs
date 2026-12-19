@@ -62,6 +62,9 @@ pub struct Record {
     pub cwd: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
+    /// Absent for a session dsh did not start.
+    #[serde(default)]
+    pub created_ms: Option<i64>,
 }
 
 pub struct Records {

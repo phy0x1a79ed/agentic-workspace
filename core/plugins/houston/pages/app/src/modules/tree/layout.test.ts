@@ -63,10 +63,13 @@ test('the parent comes from the strongest kind, then the latest older session', 
   assert.equal(parentOf('d'), 'c');
 });
 
-test('a session without any relation goes to the tray', () => {
-  const l = buildLayout(sample());
+test('a session without any relation goes to the tray once it has ended', () => {
+  const t = sample();
+  t.nodes.push({ ...node('lone-live', 4), live: true });
+  const l = buildLayout(t);
   assert.deepEqual(l.tray.map((x) => x.id), ['lone']);
   assert.equal(l.index.has('lone'), false);
+  assert.equal(l.items[l.index.get('lone-live')!].parent, -1);
 });
 
 test('a cycle or a reversed edge does no harm', () => {

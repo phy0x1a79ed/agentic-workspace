@@ -121,11 +121,9 @@ impl App {
         self.gate.own_page(headers).map_err(|r| self.refuse(r))
     }
 
-    /// An act: the lock must be open. It moves the lock's end, so the sockets hear of it.
+    /// An act: the lock must be open.
     pub fn actor(&self, headers: &HeaderMap) -> Result<Browser, ApiError> {
-        let browser = self.gate.may_act(headers).map_err(|r| self.refuse(r))?;
-        self.live.locks_changed();
-        Ok(browser)
+        self.gate.may_act(headers).map_err(|r| self.refuse(r))
     }
 
     pub fn target(&self, node: &str, id: &str) -> Result<Target, ApiError> {
@@ -156,18 +154,18 @@ struct Grant {
     grant: String,
 }
 
-async fn unlock(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Reply {
-    let browser = app.own_page(&headers)?;
+async fn unlock(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Result<([(HeaderName, String); 1], Json<Value>), ApiError> {
+    app.own_page(&headers)?;
     let Grant { grant } = json_body(&headers, &body)?;
-    let lock = app.gate.unlock(&browser, &grant).map_err(|r| app.refuse(r))?;
+    let (lock, cookie) = app.gate.unlock(&headers, &grant).map_err(|r| app.refuse(r))?;
     app.live.locks_changed();
-    Ok(Json(json!({"lock": lock_json(lock)})))
+    Ok(([(header::SET_COOKIE, cookie)], Json(json!({"lock": lock_json(lock)}))))
 }
 
 async fn lock(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Reply {
     let browser = app.own_page(&headers)?;
     json_body::<Value>(&headers, &body)?;
-    let lock = app.gate.close_lock(&browser);
+    let lock = app.gate.close_lock(&browser).map_err(|r| app.refuse(r))?;
     app.live.locks_changed();
     Ok(Json(json!({"lock": lock_json(lock)})))
 }
@@ -587,7 +585,7 @@ pub mod tests {
         let (unlocked, locked) = (rig.signed_in("g1"), rig.signed_in("g2"));
         rig.unlock("g3", &unlocked).unwrap();
         let fake = Fake::new(&[("mizar", true)]);
-        let state = tempfile::tempdir().unwrap();
+        let state = rig.dir;
         let fleet: Arc<dyn Fleet> = fake.clone();
         let app = Arc::new(App {
             settings: Settings { host: HOST.into(), port: 0, approver: "https://auth.example.test".into() },

@@ -112,6 +112,10 @@ pub fn card_todos(todos: &Value) -> Vec<Value> {
         .collect()
 }
 
+fn secs(ms: Option<i64>) -> Option<f64> {
+    ms.map(|ms| ms as f64 / 1000.0)
+}
+
 /// A `session.list` item as a harness@1 row, or None for an item with no R9 id. The fork lists
 /// every conversation it ever kept, so one dsh has no record of is live only while it runs or waits.
 pub fn row(item: &Value, rec: Option<&Record>, waiting: &Waiting, home: &Path) -> Option<Value> {
@@ -141,6 +145,7 @@ pub fn row(item: &Value, rec: Option<&Record>, waiting: &Waiting, home: &Path) -
         "kind": "web", "live": !stopped, "alive": !stopped, "pid": null,
         "state": state, "needs": asks.first().map(|p| p.needs()),
         "cwd": cwd, "project": project, "scope": scope,
+        "started_at": rec.and_then(|r| secs(r.created_ms)), "active_at": secs(item.get("updatedAt").and_then(Value::as_i64)),
         "parent": parent, "preset": item.get("agentPreset").cloned().unwrap_or(Value::Null),
         "pinned": rec.is_some_and(|r| r.pinned), "started_by": rec.and_then(|r| r.started_by.clone()),
         "model": rec.and_then(|r| r.model.clone()), "effort": rec.and_then(|r| r.effort.clone()),
@@ -154,6 +159,7 @@ fn stopped_row(rec: &Record) -> Value {
     json!({"session_id": rec.session_id, "fork_session_id": rec.fork_session_id, "job": null, "name": rec.name,
            "kind": "web", "live": false, "alive": false, "pid": null, "state": "stopped", "needs": null,
            "cwd": rec.cwd, "project": rec.project, "scope": rec.scope, "parent": rec.parent, "preset": null,
+           "started_at": secs(rec.created_ms), "active_at": null,
            "pinned": rec.pinned, "started_by": rec.started_by, "model": rec.model, "effort": rec.effort, "todos": [], "plan": null, "transcript": null})
 }
 
@@ -867,6 +873,7 @@ impl Sessions {
             name: spec.name.clone(),
             model: model.clone(),
             effort: spec.effort.map(str::to_string),
+            created_ms: Some(chrono::Utc::now().timestamp_millis()),
             ..Record::default()
         })
         .map_err(|e| ForkError(format!("cannot record the session: {e}")))?;
@@ -1100,9 +1107,10 @@ pub mod tests {
             let r = row(&item, rec.as_ref(), asks, home).unwrap();
             assert_eq!((r["state"].as_str(), r["live"].as_bool()), (Some(state), Some(live)), "record: {rec:?}");
         }
-        let rec = Record { session_id: R9.into(), phase: Some(Phase::Retired), pinned: true, model: Some("m".into()), effort: Some("high".into()), ..Record::default() };
+        let rec = Record { session_id: R9.into(), phase: Some(Phase::Retired), pinned: true, model: Some("m".into()), effort: Some("high".into()), created_ms: Some(1_797_500_000_500), ..Record::default() };
         r = row(&item("list_idle"), Some(&rec), &waiting, home).unwrap();
         assert_eq!((r["state"].as_str(), r["live"].clone(), r["pinned"].clone()), (Some("stopped"), json!(false), json!(true)));
+        assert_eq!((r["started_at"].as_f64(), r["active_at"].as_f64()), (Some(1_797_500_000.5), Some(1_797_501_849.552)), "epoch seconds");
         assert_eq!((r["model"].as_str(), r["effort"].as_str()), (Some("m"), Some("high")), "a row names the model and effort it runs on");
     }
 

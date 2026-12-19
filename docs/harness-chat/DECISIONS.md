@@ -81,7 +81,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Design.**
 - One circular tree, read as a phylogenetic tree: "radius means, I guess, time, and then x-axis is like somehow similarity". The rim is now, and neighbours around the ring are the most related. There is no second panel.
 - Only two kinds of line exist. A line of sessions goes straight outwards, and a branch leaves its parent as an arc along the ring. Nothing is drawn diagonally or across the circle.
-- Branches come from links and not from projects, which only set the colour. Links are: started by, cites, next in the same scope, journals read, messages sent, and git merges. Weaker relations join what is left as faint branches. A session with no relation sits in a tray.
+- Branches come from links and not from projects, which only set the colour. Links are: started by, cites, next in the same scope, journals read, messages sent, and git merges. Weaker relations join what is left as faint branches. An ended session with no relation sits in a tray (§ tree/unlinked).
 - Dragging turns the tree and moves in time, and pinching zooms. Zooming in straightens the tree. A slider folds sessions that are close together into one node with a count.
 - Selecting a session highlights the sessions it also links to and lists them. No line is drawn for these.
 - Later, not now: close sessions sliding into a straight Git-style line at high zoom.
@@ -97,7 +97,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - The terminal shows a tmux session on the machine. It stays when the page closes, and a computer can attach to the same one. A row of keys gives what a phone lacks: Esc, Tab, Ctrl and the arrows.
 - Files: browse from the session's folder, open, edit, upload, download, rename, and delete after a confirmation. The editor is CodeMirror.
 - Both work on every machine that is on, except alcor, which holds the sign-ins and approvals, and deneb, which is public.
-- One lock covers everything that acts. Reading works on the 12-hour sign-in. Sending a message, using the terminal or changing a file needs a passkey tap, which lasts until one hour after the last action. This also settles who may type into a session, under deneb-endpoint.
+- One lock covers everything that acts. Reading works on the sign-in. Sending a message, using the terminal or changing a file needs a passkey tap. § lock-length says how long each lasts. This also settles who may type into a session, under deneb-endpoint.
 
 ## cases/questions-plans-approvals, 2026-12-17
 
@@ -215,7 +215,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Design.**
 - Houston's server runs on mizar, which reaches every node but macpro. When mizar is down, Houston is down.
 - It has an address of its own, proposed as `houston.tony-xy-liu.com`. The address points at deneb, and deneb forwards the encrypted traffic to mizar unopened, as it does for alcor's address. Only mizar holds that address's private key. Tony adds the DNS record.
-- The sign-in is alcor's passkey, for 12 hours, the same as for Trilium. Nothing but the sign-in shows before it.
+- The sign-in is alcor's passkey, the same as for Trilium. § lock-length says how long it lasts. Nothing but the sign-in shows before it.
 - Reading needs the sign-in. Everything that acts also needs the passkey tap of cases/files-and-terminal.
 
 ## order, 2026-12-17
@@ -292,3 +292,26 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - Phone: one column at a time, with a bar at the bottom that switches between the three.
 
 **Where it landed.** Not built. Where New, Machines and the lock go on the phone is open.
+
+## lock-length, 2026-12-18
+
+**Question.** How long does an unlock last?
+
+**Tony's words.** "The lock and unlock also keeps coming back. That should be on like a 12 or 24 hour refresh, right?" On 24 hours, fixed from the tap: "a".
+
+**Design.**
+- An unlock lasts 24 hours from the passkey tap, used or not. A sign-in lasts as long, and an unlock renews it. This changes the one hour after the last action of § cases/files-and-terminal.
+- A restart of Houston keeps the unlock. The lock button closes it at once.
+- The cost: whoever holds an unlocked browser can act for up to a day. The device's own screen lock is the main guard.
+
+**Where it landed.** `core/plugins/houston/src/gate.rs`.
+
+## tree/unlinked, 2026-12-18
+
+**Question.** Where does a session with no link to another go?
+
+**Tony's words.** "It looks like the 2 test sessions I started on DeepSeek Harness and Codex didn't show up in the tree view." On showing the running ones in the tree: "a", in one reply with § lock-length.
+
+**Design.** A running session is always in the tree. An ended one with no links goes to the loose list. The rule carries over to the tree's redesign.
+
+**Where it landed.** `core/plugins/houston/pages/app/src/modules/tree/layout.ts`. The Codex and DeepSeek session rows also gained their start and last-activity times.

@@ -98,9 +98,9 @@ An `Entry` is `{id, kind, node, session, name, title, text, options, path, frame
 
 The server listens on `127.0.0.1:12230`. A TLS front on mizar passes `https://houston.tony-xy-liu.com` to it.
 
-Sign-in: every path but `/__auth/portal` and `/healthz` needs the cookie `__Host-houston`. A page load without it redirects to `https://auth.tony-xy-liu.com/signin?next=<url>`, and an API call answers 401 `{error: "signin", url}`. Alcor sends the browser back to `/__auth/portal?grant=&next=` with a signed grant. The cookie lasts 12 hours.
+Sign-in: every path but `/__auth/portal` and `/healthz` needs the cookie `__Host-houston`. A page load without it redirects to `https://auth.tony-xy-liu.com/signin?next=<url>`, and an API call answers 401 `{error: "signin", url}`. Alcor sends the browser back to `/__auth/portal?grant=&next=` with a signed grant. The cookie lasts 24 hours.
 
-Acting: each `POST` marked *act* needs an open lock, else it answers 423 `{error: "locked"}`. The page opens the lock with a passkey tap in alcor's frame, and the frame hands it a signed grant. The lock belongs to one signed-in browser and closes one hour after its last action. Every `POST` must name this origin in `Origin` and carry `Content-Type: application/json`.
+Acting: each `POST` marked *act* needs an open lock, else it answers 423 `{error: "locked"}`. The page opens the lock with a passkey tap in alcor's frame, and the frame hands it a signed grant. The lock belongs to one signed-in browser and closes 24 hours after the tap, used or not. The tap also renews the sign-in, so `POST /api/unlock` sets the cookie again. A restart keeps the lock. Every `POST` must name this origin in `Origin` and carry `Content-Type: application/json`.
 
 | Request | Result |
 |---|---|

@@ -144,9 +144,7 @@ pub async fn upgrade(State(app): State<Arc<App>>, headers: HeaderMap, ws: WebSoc
 
 /// How long until the sign-in or the open lock ends, whichever is first.
 pub fn next_end(app: &App, browser: &Browser) -> Duration {
-    let ends = [Some(browser.until), app.gate.lock_of(browser).until];
-    let soonest = ends.into_iter().flatten().min().unwrap_or(browser.until);
-    Duration::from_secs((soonest - crate::util::now_s()).max(1) as u64)
+    Duration::from_secs((app.gate.next_end(browser) - crate::util::now_s()).max(1) as u64)
 }
 
 fn sessions_push(snapshot: &Snapshot) -> Value {
