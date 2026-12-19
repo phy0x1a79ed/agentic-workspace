@@ -14,12 +14,11 @@ sign-ins
 
 ## Waiting on the user
 
-- authenticator: approve `briefs/authenticator.md`. His approval covers the new project `authenticator`, its scopes `opus` and `astra`, and the two top-level sessions. The acceptance tests come first. Claude's weekly allowance stood at 77 percent on 2026-12-18 and resets on 2026-12-19 at 15:00.
-- authenticator: before the China trip, about June 2027, build the travel kit and test the relay from China.
 - Tony renews mizar's Claude sign-in by hand between 2026-12-19 and 2026-12-22, because `credentials` will not exist by then. He was told on 2026-12-17.
 
 ## Preferences
 
+- 2026-12-18: leave an out-of-scope detail out entirely. "out of scope. out of mind. other wise it becomes, "oh, here is a detail but please ignore it""
 - 2026-12-17: depth-first interview. "Let's just DFS interview and scope this out for now."
 - 2026-12-17: "We don't have to be too stringent on the mechanisms", because Houston may bring new approval systems.
 - From the Houston interview, 2026-12-17: ask in plain text with options A, B, C. Never use the question tool, because he reads on his phone.
@@ -59,6 +58,8 @@ sign-ins
 - Nine past sign-in requests in mizar's transcripts cover seven places. Codex, ByteDance, Fab and DeviantArt needed a credential. The UBC password reset, rigel's login screen and a game install on capella needed Tony himself. The usual blocker was a missing or wrong saved password.
 
 ## Workers
+
+- authenticator: approved 2026-12-18. Next: create the project, write the acceptance tests, then start Opus and gpt-6.3-astra, both medium, after Claude's weekly reset on 2026-12-19 at 15:00.
 
 None is running.
 

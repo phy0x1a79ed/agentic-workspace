@@ -2,7 +2,7 @@
 
 ## Purpose & Contents
 
-This is the one brief for both builders of the authenticator. It holds the goal, the required behaviour, the limits and how the two builds are judged. The reasons are in `../DECISIONS.md` § authenticator. Nobody starts until Tony approves this file.
+This is the one brief for both builders of the authenticator. It holds the goal, the required behaviour, the limits and how the two builds are judged. The reasons are in `../DECISIONS.md` § authenticator. Tony approved it on 2026-12-18.
 
 ## Goal
 
@@ -50,7 +50,7 @@ Tony gets an Android authenticator that he owns. It shows his sign-in codes, giv
 ### USB sync
 
 - R16. The first pairing and each renewal happen over USB, and need a fingerprint on the phone. The keys of both ends are exchanged there, not through the relay.
-- R17. A pairing lasts 35 days. Tony can choose up to 90 days at a sync. The phone and the plugin both enforce the end. After it, the app still shows codes.
+- R17. A pairing lasts 35 days. The phone and the plugin both enforce the end. After it, the app still shows codes.
 - R18. Each sync renews the pairing, saves a backup, checks the backup and installs a newer build of the app if one exists. The phone and the PC both show the result or the step that failed.
 - R19. The plugin raises a reminder 7 days before the pairing ends.
 
@@ -64,7 +64,7 @@ Tony gets an Android authenticator that he owns. It shows his sign-in codes, giv
 
 ## Left out of this build
 
-The USB travel kit, forwarding of texted codes, iPhone, Google push, the real `secrets` and `handles` plugins, and any deploy.
+Forwarding of texted codes, iPhone, Google push, the real `secrets` and `handles` plugins, and any deploy.
 
 ## Limits
 
