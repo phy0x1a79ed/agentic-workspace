@@ -45,7 +45,7 @@ An `Item` has `id` (stable, unique in the session), `at` (epoch ms) and `kind`:
 | `text` | `text` (markdown, what the agent says) |
 | `tool` | `tool`, `title` (one line a person can read, such as the command's description or the file's name), `input` (text, cut at 4,000 characters), `cut` |
 | `tool_result` | `for` (the id of its `tool` item), `error` (boolean), `text` (cut at 4,000 characters), `cut`, `images` |
-| `file` | `path`, `caption` (a file the agent shows to a person) |
+| `file` | `path`, `caption` (a file the agent shows to a person, or a picture that Codex views) |
 | `notice` | `text` (compaction, interruption, API error) |
 
 Reasoning is left out. A `system` message is text that the harness or a hook put in, not a person or an agent: reminders, command output, task notifications.
@@ -120,7 +120,8 @@ Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST 
 | `GET /api/me` | `{subject, signed_in_until, approver_origin}` |
 | `POST /api/signout {}` | `{}`. Revoke this browser's Houston session and clear its cookie. Show `/signed-out` so the shared portal waits for an explicit sign-in link. |
 | `GET /api/sessions` | `{sessions: [Session], nodes: [{node, ok, error}]}` |
-| `GET /api/tree?days=30` | `{nodes: [TreeNode], edges: [TreeEdge], at}`, below |
+| `GET /api/tree?days=30` | `{nodes: [TreeNode], edges: [TreeEdge], projects: [name], at}`, below |
+| `GET /api/where/{id}` | `{node}`, the machine that holds the chat of an ended session. 404 `gone` when none does |
 | `GET /api/models?node=` | `reflection models` of that node, and `nodes` |
 | `GET /api/session/<node>/<id>/read?before=&after=&limit=` | the harness's `read` |
 | `POST /api/session/<node>/<id>/send {text}` | `{submitted, confirmed, feedback?}`. `feedback: true` says that `text` rejected a proposed plan and is not a message of its own |
@@ -156,6 +157,8 @@ Errors are `{error: <code>, detail}`. Times in `me` and the sessions are epoch m
 ### The tree
 
 A `TreeEdge` is `{from, to, kind, main}`. `from` is the older session. `kind` is `cites`, `opened`, `started` or `continues` (the same scope). A session has at most one `main` edge to it, which places it in the tree. The page shows the others only for the selected session.
+
+`projects` only grows, and the index of a project gives its colour. `node` is empty when no record names the machine.
 
 A node's `project` is null for a session that stands apart from the projects. The rules are in `DECISIONS.md` § tree/parents.
 
