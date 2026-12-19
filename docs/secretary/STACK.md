@@ -10,10 +10,12 @@ Tony, 2026-12-17: "I want like a special persistent agent for me that could act 
 
 ## Current
 
-authenticator/usb
+sign-ins
 
 ## Waiting on the user
 
+- authenticator: approve `briefs/authenticator.md`. His approval covers the new project `authenticator`, its scopes `opus` and `astra`, and the two top-level sessions. The acceptance tests come first. Claude's weekly allowance stood at 77 percent on 2026-12-18 and resets on 2026-12-19 at 15:00.
+- authenticator: before the China trip, about June 2027, build the travel kit and test the relay from China.
 - Tony renews mizar's Claude sign-in by hand between 2026-12-19 and 2026-12-22, because `credentials` will not exist by then. He was told on 2026-12-17.
 
 ## Preferences
@@ -26,14 +28,7 @@ authenticator/usb
 ## Stack (top first)
 
 - sign-ins: "Please, do this sign in for me with that agent"
-  - authenticator: "possible to have our own authenticator app that also allows a tunnel for AWM?" On the build: "A, but full authenticator with the USB sync and port to AWM for secretary automation", then "so we need to scope that out first". No build starts before this topic closes and Tony sees the brief.
-    - usb: "once per month USB connect verify and refresh". Open: which machine the phone plugs into, and what each connection does.
-    - approve: proposed one tap per code. Not confirmed in words.
-    - port: how AWM asks for a code and who may ask. Proposed: an awm plugin takes the place of the 2FAS server and extension, and a code is a handle that only the browser opens.
-    - recovery: "some recovery path in case I change/lose phones". Proposed: revoke the old phone from Houston, restore an encrypted backup with a recovery key on paper, and print the main accounts' own recovery codes. The backup stays off alcor, and its key differs from the vault's.
-    - race: "I just got codex and want to try a parallel build with opus med and astra med". Proposed: one brief, one start commit, a scope each, tests written beforehand. Models: opus medium on Claude Code and gpt-6.3-astra medium on Codex.
-    - Facts, read from source on 2026-12-18, nothing built: the 2FAS Android app (GPL-3.0, commit 4ad83b2b, about 44,000 lines) has the tap-to-approve flow. Its server address sits in one place, `NetworkModule.kt:42`. It gets requests by Google push, so a fork needs its own Firebase project or another way to wake. Its server sees the site names, and hands out the browser's key at pairing. Its signing files are encrypted, so a fork signs with its own key. Aegis has no internet permission.
-    - Facts: Tony's phone is `tonys-s26` on Tailscale, Android. altair has 16 cores, KVM and Docker but no Android tools. mizar has 4 cores and no KVM. Texted codes belong to `accounts`.
+  - The authenticator is closed. What is left here: anything about sign-ins that `secrets` and the authenticator do not cover.
 - purchases: "can you help me buy peanuts on Amazon? ... bring it all the way up, and then I just do one approval and it goes through." and "buying stays off. That's reasonable."
 - accounts: "I want this to be plugged in to everything that I can plug into." He named UBC mail, Google Calendar, Slack and Wealthsimple. Text messages: his phone is unknown.
 - watching: "help me keep track of key events and help me schedule"
@@ -69,4 +64,4 @@ None is running.
 
 ## Closed
 
-- gate, action-window, peers, passwords, handles
+- gate, action-window, peers, passwords, handles, authenticator

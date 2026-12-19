@@ -93,3 +93,21 @@ This file holds one section per closed topic of the helper agent interview, in t
 - Filling belongs to the browser. `secrets` only holds secrets and decides who gets them.
 
 **Where it landed.** Design only. The helper is its first user. Every agent may use it later.
+
+## authenticator, 2026-12-18
+
+**Question.** How does the secretary get past a sign-in code, and how does Tony keep control of his codes?
+
+**Tony's words.** "possible to have our own authenticator app that also allows a tunnel for AWM?" "once per month USB connect verify and refresh". "some recovery path in case I change/lose phones". "full authenticator with the USB sync and port to AWM for secretary automation". "I will travel to china and it must work then." "the trip is in like 6 months, dont worry about it".
+
+**Design.**
+- Fork the 2FAS Android app. It already has code storage and a flow that approves a request from another machine. Writing one from scratch would repeat the parts where a bug locks Tony out.
+- The setup keys stay on the phone, apart from the passwords in the vault.
+- Each login has a level, set only on the phone. An open login's code goes out with no tap. A confirm login needs a fingerprint. Banks and Wealthsimple are never. The cost of automatic codes is that whoever takes over alcor can also get the codes of open logins. A limit and a notice on each code reduce it.
+- Only the secretary can ask, and the code goes straight to the browser.
+- The phone holds its own connection to a relay on deneb. Google push is out, because it may not work in China. Tailscale is out as the path, because Android runs one VPN at a time. Google push returns only if Samsung keeps closing the connection.
+- The phone plugs into capella or lyra once a month. The sync renews the pairing, saves and checks a backup, and updates the app. The backup goes to the PC and mizar, never alcor.
+- Recovery needs the backup and a recovery key on paper. Before the China trip, about June 2027, a travel kit adds a USB stick with the app and the backup, and a test of the relay from China.
+- Opus and Astra, both at medium effort, build the whole thing from one brief. Tests decide first, then a blind review by both models, then Tony.
+
+**Where it landed.** The brief is `briefs/authenticator.md`. It waits for Tony's approval.
