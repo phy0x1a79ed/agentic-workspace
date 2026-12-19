@@ -37,7 +37,6 @@ The harness work (feat/cxh, SDK 0.4.0, the contract) is in `release` since 12e83
 
 ## Waiting on the user
 
-- 2026-12-18: the tree. Tony is thinking: "let me think about the tree a little more". Wait for him, and do not repeat the question on quiet time (A squeeze it, recommended; B order only).
 - 2026-12-18: Tony's try of release 869ccfc2 after a reload: Qwen, Codex, dictation, Machines, the chat's look.
 - First use of Houston behind the sign-in: chat, the lock, Events, plans, Files, the terminal, voice and Machines. His findings start the next round.
 - Whether to prune about 814 MB of Docker build cache on alcor.
@@ -50,6 +49,16 @@ First use, 2026-12-18. Session "harness chat support" supports Tony while he tri
 - first-use-fixes: in release 869ccfc2. Tony has yet to try it. A Codex or DeepSeek start no longer asks for Remote Control, a model with no effort levels can start, the form comes filled in and its model list is kept, dictation on alcor is visible to mizar, the dictation error closes, and the chat has no assistant bubbles and softer colours.
 - machines-slow: "Machine's page is also dead slow". Reproduced: the page holds one request per machine for 20 s, seven fill the six HTTP/1.1 connections a browser gives a site, and any other request waited 18.8 s. The front on mizar now speaks HTTP/2 (cloud feat/houston). Check with Tony that the page fills.
 - tree-rework (current): "there's a fair bit of design rework I want from the large tree view".
+  - Agreed 2026-12-18 (Tony: "your understanding is correct"), the arc is replaced:
+    - Zoomed in: the root is on the left, one session per row, scrolled up and down, names in a column at the right. Related sessions are adjacent, and project is the fallback group.
+    - One dot per session, at now or its last activity, so live ones line up at the right. A branch leaves the parent where the child started. No start dot.
+    - Zooming out bends the rows until they close into the full ring of all projects. It grows from one point. The old part near it is compressed and summarized, and the current tips get the space.
+    - Squeezed time sets the line length, so lifespan still shows. A child starts at least one step right of its parent's start.
+    - A button hides ended sessions. An ended ancestor of a running session stays as a faint line.
+    - A button finds the open chat's session and centres it up and down. Tony: "finds it in the tree and puts it in the center relative to like up down in the new layout".
+    - A link is drawn when a session opens another's full journal. Tony: "not just searched, but actually opened the full journal to read". awm records it (`journal reads`), and the server does not send it to the page yet. No dashed lines.
+  - tree/parents (open): several parents. Today the strongest link wins, then the newest parent, and the others show only as chips in the details. Last 30 days, 100 sessions: 24 citations, 297 reads. 20 sessions have a cited parent and 56 a read one. 32 have two or more, 11 have six or more.
+  - Next: a mock with real sessions for his phone, then the build.
   - tree/axes: "the labels go left to right, but if the timeline goes up and down, then when we want to have like a lot of density, which is we have a lot of sessions, right? So the sessions should actually go up and down, and then time can probably go left to right". Sessions stack vertically, one label line each, and time runs left to right. This reopens DECISIONS § tree/layout: ask whether the 90-degree arc stays or the tree becomes straight rows. The session strip then runs down the side, not along the bottom.
   - tree/space: "I think about how to best use the space. Because right now a lot of space is wasted due to just like aligning it with time". It must fit a side column.
   - tree/session-strip: "a timeline style visualization that just stays like a bottom panel that shows the current slice that the main window is showing. And this is just for the sessions. This is the other axis that's not time, but it'll look like a timeline scrubber thing". The strip holds every session in order of angle, and a window on it marks and moves the slice in view.
@@ -63,6 +72,7 @@ First use, 2026-12-18. Session "harness chat support" supports Tony while he tri
 - capella-windows-logs, 2026-12-18: `strata.exe --info`, a short check that Strata runs at each cold start, crashes every time (access violation in ucrtbase.dll), and the engine then starts and works. No display driver error today. The NVIDIA card logged driver errors on 2026-12-11 19:18 and 2026-12-14 21:45 to 21:47. Windows saved a display watchdog dump on 2026-12-17 07:53. At 13:22 on 2026-12-18 Windows ran out of free TCP ports once, cause not looked into.
 - ds-move: a DeepSeek session's `reflection cd` failed once at the end of its turn, because `session.list` on 127.0.0.1:12311 did not answer. The same move worked on a second try 10 s later. `move_when_idle` (`core/plugins/dsh/src/sessions.rs`) does not try again.
 - slow-start-feedback: Qwen works from Houston (2026-12-18): 63 s to load, 22 s to read about 25,000 tokens of instructions, 1.5 s to write. The page must say "loading the model", "GPU busy" or the error during that wait. The gate's `GET /status` gives the state and the reason.
+- voice-conflict (watch, do not chase yet): Tony, 2026-12-18: "there was a bit of a fight between the voice inputs on Claude.ai versus the input from the input tool that we created. Even though it was off". He tells us if it happens again. Then check whether Houston still holds the microphone or a dictation socket while it is off.
 - model-serving: a plugin of its own that serves models, after the tree work. Tony, 2026-12-18: "We need like a model serving plugin on Capella." "It could be like a general one because we may want to also have it host on the various like HPC platforms. One would be like a 3-hour allocation or so. Could be good for like defined tasks."
   - Today: Strata on capella's RX 6900 XT behind `core/plugins/dsh/local/gate.py`, a user unit installed by hand, which only dsh is set up to use.
   - Two lifetimes: on demand with an idle stop (capella), and a fixed allocation that ends at a set time (HPC). One address and one status for both.

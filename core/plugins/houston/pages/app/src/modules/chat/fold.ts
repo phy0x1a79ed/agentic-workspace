@@ -49,3 +49,22 @@ export function buildRows(items: Item[]): Row[] {
   for (const r of rows) if (r.kind === 'fold') r.key = `f:${r.steps[0].id}`;
   return rows;
 }
+
+const LISTED = 5;
+
+/** `mcp__awm__reflection` reads as `awm reflection`. */
+const toolName = (tool: string) => tool.replace(/^mcp__/, '').replace(/__/g, ' ');
+
+/** What a fold's steps ran, by tool, the most used first. From a sixth tool on, the fifth place counts the rest. */
+export function summarize(steps: Step[], running = false): string {
+  const counts = new Map<string, number>();
+  for (const { tool } of steps) if (tool) counts.set(toolName(tool.tool), (counts.get(toolName(tool.tool)) ?? 0) + 1);
+  if (!counts.size) return steps.length === 1 ? steps[0].title : `${steps.length} messages`;
+  const tools = [...counts].sort((a, b) => b[1] - a[1]);
+  const shown = tools.length > LISTED ? tools.slice(0, LISTED - 1) : tools;
+  const alone = tools.length === 1 && tools[0][1] === 1;
+  const parts = shown.map(([name, n]) => (alone ? name : `${name} ${n === 1 ? 'once' : `${n} times`}`));
+  if (shown.length < tools.length) parts.push(`and ${tools.length - shown.length} other tools`);
+  const failed = steps.filter((s) => s.result?.error).length;
+  return `${running ? 'Working, ran' : 'Ran'} ${parts.join(', ')}${failed ? `, ${alone ? '' : `${failed} `}failed` : ''}`;
+}
