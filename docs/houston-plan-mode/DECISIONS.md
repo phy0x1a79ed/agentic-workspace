@@ -25,3 +25,24 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - Only the Approve click in Events approves a plan. It ends plan mode. No message approves.
 
 **Where it landed.** Not built.
+
+## approve-moment, 2026-12-18
+
+**Question.** When does the plan panel appear, and when can Tony press Approve?
+
+**Tony's words.** "Panel shows when first draft is pretty simple, and then it stays like us forever. Approve unlocks when the agent proposes, and then locks again. On reject. So if I message anything back. And it reappears again when the agent proposes." "I don't think the panel needs any more status. It could just be like a scrollable text panel."
+
+**Design.** One state machine for all three harnesses:
+
+| State | Entered when | Panel | Approve |
+|---|---|---|---|
+| no plan | the session has no plan doc | absent | absent |
+| drafting | the first draft is written, or Tony sends a message while a plan is proposed | shows the current doc | absent |
+| proposed | the agent proposes the plan | shows the current doc | present |
+| approved | Tony presses Approve, which ends plan mode | stays | absent |
+
+- The panel is scrollable text with no status label. The Approve button is the status.
+- The panel stays for good, also after approval. A new draft returns the session to drafting.
+- Approve counts for the version on the screen. When the doc changed since, Houston shows the new version and approves nothing. (Proposed to Tony, who did not object.)
+
+**Where it landed.** Not built.
