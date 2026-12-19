@@ -330,3 +330,19 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - `start_other` gains no parameter.
 
 **Where.** The three copies of the text must agree: `core/plugins/cch/src/lifecycle.rs`, `core/plugins/cxh/src/brief.rs` and `core/plugins/dsh/src/brief.rs`.
+
+## tree/parents (2026-12-18)
+
+**Question.** A session can have several parents. Which one places it in the tree, and what makes a parent?
+
+**Tony.** "we need to differentiate read vs search hit" and "then cited > opened > started > same scope". On the confounders: "there are cases of cross misc opens. have a look at teh misc session and also find the plans for a general secretary agent... these will confound the opened by metric". On sessions with no project: "A".
+
+**Design.**
+- The main parent is the strongest link: cited, then opened, then started, then same scope. The first one opened wins a tie.
+- Opened means that the session fetched that one journal in full. A search hit or a list does not count. awm must record the two apart: today `session_reads` also holds every journal of a list, and one session shows 88 parents.
+- An open counts only inside one project. A citation counts anywhere, because the agent made it on purpose.
+- A session with no project, such as misc or the secretary, stands apart in its own group. Its opens and starts make no main parent in either direction. The sessions it starts sit in their own projects. Selecting one shows the link. Its citations count.
+- "No project" is where the session itself is, not where it posted a journal.
+- A parent is always the older session.
+
+**Evidence.** Last 30 days, 100 sessions, with a lone fetch standing in for an open: of 55 opens with no citation, 41 stay and 14 cross projects. 46 sessions get a parent from a citation or an open, and 14 have two or more.
