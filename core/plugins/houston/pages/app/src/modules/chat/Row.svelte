@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isPicture as picture } from '../../lib/attached';
   import { when } from '../../lib/format';
   import { basename } from '../../lib/paths';
   import type { ModuleContext } from '../../lib/types';
@@ -6,10 +7,10 @@
   import Fold from './Fold.svelte';
   import type { Row } from './fold';
   import Markdown from './Markdown.svelte';
+  import Said from './Said.svelte';
 
   let { row, running = false, ctx, node }: { row: Row; running?: boolean; ctx: ModuleContext; node: string } = $props();
 
-  const picture = (path: string) => /\.(png|jpe?g|gif|webp|avif)$/i.test(path);
   let gone = $state(false);
   function probe(_: HTMLElement, path: string) { if (!picture(path)) void check(path); }
   const open = (path: string) => void ctx.space.post('open_file', { node, path });
@@ -54,12 +55,7 @@
   </div>
 {:else}
   <div class="m u">
-    <div class="b">
-      {row.item.text}
-      {#each row.item.images ?? [] as img (img.ref)}
-        <span class="imgchip"><Icon name="image" /> Image ({img.mime})</span>
-      {/each}
-    </div>
+    <Said message={row.item.text} {ctx} {node} images={row.item.images} />
     <span class="meta">{when(row.item.at)}</span>
   </div>
 {/if}
@@ -69,9 +65,9 @@
   .m.u { align-self: flex-end; align-items: flex-end; }
   .m.a { max-width: 100%; align-self: stretch; }
   .m.peer, .m.file { align-self: flex-start; }
-  .b { padding: 9px 13px; border-radius: 14px; overflow-wrap: anywhere; white-space: pre-wrap; min-width: 0; max-width: 100%; }
+  .m :global(.b) { padding: 9px 13px; border-radius: 14px; overflow-wrap: anywhere; white-space: pre-wrap; min-width: 0; max-width: 100%; }
   .m.u { max-width: 80%; }
-  .m.u .b { background: var(--s2); }
+  .m.u :global(.b) { background: var(--s2); }
   .m.a .b { padding: 0; white-space: normal; line-height: 1.6; }
   .m.peer .b { background: none; border-left: 2px solid var(--agent); border-radius: 0; padding: 2px 12px; }
   .meta { font-size: 12px; color: var(--tx3); }
@@ -85,5 +81,4 @@
   .fcard b { overflow-wrap: anywhere; font-family: var(--mono); font-size: 13px; }
   .fcard small { font-family: var(--mono); color: var(--tx3); overflow-wrap: anywhere; }
   .cap { font-size: 13px; color: var(--tx2); margin-top: 2px; }
-  .imgchip { display: flex; align-items: center; gap: 6px; font-size: 13px; margin-top: 6px; opacity: .85; }
 </style>

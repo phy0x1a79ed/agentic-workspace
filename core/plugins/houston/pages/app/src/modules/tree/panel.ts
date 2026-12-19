@@ -46,9 +46,9 @@ export class Panel {
   setRunning(on: boolean) { this.runner.ariaPressed = String(on); }
   setFind(on: boolean) { this.finder.disabled = !on; }
 
-  hint(text = 'Tap a session to open its chat. Pinch or slide to bend the rows into the ring.') {
+  hint(text = '') {
     const states = [STATE.waiting, STATE.busy, STATE.idle, STATE.stopped];
-    this.sheet.innerHTML = `<div class="hx-states">${states.map((s) => `<span><i style="${s.color ? `background:${s.color};border-color:${s.color}` : ''}"></i>${s.word}</span>`).join('')}</div><div class="hx-m">${esc(text)}</div>`;
+    this.sheet.innerHTML = `<div class="hx-states">${states.map((s) => `<span><i style="${s.color ? `background:${s.color};border-color:${s.color}` : ''}"></i>${s.word}</span>`).join('')}</div>${text ? `<div class="hx-m">${esc(text)}</div>` : '<div class="hx-m hx-tip">Tap a session to open its chat. Pinch or slide to bend the rows into the ring.</div>'}`;
   }
 
   details(s: Details) {

@@ -64,6 +64,14 @@ Every session on every harness lists the tool `basic`, beside `gateway` and `too
 
 An image zooms by pinch, wheel or double tap, and pans with one finger or a drag. While it fits, a swipe still changes the tab. Fit brings the whole image back. `modules/files/Picture.svelte`.
 
+## chat/attachments and chat/phone, 2026-12-19
+
+**Tony's words.** "I cant paste a screen shot into chat. And the phone view is cluttered vertically". "The paste just places a local path into chat".
+
+- A file added to a message shows as a thumbnail or a name above the box, and the sent message shows it. The message itself carries one `Attached: <path>` line per file (`lib/attached.ts`). The agent opens the file from that path.
+- Chrome on Android pastes no image into a text box. On a phone the + menu holds Paste image, Attach file and Plan mode.
+- On a phone the header holds the name, state, context, model and machine in two lines. The Plan bar shows only while planning or while a plan waits. The home screens have no title bar.
+
 ## cases/images-and-files, 2026-12-17
 
 **Question.** How do files go both ways, and does the chat keep a copy or a link?

@@ -18,6 +18,7 @@
   const sessions = fact(space, 'sessions');
   const selected = fact(space, 'selected');
   const events = fact(space, 'events');
+  const about = fact(space, 'about');
 
   const wide = matchMedia('(min-width: 1100px)');
   let desk = $state(wide.matches);
@@ -37,7 +38,6 @@
   const waiting = $derived((events.value ?? []).filter((e) => e.waiting && e.node === selected.value?.node && e.session === selected.value?.id).length);
   const shownTab = $derived(desk && tab === 'chat' ? 'events' : tab);
   const leftView = $derived(desk && home === 'machines' ? 'tree' : home);
-  const titles: Record<Home, string> = { tree: 'Sessions', events: 'Events', machines: 'Machines' };
 
   space.set('selected', null);
   space.set('events', []);
@@ -163,7 +163,6 @@
 </script>
 
   <div id="home">
-    <header id="hhead"><h1>{titles[home]}</h1></header>
     <div id="hbody">
       <section class="hv fill" class:on={leftView === 'tree'}>
         <div class="treebar">
@@ -199,7 +198,14 @@
       <button class="back" onclick={back} aria-label="Back to sessions"><Icon name="back" /></button>
       <div class="nm">
         <div class="sname">{session?.name ?? selected.value?.id ?? ''}</div>
-        {#if session}<span class="pill {session.state}"><i></i>{stateLabel[session.state]}</span>{/if}
+        {#if session}
+          <div class="sub">
+            <span class="pill {session.state}"><i></i>{stateLabel[session.state]}</span>
+            <span class="about">
+              {#if about.value?.percent != null}<span class:warn={about.value.percent >= 75}>{about.value.percent}% full</span>{' · '}{/if}{about.value?.model ? `${about.value.model} · ` : ''}{session.node}
+            </span>
+          </div>
+        {/if}
       </div>
       {#if session && session.state !== 'stopped'}
         {#if retiring?.id !== session.id}
