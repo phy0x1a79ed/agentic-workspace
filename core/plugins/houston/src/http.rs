@@ -770,7 +770,7 @@ pub mod tests {
         assert_eq!(site.fake.calls.lock().unwrap().last().unwrap().3, json!({"to": {"id": CC}, "confirm": true}));
         site.fake.say("mizar", "stop", json!({"ok": false, "reason": "no such session"}));
         let (status, _, body) = ask(&site, Method::POST, &uri, &json_headers(&site.signed_in), HOST, "{}").await;
-        assert_eq!((status, body["message"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("no such session")));
+        assert_eq!((status, body["detail"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("no such session")));
     }
 
     fn event(site: &Site, kind: Kind, options: &[&str]) -> Entry {
