@@ -343,5 +343,6 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - A session with no project, such as misc or the secretary, stands apart in its own group. Its opens and starts make no main parent in either direction. The sessions it starts sit in their own projects. Selecting one shows the link. Its citations count.
 - "No project" is where the session itself is, not where it posted a journal.
 - A parent is always the older session.
+- Lines to the other parents show only for the selected session. Tony: "I can go with A."
 
 **Evidence.** Last 30 days, 100 sessions, with a lone fetch standing in for an open: of 55 opens with no citation, 41 stay and 14 cross projects. 46 sessions get a parent from a citation or an open, and 14 have two or more.
