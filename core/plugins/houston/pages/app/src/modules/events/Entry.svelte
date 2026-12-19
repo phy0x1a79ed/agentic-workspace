@@ -38,7 +38,7 @@
       onchanged();
     } catch (e) {
       if (e instanceof ApiError && e.code === 'closed') onchanged();
-      error = e instanceof ApiError ? (e.status === 423 ? 'Not unlocked.' : e.detail || e.code) : 'Not sent.';
+      error = e instanceof ApiError ? e.detail || e.code : 'Not sent.';
     } finally {
       busy = false;
     }

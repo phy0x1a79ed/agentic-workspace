@@ -78,7 +78,7 @@
       confirming = null;
       await load();
     } catch (e) {
-      stopError = e instanceof ApiError && e.status === 423 ? 'Not unlocked.' : fail(e) || 'Not stopped.';
+      stopError = fail(e) || 'Not stopped.';
     }
   }
 

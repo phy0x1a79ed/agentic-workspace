@@ -19,7 +19,7 @@ use crate::conv::{self, ReadQuery, Target};
 use crate::events::{self, Entry, Events, Kind, State as Closed};
 use crate::files;
 use crate::fleet::Fleet;
-use crate::gate::{Browser, Gate, Lock, Refusal};
+use crate::gate::{Browser, Gate, Refusal};
 use crate::live::{self, Live};
 use crate::machines;
 use crate::voice;
@@ -97,16 +97,11 @@ fn ms(secs: i64) -> i64 {
     secs * 1000
 }
 
-pub fn lock_json(lock: Lock) -> Value {
-    json!({"open": lock.open, "until": lock.until.map(ms)})
-}
-
 impl App {
     pub fn refuse(&self, refusal: Refusal) -> ApiError {
         let detail = refusal.to_string();
         match refusal {
             Refusal::SignIn => ApiError::new(401, "signin", &detail).with("url", json!(self.gate.sign_in_url("/"))),
-            Refusal::Locked => ApiError::new(423, "locked", &detail),
             Refusal::Origin => ApiError::new(403, "origin", &detail),
             Refusal::Grant(_) => ApiError::new(403, "grant", &detail),
         }
@@ -116,14 +111,8 @@ impl App {
         self.gate.may_read(headers).map_err(|r| self.refuse(r))
     }
 
-    /// A POST that changes no session: from the page, not yet locked.
-    fn own_page(&self, headers: &HeaderMap) -> Result<Browser, ApiError> {
+    pub fn own_page(&self, headers: &HeaderMap) -> Result<Browser, ApiError> {
         self.gate.own_page(headers).map_err(|r| self.refuse(r))
-    }
-
-    /// An act: the lock must be open.
-    pub fn actor(&self, headers: &HeaderMap) -> Result<Browser, ApiError> {
-        self.gate.may_act(headers).map_err(|r| self.refuse(r))
     }
 
     pub fn target(&self, node: &str, id: &str) -> Result<Target, ApiError> {
@@ -146,28 +135,14 @@ pub fn json_body<T: DeserializeOwned>(headers: &HeaderMap, body: &Bytes) -> Resu
 
 async fn me(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
     let browser = app.reader(&headers)?;
-    Ok(Json(json!({"subject": SUBJECT, "signed_in_until": ms(browser.until), "lock": lock_json(app.gate.lock_of(&browser)), "unlock_url": app.gate.unlock_url(&browser)})))
+    Ok(Json(json!({"subject": SUBJECT, "signed_in_until": ms(browser.until), "approver_origin": app.settings.approver})))
 }
 
-#[derive(Deserialize)]
-struct Grant {
-    grant: String,
-}
-
-async fn unlock(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Result<([(HeaderName, String); 1], Json<Value>), ApiError> {
-    app.own_page(&headers)?;
-    let Grant { grant } = json_body(&headers, &body)?;
-    let (lock, cookie) = app.gate.unlock(&headers, &grant).map_err(|r| app.refuse(r))?;
-    app.live.locks_changed();
-    Ok(([(header::SET_COOKIE, cookie)], Json(json!({"lock": lock_json(lock)}))))
-}
-
-async fn lock(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Reply {
+async fn sign_out(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Result<([(HeaderName, String); 1], Json<Value>), ApiError> {
     let browser = app.own_page(&headers)?;
     json_body::<Value>(&headers, &body)?;
-    let lock = app.gate.close_lock(&browser).map_err(|r| app.refuse(r))?;
-    app.live.locks_changed();
-    Ok(Json(json!({"lock": lock_json(lock)})))
+    let cookie = app.gate.sign_out(&browser).map_err(|r| app.refuse(r))?;
+    Ok(([(header::SET_COOKIE, cookie)], Json(json!({}))))
 }
 
 async fn sessions(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
@@ -260,7 +235,7 @@ struct Say {
 }
 
 async fn send(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>, body: Bytes) -> Reply {
-    app.actor(&headers)?;
+    app.own_page(&headers)?;
     let Say { text } = json_body(&headers, &body)?;
     if text.trim().is_empty() {
         return Err(ApiError::new(400, "empty", "there is nothing to send"));
@@ -270,7 +245,7 @@ async fn send(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)):
 }
 
 async fn interrupt(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>, body: Bytes) -> Reply {
-    app.actor(&headers)?;
+    app.own_page(&headers)?;
     json_body::<Value>(&headers, &body)?;
     let target = app.target(&node, &id)?;
     Ok(Json(conv::interrupt(app.fleet.as_ref(), &target).await?))
@@ -348,13 +323,13 @@ fn reply_to(entry: &Entry, a: &EventAnswer) -> Result<String, ApiError> {
 }
 
 async fn event_answer(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
-    app.actor(&headers)?;
+    app.own_page(&headers)?;
     let a: EventAnswer = json_body(&headers, &body)?;
     close_event(&app, &id, Some(a)).await
 }
 
 async fn event_dismiss(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Reply {
-    app.actor(&headers)?;
+    app.own_page(&headers)?;
     json_body::<Value>(&headers, &body)?;
     close_event(&app, &id, None).await
 }
@@ -400,9 +375,9 @@ async fn work(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)):
     passed(&app, &app.target(&node, &id)?, "work", json!({}), 0).await
 }
 
-/// The session a subagent route names, after the sign-in, or after the lock when `act`.
+/// The session a subagent route names, with an origin check for writes.
 fn work_target(app: &App, headers: &HeaderMap, act: bool, (node, id, wid): &(String, String, String)) -> Result<Target, ApiError> {
-    if act { app.actor(headers)? } else { app.reader(headers)? };
+    if act { app.own_page(headers)? } else { app.reader(headers)? };
     safe(wid, "_-:.", 128).then_some(()).ok_or_else(|| ApiError::new(400, "bad_id", "not a work id"))?;
     app.target(node, id)
 }
@@ -444,7 +419,7 @@ struct Start {
 }
 
 async fn start(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Reply {
-    app.actor(&headers)?;
+    app.own_page(&headers)?;
     let Start { node, platform, model, effort } = json_body(&headers, &body)?;
     app.known_node(&node)?;
     if !["cc", "cx", "ds"].contains(&platform.as_str()) || !safe(&model, "._:/-", 64) || !(effort.is_empty() || safe(&effort, "._:/-", 64)) {
@@ -527,8 +502,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route(crate::gate::CALLBACK, get(portal))
         .route("/api/me", get(me))
-        .route("/api/unlock", post(unlock))
-        .route("/api/lock", post(lock))
+        .route("/api/signout", post(sign_out))
+        .route("/signed-out", get(|| async { Html(r#"<!doctype html><title>Houston</title><p>Signed out of Houston.</p><a href="/">Sign in</a>"#) }))
         .route("/api/sessions", get(sessions))
         .route("/api/tree", get(tree))
         .route("/api/models", get(models))
@@ -575,15 +550,13 @@ pub mod tests {
         pub app: Arc<App>,
         pub router: Router,
         pub fake: Arc<Fake>,
-        pub unlocked: HeaderMap,
-        pub locked: HeaderMap,
+        pub signed_in: HeaderMap,
         _state: tempfile::TempDir,
     }
 
     pub fn site() -> Site {
         let rig = Rig::new();
-        let (unlocked, locked) = (rig.signed_in("g1"), rig.signed_in("g2"));
-        rig.unlock("g3", &unlocked).unwrap();
+        let signed_in = rig.signed_in("g1");
         let fake = Fake::new(&[("mizar", true)]);
         let state = rig.dir;
         let fleet: Arc<dyn Fleet> = fake.clone();
@@ -599,7 +572,7 @@ pub mod tests {
             models: Mutex::default(),
             fleet,
         });
-        Site { router: router(app.clone()), app, fake, unlocked, locked, _state: state }
+        Site { router: router(app.clone()), app, fake, signed_in, _state: state }
     }
 
     pub async fn ask(site: &Site, method: Method, uri: &str, headers: &HeaderMap, host: &str, body: &str) -> (StatusCode, HeaderMap, Value) {
@@ -628,23 +601,37 @@ pub mod tests {
         let (status, headers, _) = ask(&site, Method::GET, "/", &page, HOST, "").await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert!(headers[header::LOCATION].to_str().unwrap().starts_with("https://auth.example.test/signin?next="));
-        assert_eq!(ask(&site, Method::GET, "/api/me", &site.locked, HOST, "").await.0, StatusCode::OK);
+        let (status, _, me) = ask(&site, Method::GET, "/api/me", &site.signed_in, HOST, "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(me, json!({"subject": "tony", "signed_in_until": 1_086_400_000, "approver_origin": "https://auth.example.test"}));
     }
 
     #[tokio::test]
-    async fn an_act_needs_the_open_lock_and_the_pages_own_origin() {
+    async fn sign_out_requires_our_origin_and_revokes_the_cookie() {
+        let site = site();
+        let mut headers = json_headers(&site.signed_in);
+        headers.remove(header::ORIGIN);
+        assert_eq!(ask(&site, Method::POST, "/api/signout", &headers, HOST, "{}").await.0, StatusCode::FORBIDDEN);
+        let (status, response, _) = ask(&site, Method::POST, "/api/signout", &json_headers(&site.signed_in), HOST, "{}").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(response[header::SET_COOKIE].to_str().unwrap().contains("Max-Age=0"));
+        assert_eq!(ask(&site, Method::GET, "/api/me", &site.signed_in, HOST, "").await.0, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn an_act_needs_sign_in_and_the_pages_own_origin() {
         let site = site();
         site.fake.say("mizar", "send", json!({"ok": true, "submitted": true, "confirmed": "record"}));
         let uri = format!("/api/session/mizar/{CC}/send");
         let say = r#"{"text": "hello"}"#;
-        assert_eq!(ask(&site, Method::POST, &uri, &json_headers(&site.locked), HOST, say).await.0, StatusCode::LOCKED);
-        let (status, _, body) = ask(&site, Method::POST, &uri, &json_headers(&site.unlocked), HOST, say).await;
+        assert_eq!(ask(&site, Method::POST, &uri, &json_headers(&HeaderMap::new()), HOST, say).await.0, StatusCode::UNAUTHORIZED);
+        let (status, _, body) = ask(&site, Method::POST, &uri, &json_headers(&site.signed_in), HOST, say).await;
         assert_eq!((status, &body["confirmed"]), (StatusCode::OK, &json!(true)));
-        let mut foreign = json_headers(&site.unlocked);
+        let mut foreign = json_headers(&site.signed_in);
         foreign.insert(header::ORIGIN, HeaderValue::from_static("https://evil.test"));
         assert_eq!(ask(&site, Method::POST, &uri, &foreign, HOST, say).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(ask(&site, Method::POST, &uri, &site.unlocked, HOST, say).await.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
-        assert_eq!(ask(&site, Method::POST, "/api/session/elsewhere/x/send", &json_headers(&site.unlocked), HOST, say).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(ask(&site, Method::POST, &uri, &site.signed_in, HOST, say).await.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(ask(&site, Method::POST, "/api/session/elsewhere/x/send", &json_headers(&site.signed_in), HOST, say).await.0, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
@@ -658,7 +645,7 @@ pub mod tests {
             ("ds", "ds0a3b7e7bd495448ea3bea297269e91a8", r#"{"node": "mizar", "platform": "ds", "model": "qwen4"}"#),
         ] {
             site.fake.say("mizar", "start_other", json!({"ok": true, "session_id": id}));
-            let (status, _, answer) = ask(&site, Method::POST, "/api/start", &json_headers(&site.unlocked), HOST, body).await;
+            let (status, _, answer) = ask(&site, Method::POST, "/api/start", &json_headers(&site.signed_in), HOST, body).await;
             assert_eq!(status, StatusCode::OK, "{platform}: {answer}");
             let sent = site.fake.calls.lock().unwrap().last().unwrap().3.clone();
             assert_eq!(sent["remote_control"], json!(platform == "cc"), "{platform}");
@@ -671,25 +658,25 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn every_act_on_events_and_work_needs_the_open_lock_but_reads_and_the_refresh_do_not() {
+    async fn event_and_work_changes_require_sign_in_and_origin() {
         let site = site();
         let e = event(&site, Kind::Question, &["a"]);
         let acts = [format!("/api/event/{}/answer", e.id), format!("/api/event/{}/dismiss", e.id), format!("/api/session/mizar/{CC}/work/w1/stop")];
         for uri in &acts {
-            let (status, _, body) = ask(&site, Method::POST, uri, &json_headers(&site.locked), HOST, r#"{"text": "x"}"#).await;
-            assert_eq!((status, body["error"].as_str()), (StatusCode::LOCKED, Some("locked")), "{uri}");
-            let mut foreign = json_headers(&site.unlocked);
+            let (status, _, body) = ask(&site, Method::POST, uri, &json_headers(&HeaderMap::new()), HOST, r#"{"text": "x"}"#).await;
+            assert_eq!((status, body["error"].as_str()), (StatusCode::UNAUTHORIZED, Some("signin")), "{uri}");
+            let mut foreign = json_headers(&site.signed_in);
             foreign.insert(header::ORIGIN, HeaderValue::from_static("https://evil.test"));
             assert_eq!(ask(&site, Method::POST, uri, &foreign, HOST, "{}").await.0, StatusCode::FORBIDDEN, "{uri}");
         }
         assert!(site.app.events.find_open(&e.id).is_some(), "nothing closed");
-        let (status, _, _) = ask(&site, Method::POST, "/api/events/refresh", &json_headers(&site.locked), HOST, "{}").await;
+        let (status, _, _) = ask(&site, Method::POST, "/api/events/refresh", &json_headers(&site.signed_in), HOST, "{}").await;
         assert_eq!(status, StatusCode::OK);
         for uri in ["/api/events".to_string(), format!("/api/event/{}", e.id)] {
-            assert_eq!(ask(&site, Method::GET, &uri, &site.locked, HOST, "").await.0, StatusCode::OK, "{uri}");
+            assert_eq!(ask(&site, Method::GET, &uri, &site.signed_in, HOST, "").await.0, StatusCode::OK, "{uri}");
         }
         assert_eq!(ask(&site, Method::GET, "/api/events", &HeaderMap::new(), HOST, "").await.0, StatusCode::UNAUTHORIZED);
-        assert_eq!(ask(&site, Method::GET, &format!("/api/session/mizar/{CC}/work"), &site.locked, HOST, "").await.0, StatusCode::NOT_IMPLEMENTED, "a harness without work");
+        assert_eq!(ask(&site, Method::GET, &format!("/api/session/mizar/{CC}/work"), &site.signed_in, HOST, "").await.0, StatusCode::NOT_IMPLEMENTED, "a harness without work");
     }
 
     #[tokio::test]
@@ -697,22 +684,22 @@ pub mod tests {
         let site = site();
         let e = event(&site, Kind::Question, &["a", "b"]);
         let uri = format!("/api/event/{}/answer", e.id);
-        let unlocked = json_headers(&site.unlocked);
+        let headers = json_headers(&site.signed_in);
         site.fake.script("mizar", "send", vec![Err(CallError::Failed("down".into())), Ok(json!({"ok": true, "submitted": true, "confirmed": "record"}))]);
-        let (status, _, _) = ask(&site, Method::POST, &uri, &unlocked, HOST, r#"{"option": "a"}"#).await;
+        let (status, _, _) = ask(&site, Method::POST, &uri, &headers, HOST, r#"{"option": "a"}"#).await;
         assert_eq!(status, StatusCode::BAD_GATEWAY);
         assert!(site.app.events.find_open(&e.id).is_some(), "a message that did not go leaves the entry open");
-        assert_eq!(ask(&site, Method::POST, &uri, &unlocked, HOST, r#"{"option": "zzz"}"#).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(ask(&site, Method::POST, &uri, &headers, HOST, r#"{"option": "zzz"}"#).await.0, StatusCode::BAD_REQUEST);
         let held = site.app.events.claim(&e.id).unwrap();
-        assert_eq!(ask(&site, Method::POST, &uri, &unlocked, HOST, r#"{"option": "a"}"#).await.0, StatusCode::CONFLICT, "one answer at a time");
+        assert_eq!(ask(&site, Method::POST, &uri, &headers, HOST, r#"{"option": "a"}"#).await.0, StatusCode::CONFLICT, "one answer at a time");
         drop(held);
-        let (status, _, body) = ask(&site, Method::POST, &uri, &unlocked, HOST, r#"{"option": "b"}"#).await;
+        let (status, _, body) = ask(&site, Method::POST, &uri, &headers, HOST, r#"{"option": "b"}"#).await;
         assert_eq!((status, body["state"].as_str(), body["answer"].as_str()), (StatusCode::OK, Some("answered"), Some("b")));
         let sent: Vec<Value> = site.fake.calls.lock().unwrap().iter().filter(|c| c.2 == "send").map(|c| c.3["text"].clone()).collect();
         assert_eq!(sent.last().unwrap(), &json!(format!("Answer to \"Which?\" ({}): b", e.id)));
-        let (status, _, body) = ask(&site, Method::POST, &uri, &unlocked, HOST, r#"{"option": "a"}"#).await;
+        let (status, _, body) = ask(&site, Method::POST, &uri, &headers, HOST, r#"{"option": "a"}"#).await;
         assert_eq!((status, body["error"].as_str()), (StatusCode::CONFLICT, Some("closed")));
-        assert_eq!(ask(&site, Method::POST, "/api/event/nope/answer", &unlocked, HOST, r#"{"text": "x"}"#).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(ask(&site, Method::POST, "/api/event/nope/answer", &headers, HOST, r#"{"text": "x"}"#).await.0, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
@@ -723,7 +710,7 @@ pub mod tests {
         site.app.sessions.refresh().await;
         let e = event(&site, Kind::Product, &[]);
         let uri = format!("/api/event/{}/dismiss", e.id);
-        let (status, _, body) = ask(&site, Method::POST, &uri, &json_headers(&site.unlocked), HOST, "{}").await;
+        let (status, _, body) = ask(&site, Method::POST, &uri, &json_headers(&site.signed_in), HOST, "{}").await;
         assert_eq!((status, body["state"].as_str()), (StatusCode::OK, Some("dismissed")));
         let calls = site.fake.calls.lock().unwrap();
         let verbs: Vec<&str> = calls.iter().map(|c| c.2.as_str()).filter(|v| *v != "list").collect();
@@ -744,13 +731,13 @@ pub mod tests {
         site.app.events.refresh_approvals(site.fake.as_ref()).await;
         let listed = site.app.events.list(&site.app.sessions.snapshot(), 0);
         let plan = listed.iter().find(|e| e.kind == Kind::Plan).unwrap().id.clone();
-        let unlocked = json_headers(&site.unlocked);
+        let headers = json_headers(&site.signed_in);
         let on = |what: &str, id: &str| format!("/api/event/{id}/{what}");
-        assert_eq!(ask(&site, Method::POST, &on("dismiss", &plan), &unlocked, HOST, "{}").await.0, StatusCode::CONFLICT);
-        assert_eq!(ask(&site, Method::POST, &on("answer", "qab"), &unlocked, HOST, r#"{"approve": true}"#).await.0, StatusCode::CONFLICT);
-        assert_eq!(ask(&site, Method::POST, &on("dismiss", "qab"), &unlocked, HOST, "{}").await.0, StatusCode::CONFLICT);
-        assert_eq!(ask(&site, Method::POST, &on("answer", &plan), &unlocked, HOST, r#"{"approve": false}"#).await.0, StatusCode::BAD_REQUEST, "a rejection needs its reason");
-        let (status, _, body) = ask(&site, Method::POST, &on("answer", &plan), &unlocked, HOST, r#"{"approve": true}"#).await;
+        assert_eq!(ask(&site, Method::POST, &on("dismiss", &plan), &headers, HOST, "{}").await.0, StatusCode::CONFLICT);
+        assert_eq!(ask(&site, Method::POST, &on("answer", "qab"), &headers, HOST, r#"{"approve": true}"#).await.0, StatusCode::CONFLICT);
+        assert_eq!(ask(&site, Method::POST, &on("dismiss", "qab"), &headers, HOST, "{}").await.0, StatusCode::CONFLICT);
+        assert_eq!(ask(&site, Method::POST, &on("answer", &plan), &headers, HOST, r#"{"approve": false}"#).await.0, StatusCode::BAD_REQUEST, "a rejection needs its reason");
+        let (status, _, body) = ask(&site, Method::POST, &on("answer", &plan), &headers, HOST, r#"{"approve": true}"#).await;
         assert_eq!((status, body["state"].as_str(), body["answer"].as_str()), (StatusCode::OK, Some("answered"), Some("approved")));
         let calls = site.fake.calls.lock().unwrap();
         assert_eq!(calls.iter().find(|c| c.2 == "plan_answer").unwrap().3, json!({"id": "pl1", "approve": true, "reason": "", "session_id": CC}));
@@ -765,24 +752,24 @@ pub mod tests {
         for uri in ["/api/machines", "/api/machines?node=lyra", "/api/fleet"] {
             assert_eq!(ask(&site, Method::GET, uri, &HeaderMap::new(), HOST, "").await.0, StatusCode::UNAUTHORIZED, "{uri} signed out");
         }
-        let (status, _, body) = ask(&site, Method::GET, "/api/machines?node=lyra&after=4.5", &site.locked, HOST, "").await;
-        assert_eq!((status, body["samples"][0]["ts"].as_f64()), (StatusCode::OK, Some(5.0)), "reading needs no open lock");
-        assert_eq!(ask(&site, Method::GET, "/api/fleet", &site.locked, HOST, "").await.0, StatusCode::OK);
+        let (status, _, body) = ask(&site, Method::GET, "/api/machines?node=lyra&after=4.5", &site.signed_in, HOST, "").await;
+        assert_eq!((status, body["samples"][0]["ts"].as_f64()), (StatusCode::OK, Some(5.0)));
+        assert_eq!(ask(&site, Method::GET, "/api/fleet", &site.signed_in, HOST, "").await.0, StatusCode::OK);
         let sent = site.fake.calls.lock().unwrap().iter().map(|c| (c.0.clone(), c.1.clone(), c.2.clone(), c.3.clone())).collect::<Vec<_>>();
         assert_eq!(sent[0], ("alcor".into(), "telemetry".into(), "metrics".into(), json!({"node": "lyra", "after": 4.5, "wait_s": 20})));
         assert_eq!(sent[1].2, "fleet");
-        let (status, _, body) = ask(&site, Method::GET, "/api/machines?node=a%20b%3B", &site.locked, HOST, "").await;
+        let (status, _, body) = ask(&site, Method::GET, "/api/machines?node=a%20b%3B", &site.signed_in, HOST, "").await;
         assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some("bad_node")));
         site.fake.script("alcor", "fleet", vec![Err(CallError::Unsupported)]);
-        assert_eq!(ask(&site, Method::GET, "/api/fleet", &site.locked, HOST, "").await.0, StatusCode::BAD_GATEWAY);
+        assert_eq!(ask(&site, Method::GET, "/api/fleet", &site.signed_in, HOST, "").await.0, StatusCode::BAD_GATEWAY);
         site.fake.say("alcor", "fleet", json!({"ok": false, "error": "refused"}));
-        assert_eq!(ask(&site, Method::GET, "/api/fleet", &site.locked, HOST, "").await.0, StatusCode::BAD_GATEWAY);
+        assert_eq!(ask(&site, Method::GET, "/api/fleet", &site.signed_in, HOST, "").await.0, StatusCode::BAD_GATEWAY);
     }
 
     #[tokio::test]
     async fn another_host_is_refused_but_the_health_check_answers() {
         let site = site();
-        assert_eq!(ask(&site, Method::GET, "/api/me", &site.locked, "evil.test", "").await.0, StatusCode::MISDIRECTED_REQUEST);
+        assert_eq!(ask(&site, Method::GET, "/api/me", &site.signed_in, "evil.test", "").await.0, StatusCode::MISDIRECTED_REQUEST);
         assert_eq!(ask(&site, Method::GET, "/healthz", &HeaderMap::new(), "127.0.0.1:12230", "").await.0, StatusCode::OK);
     }
 
@@ -790,7 +777,7 @@ pub mod tests {
     async fn no_path_leaves_the_page_folder() {
         let site = site();
         for path in ["/../secret", "/%2e%2e/secret", "/assets/../../secret", "/.hidden"] {
-            assert_eq!(ask(&site, Method::GET, path, &site.locked, HOST, "").await.0, StatusCode::NOT_FOUND, "{path}");
+            assert_eq!(ask(&site, Method::GET, path, &site.signed_in, HOST, "").await.0, StatusCode::NOT_FOUND, "{path}");
         }
     }
 }

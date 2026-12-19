@@ -53,8 +53,7 @@ export interface ConvPage {
   context: { used: number; limit: number } | null;
 }
 
-export interface Lock { open: boolean; until: number | null }
-export interface Me { subject: string; signed_in_until: number; lock: Lock; unlock_url: string }
+export interface Me { subject: string; signed_in_until: number; approver_origin: string }
 
 export interface TreeNode {
   id: string;
@@ -87,8 +86,7 @@ export type LivePush =
   | { t: 'sessions'; sessions: Session[]; nodes: NodeStatus[] }
   | ({ t: 'conv'; node: string; id: string } & Omit<ConvPage, 'start'>)
   | { t: 'stale'; node: string; id: string }
-  | { t: 'events'; open: EventEntry[] }
-  | ({ t: 'lock' } & Lock);
+  | { t: 'events'; open: EventEntry[] };
 
 export interface Selected { node: string; id: string }
 
@@ -96,7 +94,6 @@ export interface Selected { node: string; id: string }
 export interface Facts {
   sessions: { sessions: Session[]; nodes: NodeStatus[] };
   selected: Selected | null;
-  lock: Lock;
   /** The open Events entries of every session. */
   events: EventEntry[];
   view: 'home' | 'session' | 'events' | 'machines';

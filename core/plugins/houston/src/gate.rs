@@ -1,10 +1,4 @@
-//! Who may read and who may act (DECISIONS.md § deneb-endpoint, § cases/files-and-terminal).
-//!
-//! alcor does the passkey and signs a grant, and this server checks it offline against alcor's
-//! key. A `portal_login` grant signs a browser in, which lets it read. A `houston_act` grant opens
-//! that browser's lock, which lets it act. Each lasts 24 hours from its tap, used or not, and a tap
-//! that opens the lock renews the sign-in, so the lock never outlives it. Both survive a restart.
-//! Only a digest of a browser's cookie is kept.
+//! A portal login grants one browser a fixed day of Houston access. Alcor decides approvals separately.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -21,9 +15,8 @@ use sha2::{Digest, Sha256};
 
 pub const COOKIE: &str = "__Host-houston";
 pub const CALLBACK: &str = "/__auth/portal";
-pub const TAP_S: i64 = 24 * 3600;
+const SESSION_S: i64 = 24 * 3600;
 const LOGIN_KIND: &str = "portal_login";
-const ACT_KIND: &str = "houston_act";
 const SUBJECT: &str = "tony";
 
 /// Epoch seconds, so a test sets the time.
@@ -34,8 +27,6 @@ pub type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
 pub enum Refusal {
     #[error("sign in first")]
     SignIn,
-    #[error("the lock is closed")]
-    Locked,
     #[error("this page may not call Houston")]
     Origin,
     #[error("{0}")]
@@ -45,31 +36,16 @@ pub enum Refusal {
 /// One signed-in browser.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Browser {
-    pub id: String,
+    id: String,
     pub until: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct Lock {
-    pub open: bool,
-    /// Epoch seconds at which the lock closes by itself.
-    pub until: Option<i64>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct SignIn {
-    until: i64,
-    /// What alcor signs into this browser's unlock grant, so another browser cannot use it.
-    nonce: String,
-    /// When the open lock closes by itself.
-    #[serde(default)]
-    unlocked_until: Option<i64>,
-}
-
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct State {
-    /// By the hex SHA-256 of the cookie.
-    sign_ins: HashMap<String, SignIn>,
+    // Legacy files keyed read-only sessions directly by digest. Never promote those sessions.
+    #[serde(default)]
+    sessions: HashMap<String, i64>,
+    #[serde(default)]
     /// Each spent grant, until it expires.
     spent: HashMap<String, i64>,
 }
@@ -89,6 +65,7 @@ pub struct Gate {
     config: Config,
     clock: Clock,
     state: Mutex<State>,
+    revoked: tokio::sync::Notify,
 }
 
 fn random() -> String {
@@ -107,7 +84,7 @@ fn cookie_of(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn cookie_header(cookie: &str) -> String {
-    format!("{COOKIE}={cookie}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={TAP_S}")
+    format!("{COOKIE}={cookie}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={SESSION_S}")
 }
 
 /// `raw` when it is a path on this origin, with no query and no fragment.
@@ -118,12 +95,12 @@ fn local_path(raw: &str) -> Option<&str> {
 
 impl Gate {
     pub fn open(config: Config, clock: Clock) -> anyhow::Result<Gate> {
-        let sign_ins = match std::fs::read(&config.state_file) {
+        let state = match std::fs::read(&config.state_file) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::default(),
             Err(e) => return Err(e.into()),
         };
-        Ok(Gate { config, clock, state: Mutex::new(State { sign_ins, ..State::default() }) })
+        Ok(Gate { config, clock, state: Mutex::new(state), revoked: Default::default() })
     }
 
     fn origin(&self) -> String {
@@ -141,18 +118,11 @@ impl Gate {
         format!("{}/signin?{query}", self.config.approver)
     }
 
-    /// alcor's page for the tap that opens `browser`'s lock.
-    pub fn unlock_url(&self, browser: &Browser) -> String {
-        let nonce = self.state().sign_ins.get(&browser.id).map(|s| s.nonce.clone()).unwrap_or_default();
-        let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("site", &self.config.host).append_pair("nonce", &nonce).finish();
-        format!("{}/act?{query}", self.config.approver)
-    }
-
     /// Check a grant in its URL form and spend it.
-    fn spend(&self, raw: &str, kind: &str, payload: &Value, now: i64) -> Result<(), Refusal> {
+    fn spend(&self, raw: &str, payload: &Value, now: i64) -> Result<(), Refusal> {
         let refused = |why: &str| Refusal::Grant(why.into());
         let envelope: Value = unb64u(raw).and_then(|b| serde_json::from_slice(&b).ok()).ok_or_else(|| refused("the grant is not readable"))?;
-        let expect = Expect { kind: Some(kind), node: Some(&self.config.node), subject: Some(SUBJECT), payload: Some(payload) };
+        let expect = Expect { kind: Some(LOGIN_KIND), node: Some(&self.config.node), subject: Some(SUBJECT), payload: Some(payload) };
         let body = verify_grant(&envelope, &self.config.grant_key, &expect, now).map_err(|e| refused(&e.to_string()))?;
         let id = body["grant_id"].as_str().filter(|id| !id.is_empty()).ok_or_else(|| refused("the grant has no id"))?;
         let not_after = body["not_after"].as_i64().ok_or_else(|| refused("the grant has no end"))?;
@@ -168,19 +138,19 @@ impl Gate {
     pub fn sign_in(&self, grant: &str, next: &str) -> Result<(String, String), Refusal> {
         let path = local_path(next).ok_or_else(|| Refusal::Grant("next is not a path here".into()))?;
         let now = (self.clock)();
-        self.spend(grant, LOGIN_KIND, &json!({"site": self.config.host, "return": path}), now)?;
+        self.spend(grant, &json!({"site": self.config.host, "return": path}), now)?;
         let cookie = random();
         let mut state = self.state();
-        state.sign_ins.retain(|_, s| s.until > now);
-        state.sign_ins.insert(digest(&cookie), SignIn { until: now + TAP_S, nonce: random(), unlocked_until: None });
-        self.save(&state.sign_ins).map_err(|e| Refusal::Grant(format!("the sign-in could not be kept: {e}")))?;
+        state.sessions.retain(|_, end| *end > now);
+        state.sessions.insert(digest(&cookie), now + SESSION_S);
+        self.save(&state).map_err(|e| Refusal::Grant(format!("the sign-in could not be kept: {e}")))?;
         Ok((cookie_header(&cookie), path.into()))
     }
 
-    fn save(&self, sign_ins: &HashMap<String, SignIn>) -> std::io::Result<()> {
+    fn save(&self, state: &State) -> std::io::Result<()> {
         let tmp = self.config.state_file.with_extension("tmp");
         let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-        file.write_all(&serde_json::to_vec(sign_ins)?)?;
+        file.write_all(&serde_json::to_vec(state)?)?;
         file.sync_all()?;
         std::fs::rename(tmp, &self.config.state_file)
     }
@@ -189,7 +159,7 @@ impl Gate {
     pub fn may_read(&self, headers: &HeaderMap) -> Result<Browser, Refusal> {
         let id = digest(cookie_of(headers).ok_or(Refusal::SignIn)?);
         let now = (self.clock)();
-        let until = self.state().sign_ins.get(&id).map(|s| s.until).filter(|until| *until > now).ok_or(Refusal::SignIn)?;
+        let until = self.state().sessions.get(&id).copied().filter(|until| *until > now).ok_or(Refusal::SignIn)?;
         Ok(Browser { id, until })
     }
 
@@ -202,45 +172,36 @@ impl Gate {
         own.then_some(browser).ok_or(Refusal::Origin)
     }
 
-    /// The browser behind an act.
-    pub fn may_act(&self, headers: &HeaderMap) -> Result<Browser, Refusal> {
-        let browser = self.own_page(headers)?;
-        self.lock_of(&browser).open.then_some(browser).ok_or(Refusal::Locked)
-    }
-
-    /// Open the lock of the browser behind `headers` and renew its sign-in: the lock, and the cookie to set again.
-    pub fn unlock(&self, headers: &HeaderMap, grant: &str) -> Result<(Lock, String), Refusal> {
-        let browser = self.own_page(headers)?;
-        let cookie = cookie_header(cookie_of(headers).ok_or(Refusal::SignIn)?);
-        let now = (self.clock)();
-        let nonce = self.state().sign_ins.get(&browser.id).map(|s| s.nonce.clone()).ok_or(Refusal::SignIn)?;
-        self.spend(grant, ACT_KIND, &json!({"site": self.config.host, "nonce": nonce}), now)?;
-        let until = now + TAP_S;
-        self.change(&browser, |s| (s.until, s.unlocked_until) = (until, Some(until)))?;
-        Ok((self.lock_of(&browser), cookie))
-    }
-
-    pub fn close_lock(&self, browser: &Browser) -> Result<Lock, Refusal> {
-        self.change(browser, |s| s.unlocked_until = None)?;
-        Ok(self.lock_of(browser))
-    }
-
-    fn change(&self, browser: &Browser, change: impl FnOnce(&mut SignIn)) -> Result<(), Refusal> {
+    /// Revoke just this browser before expiring its cookie.
+    pub fn sign_out(&self, browser: &Browser) -> Result<String, Refusal> {
         let mut state = self.state();
-        change(state.sign_ins.get_mut(&browser.id).ok_or(Refusal::SignIn)?);
-        self.save(&state.sign_ins).map_err(|e| Refusal::Grant(format!("the lock could not be kept: {e}")))
+        state.sessions.remove(&browser.id);
+        self.revoked.notify_waiters();
+        self.save(&state).map_err(|e| Refusal::Grant(format!("could not save sign-out: {e}")))?;
+        Ok(format!("{COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"))
     }
 
-    pub fn lock_of(&self, browser: &Browser) -> Lock {
-        let now = (self.clock)();
-        let until = self.state().sign_ins.get(&browser.id).and_then(|s| s.unlocked_until).filter(|until| *until > now);
-        Lock { open: until.is_some(), until }
+    /// Drop an open connection when its session ends.
+    pub async fn while_signed_in(&self, browser: &Browser, connection: impl std::future::Future<Output = ()>) {
+        tokio::select! {
+            biased;
+            _ = self.ended(browser) => {},
+            _ = connection => {},
+        }
     }
 
-    /// When the sign-in or the open lock ends, whichever is first.
-    pub fn next_end(&self, browser: &Browser) -> i64 {
-        let until = self.state().sign_ins.get(&browser.id).map_or(browser.until, |s| s.until);
-        self.lock_of(browser).until.map_or(until, |lock| lock.min(until))
+    /// Stop a stream on expiry or revocation, including sign-out during the upgrade.
+    pub async fn ended(&self, browser: &Browser) {
+        loop {
+            let revoked = self.revoked.notified();
+            let remaining = browser.until - (self.clock)();
+            if remaining <= 0 || !self.state().sessions.contains_key(&browser.id) {
+                return;
+            }
+            if tokio::time::timeout(std::time::Duration::from_secs(remaining as u64), revoked).await.is_err() {
+                return;
+            }
+        }
     }
 }
 
@@ -299,17 +260,6 @@ pub mod tests {
             headers.insert(header::ORIGIN, HeaderValue::from_static("https://houston.example.test"));
             headers
         }
-
-        /// The grant alcor's page would hand this browser after a tap.
-        pub fn act_grant(&self, id: &str, headers: &HeaderMap) -> String {
-            let url = self.gate.unlock_url(&self.gate.may_read(headers).unwrap());
-            let nonce = url::Url::parse(&url).unwrap().query_pairs().find(|(k, _)| k == "nonce").unwrap().1.into_owned();
-            self.grant(id, ACT_KIND, "here", json!({"site": HOST, "nonce": nonce}))
-        }
-
-        pub fn unlock(&self, id: &str, headers: &HeaderMap) -> Result<Lock, Refusal> {
-            self.gate.unlock(headers, &self.act_grant(id, headers)).map(|(lock, _)| lock)
-        }
     }
 
     #[test]
@@ -319,7 +269,9 @@ pub mod tests {
         let grant = rig.login("g1", HOST);
         assert!(rig.gate.sign_in(&grant, "/other").is_err(), "a grant for another path");
         assert!(rig.gate.sign_in(&grant, "//evil.test").is_err(), "a path that leaves the site");
-        assert!(rig.gate.sign_in(&grant, "/").is_ok());
+        let (cookie, _) = rig.gate.sign_in(&grant, "/").unwrap();
+        assert!(cookie.starts_with("__Host-houston="));
+        assert!(cookie.ends_with("; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=86400"));
         assert_eq!(rig.gate.sign_in(&grant, "/"), Err(Refusal::Grant("the grant is spent".into())));
         assert!(rig.gate.sign_in(&rig.login("g2", "other.test"), "/").is_err(), "a grant for another site");
         assert!(rig.gate.sign_in(&rig.grant("g3", LOGIN_KIND, "elsewhere", json!({"site": HOST, "return": "/"})), "/").is_err());
@@ -328,63 +280,50 @@ pub mod tests {
         assert!(rig.gate.sign_in(&late, "/").is_err(), "an expired grant");
     }
 
-    #[test]
-    fn a_sign_in_lasts_a_day_and_survives_a_restart() {
+    #[tokio::test(start_paused = true)]
+    async fn actions_and_connections_expire_one_day_after_sign_in() {
         let rig = Rig::new();
         let headers = rig.signed_in("g1");
         let again = std::fs::read_to_string(&rig.gate.config.state_file).unwrap();
         let cookie = cookie_of(&headers).unwrap();
         assert!(!again.contains(cookie), "the file holds no cookie");
-        let kept: HashMap<String, SignIn> = serde_json::from_str(&again).unwrap();
-        assert!(kept.contains_key(&digest(cookie)));
-        rig.now.fetch_add(TAP_S - 1, Ordering::SeqCst);
-        assert!(rig.gate.may_read(&headers).is_ok());
+        let kept: State = serde_json::from_str(&again).unwrap();
+        assert!(kept.sessions.contains_key(&digest(cookie)));
+        rig.now.fetch_add(SESSION_S - 1, Ordering::SeqCst);
+        let browser = rig.gate.own_page(&headers).unwrap();
+        let start = tokio::time::Instant::now();
+        rig.gate.while_signed_in(&browser, std::future::pending()).await;
+        assert_eq!(start.elapsed(), std::time::Duration::from_secs(1));
         rig.now.fetch_add(1, Ordering::SeqCst);
         assert_eq!(rig.gate.may_read(&headers), Err(Refusal::SignIn));
     }
 
     #[test]
-    fn acting_needs_this_browsers_own_tap_which_lasts_a_day_from_the_tap() {
-        let rig = Rig::new();
-        let (phone, desktop) = (rig.signed_in("g1"), rig.signed_in("g2"));
-        assert_eq!(rig.gate.may_act(&phone), Err(Refusal::Locked));
-        assert!(rig.gate.unlock(&desktop, &rig.act_grant("g3", &phone)).is_err(), "the phone's tap on the desktop");
-        assert!(rig.gate.unlock(&desktop, &rig.login("g4", HOST)).is_err(), "a sign-in is not a tap");
-        rig.now.fetch_add(TAP_S / 2, Ordering::SeqCst);
-        let (lock, cookie) = rig.gate.unlock(&phone, &rig.act_grant("g5", &phone)).unwrap();
-        assert!(lock.open && cookie.starts_with(phone[header::COOKIE].to_str().unwrap()), "the same cookie, kept longer");
-        assert_eq!(rig.gate.may_act(&desktop), Err(Refusal::Locked));
-        rig.now.fetch_add(TAP_S - 1, Ordering::SeqCst);
-        assert!(rig.gate.may_act(&phone).is_ok(), "idle for a day, past the first sign-in's end");
-        assert_eq!(rig.gate.may_read(&desktop), Err(Refusal::SignIn));
-        rig.now.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(rig.gate.may_act(&phone), Err(Refusal::SignIn), "an act does not move the end");
-    }
-
-    #[test]
-    fn an_open_lock_and_a_closed_one_survive_a_restart() {
+    fn sign_out_survives_restart_and_old_sessions_cannot_gain_access() {
         let rig = Rig::new();
         let phone = rig.signed_in("g1");
+        let desktop = rig.signed_in("g2");
         let restarted = || {
             let config = Config { host: HOST.into(), node: "here".into(), approver: String::new(), grant_key: rig.gate.config.grant_key, state_file: rig.gate.config.state_file.clone() };
             let at = rig.now.clone();
             Gate::open(config, Box::new(move || at.load(Ordering::SeqCst))).unwrap()
         };
-        rig.unlock("g2", &phone).unwrap();
-        assert!(restarted().may_act(&phone).is_ok());
-        let browser = rig.gate.may_read(&phone).unwrap();
-        assert_eq!(rig.gate.close_lock(&browser), Ok(Lock { open: false, until: None }));
-        assert_eq!(rig.gate.may_act(&phone), Err(Refusal::Locked));
-        assert_eq!(restarted().may_act(&phone), Err(Refusal::Locked));
+        let gate = restarted();
+        let browser = gate.own_page(&phone).unwrap();
+        gate.sign_out(&browser).unwrap();
+        assert_eq!(restarted().may_read(&phone), Err(Refusal::SignIn));
+        assert!(restarted().own_page(&desktop).is_ok());
+        let legacy = json!({(browser.id): {"until": browser.until, "nonce": "old"}});
+        std::fs::write(&rig.gate.config.state_file, legacy.to_string()).unwrap();
+        assert_eq!(restarted().may_read(&phone), Err(Refusal::SignIn));
     }
 
     #[test]
     fn another_pages_request_is_refused_though_it_carries_the_cookie() {
         let rig = Rig::new();
         let mut headers = rig.signed_in("g1");
-        rig.unlock("g2", &headers).unwrap();
         headers.insert(header::ORIGIN, HeaderValue::from_static("https://evil.test"));
-        assert_eq!(rig.gate.may_act(&headers), Err(Refusal::Origin));
+        assert_eq!(rig.gate.own_page(&headers), Err(Refusal::Origin));
         headers.remove(header::ORIGIN);
         assert_eq!(rig.gate.own_page(&headers), Err(Refusal::Origin));
         assert!(rig.gate.may_read(&headers).is_ok());

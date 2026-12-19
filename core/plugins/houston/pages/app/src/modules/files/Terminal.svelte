@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The tmux session `houston` of one machine. It needs the lock, and a lost connection comes back while the lock is open.
+  // The tmux session `houston` of one machine.
   import { onMount } from 'svelte';
   import { FitAddon } from '@xterm/addon-fit';
   import { Terminal } from '@xterm/xterm';
@@ -8,7 +8,7 @@
 
   let { ctx, node, cwd }: { ctx: ModuleContext; node: string; cwd: string } = $props();
 
-  type Status = 'connecting' | 'live' | 'locked' | 'ended' | 'down';
+  type Status = 'connecting' | 'live' | 'ended' | 'down';
   let status = $state<Status>('connecting');
   let why = $state('');
   let ctrl = $state(false);
@@ -35,7 +35,6 @@
     let gone = false;
 
     const send = (data: string) => { if (ws?.readyState === WebSocket.OPEN) ws.send(bytes.encode(data)); };
-    const lockOpen = () => ctx.space.get('lock')?.open ?? false;
 
     term.onData((d) => {
       if (ctrl && d.length === 1) {
@@ -47,21 +46,15 @@
     });
     term.onResize(({ cols, rows }) => { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ op: 'resize', cols, rows })); });
 
-    async function connect() {
+    function connect() {
       clearTimeout(retry);
       if (gone) return;
       status = 'connecting';
-      if (!lockOpen()) {
-        await ctx.api.me().catch(() => {});
-        if (!lockOpen()) await ctx.space.post('unlock');
-        if (!lockOpen()) { status = 'locked'; return; }
-      }
       fit.fit();
       const sock = new WebSocket(ctx.api.termUrl(node, cwd, term.cols, term.rows));
       ws = sock;
       sock.binaryType = 'arraybuffer';
-      let opened = false;
-      sock.onopen = () => { opened = true; attempt = 0; status = 'live'; term.focus(); };
+      sock.onopen = () => { attempt = 0; status = 'live'; term.focus(); };
       sock.onmessage = (e) => {
         if (typeof e.data === 'string') {
           try { const end = JSON.parse(e.data) as { t?: string; reason?: string }; if (end.t === 'end') why = end.reason ?? ''; } catch { /* not a frame */ }
@@ -71,16 +64,14 @@
         if (gone || ws !== sock) return;
         ws = null;
         if (why === 'exit') { status = 'ended'; return; }
-        if (why === 'locked' || (!opened && !lockOpen())) { status = 'locked'; return; }
         status = 'down';
-        retry = setTimeout(() => void connect(), BACKOFF_MS[Math.min(attempt++, BACKOFF_MS.length - 1)]);
+        retry = setTimeout(() => connect(), BACKOFF_MS[Math.min(attempt++, BACKOFF_MS.length - 1)]);
       };
     }
 
     const resized = new ResizeObserver(() => { if (host?.clientWidth) fit.fit(); });
     resized.observe(host!);
-    const unwatch = ctx.space.watch('lock', (l) => { if (l.open && (status === 'locked' || status === 'down')) void connect(); });
-    requestAnimationFrame(() => { fit.fit(); void connect(); });
+    requestAnimationFrame(() => { fit.fit(); connect(); });
 
     act.paste = async () => {
       try {
@@ -91,9 +82,9 @@
       }
     };
     act.press = (seq: string) => { send(seq); term.focus(); };
-    act.again = () => { why = ''; void connect(); };
+    act.again = () => { why = ''; connect(); };
 
-    return () => { gone = true; clearTimeout(retry); resized.disconnect(); unwatch(); ws?.close(); term.dispose(); };
+    return () => { gone = true; clearTimeout(retry); resized.disconnect(); ws?.close(); term.dispose(); };
   });
 
   const keep = (e: PointerEvent) => e.preventDefault();
@@ -103,8 +94,7 @@
   <div class="screen" bind:this={host}></div>
   {#if status !== 'live'}
     <div class="over">
-      {#if status === 'connecting'}Connecting{:else if status === 'down'}Connection lost. Trying again{:else if status === 'locked'}
-        Typing needs the lock. <button class="pri" onclick={() => act.again()}>Unlock</button>
+      {#if status === 'connecting'}Connecting{:else if status === 'down'}Connection lost. Trying again
       {:else}The shell ended. <button class="pri" onclick={() => act.again()}>Start again</button>{/if}
     </div>
   {/if}
