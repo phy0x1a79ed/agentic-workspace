@@ -21,7 +21,7 @@ Tony, 2026-12-17: "I can't use the Claude app and Claude like remote control to 
 The interview is closed, and the build starts. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways". This ends the hold on building and replaces the long plan review. It also changes "one release with everything" in `DECISIONS.md` § order: ship the first usable version, then grow it release by release.
 
 State, 2026-12-19:
-- **Live:** awm release 60400df6, with the tree that goes round, joined waiting messages, Retire, maths and `basic` on every session's list. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair and capella; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`.
+- **Live:** awm release e05dc4bf plus the fork link, with the tree that goes round, joined waiting messages, Retire, maths and `basic` on every session's list. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair and capella; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`.
 - **The train:** page-backends' merge e8c15460 is reverted on release and dev (4c15b561). One test assertion that needs its private plugins (417d5925) returns with their rework.
 - **Checked live from an agent:** harness-cc `work` and `read`; `plan_answer` and `work_stop` refuse an agent; houston-node lists no verbs to agents; `basic mine` answers.
 - **Not checked live:** anything behind the sign-in: chat, Events, plans, Files, the terminal, voice and Machines through the page. They need Tony's passkey in a browser.
@@ -39,7 +39,6 @@ The harness work (feat/cxh, SDK 0.4.0, the contract) is in `release` since 12e83
 ## Waiting on the user
 
 - 2026-12-19: Tony's look at the tree after his first findings (it goes round, keeps its colours, opens ended chats, links cleared sessions) at Codex pictures in the chat, at two waiting messages going in together, and at Retire.
-- fork-link: a session in a scope branched from another scope has no link to it. Proposal: `scope create` with `from_branch` records the latest session of that scope as the parent.
 - 2026-12-18: Tony's try of release 869ccfc2 after a reload: Qwen, Codex, dictation, Machines, the chat's look.
 - altair's Claude sign-in ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17. He renewed mizar's on 2026-12-18, and it ends 2027-01-17.
 

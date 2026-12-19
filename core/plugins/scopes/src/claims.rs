@@ -115,7 +115,8 @@ impl Op {
         }
         let start = pid.filter(|p| *p > 0).and_then(|p| proc_start(&self.proc_root, p));
         let holders = self.holders();
-        self.write(|c| {
+        let mut forked_from = None;
+        let out = self.write(|c| {
             let holder = self.holder(c, project, scope, &holders)?;
             let waiters = self.queue(c, project, scope, &holders)?;
             let mine = waiters.iter().find(|w| w.session == session_id);
@@ -172,7 +173,44 @@ impl Op {
             )?;
             c.execute("DELETE FROM scope_waiters WHERE project=? AND scope=? AND session=?", [project, scope, session_id])?;
             touch(c, project, scope)?;
+            forked_from = c
+                .query_row("SELECT forked_from FROM scope_sessions WHERE project=? AND scope=?", [project, scope], |r| r.get::<_, Option<String>>(0))
+                .optional()?
+                .flatten();
+            c.execute(
+                "INSERT INTO scope_sessions (project, scope, session) VALUES (?,?,?) \
+                 ON CONFLICT (project, scope) DO UPDATE SET session=excluded.session, forked_from=NULL",
+                [project, scope, session_id],
+            )?;
             Ok(json!({"ok": true, "project": project, "scope": scope, "claimed": true, "holder": {"session_id": session_id, "pid": pid}}))
+        })?;
+        if let Some(parent) = forked_from {
+            let link = json!({"session_id": session_id, "parent": parent, "how": "start"});
+            if let Err(e) = self.out.call("journal", "session_parent", link, std::time::Duration::from_secs(10)) {
+                tracing::warn!("scope {project}/{scope}: {session_id} not linked to {parent}, whose scope it was branched from: {e}");
+            }
+        }
+        Ok(out)
+    }
+
+    /// Remember the last session of the scope on `from`, for the first session that claims `scope`.
+    /// The project's default branch is where every scope starts, so it links nothing.
+    pub fn note_fork(&self, project: &str, scope: &str, from: &str, default: &str) -> Result<(), Fail> {
+        let local = from.split_once('/').map_or(from, |(_, rest)| rest);
+        if from == default || local == default {
+            return Ok(());
+        }
+        self.write(|c| {
+            c.execute(
+                "INSERT INTO scope_sessions (project, scope, forked_from) \
+                 SELECT p.name, ?2, s.session FROM agents a JOIN projects p ON p.id = a.project_id \
+                 JOIN scope_sessions s ON s.project = p.name AND s.scope = a.scope \
+                 WHERE p.name = ?1 AND a.branch IN (?3, ?4) AND a.scope != ?2 AND s.session IS NOT NULL \
+                 ORDER BY a.branch = ?3 DESC, a.created_at DESC LIMIT 1 \
+                 ON CONFLICT (project, scope) DO UPDATE SET forked_from=excluded.forked_from",
+                [project, scope, from, local],
+            )?;
+            Ok(())
         })
     }
 
