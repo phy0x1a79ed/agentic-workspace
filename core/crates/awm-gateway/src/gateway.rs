@@ -18,7 +18,7 @@ use crate::install::Home;
 use crate::isolated::{Holder, TokenCache};
 use crate::loader::{self, LoadResult, Owner, RemoteTool};
 use crate::native::is_native;
-use crate::pick::Pick;
+use crate::pick::{Pick, BASIC};
 use crate::peer::{EdgeOpener, NoEdges};
 use crate::supervisor::Supervisor;
 use crate::usage::UsageStore;
@@ -962,11 +962,11 @@ impl Gateway {
         self.tools().into_keys().filter(|t| !is_native(t)).collect()
     }
 
-    /// A session's MCP list: `gateway`, `tools` and the node's pick, less the picked tools the
+    /// A session's MCP list: `gateway`, `tools`, `basic` and the node's pick, less the tools the
     /// session unloaded, plus the tools it loaded.
     pub fn session_list(&self, load: &BTreeSet<String>, hide: &BTreeSet<String>) -> Vec<Value> {
         let pick = self.pick.read().unwrap_or_else(|p| p.into_inner()).tools.clone();
-        self.domain_list(None, |t| is_native(t) || (pick.iter().any(|p| p == t) && !hide.contains(t)) || load.contains(t))
+        self.domain_list(None, |t| is_native(t) || ((t == BASIC || pick.iter().any(|p| p == t)) && !hide.contains(t)) || load.contains(t))
     }
 
     /// An isolated session's list: its whitelist.
@@ -1051,7 +1051,7 @@ impl Gateway {
             .tools()
             .values()
             .map(|e| {
-                json!({"tool": e.name, "plugin": e.plugin, "picked": is_native(&e.name) || pick.contains(&e.name),
+                json!({"tool": e.name, "plugin": e.plugin, "picked": is_native(&e.name) || e.name == BASIC || pick.contains(&e.name),
                        "verbs": self.verb_names(e, mcp).into_iter().map(|(v, s, a)| {
                            let pick = |want| a.iter().filter(|(_, r)| *r == want).map(|(n, _)| n).collect::<Vec<_>>();
                            json!({"verb": v, "summary": one_line(&s), "required": pick(true), "optional": pick(false)})
