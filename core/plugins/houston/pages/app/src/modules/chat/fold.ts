@@ -12,6 +12,13 @@ export type Row =
   | { kind: 'file'; key: string; item: Extract<Item, { kind: 'file' }> }
   | { kind: 'notice'; key: string; item: Extract<Item, { kind: 'notice' }> };
 
+/** What the person said when they sent a proposed plan back, from the result each harness gives its plan tool. */
+function feedback(step: Step | undefined, result: Result): string | null {
+  if (!step?.tool || !/^exit_?plan_?mode$/i.test(step.tool.tool)) return null;
+  const m = /(?:the user said:\n|their feedback: )([\s\S]+)$/.exec(result.text);
+  return m?.[1].trim() || null;
+}
+
 const systemNote = (it: Extract<Item, { kind: 'user' }>) => it.from === 'system';
 
 /** Consecutive tool calls, their results and system messages become one fold. */
@@ -37,6 +44,11 @@ export function buildRows(items: Item[]): Row[] {
       const step = byTool.get(it.for);
       if (step) step.result = it;
       else fold().push({ id: it.id, title: 'Result', at: it.at, result: it });
+      const said = feedback(step, it);
+      if (said) {
+        steps = null;
+        rows.push({ kind: 'message', key: it.id, item: { id: it.id, at: it.at, kind: 'user', from: 'person', text: said } });
+      }
     } else if (it.kind === 'user' && systemNote(it)) {
       fold().push({ id: it.id, title: 'System message', at: it.at, note: it.text });
     } else {

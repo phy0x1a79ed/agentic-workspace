@@ -3,12 +3,14 @@
  * module that subscribes late. A message is a one-off: the poster waits until every listener has
  * dealt with it. Modules never import each other, only this board.
  */
-import type { Facts } from './types';
+import type { EventEntry, Facts } from './types';
 
 /** One-off messages, by name, with the argument each carries. */
 export interface Messages {
   /** Show this file in the Files module. */
   open_file: { node: string; path: string };
+  /** Open this entry in the session's Events module. */
+  open_event: { entry: EventEntry };
 }
 
 export class Space {

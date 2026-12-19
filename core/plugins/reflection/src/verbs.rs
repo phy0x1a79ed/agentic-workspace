@@ -91,6 +91,7 @@ impl<G: Gateway> App<G> {
             "message_self" => self.message_self(frame, args).await,
             "compact" => self.compact(frame, args).await,
             "mode" => self.mode(frame, args).await,
+            "enter_plan" => self.enter_plan(frame).await,
             "remote_control" => {
                 let extra = json!({"on": flag(args, "on", false), "name": args.get("name").filter(|n| truthy(Some(n)))});
                 self.on_target(frame, args, "remote_control", Some("remote_control"), extra).await
@@ -206,6 +207,10 @@ impl<G: Gateway> App<G> {
 
     async fn mode(&self, frame: &Frame, args: &Value) -> Result<Value, Failure> {
         Ok(self.own(frame, "mode", json!({"expect_session": args.get("expect_session")})).await?.2)
+    }
+
+    async fn enter_plan(&self, frame: &Frame) -> Result<Value, Failure> {
+        Ok(self.own(frame, "plan_mode", json!({"on": true})).await?.2)
     }
 
     async fn whoami(&self, frame: &Frame) -> Result<Value, Failure> {

@@ -1,7 +1,7 @@
-//! Events: the questions and products agents file with `basic`, the plans that wait and the open approvals, as one list
+//! Events: the questions, reports and reviews agents file with `basic`, each session's plan and the open approvals, as one list
 //! (docs/harness-chat/API.md § Events).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,10 +16,10 @@ use tokio::sync::Notify;
 use crate::conv::{self, Failure, Target};
 use crate::fleet::Fleet;
 use crate::http::App;
-use crate::sessions::{RunState, Snapshot};
+use crate::sessions::Snapshot;
 use crate::util::{cut, lock, now_ms};
 
-/// Closed questions, products and plans kept in the state folder.
+/// Closed entries kept in the state folder.
 pub const KEEP_CLOSED: usize = 500;
 /// The list cuts `text` here; `GET /api/event/<id>` gives the rest.
 const CUT: usize = 600;
@@ -37,7 +37,11 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Question,
-    Product,
+    /// Something to read. The stored history holds its old name too.
+    #[serde(alias = "product")]
+    Report,
+    /// Something that waits for an approval.
+    Review,
     Plan,
     Approval,
 }
@@ -70,9 +74,12 @@ pub struct Entry {
     /// Set on a list's copy whose `text` was cut.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
-    /// What a plan's harness calls it by. Held while the plan waits and never stored or sent.
-    #[serde(skip)]
-    pub harness_id: Option<String>,
+    /// The version of the text, which an approval names. A plan's is the harness's.
+    #[serde(default)]
+    pub version: Option<String>,
+    /// The entry needs the person.
+    #[serde(default)]
+    pub waiting: bool,
 }
 
 /// What `ask` and `show` file.
@@ -110,10 +117,8 @@ impl Drop for Claim<'_> {
 
 pub struct Events {
     file: PathBuf,
-    /// Questions, products and answered plans, oldest first.
+    /// Every entry but the approvals, oldest first.
     kept: Mutex<Vec<Entry>>,
-    /// The plan of each waiting session, as its harness last gave it. None: the harness has no `plan`.
-    plans: Mutex<HashMap<(String, String), Option<Entry>>>,
     approvals: Mutex<Vec<Entry>>,
     sending: Mutex<HashSet<String>>,
     approvals_stale: AtomicBool,
@@ -156,8 +161,10 @@ fn checked_text(text: &str) -> Result<String, String> {
 impl Events {
     /// Read the kept entries from `file`. A missing or unreadable file starts empty.
     pub fn open(file: PathBuf) -> Events {
-        let kept = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Events { file, kept: Mutex::new(kept), plans: Mutex::default(), approvals: Mutex::default(), sending: Mutex::default(), approvals_stale: AtomicBool::new(false), poke: Notify::new() }
+        let mut kept: Vec<Entry> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        // A question stored before `waiting` was a field.
+        kept.iter_mut().filter(|e| e.state == State::Open && e.kind == Kind::Question).for_each(|e| e.waiting = true);
+        Events { file, kept: Mutex::new(kept), approvals: Mutex::default(), sending: Mutex::default(), approvals_stale: AtomicBool::new(false), poke: Notify::new() }
     }
 
     /// Write the file whole through a rename, after the oldest closed entries beyond the bound are dropped.
@@ -193,7 +200,8 @@ impl Events {
             at: now_ms(),
             closed_at: None,
             cut: false,
-            harness_id: None,
+            version: Some(short(&[&new.text])),
+            waiting: matches!(new.kind, Kind::Question | Kind::Review),
         };
         let mut kept = lock(&self.kept);
         if kept.iter().filter(|e| e.state == State::Open && (&e.node, &e.session) == (&entry.node, &entry.session)).count() >= OPEN_PER_SESSION {
@@ -206,7 +214,7 @@ impl Events {
 
     /// The open entry `id` that the session itself filed.
     fn own<'a>(kept: &'a mut [Entry], node: &str, session: &str, id: &str) -> Result<&'a mut Entry, String> {
-        kept.iter_mut().find(|e| e.id == id && e.state == State::Open && e.node == node && e.session == session && matches!(e.kind, Kind::Question | Kind::Product)).ok_or_else(|| "none of your open entries has this id".to_string())
+        kept.iter_mut().find(|e| e.id == id && e.state == State::Open && e.node == node && e.session == session && e.kind != Kind::Plan).ok_or_else(|| "none of your open entries has this id".to_string())
     }
 
     pub fn edit(&self, node: &str, session: &str, id: &str, patch: Patch) -> Result<Entry, String> {
@@ -218,6 +226,7 @@ impl Events {
         }
         if let Some(t) = &patch.text {
             next.text = checked_text(t)?;
+            next.version = Some(short(&[t]));
         }
         if let Some(o) = &patch.options {
             next.options = checked_options(o)?;
@@ -233,14 +242,14 @@ impl Events {
     pub fn withdraw(&self, node: &str, session: &str, id: &str) -> Result<Entry, String> {
         let mut kept = lock(&self.kept);
         let entry = Self::own(&mut kept, node, session, id)?;
-        (entry.state, entry.closed_at) = (State::Withdrawn, Some(now_ms()));
+        (entry.state, entry.closed_at, entry.waiting) = (State::Withdrawn, Some(now_ms()), false);
         let closed = entry.clone();
         self.persist(&mut kept)?;
         Ok(closed)
     }
 
     pub fn mine(&self, node: &str, session: &str) -> Vec<Entry> {
-        lock(&self.kept).iter().filter(|e| e.state == State::Open && e.node == node && e.session == session).cloned().collect()
+        lock(&self.kept).iter().filter(|e| e.state == State::Open && e.node == node && e.session == session && e.kind != Kind::Plan).cloned().collect()
     }
 
     /// Reserve `id` for one answer. None: another answer is on its way.
@@ -248,13 +257,12 @@ impl Events {
         lock(&self.sending).insert(id.to_string()).then(|| Claim { events: self, id: id.to_string() })
     }
 
-    /// The open entry `id`. A plan that was answered is in `kept` closed, so it is not open here.
+    /// The open entry `id`.
     pub fn find_open(&self, id: &str) -> Option<Entry> {
         if let Some(e) = lock(&self.kept).iter().find(|e| e.id == id) {
             return (e.state == State::Open).then(|| e.clone());
         }
-        let plan = lock(&self.plans).values().flatten().find(|p| p.id == id).cloned();
-        plan.or_else(|| lock(&self.approvals).iter().find(|e| e.id == id).cloned())
+        lock(&self.approvals).iter().find(|e| e.id == id).cloned()
     }
 
     /// Any entry by id, open or closed, for `GET /api/event/<id>`.
@@ -268,9 +276,9 @@ impl Events {
         self.find(id).map(|e| Entry { text: e.text.clone(), cut: false, ..shown(e, sessions) })
     }
 
-    /// Close an entry that was open. A plan, which the harness holds, joins the kept entries here.
+    /// Close an entry that was open.
     pub fn close(&self, mut entry: Entry, state: State, answer: &str) -> Result<Entry, String> {
-        (entry.state, entry.closed_at, entry.answer) = (state, Some(now_ms()), Some(answer.to_string()));
+        (entry.state, entry.closed_at, entry.answer, entry.waiting) = (state, Some(now_ms()), Some(answer.to_string()), false);
         let mut kept = lock(&self.kept);
         match kept.iter_mut().find(|e| e.id == entry.id) {
             Some(slot) => *slot = entry.clone(),
@@ -288,39 +296,85 @@ impl Events {
         shut.sort_by_key(|e| std::cmp::Reverse(e.closed_at));
         shut.truncate(closed);
         let shut: Vec<Entry> = shut.into_iter().cloned().collect();
-        let known: HashSet<&str> = kept.iter().map(|e| e.id.as_str()).collect();
-        open.extend(lock(&self.plans).values().flatten().filter(|p| !known.contains(p.id.as_str())).cloned());
         drop(kept);
         open.extend(lock(&self.approvals).iter().cloned());
         open.sort_by_key(|e| std::cmp::Reverse(e.at));
         open.into_iter().chain(shut).map(|e| shown(e, sessions)).collect()
     }
 
-    /// Ask each waiting session for its plan, and forget the plans of sessions that stopped waiting. A failed call
-    /// keeps the last plan.
+    /// Ask each session in plan mode for its plan, and each session with an open plan entry, whose plan mode may have
+    /// ended. A failed call keeps the entry as it is.
     pub async fn refresh_plans(&self, fleet: &dyn Fleet, known: &[String], sessions: &Snapshot) {
-        let waiting: Vec<_> = sessions.sessions.iter().filter(|s| s.state == RunState::Waiting).map(|s| (s.node.clone(), s.id.clone())).collect();
-        let to_ask: Vec<_> = {
-            let mut plans = lock(&self.plans);
-            plans.retain(|k, _| waiting.contains(k));
-            waiting.into_iter().filter(|k| !matches!(plans.get(k), Some(None))).collect()
-        };
-        let answers = join_all(to_ask.into_iter().map(|key| async move {
-            let target = Target::new(known, &key.0, &key.1).ok()?;
-            Some((conv::harness(fleet, &target, "plan", json!({}), CALL_TIMEOUT).await, key))
-        }))
-        .await;
-        let mut plans = lock(&self.plans);
-        for (answer, key) in answers.into_iter().flatten() {
-            match answer {
-                Ok(v) => match plan_of(&key.0, &key.1, v.get("plan")) {
-                    Some(plan) => drop(plans.insert(key, Some(plan))),
-                    None => drop(plans.remove(&key)),
-                },
-                Err(Failure::Unsupported) => drop(plans.insert(key, None)),
-                Err(_) => {}
+        let open: HashSet<String> = lock(&self.kept).iter().filter(|e| e.kind == Kind::Plan && e.state == State::Open).map(|e| e.id.clone()).collect();
+        let asked = sessions.sessions.iter().filter(|s| s.plan_mode || open.contains(&plan_id(&s.node, &s.id)));
+        let targets: Vec<Target> = asked.filter_map(|s| Target::new(known, &s.node, &s.id).ok()).collect();
+        for done in join_all(targets.iter().map(|t| self.read_plan(fleet, t))).await {
+            if let Err(Failure::Refused(why)) = done {
+                tracing::warn!("houston: a plan was not read: {why}");
             }
         }
+    }
+
+    /// Ask the harness for the session's plan and bring its entry up to date. Gives whether plan mode is on, and the entry.
+    pub async fn read_plan(&self, fleet: &dyn Fleet, t: &Target) -> Result<(bool, Option<Entry>), Failure> {
+        let answer = conv::harness(fleet, t, "plan", json!({}), CALL_TIMEOUT).await?;
+        let entry = self.take_plan(&t.node, &t.id, &answer["plan"]).map_err(Failure::Refused)?;
+        Ok((answer["plan_mode"] == true, entry))
+    }
+
+    /// Make the session's one plan entry say what its harness said.
+    fn take_plan(&self, node: &str, session: &str, plan: &Value) -> Result<Option<Entry>, String> {
+        let id = plan_id(node, session);
+        let mut kept = lock(&self.kept);
+        let slot = kept.iter().position(|e| e.id == id);
+        let was = slot.map(|i| kept[i].clone());
+        let text = |key: &str| plan.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+        let Some(body) = text("text") else {
+            // The doc is gone, and its plan with it.
+            return match was.filter(|w| w.state == State::Open) {
+                Some(w) => {
+                    let gone = Entry { state: State::Withdrawn, waiting: false, closed_at: Some(now_ms()), ..w };
+                    kept[slot.expect("it was found")] = gone.clone();
+                    self.persist(&mut kept).map(|()| Some(gone))
+                }
+                None => Ok(None),
+            };
+        };
+        let at = plan.get("at").and_then(Value::as_i64).unwrap_or_else(now_ms);
+        let (state, waiting, answer) = match plan["state"].as_str() {
+            Some("proposed") => (State::Open, true, None),
+            Some("approved") => (State::Answered, false, Some("approved".to_string())),
+            Some("dropped") => (State::Withdrawn, false, None),
+            _ => (State::Open, false, None),
+        };
+        let closed_at = (state != State::Open).then(|| was.as_ref().map_or(at, |w| w.closed_at.filter(|_| w.state == state).unwrap_or_else(now_ms)));
+        let entry = Entry {
+            id,
+            kind: Kind::Plan,
+            node: node.into(),
+            session: session.into(),
+            name: was.as_ref().map(|w| w.name.clone()).unwrap_or_default(),
+            title: plan_title(&body),
+            text: body,
+            options: vec![],
+            path: text("path"),
+            frame: None,
+            state,
+            answer,
+            at,
+            closed_at,
+            cut: false,
+            version: text("version"),
+            waiting,
+        };
+        if was.as_ref() != Some(&entry) {
+            match slot {
+                Some(i) => kept[i] = entry.clone(),
+                None => kept.push(entry.clone()),
+            }
+            self.persist(&mut kept)?;
+        }
+        Ok(Some(entry))
     }
 
     /// Ask alcor for the open approvals. A failed call keeps the last list.
@@ -353,28 +407,8 @@ fn plan_title(text: &str) -> String {
     if first.is_empty() { "Plan".into() } else { format!("Plan: {}", cut(first, 120)) }
 }
 
-fn plan_of(node: &str, session: &str, plan: Option<&Value>) -> Option<Entry> {
-    let plan = plan.filter(|p| p.is_object())?;
-    let harness_id = plan.get("id").and_then(Value::as_str).filter(|i| !i.is_empty())?.to_string();
-    let text = plan.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
-    Some(Entry {
-        id: format!("p{}", short(&[node, session, &harness_id])),
-        kind: Kind::Plan,
-        node: node.into(),
-        session: session.into(),
-        name: String::new(),
-        title: plan_title(&text),
-        text,
-        options: vec![],
-        path: plan.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).map(str::to_string),
-        frame: None,
-        state: State::Open,
-        answer: None,
-        at: plan.get("at").and_then(Value::as_i64).unwrap_or_else(now_ms),
-        closed_at: None,
-        cut: false,
-        harness_id: Some(harness_id),
-    })
+fn plan_id(node: &str, session: &str) -> String {
+    format!("p{}", short(&[node, session]))
 }
 
 fn approval_of(row: &Value) -> Option<Entry> {
@@ -398,7 +432,8 @@ fn approval_of(row: &Value) -> Option<Entry> {
         at: secs("asked_at").unwrap_or_else(now_ms),
         closed_at: None,
         cut: false,
-        harness_id: None,
+        version: None,
+        waiting: true,
     })
 }
 
@@ -442,7 +477,6 @@ pub async fn keep(app: Arc<App>) {
 mod tests {
     use super::*;
     use crate::fleet::tests::Fake;
-    use crate::fleet::CallError;
     use crate::sessions::Sessions;
 
     const CC: &str = "cc0a3b7e7bd495448ea3bea297269e91a8";
@@ -511,52 +545,63 @@ mod tests {
         assert_eq!(events.find(&e.id).unwrap().text.len(), 2000);
     }
 
-    #[tokio::test]
-    async fn plans_and_approvals_join_the_list_and_a_plan_leaves_with_its_session() {
-        let (events, _dir) = events();
-        let fake = Fake::new(&[("mizar", true)]);
-        let snap = Sessions::new(fake.clone(), None);
-        fake.say("mizar", "list", json!({"ok": true, "sessions": [{"session_id": CC, "name": "worker", "state": "blocked"}]}));
-        fake.say("mizar", "plan", json!({"ok": true, "plan": {"id": "pl1", "at": 5, "text": "# Build it\nsteps", "path": "/tmp/plan.md"}}));
-        fake.say("alcor", "open_requests", json!({"ok": true, "requests": [
-            {"request_id": "qabc", "type": "window", "node": "mizar", "reason": "open the gate", "session_id": CC, "session_node": "mizar", "asked_at": 7.0, "expires_at": 99.0, "modal_url": "https://auth.test/modal/approve/qabc"}]}));
-        snap.refresh().await;
-        let known = snap.known_nodes();
-        events.refresh_plans(fake.as_ref(), &known, &snap.snapshot()).await;
-        events.refresh_approvals(fake.as_ref()).await;
-        let listed = events.list(&snap.snapshot(), 0);
-        let kinds: Vec<(Kind, &str)> = listed.iter().map(|e| (e.kind, e.name.as_str())).collect();
-        assert_eq!(kinds, [(Kind::Approval, "worker"), (Kind::Plan, "worker")]);
-        assert_eq!(listed[1].title, "Plan: Build it");
-        assert_eq!(listed[0].frame.as_deref(), Some("https://auth.test/modal/approve/qabc"));
+    #[test]
+    fn the_history_from_before_reports_still_loads() {
+        let (_, dir) = events();
+        let old = |id: &str, kind: &str| json!({"id": id, "kind": kind, "node": "mizar", "session": CC, "name": "n", "title": "t", "text": "", "options": [], "path": null,
+            "frame": null, "state": "open", "answer": null, "at": 1, "closed_at": null});
+        std::fs::write(dir.path().join("events.json"), json!([old("e1", "product"), old("e2", "question")]).to_string()).unwrap();
+        let events = Events::open(dir.path().join("events.json"));
+        assert_eq!((events.find("e1").unwrap().kind, events.find("e1").unwrap().waiting), (Kind::Report, false));
+        assert!(events.find("e2").unwrap().waiting);
+    }
 
-        let found = events.find_open(&listed[1].id).unwrap();
-        assert_eq!(found.harness_id.as_deref(), Some("pl1"));
-        events.close(found, State::Answered, "approved").unwrap();
-        assert_eq!(events.list(&snap.snapshot(), 5).iter().filter(|e| e.kind == Kind::Plan).count(), 1, "answered once, not also open");
-        fake.say("mizar", "plan", json!({"ok": true, "plan": {"id": "pl2", "at": 6, "text": "# Build less"}}));
-        events.refresh_plans(fake.as_ref(), &known, &snap.snapshot()).await;
-        assert!(events.list(&snap.snapshot(), 0).iter().any(|e| e.title == "Plan: Build less"), "the next plan of the same wait");
-
-        fake.say("mizar", "list", json!({"ok": true, "sessions": [{"session_id": CC, "state": "working"}]}));
-        snap.refresh().await;
-        events.refresh_plans(fake.as_ref(), &known, &snap.snapshot()).await;
-        assert!(lock(&events.plans).is_empty());
+    fn plan(state: &str, text: &str) -> Value {
+        json!({"ok": true, "plan_mode": matches!(state, "drafting" | "proposed"), "plan": {"text": text, "path": "/tmp/plan.md", "at": 5, "state": state, "version": text.len().to_string()}})
     }
 
     #[tokio::test]
-    async fn a_harness_without_plan_is_asked_once_per_wait() {
+    async fn a_session_has_one_plan_entry_that_follows_its_harness() {
+        let (events, dir) = events();
+        let fake = Fake::new(&[("mizar", true)]);
+        let snap = Sessions::new(fake.clone(), None);
+        let known = ["mizar".to_string()];
+        let row = |on: bool| json!({"ok": true, "sessions": [{"session_id": CC, "name": "worker", "state": "working", "plan_mode": on}]});
+        let mut ids = HashSet::new();
+        for (on, said, want) in [
+            (true, json!({"ok": true, "plan_mode": true, "plan": null}), None),
+            (true, plan("drafting", "# Build it"), Some((State::Open, false))),
+            (true, plan("proposed", "# Build it\nsteps"), Some((State::Open, true))),
+            (false, plan("approved", "# Build it\nsteps"), Some((State::Answered, false))),
+            (true, plan("drafting", "# Build more"), Some((State::Open, false))),
+            (false, plan("dropped", "# Build more"), Some((State::Withdrawn, false))),
+        ] {
+            fake.say("mizar", "list", row(on));
+            fake.say("mizar", "plan", said);
+            snap.refresh().await;
+            events.refresh_plans(fake.as_ref(), &known, &snap.snapshot()).await;
+            let listed = events.list(&snap.snapshot(), 9);
+            assert_eq!(listed.first().map(|e| (e.state, e.waiting)), want);
+            ids.extend(listed.into_iter().map(|e| e.id));
+        }
+        assert_eq!(ids.len(), 1);
+        assert_eq!(Events::open(dir.path().join("events.json")).list(&snap.snapshot(), 9)[0].title, "Plan: Build more");
+        let asked = || fake.calls.lock().unwrap().iter().filter(|c| c.2 == "plan").count();
+        let before = asked();
+        events.refresh_plans(fake.as_ref(), &known, &snap.snapshot()).await;
+        assert_eq!(asked(), before, "a closed plan of a session out of plan mode is not asked again");
+        assert!(events.mine("mizar", CC).is_empty() && events.withdraw("mizar", CC, ids.iter().next().unwrap()).is_err(), "a plan is the harness's");
+    }
+
+    #[tokio::test]
+    async fn an_approval_joins_the_list_with_its_frame() {
         let (events, _dir) = events();
         let fake = Fake::new(&[("mizar", true)]);
-        let sessions = Sessions::new(fake.clone(), None);
-        fake.say("mizar", "list", json!({"ok": true, "sessions": [{"session_id": CC, "state": "blocked"}]}));
-        fake.script("mizar", "plan", vec![Err(CallError::Unsupported)]);
-        sessions.refresh().await;
-        let known = sessions.known_nodes();
-        for _ in 0..3 {
-            events.refresh_plans(fake.as_ref(), &known, &sessions.snapshot()).await;
-        }
-        assert_eq!(fake.calls.lock().unwrap().iter().filter(|c| c.2 == "plan").count(), 1);
-        assert!(events.list(&sessions.snapshot(), 0).is_empty());
+        fake.say("alcor", "open_requests", json!({"ok": true, "requests": [
+            {"request_id": "qabc", "type": "window", "node": "mizar", "reason": "open the gate", "session_id": CC, "session_node": "mizar", "asked_at": 7.0, "expires_at": 99.0, "modal_url": "https://auth.test/modal/approve/qabc"}]}));
+        events.refresh_approvals(fake.as_ref()).await;
+        let listed = events.list(&nothing(), 0);
+        assert_eq!((listed[0].kind, listed[0].waiting), (Kind::Approval, true));
+        assert_eq!(listed[0].frame.as_deref(), Some("https://auth.test/modal/approve/qabc"));
     }
 }

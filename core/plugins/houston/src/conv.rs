@@ -50,6 +50,8 @@ impl Target {
 pub enum Failure {
     Unsupported,
     Stale,
+    /// The text is not the one the person read.
+    Changed,
     Gone,
     Refused(String),
     Mesh(String),
@@ -60,6 +62,7 @@ impl From<Failure> for ApiError {
         match f {
             Failure::Unsupported => ApiError::new(501, "unsupported", "this harness cannot do that"),
             Failure::Stale => ApiError::new(409, "stale_cursor", "read again from the end"),
+            Failure::Changed => ApiError::new(409, "changed", "the text changed: read it again"),
             Failure::Gone => ApiError::new(404, "gone", "the session is gone"),
             Failure::Refused(why) => ApiError::new(422, "refused", &why),
             Failure::Mesh(why) => ApiError::new(502, "node", &why),
@@ -80,6 +83,7 @@ pub async fn harness(fleet: &dyn Fleet, t: &Target, verb: &str, mut args: Value,
     let code = answer.get("code").and_then(Value::as_str).unwrap_or_default();
     Err(match code {
         "stale_cursor" => Failure::Stale,
+        "changed" => Failure::Changed,
         "gone" => Failure::Gone,
         _ if answer.get("unsupported") == Some(&Value::Bool(true)) => Failure::Unsupported,
         _ if answer.get("unknown_ref").is_some() => Failure::Gone,

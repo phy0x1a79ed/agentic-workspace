@@ -48,7 +48,7 @@ platform = ["linux"]
 
 [[calls]]
 contract = "harness@1"
-verbs = ["list", "read", "send", "interrupt", "resume", "plan", "plan_answer", "work", "work_output", "work_stop"]
+verbs = ["list", "read", "send", "interrupt", "resume", "plan", "plan_answer", "plan_mode", "work", "work_output", "work_stop"]
 soft = true
 
 [[calls]]

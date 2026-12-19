@@ -54,6 +54,13 @@
    ]
   },
   {
+   "name": "enter_plan",
+   "tool": "reflection_enter_plan",
+   "description": "Put your own session in plan mode, in any harness. Use it before a task whose approach the user should approve first. End your turn after the call. Your next turn explains plan mode and names your plan doc, which the user reads in Houston while you write it. Propose the plan with your harness's own way to end planning. Only the user's approval ends plan mode.",
+   "timeout": 60,
+   "params": []
+  },
+  {
    "name": "mode",
    "tool": "reflection_mode",
    "description": "Put your own session back into bypass-permissions mode. Approving a plan drops the session into whatever mode it was in before planning — from a phone that is 'auto', where a classifier gates every action. This cycles the permission mode (the Shift+Tab cycle) until the session reads as bypass permissions, checking after each step rather than assuming a starting point. Already in bypass is a no-op. Acts only on your own session.",
