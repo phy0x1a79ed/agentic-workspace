@@ -7,6 +7,7 @@
   import Composer from './Composer.svelte';
   import { Conversation } from './conversation.svelte';
   import { buildRows, type Row as RowData } from './fold';
+  import Said from './Said.svelte';
   import Row from './Row.svelte';
 
   let { ctx, node, id }: { ctx: ModuleContext; node: string; id: string } = $props();
@@ -158,6 +159,9 @@
     switching = false;
   }
 
+  const model = $derived(conv.model ? `${conv.model}${conv.effort ? `, ${conv.effort}` : ''}` : null);
+  $effect(() => ctx.space.set('about', { model, percent }));
+
   const stop = () => act(() => ctx.api.interrupt(node, id));
   function sendText(text: string) {
     atEnd = true;
@@ -168,7 +172,7 @@
 <div class="thread">
   <div class="head">
     <span class="mut">{node} · {session ? harnessLabel[session.platform] : '…'}</span>
-    {#if conv.model}<span class="mut">{conv.model}{conv.effort ? `, ${conv.effort}` : ''}</span>{/if}
+    {#if model}<span class="mut">{model}</span>{/if}
     <span class="ctx" title={conv.context ? `${tokens(conv.context.used)} of ${tokens(conv.context.limit)} tokens` : ''}>
       {#if percent !== null}
         <span class="bar" class:warn={percent >= 75} class:bad={percent >= 90}><i style:width="{Math.min(100, percent)}%"></i></span>
@@ -192,14 +196,14 @@
         <p class="empty">No messages yet</p>
       {/each}
       {#each conv.queued as q (q.at + q.text)}
-        <div class="m waiting"><div class="b">{q.text}</div><span class="meta">Waiting, {when(q.at)}</span></div>
+        <div class="m waiting"><Said message={q.text} {ctx} {node} /><span class="meta">Waiting, {when(q.at)}</span></div>
       {/each}
       {#if conv.queued.length}
         <button class="force" onclick={() => act(() => ctx.api.interrupt(node, id))}>Force now</button>
       {/if}
       {#each conv.pending as p (p.key)}
         <div class="m sending">
-          <div class="b">{p.text}</div>
+          <Said message={p.text} {ctx} {node} />
           <span class="meta" class:fail={p.status === 'failed'}>
             {p.status === 'failed' ? `Not sent: ${p.error}` : p.status === 'feedback' ? 'Sent as feedback on the plan' : p.status === 'sent' ? 'Sent, waiting for the session' : 'Sending'}
           </span>
@@ -215,14 +219,14 @@
   {#if conv.state === 'busy'}
     <div class="wbar"><i class="beat"></i><span>Working {elapsed}{step ? ` · ${step}` : ''}</span><button class="dng" onclick={stop}>Stop</button></div>
   {/if}
-  <div class="pbar">
+  <div class="pbar" class:quiet={!planning && !plan?.waiting}>
     <button class="sw" class:on={planning} role="switch" aria-checked={planning} disabled={switching || !session || session.state === 'stopped'} onclick={switchPlan}
       title={planning ? 'Leave plan mode with nothing approved' : 'Plan before the next message'}><i></i>Plan</button>
     {#if plan}
       <button class="plink" class:wait={plan.waiting} onclick={() => ctx.space.post('open_event', { entry: plan })}>{plan.title}{plan.waiting ? ' · waiting for you' : ''}</button>
     {/if}
   </div>
-  <Composer draftKey="{node}/{id}" onsend={sendText} {ctx} {node} />
+  <Composer draftKey="{node}/{id}" onsend={sendText} {ctx} {node} {planning} onplan={switching || !session || session.state === 'stopped' ? undefined : switchPlan} />
 </div>
 
 <style>
@@ -237,8 +241,8 @@
   .rw { display: flex; flex-direction: column; }
   .older { text-align: center; color: var(--tx3); font-size: 12px; margin: 0; }
   .m { max-width: 92%; align-self: flex-end; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
-  .m .b { padding: 9px 13px; border-radius: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }
-  .waiting .b, .sending .b { background: none; border: 1px dashed var(--bd2); color: var(--tx2); }
+  .m :global(.b) { padding: 9px 13px; border-radius: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .waiting :global(.b), .sending :global(.b) { background: none; border: 1px dashed var(--bd2); color: var(--tx2); }
   .meta { font-size: 12px; color: var(--tx3); }
   .meta.fail { color: var(--dng); }
   .acts { display: flex; gap: 8px; }
@@ -248,6 +252,13 @@
   .wbar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .pbar { display: flex; align-items: center; gap: 10px; padding: 4px 10px 0; border-top: 1px solid var(--bd); background: var(--s1); flex: none; }
   .pbar + :global(.composer) { border-top: 0; }
+  /* On a phone the session's header carries the first line, and the composer's menu carries Plan. */
+  @media (max-width: 1099px) {
+    .head, .pbar.quiet { display: none; }
+    .pbar.quiet + :global(.composer) { border-top: 1px solid var(--bd); }
+    .wbar { padding: 2px 12px; }
+    .wbar button { min-height: 36px; }
+  }
   .sw { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 12px 0 10px; border-radius: 18px; color: var(--tx2); font-size: 13px; flex: none; }
   .sw i { width: 8px; height: 8px; border-radius: 50%; background: var(--bd2); }
   .sw.on { color: var(--tx); border-color: var(--agent); }

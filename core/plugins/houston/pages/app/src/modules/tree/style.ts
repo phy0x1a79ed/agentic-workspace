@@ -22,4 +22,5 @@ export const CSS = `
 .hx-tree .hx-ctl button[aria-pressed=true]{background:var(--ac);border-color:var(--ac);color:var(--acx)}
 .hx-tree .hx-ctl label{flex:1 1 110px;min-width:0;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--tx2)}
 .hx-tree .hx-ctl input{flex:1;min-width:40px;height:36px;padding:0;accent-color:var(--ac)}
+@media (max-width:1099px){.hx-tree .hx-sheet{height:auto;max-height:112px}.hx-tree .hx-tip{display:none}.hx-tree .hx-states{margin:0}}
 `;

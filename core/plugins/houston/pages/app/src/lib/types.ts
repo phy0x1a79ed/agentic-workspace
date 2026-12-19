@@ -99,6 +99,8 @@ export interface Facts {
   events: EventEntry[];
   /** The plan of the session on screen, also once it is closed. */
   plan: EventEntry | null;
+  /** The model of the session on screen and how full its context is, in percent. */
+  about: { model: string | null; percent: number | null } | null;
   view: 'home' | 'session' | 'events' | 'machines';
 }
 
