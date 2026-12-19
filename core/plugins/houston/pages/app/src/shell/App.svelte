@@ -6,16 +6,14 @@
   import { Space } from '../lib/space';
   import { stateLabel, store } from '../lib/format';
   import Icon from './Icon.svelte';
-  import LockButton from './LockButton.svelte';
   import Nav from './Nav.svelte';
   import NotBuilt from './NotBuilt.svelte';
   import SessionList from './SessionList.svelte';
   import Slot from './Slot.svelte';
   import TwofaDialog from './TwofaDialog.svelte';
-  import UnlockDialog from './UnlockDialog.svelte';
 
   const space = new Space();
-  const api = new Api(space);
+  const api = new Api();
   const ctx = { space, api };
   const sessions = fact(space, 'sessions');
   const selected = fact(space, 'selected');
@@ -43,7 +41,6 @@
 
   space.set('selected', null);
   space.set('events', []);
-  space.set('lock', { open: false, until: null });
   space.set('view', 'home');
 
   function readHash() {
@@ -189,7 +186,6 @@
         <div class="sname">{session?.name ?? selected.value?.id ?? ''}</div>
         {#if session}<span class="pill {session.state}"><i></i>{stateLabel[session.state]}</span>{/if}
       </div>
-      <LockButton {space} {api} />
     </header>
     <div id="stabs" role="tablist">
       {#each tabs as t (t.id)}
@@ -227,4 +223,3 @@
     </div>
   {/if}
   {#if twofaOpen}<TwofaDialog {api} onclose={() => (twofaOpen = false)} />{/if}
-  <UnlockDialog {space} {api} />

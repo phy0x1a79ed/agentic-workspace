@@ -1,6 +1,6 @@
 [package]
 name = "awm-plugin-houston"
-description = "Houston: the web interface to every agent session, with its own sign-in and the lock on everything that acts."
+description = "Houston: the web interface to every agent session, with portal sign-in."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

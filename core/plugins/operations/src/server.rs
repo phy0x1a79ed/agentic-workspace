@@ -262,34 +262,6 @@ async fn modal_service(State(v): S, Query(q): Query<ServiceQ>) -> Response {
     page(&v, "service", "Switch a service", json!({"node": q.node, "service": q.service, "on": on, "board_origins": v.board_origins}))
 }
 
-#[derive(serde::Deserialize)]
-struct ActQ {
-    site: String,
-    nonce: String,
-}
-
-/// The tap that opens Houston's lock. The grant goes only to the site's own page.
-async fn act_page(State(v): S, Query(q): Query<ActQ>) -> Response {
-    if !v.approver.config.portals.contains_key(&q.site) {
-        return deny("bad_request", "site is a known portal");
-    }
-    page(&v, "act", "Unlock", json!({"board_origins": [format!("https://{}", q.site)], "site": q.site, "nonce": q.nonce}))
-}
-
-async fn act_begin(State(v): S, method: Method, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    if let Err(r) = v.check_origin(&method, &h) {
-        return r;
-    }
-    ok(v.approver.act_begin(sv(&b, "site"), sv(&b, "browser")))
-}
-
-async fn act_finish(State(v): S, method: Method, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    if let Err(r) = v.check_origin(&method, &h) {
-        return r;
-    }
-    ok(v.approver.act_finish(sv(&b, "nonce"), sv(&b, "site"), sv(&b, "browser"), b.get("assertion").unwrap_or(&Value::Null)))
-}
-
 async fn enrol_page(State(v): S) -> Response {
     page(&v, "enrol", "Enrol a device", json!({}))
 }
@@ -575,9 +547,6 @@ pub fn router(v: Arc<Vault>) -> Router {
     Router::new()
         .route("/signin", get(signin_page))
         .route("/signin/go", get(signin_go))
-        .route("/act", get(act_page))
-        .route("/api/act/begin", post(act_begin))
-        .route("/api/act/finish", post(act_finish))
         .route("/enrol", get(enrol_page))
         .route("/devices", get(devices_page))
         .route("/modal/approve/{request_id}", get(modal_approve))

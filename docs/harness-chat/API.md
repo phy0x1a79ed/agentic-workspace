@@ -91,54 +91,53 @@ An `Entry` is `{id, kind, node, session, name, title, text, options, path, frame
 - `kind` is `question`, `product`, `plan` or `approval`. `state` is `open`, `answered`, `dismissed` or `withdrawn`.
 - Questions and products are kept in Houston's state folder. The newest 500 closed ones stay as history.
 - Plans come from `plan`, asked of each session that `list` shows as `waiting`. An answered plan stays in the history.
-- Approvals come from alcor's `operations` `open_requests`, a verb for plugins that answers only the plugin `houston`. It gives `{requests: [{request_id, type, node, reason, session_id, session_node, asked_at, expires_at, modal_url}]}`, with times in epoch seconds, and leaves out asks, device enrolments and the Ops page's own switches. `frame` is `modal_url`, the request's own page on alcor, which takes the passkey tap and then tells its parent `{type: "awm-approval", request_id, ok}`. Houston asks alcor at most every 15 s while a browser is connected, and again after `POST /api/events/refresh`, which needs no lock. Houston answers no approval itself.
+- Approvals come from alcor's `operations` `open_requests`, a verb for plugins that answers only the plugin `houston`. It gives `{requests: [{request_id, type, node, reason, session_id, session_node, asked_at, expires_at, modal_url}]}`, with times in epoch seconds, and leaves out asks, device enrolments and the Ops page's own switches. `frame` is `modal_url`, the request's own page on alcor, which takes the passkey tap and then tells its parent `{type: "awm-approval", request_id, ok}`. Houston asks alcor at most every 15 s while a browser is connected, and again after `POST /api/events/refresh`. Houston answers no approval itself.
 - An answer goes to the session with the harness's `send`, and with `resume` when the session has stopped. The text starts with `Answer to "<title>" (<id>): `. A dismissal is sent the same way, as `Answer to "<title>" (<id>): dismissed, no answer needed.` The entry closes only when the message went through.
 
 ## Houston's HTTP API
 
 The server listens on `127.0.0.1:12230`. A TLS front on mizar passes `https://houston.tony-xy-liu.com` to it.
 
-Sign-in: every path but `/__auth/portal` and `/healthz` needs the cookie `__Host-houston`. A page load without it redirects to `https://auth.tony-xy-liu.com/signin?next=<url>`, and an API call answers 401 `{error: "signin", url}`. Alcor sends the browser back to `/__auth/portal?grant=&next=` with a signed grant. The cookie lasts 24 hours.
+Sign-in: every path but `/__auth/portal`, `/signed-out` and `/healthz` needs the cookie `__Host-houston`. A page load without it redirects to `https://auth.tony-xy-liu.com/signin?next=<url>`, and an API call answers 401 `{error: "signin", url}`. Alcor sends the browser back to `/__auth/portal?grant=&next=` with a signed grant. The cookie and server session expire 24 hours after sign-in. Activity and restarts leave that deadline unchanged.
 
-Acting: each `POST` marked *act* needs an open lock, else it answers 423 `{error: "locked"}`. The page opens the lock with a passkey tap in alcor's frame, and the frame hands it a signed grant. The lock belongs to one signed-in browser and closes 24 hours after the tap, used or not. The tap also renews the sign-in, so `POST /api/unlock` sets the cookie again. A restart keeps the lock. Every `POST` must name this origin in `Origin` and carry `Content-Type: application/json`.
+Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST bodies except file uploads. Close live connections when the browser signs out or its session expires. Keep privileged approvals in alcor's passkey frame.
 
 | Request | Result |
 |---|---|
 | `GET /` and static files | the page |
-| `GET /api/me` | `{subject, signed_in_until, lock: {open, until}, unlock_url}` |
-| `POST /api/unlock {grant}` | `{lock}` |
-| `POST /api/lock` | `{lock}` |
+| `GET /api/me` | `{subject, signed_in_until, approver_origin}` |
+| `POST /api/signout {}` | `{}`. Revoke this browser's Houston session and clear its cookie. Show `/signed-out` so the shared portal waits for an explicit sign-in link. |
 | `GET /api/sessions` | `{sessions: [Session], nodes: [{node, ok, error}]}` |
 | `GET /api/tree?days=30` | `{nodes: [TreeNode], edges: [TreeEdge], at}` |
 | `GET /api/models?node=` | `reflection models` of that node, and `nodes` |
 | `GET /api/session/<node>/<id>/read?before=&after=&limit=` | the harness's `read` |
-| `POST /api/session/<node>/<id>/send {text}` *act* | `{submitted, confirmed}` |
-| `POST /api/session/<node>/<id>/interrupt` *act* | `{interrupted}`. Also "force now": it ends the step, and the session takes up its queue |
-| `POST /api/start {node, platform, model, effort}` *act* | `{node, session_id, name}` |
+| `POST /api/session/<node>/<id>/send {text}` | `{submitted, confirmed}` |
+| `POST /api/session/<node>/<id>/interrupt` | `{interrupted}`. Also "force now": it ends the step, and the session takes up its queue |
+| `POST /api/start {node, platform, model, effort}` | `{node, session_id, name}` |
 | `GET /api/events?closed=50` | `{entries: [Entry]}`: every open entry, then the newest closed ones |
 | `GET /api/event/<id>` | `Entry` with its whole `text`. The list cuts `text` at 600 characters and says so with `cut` |
-| `POST /api/event/<id>/answer {text?, option?, approve?}` *act* | the closed `Entry`. `approve` is for a plan, with `text` as the reason when false |
-| `POST /api/events/refresh {}` | `{}`. The page says that an approval was decided, and the list asks alcor again. Needs the sign-in and no lock |
-| `POST /api/event/<id>/dismiss {}` *act* | the closed `Entry`. A plan and an approval answer 409 `cannot_dismiss` |
+| `POST /api/event/<id>/answer {text?, option?, approve?}` | the closed `Entry`. `approve` is for a plan, with `text` as the reason when false |
+| `POST /api/events/refresh {}` | `{}`. The page says that an approval was decided, and the list asks alcor again |
+| `POST /api/event/<id>/dismiss {}` | the closed `Entry`. A plan and an approval answer 409 `cannot_dismiss` |
 | `GET /api/session/<node>/<id>/work` | the harness's `work` |
 | `GET /api/session/<node>/<id>/work/<work id>/read?before=&after=&limit=&wait_s=` | a subagent's `read`, with its query |
 | `GET /api/session/<node>/<id>/work/<work id>/output?after=&wait_s=` | a task's `work_output` |
-| `POST /api/session/<node>/<id>/work/<work id>/stop {}` *act* | `{stopped}` |
+| `POST /api/session/<node>/<id>/work/<work id>/stop {}` | `{stopped}` |
 | `GET /api/files/<node>/list?path=` | `{path, parent, entries: [{name, dir, link, size, mtime}], cut}`. No `path` gives the home folder |
 | `GET /api/files/<node>/text?path=` | `{path, text, size, mtime, hash, writable}`, for UTF-8 up to 2 MB. Else 415 `not_text` or 413 `too_big` |
 | `GET /api/files/<node>/raw?path=&download=` | the bytes. Only png, jpeg, gif, webp and avif come inline. Everything else is a download |
 | `GET /api/files/<node>/changes?path=` | `{root, branch, files: [{path, status}]}`: git's changes of the folder's repository, or `{root: null}` |
 | `GET /api/files/<node>/diff?path=` | `{path, before, after}`: one file at HEAD and now |
-| `POST /api/files/<node>/write {path, text, hash}` *act* | `{hash, mtime}`. `hash` is of the text that was read, or null for a new file. 409 `changed` when the file on disk differs |
-| `POST /api/files/<node>/mkdir {path}`, `rename {path, to}`, `delete {path}` *act* | `{}`. `rename` never replaces a file |
-| `POST /api/files/<node>/upload?dir=&name=` *act* | `{path}`. The body is the file, up to 64 MB, as `application/octet-stream`. A taken name gets a number |
-| `GET /api/term/<node>?cwd=&cols=&rows=` (WebSocket) *act* | below |
+| `POST /api/files/<node>/write {path, text, hash}` | `{hash, mtime}`. `hash` is of the text that was read, or null for a new file. 409 `changed` when the file on disk differs |
+| `POST /api/files/<node>/mkdir {path}`, `rename {path, to}`, `delete {path}` | `{}`. `rename` never replaces a file |
+| `POST /api/files/<node>/upload?dir=&name=` | `{path}`. The body is the file, up to 64 MB, as `application/octet-stream`. A taken name gets a number |
+| `GET /api/term/<node>?cwd=&cols=&rows=` (WebSocket) | below |
 | `GET /api/machines?node=&after=` | `telemetry metrics` of alcor. With `node` it holds until that node sends a sample, at most 20 s |
 | `GET /api/fleet` | `telemetry fleet` of alcor: `{nodes, services, edges, mesh}`. `nodes` count each node's sessions as `{all, need}` and name none. `mesh` holds each node's tools with their declared calls, and the call counts |
 | `GET /api/voice` (WebSocket) | below |
 | `GET /api/live` (WebSocket) | below |
 
-Errors are `{error: <code>, detail}`. Times in `me`, `lock` and the sessions are epoch milliseconds. `GET .../read` answers 409 `stale_cursor` for a cursor that no longer fits, 404 `gone` for a session that is gone, and 501 `unsupported` for a harness with no `read`.
+Errors are `{error: <code>, detail}`. Times in `me` and the sessions are epoch milliseconds. `GET .../read` answers 409 `stale_cursor` for a cursor that no longer fits, 404 `gone` for a session that is gone, and 501 `unsupported` for a harness with no `read`.
 
 ### The live WebSocket
 
@@ -152,7 +151,6 @@ The server sends:
 - `{t: "sessions", sessions, nodes}`: on connect and on each change.
 - `{t: "conv", node, id, items, end, state, queued, live, model, effort, context}`: news of the watched conversation.
 - `{t: "stale", node, id}`: the cursor no longer fits. The page reads again from the end.
-- `{t: "lock", open, until}`: on connect and on each change.
 - `{t: "error", node, id, error: "unsupported"}`: the watched session's harness has no `read`. The watch has ended.
 
 - `{t: "events", open: [Entry]}`: on connect and on each change of the open entries.
@@ -163,11 +161,11 @@ The types are in `core/plugins/houston/pages/app/src/lib/types.ts`.
 
 ### The terminal WebSocket
 
-It shows the tmux session `houston` of one node, which stays when the page goes. Binary frames carry the terminal's bytes both ways. A text frame from the page is `{op: "resize", cols, rows}`. A text frame to the page is `{t: "end", reason}`, and then the socket closes. It opens only with an open lock. Input keeps the lock open, and the socket ends when the lock closes.
+It shows the tmux session `houston` of one node, which stays when the page goes. Binary frames carry the terminal's bytes both ways. A text frame from the page is `{op: "resize", cols, rows}`. A text frame to the page is `{t: "end", reason}`, and then the socket closes.
 
 ### The voice WebSocket
 
-It needs the sign-in and this origin, and no lock, because the text only fills the message box. The page sends binary frames of audio, 16-bit little-endian mono at 16 kHz, and then `{op: "stop"}`, or `{op: "cancel"}`. Houston passes the frames to `stt`'s direct session `listen` on alcor, and its answers back:
+The page sends binary frames of audio, 16-bit little-endian mono at 16 kHz, and then `{op: "stop"}`, or `{op: "cancel"}`. Houston passes the frames to `stt`'s direct session `listen` on alcor, and its answers back:
 
 - `{t: "ready"}`: the dictation listens. Audio sent before this is kept, up to 10 s.
 - `{t: "partial", text}`: the whole text so far. Each one replaces the last.
@@ -201,8 +199,6 @@ The page is one build. Each module is a folder under `src/modules/` whose `index
 |---|---|---|
 | `sessions` (fact) | shell | the latest `sessions` push |
 | `selected` (fact) | any | `{node, id}` or null: the open session |
-| `lock` (fact) | shell | the lock's state |
-| `unlock` (message) | any | ask for the passkey tap; `lock` follows |
 | `events` (fact) | shell | the open entries of the latest `events` push |
 | `open_file` (message) | any | `{node, path}`: show this file in the Files module |
 | `view` (fact) | shell | `home`, `session`, `events`, `machines` |

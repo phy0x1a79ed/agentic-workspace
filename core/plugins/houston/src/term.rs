@@ -1,7 +1,6 @@
 //! The terminal WebSocket (docs/harness-chat/API.md): the tmux session `houston` of one node.
 //!
-//! A shell on a node is the most that Houston gives, so the socket opens only with the lock, ends when the lock
-//! or the sign-in does, and counts what the browser types as acts that keep the lock open.
+//! The socket lasts at most as long as the browser's sign-in.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -18,7 +17,7 @@ use serde_json::{json, Value};
 
 use crate::gate::Browser;
 use crate::http::{ApiError, App};
-use crate::live::{next_end, write};
+use crate::live::write;
 
 const IN_MAX: usize = 64 * 1024;
 const PING: Duration = Duration::from_secs(25);
@@ -57,7 +56,7 @@ impl Drop for Slot {
 }
 
 pub async fn upgrade(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, Query(q): Query<TermQuery>, ws: WebSocketUpgrade) -> Response {
-    let browser = match app.actor(&headers) {
+    let browser = match app.own_page(&headers) {
         Ok(browser) => browser,
         Err(refusal) => return refusal.into_response(),
     };
@@ -66,7 +65,7 @@ pub async fn upgrade(State(app): State<Arc<App>>, headers: HeaderMap, Path(node)
     }
     let Some(slot) = Slot::take() else { return ApiError::new(429, "busy", "too many terminals are open").into_response() };
     let (cwd, cols, rows) = (q.cwd.filter(|c| !c.is_empty() && c.len() <= 4096 && !c.contains('\0')).unwrap_or_else(|| "~".into()), size(q.cols, 80), size(q.rows, 24));
-    ws.max_message_size(IN_MAX).on_upgrade(move |socket| run(app, browser, headers, node, (cwd, cols, rows), socket, slot))
+    ws.max_message_size(IN_MAX).on_upgrade(move |socket| run(app, browser, node, (cwd, cols, rows), socket, slot))
 }
 
 fn end(reason: &str) -> Message {
@@ -79,24 +78,29 @@ fn resize(text: &str) -> Option<WsMsg> {
     (frame["op"] == "resize").then(|| WsMsg::Text(json!({"op": "resize", "cols": size(frame["cols"].as_u64(), 80), "rows": size(frame["rows"].as_u64(), 24)}).to_string()))
 }
 
-async fn run(app: Arc<App>, browser: Browser, headers: HeaderMap, node: String, (cwd, cols, rows): (String, u16, u16), socket: WebSocket, _slot: Slot) {
+async fn run(app: Arc<App>, browser: Browser, node: String, (cwd, cols, rows): (String, u16, u16), socket: WebSocket, _slot: Slot) {
     let (mut sink, mut incoming) = socket.split();
-    let mut link = match app.fleet.terminal(&node, &cwd, cols, rows).await {
+    let ended = app.gate.ended(&browser);
+    tokio::pin!(ended);
+    let opened = tokio::select! {
+        biased;
+        _ = &mut ended => return,
+        link = app.fleet.terminal(&node, &cwd, cols, rows) => link,
+    };
+    let mut link = match opened {
         Ok(link) => link,
         Err(e) => {
             let _ = write(&mut sink, end(&format!("no terminal: {e}"))).await;
             return;
         }
     };
-    let (mut locks, mut ping) = (app.live.lock_news(), tokio::time::interval_at(tokio::time::Instant::now() + PING, PING));
+    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING, PING);
     let reason = loop {
-        let deadline = next_end(&app, &browser);
         tokio::select! {
+            biased;
+            _ = &mut ended => break "signin",
             msg = incoming.next() => match msg {
                 Some(Ok(Message::Binary(bytes))) => {
-                    if !app.gate.lock_of(&browser).open {
-                        break "locked";
-                    }
                     // A full queue means the node cannot keep up, and the terminal ends instead of growing.
                     if link.input.try_send(WsMsg::Binary(bytes.to_vec())).is_err() {
                         break "overrun";
@@ -123,16 +127,6 @@ async fn run(app: Arc<App>, browser: Browser, headers: HeaderMap, node: String, 
                 }
                 Some(WsMsg::Close(_)) | None => break "closed",
             },
-            _ = locks.recv() => {
-                if !app.gate.lock_of(&browser).open {
-                    break "locked";
-                }
-            }
-            _ = tokio::time::sleep(deadline) => {
-                if !app.gate.lock_of(&browser).open || app.gate.may_read(&headers).is_err() {
-                    break "locked";
-                }
-            }
             _ = ping.tick() => {
                 if !write(&mut sink, Message::Ping(Default::default())).await {
                     return;
@@ -182,24 +176,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_socket_opens_only_for_a_locked_in_page_that_is_ours() {
+    async fn the_socket_opens_only_for_a_signed_in_page_that_is_ours() {
         let site = site();
         let none = HeaderMap::new();
-        for (headers, origin, want) in [(&none, own(), 401), (&site.locked, own(), 423), (&site.unlocked, "https://evil.test".to_string(), 403)] {
+        for (headers, origin, want) in [(&none, own(), 401), (&site.signed_in, "https://evil.test".to_string(), 403)] {
             let request = serve(&site, headers, &origin).await;
             let err = tokio_tungstenite::connect_async(request).await.unwrap_err();
             let tokio_tungstenite::tungstenite::Error::Http(res) = err else { panic!("{err:?}") };
             assert_eq!(res.status().as_u16(), want, "{origin}");
         }
         assert!(site.fake.terminals.lock().unwrap().is_empty(), "no terminal was opened for any of them");
-        let (status, ..) = ask(&site, Method::GET, "/api/term/elsewhere", &site.unlocked, HOST, "").await;
+        let (status, ..) = ask(&site, Method::GET, "/api/term/elsewhere", &site.signed_in, HOST, "").await;
         assert_ne!(status, StatusCode::OK);
     }
 
     #[tokio::test]
-    async fn bytes_go_both_ways_a_resize_passes_and_the_lock_ends_it() {
+    async fn bytes_go_both_ways_a_resize_passes_and_sign_out_ends_it() {
         let site = site();
-        let (mut socket, _) = tokio_tungstenite::connect_async(serve(&site, &site.unlocked, &own()).await).await.unwrap();
+        let (mut socket, _) = tokio_tungstenite::connect_async(serve(&site, &site.signed_in, &own()).await).await.unwrap();
         let (mut from_page, to_page) = loop {
             if let Some((who, from, to)) = site.fake.terminals.lock().unwrap().pop() {
                 assert_eq!(who, "mizar:~/w");
@@ -216,7 +210,7 @@ mod tests {
         to_page.send(WsMsg::Binary(b"total 0".to_vec())).await.unwrap();
         assert_eq!(socket.next().await.unwrap().unwrap(), Wire::Binary(b"total 0".to_vec().into()));
 
-        let (status, ..) = ask(&site, Method::POST, "/api/lock", &json_headers(&site.unlocked), HOST, "{}").await;
+        let (status, ..) = ask(&site, Method::POST, "/api/signout", &json_headers(&site.signed_in), HOST, "{}").await;
         assert_eq!(status, StatusCode::OK);
         let said = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -228,14 +222,14 @@ mod tests {
             }
         })
         .await
-        .expect("closing the lock ends the terminal");
-        assert_eq!(serde_json::from_str::<Value>(&said).unwrap(), json!({"t": "end", "reason": "locked"}));
+        .expect("signing out ends the terminal");
+        assert_eq!(serde_json::from_str::<Value>(&said).unwrap(), json!({"t": "end", "reason": "signin"}));
     }
 
     #[tokio::test]
     async fn the_node_ending_its_terminal_ends_the_socket_with_its_reason() {
         let site = site();
-        let (mut socket, _) = tokio_tungstenite::connect_async(serve(&site, &site.unlocked, &own()).await).await.unwrap();
+        let (mut socket, _) = tokio_tungstenite::connect_async(serve(&site, &site.signed_in, &own()).await).await.unwrap();
         let to_page = loop {
             if let Some((_, _from, to)) = site.fake.terminals.lock().unwrap().pop() {
                 break to;

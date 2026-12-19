@@ -1,7 +1,6 @@
 //! The WebSocket of `/api/voice`: a browser's microphone to `stt`, and its words back.
 //!
-//! It needs the sign-in and Houston's own origin, and no lock, because the text only fills the
-//! message box. Houston passes frames both ways and bounds them: a frame is at most
+//! Houston passes frames both ways and bounds them: a frame is at most
 //! [`FRAME_MAX`] bytes, and a recording at ten minutes of 16 kHz s16le.
 
 use std::sync::Arc;
@@ -31,11 +30,14 @@ enum Op {
 }
 
 pub async fn upgrade(State(app): State<Arc<App>>, mut parts: Parts) -> Response {
-    if let Err(refusal) = app.gate.own_page(&parts.headers) {
-        return app.refuse(refusal).into_response();
-    }
+    let browser = match app.own_page(&parts.headers) {
+        Ok(browser) => browser,
+        Err(error) => return error.into_response(),
+    };
     match WebSocketUpgrade::from_request_parts(&mut parts, &app).await {
-        Ok(ws) => ws.max_message_size(FRAME_MAX).on_upgrade(move |socket| run(app, socket)),
+        Ok(ws) => ws.max_message_size(FRAME_MAX).on_upgrade(move |socket| async move {
+            app.gate.while_signed_in(&browser, run(app.clone(), socket)).await;
+        }),
         Err(rejection) => rejection.into_response(),
     }
 }
@@ -151,13 +153,13 @@ mod tests {
             site.router.clone().oneshot(request)
         };
         assert_eq!(upgrade(&axum::http::HeaderMap::new()).await.unwrap().status(), 401);
-        let mut foreign = site.unlocked.clone();
+        let mut foreign = site.signed_in.clone();
         foreign.insert(header::ORIGIN, HeaderValue::from_static("https://elsewhere.example.test"));
         assert_eq!(upgrade(&foreign).await.unwrap().status(), 403);
-        // Signed in from its own page, no lock needed: only the missing upgrade stops it.
-        let mut locked = site.locked.clone();
-        locked.remove(header::CONTENT_TYPE);
-        assert_ne!(upgrade(&locked).await.unwrap().status(), 403);
+        // Signed in from its own page: only the missing upgrade stops it.
+        let mut own = site.signed_in.clone();
+        own.remove(header::CONTENT_TYPE);
+        assert_ne!(upgrade(&own).await.unwrap().status(), 403);
     }
 
     #[tokio::test]
@@ -170,7 +172,7 @@ mod tests {
         let router = site.router.clone();
         tokio::spawn(async move { axum::serve(listener, router).await });
         let mut request = format!("ws://{addr}/api/voice").into_client_request().unwrap();
-        request.headers_mut().extend(site.locked.clone());
+        request.headers_mut().extend(site.signed_in.clone());
         request.headers_mut().insert(header::HOST, HeaderValue::from_static("houston.example.test"));
         let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
 
@@ -199,7 +201,7 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, router).await });
         let connect = || {
             let mut request = format!("ws://{addr}/api/voice").into_client_request().unwrap();
-            request.headers_mut().extend(site.locked.clone());
+            request.headers_mut().extend(site.signed_in.clone());
             request.headers_mut().insert(header::HOST, HeaderValue::from_static("houston.example.test"));
             tokio_tungstenite::connect_async(request)
         };

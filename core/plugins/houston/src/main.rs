@@ -1,7 +1,6 @@
 //! Houston: the web interface to every agent session (docs/harness-chat/API.md).
 //!
-//! It serves on its own loopback port, not as the plugin's gateway mount, because the sign-in and the acting lock
-//! are Houston's own and a gateway route would put the gateway's trust in front of them.
+//! Houston uses a dedicated loopback port so its own sign-in governs access independently of gateway trust.
 
 mod basic;
 mod conv;
