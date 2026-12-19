@@ -77,9 +77,14 @@ impl App {
         all.into_iter().find(|t| t["id"] == id).ok_or_else(|| Fail::refused(format!("{id} is no subagent of this session")))
     }
 
-    /// The developer instructions of `rec`'s thread.
+    /// The developer instructions of `rec`'s thread. They name its plan doc, whose folder must
+    /// exist: an agent in plan mode writes that one file and makes no folder.
     pub fn instructions(&self, rec: &Record) -> String {
-        let rule = doc_rule(&self.paths.plan_doc(&rec.launch));
+        let doc = self.paths.plan_doc(&rec.launch);
+        if let Some(Err(e)) = doc.parent().map(std::fs::create_dir_all) {
+            tracing::warn!("cxh: could not make the folder of {}: {e}", doc.display());
+        }
+        let rule = doc_rule(&doc);
         rec.instructions.iter().cloned().chain([rule]).collect::<Vec<_>>().join("\n\n")
     }
 
@@ -372,6 +377,9 @@ mod tests {
         std::fs::write(&doc, "# The agent's own edit").unwrap();
         propose(&app, "see the doc");
         assert_eq!(ask(&app, "plan", &who, json!({})).await["plan"]["text"], "# The agent's own edit");
+        std::fs::remove_dir_all(doc.parent().unwrap()).unwrap();
+        assert!(app.instructions(&app.store.get(THREAD).unwrap()).contains(doc.to_str().unwrap()));
+        assert!(doc.parent().unwrap().is_dir(), "the agent makes no folder in plan mode");
     }
 
     /// Approving leaves plan mode and implements in the same thread. Rejecting stays in it. Only Houston may.
