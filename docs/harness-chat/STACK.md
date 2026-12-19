@@ -27,7 +27,6 @@ State, 2026-12-18 22:50:
 - **Not checked live:** anything behind the sign-in: chat, Events, plans, Files, the terminal, voice and Machines through the page. They need Tony's passkey in a browser.
 - **Held on its branch:** part/simp-harness, which moves the shared read and work code into awm-harness and needs SDK 0.4.1 (untagged): an SDK release of its own, with small behaviour fixes (cxh work_output past the end refuses instead of hanging; dsh error and stopped states).
 - **Later, from the simplify review:** a manifest-level caller list in the SDK instead of the hand-written houston gates; plan asked once per wait; a cheap stat for file cards instead of a 1 MiB read; cch transcript scan caching; refresh only the node whose sessions changed; incremental tree journal pulls; dsh tail by seq.
-- **Left on alcor:** about 814 MB of Docker build cache from the stt agent's trial build, apart from the stt image. Removing it needs a prune: Tony's call.
 
 Build order:
 1. First running version: the `houston` plugin on mizar with sign-in, the home page with the session tree, the chat (read, follow, send, stop) and the new session form. Claude sessions first, then Codex and DeepSeek.
@@ -41,8 +40,7 @@ The harness work (feat/cxh, SDK 0.4.0, the contract) is in `release` since 12e83
 
 - 2026-12-18: Tony's look at the new session tree (release eb6dc3c8). Two choices to confirm: in the tight ring the first touch selects and the second opens the chat, and the loose list is gone.
 - 2026-12-18: Tony's try of release 869ccfc2 after a reload: Qwen, Codex, dictation, Machines, the chat's look.
-- Whether to prune about 814 MB of Docker build cache on alcor.
-- mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
+- altair's Claude sign-in ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17. He renewed mizar's on 2026-12-18, and it ends 2027-01-17.
 
 ## Stack (top first)
 
