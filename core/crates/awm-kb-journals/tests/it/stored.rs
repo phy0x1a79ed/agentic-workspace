@@ -16,12 +16,12 @@ fn tables(r: &Rig) -> BTreeSet<String> {
 }
 
 #[tokio::test]
-async fn a_fresh_journal_is_schema_v6_with_the_fixed_tags() {
+async fn a_fresh_journal_is_schema_v7_with_the_fixed_tags() {
     let r = rig().await;
     let c = r.sql();
     let version: i64 = c.query_row("SELECT version FROM schema_version", [], |row| row.get(0)).unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 6);
+    assert_eq!(SCHEMA_VERSION, 7);
     let want = [
         "post_cites", "post_tags", "post_versions", "schema_version", "scope_cursors", "scope_posts", "search_feed",
         "session_parents", "session_reads", "tag_clashes", "tag_versions", "tags",
@@ -52,7 +52,7 @@ async fn a_python_v6_database_is_read_in_place() {
     assert_eq!(inbox["unread"], json!(0));
     assert_eq!(inbox["cursor"]["through_id"], json!(P2));
 
-    // opened in place: no second journal, no migration, the frozen rows stay
+    // opened in place: no second journal, the frozen rows stay
     let c = r.sql();
     let frozen: i64 = c.query_row("SELECT COUNT(*) FROM scope_posts", [], |row| row.get(0)).unwrap();
     assert_eq!(frozen, 4);
@@ -70,11 +70,29 @@ async fn a_python_v4_database_migrates_its_kinds_into_tags_and_keeps_a_backup() 
 
     let c = r.sql();
     let version: i64 = c.query_row("SELECT version FROM schema_version", [], |row| row.get(0)).unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, SCHEMA_VERSION);
     let kind_column: i64 = c.query_row("SELECT COUNT(*) FROM pragma_table_info('scope_posts') WHERE name='kind'", [], |row| row.get(0)).unwrap();
     assert_eq!(kind_column, 0);
     let backup = Journals::db_path(r.dir.path()).with_file_name("journal.db.v4.bak");
     assert!(backup.exists(), "the pre-migration copy waits next to journal.db");
+}
+
+#[tokio::test]
+async fn the_upgrade_marks_a_lone_read_as_opened_and_a_listed_one_not() {
+    let dir = python_dir(Python::V6);
+    awm_store::rusqlite::Connection::open(Journals::db_path(dir.path()))
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO session_reads VALUES ('s', 'lone', 10, 90, 2), ('s', 'listed', 20, 30, 2), ('s', 'with it', 20, 30, 2),
+               ('s', 'listed, then alone', 20, 40, 2), ('other', 'lone', 20, 20, 1);",
+        )
+        .unwrap();
+    let r = from_dir(dir, "home").await;
+    let c = r.sql();
+    let mut stmt = c.prepare("SELECT session, post_id, opened FROM session_reads ORDER BY session, post_id").unwrap();
+    let got: Vec<(String, String, Option<i64>)> = stmt.query_map([], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?))).unwrap().map(|x| x.unwrap()).collect();
+    let want = [("other", "lone", Some(20)), ("s", "listed", None), ("s", "listed, then alone", Some(40)), ("s", "lone", Some(10)), ("s", "with it", None)];
+    assert_eq!(got, want.map(|(s, p, at)| (s.to_string(), p.to_string(), at)));
 }
 
 #[tokio::test]

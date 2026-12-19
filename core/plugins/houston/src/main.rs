@@ -55,7 +55,7 @@ async fn main() -> anyhow::Result<()> {
         gate: gate::Gate::open(gate_config, Box::new(util::now_s))?,
         sessions: sessions::Sessions::new(fleet.clone(), Some(hub)),
         events: Arc::new(events::Events::open(state_dir.join("events.json"))),
-        tree: tree::TreeCache::new(fleet.clone(), &env.node, Box::new(|project, scope| awm_plugin_sdk::privacy::hidden(project, Some(scope).filter(|s| !s.is_empty())))),
+        tree: tree::TreeCache::new(fleet.clone(), &env.node, &state_dir, Box::new(|project, scope| awm_plugin_sdk::privacy::hidden(project, Some(scope).filter(|s| !s.is_empty())))),
         web: web::Web::new(&state_dir, env.plugin_dir.as_deref()),
         live: live::Live::new(),
         models: Default::default(),

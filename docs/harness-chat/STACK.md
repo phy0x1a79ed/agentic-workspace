@@ -50,21 +50,7 @@ First use, 2026-12-18. Session "harness chat support" supports Tony while he tri
 
 - first-use-fixes: in release 869ccfc2. Tony has yet to try it. A Codex or DeepSeek start no longer asks for Remote Control, a model with no effort levels can start, the form comes filled in and its model list is kept, dictation on alcor is visible to mizar, the dictation error closes, and the chat has no assistant bubbles and softer colours.
 - machines-slow: "Machine's page is also dead slow". Reproduced: the page holds one request per machine for 20 s, seven fill the six HTTP/1.1 connections a browser gives a site, and any other request waited 18.8 s. The front on mizar now speaks HTTP/2 (cloud feat/houston). Check with Tony that the page fills.
-- tree-rework (current): "there's a fair bit of design rework I want from the large tree view".
-  - Agreed 2026-12-18 (Tony: "your understanding is correct"), the arc is replaced:
-    - Zoomed in: the root is on the left, one session per row, scrolled up and down, names in a column at the right. Related sessions are adjacent, and project is the fallback group.
-    - One dot per session, at now or its last activity, so live ones line up at the right. A branch leaves the parent where the child started. No start dot.
-    - Zooming out bends the rows until they close into the full ring of all projects. It grows from one point. The old part near it is compressed and summarized, and the current tips get the space.
-    - Squeezed time sets the line length, so lifespan still shows. A child starts at least one step right of its parent's start.
-    - A button hides ended sessions. An ended ancestor of a running session stays as a faint line.
-    - A button finds the open chat's session and centres it up and down. Tony: "finds it in the tree and puts it in the center relative to like up down in the new layout".
-    - A link is drawn when a session opens another's full journal. Tony: "not just searched, but actually opened the full journal to read". awm records it (`journal reads`), and the server does not send it to the page yet. No dashed lines.
-  - tree/parents (open): several parents. Today the strongest link wins, then the newest parent, and the others show only as chips in the details. Last 30 days, 100 sessions: 24 citations, 297 reads. 20 sessions have a cited parent and 56 a read one. 32 have two or more, 11 have six or more.
-  - Next: a mock with real sessions for his phone, then the build.
-  - tree/axes: "the labels go left to right, but if the timeline goes up and down, then when we want to have like a lot of density, which is we have a lot of sessions, right? So the sessions should actually go up and down, and then time can probably go left to right". Sessions stack vertically, one label line each, and time runs left to right. This reopens DECISIONS § tree/layout: ask whether the 90-degree arc stays or the tree becomes straight rows. The session strip then runs down the side, not along the bottom.
-  - tree/space: "I think about how to best use the space. Because right now a lot of space is wasted due to just like aligning it with time". It must fit a side column.
-  - tree/session-strip: "a timeline style visualization that just stays like a bottom panel that shows the current slice that the main window is showing. And this is just for the sessions. This is the other axis that's not time, but it'll look like a timeline scrubber thing". The strip holds every session in order of angle, and a window on it marks and moves the slice in view.
-  - tree/colour: "The coloring by project is fine, but also coloring by active, inactive, waiting, like current status would also probably be good".
+- tree/session-strip: "a timeline style visualization that just stays like a bottom panel that shows the current slice that the main window is showing. And this is just for the sessions." Ask whether he still wants it, now that the rows scroll.
 - chat/look: "Honestly, I wonder if we can just copy the Claude.ai's chat aesthetic". A first pass is in first-use-fixes. Ask what is still off once he has seen it.
 - chat/streaming: its own topic, Tony 2026-12-18: "the working with the time count up. It's pretty good. I still would like to have or show a number of tokens streaming in. And also just like streaming of responses in general. That can be like its own thing that we talk about, all of that."
   - Found in source: Codex and DeepSeek pass reply text to Houston as it is written. DeepSeek's reader skips the thinking text. No harness passes a live token count, only how full the context is. Claude passes whole messages. Its terminal screen prints a live count, which cch can read (`lane.rs`), untried.
@@ -103,7 +89,6 @@ First use, 2026-12-18. Session "harness chat support" supports Tony while he tri
 
 - 2026-12-18, releasing Houston: the Rust tests run from the `core` workspace as `scripts/rust-build.sh test -p awm-plugin-houston -p awm-plugin-stt`. capella ran them in under 4 minutes while altair was busy. The release build took about 5 minutes on mizar and the rollout 8.
 - Page checks with no sign-in: render `pages/app/dist` in headless Chromium with the API mocked. Python is `~/miniforge3/envs/awm-queue/bin/python` with `LD_LIBRARY_PATH` at that env's `lib`. The page builds with `awm/node_modules/.bin/vite build --config <worktree>/awm/vite.config.ts` from the page folder.
-- The tree logs "Invalid time value" in a mock with no sessions. Not looked into.
 - A node shows another node no service whose verbs are all local, so its sessions are hidden too. That hid `stt`.
 - The fronts' config is cloud `homelab/roles/auth_tunnel`, applied to mizar with `site.yml --tags houston_tunnel --limit mizar`. alcor's front takes HTTP/2 at its next `auth_tunnel` run.
 
@@ -204,4 +189,5 @@ Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4
 ## Closed
 
 - scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update, migrate-panel, deneb-endpoint, order, harness-side, layout, tree/layout, tree/active, columns, single-sign-in, tree/unlinked, replaced-summary (given in the chat, nothing to record)
+- tree/layout, tree/parents, tree/active, tree/unlinked: rows that bend into a ring, placed by cited, opened, started, then same scope.
 - worker-brief: a session Tony drives stays open; messaging other sessions needs explicit permission.

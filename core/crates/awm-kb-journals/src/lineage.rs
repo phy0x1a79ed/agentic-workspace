@@ -3,10 +3,10 @@
 //! A journal post carries `meta.session`, the R9 id of the session it covers, which defaults to
 //! the posting session. A debrief journal's `reply_to` lists the journals that shaped the work.
 //! Every journal that `fetch` hands a session lands in `session_reads`, the candidates the agent
-//! picks its citations from. A parent link is a hard edge, "started by"; a citation is a soft
+//! picks its citations from. One that the session asked for by its id is marked opened. A parent link is a hard edge, "started by"; a citation is a soft
 //! one, "built on". Both point one way, and the walk goes only forward.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use awm_plugin_sdk::ids::SessionId;
@@ -115,8 +115,9 @@ fn first_line_title(p: &Post) -> Value {
 }
 
 impl Journals {
-    /// Note each journal in `posts` as read by `session`. Its own journals are skipped.
-    pub fn record_reads(&self, session: Option<&str>, posts: &[Post]) -> Result<i64> {
+    /// Note each journal in `posts` as read by `session`, and as opened when it asked for that one post.
+    /// Its own journals are skipped.
+    pub fn record_reads(&self, session: Option<&str>, posts: &[Post], opened: bool) -> Result<i64> {
         let Some(session) = session.filter(|s| !s.is_empty()) else { return Ok(0) };
         let ids: Vec<String> = posts
             .iter()
@@ -134,9 +135,9 @@ impl Journals {
         self.db.blocking_write(move |tx| {
             for pid in &unique {
                 tx.execute(
-                    "INSERT INTO session_reads (session, post_id, first_read, last_read) VALUES (?,?,?,?) \
-                     ON CONFLICT (session, post_id) DO UPDATE SET last_read=excluded.last_read, times=times+1",
-                    params![s, pid, now, now],
+                    "INSERT INTO session_reads (session, post_id, first_read, last_read, opened) VALUES (?1,?2,?3,?3,?4) \
+                     ON CONFLICT (session, post_id) DO UPDATE SET last_read=excluded.last_read, times=times+1, opened=COALESCE(opened, excluded.opened)",
+                    params![s, pid, now, opened.then_some(now)],
                 )?;
             }
             Ok::<_, Fail>(())
@@ -147,25 +148,49 @@ impl Journals {
     /// The journals `session` read, newest read first.
     pub async fn reads(&self, session: &str, limit: i64, sight: &Sight) -> Result<Vec<Value>> {
         let s = session.to_string();
-        let rows: Vec<(String, i64, i64, i64)> = self.db.blocking_read(move |c| {
-            let mut stmt = c.prepare("SELECT post_id, first_read, last_read, times FROM session_reads WHERE session=? ORDER BY last_read DESC")?;
-            let rows = stmt.query_map([s], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<std::result::Result<Vec<_>, _>>()?;
+        let rows: Vec<(String, i64, i64, i64, Option<i64>)> = self.db.blocking_read(move |c| {
+            let mut stmt = c.prepare("SELECT post_id, first_read, last_read, times, opened FROM session_reads WHERE session=? ORDER BY last_read DESC")?;
+            let rows = stmt.query_map([s], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<std::result::Result<Vec<_>, _>>()?;
             Ok::<_, Fail>(rows)
         })?;
         let ids: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
         let (posts, names) = (self.posts_by_id(&ids).await?, self.tag_names()?);
         Ok(rows
             .into_iter()
-            .filter_map(|(id, first, last, times)| {
+            .filter_map(|(id, first, last, times, opened)| {
                 let p = posts.get(&id).filter(|p| !hides_post(sight, p, &names))?;
                 Some(json!({
                     "journal": id, "project": p.project, "scope": p.scope, "title": first_line_title(p),
                     "session": p.meta().get("session").cloned().unwrap_or(Value::Null),
-                    "first_read": first, "last_read": last, "times": times,
+                    "first_read": first, "last_read": last, "times": times, "opened": opened,
                 }))
             })
             .take(limit.max(0) as usize)
             .collect())
+    }
+
+    /// The journals that each of `sessions` opened, first opened first.
+    pub async fn opens(&self, sessions: Vec<String>, sight: &Sight) -> Result<Value> {
+        let rows: Vec<(String, String, i64)> = self.db.blocking_read(move |c| {
+            let mut stmt = c.prepare("SELECT post_id, opened FROM session_reads WHERE session=? AND opened IS NOT NULL ORDER BY opened, post_id")?;
+            let mut rows = vec![];
+            for s in &sessions {
+                for row in stmt.query_map([s], |r| Ok((r.get(0)?, r.get(1)?)))? {
+                    let (post, at) = row?;
+                    rows.push((s.clone(), post, at));
+                }
+            }
+            Ok::<_, Fail>(rows)
+        })?;
+        let ids: Vec<String> = rows.iter().map(|r| r.1.clone()).collect::<HashSet<_>>().into_iter().collect();
+        let (posts, names) = (self.posts_by_id(&ids).await?, self.tag_names()?);
+        let mut out: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        for (reader, id, at) in rows {
+            let Some(p) = posts.get(&id).filter(|p| !hides_post(sight, p, &names)) else { continue };
+            let by = p.meta().get("session").cloned().unwrap_or(Value::Null);
+            out.entry(reader).or_default().push(json!({"journal": id, "project": p.project, "session": by, "opened": at}));
+        }
+        Ok(json!(out))
     }
 
     /// The journals that `session`'s own journals cite, with the session each covers.

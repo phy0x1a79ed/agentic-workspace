@@ -38,7 +38,7 @@ const MODELS_KEEP: Duration = Duration::from_secs(6 * 3600);
 const WORK_TIMEOUT: Duration = Duration::from_secs(30);
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 const DAYS_DEFAULT: u32 = 30;
-const DAYS_MAX: u32 = 365;
+pub const DAYS_MAX: u32 = 365;
 const SUBJECT: &str = "tony";
 
 pub struct Settings {
@@ -566,7 +566,7 @@ pub mod tests {
             gate: rig.gate,
             sessions: Sessions::new(fleet.clone(), None),
             events: Arc::new(Events::open(state.path().join("events.json"))),
-            tree: TreeCache::new(fleet.clone(), "mizar", Box::new(|_, _| false)),
+            tree: TreeCache::new(fleet.clone(), "mizar", state.path(), Box::new(|_, _| false)),
             web: Web::new(state.path(), None),
             live: Live::new(),
             models: Mutex::default(),
