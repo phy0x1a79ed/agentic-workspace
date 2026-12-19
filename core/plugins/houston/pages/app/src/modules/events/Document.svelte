@@ -96,7 +96,7 @@
   .scroll .md { line-height: 1.6; }
   .scroll p.mut { margin: 0 0 6px; }
   .link { background: none; border: 0; min-height: 32px; padding: 0 6px; color: var(--ac); }
-  textarea { margin: 8px 12px 0; flex: none; }
+  textarea { margin: 8px 12px 0; width: auto; flex: none; }
   .foot { display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); flex: none; }
   .foot span { flex: 1; }
   .err { color: var(--dng); margin: 0; padding: 6px 14px; font-size: 13px; }

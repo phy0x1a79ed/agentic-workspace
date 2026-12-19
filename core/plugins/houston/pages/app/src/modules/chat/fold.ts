@@ -45,7 +45,9 @@ export function buildRows(items: Item[]): Row[] {
       if (step) step.result = it;
       else fold().push({ id: it.id, title: 'Result', at: it.at, result: it });
       const said = feedback(step, it);
-      if (said) {
+      if (said && step) {
+        // Sent back is an answer, not a failure.
+        step.result = { ...it, error: false };
         steps = null;
         rows.push({ kind: 'message', key: it.id, item: { id: it.id, at: it.at, kind: 'user', from: 'person', text: said } });
       }

@@ -30,7 +30,11 @@
   const isDoc = (e: EventEntry) => e.kind === 'plan' || e.kind === 'report' || e.kind === 'review';
 
   function answered(now: EventEntry | null) {
-    if (now) held = now;
+    if (now) {
+      held = now;
+      // The push that says the same comes later, and until then the list would show the old text.
+      ctx.space.set('events', (live.value ?? []).flatMap((e) => (e.id !== now.id ? [e] : now.state === 'open' ? [now] : [])));
+    }
     if (now?.kind === 'plan' && scoped) ctx.space.set('plan', now);
     soon();
   }
