@@ -1,7 +1,7 @@
 /**
  * A compact markdown renderer that builds DOM nodes. Text only ever reaches the page through
  * text nodes, so a message cannot inject markup. Covers what agents write: headings, lists,
- * quotes, tables, fenced code with a copy button, rules, and inline code, emphasis and links.
+ * quotes, tables, fenced code with a copy button, rules, TeX maths, and inline code, emphasis and links.
  */
 
 const SAFE_HREF = /^(https?:|mailto:)/i;
@@ -15,6 +15,10 @@ const INLINE = new RegExp(
     '\\*([^*\\s](?:[^*]*?[^*\\s])?)\\*', // 8 italic
     '(?<![\\w])_([^_\\s](?:[^_]*?[^_\\s])?)_(?![\\w])', // 9 italic
     '(https?://[^\\s<>]+)', // 10 bare url
+    '\\$\\$([\\s\\S]+?)\\$\\$', // 11 display maths
+    '\\\\\\[([\\s\\S]+?)\\\\\\]', // 12 display maths
+    '\\\\\\(([\\s\\S]+?)\\\\\\)', // 13 maths
+    '(?<![\\w$\\\\])\\$(?=[^\\s$])([^$\\n`]*[^\\s$\\\\`])\\$(?![\\w$])', // 14 maths, and no price or shell variable
   ].join('|'),
   'g',
 );
@@ -39,6 +43,17 @@ function link(parent: Node, href: string, label: string | null): void {
   else inline(label, a);
 }
 
+let katex: typeof import('katex').default | undefined;
+
+/** Shows the TeX as written until KaTeX is loaded, and for good when it does not load. */
+function maths(parent: Node, tex: string, displayMode: boolean, written: string): void {
+  const box = el(displayMode ? 'div' : 'span', parent, written);
+  if (displayMode) box.className = 'scroll';
+  const draw = () => katex!.render(tex, box, { displayMode, throwOnError: false });
+  if (katex) return draw();
+  void Promise.all([import('katex'), import('katex/dist/katex.min.css')]).then(([m]) => { katex = m.default; draw(); }, () => {});
+}
+
 function inline(text: string, parent: Node): void {
   let last = 0;
   for (const m of text.matchAll(INLINE)) {
@@ -50,6 +65,8 @@ function inline(text: string, parent: Node): void {
     else if (m[5] !== undefined || m[6] !== undefined) inline(m[5] ?? m[6], el('strong', parent));
     else if (m[7] !== undefined) inline(m[7], el('del', parent));
     else if (m[8] !== undefined || m[9] !== undefined) inline(m[8] ?? m[9], el('em', parent));
+    else if (m[11] !== undefined || m[12] !== undefined) maths(parent, m[11] ?? m[12], true, m[0]);
+    else if (m[13] !== undefined || m[14] !== undefined) maths(parent, m[13] ?? m[14], false, m[0]);
     else {
       const trail = /[.,;:!?)\]]+$/.exec(m[10])?.[0] ?? '';
       link(parent, m[10].slice(0, m[10].length - trail.length), null);
@@ -61,6 +78,7 @@ function inline(text: string, parent: Node): void {
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([\w+-]*)/;
 const HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
+const DISPLAY = /^\s*(\$\$|\\\[)/;
 const RULE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
 const ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
@@ -68,7 +86,7 @@ const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 const cells = (line: string): string[] => line.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
 const indentOf = (line: string): number => line.length - line.trimStart().length;
 const startsBlock = (line: string, next?: string): boolean =>
-  FENCE.test(line) || HEADING.test(line) || RULE.test(line) || ITEM.test(line) || /^\s*>/.test(line) ||
+  FENCE.test(line) || DISPLAY.test(line) || HEADING.test(line) || RULE.test(line) || ITEM.test(line) || /^\s*>/.test(line) ||
   (line.includes('|') && next !== undefined && TABLE_SEP.test(next) && next.includes('-'));
 
 function codeBlock(parent: Node, code: string): void {
@@ -151,6 +169,19 @@ function blocks(parent: Node, lines: string[], tight = false): void {
       i++;
       codeBlock(parent, code.join('\n'));
       continue;
+    }
+    const display = DISPLAY.exec(line);
+    if (display) {
+      const close = display[1] === '$$' ? '$$' : '\\]';
+      const rest = lines.slice(i).join('\n').trimStart().slice(2);
+      const end = rest.indexOf(close);
+      if (end > 0) {
+        const tex = rest.slice(0, end);
+        maths(parent, tex, true, display[1] + tex + close);
+        lines = rest.slice(end + 2).split('\n');
+        i = 0;
+        continue;
+      }
     }
     const h = HEADING.exec(line);
     if (h) { inline(h[2], el(`h${h[1].length}` as 'h1', parent)); i++; continue; }
