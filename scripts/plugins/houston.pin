@@ -1,5 +1,5 @@
 # The houston core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/houston.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=houston-a8972c4e9c87
-file=awm-plugin-houston-a8972c4e9c87-linux-x86_64-musl
-sha256=ce67192a5f25085cf8b0c4e8e5cc65df0ef73108ff0e0609495eef05a8e955cf
+version=houston-0f69a9c1a2f3
+file=awm-plugin-houston-0f69a9c1a2f3-linux-x86_64-musl
+sha256=63d7592f8cdb20696c56e0f788969e075ff81fe197119696ed476c40b177696b
