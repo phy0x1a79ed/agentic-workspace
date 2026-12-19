@@ -49,6 +49,9 @@
 @media (min-width: 1100px) {
   :root { --wl: 350px; --wr: 330px; }
   button { min-height: 40px; }
+  /* An open document took the space it asked for. A dragged column is an inline value, which this outranks. */
+  #app.wide-r { --wr: max(50vw, 480px) !important; }
+  #app.wide-l { --wl: max(50vw, 480px) !important; }
   #app { display: grid; grid-template-columns: var(--wl) 8px minmax(320px, 1fr) 8px var(--wr); grid-template-rows: auto 1fr; }
   #home { position: static; grid-column: 1; grid-row: 1 / 3; border-right: 1px solid var(--bd); min-width: 0; min-height: 0; }
   #hhead { display: none; }

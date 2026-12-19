@@ -31,7 +31,7 @@ fn target_plus(extra: &[(&str, &str)]) -> Value {
 
 // A verb's timeout is the sum of its slowest steps: a cold server (90 s), the connection's setup
 // (about three calls of 60 s), then its own calls of 60 s each. `start` adds a scope creation of up to 600 s.
-const VERBS: [(&str, &str, u64); 25] = [
+const VERBS: [(&str, &str, u64); 26] = [
     ("platform", "The harness's name, its optional verbs and the arguments its start honours.", 10),
     ("resolve", "Whose session a process or key is. A key signed for a Codex thread names it, and a Codex process with none names no session.", 10),
     ("find", "The sessions answering to a name.", 10),
@@ -42,7 +42,7 @@ const VERBS: [(&str, &str, u64); 25] = [
     ("start", "Start a Codex session in a scope's worktree or the lobby.", 1500),
     ("stop", "Archive a session, or with keep let its thread go and keep it resumable.", 400),
     ("resume", "Bring a stopped session back, with its key and instructions.", 450),
-    ("set", "Change a session's model, effort, name, folder or mode (default or plan), from its next turn. Mode default after a plan counts as the plan's approval.", 800),
+    ("set", "Change a session's model, effort, name or folder, from its next turn.", 800),
     ("compact", "Compact a session, then type the follow-up when it ends.", 330),
     ("models", "The models a Codex session can start on, with their effort levels.", 630),
     ("allowance", "What is left of the ChatGPT plan's Codex limits.", 510),
@@ -51,8 +51,9 @@ const VERBS: [(&str, &str, u64); 25] = [
     ("revive_pinned", "Bring back each pinned session the server does not hold.", 600),
     ("revive_report", "The report of the last revive after a reboot, and whether it is this boot's.", 10),
     ("read", "Pages a session's conversation from its end, and follows it. Never writes. The cursors are opaque; a cursor that no longer fits answers code stale_cursor.", 40),
-    ("plan", "The plan a session in plan mode proposed that waits for a person. Only the plan mode's last plan counts, and any later message ends it.", 10),
-    ("plan_answer", "Approve the waiting plan, which leaves plan mode and tells the session to implement it, or reject it with a reason that stays in plan mode. Houston only.", 400),
+    ("plan", "The session's plan doc with its state, and whether plan mode is on. Never writes.", 10),
+    ("plan_answer", "Approve the proposed plan, which leaves plan mode and tells the session to implement it, or reject it with a reason that stays in plan mode. Houston only.", 400),
+    ("plan_mode", "Put a session in plan mode, or take it out with nothing approved. A session that asks for itself gets its next turn in plan mode at once. Only Houston turns it off or names another session.", 400),
     ("work", "The session's todo list, its subagents and its background commands.", 100),
     ("work_output", "The output of one background command, from an offset, with an optional wait for more.", 40),
     ("work_stop", "Stop a background command or interrupt a subagent. Houston only.", 100),
@@ -71,7 +72,8 @@ fn params(verb: &str) -> Value {
             {"name": "agent", "type": "string", "required": false, "description": "A subagent's work id: read its conversation instead."},
         ]),
         "plan" | "work" => target_plus(&[]),
-        "plan_answer" => target_plus(&[("id", "string"), ("approve", "boolean"), ("reason", "string")]),
+        "plan_answer" => target_plus(&[("version", "string"), ("approve", "boolean"), ("reason", "string")]),
+        "plan_mode" => target_plus(&[("on", "boolean")]),
         "work_output" => target_plus(&[("id", "string"), ("after", "string"), ("wait_s", "integer")]),
         "work_stop" => target_plus(&[("id", "string")]),
         "find" => Value::Array(find_params()),
@@ -86,7 +88,7 @@ fn params(verb: &str) -> Value {
                 .collect(),
         ),
         "resume" => target_plus(&[("prompt", "string")]),
-        "set" => target_plus(&[("model", "string"), ("effort", "string"), ("name", "string"), ("cwd", "string"), ("brief", "string"), ("mode", "string")]),
+        "set" => target_plus(&[("model", "string"), ("effort", "string"), ("name", "string"), ("cwd", "string"), ("brief", "string")]),
         "compact" => target_plus(&[("followup", "string"), ("delay_ms", "integer")]),
         "mcp" => target_plus(&[("action", "string")]),
         _ => json!([]),
@@ -129,6 +131,7 @@ impl App {
             "read" => answer(self.read(args, who).await),
             "plan" => answer(self.plan(args, who).await),
             "plan_answer" => answer(self.plan_answer(args, who).await),
+            "plan_mode" => answer(self.plan_mode(args, who).await),
             "work" => answer(self.work(args, who).await),
             "work_output" => answer(self.work_output(args, who).await),
             "work_stop" => answer(self.work_stop(args, who).await),

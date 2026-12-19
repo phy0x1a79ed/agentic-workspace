@@ -103,12 +103,12 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Design.**
 - One Houston module shows one list of entries from all sessions. An entry opens, Tony answers in it, and the answer closes it. Closed entries stay in the history.
-- An entry is a question, a plan, a product or an approval. A question takes an option or free text. A product is something the agent wants a look at, answered with "looks good" or a reply.
-- The agent adds a question or a product by a deliberate call to a verb of `basic`, and goes on working. It can change or withdraw its own open entry. The answer reaches the session as a message and wakes it. Tony can dismiss an entry, and the agent is told. `request_human` stays as it is beside it (changed by cases/notification).
+- An entry is a question, a report, a review, a plan or an approval. A question takes an option or free text. A report is something to read. A review needs Tony's yes (changed by approval-event in `docs/houston-plan-mode/DECISIONS.md`).
+- The agent adds a question, a report or a review by a deliberate call to a verb of `basic`, and goes on working. It can change or withdraw its own open entry. The answer reaches the session as a message and wakes it. Tony can dismiss an entry, and the agent is told. `request_human` stays as it is beside it (changed by cases/notification).
 - The harnesses' own question dialogs are soft-blocked with a line that says to use `basic`.
-- Plans come from the harness's own plan mode, which keeps its safeguards. The entry opens the plan's full markdown. Tony approves it or rejects it with a reason. Approving continues without compacting. For Claude, the plugin finds that option in the dialog by its words and presses its number, and it presses nothing when the words do not match.
+- Plans come from the harness's own plan mode, which keeps its safeguards. The entry opens the plan's full markdown. Only the Approve button approves it, and a chat message sends it back. The agent compacts itself before it starts. `docs/houston-plan-mode/DECISIONS.md` holds the whole design. For Claude, the plugin finds that option in the dialog by its words and presses its number, and it presses nothing when the words do not match.
 - Approvals are awm's existing ones. Each keeps its own passkey tap in alcor's frame.
-- Plans and approvals enter the list by themselves and cannot be dismissed, only answered, because the agent is stopped until then.
+- Plans and approvals enter the list by themselves and cannot be dismissed. The Plan switch drops a plan.
 - Files that need no answer stay in the chat, as cases/images-and-files says.
 
 **Evidence.** Sending a plan back through a hook and approving one by key press each worked on mizar. Picking the option by its words worked in five of five approvals, kept the context, and pressed nothing in three mismatch tests. Details are in `STACK.md`. Codex's plan mode is read from its schema only.
@@ -141,7 +141,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 ## names/events, 2026-12-17
 
-**Question.** What is the shared space for questions, plans, products and approvals called?
+**Question.** What is the shared space for questions, plans, reports, reviews and approvals called?
 
 **Tony's words.** "It's really like a space to share things." "instead of desk, which is pretty close, let's call it just events."
 
@@ -233,7 +233,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Design.** What concerns the machine is built once in Houston. What the agent is doing comes from its harness plugin, in one shared format. The harness plugins add these to the contract, and the plan names the verbs:
 - Read a session's conversation in pages from the end, and follow it live, with word-by-word text where the harness gives it.
 - Send with "force now". Plain send, stop and start exist already.
-- Report a plan that waits, with its full text, and approve it without compacting or reject it with a reason.
+- Report the session's plan doc and its state, approve it or reject it with a reason, and switch plan mode.
 - List the subagents and background tasks, read one's transcript or live output, and stop one.
 - Report how full the context is, the to-do list, and the model and effort.
 - Refuse the harness's own question and show-file tools with a line that says to use `basic`.

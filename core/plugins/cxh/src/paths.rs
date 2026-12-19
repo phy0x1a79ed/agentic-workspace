@@ -53,6 +53,11 @@ impl Paths {
         self.codex_home.clone().unwrap_or_else(|| home().join(".codex"))
     }
 
+    /// The session's plan doc, named by its launch id, which its instructions hold from the start.
+    pub fn plan_doc(&self, launch: &str) -> PathBuf {
+        self.home_dir().join("plans").join(format!("{launch}.md"))
+    }
+
     pub fn socket(&self) -> PathBuf {
         self.state_dir.join("app.sock")
     }

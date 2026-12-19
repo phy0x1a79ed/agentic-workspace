@@ -17,6 +17,7 @@ export interface Session {
   needs: string | null;
   /** One line on what it does now. */
   detail: string | null;
+  plan_mode: boolean;
   model: string | null;
   effort: string | null;
   parent: string | null;
@@ -96,6 +97,8 @@ export interface Facts {
   selected: Selected | null;
   /** The open Events entries of every session. */
   events: EventEntry[];
+  /** The plan of the session on screen, also once it is closed. */
+  plan: EventEntry | null;
   view: 'home' | 'session' | 'events' | 'machines';
 }
 
@@ -116,7 +119,7 @@ export interface ModuleContext {
 
 // --- Events and Status ---------------------------------------------------------------------
 
-export type EventKind = 'question' | 'product' | 'plan' | 'approval';
+export type EventKind = 'question' | 'report' | 'review' | 'plan' | 'approval';
 export type EventState = 'open' | 'answered' | 'dismissed' | 'withdrawn';
 
 export interface EventEntry {
@@ -131,6 +134,10 @@ export interface EventEntry {
   path: string | null;
   /** The address of an approval's own page on alcor. */
   frame: string | null;
+  /** The version of a plan's text, which an approval names. */
+  version: string | null;
+  /** The entry needs the person. */
+  waiting: boolean;
   state: EventState;
   answer: string | null;
   at: number;
@@ -139,7 +146,7 @@ export interface EventEntry {
   cut?: boolean;
 }
 
-export interface EventAnswer { text?: string; option?: string; approve?: boolean }
+export interface EventAnswer { text?: string; option?: string; approve?: boolean; version?: string | null }
 
 export interface Todo { id: string; text: string; state: 'pending' | 'in_progress' | 'completed' }
 

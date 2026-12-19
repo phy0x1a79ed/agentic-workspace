@@ -9,6 +9,7 @@
     home: Home; space: Space; api: Api; onhome: (h: Home) => void; onnew: () => void;
   } = $props();
   const events = fact(space, 'events');
+  const waiting = $derived((events.value ?? []).filter((e) => e.waiting).length);
   let settings: HTMLDialogElement;
   let error = $state('');
   let busy = $state(false);
@@ -26,7 +27,7 @@
 
 <nav id="nav" aria-label="Home views">
   <button class="nb" class:on={home === 'tree'} onclick={() => onhome('tree')}><Icon name="tree" /><span class="lb">Tree</span></button>
-  <button class="nb" class:on={home === 'events'} onclick={() => onhome('events')}><Icon name="events" /><span class="lb">Events</span>{#if events.value?.length}<span class="bdg" aria-label="{events.value.length} waiting">{events.value.length}</span>{/if}</button>
+  <button class="nb" class:on={home === 'events'} onclick={() => onhome('events')}><Icon name="events" /><span class="lb">Events</span>{#if waiting}<span class="bdg" aria-label="{waiting} waiting">{waiting}</span>{/if}</button>
   <button class="nb add" onclick={onnew} aria-label="New session"><span class="circ"><Icon name="plus" /></span><span class="lb">New</span></button>
   <button class="nb" class:on={home === 'machines'} onclick={() => onhome('machines')}><Icon name="machines" /><span class="lb">Machines</span></button>
   <button class="nb settings" aria-label="Settings" onclick={() => settings.showModal()}><Icon name="settings" /><span class="lb">Settings</span></button>

@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use awm_harness::contract::args::bool_lenient;
 use awm_harness::contract::{self, HarnessEvent, Kind};
-use awm_harness::hooks::{card, hub::HttpHub};
 use serde_json::{json, Value};
 use tokio::sync::broadcast::error::RecvError;
 
@@ -65,9 +64,7 @@ impl App {
             "threadId": rec.thread, "excludeTurns": true, "config": self.thread_config(rec),
             "approvalPolicy": "never", "sandbox": "danger-full-access",
         });
-        if let Some(text) = &rec.instructions {
-            ask["developerInstructions"] = json!(text);
-        }
+        ask["developerInstructions"] = json!(self.instructions(rec));
         let got = rpc.call("thread/resume", ask).await.map_err(|e| Fail::refused(format!("cannot bring the session back: {e}")))?;
         self.server.tracker.attached(&rec.thread, &got["thread"]["status"]);
         self.store.update(&rec.thread, |r| r.phase = Phase::Live);
@@ -90,28 +87,13 @@ impl App {
         json!({"mode": mode, "settings": {"model": rec.model, "reasoning_effort": rec.effort, "developer_instructions": null}})
     }
 
-    /// Leave plan mode, and answer the plan the session last wrote, once: a second call finds neither.
-    pub fn leave_plan(&self, thread: &str) -> Option<String> {
-        self.store.get(thread).filter(|r| r.plan_mode)?;
-        self.store.update(thread, |r| r.plan_mode = false);
-        self.server.tracker.change(thread, |l| l.plan.take()).map(|p| p.text)
-    }
-
-    /// The person accepted the plan: leave plan mode and tell the board the plan was approved.
-    /// Without a plan nothing is reported. A message never reaches here.
-    pub fn approve(&self, thread: &str) {
-        if let (Some(plan), Some(rec)) = (self.leave_plan(thread), self.store.get(thread)) {
-            let sid = rec.session_id();
-            tokio::task::spawn_blocking(move || card::plan_approved(&HttpHub::here("cxh"), &sid, &plan));
-        }
-    }
-
     /// A settings update from the server, whoever made it, is the record's new truth.
     pub fn settings_changed(&self, thread: &str, model: Option<String>, effort: Option<String>, cwd: Option<String>, mode: Option<String>) {
         let Some(rec) = self.store.get(thread) else { return };
         match (rec.plan_mode, mode.as_deref()) {
-            (true, Some("default")) => self.approve(thread),
-            (false, Some("plan")) => drop(self.store.update(thread, |r| r.plan_mode = true)),
+            // The person accepted the plan in a terminal.
+            (true, Some("default")) => self.end_plan(thread, rec.plan_proposed),
+            (false, Some("plan")) => self.begin_plan(thread),
             _ => {}
         }
         self.store.update(thread, |r| r.take(model.as_deref(), effort.as_deref(), cwd.as_deref()));
@@ -238,21 +220,6 @@ impl App {
                 settings["effort"] = json!(e);
                 applied.insert("effort".into(), json!("applies from the next turn"));
             }
-        }
-        match text(args, "mode") {
-            None => {}
-            Some("default") if !who.may_approve() => {
-                return Err(Fail::refused("leaving plan mode approves the plan, which is for a person: only a trusted caller or a plugin that names no session may do it"));
-            }
-            Some("default") => {
-                self.approve(&rec.thread);
-                applied.insert("mode".into(), json!("default: applies from the next turn; a plan written before counts as approved"));
-            }
-            Some("plan") => {
-                self.store.update(&rec.thread, |r| r.plan_mode = true);
-                applied.insert("mode".into(), json!("plan: applies from the next turn"));
-            }
-            Some(other) => return Err(Fail::refused(format!("mode {other}: it is default or plan"))),
         }
         let cwd = text(args, "cwd").map(str::to_string);
         if let Some(cwd) = &cwd {
@@ -498,22 +465,10 @@ pub mod tests {
         let rec = app.store.get(THREAD).unwrap();
         assert_eq!((rec.model.as_str(), rec.effort.as_deref(), rec.cwd.as_str(), rec.plan_mode), ("m2", Some("high"), "/elsewhere", true));
         assert_eq!(App::collaboration(&rec)["settings"]["model"], "m2", "the next plan turn sends the new model");
-        app.server.tracker.change(THREAD, |l| l.plan = Some(crate::threads::Plan { id: "p".into(), at: 0, text: "the plan".into() }));
-        assert_eq!(app.leave_plan(THREAD).as_deref(), Some("the plan"));
-        assert_eq!(app.leave_plan(THREAD), None, "a second approval finds neither the mode nor the plan");
+        app.plan_moved(THREAD, Some("the plan".into()));
         app.settings_changed(THREAD, None, None, None, Some("default".into()));
         assert!(!app.store.get(THREAD).unwrap().plan_mode);
     }
-
-    #[test]
-    fn only_a_trusted_caller_or_a_plugin_that_names_no_session_may_approve() {
-        let who = |session: Option<&str>, trusted, plugin| Who { session: session.map(str::to_string), trusted, plugin, ..Who::default() };
-        assert!(who(None, true, false).may_approve());
-        assert!(who(None, false, true).may_approve());
-        assert!(!who(None, false, false).may_approve(), "a session that dropped its key");
-        assert!(!who(Some("cx1"), true, true).may_approve(), "a call that names a session");
-    }
-
     /// The end of a compaction is the end of the turn that ran it, not of an earlier turn.
     #[tokio::test]
     async fn a_compaction_ends_with_its_own_turn_and_no_earlier_one() {

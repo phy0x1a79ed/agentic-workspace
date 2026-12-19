@@ -3,7 +3,7 @@
   import { ApiError } from '../../lib/api';
   import { fact } from '../../lib/facts.svelte';
   import { harnessLabel, store, tokens, when } from '../../lib/format';
-  import type { ModuleContext } from '../../lib/types';
+  import type { EventEntry, ModuleContext } from '../../lib/types';
   import Icon from '../../shell/Icon.svelte';
   import Composer from './Composer.svelte';
   import { Conversation } from './conversation.svelte';
@@ -150,6 +150,26 @@
     try { await call(); } catch (e) { actionError = e instanceof ApiError ? e.detail || e.code : 'That did not work'; }
   }
 
+  // The session's plan: the open entry as it is pushed, and the harness's own answer for a closed one.
+  const events = fact(ctx.space, 'events');
+  const planFact = fact(ctx.space, 'plan');
+  const mine = (e: EventEntry | null | undefined) => !!e && e.node === node && e.session === id;
+  const openPlan = $derived((events.value ?? []).find((e) => e.kind === 'plan' && mine(e)));
+  const plan = $derived(openPlan ?? (mine(planFact.value) ? planFact.value : null));
+  const planOpen = $derived(!!openPlan);
+  $effect(() => {
+    void planOpen;
+    ctx.api.plan(node, id).then((p) => ctx.space.set('plan', p.entry)).catch(() => {});
+  });
+
+  let switching = $state(false);
+  const planning = $derived(session?.plan_mode ?? false);
+  async function switchPlan() {
+    switching = true;
+    await act(() => ctx.api.planMode(node, id, !planning));
+    switching = false;
+  }
+
   const stop = () => act(() => ctx.api.interrupt(node, id));
   function sendText(text: string) {
     atEnd = true;
@@ -193,7 +213,7 @@
         <div class="m sending">
           <div class="b">{p.text}</div>
           <span class="meta" class:fail={p.status === 'failed'}>
-            {p.status === 'failed' ? `Not sent: ${p.error}` : p.status === 'sent' ? 'Sent, waiting for the session' : 'Sending'}
+            {p.status === 'failed' ? `Not sent: ${p.error}` : p.status === 'feedback' ? 'Sent as feedback on the plan' : p.status === 'sent' ? 'Sent, waiting for the session' : 'Sending'}
           </span>
           {#if p.status === 'failed'}
             <span class="acts"><button onclick={() => conv.retry(p.key)}>Retry</button><button class="ghost" onclick={() => conv.dismiss(p.key)}>Remove</button></span>
@@ -210,6 +230,13 @@
   {#if conv.state === 'busy'}
     <div class="wbar"><i class="beat"></i><span>Working {elapsed}{step ? ` · ${step}` : ''}</span><button class="dng" onclick={stop}>Stop</button></div>
   {/if}
+  <div class="pbar">
+    <button class="sw" class:on={planning} role="switch" aria-checked={planning} disabled={switching || !session || session.state === 'stopped'} onclick={switchPlan}
+      title={planning ? 'Leave plan mode with nothing approved' : 'Plan before the next message'}><i></i>Plan</button>
+    {#if plan}
+      <button class="plink" class:wait={plan.waiting} onclick={() => ctx.space.post('open_event', { entry: plan })}>{plan.title}{plan.waiting ? ' · waiting for you' : ''}</button>
+    {/if}
+  </div>
   <Composer draftKey="{node}/{id}" onsend={sendText} {ctx} {node} />
 </div>
 
@@ -235,5 +262,13 @@
   .err { margin: 0; padding: 6px 12px; color: var(--dng); font-size: 13px; background: var(--s1); }
   .wbar { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-top: 1px solid var(--bd); background: var(--s1); font-size: 13px; color: var(--tx2); flex: none; }
   .wbar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .pbar { display: flex; align-items: center; gap: 10px; padding: 4px 10px 0; border-top: 1px solid var(--bd); background: var(--s1); flex: none; }
+  .pbar + :global(.composer) { border-top: 0; }
+  .sw { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 12px 0 10px; border-radius: 18px; color: var(--tx2); font-size: 13px; flex: none; }
+  .sw i { width: 8px; height: 8px; border-radius: 50%; background: var(--bd2); }
+  .sw.on { color: var(--tx); border-color: var(--agent); }
+  .sw.on i { background: var(--agent); }
+  .plink { flex: 1; min-width: 0; min-height: 36px; padding: 0 4px; text-align: left; background: none; border: 0; color: var(--tx2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: underline; text-decoration-color: var(--bd2); text-underline-offset: 3px; }
+  .plink.wait { color: var(--tx); font-weight: 600; }
   .beat { width: 8px; height: 8px; border-radius: 50%; background: var(--ac); flex: none; animation: pulse 1s ease-in-out infinite alternate; }
 </style>

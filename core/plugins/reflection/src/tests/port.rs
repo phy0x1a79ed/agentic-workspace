@@ -45,8 +45,8 @@ fn needs(verb: &str) -> Value {
 
 /// The verbs that act on the caller's own session. Each takes no `to`, or a `to` that
 /// defaults to the caller, and each resolves the caller through [`App::resolve_caller`].
-const SELF_ACTING: [&str; 14] = [
-    "message_self", "compact", "mode", "whoami", "wait", "remote_control", "model", "effort", "rename", "cd", "mcp",
+const SELF_ACTING: [&str; 15] = [
+    "message_self", "compact", "enter_plan", "mode", "whoami", "wait", "remote_control", "model", "effort", "rename", "cd", "mcp",
     "interrupt", "link", "stop",
 ];
 

@@ -10,9 +10,9 @@ use serde_json::{json, Value};
 use crate::app::{App, Who};
 use crate::paths::Paths;
 
-/// A trusted caller that names no session, as a person's call is.
+/// A caller that names no session, as a person's call is.
 fn person() -> Who {
-    Who { trusted: true, ..Who::default() }
+    Who::default()
 }
 
 async fn call(app: &Arc<App>, verb: &str, args: Value) -> Value {
@@ -188,7 +188,7 @@ async fn live_plan_and_promptless() {
     call(&app, "resume", json!({"session_id": sp, "prompt": "Reply with only the word awake."})).await;
     idle(&app, &sp).await;
 
-    // Plan mode: a message does not approve, an explicit `set mode=default` does.
+    // Plan mode: a message does not approve, only Houston's answer does.
     let b = call(&app, "start", json!({"model": "gpt-5.6-luna", "effort": "low", "name": "live-plan", "brief": false, "permission": "plan",
         "prompt": "Plan, without doing it, how to create a file named hello.txt. Give a short plan of two steps."})).await;
     let sb = b["session_id"].as_str().unwrap().to_string();
@@ -196,9 +196,12 @@ async fn live_plan_and_promptless() {
     call(&app, "send", json!({"session_id": sb, "text": "Change step 2 to say goodbye."})).await;
     idle(&app, &sb).await;
     let s1 = call(&app, "status", json!({"session_id": sb})).await;
-    eprintln!("PLAN after a message: mode {} plan_in_tracker {}", s1["mode"], app.server.tracker.get(&app.target(&json!({"session_id": sb}), &Who::default()).ok().unwrap().thread).unwrap().plan.is_some());
+    let plan = call(&app, "plan", json!({"session_id": sb})).await;
+    eprintln!("PLAN after a message: {plan}");
     assert_eq!(s1["mode"], "plan", "a message leaves plan mode");
-    call(&app, "set", json!({"session_id": sb, "mode": "default"})).await;
+    let houston = Who { houston: true, ..Who::default() };
+    let approved = app.handle("plan_answer", &json!({"session_id": sb, "approve": true, "version": plan["plan"]["version"]}), &houston).await.unwrap();
+    assert_eq!(approved["answered"], true, "{approved}");
     let s2 = call(&app, "status", json!({"session_id": sb})).await;
     assert_eq!(s2["mode"], "default");
     call(&app, "send", json!({"session_id": sb, "text": "Reply with only the word go."})).await;
@@ -209,7 +212,7 @@ async fn live_plan_and_promptless() {
     let sc = c["session_id"].as_str().unwrap().to_string();
     idle(&app, &sc).await;
     let rec = app.target(&json!({"session_id": sc}), &Who::default()).ok().unwrap();
-    let had_plan = app.server.tracker.get(&rec.thread).unwrap().plan.is_some();
+    let had_plan = app.store.get(&rec.thread).unwrap().plan_proposed;
     eprintln!("PLAN2 the model wrote a plan item: {had_plan}");
     let second = crate::rpc::Rpc::connect(&app.paths.socket()).await.unwrap();
     let mode = json!({"mode": "default", "settings": {"model": "gpt-5.6-luna", "reasoning_effort": "low", "developer_instructions": null}});
@@ -217,9 +220,9 @@ async fn live_plan_and_promptless() {
     tokio::time::sleep(Duration::from_secs(4)).await;
     idle(&app, &sc).await;
     let s3 = call(&app, "status", json!({"session_id": sc})).await;
-    eprintln!("PLAN2 after the terminal's default turn: mode {} plan taken {}", s3["mode"], app.server.tracker.get(&rec.thread).unwrap().plan.is_none());
+    eprintln!("PLAN2 after the terminal's default turn: mode {} plan taken {}", s3["mode"], !app.store.get(&rec.thread).unwrap().plan_proposed);
     assert_eq!(s3["mode"], "default");
-    assert!(app.server.tracker.get(&rec.thread).unwrap().plan.is_none(), "the approval took the plan, if there was one");
+    assert!(!app.store.get(&rec.thread).unwrap().plan_proposed, "the approval took the plan, if there was one");
     // And a person who puts a thread into plan mode there is believed.
     second.call("turn/start", json!({"threadId": rec.thread, "input": [{"type": "text", "text": "Plan, in one line, how to say hi."}],
         "collaborationMode": {"mode": "plan", "settings": {"model": "gpt-5.6-luna", "reasoning_effort": "low", "developer_instructions": null}}})).await.unwrap();
@@ -358,12 +361,8 @@ async fn live_misc() {
     let text = read.to_string();
     eprintln!("COMPACT follow-up delivered: {}", text.contains("Reply with only the word compacted."));
     assert!(text.contains("Reply with only the word compacted."));
-    // A session that dropped its key may not approve a plan.
-    let refused = app.handle("set", &json!({"session_id": sb, "mode": "default"}), &Who::default()).await.unwrap();
-    eprintln!("SET mode default with no trust and no session: {refused}");
-    assert_eq!(refused["ok"], false);
     // replaces naming the caller itself: the answer comes first, the old session is cut after the delay.
-    let me = Who { session: Some(sb.clone()), trusted: false, plugin: true, ..Who::default() };
+    let me = Who { session: Some(sb.clone()), ..Who::default() };
     let n = app.handle("start", &json!({"model": "gpt-5.6-luna", "effort": "low", "name": "live-next", "brief": false, "replaces": sb, "prompt": "Reply with only the word hi."}), &me).await.unwrap();
     assert_eq!(n["ok"], true, "{n}");
     let right_after = app.row(&app.store.get(&rec.thread).unwrap())["live"].clone();
@@ -414,7 +413,7 @@ async fn live_houston() {
     app.server.tracker.attached(&rec.thread, &started["thread"]["status"]);
     app.store.save(&rec).unwrap();
     let sid = rec.session_id();
-    let hou = Who { houston: true, plugin: true, ..Who::default() };
+    let hou = Who { houston: true, ..Who::default() };
     let ask = |verb: &'static str, args: Value, who: Who| {
         let app = app.clone();
         async move {

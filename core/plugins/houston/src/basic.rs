@@ -40,6 +40,11 @@ fn absolute(path: &str) -> Result<(), Value> {
     (path.starts_with('/') && !path.contains('\0')).then_some(()).ok_or_else(|| refusal("path is absolute"))
 }
 
+fn shown(call: &Call, events: &Events) -> Result<Value, Value> {
+    let review = call.declared_args().get("review").and_then(Value::as_bool).unwrap_or(false);
+    filed(if review { Kind::Review } else { Kind::Report }, call, events)
+}
+
 fn filed(kind: Kind, call: &Call, events: &Events) -> Result<Value, Value> {
     let (node, session, name) = caller(call)?;
     let args = call.declared_args();
@@ -86,16 +91,17 @@ type Verb = fn(&Call, &Events) -> Result<Value, Value>;
 pub fn register(service: Service, events: Arc<Events>) -> Service {
     let id = || p("id", "string", true, "The entry's id, as ask or show gave it.");
     let title = |required| p("title", "string", required, "One line Tony reads in his list.");
-    let body = p("text", "string", false, "Markdown: the question's detail, or what the product is.");
+    let body = p("text", "string", false, "Markdown: the question's detail, or what the result is.");
     let options = p("options", "array", false, "Answers Tony picks with one tap. He can also type his own.");
     let path = |desc: &str| p("path", "string", false, desc);
     let verbs: Vec<(&str, &str, Value, Verb)> = vec![
         ("ask", "Ask Tony a question in his Houston list and keep working. Use this and not your harness's question tool. You need not end your turn: \
 his answer arrives in this session as a message that starts with Answer to \"<title>\", and wakes you when you are idle. Returns the entry's id.",
          json!([title(true), body.clone(), options.clone()]), |c, e| filed(Kind::Question, c, e)),
-        ("show", "Put something in Tony's Houston list that you want him to look at: a result or a draft. He answers Looks good or replies, and \
-you get that as a message. You go on working. Returns the entry's id.",
-         json!([title(true), body.clone(), path("An absolute path of a file to show with it.")]), |c, e| filed(Kind::Product, c, e)),
+        ("show", "Put a result in Tony's Houston list for him to read. You go on working. It is a report: he may reply, which you get as a message, \
+and you hear nothing when he marks it done. Set review when you need his approval: you then get his approval or his feedback as a message, \
+and the entry stays open until he approves, so edit it after each round. Returns the entry's id.",
+         json!([title(true), body.clone(), path("An absolute path of a file to show with it."), p("review", "boolean", false, "True when Tony must approve it.")]), shown),
         ("file", "Show a file in the Houston chat as it is on disk, a link and no copy. Use this and not your harness's own way to show a file. Keeps no entry.",
          json!([p("path", "string", true, "Absolute path of the file."), p("caption", "string", false, "")]), |c, _| shown_file(c)),
         ("edit", "Change one of your own open entries, by id.", json!([id(), title(false), body, options, path("A new absolute path.")]), edited),

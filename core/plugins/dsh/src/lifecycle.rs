@@ -154,6 +154,7 @@ impl Lifecycle {
     pub fn frame(&self, frame: &Value) {
         let waiting_changed = self.waiting.apply(frame);
         self.feed.apply(frame);
+        let moved = self.plan_moved(frame);
         let event = (frame.get("method").and_then(Value::as_str) == Some("session/event"))
             .then(|| frame.pointer("/payload/event/type").and_then(Value::as_str))
             .flatten();
@@ -164,9 +165,24 @@ impl Lifecycle {
                 }
             }
         }
-        if waiting_changed || matches!(event, Some("turn/start" | "turn/end")) || can_change_the_set(frame) {
+        if waiting_changed || moved || matches!(event, Some("turn/start" | "turn/end")) || can_change_the_set(frame) {
             self.dirty.notify_one();
         }
+    }
+
+    /// Keep what a `plan` projection says in the session's record. True when plan mode began or ended.
+    fn plan_moved(&self, frame: &Value) -> bool {
+        let payload = &frame["payload"];
+        if frame["method"] != "session/projection" || payload["key"] != "plan" {
+            return false;
+        }
+        let Some((fork_id, sid)) = payload["sessionId"].as_str().and_then(|f| Some((f, r9(f)?))) else { return false };
+        let was = self.records.get(&sid).unwrap_or_default().plan;
+        let now = was.after(payload["value"]["active"] == true, payload["value"]["pending"] == true, crate::sessions::now_ms());
+        if now != was {
+            self.records.update(&sid, fork_id, |rec| rec.plan = now.clone());
+        }
+        now.on != was.on
     }
 
     /// Taken before a listing starts, so listings apply in the order they began.

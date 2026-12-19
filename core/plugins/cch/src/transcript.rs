@@ -163,6 +163,11 @@ async fn exists(path: &Path) -> bool {
 ///
 /// Zero means "cannot be dated", so a caller asking for events since some moment does not count
 /// it. That is the safe direction: an identical line from an earlier compaction must not answer.
+pub(crate) fn content_blocks(entry: &Object) -> impl DoubleEndedIterator<Item = &Object> {
+    let content = object_of(entry, "message").and_then(|m| m.get("content"));
+    content.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object)
+}
+
 pub(crate) fn stamp_ms(entry: &Object) -> i64 {
     let raw = str_of(entry.get("timestamp"));
     if raw.is_empty() {
@@ -483,17 +488,8 @@ impl Tail {
         }
     }
 
-    fn content_blocks(entry: &Object) -> impl Iterator<Item = &Object> {
-        object_of(entry, "message")
-            .and_then(|m| m.get("content"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_object)
-    }
-
     fn ingest_assistant(&mut self, entry: &Object) {
-        for block in Self::content_blocks(entry) {
+        for block in content_blocks(entry) {
             if str_of(block.get("type")) == "tool_use" && truthy(block.get("id")) {
                 self.open_tools.insert(py_str(block.get("id")));
             }
@@ -501,7 +497,7 @@ impl Tail {
     }
 
     fn ingest_user(&mut self, entry: &Object) {
-        for block in Self::content_blocks(entry) {
+        for block in content_blocks(entry) {
             if str_of(block.get("type")) == "tool_result" {
                 self.open_tools.remove(&py_str(block.get("tool_use_id")));
             }

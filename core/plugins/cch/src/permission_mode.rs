@@ -137,15 +137,20 @@ pub async fn ensure_bypass<H: Resolve + Opener>(
         .into());
     };
     let target = host.resolve(pid, expect_session).await?;
-    let lock = walk_lock(&target);
+    switch(host, &target, TARGET_MODE).await
+}
+
+/// Cycle the permission mode of `target`'s session until it reads as `want`, a mode of [`MODE_MARKERS`].
+pub async fn switch<H: Opener>(host: &H, target: &Target, want: &'static str) -> Result<ModeResult, LaneError> {
+    let lock = walk_lock(target);
     let Ok(_held) = tokio::time::timeout(WALK_WAIT, lock.lock_owned()).await else {
         let session = target.name().filter(|n| !n.is_empty()).unwrap_or(target.session_id()).to_string();
-        let mut res = ModeResult::new(false, false, UNKNOWN, 0, session, &target);
+        let mut res = ModeResult::new(false, false, UNKNOWN, 0, session, target);
         res.error = Some("another permission-mode change on this session is still running. Nothing was sent.".into());
         return Ok(res);
     };
-    let mut sess = host.open_session(&target).await?;
-    let res = walk(&mut sess, &target).await;
+    let mut sess = host.open_session(target).await?;
+    let res = walk(&mut sess, target, want).await;
     sess.close().await;
     res
 }
@@ -166,16 +171,16 @@ async fn await_change(sess: &mut impl Lane, before: &str) -> Result<&'static str
     Ok(now)
 }
 
-async fn walk(sess: &mut impl Lane, target: &Target) -> Result<ModeResult, LaneError> {
+async fn walk(sess: &mut impl Lane, target: &Target, want: &'static str) -> Result<ModeResult, LaneError> {
     let label = target.label();
     let mut started_as = classify(&guards::current_screen(&sess.read().await?));
     // A session busy for a while painted its footer before anything the daemon replays to us.
     if started_as == UNKNOWN && sess.repaint().await? {
         started_as = classify(&guards::current_screen(&sess.read().await?));
     }
-    if started_as == TARGET_MODE {
-        let mut res = ModeResult::new(true, false, TARGET_MODE, 0, label, target);
-        res.detail = Some("already in bypass-permissions mode".into());
+    if started_as == want {
+        let mut res = ModeResult::new(true, false, want, 0, label, target);
+        res.detail = Some(format!("already in {want} mode"));
         return Ok(res);
     }
     if started_as == UNKNOWN {
@@ -197,28 +202,30 @@ async fn walk(sess: &mut impl Lane, target: &Target) -> Result<ModeResult, LaneE
         sess.press(Key::ShiftTab).await?;
         let now = await_change(sess, seen[seen.len() - 1]).await?;
         seen.push(now);
-        if now == TARGET_MODE {
-            tracing::info!("reflection: {label} → bypass permissions in {step} step(s) ({})", seen.join(" → "));
-            let mut res = ModeResult::new(true, true, TARGET_MODE, step, label, target);
+        if now == want {
+            tracing::info!("reflection: {label} → {want} in {step} step(s) ({})", seen.join(" → "));
+            let mut res = ModeResult::new(true, true, want, step, label, target);
             res.started_as = Some(started_as.into());
             res.path = Some(seen.iter().map(|m| m.to_string()).collect());
             return Ok(res);
         }
-        // Home again without passing bypass: this session does not offer it. Stop where it began.
+        // Home again without passing it: this session does not offer it. Stop where it began.
         if step > 1 && now == started_as {
             break;
         }
     }
-    tracing::warn!("reflection: {label} never offered bypass permissions (saw {})", seen.join(" → "));
+    tracing::warn!("reflection: {label} never offered {want} (saw {})", seen.join(" → "));
     let mut res = ModeResult::new(false, true, seen[seen.len() - 1], seen.len() - 1, label, target);
     res.started_as = Some(started_as.into());
     res.path = Some(seen.iter().map(|m| m.to_string()).collect());
-    res.error = Some(
+    res.error = Some(if want != TARGET_MODE {
+        format!("this session's permission-mode cycle never offers {want} mode")
+    } else {
         "this session's permission-mode cycle never offers bypass permissions, so it cannot be switched into it. \
          That is usually a session that was not started with --dangerously-skip-permissions, or one where bypass \
          is disabled. Nothing else was changed."
-            .into(),
-    );
+            .into()
+    });
     Ok(res)
 }
 

@@ -32,6 +32,7 @@ pub async fn run(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Effect>) {
                     }
                 }
             }
+            Effect::Plan { thread, text } => app.plan_moved(&thread, text),
             Effect::Settings { thread, model, effort, cwd, mode } => app.settings_changed(&thread, model, effort, cwd, mode),
             Effect::TurnDone { thread } => {
                 let Some(rec) = app.store.get(&thread).filter(|r| r.is_live() && !r.pinned) else { continue };
