@@ -77,3 +77,19 @@ This file holds one section per closed topic of the helper agent interview, in t
 - Today each plugin's manifest names its secrets, and the gateway passes them from the node's secrets file as variables at start. Whether `secrets` takes over that file is left to the build.
 
 **Where it landed.** Design only. The general pattern of passing a pointer instead of the thing is the topic `handles` in `STACK.md`.
+
+## handles, 2026-12-18
+
+**Question.** How do agents pass a pointer to a thing instead of the thing, and how does a secret reach a page that no agent may see?
+
+**Tony's words.** "agents in general may want to pass around pointers to things rather than the thing themselves (images, large bodies of text, files, etc)". "We have to design here because even though every agent uses it, I guess we will use it first." On live or fixed: "A". "we want an actual handles plugin to maange this behaviour".
+
+**Design.**
+- A handle is plain text: the plugin that holds the thing, then that plugin's own name for it. Examples are `files:mizar:/path`, `secrets:deviantart`, `social:gmail/<message id>` and `journal:<post id>`.
+- A handle always points at the live thing. No copy is made. A send that Tony approved goes out with the thing as it is at send time. This matches Houston's shown files (harness-chat `cases/images-and-files`).
+- A new `handles` plugin opens a handle. It passes the open to the owner plugin, with the original caller. The owner decides whether that caller may open it. No central list of handles exists.
+- Nothing intercepts a call. A tool that only passes a handle along, such as reflection when it starts a worker, treats it as text. Only a tool that uses the contents opens it: the browser to fill, social to attach, Houston to show.
+- A secret never reaches an agent. The browser asks `secrets` for it through `handles`, `secrets` checks the item's level (a confirm item waits for Tony's OK in Events), and the browser types it into the page and returns nothing. The browser and `secrets` both run on alcor, so the secret stays on alcor. `pick_login` already works this way for Chrome's saved passwords.
+- Filling belongs to the browser. `secrets` only holds secrets and decides who gets them.
+
+**Where it landed.** Design only. The helper is its first user. Every agent may use it later.

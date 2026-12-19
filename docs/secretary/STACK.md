@@ -10,7 +10,7 @@ Tony, 2026-12-17: "I want like a special persistent agent for me that could act 
 
 ## Current
 
-handles
+sign-ins
 
 ## Waiting on the user
 
@@ -25,7 +25,6 @@ handles
 
 ## Stack (top first)
 
-- handles: "agents in general may want to pass around pointers to things rather than the thing themselves (images, large bodies of text, files, etc)". A secret is the case where no agent may open the pointer. Asked 2026-12-18: whether this belongs in this interview or in its own.
 - sign-ins: "Please, do this sign in for me with that agent"
 - purchases: "can you help me buy peanuts on Amazon? ... bring it all the way up, and then I just do one approval and it goes through." and "buying stays off. That's reasonable."
 - accounts: "I want this to be plugged in to everything that I can plug into." He named UBC mail, Google Calendar, Slack and Wealthsimple. Text messages: his phone is unknown.
@@ -62,4 +61,4 @@ None is running.
 
 ## Closed
 
-- gate, action-window, peers, passwords
+- gate, action-window, peers, passwords, handles
