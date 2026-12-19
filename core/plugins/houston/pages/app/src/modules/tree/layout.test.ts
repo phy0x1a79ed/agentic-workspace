@@ -1,128 +1,91 @@
-/**
- * Layout tests, run with `node --test src/modules/tree/layout.test.ts`
- * (Node type-stripping; layout.ts has only type imports).
- */
+/** Run with `node --test src/modules/tree/layout.test.ts`. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildLayout, chain, fold, type Layout, type Project } from './layout.ts';
+import { Bend } from './bend.ts';
+import { buildLayout, countRoom, markFolds, place, position, type Layout } from './layout.ts';
 import type { Tree, TreeEdge, TreeNode } from '../../lib/types.ts';
 
 const DAY = 864e5;
 const NOW = 100 * DAY;
 
-function node(id: string, daysAgo: number, project = 'p'): TreeNode {
+function node(id: string, daysAgo: number, project: string | null = 'p', live = false): TreeNode {
   const first = NOW - daysAgo * DAY;
-  return { id, title: id, node: 'm', platform: 'cc', project, scope: null, first, last: first + DAY / 4, live: false, state: 'idle', private: false };
+  return { id, title: id, node: 'm', platform: 'cc', project, scope: null, first, last: live ? NOW : first + DAY / 4, live, state: 'idle', private: false };
 }
-const edge = (from: string, to: string, kind: TreeEdge['kind'] = 'started'): TreeEdge => ({ from, to, kind });
-const tree = (nodes: TreeNode[], edges: TreeEdge[]): Tree => ({ nodes, edges, at: NOW });
+const edge = (from: string, to: string, main = true): TreeEdge => ({ from, to, kind: 'cites', main });
+const build = (nodes: TreeNode[], edges: TreeEdge[] = [], runningOnly = false) => buildLayout({ nodes, edges, at: NOW }, (n) => n.live, runningOnly);
+const order = (l: Layout) => l.rows.map((r) => r.node.id).join(' ');
 
-function sample(): Tree {
-  const nodes = [node('a', 20), node('b', 15), node('c', 12), node('d', 9, 'q'), node('e', 6, 'q'), node('f', 3), node('g', 1), node('lone', 5)];
-  return tree(nodes, [edge('a', 'b'), edge('a', 'c', 'cites'), edge('b', 'f', 'git'), edge('d', 'e', 'continues'), edge('c', 'g', 'similar'), edge('a', 'f', 'similar')]);
-}
-
-const flat: Project = (th, r, out) => { out[0] = th * 100; out[1] = r; };
-
-test('a child starts after its parent, on its parent\'s stem, and each line is a stem or an arc', () => {
-  const { items } = buildLayout(sample());
-  assert.equal(items.length, 7);
-  items.forEach((it, i) => {
-    assert.ok(it.r1 >= it.r0 && it.reach >= it.r1);
-    if (it.parent < 0) return;
-    const up = items[it.parent];
-    assert.ok(it.parent < i && i < up.end);
-    assert.ok(it.r0 > up.r0 && it.r0 <= up.reach, 'the arc leaves the parent between its first sign and its reach');
-    assert.notEqual(it.th, up.th);
-  });
+test('an hour, a day, a week and a month take a quarter each', () => {
+  assert.deepEqual([0, 1 / 24, 1, 7, 30, 90].map((d) => position(d * DAY)), [1, 0.75, 0.5, 0.25, 0, 0]);
 });
 
-test('no branch arc crosses the stem of another session', () => {
+test('a child sits below its parent and starts to its right, also when both are past the edge', () => {
+  const l = build([node('a', 90), node('b', 80), node('c', 2)], [edge('a', 'b'), edge('b', 'c')]);
+  assert.equal(order(l), 'a b c');
+  for (const r of l.rows) if (r.up) assert.ok(r.y > r.up.y && r.u0 > r.up.u0 && r.up.reach >= r.u0);
+});
+
+test('no branch crosses the line of another session', () => {
   const nodes: TreeNode[] = [], edges: TreeEdge[] = [];
   for (let i = 0; i < 200; i++) {
-    nodes.push(node('s' + i, 30 - i * 0.14, 'p' + (i % 5)));
-    if (i > 0) edges.push(edge('s' + ((i * 7) % i), 's' + i, i % 4 ? 'similar' : 'git'));
+    nodes.push(node('s' + i, 25 - i * 0.12));
+    if (i) edges.push(edge('s' + ((i * 7) % i), 's' + i));
   }
-  const { items } = buildLayout(tree(nodes, edges));
-  for (const c of items) {
-    if (c.parent < 0) continue;
-    const lo = Math.min(c.th, items[c.parent].th), hi = Math.max(c.th, items[c.parent].th);
-    for (const j of items) if (j.th > lo && j.th < hi) assert.ok(c.r0 < j.r0 || c.r0 > j.reach, 'crossing');
+  const { rows } = build(nodes, edges);
+  for (const c of rows) if (c.up) for (const r of rows) if (r.y > c.up.y && r.y < c.y) assert.ok(c.u0 <= r.u0 || c.u0 > r.reach);
+});
+
+test('projects follow the latest activity, running ones first, and no project comes last', () => {
+  const l = build([node('old', 9, 'x'), node('new', 1, 'y'), node('run', 20, 'z', true), node('misc', 5, null, true)]);
+  assert.deepEqual(l.groups.map((g) => g.project), ['z', 'y', 'x', null]);
+});
+
+test('only a main link places a session', () => {
+  const l = build([node('a', 9), node('b', 6), node('c', 3)], [edge('a', 'c', false), edge('b', 'c')]);
+  assert.equal(l.byId.get('c')!.up!.node.id, 'b');
+  assert.equal(l.byId.get('a')!.up, null);
+  assert.deepEqual(l.links.get('c')!.map((x) => [x.id, x.main, x.older]), [['b', true, true], ['a', false, true]]);
+});
+
+test('running only keeps the running sessions and their ended ancestors', () => {
+  const l = build([node('a', 9), node('b', 6), node('c', 3, 'p', true), node('d', 2)], [edge('a', 'b'), edge('b', 'c'), edge('a', 'd')], true);
+  assert.deepEqual(l.rows.map((r) => [r.node.id, r.faint]), [['a', true], ['b', true], ['c', false]]);
+});
+
+test('the ring counts old branches, but not one with a newer session, an opened project or the selection', () => {
+  const nodes = [node('a', 20), node('b', 19), node('c', 18), node('d', 17), node('up', 16), node('new', 1), node('q1', 20, 'q'), node('q2', 20, 'q')];
+  const l = build(nodes, [edge('up', 'new')]);
+  const folded = (projects: string[], row?: string) => {
+    markFolds(l, () => 1, 6, { projects: new Set(projects), row: row ? l.byId.get(row) : undefined });
+    return l.rows.filter((r) => r.folded).map((r) => r.node.id).sort().join('');
+  };
+  assert.equal(folded(['p']), '');
+  assert.equal(folded([], 'a'), 'bcd');
+  assert.equal(folded([]), 'abcd');
+  const before = order(l), room = countRoom(l, 20, 600);
+  place(l, 1, room);
+  assert.equal(order(l), before);
+  assert.ok(Math.abs((600 * room) / l.total - 20) < 1);
+});
+
+test('the rows are straight when zoomed in and close around one point when zoomed out', () => {
+  const g = new Bend();
+  g.w = 390; g.h = 500; g.total = 100;
+  g.fit();
+  assert.equal(g.point(1, 3)[0], g.point(1, 60)[0]);
+  g.zoom = 0;
+  g.fit();
+  const [x, y] = g.point(0, 10), [x2, y2] = g.point(0, 70);
+  assert.ok(Math.hypot(x - x2, y - y2) < 0.01 && Math.abs(x - 195) < 0.01 && Math.abs(y - 250) < 0.01);
+  const a = g.point(1, 0), b = g.point(1, 100);
+  assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.1 * g.ring);
+  let last = -Infinity;
+  for (g.zoom = 1; g.zoom > 0.01; g.zoom -= 0.02) {
+    g.fit();
+    const bend = g.bend;
+    assert.ok(bend >= last);
+    last = bend;
   }
-});
-
-test('the parent comes from the strongest kind, then the latest older session', () => {
-  const t = tree(
-    [node('a', 10), node('b', 8), node('c', 6), node('d', 4), node('e', 2)],
-    [edge('a', 'e', 'git'), edge('b', 'e', 'git'), edge('c', 'e', 'similar'), edge('a', 'd', 'similar'), edge('c', 'd', 'cites')],
-  );
-  const l = buildLayout(t);
-  const parentOf = (id: string) => l.items[l.items[l.index.get(id)!].parent]?.node.id;
-  assert.equal(parentOf('e'), 'b');
-  assert.equal(parentOf('d'), 'c');
-});
-
-test('a session without any relation goes to the tray once it has ended', () => {
-  const t = sample();
-  t.nodes.push({ ...node('lone-live', 4), live: true });
-  const l = buildLayout(t);
-  assert.deepEqual(l.tray.map((x) => x.id), ['lone']);
-  assert.equal(l.index.has('lone'), false);
-  assert.equal(l.items[l.index.get('lone-live')!].parent, -1);
-});
-
-test('a cycle or a reversed edge does no harm', () => {
-  const t = tree([node('a', 9), node('b', 6), node('c', 3)], [edge('a', 'b'), edge('b', 'c'), edge('c', 'a'), edge('b', 'a', 'cites'), edge('c', 'c'), edge('c', 'ghost')]);
-  const l = buildLayout(t);
-  assert.equal(l.items.length, 3);
-  assert.equal(new Set(l.items.map((i) => i.node.id)).size, 3);
-  l.items.forEach((it, i) => assert.ok(it.parent < i));
-  assert.deepEqual(chain(l, 2).map((i) => l.items[i].node.id), ['c', 'b', 'a']);
-});
-
-test('zero and one session', () => {
-  const none = buildLayout(tree([], []));
-  assert.equal(none.items.length, 0);
-  assert.equal(fold(none, flat, 50).length, 0);
-  const one = buildLayout(tree([node('a', 2)], []));
-  assert.equal(one.items.length, 0);
-  assert.equal(one.tray.length, 1);
-  const pair = buildLayout(tree([node('a', 2), node('b', 1)], [edge('a', 'b')]));
-  assert.equal(pair.items.length, 2);
-  assert.ok(Number.isFinite(pair.start));
-});
-
-test('folding counts every session once, at any threshold', () => {
-  const l = buildLayout(sample());
-  for (const tau of [0, 1, 40, 300, 1e9]) {
-    const mode = fold(l, flat, tau);
-    let shown = 0;
-    mode.forEach((m, i) => { if (m === 1) shown += 1; else if (m === 2) shown += l.items[i].end - i; });
-    assert.equal(shown, l.items.length, `tau ${tau}`);
-    mode.forEach((m, i) => { if (m === 2) for (let j = i + 1; j < l.items[i].end; j++) assert.equal(mode[j], 0); });
-  }
-});
-
-test('an open subtree does not fold, its folds inside it may', () => {
-  const l: Layout = buildLayout(sample());
-  const root = 0;
-  assert.equal(fold(l, flat, 1e9)[root], 2);
-  assert.notEqual(fold(l, flat, 1e9, new Set([root]))[root], 2);
-});
-
-test('600 sessions lay out and fold in a few milliseconds', () => {
-  const nodes: TreeNode[] = [], edges: TreeEdge[] = [];
-  for (let i = 0; i < 600; i++) {
-    nodes.push(node('s' + i, 30 - i * 0.05, 'p' + (i % 8)));
-    if (i > 0 && i % 7) edges.push(edge('s' + (i - 1 - (i % 3)), 's' + i, i % 5 ? 'similar' : 'cites'));
-  }
-  const t = tree(nodes, edges);
-  const t0 = performance.now();
-  const l = buildLayout(t);
-  const t1 = performance.now();
-  for (let k = 0; k < 20; k++) fold(l, flat, 30);
-  const t2 = performance.now();
-  assert.ok(t1 - t0 < 50, `layout ${t1 - t0} ms`);
-  assert.ok((t2 - t1) / 20 < 5, `fold ${(t2 - t1) / 20} ms`);
 });

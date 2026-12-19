@@ -119,7 +119,7 @@ Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST 
 | `GET /api/me` | `{subject, signed_in_until, approver_origin}` |
 | `POST /api/signout {}` | `{}`. Revoke this browser's Houston session and clear its cookie. Show `/signed-out` so the shared portal waits for an explicit sign-in link. |
 | `GET /api/sessions` | `{sessions: [Session], nodes: [{node, ok, error}]}` |
-| `GET /api/tree?days=30` | `{nodes: [TreeNode], edges: [TreeEdge], at}` |
+| `GET /api/tree?days=30` | `{nodes: [TreeNode], edges: [TreeEdge], at}`, below |
 | `GET /api/models?node=` | `reflection models` of that node, and `nodes` |
 | `GET /api/session/<node>/<id>/read?before=&after=&limit=` | the harness's `read` |
 | `POST /api/session/<node>/<id>/send {text}` | `{submitted, confirmed}`. A proposed plan is rejected with `text` |
@@ -151,6 +151,16 @@ Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST 
 | `GET /api/live` (WebSocket) | below |
 
 Errors are `{error: <code>, detail}`. Times in `me` and the sessions are epoch milliseconds. `GET .../read` answers 409 `stale_cursor` for a cursor that no longer fits, 404 `gone` for a session that is gone, and 501 `unsupported` for a harness with no `read`.
+
+### The tree
+
+A `TreeEdge` is `{from, to, kind, main}`. `from` is the older session. `kind` is `cites`, `opened`, `started` or `continues` (the same scope). A session has at most one `main` edge to it, which places it in the tree. The page shows the others only for the selected session.
+
+A node's `project` is null for a session that stands apart from the projects. The rules are in `DECISIONS.md` § tree/parents.
+
+An `opened` edge exists only for a session of Houston's own node. Each node keeps its sessions' reading to itself.
+
+Houston notes the projects that it sees each session work in, in `places.json` in its state folder. No other record says where a session worked before it moved. Without the file, an open in a former project places nothing.
 
 ### The live WebSocket
 

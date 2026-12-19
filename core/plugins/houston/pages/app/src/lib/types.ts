@@ -70,8 +70,8 @@ export interface TreeNode {
   state: RunState;
   private: boolean;
 }
-/** `from` is the older session. Strongest kind first: started, cites, read, message, git, continues, similar. */
-export interface TreeEdge { from: string; to: string; kind: 'started' | 'cites' | 'read' | 'message' | 'git' | 'continues' | 'similar' }
+/** `from` is the older session. A session has at most one `main` edge to it, which places it in the tree. */
+export interface TreeEdge { from: string; to: string; kind: 'cites' | 'opened' | 'started' | 'continues'; main: boolean }
 export interface Tree { nodes: TreeNode[]; edges: TreeEdge[]; at: number }
 
 export interface ModelRow {

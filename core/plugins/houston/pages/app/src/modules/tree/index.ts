@@ -1,163 +1,147 @@
-/** The session tree: the home page's ring of sessions, over time, grouped by how they relate. */
+/** The session tree: rows of sessions over time, next to the sessions they continue. */
+import { store, when } from '../../lib/format';
 import type { Module, ModuleContext, RunState, Tree, TreeNode } from '../../lib/types';
-import { buildLayout, chain, type Layout } from './layout.ts';
-import { Colors, LINK_WORD, STATE_WORD, clockText, isLive } from './look.ts';
-import { Panel, type Chip } from './panel.ts';
+import { buildLayout, type Layout } from './layout.ts';
+import { Colors, LINK_WORD, NO_PROJECT, STATE, titleOf } from './look.ts';
+import { Panel } from './panel.ts';
 import { CSS } from './style.ts';
-import { TreeView, type Near } from './view.ts';
+import { TreeView } from './view.ts';
 
 const DAYS = 30;
-const REFRESH_MS = 3 * 60e3;
-const RELOAD_GAP_MS = 15e3;
-const FOLD_DEFAULT = 0.15;
+const OLD_MS = 3 * 60e3;
+const RELOAD_GAP_MS = 10e3;
+const RETRY_MS = 60e3;
 const MAX_LINKS = 12;
-const MAX_MEMBERS = 10;
 
 function mount(target: HTMLElement, ctx: ModuleContext): () => void {
   const root = document.createElement('div');
   root.className = 'hx-tree';
   target.append(root);
 
+  const lastChat = store('houston.tree.chat');
+  let tree: Tree | null = null;
   let layout: Layout | null = null;
   let colors = new Colors([]);
   let nodes = new Map<string, TreeNode>();
   let states = new Map<string, RunState>();
+  let known = '';
   let selected: string | null = null;
-  let group: string | null = null;
-  let near: string[] = [];
-  const unfolded = new Set<string>();
-  const asked = new Set<string>();
-  let loading = false;
-  let lastLoad = 0;
+  let open = lastChat.get();
+  let runningOnly = false;
 
   const stateOf = (n: TreeNode): RunState => states.get(n.id) ?? (n.live ? n.state : 'stopped');
-  const panel = new Panel(root, FOLD_DEFAULT, {
-    fold: (v) => view.setFold(v),
-    now: () => { unfolded.clear(); select(null); view.home(); },
-    go: (id) => select(id, true),
-    open: () => selected && openSession(selected),
+  const panel = new Panel(root, {
+    running: (on) => showRunningOnly(on),
+    find: () => { if (open) reveal(open); },
+    zoom: (v) => view.setZoom(v),
+    go: (id) => reveal(id),
+    open: () => { if (selected) openChat(selected); },
   });
   root.prepend(Object.assign(document.createElement('style'), { textContent: CSS }));
-  const view = new TreeView(panel.plot, { tap });
-  view.setFold(FOLD_DEFAULT);
+  const view = new TreeView(panel.plot, {
+    tap: (id, sure) => { if (id && (sure || id === selected)) openChat(id); else select(id); },
+    zoomed: (v) => panel.setZoom(v),
+    shown: () => refresh(),
+  });
 
-  function openSession(id: string) {
+  function openChat(id: string) {
     const n = nodes.get(id);
-    if (n) ctx.space.set('selected', { node: n.node, id: n.id });
+    if (!n) return;
+    select(id);
+    ctx.space.set('selected', { node: n.node, id });
   }
 
-  function tap(hits: Near[]) {
-    if (!layout) return;
-    const first = hits[0];
-    if (!first) return select(null);
-    const id = layout.items[first.index].node.id;
-    if (first.group) {
-      if (group === id) { unfolded.add(id); select(null); } else { selected = null; group = id; near = []; sync(); }
-      return;
-    }
-    if (selected === id) return openSession(id);
-    select(id, false, hits.slice(1).filter((h) => !h.group).map((h) => layout!.items[h.index].node.id));
+  function showRunningOnly(on: boolean) {
+    runningOnly = on;
+    panel.setRunning(on);
+    arrange();
   }
 
-  function select(id: string | null, center = false, also: string[] = []) {
+  function reveal(id: string) {
+    if (!layout?.byId.has(id)) showRunningOnly(false);
+    select(id);
+    view.find(id);
+  }
+
+  function select(id: string | null) {
     selected = id;
-    group = null;
-    near = also;
-    sync();
-    const i = id && layout ? layout.index.get(id) : undefined;
-    if (center && i !== undefined) view.focus(i);
-  }
-
-  const chip = (id: string, word?: string): Chip => ({ id, label: nodes.get(id)?.title || id.slice(0, 8), word });
-
-  function sync() {
-    if (!layout) return;
-    const L = layout;
-    const at = (id: string | null) => (id ? L.index.get(id) ?? -1 : -1);
-    const si = at(selected), gi = at(group);
-    const open = new Set<number>(unfolded.size ? [...unfolded].map(at).filter((i) => i >= 0) : []);
-    if (si >= 0) chain(L, si).forEach((i) => open.add(i));
-    const linked = new Set<number>();
-    for (const l of selected ? L.links.get(selected) ?? [] : []) if (at(l.id) >= 0) linked.add(at(l.id));
-    view.setSelection(si, gi, linked, open);
-
-    const n = selected && nodes.get(selected);
-    if (n) {
-      const st = stateOf(n);
-      panel.session({
-        title: n.title || n.id.slice(0, 8), project: n.project ?? 'no project', color: colors.of(n.project), scope: n.scope ?? '', machine: n.node,
-        state: STATE_WORD[st], waiting: st === 'waiting', started: clockText(n.first), last: clockText(n.last),
-        links: (L.links.get(n.id) ?? []).slice(0, MAX_LINKS).map((l) => chip(l.id, LINK_WORD[l.kind][l.older ? 'in' : 'out'])),
-        near: near.map((id) => chip(id)),
-      });
-    } else if (gi >= 0) {
-      const root = L.items[gi], members = L.items.slice(gi, root.end);
-      const parts = new Map<string, number>();
-      for (const m of members) parts.set(m.node.project ?? 'no project', (parts.get(m.node.project ?? 'no project') ?? 0) + 1);
-      panel.group({
-        count: members.length, name: root.node.scope?.split('/').pop() || root.node.project || '',
-        parts: [...parts].sort((a, b) => b[1] - a[1]).map(([project, k]) => ({ project, color: colors.of(project === 'no project' ? null : project), n: k })),
-        members: members.sort((a, b) => b.node.last - a.node.last).slice(0, MAX_MEMBERS).map((m) => chip(m.node.id)),
-      });
-    } else panel.hint();
-  }
-
-  function decorate() {
-    if (!layout) return;
-    const all = [...nodes.values()];
-    panel.setLegend({
-      waiting: all.filter((n) => stateOf(n) === 'waiting').length,
-      projects: [...colors.counts].sort((a, b) => b[1] - a[1]).map(([name, n]) => ({ name, color: colors.of(name), n })),
+    view.setMarks(selected, open);
+    const n = id ? nodes.get(id) : undefined;
+    if (!n || !layout) return panel.hint();
+    panel.details({
+      title: titleOf(n), project: n.project ?? NO_PROJECT, color: colors.of(n.project), scope: n.scope, machine: n.node,
+      state: STATE[stateOf(n)].word, started: when(n.first), last: when(n.last),
+      links: layout.links.get(n.id)!.slice(0, MAX_LINKS).map((l) => ({ id: l.id, word: LINK_WORD[l.kind][l.older ? 'in' : 'out'], label: titleOf(nodes.get(l.id)!) })),
     });
-    const rank = (n: TreeNode) => (stateOf(n) === 'waiting' ? 2 : isLive(stateOf(n)) ? 1 : 0);
-    panel.setTray(layout.tray.slice().sort((a, b) => rank(b) - rank(a) || b.last - a.last).map((n) => ({
-      id: n.id, title: n.title || n.id.slice(0, 8), color: colors.of(n.project), state: stateOf(n) === 'stopped' ? clockText(n.last).slice(0, 6) : STATE_WORD[stateOf(n)], waiting: stateOf(n) === 'waiting',
-    })));
   }
 
-  function adopt(tree: Tree) {
-    const first = layout === null;
-    layout = buildLayout(tree);
+  function arrange() {
+    if (!tree) return;
+    layout = buildLayout(tree, (n) => stateOf(n) !== 'stopped', runningOnly);
     nodes = new Map(tree.nodes.map((n) => [n.id, n]));
     colors = new Colors(tree.nodes);
-    for (const id of [selected, group]) if (id && !nodes.has(id)) { selected = group = null; }
-    view.setLayout(layout, colors, !first);
-    view.setStates(states);
-    decorate();
-    sync();
+    view.setLayout(layout, colors, stateOf);
+    panel.setFind(!!open && nodes.has(open));
+    select(selected && nodes.has(selected) ? selected : null);
   }
+
+  let loading = false;
+  let stale = true;
+  let loadedAt = 0;
+  let timer = 0;
+  const onScreen = () => document.visibilityState === 'visible' && root.offsetParent !== null;
 
   async function load() {
-    if (loading) return;
+    if (loading || !onScreen()) return;
     loading = true;
-    lastLoad = Date.now();
+    stale = false;
+    loadedAt = Date.now();
+    let wait = RELOAD_GAP_MS;
     try {
-      adopt(await ctx.api.tree(DAYS));
-      for (const id of states.keys()) if (!nodes.has(id)) asked.add(id);
+      tree = await ctx.api.tree(DAYS);
+      arrange();
     } catch {
-      if (!layout) panel.hint('The tree did not load', 'It will try again in a few minutes.');
-    } finally { loading = false; }
+      stale = true;
+      wait = RETRY_MS;
+      if (!tree) panel.hint('The tree did not load. It will try again in a minute.');
+    }
+    loading = false;
+    if (stale) timer = window.setTimeout(load, wait);
   }
 
-  const stopSessions = ctx.space.watch('sessions', ({ sessions }) => {
-    states = new Map(sessions.map((s) => [s.id, s.state]));
-    view.setStates(states);
-    decorate();
-    if (selected) sync();
-    const fresh = sessions.some((s) => !nodes.has(s.id) && !asked.has(s.id));
-    if (layout && fresh && Date.now() - lastLoad > RELOAD_GAP_MS) void load();
-  });
-  // Refresh while the tree is on screen, and once more when it comes back after a while.
-  const refresh = () => {
-    if (document.visibilityState === 'visible' && root.offsetParent !== null && Date.now() - lastLoad >= REFRESH_MS) void load();
-  };
-  const timer = setInterval(refresh, REFRESH_MS / 3);
+  function reload() {
+    stale = true;
+    if (loading) return;
+    clearTimeout(timer);
+    timer = window.setTimeout(load, Math.max(0, loadedAt + RELOAD_GAP_MS - Date.now()));
+  }
+
+  function refresh() { if (stale || Date.now() - loadedAt > OLD_MS) reload(); }
+
+  const off = [
+    // A session that starts, ends or finishes a turn can bring a new link.
+    ctx.space.watch('sessions', ({ sessions }) => {
+      const now = sessions.map((s) => `${s.id} ${s.state}`).sort().join();
+      if (now === known) return;
+      known = now;
+      states = new Map(sessions.map((s) => [s.id, s.state]));
+      arrange();
+      reload();
+    }),
+    ctx.space.watch('selected', (s) => {
+      if (!s) return;
+      open = s.id;
+      lastChat.set(open);
+      panel.setFind(nodes.has(open));
+      select(open);
+    }),
+  ];
   document.addEventListener('visibilitychange', refresh);
-  void load();
+  reload();
 
   return () => {
-    stopSessions();
-    clearInterval(timer);
+    off.forEach((f) => f());
+    clearTimeout(timer);
     document.removeEventListener('visibilitychange', refresh);
     view.destroy();
     root.remove();

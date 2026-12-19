@@ -1,4 +1,4 @@
-//! journal.db at schema v6, as `awm/journal/dao.py` creates and migrates it.
+//! journal.db at schema v7. Through v6 it is what `awm/journal/dao.py` creates and migrates.
 //!
 //! The DDL is the Python's text, so a database this crate creates is the one the Python would
 //! create, and a rollback reads it unchanged. After the cutover the post tables (`scope_posts`,
@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 
 use awm_store::Migration;
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 pub const MESSAGE: &str = "builtin:message";
 pub const JOURNAL: &str = "builtin:journal";
@@ -174,15 +174,28 @@ pub fn schema_sql() -> String {
 
 pub const READS_SQL: &str = "\
 -- The journals each session read through fetch: its citation candidates
--- (sessions.md R15). session is the reader's R9 id.
+-- (sessions.md R15). session is the reader's R9 id. opened is when it first
+-- asked for that one journal, and null when only a list or a search handed it over.
 CREATE TABLE IF NOT EXISTS session_reads (
     session     TEXT NOT NULL,
     post_id     TEXT NOT NULL,
     first_read  INTEGER NOT NULL,
     last_read   INTEGER NOT NULL,
     times       INTEGER NOT NULL DEFAULT 1,
+    opened      INTEGER,
     PRIMARY KEY (session, post_id)
 );
+";
+
+/// A list stamps all its journals with one instant, so a read with an instant of its own was an open.
+const OPENED_SQL: &str = "\
+ALTER TABLE session_reads ADD COLUMN opened INTEGER;
+UPDATE session_reads SET opened = CASE
+    WHEN NOT EXISTS (SELECT 1 FROM session_reads o WHERE o.session = session_reads.session
+                     AND o.post_id != session_reads.post_id AND o.first_read = session_reads.first_read) THEN first_read
+    WHEN NOT EXISTS (SELECT 1 FROM session_reads o WHERE o.session = session_reads.session
+                     AND o.post_id != session_reads.post_id AND o.last_read = session_reads.last_read) THEN last_read
+END;
 ";
 
 const LINKS_SQL: &str = "\
@@ -373,6 +386,7 @@ pub static MIGRATIONS: LazyLock<Vec<Migration>> = LazyLock::new(|| {
         },
         Migration { from: 4, sql: leak(migration_4_5()) },
         Migration { from: 5, sql: leak(format!("{}{}", feed_sql(), feed_seed_sql())) },
+        Migration { from: 6, sql: OPENED_SQL },
     ]
 });
 
