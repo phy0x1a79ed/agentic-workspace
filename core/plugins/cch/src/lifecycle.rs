@@ -2595,7 +2595,7 @@ mod tests {
         assert_eq!((rec["parent"].as_str(), rec["caller"].as_str()), (Some(id_of(PARENT_JOB).as_str()), Some("local")));
         assert_eq!((rec["mode"].as_str(), rec["project"].as_str(), rec["scope"].as_str()), (Some("rep"), Some("awm"), Some("demo")));
         assert!(rec["remote_control"] == json!("demo") && truthy(rec.get("started_at")));
-        assert!(w.launched()[0].prompt.as_deref().unwrap().contains("\n\ndo it\n\n"));
+        assert!(w.launched()[0].prompt.as_deref().unwrap().ends_with("\n\ndo it"), "nothing follows the task");
     }
 
     #[tokio::test]
