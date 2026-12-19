@@ -315,3 +315,18 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Design.** A running session is always in the tree. An ended one with no links goes to the loose list. The rule carries over to the tree's redesign.
 
 **Where it landed.** `core/plugins/houston/pages/app/src/modules/tree/layout.ts`. The Codex and DeepSeek session rows also gained their start and last-activity times.
+
+## worker-brief (2026-12-18)
+
+**Question.** What is a session that another agent started told about closing, about reaching Tony and about messaging other sessions?
+
+**Tony.** "I think it's better if we don't have that explicit shutdown, or at least put it as a conditional." On messages: "let's make it to where it can message other sessions when given permission to do so. Given explicit permission to do so."
+
+**Design.**
+- No line follows the task. The old one ("sign off ... Do not wait idle") beat a task that said to stay available.
+- Tony drives a session when he has messaged it, or when its task says that he will guide it or that it stays available. It asks him in the chat, and stays open until he or its starter tells it to close.
+- Any other session works alone. It asks with `request_human`, and reports and closes itself when the work is done.
+- A session messages another one only with explicit permission, from Tony or from a line in its task. The session that started it needs none.
+- `start_other` gains no parameter.
+
+**Where.** The three copies of the text must agree: `core/plugins/cch/src/lifecycle.rs`, `core/plugins/cxh/src/brief.rs` and `core/plugins/dsh/src/brief.rs`.
