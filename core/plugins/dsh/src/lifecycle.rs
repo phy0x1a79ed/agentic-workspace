@@ -71,12 +71,12 @@ fn frame_names(frame: &Value) -> impl Iterator<Item = (&str, Option<&str>)> {
     })
 }
 
-/// Whether a stream frame can add, drop or retitle a session. A turn's own traffic cannot, and
-/// diffing on each of its chunks would list the sessions once per token.
+/// Whether a stream frame can add, drop or retitle a session, or move its plan mode. A turn's own
+/// traffic cannot, and diffing on each of its chunks would list the sessions once per token.
 pub fn can_change_the_set(frame: &Value) -> bool {
     frame_names(frame).any(|(name, key)| {
         if name == "session/projection" {
-            return key == Some("title");
+            return matches!(key, Some("title" | "plan"));
         }
         if name.starts_with("alpha-session/") {
             return true;
@@ -154,7 +154,6 @@ impl Lifecycle {
     pub fn frame(&self, frame: &Value) {
         let waiting_changed = self.waiting.apply(frame);
         self.feed.apply(frame);
-        let moved = self.plan_moved(frame);
         let event = (frame.get("method").and_then(Value::as_str) == Some("session/event"))
             .then(|| frame.pointer("/payload/event/type").and_then(Value::as_str))
             .flatten();
@@ -165,24 +164,9 @@ impl Lifecycle {
                 }
             }
         }
-        if waiting_changed || moved || matches!(event, Some("turn/start" | "turn/end")) || can_change_the_set(frame) {
+        if waiting_changed || matches!(event, Some("turn/start" | "turn/end")) || can_change_the_set(frame) {
             self.dirty.notify_one();
         }
-    }
-
-    /// Keep what a `plan` projection says in the session's record. True when plan mode began or ended.
-    fn plan_moved(&self, frame: &Value) -> bool {
-        let payload = &frame["payload"];
-        if frame["method"] != "session/projection" || payload["key"] != "plan" {
-            return false;
-        }
-        let Some((fork_id, sid)) = payload["sessionId"].as_str().and_then(|f| Some((f, r9(f)?))) else { return false };
-        let was = self.records.get(&sid).unwrap_or_default().plan;
-        let now = was.after(payload["value"]["active"] == true, payload["value"]["pending"] == true, crate::sessions::now_ms());
-        if now != was {
-            self.records.update(&sid, fork_id, |rec| rec.plan = now.clone());
-        }
-        now.on != was.on
     }
 
     /// Taken before a listing starts, so listings apply in the order they began.
@@ -296,7 +280,6 @@ pub async fn follow(lc: Arc<Lifecycle>, fork: Fork) {
         }
         match tokio_tungstenite::connect_async(req).await {
             Ok((mut ws, _)) => {
-                lc.waiting.reset();
                 lc.feed.reset();
                 lc.refresh(&fork).await;
                 while let Some(Ok(msg)) = ws.next().await {
@@ -310,6 +293,7 @@ pub async fn follow(lc: Arc<Lifecycle>, fork: Fork) {
                         _ => {}
                     }
                 }
+                lc.waiting.reset();
                 lc.refresh(&fork).await;
             }
             Err(e) => {
@@ -331,7 +315,7 @@ pub fn spawn<R: Reflection>(lc: Arc<Lifecycle>, events: mpsc::UnboundedReceiver<
 mod tests {
     use super::*;
     use crate::fork::stub::{self, Down, Stub};
-    use crate::fixtures::{FORK, R9};
+    use crate::fixtures::{recorded, FORK, R9};
     use std::time::Instant;
 
     fn lifecycle(dir: &std::path::Path) -> (Arc<Lifecycle>, mpsc::UnboundedReceiver<Value>) {
@@ -555,6 +539,20 @@ mod tests {
         until("the stream to reopen", || w.stub.sockets() == 1).await;
     }
 
+    #[tokio::test]
+    async fn an_ask_lasts_as_long_as_the_stream_that_told_it_and_a_new_stream_replays_it() {
+        let w = World::new(FakeReflection::default()).await;
+        let ask = json!({"type": "server-request", "rpcId": "q1", "method": "question/requested", "payload": {"sessionId": FORK, "questions": [{"id": "plan-review"}]}});
+        w.push(ask.clone()).await;
+        assert_eq!(w.lc.waiting.of(FORK).len(), 1);
+        w.stub.hang_up();
+        until("the ask to go", || w.lc.waiting.of(FORK).is_empty()).await;
+        w.lc.kick();
+        until("the stream to reopen", || w.stub.sockets() == 1).await;
+        w.push(ask).await;
+        assert_eq!(w.lc.waiting.of(FORK).len(), 1);
+    }
+
     #[test]
     fn a_stale_listing_is_not_applied() {
         let dir = tempfile::tempdir().unwrap();
@@ -571,7 +569,8 @@ mod tests {
         assert!(can_change_the_set(&created()));
         assert!(can_change_the_set(&json!({"type": "item", "value": {"type": "emit", "event": "alpha-session/created"}})));
         assert!(can_change_the_set(&json!({"type": "session/projection", "key": "title"})));
-        assert!(!can_change_the_set(&json!({"type": "session/projection", "key": "plan"})));
+        assert!(can_change_the_set(&recorded("projection plan")));
+        assert!(!can_change_the_set(&json!({"type": "session/projection", "key": "stats"})));
         assert!(!can_change_the_set(&json!({"type": "session/event", "event": {"type": "assistant/chunk"}})));
         assert!(!can_change_the_set(&json!({"type": "approval/requested", "sessionId": FORK})));
     }

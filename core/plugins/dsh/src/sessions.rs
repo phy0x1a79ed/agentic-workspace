@@ -154,7 +154,7 @@ pub fn row(item: &Value, rec: Option<&Record>, waiting: &Waiting, home: &Path) -
         "pinned": rec.is_some_and(|r| r.pinned), "started_by": rec.and_then(|r| r.started_by.clone()),
         "model": rec.and_then(|r| r.model.clone()), "effort": rec.and_then(|r| r.effort.clone()),
         "todos": card_todos(values.get("todos").unwrap_or(&Value::Null)),
-        "plan_mode": !stopped && planning,
+        "plan_mode": !stopped && planning, "plan": values["plan"],
         "transcript": cwd.as_str().and_then(|c| transcript(home, c, fork_id)),
     }))
 }

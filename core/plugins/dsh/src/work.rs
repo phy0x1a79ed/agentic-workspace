@@ -47,9 +47,15 @@ impl Sessions {
     /// The plan mode of `row` and its doc. A proposal carries the whole plan, so it becomes the doc
     /// when the agent left the file out of step.
     fn plan_of(&self, row: &Value, review: Option<&Review>) -> (Mode, Option<Doc>) {
-        let rec = self.records.get(&text_of(row, "session_id")).unwrap_or_default().plan;
-        let on = row["plan_mode"] == true;
-        let mode = Mode { on: on || review.is_some(), since: rec.since, proposed: review.is_some(), approved: rec.approved };
+        let state = &row["plan"];
+        // Only a person's `/plan off` reads as a pending exit, and it approves nothing.
+        let leaving = state["active"] == true && state["pending"] == true;
+        let mode = Mode {
+            on: row["plan_mode"] == true || review.is_some(),
+            since: state["since"].as_i64().unwrap_or(0),
+            proposed: review.is_some(),
+            approved: state["ended"] == "approved" && !leaving,
+        };
         let path = std::path::Path::new(&text_of(row, "cwd")).join(".dsh/plans").join(format!("{}.md", text_of(row, "fork_session_id")));
         let doc = Doc::read(&path);
         match review.filter(|r| doc.as_ref().is_none_or(|d| d.text.trim() != r.plan.trim())) {
@@ -57,7 +63,7 @@ impl Sessions {
                 if let Err(e) = Doc::write(&path, &r.plan) {
                     tracing::warn!("dsh: could not write the plan doc {}: {e}", path.display());
                 }
-                (mode, Doc::read(&path).or(Some(Doc { text: r.plan.clone(), path: None, at: rec.since })))
+                (mode, Doc::read(&path).or(Some(Doc { text: r.plan.clone(), path: None, at: mode.since })))
             }
             None => (mode, doc),
         }
@@ -267,20 +273,25 @@ mod tests {
         assert_eq!(w.stub.with(|g| g.responses[0]["rpcId"].clone()), "rpc-1");
     }
 
-    /// The fork's frames, as recorded: only a person's `/plan off` shows `pending` on the way out.
     #[tokio::test]
-    async fn a_plan_mode_that_ends_without_a_command_was_approved() {
+    async fn the_forks_projection_says_how_a_plan_ended() {
         let dir = tempfile::tempdir().unwrap();
         let doc = dir.path().join(format!(".dsh/plans/{FORK}.md"));
-        std::fs::create_dir_all(doc.parent().unwrap()).unwrap();
-        std::fs::write(&doc, "# P").unwrap();
-        for (frames, want) in [(vec![(true, false), (false, false)], "approved"), (vec![(true, false), (true, true), (false, false)], "dropped")] {
-            let w = world(vec![planning(dir.path(), false)]).await;
-            for (active, pending) in frames {
-                let payload = json!({"type": "session/projection", "sessionId": FORK, "key": "plan", "value": {"active": active, "pending": pending}});
-                w.s.lifecycle.frame(&json!({"method": "session/projection", "payload": payload}));
-            }
-            assert_eq!(call(&w, "plan", json!({})).await["plan"]["state"], want);
+        Doc::write(&doc, "# P").unwrap();
+        let (before, after) = (1, crate::sessions::now_ms() + 60_000);
+        let w = world(vec![planning(dir.path(), false)]).await;
+        for (name, plan, want) in [
+            ("approved", json!({"active": false, "pending": false, "since": before, "ended": "approved"}), (false, "approved")),
+            ("/plan off", json!({"active": false, "pending": false, "since": before, "ended": "dropped"}), (false, "dropped")),
+            ("feedback", json!({"active": true, "pending": false, "since": before}), (true, "drafting")),
+            ("re-entry, doc untouched", json!({"active": true, "pending": false, "since": after, "ended": "approved"}), (true, "approved")),
+            ("re-entry, doc edited", json!({"active": true, "pending": false, "since": before, "ended": "approved"}), (true, "drafting")),
+            ("re-entry, /plan off on its way", json!({"active": true, "pending": true, "since": after, "ended": "approved"}), (false, "dropped")),
+            ("a log that does not say", json!({"active": false, "pending": false, "since": before}), (false, "dropped")),
+        ] {
+            w.stub.with(|g| g.items[0]["projections"]["values"]["plan"] = plan);
+            let got = call(&w, "plan", json!({})).await;
+            assert_eq!((&got["plan_mode"], &got["plan"]["state"]), (&json!(want.0), &json!(want.1)), "{name}");
         }
     }
 
