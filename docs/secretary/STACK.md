@@ -10,7 +10,7 @@ Tony, 2026-12-17: "I want like a special persistent agent for me that could act 
 
 ## Current
 
-distance
+name
 
 ## Waiting on the user
 
@@ -18,6 +18,7 @@ distance
 
 ## Preferences
 
+- 2026-12-18: leave details of how the secretary works day to day for Tony and the secretary to settle once it runs. On the reader's details: "this is a conversation between me and teh secretary". The same held for the summary times.
 - 2026-12-18: leave an out-of-scope detail out entirely. "out of scope. out of mind. other wise it becomes, "oh, here is a detail but please ignore it""
 - 2026-12-17: depth-first interview. "Let's just DFS interview and scope this out for now."
 - 2026-12-17: "We don't have to be too stringent on the mechanisms", because Houston may bring new approval systems.
@@ -26,9 +27,6 @@ distance
 
 ## Stack (top first)
 
-- distance: "there will maybe be like multiple models running this, just so there can be some distance between things like email and all the power."
-  - Proposed: the helper runs under its own system account or container on mizar, so a session that runs as `tony` cannot read its files and passwords.
-  - Proposed: a reader model with no power handles mail and other outside text, and passes a summary to the model that can act.
 - name: "I want like a real person name."
 - order: how it ships beside the Houston build.
 - conversation: "some mechanism which probably involves like a skill among other infrastructure to allow conversations", with "no long essays", "knowing when to talk, knowing when I've finished saying what I needed to say, taking turns". Other agents reuse it. He uses it "mostly from like when I'm driving", and this agent pilots it.
@@ -59,4 +57,4 @@ Both started on 2026-12-18 from commit e892af2a of project `authenticator`, with
 
 ## Closed
 
-- gate, action-window, peers, passwords, handles, authenticator, sign-ins, purchases, accounts, watching, memory, sight
+- gate, action-window, peers, passwords, handles, authenticator, sign-ins, purchases, accounts, watching, memory, sight, distance

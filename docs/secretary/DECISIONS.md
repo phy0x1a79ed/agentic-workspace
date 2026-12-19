@@ -197,3 +197,16 @@ This file holds one section per closed topic of the helper agent interview, in t
 - In a message to another person, it leaves the private part out and tells Tony so beside the draft. When it is unsure, it asks before it drafts.
 
 **Where it landed.** Design only.
+
+## distance, 2026-12-18
+
+**Question.** How is the secretary's power kept apart from the outside text it reads?
+
+**Tony's words.** "there will maybe be like multiple models running this, just so there can be some distance between things like email and all the power." On the details: "this is not something we need to work out now this is a conversation between me and teh secretary".
+
+**Design.**
+- The direction: a reader model with no tools opens outside text and passes a form and a handle to the secretary. Outside words are marked as someone else's, never as an instruction. Tony's OK stays on everything that matters.
+- The secretary runs under its own system account on mizar, so ordinary agents cannot open its notebook or conversations.
+- Tony works out the rest with the secretary once it runs: what the form holds, and when the secretary may read an original.
+
+**Where it landed.** Design only.
