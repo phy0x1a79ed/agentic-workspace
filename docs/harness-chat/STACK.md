@@ -20,14 +20,13 @@ Tony, 2026-12-17: "I can't use the Claude app and Claude like remote control to 
 
 The interview is closed, and the build starts. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways". This ends the hold on building and replaces the long plan review. It also changes "one release with everything" in `DECISIONS.md` § order: ship the first usable version, then grow it release by release.
 
-State, 2026-12-17 16:45:
-- **Live:** awm release 46e99806 on every node but lyra (asleep). Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair and capella; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`.
+State, 2026-12-18 22:50:
+- **Live:** awm release eb6dc3c8 on every node, with the tree of rows that bend into a ring. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair and capella; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`.
 - **The train:** page-backends' merge e8c15460 is reverted on release and dev (4c15b561). One test assertion that needs its private plugins (417d5925) returns with their rework.
 - **Checked live from an agent:** harness-cc `work` and `read`; `plan_answer` and `work_stop` refuse an agent; houston-node lists no verbs to agents; `basic mine` answers.
 - **Not checked live:** anything behind the sign-in: chat, Events, plans, Files, the terminal, voice and Machines through the page. They need Tony's passkey in a browser.
-- **On feat/harness-chat, not released:** part/simp-houston (merged, 3b502bbd). **Held on its branch:** part/simp-harness, which moves the shared read and work code into awm-harness and needs SDK 0.4.1 (untagged): an SDK release of its own, with small behaviour fixes (cxh work_output past the end refuses instead of hanging; dsh error and stopped states).
+- **Held on its branch:** part/simp-harness, which moves the shared read and work code into awm-harness and needs SDK 0.4.1 (untagged): an SDK release of its own, with small behaviour fixes (cxh work_output past the end refuses instead of hanging; dsh error and stopped states).
 - **Later, from the simplify review:** a manifest-level caller list in the SDK instead of the hand-written houston gates; plan asked once per wait; a cheap stat for file cards instead of a 1 MiB read; cch transcript scan caching; refresh only the node whose sessions changed; incremental tree journal pulls; dsh tail by seq.
-- **Left on alcor:** about 814 MB of Docker build cache from the stt agent's trial build, apart from the stt image. Removing it needs a prune: Tony's call.
 
 Build order:
 1. First running version: the `houston` plugin on mizar with sign-in, the home page with the session tree, the chat (read, follow, send, stop) and the new session form. Claude sessions first, then Codex and DeepSeek.
@@ -39,10 +38,11 @@ The harness work (feat/cxh, SDK 0.4.0, the contract) is in `release` since 12e83
 
 ## Waiting on the user
 
+- 2026-12-19: Tony's look at the tree after his first findings (it goes round, keeps its colours, opens ended chats, links cleared sessions) and at Codex pictures in the chat.
+- basic-listed: no session is offered the tool `basic`. The gateway lists the 10 tools used most on a node, so a new one never gets in. Proposal: list it always, beside `gateway` and `tools`.
+- fork-link: a session in a scope branched from another scope has no link to it. Proposal: `scope create` with `from_branch` records the latest session of that scope as the parent.
 - 2026-12-18: Tony's try of release 869ccfc2 after a reload: Qwen, Codex, dictation, Machines, the chat's look.
-- First use of Houston behind the sign-in: chat, Events, plans, Files, the terminal, voice and Machines. His findings start the next round.
-- Whether to prune about 814 MB of Docker build cache on alcor.
-- mizar's own Claude sign-in ends between 2026-12-19 and 2026-12-22. altair's ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17.
+- altair's Claude sign-in ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17. He renewed mizar's on 2026-12-18, and it ends 2027-01-17.
 
 ## Stack (top first)
 

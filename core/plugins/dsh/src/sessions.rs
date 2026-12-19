@@ -15,6 +15,7 @@ use awm_plugin_sdk::ids::{Name, Platform, SessionId};
 use awm_projects::Projects;
 use serde_json::{json, Map, Value};
 
+use crate::read::from_person;
 use crate::brief::{self, Place};
 use crate::catalogue::Catalogue;
 use crate::fork::{Fork, ForkError};
@@ -483,7 +484,10 @@ impl Sessions {
             if followup.is_some() {
                 return Ok(unsupported("hold a follow-up behind plain text; only a command has an end"));
             }
-            self.prompt(row, text).await?;
+            let _one = self.lifecycle.feed.sending.lock().await;
+            if !self.join_waiting(&fork_id, text).await {
+                self.prompt(row, text).await?;
+            }
             return Ok(json!({"ok": true, "submitted": true, "confirmed": "enqueued", "session": row["session_id"], "text": text}));
         }
         if text == "/compact" || followup.is_some() {
@@ -491,6 +495,21 @@ impl Sessions {
         }
         let answer = self.fork.command(&fork_id, text).await?;
         Ok(json!({"ok": true, "submitted": true, "confirmed": "executed", "session": row["session_id"], "text": text, "output": answer}))
+    }
+
+    /// Add a person's message to the person's message that waits last. The fork starts one turn per
+    /// waiting message, so joined ones go in together. False when none waits.
+    async fn join_waiting(&self, fork_id: &str, text: &str) -> bool {
+        let feed = &self.lifecycle.feed;
+        let Some((item, waiting)) = feed.last(fork_id).filter(|(_, w)| from_person(w) && from_person(text)) else { return false };
+        let joined = format!("{waiting}\n\n{text}");
+        let edit = json!({"sessionId": fork_id, "itemId": item, "action": {"kind": "edit", "content": [{"type": "text", "text": joined}]}});
+        // A refusal means that its turn started meanwhile.
+        let done = self.fork.rpc("session.updateQueue", edit).await.is_ok();
+        if done {
+            feed.edited(fork_id, &item, &joined);
+        }
+        done
     }
 
     async fn background(self: &Arc<Self>, row: &Value, line: &str, followup: Option<&str>) -> Result<Value, ForkError> {
@@ -1366,6 +1385,24 @@ pub mod tests {
         until("the typed refusal", || prompts(&w).iter().any(|p| p.contains("did not happen") && p.contains("cancel it before moving it"))).await;
         assert!(w.stub.count("session.move") > moved && !prompts(&w).contains(&"again".to_string()));
         assert_eq!(w.s.records.get(R9).and_then(|r| r.cwd), before);
+    }
+
+    #[tokio::test]
+    async fn a_persons_waiting_messages_go_in_as_one_and_an_agents_apart() {
+        let w = world(vec![item("list_idle")]).await;
+        let row = w.s.target(&json!({"session_id": R9}), &Who::default()).await.unwrap();
+        let fork_id = text_of(&row, "fork_session_id");
+        let held = |text: &str| json!({"method": "session/queue", "payload": {"sessionId": fork_id, "items": [{"id": "m1", "placement": "queued", "message": {"content": [{"type": "text", "text": text}]}}]}});
+        w.s.lifecycle.feed.apply(&held("one"));
+        w.s.send(&row, "two", None).await.unwrap();
+        w.s.send(&row, "three", None).await.unwrap();
+        assert_eq!(w.stub.last().1["action"]["content"][0]["text"], "one\n\ntwo\n\nthree");
+        assert_eq!(w.stub.count("session.prompt"), 0);
+        w.s.send(&row, "from sam@mizar [cx0a]: hi", None).await.unwrap();
+        assert_eq!(w.stub.count("session.prompt"), 1, "an agent's message waits apart");
+        w.stub.with(|g| g.refuse.push("session.updateQueue".into()));
+        w.s.send(&row, "four", None).await.unwrap();
+        assert_eq!(w.stub.count("session.prompt"), 2, "its turn started, so the message waits on its own");
     }
 
     #[tokio::test]

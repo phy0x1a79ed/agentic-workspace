@@ -48,6 +48,8 @@ export class Api {
     return this.request('GET', '/api/sessions');
   }
 
+  /** The machine that holds a session's chat. */
+  where(id: string): Promise<{ node: string }> { return this.request('GET', `/api/where/${encodeURIComponent(id)}`); }
   tree(days = 30): Promise<Tree> {
     return this.request('GET', `/api/tree?days=${days}`);
   }
@@ -67,6 +69,10 @@ export class Api {
 
   interrupt(node: string, id: string): Promise<{ interrupted: boolean }> {
     return this.request('POST', `${this.sessionPath(node, id)}/interrupt`, {});
+  }
+
+  retire(node: string, id: string): Promise<unknown> {
+    return this.request('POST', `${this.sessionPath(node, id)}/retire`, {});
   }
 
   start(args: StartArgs): Promise<{ node: string; session_id: string; name: string }> {

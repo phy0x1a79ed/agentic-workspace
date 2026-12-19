@@ -34,6 +34,8 @@ pub struct Draft {
 /// A message sent while a turn runs, which the server holds until the turn ends.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Queued {
+    /// The server's id of the entry. Messages that go in together share it, and `client_id`.
+    pub entry: String,
     pub client_id: String,
     pub text: String,
     pub at: i64,

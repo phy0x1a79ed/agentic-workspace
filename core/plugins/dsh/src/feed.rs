@@ -26,11 +26,13 @@ pub struct Feed {
     /// The background jobs by fork session id, from the last `session/jobs` snapshot.
     jobs: Mutex<HashMap<String, Vec<Value>>>,
     news: broadcast::Sender<String>,
+    /// Serialises the sends, so two that join one waiting message both stay in it.
+    pub sending: tokio::sync::Mutex<()>,
 }
 
 impl Default for Feed {
     fn default() -> Self {
-        Self { queues: Mutex::default(), jobs: Mutex::default(), news: broadcast::channel(BACKLOG).0 }
+        Self { queues: Mutex::default(), jobs: Mutex::default(), news: broadcast::channel(BACKLOG).0, sending: tokio::sync::Mutex::default() }
     }
 }
 
@@ -83,6 +85,19 @@ impl Feed {
     pub fn queued(&self, session: &str) -> Vec<Value> {
         let queues = self.queues.lock().unwrap();
         queues.get(session).into_iter().flatten().map(|h| json!({"text": h.text, "at": h.at})).collect()
+    }
+
+    /// The message `session` takes up last: its id and text.
+    pub fn last(&self, session: &str) -> Option<(String, String)> {
+        self.queues.lock().unwrap().get(session)?.last().map(|h| (h.id.clone(), h.text.clone()))
+    }
+
+    /// A waiting message now says `text`. The next send must not read the old one before the fork's frame comes.
+    pub fn edited(&self, session: &str, id: &str, text: &str) {
+        let mut queues = self.queues.lock().unwrap();
+        for held in queues.get_mut(session).into_iter().flatten().filter(|h| h.id == id) {
+            held.text = text.to_string();
+        }
     }
 
     /// The fork session ids that frames name, from now on.

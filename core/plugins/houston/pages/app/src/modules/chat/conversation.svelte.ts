@@ -7,6 +7,9 @@ export interface Pending { key: number; text: string; at: number; after: string 
 
 type News = Omit<ConvPage, 'start'>;
 
+/** Whether `text` is one of the waiting messages that went in together as `said`. */
+const holds = (said: string, text: string) => `\n\n${said.trim()}\n\n`.includes(`\n\n${text}\n\n`);
+
 /** One session's conversation: the last page, older pages on request, and the live follow. */
 export class Conversation {
   items = $state.raw<Item[]>([]);
@@ -141,7 +144,7 @@ export class Conversation {
       const from = p.after === null ? 0 : (this.index.get(p.after) ?? -1) + 1;
       for (let i = Math.max(from, 0); i < this.items.length; i++) {
         const it = this.items[i];
-        const said = it.kind === 'user' ? it.from === 'person' && it.text.trim() === text : p.status === 'feedback' && it.kind === 'tool_result' && it.text.includes(text);
+        const said = it.kind === 'user' ? it.from === 'person' && holds(it.text, text) : p.status === 'feedback' && it.kind === 'tool_result' && it.text.includes(text);
         if (said && !taken.has(it.id)) {
           taken.add(it.id);
           return false;

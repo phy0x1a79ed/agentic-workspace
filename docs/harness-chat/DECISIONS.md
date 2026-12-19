@@ -36,6 +36,22 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - A waiting message has a "force now" button. Stop is a separate button.
 - The session tree posts "selected" to the board, and chat loads the latest page from that machine. A sent message shows sending, then received. One "working" line folds the steps. A reconnect asks only for what it missed.
 
+## chat/waiting-messages, 2026-12-19
+
+**Tony's words.** "if I send 2 messages waiting, they should both send on next end turn."
+
+- Codex and the DeepSeek harness start one turn per waiting message. The plugin joins a person's new message to the person's message that waits last, so all of them go in with the next turn.
+- A message from another agent waits apart, because its first line names its sender.
+
+**Where it landed.** `cxh/src/control.rs` `enqueue`, `dsh/src/sessions.rs` `join_waiting`.
+
+## chat/retire, 2026-12-19
+
+**Tony's words.** "houston has no way to retire sessions"
+
+- The chat's header has Retire, with one confirmation. It calls `reflection stop`, which also wakes the sessions that wait on this one.
+- The chat stays readable. A message to a session that has stopped resumes it.
+
 ## cases/images-and-files, 2026-12-17
 
 **Question.** How do files go both ways, and does the chat keep a copy or a link?
@@ -47,6 +63,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - A shown file is a link to its real path on its machine. No copy is kept. The chat shows the file as it is now, and says so when it is gone.
 - A file from Tony lands as a real file on the session's machine, and the agent gets its path.
 - Images show in the chat. Other files show as a card.
+- A picture that Codex views shows in the chat too, because Codex shares pictures that way.
 
 ## names, 2026-12-17
 
@@ -257,12 +274,13 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Design.** This replaces cases/session-tree and the 90-degree arc of the first answer.
 - Zoomed in, each session has one row. Time runs left to right, the names stand in a column at the right, and the view scrolls up and down.
+- The rows go round: after the last one comes the first. They stand still when they all fit.
 - A session has one dot, at now or at its last activity. Its line starts where the session started, on its parent's line.
 - Time is squeezed: the last hour, day, week and month each get the same width.
 - A project groups the sessions that have no parent. The project with the latest running session comes first, and "No project" comes last.
 - Zooming out bends the rows until they close into a ring around one point. The order never changes.
 - In the ring, the sessions older than a week that are too small to read become one count per project. A tap on the count opens them. Rows never become a count.
-- The line has the colour of the project. The dot has the colour of the status.
+- The line has the colour of the project. The dot has the colour of the status. Houston keeps the list of projects, so a project has one colour on every device and for good.
 - "Running only" hides ended sessions and keeps the ended ancestors of running ones as faint lines.
 - "Find my chat" puts the open chat's row in the middle, up and down.
 - A session that starts or ends does not move the row at hand.
@@ -277,7 +295,8 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Design.**
 - A tap opens the session's chat at once. The details of the selected session stay below the tree. Hovering with a mouse shows the name, the project and the status.
-- Where the ring is too tight for a finger, the first tap selects and the second one opens.
+- One tap opens the chat everywhere, also in the tight ring. Tony, 2026-12-19, on the two taps of the first version: "clicking on a dot or label doesnt just open the chat".
+- An ended session opens too. Houston finds the machine that holds its chat, and says so when none does.
 - The chat is always on screen. It starts with the last session that was open.
 
 **Where it landed.** The tap is in the tree module. The chat that is always on screen is not built (§ columns).
@@ -343,6 +362,8 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - A session with no project, such as misc or the secretary, stands apart in its own group. Its opens and starts make no main parent in either direction. The sessions it starts sit in their own projects. Selecting one shows the link. Its citations count.
 - "No project" is where the session itself is, not where it posted a journal.
 - A parent is always the older session.
+- A cleared session begins at its clear, not at the start of its job. It follows the session before it. Where that one wrote no journal and is not in the tree, it follows the one before that.
+- A session that only reads another session's files gets no link. The Codex fork of gen3d/topology showed this on 2026-12-19.
 - Lines to the other parents show only for the selected session. Tony: "I can go with A."
 
 **Evidence.** Last 30 days, 100 sessions, with a lone fetch standing in for an open: of 55 opens with no citation, 41 stay and 14 cross projects. 46 sessions get a parent from a citation or an open, and 14 have two or more.
