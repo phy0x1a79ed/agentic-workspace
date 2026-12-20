@@ -14,6 +14,7 @@ name
 
 ## Waiting on the user
 
+- authenticator: Tony asked on 2026-12-20: "walk me through a review of the 2 implementations". Do this before he picks. One part per message, both builds side by side, in this order: what each app is, key storage and the lock, how a code travels, pairing and USB sync, backup and recovery, the relay and the plugin, how honest the tests are, upkeep and license, then the pick.
 - authenticator: pick Opus's build, and let its builder make the fixes before the phone test. Recommended 2026-12-19.
 - name: Iris, Milo, Wren, his own pick, or later with the secretary.
 - Tony renews mizar's Claude sign-in by hand between 2026-12-19 and 2026-12-22, because `credentials` will not exist by then. He was told on 2026-12-17.
