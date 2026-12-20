@@ -88,6 +88,15 @@
       "cc": [{"event": "PreToolUse", "matcher": "Agent", "timeout": 10}]
     }
   },
+  {
+    "name": "ask-in-houston",
+    "file": "ask-in-houston-hook.py",
+    "with": "python3 -S",
+    "entries": {
+      "cc": [{"event": "PreToolUse", "matcher": "AskUserQuestion", "timeout": 10}],
+      "ds": [{"event": "PreToolUse", "matcher": "ask_user_question", "timeout": 10}]
+    }
+  },
   {"name": "retired-reporting", "file": "awm-reporting-hook.py"},
   {"name": "retired-admin-gate", "file": "awm-admin-gate-hook.py"},
   {"name": "retired-operations", "file": "awm-operations-hook.py"}

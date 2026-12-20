@@ -409,3 +409,11 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 **Evidence.** Last 30 days, 100 sessions, with a lone fetch standing in for an open: of 55 opens with no citation, 41 stay and 14 cross projects. 46 sessions get a parent from a citation or an open, and 14 have two or more.
 
 **Where it landed.** `core/plugins/houston/src/tree.rs`. The journal service tells an opened journal from a listed one in `core/crates/awm-kb-journals`.
+
+## claude-question, 2026-12-20
+
+**Question.** What happens when Claude opens its own question dialog, which Houston cannot show?
+
+**Tony's words.** "it didnt show the question and offered no way foreward".
+
+**Design.** The block that cases/questions-plans-approvals decided is built. The tracked hook `ask-in-houston` refuses `AskUserQuestion` in Claude and `ask_user_question` in DeepSeek, in every session. The refusal names `basic ask`, and tells the agent to ask in plain text where the node has no `basic`. Codex offers its dialog only in plan mode and keeps it.

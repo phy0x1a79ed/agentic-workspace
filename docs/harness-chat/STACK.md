@@ -20,7 +20,7 @@ Tony, 2026-12-17: "I can't use the Claude app and Claude like remote control to 
 
 The interview is closed, and the build starts. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways". This ends the hold on building and replaces the long plan review. It also changes "one release with everything" in `DECISIONS.md` § order: ship the first usable version, then grow it release by release.
 
-Topic now: **claude-question**. Tony, 2026-12-20: "claude asked a question and houston doesnt interface with this well". Not looked at yet: find how a Claude session's own question tool (AskUserQuestion) shows in Houston's chat and Events, and what answers it. `cases/images-and-files` in `DECISIONS.md` says the harness's own question tool should be refused with a line that says to use `basic`.
+Topic now: none. **claude-question** closed 2026-12-20: the harness dialogs are refused and point at `basic ask` (`DECISIONS.md`).
 
 State, 2026-12-20:
 - **Live:** awm release 30783dd6, with the fork link, the tree that goes round, joined waiting messages, Retire, maths and `basic` on every session's list. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair and capella; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`.
