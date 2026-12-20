@@ -106,12 +106,14 @@ pub fn session_of(node: &str, row: &Value) -> Option<Session> {
     let platform = platform_of(&id)?;
     let state = RunState::of(row);
     let given = row.get("open").filter(|o| o.get("kind").is_some() && o.get("value").is_some()).cloned();
+    // A session still in the lobby, or in any folder of no project, shows where its shell works.
+    let place = if text(row, "project").is_some() { row } else { row.get("worked_in").unwrap_or(row) };
     let open = given.or_else(|| text(row, "link").map(|link| serde_json::json!({"kind": "url", "value": link})));
     Some(Session {
         name: text(row, "name").unwrap_or_else(|| id.clone()),
         node: node.into(),
-        project: text(row, "project"),
-        scope: text(row, "scope"),
+        project: text(place, "project"),
+        scope: text(place, "scope"),
         cwd: text(row, "cwd"),
         needs: (state == RunState::Waiting).then(|| text(row, "needs")).flatten().map(|t| cut(&t, TEXT_MAX)),
         detail: text(row, "detail").map(|t| cut(&t, TEXT_MAX)),
@@ -279,6 +281,14 @@ mod tests {
         assert!(session_of("mizar", &json!({"session_id": "not-an-id"})).is_none());
         let running = session_of("mizar", &json!({"session_id": CC, "state": "working", "needs": "ignored"})).unwrap();
         assert_eq!((running.state, running.needs, running.name.as_str()), (RunState::Busy, None, CC));
+        let placed = |extra: Value| {
+            let mut row = json!({"session_id": CC, "worked_in": {"project": "seen", "scope": "a/b"}});
+            row.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let s = session_of("mizar", &row).unwrap();
+            (s.project, s.scope)
+        };
+        assert_eq!(placed(json!({"project": null})), (Some("seen".into()), Some("a/b".into())), "a lobby session shows where it works");
+        assert_eq!(placed(json!({"project": "p", "scope": null})), (Some("p".into()), None), "its own place wins whole");
         for (state, tempo, alive, want) in [("blocked", "active", true, RunState::Busy), ("done", "idle", true, RunState::Idle), ("working", "idle", false, RunState::Stopped)] {
             let row = json!({"session_id": CC, "state": state, "tempo": tempo, "alive": alive});
             assert_eq!(session_of("mizar", &row).unwrap().state, want, "{state} {tempo} {alive}");

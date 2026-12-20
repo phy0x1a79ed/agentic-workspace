@@ -45,6 +45,15 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Where it landed.** `cxh/src/control.rs` `enqueue`, `dsh/src/sessions.rs` `join_waiting`.
 
+## tree/lobby-sessions, 2026-12-20
+
+**Tony's words.** "gen3d/solver still has no project.... that cant be right. we have no signal from it?"
+
+- A Claude session with no project shows under the last project folder its shell worked in. It holds no claim there. Its own project wins as soon as it moves with `reflection cd`.
+- The name of another session in a prompt makes no link. Tony: "keep now is fine".
+
+**Where it landed.** `cch/src/lifecycle.rs` `worked_in`, `houston/src/sessions.rs` `session_of`.
+
 ## chat/clear, 2026-12-19
 
 **Tony's words.** "a codex session tried awm clear but it got rejected"
