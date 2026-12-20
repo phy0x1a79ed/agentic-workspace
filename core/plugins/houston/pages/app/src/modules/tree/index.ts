@@ -124,9 +124,9 @@ function mount(target: HTMLElement, ctx: ModuleContext): () => void {
   function refresh() { if (stale || Date.now() - loadedAt > OLD_MS) reload(); }
 
   const off = [
-    // A session that starts, ends or finishes a turn can bring a new link.
+    // A session that starts, ends or finishes a turn can bring a new link. One that moves or is renamed changes its place or label.
     ctx.space.watch('sessions', ({ sessions }) => {
-      const now = sessions.map((s) => `${s.id} ${s.state}`).sort().join();
+      const now = sessions.map((s) => [s.id, s.state, s.name, s.project, s.scope].join(' ')).sort().join();
       if (now === known) return;
       known = now;
       states = new Map(sessions.map((s) => [s.id, s.state]));
