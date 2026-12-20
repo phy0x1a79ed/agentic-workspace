@@ -154,14 +154,19 @@ impl App {
         if !bool_lenient(args.get("submit"), true) {
             return Err(Fail::Unsupported("leave text in the prompt unsent".into()));
         }
-        if body.trim() == "/compact" {
-            return self.compact(args, who).await;
+        match body.trim() {
+            "/compact" => return self.compact(args, who).await,
+            "/clear" if !bool_lenient(args.get("confirm"), false) => {
+                return Err(Fail::refused("'/clear' irreversibly discards context; pass confirm=true to proceed."))
+            }
+            "/clear" => return self.rewind(args, who, Command::Clear).await,
+            _ => {}
         }
         if body.starts_with('/') {
             return Err(Fail::Unsupported(format!("run the slash command {}: send plain text, or use the awm verb for it", body.split_whitespace().next().unwrap_or(body))));
         }
         if followup.is_some() {
-            return Err(Fail::Unsupported("type a follow-up after anything but /compact".into()));
+            return Err(Fail::Unsupported("type a follow-up after anything but /compact and /clear".into()));
         }
         self.send_text(&rec, body).await
     }
@@ -306,12 +311,16 @@ impl App {
         }
     }
 
-    /// Compact the session, then type `followup`, and tell reflection how it went.
     pub async fn compact(self: &Arc<Self>, args: &Value, who: &Who) -> Done {
+        self.rewind(args, who, Command::Compact).await
+    }
+
+    /// Run `command` once the session's turn ends, then type `followup`, and tell reflection how it went.
+    async fn rewind(self: &Arc<Self>, args: &Value, who: &Who, command: Command) -> Done {
         let rec = self.target(args, who)?;
         if let Some(caller) = &who.session {
             if *caller != rec.session_id() {
-                return Err(Fail::refused("a session compacts only itself"));
+                return Err(Fail::refused(format!("a session runs {} only on itself", command.line())));
             }
         }
         if rec.phase == Phase::Retired {
@@ -319,7 +328,7 @@ impl App {
         }
         let followup = text(args, "followup").map(str::to_string);
         let delay = Duration::from_millis(args.get("delay_ms").and_then(|d| d.as_u64().or_else(|| d.as_str()?.parse().ok())).unwrap_or(0));
-        let mut out = json!({"ok": true, "submitted": true, "text": "/compact", "followup": followup});
+        let mut out = json!({"ok": true, "submitted": true, "text": command.line(), "followup": followup});
         let ticket = followup.as_ref().map(|_| uuid::Uuid::new_v4().simple().to_string());
         if let Some(t) = &ticket {
             out["ticket"] = json!(t);
@@ -327,7 +336,7 @@ impl App {
         }
         self.rpc().await?;
         let app = self.clone();
-        tokio::spawn(async move { app.run_compaction(rec, followup, ticket, delay).await });
+        tokio::spawn(async move { app.run_rewind(rec, command, followup, ticket, delay).await });
         Ok(out)
     }
 
@@ -335,33 +344,39 @@ impl App {
         self.paths.promises_dir().join(format!("{ticket}.json"))
     }
 
-    async fn run_compaction(self: Arc<Self>, rec: Record, followup: Option<String>, ticket: Option<String>, delay: Duration) {
+    async fn run_rewind(self: Arc<Self>, rec: Record, command: Command, followup: Option<String>, ticket: Option<String>, delay: Duration) {
         if let (Some(f), Some(t)) = (&followup, &ticket) {
-            let promise = json!({"ticket": t, "session_id": rec.session_id(), "name": rec.name, "command": "/compact", "followup": f, "cwd": rec.cwd, "created_ms": now_ms()});
+            let promise = json!({"ticket": t, "session_id": rec.session_id(), "name": rec.name, "command": command.line(), "followup": f, "cwd": rec.cwd, "created_ms": now_ms()});
             let _ = std::fs::create_dir_all(self.paths.promises_dir()).and_then(|()| std::fs::write(self.promise_file(t), promise.to_string()));
         }
-        let outcome = tokio::time::timeout(COMPACT_WAIT, self.compact_steps(&rec, followup.as_deref(), delay)).await;
+        let steps = async {
+            match command {
+                Command::Compact => self.compact_steps(&rec, followup.as_deref(), delay).await,
+                Command::Clear => self.clear_steps(&rec, followup.as_deref(), delay).await,
+            }
+        };
+        let outcome = tokio::time::timeout(COMPACT_WAIT, steps).await;
         let failure = match outcome {
             Ok(Ok(())) => None,
             Ok(Err(why)) => Some(why),
-            Err(_) => Some(format!("the compaction did not end within {} minutes", COMPACT_WAIT.as_secs() / 60)),
+            Err(_) => Some(format!("{} did not end within {} minutes", command.line(), COMPACT_WAIT.as_secs() / 60)),
         };
         if let (Some(f), Some(t)) = (&followup, &ticket) {
             let mut e = HarnessEvent::new(rec.session_id(), if failure.is_some() { Kind::Lost } else { Kind::Done });
             e.ticket = Some(t.clone());
-            e.command = Some("/compact".into());
+            e.command = Some(command.line().into());
             e.followup = Some(f.clone());
             e.cwd = Some(rec.cwd.clone());
             e.name = Some(rec.name.clone());
             if let Some(why) = &failure {
                 e.reason = Some(why.clone());
-                let notice = contract::lost_notice("/compact", f, why);
+                let notice = contract::lost_notice(command.line(), f, why);
                 e.told_session = Some(self.send_text(&rec, &notice).await.is_ok());
             }
             self.reporter.report(&e).await;
             let _ = std::fs::remove_file(self.promise_file(t));
         } else if let Some(why) = failure {
-            tracing::warn!("cxh: the compaction of {} failed: {why}", rec.session_id());
+            tracing::warn!("cxh: {} of {} failed: {why}", command.line(), rec.session_id());
         }
     }
 
@@ -385,6 +400,64 @@ impl App {
             self.send_text(rec, f).await.map_err(|e| format!("the follow-up did not go in: {e:?}"))?;
         }
         Ok(())
+    }
+
+    /// Codex cannot empty a thread, so a clear is a new thread under the old one's name, which takes
+    /// its scope and its board card. The messages that wait on the old one run there first.
+    async fn clear_steps(self: &Arc<Self>, rec: &Record, followup: Option<&str>, delay: Duration) -> Result<(), String> {
+        let rpc = self.rpc().await.map_err(|f| format!("{f:?}"))?;
+        let mut news = self.server.tracker.news();
+        loop {
+            let live = self.live(rec);
+            if live.status != Status::Active && live.queued.is_empty() {
+                break;
+            }
+            news.changed().await.map_err(|e| e.to_string())?;
+        }
+        tokio::time::sleep(delay).await;
+        // The session may have moved or changed its model in its last turn.
+        let old = self.store.get(&rec.thread).unwrap_or_else(|| rec.clone());
+        let parent = old.session_id();
+        let blank = Record { parent: Some(parent.clone()), phase: Phase::Live, asked_ms: 0, plan_proposed: false, plan_approved: false, ..old.clone() };
+        let new = self.open_thread(&rpc, blank, None).await.map_err(|f| format!("{f:?}"))?;
+        self.cut(&old, Phase::Retired).await;
+        self.announce("started", &new);
+        let id = new.session_id();
+        let mut e = HarnessEvent::new(id.clone(), Kind::Clear);
+        e.parent = Some(parent.clone());
+        self.reporter.report(&e).await;
+        if let (Some(project), Some(scope)) = (&new.project, &new.scope) {
+            self.tell("scope", "claim", json!({"project": project, "scope": scope, "session_id": id})).await;
+        }
+        self.tell("operations", "hook_session_clear", json!({"session_id": id, "parent": parent})).await;
+        if let Some(f) = followup {
+            self.send_text(&new, f).await.map_err(|e| format!("the follow-up did not go in: {e:?}"))?;
+        }
+        Ok(())
+    }
+
+    /// A call whose failure the clear survives.
+    async fn tell(&self, tool: &str, verb: &str, args: Value) {
+        match self.hub.call(tool, verb, args, None).await {
+            Ok(a) if a.get("ok") != Some(&json!(false)) => {}
+            got => tracing::warn!("cxh: {tool} {verb} after a clear: {got:?}"),
+        }
+    }
+}
+
+/// The slash commands that change what a session remembers.
+#[derive(Debug, Clone, Copy)]
+enum Command {
+    Compact,
+    Clear,
+}
+
+impl Command {
+    fn line(self) -> &'static str {
+        match self {
+            Self::Compact => "/compact",
+            Self::Clear => "/clear",
+        }
     }
 }
 
@@ -550,6 +623,47 @@ pub mod tests {
         app.settings_changed(THREAD, None, None, None, Some("default".into()));
         assert!(!app.store.get(THREAD).unwrap().plan_mode);
     }
+    /// A clear waits for the turn that asked for it, then a new thread takes the old one's place.
+    #[tokio::test]
+    async fn a_clear_gives_the_session_a_new_thread_once_its_turn_ends() {
+        const NEXT: &str = "01a29145-263d-74a0-8821-e5ce777658c8";
+        let (_dir, app, srv) = fixture_on(Arc::new(|m, _| match m {
+            "initialize" => Ok(json!({"userAgent": "x/0.178.0"})),
+            "thread/start" => Ok(json!({"thread": {"id": NEXT, "status": {"type": "idle"}}})),
+            _ => Ok(json!({})),
+        }))
+        .await;
+        let old = Record { instructions: Some("be brief".into()), ..record("launch-a", THREAD) };
+        app.store.save(&old).unwrap();
+        app.rpc().await.unwrap();
+        app.server.tracker.attached(THREAD, &json!({"type": "active", "activeFlags": []}));
+        let me = Who { session: Some(old.session_id()), ..Who::default() };
+        let bare = app.send(&json!({"text": "/clear"}), &me).await;
+        assert!(matches!(&bare, Err(Fail::Refused(why)) if why.contains("confirm=true")), "{bare:?}");
+
+        let asked = app.send(&json!({"text": "/clear", "confirm": true, "followup": "go on"}), &me).await.unwrap();
+        assert_eq!((asked["text"].as_str(), asked["followup_deferred"].as_bool()), (Some("/clear"), Some(true)));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(srv.last("thread/start"), None);
+
+        app.server.tracker.set_status(THREAD, &json!({"type": "idle"}));
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while srv.last("turn/start").is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let first = srv.last("turn/start").unwrap();
+        assert_eq!((first["threadId"].as_str(), first["input"][0]["text"].as_str()), (Some(NEXT), Some("go on")));
+        assert_eq!(srv.last("thread/archive").unwrap()["threadId"], THREAD);
+        let new = app.store.get(NEXT).unwrap();
+        assert_eq!((&new.name, &new.cwd, &new.model, &new.instructions), (&old.name, &old.cwd, &old.model, &old.instructions));
+        assert_eq!(new.parent, Some(old.session_id()));
+        assert!(new.launch != old.launch && new.is_live());
+        assert_eq!(app.store.get(THREAD).unwrap().phase, Phase::Retired);
+    }
+
     /// The end of a compaction is the end of the turn that ran it, not of an earlier turn.
     #[tokio::test]
     async fn a_compaction_ends_with_its_own_turn_and_no_earlier_one() {

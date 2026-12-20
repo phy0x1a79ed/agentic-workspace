@@ -45,6 +45,16 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Where it landed.** `cxh/src/control.rs` `enqueue`, `dsh/src/sessions.rs` `join_waiting`.
 
+## chat/clear, 2026-12-19
+
+**Tony's words.** "a codex session tried awm clear but it got rejected"
+
+- A Codex session clears itself with `/clear`, as a Claude session does. `confirm` is required.
+- Codex cannot empty a thread. cxh starts a new thread with the same name, folder, model and instructions. The new session takes the scope and the board card, and the old one is its parent in the tree.
+- The clear waits for the turn and for every waiting message.
+
+**Where it landed.** `cxh/src/control.rs` `clear_steps`.
+
 ## chat/retire, 2026-12-19
 
 **Tony's words.** "houston has no way to retire sessions"

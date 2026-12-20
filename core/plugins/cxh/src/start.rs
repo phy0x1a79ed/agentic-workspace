@@ -141,8 +141,7 @@ impl App {
         let rpc = self.rpc().await?;
         self.check_model(&rpc, &spec.model, spec.effort.as_deref()).await?;
         self.trust_cwd(&rpc, &cwd).await;
-        let mut rec = Record {
-            launch: new_launch_id(),
+        let rec = Record {
             name: spec.name.clone(),
             cwd: cwd.clone(),
             project: spec.project.clone().filter(|_| !spec.lobby),
@@ -155,28 +154,9 @@ impl App {
             instructions,
             plan_mode: spec.plan,
             plan_since: if spec.plan { now_ms() } else { 0 },
-            created_ms: now_ms(),
             ..Record::default()
         };
-        let mut config = self.thread_config(&rec);
-        if let Some(e) = &spec.effort {
-            config["model_reasoning_effort"] = json!(e);
-        }
-        let ask = json!({"cwd": cwd, "model": spec.model, "approvalPolicy": "never", "sandbox": "danger-full-access", "config": config,
-            "developerInstructions": self.instructions(&rec)});
-        let started = rpc.call("thread/start", ask).await?;
-        rec.thread = started["thread"]["id"].as_str().ok_or_else(|| Fail::refused("Codex started no thread"))?.to_string();
-        rec.rollout = started["thread"]["path"].as_str().map(str::to_string);
-        self.server.tracker.attached(&rec.thread, &started["thread"]["status"]);
-        // The key in the thread's tools is signed from the launch id, which the record now pairs with the thread.
-        if let Err(e) = self.store.save(&rec) {
-            self.abandon(&rpc, &rec).await;
-            return Err(Fail::refused(format!("cannot record the session: {e}")));
-        }
-        if let Err(f) = self.finish_start(&rpc, &rec, prompt.as_deref()).await {
-            self.abandon(&rpc, &rec).await;
-            return Err(f);
-        }
+        let rec = self.open_thread(&rpc, rec, prompt.as_deref()).await?;
         drop(held);
         let mut warnings: Vec<String> = vec![];
         if let Some(old) = text(args, "replaces").and_then(crate::store::thread_of).and_then(|t| self.store.get(&t)) {
@@ -199,6 +179,31 @@ impl App {
             out["warning"] = json!(warnings.join("; "));
         }
         Ok(out)
+    }
+
+    /// Start a thread for `rec`, with its first prompt, and record it. A failure leaves nothing behind.
+    pub async fn open_thread(&self, rpc: &crate::rpc::Rpc, rec: Record, prompt: Option<&str>) -> Done<Record> {
+        let mut rec = Record { launch: new_launch_id(), created_ms: now_ms(), ..rec };
+        let mut config = self.thread_config(&rec);
+        if let Some(e) = &rec.effort {
+            config["model_reasoning_effort"] = json!(e);
+        }
+        let ask = json!({"cwd": rec.cwd, "model": rec.model, "approvalPolicy": "never", "sandbox": "danger-full-access", "config": config,
+            "developerInstructions": self.instructions(&rec)});
+        let started = rpc.call("thread/start", ask).await?;
+        rec.thread = started["thread"]["id"].as_str().ok_or_else(|| Fail::refused("Codex started no thread"))?.to_string();
+        rec.rollout = started["thread"]["path"].as_str().map(str::to_string);
+        self.server.tracker.attached(&rec.thread, &started["thread"]["status"]);
+        // The key in the thread's tools is signed from the launch id, which the record now pairs with the thread.
+        if let Err(e) = self.store.save(&rec) {
+            self.abandon(rpc, &rec).await;
+            return Err(Fail::refused(format!("cannot record the session: {e}")));
+        }
+        if let Err(f) = self.finish_start(rpc, &rec, prompt).await {
+            self.abandon(rpc, &rec).await;
+            return Err(f);
+        }
+        Ok(rec)
     }
 
     /// The steps after the thread exists: its name, then the first prompt.
