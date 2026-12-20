@@ -57,7 +57,7 @@ soft = true
 
 [[calls]]
 tool = "scope"
-verbs = ["create", "tag"]
+verbs = ["claim", "create", "tag"]
 soft = true
 
 [[calls]]
@@ -67,7 +67,7 @@ soft = true
 
 [[calls]]
 tool = "operations"
-verbs = ["hook_plan_approved", "hook_todos"]
+verbs = ["hook_plan_approved", "hook_session_clear", "hook_todos"]
 soft = true
 
 [[calls]]

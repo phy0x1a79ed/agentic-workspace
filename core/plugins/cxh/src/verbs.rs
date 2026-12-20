@@ -80,7 +80,7 @@ fn params(verb: &str) -> Value {
         "status" | "interrupt" => target_plus(&[]),
         "stop" => target_plus(&[("keep", "boolean"), ("confirm", "boolean")]),
         "list" => json!([p("project", "string"), p("scope", "string"), p("include_stopped", "boolean")]),
-        "send" => target_plus(&[("text", "string"), ("submit", "boolean"), ("followup", "string"), ("delay_ms", "integer")]),
+        "send" => target_plus(&[("text", "string"), ("submit", "boolean"), ("confirm", "boolean"), ("followup", "string"), ("delay_ms", "integer")]),
         "start" => Value::Array(
             START_OPTIONS
                 .iter()
