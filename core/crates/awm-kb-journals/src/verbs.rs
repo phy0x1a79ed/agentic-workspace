@@ -48,6 +48,11 @@ fn req_str(a: &Value, key: &str) -> String {
     a.get(key).map(py_str).unwrap_or_default()
 }
 
+/// The session ids among `many`.
+fn session_ids(many: &[Value]) -> Vec<String> {
+    many.iter().filter_map(Value::as_str).filter_map(awm_plugin_sdk::ids::SessionId::checked).map(|s| s.to_string()).collect()
+}
+
 impl Journals {
     fn visible_fn<'a>(&'a self, who: &'a Who, sight: Sight) -> Result<(impl Fn(&Post) -> bool + 'a, crate::posts::Names)> {
         let bound = self.bound(who)?;
@@ -222,8 +227,7 @@ impl Journals {
             return Err(Fail::permission("a session's reads stay on its own node"));
         }
         if let Some(many) = a.get("sessions").and_then(Value::as_array) {
-            let sessions: Vec<String> = many.iter().filter_map(Value::as_str).filter_map(awm_plugin_sdk::ids::SessionId::checked).map(|s| s.to_string()).collect();
-            return Ok(json!({"opened": self.opens(sessions, &who.sight()).await?}));
+            return Ok(json!({"opened": self.opens(session_ids(many), &who.sight()).await?}));
         }
         let named = a.get("session").filter(|v| truthy(v));
         let session = match named {
@@ -417,6 +421,9 @@ impl Journals {
 
     pub async fn h_lineage(&self, a: &Value, who: &Who) -> Result<Value> {
         Self::local(who)?;
+        if let Some(many) = a.get("sessions").and_then(Value::as_array) {
+            return Ok(json!({"edges": self.parents_of(session_ids(many))?}));
+        }
         let session = truthy_str(a, "session").or(who.session.clone()).ok_or_else(|| Fail::value("no calling session; pass session"))?;
         self.walk(&session, crate::lineage::MAX_EDGES, &who.sight()).await
     }
@@ -572,7 +579,7 @@ pub fn specs() -> Vec<(&'static str, String, Value)> {
         ("precedent_import", "Import precedence.db once: each decision becomes a workspace post tagged precedent, its notes comments, its supersedes replies. A rerun adds nothing. dry_run reports without writing.".into(),
          json!([p("path", "string", false, "The precedence.db to read. Default: this node's."), p("dry_run", "boolean", false, "")])),
         ("lineage", "A session's lineage, walked forward only: the session that started it (or that it was before a clear), that session's parent and so on, and the journals its debrief cites, then what those sessions came from. session defaults to yours.".into(),
-         json!([p("session", "string", false, "")])),
+         json!([p("session", "string", false, ""), p("sessions", "array", false, "Session ids. Answers instead with the parents of them all, without the citations.")])),
         ("session_parent", "Record who started a session, or which session it was before a clear. For reflection and the harness, not agents. The first link wins.".into(),
          json!([p("session_id", "string", true, ""), p("parent", "string", true, ""), p("how", "string", false, "start or clear. Default start."), p("node", "string", false, "")])),
         ("lineage_import", "Copy the parent links reporting kept (its session_parents table) once.".into(),

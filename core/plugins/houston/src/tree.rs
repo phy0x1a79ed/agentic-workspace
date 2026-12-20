@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -20,7 +19,6 @@ use crate::util::{cut, lock, now_ms, text};
 const TTL: Duration = Duration::from_secs(300);
 const PAGE: usize = 200;
 const PAGES_MAX: usize = 60;
-const LINEAGE_PARALLEL: usize = 8;
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 const TITLE_MAX: usize = 60;
 const DAY_MS: i64 = 86_400_000;
@@ -334,9 +332,8 @@ pub struct TreeCache {
     bases: Mutex<HashMap<u32, Base>>,
     /// One build at a time, so a second browser waits for the first build instead of making another.
     building: tokio::sync::Mutex<()>,
-    /// What `lineage` said of each session. A session's parent is fixed soon after it starts.
-    lineage: Mutex<HashMap<String, Vec<Parent>>>,
-    /// The last good answer, which stands in when the journal does not answer.
+    /// The last good answers, which stand in when the journal does not answer.
+    parents: Mutex<Arc<Vec<Parent>>>,
     opens: Mutex<Arc<Opens>>,
 }
 
@@ -345,7 +342,7 @@ impl TreeCache {
         let places = Places::open(state_dir.join("places.json"));
         let projects_file = state_dir.join("projects.json");
         let projects = std::fs::read(&projects_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Arc::new(TreeCache { fleet, node: node.into(), private, places, projects: Mutex::new(projects), projects_file, bases: Mutex::default(), building: Default::default(), lineage: Mutex::default(), opens: Mutex::default() })
+        Arc::new(TreeCache { fleet, node: node.into(), private, places, projects: Mutex::new(projects), projects_file, bases: Mutex::default(), building: Default::default(), parents: Mutex::default(), opens: Mutex::default() })
     }
 
     /// Note where each live session works now.
@@ -381,9 +378,8 @@ impl TreeCache {
             None => self.build(days, false).await?,
         };
         self.note(live);
-        let running: BTreeSet<&str> = live.sessions.iter().map(|s| s.id.as_str()).collect();
-        let shown: BTreeSet<&str> = base.posts.iter().map(|p| p.session.as_str()).chain(running.iter().copied()).collect();
-        let (opens, parents) = tokio::join!(self.opens(&shown), self.parents(&shown, &running));
+        let shown: BTreeSet<&str> = base.posts.iter().map(|p| p.session.as_str()).chain(live.sessions.iter().map(|s| s.id.as_str())).collect();
+        let (opens, parents) = tokio::join!(self.opens(&shown), self.parents(&shown));
         let places = lock(&self.places.kept);
         let from = Sources { posts: &base.posts, parents: &parents, opens: &opens, places: &places, private: self.private.as_ref() };
         let mut tree = assemble(&from, &live.sessions, now_ms());
@@ -444,22 +440,19 @@ impl TreeCache {
         Ok(out)
     }
 
-    /// The parents of `sessions` and of their parents, asking `lineage` only of those it has not answered for.
-    /// A running session with no parent is asked again, because its link can come after its first row.
-    async fn parents(&self, sessions: &BTreeSet<&str>, running: &BTreeSet<&str>) -> Vec<Parent> {
-        let unknown: Vec<String> = {
-            let known = lock(&self.lineage);
-            sessions.iter().filter(|s| !known.contains_key(**s)).map(|s| s.to_string()).collect()
-        };
-        let asked = stream::iter(unknown).map(|session| async move {
-            let args = json!({"session": session});
-            let answer = self.fleet.call("journal", "lineage", args, &self.node, CALL_TIMEOUT).await.ok()?;
-            Some((session, parents_of(&answer)))
-        });
-        let answers = asked.buffer_unordered(LINEAGE_PARALLEL).collect::<Vec<_>>().await;
-        let mut known = lock(&self.lineage);
-        known.extend(answers.into_iter().flatten().filter(|(s, parents)| !parents.is_empty() || !running.contains(s.as_str())));
-        sessions.iter().filter_map(|s| known.get(*s)).flatten().cloned().collect()
+    /// The parents of `sessions`, of their parents and so on.
+    async fn parents(&self, sessions: &BTreeSet<&str>) -> Arc<Vec<Parent>> {
+        match self.fleet.call("journal", "lineage", json!({"sessions": sessions}), &self.node, CALL_TIMEOUT).await {
+            Ok(answer) => {
+                let parents = Arc::new(parents_of(&answer));
+                *lock(&self.parents) = parents.clone();
+                parents
+            }
+            Err(e) => {
+                tracing::warn!("houston: the parents did not come: {e}");
+                lock(&self.parents).clone()
+            }
+        }
     }
 }
 
@@ -625,6 +618,6 @@ mod tests {
             assert_eq!(tree.edges, [TreeEdge { from: id(1), to: id(2), kind: want, main: true }], "{why}");
         }
         let asked: Vec<String> = fake.calls.lock().unwrap().iter().map(|c| c.2.clone()).collect();
-        assert_eq!(asked, ["fetch", "reads", "lineage", "lineage", "reads", "reads"]);
+        assert_eq!(asked, ["fetch", "reads", "lineage", "reads", "lineage", "reads", "lineage"]);
     }
 }

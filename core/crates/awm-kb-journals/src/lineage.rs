@@ -259,6 +259,21 @@ impl Journals {
         })
     }
 
+    /// The parent edges of `sessions`, of their parents and so on, and no citation, so it reads no post.
+    pub fn parents_of(&self, sessions: Vec<String>) -> Result<Vec<Value>> {
+        let (mut edges, mut seen, mut next) = (Vec::new(), HashSet::new(), sessions);
+        while let Some(s) = next.pop() {
+            if !seen.insert(s.clone()) {
+                continue;
+            }
+            if let Some(p) = self.parent_of(&s)? {
+                next.extend(p["parent"].as_str().map(str::to_string));
+                edges.push(json!({"from": s, "to": p["parent"], "kind": "parent", "how": p["how"], "node": p["node"], "at": p["at"]}));
+            }
+        }
+        Ok(edges)
+    }
+
     /// Every edge reachable forward from `session_id`: parents, then what each debrief cites.
     pub async fn walk(&self, session_id: &str, limit: usize, sight: &Sight) -> Result<Value> {
         let start = SessionId::checked(session_id).ok_or_else(|| Fail::value(format!("{} is not a session id", str_repr(session_id))))?;
