@@ -188,3 +188,15 @@ async fn reads_tells_an_opened_journal_from_a_listed_one() {
     assert_eq!(marks, BTreeMap::from([(a.id, false), (b.id, true)]), "both stay candidates to cite, and a later list keeps the mark");
     r.call_as("reads", json!({"sessions": [reader]}), &peer("away")).await.expect_err("reads stay on their node");
 }
+
+#[tokio::test]
+async fn many_sessions_parents_come_in_one_answer_with_their_own_parents() {
+    let r = rig().await;
+    let ids: Vec<String> = (1..=4u8).map(|n| format!("cc{n:032x}")).collect();
+    for (s, p) in [(1, 0), (2, 1)] {
+        r.call("session_parent", json!({"session_id": ids[s], "parent": ids[p]})).await.unwrap();
+    }
+    let got = r.call("lineage", json!({"sessions": [ids[2], ids[3], ids[2], "not an id"]})).await.unwrap();
+    let links: Vec<(String, String)> = got["edges"].as_array().unwrap().iter().map(|e| (str_of(&e["from"]), str_of(&e["to"]))).collect();
+    assert_eq!(links, [(ids[2].clone(), ids[1].clone()), (ids[1].clone(), ids[0].clone())]);
+}

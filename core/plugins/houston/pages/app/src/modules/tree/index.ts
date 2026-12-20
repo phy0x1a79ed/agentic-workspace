@@ -142,6 +142,7 @@ function mount(target: HTMLElement, ctx: ModuleContext): () => void {
     }),
   ];
   document.addEventListener('visibilitychange', refresh);
+  panel.hint('Loading the tree.');
   reload();
 
   return () => {
