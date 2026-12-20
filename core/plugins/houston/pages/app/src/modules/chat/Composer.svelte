@@ -23,6 +23,8 @@
   let menuBox: HTMLElement | undefined = $state();
   let sending = $state('');
   let problem = $state('');
+  let dropping = $state(false);
+  let root: HTMLElement | undefined = $state();
 
   function keep(paths: string[]) {
     files = paths;
@@ -52,6 +54,21 @@
     if (!images.length) return;
     e.preventDefault();
     void attach(images);
+  }
+
+  /** A file dropped anywhere attaches here while this chat shows. Left alone, the browser would open it in place of the page. */
+  function dragged(e: DragEvent) {
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault();
+    const shows = !!root?.offsetParent;
+    e.dataTransfer.dropEffect = shows ? 'copy' : 'none';
+    dropping = shows && e.type === 'dragover';
+    if (e.type !== 'drop' || !shows) return;
+    const items = [...e.dataTransfer.items].filter((i) => i.kind === 'file');
+    const dropped = items.filter((i) => !i.webkitGetAsEntry()?.isDirectory).map((i) => i.getAsFile()).filter((f) => f !== null);
+    if (sending) problem = 'Wait for the upload to end, then drop it again';
+    else if (dropped.length) void attach(dropped);
+    else problem = 'A folder cannot be attached';
   }
 
   /** Android pastes no image into a text box, so this reads the clipboard itself. */
@@ -115,8 +132,10 @@
     {/each}
   </div>
 {/if}
-<svelte:window onpointerdown={(e) => { if (menu && !menuBox?.contains(e.target as Node)) menu = false; }} />
-<div class="composer">
+<svelte:window onpointerdown={(e) => { if (menu && !menuBox?.contains(e.target as Node)) menu = false; }}
+  ondragover={dragged} ondrop={dragged} ondragleave={(e) => { if (!e.relatedTarget) dropping = false; }} />
+{#if dropping}<div class="drop">Drop to attach</div>{/if}
+<div class="composer" bind:this={root}>
   <div class="add" bind:this={menuBox}>
     {#if menu}
       <div class="menu" role="menu">
@@ -148,6 +167,7 @@
 
 <style>
   .composer { flex: none; border-top: 1px solid var(--bd); padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); background: var(--s1); display: flex; gap: 8px; align-items: flex-end; }
+  .drop { position: fixed; inset: 10px; z-index: 50; pointer-events: none; display: grid; place-items: center; font-size: 18px; background: #000a; border: 2px dashed var(--bd2); border-radius: 14px; }
   .box { flex: 1; min-width: 0; position: relative; display: flex; }
   .clear { position: absolute; right: 2px; bottom: 0; width: 40px; min-height: 44px; padding: 0; display: grid; place-items: center; color: var(--tx2); }
   textarea { flex: 1; min-width: 0; border-radius: 20px; padding: 10px 42px 10px 14px; overflow-y: auto; line-height: 1.35; min-height: 44px; }
