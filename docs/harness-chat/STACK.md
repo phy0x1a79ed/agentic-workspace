@@ -20,7 +20,7 @@ Tony, 2026-12-17: "I can't use the Claude app and Claude like remote control to 
 
 The interview is closed, and the build starts. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways". This ends the hold on building and replaces the long plan review. It also changes "one release with everything" in `DECISIONS.md` § order: ship the first usable version, then grow it release by release.
 
-Topic now: none. **claude-question** closed 2026-12-20: the harness dialogs are refused and point at `basic ask` (`DECISIONS.md`).
+Topic now: **lyra-capella-harnesses**. Tony, 2026-12-20: "can you also setup dsh and codex on lyra and capella too? with logins please". Not started. Seen: both nodes are up (WSL); their plugin list in `.awm/config.toml` already holds `dsh` and `cch` but not `cxh`; lyra has no `codex` binary but has `~/.codex/auth.json`; capella has `codex` and `~/.codex/auth.json`. Check whether a DeepSeek and a Codex session starts on each from Houston, then fix the sign-ins. Done today: autoCompactWindow 400000 on altair and capella (backups `~/.claude/settings.json.bak-autocompact-20261220`); mizar keeps "auto" (about 400k).
 
 State, 2026-12-20:
 - **Live:** awm release 3e7dee89, with the fork link, the tree that goes round, joined waiting messages, Retire, maths and `basic` on every session's list. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair and capella; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`.
