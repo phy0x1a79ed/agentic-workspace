@@ -417,3 +417,18 @@ An image zooms by pinch, wheel or double tap, and pans with one finger or a drag
 **Tony's words.** "it didnt show the question and offered no way foreward".
 
 **Design.** The block that cases/questions-plans-approvals decided is built. The tracked hook `ask-in-houston` refuses `AskUserQuestion` in Claude and `ask_user_question` in DeepSeek, in every session. The refusal names `basic ask`, and tells the agent to ask in plain text where the node has no `basic`. Codex offers its dialog only in plan mode and keeps it.
+
+## lyra-capella-harnesses, 2026-12-20
+
+Question: make the DeepSeek and Codex harnesses usable on lyra and capella, signed in.
+
+Tony: "can you also setup dsh and codex on lyra and capella too? with logins please".
+
+Done on both nodes:
+- Codex 0.178.0 copied to `~/.local/lib/codex/0.178.0`; `cxh` added to the plugin list. capella was signed in; lyra signed in by Tony with `codex login --device-auth`.
+- The DeepSeek fork built with `core/plugins/dsh/bootstrap-fork.sh layout build register` (it needs `AWM_DIR` set for `register`), and the `dsh` service enabled.
+- OpenRouter key: mizar's `openrouter` entry merged into opencode's `auth.json` (capella's own key answered 404 for the DeepSeek pin). Backups `auth.json.bak-20261220`.
+- `DSH_OPENROUTER_PROVIDER = "morph/fp8"` in `[env]`, as on mizar: without it every request answers "No endpoints found". A changed `[env]` needs `gateway reload` with `restart: ["dsh"]`.
+- `houston-node` added, so the files tab works there.
+
+Checked: a test prompt answered "ready" on each harness on each node.
