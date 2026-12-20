@@ -45,6 +45,8 @@ const TITLE_MAX: usize = 120;
 const COMPACTED: &str = "The conversation was compacted";
 const SMALL_WINDOW: u64 = 200_000;
 const LARGE_WINDOW: u64 = 1_000_000;
+/// Claude Code's own "auto" compaction window on a 1M model.
+const AUTO_COMPACT: u64 = 400_000;
 
 static CROSS_SESSION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)\A<cross-session-message([^>]*)>(.*?)</cross-session-message>").expect("valid regex"));
@@ -549,19 +551,34 @@ fn tail_facts(path: &Path) -> io::Result<Facts> {
     }
 }
 
-/// The flags a job launched with: its effort, and whether its model flag asks for the 1M window.
-fn launch_flags(job_state: &records::Object) -> (Option<String>, bool) {
+/// What a job launched with: its effort, its compaction window, and whether its model flag asks for the 1M window.
+#[derive(Default)]
+struct Launch {
+    effort: Option<String>,
+    compact: Option<u64>,
+    long: bool,
+}
+
+fn launch_flags(job_state: &records::Object) -> Launch {
     let flags: Vec<&str> = job_state.get("respawnFlags").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
     let effort = flags.iter().enumerate().find_map(|(i, f)| match f.strip_prefix("--effort=") {
         Some(level) => Some(level.to_string()),
         None => (*f == "--effort").then(|| flags.get(i + 1).map(|l| l.to_string())).flatten(),
     });
-    (effort, flags.iter().any(|f| f.contains("[1m]")))
+    let compact = flags.iter().find_map(|f| f.strip_prefix("--autocompact=")?.parse().ok());
+    Launch { effort, compact, long: flags.iter().any(|f| f.contains("[1m]")) }
 }
 
-fn window_of(model: &str, used: u64, long_flag: bool) -> u64 {
-    let family_is_long = model.starts_with("claude-opus") || model.starts_with("claude-fable");
-    if long_flag || family_is_long || used > SMALL_WINDOW { LARGE_WINDOW } else { SMALL_WINDOW }
+/// The size a conversation may reach: the model's window, or the smaller one that Claude Code compacts at.
+/// The launch flag wins, then the model's own setting, then the general one.
+fn window_of(model: &str, used: u64, launch: &Launch, settings: &records::Object) -> u64 {
+    let family_is_long = ["claude-opus", "claude-fable", "claude-sonnet-5", "claude-haiku-5"].iter().any(|f| model.starts_with(f));
+    if !(launch.long || family_is_long || used > SMALL_WINDOW) {
+        return SMALL_WINDOW;
+    }
+    let own = settings.get("modelSettings").and_then(|m| m.get(model)).and_then(|m| m.get("autoCompactWindow"));
+    let set = own.or_else(|| settings.get("autoCompactWindow")).and_then(Value::as_u64);
+    launch.compact.or(set).unwrap_or(AUTO_COMPACT).min(LARGE_WINDOW)
 }
 
 // --- following --------------------------------------------------------------
@@ -633,8 +650,7 @@ struct Convo<'a> {
     home: &'a ClaudeHome,
     who: Subject,
     path: Option<PathBuf>,
-    effort: Option<String>,
-    long_flag: bool,
+    launch: Launch,
 }
 
 impl Convo<'_> {
@@ -682,10 +698,11 @@ impl Convo<'_> {
     }
 
     async fn answer(&self, page: Page, state: String, facts: Facts) -> Value {
-        let context = facts.model.as_deref().zip(facts.used).map(|(model, used)| json!({"used": used, "limit": window_of(model, used, self.long_flag)}));
+        let settings = records::read_json(&self.home.settings());
+        let context = facts.model.as_deref().zip(facts.used).map(|(model, used)| json!({"used": used, "limit": window_of(model, used, &self.launch, &settings)}));
         json!({
             "ok": true, "items": page.items, "start": (page.start > 0).then(|| self.cursor(page.start)), "end": self.cursor(page.end),
-            "state": state, "queued": if state == "stopped" { vec![] } else { facts.queued }, "live": [], "model": facts.model, "effort": facts.effort.or_else(|| self.effort.clone()),
+            "state": state, "queued": if state == "stopped" { vec![] } else { facts.queued }, "live": [], "model": facts.model, "effort": facts.effort.or_else(|| self.launch.effort.clone()),
             "context": context,
         })
     }
@@ -773,8 +790,7 @@ pub async fn serve(home: &ClaudeHome, who: Subject, request: Request) -> Value {
         Some(job) => records::read_json(&home.job_state(job)),
         None => records::Object::new(),
     };
-    let (effort, long_flag) = launch_flags(&job_state);
-    let convo = Convo { home, who, path, effort, long_flag };
+    let convo = Convo { home, who, path, launch: launch_flags(&job_state) };
     match convo.serve(request).await {
         Ok(answer) => answer,
         Err(e) => json!({"ok": false, "error": format!("could not read the transcript: {e}")}),
@@ -1015,14 +1031,22 @@ mod tests {
             a["effort"] = json!("high");
             a
         };
-        fx.append(&[turn("claude-sonnet-5-5", 100), turn("<synthetic>", 0)]);
+        fx.append(&[turn("claude-sonnet-4-6", 100), turn("<synthetic>", 0)]);
         let small = fx.read(json!({})).await;
-        assert_eq!((small["model"].clone(), small["effort"].clone(), small["context"].clone()), (json!("claude-sonnet-5-5"), json!("high"), json!({"used": 106, "limit": 200_000})));
+        assert_eq!((small["model"].clone(), small["effort"].clone(), small["context"].clone()), (json!("claude-sonnet-4-6"), json!("high"), json!({"used": 106, "limit": 200_000})));
         fx.append(&[turn("claude-opus-5-5", 100)]);
-        assert_eq!(fx.read(json!({})).await["context"]["limit"], 1_000_000);
-        let state = json!({"respawnFlags": ["--model", "sonnet[1m]", "--effort", "low"]});
+        for (settings, limit) in [
+            (json!({}), 400_000),
+            (json!({"autoCompactWindow": 500_000}), 500_000),
+            (json!({"autoCompactWindow": 500_000, "modelSettings": {"claude-opus-5-5": {"autoCompactWindow": "auto"}}}), 400_000),
+            (json!({"autoCompactWindow": 500_000, "modelSettings": {"claude-opus-5-5": {"autoCompactWindow": 300_000}}}), 300_000),
+        ] {
+            std::fs::write(fx.home.settings(), settings.to_string()).unwrap();
+            assert_eq!(fx.read(json!({})).await["context"]["limit"], limit, "{settings}");
+        }
+        let state = json!({"respawnFlags": ["--model", "sonnet[1m]", "--effort", "low", "--autocompact=250000"]});
         let flags = launch_flags(state.as_object().unwrap());
-        assert_eq!(flags, (Some("low".to_string()), true));
+        assert_eq!((flags.effort.as_deref(), flags.long, window_of("claude-sonnet-4-6", 0, &flags, &records::Object::new())), (Some("low"), true, 250_000));
     }
 
     #[tokio::test]
