@@ -209,7 +209,7 @@
       </div>
       {#if session && session.state !== 'stopped'}
         {#if retiring?.id !== session.id}
-          <button class="ghost" onclick={() => (retiring = { id: session.id, state: 'ask' })}>Retire</button>
+          <button onclick={() => (retiring = { id: session.id, state: 'ask' })}>Retire</button>
         {:else if retiring.state === 'sent'}
           <span class="mut sm">Retiring…</span>
         {:else}
