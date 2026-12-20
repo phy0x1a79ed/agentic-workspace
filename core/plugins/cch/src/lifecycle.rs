@@ -1882,7 +1882,11 @@ fn job_row<E: Effects>(fx: &E, sessions: &Sessions, s: &Session, rec: Option<&Ob
         "transcript": transcript, "plan_mode": planning,
         "private": private_session(paths, s.cwd.as_deref(), Some(&s.short), s.session_id.as_deref()),
     });
-    let Value::Object(row) = row else { unreachable!("a json! object") };
+    let Value::Object(mut row) = row else { unreachable!("a json! object") };
+    if let (None, Some(t)) = (text(row.get("project")), text(row.get("transcript"))) {
+        let place = worked_in(paths, Path::new(t));
+        row.insert("worked_in".into(), place);
+    }
     row
 }
 
@@ -1914,8 +1918,44 @@ fn interactive_row<E: Effects>(fx: &E, rec: &Object, panes: &BTreeMap<u32, Strin
         "transcript": transcript, "plan_mode": planning,
         "private": private_session(paths, text(rec.get("cwd")), None, session_id),
     });
-    let Value::Object(row) = row else { unreachable!("a json! object") };
+    let Value::Object(mut row) = row else { unreachable!("a json! object") };
+    if let (None, Some(t)) = (text(row.get("project")), text(row.get("transcript"))) {
+        let place = worked_in(paths, Path::new(t));
+        row.insert("worked_in".into(), place);
+    }
     row
+}
+
+/// How far each transcript was read, and the last project its shell worked in up to there.
+static WORKED: LazyLock<std::sync::Mutex<BTreeMap<PathBuf, (u64, Value)>>> = LazyLock::new(Default::default);
+
+/// Where a session that moved to no scope does its work: the last project folder its shell was in,
+/// as `{project, scope}`, else null. A transcript only grows, so each call reads what was appended.
+fn worked_in(paths: &Paths, transcript: &Path) -> Value {
+    use std::io::{BufRead, Seek, SeekFrom};
+    let mut worked = WORKED.lock().unwrap_or_else(|p| p.into_inner());
+    let (done, place) = worked.entry(transcript.to_path_buf()).or_insert((0, Value::Null));
+    let Ok(mut file) = std::fs::File::open(transcript) else { return place.clone() };
+    if file.metadata().is_ok_and(|m| m.len() < *done) {
+        (*done, *place) = (0, Value::Null);
+    }
+    if file.seek(SeekFrom::Start(*done)).is_err() {
+        return place.clone();
+    }
+    let (mut reader, mut line, mut before) = (std::io::BufReader::new(file), vec![], None);
+    while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) && line.ends_with(b"\n") {
+        *done += line.len() as u64;
+        let cwd = line.windows(7).any(|w| w == b"\"cwd\":\"").then(|| serde_json::from_slice::<Object>(&line).ok()).flatten();
+        let cwd = cwd.and_then(|o| text(o.get("cwd")).map(str::to_string));
+        if cwd.is_some() && cwd != before {
+            if let (Some(project), scope) = project_scope(paths, cwd.as_deref()) {
+                *place = json!({"project": project, "scope": scope});
+            }
+            before = cwd;
+        }
+        line.clear();
+    }
+    place.clone()
 }
 
 /// Project and scope of a directory under the projects tree, else None for each.
@@ -2882,6 +2922,24 @@ mod tests {
 
     fn by_key(rows: &[Value]) -> Vec<(String, Value)> {
         rows.iter().map(|r| (r["tmux"].as_str().or(r["session_id"].as_str()).unwrap_or_default().to_string(), r.clone())).collect()
+    }
+
+    #[test]
+    fn a_lobby_session_is_placed_where_its_shell_last_worked() {
+        use std::io::Write;
+        let w = Fx::new();
+        let log = w.paths.home.root.join("worked.jsonl");
+        let mut file = std::fs::File::create(&log).unwrap();
+        let line = |dir: &str| format!("{}\n", json!({"type": "user", "cwd": dir}));
+        let at = |rel: &str| w.projects().join(rel).display().to_string();
+        write!(file, "{}", line("/lobby")).unwrap();
+        assert_eq!(worked_in(&w.paths, &log), Value::Null);
+        write!(file, "{}{}{}", line(&at("awm/demo")), line("/tmp/scratch"), line(&at("awm/next")).trim_end()).unwrap();
+        assert_eq!(worked_in(&w.paths, &log), json!({"project": "awm", "scope": "demo"}), "a line still being written waits");
+        writeln!(file).unwrap();
+        assert_eq!(worked_in(&w.paths, &log), json!({"project": "awm", "scope": "next"}));
+        std::fs::write(&log, line("/lobby")).unwrap();
+        assert_eq!(worked_in(&w.paths, &log), Value::Null, "a shorter file is read anew");
     }
 
     #[tokio::test]
