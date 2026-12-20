@@ -7,7 +7,7 @@ hook and event, so an entry with no check fails. The payloads in `payloads/` are
 `cc-*` came from Claude Code 2.x run with a capture hook, `cx-*` from Codex 0.178.0
 (`docs/cxh/probes/codex/codex-hooks-s3.jsonl`). `ds-*` is the payload the fork's
 `hooks-claude-code` bridge sent for a `bash` call on a scratch server (2026-12-17), with the
-command swapped for the one the checks use. `ExitPlanMode` and `PermissionRequest` payloads are the
+command swapped for the one the checks use. `ExitPlanMode`, question and `PermissionRequest` payloads are the
 recorded `Bash` ones with the other tool or event name.
 """
 import copy
@@ -104,6 +104,11 @@ class Checks(unittest.TestCase):
         self.guard("no-tmux-kill-server", "tmux kill-server", "kill-session -t", platform, entry)
         with Home() as home:
             self.passed(home.run("no-tmux-kill-server", platform, shell_call(platform, "pre", command="tmux kill-session -t build")))
+
+    def ask_in_houston(self, platform, entry):
+        with Home() as home:
+            dialog = {**shell_call(platform, "pre"), "tool_name": entry["matcher"], "tool_input": {"questions": [{"question": "Which one?"}]}}
+            self.blocked(home.run("ask-in-houston", platform, dialog), 'basic(verb="ask"')
 
     # Claude Code only.
 
@@ -204,6 +209,7 @@ class Checks(unittest.TestCase):
         ("rm-var-guard", "PreToolUse"): rm_var_guard,
         ("rm-var-guard", "PermissionRequest"): rm_var_guard,
         ("no-fork", "PreToolUse"): no_fork,
+        ("ask-in-houston", "PreToolUse"): ask_in_houston,
     }
 
     def test_every_entry_of_the_table_blocks_what_it_should_and_passes_the_rest(self):
