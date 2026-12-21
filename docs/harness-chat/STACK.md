@@ -10,45 +10,50 @@ Tony, 2026-12-17: "I can't use the Claude app and Claude like remote control to 
 
 ## Preferences
 
-- 2026-12-17: exploratory, and it must not block the main session (cxh/codex-harness). "Let's try to develop that in parallel."
-- 2026-12-17: depth-first interview.
-- 2026-12-17: ask in plain text with options A, B, C. Never the question tool: "I'm on my phone and it blocks me from reading the rest of the chat history".
-- 2026-12-17: run experiments during the interview: "you could dispatch Sonnet sub-agents to run these experiments so that we have data instead of waiting for it all at the end".
-- 2026-12-17: no real build during the interview: "You're free to now write and do experiments, but please hold on actual implementation unless you want to stand up like proof of concept mocks."
+- 2026-12-21, the working mode. Tony: "tehy should dfs interview and accept feature requests/bug reports. they should use subagents to implement in parallel and leverage release trains to CI them live".
+- 2026-12-17: depth-first interview, one topic per message.
+- 2026-12-17: ask in plain text with options A, B, C and a recommendation. Never the question tool: "I'm on my phone and it blocks me from reading the rest of the chat history".
+- Plain, short language. Bare URLs. Local times (UTC-7).
+- Start a top-level session only when Tony asks for that one.
+- Message another session only with Tony's explicit permission (worker-brief in `DECISIONS.md`).
 
 ## Current
 
-The interview is closed, and the build starts. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways". This ends the hold on building and replaces the long plan review. It also changes "one release with everything" in `DECISIONS.md` § order: ship the first usable version, then grow it release by release.
+The build runs release by release. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways".
 
-Topic now: **lyra-capella-harnesses**. Tony, 2026-12-20: "can you also setup dsh and codex on lyra and capella too? with logins please". Not started. Seen: both nodes are up (WSL); their plugin list in `.awm/config.toml` already holds `dsh` and `cch` but not `cxh`; lyra has no `codex` binary but has `~/.codex/auth.json`; capella has `codex` and `~/.codex/auth.json`. Check whether a DeepSeek and a Codex session starts on each from Houston, then fix the sign-ins. Done today: autoCompactWindow 400000 on altair and capella (backups `~/.claude/settings.json.bak-autocompact-20261220`); mizar keeps "auto" (about 400k).
+Topic now: **weekly-quotas**. Tony asked "can we have some alcor service to get the currently weekly quota's for each subscription?" and "some math would be helpful to actually tell me how much to speed up/slow down by?" The secretary could use the same figures.
+
+Checked on 2026-12-20. Alcor's roster already receives the harness allowances. Read them through `gateway nodes`. Four machines report the same Claude and Codex limits. Count each subscription once. OpenRouter reports a credit balance. Alcor can run Chrome in a container if another provider needs it.
+
+Proposed. Show the projected usage at reset. Divide the remaining allowance by the time left to get a daily budget. Compare it to average daily usage since reset. Decide how much to hold in reserve.
 
 State, 2026-12-20:
-- **Live:** awm release 3e7dee89, with the fork link, the tree that goes round, joined waiting messages, Retire, maths and `basic` on every session's list. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair and capella; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`.
+- **Live:** awm release d7d0a511, with the fork link, the tree that goes round, joined waiting messages, Retire, maths and `basic` on every session's list. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair, capella and lyra; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`. lyra's and capella's lists gained `cxh` and `houston-node` in place on 2026-12-20, with `DSH_OPENROUTER_PROVIDER = "morph/fp8"` in `[env]` as on mizar (copies `.awm/config.toml.pre-harnesses-20261220`); the cloud inventory holds neither, so a cloud awm_config run drops them.
 - **The train:** page-backends' merge e8c15460 is reverted on release and dev (4c15b561). One test assertion that needs its private plugins (417d5925) returns with their rework.
 - **Checked live from an agent:** harness-cc `work` and `read`; `plan_answer` and `work_stop` refuse an agent; houston-node lists no verbs to agents; `basic mine` answers.
 - **Not checked live:** anything behind the sign-in: chat, Events, plans, Files, the terminal, voice and Machines through the page. They need Tony's passkey in a browser.
 - **Held on its branch:** part/simp-harness, which moves the shared read and work code into awm-harness and needs SDK 0.4.1 (untagged): an SDK release of its own, with small behaviour fixes (cxh work_output past the end refuses instead of hanging; dsh error and stopped states).
 - **Later, from the simplify review:** a manifest-level caller list in the SDK instead of the hand-written houston gates; plan asked once per wait; a cheap stat for file cards instead of a 1 MiB read; cch transcript scan caching; refresh only the node whose sessions changed; incremental tree journal pulls; dsh tail by seq.
 
-Build order:
-1. First running version: the `houston` plugin on mizar with sign-in, the home page with the session tree, the chat (read, follow, send, stop) and the new session form. Claude sessions first, then Codex and DeepSeek.
-2. The route through deneb, so that the phone reaches it without Tailscale. Nothing goes public before the sign-in and approval boundaries are tested.
-3. Events with `basic`, plans and approvals. Status. Files and terminal. Voice with `stt`. Machines, services and connections.
-4. The tree fixes, then whatever use brings up.
+Release with `scripts/train.sh <branch> <merge-message-file>`, run on mizar in the background (about 12 minutes). It is the script that shipped the last releases, moved into the repo. Its new parts, the trailer check and the computed restart list, are tested alone and no full train has run on it. If a node fails at the rollout, rerun `scripts/rollout.sh --restart <list> <sha>` from `projects/awm/dev`. Two trains cannot run at once, so merge parallel work into one train or queue it.
 
-The harness work (feat/cxh, SDK 0.4.0, the contract) is in `release` since 12e838ed. cxh/codex-harness has docs follow-ups open. Tell that session before the first edit to the contract or to a harness plugin.
+Give each parallel subagent its own worktree and branch, because they share this checkout otherwise. Rust tests run on capella in `~/tmp-75d8-test`, a detached worktree of awm with a warm build cache (11 GB in `~/.cache/awm-target/tmp-75d8-test`). It holds one commit at a time. Remove both when the support ends. The page's browser checks are in `~/.local/state/houston-tree-mock` on mizar.
 
 ## Waiting on the user
 
-- 2026-12-19: Tony's look at the tree after his first findings (it goes round, keeps its colours, opens ended chats, links cleared sessions) at Codex pictures in the chat, at two waiting messages going in together, and at Retire.
-- 2026-12-18: Tony's try of release 869ccfc2 after a reload: Qwen, Codex, dictation, Machines, the chat's look.
-- altair's Claude sign-in ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17. He renewed mizar's on 2026-12-18, and it ends 2027-01-17.
+- weekly-quotas: use the full weekly allowance or leave a reserve?
+- The Retire button, live in d7d0a511. Tony: "cant retire session on houston, no button". The button was there but styled as a dim label, and it now has a border. That this was the cause is a guess. If he still sees none, ask which session: the button needs the session to be in Houston's list.
+- Whether the tree now shows gen3d/solver hanging off gen3d/topology.
+- Not confirmed by Tony: drag and drop, pasting a picture on the phone, Codex `/clear`, Force on a busy Codex session.
+- Whether `basic` should leave capella, lyra and alcor. He said "lets just keep this local to mizar".
+- altair's Claude sign-in ends between 2026-12-29 and 2027-01-01. mizar's ends 2027-01-17.
 
 ## Stack (top first)
 
-First use, 2026-12-18. Session "harness chat support" supports Tony while he tries Houston. He starts another top-level agent for major work only by asking for it.
-
-- first-use-fixes: in release 869ccfc2. Tony has yet to try it. A Codex or DeepSeek start no longer asks for Remote Control, a model with no effort levels can start, the form comes filled in and its model list is kept, dictation on alcor is visible to mizar, the dictation error closes, and the chat has no assistant bubbles and softer colours.
+- weekly-quotas: the current topic, above.
+- capella-listing: seen 2026-12-20 from mizar. `reflection list_other` with `node: capella` printed each session three times, labelled capella, lyra and mizar, and answered "node capella is not in the catalogue". `harness-ds list` refused `node` minutes after dsh came up on lyra and capella. Not rechecked. Check that DeepSeek sessions there show in Houston and start from it: the setup was tested on each node, not through Houston.
+- inventory: the cloud inventory does not hold the plugin lists that were edited in place on altair, lyra and capella, so a cloud awm_config run drops them.
+- stop-comes-back: a Claude session on capella that `reflection stop_other` stopped came back about 15 s later as "resumed-51ebbd93". Cause not found.
 - machines-slow: "Machine's page is also dead slow". Reproduced: the page holds one request per machine for 20 s, seven fill the six HTTP/1.1 connections a browser gives a site, and any other request waited 18.8 s. The front on mizar now speaks HTTP/2 (cloud feat/houston). Check with Tony that the page fills.
 - tree/session-strip: "a timeline style visualization that just stays like a bottom panel that shows the current slice that the main window is showing. And this is just for the sessions." Ask whether he still wants it, now that the rows scroll.
 - chat/look: "Honestly, I wonder if we can just copy the Claude.ai's chat aesthetic". A first pass is in first-use-fixes. Ask what is still off once he has seen it.
@@ -180,13 +185,13 @@ First use, 2026-12-18. Session "harness chat support" supports Tony while he tri
 
 ## Workers
 
-All four have reported, and their findings are above. Their evidence is in `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
-
-None is running. The layout mock is finished (`tmp/layout/index.html`), its subagent is a9b219314f5f8efa4.
+No workers are running. Commit `632ec1f5` adds the slash menu. All 18 Houston tests passed. Browser checks with a mock API covered Claude, Codex and DeepSeek. The menu omits project and synced skills. It leaves Claude's `/usage` disabled because only its headless form was verified.
 
 Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4 (journal 5704341c-cf6a-4704-8443-fe0a54597f9b).
 
 ## Closed
+
+- slash-commands: pass commands through and grey out interactive commands.
 
 - scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update, migrate-panel, deneb-endpoint, order, harness-side, layout, tree/layout, tree/active, columns, single-sign-in, tree/unlinked, replaced-summary (given in the chat, nothing to record)
 - tree/layout, tree/parents, tree/active, tree/unlinked: rows that bend into a ring, placed by cited, opened, started, then same scope.

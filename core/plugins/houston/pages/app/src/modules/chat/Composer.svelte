@@ -4,11 +4,12 @@
   import { isPicture, withFiles } from '../../lib/attached';
   import { store } from '../../lib/format';
   import { basename } from '../../lib/paths';
-  import type { ModuleContext } from '../../lib/types';
+  import type { ModuleContext, Platform } from '../../lib/types';
   import Icon from '../../shell/Icon.svelte';
+  import { blocked, skills, suggestions, type Command } from './slash';
   import VoiceButton from './VoiceButton.svelte';
 
-  let { draftKey, onsend, ctx, node, planning, onplan }: { draftKey: string; onsend: (text: string) => void; ctx: ModuleContext; node: string; planning: boolean; onplan?: () => void } = $props();
+  let { draftKey, onsend, ctx, node, platform, planning, onplan }: { draftKey: string; onsend: (text: string) => void; ctx: ModuleContext; node: string; platform?: Platform; planning: boolean; onplan?: () => void } = $props();
   // svelte-ignore state_referenced_locally
   const draft = store(`houston.draft.${draftKey}`);
   const keyboard = matchMedia('(hover: hover) and (pointer: fine)').matches;
@@ -25,6 +26,30 @@
   let problem = $state('');
   let dropping = $state(false);
   let root: HTMLElement | undefined = $state();
+  let completing = $state(false);
+  let extra = $state<Command[]>();
+  let list: HTMLElement | undefined = $state();
+  const listId = $props.id();
+  const matches = $derived(completing ? suggestions(platform, text, extra ?? []) : []);
+  const reason = $derived(blocked(platform, text));
+  const choices = $derived(reason ? [] : matches.filter(c => !c.disabled));
+  let active = $derived(choices[0]);
+
+  $effect(() => {
+    if (!completing || platform !== 'cc' || extra) return;
+    extra = [];
+    void ctx.api.fileList(node, '~/.claude/skills').then(r => { extra = skills(r.entries); }).catch(() => {});
+  });
+
+  function choose(command: Command) {
+    text = `/${command.name} `;
+    draft.set(text);
+    box?.focus();
+    void tick().then(() => {
+      box?.setSelectionRange(text.length, text.length);
+      grow();
+    });
+  }
 
   function keep(paths: string[]) {
     files = paths;
@@ -96,7 +121,7 @@
 
   function submit() {
     const t = text.trim();
-    if (sending || (!t && !files.length)) return;
+    if (sending || reason || (!t && !files.length)) return;
     onsend(withFiles(t, files));
     keep([]);
     clear();
@@ -112,9 +137,21 @@
   }
 
   function key(e: KeyboardEvent) {
-    if (keyboard && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    if (e.isComposing || e.shiftKey) return;
+    if (matches.length && e.key === 'Escape') {
       e.preventDefault();
-      submit();
+      completing = false;
+    } else if (active && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      active = choices[(choices.indexOf(active) + step + choices.length) % choices.length];
+      void tick().then(() => list?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' }));
+    } else if (active && (e.key === 'Tab' || e.key === 'Enter')) {
+      e.preventDefault();
+      choose(active);
+    } else if (keyboard && e.key === 'Enter') {
+      e.preventDefault();
+      if (!matches.length) submit();
     }
   }
 
@@ -132,10 +169,24 @@
     {/each}
   </div>
 {/if}
-<svelte:window onpointerdown={(e) => { if (menu && !menuBox?.contains(e.target as Node)) menu = false; }}
+<svelte:window onpointerdown={(e) => {
+    const target = e.target as Node;
+    if (!menuBox?.contains(target)) menu = false;
+    if (target !== box && !list?.contains(target)) completing = false;
+  }}
   ondragover={dragged} ondrop={dragged} ondragleave={(e) => { if (!e.relatedTarget) dropping = false; }} />
 {#if dropping}<div class="drop">Drop to attach</div>{/if}
 <div class="composer" bind:this={root}>
+  {#if matches.length}
+    <div class="commands" bind:this={list} id={listId} role="listbox" aria-label="Slash commands">
+      {#each matches as command (command.name)}
+        <button id="{listId}-{command.name}" role="option" aria-selected={active === command} tabindex="-1"
+          disabled={command.disabled} onmousedown={(e) => e.preventDefault()} onclick={() => choose(command)}>
+          <code>/{command.name}</code><span>{command.hint}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
   <div class="add" bind:this={menuBox}>
     {#if menu}
       <div class="menu" role="menu">
@@ -154,19 +205,28 @@
       rows="1"
       placeholder="Message"
       aria-label="Message"
+      aria-autocomplete="list"
+      aria-controls={matches.length ? listId : undefined}
+      aria-activedescendant={active ? `${listId}-${active.name}` : undefined}
       enterkeyhint={keyboard ? 'send' : 'enter'}
-      oninput={() => { draft.set(text); grow(); }}
+      onfocus={() => { completing = text.startsWith('/'); }}
+      oninput={(e) => { completing = e.currentTarget.value.startsWith('/'); draft.set(e.currentTarget.value); grow(); }}
       onkeydown={key}
       onpaste={pasted}
     ></textarea>
     {#if text}<button class="ghost clear" onclick={clear} aria-label="Clear the message" title="Clear the message"><Icon name="x" /></button>{/if}
   </div>
   <VoiceButton bind:this={voice} value={text} onchange={(t) => { text = t; draft.set(t); void tick().then(grow); }} />
-  <button class="pri send" onclick={submit} disabled={!!sending || (!text.trim() && !files.length)} aria-label="Send"><Icon name="send" /></button>
+  <button class="pri send" onclick={submit} disabled={!!sending || !!reason || (!text.trim() && !files.length)} title={reason} aria-label="Send"><Icon name="send" /></button>
 </div>
 
 <style>
-  .composer { flex: none; border-top: 1px solid var(--bd); padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); background: var(--s1); display: flex; gap: 8px; align-items: flex-end; }
+  .composer { position: relative; flex: none; border-top: 1px solid var(--bd); padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); background: var(--s1); display: flex; gap: 8px; align-items: flex-end; }
+  .commands { position: absolute; z-index: 4; left: 10px; bottom: 100%; width: min(460px, 100% - 20px); max-height: min(300px, 42dvh); overflow-y: auto; overscroll-behavior: contain; background: var(--s2); border: 1px solid var(--bd2); border-radius: 12px; padding: 4px; box-shadow: 0 4px 18px #0008; }
+  .commands button { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 6px 10px; border: none; }
+  .commands button[aria-selected=true] { background: var(--s3); box-shadow: inset 3px 0 var(--ac); }
+  .commands code { text-align: left; overflow-wrap: anywhere; font-size: 14px; }
+  .commands span { text-align: right; color: var(--tx2); font-size: 12.5px; }
   .drop { position: fixed; inset: 10px; z-index: 50; pointer-events: none; display: grid; place-items: center; font-size: 18px; background: #000a; border: 2px dashed var(--bd2); border-radius: 14px; }
   .box { flex: 1; min-width: 0; position: relative; display: flex; }
   .clear { position: absolute; right: 2px; bottom: 0; width: 40px; min-height: 44px; padding: 0; display: grid; place-items: center; color: var(--tx2); }
