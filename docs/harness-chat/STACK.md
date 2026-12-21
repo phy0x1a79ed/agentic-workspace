@@ -10,17 +10,27 @@ Tony, 2026-12-17: "I can't use the Claude app and Claude like remote control to 
 
 ## Preferences
 
-- 2026-12-17: exploratory, and it must not block the main session (cxh/codex-harness). "Let's try to develop that in parallel."
-- 2026-12-17: depth-first interview.
-- 2026-12-17: ask in plain text with options A, B, C. Never the question tool: "I'm on my phone and it blocks me from reading the rest of the chat history".
-- 2026-12-17: run experiments during the interview: "you could dispatch Sonnet sub-agents to run these experiments so that we have data instead of waiting for it all at the end".
-- 2026-12-17: no real build during the interview: "You're free to now write and do experiments, but please hold on actual implementation unless you want to stand up like proof of concept mocks."
+- 2026-12-21, the working mode. Tony: "tehy should dfs interview and accept feature requests/bug reports. they should use subagents to implement in parallel and leverage release trains to CI them live".
+- 2026-12-17: depth-first interview, one topic per message.
+- 2026-12-17: ask in plain text with options A, B, C and a recommendation. Never the question tool: "I'm on my phone and it blocks me from reading the rest of the chat history".
+- Plain, short language. Bare URLs. Local times (UTC-7).
+- Start a top-level session only when Tony asks for that one.
+- Message another session only with Tony's explicit permission (worker-brief in `DECISIONS.md`).
 
 ## Current
 
-The interview is closed, and the build starts. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways". This ends the hold on building and replaces the long plan review. It also changes "one release with everything" in `DECISIONS.md` § order: ship the first usable version, then grow it release by release.
+The build runs release by release. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways".
 
-Topic now: **lyra-capella-harnesses**, done and waiting on Tony for one answer: the Minecraft move left two sessions on minecraft-modpacks/nast on capella (the Codex gpt-6.3-astra medium one, now named "nast/playthrough", and the Claude one, which came back as "resumed-51ebbd93" seconds after its stop). Asked: a) keep Codex and retire Claude (recommended), b) keep both, c) keep Claude. Also open: reflection `list_other` on capella printed every session once per node and said "node capella is not in the catalogue"; harness-ds takes no `node` from mizar yet. Retire button: a ghost button read as a dim label; now bordered (3e7a3846). If Tony still sees none, the selected session is missing from Houston's list: ask which session.
+Topic now: **slash-commands**. Tony, 2026-12-21: "possible to expose each harness' slash commands?" Told him yes: a menu that opens on `/` in the message box. Asked, not answered: what the menu shows.
+- a) Only commands that work from Houston for that session's harness: skills plus compact, clear, model, effort and plan, alike in all three (recommended).
+- b) Everything each harness has, with the ones that cannot work greyed out.
+- c) Only the skills. The rest stay buttons.
+
+Found in source, nothing tested through Houston:
+- Claude: `harness-cc send` types a slash command into the session. A command that opens a terminal menu, such as `/config`, has no way out from Houston.
+- Codex: `send` takes `/compact` and `/clear` and refuses every other command (`core/plugins/cxh/src/control.rs`). Its skills are in `~/.codex/skills`.
+- DeepSeek: `send` runs a command through the fork's `commands/execute`, and an unknown one is an error.
+- `/clear` needs `confirm: true` on Codex. Not checked: whether Houston's send passes it, and whether any harness can list its own commands.
 
 State, 2026-12-20:
 - **Live:** awm release d7d0a511, with the fork link, the tree that goes round, joined waiting messages, Retire, maths and `basic` on every session's list. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair, capella and lyra; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`. lyra's and capella's lists gained `cxh` and `houston-node` in place on 2026-12-20, with `DSH_OPENROUTER_PROVIDER = "morph/fp8"` in `[env]` as on mizar (copies `.awm/config.toml.pre-harnesses-20261220`); the cloud inventory holds neither, so a cloud awm_config run drops them.
@@ -30,25 +40,25 @@ State, 2026-12-20:
 - **Held on its branch:** part/simp-harness, which moves the shared read and work code into awm-harness and needs SDK 0.4.1 (untagged): an SDK release of its own, with small behaviour fixes (cxh work_output past the end refuses instead of hanging; dsh error and stopped states).
 - **Later, from the simplify review:** a manifest-level caller list in the SDK instead of the hand-written houston gates; plan asked once per wait; a cheap stat for file cards instead of a 1 MiB read; cch transcript scan caching; refresh only the node whose sessions changed; incremental tree journal pulls; dsh tail by seq.
 
-Build order:
-1. First running version: the `houston` plugin on mizar with sign-in, the home page with the session tree, the chat (read, follow, send, stop) and the new session form. Claude sessions first, then Codex and DeepSeek.
-2. The route through deneb, so that the phone reaches it without Tailscale. Nothing goes public before the sign-in and approval boundaries are tested.
-3. Events with `basic`, plans and approvals. Status. Files and terminal. Voice with `stt`. Machines, services and connections.
-4. The tree fixes, then whatever use brings up.
+Release with `scripts/train.sh <branch> <merge-message-file>`, run on mizar in the background (about 12 minutes). It is the script that shipped the last releases, moved into the repo. Its new parts, the trailer check and the computed restart list, are tested alone and no full train has run on it. If a node fails at the rollout, rerun `scripts/rollout.sh --restart <list> <sha>` from `projects/awm/dev`. Two trains cannot run at once, so merge parallel work into one train or queue it.
 
-The harness work (feat/cxh, SDK 0.4.0, the contract) is in `release` since 12e838ed. cxh/codex-harness has docs follow-ups open. Tell that session before the first edit to the contract or to a harness plugin.
+Give each parallel subagent its own worktree and branch, because they share this checkout otherwise. Rust tests run on capella in `~/tmp-75d8-test`, a detached worktree of awm with a warm build cache (11 GB in `~/.cache/awm-target/tmp-75d8-test`). It holds one commit at a time. Remove both when the support ends. The page's browser checks are in `~/.local/state/houston-tree-mock` on mizar.
 
 ## Waiting on the user
 
-- 2026-12-19: Tony's look at the tree after his first findings (it goes round, keeps its colours, opens ended chats, links cleared sessions) at Codex pictures in the chat, at two waiting messages going in together, and at Retire.
-- 2026-12-18: Tony's try of release 869ccfc2 after a reload: Qwen, Codex, dictation, Machines, the chat's look.
-- altair's Claude sign-in ends between 2026-12-29 and 2027-01-01. Tony was told on 2026-12-17. He renewed mizar's on 2026-12-18, and it ends 2027-01-17.
+- slash-commands: a, b or c above.
+- The Retire button, live in d7d0a511. Tony: "cant retire session on houston, no button". The button was there but styled as a dim label, and it now has a border. That this was the cause is a guess. If he still sees none, ask which session: the button needs the session to be in Houston's list.
+- Whether the tree now shows gen3d/solver hanging off gen3d/topology.
+- Not confirmed by Tony: drag and drop, pasting a picture on the phone, Codex `/clear`, Force on a busy Codex session.
+- Whether `basic` should leave capella, lyra and alcor. He said "lets just keep this local to mizar".
+- altair's Claude sign-in ends between 2026-12-29 and 2027-01-01. mizar's ends 2027-01-17.
 
 ## Stack (top first)
 
-First use, 2026-12-18. Session "harness chat support" supports Tony while he tries Houston. He starts another top-level agent for major work only by asking for it.
-
-- first-use-fixes: in release 869ccfc2. Tony has yet to try it. A Codex or DeepSeek start no longer asks for Remote Control, a model with no effort levels can start, the form comes filled in and its model list is kept, dictation on alcor is visible to mizar, the dictation error closes, and the chat has no assistant bubbles and softer colours.
+- slash-commands: the current topic, above.
+- capella-listing: seen 2026-12-20 from mizar. `reflection list_other` with `node: capella` printed each session three times, labelled capella, lyra and mizar, and answered "node capella is not in the catalogue". `harness-ds list` refused `node` minutes after dsh came up on lyra and capella. Not rechecked. Check that DeepSeek sessions there show in Houston and start from it: the setup was tested on each node, not through Houston.
+- inventory: the cloud inventory does not hold the plugin lists that were edited in place on altair, lyra and capella, so a cloud awm_config run drops them.
+- stop-comes-back: a Claude session on capella that `reflection stop_other` stopped came back about 15 s later as "resumed-51ebbd93". Cause not found.
 - machines-slow: "Machine's page is also dead slow". Reproduced: the page holds one request per machine for 20 s, seven fill the six HTTP/1.1 connections a browser gives a site, and any other request waited 18.8 s. The front on mizar now speaks HTTP/2 (cloud feat/houston). Check with Tony that the page fills.
 - tree/session-strip: "a timeline style visualization that just stays like a bottom panel that shows the current slice that the main window is showing. And this is just for the sessions." Ask whether he still wants it, now that the rows scroll.
 - chat/look: "Honestly, I wonder if we can just copy the Claude.ai's chat aesthetic". A first pass is in first-use-fixes. Ask what is still off once he has seen it.
