@@ -441,4 +441,4 @@ Tony said "I just want a passthrough of the harness' slash commands" and "lets l
 
 Show the current harness's own commands. Pass the chosen command and arguments through unchanged. Grey out commands that open terminal dialogs or that the harness cannot accept from chat. Keep confirmation for commands that discard context.
 
-The Houston slash menu worker owns this change.
+Commit `632ec1f5` adds the menu. The adapters have no common way to list commands. Check the built-in lists when a harness changes version. Houston also reads the session host's Claude skills folder.

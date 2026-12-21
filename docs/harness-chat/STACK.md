@@ -185,7 +185,7 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Workers
 
-The slash menu worker builds the harness-specific menu in Houston. The discovery worker found DeepSeek's `commands/list`, Claude's stream metadata and only skills discovery on Codex.
+No workers are running. Commit `632ec1f5` adds the slash menu. All 18 Houston tests passed. Browser checks with a mock API covered Claude, Codex and DeepSeek. The menu omits project and synced skills. It leaves Claude's `/usage` disabled because only its headless form was verified.
 
 Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4 (journal 5704341c-cf6a-4704-8443-fe0a54597f9b).
 
