@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>Houston mobile mock</title>
-<meta name="claude:search" content="A clickable phone mock of the Houston chat page, for trying design ideas before they are built. Type in the message box, open the share panel, and tap the context and quota bars, and open Events, Status and Files as sheets over the chat. Dark grey, no outlines, fills a phone screen and shows a phone frame on a computer. Also: chat app prototype, UI mock-up.">
+<meta name="claude:search" content="A clickable phone mock of the Houston chat page, for trying design ideas before they are built. Type in the message box, open the share panel, and tap the context and quota bars, and pull the top bar down to a card for each of Events, Status and Files. Dark grey, no outlines, fills a phone screen and shows a phone frame on a computer. Also: chat app prototype, UI mock-up.">
 <style>
 :root{--bg:#222220;--s1:#292927;--s2:#31312e;--s3:#3b3b38;--s4:#4a4a46;--tx:#d8d6cf;--tx2:#aaa8a0;--tx3:#96948c;--ac:#3b82f6;--ok:#10b981;--warn:#eab308;--dng:#ef4444;color-scheme:dark}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
@@ -73,15 +73,19 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 #kb span{flex:0 1 32px;background:#333;border-radius:6px;display:grid;place-items:center;font-size:18px}
 #kb .sp{flex-basis:190px;font-size:13px}
 
-/* sheets */
-#dim{position:absolute;inset:0;z-index:3;background:#0009;opacity:0;pointer-events:none;transition:opacity .2s}
-#dim.on{opacity:1;pointer-events:auto}
-.sheet{position:absolute;z-index:4;inset:auto 0 0;height:80%;background:var(--s1);border-radius:24px 24px 0 0;transform:translateY(102%);transition:transform .22s;display:flex;flex-direction:column;visibility:hidden}
-.sheet.on{transform:none;visibility:visible}
-.grab{flex:none;padding:10px 20px 8px;touch-action:none;cursor:grab}
-.grab::before{content:"";display:block;width:40px;height:5px;border-radius:3px;background:var(--s4);margin:0 auto 12px}
-.grab h2{margin:0;font-size:20px;font-weight:600}
-.in{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:6px 20px 28px}
+/* the top bar pulled down over the whole screen */
+#top{z-index:5}#top.full{background:var(--s1)}#top.full #try{display:none}#top.full #gauge{padding-bottom:4px}
+#more svg{transition:transform .2s}#top.full #more svg{transform:rotate(180deg)}
+#drop{position:absolute;inset:0;z-index:4;background:var(--s1);padding-top:var(--h,140px);transform:translateY(-101%);visibility:hidden;transition:transform .24s,visibility 0s .24s}
+#drop.on{transform:none;visibility:visible;transition:transform .24s}
+.in{height:100%;overflow-y:auto;overscroll-behavior:contain;padding:8px 16px calc(20px + env(safe-area-inset-bottom,0px))}
+.in h2{margin:0 0 10px;font-size:22px;font-weight:600}
+#cards{display:flex;flex-direction:column;gap:12px}
+.card{flex:none;background:var(--s2);border-radius:22px;padding:14px 18px 16px;text-align:left;display:block;width:100%}
+.card h2{font-size:17px;margin:0 0 6px;display:flex;justify-content:space-between;align-items:center}
+.card h2 em{font-style:normal;font-weight:400;font-size:14px;color:var(--tx2)}.card h2 .n{background:var(--ac);color:#fff;font-weight:700;border-radius:12px;padding:1px 10px}
+.card p{margin:0;padding:3px 0;color:var(--tx2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.card p b{color:var(--tx);font-weight:400}
+.quit{flex:none;margin-top:auto;min-height:50px;border-radius:18px;background:var(--s3);color:#ff8b8b}
 .ev{padding:12px 0 16px}
 .ev small{color:var(--tx3);font-size:13px}
 .ev b{display:block;font-weight:600;margin:1px 0 10px}
@@ -95,11 +99,8 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .td{display:flex;gap:10px;padding:5px 0}.td i{width:20px;height:20px;border-radius:50%;background:var(--s3);flex:none;margin-top:2px;display:grid;place-items:center}
 .td i svg{width:13px;height:13px;stroke-width:3}.td.ok{color:var(--tx3)}.td.ok i{background:var(--ok);color:#06251a}.td.now i{background:var(--ac)}
 .fl{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;text-align:left}.fl svg{color:var(--tx2)}.fl em{margin-left:auto;font-style:normal;color:var(--tx3);font-size:13px}
-.quit{margin-top:26px;width:100%;min-height:48px;border-radius:14px;background:var(--s3);color:#ff8b8b}
-.ask{margin-top:26px;display:grid;grid-template-columns:1fr 1fr;gap:8px}.ask p{grid-column:1/3;margin:0;text-align:center;color:var(--tx2)}
-.ask button{min-height:48px;border-radius:14px;background:var(--s3)}.ask .y{background:var(--dng);color:#fff}
-#toast{position:absolute;z-index:6;left:50%;top:76px;transform:translateX(-50%);background:var(--s4);border-radius:18px;padding:8px 16px;font-size:14px;width:max-content;max-width:86%;opacity:0;transition:opacity .2s;pointer-events:none}
-#toast.on{opacity:1}
+#toast{position:absolute;z-index:6;left:50%;top:76px;transform:translateX(-50%);background:var(--s4);border-radius:18px;padding:8px 16px;font-size:14px;width:max-content;max-width:86%;opacity:0;transition:opacity .2s;pointer-events:none;display:flex;align-items:center;gap:14px}
+#toast.on{opacity:1}#toast button{pointer-events:auto;font-weight:600;color:#9cc2ff;min-height:32px}#toast:not(.on) button{pointer-events:none}
 
 @media(min-width:700px){
  body{display:grid;grid-template-columns:minmax(0,300px) 400px;gap:48px;justify-content:center;align-items:center;background:#161615;padding:16px}
@@ -120,18 +121,17 @@ p{margin:0 0 .7em}p:last-child{margin:0}
     <li>Type past one line. The box opens to full width.</li>
     <li>Tap plus. The share panel takes the keyboard's place.</li>
     <li>Tap the two thin bars for their labels, and try the quota samples.</li>
-    <li>Tap the session name for Status. Retire is at its end.</li>
+    <li>Tap the arrow or the session name. The top bar comes down with a card for each view, and Retire.</li>
     <li>Scroll down through the chat. The top bar leaves, and comes back when you scroll up.</li>
-    <li>Pull a sheet down, or tap above it, to return to the chat.</li>
+    <li>Back goes up one level. The arrow goes straight to the chat.</li>
   </ul>
 </section>
 <main id="phone">
   <header id="top">
     <div class="r1">
       <button class="rd" id="back" aria-label="Back to sessions"></button>
-      <button class="who" id="who" aria-label="Session status"><b>garden/planner</b><small>Opus 5.5, medium</small></button>
-      <button class="rd" id="bEvents" aria-label="Events, 2 waiting"></button>
-      <button class="rd" id="bFiles" aria-label="Files"></button>
+      <button class="who" id="who" aria-label="Session overview"><b>garden/planner</b><small>Opus 5.5, medium</small></button>
+      <button class="rd" id="more" aria-expanded="false" aria-label="Events, Status and Files"></button>
     </div>
     <button id="gauge" aria-expanded="false" aria-label="Context and quota"></button>
     <div id="try"></div>
@@ -150,10 +150,12 @@ p{margin:0 0 .7em}p:last-child{margin:0}
   </footer>
   <div id="panel" hidden></div>
   <div id="kb" aria-hidden="true"></div>
-  <div id="dim"></div>
-  <section class="sheet" id="events" role="dialog" aria-label="Events"><div class="grab"><h2>Events</h2></div><div class="in"></div></section>
-  <section class="sheet" id="status" role="dialog" aria-label="Status"><div class="grab"><h2>Status</h2></div><div class="in"></div></section>
-  <section class="sheet" id="files" role="dialog" aria-label="Files"><div class="grab"><h2>Files</h2></div><div class="in"></div></section>
+  <div id="drop" role="dialog" aria-label="Session overview">
+    <div class="in" id="cards"></div>
+    <div class="in" id="events" hidden></div>
+    <div class="in" id="status" hidden></div>
+    <div class="in" id="files" hidden></div>
+  </div>
   <div id="toast" role="status"></div>
 </main>
 <script>
@@ -166,9 +168,9 @@ const P={
  up:'<path d="M12 19V5M6 11l6-6 6 6"/>',events:'<path d="M5 4h14v12H9l-4 4z"/>',folder:'<path d="M3 6h6l2 2h10v11H3z"/>',
  file:'<path d="M6 3h8l4 4v14H6zM14 3v4h4"/>',image:'<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M4 18l5-5 4 4 3-3 4 4"/>',
  camera:'<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',paste:'<path d="M8 5H5v16h14V5h-3"/><rect x="8" y="3" width="8" height="4" rx="1"/>',
- plan:'<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',chev:'<path d="M9 5l7 7-7 7"/>',tick:'<path d="M5 12l5 5 9-10"/>',term:'<path d="M5 7l5 5-5 5M12 18h7"/>'};
+ plan:'<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',down:'<path d="M6 9l6 6 6-6"/>',chev:'<path d="M9 5l7 7-7 7"/>',tick:'<path d="M5 12l5 5 9-10"/>',term:'<path d="M5 7l5 5-5 5M12 18h7"/>'};
 const ic=n=>`<svg viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
-$('back').innerHTML=ic('back');$('share').innerHTML=ic('plus');$('clear').innerHTML=ic('x');$('mic').innerHTML=ic('mic');$('send').innerHTML=ic('up');$('bFiles').innerHTML=ic('folder');
+$('back').innerHTML=ic('back');$('share').innerHTML=ic('plus');$('clear').innerHTML=ic('x');$('mic').innerHTML=ic('mic');$('send').innerHTML=ic('up');
 
 const chat=[
  ['me','Can you plan the raised beds for spring? Three beds, the long one gets the most sun.'],
@@ -183,17 +185,16 @@ const msgs=$('msgs');
 const row=([k,t])=>k==='steps'?`<button class="steps">${ic('chev')}${t}</button>`:`<div class="${k}">${t}</div>`;
 msgs.innerHTML=chat.map(row).join('')+`<div class="work" id="work"><i class="beat"></i><span>Working 2m · Writing the watering plan</span><button id="halt">Stop</button></div>`;
 
-let tt;const toast=m=>{$('toast').textContent=m;$('toast').classList.add('on');clearTimeout(tt);tt=setTimeout(()=>$('toast').classList.remove('on'),2200)};
+let tt;const toast=(m,undo,after)=>{const t=$('toast');clearTimeout(tt);t.textContent=m;const end=()=>t.classList.remove('on');if(undo){const b=document.createElement('button');b.textContent='Undo';b.onclick=()=>{clearTimeout(tt);end()};t.append(b)}t.classList.add('on');tt=setTimeout(()=>{end();after?.()},undo?5000:2200)};
 const state=s=>{$('work').hidden=!s};
 $('halt').onclick=()=>state(false);
-$('back').onclick=()=>toast('The session list comes in a later mock');
 
 /* used: share of the week's quota spent. ends: where a normal rest of the week lands, scaled by how the last 24 hours compare with the same hours of past weeks. */
 const quota=[['Heavy, then slowed',68,98,'On track','0.7x your usual pace'],['Quiet Sunday',52,97,'On track','quiet, as usual for a Sunday'],['Too fast',45,140,'Slow down to 0.6x','1.8x your usual pace'],['Too slow',30,62,'Speed up to 2.2x','0.5x your usual pace']];
 function gauge(k){const [,u,e,say,why]=quota[k],hot=e>105;
  $('gauge').innerHTML=`<span class="g"><i class="c" style="width:38%"></i></span><small><b>Context 38% full</b> · 76k of 200k tokens</small><span class="g"><i class="q" style="width:${u}%"></i><i class="t${hot?' hot':''}" style="width:${Math.min(100,e)-u}%"></i></span><small><b>${say}</b> · ${why}<br>Quota ${u}% used, ${hot?'runs out before':`heading for ${e}% by`} Thursday's reset</small>`;
  $('try').innerHTML='Try: '+quota.map((q,i)=>`<button class="${i===k?'on':''}" data-k="${i}">${q[0]}</button>`).join('')}
-$('gauge').onclick=()=>$('gauge').ariaExpanded=String($('top').classList.toggle('lab'));
+$('gauge').onclick=()=>view||($('gauge').ariaExpanded=String($('top').classList.toggle('lab')));
 $('try').onclick=e=>{if(e.target.dataset.k)gauge(+e.target.dataset.k)};
 gauge(0);
 
@@ -242,32 +243,39 @@ $('panel').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.data
 msgs.addEventListener('pointerdown',()=>{$('top').classList.remove('lab');$('gauge').ariaExpanded='false';panel(false);text.blur()});
 $('kb').innerHTML=['1234567890','qwertyuiop','asdfghjkl','zxcvbnm'].map(r=>`<div>${[...r].map(c=>`<span>${c}</span>`).join('')}</div>`).join('')+'<div><span class="sp">English</span></div>';
 
-/* sheets */
+/* the overview and its views */
 let evs=[{q:'Do you want the watering on a timer?',o:['Yes, twice a day','No, by hand']},{q:'Which frost date should I plan from?',o:['The average date','The latest on record']}];
 const old=['How many beds are there? · Three'];
+const todo=[['ok','Measure the beds'],['ok','Check the frost dates'],['now','Write the watering plan'],['','Finish the calendar']];
+const files=[['folder','beds',''],['folder','photos',''],['file','calendar.md','changed now'],['file','watering.md','changed 1m ago'],['file','plan.md','2 days ago'],['term','Open terminal','']];
 function events(){
  const n=evs.length;
- $('bEvents').innerHTML=ic('events')+(n?`<span class="bdg">${n}</span>`:'');$('bEvents').ariaLabel=`Events, ${n} waiting`;
- $('events').querySelector('.in').innerHTML=evs.map((e,i)=>`<div class="ev"><small>Question</small><b>${e.q}</b><div class="opts">${e.o.map((o,j)=>`<button data-i="${i}" data-j="${j}">${o}</button>`).join('')}</div></div>`).join('')+'<h3>Answered</h3>'+old.map(o=>`<div class="ev done"><b>${o}</b></div>`).join('');
+ $('more').innerHTML=ic('down')+(n?`<span class="bdg">${n}</span>`:'');
+ $('events').innerHTML='<h2>Events</h2>'+evs.map((e,i)=>`<div class="ev"><small>Question</small><b>${e.q}</b><div class="opts">${e.o.map((o,j)=>`<button data-i="${i}" data-j="${j}">${o}</button>`).join('')}</div></div>`).join('')+'<h3>Answered</h3>'+old.map(o=>`<div class="ev done"><b>${o}</b></div>`).join('');
+ const card=(v,h,k,ls)=>`<button class="card" data-v="${v}"><h2>${h}${k}</h2>${ls.map(l=>`<p>${l}</p>`).join('')}</button>`;
+ $('cards').innerHTML=card('events','Events',n?`<em class="n">${n}</em>`:'',n?evs.map(e=>`<b>${e.q}</b>`):['Nothing waits for you'])
+ +card('status','Status','<em>2 of 4 done</em>',['<b>Write the watering plan</b>','Next: finish the calendar','1 subagent running, 3m'])
+ +card('files','Files','<em>2 changed</em>',['<b>calendar.md</b> · now','<b>watering.md</b> · 1m ago'])
+ +'<button class="quit" id="quit">Retire session</button>';
 }
-$('events').onclick=e=>{const b=e.target.closest('[data-i]');if(!b)return;const [q]=evs.splice(b.dataset.i,1);old.unshift(`${q.q} · ${q.o[b.dataset.j]}`);events();if(!evs.length)show('')};
-const todo=[['ok','Measure the beds'],['ok','Check the frost dates'],['now','Write the watering plan'],['','Finish the calendar']];
-const quit='<button class="quit" id="quit">Retire session</button>';
-$('status').querySelector('.in').innerHTML=`<h3>Context</h3><div class="bar"><i></i></div><div class="ln"><span>38% full</span><span>76k of 200k tokens</span></div>
-<h3>To do</h3>${todo.map(([c,t])=>`<div class="td ${c}"><i>${c==='ok'?ic('tick'):''}</i>${t}</div>`).join('')}
+$('events').onclick=e=>{const b=e.target.closest('[data-i]');if(!b)return;const [q]=evs.splice(b.dataset.i,1);old.unshift(`${q.q} · ${q.o[b.dataset.j]}`);events()};
+$('status').innerHTML=`<h2>Status</h2><h3>To do</h3>${todo.map(([c,t])=>`<div class="td ${c}"><i>${c==='ok'?ic('tick'):''}</i>${t}</div>`).join('')}
 <h3>Running</h3><div class="ln">Subagent: compare seed prices<span>3m</span></div>
-<h3>Session</h3><div class="ln"><span>Model</span>Opus 5.5, medium</div><div class="ln"><span>Machine</span>mizar</div><div id="end">${quit}</div>`;
-$('end').onclick=e=>{if(e.target.id==='quit')$('end').innerHTML='<div class="ask"><p>Stop this session? The chat stays readable.</p><button>Keep</button><button class="y">Retire</button></div>';else if(e.target.tagName==='BUTTON'){if(e.target.className){show('');toast('Session retired')}$('end').innerHTML=quit}};
-$('files').querySelector('.in').innerHTML=[['folder','beds',''],['folder','photos',''],['file','calendar.md','changed now'],['file','watering.md','changed 1m ago'],['file','plan.md','2 days ago'],['term','Open terminal','']].map(([i,n,t])=>`<button class="fl">${ic(i)}${n}<em>${t}</em></button>`).join('');
-const names=['events','status','files'];
-function show(n){for(const s of names)$(s).classList.toggle('on',s===n);$('dim').classList.toggle('on',!!n);if(n){text.blur();panel(false)}}
-$('who').onclick=()=>show('status');$('bEvents').onclick=()=>show('events');$('bFiles').onclick=()=>show('files');$('dim').onclick=()=>show('');
-addEventListener('keydown',e=>{if(e.key==='Escape')show('')});
-for(const n of names){const s=$(n),g=s.querySelector('.grab');let y0=null;
- g.addEventListener('pointerdown',e=>{y0=e.clientY;g.setPointerCapture(e.pointerId);s.style.transition='none'});
- g.addEventListener('pointermove',e=>{if(y0!==null)s.style.transform=`translateY(${Math.max(0,e.clientY-y0)}px)`});
- const end=e=>{if(y0===null)return;const d=e.clientY-y0;y0=null;s.style.transition=s.style.transform='';if(d>90)show('')};
- g.addEventListener('pointerup',end);g.addEventListener('pointercancel',end)}
+<h3>Session</h3><div class="ln"><span>Model</span>Opus 5.5, medium</div><div class="ln"><span>Machine</span>mizar</div>`;
+$('files').innerHTML='<h2>Files</h2>'+files.map(([i,n,t])=>`<button class="fl">${ic(i)}${n}<em>${t}</em></button>`).join('');
+const views=['cards','events','status','files'];let view='';
+function show(v){
+ const top=$('top');view=v;
+ if(v){text.blur();panel(false);for(const n of views)$(n).hidden=n!==v}
+ top.classList.remove('away');top.classList.toggle('full',!!v);top.classList.toggle('lab',v==='cards');
+ $('drop').classList.toggle('on',!!v);$('more').ariaExpanded=String(!!v);$('back').ariaLabel=v==='cards'?'Back to the chat':v?'Back to the overview':'Back to sessions';
+ if(v)$('phone').style.setProperty('--h',top.offsetHeight+'px');
+}
+const flip=()=>show(view?'':'cards');
+$('more').onclick=$('who').onclick=flip;
+$('back').onclick=()=>view==='cards'?show(''):view?show('cards'):toast('The session list comes in a later mock');
+$('cards').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.id==='quit'){show('');toast('Retiring this session',true,()=>{state(false);text.placeholder='Retired. A message wakes it.'})}else show(b.dataset.v)};
+addEventListener('keydown',e=>{if(e.key==='Escape'&&view)$('back').click()});
 events();draw();bottom();
 }
 </script>
