@@ -427,7 +427,7 @@ Tony: "can you also setup dsh and codex on lyra and capella too? with logins ple
 Done on both nodes:
 - Codex 0.178.0 copied to `~/.local/lib/codex/0.178.0`; `cxh` added to the plugin list. capella was signed in; lyra signed in by Tony with `codex login --device-auth`.
 - The DeepSeek fork built with `core/plugins/dsh/bootstrap-fork.sh layout build register` (it needs `AWM_DIR` set for `register`), and the `dsh` service enabled.
-- OpenRouter key: mizar's `openrouter` entry merged into opencode's `auth.json` (capella's own key answered 404 for the DeepSeek pin). Backups `auth.json.bak-20261220`.
+- OpenRouter key: mizar's `openrouter` entry merged into opencode's `auth.json` (lyra had none. capella's own key was replaced while every request failed, before the missing provider setting below was found, so that key may be fine). Backups `auth.json.bak-20261220`.
 - `DSH_OPENROUTER_PROVIDER = "morph/fp8"` in `[env]`, as on mizar: without it every request answers "No endpoints found". A changed `[env]` needs `gateway reload` with `restart: ["dsh"]`.
 - `houston-node` added, so the files tab works there.
 
