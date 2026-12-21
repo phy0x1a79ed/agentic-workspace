@@ -5,6 +5,7 @@
 pub mod alcor;
 pub mod metrics;
 pub mod node;
+mod quotas;
 pub mod roster;
 pub mod verbs;
 

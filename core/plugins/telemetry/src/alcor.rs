@@ -75,7 +75,8 @@ fn edges_view(f: &Fleet) -> Value {
 /// Fleet status for Houston's Machines page: the roster with each node's sessions counted and never named, the
 /// singleton services, the edge list and the plugins' declared calls without their verbs or builds.
 fn fleet_view(roster: &Roster, f: &Fleet, now: Ts) -> Value {
-    let mut nodes = roster.nodes_view(None, false, now)["nodes"].take();
+    let mut view = roster.nodes_view(None, false, now);
+    let mut nodes = view["nodes"].take();
     for n in nodes.as_array_mut().into_iter().flatten() {
         let sessions = n["sessions"].as_array().cloned().unwrap_or_default();
         let need = sessions.iter().filter(|s| s["state"] == "blocked").count();
@@ -87,7 +88,7 @@ fn fleet_view(roster: &Roster, f: &Fleet, now: Ts) -> Value {
         let entries: Vec<Value> = n["entries"].as_array().into_iter().flatten().map(|e| json!({"tool": e["tool"], "plugin": e["plugin"], "implements": e["implements"], "calls": e["calls"]})).collect();
         n["entries"] = json!(entries);
     }
-    json!({"nodes": nodes, "services": roster.services_view(&f.singles)["services"], "edges": edges_view(f)["edges"], "mesh": mesh})
+    json!({"nodes": nodes, "quotas": view["quotas"], "services": roster.services_view(&f.singles)["services"], "edges": edges_view(f)["edges"], "mesh": mesh})
 }
 
 impl RosterPart {
@@ -362,6 +363,32 @@ mod tests {
 
     fn from(node: &str) -> Caller {
         Caller { node: node.into(), ..Caller::default() }
+    }
+
+    #[test]
+    fn a_shared_weekly_limit_survives_a_reload_and_appears_once_in_both_views() {
+        let mut roster: Roster = serde_json::from_str("{}").unwrap();
+        let now = Utc::now();
+        let report = |age: i64, used: u32| {
+            let weekly = json!({"label": "Current week (all models)", "used_percent": used,
+                "resets_at_ms": now.timestamp_millis() + 5 * 86_400_000});
+            let session = json!({"label": "Current session", "used_percent": 88, "resets_at_ms": now.timestamp_millis() + 60_000});
+            let allowance = json!({"service": "claude", "at_ms": now.timestamp_millis() - age, "windows": [session, weekly]});
+            vec![serde_json::from_value(json!({"type": "hello"})).unwrap(),
+                 Item::Harnesses { rows: vec![json!({"allowance": [allowance]})] }]
+        };
+        roster.apply("mizar", report(0, 20), now);
+        roster.apply("lyra", report(60_000, 19), now);
+        let restored: Roster = serde_json::from_value(serde_json::to_value(&roster).unwrap()).unwrap();
+        let view = restored.nodes_view(None, false, now);
+        assert_eq!(view["quotas"], fleet_view(&restored, &Fleet::default(), now)["quotas"]);
+        assert_eq!(view["quotas"].as_array().unwrap().len(), 1);
+        let q = &view["quotas"][0];
+        assert_eq!(q["used_percent"], 20.0);
+        assert_eq!(q["budget_points"], 16.0);
+        assert_eq!(q["pace_basis"], "since_reset");
+        assert!(q["rate_24h"].is_null() && q["rate_7d"].is_null());
+        assert!(restored.nodes_view(Some("mizar"), false, now).get("quotas").is_none());
     }
 
     #[tokio::test]

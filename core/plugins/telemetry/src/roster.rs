@@ -302,6 +302,8 @@ pub struct Roster {
     #[serde(default)]
     pub rev: u64,
     #[serde(default)]
+    quotas: crate::quotas::History,
+    #[serde(default)]
     pub nodes: BTreeMap<String, NodeState>,
     #[serde(default)]
     pub seats: BTreeMap<String, Value>,
@@ -336,6 +338,9 @@ impl Roster {
             out.changed.insert("nodes");
         }
         for item in items {
+            if let Item::Harnesses { rows } = &item {
+                self.quotas.record(rows, now.timestamp_millis());
+            }
             apply_item(state, node, item, silent_from, now, &mut out);
         }
         let cutoff = now - Duration::days(USAGE_WINDOW_DAYS);
@@ -463,7 +468,11 @@ impl Roster {
                 row
             })
             .collect();
-        json!({"rev": self.rev, "nodes": rows})
+        let mut view = json!({"rev": self.rev, "nodes": rows});
+        if only.is_none() {
+            view["quotas"] = self.quotas.summary(now.timestamp_millis());
+        }
+        view
     }
 
     /// `telemetry services`: each singleton `(tool, host)` with its health on its host, when its

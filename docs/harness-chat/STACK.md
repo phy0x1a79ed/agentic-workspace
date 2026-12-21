@@ -25,7 +25,9 @@ Topic now: **weekly-quotas**. Tony asked "can we have some alcor service to get 
 
 Checked on 2026-12-20. Alcor's roster already receives the harness allowances. Read them through `gateway nodes`. Four machines report the same Claude and Codex limits. Count each subscription once. OpenRouter reports a credit balance. Alcor can run Chrome in a container if another provider needs it.
 
-Proposed. Show the projected usage at reset. Divide the remaining allowance by the time left to get a daily budget. Compare it to average daily usage since reset. Decide how much to hold in reserve.
+Tony chose adaptive daily budgets. Alcor's telemetry service provides the history and calculations for Houston and the secretary. The open question is where Tony wants to see the figures in Houston.
+
+Alcor's roster replaces the previous reading. Save a history to learn a typical week. On 2026-12-21 all four hosts reported the next reset on Saturday, December 26. Claude printed 3 pm and Codex reported 2:58:37 pm BC time. Keep each reset separate.
 
 State, 2026-12-20:
 - **Live:** awm release d7d0a511, with the fork link, the tree that goes round, joined waiting messages, Retire, maths and `basic` on every session's list. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair, capella and lyra; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`. lyra's and capella's lists gained `cxh` and `houston-node` in place on 2026-12-20, with `DSH_OPENROUTER_PROVIDER = "morph/fp8"` in `[env]` as on mizar (copies `.awm/config.toml.pre-harnesses-20261220`); the cloud inventory holds neither, so a cloud awm_config run drops them.
@@ -35,13 +37,13 @@ State, 2026-12-20:
 - **Held on its branch:** part/simp-harness, which moves the shared read and work code into awm-harness and needs SDK 0.4.1 (untagged): an SDK release of its own, with small behaviour fixes (cxh work_output past the end refuses instead of hanging; dsh error and stopped states).
 - **Later, from the simplify review:** a manifest-level caller list in the SDK instead of the hand-written houston gates; plan asked once per wait; a cheap stat for file cards instead of a 1 MiB read; cch transcript scan caching; refresh only the node whose sessions changed; incremental tree journal pulls; dsh tail by seq.
 
-Release with `scripts/train.sh <branch> <merge-message-file>`, run on mizar in the background (about 12 minutes). It is the script that shipped the last releases, moved into the repo. Its new parts, the trailer check and the computed restart list, are tested alone and no full train has run on it. If a node fails at the rollout, rerun `scripts/rollout.sh --restart <list> <sha>` from `projects/awm/dev`. Two trains cannot run at once, so merge parallel work into one train or queue it.
+Run `scripts/train.sh <branch> <merge-message-file>` on mizar in the background. It shipped `bbe9061f` to all seven nodes. If a node fails at rollout, rerun `scripts/rollout.sh --restart <list> <sha>` from `projects/awm/dev`. Two trains cannot run at once.
 
 Give each parallel subagent its own worktree and branch, because they share this checkout otherwise. Rust tests run on capella in `~/tmp-75d8-test`, a detached worktree of awm with a warm build cache (11 GB in `~/.cache/awm-target/tmp-75d8-test`). It holds one commit at a time. Remove both when the support ends. The page's browser checks are in `~/.local/state/houston-tree-mock` on mizar.
 
 ## Waiting on the user
 
-- weekly-quotas: use the full weekly allowance or leave a reserve?
+- weekly-quotas/display: where should Houston show the weekly figures?
 - The Retire button, live in d7d0a511. Tony: "cant retire session on houston, no button". The button was there but styled as a dim label, and it now has a border. That this was the cause is a guess. If he still sees none, ask which session: the button needs the session to be in Houston's list.
 - Whether the tree now shows gen3d/solver hanging off gen3d/topology.
 - Not confirmed by Tony: drag and drop, pasting a picture on the phone, Codex `/clear`, Force on a busy Codex session.
@@ -51,6 +53,7 @@ Give each parallel subagent its own worktree and branch, because they share this
 ## Stack (top first)
 
 - weekly-quotas: the current topic, above.
+  - display: decide where to show usage and pace.
 - capella-listing: seen 2026-12-20 from mizar. `reflection list_other` with `node: capella` printed each session three times, labelled capella, lyra and mizar, and answered "node capella is not in the catalogue". `harness-ds list` refused `node` minutes after dsh came up on lyra and capella. Not rechecked. Check that DeepSeek sessions there show in Houston and start from it: the setup was tested on each node, not through Houston.
 - inventory: the cloud inventory does not hold the plugin lists that were edited in place on altair, lyra and capella, so a cloud awm_config run drops them.
 - stop-comes-back: a Claude session on capella that `reflection stop_other` stopped came back about 15 s later as "resumed-51ebbd93". Cause not found.
@@ -185,11 +188,17 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Workers
 
-No workers are running. Commit `632ec1f5` adds the slash menu. All 18 Houston tests passed. Browser checks with a mock API covered Claude, Codex and DeepSeek. The menu omits project and synced skills. It leaves Claude's `/usage` disabled because only its headless form was verified.
+The quota worker returned the history and pacing calculations for review. See `API.md` under Weekly quotas.
+
+Release `bbe9061f` shipped the slash menu. All 18 Houston tests passed. Browser checks with a mock API covered Claude, Codex and DeepSeek. The menu omits project and synced skills. It leaves Claude's `/usage` disabled because only its headless form was verified.
 
 Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4 (journal 5704341c-cf6a-4704-8443-fe0a54597f9b).
 
 ## Closed
+
+- weekly-quotas/patterns: let the usual weekly pattern shape the daily budget.
+
+- weekly-quotas/target-and-rates: target 100% by reset and show trailing 24-hour and 7-day rates.
 
 - slash-commands: pass commands through and grey out interactive commands.
 
