@@ -14,6 +14,7 @@ name
 
 ## Waiting on the user
 
+- authenticator trial: step 1 is the app alone on his phone with made-up accounts. Step 2 is the relay on deneb, the plugin on alcor and the sync program on capella or lyra. Step 3 is a week connected. Asked on 2026-12-21 to start step 1. The signing keys get copied off altair first.
 - name: Iris, Milo, Wren, his own pick, or later with the secretary.
 - Tony renews mizar's Claude sign-in by hand between 2026-12-19 and 2026-12-22, because `credentials` will not exist by then. He was told on 2026-12-17.
 
@@ -52,7 +53,7 @@ name
 
 ## Workers
 
-Both builders finished on 2026-12-19 and were retired on 2026-12-20 at Tony's request. The combined journal is 11424a46-83b2-46cb-934d-8d750d718a89 in `authenticator/feat-acceptance`. Tony picked Opus's build on 2026-12-20: "prolly have to go with opus' / astra's is prolly not useable". A subagent of this session made two rounds of fixes (0cf9915f, c0eee6ce). A second review found no defect in the app. The third round covers the plugin's installer and the cut-off after a failed save. The full suite passed 43 of 43 after the first round and runs again on c0eee6ce. The acceptance tests for the reminder and the cut-off are merged (58e557f7). This session then runs the full suite of 43, has the changes reviewed, and plans the trial on his phone with made-up accounts. The start commit is e892af2a of project `authenticator`. The project has no backup remote.
+Both builders finished on 2026-12-19 and were retired on 2026-12-20 at Tony's request. The combined journal is 11424a46-83b2-46cb-934d-8d750d718a89 in `authenticator/feat-acceptance`. Tony picked Opus's build on 2026-12-20: "prolly have to go with opus' / astra's is prolly not useable". A subagent of this session made two rounds of fixes (0cf9915f, c0eee6ce). A second review found no defect in the app. The third round fixed the plugin's installer and the cut-off after a failed save (b2afb6fd). The app is unchanged since c0eee6ce, which passed 43 of 43. The acceptance tests for the reminder and the cut-off are merged (58e557f7). This session then runs the full suite of 43, has the changes reviewed, and plans the trial on his phone with made-up accounts. The start commit is e892af2a of project `authenticator`. The project has no backup remote.
 
 - `authenticator/opus` at 5b891d15, session cce7dcf8d766534e51b02064860d892183. The real 2FAS app, cut down. Build 1 in the reviews.
 - `authenticator/astra` at f8bec842, session cx01a28cca0b3b7902a60600abb1181f11. A new app around upstream's `core/otp`. Build 2 in the reviews.
