@@ -149,11 +149,19 @@ Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST 
 | `POST /api/files/<node>/upload?dir=&name=` | `{path}`. The body is the file, up to 64 MB, as `application/octet-stream`. A taken name gets a number |
 | `GET /api/term/<node>?cwd=&cols=&rows=` (WebSocket) | below |
 | `GET /api/machines?node=&after=` | `telemetry metrics` of alcor. With `node` it holds until that node sends a sample, at most 20 s |
-| `GET /api/fleet` | `telemetry fleet` of alcor: `{nodes, services, edges, mesh}`. `nodes` count each node's sessions as `{all, need}` and name none. `mesh` holds each node's tools with their declared calls, and the call counts |
+| `GET /api/fleet` | Alcor returns `{nodes, services, edges, mesh, quotas}`. Each node gives session counts `{all, need}` without names. The mesh shows declared calls and their counts. |
 | `GET /api/voice` (WebSocket) | below |
 | `GET /api/live` (WebSocket) | below |
 
 Errors are `{error: <code>, detail}`. Times in `me` and the sessions are epoch milliseconds. `GET .../read` answers 409 `stale_cursor` for a cursor that no longer fits, 404 `gone` for a session that is gone, and 501 `unsupported` for a harness with no `read`.
+
+### Weekly quotas
+
+Read `quotas` from the fleet response or from `gateway nodes` without a node filter. Use one row per service and weekly limit. The harnesses give no account ID, so this assumes all machines share one subscription per provider. Keep model limits separate from the overall limit.
+
+Show `rate_24h` and `rate_7d` in percentage points of the weekly allowance per day. A null means the history is insufficient. A positive `difference_points` means usage exceeds the median for this point in the week. A `projected_percent` above 100 means the current pace would exhaust the allowance before reset.
+
+Use `budget_points` for the period from `at_ms` to `budget_until_ms`. It ends after 24 hours or at reset, whichever comes first. Multiply the rate named by `pace_basis` by `pace_multiplier` to get the recommended rate. When `adaptive` is false, the budget spreads the remaining allowance evenly.
 
 ### The tree
 

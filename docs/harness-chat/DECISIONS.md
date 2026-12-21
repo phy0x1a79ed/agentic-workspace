@@ -461,4 +461,4 @@ Tony said "Like typically I'd be at x usage now and so we are above or below etc
 
 Compare current usage with typical usage at the same point in past weeks. Give busier days a larger share of the remaining quota. Keep the target at 100% by each reset. Use an even pace while the history builds.
 
-The alcor quota worker owns this calculation.
+Alcor's telemetry service provides this calculation to both readers. See `API.md` under Weekly quotas.

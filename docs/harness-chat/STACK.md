@@ -37,7 +37,7 @@ State, 2026-12-20:
 - **Held on its branch:** part/simp-harness, which moves the shared read and work code into awm-harness and needs SDK 0.4.1 (untagged): an SDK release of its own, with small behaviour fixes (cxh work_output past the end refuses instead of hanging; dsh error and stopped states).
 - **Later, from the simplify review:** a manifest-level caller list in the SDK instead of the hand-written houston gates; plan asked once per wait; a cheap stat for file cards instead of a 1 MiB read; cch transcript scan caching; refresh only the node whose sessions changed; incremental tree journal pulls; dsh tail by seq.
 
-Release with `scripts/train.sh <branch> <merge-message-file>`, run on mizar in the background (about 12 minutes). It is the script that shipped the last releases, moved into the repo. Its new parts, the trailer check and the computed restart list, are tested alone and no full train has run on it. If a node fails at the rollout, rerun `scripts/rollout.sh --restart <list> <sha>` from `projects/awm/dev`. Two trains cannot run at once, so merge parallel work into one train or queue it.
+Run `scripts/train.sh <branch> <merge-message-file>` on mizar in the background. It shipped `bbe9061f` to all seven nodes. If a node fails at rollout, rerun `scripts/rollout.sh --restart <list> <sha>` from `projects/awm/dev`. Two trains cannot run at once.
 
 Give each parallel subagent its own worktree and branch, because they share this checkout otherwise. Rust tests run on capella in `~/tmp-75d8-test`, a detached worktree of awm with a warm build cache (11 GB in `~/.cache/awm-target/tmp-75d8-test`). It holds one commit at a time. Remove both when the support ends. The page's browser checks are in `~/.local/state/houston-tree-mock` on mizar.
 
@@ -188,7 +188,7 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Workers
 
-The quota worker implements history and pacing in alcor's telemetry service.
+The quota worker returned the history and pacing calculations for review. See `API.md` under Weekly quotas.
 
 Release `bbe9061f` shipped the slash menu. All 18 Houston tests passed. Browser checks with a mock API covered Claude, Codex and DeepSeek. The menu omits project and synced skills. It leaves Claude's `/usage` disabled because only its headless form was verified.
 
