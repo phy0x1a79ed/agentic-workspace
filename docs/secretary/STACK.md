@@ -31,6 +31,7 @@ name
 
 - name: "I want like a real person name."
 - order: how it ships beside the Houston build.
+  - Found on 2026-12-21: an agent in the gateway's account can ask the authenticator for codes in the browser plugin's name, with `keys/plugins/browser.key` or with `keys/node.key`. Real logins stay at confirm or never until awm closes both. That takes two changes: the browser plugin gets an account of its own, and the SDK admits callers of `authenticator-codes` only against a pinned browser key. The same hole applies to the `secrets` plugin's design.
 - conversation: "some mechanism which probably involves like a skill among other infrastructure to allow conversations", with "no long essays", "knowing when to talk, knowing when I've finished saying what I needed to say, taking turns". Other agents reuse it. He uses it "mostly from like when I'm driving", and this agent pilots it.
   - Houston's voice decision covers speech to text that Tony checks before he sends it. It has no speech out and no hands-free turn taking.
   - Tony, 2026-12-17: "Let's do the conversation skill at the end."
@@ -51,7 +52,7 @@ name
 
 ## Workers
 
-Both builders finished on 2026-12-19 and were retired on 2026-12-20 at Tony's request. The combined journal is 11424a46-83b2-46cb-934d-8d750d718a89 in `authenticator/feat-acceptance`. Tony picked Opus's build on 2026-12-20: "prolly have to go with opus' / astra's is prolly not useable". A subagent of this session made the eight fixes (0cf9915f) and now makes nine more that a review of them found. One of these decides whether the plugin can run under its own account with today's awm. The acceptance tests for the reminder and the cut-off are merged (58e557f7). This session then runs the full suite of 43, has the changes reviewed, and plans the trial on his phone with made-up accounts. The start commit is e892af2a of project `authenticator`. The project has no backup remote.
+Both builders finished on 2026-12-19 and were retired on 2026-12-20 at Tony's request. The combined journal is 11424a46-83b2-46cb-934d-8d750d718a89 in `authenticator/feat-acceptance`. Tony picked Opus's build on 2026-12-20: "prolly have to go with opus' / astra's is prolly not useable". A subagent of this session made two rounds of fixes (0cf9915f, c0eee6ce). A second review found no defect in the app. The third round covers the plugin's installer and the cut-off after a failed save. The full suite passed 43 of 43 after the first round and runs again on c0eee6ce. The acceptance tests for the reminder and the cut-off are merged (58e557f7). This session then runs the full suite of 43, has the changes reviewed, and plans the trial on his phone with made-up accounts. The start commit is e892af2a of project `authenticator`. The project has no backup remote.
 
 - `authenticator/opus` at 5b891d15, session cce7dcf8d766534e51b02064860d892183. The real 2FAS app, cut down. Build 1 in the reviews.
 - `authenticator/astra` at f8bec842, session cx01a28cca0b3b7902a60600abb1181f11. A new app around upstream's `core/otp`. Build 2 in the reviews.
