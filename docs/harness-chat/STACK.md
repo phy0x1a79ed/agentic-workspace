@@ -188,7 +188,9 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Workers
 
-The quota worker returned the history and pacing calculations for review. See `API.md` under Weekly quotas.
+Tony leads the GUI walkthrough with `harness-chat/gui-redesign` in `awm/houston-gui` on mizar. He said "I will walk through it with them". Keep the redesign discussion there and the support queue here.
+
+Release `e2e36b29` shipped weekly quotas on alcor. See `API.md` under Weekly quotas.
 
 Release `bbe9061f` shipped the slash menu. All 18 Houston tests passed. Browser checks with a mock API covered Claude, Codex and DeepSeek. The menu omits project and synced skills. It leaves Claude's `/usage` disabled because only its headless form was verified.
 
