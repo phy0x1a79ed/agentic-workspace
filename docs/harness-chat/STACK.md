@@ -188,7 +188,7 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Workers
 
-Tony leads the GUI walkthrough with `harness-chat/gui-redesign` in `awm/houston-gui` on mizar. He said "I will walk through it with them". Keep the redesign discussion there and the support queue here.
+Tony leads the GUI walkthrough with `houston-gui/redesign` in `awm/houston-gui` on mizar. Keep the redesign discussion there and the support queue here.
 
 Release `e2e36b29` shipped weekly quotas on alcor. See `API.md` under Weekly quotas.
 
