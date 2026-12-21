@@ -20,9 +20,7 @@ chat-bars
 ## Stack
 
 - walkthrough: "redesign the GUI? I will walk through it with them"
-  - chat-bars: "The stacked top bars. This needs to be easier to view events, status, and go back. The retire button does not need to be always shown." Mocked as one floating row. The name opens Status, Events and Files have buttons, all three are sheets over the chat, and Retire is at the end of Status. The row hides on scroll down.
-  - typing-space: "The typing space is awkward on mobile. Lots of wasted space." One line at rest, and full width with a button row "as soon as the message doesn't fit 1 line". Share, clear, voice and send. Six lines, then it scrolls. Mocked, not accepted yet.
-  - plus-share: "function more like a share to a chat like discord and we chat". A panel of labelled buttons in the keyboard's place. A website cannot list recent photos. Mocked, not accepted yet.
+  - chat-bars: "The stacked top bars. This needs to be easier to view events, status, and go back. The retire button does not need to be always shown." Mocked as one floating row. The name opens Status, Events and Files have buttons, all three are sheets over the chat, and Retire is at the end of Status. The row hides on scroll down. Second round: "session title, then model and effort as sub title. Context and quota can be thin bars with different colours. Click for label". The quota bar shows the used part, then a paler part to where the last 24 hours' pace lands at the reset, red when that passes 100%. The data is `quotas` in `docs/harness-chat/API.md`: land at `used + (100 - used) / pace_multiplier`, so the usual weekly pattern counts.
   - bars-hide: "Top and bottom search and tabs bars should hide." Covers Chrome's address bar and the home tabs. The page scrolls inside itself, so Chrome never hides its bar.
 - desktop: "At the end of all this, we can make a pass at the desktop versions too."
 
@@ -32,4 +30,5 @@ None.
 
 ## Closed
 
-None.
+- typing-space
+- plus-share
