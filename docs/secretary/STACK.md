@@ -14,13 +14,12 @@ name
 
 ## Waiting on the user
 
-- authenticator: Tony asked on 2026-12-20: "walk me through a review of the 2 implementations". Do this before he picks. One part per message, both builds side by side, in this order: what each app is, key storage and the lock, how a code travels, pairing and USB sync, backup and recovery, the relay and the plugin, how honest the tests are, upkeep and license, then the pick. Part 1 was presented on 2026-12-20. Part 2 is next.
-- authenticator: pick Opus's build, and let its builder make the fixes before the phone test. Recommended 2026-12-19.
 - name: Iris, Milo, Wren, his own pick, or later with the secretary.
 - Tony renews mizar's Claude sign-in by hand between 2026-12-19 and 2026-12-22, because `credentials` will not exist by then. He was told on 2026-12-17.
 
 ## Preferences
 
+- 2026-12-20: use subagents only, no top-level sessions. "please only use subagent(s) from now on"
 - 2026-12-18: leave details of how the secretary works day to day for Tony and the secretary to settle once it runs. On the reader's details: "this is a conversation between me and teh secretary". The same held for the summary times.
 - 2026-12-18: leave an out-of-scope detail out entirely. "out of scope. out of mind. other wise it becomes, "oh, here is a detail but please ignore it""
 - 2026-12-17: depth-first interview. "Let's just DFS interview and scope this out for now."
@@ -52,7 +51,7 @@ name
 
 ## Workers
 
-Both builders finished on 2026-12-19 and were retired on 2026-12-20 at Tony's request. The combined journal is 11424a46-83b2-46cb-934d-8d750d718a89 in `authenticator/feat-acceptance`. The fixes go to a new session after he picks. The start commit is e892af2a of project `authenticator`. The project has no backup remote.
+Both builders finished on 2026-12-19 and were retired on 2026-12-20 at Tony's request. The combined journal is 11424a46-83b2-46cb-934d-8d750d718a89 in `authenticator/feat-acceptance`. Tony picked Opus's build on 2026-12-20: "prolly have to go with opus' / astra's is prolly not useable". A subagent of this session makes the eight fixes in `authenticator/opus`. This session then adds acceptance tests for the reminder and the cut-off, runs the full suite, has the changes reviewed, and plans the trial on his phone with made-up accounts. The start commit is e892af2a of project `authenticator`. The project has no backup remote.
 
 - `authenticator/opus` at 5b891d15, session cce7dcf8d766534e51b02064860d892183. The real 2FAS app, cut down. Build 1 in the reviews.
 - `authenticator/astra` at f8bec842, session cx01a28cca0b3b7902a60600abb1181f11. A new app around upstream's `core/otp`. Build 2 in the reviews.
