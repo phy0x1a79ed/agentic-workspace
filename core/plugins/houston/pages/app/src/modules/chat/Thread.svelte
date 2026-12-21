@@ -226,7 +226,7 @@
       <button class="plink" class:wait={plan.waiting} onclick={() => ctx.space.post('open_event', { entry: plan })}>{plan.title}{plan.waiting ? ' · waiting for you' : ''}</button>
     {/if}
   </div>
-  <Composer draftKey="{node}/{id}" onsend={sendText} {ctx} {node} {planning} onplan={switching || !session || session.state === 'stopped' ? undefined : switchPlan} />
+  <Composer draftKey="{node}/{id}" onsend={sendText} {ctx} {node} platform={session?.platform} {planning} onplan={switching || !session || session.state === 'stopped' ? undefined : switchPlan} />
 </div>
 
 <style>
