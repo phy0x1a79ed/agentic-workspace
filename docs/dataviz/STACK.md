@@ -10,7 +10,7 @@
 
 ## Waiting on the user
 
-- `form`: not asked yet. First question: what does stage 1 decide from, and when is it unsure enough to ask?
+- `form`: which of the 16 candidate templates to keep, merge, cut or add. Gallery: https://claude.ai/artifact/Tjt87JMnHg6dFh753FegpP (private; upright points are his corrections, italic ones are the agent's reading)
 
 ## Preferences
 
@@ -18,7 +18,9 @@
 
 ## Stack
 
-- `form`: stage 1, how the agent identifies the visualization, and when it asks
+- `form`: stage 1, how the agent identifies the visualization
+  - Tony, 2026-12-20: no explicit ask condition. The skill is a guide and the agent asks when unsure. The guide is compositional, in the order the agent works: decompose (how many panels), a catalogue of templates (rough layout and key points), implementation style (no grid lines, Arial, palettes, a starter HTML template with a light/dark toggle at the top right, shared axes), then review pointers curated from what he looked at and questioned.
+  - Tony, 2026-12-20: a draft of the skill is "too eager" and not one-shottable. First gather the visualization sessions and curate a set of figure templates.
   - `tuning`: how a correction feeds back so the next request needs less specification
 - `style`: stage 2, the style template
   - `style-contexts`: report page versus manuscript figure, where fonts differ
