@@ -25,7 +25,7 @@ Topic now: **weekly-quotas**. Tony asked "can we have some alcor service to get 
 
 Checked on 2026-12-20. Alcor's roster already receives the harness allowances. Read them through `gateway nodes`. Four machines report the same Claude and Codex limits. Count each subscription once. OpenRouter reports a credit balance. Alcor can run Chrome in a container if another provider needs it.
 
-Current question, weekly-quotas/patterns. Tony said "Like typically I'd be at x usage now and so we are above or below etc." Compare usage with the median at the same point in previous weeks. Decide whether that pattern should also shape the daily budget.
+Tony chose adaptive daily budgets. Alcor's telemetry service provides the history and calculations for Houston and the secretary. The open question is where Tony wants to see the figures in Houston.
 
 Alcor's roster replaces the previous reading. Save a history to learn a typical week. On 2026-12-21 all four hosts reported the next reset on Saturday, December 26. Claude printed 3 pm and Codex reported 2:58:37 pm BC time. Keep each reset separate.
 
@@ -43,7 +43,7 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Waiting on the user
 
-- weekly-quotas/patterns: should the usual weekly pattern also shape the daily budget?
+- weekly-quotas/display: where should Houston show the weekly figures?
 - The Retire button, live in d7d0a511. Tony: "cant retire session on houston, no button". The button was there but styled as a dim label, and it now has a border. That this was the cause is a guess. If he still sees none, ask which session: the button needs the session to be in Houston's list.
 - Whether the tree now shows gen3d/solver hanging off gen3d/topology.
 - Not confirmed by Tony: drag and drop, pasting a picture on the phone, Codex `/clear`, Force on a busy Codex session.
@@ -53,7 +53,7 @@ Give each parallel subagent its own worktree and branch, because they share this
 ## Stack (top first)
 
 - weekly-quotas: the current topic, above.
-  - patterns: compare current usage with the usual point in the week.
+  - display: decide where to show usage and pace.
 - capella-listing: seen 2026-12-20 from mizar. `reflection list_other` with `node: capella` printed each session three times, labelled capella, lyra and mizar, and answered "node capella is not in the catalogue". `harness-ds list` refused `node` minutes after dsh came up on lyra and capella. Not rechecked. Check that DeepSeek sessions there show in Houston and start from it: the setup was tested on each node, not through Houston.
 - inventory: the cloud inventory does not hold the plugin lists that were edited in place on altair, lyra and capella, so a cloud awm_config run drops them.
 - stop-comes-back: a Claude session on capella that `reflection stop_other` stopped came back about 15 s later as "resumed-51ebbd93". Cause not found.
@@ -188,11 +188,15 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Workers
 
-No workers are running. Commit `632ec1f5` adds the slash menu. All 18 Houston tests passed. Browser checks with a mock API covered Claude, Codex and DeepSeek. The menu omits project and synced skills. It leaves Claude's `/usage` disabled because only its headless form was verified.
+The quota worker implements history and pacing in alcor's telemetry service.
+
+Release `bbe9061f` shipped the slash menu. All 18 Houston tests passed. Browser checks with a mock API covered Claude, Codex and DeepSeek. The menu omits project and synced skills. It leaves Claude's `/usage` disabled because only its headless form was verified.
 
 Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4 (journal 5704341c-cf6a-4704-8443-fe0a54597f9b).
 
 ## Closed
+
+- weekly-quotas/patterns: let the usual weekly pattern shape the daily budget.
 
 - weekly-quotas/target-and-rates: target 100% by reset and show trailing 24-hour and 7-day rates.
 

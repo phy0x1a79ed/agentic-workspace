@@ -452,3 +452,13 @@ Tony chose "A" for 100% by reset. He added "Then using the last day and last 7 d
 Use the full allowance by each subscription's own reset. Show the trailing 24-hour and 7-day rates. Count consumption across resets without treating a reset as negative usage. Mark incomplete history until enough readings arrive.
 
 This sets the calculation for the proposed alcor service.
+
+## weekly-quotas/patterns, 2026-12-21
+
+Should the usual weekly pattern also guide the daily budget?
+
+Tony said "Like typically I'd be at x usage now and so we are above or below etc." He chose "B" to adapt the budget.
+
+Compare current usage with typical usage at the same point in past weeks. Give busier days a larger share of the remaining quota. Keep the target at 100% by each reset. Use an even pace while the history builds.
+
+The alcor quota worker owns this calculation.
