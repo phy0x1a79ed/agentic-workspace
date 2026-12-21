@@ -25,7 +25,9 @@ Topic now: **weekly-quotas**. Tony asked "can we have some alcor service to get 
 
 Checked on 2026-12-20. Alcor's roster already receives the harness allowances. Read them through `gateway nodes`. Four machines report the same Claude and Codex limits. Count each subscription once. OpenRouter reports a credit balance. Alcor can run Chrome in a container if another provider needs it.
 
-Proposed. Show the projected usage at reset. Divide the remaining allowance by the time left to get a daily budget. Compare it to average daily usage since reset. Decide how much to hold in reserve.
+Current question, weekly-quotas/patterns. Tony said "Like typically I'd be at x usage now and so we are above or below etc." Compare usage with the median at the same point in previous weeks. Decide whether that pattern should also shape the daily budget.
+
+Alcor's roster replaces the previous reading. Save a history to learn a typical week. On 2026-12-21 all four hosts reported the next reset on Saturday, December 26. Claude printed 3 pm and Codex reported 2:58:37 pm BC time. Keep each reset separate.
 
 State, 2026-12-20:
 - **Live:** awm release d7d0a511, with the fork link, the tree that goes round, joined waiting messages, Retire, maths and `basic` on every session's list. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair, capella and lyra; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`. lyra's and capella's lists gained `cxh` and `houston-node` in place on 2026-12-20, with `DSH_OPENROUTER_PROVIDER = "morph/fp8"` in `[env]` as on mizar (copies `.awm/config.toml.pre-harnesses-20261220`); the cloud inventory holds neither, so a cloud awm_config run drops them.
@@ -41,7 +43,7 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Waiting on the user
 
-- weekly-quotas: use the full weekly allowance or leave a reserve?
+- weekly-quotas/patterns: should the usual weekly pattern also shape the daily budget?
 - The Retire button, live in d7d0a511. Tony: "cant retire session on houston, no button". The button was there but styled as a dim label, and it now has a border. That this was the cause is a guess. If he still sees none, ask which session: the button needs the session to be in Houston's list.
 - Whether the tree now shows gen3d/solver hanging off gen3d/topology.
 - Not confirmed by Tony: drag and drop, pasting a picture on the phone, Codex `/clear`, Force on a busy Codex session.
@@ -51,6 +53,7 @@ Give each parallel subagent its own worktree and branch, because they share this
 ## Stack (top first)
 
 - weekly-quotas: the current topic, above.
+  - patterns: compare current usage with the usual point in the week.
 - capella-listing: seen 2026-12-20 from mizar. `reflection list_other` with `node: capella` printed each session three times, labelled capella, lyra and mizar, and answered "node capella is not in the catalogue". `harness-ds list` refused `node` minutes after dsh came up on lyra and capella. Not rechecked. Check that DeepSeek sessions there show in Houston and start from it: the setup was tested on each node, not through Houston.
 - inventory: the cloud inventory does not hold the plugin lists that were edited in place on altair, lyra and capella, so a cloud awm_config run drops them.
 - stop-comes-back: a Claude session on capella that `reflection stop_other` stopped came back about 15 s later as "resumed-51ebbd93". Cause not found.
@@ -190,6 +193,8 @@ No workers are running. Commit `632ec1f5` adds the slash menu. All 18 Houston te
 Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4 (journal 5704341c-cf6a-4704-8443-fe0a54597f9b).
 
 ## Closed
+
+- weekly-quotas/target-and-rates: target 100% by reset and show trailing 24-hour and 7-day rates.
 
 - slash-commands: pass commands through and grey out interactive commands.
 

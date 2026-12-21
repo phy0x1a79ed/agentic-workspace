@@ -442,3 +442,13 @@ Tony said "I just want a passthrough of the harness' slash commands" and "lets l
 Show the current harness's own commands. Pass the chosen command and arguments through unchanged. Grey out commands that open terminal dialogs or that the harness cannot accept from chat. Keep confirmation for commands that discard context.
 
 Commit `632ec1f5` adds the menu. The adapters have no common way to list commands. Check the built-in lists when a harness changes version. Houston also reads the session host's Claude skills folder.
+
+## weekly-quotas/target-and-rates, 2026-12-21
+
+How much weekly quota should the pacing advice aim to use, and which rates should it show?
+
+Tony chose "A" for 100% by reset. He added "Then using the last day and last 7 day rates would prolly be good."
+
+Use the full allowance by each subscription's own reset. Show the trailing 24-hour and 7-day rates. Count consumption across resets without treating a reset as negative usage. Mark incomplete history until enough readings arrive.
+
+This sets the calculation for the proposed alcor service.
