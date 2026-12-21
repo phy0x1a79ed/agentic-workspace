@@ -2,15 +2,15 @@
 
 **Goal.** Tony hands an agent a table or data product. Through a series of questions the agent works out which figures it should show, then lays them out in the style Tony normally arrives at after several rounds of corrections. Tony calls this a stretch goal.
 
-**Decisions.** `docs/dataviz/DECISIONS.md`, written when the first topic closes.
+**Decisions.** `docs/dataviz/DECISIONS.md`. **Findings from past sessions.** `docs/dataviz/FINDINGS.md`.
 
 ## Current
 
-`flow`
+`form`
 
 ## Waiting on the user
 
-- `flow`: does the agent question first, or draw candidate figures early and let Tony pick?
+- `form`: not asked yet. First question: what does stage 1 decide from, and when is it unsure enough to ask?
 
 ## Preferences
 
@@ -18,14 +18,16 @@
 
 ## Stack
 
-- `flow`: what happens between "here is a table" and the first figure
-- `form`: how the agent picks bar, stacked bar, scatter, interval, tree and so on
-- `style`: the rules Tony keeps correcting toward
+- `form`: stage 1, how the agent identifies the visualization, and when it asks
+  - `tuning`: how a correction feeds back so the next request needs less specification
+- `style`: stage 2, the style template
   - `style-contexts`: report page versus manuscript figure, where fonts differ
   - `lipidomics`: what made the first page showy and the tree view better
 - `code`: shared plotting code or written rules only
 - `home`: where it lives. Provisional: awm `core/skills`, not confirmed
+  - `name`: "use dataviz" collides with the bundled `dataviz` skill
 - `test`: how to tell it works. Idea: replay past tables and count corrections
+- `story-arc`: an outer skill that draws a series of figures as a story. Tony: "later"
 
 ## Workers
 
@@ -33,7 +35,7 @@ None.
 
 ## Closed
 
-None.
+- `flow`: two stages, identify then implement; ask only when stage 1 cannot decide
 
 ## Evidence
 
