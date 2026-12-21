@@ -37,10 +37,10 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 #top.away{transform:translateY(-100%)}
 #top>*{pointer-events:auto}
 .r1{display:flex;align-items:center;gap:8px}
-#gauge{display:grid;grid-template-columns:1fr 1fr;gap:0 10px;width:100%;padding:11px 6px 9px;text-align:left;align-items:start}
+#gauge{display:grid;gap:4px;width:100%;padding:10px 6px 9px;text-align:left}
 .g{height:4px;border-radius:2px;background:var(--s3);overflow:hidden;display:flex}
 .g i{height:100%}.g .c{background:var(--ac)}.g .q{background:#a78bfa}.g .t{background:#a78bfa66}.g .t.hot{background:var(--dng)}
-#gauge small{font-size:13px;line-height:1.35;color:var(--tx2);padding-top:7px;display:none}#gauge small b{color:var(--tx);font-weight:600;display:block}
+#gauge small{font-size:13px;line-height:1.35;color:var(--tx2);padding:2px 0 7px;display:none}#gauge small b{color:var(--tx);font-weight:600}
 #top.lab #gauge small{display:block}
 #try{display:none;gap:6px;padding:4px 6px 0;font-size:13px;align-items:center;flex-wrap:wrap;color:var(--tx3)}#top.lab #try{display:flex}
 #try button{background:var(--s2);border-radius:16px;min-height:34px;padding:0 12px;color:var(--tx2)}#try .on{background:var(--s4);color:var(--tx)}
@@ -188,10 +188,10 @@ const state=s=>{$('work').hidden=!s};
 $('halt').onclick=()=>state(false);
 $('back').onclick=()=>toast('The session list comes in a later mock');
 
-/* used: share of the week's quota spent. ends: where the last 24 hours' pace lands at the reset. */
-const quota=[['Heavy, then slowed',68,98,'On track'],['Too fast',45,140,'Slow down to 0.6x'],['Too slow',30,62,'Speed up to 2.2x']];
-function gauge(k){const [,u,e,say]=quota[k],hot=e>105;
- $('gauge').innerHTML=`<span class="g"><i class="c" style="width:38%"></i></span><span class="g"><i class="q" style="width:${u}%"></i><i class="t${hot?' hot':''}" style="width:${Math.min(100,e)-u}%"></i></span><small><b>Context 38% full</b>76k of 200k tokens</small><small><b>${say}</b>Quota ${u}% used, ${hot?'runs out before':`heading for ${e}% by`} Thursday's reset</small>`;
+/* used: share of the week's quota spent. ends: where a normal rest of the week lands, scaled by how the last 24 hours compare with the same hours of past weeks. */
+const quota=[['Heavy, then slowed',68,98,'On track','0.7x your usual pace'],['Quiet Sunday',52,97,'On track','quiet, as usual for a Sunday'],['Too fast',45,140,'Slow down to 0.6x','1.8x your usual pace'],['Too slow',30,62,'Speed up to 2.2x','0.5x your usual pace']];
+function gauge(k){const [,u,e,say,why]=quota[k],hot=e>105;
+ $('gauge').innerHTML=`<span class="g"><i class="c" style="width:38%"></i></span><small><b>Context 38% full</b> · 76k of 200k tokens</small><span class="g"><i class="q" style="width:${u}%"></i><i class="t${hot?' hot':''}" style="width:${Math.min(100,e)-u}%"></i></span><small><b>${say}</b> · ${why}<br>Quota ${u}% used, ${hot?'runs out before':`heading for ${e}% by`} Thursday's reset</small>`;
  $('try').innerHTML='Try: '+quota.map((q,i)=>`<button class="${i===k?'on':''}" data-k="${i}">${q[0]}</button>`).join('')}
 $('gauge').onclick=()=>$('gauge').ariaExpanded=String($('top').classList.toggle('lab'));
 $('try').onclick=e=>{if(e.target.dataset.k)gauge(+e.target.dataset.k)};
