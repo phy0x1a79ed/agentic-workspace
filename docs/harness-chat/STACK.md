@@ -21,16 +21,11 @@ Tony, 2026-12-17: "I can't use the Claude app and Claude like remote control to 
 
 The build runs release by release. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways".
 
-Topic now: **slash-commands**. Tony, 2026-12-21: "possible to expose each harness' slash commands?" Told him yes: a menu that opens on `/` in the message box. Asked, not answered: what the menu shows.
-- a) Only commands that work from Houston for that session's harness: skills plus compact, clear, model, effort and plan, alike in all three (recommended).
-- b) Everything each harness has, with the ones that cannot work greyed out.
-- c) Only the skills. The rest stay buttons.
+Topic now: **weekly-quotas**. Tony asked "can we have some alcor service to get the currently weekly quota's for each subscription?" and "some math would be helpful to actually tell me how much to speed up/slow down by?" The secretary could use the same figures.
 
-Found in source, nothing tested through Houston:
-- Claude: `harness-cc send` types a slash command into the session. A command that opens a terminal menu, such as `/config`, has no way out from Houston.
-- Codex: `send` takes `/compact` and `/clear` and refuses every other command (`core/plugins/cxh/src/control.rs`). Its skills are in `~/.codex/skills`.
-- DeepSeek: `send` runs a command through the fork's `commands/execute`, and an unknown one is an error.
-- `/clear` needs `confirm: true` on Codex. Not checked: whether Houston's send passes it, and whether any harness can list its own commands.
+Checked on 2026-12-20. Alcor's roster already receives the harness allowances. Read them through `gateway nodes`. Four machines report the same Claude and Codex limits. Count each subscription once. OpenRouter reports a credit balance. Alcor can run Chrome in a container if another provider needs it.
+
+Proposed. Show the projected usage at reset. Divide the remaining allowance by the time left to get a daily budget. Compare it to average daily usage since reset. Decide how much to hold in reserve.
 
 State, 2026-12-20:
 - **Live:** awm release d7d0a511, with the fork link, the tree that goes round, joined waiting messages, Retire, maths and `basic` on every session's list. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair, capella and lyra; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`. lyra's and capella's lists gained `cxh` and `houston-node` in place on 2026-12-20, with `DSH_OPENROUTER_PROVIDER = "morph/fp8"` in `[env]` as on mizar (copies `.awm/config.toml.pre-harnesses-20261220`); the cloud inventory holds neither, so a cloud awm_config run drops them.
@@ -46,7 +41,7 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Waiting on the user
 
-- slash-commands: a, b or c above.
+- weekly-quotas: use the full weekly allowance or leave a reserve?
 - The Retire button, live in d7d0a511. Tony: "cant retire session on houston, no button". The button was there but styled as a dim label, and it now has a border. That this was the cause is a guess. If he still sees none, ask which session: the button needs the session to be in Houston's list.
 - Whether the tree now shows gen3d/solver hanging off gen3d/topology.
 - Not confirmed by Tony: drag and drop, pasting a picture on the phone, Codex `/clear`, Force on a busy Codex session.
@@ -55,7 +50,7 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Stack (top first)
 
-- slash-commands: the current topic, above.
+- weekly-quotas: the current topic, above.
 - capella-listing: seen 2026-12-20 from mizar. `reflection list_other` with `node: capella` printed each session three times, labelled capella, lyra and mizar, and answered "node capella is not in the catalogue". `harness-ds list` refused `node` minutes after dsh came up on lyra and capella. Not rechecked. Check that DeepSeek sessions there show in Houston and start from it: the setup was tested on each node, not through Houston.
 - inventory: the cloud inventory does not hold the plugin lists that were edited in place on altair, lyra and capella, so a cloud awm_config run drops them.
 - stop-comes-back: a Claude session on capella that `reflection stop_other` stopped came back about 15 s later as "resumed-51ebbd93". Cause not found.
@@ -190,13 +185,13 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Workers
 
-All four have reported, and their findings are above. Their evidence is in `/home/tony/.claude/jobs/15ae1da2/tmp/<name>/`.
-
-None is running. The layout mock is finished (`tmp/layout/index.html`), its subagent is a9b219314f5f8efa4.
+The slash menu worker builds the harness-specific menu in Houston. The discovery worker found DeepSeek's `commands/list`, Claude's stream metadata and only skills discovery on Codex.
 
 Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4 (journal 5704341c-cf6a-4704-8443-fe0a54597f9b).
 
 ## Closed
+
+- slash-commands: pass commands through and grey out interactive commands.
 
 - scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update, migrate-panel, deneb-endpoint, order, harness-side, layout, tree/layout, tree/active, columns, single-sign-in, tree/unlinked, replaced-summary (given in the chat, nothing to record)
 - tree/layout, tree/parents, tree/active, tree/unlinked: rows that bend into a ring, placed by cited, opened, started, then same scope.

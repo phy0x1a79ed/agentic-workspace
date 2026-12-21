@@ -432,3 +432,13 @@ Done on both nodes:
 - `houston-node` added, so the files tab works there.
 
 Checked: a test prompt answered "ready" on each harness on each node.
+
+## slash-commands, 2026-12-20
+
+Which commands should Houston show when Tony types `/` in the message box?
+
+Tony said "I just want a passthrough of the harness' slash commands" and "lets leave interactive commands greyed out for now".
+
+Show the current harness's own commands. Pass the chosen command and arguments through unchanged. Grey out commands that open terminal dialogs or that the harness cannot accept from chat. Keep confirmation for commands that discard context.
+
+The Houston slash menu worker owns this change.
