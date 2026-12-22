@@ -9,6 +9,7 @@ use crate::host::Host;
 use crate::index::{normalize, Entry, Flight, Found, Index, Pair};
 use crate::jobs::{find_cargo, find_on_path, glob_match, is_local_route, once, q};
 use crate::local::LocalBackend;
+use crate::speed::{self, Profile};
 use outsource_proto::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -21,6 +22,7 @@ use tokio::sync::{mpsc, oneshot, watch, OnceCell};
 pub type DoneRx = mpsc::UnboundedReceiver<Done>;
 
 const LOCAL_BANDWIDTH: f64 = 1e9;
+const SPEED_FILE: &str = "speed.json";
 /// How long a finished promise and its work dirs stay. Held materials and pulled images stay.
 const PRUNE_AFTER_S: u64 = 7 * 86400;
 /// The variables a job reads its granted cores from.
@@ -71,6 +73,7 @@ struct Saved {
     entries: Vec<Entry>,
     instances: BTreeMap<Id, Instance>,
     reviews: BTreeMap<String, Vec<Review>>,
+    held: Vec<PromiseId>,
 }
 
 #[derive(Serialize)]
@@ -79,6 +82,7 @@ struct SavedView<'a> {
     entries: Vec<&'a Entry>,
     instances: &'a BTreeMap<Id, Instance>,
     reviews: &'a BTreeMap<String, Vec<Review>>,
+    held: Vec<&'a PromiseId>,
 }
 
 #[derive(Default)]
@@ -89,8 +93,10 @@ pub(crate) struct State {
     pub index: Index,
     /// What each open bid would load this provider with if it won.
     open: HashMap<PromiseId, Load>,
-    /// The won jobs not yet finished, with when they were won.
+    /// The won jobs started and not yet finished, with when they started.
     running: HashMap<PromiseId, (Instant, Load)>,
+    /// The won jobs waiting for room, oldest first.
+    held: Vec<(PromiseId, Load)>,
     tasks: HashMap<PromiseId, tokio::task::AbortHandle>,
     /// One per running entry; dropping the sender wakes everyone waiting on it.
     waiters: HashMap<u64, watch::Sender<()>>,
@@ -117,6 +123,8 @@ pub(crate) struct Inner {
     /// What this provider registers and declines by.
     facts: Facts,
     cargo_ver: OnceCell<String>,
+    /// Kept in `speed.json`; mizar's until `seed_speed` measures this provider.
+    speed: Mutex<Profile>,
 }
 
 #[derive(Clone)]
@@ -124,11 +132,13 @@ pub struct Provider {
     pub(crate) inner: Arc<Inner>,
 }
 
-/// The cores a won job holds and the seconds it is expected to hold them.
+/// What a won job holds and the seconds it is expected to hold it, at `speed` per core.
 #[derive(Debug, Clone, Copy, Default)]
 struct Load {
     cores: u64,
+    mem_mb: u64,
     runtime_s: f64,
+    speed: f64,
 }
 
 struct Quote {
@@ -137,6 +147,8 @@ struct Quote {
     hit: Option<Hit>,
     /// What the set loads the backend with; `None` when nothing runs there.
     load: Option<Load>,
+    /// Seconds of the exec leg spent waiting for room.
+    wait: f64,
 }
 
 /// One promise's run as it goes: whether the job was handed over, and what each leg measured.
@@ -300,12 +312,12 @@ impl Provider {
             promises: saved.promises,
             instances: saved.instances,
             reviews: saved.reviews,
+            held: saved.held.into_iter().map(|p| (p, Load::default())).collect(),
             index: Index::from_entries(saved.entries),
             ..Default::default()
         };
         let inner = Arc::new(Inner {
             cfg,
-            state_dir,
             host,
             work_dir,
             backend,
@@ -317,6 +329,8 @@ impl Provider {
             apptainer,
             facts,
             cargo_ver: OnceCell::new(),
+            speed: Mutex::new(Profile::load(&state_dir.join(SPEED_FILE)).unwrap_or_default()),
+            state_dir,
         });
         tokio::spawn(route_done(done, jobs));
         let me = Provider { inner };
@@ -352,6 +366,38 @@ impl Provider {
         }
     }
 
+    /// Measures this provider once, when it keeps no profile: in process for a backend that runs
+    /// jobs on this host, and only while it runs none; else as one job through the backend.
+    pub async fn seed_speed(&self) {
+        let i = &self.inner;
+        let path = i.state_dir.join(SPEED_FILE);
+        if path.exists() {
+            return;
+        }
+        let measured = if i.backend.pooled() {
+            if i.state.lock().unwrap().promises.values().any(|r| !r.phase.is_final()) {
+                return;
+            }
+            let dir = i.work_dir.clone();
+            tokio::task::spawn_blocking(move || std::fs::create_dir_all(&dir).and_then(|()| speed::measure(&dir)))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map(|raw| Profile::from(&raw)).map_err(|e| e.to_string()))
+        } else {
+            i.bench_job().await
+        };
+        match measured {
+            Ok(p) => {
+                tracing::info!("{}: speed {p:?}", i.cfg.id);
+                if let Err(e) = crate::backend::write_json(&path, &p) {
+                    tracing::error!("{}: keeping speed: {e}", i.cfg.id);
+                }
+                *i.speed.lock().unwrap() = p;
+            }
+            Err(e) => tracing::warn!("{}: benchmark failed, pricing at mizar's speed: {e}", i.cfg.id),
+        }
+    }
+
     pub(crate) fn attach(&self, entry: &str, tx: mpsc::UnboundedSender<Envelope>) {
         self.inner.out.lock().unwrap().insert(entry.into(), tx);
     }
@@ -380,11 +426,19 @@ impl Provider {
         );
     }
 
+    /// Picks up every promise not yet final: a held one waits its turn again, any other runs.
     fn resume(&self) {
         let open: Vec<PromiseId> = {
-            let mut st = self.inner.state.lock().unwrap();
-            let ids: Vec<(PromiseId, Load)> =
-                st.promises.iter().filter(|(_, r)| !r.phase.is_final()).map(|(p, r)| (p.clone(), self.inner.load_of(&r.set))).collect();
+            let mut guard = self.inner.state.lock().unwrap();
+            let st = &mut *guard;
+            let live = |p: &PromiseId| st.promises.get(p).filter(|r| !r.phase.is_final()).map(|r| self.inner.load_of(&r.set));
+            st.held = st.held.iter().filter_map(|(p, _)| Some((p.clone(), live(p)?))).collect();
+            let ids: Vec<(PromiseId, Load)> = st
+                .promises
+                .iter()
+                .filter(|(p, r)| !r.phase.is_final() && !st.held.iter().any(|h| h.0 == **p))
+                .map(|(p, r)| (p.clone(), self.inner.load_of(&r.set)))
+                .collect();
             for (p, load) in &ids {
                 st.running.insert(p.clone(), (Instant::now(), *load));
             }
@@ -393,6 +447,7 @@ impl Provider {
         for p in open {
             self.inner.spawn_run(p);
         }
+        self.inner.start_held();
     }
 
     /// Handles one envelope addressed to this provider.
@@ -416,6 +471,7 @@ impl Provider {
             }
             Msg::Offer(a) => me.on_offer(&env, a).await,
             Msg::Award(a) => me.on_award(&env.from, a),
+            Msg::Release(r) => me.on_release(&env, r),
             Msg::Event(s) => me.on_event(s),
             Msg::Status(r) => me.on_status(&env, r).await,
             Msg::Cancel(r) => me.on_cancel(&env, r).await,
@@ -505,6 +561,7 @@ impl Inner {
             entries: st.index.finished(),
             instances: &st.instances,
             reviews: &st.reviews,
+            held: st.held.iter().map(|h| &h.0).collect(),
         };
         if let Err(e) = crate::backend::write_json(&self.state_dir.join("state.json"), &view) {
             tracing::error!("persisting state failed: {e}");
@@ -513,38 +570,75 @@ impl Inner {
 
     // ---- pricing -------------------------------------------------------------------------
 
-    /// The cores `set` gets here and the seconds it runs on them: `est_s ÷ (speed × cores)`. A
+    /// The cores `set` gets here and the seconds it runs on them: `est_s ÷ (speed × cores)`, with
+    /// the speed of the axes the set is bottlenecked by at the cores in use once it runs. A
     /// backend that shares this host grants what its running jobs leave free, within the
-    /// offer's range; any other grants the most the range and the cap allow.
+    /// offer's range; any other grants the most the range and the cap allow, on cores of its own.
     fn grant(&self, st: &State, set: &OfferSet) -> Load {
         let (count, cap) = (set.resources.count(CPUS), self.facts.consumables.get(CPUS).copied());
         let top = cap.map_or(count.max(), |c| count.max().min(c)).max(count.min());
-        let cores = match cap.filter(|_| self.backend.pooled()) {
-            Some(cap) => cap.saturating_sub(st.running.values().map(|r| r.1.cores).sum()).clamp(count.min(), top),
-            None => top,
+        let (cores, busy) = match cap.filter(|_| self.backend.pooled()) {
+            Some(cap) => {
+                let used: u64 = st.running.values().map(|r| r.1.cores).sum();
+                let cores = cap.saturating_sub(used).clamp(count.min(), top);
+                (cores, used + cores)
+            }
+            None => (top, top),
         };
-        Load { cores, runtime_s: set.est_s / (self.cfg.speed.max(1e-6) * cores.max(1) as f64) }
+        self.load(set, cores, busy)
     }
 
     /// `grant` for a promise already won, with nothing else counted.
     fn load_of(&self, set: &OfferSet) -> Load {
-        let top = set.resources.count(CPUS);
-        Load { cores: top.min().max(1), runtime_s: set.est_s / (self.cfg.speed.max(1e-6) * top.min().max(1) as f64) }
+        let cores = set.resources.count(CPUS).min().max(1);
+        self.load(set, cores, cores)
     }
 
-    /// Seconds until `load` can start, from the work this provider has already won: on a shared
-    /// host, once the cores it would take are busy, the remaining core-seconds over all its
-    /// cores; on a cluster, once `slots` jobs run, the remaining run time over the slots.
+    fn load(&self, set: &OfferSet, cores: u64, busy: u64) -> Load {
+        let speed = self.speed.lock().unwrap().speed(&set.bottleneck, busy);
+        Load { cores, mem_mb: set.resources.mem_mb(), runtime_s: set.est_s / (speed * cores.max(1) as f64), speed }
+    }
+
+    /// Seconds until `load` can start, from the work this provider has already won. On a shared
+    /// host the held jobs start in turn, oldest first, each once the cores and memory it takes
+    /// are free, and `load` starts after them. On a cluster, once `slots` jobs run, the remaining
+    /// run time over the slots.
     fn queue_wait(&self, st: &State, load: Load) -> f64 {
         let left = |since: &Instant, l: &Load| (l.runtime_s - since.elapsed().as_secs_f64()).max(0.0);
-        match self.facts.consumables.get(CPUS).copied().filter(|_| self.backend.pooled()) {
-            Some(cap) if st.running.values().map(|r| r.1.cores).sum::<u64>() + load.cores > cap => {
-                st.running.values().map(|(t, l)| left(t, l) * l.cores as f64).sum::<f64>() / cap.max(1) as f64
-            }
-            Some(_) => 0.0,
-            None if st.running.len() >= self.cfg.slots.max(1) as usize => st.running.values().map(|(t, l)| left(t, l)).sum::<f64>() / self.cfg.slots.max(1) as f64,
-            None => 0.0,
+        if !self.backend.pooled() {
+            let slots = self.cfg.slots.max(1) as usize;
+            return if st.running.len() >= slots { st.running.values().map(|(t, l)| left(t, l)).sum::<f64>() / slots as f64 } else { 0.0 };
         }
+        let mut active: Vec<(f64, Load)> = st.running.values().map(|(t, l)| (left(t, l), *l)).collect();
+        let mut now = 0.0f64;
+        for next in st.held.iter().map(|h| h.1).chain([load]) {
+            while !self.fits(active.iter().map(|a| &a.1), &next) {
+                let Some(first) = (0..active.len()).min_by(|&a, &b| active[a].0.total_cmp(&active[b].0)) else { break };
+                now = now.max(active.remove(first).0);
+            }
+            active.push((now + next.runtime_s, next));
+        }
+        now
+    }
+
+    /// Whether `load` fits beside the jobs holding `used`: always on a cluster, where each job has
+    /// its own allocation, and always when nothing runs.
+    fn fits<'a>(&self, used: impl Iterator<Item = &'a Load>, load: &Load) -> bool {
+        let (mut n, mut cores, mut mem) = (0, 0, 0);
+        for u in used {
+            (n, cores, mem) = (n + 1, cores + u.cores, mem + u.mem_mb);
+        }
+        let cap = |name: &str| self.facts.consumables.get(name).copied().unwrap_or(u64::MAX);
+        !self.backend.pooled() || n == 0 || (cores + load.cores <= cap(CPUS) && mem + load.mem_mb <= cap(MEM_MB))
+    }
+
+    /// What a shared host has free for one more job, when it holds no job waiting for room.
+    fn room(&self, st: &State) -> Option<RoomArgs> {
+        let cap = |name: &str| self.facts.consumables.get(name).copied();
+        let (cpus, mem) = (cap(CPUS)?, cap(MEM_MB)?);
+        let used = |f: fn(&Load) -> u64| st.running.values().map(|r| f(&r.1)).sum::<u64>();
+        let room = RoomArgs { provider: self.cfg.id.clone(), cpus: cpus.saturating_sub(used(|l| l.cores)), mem_mb: mem.saturating_sub(used(|l| l.mem_mb)) };
+        (self.backend.pooled() && st.held.is_empty() && room.cpus > 0).then_some(room)
     }
 
     /// Seconds to move `bytes` over `route`; `None` is a holder pushing over its own route.
@@ -721,14 +815,14 @@ impl Inner {
         }
         let hit = (all_hit && !places).then_some(if all_done { Hit::Done } else { Hit::InFlight });
         if hit.is_some() {
-            return Ok(Quote { legs: [0.0, flying, 0.0], hit, load: None });
+            return Ok(Quote { legs: [0.0, flying, 0.0], hit, load: None, wait: 0.0 });
         }
         let load = runs.then_some(load);
+        let wait = load.map_or(0.0, |l| self.queue_wait(&st, l));
         if let Some(l) = load {
-            exec += self.queue_wait(&st, l);
             st.open.insert(promise.to_string(), l);
         }
-        Ok(Quote { legs: [stage, exec + flying, ret], hit, load })
+        Ok(Quote { legs: [stage, exec + wait + flying, ret], hit, load, wait })
     }
 
     async fn on_offer(&self, env: &Envelope, a: OfferArgs) {
@@ -736,13 +830,16 @@ impl Inner {
             return self.reply_env(env.reply(&raise_msg(raise::BAD_ARGS, "offer carries no promise")));
         };
         let bid = match self.quote(&promise, &a.set, &a.inbound) {
-            Ok(Quote { mut legs, hit, load }) => {
+            Ok(Quote { mut legs, hit, load, wait }) => {
                 let granted = a.set.resources.granted(load.map_or(1, |l| l.cores));
                 if load.is_some() {
                     legs[1] += self.backend.start_eta(&granted).await;
                 }
                 let mut values: BTreeMap<String, f64> = LEGS.iter().zip(legs).map(|(l, v)| (l.to_string(), v)).collect();
                 values.insert(UTILIZATION.into(), self.backend.utilization(&granted));
+                if let Some(l) = load {
+                    values.extend([(WAIT.to_string(), wait), (SPEED.to_string(), l.speed)]);
+                }
                 BidArgs { promise, provider: self.cfg.id.clone(), values: Some(values), hit, reason: None }
             }
             Err(reason) => {
@@ -772,12 +869,51 @@ impl Inner {
                 return;
             }
             let load = st.open.remove(&a.promise).unwrap_or_else(|| self.load_of(&a.set));
-            st.running.insert(a.promise.clone(), (Instant::now(), load));
+            st.held.push((a.promise.clone(), load));
             let phase = Phase::Awarded { provider: self.cfg.id.clone() };
             st.promises.insert(a.promise.clone(), PromiseRec { set: a.set, phase, entry: entry.into(), ended: None });
             self.persist(&st);
         }
-        self.spawn_run(a.promise);
+        self.start_held();
+    }
+
+    /// Starts the held jobs in turn, oldest first, while the next one fits.
+    fn start_held(self: &Arc<Self>) {
+        let started = {
+            let mut st = self.state.lock().unwrap();
+            let mut started = vec![];
+            while let Some((p, load)) = st.held.first().cloned() {
+                if !self.fits(st.running.values().map(|r| &r.1), &load) {
+                    break;
+                }
+                st.held.remove(0);
+                st.running.insert(p.clone(), (Instant::now(), load));
+                started.push(p);
+            }
+            if !started.is_empty() {
+                self.persist(&st);
+            }
+            started
+        };
+        for p in started {
+            self.spawn_run(p);
+        }
+    }
+
+    /// Gives up a held award, which then never runs here; one already started stays.
+    fn on_release(&self, env: &Envelope, r: PromiseRef) {
+        let mut st = self.state.lock().unwrap();
+        let held = st.held.iter().position(|h| h.0 == r.promise);
+        if let Some(i) = held {
+            st.held.remove(i);
+            if let Some(rec) = st.promises.get_mut(&r.promise) {
+                rec.phase = Phase::Failed { name: "Released".into(), message: "moved to another provider".into() };
+                rec.ended = Some(unix_now());
+            }
+            self.persist(&st);
+        }
+        drop(st);
+        self.reply_env(env.reply(&Msg::Return(json!(held.is_some()))));
     }
 
     fn spawn_run(self: &Arc<Self>, promise: PromiseId) {
@@ -824,6 +960,14 @@ impl Inner {
             entry
         };
         self.send(&entry, Msg::Settle(SettleArgs { promise, provider: self.cfg.id.clone(), outcome }));
+        self.start_held();
+        let room = self.room(&self.state.lock().unwrap());
+        if let Some(room) = room {
+            let entries: Vec<String> = self.out.lock().unwrap().keys().cloned().collect();
+            for e in entries {
+                self.send(&e, Msg::Room(room.clone()));
+            }
+        }
         self.prune().await;
     }
 
@@ -1253,6 +1397,27 @@ impl Inner {
         ))
     }
 
+    /// Runs `outsource bench` as one job through the backend, with this process's own binary
+    /// copied beside the work dir, and reads the profile it prints.
+    async fn bench_job(&self) -> Result<Profile, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let bin_dir = self.work_dir.with_file_name("bin");
+        let route = self.cfg.ssh.as_deref().unwrap_or("local");
+        let copy = copy_line(route, None, true, &exe.to_string_lossy(), &bin_dir.to_string_lossy(), None);
+        Host::new(None).sh(&copy).await.map_err(|e| format!("copying the binary: {e}"))?;
+        let name = exe.file_name().ok_or("the binary has no name")?.to_string_lossy().into_owned();
+        let workdir = self.work_dir.join("bench");
+        let cpus = self.facts.consumables.get(CPUS).copied().unwrap_or(4).min(4);
+        let script = format!("{} bench . > speed.json\n", q(&bin_dir.join(name).to_string_lossy()));
+        let spec = JobSpec { promise: format!("bench-{}", self.cfg.id), workdir: workdir.clone(), script, res: Resources::of([(CPUS, cpus), (MEM_MB, 2048)]), cmd: RUN_SH.into(), runtime_s: 60.0 };
+        match self.exec(spec).await? {
+            0 => {}
+            code => return Err(format!("bench exited {code}")),
+        }
+        let out = self.host.sh(&format!("cat {}", q(&workdir.join("speed.json").to_string_lossy()))).await.map_err(|e| e.to_string())?;
+        serde_json::from_str(out.trim()).map_err(|e| format!("bench printed {out:?}: {e}"))
+    }
+
     fn held_dir(&self, id: &str) -> PathBuf {
         self.work_dir.with_file_name("held").join(id)
     }
@@ -1458,12 +1623,16 @@ impl Inner {
     // ---- caller verbs --------------------------------------------------------------------
 
     async fn on_status(&self, env: &Envelope, r: PromiseRef) {
-        let rec = self.state.lock().unwrap().promises.get(&r.promise).map(|p| (p.phase.clone(), p.set.steps.iter().all(Step::is_move)));
+        let (rec, ahead) = {
+            let st = self.state.lock().unwrap();
+            (st.promises.get(&r.promise).map(|p| (p.phase.clone(), p.set.steps.iter().all(Step::is_move))), st.held.iter().position(|h| h.0 == r.promise))
+        };
         let Some((phase, moves_only)) = rec else {
             return self.reply_env(env.reply(&raise_msg(raise::UNKNOWN_PROMISE, r.promise)));
         };
         let life = match (phase.is_final(), moves_only) {
             (true, _) => None,
+            _ if ahead.is_some() => Some(json!({"backend": "held", "ahead": ahead})),
             (false, true) => Some(json!({"backend": "place"})),
             (false, false) => Some(self.backend.life(&r.promise).await),
         };
@@ -1490,6 +1659,7 @@ impl Inner {
             }
             st.open.remove(&r.promise);
             st.running.remove(&r.promise);
+            st.held.retain(|h| h.0 != r.promise);
             self.persist(&st);
         }
         self.jobs.lock().unwrap().remove(&r.promise);

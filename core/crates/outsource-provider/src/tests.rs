@@ -69,6 +69,13 @@ impl Mkt {
         .await
     }
 
+    async fn run_to_start(&mut self, to: &str, promise: &str, set: &OfferSet) {
+        self.bid(to, promise, set).await;
+        self.award(to, promise, set);
+        let promise = promise.to_string();
+        self.wait(move |_, m| matches!(m, Msg::Started(a) if a.promise == promise).then_some(())).await
+    }
+
     async fn run(&mut self, to: &str, promise: &str, set: &OfferSet) -> Outcome {
         self.bid(to, promise, set).await;
         self.award(to, promise, set);
@@ -91,7 +98,9 @@ impl Mkt {
 
 /// One core at 240 times mizar's speed: the default 40-minute `est` runs 10 s.
 fn cfg(dir: &Path, id: &str) -> ProviderConfig {
-    ProviderConfig { slots: 1, speed: 240.0, cpus: Some(4), state_dir: dir.join(id), ..ProviderConfig::new(id) }
+    let fast = crate::speed::Profile { core: 240.0, parallel: 240.0, cores: 4, memory: 240.0, disk: 240.0 };
+    crate::backend::write_json(&dir.join(id).join("speed.json"), &fast).unwrap();
+    ProviderConfig { slots: 1, cpus: Some(4), state_dir: dir.join(id), ..ProviderConfig::new(id) }
 }
 
 /// A bid's time: the sum of its legs.
@@ -413,6 +422,60 @@ async fn a11_price_follows_won_jobs_and_cpu_grants() {
     let mut exact = one("e");
     exact.resources = Resources::of([("cpus", 8)]);
     assert_eq!((t(m.bid("c8", "6", &exact).await), t(m.bid("c16", "6", &exact).await)), (1.25, 1.25));
+}
+
+/// A bid runs at the profile's speed for the axes the job is bottlenecked by, and its cpu speed
+/// falls from one core alone toward all cores busy as the grant fills the machine.
+#[tokio::test]
+async fn a_bid_prices_the_profile_of_its_bottleneck_and_cores_in_use() {
+    let d = tempfile::tempdir().unwrap();
+    let c = cfg(d.path(), "q");
+    let profile = crate::speed::Profile { core: 480.0, parallel: 240.0, cores: 4, memory: 60.0, disk: 240.0 };
+    crate::backend::write_json(&d.path().join("q").join("speed.json"), &profile).unwrap();
+    let mut m = Mkt::start(vec![Provider::local(c)]);
+    let mut job = set_of(vec![task(&[("contract", "s")], "true", vec![])]);
+    assert_eq!(time(&m.bid("q", "1", &job).await), 5.0, "one core alone");
+    job.bottleneck = vec![Axis::Memory];
+    assert_eq!(time(&m.bid("q", "2", &job).await), 40.0);
+    job.bottleneck = vec![];
+    job.resources = Resources::of([("cpus", 4)]);
+    assert_eq!(time(&m.bid("q", "3", &job).await), 2.5, "four cores, all busy");
+}
+
+/// A shared host counts memory as well as cores: an award that does not fit is held, priced
+/// with the wait, and starts when the job before it ends; a held award can be released, and a
+/// host left with free cores says so.
+#[tokio::test]
+async fn an_award_that_does_not_fit_is_held_until_room_frees() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = Mkt::start(vec![Provider::local(ProviderConfig { mem_mb: Some(4096), ..cfg(d.path(), "p") })]);
+    let big = |tag: &str, script: String| {
+        let mut s = set_of(vec![task(&[("contract", tag)], &script, vec![])]);
+        s.resources = Resources::of([("mem_mb", 3000)]);
+        s
+    };
+    let first = big("a", gate_script(d.path(), "begun", "gate", "count"));
+    m.run_to_start("p", "1", &first).await;
+    until(&d.path().join("begun")).await;
+    let second = big("b", "echo b > out.txt".into());
+    let bid = m.bid("p", "2", &second).await;
+    assert!(bid.values.as_ref().unwrap()[WAIT] > 9.0, "the bid waits out the first job: {bid:?}");
+    m.award("p", "2", &second);
+    let third = big("c", "echo c > out.txt".into());
+    m.bid("p", "3", &third).await;
+    m.award("p", "3", &third);
+    let life = m.status("p", "2").await.unwrap().life.unwrap();
+    assert_eq!((life["backend"].as_str(), life["ahead"].as_u64()), (Some("held"), Some(0)));
+    assert_eq!(m.ask("p", Msg::Release(PromiseRef { promise: "3".into() })).await, Msg::Return(json!(true)));
+    assert_eq!(m.ask("p", Msg::Release(PromiseRef { promise: "1".into() })).await, Msg::Return(json!(false)), "a started job stays");
+    std::fs::write(d.path().join("gate"), "").unwrap();
+    m.settle("1").await;
+    let room = m.wait(|_, msg| if let Msg::Room(r) = msg { Some(r) } else { None }).await;
+    assert_eq!((room.cpus, room.mem_mb), (3, 1096), "the held job took its room first");
+    m.settle("2").await;
+    let room = m.wait(|_, msg| if let Msg::Room(r) = msg { Some(r) } else { None }).await;
+    assert_eq!((room.cpus, room.mem_mb), (4, 4096));
+    assert!(m.status("p", "3").await.unwrap().phase.is_final(), "the released award never runs here");
 }
 
 /// The job gets its granted cores in the thread variables and runs under the provider's prelude

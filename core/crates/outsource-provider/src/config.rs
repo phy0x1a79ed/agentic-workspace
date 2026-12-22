@@ -41,8 +41,6 @@ pub struct ProviderConfig {
     pub bandwidth: f64,
     /// Fixed seconds per non-local transfer.
     pub route_overhead_s: f64,
-    /// Work per core per second, with one mizar core 1.0. Benchmarked once at setup.
-    pub speed: f64,
     /// Shell lines every job runs first: module loads, a conda env, apptainer set-up.
     pub prelude: Vec<String>,
     /// The command a job runs as, with `{cmd}` the job itself, e.g. `~/gen3d/gpu.sh {cmd}`. Any
@@ -84,7 +82,6 @@ impl Default for ProviderConfig {
             routes: BTreeMap::new(),
             bandwidth: 100e6,
             route_overhead_s: 1.0,
-            speed: 1.0,
             prelude: Vec::new(),
             wrap: None,
             cargo: None,
