@@ -370,6 +370,9 @@ async fn vanished_task_without_exit_is_settled_as_failed() {
         let lost = r.job("lost", 1, 1024, "p=$PPID; until grep -aq task.sh /proc/$p/cmdline; do p=$(cut -d' ' -f4 /proc/$p/stat); done; kill -9 $p");
         r.be.launch(lost).await.unwrap();
         r.be.launch(r.job("fine", 1, 1024, "exit 0")).await.unwrap();
+        // Another task stays in the queue meanwhile.
+        let gate = r.dir.path().join("gate");
+        r.be.launch(r.job("busy", 1, 1024, &format!("until [ -e {} ]; do sleep 0.1; done", gate.display()))).await.unwrap();
         let mut got = HashMap::new();
         for _ in 0..2 {
             let (p, e) = r.end().await;
@@ -379,6 +382,7 @@ async fn vanished_task_without_exit_is_settled_as_failed() {
         assert_eq!(got["fine"], End { code: 0, reason: None });
         let asked = r.count("sacct");
         assert!(if waits { asked > 5 } else { asked == 1 }, "{state}: asked {asked} times");
+        std::fs::write(gate, "").unwrap();
         assert_gated(&r.be.calls());
     }
 }
