@@ -6,7 +6,7 @@
 
 ## Current
 
-None: the stack is empty. The build plan carries the decisions and the three handover topics.
+None: the stack is empty. The build is live (release ccf2a8dc). Its plan and run log are in `docs/placement/PLAN.md`.
 
 ## Waiting on the user
 
@@ -28,6 +28,7 @@ None.
 
 ## Closed
 
+- `no-reliability`: reliability does not count in the score.
 - `oom-silent`, `stage-once`, `staging-errors`: taken into the build plan as the buckle-drift handover drafted them (plan /home/tony/.claude/plans/nested-popping-abelson-of-d76d3023-7d2e-4c56-b35d-ea4eefbc5e3e.md); Tony approves them with the plan.
 - `bench`: benchmark once to seed each profile, then learn relative speed from batches that ran on two or more machines.
 - `idle-while-loaded`: a provider holds an award until its cores and memory are free; a machine with room re-bids on jobs waiting elsewhere, and a job moves only if the new machine can start it now and finishes sooner.

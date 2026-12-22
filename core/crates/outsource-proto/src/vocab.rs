@@ -44,10 +44,10 @@ fn now_ms() -> u64 {
 }
 
 fn seeded_presets() -> BTreeMap<String, Preset> {
-    use crate::scoring::{RELIABILITY, SEED, TIME, UTILIZATION};
+    use crate::scoring::{SEED, TIME, UTILIZATION};
     SEED.iter()
         .map(|(name, description, w)| {
-            let weights = [TIME, RELIABILITY, UTILIZATION].iter().zip(w).map(|(a, v)| (a.to_string(), *v)).collect();
+            let weights = [TIME, UTILIZATION].iter().zip(w).map(|(a, v)| (a.to_string(), *v)).collect();
             (name.to_string(), Preset { description: description.to_string(), weights, updated: 0 })
         })
         .collect()

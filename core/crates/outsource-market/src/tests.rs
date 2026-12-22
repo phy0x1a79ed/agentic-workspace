@@ -253,25 +253,22 @@ async fn a2_version_ranges_and_place_gate_offers() {
     }
 }
 
-/// Costs on log₂ units: one doubling of time is worth one weight; reliability and utilization
-/// are log₂ odds; an offer's weights or preset decide which counts.
+/// Costs on log₂ units: one doubling of time is worth one weight; utilization
+/// is log₂ odds; an offer's weights or preset decide which counts.
 #[test]
 fn scoring_on_doublings() {
-    let view = |time, reliability, utilization| score::View { time, spread: 0.0, reliability, utilization };
-    let balanced = vals(&[("time", 1.0), ("reliability", 1.0), ("utilization", 0.5)]);
+    let view = |time, utilization| score::View { time, spread: 0.0, utilization };
+    let balanced = vals(&[("time", 1.0), ("utilization", 0.5)]);
     let fast = vals(&[("time", 1.0)]);
-    let (quick_whole_node, slow_exact) = (view(10.0, 0.95, 2.0 / 192.0), view(40.0, 0.95, 1.0));
+    let (quick_whole_node, slow_exact) = (view(10.0, 2.0 / 192.0), view(40.0, 1.0));
     let costs = |w: &Values| [score::cost(w, &quick_whole_node), score::cost(w, &slow_exact)];
     assert_eq!(score::pick(&costs(&fast)), 0, "time alone takes the quick bid");
     assert_eq!(score::pick(&costs(&balanced)), 1, "utilization keeps a 2-core job off a whole node");
-    assert!((score::cost(&fast, &view(20.0, 0.5, 1.0)) - score::cost(&fast, &view(10.0, 0.5, 1.0)) - 1.0).abs() < 1e-9);
+    assert!((score::cost(&fast, &view(20.0, 1.0)) - score::cost(&fast, &view(10.0, 1.0)) - 1.0).abs() < 1e-9);
     assert_eq!(score::pick(&[3.0, 1.0, 1.0]), 1, "the first lowest wins a tie");
 
-    // Reliability starts at the 19-in-20 prior and moves with each handover; bias corrects bids.
+    // Bias corrects bids.
     let mut l = score::Ledger::default();
-    assert!((l.reliability("p") - 0.95).abs() < 1e-9);
-    l.count("p", false);
-    assert!((l.reliability("p") - 19.0 / 21.0).abs() < 1e-9);
     for _ in 0..3 {
         l.learn(score::err_key("p", "stage"), 40.0, 10.0);
     }
@@ -309,14 +306,14 @@ fn a_batch_over_two_providers_teaches_their_relative_speed() {
 async fn scoring_names_a_known_preset_or_valid_weights() {
     let m = Market::new("market");
     let mut c = Peer::new(&m, "c");
-    for bad in [json!({"scoring": "vibes"}), json!({"scoring": {"cost": 1}}), json!({"est_s": 0.0}), json!({"resources": {"cpus": {"min": 4, "max": 2}}})] {
+    for bad in [json!({"scoring": "vibes"}), json!({"scoring": {"reliability": 1}}), json!({"est_s": 0.0}), json!({"resources": {"cpus": {"min": 4, "max": 2}}})] {
         match c.ask(Msg::Offer(OfferArgs { set: set(bad.clone()), promise: None, inbound: vec![], caller: None })).await {
             Msg::Raise(r) => assert_eq!(r.name, raise::BAD_ARGS, "{bad}"),
             m => panic!("{bad}: {m:?}"),
         }
     }
-    let add = |name: &str| Msg::PresetAdd(PresetAddArgs { name: name.into(), description: "d".into(), weights: [("reliability".into(), 4.0)].into() });
-    assert!(matches!(c.ask(add("safe")).await, Msg::Raise(_)), "a seeded preset stays");
+    let add = |name: &str| Msg::PresetAdd(PresetAddArgs { name: name.into(), description: "d".into(), weights: [("time.spread".into(), 4.0)].into() });
+    assert!(matches!(c.ask(add("fast")).await, Msg::Raise(_)), "a seeded preset stays");
     assert_eq!(c.ask(add("overnight")).await, ok());
     assert!(matches!(c.ask(Msg::Offer(OfferArgs { set: set(json!({"scoring": "overnight"})), promise: None, inbound: vec![], caller: None })).await, Msg::Return(_)));
 }
@@ -548,13 +545,13 @@ async fn spawn_mock(m: &Market, id: &'static str, bid: f64, run: u64, breaks: fn
 }
 
 /// A provider that drops jobs after handover is asked again in the fresh round, never twice at
-/// once, and loses awards as its reliability falls.
+/// once, and what it dropped does not count against its later bids.
 #[tokio::test(start_paused = true)]
-async fn a13_flaky_provider_loses_awards_without_duplicates() {
+async fn a13_dropped_jobs_are_posted_again_without_duplicates() {
     let m = Market::new("market");
     let sh = Arc::new(Mutex::new(Shared::default()));
     spawn_mock(&m, "a-flaky", 8.0, 10, |n| n % 4 != 0, sh.clone()).await;
-    spawn_mock(&m, "b-reliable", 20.0, 20, |_| false, sh.clone()).await;
+    spawn_mock(&m, "b-slow", 20.0, 20, |_| false, sh.clone()).await;
     let mut c = Peer::new(&m, "c");
     c.watch_all().await;
 
@@ -577,7 +574,7 @@ async fn a13_flaky_provider_loses_awards_without_duplicates() {
     assert_eq!(s.max_live, 1, "one live award per promise");
     let providers_of = |id: &str| s.awards.iter().filter(|a| a.0 == id).map(|a| a.1.clone()).collect::<Vec<_>>();
     assert_eq!(providers_of(&ids[0])[..2], ["a-flaky", "a-flaky"], "the provider that dropped it may bid again");
-    assert!(winners[10..].iter().all(|w| w == "b-reliable"), "{winners:?}");
+    assert!(winners.iter().all(|w| w == "a-flaky"), "{winners:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -819,7 +816,7 @@ async fn a_scarce_consumable_holds_the_next_job_until_an_award_ends() {
     assert_eq!(g.expect_offer().await, second);
 }
 
-/// Reliability and bias survive a restart of the entry.
+/// Bias survives a restart of the entry.
 #[tokio::test(start_paused = true)]
 async fn the_track_record_survives_a_restart() {
     let dir = std::env::temp_dir().join(format!("ledger-{}", outsource_proto::new_id()));
@@ -828,18 +825,22 @@ async fn the_track_record_survives_a_restart() {
     m.keep(file.clone()).unwrap();
     let (mut c, mut p) = (Peer::new(&m, "c"), Peer::new(&m, "p"));
     p.reg(SUPPORTED, &[]).await;
-    let id = award_to(&mut p, &mut c, 10.0).await;
+    let id = c.offer(set(json!({}))).await;
+    assert_eq!(p.expect_offer().await, id);
+    p.bid(&id, Some(vals(&[("exec", 10.0), ("stage", 4.0)]))).await;
+    assert_eq!(p.expect_award().await, id);
     p.started(&id).await;
     let stats = RunStats { exec_s: Some(40.0), stage_s: Some(1.0), ..Default::default() };
     p.settle(&id, Outcome::Kept { facts: vec![], sizes: BTreeMap::new(), listing: BTreeMap::new(), stats: Some(stats), error: None }).await;
-    // An exec bias from before batches taught speed is dropped on load.
+    // The counts and the exec bias of older builds are dropped on load.
     let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved["reliability"] = json!({"p": {"handed": 1, "reported": 1}});
     saved["errors"]["p/exec/c"] = json!({"n": 3, "sum": 6.0, "sumsq": 12.0});
     std::fs::write(&file, saved.to_string()).unwrap();
     let again = Market::new("market");
     again.keep(file).unwrap();
     let g = again.lock();
-    assert_eq!(g.ledger.reliability.get("p").map(|t| (t.handed, t.reported)), Some((1, 1)));
+    assert_eq!(g.ledger.errors.get("p/stage").map(|e| e.n), Some(1));
     assert!(g.ledger.errors.keys().all(|k| !k.contains("/exec")), "{:?}", g.ledger.errors);
     drop(g);
     std::fs::remove_dir_all(dir).unwrap();

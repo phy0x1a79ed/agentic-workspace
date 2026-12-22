@@ -39,7 +39,7 @@ Send a job to `outsource` when you expect it to take over about 10 minutes or ov
 
 ## Scoring
 
-`scoring` takes a preset name or weights over `time`, `reliability`, `utilization` and `time.spread`. `balanced` is the default. `fast`, `safe` and `frugal` are the other seeds. `properties` lists every preset. Add one with `preset_add` only when none fits, and give it a description.
+`scoring` takes a preset name or weights over `time`, `utilization` and `time.spread`. `balanced` is the default. `fast` and `frugal` are the other seeds. `properties` lists every preset. Add one with `preset_add` only when none fits, and give it a description.
 
 ## Many similar jobs
 
