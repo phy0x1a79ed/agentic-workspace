@@ -8,7 +8,7 @@ mod tests;
 use outsource_proto::{
     fold_type, raise, raise_msg, vocab, AwardArgs, BidArgs, Caller, DnuArgs, DisposeArgs, Envelope, Fact, Facts, Id, ImportArgs, Ingress, Msg, OfferArgs, OfferSet,
     Outcome, Phase, PresetAddArgs, PromiseId, PromiseRef, PromiseStatus, PropSet, PropertyAddArgs, ProviderId, ReviewArgs, RunStats, Scoring, SettleArgs,
-    RoomArgs, StartedArgs, Step, TransferArgs, CPUS, EXEC, LEGS, MEM_MB, RETURN, SPEED, STAGE, UTILIZATION, WAIT,
+    RoomArgs, StartedArgs, Step, TransferArgs, CPUS, EXEC, LEGS, DEFAULT_EST_S, MEM_MB, RETURN, SPEED, STAGE, UTILIZATION, WAIT,
 };
 use score::{err_key, Ledger};
 use tokio::time::Instant;
@@ -198,6 +198,10 @@ impl Market {
     pub fn detach(&self, link: LinkId) {
         let g = &mut *self.lock();
         g.links.remove(&link);
+        let gone: Vec<ProviderId> = g.providers.iter().filter(|(_, p)| p.link == Some(link)).map(|(id, _)| id.clone()).collect();
+        for p in g.promises.values_mut().filter(|p| p.moving.as_ref().is_some_and(|m| gone.contains(m))) {
+            p.moving = None;
+        }
         for p in g.providers.values_mut().filter(|p| p.link == Some(link)) {
             p.link = None;
         }
@@ -571,7 +575,8 @@ impl Inner {
     }
 
     /// Once every promise of batch `b` is final, learns relative speed from the ones that ran
-    /// cleanly, per bottleneck, and forgets the batch.
+    /// cleanly, per bottleneck, and forgets the batch. A job at the default estimate says nothing
+    /// about speed, nor does one that kept less than half a core busy: it waited on something else.
     fn learn_batch(&mut self, b: &str) {
         let members: Vec<&Promise> = self.promises.values().filter(|p| p.batch.as_deref() == Some(b)).collect();
         if members.iter().any(|p| !p.phase.is_final()) {
@@ -579,7 +584,10 @@ impl Inner {
         }
         let mut by_axes: BTreeMap<Vec<outsource_proto::Axis>, Vec<score::Ran>> = BTreeMap::new();
         for p in &members {
-            let Phase::Settled { provider, stats: Some(RunStats { cpu_s: Some(cpu_s), .. }), error: None, .. } = &p.phase else { continue };
+            let Phase::Settled { provider, stats: Some(RunStats { cpu_s: Some(cpu_s), wall_s: Some(wall_s), .. }), error: None, .. } = &p.phase else { continue };
+            if p.set.est_s == DEFAULT_EST_S || *cpu_s < wall_s / 2.0 {
+                continue;
+            }
             let Some(speed) = p.award.as_ref().and_then(|a| a.bid.get(SPEED)) else { continue };
             by_axes.entry(p.set.axes()).or_default().push(score::Ran { provider, est: p.set.est_s, cpu_s: *cpu_s, speed: *speed });
         }
@@ -902,6 +910,12 @@ impl Inner {
                 let outcome = Outcome::Kept { facts: facts.clone(), sizes: sizes.clone(), listing: listing.clone(), stats: stats.clone(), error: error.clone() };
                 self.settle(id, provider, outcome)
             }
+            // The reply to a `release` was lost: the award is free, and the provider did not fail it.
+            Phase::Failed { name, .. } if name == raise::RELEASED => {
+                if holder(&self.promises[id].phase) == Some(provider) {
+                    self.repost(id);
+                }
+            }
             Phase::Failed { message, .. } => self.settle(id, provider, Outcome::Broken { message: message.clone() }),
             Phase::Started { .. } => {
                 self.started(id, provider);
@@ -940,7 +954,6 @@ impl Inner {
             }
             Outcome::Broken { message } => {
                 let p = self.promises.get_mut(id).unwrap();
-                p.award = None;
                 if handed {
                     tracing::info!("{provider} dropped {id} for {who} after handover, re-posting: {message}");
                     self.ledger.count(provider, false);
@@ -949,10 +962,17 @@ impl Inner {
                     tracing::info!("{provider} could not stage {id} for {who}, re-posting without it: {message}");
                     p.excluded.push((provider.into(), message));
                 }
-                self.set_phase(id, Phase::Open);
-                self.enqueue(id);
+                self.repost(id);
             }
         }
+    }
+
+    /// Takes an award back from its provider and gives the promise a fresh round.
+    fn repost(&mut self, id: &str) {
+        let p = self.promises.get_mut(id).unwrap();
+        (p.award, p.moving) = (None, None);
+        self.set_phase(id, Phase::Open);
+        self.enqueue(id);
     }
 
     /// Learns the staging and return legs against the bid. The exec leg is learned per batch.
@@ -975,10 +995,15 @@ impl Inner {
             .collect();
         held.sort();
         let (mut cpus, mut mem) = (a.cpus, a.mem_mb);
+        if !self.providers.contains_key(&a.provider) {
+            return;
+        }
         let inbound = self.inbound(&a.provider);
         for (_, id) in held {
-            let (Some(pr), p) = (self.providers.get(&a.provider), &self.promises[&id]) else { return };
-            let (c, m) = (p.set.resources.count(CPUS).min().max(1), p.set.resources.mem_mb());
+            let (pr, p) = (&self.providers[&a.provider], &self.promises[&id]);
+            // The provider grants all it has free within the range.
+            let range = p.set.resources.count(CPUS);
+            let (c, m) = (range.max().min(cpus).max(range.min()).max(1), p.set.resources.mem_mb());
             if c > cpus || m > mem || self.may_bid(&a.provider, pr, p) != Some(Ok(())) {
                 continue;
             }
@@ -1026,6 +1051,8 @@ impl Inner {
         let (set, v) = (p.set.clone(), p.v);
         self.to_provider(to, Some(v), &Msg::Award(AwardArgs { promise: id.into(), set }));
         self.set_phase(id, Phase::Awarded { provider: to.into() });
+        // The old holder's consumables are free.
+        self.line.extend(self.waiting.drain(..));
     }
 
     /// Tells the bidder its bid did not win, so it stops counting it.

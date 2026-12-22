@@ -53,7 +53,7 @@
 
 **Design.**
 - Seed: each provider benchmarks once (core alone, all cores, memory copy, work-dir write and read, mizar = 1.0). A cluster benchmarks through one small Slurm job on a typical compute node.
-- Learn: when a batch (one caller, posted close together) settles on two or more providers, the market compares each provider's mean log₂(cpu_s ÷ est) with the batch's mean. A caller's estimate bias cancels. Each batch nudges only the axes the batch named in `bottleneck`, a small step per batch. A batch on one provider teaches nothing about speed.
+- Learn: when a batch (one caller, posted close together) settles on two or more providers, the market compares each provider's mean log₂(cpu_s ÷ est) with the batch's mean. A caller's estimate bias cancels. Each batch nudges only the axes the batch named in `bottleneck`, a small step per batch. A batch on one provider teaches nothing about speed. Nor does a job at the default `est`, or one that kept less than half a core busy. One batch shows a provider at most one doubling off.
 - On the 2026-12-20 batch this rates lyra about 3.5x slower than capella. The old exec bias rated it 1.8x faster.
 
 **Landed.** Built on feat/outsource (313c1af2, 5ee8df4d): `outsource bench`, kept in `speed.json` in the provider's state dir, and `learn_batch` in the market ledger. A batch moves a speed a quarter of the way toward what it showed.

@@ -857,8 +857,9 @@ async fn a_held_award_moves_to_a_provider_with_room() {
     assert_eq!(a.expect_offer().await, held);
     a.bid(&held, Some(vals(&[("exec", 100.0), ("wait", 90.0)]))).await;
     assert_eq!(a.expect_award().await, held);
-    b.reg_as(gpu(), &[], None).await;
     let room = Msg::Room(RoomArgs { provider: "b".into(), cpus: 4, mem_mb: 8192 });
+    b.send(&room).await; // not registered yet: ignored
+    b.reg_as(gpu(), &[], None).await;
 
     // Free cores are no use while its one GPU is taken.
     let own = c.offer(set(json!({"resources": {"gpu": 1}, "to": "b"}))).await;
@@ -868,6 +869,14 @@ async fn a_held_award_moves_to_a_provider_with_room() {
     b.send(&room).await;
     b.settle(&own, Outcome::Kept { facts: vec![], sizes: BTreeMap::new(), listing: BTreeMap::new(), stats: None, error: None }).await;
     assert!(m.lock().promises[&held].moving.is_none());
+
+    // A provider that goes away while it is asked is asked no longer.
+    b.send(&room).await;
+    assert_eq!(b.expect_offer().await, held);
+    m.detach(b.link);
+    assert!(m.lock().promises[&held].moving.is_none());
+    let mut b = Peer::new(&m, "b");
+    b.reg_as(gpu(), &[], None).await;
 
     // Finishing later is no reason to move.
     b.send(&room).await;
@@ -888,7 +897,7 @@ async fn a_held_award_moves_to_a_provider_with_room() {
 }
 
 /// A caller's offers posted close together are one batch; once all are final, the slower
-/// provider of the two learns it runs longer.
+/// provider of the two learns it runs longer. A job that mostly waited says nothing.
 #[tokio::test(start_paused = true)]
 async fn a_settled_batch_teaches_speed() {
     let m = Market::new("market");
@@ -897,7 +906,7 @@ async fn a_settled_batch_teaches_speed() {
     b.reg(SUPPORTED, &[]).await;
     let caller = Caller { node: "n".into(), session: Some("s".into()), project: None, scope: None };
     let mut ids = vec![];
-    for (winner, cpu_s) in [("a", 100.0), ("b", 400.0)] {
+    for (winner, cpu_s, wall_s) in [("a", 100.0, 100.0), ("b", 400.0, 400.0), ("b", 4.0, 400.0)] {
         let id = c.offer_as(set(json!({"est_s": 200.0})), Some(caller.clone())).await;
         let (win, lose) = if winner == "a" { (&mut a, &mut b) } else { (&mut b, &mut a) };
         assert_eq!(win.expect_offer().await, id);
@@ -907,11 +916,11 @@ async fn a_settled_batch_teaches_speed() {
         assert_eq!(win.expect_award().await, id);
         lose.event().await;
         win.started(&id).await;
-        ids.push((id, winner, cpu_s));
+        ids.push((id, winner, cpu_s, wall_s));
     }
-    for (id, winner, cpu_s) in &ids {
+    for (id, winner, cpu_s, wall_s) in &ids {
         assert_eq!(m.lock().ledger.slowdown("b", &[Axis::Cpu]), 1.0, "nothing learned while the batch is open");
-        let stats = RunStats { cpu_s: Some(*cpu_s), ..Default::default() };
+        let stats = RunStats { cpu_s: Some(*cpu_s), wall_s: Some(*wall_s), ..Default::default() };
         let outcome = Outcome::Kept { facts: vec![], sizes: BTreeMap::new(), listing: BTreeMap::new(), stats: Some(stats), error: None };
         let p = if *winner == "a" { &a } else { &b };
         p.settle(id, outcome).await;

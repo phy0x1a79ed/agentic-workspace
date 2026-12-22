@@ -17,12 +17,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
-use tokio::sync::{mpsc, oneshot, watch, OnceCell};
+use tokio::sync::{mpsc, oneshot, watch, Notify, OnceCell};
 
 pub type DoneRx = mpsc::UnboundedReceiver<Done>;
 
 const LOCAL_BANDWIDTH: f64 = 1e9;
 const SPEED_FILE: &str = "speed.json";
+/// The benchmark's name among the running jobs.
+const BENCH: &str = "bench";
 /// How long a finished promise and its work dirs stay. Held materials and pulled images stay.
 const PRUNE_AFTER_S: u64 = 7 * 86400;
 /// The variables a job reads its granted cores from.
@@ -71,6 +73,7 @@ struct Review {
 }
 
 #[derive(Default, Deserialize)]
+#[serde(default)]
 struct Saved {
     promises: BTreeMap<PromiseId, PromiseRec>,
     entries: Vec<Entry>,
@@ -126,6 +129,8 @@ pub(crate) struct Inner {
     /// What this provider registers and declines by.
     facts: Facts,
     cargo_ver: OnceCell<String>,
+    /// Notified when no job runs or waits here.
+    idle: Notify,
     /// Kept in `speed.json`; mizar's until `seed_speed` measures this provider.
     speed: Mutex<Profile>,
 }
@@ -341,6 +346,7 @@ impl Provider {
             apptainer,
             facts,
             cargo_ver: OnceCell::new(),
+            idle: Notify::new(),
             speed: Mutex::new(Profile::load(&state_dir.join(SPEED_FILE)).unwrap_or_default()),
             state_dir,
         });
@@ -378,8 +384,9 @@ impl Provider {
         }
     }
 
-    /// Measures this provider once, when it keeps no profile: in process for a backend that runs
-    /// jobs on this host, and only while it runs none; else as one job through the backend.
+    /// Measures this provider once, when it keeps no profile: as one job through the backend, or in
+    /// process for a backend that runs jobs on this host, where it waits until none runs and holds
+    /// every core meanwhile.
     pub async fn seed_speed(&self) {
         let i = &self.inner;
         let path = i.state_dir.join(SPEED_FILE);
@@ -387,14 +394,14 @@ impl Provider {
             return;
         }
         let measured = if i.backend.pooled() {
-            if i.state.lock().unwrap().promises.values().any(|r| !r.phase.is_final()) {
-                return;
+            let all = Load { cores: i.facts.consumables.get(CPUS).copied().unwrap_or(1), runtime_s: speed::TAKES_S, speed: 1.0, ..Load::default() };
+            while !i.take_all(all) {
+                i.idle.notified().await;
             }
             let dir = i.work_dir.clone();
-            tokio::task::spawn_blocking(move || std::fs::create_dir_all(&dir).and_then(|()| speed::measure(&dir)))
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r.map(|raw| Profile::from(&raw)).map_err(|e| e.to_string()))
+            let measured = tokio::task::spawn_blocking(move || std::fs::create_dir_all(&dir).and_then(|()| speed::measure(&dir))).await;
+            i.state.lock().unwrap().running.remove(BENCH);
+            measured.map_err(|e| e.to_string()).and_then(|r| r.map(|raw| Profile::from(&raw)).map_err(|e| e.to_string()))
         } else {
             i.bench_job().await
         };
@@ -408,6 +415,8 @@ impl Provider {
             }
             Err(e) => tracing::warn!("{}: benchmark failed, pricing at mizar's speed: {e}", i.cfg.id),
         }
+        i.start_held(i.state.lock().unwrap());
+        i.offer_room();
     }
 
     pub(crate) fn attach(&self, entry: &str, tx: mpsc::UnboundedSender<Envelope>) {
@@ -440,17 +449,20 @@ impl Provider {
 
     /// Picks up every promise not yet final: a held one waits its turn again, any other runs.
     fn resume(&self) {
-        let open: Vec<PromiseId> = {
+        {
             let mut guard = self.inner.state.lock().unwrap();
             let st = &mut *guard;
             st.held.retain(|p| st.promises.get(p).is_some_and(|r| !r.phase.is_final()));
-            for (p, r) in st.promises.iter().filter(|(p, r)| !r.phase.is_final() && !st.held.contains(p)) {
+            for (p, r) in st.promises.iter_mut().filter(|(p, r)| !r.phase.is_final() && !st.held.contains(p)) {
+                // A record from before grants were kept.
+                if r.load.cores == 0 && !r.set.steps.iter().all(Step::is_move) {
+                    r.load = self.inner.load_of(&r.set);
+                }
                 st.running.insert(p.clone(), (Instant::now(), r.load));
             }
-            st.running.keys().cloned().collect()
-        };
-        for p in open {
-            self.inner.spawn_run(p);
+            for p in st.running.keys().cloned().collect::<Vec<_>>() {
+                self.inner.spawn_run(st, p);
+            }
         }
         self.inner.start_held(self.inner.state.lock().unwrap());
     }
@@ -888,7 +900,6 @@ impl Inner {
     /// Starts the held jobs in turn, oldest first, while the next one fits; a job that takes no
     /// room starts at once. Persists `st`.
     fn start_held(self: &Arc<Self>, mut st: MutexGuard<State>) {
-        let mut started = vec![];
         let free = |st: &State, p: &PromiseId| st.promises[p].load.cores == 0;
         while let Some(i) = st.held.iter().position(|p| free(&st, p)).or_else(|| (!st.held.is_empty()).then_some(0)) {
             let load = st.promises[&st.held[i]].load;
@@ -897,36 +908,45 @@ impl Inner {
             }
             let p = st.held.remove(i);
             st.running.insert(p.clone(), (Instant::now(), load));
-            started.push(p);
+            self.spawn_run(&mut st, p);
+        }
+        if st.running.is_empty() && st.held.is_empty() {
+            self.idle.notify_one();
         }
         self.persist(&st);
-        drop(st);
-        for p in started {
-            self.spawn_run(p);
+    }
+
+    /// Takes the whole host for the benchmark, if no job runs or waits.
+    fn take_all(&self, load: Load) -> bool {
+        let mut st = self.state.lock().unwrap();
+        let idle = st.running.is_empty() && st.held.is_empty();
+        if idle {
+            st.running.insert(BENCH.into(), (Instant::now(), load));
         }
+        idle
     }
 
     /// Gives up a held award, which then never runs here; one already started stays.
-    fn on_release(&self, env: &Envelope, r: PromiseRef) {
+    fn on_release(self: &Arc<Self>, env: &Envelope, r: PromiseRef) {
         let mut st = self.state.lock().unwrap();
         let held = st.held.iter().position(|h| *h == r.promise);
         if let Some(i) = held {
             st.held.remove(i);
             if let Some(rec) = st.promises.get_mut(&r.promise) {
-                rec.phase = Phase::Failed { name: "Released".into(), message: "moved to another provider".into() };
+                rec.phase = Phase::Failed { name: raise::RELEASED.into(), message: "moved to another provider".into() };
                 rec.ended = Some(unix_now());
             }
-            self.persist(&st);
+            self.start_held(st);
         }
-        drop(st);
         self.reply_env(env.reply(&Msg::Return(json!(held.is_some()))));
     }
 
-    fn spawn_run(self: &Arc<Self>, promise: PromiseId) {
+    /// Under the lock that marks it running, so a cancel always finds the task.
+    fn spawn_run(self: &Arc<Self>, st: &mut State, promise: PromiseId) {
         let me = self.clone();
         let p = promise.clone();
         let h = tokio::spawn(async move { me.run_promise(p).await });
-        self.state.lock().unwrap().tasks.insert(promise, h.abort_handle());
+        st.tasks.insert(promise, h.abort_handle());
     }
 
     async fn run_promise(self: Arc<Self>, promise: PromiseId) {

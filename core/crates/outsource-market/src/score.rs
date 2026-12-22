@@ -19,6 +19,9 @@ const ODDS_CLAMP: f64 = 0.01;
 const ERR_CLAMP: f64 = 4.0;
 /// The share of the way one batch moves a speed factor toward what it showed.
 const SPEED_STEP: f64 = 0.25;
+/// Most doublings one batch may show a provider off from what was predicted: jobs of one batch can
+/// differ in how well their estimates fit.
+const SPEED_CLAMP: f64 = 1.0;
 
 fn log2_odds(p: f64) -> f64 {
     let p = p.clamp(ODDS_CLAMP, 1.0 - ODDS_CLAMP);
@@ -144,7 +147,7 @@ impl Ledger {
         for a in axes {
             let of = self.speed.entry(*a).or_default();
             for (p, s, pr) in &per {
-                *of.entry(p.to_string()).or_default() += SPEED_STEP * ((s - shown) - (pr - predicted));
+                *of.entry(p.to_string()).or_default() += SPEED_STEP * ((s - shown) - (pr - predicted)).clamp(-SPEED_CLAMP, SPEED_CLAMP);
             }
             let m = mean(of.values().copied());
             of.values_mut().for_each(|v| *v -= m);

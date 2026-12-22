@@ -32,6 +32,8 @@ pub mod raise {
     /// Every award broke before its job started, and nobody else bid.
     pub const STAGING_FAILED: &str = "StagingFailed";
     pub const BROKEN_PROMISE: &str = "BrokenPromise";
+    /// How a provider records an award it gave up to a `release`.
+    pub const RELEASED: &str = "Released";
     pub const CANCELLED: &str = "Cancelled";
     pub const UNSUPPORTED_VERSION: &str = "UnsupportedVersion";
     pub const BAD_ARGS: &str = "BadArgs";

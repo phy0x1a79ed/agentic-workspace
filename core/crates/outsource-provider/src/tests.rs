@@ -1011,7 +1011,8 @@ async fn a_staged_image_runs_without_a_pull() {
 }
 
 /// A promise that ended more than 7 days ago leaves state with its work dir; a newer one stays,
-/// and so does a record stored before scoring replaced `axes` and `picker`.
+/// and so does a record stored before scoring replaced `axes` and `picker`
+/// or before awards were held.
 #[tokio::test]
 async fn finished_promises_are_pruned_after_seven_days_and_old_records_still_load() {
     let d = tempfile::tempdir().unwrap();
@@ -1026,10 +1027,13 @@ async fn finished_promises_are_pruned_after_seven_days_and_old_records_still_loa
     let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     saved["promises"]["old"]["ended"] = json!(1);
     let mut legacy = saved["promises"]["new"].clone();
-    legacy.as_object_mut().unwrap().remove("ended");
+    for new in ["ended", "load"] {
+        legacy.as_object_mut().unwrap().remove(new);
+    }
     legacy["set"]["axes"] = json!([{"name": "time", "weight": 1.0}]);
     legacy["set"]["picker"] = json!("robust-z");
     saved["promises"]["legacy"] = legacy;
+    saved.as_object_mut().unwrap().remove("held");
     std::fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
     let old_dir = d.path().join("p/work/old-0");
     assert!(old_dir.exists());

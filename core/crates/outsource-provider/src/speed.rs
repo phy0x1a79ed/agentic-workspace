@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 /// Each timed loop runs this long and counts only its second half, after a laptop chip has
 /// stopped boosting.
 const LOOP: Duration = Duration::from_secs(4);
+/// About how long `measure` takes.
+pub const TAKES_S: f64 = 15.0;
 const BUF_MB: usize = 256;
 /// What `bench` measured on mizar: compute loops per second on one core, bytes per second
 /// copied in memory, and bytes per second written, synced and read back.
