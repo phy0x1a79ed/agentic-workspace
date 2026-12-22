@@ -85,10 +85,10 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .card h2{font-size:17px;margin:0 0 6px;display:flex;justify-content:space-between;align-items:center}
 .card h2 em{font-style:normal;font-weight:400;font-size:14px;color:var(--tx2)}.card h2 .n{background:var(--ac);color:#fff;font-weight:700;border-radius:12px;padding:1px 10px}
 .cg{display:grid;gap:4px;padding:4px 0 8px}.cg small{white-space:normal;font-size:13px;line-height:1.35;color:var(--tx2);padding:2px 0 7px}.cg small b{color:var(--tx);font-weight:600}
-.card p{margin:0;padding:3px 0;color:var(--tx2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.card p b{color:var(--tx);font-weight:400}
-.in.v{padding-right:58px}
-#rail{position:absolute;right:0;bottom:0;top:var(--h,140px);width:46px;display:flex;flex-direction:column;padding:8px 6px calc(12px + env(safe-area-inset-bottom,0px)) 0;gap:6px}
-#rail button{flex:1;writing-mode:vertical-rl;border-radius:14px;color:var(--tx3);font-size:14px;letter-spacing:.02em;display:flex;align-items:center;justify-content:center;max-height:150px}
+.card p{margin:0;padding:3px 0;color:var(--tx2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.card p b{color:var(--tx);font-weight:400}.card .w{white-space:normal}
+.in.v{height:calc(100% - 8px);margin:8px 46px 0 10px;background:var(--s2);border-radius:22px 0 0 0}
+#rail{position:absolute;right:0;bottom:0;top:calc(var(--h,140px) + 8px);width:46px;display:flex;flex-direction:column;padding:0 6px calc(12px + env(safe-area-inset-bottom,0px)) 0;gap:6px}
+#rail button{flex:1;writing-mode:vertical-rl;border-radius:0 14px 14px 0;background:var(--s3);color:var(--tx3);font-size:14px;letter-spacing:.02em;display:flex;align-items:center;justify-content:center;max-height:150px}
 #rail button.on{background:var(--s2);color:var(--tx);font-weight:600}
 .big{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin:2px 0 8px}.big b{font-size:20px;font-weight:600}.big span{color:var(--tx2);font-size:14px}
 .g2{height:8px;border-radius:4px}
@@ -258,14 +258,15 @@ $('kb').innerHTML=['1234567890','qwertyuiop','asdfghjkl','zxcvbnm'].map(r=>`<div
 /* the overview and its views */
 let evs=[{q:'Do you want the watering on a timer?',o:['Yes, twice a day','No, by hand']},{q:'Which frost date should I plan from?',o:['The average date','The latest on record']}];
 const old=['How many beds are there? · Three'];
-const todo=[['ok','Measure the beds'],['ok','Check the frost dates'],['now','Write the watering plan'],['','Finish the calendar']];
+const run={jobs:'2 jobs, 1m and 1 subagent, 30m',list:[['Bash: fetch the frost tables','1m'],['Bash: resize the bed photos','40s'],['Subagent: compare seed prices','30m']]};
+const todo=[['ok','Measure the beds'],['ok','Check the frost dates'],['now','Write the watering plan'],['now','Draw the bed layout'],['','Finish the calendar'],['','Price the seeds']];
 const files=[['folder','beds',''],['folder','photos',''],['file','calendar.md','changed now'],['file','watering.md','changed 1m ago'],['file','plan.md','2 days ago'],['term','Open terminal','']];
 function events(){
  const n=evs.length;
  $('more').innerHTML=ic('down')+(n?`<span class="bdg">${n}</span>`:'');
  $('events').innerHTML=evs.map((e,i)=>`<div class="ev"><small>Question</small><b>${e.q}</b><div class="opts">${e.o.map((o,j)=>`<button data-i="${i}" data-j="${j}">${o}</button>`).join('')}</div></div>`).join('')+'<h3>Answered</h3>'+old.map(o=>`<div class="ev done"><b>${o}</b></div>`).join('');
  const card=(v,h,k,ls)=>`<button class="card" data-v="${v}"><h2>${h}${k}</h2>${ls.map(l=>`<p>${l}</p>`).join('')}</button>`;
- $('cards').innerHTML=card('status','Status','<em>2 of 4 done</em>',[`<span class="cg">${bars}</span>`,'<b>Write the watering plan</b>','Next: finish the calendar','1 subagent running, 3m'])
+ $('cards').innerHTML=card('status','Status','',[`<span class="cg">${bars}</span>`,`<span class="w">Doing <b>${todo.find(t=>t[0]==='now')[1]}</b> + ${todo.filter(t=>t[0]!=='ok').length-1} others</span>`,`<span class="w">Running ${run.jobs}</span>`])
  +card('events','Events',n?`<em class="n">${n}</em>`:'',n?evs.map(e=>`<b>${e.q}</b>`):['Nothing waits for you'])
  +card('files','Files','<em>2 changed</em>',['<b>calendar.md</b> · now','<b>watering.md</b> · 1m ago'])
  +'<button class="quit" id="quit">Retire session</button>';
@@ -278,7 +279,7 @@ function drawStatus(){const [,u,e,say,why]=quota[qk],hot=e>105;
 <p class="note">${why[0].toUpperCase()+why.slice(1)}. ${hot?'At this pace it runs out before':`At this pace you reach ${e}% by`} the reset, Thursday 3 pm.</p>
 <h3>Now</h3><div class="ln">Writing the watering plan<span>2m</span></div>
 <h3>To do</h3>${todo.map(([c,t])=>`<div class="td ${c}"><i>${c==='ok'?ic('tick'):''}</i>${t}</div>`).join('')}
-<h3>Running</h3><div class="ln">Subagent: compare seed prices<span>3m</span></div>
+<h3>Running</h3>${run.list.map(([n,t])=>`<div class="ln">${n}<span>${t}</span></div>`).join('')}
 <h3>Session</h3><div class="ln"><span>Machine</span>mizar</div><div class="ln"><span>Started</span>today, 9:40 am</div>`}
 $('files').innerHTML=files.map(([i,n,t])=>`<button class="fl">${ic(i)}${n}<em>${t}</em></button>`).join('');
 const views=['cards','events','status','files'];let view='',kept='cards';
