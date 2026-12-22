@@ -3,7 +3,7 @@
 //! restart recovers. A job is handed over once its inputs are staged; from then on whatever it
 //! ends with is its result. Finished promises and their work dirs go after `PRUNE_AFTER`.
 
-use crate::backend::{fill, parse_stats, template_vars, Backend, Done, JobSpec, RUN_SH};
+use crate::backend::{fill, parse_stats, template_vars, Backend, Done, End, JobSpec, RUN_SH};
 use crate::config::ProviderConfig;
 use crate::host::Host;
 use crate::index::{normalize, Entry, Flight, Found, Index, Pair};
@@ -115,7 +115,7 @@ pub(crate) struct Inner {
     pub state: Mutex<State>,
     /// Each attached entry's link, by entry name.
     out: Mutex<HashMap<String, mpsc::UnboundedSender<Envelope>>>,
-    jobs: Arc<Mutex<HashMap<PromiseId, oneshot::Sender<i32>>>>,
+    jobs: Arc<Mutex<HashMap<PromiseId, oneshot::Sender<End>>>>,
     /// This provider's own asks to entries, by envelope id, with the entry asked, awaiting replies.
     asks: Mutex<HashMap<String, (String, oneshot::Sender<Msg>)>>,
     cargo: Option<PathBuf>,
@@ -162,7 +162,7 @@ fn add(leg: &mut Option<f64>, since: Instant) {
     *leg = Some(leg.unwrap_or(0.0) + since.elapsed().as_secs_f64());
 }
 
-type JobWaiters = Arc<Mutex<HashMap<PromiseId, oneshot::Sender<i32>>>>;
+type JobWaiters = Arc<Mutex<HashMap<PromiseId, oneshot::Sender<End>>>>;
 
 /// A step's environment: a container to pull and cache under the `.env` id, or an image staged
 /// as one of the step's own materials, by its name.
@@ -533,9 +533,9 @@ fn local_mem_mb() -> Option<u64> {
 }
 
 async fn route_done(mut rx: DoneRx, jobs: JobWaiters) {
-    while let Some((promise, code)) = rx.recv().await {
+    while let Some((promise, end)) = rx.recv().await {
         if let Some(tx) = jobs.lock().unwrap().remove(&promise) {
-            let _ = tx.send(code);
+            let _ = tx.send(end);
         }
     }
 }
@@ -960,6 +960,12 @@ impl Inner {
             entry
         };
         self.send(&entry, Msg::Settle(SettleArgs { promise, provider: self.cfg.id.clone(), outcome }));
+        self.share_room();
+        self.prune().await;
+    }
+
+    /// After a job left: starts what now fits, then offers the rest of the room to the entries.
+    fn share_room(self: &Arc<Self>) {
         self.start_held();
         let room = self.room(&self.state.lock().unwrap());
         if let Some(room) = room {
@@ -968,7 +974,6 @@ impl Inner {
                 self.send(&e, Msg::Room(room.clone()));
             }
         }
-        self.prune().await;
     }
 
     /// Marks the job handed over, once: its inputs are staged, so from now on whatever it ends
@@ -1205,9 +1210,10 @@ impl Inner {
             None => RUN_SH.into(),
         };
         let t = Instant::now();
-        let code = self.exec(JobSpec { promise: promise.into(), workdir: workdir.clone(), script, res, cmd, runtime_s: load.runtime_s }).await;
+        let mem_mb = res.mem_mb();
+        let end = self.exec(JobSpec { promise: promise.into(), workdir: workdir.clone(), script, res, cmd, runtime_s: load.runtime_s }).await;
         add(&mut run.stats.exec_s, t);
-        let code = code?;
+        let End { code, reason } = end?;
         let (stats, log) = (q(&workdir.join("stats").to_string_lossy()), q(&workdir.join("log").to_string_lossy()));
         let out = self.host.sh(&format!("cat {stats} 2>/dev/null; echo '#log'; tail -n 5 {log} 2>/dev/null; true")).await.unwrap_or_default();
         let (stats, tail) = out.split_once("#log\n").unwrap_or((&out, ""));
@@ -1215,7 +1221,8 @@ impl Inner {
             run.stats.merge(&measured);
         }
         if code != 0 {
-            return Err(format!("{} exited {code}: {}", step.op, tail.trim()));
+            let why = reason.map(|r| format!("{r} (mem_mb asked for: {mem_mb}): ")).unwrap_or_default();
+            return Err(format!("{why}{} exited {code}: {}", step.op, tail.trim()));
         }
         let slots = step.slot_ids();
         if step.op == "cargo" {
@@ -1240,9 +1247,9 @@ impl Inner {
         Ok(slots.into_iter().map(|(_, id)| (id, made.clone())).chain(kept).collect())
     }
 
-    /// Hands the job to the backend and returns its exit code. Backends report a work dir that
+    /// Hands the job to the backend and returns how it ended. Backends report a work dir that
     /// already holds `exit` (a job from before a restart) without rerunning it.
-    async fn exec(&self, spec: JobSpec) -> Result<i32, String> {
+    async fn exec(&self, spec: JobSpec) -> Result<End, String> {
         let (tx, rx) = oneshot::channel();
         let promise = spec.promise.clone();
         self.jobs.lock().unwrap().insert(promise.clone(), tx);
@@ -1411,8 +1418,8 @@ impl Inner {
         let script = format!("{} bench . > speed.json\n", q(&bin_dir.join(name).to_string_lossy()));
         let spec = JobSpec { promise: format!("bench-{}", self.cfg.id), workdir: workdir.clone(), script, res: Resources::of([(CPUS, cpus), (MEM_MB, 2048)]), cmd: RUN_SH.into(), runtime_s: 60.0 };
         match self.exec(spec).await? {
-            0 => {}
-            code => return Err(format!("bench exited {code}")),
+            End { code: 0, .. } => {}
+            End { code, reason } => return Err(format!("bench exited {code}: {}", reason.unwrap_or_default())),
         }
         let out = self.host.sh(&format!("cat {}", q(&workdir.join("speed.json").to_string_lossy()))).await.map_err(|e| e.to_string())?;
         serde_json::from_str(out.trim()).map_err(|e| format!("bench printed {out:?}: {e}"))
@@ -1640,7 +1647,7 @@ impl Inner {
         self.reply_env(env.reply(&Msg::Return(serde_json::to_value(status).expect("status serializes"))));
     }
 
-    async fn on_cancel(&self, env: &Envelope, r: PromiseRef) {
+    async fn on_cancel(self: &Arc<Self>, env: &Envelope, r: PromiseRef) {
         {
             let mut st = self.state.lock().unwrap();
             let Some(rec) = st.promises.get_mut(&r.promise) else {
@@ -1664,6 +1671,7 @@ impl Inner {
         }
         self.jobs.lock().unwrap().remove(&r.promise);
         self.backend.kill(&r.promise).await;
+        self.share_room();
         self.reply_env(env.reply(&Msg::Return(Value::Null)));
     }
 

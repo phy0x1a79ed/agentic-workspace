@@ -6,7 +6,7 @@
 
 use async_trait::async_trait;
 use outsource_proto::{PromiseId, Resources};
-use outsource_provider::backend::{fill, run_line, template_vars, Backend, DoneTx, JobSpec};
+use outsource_provider::backend::{fill, run_line, template_vars, Backend, DoneTx, End, JobSpec};
 use outsource_provider::{q, Host};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -24,6 +24,10 @@ const GATE: Duration = Duration::from_secs(10);
 const HOLD: Duration = Duration::from_secs(2);
 /// How long a task may stay unlisted by `squeue` with no `exit` before it counts as failed.
 const MISSING_GRACE: Duration = Duration::from_secs(150);
+/// The final states that leave no `exit` behind; any other waits out `MISSING_GRACE` for it.
+const KILLED: [&str; 7] = [OOM, "TIMEOUT", "NODE_FAIL", "CANCELLED", "BOOT_FAIL", "DEADLINE", "PREEMPTED"];
+const OOM: &str = "OUT_OF_MEMORY";
+const OOM_POLL_S: u64 = 5;
 /// Queue wait at fair-share factor 0; the wait scales with `(1 - factor)^2`.
 const MAX_QUEUE_WAIT: f64 = 3600.0;
 /// Fair-share factor assumed before the first `sshare` answer.
@@ -207,7 +211,9 @@ struct Reply {
     sbatch: HashMap<String, String>,
     /// `<jobid>_<index> <state>`; `None` when `squeue` itself failed.
     queue: Option<HashMap<String, String>>,
-    exits: HashMap<String, i32>,
+    exits: HashMap<String, End>,
+    /// Final state of each task that is unlisted and has no `exit`, where `sacct` knows it.
+    ended: HashMap<String, String>,
     share: Option<f64>,
 }
 
@@ -226,6 +232,7 @@ fn parse_reply(text: &str) -> Reply {
                     "queue"
                 }
                 "exits" => "exits",
+                "ended" => "ended",
                 "share" => "share",
                 _ => "",
             };
@@ -235,9 +242,14 @@ fn parse_reply(text: &str) -> Reply {
                     m.insert(k.into(), v.into());
                 }
                 ("exits", _) => {
-                    if let Ok(c) = v.parse() {
-                        r.exits.insert(k.into(), c);
+                    let (code, reason) = v.split_once(' ').map_or((v, None), |(c, r)| (c, Some(r.into())));
+                    if let Ok(code) = code.parse() {
+                        r.exits.insert(k.into(), End { code, reason });
                     }
+                }
+                ("ended", _) => {
+                    // `CANCELLED by <uid>` names the state first.
+                    r.ended.insert(k.into(), v.split(' ').next().unwrap_or(v).into());
                 }
                 _ => {}
             }
@@ -246,6 +258,29 @@ fn parse_reply(text: &str) -> Reply {
         }
     }
     r
+}
+
+/// The task script's job part: `cmd` run beside a watcher that ends the task once the kernel
+/// killed any of its processes for memory, which would otherwise leave a parent waiting on a dead
+/// worker until the time limit. It polls the kill counters because a cgroup v1 gives a shell no
+/// event, and sbatch's `--oom-kill-step` does nothing there. Slurm ends what the script leaves
+/// running. `proc` is `/proc/self/cgroup` and `root` the cgroup mount.
+fn watched(cmd: &str, proc: &str, root: &str) -> String {
+    format!(
+        r#"g=$(sed -n 's|^[0-9]*:memory:\(.*/job_[^/]*\).*|{root}/memory\1|p; s|^0::\(.*/job_[^/]*\).*|{root}\1|p' {proc} | head -n 1)
+oom() {{ [ -n "$g" ] && find "$g" '(' -name memory.oom_control -o -name memory.events ')' -exec cat '{{}}' + 2>/dev/null | awk '$1 == "oom_kill" && $2 > 0 {{ f = 1 }} END {{ if (f) print " {OOM}" }}'; }}
+( while sleep {OOM_POLL_S}; do
+  [ -n "$(oom)" ] || continue
+  [ -f exit ] || {{ echo '137 {OOM}' > exit.oom && mv exit.oom exit; }}
+  kill -9 $$
+  exit
+done ) >/dev/null 2>&1 &
+w=$!
+{}
+kill $w
+"#,
+        run_line(cmd, "$(oom)")
+    )
 }
 
 impl Inner {
@@ -313,9 +348,9 @@ impl Inner {
         // after a restart) keeps it rather than running again.
         let (flags, cmd) = &queue.profile;
         let task = format!(
-            "#!/bin/sh\nd=$(sed -n \"$((SLURM_ARRAY_TASK_ID + 1))p\" {})\ncd \"$d\" || exit 1\n[ -f exit ] && exit 0\n{}\n",
+            "#!/bin/sh\nd=$(sed -n \"$((SLURM_ARRAY_TASK_ID + 1))p\" {})\ncd \"$d\" || exit 1\n[ -f exit ] && exit 0\n{}",
             q(&list_path.to_string_lossy()),
-            run_line(cmd)
+            watched(cmd, "/proc/self/cgroup", "/sys/fs/cgroup")
         );
         let script_path = dir.join("task.sh");
         let write = |path: &Path, text: &str| format!("printf '%s' {} > {}\n", q(text), q(&path.to_string_lossy()));
@@ -334,7 +369,7 @@ impl Inner {
 
     /// One slot: everything due, as one script in one ssh. Sections run in order and none stops
     /// the others: pending `scancel`, one `sbatch` per due group, the `squeue` and exit-file
-    /// listing, `sshare` when stale. Slurm gives a login node no completion event and
+    /// listing, `sacct` for the tasks in neither, `sshare` when stale. Slurm gives a login node no completion event and
     /// compute-node writes on a parallel filesystem raise no inotify event, so the listing is
     /// also the completion check.
     async fn slot(&self) {
@@ -366,10 +401,14 @@ impl Inner {
             body += &self.batch(key, queue);
         }
         let squeue = self.cmd("squeue", &["-h", "-r", "--me", "-o", "%i %T"].map(String::from));
-        body += &format!("l=$({squeue}) && {{ echo '#queue'; echo \"$l\"; }}\necho '#exits'\n");
+        body += &format!("n='\n'\nm=\nk=\nl=$({squeue}) && k=1 && {{ echo '#queue'; echo \"$l\"; }}\necho '#exits'\n");
         for (key, exit) in &sent {
             let e = q(&exit.to_string_lossy());
-            body += &format!("[ -f {e} ] && echo \"{key} $(cat {e})\"\n");
+            body += &format!("if [ -f {e} ]; then echo \"{key} $(cat {e})\"; else case \"$n$l\" in *\"$n{key} \"*) ;; *) m=$m,{key} ;; esac; fi\n");
+        }
+        if !sent.is_empty() {
+            let sacct = self.cmd("sacct", &["-n", "-X", "-P", "--delimiter= ", "-o", "JobID,State"].map(String::from));
+            body += &format!("[ -n \"$k\" ] && [ -n \"$m\" ] && a=$({sacct} -j \"${{m#,}}\") && {{ echo '#ended'; echo \"$a\"; }}\n");
         }
         if share {
             // `$USER` expands on the cluster, where the account name differs from this host's.
@@ -437,7 +476,7 @@ impl Inner {
                     for j in &queue.jobs {
                         if st.jobs.remove(&j.promise).is_some() {
                             changed = true;
-                            let _ = self.done.send((j.promise.clone(), -1));
+                            let _ = self.done.send((j.promise.clone(), End { code: -1, reason: Some(format!("sbatch: {err}")) }));
                         }
                     }
                 }
@@ -449,21 +488,24 @@ impl Inner {
             let f = reply.share.unwrap_or(DEFAULT_SHARE).clamp(0.0, 1.0);
             st.share = Some((now, f));
         }
-        let mut ended: Vec<(PromiseId, i32)> = vec![];
+        let mut ended: Vec<(PromiseId, End)> = vec![];
         let mut missing = HashMap::new();
         for (promise, (_, slot)) in &st.jobs {
             let Slot::Sent(key) = slot else { continue };
-            if let Some(&code) = reply.exits.get(key.as_str()) {
-                ended.push((promise.clone(), code));
+            if let Some(end) = reply.exits.get(key.as_str()) {
+                ended.push((promise.clone(), end.clone()));
             } else if reply.queue.as_ref().is_some_and(|m| !m.contains_key(key)) {
-                // Unlisted with no `exit`: walltime, OOM or node loss. squeue can omit a task just
-                // submitted, and a compute node's `exit` reaches the login node late on a shared
-                // filesystem, so a task fails only once it stays missing past the grace.
+                // Unlisted with no `exit`. A state Slurm ends a task with settles it. Otherwise it fails
+                // only once it stays missing past the grace: squeue can omit a task just submitted,
+                // sacct lags squeue, and a compute node's `exit` reaches the login node late on a
+                // shared filesystem.
+                let state = reply.ended.get(key.as_str());
+                let killed = state.is_some_and(|s| KILLED.contains(&s.as_str()));
                 let since = st.missing.get(promise).copied().unwrap_or(now);
-                if now < since + MISSING_GRACE {
+                if !killed && now < since + MISSING_GRACE {
                     missing.insert(promise.clone(), since);
                 } else {
-                    ended.push((promise.clone(), -1));
+                    ended.push((promise.clone(), End { code: -1, reason: state.cloned() }));
                 }
             }
         }
