@@ -644,7 +644,7 @@ impl Inotify {
 }
 
 /// The `(wd, mask, name)` of each `inotify_event` in `buf`.
-fn parse_inotify(buf: &[u8]) -> Vec<(i32, u32, String)> {
+pub(crate) fn parse_inotify(buf: &[u8]) -> Vec<(i32, u32, String)> {
     const HEAD: usize = std::mem::size_of::<libc::inotify_event>();
     let mut out = Vec::new();
     let mut at = 0;

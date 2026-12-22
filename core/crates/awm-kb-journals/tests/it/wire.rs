@@ -30,6 +30,10 @@ fn describe_lists_every_verb_with_its_required_params() {
         ("brief_set", &["project", "scope", "text"]),
         ("brief_edit", &["new", "old", "project", "scope"]),
         ("render", &["project", "scope"]),
+        ("cache_push", &[]),
+        ("cache_query", &["owner"]),
+        ("cache_private", &["approval"]),
+        ("cache_get", &["id", "owner"]),
         ("journal_query", &[]),
         ("journal_get", &["id"]),
         ("precedent_import", &[]),
@@ -75,7 +79,7 @@ async fn post_answers_with_the_post_and_a_reply_joins_its_threads_channel() {
 async fn a_message_wakes_the_scopes_live_sessions_and_a_journal_does_not() {
     let r = rig().await;
     *r.out.live.lock().unwrap() = vec!["cc-seat".into(), "cc-me".into()];
-    let mut me = Who::trusted();
+    let mut me = Who::service();
     me.session = Some("cc-me".into());
     let post = |tags: Value, wake: Value| json!({"project": "awm", "scope": "dev", "author": "tony", "tags": tags, "wake": wake, "body": "x"});
     for (tags, wake, want) in [
@@ -145,7 +149,7 @@ async fn inbox_lists_unread_lines_with_the_cursor_and_the_ack_id() {
 async fn failures_carry_the_class_the_python_raised() {
     let r = rig().await;
     let existing = r.post("awm", "dev", "user:tony", "x", json!(["message"])).await;
-    let trusted = Who::trusted();
+    let trusted = Who::service();
     let cases: Vec<(&str, Value, Who, &str)> = vec![
         ("post", json!({"author": "tony", "body": "no home"}), trusted.clone(), "ValueError"),
         ("post", json!({"project": "awm", "scope": "dev", "author": "peer:x", "body": "b"}), trusted.clone(), "ValueError"),
@@ -160,4 +164,39 @@ async fn failures_carry_the_class_the_python_raised() {
         let got: Result<Value, Fail> = r.call_as(verb, args.clone(), &who).await;
         assert_eq!(got.err().map(|e| e.class), Some(class), "{verb} {args}");
     }
+}
+
+#[tokio::test]
+async fn reads_tells_an_opened_journal_from_a_listed_one() {
+    let r = rig().await;
+    let reader = format!("cc{}", "1".repeat(32));
+    let me = Who { session: Some(reader.clone()), ..Who::service() };
+    let (a, b) = (r.post("awm", "dev", "agent:awm/dev", "a", json!(["journal"])).await, r.post("awm", "dev", "agent:awm/dev", "b", json!(["journal"])).await);
+    let opened = || async { r.call("reads", json!({"sessions": [reader, "not an id"]})).await.unwrap()["opened"].clone() };
+
+    r.call_as("fetch", json!({"project": "awm", "scope": "dev"}), &me).await.unwrap();
+    assert_eq!(opened().await, json!({}), "a list opens nothing");
+
+    r.call_as("fetch", json!({"post_id": b.id}), &me).await.unwrap();
+    r.call_as("fetch", json!({"project": "awm", "scope": "dev"}), &me).await.unwrap();
+    let got = opened().await;
+    let rows = got[&reader].as_array().unwrap();
+    assert_eq!((rows.len(), rows[0]["journal"].clone(), rows[0]["project"].clone()), (1, json!(b.id), json!("awm")));
+
+    let mine = r.call_as("reads", json!({}), &me).await.unwrap();
+    let marks: BTreeMap<String, bool> = mine["reads"].as_array().unwrap().iter().map(|x| (str_of(&x["journal"]), x["opened"].is_i64())).collect();
+    assert_eq!(marks, BTreeMap::from([(a.id, false), (b.id, true)]), "both stay candidates to cite, and a later list keeps the mark");
+    r.call_as("reads", json!({"sessions": [reader]}), &peer("away")).await.expect_err("reads stay on their node");
+}
+
+#[tokio::test]
+async fn many_sessions_parents_come_in_one_answer_with_their_own_parents() {
+    let r = rig().await;
+    let ids: Vec<String> = (1..=4u8).map(|n| format!("cc{n:032x}")).collect();
+    for (s, p) in [(1, 0), (2, 1)] {
+        r.call("session_parent", json!({"session_id": ids[s], "parent": ids[p]})).await.unwrap();
+    }
+    let got = r.call("lineage", json!({"sessions": [ids[2], ids[3], ids[2], "not an id"]})).await.unwrap();
+    let links: Vec<(String, String)> = got["edges"].as_array().unwrap().iter().map(|e| (str_of(&e["from"]), str_of(&e["to"]))).collect();
+    assert_eq!(links, [(ids[2].clone(), ids[1].clone()), (ids[1].clone(), ids[0].clone())]);
 }

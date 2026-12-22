@@ -19,6 +19,7 @@ pub mod watcher;
 
 use std::path::PathBuf;
 
+use awm_projects::Projects;
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use serde_json::Value;
 
@@ -43,8 +44,8 @@ impl Paths {
         self.state_dir().join("dvc.db")
     }
 
-    pub fn projects(&self) -> PathBuf {
-        self.workspace.join("projects")
+    pub fn projects(&self) -> Projects {
+        Projects::of(&self.workspace)
     }
 
     /// The one place bytes live on this machine. Every project's `.dvc/config.local` points

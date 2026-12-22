@@ -80,7 +80,7 @@ def card_record(card: dict[str, Any]) -> str:
     approvals = sorted(card.get("approvals") or [],
                        key=lambda a: (a.get("state") != "pending", -float(a.get("requested_at") or 0)))
     keep = ("card_id", "session_id", "node", "name", "status", "state", "reason", "asks", "plan", "todos",
-            "rc_url", "project", "scope", "source_note", "created", "ended_at")
+            "rc_url", "open", "project", "scope", "source_note", "created", "ended_at")
     return json.dumps({**{k: card.get(k) for k in keep}, "title": title_of(card), "section": section_of(card),
                        "private": bool(card.get("private")), "approvals": approvals}, sort_keys=True)
 

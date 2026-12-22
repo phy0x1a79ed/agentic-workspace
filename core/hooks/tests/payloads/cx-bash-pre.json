@@ -1,0 +1,13 @@
+{
+ "session_id": "01a2836b-fee1-7e72-a275-0e9764d429e7",
+ "turn_id": "01a2836c-0f30-7951-91f4-b7febd2842e6",
+ "cwd": "/probe/work",
+ "hook_event_name": "PreToolUse",
+ "model": "gpt-6-luna",
+ "permission_mode": "bypassPermissions",
+ "tool_name": "Bash",
+ "tool_input": {
+  "command": "pwd && ls -la"
+ },
+ "tool_use_id": "exec-c9a79bb1-1a5e-4e3f-8f81-d084ed569c77"
+}

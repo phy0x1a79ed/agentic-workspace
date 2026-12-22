@@ -16,6 +16,10 @@ use crate::loader::ServiceSpec;
 use crate::survival::{self, Journal};
 
 const GRACE: Duration = Duration::from_secs(8);
+/// How long a spawned service waits for a gateway that went away, unless the gateway's own
+/// `AWM_RECONNECT_DEADLINE_S` says otherwise: 30 years, so it keeps serving its callers until a
+/// new gateway adopts it or refuses it. Rust's `Duration` takes no infinity.
+const OUTLIVE_GATEWAY_S: &str = "946080000";
 /// The gateway's own variables a service inherits. Everything else, secrets the gateway
 /// was started with included, stays out of the service (R116 item 1).
 pub(crate) const INHERITED: [&str; 11] =
@@ -125,7 +129,7 @@ async fn rehydrate(gw: &Arc<Gateway>, specs: &[ServiceSpec]) -> HashMap<String, 
             gw.supervisor.journal.update_existing(&name, |e| (e.pid, e.pgid, e.start_time, e.service_id) = (None, None, None, None));
             continue;
         }
-        let wanted = specs.iter().find(|s| s.name == name).filter(|s| s.enabled && gw.cfg().external(&s.name).is_none());
+        let wanted = specs.iter().find(|s| s.instance() == name).filter(|s| s.enabled && gw.cfg().external(&s.name).is_none());
         match wanted {
             Some(spec) => {
                 let claimed = match e.egress_port {
@@ -474,6 +478,7 @@ fn spawn(gw: &Gateway, spec: &ServiceSpec, env: &BTreeMap<String, String>) -> st
         .env("AWM_PLUGIN_DIR", &spec.plugin_dir)
         .env("AWM_BIN_DIR", crate::builds::bin_dir(&gw.state, &spec.plugin_dir))
         .env_remove("AWM_SERVICE_ID")
+        .env("AWM_RECONNECT_DEADLINE_S", std::env::var("AWM_RECONNECT_DEADLINE_S").unwrap_or_else(|_| OUTLIVE_GATEWAY_S.into()))
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)

@@ -1,0 +1,20 @@
+{
+ "session_id": "cb4bcde6-73ef-48e5-bc54-87add8a94f6e",
+ "cwd": "/tmp/t10/work",
+ "prompt_id": "0b2fc7e1-db69-4371-be21-4f37f160f967",
+ "permission_mode": "bypassPermissions",
+ "agent_id": "a93a944fc19eb3bd4",
+ "agent_type": "general-purpose",
+ "effort": {
+  "level": "medium"
+ },
+ "model": "claude-haiku-5-5",
+ "context_window": {
+  "context_window_size": 1000000
+ },
+ "hook_event_name": "SubagentStop",
+ "stop_hook_active": false,
+ "last_assistant_message": "DONE",
+ "background_tasks": [],
+ "session_crons": []
+}

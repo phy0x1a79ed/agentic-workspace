@@ -22,6 +22,8 @@ NODES = [
                    "scope": "awm/x", "remote_control": True}],
      "services": [{"service": "trilium", "up": True}],
      "providers": [{"id": "mizar", "slots": 4, "cpus": 16, "mem_mb": 64000, "running": 1}],
+     "harnesses": [{"harness": "harness-cx", "platform": "cx", "label": "Codex", "models": [{"id": "gpt-5.2-codex", "available": True}],
+                    "allowance": [{"service": "chatgpt", "windows": [{"label": "Week", "used_percent": 97.0}]}]}],
      "uses": [{"tool": "journal", "host": "alcor", "listed": True, "last_checked": 5, "last_used": 4},
               {"tool": "zotero", "host": "deneb", "listed": False}]},
     {"node": "capella", "role": "station", "sessions_7d": 0, "sessions": []},
@@ -71,6 +73,8 @@ def test_render_writes_one_roster_note_that_the_pages_read(world):
     assert mizar["portal"] == "https://mizar.test/" and mizar["sessions_7d"] == 12
     assert "sessions" not in mizar, "sessions are cards, not roster rows"
     assert mizar["providers"] == [{"id": "mizar", "ssh": "", "slots": 4, "cpus": 16, "mem_mb": 64000, "running": 1}]
+    assert mizar["harnesses"] == [{**NODES[0]["harnesses"][0], "error": ""}], "the popup reads each harness's models and allowance"
+    assert next(n for n in roster["nodes"] if n["name"] == "lyra")["harnesses"] is None, "an older node sends no report"
     assert roster["edges"] == PUSH["edges"]
     assert roster["mesh"] == PUSH["mesh"], "the three call-graph views read the push's mesh as sent"
     assert roster["services"][0]["health"] == "up" and roster["services"][0]["service"] == "journal"

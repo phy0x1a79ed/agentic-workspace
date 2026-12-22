@@ -6,6 +6,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+awm-projects = { path = "../awm-projects" }
+awm-sight = { path = "../awm-sight" }
 awm-proto.workspace = true
 awm-trust.workspace = true
 anyhow.workspace = true

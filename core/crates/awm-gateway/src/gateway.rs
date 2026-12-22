@@ -8,21 +8,25 @@ use std::time::{Duration, Instant};
 
 use awm_proto::mesh::{CallBody, Face, GATEWAY_PLUGIN};
 use awm_proto::{native, CallContext, Caller, Lane, Surface, UsageEvent};
+use awm_sight::Sight;
 use awm_trust::edges::EdgeList;
 use serde_json::{json, Value};
 
 use crate::config::Config;
 use crate::hub::{CallError, Hub, Verb};
+use crate::install::Home;
 use crate::isolated::{Holder, TokenCache};
 use crate::loader::{self, LoadResult, Owner, RemoteTool};
 use crate::native::is_native;
-use crate::pick::Pick;
+use crate::pick::{Pick, BASIC};
 use crate::peer::{EdgeOpener, NoEdges};
 use crate::supervisor::Supervisor;
 use crate::usage::UsageStore;
 
 pub const DESCRIBE: &str = "describe";
 const DEFAULT_CALL_TIMEOUT_S: f64 = 120.0;
+/// The pages directory under `<run>`, which the portal reads.
+const PAGES_FILE: &str = "pages.json";
 /// Where the workspace keeps each core plugin's pin (plugin-contract § Runtime).
 const PLUGIN_PINS: &str = "scripts/plugins";
 
@@ -53,7 +57,7 @@ pub struct Gateway {
     pub identities: Arc<crate::tokens::Tokens>,
     reloading: tokio::sync::Mutex<()>,
     /// reflection's `session_of` answers by pid, with when they were fetched.
-    sessions: std::sync::Mutex<HashMap<u32, (Instant, Value)>>,
+    sessions: std::sync::Mutex<HashMap<(Option<u32>, Option<String>), (Instant, Value)>>,
     installing: tokio::sync::Mutex<()>,
     /// Each plugin's install hook runs and failures (plugin-contract § Runtime).
     pub hooks: crate::hooks::Hooks,
@@ -281,26 +285,16 @@ impl Gateway {
         let (service, build) = instance_parts(instance);
         let load = self.read_load();
         let specs: Vec<_> = load.plugins.iter().flat_map(|p| &p.services).filter(|s| s.name == service).collect();
-        if build == Build::Stable && specs.iter().any(|s| s.build == Build::Experimental) {
-            let twin = specs.iter().find(|s| s.build == Build::Stable).map(|s| s.tools.clone()).unwrap_or_default();
-            return (twin, true);
+        let twin = specs.iter().find(|s| s.build == Build::Stable).filter(|_| specs.len() > 1);
+        if let Some(twin) = twin.filter(|_| build == Build::Stable) {
+            return (twin.tools.clone(), true);
         }
-        (self.service_bindings(service), false)
-    }
-
-    fn service_bindings(&self, service: &str) -> Vec<String> {
-        let load = self.read_load();
-        let mut out: Vec<String> = load
-            .plugins
-            .iter()
-            .flat_map(|p| p.tools.iter())
-            .filter(|t| t.services.iter().any(|s| s == service))
-            .map(|t| t.name.clone())
-            .collect();
-        if out.is_empty() {
-            out.push(service.to_string());
+        match specs.first() {
+            // Its functions answer its plugin's pages through the portal and publish no verb.
+            Some(spec) if spec.tools.is_empty() => (vec![], true),
+            Some(spec) => (spec.tools.clone(), false),
+            None => (vec![service.to_string()], false),
         }
-        out
     }
 
     pub fn page_dir(&self, plugin: &str, page: &str) -> Option<(PathBuf, String)> {
@@ -314,8 +308,44 @@ impl Gateway {
             .map(|pg| (pg.dir.clone(), pg.entry.clone()))
     }
 
-    pub fn load_snapshot(&self) -> Value {
-        serde_json::to_value(&*self.read_load()).unwrap_or(Value::Null)
+    /// The plugins the private marks hide from `caller`.
+    pub(crate) fn hidden_plugins(&self, caller: &Caller) -> BTreeSet<String> {
+        let sight = match caller.lane {
+            _ if caller.off_node() => Sight::peer(),
+            Lane::Service => Sight::service(),
+            _ => Sight::local(caller.scope.as_deref()),
+        };
+        self.read_load().homes.iter().filter(|(_, h)| sight.hides(&h.project, h.scope.as_deref())).map(|(name, _)| name.clone()).collect()
+    }
+
+    /// Every plugin the loader read, as `caller` may see them.
+    pub fn plugins_view(&self, caller: &Caller) -> Value {
+        let hidden = self.hidden_plugins(caller);
+        if hidden.is_empty() {
+            return json!(*self.read_load());
+        }
+        let mut load = (*self.read_load()).clone();
+        load.plugins.retain(|p| !hidden.contains(&p.name));
+        for r in &mut load.refused {
+            if let Some(alias) = alias(&hidden, &r.plugin, &r.plugin) {
+                (r.plugin, r.dir, r.reason) = (alias, PathBuf::new(), "read inside its project".into());
+            }
+        }
+        load.skipped.retain(|s| !hidden.contains(s));
+        load.shadowed.retain(|d| !d.file_name().is_some_and(|n| hidden.contains(&*n.to_string_lossy())));
+        load.warnings.retain(|w| !hidden.iter().any(|h| w.starts_with(&format!("plugin {h}: "))));
+        load.homes.retain(|name, _| !hidden.contains(name));
+        json!(load)
+    }
+
+    /// The last `days` days of use, as `caller` may see them.
+    pub fn usage_view(&self, days: i64, caller: &Caller) -> Value {
+        let hidden = self.hidden_plugins(caller);
+        let mut tally = self.usage.tally(days);
+        tally.plugins.retain(|name, _| !hidden.contains(name));
+        tally.detail.retain(|name, _| !hidden.contains(name));
+        tally.calls.retain(|name, _| !hidden.contains(name));
+        json!(tally)
     }
 
     /// The tools this node's plugins serve, as `/hub/table` gives them.
@@ -370,24 +400,32 @@ impl Gateway {
         json!({"tools": tools, "contracts": contracts})
     }
 
-    /// Who owns `pid`: reflection's `session_of` answer, or `None` when reflection stays down or
+    /// Who owns `pid`, or holds the session key `key`: reflection's `session_of` answer, or `None` when reflection stays down or
     /// silent for `lookup_wait_s`. While reflection or a harness restarts (not registered, its
     /// call fails, or its answer holds an `unknown` mode) the lookup holds and retries until
     /// `lookup_wait_s` runs out. Only a definite answer is kept.
-    pub async fn session_of(&self, pid: u32) -> Option<Value> {
+    pub async fn session_of(&self, pid: Option<u32>, key: Option<&str>) -> Option<Value> {
+        let cached = (pid, key.map(str::to_string));
         let ttl = Duration::from_secs_f64(self.cfg().session_cache_s);
-        if let Some((at, v)) = self.sessions.lock().unwrap_or_else(|p| p.into_inner()).get(&pid) {
+        if let Some((at, v)) = self.sessions.lock().unwrap_or_else(|p| p.into_inner()).get(&cached) {
             if at.elapsed() < ttl {
                 return Some(v.clone());
             }
         }
         let caller = awm_proto::Caller { node: self.node.clone(), lane: Lane::Service, ..Default::default() };
         let deadline = Instant::now() + Duration::from_secs_f64(self.cfg().lookup_wait_s);
+        let mut asked = json!({});
+        if let Some(pid) = pid {
+            asked["pid"] = json!(pid);
+        }
+        if let Some(key) = key {
+            asked["key"] = json!(key);
+        }
         let mut last = None;
         let answer = loop {
             let notified = self.hub.changed.notified();
             if let Some((service, verb)) = self.lookup_target() {
-                let body = call_body(&verb.tool, &verb.verb, json!({"pid": pid}), &caller, false);
+                let body = call_body(&verb.tool, &verb.verb, asked.clone(), &caller, false);
                 if let Ok((v, _)) = self.dial(&service, &body, Duration::from_secs(5)).await {
                     let v = match v {
                         Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
@@ -406,7 +444,9 @@ impl Gateway {
             let _ = tokio::time::timeout(left.min(Duration::from_millis(250)), notified).await;
         };
         if !ttl.is_zero() {
-            self.sessions.lock().unwrap_or_else(|p| p.into_inner()).insert(pid, (Instant::now(), answer.clone()));
+            let mut kept = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            kept.retain(|_, (at, _)| at.elapsed() < ttl);
+            kept.insert(cached, (Instant::now(), answer.clone()));
         }
         Some(answer)
     }
@@ -418,8 +458,11 @@ impl Gateway {
         entry.verbs.iter().find(|(_, v)| v.verb == crate::caller::LOOKUP_VERB).map(|(s, v)| (s.clone(), v.clone()))
     }
 
-    /// Walk from `pid` up its ancestors to the nearest session a harness claims (`caller.rs`).
-    pub async fn resolve_caller(&self, pid: u32) -> crate::caller::Lookup {
+    /// Walk from `pid` up its ancestors to the nearest process a harness owns (`caller.rs`). A
+    /// process that runs several sessions needs `key` to say which one calls. A `key` that no
+    /// ancestor answers for, as in a detached shell, is looked up by itself. A bad key is never
+    /// Tony's shell.
+    pub async fn resolve_caller(&self, pid: u32, key: Option<&str>) -> crate::caller::Lookup {
         use crate::caller::Lookup;
         {
             let load = self.read_load();
@@ -431,20 +474,36 @@ impl Gateway {
                 }
             }
         }
-        let mut first_mode = None;
+        let (mut first_mode, mut in_harness) = (None, false);
         let mut at = Some(pid);
         for hop in 0..crate::caller::MAX_HOPS {
             let Some(p) = at.filter(|p| *p > 1) else { break };
-            let Some(answer) = self.session_of(p).await.filter(Value::is_object) else { return Lookup::Unreachable };
+            let Some(answer) = self.session_of(Some(p), key).await.filter(Value::is_object) else { return Lookup::Unreachable };
             if answer.get("known").and_then(Value::as_bool) == Some(true) {
                 let mut answer = answer;
                 answer[crate::caller::FOUND_PID] = json!(p);
                 return Lookup::Session(answer);
             }
+            if answer.get(crate::caller::OWNED).and_then(Value::as_bool) == Some(true) {
+                tracing::warn!("a call from pid {p} carries no valid session key: {}", answer.get("reason").and_then(|v| v.as_str()).unwrap_or(""));
+                return Lookup::Failed;
+            }
             if hop == 0 {
                 first_mode = answer.get("mode").and_then(Value::as_str).map(str::to_string);
             }
+            in_harness |= crate::caller::in_harness(p);
             at = crate::caller::ppid_of(p);
+        }
+        if key.is_some() {
+            return match self.session_of(None, key).await.filter(Value::is_object) {
+                None => Lookup::Unreachable,
+                Some(a) if a.get("known").and_then(Value::as_bool) == Some(true) => Lookup::Session(a),
+                Some(_) => Lookup::Failed,
+            };
+        }
+        if in_harness {
+            tracing::warn!("a call from pid {pid} comes from inside a harness whose plugin does not answer for it");
+            return Lookup::Failed;
         }
         Lookup::NoOwner { mode: first_mode }
     }
@@ -454,7 +513,7 @@ impl Gateway {
     /// its commits (R116 item 2): without `approval` the install asks for one, loads nothing,
     /// and finishes on Tony's answer, telling the `waiting` session. With the request id, it
     /// loads once the grant names exactly the change's commits.
-    pub async fn install(&self, sources: &[String], approval: Option<&str>, waiting: Option<&str>) -> Result<Value, ApiError> {
+    pub async fn install(&self, sources: &[String], approval: Option<&str>, home: Option<Home>, by: &Caller) -> Result<Value, ApiError> {
         use crate::install::{installed_root, source_of, Pending, Pin, Pins};
         if sources.is_empty() {
             return Err(ApiError::new(400, "install needs `source` or `sources`"));
@@ -507,7 +566,7 @@ impl Gateway {
                 cleanup(&stage);
                 if let Ok(Some(asked)) = &approved {
                     let id = asked["approval"]["request_id"].as_str().unwrap_or_default();
-                    self.finish_on_approval(sources.to_vec(), id.to_string(), waiting.map(str::to_string));
+                    self.finish_on_approval(sources.to_vec(), id.to_string(), home, by.clone());
                 }
                 return approved.map(|asked| asked.unwrap_or_default());
             }
@@ -535,6 +594,18 @@ impl Gateway {
             moved.push((f.name.clone(), live, old, had, was));
         }
         cleanup(&stage);
+        // Recorded before the load, which reads each plugin's home from the pins: a private
+        // plugin is never listed without it.
+        let before = Pins::load(&self.state);
+        let mut pins = before.clone();
+        let installed_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        for (_, f, spec) in &fetched {
+            let held = spec.strip_prefix("folder:").and_then(|dir| Home::holding(&self.projects(), Path::new(dir)));
+            let was = || before.plugin.iter().find(|p| p.name == f.name).and_then(|p| p.home.clone());
+            let home = home.clone().or(held).or_else(was).or_else(|| by.scope.as_deref().map(Home::parse));
+            pins.set(Pin { name: f.name.clone(), source: spec.clone(), commit: f.commit.clone(), image: None, installed_at: installed_at.clone(), home });
+        }
+        pins.save(&self.state).map_err(|e| ApiError::new(500, e.to_string()))?;
         // The install names what it replaced: those plugins restart, and no other.
         let replaced = ReloadRequest { restart: moved.iter().filter(|m| m.3).map(|m| m.0.clone()).collect(), force: false };
         let report = self.reload(&replaced).await?;
@@ -553,16 +624,13 @@ impl Gateway {
                 }
                 self.builds.restore(name, was.clone());
             }
+            before.save(&self.state).map_err(|e| ApiError::new(500, e.to_string()))?;
             self.reload(&replaced).await?;
             return Err(ApiError::new(409, format!("install refused, nothing changed: {}", refused.join("; "))));
         }
-        let mut pins = Pins::load(&self.state);
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        for ((name, _, old, ..), (_, f, spec)) in moved.iter().zip(&fetched) {
+        for (_, _, old, ..) in &moved {
             cleanup(old);
-            pins.set(Pin { name: name.clone(), source: spec.clone(), commit: f.commit.clone(), image: None, installed_at: now.clone() });
         }
-        pins.save(&self.state).map_err(|e| ApiError::new(500, e.to_string()))?;
         Ok(json!({"installed": moved.iter().map(|(n, ..)| n).collect::<Vec<_>>(), "reload": report}))
     }
 
@@ -602,8 +670,8 @@ impl Gateway {
 
     /// Wait for Tony's answer to `request_id`, then run the install again with it, so the
     /// gateway checks the grant and loads the whole change or none of it. The outcome goes to
-    /// the `waiting` session as one line. Nothing is staged while the request waits.
-    fn finish_on_approval(&self, sources: Vec<String>, request_id: String, waiting: Option<String>) {
+    /// the session that asked as one line. Nothing is staged while the request waits.
+    fn finish_on_approval(&self, sources: Vec<String>, request_id: String, home: Option<Home>, by: Caller) {
         const WAIT_UP_TO: Duration = Duration::from_secs(24 * 3600);
         let (Some(gw), false) = (self.me.upgrade(), request_id.is_empty()) else { return };
         tokio::spawn(async move {
@@ -624,7 +692,7 @@ impl Gateway {
                 }
             };
             let line = if status == "approved" {
-                match Box::pin(gw.install(&sources, Some(&request_id), None)).await {
+                match Box::pin(gw.install(&sources, Some(&request_id), home, &by)).await {
                     Ok(out) => format!("Tony approved request {request_id}: the gateway on {} installed {}.", gw.node, out["installed"]),
                     Err(e) => format!("Tony approved request {request_id}, but the install on {} refused it, and nothing changed: {}", gw.node, e.detail),
                 }
@@ -632,7 +700,7 @@ impl Gateway {
                 format!("Request {request_id} for the install on {} is {status}, so nothing was installed.", gw.node)
             };
             tracing::info!("install: {line}");
-            if let Some(session) = waiting {
+            if let Some(session) = by.session {
                 let deliver = json!({"verb": "deliver", "args": {"to": session, "text": line, "from": {"name": "gateway", "node": gw.node}}});
                 if let Err(e) = Box::pin(gw.invoke("channel", deliver, &ctx)).await {
                     tracing::warn!("install: the line for {session} was not delivered: {}", e.detail);
@@ -894,11 +962,11 @@ impl Gateway {
         self.tools().into_keys().filter(|t| !is_native(t)).collect()
     }
 
-    /// A session's MCP list: `gateway`, `tools` and the node's pick, less the picked tools the
+    /// A session's MCP list: `gateway`, `tools`, `basic` and the node's pick, less the tools the
     /// session unloaded, plus the tools it loaded.
     pub fn session_list(&self, load: &BTreeSet<String>, hide: &BTreeSet<String>) -> Vec<Value> {
         let pick = self.pick.read().unwrap_or_else(|p| p.into_inner()).tools.clone();
-        self.domain_list(None, |t| is_native(t) || (pick.iter().any(|p| p == t) && !hide.contains(t)) || load.contains(t))
+        self.domain_list(None, |t| is_native(t) || ((t == BASIC || pick.iter().any(|p| p == t)) && !hide.contains(t)) || load.contains(t))
     }
 
     /// An isolated session's list: its whitelist.
@@ -983,7 +1051,7 @@ impl Gateway {
             .tools()
             .values()
             .map(|e| {
-                json!({"tool": e.name, "plugin": e.plugin, "picked": is_native(&e.name) || pick.contains(&e.name),
+                json!({"tool": e.name, "plugin": e.plugin, "picked": is_native(&e.name) || e.name == BASIC || pick.contains(&e.name),
                        "verbs": self.verb_names(e, mcp).into_iter().map(|(v, s, a)| {
                            let pick = |want| a.iter().filter(|(_, r)| *r == want).map(|(n, _)| n).collect::<Vec<_>>();
                            json!({"verb": v, "summary": one_line(&s), "required": pick(true), "optional": pick(false)})
@@ -994,12 +1062,13 @@ impl Gateway {
                "how": "A picked tool lists with every session. tools(verb=\"load\", args={name:<tool>}) lists any other tool in this session; tools(verb=\"describe\", args={name:<tool>}) gives a tool's params, loaded or not."})
     }
 
-    /// `<workspace>/projects`. The workspace defaults to the parent of the state dir, `<workspace>/.awm`.
-    pub fn projects_dir(&self) -> PathBuf {
-        self.cfg().workspace_dir(&self.state).join("projects")
+    /// The workspace's projects. The workspace defaults to the parent of the state dir, `<workspace>/.awm`.
+    pub fn projects(&self) -> awm_projects::Projects {
+        awm_projects::Projects::of(&self.cfg().workspace_dir(&self.state))
     }
 
-    pub fn status(&self) -> Value {
+    pub fn status(&self, caller: &Caller) -> Value {
+        let hidden = self.hidden_plugins(caller);
         let load = self.read_load();
         let catalogues = self.catalogue.peers();
         // Each singleton this node reaches through a face, per host: up while the host's link
@@ -1026,7 +1095,7 @@ impl Gateway {
             "services": self.hub.services().len(),
             "connected": self.hub.connected(),
             "hold": self.supervisor.held(),
-            "tripped": self.supervisor.failed(),
+            "tripped": self.supervisor.failed().into_iter().map(|s| alias(&hidden, &self.plugin_of_service(&s), &s).unwrap_or(s)).collect::<Vec<_>>(),
             "links": links,
             "singletons": singletons,
         })
@@ -1094,7 +1163,7 @@ impl Gateway {
             // The event may move the caller's pid to a new session, as a clear does: the next
             // call asks reflection again rather than reading the old session from the cache.
             if let Some(pid) = ctx.pid {
-                self.sessions.lock().unwrap_or_else(|p| p.into_inner()).remove(&pid);
+                self.sessions.lock().unwrap_or_else(|p| p.into_inner()).retain(|(p, _), _| *p != Some(pid));
             }
         }
         // A restricted session may not run a verb on another node, by any route: a `node`
@@ -1383,13 +1452,12 @@ impl Gateway {
         }
     }
 
-    /// Whether `service`'s plugin declares `tool` and its stable build does not serve it: a
-    /// stable twin lists only the tools its kept build declared.
+    /// Whether `service` has a stable twin whose kept build does not serve `tool`. With no twin, a
+    /// service registered as stable is the only one, and it serves what the plugin declares.
     fn stable_lacks(&self, service: &str, tool: &str) -> bool {
         let load = self.read_load();
-        let Some(p) = load.plugins.iter().find(|p| p.services.iter().any(|s| s.name == service)) else { return false };
-        let stable_lists = p.services.iter().any(|s| s.build == awm_proto::mesh::Build::Stable && s.name == service && s.tools.iter().any(|t| t == tool));
-        p.tools.iter().any(|t| t.name == tool) && !stable_lists
+        let twin = load.plugins.iter().flat_map(|p| &p.services).find(|s| s.name == service && s.build == awm_proto::mesh::Build::Stable);
+        twin.is_some_and(|s| !s.tools.iter().any(|t| t == tool))
     }
 
     /// Rebuild this node's catalogue from the loaded plugins and their registered services.
@@ -1399,6 +1467,32 @@ impl Gateway {
             found.map(|s| (s.sdk, self.hub.api_of(&s.name))).unwrap_or_default()
         };
         self.catalogue.refresh(&self.read_load().plugins, &self.hub.services(), &self.hub.verbs(), &sdk_of);
+        self.write_pages();
+    }
+
+    /// `<run>/pages.json`: each plugin's pages and its service with no tool, for the portal, which
+    /// serves them while the gateway is down. It names private plugins and never leaves the node.
+    pub fn write_pages(&self) {
+        let load = self.read_load();
+        let paths = &self.catalogue.paths;
+        let plugins: Vec<Value> = load
+            .plugins
+            .iter()
+            .filter(|p| !p.pages.is_empty())
+            .map(|p| {
+                let service = p.page_service().map(|s| &s.name);
+                json!({"name": p.name, "pages": p.pages, "service": service})
+            })
+            .collect();
+        let file = paths.run().join(PAGES_FILE);
+        let pages = json!({"plugins": plugins, "homes": load.homes});
+        drop(load);
+        if awm_proto::mesh::read_json::<Value>(&file) == pages {
+            return;
+        }
+        if let Err(e) = awm_proto::mesh::write_json(&file, &pages) {
+            tracing::warn!("{PAGES_FILE} not written: {e}");
+        }
     }
 
     /// Run a user verb of `tool` on `node`, which serves it: the gateway dials the host's socket
@@ -1733,9 +1827,24 @@ fn load_plugins(
     });
     let pins = cfg.workspace_dir(state).join(PLUGIN_PINS);
     crate::lifecycle::stamp_all(&mut load, &core_roots, &pins);
+    load.homes = homes(&load, state, &awm_projects::Projects::of(&cfg.workspace_dir(state)));
     builds.add_twins(&mut load, &pins);
     crate::faces::add(&mut load, peers, &awm_proto::mesh::Paths::new(state).faces());
     load
+}
+
+/// What a caller outside a private project reads in place of a plugin's or its service's `name`:
+/// a failed one still shows in a health check. A service keeps its build's suffix.
+pub(crate) fn alias(hidden: &BTreeSet<String>, plugin: &str, name: &str) -> Option<String> {
+    let at = hidden.iter().position(|h| h == plugin)?;
+    Some(format!("private-{}{}", at + 1, name.find('.').map_or("", |dot| &name[dot..])))
+}
+
+/// The project and scope of each plugin that has one.
+fn homes(load: &LoadResult, state: &Path, projects: &awm_projects::Projects) -> BTreeMap<String, Home> {
+    let held = load.dirs().filter_map(|(name, dir)| Some((name.to_string(), Home::holding(projects, dir)?)));
+    let pinned = crate::install::Pins::load(state).plugin.into_iter().filter_map(|p| Some((p.name, p.home?)));
+    held.chain(pinned).collect()
 }
 
 #[cfg(test)]

@@ -248,8 +248,8 @@ pub trait Effects: Sync {
     fn call(&self, tool: &str, verb: &str, args: Value) -> impl Future<Output = Result<Value, String>>;
     /// Call `standby_take` or `standby_release` on the partner's gateway.
     fn partner_call(&self, partner: &str, verb: &str, args: Value) -> impl Future<Output = Result<Value, String>>;
-    /// The tool of this node's harness provider.
-    fn harness(&self) -> Option<String>;
+    /// The tool of each harness provider on this node.
+    fn harnesses(&self) -> Vec<String>;
     fn probe(&self, host: &str, port: u16) -> impl Future<Output = bool>;
     fn wake(&self, target: &Target) -> Vec<String>;
     fn reboot(&self, argv: &[String]);
@@ -373,30 +373,58 @@ pub async fn handover(table: &Table, fx: &impl Effects, reason: &str, expect_dow
     Ok(out)
 }
 
-/// Wait for this boot's revive report from the harness, then release the partner's hold with it.
+/// The reports of every harness as one: what each revived, found live and failed. One report
+/// stands as it is.
+fn merge_revive(mut reports: Vec<Value>) -> Value {
+    if reports.len() <= 1 {
+        return reports.pop().unwrap_or(Value::Null);
+    }
+    let join = |key: &str| Value::Array(reports.iter().flat_map(|r| r[key].as_array().cloned().unwrap_or_default()).collect());
+    json!({"ok": reports.iter().all(|r| r["ok"] != false), "revived": join("revived"), "live": join("live"), "failed": join("failed")})
+}
+
+/// Wait for this boot's revive report from every harness on the node, then release the
+/// partner's hold with them as one. A harness that never reports is named in the report, and
+/// the hold is released with what the others said.
 pub async fn boot(table: &Table, fx: &impl Effects, revive_wait: Duration, retry: Duration) -> Value {
     let started = fx.now();
-    let mut report = json!({"node": table.node, "error": "the harness never reported a revive for this boot"});
+    let harnesses = fx.harnesses();
+    let mut waiting = harnesses.clone();
+    let mut reports = vec![];
+    let mut errors: Vec<String> = vec![];
+    if harnesses.is_empty() {
+        errors.push("the gateway names no harness provider".into());
+    }
     loop {
-        let answer = match fx.harness() {
-            None => Err("the gateway names no harness provider".to_string()),
-            Some(h) => fx.call(&h, "revive_report", json!({})).await,
-        };
-        match answer {
-            Ok(out) if out.get("this_boot") == Some(&json!(true)) => {
-                report = json!({"node": table.node, "revive": out.get("report")});
-                break;
-            }
-            Ok(_) => {}
-            Err(e) => {
-                tracing::warn!("standby boot: revive_report failed: {e}");
-                report["error"] = json!(format!("revive_report failed: {e}"));
+        errors.clear();
+        for tool in std::mem::take(&mut waiting) {
+            match fx.call(&tool, "revive_report", json!({})).await {
+                Ok(out) if out.get("unsupported") == Some(&json!(true)) => {}
+                Ok(out) if out.get("this_boot") == Some(&json!(true)) => reports.push(out.get("report").cloned().unwrap_or(Value::Null)),
+                Ok(_) => waiting.push(tool),
+                Err(e) => {
+                    tracing::warn!("standby boot: {tool} revive_report failed: {e}");
+                    errors.push(format!("{tool}: revive_report failed: {e}"));
+                    waiting.push(tool);
+                }
             }
         }
-        if fx.now() - started + retry.as_secs_f64() >= revive_wait.as_secs_f64() {
+        if waiting.is_empty() || fx.now() - started + retry.as_secs_f64() >= revive_wait.as_secs_f64() {
             break;
         }
         tokio::time::sleep(retry).await;
+    }
+    let mut report = json!({"node": table.node});
+    if !reports.is_empty() {
+        report["revive"] = merge_revive(reports);
+    }
+    if harnesses.is_empty() || waiting.len() == harnesses.len() {
+        report["error"] = json!(if errors.is_empty() { "the harness never reported a revive for this boot".to_string() } else { errors.join("; ") });
+    } else if !waiting.is_empty() {
+        report["error"] = json!(format!("no revive report from {}", waiting.join(", ")));
+    }
+    if !waiting.is_empty() {
+        report["missing"] = json!(waiting);
     }
     report["release"] = match &table.standby.partner {
         None => Value::Null,
@@ -491,8 +519,8 @@ impl Effects for Gateway {
         }
     }
 
-    fn harness(&self) -> Option<String> {
-        self.providers("harness", 1).into_iter().find(|o| o.peer.is_none()).map(|o| o.name)
+    fn harnesses(&self) -> Vec<String> {
+        self.providers("harness", 1).into_iter().filter(|o| o.peer.is_none()).map(|o| o.name).collect()
     }
 
     async fn probe(&self, host: &str, port: u16) -> bool {
@@ -630,7 +658,7 @@ wakers = ["alcor"]
     struct Fake {
         calls: Mutex<Vec<(String, String, Value, Option<String>)>>,
         replies: Mutex<BTreeMap<(String, String), Vec<Result<Value, String>>>>,
-        harness: Option<String>,
+        harnesses: Vec<String>,
         up: bool,
         t: Mutex<f64>,
         woke: Mutex<Vec<String>>,
@@ -674,8 +702,8 @@ wakers = ["alcor"]
         async fn partner_call(&self, partner: &str, verb: &str, args: Value) -> Result<Value, String> {
             self.answer("gateway", verb, args, Some(partner))
         }
-        fn harness(&self) -> Option<String> {
-            self.harness.clone()
+        fn harnesses(&self) -> Vec<String> {
+            self.harnesses.clone()
         }
         async fn probe(&self, _host: &str, _port: u16) -> bool {
             self.up
@@ -792,7 +820,7 @@ wakers = ["alcor"]
     #[tokio::test]
     async fn boot_waits_for_this_boots_revive_then_releases_the_partner() {
         let (table, mut fx) = (Table::parse(MIZAR).unwrap(), Fake::new());
-        fx.harness = Some("harness-cc".into());
+        fx.harnesses = vec!["harness-cc".into()];
         let revived = json!({"revived": ["c20d4fcd"]});
         fx.reply("harness-cc", "revive_report", Ok(json!({"this_boot": false})));
         fx.reply("harness-cc", "revive_report", Ok(json!({"this_boot": true, "report": revived})));
@@ -807,10 +835,36 @@ wakers = ["alcor"]
     #[tokio::test]
     async fn boot_releases_even_when_no_revive_reports() {
         let (table, mut fx) = (Table::parse(MIZAR).unwrap(), Fake::new());
-        fx.harness = Some("harness-cc".into());
+        fx.harnesses = vec!["harness-cc".into()];
         fx.reply("harness-cc", "revive_report", Err("unknown verb".into()));
         let out = boot(&table, &fx, Duration::ZERO, Duration::ZERO).await;
         assert!(out["error"].as_str().unwrap().contains("revive_report failed"), "{out}");
         assert_eq!(fx.verbs(), ["revive_report", "standby_release"]);
+    }
+
+    #[tokio::test]
+    async fn boot_waits_for_every_harness_and_releases_with_what_they_said() {
+        let (table, mut fx) = (Table::parse(MIZAR).unwrap(), Fake::new());
+        fx.harnesses = vec!["harness-cc".into(), "harness-cx".into(), "harness-ds".into()];
+        fx.reply("harness-cc", "revive_report", Ok(json!({"this_boot": true, "report": {"ok": true, "revived": ["cc1"], "live": [], "failed": []}})));
+        fx.reply("harness-cx", "revive_report", Ok(json!({"this_boot": false})));
+        fx.reply("harness-cx", "revive_report", Ok(json!({"this_boot": true, "report": {"ok": true, "revived": ["cx1"], "live": ["cx2"], "failed": []}})));
+        fx.reply("harness-ds", "revive_report", Ok(json!({"ok": false, "unsupported": true})));
+        let out = boot(&table, &fx, Duration::from_secs(60), Duration::ZERO).await;
+        assert_eq!(out["revive"], json!({"ok": true, "revived": ["cc1", "cx1"], "live": ["cx2"], "failed": []}));
+        assert!(out.get("error").is_none() && out.get("missing").is_none(), "{out}");
+        assert_eq!(fx.verbs().iter().filter(|v| *v == "revive_report").count(), 4, "a harness that reported is not asked again");
+    }
+
+    #[tokio::test]
+    async fn a_harness_that_never_reports_is_named_and_the_hold_still_ends() {
+        let (table, mut fx) = (Table::parse(MIZAR).unwrap(), Fake::new());
+        fx.harnesses = vec!["harness-cc".into(), "harness-cx".into()];
+        fx.reply("harness-cc", "revive_report", Ok(json!({"this_boot": true, "report": {"revived": ["cc1"]}})));
+        fx.reply("harness-cx", "revive_report", Ok(json!({"this_boot": false})));
+        let out = boot(&table, &fx, Duration::ZERO, Duration::ZERO).await;
+        assert_eq!((out["revive"].clone(), out["missing"].clone()), (json!({"revived": ["cc1"]}), json!(["harness-cx"])));
+        assert!(out["error"].as_str().unwrap().contains("harness-cx"), "{out}");
+        assert_eq!(fx.last().1, "standby_release");
     }
 }

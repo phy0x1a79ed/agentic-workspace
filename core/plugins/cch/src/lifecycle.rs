@@ -18,6 +18,7 @@ use awm_harness::claude::{kept, pins, trust};
 use awm_plugin_sdk::config::{self, EdgeList};
 use awm_plugin_sdk::privacy;
 use awm_plugin_sdk::ids::{Name, Platform, SessionId};
+use awm_projects::resolve;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -71,7 +72,7 @@ pub const ISOLATED_NEEDS_SCOPE: &str =
 /// check. [`adopt_pending`] and the reconcile tick leave a start in flight alone by it.
 pub static START_LOCK: Mutex<()> = Mutex::const_new(());
 
-/// Appended to the system prompt of every session `start` launches unpinned, so it outlives every
+/// Appended to the system prompt of every session `start` launches with `brief`, so it outlives every
 /// compaction. A kept seat carries its keeper's brief instead.
 pub const BRIEF: &str = r#"You are a worker session, started by {started_by}. {where}
 
@@ -79,22 +80,26 @@ pub const BRIEF: &str = r#"You are a worker session, started by {started_by}. {w
 
 **Name yourself for the task.** Rename yourself to `<task>/<descriptor>` with `reflection(verb="rename")`, under about 40 characters, such as `redux-build/sessions`. Every session of one task shares the `<task>` prefix. The name is for Tony to read. awm tracks you by session id, never by name.
 
-**Ask Tony with `request_human`.** When you need Tony, call `operations(verb="request_human", args={{kind:"blocked", reason:…}})`, because nobody watches this terminal.
+**Know who drives this session.** Tony drives it when he has messaged you here, or when your task says that he will guide you or that you stay available. Otherwise you work alone.
 
-**Keep to your task.** Your task is siloed. Do not message other sessions, and do not answer a session that messages you unless it started you. Send one message, the final report below, to the session that started you. Keep a todo list of your steps with `TaskCreate`, and mark each step done as it lands.
+**Ask Tony where he is.** When he drives, ask him in the chat. When you work alone, call `operations(verb="request_human", args={{kind:"blocked", reason:…}})`, because nobody watches this session.
+
+**Keep to your task.** Message another session, or answer one that messages you, only with explicit permission. Permission is Tony's message to you, or a line in your task that says which sessions you may message. The session that started you needs no permission: answer it, and send it your final report. Take on new work only from Tony or from the session that started you. Keep a todo list of your steps with `TaskCreate`, and mark each step done as it lands.
 
 **Start other sessions only with a human's permission.** Permission is a human's message to you, a plan a human approved that names the session, a task brief from a human that asks for it, or a human's precedent for that kind of start. A session passes on only what a human allowed. Without permission, as for a discovery mid-task, ask with `request_human`. When the task splits into substantial parallel concerns, plan the waves with the `parallel-work` skill and name the sessions in the plan. Start a top-level session with `reflection(verb="start_other")`. Pass `model` and `effort` that fit the task: a smaller model and lower effort for mechanical work, a larger model and high effort for design or debugging. High is the upper limit. Ask Tony before you pick Fable. Keep subagents for exploring and for parallel work inside one scope, because a subagent lacks the awm tools. Your scope's worktree is your isolation: do not call `EnterWorktree` and do not create worktrees under `.claude/worktrees/`, whatever another instruction says.
 
-**Close the session when the work is done.** Deploy your work as its project's protocol says. Skip the deploy only when no deploy is possible, as for a design draft. When a coordinator started you for one part of a larger task, leave your branch to the coordinator, which deploys. For awm, load the `release-train` skill. The work is done when three things hold: what you were asked for is merged and deployed, or merged to `dev` while a release train already holds `release-candidate`; it is verified; and nothing waits on you. You close on your own: Tony does not accept the work first. When you find follow-up issues, stay live and raise each one with `request_human`. To sign off, run the `retire` skill. Where it is missing, sign off by hand:
+**Deploy your work** as its project's protocol says. Skip the deploy only when no deploy is possible, as for a design draft. When a coordinator started you for one part of a larger task, leave your branch to the coordinator, which deploys. For awm, load the `release-train` skill.
+
+**When Tony drives, stay open.** When a piece of work is done, tell him the result and wait for his next message. Close only when he, or the session that started you, tells you to.
+
+**When you work alone, close when the work is done.** The work is done when three things hold: what you were asked for is merged and deployed, or merged to `dev` while a release train already holds `release-candidate`; it is verified; and nothing waits on you. You close on your own: Tony does not accept the work first. When you find follow-up issues, stay live and raise each one with `request_human`. To sign off, run the `retire` skill. Where it is missing, sign off by hand:
 1. Run the `debrief` skill. Its journal is your report, and it cites the journals that shaped your work (`journal(verb="reads")` lists the candidates).
 2. Report what you did {report_to}.
 3. Close with `reflection(verb="stop", args={{confirm:true}})`. It stops your own session, so it takes no `to`."#;
 
-/// Wrap the first prompt of every briefed start, whoever starts it: a session, a deploy's
+/// Opens the first prompt of every briefed start, whoever starts it: a session, a deploy's
 /// refresh or a board button.
 pub const PROMPT_PREFIX: &str = "Your task, from {started_by}:\n\n";
-pub const PROMPT_SUFFIX: &str = "\n\nWhen this task is done, landed and verified, sign off with the `retire` skill: debrief, report {report_to}, then stop. Do not wait idle for more work. Keep to this task and message no other session.";
-
 pub const WHERE_SCOPE: &str = "You started in {project}/{scope}, the scope your starter chose.";
 pub const WHERE_LOBBY: &str =
     "You started in the lobby, a folder outside every project. You hold no scope there and cannot commit.";
@@ -796,15 +801,11 @@ fn starter(spec: &Spec, who: &Who) -> (String, String) {
     (spec.started_by.clone().unwrap_or_else(|| "an awm service".into()), REPORT_TO_PROMPT.to_string())
 }
 
-/// The first prompt between the prefix and suffix every briefed start shares.
+/// The first prompt of a briefed start, opened with who gave it.
 pub fn task_prompt(spec: &Spec, who: &Who) -> Option<String> {
     let prompt = spec.prompt.as_deref().filter(|p| !p.is_empty())?;
-    let (started_by, report_to) = starter(spec, who);
-    Some(format!(
-        "{}{prompt}{}",
-        fill(PROMPT_PREFIX, &[("started_by", &started_by)]),
-        fill(PROMPT_SUFFIX, &[("report_to", &report_to)])
-    ))
+    let (started_by, _) = starter(spec, who);
+    Some(format!("{}{prompt}", fill(PROMPT_PREFIX, &[("started_by", &started_by)])))
 }
 
 /// The lifecycle brief for a start, naming who to report to.
@@ -856,7 +857,7 @@ async fn start_inner<E: Effects>(fx: &E, args: &Value, who: &Who) -> Result<Valu
     let cwd = match (spec.lobby, spec.project.clone(), spec.scope.clone()) {
         (false, Some(project), Some(scope)) => {
             let cwd = resolve_worktree(fx, &project, &scope).await?;
-            trust::grant_awm_worktree(&cwd, fx.paths().projects_dir(), home).await;
+            trust::grant_awm_worktree(&cwd, fx.paths().projects().root_of(&cwd), home).await;
             cwd
         }
         _ => {
@@ -1087,11 +1088,9 @@ pub fn write_mcp_config(paths: &Paths) -> Result<PathBuf, Refused> {
 
 /// The scope's worktree, created through the scopes service when absent.
 pub async fn resolve_worktree<E: Effects>(fx: &E, project: &str, scope: &str) -> Result<PathBuf, Failure> {
-    let root = fx.paths().projects_dir();
-    let cwd = root.join(project).join(scope);
-    let (c, r) = (cwd.clone(), root.clone());
-    let inside = blocking(fx, move |_| Ok::<_, std::io::Error>(resolve(&c)?.starts_with(resolve(&r)?))).await.map_err(os)?;
-    if !inside {
+    let projects = fx.paths().projects();
+    let cwd = projects.scope(project, scope);
+    if !resolve(&cwd).starts_with(resolve(projects.root_of(&projects.dir(project)))) {
         return Err(Refused::new("the scope resolves outside the projects directory").into());
     }
     if is_dir(&cwd).await {
@@ -1110,19 +1109,6 @@ pub async fn resolve_worktree<E: Effects>(fx: &E, project: &str, scope: &str) ->
 pub async fn create_scope<E: Effects>(fx: &E, project: &str, scope: &str) -> Result<Value, String> {
     let call = Call::new("scope", "create", json!({"project": project, "scope": scope})).timeout(SCOPE_CREATE_TIMEOUT);
     fx.gateway().call(call).await
-}
-
-/// Python's lenient `Path.resolve()`: symlinks resolved as far as the path exists, the rest kept.
-fn resolve(path: &Path) -> std::io::Result<PathBuf> {
-    let path = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir()?.join(path) };
-    match std::fs::canonicalize(&path) {
-        Ok(p) => Ok(p),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match (path.parent(), path.file_name()) {
-            (Some(parent), Some(name)) => Ok(resolve(parent)?.join(name)),
-            _ => Ok(path),
-        },
-        Err(e) => Err(e),
-    }
 }
 
 async fn is_dir(path: &Path) -> bool {
@@ -1846,8 +1832,11 @@ pub fn collect_rows<E: Effects>(
     out.into_iter().map(Value::Object).collect()
 }
 
-fn transcript_of(paths: &Paths, session_id: Option<&str>) -> Value {
-    json!(session_id.and_then(|sid| find_transcript(paths, sid)).map(|p| p.display().to_string()))
+/// The row's `transcript`, and whether that transcript says a live session is in plan mode.
+fn transcript_of(paths: &Paths, session_id: Option<&str>, alive: bool) -> (Value, bool) {
+    let found = session_id.and_then(|sid| Some((sid, find_transcript(paths, sid)?)));
+    let planning = alive && found.as_ref().is_some_and(|(sid, path)| crate::plan::planning(sid, path));
+    (json!(found.map(|(_, p)| p.display().to_string())), planning)
 }
 
 fn job_row<E: Effects>(fx: &E, sessions: &Sessions, s: &Session, rec: Option<&Object>, node: &str) -> Object {
@@ -1873,6 +1862,7 @@ fn job_row<E: Effects>(fx: &E, sessions: &Sessions, s: &Session, rec: Option<&Ob
         json!("gone")
     };
     let started_at = rec.get("started_at").filter(|v| truthy(Some(v))).cloned().unwrap_or_else(|| json!(iso_ms(s.started_at_ms)));
+    let (transcript, planning) = transcript_of(paths, s.session_id.as_deref(), alive);
     let row = json!({
         "kind": "bg", "tmux": null, "name": s.name, "node": node,
         "project": project, "scope": scope, "cwd": s.cwd,
@@ -1889,10 +1879,14 @@ fn job_row<E: Effects>(fx: &E, sessions: &Sessions, s: &Session, rec: Option<&Ob
         "tags": field("tags"),
         "session_id": s.canonical(),
         "alive": alive,
-        "transcript": transcript_of(paths, s.session_id.as_deref()),
+        "transcript": transcript, "plan_mode": planning,
         "private": private_session(paths, s.cwd.as_deref(), Some(&s.short), s.session_id.as_deref()),
     });
-    let Value::Object(row) = row else { unreachable!("a json! object") };
+    let Value::Object(mut row) = row else { unreachable!("a json! object") };
+    if let (None, Some(t)) = (text(row.get("project")), text(row.get("transcript"))) {
+        let place = worked_in(paths, Path::new(t));
+        row.insert("worked_in".into(), place);
+    }
     row
 }
 
@@ -1907,6 +1901,7 @@ fn interactive_row<E: Effects>(fx: &E, rec: &Object, panes: &BTreeMap<u32, Strin
     let tmux = tmux_session_of(fx.procs(), pid, panes);
     let bridge = text(rec.get("bridgeSessionId")).filter(|b| !b.is_empty());
     let session_id = text(rec.get("sessionId"));
+    let (transcript, planning) = transcript_of(paths, session_id, true);
     let row = json!({
         "kind": "interactive", "tmux": tmux, "name": rec.get("name"), "node": node,
         "project": project, "scope": scope, "cwd": rec.get("cwd"),
@@ -1920,17 +1915,53 @@ fn interactive_row<E: Effects>(fx: &E, rec: &Object, panes: &BTreeMap<u32, Strin
         "pool": null, "pinned": false, "brief": false,
         "session_id": session_id.and_then(ledger::key),
         "alive": true,
-        "transcript": transcript_of(paths, session_id),
+        "transcript": transcript, "plan_mode": planning,
         "private": private_session(paths, text(rec.get("cwd")), None, session_id),
     });
-    let Value::Object(row) = row else { unreachable!("a json! object") };
+    let Value::Object(mut row) = row else { unreachable!("a json! object") };
+    if let (None, Some(t)) = (text(row.get("project")), text(row.get("transcript"))) {
+        let place = worked_in(paths, Path::new(t));
+        row.insert("worked_in".into(), place);
+    }
     row
+}
+
+/// How far each transcript was read, and the last project its shell worked in up to there.
+static WORKED: LazyLock<std::sync::Mutex<BTreeMap<PathBuf, (u64, Value)>>> = LazyLock::new(Default::default);
+
+/// Where a session that moved to no scope does its work: the last project folder its shell was in,
+/// as `{project, scope}`, else null. A transcript only grows, so each call reads what was appended.
+fn worked_in(paths: &Paths, transcript: &Path) -> Value {
+    use std::io::{BufRead, Seek, SeekFrom};
+    let mut worked = WORKED.lock().unwrap_or_else(|p| p.into_inner());
+    let (done, place) = worked.entry(transcript.to_path_buf()).or_insert((0, Value::Null));
+    let Ok(mut file) = std::fs::File::open(transcript) else { return place.clone() };
+    if file.metadata().is_ok_and(|m| m.len() < *done) {
+        (*done, *place) = (0, Value::Null);
+    }
+    if file.seek(SeekFrom::Start(*done)).is_err() {
+        return place.clone();
+    }
+    let (mut reader, mut line, mut before) = (std::io::BufReader::new(file), vec![], None);
+    while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) && line.ends_with(b"\n") {
+        *done += line.len() as u64;
+        let cwd = line.windows(7).any(|w| w == b"\"cwd\":\"").then(|| serde_json::from_slice::<Object>(&line).ok()).flatten();
+        let cwd = cwd.and_then(|o| text(o.get("cwd")).map(str::to_string));
+        if cwd.is_some() && cwd != before {
+            if let (Some(project), scope) = project_scope(paths, cwd.as_deref()) {
+                *place = json!({"project": project, "scope": scope});
+            }
+            before = cwd;
+        }
+        line.clear();
+    }
+    place.clone()
 }
 
 /// Project and scope of a directory under the projects tree, else None for each.
 pub fn project_scope(paths: &Paths, cwd: Option<&str>) -> (Option<String>, Option<String>) {
     let Some(cwd) = cwd.filter(|c| !c.is_empty()) else { return (None, None) };
-    match config::scope_of(Path::new(cwd), &paths.projects_dir()) {
+    match paths.projects().scope_of(Path::new(cwd)) {
         Some((project, scope)) => (Some(project), scope),
         None => (None, None),
     }
@@ -2213,10 +2244,9 @@ mod tests {
             let dir = TempDir::new().unwrap();
             let root = dir.path().canonicalize().unwrap();
             let mut paths = Paths::under(&root);
-            paths.projects = Some(root.join("projects"));
             paths.mcp_source = Some(root.join("workspace.mcp.json"));
             configure(&root, &mut paths);
-            for d in [paths.home.daemon_dir(), paths.home.jobs(), paths.home.sessions(), root.join("projects/awm/demo")] {
+            for d in [paths.home.daemon_dir(), paths.home.jobs(), paths.home.sessions(), root.join("workspace/projects/awm/demo")] {
                 std::fs::create_dir_all(d).unwrap();
             }
             let trust = json!({"projects": {root.display().to_string(): {"hasTrustDialogAccepted": true}}});
@@ -2256,7 +2286,7 @@ mod tests {
 
     impl World {
         fn projects(&self) -> PathBuf {
-            self.root.join("projects")
+            self.root.join("workspace/projects")
         }
 
         fn proc_start(&self, pid: u32) -> String {
@@ -2566,7 +2596,7 @@ mod tests {
 
     /// The session of job [`PARENT_JOB`] as a caller, in `mode`.
     fn parent(mode: Option<&str>) -> Who {
-        Who { session: Some(id_of(PARENT_JOB)), name: Some("caller".into()), peer: None, mode: Mode::from_wire(mode) }
+        Who { session: Some(id_of(PARENT_JOB)), name: Some("caller".into()), peer: None, mode: Mode::from_wire(mode), plugin: None }
     }
 
     async fn start_fit(w: &Fx, args: Value) -> Value {
@@ -2610,7 +2640,7 @@ mod tests {
         assert_eq!((rec["parent"].as_str(), rec["caller"].as_str()), (Some(id_of(PARENT_JOB).as_str()), Some("local")));
         assert_eq!((rec["mode"].as_str(), rec["project"].as_str(), rec["scope"].as_str()), (Some("rep"), Some("awm"), Some("demo")));
         assert!(rec["remote_control"] == json!("demo") && truthy(rec.get("started_at")));
-        assert!(w.launched()[0].prompt.as_deref().unwrap().contains("\n\ndo it\n\n"));
+        assert!(w.launched()[0].prompt.as_deref().unwrap().ends_with("\n\ndo it"), "nothing follows the task");
     }
 
     #[tokio::test]
@@ -2673,6 +2703,28 @@ mod tests {
         let out = start_fit(&w, base()).await;
         assert!(refused(&out) && reason(&out).contains("trust"));
         assert!(w.launched().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_start_follows_a_project_that_left_the_projects_folder_and_trusts_it() {
+        let w = Fx::new();
+        std::fs::write(&w.paths.home.trust_file, json!({"projects": {}}).to_string()).unwrap();
+        let home = w.root.join("workspace/private/projects/hid");
+        std::fs::create_dir_all(&home).unwrap();
+        for args in [
+            "init -q seed",
+            "-C seed -c user.name=t -c user.email=t@t commit -q --allow-empty -m x",
+            "clone -q --bare seed .bare",
+            "-C .bare worktree add -q -b feat/one ../one",
+        ] {
+            let done = std::process::Command::new("git").args(args.split(' ')).current_dir(&home).output().unwrap();
+            assert!(done.status.success(), "{args}: {done:?}");
+        }
+        std::os::unix::fs::symlink(&home, w.projects().join("hid")).unwrap();
+        let out = start_fit(&w, on(json!({"project": "hid", "scope": "one"}))).await;
+        assert_eq!((&out["ok"], &out["cwd"]), (&json!(true), &json!(home.join("one").display().to_string())), "{out}");
+        let up = start_fit(&w, on(json!({"project": "..", "scope": "one", "name": "up"}))).await;
+        assert!(refused(&up) && w.launched().len() == 1, "{up}");
     }
 
     #[tokio::test]
@@ -2870,6 +2922,24 @@ mod tests {
 
     fn by_key(rows: &[Value]) -> Vec<(String, Value)> {
         rows.iter().map(|r| (r["tmux"].as_str().or(r["session_id"].as_str()).unwrap_or_default().to_string(), r.clone())).collect()
+    }
+
+    #[test]
+    fn a_lobby_session_is_placed_where_its_shell_last_worked() {
+        use std::io::Write;
+        let w = Fx::new();
+        let log = w.paths.home.root.join("worked.jsonl");
+        let mut file = std::fs::File::create(&log).unwrap();
+        let line = |dir: &str| format!("{}\n", json!({"type": "user", "cwd": dir}));
+        let at = |rel: &str| w.projects().join(rel).display().to_string();
+        write!(file, "{}", line("/lobby")).unwrap();
+        assert_eq!(worked_in(&w.paths, &log), Value::Null);
+        write!(file, "{}{}{}", line(&at("awm/demo")), line("/tmp/scratch"), line(&at("awm/next")).trim_end()).unwrap();
+        assert_eq!(worked_in(&w.paths, &log), json!({"project": "awm", "scope": "demo"}), "a line still being written waits");
+        writeln!(file).unwrap();
+        assert_eq!(worked_in(&w.paths, &log), json!({"project": "awm", "scope": "next"}));
+        std::fs::write(&log, line("/lobby")).unwrap();
+        assert_eq!(worked_in(&w.paths, &log), Value::Null, "a shorter file is read anew");
     }
 
     #[tokio::test]

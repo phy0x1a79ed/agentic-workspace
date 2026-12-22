@@ -29,6 +29,8 @@ pub struct App<G: Gateway> {
     pub store: Store,
     pub(crate) table: Table,
     pub(crate) sweeping: AtomicBool,
+    /// The starts in flight below the default level.
+    pub(crate) starting: Mutex<Vec<crate::trust::Starting>>,
     /// A report of the live sessions is due, with the sessions that stopped since the last one.
     pub(crate) report_due: Mutex<Option<Vec<String>>>,
     /// Held while a report runs, so a stale list never lands after a newer one.
@@ -38,7 +40,7 @@ pub struct App<G: Gateway> {
 
 impl<G: Gateway> App<G> {
     pub fn new(gw: G, node: Arc<dyn Node>, policy: Arc<dyn TrustLib>, store: Store) -> Self {
-        Self { gw, node, policy, store, table: Table::default(), sweeping: AtomicBool::new(false), report_due: Mutex::default(), reporting: tokio::sync::Mutex::default(), background: Mutex::default() }
+        Self { gw, node, policy, store, table: Table::default(), sweeping: AtomicBool::new(false), starting: Mutex::default(), report_due: Mutex::default(), reporting: tokio::sync::Mutex::default(), background: Mutex::default() }
     }
 
     /// Run `work` detached from the verb that started it, such as a retire's notices to peers.

@@ -18,7 +18,7 @@ pub mod text;
 use awm_embed::Embedder;
 use awm_index::fields::{Class, Field, Fields};
 use awm_index::{Index, Spec, Veil};
-use awm_kb_source::{Ask, Source, SourceError};
+use awm_kb_source::{Ask, Reader, Source, SourceError};
 use futures_util::future::BoxFuture;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -346,11 +346,11 @@ impl Source for Trilium {
 
     fn query(&self, ask: Ask) -> BoxFuture<'_, Result<Value, SourceError>> {
         Box::pin(async move {
-            if ask.veil != Veil::None {
+            if ask.reader.sight.is_peer() {
                 return Ok(json!({"exact": [], "veiled": true}));
             }
             self.0.clone().refresh(PASS_WAIT).await;
-            let q = awm_index::Ask::new(&self.0.fields, ask.text.as_ref(), &ask.source, &ask.veil, ask.max, ask.vector).map_err(SourceError::of)?;
+            let q = awm_index::Ask::new(&self.0.fields, ask.text.as_ref(), &ask.source, &Veil::None, ask.max, ask.vector).map_err(SourceError::of)?;
             let mut out = self.0.index.answer(&q).await.map_err(SourceError::of)?.to_json();
             out["veiled"] = json!(true);
             let error = self.0.last.lock().unwrap().1.clone();
@@ -361,9 +361,9 @@ impl Source for Trilium {
         })
     }
 
-    fn get<'a>(&'a self, id: &'a str, veil: &'a Veil, _session: Option<&'a str>) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>> {
+    fn get<'a>(&'a self, id: &'a str, reader: &'a Reader) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>> {
         Box::pin(async move {
-            if *veil != Veil::None {
+            if reader.sight.is_peer() {
                 return Ok(None);
             }
             self.0.index.document(id, "true").await.map_err(SourceError::of)

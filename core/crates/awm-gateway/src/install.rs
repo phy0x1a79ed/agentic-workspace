@@ -188,6 +188,30 @@ fn tempfile_dir(parent: &Path, tag: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// The project a plugin belongs to, and the scope of it. A private mark on either hides the
+/// plugin from the sessions outside it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Home {
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+}
+
+impl Home {
+    /// The scope whose folder holds `dir`.
+    pub fn holding(projects: &awm_projects::Projects, dir: &Path) -> Option<Home> {
+        projects.scope_of(dir).map(|(project, scope)| Home { project, scope })
+    }
+
+    /// A scope as a caller names it, `<project>/<scope>`.
+    pub fn parse(place: &str) -> Home {
+        match place.split_once('/') {
+            Some((project, scope)) => Home { project: project.into(), scope: Some(scope.into()) },
+            None => Home { project: place.into(), scope: None },
+        }
+    }
+}
+
 /// One row of the pin record.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Pin {
@@ -199,9 +223,12 @@ pub struct Pin {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
     pub installed_at: String,
+    /// Absent for a plugin that came from no project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<Home>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Pins {
     #[serde(default)]
     pub plugin: Vec<Pin>,
@@ -285,8 +312,8 @@ mod tests {
         assert!(dest.join("run.sh").is_file() && !dest.join(".git").exists() && !dest.join("node_modules").exists());
 
         let mut pins = Pins::default();
-        pins.set(Pin { name: "p".into(), source: "folder:/x".into(), commit: None, image: None, installed_at: "t".into() });
-        pins.set(Pin { name: "p".into(), source: "folder:/y".into(), commit: None, image: None, installed_at: "t".into() });
+        pins.set(Pin { name: "p".into(), source: "folder:/x".into(), commit: None, image: None, installed_at: "t".into(), home: None });
+        pins.set(Pin { name: "p".into(), source: "folder:/y".into(), commit: None, image: None, installed_at: "t".into(), home: None });
         pins.save(t.path()).unwrap();
         assert_eq!(Pins::load(t.path()).plugin[0].source, "folder:/y");
     }

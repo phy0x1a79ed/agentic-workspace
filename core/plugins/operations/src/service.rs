@@ -2,6 +2,7 @@
 //! approver's vault API, the singleton door, the board feed's emit and the roster feed from
 //! telemetry.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -169,6 +170,9 @@ impl Ops {
         if NO_SESSION.contains(&verb) && (st.is_session() || remote) {
             return refusal(format!("{verb} takes this node's own services only"));
         }
+        if verb == "open_requests" && (st.is_session() || plugin != Some("houston")) {
+            return refusal("open_requests answers the plugin houston only");
+        }
         match verb {
             "ops_post" => {
                 let fields: Vec<Option<&str>> = ["kind", "node", "title", "body"].iter().map(|k| args.get(*k).and_then(Value::as_str).filter(|s| !s.trim().is_empty())).collect();
@@ -225,11 +229,16 @@ pub fn roster_of(nodes: &Value) -> Roster {
         let node = n["node"].as_str()?.to_string();
         let live = n["sessions"].as_array().cloned().unwrap_or_default().iter().filter_map(|s| Some(LiveSession {
             session_id: crate::front::norm(s["session_id"].as_str().filter(|x| !x.is_empty())?),
-            name: text(&s["name"]), link: text(&s["link"]), project: text(&s["project"]), scope: text(&s["scope"]),
+            name: text(&s["name"]), link: text(&s["link"]), open: s.get("open").filter(|o| o.is_object()).cloned(), project: text(&s["project"]), scope: text(&s["scope"]),
             state: text(&s["state"]), needs: text(&s["needs"]), private: s["private"] == json!(true),
         })).collect();
         Some((node, live))
     }).collect()
+}
+
+/// Each node's `harnesses` report from `telemetry nodes`. A node that sent none is left out.
+pub fn harnesses_of(nodes: &Value) -> HashMap<String, Vec<Value>> {
+    nodes["nodes"].as_array().into_iter().flatten().filter_map(|n| Some((n["node"].as_str()?.to_string(), n["harnesses"].as_array()?.clone()))).collect()
 }
 
 /// Fold the roster into the cards. Every session reaches operations this way, private ones
@@ -238,6 +247,7 @@ async fn fold_roster(hub: &Hub, ap: Arc<Approver>) {
     match hub.call("telemetry", "nodes", json!({}), None).await {
         Ok(nodes) => {
             let roster = roster_of(&nodes);
+            ap.set_harnesses(harnesses_of(&nodes));
             let store = ap.store.clone();
             match blocking(move || store.reconcile(&roster)).await {
                 Ok(out) => {

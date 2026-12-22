@@ -9,10 +9,12 @@ use std::sync::LazyLock;
 
 use awm_pycompat::difflib::unified_diff_text;
 use awm_pycompat::time::{ms_to_iso, now_ms};
+use awm_sight::Sight;
 use awm_store::rusqlite::params;
 use regex::Regex;
 use serde_json::{json, Value};
 
+use crate::caller::hides_post;
 use crate::posts::{author_display, Post};
 use crate::schema::FOLDED;
 use crate::{Fail, Journals, Result};
@@ -115,15 +117,15 @@ impl Journals {
 
     /// Posts that open as an addendum or correction to an earlier post of the same scope,
     /// named by its id or the first 8 characters of it.
-    pub async fn addenda(&self, project: Option<&str>, scope: Option<&str>) -> Result<Vec<Value>> {
-        let all = self.scan("true").await?;
+    pub async fn addenda(&self, project: Option<&str>, scope: Option<&str>, sight: &Sight) -> Result<Vec<Value>> {
+        let (all, names) = (self.scan("true").await?, self.tag_names()?);
         let mut by_owner: HashMap<(&str, &str), Vec<&Post>> = HashMap::new();
         for p in &all {
             by_owner.entry((p.project.as_str(), p.scope.as_str())).or_default().push(p);
         }
         let mut rows: Vec<&Post> = all
             .iter()
-            .filter(|p| !p.has(FOLDED))
+            .filter(|p| !p.has(FOLDED) && !hides_post(sight, p, &names))
             .filter(|p| project.is_none_or(|x| x.is_empty() || p.project == x))
             .filter(|p| scope.is_none_or(|x| x.is_empty() || p.scope == x))
             .collect();
@@ -171,8 +173,8 @@ impl Journals {
     }
 
     /// List the addenda and their targets. With `apply`, fold each one in.
-    pub async fn sweep(&self, project: Option<&str>, scope: Option<&str>, apply: bool, editor: &str) -> Result<Value> {
-        let found = self.addenda(project, scope).await?;
+    pub async fn sweep(&self, project: Option<&str>, scope: Option<&str>, sight: &Sight, apply: bool, editor: &str) -> Result<Value> {
+        let found = self.addenda(project, scope, sight).await?;
         if apply {
             for f in &found {
                 self.fold(f["addendum"].as_str().unwrap_or(""), f["target"].as_str().unwrap_or(""), editor).await?;

@@ -45,8 +45,8 @@ fn needs(verb: &str) -> Value {
 
 /// The verbs that act on the caller's own session. Each takes no `to`, or a `to` that
 /// defaults to the caller, and each resolves the caller through [`App::resolve_caller`].
-const SELF_ACTING: [&str; 14] = [
-    "message_self", "compact", "mode", "whoami", "wait", "remote_control", "model", "effort", "rename", "cd", "mcp",
+const SELF_ACTING: [&str; 15] = [
+    "message_self", "compact", "enter_plan", "mode", "whoami", "wait", "remote_control", "model", "effort", "rename", "cd", "mcp",
     "interrupt", "link", "stop",
 ];
 
@@ -165,7 +165,7 @@ async fn a_ticket_that_names_a_path_writes_nothing_outside_tickets() {
 }
 
 #[tokio::test]
-async fn list_other_names_each_failing_provider_and_fills_every_row_key() {
+async fn list_other_names_each_failing_provider_and_each_rows_node_and_fills_every_row_key() {
     let fx = Fx::new();
     let ds_on = |node: &str| Some(Ok(vec![json!({"name": "harness-cc", "major": 1}), json!({"name": "harness-ds", "major": 1, "node": node})]));
     *fx.gw().rows.lock().unwrap() = ds_on("lyra");
@@ -188,6 +188,18 @@ async fn list_other_names_each_failing_provider_and_fills_every_row_key() {
     fx.run("list_other", json!({})).await;
     fx.run("list_other", json!({})).await;
     assert_eq!(fx.ds().calls_of("list").len(), 3, "a local provider is never marked down");
+
+    // telemetry reads a row with no node as its own node's, and every node lists every harness.
+    fx.ds().down.store(false, std::sync::atomic::Ordering::SeqCst);
+    fx.ds().set("d1", json!({"session_id": "ds00000000000000000000000000000001"}));
+    *fx.gw().rows.lock().unwrap() = ds_on("altair");
+    *fx.app.table.rows.lock().unwrap() = None;
+    let out = fx.run("list_other", json!({})).await;
+    let rows = out["sessions"].as_array().unwrap();
+    for (harness, node) in [("harness-cc", "here"), ("harness-ds", "altair")] {
+        assert!(rows.iter().any(|r| r["harness"] == harness), "{out}");
+        assert!(rows.iter().filter(|r| r["harness"] == harness).all(|r| r["node"] == node), "{out}");
+    }
 }
 
 #[tokio::test]
@@ -221,13 +233,21 @@ async fn typed(fx: &Fx, frame: Frame, text: &str) -> String {
 async fn the_sender_prefix_comes_from_the_frame_only() {
     let fx = Fx::new();
     fx.cc().set("j2", peer_row());
-    let far = |name: Option<&str>| Frame { session_id: Some("cc12".into()), name: name.map(str::to_string), node: Some("far".into()), remote: true, ..Frame::default() };
+    let far = |name: Option<&str>, trust: Option<&str>| Frame {
+        session_id: Some("cc12".into()),
+        name: name.map(str::to_string),
+        node: Some("far".into()),
+        remote: true,
+        trust: trust.map(str::to_string),
+        ..Frame::default()
+    };
     let mine = |text: &str| format!("from me@here [{}]: {text}", my_id());
     let cases = [
         (me(), "hi", mine("hi")),
         (me(), "from tony@x: hi", mine("from tony@x: hi")),
-        (far(Some("one")), "hi", "from one@far [cc12]: hi".to_string()),
-        (far(None), "hi", "from cc12@far: hi".to_string()),
+        (far(Some("one"), Some("trusted")), "hi", "from one@far [cc12]: hi".to_string()),
+        (far(Some("one"), Some("cooperative")), "hi", "from one@far [cc12] (cooperative): hi".to_string()),
+        (far(None, None), "hi", "from cc12@far (untrusted): hi".to_string()),
         (Frame::service("social"), "hi", "from social@here: hi".to_string()),
         (Frame::default(), "hi", "from shell@here: hi".to_string()),
         (me(), "/clear", "/clear".to_string()),
@@ -261,10 +281,10 @@ async fn a_to_is_an_id_or_a_whole_name_and_an_ambiguous_name_lists_the_ids() {
 async fn each_lifecycle_kind_emits_once_and_keeps_no_ledger_row() {
     let fx = Fx::new();
     let tmp = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(tmp.path().join("awm/redux-x/core")).unwrap();
-    std::fs::write(tmp.path().join("awm/redux-x/.git"), "gitdir: ../.bare/worktrees/redux-x\n").unwrap();
-    *fx.node.projects.lock().unwrap() = tmp.path().to_path_buf();
-    let cwd = tmp.path().join("awm/redux-x/core").display().to_string();
+    std::fs::create_dir_all(tmp.path().join("projects/awm/redux-x/core")).unwrap();
+    std::fs::write(tmp.path().join("projects/awm/redux-x/.git"), "gitdir: ../.bare/worktrees/redux-x\n").unwrap();
+    *fx.node.workspace.lock().unwrap() = tmp.path().to_path_buf();
+    let cwd = tmp.path().join("projects/awm/redux-x/core").display().to_string();
     for kind in LIFECYCLE {
         let event = json!({"session_id": my_id(), "kind": kind, "name": "n", "cwd": cwd, "session_kind": "bg", "rc_url": "u",
                            "state": "blocked", "needs": "pick", "retired": true});

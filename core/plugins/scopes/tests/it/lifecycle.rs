@@ -54,6 +54,24 @@ fn create_makes_a_feat_branch_worktree_and_row() {
     assert_eq!(res.session, Some(1));
 }
 
+#[test]
+fn the_first_session_of_a_forked_scope_gets_the_last_session_of_its_source_as_parent() {
+    let r = common::rig();
+    common::bare_project(&r, P);
+    let claim = |scope: &str, n: u8| r.call("claim", json!({"project": P, "scope": scope, "session_id": format!("cc{}", n.to_string().repeat(32)), "terminal": true}), None).unwrap();
+    let links = || r.out.calls_to("session_parent");
+    create_with(&r, "work", |_| {}).unwrap();
+    claim("work", 1);
+    r.call("release", json!({"project": P, "scope": "work", "session_id": format!("cc{}", "1".repeat(32))}), None).unwrap();
+    create_with(&r, "plain", |q| q.from_branch = Some("main".into())).unwrap();
+    claim("plain", 2);
+    assert_eq!(links(), Vec::<Value>::new(), "the default branch links nothing");
+    create_with(&r, "fork", |q| q.from_branch = Some("feat/work".into())).unwrap();
+    claim("fork", 3);
+    claim("fork", 3);
+    assert_eq!(links(), [json!({"session_id": format!("cc{}", "3".repeat(32)), "parent": format!("cc{}", "1".repeat(32)), "how": "start"})]);
+}
+
 fn repos(r: &Rig) -> (PathBuf, PathBuf) {
     let (bare, seed) = with_origin(r);
     let capella = r.tmp.path().join("capella.git");
@@ -134,10 +152,10 @@ fn a_made_branch_that_moved_survives_the_rollback() {
     let moved = Arc::new(std::sync::Mutex::new(None::<String>));
     let seen = moved.clone();
     let r = common::rig_with(move |app| {
-        let ws = app.paths.projects.clone();
+        let ws = app.paths.projects.dir(P);
         app.fault = Some(Arc::new(move |p| {
             if p == "registered" {
-                *seen.lock().unwrap() = Some(commit(&ws.join(P).join("fresh"), "late"));
+                *seen.lock().unwrap() = Some(commit(&ws.join("fresh"), "late"));
                 return Err(Fail::runtime("index down"));
             }
             Ok(())
@@ -451,7 +469,7 @@ fn heal_worktree_drops_untracked_chrome_and_keeps_tracked_files() {
     init(&wt, &["AGENTS.md"]);
     std::os::unix::fs::symlink("AGENTS.md", wt.join("CLAUDE.md")).unwrap();
     let dry = r.op.heal_worktree(&wt, "proj-a", "s1", true).unwrap();
-    assert_eq!(dry["claude_md"], json!("deleted:symlink"));
+    assert_eq!(dry["claude_md"], json!("deleted:untracked"));
     assert!(std::fs::symlink_metadata(wt.join("CLAUDE.md")).is_ok());
     r.op.heal_worktree(&wt, "proj-a", "s1", false).unwrap();
     assert!(std::fs::symlink_metadata(wt.join("CLAUDE.md")).is_err());
@@ -462,6 +480,12 @@ fn heal_worktree_drops_untracked_chrome_and_keeps_tracked_files() {
     init(&wt, &["CLAUDE.md"]);
     assert_eq!(r.op.heal_worktree(&wt, "proj-a", "s1", false).unwrap()["claude_md"], Value::Null);
     assert!(wt.join("CLAUDE.md").exists());
+
+    let wt = r.tmp.path().join("wt4");
+    init(&wt, &["AGENTS.md"]);
+    std::os::unix::fs::symlink("AGENTS.md", wt.join("CLAUDE.md")).unwrap();
+    git(&wt, &["add", "CLAUDE.md"]);
+    assert_eq!(r.op.heal_worktree(&wt, "proj-a", "s1", false).unwrap()["claude_md"], Value::Null, "a tracked link stays");
 }
 
 // ---- projects ----------------------------------------------------------------------------

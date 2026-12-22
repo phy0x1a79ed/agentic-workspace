@@ -74,6 +74,7 @@ credential it mints, so end your turn after this call. Expires after 24 h. Only 
                  p("minutes", "integer", false, "Grant length, 15 to 1440. Default 15."), p("payload", "object", false, ""),
                  p("session_id", "string", false, "A plugin of this node filing for a session: that session's R9 id. The request goes on its card. From a session it is ignored.")])),
         v("approval_get", "A request's status, with its grant and ssh certificate once approved.", json!([rid()])),
+        v("open_requests", "The pending approval requests, for Houston's list. It answers the plugin houston only, not agents.", json!([])),
         v("approval_wait", "Wait up to wait_s (at most 55) for a decision.", json!([rid(), p("wait_s", "number", false, "")])),
         v("approval_cancel", "Withdraw your own pending request, or end your ask once its task is done.", json!([rid()])),
         v("order_pull", "Signed orders waiting for a node. Long-polls up to wait_s (at most 55).",

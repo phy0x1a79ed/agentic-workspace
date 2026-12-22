@@ -1,0 +1,25 @@
+[package]
+name = "awm-plugin-houston-node"
+description = "houston-node: the files and the terminal of one node, for Houston and no one else."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "houston-node"
+path = "src/main.rs"
+
+[dependencies]
+awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
+anyhow.workspace = true
+base64.workspace = true
+libc.workspace = true
+nix = { version = "0.31", default-features = false, features = ["term"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tracing.workspace = true

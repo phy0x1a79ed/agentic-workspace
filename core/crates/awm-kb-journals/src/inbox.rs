@@ -9,11 +9,12 @@ use std::sync::LazyLock;
 
 use awm_pycompat::pystr::{split, splitlines, strip};
 use awm_pycompat::time::{ms_to_iso, now_ms};
+use awm_sight::Sight;
 use awm_store::rusqlite::{params, OptionalExtension};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
-use crate::caller::Exclusion;
+use crate::caller::hides_post;
 use crate::posts::{author_display, eq, and, Post};
 use crate::{truthy, Fail, Journals, Result};
 
@@ -159,15 +160,15 @@ impl Journals {
         Ok(out)
     }
 
-    /// The inbox posts that pass the tag filter (default `message`) and the exclusion.
-    async fn inbox_base(&self, project: &str, scope: &str, tags: Option<&Value>, exclude: &Exclusion) -> Result<Vec<Post>> {
+    /// The inbox posts that pass the tag filter (default `message`) and that the caller may see.
+    async fn inbox_base(&self, project: &str, scope: &str, tags: Option<&Value>, sight: &Sight) -> Result<Vec<Post>> {
         let filter = self.tag_filter(Some(&default_tags(tags)))?;
         let names = self.tag_names()?;
         Ok(self
             .mine(project, scope)
             .await?
             .into_iter()
-            .filter(|p| filter.keeps(&p.tag_ids) && !exclude.hides(p, &names))
+            .filter(|p| filter.keeps(&p.tag_ids) && !hides_post(sight, p, &names))
             .collect())
     }
 
@@ -177,15 +178,15 @@ impl Journals {
         Ok(move |p: &Post| p.author != me && cur.as_ref().is_none_or(|(ts, id)| p.ms > *ts || (p.ms == *ts && p.id > *id)))
     }
 
-    pub async fn unread_count(&self, project: &str, scope: &str, tags: Option<&Value>, exclude: &Exclusion) -> Result<i64> {
+    pub async fn unread_count(&self, project: &str, scope: &str, sight: &Sight) -> Result<i64> {
         let unread = self.unread_test(project, scope)?;
-        Ok(self.inbox_base(project, scope, tags, exclude).await?.iter().filter(|p| unread(p)).count() as i64)
+        Ok(self.inbox_base(project, scope, None, sight).await?.iter().filter(|p| unread(p)).count() as i64)
     }
 
     /// `inbox.digest`: the newest `limit` unread posts, one line each, with the counts around them.
-    pub async fn digest(&self, project: &str, scope: &str, tags: Option<&Value>, limit: i64, include_read: bool, exclude: &Exclusion) -> Result<Value> {
+    pub async fn digest(&self, project: &str, scope: &str, tags: Option<&Value>, limit: i64, include_read: bool, sight: &Sight) -> Result<Value> {
         let limit = limit.clamp(1, MAX_LIMIT) as usize;
-        let mut base = self.inbox_base(project, scope, tags, exclude).await?;
+        let mut base = self.inbox_base(project, scope, tags, sight).await?;
         base.sort_by(|a, b| (b.ms, &b.id).cmp(&(a.ms, &a.id)));
         let unread_test = self.unread_test(project, scope)?;
         let total = base.len();
@@ -275,7 +276,7 @@ impl Journals {
         Ok(json!({
             "project": project, "scope": scope, "moved": moved,
             "cursor": self.cursor(project, scope)?,
-            "unread": self.unread_count(project, scope, None, &Exclusion::Nothing).await?,
+            "unread": self.unread_count(project, scope, &Sight::service()).await?,
         }))
     }
 }

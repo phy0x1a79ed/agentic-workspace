@@ -11,10 +11,10 @@ name = "social"
 path = "src/main.rs"
 
 [dependencies]
-awm-plugin-sdk = { path = "../../sdk/0.3.2/awm-plugin-sdk" }
-awm-chat = { path = "../../sdk/0.3.2/awm-chat" }
+awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
+awm-chat = { path = "../../sdk/0.4.0/awm-chat" }
 awm-statecheck = { path = "../../crates/awm-statecheck" }
-awm-trust = { path = "../../sdk/0.3.2/awm-trust" }
+awm-trust = { path = "../../sdk/0.4.0/awm-trust" }
 anyhow.workspace = true
 async-trait.workspace = true
 base64.workspace = true
@@ -46,5 +46,5 @@ rand.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
-awm-trust = { path = "../../sdk/0.3.2/awm-trust", features = ["testing"] }
+awm-trust = { path = "../../sdk/0.4.0/awm-trust", features = ["testing"] }
 axum.workspace = true

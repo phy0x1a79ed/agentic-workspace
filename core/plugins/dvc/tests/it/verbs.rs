@@ -8,6 +8,7 @@ use crate::common;
 use awm_plugin_dvc::jobs::JOBS;
 use awm_plugin_dvc::service::{self, verbs, Dvc, VerbSpec};
 use awm_plugin_dvc::watcher;
+use awm_sight::Sight;
 use serde_json::{json, Value};
 
 fn verb(name: &str) -> VerbSpec {
@@ -75,11 +76,11 @@ async fn every_declared_verb_has_a_handler() {
         hook_bin: "/bin/true".into(),
     });
     for v in verbs() {
-        let out = dvc.handle(v.name, json!({}), false).await;
+        let out = dvc.handle(v.name, json!({}), Sight::service()).await;
         if let Err(e) = &out {
             assert!(!e.message.contains("unknown verb"), "{}: {e}", v.name);
         }
     }
-    let unknown = dvc.handle("nope", Value::Null, false).await.unwrap_err();
+    let unknown = dvc.handle("nope", Value::Null, Sight::service()).await.unwrap_err();
     assert!(unknown.message.contains("unknown verb"));
 }

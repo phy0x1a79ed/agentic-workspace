@@ -15,7 +15,14 @@ name = "telemetry"
 major = 1
 level = "private"
 user = false
-verbs = ["metrics", "metrics_sync", "nodes", "report", "services"]
+verbs = ["fleet", "metrics", "metrics_sync", "nodes", "report", "services"]
+
+# Houston asks from mizar. Both verbs refuse every caller but a plugin of this node and the plugin houston.
+[tool.verb.fleet]
+level = "public"
+
+[tool.verb.metrics]
+level = "public"
 
 [needs]
 secrets = []

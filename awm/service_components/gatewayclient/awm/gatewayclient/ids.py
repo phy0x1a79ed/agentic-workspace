@@ -11,7 +11,9 @@ from dataclasses import dataclass
 
 PLATFORM_CLAUDE = "cc"
 PLATFORM_DEEPSEEK = "ds"
-PLATFORMS = (PLATFORM_CLAUDE, PLATFORM_DEEPSEEK)
+PLATFORM_CODEX = "cx"
+PLATFORMS = (PLATFORM_CLAUDE, PLATFORM_DEEPSEEK, PLATFORM_CODEX)
+_UUID_PLATFORMS = (PLATFORM_CLAUDE, PLATFORM_CODEX)
 NAME_MAX = 80
 _RC_MAX = 64
 
@@ -34,10 +36,10 @@ class SessionId:
 
     @classmethod
     def parse(cls, text: str) -> SessionId:
-        """The id whose canonical form is ``text``: lowercase ``cc`` + 32 hex, or ``ds`` + hex."""
+        """The id whose canonical form is ``text``: lowercase ``cc`` or ``cx`` + 32 hex, or ``ds`` + hex."""
         def bad(why: str) -> BadSessionId:
             return BadSessionId(f"{text!r} is not a canonical session id ({why}); "
-                                "the form is cc<32 hex> or ds<hex>")
+                                "the form is cc<32 hex>, cx<32 hex> or ds<hex>")
         if not isinstance(text, str) or len(text) < 2:
             raise bad("too short")
         platform, digits = text[:2], text[2:]
@@ -45,13 +47,13 @@ class SessionId:
             raise bad("no platform code")
         if not _HEX.fullmatch(digits):
             raise bad("not lowercase hex")
-        if platform == PLATFORM_CLAUDE and len(digits) != 32:
-            raise bad(f"{len(digits)} hex digits, a cc id has 32")
+        if platform in _UUID_PLATFORMS and len(digits) != 32:
+            raise bad(f"{len(digits)} hex digits, a {platform} id has 32")
         return cls(platform, digits)
 
     @classmethod
     def from_harness_native(cls, platform: str, raw: str) -> SessionId:
-        """The id of the harness's own session id ``raw``: a Claude session UUID, or a DeepSeek hex id."""
+        """The id of the harness's own session id ``raw``: a Claude or Codex UUID, or a DeepSeek hex id."""
         try:
             return cls.parse(platform + (raw or "").strip().lower().replace("-", ""))
         except BadSessionId:
@@ -61,8 +63,8 @@ class SessionId:
         return self.platform + self.hex
 
     def harness_native(self) -> str:
-        """The form the harness itself uses: a dashed UUID for Claude Code, the hex for DeepSeek."""
-        if self.platform != PLATFORM_CLAUDE:
+        """The form the harness itself uses: a dashed UUID for Claude Code and Codex, the hex for DeepSeek."""
+        if self.platform not in _UUID_PLATFORMS:
             return self.hex
         h = self.hex
         return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}"

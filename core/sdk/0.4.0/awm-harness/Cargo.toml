@@ -1,0 +1,27 @@
+[package]
+name = "awm-harness"
+description = "What a harness plugin shares: the harness@1 contract types and events, and what awm knows about Claude Code's background sessions."
+version = "0.4.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[features]
+default = ["claude"]
+claude = ["dep:chrono", "dep:libc"]
+hooks = ["dep:awm-proto", "dep:libc", "dep:uuid"]
+
+[dependencies]
+awm-plugin-sdk = { path = "../awm-plugin-sdk" }
+awm-proto = { path = "../awm-proto", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"], optional = true }
+libc = { version = "0.2", optional = true }
+uuid = { version = "1", features = ["v4", "v5", "serde"], optional = true }
+sha2 = "0.10"
+hmac = "0.12"
+

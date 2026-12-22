@@ -1,0 +1,90 @@
+# Houston: one web interface to the agent sessions of every node (docs/harness-chat/DECISIONS.md).
+# It runs on one node. Its server checks alcor's signed grants itself, so nothing on this node
+# that can reach its loopback port can read or act without a passkey sign-in.
+[plugin]
+name = "houston"
+version = "0.1.0"
+exclusive = true
+
+[[service]]
+name = "houston"
+
+[[tool]]
+name = "houston"
+major = 1
+verbs = ["status"]
+
+# What agents call to put something in Tony's Houston list. Public: an agent on any node reaches it, and the
+# verbs are not gated by trust level. Each takes the calling session from the gateway's token.
+[[tool]]
+name = "basic"
+major = 1
+level = "public"
+verbs = ["ask", "edit", "file", "mine", "show", "withdraw"]
+
+[tool.verb.ask]
+identity = true
+
+[tool.verb.edit]
+identity = true
+
+[tool.verb.file]
+identity = true
+
+[tool.verb.mine]
+identity = true
+
+[tool.verb.show]
+identity = true
+
+[tool.verb.withdraw]
+identity = true
+
+[needs]
+# alcor's grant key, for portal sign-in.
+secrets = ["AWM_APPROVER_GRANT_PUBKEY"]
+network = []
+platform = ["linux"]
+
+[[calls]]
+contract = "harness@1"
+verbs = ["list", "read", "send", "interrupt", "resume", "plan", "plan_answer", "plan_mode", "work", "work_output", "work_stop", "take_back"]
+soft = true
+
+[[calls]]
+tool = "reflection"
+verbs = ["models", "start_other", "stop"]
+emits = ["sessions"]
+soft = true
+
+[[calls]]
+tool = "journal"
+verbs = ["fetch", "lineage", "reads"]
+soft = true
+
+# alcor's open approval requests, for the Events list.
+[[calls]]
+tool = "operations"
+verbs = ["open_requests"]
+soft = true
+
+# alcor's machine samples and roster, for the Machines page. The verbs answer this plugin and the plugins of alcor only.
+[[calls]]
+tool = "telemetry"
+verbs = ["fleet", "metrics"]
+soft = true
+
+# Each node's files and terminal, with no one else to call them. Soft: a node without it only
+# shows no Files module.
+[[calls]]
+tool = "houston-node"
+verbs = ["list", "text", "raw", "changes", "diff", "write", "mkdir", "rename", "delete", "upload"]
+sessions = ["terminal"]
+soft = true
+
+# The dictation on alcor: voice.rs opens its direct session `listen` for a browser's microphone.
+[[calls]]
+tool = "stt"
+verbs = []
+sessions = ["listen"]
+soft = true

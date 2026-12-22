@@ -1,4 +1,4 @@
-//! Tool `harness-cc`, the harness contract over Claude Code sessions: its 29 verbs as one table of
+//! Tool `harness-cc`, the harness contract over Claude Code sessions: its verbs as one table of
 //! specs, and the dispatcher that maps each verb's arguments onto the module that does the work.
 //!
 //! A verb that acts on a session names it with `session_id` (R9). Without one it acts on the
@@ -13,6 +13,7 @@ use awm_harness::contract::args::{bool_lenient, int_lenient};
 use awm_harness::contract::{self, find_params, target_params};
 use awm_plugin_sdk::{privacy, procfs, Call, Service, VerbError};
 use awm_plugin_sdk::ids::{Platform, SessionId};
+use awm_sight::Sight;
 use serde_json::{json, Map, Value};
 
 use crate::app::{Backend, Life, Op, PeerCall, PoolOp, Who};
@@ -23,7 +24,7 @@ use crate::lifecycle;
 use crate::resume::{r9, PLATFORM};
 use crate::sender::{SendError, SendRequest};
 use crate::target::ResolveError;
-use crate::{transcript, watcher};
+use crate::{catalogue, plan, read, transcript, watcher, work};
 
 pub const TOOL: &str = "harness-cc";
 pub const NAME: &str = "Claude Code";
@@ -35,7 +36,17 @@ pub const DESCRIPTION: &str = "The Claude Code harness: finds, starts, stops, re
 pub const CONTRACT_VERBS: [&str; 12] =
     ["platform", "resolve", "find", "status", "list", "send", "interrupt", "start", "stop", "resume", "set", "compact"];
 /// The optional verbs `platform` lists as capabilities: every verb outside the contract.
-pub const OPTIONAL_VERBS: [&str; 19] = [
+pub const OPTIONAL_VERBS: [&str; 29] = [
+    "models",
+    "read",
+    "plan",
+    "plan_answer",
+    "plan_mode",
+    "work",
+    "work_output",
+    "work_stop",
+    "take_back",
+    "allowance",
     "mode",
     "remote_control",
     "mcp",
@@ -111,7 +122,7 @@ fn start_params() -> Value {
         opt("strict_mcp", "boolean", "Load only the awm MCP server, from the workspace config."),
         opt("remote_control", "boolean", "Remote Control, on unless false, named for the session with each `/` as `-`; a plain label names it instead. The result's `link` is the claude.ai link, null with a `link_reason` if it has not connected within a few seconds."),
         opt("pin", "boolean", "Pin the job, so the daemon's idle retirement passes it over. Default true. Stopping a pinned job unpins it and removes it with `claude rm`."),
-        opt("brief", "boolean", "Append the worker lifecycle brief to the system prompt: work in the right scope, ask Tony through the board, sign off and stop when done. Default true."),
+        opt("brief", "boolean", "Append the worker lifecycle brief to the system prompt: work in the right scope, how to reach Tony, and close when done unless Tony drives the session. Default true."),
         opt("started_by", "string", "Who the brief says started the session when no session called, such as 'Tony from Discord'. A calling session is named instead."),
         opt("replaces", "string", "The session_id this session replaces. Its last turns are appended to the prompt, it is stopped (and removed when pinned) if cx started it, and the new session's lineage records it."),
         opt("tags", "array", "Tags to set on the scope (scope tag), such as ['lab', '<person>'] for work a lab member asked for. A tagging failure is returned as a warning and does not stop the start."),
@@ -127,7 +138,7 @@ pub fn specs() -> Vec<Spec> {
         spec(
             "resolve",
             "Whether the session at pid is a Claude Code session, and which.",
-            json!([req("pid", "integer", "")]),
+            json!([opt("pid", "integer", ""), opt("key", "string", "Not read: a Claude Code process runs one session.")]),
             Some(30),
         ),
         spec("find", "The sessions, live or stopped, whose whole name is name, any case.", Value::Array(find_params()), Some(30)),
@@ -212,6 +223,8 @@ pub fn specs() -> Vec<Spec> {
             ]),
             Some(60),
         ),
+        spec("models", "The models a session can start on, with their effort levels.", json!([]), None),
+        spec("allowance", "What is left of the Claude plan, as Claude Code's own /usage prints it.", json!([]), Some(40)),
         spec("link", "A session's claude.ai link.", targeted(vec![]), Some(30)),
         spec("adopt", "Take on a job started outside start.", targeted(vec![]), Some(30)),
         spec("revive_pinned", "Resume each pinned job whose process is gone.", json!([]), Some(600)),
@@ -242,6 +255,73 @@ pub fn specs() -> Vec<Spec> {
              A session this node cannot place counts as private, so a caller never leaks one it cannot see.",
             json!([req("session_id", "string", "")]),
             Some(30),
+        ),
+        spec(
+            "read",
+            "Pages a session's conversation from its end, and follows it. Never writes. The cursors are opaque; a \
+             cursor that no longer fits answers code stale_cursor.",
+            json!([
+                req("session_id", "string", "The session to read, live or stopped."),
+                opt("limit", "integer", "Items to return. Default 60, at most 200."),
+                opt("before", "string", "A cursor: the items that end there. Excludes `after`."),
+                opt("after", "string", "A cursor: the items past it, oldest first. Excludes `before`."),
+                opt("wait_s", "integer", "With `after`, wait up to this many seconds (at most 25) for an item, the state or the queue to change."),
+                opt("agent", "string", "A subagent's work id: read its conversation instead, with the same arguments."),
+            ]),
+            Some(40),
+        ),
+        spec(
+            "plan",
+            "The session's plan doc with its state, and whether plan mode is on. Never writes.",
+            json!([req("session_id", "string", "")]),
+            Some(30),
+        ),
+        spec(
+            "plan_answer",
+            "Approve or reject the proposed plan through the session's dialog. Only the plugin houston may call it.",
+            json!([
+                req("session_id", "string", ""),
+                opt("version", "string", "The version of the doc the person read, from `plan`. Required to approve."),
+                req("approve", "boolean", ""),
+                opt("reason", "string", "What the agent reads when the plan is rejected. Required then."),
+            ]),
+            Some(40),
+        ),
+        spec(
+            "plan_mode",
+            "Put a session in plan mode, or take it out with nothing approved. Only the plugin houston may turn it off or \
+             name another session.",
+            targeted(vec![req("on", "boolean", "")]),
+            Some(60),
+        ),
+        spec(
+            "work",
+            "The session's todos, and its subagents and background commands: all running, then the newest 20 that ended.",
+            json!([req("session_id", "string", "")]),
+            Some(30),
+        ),
+        spec(
+            "work_output",
+            "A background command's output: the last 64 KB, or what follows `after`.",
+            json!([
+                req("session_id", "string", ""),
+                req("id", "string", "The work id."),
+                opt("after", "string", "The `end` of the last answer."),
+                opt("wait_s", "integer", "Wait up to this many seconds (at most 25) for more output or the end."),
+            ]),
+            Some(40),
+        ),
+        spec(
+            "work_stop",
+            "Stop a background command through its process group. Only the plugin houston may call it. A subagent answers `unsupported`.",
+            json!([req("session_id", "string", ""), req("id", "string", "The work id.")]),
+            Some(30),
+        ),
+        spec(
+            "take_back",
+            "Take a person's waiting messages out of the session's queue, and give their `texts`. An agent's stay. Only the plugin houston may call it.",
+            json!([req("session_id", "string", "")]),
+            Some(60),
         ),
         spec(
             "caller_of_token",
@@ -300,7 +380,10 @@ pub fn serve<B: Backend>(svc: Service, app: Arc<App<B>>) -> Service {
         let (verb, app) = (spec.verb, app.clone());
         let svc = svc.verb(TOOL, verb, spec.description, spec.params, move |c: Call| {
             let app = app.clone();
-            async move { app.handle(verb, &c.args, &Who::of(&c)).await }
+            async move {
+                let out = app.handle(verb, &c.args, &Who::of(&c)).await?;
+                Ok::<Value, VerbError>(if verb == "list" { Sight::of(&c).trim(out, "sessions") } else { out })
+            }
         });
         match spec.timeout {
             Some(t) => svc.timeout(Duration::from_secs(t)),
@@ -412,7 +495,7 @@ fn job_name(home: &ClaudeHome, job: &str) -> Option<String> {
     opt_text(records::read_json(&home.job_state(job)).get("name"))
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     match tokio::task::spawn_blocking(f).await {
         Ok(v) => v,
         Err(e) => std::panic::resume_unwind(e.into_panic()),
@@ -606,20 +689,46 @@ fn named(args: &Value, who: &Who) -> Result<Option<String>, ResolveError> {
     Ok(session_ref(args)?.filter(|s| who.session.as_ref() != Some(s)))
 }
 
+/// A session as a read verb sees it.
+struct Viewed {
+    uuid: String,
+    path: Option<std::path::PathBuf>,
+    target: Option<Target>,
+}
+
+impl Viewed {
+    fn session<'a>(&'a self, home: &'a ClaudeHome) -> work::Session<'a> {
+        work::Session {
+            home,
+            uuid: &self.uuid,
+            transcript: self.path.as_deref(),
+            job: self.target.as_ref().and_then(|t| t.job.as_deref()),
+            pid: self.target.as_ref().map(|t| t.pid),
+        }
+    }
+}
+
 /// The verb table over its effects.
 pub struct App<B> {
     pub backend: B,
+    usage: catalogue::Usage,
 }
 
 impl<B: Backend> App<B> {
     pub fn new(backend: B) -> Self {
-        Self { backend }
+        Self { backend, usage: catalogue::Usage::default() }
     }
 
     /// Run one verb for `who`.
     pub async fn handle(&self, verb: &str, args: &Value, who: &Who) -> Result<Value, VerbError> {
         let out = match verb {
-            "platform" => Ok(contract::platform(PLATFORM, NAME, &OPTIONAL_VERBS)),
+            "platform" => {
+                let options = start_params();
+                let names: Vec<&str> = options.as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()).collect();
+                Ok(contract::platform(PLATFORM, NAME, &OPTIONAL_VERBS, &names))
+            }
+            "models" => Ok(json!({"ok": true, "models": catalogue::models()})),
+            "allowance" => Ok(json!({"ok": true, "allowance": [self.usage.read(self.backend.paths()).await]})),
             "resolve" => self.resolve(args).await,
             "find" => self.find(args).await,
             "status" => self.status(args, who).await,
@@ -646,6 +755,17 @@ impl<B: Backend> App<B> {
             "probe" => Ok(self.probe(args, who).await),
             "live_session_ids" => Ok(self.live_session_ids().await),
             "private" => Ok(self.private(args).await),
+            "read" => self.read(args, who).await,
+            "plan" => self.plan(args, who).await,
+            "work" => self.work(args, who).await,
+            "work_output" => self.work_output(args, who).await,
+            "plan_answer" | "work_stop" | "take_back" if who.plugin.as_deref() != Some("houston") => {
+                Ok(contract::refusal(format!("{verb} answers only the plugin houston")))
+            }
+            "plan_answer" => self.plan_answer(args, who).await,
+            "plan_mode" => self.plan_mode(args, who).await,
+            "work_stop" => self.work_stop(args, who).await,
+            "take_back" => self.take_back(args, who).await,
             "caller_of_token" => {
                 Ok(self.backend.isolated().caller_answer(args.get("token").unwrap_or(&Value::Null)).await)
             }
@@ -783,6 +903,119 @@ impl<B: Backend> App<B> {
             o.insert("cwd".into(), json!(cwd));
         }
         Ok(out)
+    }
+
+    /// The session `args` name, as a caller on this node or another may see it: its R9 id,
+    /// Claude's own id, and the live target when it runs.
+    async fn viewed(&self, args: &Value, who: &Who) -> Result<Result<Viewed, Value>, Failure> {
+        let Some(sid) = session_ref(args)? else { return Ok(Err(contract::refusal("a session_id is needed"))) };
+        if who.peer.is_some() {
+            if let Some(reason) = self.backend.caller_refusal(who.peer.clone()).await {
+                return Ok(Err(contract::refusal(reason)));
+            }
+            // `list` keeps these rows from a peer, so their words stay here too.
+            if self.private(&json!({"session_id": sid})).await.get("private") != Some(&json!(false)) {
+                return Ok(Err(contract::refusal("no such session here for another node")));
+            }
+        }
+        let uuid = SessionId::parse(&sid).map_err(|e| ResolveError(e.to_string()))?.harness_native();
+        let home = self.backend.home();
+        let found = self.backend.resolve(named(args, who)?, who.session.clone()).await;
+        let path = transcript::path_for(home, &uuid).await;
+        if found.is_err() && path.is_none() {
+            return Err(found.map(drop).unwrap_err().into());
+        }
+        Ok(Ok(Viewed { uuid, path, target: found.ok().filter(|t| t.alive) }))
+    }
+
+    async fn read(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
+        let request = match read::Request::parse(args) {
+            Ok(request) => request,
+            Err(why) => return Ok(contract::refusal(why)),
+        };
+        let agent = opt_text(args.get("agent"));
+        if agent.as_deref().is_some_and(|a| !work::is_safe_id(a)) {
+            return Ok(contract::refusal("no such subagent"));
+        }
+        let v = match self.viewed(args, who).await? {
+            Ok(v) => v,
+            Err(refusal) => return Ok(refusal),
+        };
+        let subject = read::Subject { uuid: v.uuid, pid: v.target.as_ref().map(|t| t.pid), job: v.target.and_then(|t| t.job), agent };
+        Ok(read::serve(self.backend.home(), subject, request).await)
+    }
+
+    async fn plan(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
+        let v = match self.viewed(args, who).await? {
+            Ok(v) => v,
+            Err(refusal) => return Ok(refusal),
+        };
+        let Some(path) = v.path else { return Ok(awm_plan::answer(Default::default(), None)) };
+        let held = match &v.target {
+            Some(t) => watcher::read_status(self.backend.home(), t.pid).await.is_none_or(|(s, _)| s == "waiting"),
+            None => false,
+        };
+        let (home, uuid) = (self.backend.home().clone(), v.uuid);
+        let seen = blocking(move || plan::look(&home, &uuid, &path, held)).await.map_err(Failure::refused)?;
+        Ok(awm_plan::answer(seen.mode, seen.doc.as_ref()))
+    }
+
+    async fn plan_answer(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
+        let (version, reason) = (text_or_empty(args.get("version")), text_or_empty(args.get("reason")));
+        let op = Op::PlanAnswer { version, approve: bool_lenient(args.get("approve"), false), reason };
+        if let Err(refusal) = self.viewed(args, who).await? {
+            return Ok(refusal);
+        }
+        self.control(args, who, op).await
+    }
+
+    async fn take_back(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
+        if let Err(refusal) = self.viewed(args, who).await? {
+            return Ok(refusal);
+        }
+        self.control(args, who, Op::TakeBack).await
+    }
+
+    async fn plan_mode(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
+        let on = bool_lenient(args.get("on"), false);
+        if let Some(no) = awm_plan::switch_refusal(who.plugin.as_deref() == Some("houston"), named(args, who)?.is_none(), on) {
+            return Ok(no);
+        }
+        if session_ref(args)?.is_some() {
+            if let Err(refusal) = self.viewed(args, who).await? {
+                return Ok(refusal);
+            }
+        }
+        self.control(args, who, Op::PlanMode(on)).await
+    }
+
+    async fn work(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
+        let v = match self.viewed(args, who).await? {
+            Ok(v) => v,
+            Err(refusal) => return Ok(refusal),
+        };
+        let home = self.backend.home().clone();
+        Ok(blocking(move || work::answer(&v.session(&home))).await)
+    }
+
+    async fn work_output(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
+        let v = match self.viewed(args, who).await? {
+            Ok(v) => v,
+            Err(refusal) => return Ok(refusal),
+        };
+        let after = opt_text(args.get("after")).and_then(|a| a.parse::<u64>().ok());
+        let wait = Duration::from_secs(int_lenient(args.get("wait_s"), 0).clamp(0, 25) as u64);
+        let home = self.backend.home();
+        Ok(work::output(&v.session(home), &text_or_empty(args.get("id")), after, wait).await)
+    }
+
+    async fn work_stop(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
+        let v = match self.viewed(args, who).await? {
+            Ok(v) => v,
+            Err(refusal) => return Ok(refusal),
+        };
+        let home = self.backend.home();
+        Ok(work::stop(&v.session(home), &text_or_empty(args.get("id"))).await)
     }
 
     async fn send(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
@@ -1575,6 +1808,30 @@ mod tests {
         assert_eq!((&out["session_id"], &out["claude_session_id"]), (&json!(R9), &json!(SID)));
         let want = json!({"project": "p", "scope": "s", "model": "m"});
         assert_eq!(b.app.backend.lifes(), [(Life::Start, want, who)]);
+    }
+
+    #[tokio::test]
+    async fn only_houston_may_answer_a_plan_or_stop_work() {
+        let b = rig(|f| f);
+        let args = json!({"session_id": R9, "version": "v1", "approve": true, "on": false});
+        for (verb, plugin, refused) in [("plan_answer", None, true), ("work_stop", Some("cxh"), true), ("take_back", None, true), ("work_stop", Some("houston"), false)] {
+            let who = Who { plugin: plugin.map(str::to_string), ..Who::default() };
+            let out = b.app.handle(verb, &args, &who).await.unwrap();
+            let said = out["error"].as_str().is_some_and(|e| e.contains("only the plugin houston"));
+            assert_eq!(said, refused, "{verb} from {plugin:?}: {out}");
+        }
+    }
+
+    #[tokio::test]
+    async fn read_gives_another_node_nothing_of_a_private_session() {
+        for (private, refused) in [(true, true), (false, false)] {
+            let b = rig(|f| Fake { rows: vec![json!({"session_id": R9, "private": private})], ..f });
+            let peer = Who { peer: Some("altair".into()), ..Who::default() };
+            let ask = |who: Who| { let app = &b.app; async move { app.handle("read", &json!({"session_id": R9}), &who).await } };
+            let kept = |out: Result<Value, awm_plugin_sdk::VerbError>| out.is_ok_and(|v| v["error"] == "no such session here for another node");
+            assert_eq!(kept(ask(peer).await), refused, "private: {private}");
+            assert!(!kept(ask(Who::default()).await), "this node reads its own");
+        }
     }
 
     // --- list --------------------------------------------------------------------

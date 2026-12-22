@@ -23,7 +23,7 @@ use crate::watcher::{self, Probe, TranscriptView};
 
 /// One typist per session in this process. Two texts typed into one prompt at once merge into
 /// one line, and a `/compact` merged with a seat's line is no longer a command.
-fn typing_lock(repl_pid: u32) -> Arc<tokio::sync::Mutex<()>> {
+pub(crate) fn typing_lock(repl_pid: u32) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: LazyLock<std::sync::Mutex<HashMap<u32, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(Default::default);
     LOCKS.lock().unwrap().entry(repl_pid).or_default().clone()
 }

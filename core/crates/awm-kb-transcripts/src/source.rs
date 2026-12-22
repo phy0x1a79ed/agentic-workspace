@@ -1,12 +1,13 @@
 //! The opt-in search source `transcripts`: search asks it in-process, and it answers from the
-//! full-text index, after catching it up with what the live transcripts gained. A peer sees nothing of a marked project, nor of a session that
-//! entered a marked path, and its `max` fills with hits it may see.
+//! full-text index, after catching it up with what the live transcripts gained. A caller sees
+//! nothing of a private project it works outside, nor of a session that entered one, and its
+//! `max` fills with hits it may see.
 
 use std::sync::Arc;
 
 use awm_index::fields::Fields;
-use awm_index::sql::{and, Veil};
-use awm_kb_source::{Ask, Source, SourceError};
+use awm_index::sql::and;
+use awm_kb_source::{veil, Ask, Reader, Source, SourceError};
 use futures_util::future::BoxFuture;
 use serde_json::{json, Map, Value};
 
@@ -69,25 +70,27 @@ impl Source for Transcripts {
                 tracing::warn!("transcripts: live sessions not caught up, answering from the index: {}", e.message);
             }
             let ix = self.ix()?;
-            let Some(narrow) = ix.narrow(None, ask.veil != Veil::None).await.map_err(SourceError::of)? else {
-                return Ok(json!({"exact": []}));
+            let Some(narrow) = ix.narrow(None, &ask.reader.sight).await.map_err(SourceError::of)? else {
+                return Ok(json!({"exact": [], "veiled": true}));
             };
-            let mut q = awm_index::Ask::new(&self.fields, ask.text.as_ref(), &ask.source, &ask.veil, ask.max, None).map_err(SourceError::of)?;
+            let mut q = awm_index::Ask::new(&self.fields, ask.text.as_ref(), &ask.source, &veil(&ask.reader.sight), ask.max, None).map_err(SourceError::of)?;
             q.cond = and(&[&q.cond, &narrow]);
             let mut answer = ix.index.answer(&q).await.map_err(SourceError::of)?;
             titled(ix, &mut answer.exact).await?;
             if let Some(related) = answer.related.as_mut() {
                 titled(ix, related).await?;
             }
-            Ok(answer.to_json())
+            let mut out = answer.to_json();
+            out["veiled"] = json!(true);
+            Ok(out)
         })
     }
 
-    fn get<'a>(&'a self, id: &'a str, veil: &'a Veil, _session: Option<&'a str>) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>> {
+    fn get<'a>(&'a self, id: &'a str, reader: &'a Reader) -> BoxFuture<'a, Result<Option<Map<String, Value>>, SourceError>> {
         Box::pin(async move {
             let ix = self.ix()?;
-            let Some(narrow) = ix.narrow(None, *veil != Veil::None).await.map_err(SourceError::of)? else { return Ok(None) };
-            let cond = and(&[&awm_index::sql::veil_sql(&self.fields, veil), &narrow]);
+            let Some(narrow) = ix.narrow(None, &reader.sight).await.map_err(SourceError::of)? else { return Ok(None) };
+            let cond = and(&[&awm_index::sql::veil_sql(&self.fields, &veil(&reader.sight)), &narrow]);
             let Some(mut doc) = ix.index.document(id, &cond).await.map_err(SourceError::of)? else { return Ok(None) };
             let text = doc.get("text").and_then(Value::as_str).unwrap_or("").to_string();
             doc.insert("title".into(), json!(title_of(&text)));

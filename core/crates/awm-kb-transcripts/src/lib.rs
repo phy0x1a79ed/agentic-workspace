@@ -4,11 +4,15 @@
 //! source `transcripts`. The verbs live on the `journal` tool, each named `transcript_<verb>`:
 //! `transcript_search` and `transcript_status` face agents, and the rest face plugins only.
 //!
+//! Codex and DeepSeek sessions reach the same archive and index by [`foreign`]: a sweep copies
+//! them there and never touches the originals.
+//!
 //! `transcript_prune` is the one verb that destroys data, so it dry-runs unless told otherwise. A peer may not sweep or prune, and sees nothing of a privately
 //! marked project, nor of a session that ever worked under a marked path. No caller sees a
 //! session that social served from a grant (its transcript holds `privacy::CONFIDENTIAL`).
 
 pub mod daily;
+pub mod foreign;
 pub mod index;
 pub mod layout;
 pub mod runs;
@@ -23,11 +27,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use awm_plugin_sdk::privacy;
+use awm_plugin_sdk::ids::Platform;
+use awm_sight::Sight;
 use awm_plugin_sdk::{Call, CallOpts, Context, Service, VerbError};
 use awm_store::Store;
 use serde_json::{json, Value};
 
+use crate::foreign::{Kind, Roots};
 use crate::index::TxIndex;
 use crate::layout::{sessions, Side, Tree};
 pub use awm_pycompat::repr::{py_str, truthy};
@@ -68,49 +74,80 @@ impl From<awm_index::IndexError> for Fail {
 
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Which Claude sessions a running Claude Code process holds. Unreadable means live: an error
-/// stops the sweep.
+/// Which sessions a running harness process holds. Unreadable means live: an error stops the
+/// sweep for that harness.
 pub trait Live: Send + Sync {
+    /// The Claude Code sessions.
     fn session_ids(&self) -> BoxFut<'_, Result<HashSet<String>, String>>;
+
+    /// The sessions of a mirrored harness. The default has no answer, so nothing is copied.
+    fn harness_ids(&self, kind: Kind) -> BoxFut<'_, Result<HashSet<String>, String>> {
+        Box::pin(async move { Err(format!("no one was asked for the live {} sessions", kind.name())) })
+    }
 }
 
-/// cch's answer through the gateway.
-pub struct Cch(pub Context);
+/// The answer of each harness plugin on this node, asked through the gateway by platform.
+pub struct Harnesses(pub Context);
 
-impl Live for Cch {
+impl Harnesses {
+    /// `live_session_ids` of the local `harness@1` provider with platform `platform`.
+    async fn ask(&self, platform: Platform) -> Result<HashSet<String>, String> {
+        let hub = self.0.hub();
+        let opts = CallOpts { timeout: Duration::from_secs(30), ..CallOpts::default() };
+        let here = awm_plugin_sdk::config::here();
+        let code = platform.code();
+        let rows = hub.providers("harness", 1).await.map_err(|e| format!("the harness providers are unknown: {e}"))?;
+        for row in rows.iter().filter(|r| r["node"].as_str().is_some_and(|n| awm_plugin_sdk::config::label(n) == here)) {
+            let Some(tool) = row["name"].as_str() else { continue };
+            let Ok(about) = hub.call_with(tool, "platform", json!({}), &opts).await else { continue };
+            if about["code"] != code {
+                continue;
+            }
+            let out = hub.call_with(tool, "live_session_ids", json!({}), &opts).await.map_err(|e| {
+                tracing::error!("transcripts: sweep blocked for {code}, {tool} did not answer: {e}");
+                format!("{tool} did not answer live_session_ids: {e}")
+            })?;
+            return live_ids_of(tool, &out);
+        }
+        Err(format!("no {code} harness answered on this node"))
+    }
+}
+
+impl Live for Harnesses {
     fn session_ids(&self) -> BoxFut<'_, Result<HashSet<String>, String>> {
-        Box::pin(async move {
-            let opts = CallOpts { timeout: Duration::from_secs(30), ..CallOpts::default() };
-            let out = match self.0.hub().call_with("harness-cc", "live_session_ids", json!({}), &opts).await {
-                Ok(v) => v,
-                Err(e) => {
-                    tracing::error!("transcripts: sweep blocked, cch did not answer: {e}");
-                    return Err(format!("cch did not answer live_session_ids: {e}"));
-                }
-            };
-            live_ids(&out)
-        })
+        Box::pin(self.ask(Platform::Claude))
+    }
+
+    fn harness_ids(&self, kind: Kind) -> BoxFut<'_, Result<HashSet<String>, String>> {
+        Box::pin(self.ask(kind.platform()))
     }
 }
 
 /// The ids in cch's `live_session_ids` answer, or why it is no list.
 pub fn live_ids(out: &Value) -> Result<HashSet<String>, String> {
+    live_ids_of("cch", out)
+}
+
+/// The ids in the answer of harness plugin `who`, or why it is no list.
+pub fn live_ids_of(who: &str, out: &Value) -> Result<HashSet<String>, String> {
     if !out.get("ok").is_some_and(truthy) {
         let reason = match out {
             Value::Object(m) => m.get("reason").map_or("None".to_string(), py_str),
             other => py_str(other),
         };
         tracing::error!("transcripts: sweep blocked: {reason}");
-        return Err(format!("cch cannot list the live sessions: {reason}"));
+        return Err(format!("{who} cannot list the live sessions: {reason}"));
     }
     Ok(out["session_ids"].as_array().into_iter().flatten().map(py_str).collect())
 }
 
-/// The state: the trees, the run history, cch and the archive's index.
+/// The state: the trees, the run history, the harnesses and the archive's index.
 pub struct App {
     pub tree: Tree,
     pub store: Store,
     pub live: Box<dyn Live>,
+    /// Where Codex and DeepSeek keep their sessions. None by default.
+    pub roots: Roots,
     /// The index's LanceDB directory, `<AWM_DIR>/services/kb/lance/transcripts`.
     pub lance: PathBuf,
     /// Open once [`start`] has run.
@@ -127,7 +164,7 @@ pub fn lance_dir(awm_dir: &Path) -> PathBuf {
 pub fn open(awm_dir: &Path, state_dir: &Path, ctx: Context) -> anyhow::Result<Arc<App>> {
     std::fs::create_dir_all(state_dir)?;
     let store = Store::open(state_dir.join("transcripts.db"))?;
-    Ok(Arc::new(App::new(Tree::home(), store, Box::new(Cch(ctx)), lance_dir(awm_dir))))
+    Ok(Arc::new(App::new(Tree::home(), store, Box::new(Harnesses(ctx)), lance_dir(awm_dir)).with_roots(foreign::Roots::from_env(awm_dir))))
 }
 
 /// The start step: the run history at schema v2, and the index.
@@ -211,25 +248,9 @@ fn str_arg(a: &Value, key: &str) -> Option<String> {
     a.get(key).filter(|v| truthy(v)).map(py_str)
 }
 
-type Test = fn(&str) -> bool;
-
-/// For a peer caller, the test that leaves out a marked project's sessions.
-fn hide(remote: bool) -> Option<Test> {
-    remote.then_some(privacy::hidden_slug as Test)
-}
-
-/// For a peer caller, the test that leaves out a session that ever worked under a marked path.
-fn hide_path(remote: bool) -> Option<Test> {
-    remote.then_some(privacy::hidden_path as Test)
-}
-
-fn dynref(t: &Option<Test>) -> Option<&dyn Fn(&str) -> bool> {
-    t.as_ref().map(|f| f as &dyn Fn(&str) -> bool)
-}
-
 /// Refuse a peer the maintenance verbs, in the words used for a verb that does not exist.
-fn local_only(name: &str, remote: bool) -> Result<(), Fail> {
-    if remote {
+fn local_only(name: &str, sight: &Sight) -> Result<(), Fail> {
+    if sight.is_peer() {
         return Err(Fail::new("RuntimeError", format!("unknown function {}", awm_pycompat::repr::str_repr(name))));
     }
     Ok(())
@@ -239,9 +260,9 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tokio::task::spawn_blocking(f).await.map_err(|e| Fail::new("RuntimeError", e.to_string()))
 }
 
-fn tally(root: &std::path::Path, side: Side, days: f64, hide: Option<&dyn Fn(&str) -> bool>) -> serde_json::Map<String, Value> {
-    let all = sessions(root, side, hide);
-    let old = sweep::aged(root, side, days, hide);
+fn tally(root: &std::path::Path, side: Side, days: f64, hide: &dyn Fn(&str) -> bool) -> serde_json::Map<String, Value> {
+    let all = sessions(root, side, Some(hide));
+    let old = sweep::aged(root, side, days, Some(hide));
     let mut m = serde_json::Map::new();
     m.insert("sessions".into(), json!(all.len()));
     m.insert("orphans".into(), json!(all.iter().filter(|s| s.transcript.is_none()).count()));
@@ -253,7 +274,7 @@ fn tally(root: &std::path::Path, side: Side, days: f64, hide: Option<&dyn Fn(&st
 
 /// What the live tree and the archive hold. `past_retention` is the backlog: a sweep that runs
 /// while it grows is not working.
-pub fn status_report(tree: &Tree, days: f64, prune_days: Option<f64>, hide: Option<&dyn Fn(&str) -> bool>) -> Value {
+pub fn status_report(tree: &Tree, days: f64, prune_days: Option<f64>, hide: &dyn Fn(&str) -> bool) -> Value {
     let mut live = serde_json::Map::new();
     live.insert("path".into(), json!(tree.projects.to_string_lossy()));
     live.insert("retention_days".into(), json!(days));
@@ -267,7 +288,40 @@ pub fn status_report(tree: &Tree, days: f64, prune_days: Option<f64>, hide: Opti
 
 impl App {
     pub fn new(tree: Tree, store: Store, live: Box<dyn Live>, lance: PathBuf) -> Self {
-        App { tree, store, live, lance, index: tokio::sync::OnceCell::new() }
+        App { tree, store, live, roots: Roots::default(), lance, index: tokio::sync::OnceCell::new() }
+    }
+
+    pub fn with_roots(mut self, roots: Roots) -> Self {
+        self.roots = roots;
+        self
+    }
+
+    /// Copy the idle Codex and DeepSeek sessions into the archive and index them. A harness that
+    /// did not list its live sessions is skipped whole: unknown is not empty. `None` when no
+    /// harness has a root.
+    pub async fn mirror(&self, dry_run: bool) -> Option<Value> {
+        let mut report = serde_json::Map::new();
+        for kind in Kind::ALL.into_iter().filter(|k| self.roots.root(*k).is_some()) {
+            let entry = match self.live.harness_ids(kind).await {
+                Err(why) => {
+                    tracing::warn!("transcripts: {} sessions not mirrored: {why}", kind.name());
+                    json!({"skipped": why})
+                }
+                Ok(live) => {
+                    let (roots, tree) = (self.roots.clone(), self.tree.clone());
+                    let done = blocking(move || foreign::mirror(&tree, &foreign::find(&roots, kind), &live, dry_run, sweep::now())).await;
+                    match done {
+                        Ok((counts, moved)) => {
+                            self.index_moved(moved).await;
+                            counts
+                        }
+                        Err(e) => json!({"skipped": e.message}),
+                    }
+                }
+            };
+            report.insert(kind.name().into(), entry);
+        }
+        (!report.is_empty()).then_some(Value::Object(report))
     }
 
     /// The open index, or why there is none yet.
@@ -327,32 +381,35 @@ impl App {
         }
     }
 
-    pub async fn status(&self, a: &Value, remote: bool) -> Result<Value, Fail> {
+    pub async fn status(&self, a: &Value, sight: &Sight) -> Result<Value, Fail> {
         let days = float_or(a, "days", sweep::DEFAULT_RETENTION_DAYS)?;
         let prune_days = match a.get("prune_days") {
             Some(v) if truthy(v) => Some(py_float(v)?),
             _ => None,
         };
-        let (tree, h) = (self.tree.clone(), hide(remote));
-        blocking(move || status_report(&tree, days, prune_days, dynref(&h))).await
+        let (tree, sight) = (self.tree.clone(), sight.clone());
+        blocking(move || status_report(&tree, days, prune_days, &|slug: &str| sight.hides_slug(slug))).await
     }
 
     /// Sweep with the live list fetched first; no list, no sweep.
-    pub async fn sweep(&self, a: &Value, remote: bool, trigger: &str) -> Result<Value, Fail> {
-        local_only("transcript_sweep", remote)?;
+    pub async fn sweep(&self, a: &Value, sight: &Sight, trigger: &str) -> Result<Value, Fail> {
+        local_only("transcript_sweep", sight)?;
         let days = float_or(a, "days", sweep::DEFAULT_RETENTION_DAYS)?;
         let dry_run = a.get("dry_run").is_some_and(truthy);
         let live = self.live.session_ids().await.map_err(|m| Fail::new("Unknown", m))?;
         let tree = self.tree.clone();
         let (mut result, moved) = blocking(move || sweep::archive_sessions(&tree, days, dry_run, &live, None)).await?;
         self.index_moved(moved).await;
+        if let Some(foreign) = self.mirror(dry_run).await {
+            result["foreign"] = foreign;
+        }
         let trigger = a.get("_trigger").and_then(Value::as_str).unwrap_or(trigger).to_string();
         result["run"] = json!(runs::record(&self.store, "sweep", &result, &trigger).await?);
         Ok(result)
     }
 
-    pub async fn prune(&self, a: &Value, remote: bool) -> Result<Value, Fail> {
-        local_only("transcript_prune", remote)?;
+    pub async fn prune(&self, a: &Value, sight: &Sight) -> Result<Value, Fail> {
+        local_only("transcript_prune", sight)?;
         let days = py_float(required(a, "days")?)?;
         let dry_run = a.get("dry_run") != Some(&json!(false));
         let tree = self.tree.clone();
@@ -364,12 +421,12 @@ impl App {
     }
 
     /// Archived lines whose message text the pattern matches, in archive order.
-    pub async fn search(&self, a: &Value, remote: bool) -> Result<Value, Fail> {
+    pub async fn search(&self, a: &Value, sight: &Sight) -> Result<Value, Fail> {
         let pattern = py_str(required(a, "pattern")?);
         let rx = search::compile(&pattern).map_err(|e| Fail::new("error", e))?;
         let (project, limit) = (str_arg(a, "project"), int_or(a, "limit", search::MAX_HITS)?);
         let ix = self.ix()?;
-        let Some(cond) = ix.narrow(project.as_deref(), remote).await? else {
+        let Some(cond) = ix.narrow(project.as_deref(), sight).await? else {
             return Ok(json!({"pattern": pattern, "hits": [], "truncated": false}));
         };
         let (lines, truncated) = ix.scan(Arc::new(rx), &cond, limit.max(0) as usize).await?;
@@ -379,14 +436,14 @@ impl App {
     /// The source as search asked it live: archived lines that hold `query` as typed, ignoring
     /// case. The full-text index finds the lines that hold its words in order; the literal
     /// match then keeps those that hold it as typed.
-    pub async fn query(&self, a: &Value, remote: bool) -> Result<Value, Fail> {
+    pub async fn query(&self, a: &Value, sight: &Sight) -> Result<Value, Fail> {
         let query = py_str(required(a, "query")?);
         let (project, limit) = (str_arg(a, "project"), int_or(a, "limit", search::QUERY_MAX_HITS)?);
         let words = awm_pycompat::pystr::strip(&query);
         let literal = search::compile(&format!("(?i){}", regex::escape(words))).map_err(|e| Fail::new("error", e))?;
         self.catch_up().await?;
         let ix = self.ix()?;
-        let Some(cond) = ix.narrow(project.as_deref(), remote).await? else {
+        let Some(cond) = ix.narrow(project.as_deref(), sight).await? else {
             return Ok(json!({"hits": [], "truncated": false}));
         };
         let room = limit.max(0) as usize;
@@ -418,17 +475,17 @@ impl App {
         Ok(json!({"hits": hits, "truncated": truncated}))
     }
 
-    /// A peer gets the answer for a session that was never archived, for a marked project or a
-    /// session that entered a marked path.
-    pub async fn restore(&self, a: &Value, remote: bool) -> Result<Value, Fail> {
+    /// A caller gets the answer for a session that was never archived, for one it may not know of.
+    pub async fn restore(&self, a: &Value, sight: &Sight) -> Result<Value, Fail> {
         let project = py_str(required(a, "project")?);
         let session = py_str(required(a, "session")?);
-        let (tree, h, hp) = (self.tree.clone(), hide(remote), hide_path(remote));
+        let (tree, sight) = (self.tree.clone(), sight.clone());
         blocking(move || {
-            if let (Some(h), Some(hp)) = (h, hp) {
+            if !sight.is_open() {
                 let transcript = tree.archive.join(&project).join(format!("{session}.jsonl.gz"));
-                let wandered = sweep::plain_name(&project) && sweep::plain_name(&session) && transcript.exists() && search::entered(&transcript, &hp);
-                if h(&project) || wandered {
+                let entered = || search::entered(&transcript, &|path| sight.hides_path(path));
+                let wandered = sweep::plain_name(&project) && sweep::plain_name(&session) && transcript.exists() && entered();
+                if sight.hides_slug(&project) || wandered {
                     return Err(sweep::not_archived(&project, &session));
                 }
             }
@@ -472,11 +529,11 @@ pub fn register(svc: Service, app: Arc<App>) -> Service {
     let svc = verb!(svc, app, "transcript_status",
         "Report the live session tree and the archive: session count, orphaned sidecars, bytes, and how many sessions are past the retention and still unswept. past_retention is the backlog — a sweep that runs while that number grows is not working.",
         json!([days_param(), p("prune_days", "number", false, "Also report how much of the archive is older than this many days.")]), 120,
-        |a, call| a.status(&call.args, call.remote()));
+        |a, call| a.status(&call.args, &Sight::of(&call)));
     let svc = verb!(svc, app, "transcript_sweep",
         "Gzip every session older than the retention into the archive and remove it from the live tree. The unit is the session, so a transcript and its sidecar directory move together. Reversible with transcript_restore.",
         json!([days_param(), p("dry_run", "boolean", false, "Report what would move, and move nothing.")]), 900,
-        |a, call| a.sweep(&call.args, call.remote(), "manual"));
+        |a, call| a.sweep(&call.args, &Sight::of(&call), "manual"));
     let svc = verb!(svc, app, "transcript_search",
         "Regex-search archived transcripts without unpacking them. Returns at most 200 matching lines.",
         json!([
@@ -484,14 +541,14 @@ pub fn register(svc: Service, app: Arc<App>) -> Service {
             p("project", "string", false, "Restrict to project directories containing this substring."),
             p("limit", "number", false, "Maximum hits to return. Default 200."),
         ]), 300,
-        |a, call| a.search(&call.args, call.remote()));
+        |a, call| a.search(&call.args, &Sight::of(&call)));
     let svc = verb!(svc, app, "transcript_restore",
         "Put one archived session back into the live tree, transcript and sidecar together. Refuses rather than overwrites when the live copy already exists.",
         json!([
             p("project", "string", true, "Project directory name, as status reports it."),
             p("session", "string", true, "Session id."),
         ]), 300,
-        |a, call| a.restore(&call.args, call.remote()));
+        |a, call| a.restore(&call.args, &Sight::of(&call)));
     let svc = verb!(svc, app, "transcript_runs", "Recent sweeps and prunes, newest first.", json!([p("limit", "number", false, "Rows to return. Default 20.")]), 60,
         |a, call| a.runs(&call.args));
     let svc = verb!(svc, app, "transcript_prune",
@@ -500,7 +557,7 @@ pub fn register(svc: Service, app: Arc<App>) -> Service {
             p("days", "number", true, "Archive retention in days. There is no default: deleting needs a number somebody chose."),
             p("dry_run", "boolean", false, "Defaults to true. Pass false to delete."),
         ]), 900,
-        |a, call| a.prune(&call.args, call.remote()));
+        |a, call| a.prune(&call.args, &Sight::of(&call)));
     verb!(svc, app, "transcript_query",
         "Search archived transcripts for words, ignoring case, and return the lines as search hits. Only `query`, `project` and `limit` narrow it; the other filters are accepted and ignored.",
         json!([
@@ -512,5 +569,5 @@ pub fn register(svc: Service, app: Arc<App>) -> Service {
             p("before", "string", false, "Ignored."),
             p("limit", "number", false, "Maximum hits. Default 20."),
         ]), 300,
-        |a, call| a.query(&call.args, call.remote()))
+        |a, call| a.query(&call.args, &Sight::of(&call)))
 }

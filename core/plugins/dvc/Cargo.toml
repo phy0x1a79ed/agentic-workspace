@@ -11,8 +11,10 @@ name = "dvc"
 path = "src/main.rs"
 
 [dependencies]
-awm-plugin-sdk = { path = "../../sdk/0.3.2/awm-plugin-sdk" }
+awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
 awm-dvcdata = { path = "../../crates/awm-dvcdata" }
+awm-projects = { path = "../../crates/awm-projects" }
+awm-sight = { path = "../../crates/awm-sight" }
 awm-statecheck = { path = "../../crates/awm-statecheck" }
 anyhow.workspace = true
 thiserror.workspace = true

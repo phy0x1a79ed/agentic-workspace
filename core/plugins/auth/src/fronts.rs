@@ -27,11 +27,18 @@ struct Door {
     origin: Option<HeaderValue>,
 }
 
+/// The file a service keeps in its state folder when its upstream takes only calls that carry
+/// its contents in [`API_TOKEN`].
+pub const API_TOKEN_FILE: &str = "api.token";
+pub const API_TOKEN: &str = "x-awm-api-token";
+
 /// What a front does after the edge's own routes: gate the request, then relay it.
 pub struct Relay {
     /// Longest prefix first.
     doors: Vec<Door>,
     wake: Option<Wake>,
+    /// The service's [`API_TOKEN_FILE`], read on each request.
+    token: PathBuf,
 }
 
 /// A front's on-demand start: the URL that starts the service and when it was last sent.
@@ -83,7 +90,7 @@ fn origin_of(up: &str) -> Option<HeaderValue> {
 }
 
 impl Relay {
-    pub fn new(decl: &FrontDecl) -> Relay {
+    pub fn new(decl: &FrontDecl, token: PathBuf) -> Relay {
         let door = |prefix: &str, up: &str| {
             let up = up.trim_end_matches('/').to_string();
             Door { prefix: prefix.trim_end_matches('/').to_string(), origin: if decl.rewrite_origin { origin_of(&up) } else { None }, up }
@@ -91,7 +98,12 @@ impl Relay {
         let mut doors: Vec<Door> = decl.paths.iter().map(|(p, up)| door(p, up)).collect();
         doors.push(door("/", &decl.upstream));
         doors.sort_by_key(|d| std::cmp::Reverse(d.prefix.len()));
-        Relay { doors, wake: decl.wake.as_deref().map(Wake::new) }
+        Relay { doors, wake: decl.wake.as_deref().map(Wake::new), token }
+    }
+
+    fn token(&self) -> Option<HeaderValue> {
+        let token = std::fs::read_to_string(&self.token).ok()?;
+        HeaderValue::from_str(token.trim()).ok().filter(|v| !v.is_empty())
     }
 
     fn door(&self, path: &str) -> &Door {
@@ -116,10 +128,11 @@ impl Relay {
                 wake.send(&sub, true);
                 starting_response(html)
             };
-            let opts = Forward { origin: door.origin.clone(), unreachable: Some(&starting), ..Forward::default() };
+            let opts = Forward { origin: door.origin.clone(), token: self.token(), unreachable: Some(&starting), ..Forward::default() };
             return edge.forward(req, &door.up, &raw, &sub, decision.refreshed(), opts).await;
         }
-        edge.forward(req, &door.up, &raw, &sub, decision.refreshed(), Forward { origin: door.origin.clone(), ..Forward::default() }).await
+        let opts = Forward { origin: door.origin.clone(), token: self.token(), ..Forward::default() };
+        edge.forward(req, &door.up, &raw, &sub, decision.refreshed(), opts).await
     }
 
     async fn ws(&self, edge: &Edge, req: Req) -> Response {
@@ -136,6 +149,9 @@ impl Relay {
         let mut fwd = edge::ws_headers(&req);
         edge::replace_origin(&mut fwd, door.origin.clone());
         fwd.insert("x-awm-as", edge::as_header(&sub));
+        if let Some(token) = self.token() {
+            fwd.insert(API_TOKEN, token);
+        }
         if let Ok(ip) = HeaderValue::from_str(&edge.client_ip(&req)) {
             fwd.insert("x-forwarded-for", ip);
         }
@@ -164,6 +180,8 @@ pub struct Base {
     pub tls: Option<Arc<ServerConfig>>,
     pub san: Option<String>,
     pub sans_file: PathBuf,
+    /// `<AWM_DIR>/services`, which holds each service's state folder.
+    pub services_dir: PathBuf,
 }
 
 struct Open {
@@ -197,10 +215,11 @@ impl Fronts {
         Fronts { base, open: Mutex::default() }
     }
 
-    fn edge(&self, decl: &FrontDecl) -> Arc<Edge> {
+    fn edge(&self, service: &str, decl: &FrontDecl) -> Arc<Edge> {
         let b = &self.base;
         let config = EdgeConfig { upstream: decl.upstream.trim_end_matches('/').to_string(), identity_cookies: &[], ..b.config.clone() };
-        Arc::new(Edge::new(b.gate.clone(), b.grants.clone(), config, Box::new(Relay::new(decl))))
+        let relay = Relay::new(decl, b.services_dir.join(service).join(API_TOKEN_FILE));
+        Arc::new(Edge::new(b.gate.clone(), b.grants.clone(), config, Box::new(relay)))
     }
 
     /// Close what is no longer declared, then open what is not listening. A port that will not
@@ -219,7 +238,7 @@ impl Fronts {
             if open.get(&key).is_some_and(|o| o.listening.is_ok()) {
                 continue;
             }
-            let listening = edge::start(self.edge(&decl), decl.port, self.base.tls.clone()).await.map_err(|e| format!("could not listen on :{}: {e}", decl.port));
+            let listening = edge::start(self.edge(&key.0, &decl), decl.port, self.base.tls.clone()).await.map_err(|e| format!("could not listen on :{}: {e}", decl.port));
             match &listening {
                 Ok(_) => tracing::info!("auth: front {}/{} on :{} -> {}", key.0, key.1, decl.port, decl.upstream),
                 Err(why) => tracing::warn!("auth: front {}/{} {why}", key.0, key.1),

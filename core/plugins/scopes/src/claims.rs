@@ -5,14 +5,13 @@
 //! harness lists it as waiting on other sessions (R51). A claim found dead on read frees the
 //! scope at once and hands it to the first live session in its queue.
 
-use std::collections::HashSet;
 use std::path::Path;
 
 use awm_store::rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::{json, Value};
 
 use crate::db::now_ms;
-use crate::outbound;
+use crate::outbound::{self, Holders};
 use crate::{Fail, Op};
 
 /// The kernel start time of `pid`, which tells a live process from a reused pid. This is
@@ -50,24 +49,24 @@ fn public(row: Option<&Row_>) -> Value {
 }
 
 impl Op {
-    fn waiting(&self) -> HashSet<String> {
-        outbound::waiting_sessions(self.out.as_ref())
+    fn holders(&self) -> Holders {
+        outbound::holders(self.out.as_ref())
     }
 
-    fn holder_live(&self, row: &Row_, waiting: &HashSet<String>) -> bool {
+    fn holder_live(&self, row: &Row_, holders: &Holders) -> bool {
         if let (Some(pid), Some(start)) = (row.pid, row.proc_start.as_deref()) {
             if pid > 0 && !start.is_empty() && proc_start(&self.proc_root, pid).as_deref() == Some(start) {
                 return true;
             }
         }
-        waiting.contains(&row.session)
+        holders.holds(&row.session, row.pid.is_some())
     }
 
     /// The live claim on the scope. A dead one is dropped here.
-    fn holder(&self, c: &Connection, project: &str, scope: &str, waiting: &HashSet<String>) -> Result<Option<Row_>, Fail> {
+    fn holder(&self, c: &Connection, project: &str, scope: &str, holders: &Holders) -> Result<Option<Row_>, Fail> {
         let row = c.query_row("SELECT * FROM scope_claims WHERE project=? AND scope=?", [project, scope], claim_row).optional()?;
         let Some(row) = row else { return Ok(None) };
-        if self.holder_live(&row, waiting) {
+        if self.holder_live(&row, holders) {
             return Ok(Some(row));
         }
         c.execute("DELETE FROM scope_claims WHERE project=? AND scope=?", [project, scope])?;
@@ -76,12 +75,12 @@ impl Op {
     }
 
     /// The live waiters, first come first served (R46). Dead ones leave the queue.
-    fn queue(&self, c: &Connection, project: &str, scope: &str, waiting: &HashSet<String>) -> Result<Vec<Row_>, Fail> {
+    fn queue(&self, c: &Connection, project: &str, scope: &str, holders: &Holders) -> Result<Vec<Row_>, Fail> {
         let mut stmt = c.prepare("SELECT * FROM scope_waiters WHERE project=? AND scope=? ORDER BY asked_at, rowid")?;
         let rows: Vec<Row_> = stmt.query_map([project, scope], waiter_row)?.collect::<Result<_, _>>()?;
         let mut live = vec![];
         for r in rows {
-            if self.holder_live(&r, waiting) {
+            if self.holder_live(&r, holders) {
                 live.push(r);
             } else {
                 c.execute("DELETE FROM scope_waiters WHERE project=? AND scope=? AND session=?", [project, scope, &r.session])?;
@@ -115,10 +114,11 @@ impl Op {
             return Err(Fail::value("session_id is required"));
         }
         let start = pid.filter(|p| *p > 0).and_then(|p| proc_start(&self.proc_root, p));
-        let waiting = self.waiting();
-        self.write(|c| {
-            let holder = self.holder(c, project, scope, &waiting)?;
-            let waiters = self.queue(c, project, scope, &waiting)?;
+        let holders = self.holders();
+        let mut forked_from = None;
+        let out = self.write(|c| {
+            let holder = self.holder(c, project, scope, &holders)?;
+            let waiters = self.queue(c, project, scope, &holders)?;
             let mine = waiters.iter().find(|w| w.session == session_id);
             let ahead: Vec<&Row_> = match mine {
                 Some(m) => waiters.iter().filter(|w| (w.at, &w.session) < (m.at, &m.session)).collect(),
@@ -173,20 +173,57 @@ impl Op {
             )?;
             c.execute("DELETE FROM scope_waiters WHERE project=? AND scope=? AND session=?", [project, scope, session_id])?;
             touch(c, project, scope)?;
+            forked_from = c
+                .query_row("SELECT forked_from FROM scope_sessions WHERE project=? AND scope=?", [project, scope], |r| r.get::<_, Option<String>>(0))
+                .optional()?
+                .flatten();
+            c.execute(
+                "INSERT INTO scope_sessions (project, scope, session) VALUES (?,?,?) \
+                 ON CONFLICT (project, scope) DO UPDATE SET session=excluded.session, forked_from=NULL",
+                [project, scope, session_id],
+            )?;
             Ok(json!({"ok": true, "project": project, "scope": scope, "claimed": true, "holder": {"session_id": session_id, "pid": pid}}))
+        })?;
+        if let Some(parent) = forked_from {
+            let link = json!({"session_id": session_id, "parent": parent, "how": "start"});
+            if let Err(e) = self.out.call("journal", "session_parent", link, std::time::Duration::from_secs(10)) {
+                tracing::warn!("scope {project}/{scope}: {session_id} not linked to {parent}, whose scope it was branched from: {e}");
+            }
+        }
+        Ok(out)
+    }
+
+    /// Remember the last session of the scope on `from`, for the first session that claims `scope`.
+    /// The project's default branch is where every scope starts, so it links nothing.
+    pub fn note_fork(&self, project: &str, scope: &str, from: &str, default: &str) -> Result<(), Fail> {
+        let local = from.split_once('/').map_or(from, |(_, rest)| rest);
+        if from == default || local == default {
+            return Ok(());
+        }
+        self.write(|c| {
+            c.execute(
+                "INSERT INTO scope_sessions (project, scope, forked_from) \
+                 SELECT p.name, ?2, s.session FROM agents a JOIN projects p ON p.id = a.project_id \
+                 JOIN scope_sessions s ON s.project = p.name AND s.scope = a.scope \
+                 WHERE p.name = ?1 AND a.branch IN (?3, ?4) AND a.scope != ?2 AND s.session IS NOT NULL \
+                 ORDER BY a.branch = ?3 DESC, a.created_at DESC LIMIT 1 \
+                 ON CONFLICT (project, scope) DO UPDATE SET forked_from=excluded.forked_from",
+                [project, scope, from, local],
+            )?;
+            Ok(())
         })
     }
 
     /// End a session's claim and hand the scope to the head of its queue.
     pub fn release(&self, project: &str, scope: &str, session_id: &str) -> Result<Value, Fail> {
-        let waiting = self.waiting();
+        let holders = self.holders();
         self.write(|c| {
             let released = c.execute("DELETE FROM scope_claims WHERE project=? AND scope=? AND session=?", [project, scope, session_id])? > 0;
             if released {
                 touch(c, project, scope)?;
             }
-            let holder = self.holder(c, project, scope, &waiting)?;
-            let waiters = self.queue(c, project, scope, &waiting)?;
+            let holder = self.holder(c, project, scope, &holders)?;
+            let waiters = self.queue(c, project, scope, &holders)?;
             let notified = holder.is_none() && self.hand_over(c, project, scope, waiters.first())?;
             let next = if holder.is_none() { public(waiters.first()) } else { Value::Null };
             Ok(json!({"ok": true, "project": project, "scope": scope, "released": released, "next": next, "notified": notified}))
@@ -201,13 +238,13 @@ impl Op {
 
     /// The live session that holds the scope, as `{session_id, pid, since}`.
     pub fn live_holder(&self, project: &str, scope: &str) -> Result<Option<Value>, Fail> {
-        let waiting = self.waiting();
-        self.write(|c| Ok(self.holder(c, project, scope, &waiting)?.map(|h| public(Some(&h)))))
+        let holders = self.holders();
+        self.write(|c| Ok(self.holder(c, project, scope, &holders)?.map(|h| public(Some(&h)))))
     }
 
     /// Every live claim and queue, optionally for one project or scope.
     pub fn listing(&self, project: Option<&str>, scope: Option<&str>) -> Result<Value, Fail> {
-        let waiting = self.waiting();
+        let holders = self.holders();
         let mut clauses = vec![];
         let mut vals: Vec<String> = vec![];
         for (col, val) in [("project", project), ("scope", scope)] {
@@ -225,8 +262,8 @@ impl Op {
                 stmt.query_map(awm_store::rusqlite::params_from_iter(both), |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
             let mut out = vec![];
             for (p, s) in keys {
-                let holder = self.holder(c, &p, &s, &waiting)?;
-                let waiters = self.queue(c, &p, &s, &waiting)?;
+                let holder = self.holder(c, &p, &s, &holders)?;
+                let waiters = self.queue(c, &p, &s, &holders)?;
                 if holder.is_some() || !waiters.is_empty() {
                     let queue: Vec<Value> = waiters.iter().map(|w| public(Some(w))).collect();
                     out.push(json!({"project": p, "scope": s, "holder": public(holder.as_ref()), "queue": queue}));

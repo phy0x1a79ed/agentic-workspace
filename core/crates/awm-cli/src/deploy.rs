@@ -133,11 +133,7 @@ async fn native(verb: &str) -> anyhow::Result<Value> {
 }
 
 async fn native_with(verb: &str, args: Value) -> anyhow::Result<Value> {
-    let url = format!("{}/invoke", crate::gateway_url());
-    let resp = reqwest::Client::new()
-        .post(&url)
-        .header("X-Awm-Surface", "cli")
-        .header("X-Awm-Caller-Pid", std::process::id().to_string())
+    let resp = crate::request(reqwest::Method::POST, "/invoke")
         .json(&json!({"name": awm_proto::native::GATEWAY, "args": {"verb": verb, "args": args}}))
         .send()
         .await?;

@@ -272,7 +272,8 @@ fn service(svc: Service, host: H, colors: Arc<Colors>) -> Service {
     let svc = verb(svc, &host, "open", "Open a browser channel: a new tab group around a new tab, Tony's tab `tab`, or the group `group` that nobody holds. `blank` or `container` asks alcor for a fresh container.",
         json!([p("tab", "string", false, "A tab id, or the URL of one open tab, to join."), p("group", "string", false, "A tab group's title or id to join."),
                p("blank", "boolean", false, "A fresh container with a blank profile."), p("container", "boolean", false, "A fresh container with a copy of Tony's profile.")]),
-        |h, call| async move { h.open(&call).await });
+        // Its own task, so a caller that gives up mid-launch cannot leave a half-made seat behind.
+        |h, call| async move { tokio::spawn(async move { h.open(&call).await }).await.map_err(|e| BookError::Other(e.into()))? });
     let svc = verb(svc, &host, "close", "Close a browser channel: its tab group's tabs close.", json!([name()]), |h, call| async move {
         let who = who(&call)?;
         h.book.close(&need(&call, "name")?, &who.key).await

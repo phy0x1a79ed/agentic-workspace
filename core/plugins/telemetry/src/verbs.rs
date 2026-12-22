@@ -9,6 +9,7 @@ pub const NODES: &str = "Each node of the swarm that reports to this roster: its
 pub const SERVICES: &str = "Each singleton service of the edge list, with its host node, its health there (up, down, or unknown while the host has not reported it), when its host last answered a call to it, and when any node last used it.";
 pub const REPORT: &str = "Take a batch of facts from one node's telemetry-node part: a hello with its whole state, or session, service, usage and tool changes. Answers resync true when the roster needs a hello first. Only that node may report for itself.";
 
+pub const FLEET: &str = "The roster as Houston's Machines page draws it: each node with its sessions counted and never named, its services, plugins and outsource providers; the singleton services; the edge list; and the plugins' declared calls. For this node's plugins and houston.";
 pub const METRICS_SYNC: &str = "A node's telemetry-node part sends its new machine samples and waits until someone watches it. Answers want and the last sample alcor holds. Only that node may sync for itself.";
 pub const METRICS: &str = "One node's machine samples after a time, waiting up to wait_s for the first, or every node's held samples at once. Asking keeps the node sending while you ask. For this node's plugins.";
 

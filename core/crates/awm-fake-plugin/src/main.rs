@@ -7,8 +7,8 @@
 //! `AWM_PLUGIN_DIR` else the working directory, over the mesh). As a fake harness plugin it also answers
 //! `caller_of_token(token)` from the JSON map in `FAKE_TOKENS`, and `scoped(project?, scope?)`
 //! returns the args it got. `env(name)` returns one variable of its environment.
-//! As a fake reflection it answers `session_of(pid)` from the JSON map in the file at
-//! `FAKE_SESSIONS_FILE`, read on each call. As a fake approver, `approval_request` writes its
+//! As a fake reflection it answers `session_of(pid?, key?)` from the JSON map in the file at
+//! `FAKE_SESSIONS_FILE`, read on each call: the row `pid:key`, else `pid`, else `key`. As a fake approver, `approval_request` writes its
 //! request to the file at `FAKE_APPROVAL_FILE`, and `approval_get` and `approval_wait` answer
 //! that file. As a fake channel, `deliver` appends its arguments to `FAKE_DELIVERED_FILE`.
 //! `emit(topic, payload)` publishes one payload. It serves the direct session kind `echo`:
@@ -83,13 +83,16 @@ async fn main() -> anyhow::Result<()> {
         .verb(t, "env", "One variable of the service's environment, or null.", json!([{"name": "name", "required": true}]), |c: Call| async move {
             Reply::Ok(c.str_arg("name").and_then(|n| std::env::var(n).ok()).map(Value::from).unwrap_or(Value::Null))
         })
-        .verb(t, "session_of", "The session that owns a pid.", json!([{"name": "pid", "type": "integer", "required": true}]), |c: Call| async move {
+        .verb(t, "session_of", "The session that owns a pid.", json!([{"name": "pid", "type": "integer"}, {"name": "key"}]), |c: Call| async move {
+            let pid = c.args.get("pid").map(Value::to_string);
+            let key = c.str_arg("key").map(str::to_string);
+            let rows = [pid.as_ref().zip(key.as_ref()).map(|(p, k)| format!("{p}:{k}")), pid, key];
             Reply::Ok(
                 std::env::var("FAKE_SESSIONS_FILE")
                     .ok()
                     .and_then(|p| std::fs::read_to_string(p).ok())
                     .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-                    .and_then(|m| m.get(c.args["pid"].to_string()).cloned())
+                    .and_then(|m| rows.into_iter().flatten().find_map(|r| m.get(r).cloned()))
                     .unwrap_or_else(|| json!({"ok": true, "known": false, "mode": null})),
             )
         })

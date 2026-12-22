@@ -7,13 +7,13 @@
 use std::collections::{HashMap, HashSet};
 
 use awm_index::grammar::{parse_source, parse_text};
-use awm_index::Veil;
 use awm_pycompat::pystr::{lower, split};
 use awm_pycompat::repr::str_repr;
 use awm_pycompat::time::{iso_to_ms, now_ms};
+use awm_sight::Sight;
 use serde_json::{json, Map, Value};
 
-use crate::caller::Exclusion;
+use crate::caller::hides_post;
 use crate::posts::{author_stored, coerce_meta, eq, and, Names, Post};
 use crate::schema::{FOLDED, INDEXED_TAGS, JOURNAL, KIND_TAGS, MESSAGE, MIGRATED_PREFIX, TYPE_TAGS};
 use crate::tags::{names_arg, parse_filter, Filter};
@@ -52,7 +52,7 @@ pub struct Query {
     pub offset: usize,
     pub before_ts: Option<String>,
     pub order: Option<String>,
-    pub exclude: Option<Exclusion>,
+    pub sight: Sight,
     pub tags: Option<Value>,
 }
 
@@ -304,7 +304,7 @@ impl Journals {
             .into_iter()
             .filter(|p| filter.keeps(&p.tag_ids))
             .filter(|p| folded_named || !p.has(FOLDED))
-            .filter(|p| !q.exclude.as_ref().is_some_and(|x| x.hides(p, &names)))
+            .filter(|p| !hides_post(&q.sight, p, &names))
             .collect();
         Ok((posts, names))
     }
@@ -347,22 +347,22 @@ impl Journals {
 
     /// The search index's hits on the journal's own thread starts, best first: its `exact`
     /// section, then `related`.
-    async fn ranked(&self, query: &str, project: Option<&str>, scope: Option<&str>, before_ts: Option<&str>, want: usize) -> Result<Vec<String>, String> {
+    async fn ranked(&self, query: &str, q: &Query, want: usize) -> Result<Vec<String>, String> {
         let mut filter = Map::new();
-        if let Some(p) = project.filter(|p| !p.is_empty()) {
+        if let Some(p) = q.project.as_deref().filter(|p| !p.is_empty()) {
             filter.insert("project".into(), json!(p));
         }
-        if let Some(s) = scope.filter(|s| !s.is_empty()) {
+        if let Some(s) = q.scope.as_deref().filter(|s| !s.is_empty()) {
             filter.insert("scope".into(), json!(s));
         }
-        if let Some(b) = before_ts.filter(|b| !b.is_empty()) {
+        if let Some(b) = q.before_ts.as_deref().filter(|b| !b.is_empty()) {
             filter.insert("ts".into(), json!({"$lt": b}));
         }
         let text = parse_text(&json!(query)).map_err(|e| e.to_string())?;
         let source = parse_source(&Value::Object(filter), &crate::posts::fields(), "journals", "query.journals").map_err(|e| e.to_string())?;
         let max = want.clamp(1, SEARCH_MAX);
         let answer = self
-            .answer(Some(&text), &source, &Veil::None, max, None, crate::source::Scope::Threads)
+            .answer(Some(&text), &source, &q.sight, max, None, crate::source::Scope::Threads)
             .await
             .map_err(|e| format!("search source journals: {}", e.message))?;
         let mut seen = HashSet::new();
@@ -386,13 +386,11 @@ impl Journals {
         let mut semantic = "none";
         let mut hits = None;
         if self.may_hold(q.tags.as_ref())? {
-            let excluding = !matches!(q.exclude, None | Some(Exclusion::Nothing));
             let narrowed = q.author.as_deref().is_some_and(|a| !a.is_empty())
-                || excluding
                 || q.project.as_deref() == Some("")
                 || !parse_filter(q.tags.as_ref())?.is_empty();
             let want = if narrowed { SEARCH_MAX } else { q.offset + q.limit };
-            match self.ranked(&query, q.project.as_deref(), q.scope.as_deref(), q.before_ts.as_deref(), want).await {
+            match self.ranked(&query, q, want).await {
                 Ok(h) => {
                     hits = Some(h);
                     semantic = "search";
@@ -440,7 +438,7 @@ impl Journals {
     /// `_channel_project`: the project to filter a scope's posts by. A literal scope name
     /// repeats across projects, so a scope with no project is refused and the projects that
     /// have it are named.
-    pub async fn channel_project(&self, project: Option<String>, scope: Option<&str>) -> Result<Option<String>> {
+    pub async fn channel_project(&self, project: Option<String>, scope: Option<&str>, sight: &Sight) -> Result<Option<String>> {
         let Some(scope) = scope.filter(|s| !s.is_empty()) else { return Ok(project) };
         if project.is_some() {
             return Ok(project);
@@ -452,6 +450,7 @@ impl Journals {
             .scan(&and(&[eq("owner_scope", scope), "owner_project != ''".into()]))
             .await?
             .into_iter()
+            .filter(|p| !sight.hides(&p.project, Some(&p.scope)))
             .map(|p| p.project)
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()

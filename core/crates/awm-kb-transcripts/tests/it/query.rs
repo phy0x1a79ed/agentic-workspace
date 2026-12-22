@@ -2,6 +2,7 @@
 //! text, not the raw JSON line.
 
 use crate::common::*;
+use awm_sight::Sight;
 use serde_json::{json, Value};
 
 async fn archive() -> Rig {
@@ -23,7 +24,7 @@ async fn q(r: &Rig, words: &str, project: Option<&str>, limit: i64) -> Value {
     if let Some(p) = project {
         a["project"] = json!(p);
     }
-    r.app.query(&a, false).await.unwrap()
+    r.app.query(&a, &Sight::service()).await.unwrap()
 }
 
 #[tokio::test]
@@ -68,7 +69,7 @@ async fn search_reads_message_text_not_the_json_line() {
         ("system note", vec![5]),
         ("u-1|toolu_1|sig-xyz|leaf-1|Bash|uuid|not message text", vec![]),
     ] {
-        assert_eq!(lines_of(r.app.search(&json!({"pattern": pat}), false).await.unwrap()), want, "{pat}");
+        assert_eq!(lines_of(r.app.search(&json!({"pattern": pat}), &Sight::service()).await.unwrap()), want, "{pat}");
     }
     assert_eq!(r.app.ix().unwrap().record("p", "s").unwrap().rows, 5, "no row for a line with no text");
 }

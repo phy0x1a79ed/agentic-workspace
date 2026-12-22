@@ -73,6 +73,7 @@ async fn two_owners_each_bind_home_and_a_named_address_is_one_per_front() {
     let moved = call(&svc, "update", json!({"name": "home", "address": "tunes"}), &music, "trusted").await.unwrap();
     assert_eq!(moved["address"], "tunes");
 
+    crate::tests::no_marks();
     let listed = call(&svc, "list", json!({}), &avatar, "cooperative").await.unwrap();
     assert_eq!(listed["sites"].as_array().unwrap().len(), 3);
 }
@@ -339,12 +340,13 @@ fn list_shows_each_plugin_page_as_a_binding_its_plugin_owns() {
     let tmp = tempfile::tempdir().unwrap();
     let sites = front(tmp.path(), "deneb", true);
     let cards = json!({"cards": [
-        {"plugin": "avatar", "page": "home", "display": "Avatar", "href": "/p/avatar/home/", "tags": ["art"]},
+        {"plugin": "avatar", "page": "home", "display": "Avatar", "href": "/p/avatar/home/", "tags": ["art"], "project": "hush", "scope": "dev"},
         {"plugin": "music", "page": "home", "display": null, "href": "/p/music/home/", "tags": []},
         {"plugin": "trilium", "page": "trilium", "display": null, "href": "/p/trilium/trilium/", "tags": []},
     ]});
     let rows = sites.rows(&cards)["sites"].as_array().unwrap().clone();
     let keyed: Vec<(String, String, Value)> = rows.iter().map(|r| (r["owner"].as_str().unwrap().into(), r["name"].as_str().unwrap().into(), r["tags"].clone())).collect();
+    assert_eq!((rows[0]["project"].as_str(), rows[0]["scope"].as_str()), (Some("hush"), Some("dev")), "where the plugin belongs, for the reader's veil");
     assert_eq!(keyed[0], ("avatar".into(), "home".into(), json!(["art"])));
     assert_eq!(keyed[1], ("music".into(), "home".into(), json!([])), "two plugins' `home` pages are two bindings");
     assert_eq!((rows[2]["source"].as_str(), rows[2]["link"].as_str()), (Some("service"), Some("https://nexus.example/p/trilium/trilium/")), "the vault's public page is a service site");

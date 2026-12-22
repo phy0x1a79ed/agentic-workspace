@@ -19,7 +19,7 @@ const P: &str = "social";
 fn rig(register: Option<&'static str>) -> Rig {
     common::rig_with(move |app| {
         let db_path = app.paths.workspace.join(".awm/services/scopes/scopes.db");
-        let worktree = app.paths.projects.join(P);
+        let worktree = app.paths.projects.dir(P);
         app.fault = Some(Arc::new(move |point| {
             if let (Some(scope), "hooked") = (register, point) {
                 let wt = worktree.join(scope).to_string_lossy().into_owned();

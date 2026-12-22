@@ -163,6 +163,11 @@ fn is_prompt_line(line: &str) -> bool {
 /// dialog in the box's place, so a marker above a visible box is transcript text quoting one.
 pub fn under_prompt_box(screen: &str) -> Option<String> {
     let lines: Vec<&str> = screen.split('\n').collect();
+    prompt_box(&lines).map(|(_, bottom)| lines[bottom + 1..].join("\n"))
+}
+
+/// The rules above and below the last prompt box.
+fn prompt_box(lines: &[&str]) -> Option<(usize, usize)> {
     if lines.len() < 2 {
         return None;
     }
@@ -173,11 +178,22 @@ pub fn under_prompt_box(screen: &str) -> Option<String> {
         let end = lines.len().min(top + 2 + PROMPT_BOX_MAX_LINES);
         for bottom in top + 2..end {
             if is_rule(lines[bottom]) {
-                return Some(lines[bottom + 1..].join("\n"));
+                return Some((top, bottom));
             }
         }
     }
     None
+}
+
+/// What is typed in the prompt box on `screen`, or `None` with no box. The hint that Claude Code
+/// paints in an empty box while messages wait counts as nothing.
+pub fn typed_in_prompt(screen: &str) -> Option<String> {
+    let screen = current_screen(screen);
+    let lines: Vec<&str> = screen.split('\n').collect();
+    let (top, bottom) = prompt_box(&lines)?;
+    let typed = lines[top + 1..bottom].join("\n");
+    let typed = typed.trim().trim_start_matches(['│', '❯', '>']).trim_end_matches('│').trim();
+    Some(if typed.starts_with("Press up to edit queued messages") { String::new() } else { typed.to_string() })
 }
 
 /// The part of `screen` under its last prompt box, or all of it with no box.
@@ -206,6 +222,16 @@ fn py_repr(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_prompt_box_may_hold_the_queue_hint_and_nothing_else() {
+        let rule = "─".repeat(20);
+        let screen = |typed: &str| format!("text\n{rule}\n{typed}\n{rule}\n  ⏵⏵ bypass permissions on");
+        for (typed, held) in [("❯ ", ""), ("❯ Press up to edit queued messages", ""), ("❯ hi", "hi"), ("❯ \n  second line", "second line")] {
+            assert_eq!(typed_in_prompt(&screen(typed)).as_deref(), Some(held), "{typed:?}");
+        }
+        assert_eq!(typed_in_prompt("no box"), None);
+    }
 
     fn refused(text: &str, confirm: bool) -> Value {
         refusal(text, confirm, false).unwrap().unwrap_or(Value::Null)

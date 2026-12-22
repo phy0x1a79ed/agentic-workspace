@@ -246,7 +246,7 @@ impl Kind for SeatKind {
                 }));
             }
         }
-        rows
+        awm_sight::Sight::of(call).visible_rows(rows)
     }
 
     async fn act(&self, ask: Ask) -> Result<Value, VerbError> {

@@ -36,6 +36,16 @@ impl CallError {
         CallError { class: class.into(), message: message.into() }
     }
 
+    /// The failure of a call that never reached its node.
+    pub fn unreachable(message: impl Into<String>) -> Self {
+        Self::new("ConnectionError", message)
+    }
+
+    /// Whether the call never reached its node.
+    pub fn unreached(&self) -> bool {
+        self.class == "ConnectionError"
+    }
+
     /// `describe_error`: one line of at most 300 characters, for a source's status.
     pub fn describe(&self) -> String {
         let line = if self.message.is_empty() { self.class.clone() } else { format!("{}: {}", self.class, self.message) };
@@ -55,7 +65,7 @@ impl From<awm_plugin_sdk::HubError> for CallError {
             awm_plugin_sdk::HubError::Verb { error, error_class, .. } => {
                 CallError::new(error_class.as_deref().unwrap_or("RuntimeError"), error.clone())
             }
-            awm_plugin_sdk::HubError::Transport { .. } => CallError::new("ConnectionError", e.to_string()),
+            awm_plugin_sdk::HubError::Transport { .. } => CallError::unreachable(e.to_string()),
             _ => CallError::new("ServiceCallError", e.to_string()),
         }
     }

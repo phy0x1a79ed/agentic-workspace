@@ -7,6 +7,7 @@ use std::time::Duration;
 use awm_harness::claude::launch::default_claude_bin;
 use awm_harness::claude::records::read_json;
 use awm_harness::claude::ClaudeHome;
+use awm_projects::Projects;
 use serde_json::{Map, Value};
 
 /// The flags that let a pool session run without permission prompts.
@@ -48,8 +49,6 @@ pub struct Paths {
     pub loop_enabled: bool,
     /// `AWM_CX_POOL` when it is `1` or `0`; it overrides `enabled.json`.
     pub pool_forced: Option<bool>,
-    /// `AWM_CX_PROJECTS`; None means `<canonical workspace>/projects`.
-    pub projects: Option<PathBuf>,
     /// `AWM_CX_MCP_SOURCE`; None means `<canonical workspace>/.mcp.json`.
     pub mcp_source: Option<PathBuf>,
     /// `AWM_CX_LOBBY`, else `~/.local/state/awm/lobby`: where a session with no scope starts,
@@ -221,7 +220,6 @@ impl Paths {
             tick_s: seconds(var("AWM_CX_TICK_S"), 5.0),
             loop_enabled: var("AWM_CX_LOOP").as_deref() != Some("0"),
             pool_forced: forced(var("AWM_CX_POOL")),
-            projects: path("AWM_CX_PROJECTS"),
             mcp_source: path("AWM_CX_MCP_SOURCE"),
             lobby_dir: path("AWM_CX_LOBBY")
                 .unwrap_or_else(|| user.join(".local").join("state").join("awm").join("lobby")),
@@ -281,7 +279,6 @@ impl Paths {
             tick_s: 5.0,
             loop_enabled: true,
             pool_forced: None,
-            projects: None,
             mcp_source: None,
             lobby_dir: root.join(".local").join("state").join("awm").join("lobby"),
             workspace: Some(root.join("workspace")),
@@ -396,9 +393,8 @@ impl Paths {
         self.workspace.clone().unwrap_or_else(awm_plugin_sdk::config::canonical_workspace)
     }
 
-    /// Where scope worktrees live: `<workspace>/projects/<project>/<scope>`.
-    pub fn projects_dir(&self) -> PathBuf {
-        self.projects.clone().unwrap_or_else(|| self.workspace_dir().join("projects"))
+    pub fn projects(&self) -> Projects {
+        Projects::of(&self.workspace_dir())
     }
 
     /// Claude Code's transcripts: `<dir per working directory>/<session id>.jsonl`.

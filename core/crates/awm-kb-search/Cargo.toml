@@ -10,7 +10,9 @@ publish = false
 awm-embed.workspace = true
 awm-index.workspace = true
 awm-kb-source = { path = "../awm-kb-source" }
-awm-plugin-sdk = { path = "../../sdk/0.3.2/awm-plugin-sdk" }
+awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
+awm-sight = { path = "../awm-sight" }
+awm-trust = { path = "../../sdk/0.4.0/awm-trust" }
 awm-pycompat.workspace = true
 awm-store.workspace = true
 anyhow.workspace = true
@@ -22,5 +24,6 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+awm-trust = { path = "../../sdk/0.4.0/awm-trust", features = ["testing"] }
 serde_yaml.workspace = true
 tempfile.workspace = true

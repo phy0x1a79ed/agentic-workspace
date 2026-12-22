@@ -1,0 +1,93 @@
+//! Houston: the web interface to every agent session (docs/harness-chat/API.md).
+//!
+//! Houston uses a dedicated loopback port so its own sign-in governs access independently of gateway trust.
+
+mod basic;
+mod conv;
+mod drafts;
+mod events;
+mod files;
+mod fleet;
+mod gate;
+mod http;
+mod live;
+mod machines;
+mod sessions;
+mod term;
+mod tree;
+mod util;
+mod voice;
+mod web;
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+
+use awm_plugin_sdk::{Call, Service, VerbError};
+use serde_json::json;
+
+use crate::http::{App, Settings};
+
+const HOST: &str = "houston.tony-xy-liu.com";
+const PORT: u16 = 12230;
+const APPROVER: &str = "https://auth.tony-xy-liu.com";
+
+fn setting(name: &str, default: &str) -> String {
+    std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).unwrap_or_else(|| default.to_string())
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    awm_plugin_sdk::telemetry::init();
+    let service = Service::from_env()?;
+    let env = service.context().env().clone();
+    let hub = service.context().hub().clone();
+    let settings = Settings {
+        host: setting("AWM_HOUSTON_HOST", HOST),
+        port: setting("AWM_HOUSTON_PORT", &PORT.to_string()).parse()?,
+        approver: setting("AWM_APPROVER_ORIGIN", APPROVER).trim_end_matches('/').to_string(),
+    };
+    let grant_key = awm_trust::grant::grant_key_env(std::env::var(awm_trust::grant::GRANT_KEY_ENV).ok()).map_err(anyhow::Error::msg)?;
+    let state_dir = env.state_dir();
+    std::fs::create_dir_all(&state_dir)?;
+    let gate_config = gate::Config { host: settings.host.clone(), node: env.node.clone(), approver: settings.approver.clone(), grant_key, state_file: state_dir.join("sign-ins.json") };
+    let fleet: Arc<dyn fleet::Fleet> = Arc::new(fleet::Mesh(hub.clone()));
+    let app = Arc::new(App {
+        node: env.node.clone(),
+        gate: gate::Gate::open(gate_config, Box::new(util::now_s))?,
+        sessions: sessions::Sessions::new(fleet.clone(), Some(hub)),
+        drafts: drafts::Drafts::new(&state_dir),
+        events: Arc::new(events::Events::open(state_dir.join("events.json"))),
+        tree: tree::TreeCache::new(fleet.clone(), &env.node, &state_dir, Box::new(|project, scope| awm_plugin_sdk::privacy::hidden(project, Some(scope).filter(|s| !s.is_empty())))),
+        web: web::Web::new(&state_dir, env.plugin_dir.as_deref()),
+        live: live::Live::new(),
+        models: Default::default(),
+        fleet,
+        settings,
+    });
+
+    let listener = tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, app.settings.port))).await?;
+    tracing::info!("houston: serving {} on {}", app.settings.host, listener.local_addr()?);
+    let (serving, fresh) = (app.clone(), app.clone());
+    tokio::spawn(async move { axum::serve(listener, http::router(serving)).await });
+    tokio::spawn(live::keep_fresh(fresh));
+    tokio::spawn(events::keep(app.clone()));
+
+    let status = app.clone();
+    let service = basic::register(service, app.events.clone());
+    service
+        .verb("houston", "status", "Where Houston listens, which page version it serves, and whether each node answered last.", json!([]), move |_call: Call| {
+            let app = status.clone();
+            async move {
+                let snapshot = app.sessions.snapshot();
+                Ok::<_, VerbError>(json!({
+                    "listening": format!("127.0.0.1:{}", app.settings.port),
+                    "host": app.settings.host,
+                    "page_version": app.web.root().await.1,
+                    "browsers": app.live.browsers(),
+                    "nodes": snapshot.nodes,
+                }))
+            }
+        })
+        .run()
+        .await
+}

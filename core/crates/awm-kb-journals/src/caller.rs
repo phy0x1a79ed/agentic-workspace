@@ -5,14 +5,13 @@
 //! only its own scope, untrusted reads and writes only its own scope. A call over an edge is
 //! bound to the stamped peer node, so no cooperative or untrusted peer reads here.
 //!
-//! The private marks hide a channel, and a post tagged with a marked project's name, from a
-//! peer caller only. The gateway filters a peer's args and emits but never a result, so the
-//! journal applies the marks itself.
+//! Within its bound, a caller reads no private channel it does not work inside, and no post
+//! tagged with such a project's name ([`Sight`]). A session on this node still writes to any
+//! channel it can name, reads its own scope's inbox whole, and reads the replies on a thread its
+//! scope started, so a private project can answer the session that started it.
 
-use std::collections::BTreeSet;
-
-use awm_plugin_sdk::{privacy, Call, Lane};
-use awm_pycompat::pystr::norm;
+use awm_plugin_sdk::{Call, Lane};
+use awm_sight::Sight;
 use awm_trust::JournalBound;
 use serde_json::Value;
 
@@ -34,9 +33,9 @@ pub struct Who {
 }
 
 impl Who {
-    /// A trusted local caller with no session, as a plain shell is.
-    pub fn trusted() -> Who {
-        Who { trust: Some("trusted".into()), ..Who::default() }
+    /// One of awm's own services on this node, which no mark binds.
+    pub fn service() -> Who {
+        Who { trust: Some("trusted".into()), lane: Lane::Service, ..Who::default() }
     }
 
     pub fn from_call(call: &Call) -> Who {
@@ -63,73 +62,35 @@ impl Who {
         self.remote.as_ref().map(|n| format!("peer:{n}"))
     }
 
-    pub fn from_node(mut self, node: Option<&str>) -> Who {
-        self.remote = node.map(str::to_string);
-        self
+    /// What the caller may read.
+    pub fn sight(&self) -> Sight {
+        Sight::for_caller(self.peer(), self.lane, self.scope.as_deref())
+    }
+
+    /// What the caller may write to by naming it.
+    pub fn reach(&self) -> Sight {
+        self.sight().reach()
+    }
+
+    /// Whether the caller is a session on this node that works in `project/scope`.
+    fn works_in(&self, project: &str, scope: &str) -> bool {
+        !self.peer() && self.scope.as_deref() == Some(&format!("{project}/{scope}"))
+    }
+
+    /// What the caller may read of one scope's inbox.
+    pub fn inbox_sight(&self, project: &str, scope: &str) -> Sight {
+        if self.works_in(project, scope) { Sight::service() } else { self.sight() }
+    }
+
+    /// Whether the caller's own scope wrote the post.
+    pub fn wrote(&self, p: &Post) -> bool {
+        !self.peer() && self.scope.as_deref().and_then(|s| s.split_once('/')).is_some_and(|(project, scope)| p.author == crate::inbox::self_ref(project, scope))
     }
 }
 
-/// Whether a mark covers the channel `(owner_project, owner_scope)`.
-pub fn owner_hidden(project: &str, scope: &str) -> bool {
-    if project.is_empty() {
-        if let Some(p) = scope.strip_prefix("project:") {
-            return privacy::hidden(p, None);
-        }
-    }
-    privacy::hidden(project, Some(scope).filter(|s| !s.is_empty()))
-}
-
-/// Whether a caller over an edge may not see the channel.
-pub fn hides(remote: bool, project: &str, scope: &str) -> bool {
-    remote && owner_hidden(project, scope)
-}
-
-/// What a peer may not see, read once per call: by channel, or by a tag named for a marked
-/// project. Unreadable marks hide everything.
-pub enum Exclusion {
-    Nothing,
-    Everything,
-    Marks(BTreeSet<String>),
-}
-
-impl Exclusion {
-    pub fn of(remote: bool) -> Exclusion {
-        if !remote {
-            return Exclusion::Nothing;
-        }
-        match privacy::marks() {
-            Err(_) => Exclusion::Everything,
-            Ok(m) => Exclusion::Marks(m.iter().map(|m| norm(&m.project)).collect()),
-        }
-    }
-
-    pub fn hides(&self, p: &Post, names: &Names) -> bool {
-        match self {
-            Exclusion::Nothing => false,
-            Exclusion::Everything => true,
-            Exclusion::Marks(projects) => {
-                owner_hidden(&p.project, &p.scope)
-                    || p.tag_ids.iter().filter_map(|t| names.get(t)).any(|n| projects.contains(&norm(n)))
-            }
-        }
-    }
-}
-
-/// `private.hides_post`.
-pub fn hides_post(remote: bool, p: &Post, names: &Names) -> bool {
-    if !remote {
-        return false;
-    }
-    if owner_hidden(&p.project, &p.scope) {
-        return true;
-    }
-    match privacy::marks() {
-        Err(_) => !p.tag_ids.is_empty(),
-        Ok(m) => {
-            let projects: BTreeSet<String> = m.iter().map(|m| norm(&m.project)).collect();
-            p.tag_ids.iter().filter_map(|t| names.get(t)).any(|n| projects.contains(&norm(n)))
-        }
-    }
+/// Whether a post is hidden: by its channel, or by a tag named for a private project.
+pub fn hides_post(sight: &Sight, p: &Post, names: &Names) -> bool {
+    sight.hides(&p.project, Some(&p.scope)) || p.tag_ids.iter().filter_map(|t| names.get(t)).any(|n| sight.hides_tag(n))
 }
 
 fn unbounded() -> JournalBound {
@@ -190,9 +151,9 @@ impl Journals {
         Ok((Some(own_p.to_string()), Some(own_s.to_string())))
     }
 
-    /// Whether this caller may see a post: its bound reaches the channel, and no mark hides it.
-    pub fn visible(&self, bound: &JournalBound, who: &Who, p: &Post, names: &Names) -> bool {
-        bound.may_read(&self.here(), Some(&p.project), Some(&p.scope)) && !hides_post(who.peer(), p, names)
+    /// Whether a caller may see a post: its bound reaches the channel, and no mark hides it.
+    pub fn visible(&self, bound: &JournalBound, sight: &Sight, p: &Post, names: &Names) -> bool {
+        bound.may_read(&self.here(), Some(&p.project), Some(&p.scope)) && !hides_post(sight, p, names)
     }
 
     /// Refuse a peer's read while a tag clash stands between it and this node.

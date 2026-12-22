@@ -25,6 +25,7 @@ use crate::edge::{
 use crate::gate::is_machine_sub;
 use crate::landing::Landing;
 use crate::pages::{self, LandingView};
+use crate::plugin_pages::{self, PluginPages};
 use crate::policy::{self, slices, tether, vault, viewer, Verdict};
 use crate::tokens::{py_str, truthy};
 
@@ -33,7 +34,6 @@ use crate::tokens::{py_str, truthy};
 const SLICE_RESOLVE_TTL: Duration = Duration::from_secs(5);
 const SLICE_CACHE_SWEEP: usize = 4096;
 
-const PLUGINS_TIMEOUT: Duration = Duration::from_secs(10);
 /// Covers a cold start of the shared Chrome.
 const VIEWER_WAKE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Well inside the browser service's idle stop.
@@ -78,8 +78,8 @@ pub struct Front {
     tether: Option<String>,
     viewer: Option<String>,
     hub: Hub,
-    plugins: reqwest::Client,
     landing: Landing,
+    plugin_pages: Arc<PluginPages>,
     peer_name: String,
     slices: Mutex<ResolveCache>,
 }
@@ -103,15 +103,15 @@ enum Op {
 }
 
 impl Front {
-    pub fn new(public: bool, upstreams: Upstreams, hub: Hub, landing: Landing) -> Front {
+    pub fn new(public: bool, upstreams: Upstreams, hub: Hub, landing: Landing, plugin_pages: Arc<PluginPages>) -> Front {
         Front {
             public,
             vault: upstreams.vault,
             tether: upstreams.tether,
             viewer: if public { None } else { upstreams.viewer },
             hub,
-            plugins: reqwest::Client::builder().no_proxy().timeout(PLUGINS_TIMEOUT).build().expect("reqwest client builds"),
             landing,
+            plugin_pages,
             peer_name: title(hostname().split('.').next().unwrap_or_default()),
             slices: Mutex::new(HashMap::new()),
         }
@@ -173,7 +173,7 @@ impl Front {
             Ok(refreshed) => refreshed,
             Err(denied) => return denied,
         };
-        let entries = self.page_entries(edge).await;
+        let entries = pages::page_entries(&self.plugin_pages.snapshot());
         let keys: Vec<String> = entries.iter().map(|e| e.key.clone()).collect();
         let view = (|| -> rusqlite::Result<LandingView> {
             Ok(LandingView {
@@ -187,10 +187,6 @@ impl Front {
         let mut resp = reply(200, "text/html; charset=utf-8", pages::landing_page(&entries, &view, &self.peer_name));
         edge.refresh_cookie(&mut resp, refreshed.as_deref());
         resp
-    }
-
-    async fn page_entries(&self, edge: &Edge) -> Vec<pages::PageEntry> {
-        plugin_pages(&self.plugins, &edge.config.upstream).await
     }
 
     /// `/__landing/*`: the tag, filter and name edits behind the session.
@@ -298,6 +294,15 @@ impl Front {
         let refreshed = decision.refreshed().map(str::to_string);
         if self.public && !policy::allows(&req.path, Some(&sub)) {
             return not_found();
+        }
+        // A page is a person's, and the public profile's one page is the gateway's to serve.
+        if let Some(at) = plugin_pages::parse(&req.path).filter(|_| !self.public) {
+            if is_machine_sub(Some(&sub)) {
+                return not_found();
+            }
+            let mut resp = self.plugin_pages.http(req, at).await;
+            edge.refresh_cookie(&mut resp, refreshed.as_deref());
+            return resp;
         }
         if verdict == Some(Verdict::Invoke) {
             // The body is read under a cap and checked before anything is forwarded, then sent as
@@ -458,6 +463,12 @@ impl Front {
         if edge::re_segments(&raw, &path) {
             return refuse(403);
         }
+        if let Some(at) = plugin_pages::parse(&path).filter(|_| !self.public) {
+            return match edge.authenticate(&req, Some(&req.shape(true))).sub() {
+                Some(sub) if !is_machine_sub(Some(sub)) => self.plugin_pages.ws(req, at),
+                _ => refuse(403),
+            };
+        }
         let is_vault = self.vault.is_some() && vault::owns(&path);
         let is_slice = self.vault.is_some() && slices::owns(&path);
         let is_tether = tether::owns(&path);
@@ -532,24 +543,6 @@ impl Dispatch for Front {
 
 // -- helpers --------------------------------------------------------------------------------
 
-/// The pages the gateway's loaded plugins serve. An unreachable gateway gives an empty index.
-pub async fn plugin_pages(client: &reqwest::Client, gateway: &str) -> Vec<pages::PageEntry> {
-    let fetched = async {
-        let resp = client.get(format!("{gateway}/hub/plugins")).send().await.ok()?;
-        if resp.status() != 200 {
-            return None;
-        }
-        serde_json::from_slice::<Value>(&resp.bytes().await.ok()?).ok()
-    };
-    match fetched.await {
-        Some(snapshot) => pages::page_entries(&snapshot),
-        None => {
-            tracing::debug!("landing: could not fetch the plugin snapshot");
-            Vec::new()
-        }
-    }
-}
-
 /// The slid-cookie token when the session holds, else the sign-in answer.
 fn gate(edge: &Edge, req: &Req) -> Result<Option<String>, Response> {
     let decision = edge.authenticate(req, None);
@@ -604,7 +597,7 @@ fn declared_length(headers: &HeaderMap) -> Option<u128> {
 
 /// The request body, or `None` once it exceeds `cap` bytes. Checked against the declared length
 /// first, then while reading, so a chunked body is stopped as well, and never held past the cap.
-async fn capped_body(headers: &HeaderMap, body: &mut Incoming, cap: usize) -> Option<Bytes> {
+pub(crate) async fn capped_body(headers: &HeaderMap, body: &mut Incoming, cap: usize) -> Option<Bytes> {
     if declared_length(headers).is_some_and(|n| n > cap as u128) {
         return None;
     }

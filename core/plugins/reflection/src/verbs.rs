@@ -29,9 +29,6 @@ pub const SESSIONS_TOPIC: &str = "sessions";
 pub const ROW_KEYS: [&str; 8] = ["session_id", "parent", "state", "live", "alive", "kind", "name", "transcript"];
 
 
-/// The model and effort of a start that names neither.
-const DEFAULT_MODEL: &str = "opus";
-const DEFAULT_EFFORT: &str = "medium";
 const OWN_STOP: &str = "that is your own session; stopping it ends this conversation. Pass confirm=true to proceed.";
 const TERMINAL_WAIT: &str =
     "a terminal session stays open; the wake line is typed in when every listed session has retired. End your turn now";
@@ -94,6 +91,7 @@ impl<G: Gateway> App<G> {
             "message_self" => self.message_self(frame, args).await,
             "compact" => self.compact(frame, args).await,
             "mode" => self.mode(frame, args).await,
+            "enter_plan" => self.enter_plan(frame).await,
             "remote_control" => {
                 let extra = json!({"on": flag(args, "on", false), "name": args.get("name").filter(|n| truthy(Some(n)))});
                 self.on_target(frame, args, "remote_control", Some("remote_control"), extra).await
@@ -113,7 +111,7 @@ impl<G: Gateway> App<G> {
             "stop" => self.stop(frame, args).await,
             "link" => self.on_target(frame, args, "link", None, json!({})).await,
             "message" => self.message(frame, args).await,
-            "pending" => Ok(self.pending().await),
+            "pending" => Ok(self.pending(frame).await),
             "whoami" => self.whoami(frame).await,
             "session_of" => self.session_of(args).await,
             "start_other" => self.start_other(frame, args).await,
@@ -123,7 +121,8 @@ impl<G: Gateway> App<G> {
             "resume_other" => self.resume_other(frame, args).await,
             "adopt_other" => self.on_other(frame, args, "adopt", "start_other", json!({})).await.map(|(out, _)| out),
             "wait" => self.wait(frame, args).await,
-            "waits" => Ok(json!({"ok": true, "waits": self.waits().await})),
+            "waits" => Ok(frame.sight.trim(self.holders_of_claims().await, "waits")),
+            "models" => Ok(self.models().await),
             "retired" => Ok(self.retired(args).await),
             "trust_set" => self.trust_set(frame, args).await,
             "retired_among" => Ok(self.retired_among(args).await),
@@ -190,24 +189,28 @@ impl<G: Gateway> App<G> {
 
     async fn message_self(&self, frame: &Frame, args: &Value) -> Result<Value, Failure> {
         let extra = json!({
-            "text": self.provider_value(frame, args.get("text")).await,
+            "text": self.provider_value(frame, args.get("text"), None).await,
             "submit": flag(args, "enter", true),
             "delay_ms": int(args, "delay_ms"),
             "confirm": flag(args, "confirm", false),
-            "followup": self.provider_value(frame, args.get("followup")).await,
+            "followup": self.provider_value(frame, args.get("followup"), None).await,
         });
         let (p, who, out) = self.own(frame, "send", extra).await?;
         Ok(self.with_ticket(&p, &who, out).await)
     }
 
     async fn compact(&self, frame: &Frame, args: &Value) -> Result<Value, Failure> {
-        let extra = json!({"delay_ms": int(args, "delay_ms"), "followup": self.provider_value(frame, args.get("followup")).await});
+        let extra = json!({"delay_ms": int(args, "delay_ms"), "followup": self.provider_value(frame, args.get("followup"), None).await});
         let (p, who, out) = self.own(frame, "compact", extra).await?;
         Ok(self.with_ticket(&p, &who, out).await)
     }
 
     async fn mode(&self, frame: &Frame, args: &Value) -> Result<Value, Failure> {
         Ok(self.own(frame, "mode", json!({"expect_session": args.get("expect_session")})).await?.2)
+    }
+
+    async fn enter_plan(&self, frame: &Frame) -> Result<Value, Failure> {
+        Ok(self.own(frame, "plan_mode", json!({"on": true})).await?.2)
     }
 
     async fn whoami(&self, frame: &Frame) -> Result<Value, Failure> {
@@ -219,14 +222,16 @@ impl<G: Gateway> App<G> {
         Ok(merged(&who, &extra))
     }
 
-    /// The session at `pid`, with its mode and trust, for the gateway's gate and stamps. One
-    /// `resolve` per provider answers both cases: a pid no harness plugin claims is
-    /// `known: false`, with the mode the plugins say of it (null when it is positively not a
-    /// started session), or `unknown` when none could say.
+    /// The session at `pid`, or the one that holds `key`, with its mode and trust, for the
+    /// gateway's gate and stamps. One `resolve` per provider answers every case: a pid no harness
+    /// plugin claims is `known: false`, with the mode the plugins say of it (null when it is
+    /// positively not a started session), or `unknown` when none could say. `owned: true` says a
+    /// harness runs the pid but the call brought no valid key for one of its sessions.
     async fn session_of(&self, args: &Value) -> Result<Value, Failure> {
         let pid = int(args, "pid");
+        let ask = json!({"pid": (pid > 0).then_some(pid), "key": args.get("key")});
         let answers: Vec<(Provider, Value)> = self
-            .everyone_on(&self.node.name(), "resolve", &json!({"pid": pid}))
+            .everyone_here("resolve", &ask)
             .await
             .into_iter()
             .filter_map(|(p, got)| got.map_err(|e| tracing::info!("reflection: {e}")).ok().map(|v| (p, v)))
@@ -235,12 +240,15 @@ impl<G: Gateway> App<G> {
             Err(e @ HarnessError::Ambiguous(_)) => Err(e.into()),
             Err(e) => {
                 let modes: Vec<&Value> = answers.iter().filter_map(|(_, r)| r.get("mode")).collect();
-                let mode = if modes.is_empty() {
+                // A key that nobody claims may belong to a harness that is restarting.
+                let unclaimed_key = pid <= 0 && truthy(args.get("key"));
+                let mode = if modes.is_empty() || (unclaimed_key && !matches!(e, HarnessError::Owned(_))) {
                     json!(UNKNOWN_MODE)
                 } else {
                     modes.into_iter().find(|m| !m.is_null()).cloned().unwrap_or(Value::Null)
                 };
-                Ok(json!({"ok": true, "known": false, "mode": mode, "reason": e.to_string()}))
+                let owned = matches!(e, HarnessError::Owned(_));
+                Ok(json!({"ok": true, "known": false, "owned": owned, "mode": mode, "reason": e.to_string()}))
             }
             Ok((p, who)) => {
                 let mode = who.get("mode").cloned().unwrap_or(json!(UNKNOWN_MODE));
@@ -263,20 +271,25 @@ impl<G: Gateway> App<G> {
     }
 
     /// The one target-and-steer helper: the provider and target args of the session `to` names,
-    /// else of the caller's own session. A `to` is a steer, checked when `steer` names the verb.
-    async fn steer_target(&self, frame: &Frame, to: Option<&Ref>, steer: Option<&str>) -> Result<(Provider, Map<String, Value>), Failure> {
+    /// else of the caller's own session, and the level of a session the calling session names. A
+    /// `to` is a steer, checked when `steer` names the verb.
+    async fn steer_target(&self, frame: &Frame, to: Option<&Ref>, steer: Option<&str>) -> Result<(Provider, Map<String, Value>, Option<String>), Failure> {
         let (p, named) = self.target(to, frame).await?;
-        if let (Some(verb), Some(_)) = (steer, to) {
-            let actor = self.actor(frame).await;
-            let target = self.described(&p, &named).await;
-            self.check_steer(actor.as_ref(), verb, Some(&target)).await?;
+        let caller = self.caller_level(frame).await;
+        if to.is_none() || caller.is_none() {
+            return Ok((p, named, None));
         }
-        Ok((p, named))
+        let target = self.described(&p, &named).await;
+        if let Some(verb) = steer {
+            self.check_steer(caller.as_ref(), verb, Some(&target)).await?;
+        }
+        let receiver = self.level(&target).await;
+        Ok((p, named, Some(receiver)))
     }
 
     async fn on_target(&self, frame: &Frame, args: &Value, verb: &str, steer: Option<&str>, extra: Value) -> Result<Value, Failure> {
         let to = or_refuse!(to_arg(args));
-        let (p, named) = self.steer_target(frame, to.as_ref(), steer).await?;
+        let (p, named, _) = self.steer_target(frame, to.as_ref(), steer).await?;
         Ok(self.harness_call(&p, verb, merged(&Value::Object(named), &extra)).await?)
     }
 
@@ -286,7 +299,7 @@ impl<G: Gateway> App<G> {
             Ok(to) => to,
             Err(refused) => return Ok((refused, Map::new())),
         };
-        let (p, named) = self.steer_target(frame, Some(&to), Some(steer)).await?;
+        let (p, named, _) = self.steer_target(frame, Some(&to), Some(steer)).await?;
         let out = self.harness_call(&p, verb, merged(&Value::Object(named.clone()), &extra)).await?;
         Ok((out, named))
     }
@@ -304,7 +317,7 @@ impl<G: Gateway> App<G> {
             Ok(to) => to,
             Err(refused) => return Ok(refused),
         };
-        let (p, named) = self.steer_target(frame, Some(&to), None).await?;
+        let (p, named, _) = self.steer_target(frame, Some(&to), None).await?;
         let who = self.described(&p, &named).await;
         let Some(id) = text(&who, "session_id").map(str::to_string) else {
             return Ok(reason("no session answers that `to`"));
@@ -317,7 +330,7 @@ impl<G: Gateway> App<G> {
         let to = or_refuse!(to_arg(args));
         let confirm = flag(args, "confirm", false);
         let (p, named) = match &to {
-            Some(to) => self.steer_target(frame, Some(to), Some("stop")).await?,
+            Some(to) => self.steer_target(frame, Some(to), Some("stop")).await.map(|(p, named, _)| (p, named))?,
             None => {
                 let (p, who) = self.resolve_caller(frame).await?;
                 if !confirm {
@@ -346,8 +359,8 @@ impl<G: Gateway> App<G> {
 
     async fn message(&self, frame: &Frame, args: &Value) -> Result<Value, Failure> {
         let to = or_refuse!(required_to(args));
-        let (p, named) = self.steer_target(frame, Some(&to), None).await?;
-        let extra = json!({"text": self.provider_value(frame, args.get("text")).await, "confirm": flag(args, "confirm", false)});
+        let (p, named, receiver) = self.steer_target(frame, Some(&to), None).await?;
+        let extra = json!({"text": self.provider_value(frame, args.get("text"), receiver.as_deref()).await, "confirm": flag(args, "confirm", false)});
         let mut out = self.harness_call(&p, "send", merged(&Value::Object(named), &extra)).await?;
         if is_false(&out, "ok") && truthy(out.get("unknown_ref")) && out.get("code").is_none() {
             out["code"] = json!("gone");
@@ -366,7 +379,7 @@ impl<G: Gateway> App<G> {
     /// Move a session, claiming the scope it moves into (sessions lane, scope claims).
     async fn cd(&self, frame: &Frame, args: &Value) -> Result<Value, Failure> {
         let to = or_refuse!(to_arg(args));
-        let (p, named) = self.steer_target(frame, to.as_ref(), Some("cd")).await?;
+        let (p, named, _) = self.steer_target(frame, to.as_ref(), Some("cd")).await?;
         let before = self.harness_call(&p, "status", Value::Object(named.clone())).await?;
         let sid = text(&before, "session_id").or_else(|| named.get("session_id").and_then(Value::as_str)).unwrap_or_default().to_string();
         let path = args.get("path").and_then(Value::as_str);
@@ -408,7 +421,9 @@ impl<G: Gateway> App<G> {
         Ok(out)
     }
 
-    async fn pending(&self) -> Value {
+    /// Every change that waits or was lost. A caller that may not see all projects gets the rows of
+    /// the sessions it can list.
+    async fn pending(&self, frame: &Frame) -> Value {
         let mut rows = vec![];
         for (p, out) in self.answers("pending", &json!({})).await {
             for r in out.get("pending").and_then(Value::as_array).cloned().unwrap_or_default() {
@@ -418,34 +433,40 @@ impl<G: Gateway> App<G> {
             }
         }
         let lost: Vec<Value> = self.recent_lost().await.iter().map(|e| merged(e, &json!({"state": "lost"}))).collect();
-        json!({"ok": true, "pending": rows, "tickets": self.open_tickets().await, "lost": lost})
+        let mut lists = [rows, self.open_tickets().await, lost];
+        if !frame.sight.is_open() {
+            let listed = self.list_other(frame, &json!({"include_stopped": true})).await;
+            let ids: Vec<&str> = listed["sessions"].as_array().into_iter().flatten().filter_map(|r| text(r, "session_id")).collect();
+            lists.iter_mut().for_each(|l| l.retain(|r| text(r, "session_id").is_some_and(|id| ids.contains(&id))));
+        }
+        let [rows, tickets, lost] = lists;
+        json!({"ok": true, "pending": rows, "tickets": tickets, "lost": lost})
     }
 
     // --- lifecycle ---------------------------------------------------------------
 
     async fn start_other(&self, frame: &Frame, args: &Value) -> Result<Value, Failure> {
-        let actor = self.actor(frame).await;
-        self.check_steer(actor.as_ref(), "start_other", None).await?;
-        let mut args = args.clone();
-        if let Some(m) = args.as_object_mut() {
-            for (key, default) in [("model", DEFAULT_MODEL), ("effort", DEFAULT_EFFORT)] {
-                if !truthy(m.get(key)) {
-                    m.insert(key.into(), json!(default));
-                }
-            }
-        }
-        let args = &args;
+        let caller = self.caller_level(frame).await;
+        self.check_steer(caller.as_ref(), "start_other", None).await?;
         if let Some(refused) = over_limit(args.get("effort")) {
             return Ok(refused);
+        }
+        let mut fwd = declared(args);
+        // The gateway routed the call by it and leaves it in the arguments.
+        fwd.remove("node");
+        let p = match self.choose(&mut fwd).await? {
+            Ok(p) => p,
+            Err(why) => return Ok(reason(&why)),
+        };
+        if let Some(why) = crate::models::refuse_options(&p, &fwd) {
+            return Ok(reason(&why));
         }
         let requested = match args.get("trust").filter(|t| truthy(Some(t))) {
             Some(t) => Some(shown(Some(t))),
             None if truthy(args.get("isolated")) => Some(ISOLATED_TRUST.to_string()),
             None => None,
         };
-        let level = self.start_level(actor.as_ref(), requested.as_deref()).await?;
-        let platform = args.get("platform").filter(|p| truthy(Some(p))).map_or_else(|| ids::Platform::Claude.code().to_string(), |p| shown(Some(p)));
-        let p = self.for_platform(&platform).await?;
+        let level = self.start_level(caller.as_ref(), requested.as_deref()).await?;
         // A lobby start claims nothing until its own `cd`.
         let place = (truthy(args.get("project")) && truthy(args.get("scope")) && !truthy(args.get("suggest")))
             .then(|| (shown(args.get("project")), shown(args.get("scope"))));
@@ -458,16 +479,21 @@ impl<G: Gateway> App<G> {
                 return Ok(json!({"ok": false, "holder": holder, "reason": why}));
             }
         }
-        let mut fwd = declared(args);
-        fwd.remove("platform");
         if fwd.contains_key("prompt") {
-            let prompt = self.provider_value(frame, args.get("prompt")).await;
+            let prompt = self.provider_value(frame, args.get("prompt"), Some(&level)).await;
             fwd.insert("prompt".into(), prompt);
         }
+        let lowered = !level.is_empty() && level != crate::trust::DEFAULT_LEVEL;
+        // The session may run its prompt and call awm before this start returns.
+        let _held = if lowered { Some(self.starting(&p, &level).await) } else { None };
         let mut out = self.harness_call(&p, "start", Value::Object(fwd)).await?;
         let Some(sid) = text(&out, "session_id").map(str::to_string) else { return Ok(out) };
         if !is_ok(&out) {
             return Ok(out);
+        }
+        // The first link wins, and the claim links a session to the one its scope was branched from.
+        if let Some(parent) = self.actor(frame).await.as_ref().and_then(|a| text(a, "session_id")) {
+            self.record_parent(&sid, parent, "start").await;
         }
         if let Some(place) = &place {
             out = self.start_claim(&p, place, out).await;
@@ -475,22 +501,36 @@ impl<G: Gateway> App<G> {
                 return Ok(out);
             }
         }
+        out["harness"] = json!(p.tool);
+        out["open"] = crate::models::open_of(&out);
         if !level.is_empty() {
             let origin = match &frame.session_id {
                 Some(sid) => format!("session:{sid}"),
                 None => frame.plugin.clone().unwrap_or_else(|| "service".into()),
             };
-            self.record_trust(&sid, &level, &origin).await;
+            if !self.record_trust(&sid, &level, &origin).await && lowered {
+                let why = format!("could not record that {sid} runs as {level}, so the start was undone");
+                return Ok(json!({"ok": false, "stopped": self.undo_start(&p, &sid).await, "reason": why}));
+            }
             out["trust"] = json!(level);
-        }
-        if let Some(parent) = actor.as_ref().and_then(|a| text(a, "session_id")) {
-            self.record_parent(&sid, parent, "start").await;
         }
         Ok(out)
     }
 
+    /// Stop a session whose start could not be finished: its id, or null when it did not stop.
+    async fn undo_start(&self, p: &Provider, sid: &str) -> Value {
+        match self.harness_call(p, "stop", json!({"session_id": sid, "keep": false, "confirm": true})).await {
+            Ok(st) if ok_or_absent(&st) => json!(sid),
+            got => {
+                tracing::warn!("reflection: could not stop {sid}, whose start failed: {got:?}");
+                Value::Null
+            }
+        }
+    }
+
     /// Claim the scope a started session runs in, or stop the session (scopes.md R42). The claim
-    /// carries the new session's pid, so it ends with the session's process.
+    /// carries the new session's pid, so it ends with the session's process. A session with no
+    /// process of its own has no pid, and its claim ends when it retires.
     async fn start_claim(&self, p: &Provider, place: &(String, String), out: Value) -> Value {
         let (project, scope) = place;
         let sid = text(&out, "session_id").unwrap_or_default().to_string();
@@ -506,17 +546,20 @@ impl<G: Gateway> App<G> {
         if ok_or_absent(&got) || truthy(got.get("claimed")) {
             return merged(&out, &json!({"claim": got}));
         }
-        let stop = json!({"session_id": sid, "keep": false, "confirm": true});
-        let stopped = match self.harness_call(p, "stop", stop).await {
-            Ok(st) => ok_or_absent(&st),
-            Err(e) => {
-                tracing::warn!("reflection: could not stop {sid} after its claim was refused: {e}");
-                false
-            }
-        };
         let why = text(&got, "reason").map_or_else(|| format!("{project}/{scope} is held by {}", shown(got.get("holder"))), str::to_string);
-        let stopped = if stopped { json!(sid) } else { Value::Null };
-        json!({"ok": false, "claim": got, "stopped": stopped, "reason": why})
+        json!({"ok": false, "claim": got, "stopped": self.undo_start(p, &sid).await, "reason": why})
+    }
+
+    /// Whether the caller may learn how to open a session as a person: a plugin, or a trusted
+    /// caller of this node.
+    async fn may_open(&self, frame: &Frame) -> bool {
+        if frame.plugin.is_some() {
+            return true;
+        }
+        match self.actor(frame).await {
+            Some(actor) => self.level(&actor).await == crate::trust::DEFAULT_LEVEL,
+            None => frame.session_id.is_none() && !frame.remote,
+        }
     }
 
     /// Every session of every provider. A provider that fails, or that a failed call left marked
@@ -528,7 +571,10 @@ impl<G: Gateway> App<G> {
         let answers = join_all(asks).await;
         let mut errors: Vec<Value> = down
             .iter()
-            .map(|tool| json!({"harness": tool, "error": format!("{tool} failed a call lately; it is skipped for {} s", DOWN_FOR.as_secs())}))
+            .map(|p| {
+                let at = p.node.as_deref().unwrap_or("this node");
+                json!({"harness": p.tool, "node": p.node, "error": format!("{} on {at} failed a call lately; it is skipped for {} s", p.tool, DOWN_FOR.as_secs())})
+            })
             .collect();
         let (mut rows, mut extras) = (vec![], Map::new());
         for (p, got) in providers.iter().zip(answers) {
@@ -543,9 +589,10 @@ impl<G: Gateway> App<G> {
                 }
                 Ok(got) => got,
             };
+            let node = p.node.clone().unwrap_or_else(|| self.node.name());
             for r in got.get("sessions").and_then(Value::as_array).cloned().unwrap_or_default() {
                 if r.is_object() {
-                    rows.push(merged(&r, &json!({"harness": p.tool})));
+                    rows.push(merged(&r, &json!({"harness": p.tool, "node": node})));
                 }
             }
             for key in ["pool", "daemon"] {
@@ -554,12 +601,15 @@ impl<G: Gateway> App<G> {
                 }
             }
         }
-        // A call from another node sees no row a private mark covers, no transcript and no pool.
+        rows = frame.sight.visible_rows(rows);
+        // Another node also sees no session that ever entered a private folder, no transcript and
+        // no pool.
         if frame.remote {
             rows = awm_plugin_sdk::privacy::visible_rows(rows, true);
             rows.iter_mut().filter_map(Value::as_object_mut).for_each(|r| drop(r.remove("transcript")));
             extras.remove("pool");
         }
+        let may_open = self.may_open(frame).await;
         // `trust` is the recorded level, or the row's own for a session with no record.
         let data = self.trust_data().await;
         for r in rows.iter_mut() {
@@ -568,6 +618,7 @@ impl<G: Gateway> App<G> {
             if let Some(link) = text(r, "link").map(str::to_string) {
                 r["rc_url"] = json!(link);
             }
+            r["open"] = if may_open { crate::models::open_of(r) } else { Value::Null };
             for key in ROW_KEYS {
                 if r.get(key).is_none() {
                     r[key] = Value::Null;
@@ -620,11 +671,13 @@ impl<G: Gateway> App<G> {
     }
 
     async fn resume_other(&self, frame: &Frame, args: &Value) -> Result<Value, Failure> {
+        let to = or_refuse!(required_to(args));
+        let (p, named, receiver) = self.steer_target(frame, Some(&to), Some("resume_other")).await?;
         let extra = json!({
-            "prompt": self.provider_value(frame, args.get("prompt")).await,
+            "prompt": self.provider_value(frame, args.get("prompt"), receiver.as_deref()).await,
             "model": args.get("model"), "effort": args.get("effort"),
         });
-        let (out, named) = self.on_other(frame, args, "resume", "resume_other", extra).await?;
+        let out = self.harness_call(&p, "resume", merged(&Value::Object(named.clone()), &extra)).await?;
         if is_ok(&out) {
             for sid in [named.get("session_id"), out.get("session_id")].into_iter().flatten().filter_map(Value::as_str) {
                 self.drop_wait(sid).await;
@@ -672,7 +725,7 @@ impl<G: Gateway> App<G> {
             return Ok(json!({"ok": true, "waiting": false, "until": until,
                              "reason": "every session in until has already retired; carry on"}));
         }
-        let kept = text(&who, "hosting") == Some("background");
+        let kept = text(&who, "kind") == Some("bg");
         let row = self
             .add_wait(NewWait {
                 session_id: sid.clone(),
@@ -801,6 +854,10 @@ impl<G: Gateway> App<G> {
         let (Some(new), Some(old)) = (id("session_id"), id("parent")) else {
             return json!({"ok": false, "error": "a clear needs session_id and parent as session ids"});
         };
+        let data = self.trust_data().await;
+        if let (None, Some(level)) = (recorded_in(&data, Some(&new)), recorded_in(&data, Some(&old))) {
+            self.record_trust(&new, &level, &format!("session:{old}")).await;
+        }
         json!({"ok": true, "recorded": self.record_parent(&new, &old, "clear").await})
     }
 

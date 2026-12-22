@@ -2,11 +2,11 @@
 //! its node behind [`Node`], so the tests fake both.
 
 use std::future::Future;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use awm_plugin_sdk::service::Context;
 use awm_plugin_sdk::{config, CallOpts, Hub, HubError};
+use awm_projects::Projects;
 use serde_json::Value;
 
 /// One call over the mesh: `<tool> <verb>` with `args`, on `node` when set.
@@ -93,8 +93,8 @@ pub trait Node: Send + Sync + 'static {
     fn name(&self) -> String;
     /// The nodes this node holds an edge to, which hear of its retires and answer its waits.
     fn peers(&self) -> Result<Vec<String>, String>;
-    /// `<workspace>/projects`, under which a cwd names a project and a scope.
-    fn projects_dir(&self) -> PathBuf;
+    /// The workspace's projects, in which a cwd names a project and a scope.
+    fn projects(&self) -> Projects;
     /// Milliseconds since the epoch.
     fn now_ms(&self) -> i64;
     /// Send one payload on this service's emit topic. Never waits on the gateway.
@@ -114,8 +114,8 @@ impl Node for LiveNode {
         Ok(edges.reachable_from(&config::here()))
     }
 
-    fn projects_dir(&self) -> PathBuf {
-        config::canonical_workspace().join("projects")
+    fn projects(&self) -> Projects {
+        Projects::of(&config::canonical_workspace())
     }
 
     fn emit(&self, topic: &str, payload: Value) {

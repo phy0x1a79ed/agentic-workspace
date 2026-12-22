@@ -12,7 +12,7 @@ use chrono::Utc;
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 
-use crate::roster::{Applied, Item, Roster};
+use crate::roster::{Applied, Item, Roster, Ts};
 use crate::verbs;
 
 /// The fleet, read fresh at each use: `telemetry services` lists its singletons, and the vault's push carries it.
@@ -70,6 +70,25 @@ fn edges_view(f: &Fleet) -> Value {
         .map(|(from, to, edge)| json!({"from": from, "to": to, "network": edge.network, "key": edge.key}))
         .collect();
     json!({"edges": edges})
+}
+
+/// Fleet status for Houston's Machines page: the roster with each node's sessions counted and never named, the
+/// singleton services, the edge list and the plugins' declared calls without their verbs or builds.
+fn fleet_view(roster: &Roster, f: &Fleet, now: Ts) -> Value {
+    let mut view = roster.nodes_view(None, false, now);
+    let mut nodes = view["nodes"].take();
+    for n in nodes.as_array_mut().into_iter().flatten() {
+        let sessions = n["sessions"].as_array().cloned().unwrap_or_default();
+        let need = sessions.iter().filter(|s| s["state"] == "blocked").count();
+        n["sessions"] = json!({"all": sessions.len(), "need": need});
+        n.as_object_mut().map(|m| m.remove("uses"));
+    }
+    let mut mesh = roster.mesh_view(&f.seen);
+    for n in mesh["nodes"].as_array_mut().into_iter().flatten() {
+        let entries: Vec<Value> = n["entries"].as_array().into_iter().flatten().map(|e| json!({"tool": e["tool"], "plugin": e["plugin"], "implements": e["implements"], "calls": e["calls"]})).collect();
+        n["entries"] = json!(entries);
+    }
+    json!({"nodes": nodes, "quotas": view["quotas"], "services": roster.services_view(&f.singles)["services"], "edges": edges_view(f)["edges"], "mesh": mesh})
 }
 
 impl RosterPart {
@@ -269,7 +288,7 @@ fn sees_private(c: &Call) -> bool {
 /// The `telemetry` tool on alcor.
 pub fn service(svc: Service, part: Arc<RosterPart>) -> Service {
     let (p1, p2, p4, p5) = (part.clone(), part.clone(), part.clone(), part.clone());
-    let p6 = part;
+    let (p6, p7) = (part.clone(), part);
     svc.emitter("roster", Some(verbs::ROSTER_TOPIC))
         .emitter("sessions", Some(verbs::SESSIONS_TOPIC))
         .verb(verbs::TOOL, "nodes", verbs::NODES, verbs::params("nodes"), move |c: Call| {
@@ -286,6 +305,17 @@ pub fn service(svc: Service, part: Arc<RosterPart>) -> Service {
                 Ok::<Value, VerbError>(p.lock().services_view(&fleet.singles))
             }
         })
+        .verb(verbs::TOOL, "fleet", verbs::FLEET, verbs::params("fleet"), move |c: Call| {
+            let p = p7.clone();
+            async move {
+                if !crate::metrics::serves_pages(&c) {
+                    return Err(VerbError::permission("fleet answers this node's own plugins and houston only"));
+                }
+                let fleet = (p.edges)();
+                Ok(fleet_view(&p.lock(), &fleet, Utc::now()))
+            }
+        })
+        .hidden()
         .verb(verbs::TOOL, "report", verbs::REPORT, verbs::params("report"), move |c: Call| {
             let p = p4.clone();
             async move { p.report(&c) }
@@ -333,6 +363,32 @@ mod tests {
 
     fn from(node: &str) -> Caller {
         Caller { node: node.into(), ..Caller::default() }
+    }
+
+    #[test]
+    fn a_shared_weekly_limit_survives_a_reload_and_appears_once_in_both_views() {
+        let mut roster: Roster = serde_json::from_str("{}").unwrap();
+        let now = Utc::now();
+        let report = |age: i64, used: u32| {
+            let weekly = json!({"label": "Current week (all models)", "used_percent": used,
+                "resets_at_ms": now.timestamp_millis() + 5 * 86_400_000});
+            let session = json!({"label": "Current session", "used_percent": 88, "resets_at_ms": now.timestamp_millis() + 60_000});
+            let allowance = json!({"service": "claude", "at_ms": now.timestamp_millis() - age, "windows": [session, weekly]});
+            vec![serde_json::from_value(json!({"type": "hello"})).unwrap(),
+                 Item::Harnesses { rows: vec![json!({"allowance": [allowance]})] }]
+        };
+        roster.apply("mizar", report(0, 20), now);
+        roster.apply("lyra", report(60_000, 19), now);
+        let restored: Roster = serde_json::from_value(serde_json::to_value(&roster).unwrap()).unwrap();
+        let view = restored.nodes_view(None, false, now);
+        assert_eq!(view["quotas"], fleet_view(&restored, &Fleet::default(), now)["quotas"]);
+        assert_eq!(view["quotas"].as_array().unwrap().len(), 1);
+        let q = &view["quotas"][0];
+        assert_eq!(q["used_percent"], 20.0);
+        assert_eq!(q["budget_points"], 16.0);
+        assert_eq!(q["pace_basis"], "since_reset");
+        assert!(q["rate_24h"].is_null() && q["rate_7d"].is_null());
+        assert!(restored.nodes_view(Some("mizar"), false, now).get("quotas").is_none());
     }
 
     #[tokio::test]
@@ -384,17 +440,47 @@ mod tests {
         let part = RosterPart::load(tmp.path().join("state"), Some("tony".into()), fleet()).unwrap();
         let mut t = service(Service::new(env(tmp.path(), "alcor")), part).into_test().await.unwrap();
         t.call_as("report", json!({"swarm": "tony", "node": "mizar", "items": [{"type": "hello",
-            "sessions": [{"session_id": "a1"}, {"session_id": "p1", "private": true}]}]}), from("mizar"), None).await.unwrap();
+            "sessions": [{"session_id": "a1"}, {"session_id": "p1", "private": true}],
+            "services": [{"service": "open"}, {"service": "hid", "plugin": "hid"}],
+            "plugins": [{"name": "open"}, {"name": "hid", "private": true}]},
+            {"type": "service", "service": "unlisted", "plugin": "unlisted", "up": true}]}), from("mizar"), None).await.unwrap();
         let events: Vec<_> = t.frames().into_iter().filter(|f| f["topic"] == "sessions").map(|f| f["payload"]["session_id"].clone()).collect();
         assert_eq!(events, [json!("a1")], "no stream names a private session");
 
         let ids = |v: Value| v["nodes"][0]["sessions"].as_array().unwrap().iter().map(|s| s["session_id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         let plugin = Caller { node: "alcor".into(), lane: Lane::Service, ..Caller::default() };
+        let names = |v: &Value| [("services", "service"), ("plugins", "name")].map(|(list, key)| v["nodes"][0][list].as_array().unwrap().iter().map(|r| r[key].as_str().unwrap().to_string()).collect::<Vec<_>>().join(" "));
+        assert_eq!(names(&t.call_as("nodes", json!({}), plugin.clone(), None).await.unwrap()), ["hid open", "open hid"]);
+        assert_eq!(names(&t.call_as("nodes", json!({}), from("alcor"), None).await.unwrap()), ["open", "open"], "nor a private plugin, nor a service no listing named");
         assert_eq!(ids(t.call_as("nodes", json!({}), plugin.clone(), None).await.unwrap()), ["a1", "p1"]);
         let session = Caller { session: Some("s9".into()), ..from("alcor") };
         assert_eq!(ids(t.call_as("nodes", json!({}), session, None).await.unwrap()), ["a1"]);
         assert_eq!(ids(t.call_as("nodes", json!({}), Caller { lane: Lane::Edge, ..plugin }, None).await.unwrap()), ["a1"], "a plugin on another node does not");
         assert_eq!(ids(t.call_as("nodes", json!({}), from("alcor"), None).await.unwrap()), ["a1"], "the CLI does not");
+    }
+
+    #[tokio::test]
+    async fn houston_reads_the_fleet_with_sessions_counted_and_no_other_node_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let part = RosterPart::load(tmp.path().join("state"), Some("tony".into()), fleet()).unwrap();
+        let t = service(Service::new(env(tmp.path(), "alcor")), part).into_test().await.unwrap();
+        t.call_as("report", json!({"swarm": "tony", "node": "mizar", "items": [{"type": "hello",
+            "sessions": [{"session_id": "a1", "name": "invented title", "project": "invented", "state": "blocked"}, {"session_id": "p1", "private": true}],
+            "plugins": [{"name": "open"}, {"name": "hid", "private": true}]}]}), from("mizar"), None).await.unwrap();
+        let edge = Caller { node: "mizar".into(), lane: Lane::Edge, ..Caller::default() };
+        let seen = t.call_from("houston", "fleet", json!({}), edge.clone(), None).await.unwrap();
+        let mizar = seen["nodes"].as_array().unwrap().iter().find(|n| n["node"] == "mizar").unwrap();
+        assert_eq!(mizar["sessions"], json!({"all": 1, "need": 1}), "counted, a private one left out");
+        assert!(!seen.to_string().contains("invented"), "no session's name or project leaves alcor");
+        assert!(!seen.to_string().contains("\"hid\""), "nor a private plugin");
+        assert!(seen["edges"].is_array() && seen["services"].is_array() && seen["mesh"]["nodes"].is_array());
+        for verb in ["fleet", "metrics"] {
+            assert!(t.call_from("houston", verb, json!({}), edge.clone(), None).await.is_ok(), "{verb} for houston");
+            assert!(t.call_from("reflection", verb, json!({}), edge.clone(), None).await.is_err(), "{verb} for another node's plugin");
+            assert!(t.call_from("houston", verb, json!({}), Caller { session: Some("s9".into()), ..edge.clone() }, None).await.is_err(), "{verb} for an agent");
+            assert!(t.call_from("operations", verb, json!({}), from("alcor"), None).await.is_ok(), "{verb} for a plugin here");
+            assert!(t.call_as(verb, json!({}), from("alcor"), None).await.is_err(), "{verb} for an agent here");
+        }
     }
 
     /// Two nodes report their catalogues and calls; vega then goes silent and keeps its own.

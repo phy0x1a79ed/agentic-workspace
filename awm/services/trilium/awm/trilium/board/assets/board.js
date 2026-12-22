@@ -20,8 +20,13 @@ const rank = (k) => sections().findIndex(([x]) => x === k);
 const PAGE = 30;
 const NEAR_PX = 200;
 const PRIVATE_IDLE_MS = 60000;
-const MODELS = ["haiku", "sonnet", "opus", "fable"];
-const EFFORTS = ["low", "medium", "high"];
+// A node that sends no `harnesses` report is an older one: it offers Claude's four models.
+const CLAUDE = "cc";
+const OLDER_NODE = [{ platform: CLAUDE, label: "Claude Code", allowance: [], models: ["opus", "sonnet", "haiku", "fable"].map((id) => ({
+  id, label: id[0].toUpperCase() + id.slice(1), efforts: ["low", "medium", "high"], default_effort: "medium", available: true, named_only: id === "fable" })) }];
+const harnessesOf = (node) => ((roster.nodes || []).find((n) => n.name === node) || {}).harnesses || OLDER_NODE;
+// The seat rows keep Claude's models only.
+const claudeOf = (node) => harnessesOf(node).find((h) => h.platform === CLAUDE) || OLDER_NODE[0];
 
 // What Tony picked survives a reload. Fleet status writes the same key to open a node's sessions.
 const saved = remembered(VIEW_KEY, {});
@@ -285,6 +290,16 @@ function approvalRow(a) {
       : el("div", { class: "awm-row" }, el("span", { class: "awm-tag" }, show(a.state)), el("small", {}, when(a.decided_at || a.requested_at))));
 }
 
+// How to open a session on its harness: the `open` its harness reported, else the Remote Control link.
+function openHow(open, claude) {
+  if (open && open.kind === "command" && open.value) {
+    return el("div", { class: "awm-cmd" }, el("code", {}, open.value),
+      el("button", { class: "awm-btn awm-sm", type: "button", onclick: () => copy(open.value, "Copied the command") }, "Copy"));
+  }
+  const url = open && open.kind === "url" && /^https?:\/\//.test(open.value) ? open.value : claude;
+  return url ? el("a", { class: "awm-btn", href: url, target: "_blank", rel: "noopener" }, claude === url ? "Open in claude.ai ↗" : "Open session ↗") : null;
+}
+
 // Retire takes two presses within ARM_MS. The presses are kept by session, because a card update
 // redraws the drawer and replaces the button between them.
 const retires = new Map();
@@ -351,7 +366,8 @@ function seatSection(s) {
     sel.addEventListener("change", () => picks.set(s.seat, { ...pick, [name]: sel.value }));
     return sel;
   };
-  const model = choose("model", MODELS), effort = choose("effort", EFFORTS);
+  const claude = claudeOf(s.node).models;
+  const model = choose("model", claude.map((m) => m.id)), effort = choose("effort", [...new Set(claude.flatMap((m) => m.efforts))]);
   const waiting = refreshes.has(s.seat) || s.refresh;
   const refresh = el("button", { class: "awm-btn", type: "button", disabled: waiting }, waiting ? "Pending" : "Refresh");
   refresh.addEventListener("click", async () => {
@@ -404,7 +420,6 @@ async function drawer() {
   const asks = r.asks || [], open = asks.find((a) => !a.ended_at);
   const asking = r.reason || (open && open.text);
   const earlier = asks.filter((a) => a.ended_at).reverse();
-  const link = claudeLink(r.rc_url);
   const list = todos(r);
   const current = list.findIndex((t) => t.status === "in_progress");
   d.replaceChildren(
@@ -414,7 +429,7 @@ async function drawer() {
       el("div", { class: "tags" }, el("span", { class: `awm-tag${section === "needs_you" ? " appr" : ""}` }, section.replace("_", " ")),
         el("span", { class: "awm-tag node" }, show(node)), seat ? el("span", { class: "awm-tag seat" }, seat.level || "seat") : null),
       el("div", { class: "acts" },
-        link ? el("a", { class: "awm-btn", href: link, target: "_blank", rel: "noopener" }, "Open in claude.ai ↗") : null,
+        openHow(r.open, claudeLink(r.rc_url)),
         ...urlsIn(asking).filter(isAgentBrowser).slice(0, 1).map((u) => el("a", { class: "awm-btn", href: u, target: "_blank", rel: "noopener" }, "Open agent browser ↗")),
         el("button", { class: "awm-btn", type: "button", onclick: () => api.activateNote("swc" + hex(c.id)) }, "Open note"),
         r.source_note ? el("button", { class: "awm-btn", type: "button", onclick: () => api.activateNote(r.source_note) }, "Source note") : null)),
@@ -444,14 +459,13 @@ async function drawer() {
 
 // A seat with no live agent: its settings, and where its next agent will run.
 function seatDrawer(d, s) {
-  const link = claudeLink(s.rc_url);
   d.replaceChildren(
     el("div", { class: "awm-dr-hd" },
       el("div", { class: "top" }, el("h2", {}, show(s.label)),
         el("button", { class: "awm-icon", type: "button", "aria-label": "Close", onclick: () => select(null) }, "✕")),
       el("div", { class: "tags" }, el("span", { class: "awm-tag" }, show(s.state) || "empty"), el("span", { class: "awm-tag node" }, show(s.node)),
         el("span", { class: "awm-tag seat" }, show(s.level) || "seat")),
-      link ? el("div", { class: "acts" }, el("a", { class: "awm-btn", href: link, target: "_blank", rel: "noopener" }, "Open in claude.ai ↗")) : null),
+      claudeLink(s.rc_url) ? el("div", { class: "acts" }, openHow(null, claudeLink(s.rc_url))) : null),
     el("div", { class: "awm-dr-body" }, seatSection(s),
       el("div", { class: "awm-sec" }, el("h5", {}, "Seat"), el("dl", { class: "awm-kv" },
         el("dt", {}, "Seat"), el("dd", { class: "awm-mono" }, show(s.seat)),
@@ -487,25 +501,77 @@ function openPop(anchor, fill) {
 const optRow = (values, pressed, onpick, extra = () => null) => el("div", { class: "awm-r" }, ...values.map((v) =>
   el("button", { type: "button", class: "opt", "aria-pressed": pressed(v) ? "true" : "false", onclick: () => onpick(v) }, v, extra(v))));
 
-const spawn = remembered("awm-spawn", { model: "opus", effort: "high" });
+const spawn = remembered("awm-spawn", {});
+
+// What the popup has chosen on `node`: the remembered model while its node still lists it and it can
+// start, else the first model that can start and is not named-only. Pressing a chip names the model.
+function chosen(node) {
+  const harnesses = harnessesOf(node);
+  const hit = (h, m) => ({ h, m, effort: m.efforts.includes(spawn.effort) ? spawn.effort : m.default_effort || m.efforts[0] || null });
+  for (const h of harnesses) {
+    const m = h.platform === spawn.platform && h.models.find((x) => x.id === spawn.model);
+    if (m && m.available) return hit(h, m);
+  }
+  for (const h of harnesses) {
+    const m = h.models.find((x) => x.available && !x.named_only);
+    if (m) return hit(h, m);
+  }
+  return null;
+}
+
+const untilReset = (ms) => {
+  const m = Math.round((ms - Date.now()) / 60000);
+  return m <= 0 ? "soon" : m < 90 ? `${m}m` : m < 2880 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
+};
+
+const fill = (pct) => { const i = el("i"); i.style.width = `${pct}%`; return i; };
+
+// One bar per allowance window, with what is left shown as a fill of what is used.
+function allowanceBars(h) {
+  return el("div", { class: "awm-allow" }, ...(h.allowance || []).flatMap((a) => a.error
+    ? [el("span", { class: "awm-al err", title: a.error }, `${a.label}: no figure`)]
+    : (a.windows || []).map((w) => {
+      const pct = Math.max(0, Math.min(100, Math.round(w.used_percent)));
+      return el("span", { class: "awm-al", title: `${a.label} · ${w.label} · ${pct}% used${w.resets_at_ms ? ` · resets ${new Date(w.resets_at_ms).toLocaleString()}` : ""}` },
+        el("span", { class: "k" }, w.label),
+        el("span", { class: "bar", "data-level": pct >= 90 ? "high" : pct >= 70 ? "mid" : "low" }, fill(pct)),
+        el("span", { class: "pct" }, `${pct}%`),
+        w.resets_at_ms ? el("small", {}, untilReset(w.resets_at_ms)) : null);
+    })));
+}
+
+function harnessSection(h, pick, repick) {
+  const chip = (m) => el("button", { type: "button", class: `opt${m.available ? "" : " off"}`, "data-model": m.id, "aria-pressed": pick && pick.m === m ? "true" : "false",
+    "aria-disabled": m.available ? "false" : "true", title: m.available ? m.label : `${m.label}: ${m.reason || "not available"}`,
+    onclick: () => { if (m.available) repick({ platform: h.platform, model: m.id }); } },
+    m.label || m.id, m.named_only ? el("small", { class: "named", title: "Chosen only by name" }, "named") : null);
+  const mine = pick && pick.h === h ? pick : null;
+  return el("div", { class: "awm-hs", "data-platform": h.platform },
+    el("div", { class: "awm-hh" }, el("span", { class: "awm-lbl" }, h.label || h.platform), allowanceBars(h)),
+    h.models.length ? el("div", { class: "awm-r" }, ...h.models.map(chip)) : el("div", { class: "awm-why" }, h.error || "No models reported."),
+    ...h.models.filter((m) => !m.available).map((m) => el("div", { class: "awm-why", "data-why": m.id }, `${m.label || m.id}: ${m.reason || "not available"}`)),
+    mine && mine.m.efforts.length ? el("div", { class: "awm-r awm-fx" }, el("span", { class: "awm-lbl" }, "Effort"), ...mine.m.efforts.map((e) =>
+      el("button", { type: "button", class: "opt", "data-effort": e, "aria-pressed": e === mine.effort ? "true" : "false", onclick: () => repick({ effort: e }) }, e))) : null);
+}
 
 $(".awm-new").addEventListener("click", (ev) => openPop(ev.currentTarget, function fill(p) {
   const nodes = nodeChoices(roster).map((n) => n.name);
   if (!nodes.includes(spawn.node)) spawn.node = nodes[0];
+  const pick = chosen(spawn.node);
   const repick = (k) => (v) => { spawn[k] = v; remember("awm-spawn", spawn); fill(p); };
   const liveOn = (n) => live.filter((c) => visible(c) && c.node === n).length;
+  const again = (change) => { Object.assign(spawn, change); remember("awm-spawn", spawn); fill(p); };
   p.replaceChildren(
     el("span", { class: "awm-lbl" }, "Node"),
     nodes.length ? optRow(nodes, (v) => v === spawn.node, repick("node"), (v) => el("small", {}, String(liveOn(v)))) : empty("No nodes in the roster."),
-    el("span", { class: "awm-lbl" }, "Model"), optRow(MODELS, (v) => v === spawn.model, repick("model")),
-    el("span", { class: "awm-lbl" }, "Effort"), optRow(EFFORTS, (v) => v === spawn.effort, repick("effort")),
-    el("button", { class: "awm-btn primary", type: "button", disabled: !spawn.node, onclick: async () => {
+    ...harnessesOf(spawn.node).map((h) => harnessSection(h, pick, again)),
+    el("button", { class: "awm-btn primary", type: "button", disabled: !spawn.node || !pick, onclick: async () => {
       closePop();
       try {
-        await swarmCall(origin, "/api/agent", { node: spawn.node, model: spawn.model, effort: spawn.effort });
-        toast(`Agent starting on ${spawn.node}`);
+        await swarmCall(origin, "/api/agent", { node: spawn.node, platform: pick.h.platform, model: pick.m.id, ...(pick.effort ? { effort: pick.effort } : {}) });
+        toast(`${pick.m.label || pick.m.id} starting on ${spawn.node}`);
       } catch (e) { toast(e.message, true); }
-    } }, spawn.node ? `Start on ${spawn.node}` : "Start"));
+    } }, pick ? `Start ${pick.m.label || pick.m.id} on ${spawn.node}` : "No model can start here"));
 }));
 
 $(".awm-twofa").addEventListener("click", (ev) => openPop(ev.currentTarget, (p) => p.replaceChildren(

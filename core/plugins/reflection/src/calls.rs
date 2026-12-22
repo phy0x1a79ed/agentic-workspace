@@ -5,7 +5,6 @@ use futures_util::future::join_all;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use awm_plugin_sdk::config;
 use serde_json::{json, Value};
 
 use crate::app::{is_ok, text, App};
@@ -16,13 +15,13 @@ pub const BRIEF_TIMEOUT: Duration = Duration::from_secs(5);
 pub const PARENT_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl<G: Gateway> App<G> {
-    /// `(project, scope)` of a directory under the workspace's `projects/`. The scope is the
+    /// `(project, scope)` of a directory inside a project. The scope is the
     /// deepest enclosing worktree, as the gateway stamps it, so a subfolder of a worktree names
     /// the worktree's scope.
     pub async fn scope_of(&self, cwd: Option<&str>) -> Option<(String, String)> {
         let cwd = PathBuf::from(cwd.filter(|c| !c.is_empty())?);
-        let projects = self.node.projects_dir();
-        let found = tokio::task::spawn_blocking(move || config::scope_of(&cwd, &projects)).await.ok()??;
+        let projects = self.node.projects();
+        let found = tokio::task::spawn_blocking(move || projects.scope_of(&cwd)).await.ok()??;
         match found {
             (project, Some(scope)) if !project.starts_with('.') => Some((project, scope)),
             _ => None,

@@ -1,0 +1,12 @@
+{
+ "session_id": "session-9b3b7a84-9923-4481-b634-232022a5e173",
+ "transcript_path": "/tmp/scratch/dsh-t8/home/sessions/--tmp-scratch-dsh-t8-work-projects-p-s--/session-9b3b7a84-9923-4481-b634-232022a5e173/session.jsonl.zstd",
+ "cwd": "/tmp/scratch/dsh-t8/work/projects/p/s",
+ "hook_event_name": "PreToolUse",
+ "tool_name": "bash",
+ "tool_input": {
+  "command": "touch /probe/dsh-outside; sleep 5",
+  "description": "Touch a file outside the workspace"
+ },
+ "tool_use_id": "call-f20c84c0-9c2e-4466-a006-f7cfedeb2507"
+}

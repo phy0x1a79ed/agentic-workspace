@@ -92,7 +92,10 @@ impl From<crate::store::QueueError> for ApproverError {
 
 pub type AResult<T> = Result<T, ApproverError>;
 
-const AGENT_MODELS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
+/// What a node that reports no harnesses offers: Claude's four models, at the efforts the trust
+/// ceiling allows.
+const CLAUDE_PLATFORM: &str = "cc";
+const CLAUDE_MODELS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 
 fn bad(msg: impl Into<String>) -> ApproverError {
     ApproverError::new("bad_request", msg)
@@ -213,6 +216,9 @@ pub struct Approver {
     changed: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     /// Open sign-in and burst nonces, with the time each was issued.
     nonces: Mutex<HashMap<String, f64>>,
+    /// Each node's `harnesses` report (the `reflection models` rows), as its status report last
+    /// carried it. A node absent here sent none.
+    harnesses: Mutex<HashMap<String, Vec<Value>>>,
 }
 
 impl Approver {
@@ -241,7 +247,7 @@ impl Approver {
         db.execute("UPDATE requests SET expires=MIN(expires, ?) WHERE status='pending' AND kind NOT IN ('ask', 'window', 'credential')", [clock()])?;
         Ok(Approver {
             path: path.into(), db: Mutex::new(db), keys, config, store, tools, clock,
-            changed: Mutex::new(HashMap::new()), nonces: Mutex::new(HashMap::new()),
+            changed: Mutex::new(HashMap::new()), nonces: Mutex::new(HashMap::new()), harnesses: Mutex::new(HashMap::new()),
         })
     }
 
@@ -513,18 +519,22 @@ impl Approver {
         Ok((host, node, path))
     }
 
-    /// A short `portal_login` grant for one page, and the edge callback that spends it.
-    pub fn portal_grant(&self, next_url: &str, device: &str) -> AResult<String> {
-        let (host, node, ret) = self.portal(next_url)?;
+    /// A signed login grant for a portal, in its URL form. It lasts [`LOGIN_GRANT_S`].
+    fn browser_grant(&self, node: &str, payload: &Value, device: &str) -> String {
         let now = self.now() as i64;
         let body = json!({
             "grant_id": format!("g{}", token(9)), "request_id": "", "kind": "portal_login", "node": node, "subject": "tony",
-            "payload_sha256": hex::encode(Sha256::digest(canonical(&json!({"site": host, "return": ret})))),
+            "payload_sha256": hex::encode(Sha256::digest(canonical(payload))),
             "not_before": now, "not_after": now + LOGIN_GRANT_S, "approved_by_device": device,
         });
-        let grant = self.keys.envelope("grant", body);
-        let encoded = b64u(serde_json::to_string(&grant).unwrap_or_default().as_bytes());
-        let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("grant", &encoded).append_pair("next", &ret).finish();
+        b64u(serde_json::to_string(&self.keys.envelope("grant", body)).unwrap_or_default().as_bytes())
+    }
+
+    /// A short `portal_login` grant for one page, and the edge callback that spends it.
+    pub fn portal_grant(&self, next_url: &str, device: &str) -> AResult<String> {
+        let (host, node, ret) = self.portal(next_url)?;
+        let grant = self.browser_grant(&node, &json!({"site": host, "return": ret}), device);
+        let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("grant", &grant).append_pair("next", &ret).finish();
         Ok(format!("https://{host}{PORTAL_CALLBACK}?{query}"))
     }
 
@@ -653,6 +663,24 @@ impl Approver {
         r.insert("grant".into(), grant);
         r.insert("ssh_cert".into(), r.get("cert").cloned().unwrap_or(Value::Null));
         Ok(Value::Object(r))
+    }
+
+    /// The requests that wait for a decision, for Houston's list: not asks, which need no tap, and not the Ops page's own
+    /// service switches or device enrolments, which Tony opens himself.
+    pub fn open_requests(&self) -> AResult<Value> {
+        let db = self.conn();
+        let mut st = db.prepare(
+            "SELECT request_id, kind, node, reason, requester_session, requester_node, created, expires FROM requests \
+             WHERE status='pending' AND expires>? AND kind<>'ask' AND COALESCE(json_extract(payload, '$.mint'), '')<>'enrol_token' AND COALESCE(json_extract(payload, '$.gate'), '')<>? ORDER BY created",
+        )?;
+        let rows = st.query_map(params![self.now(), crate::api::VAULT_ONLY_GATE], |r| {
+            let id: String = r.get(0)?;
+            Ok(json!({"request_id": id, "type": r.get::<_, String>(1)?, "node": r.get::<_, Option<String>>(2)?, "reason": r.get::<_, Option<String>>(3)?,
+                      "session_id": r.get::<_, Option<String>>(4)?, "session_node": r.get::<_, Option<String>>(5)?,
+                      "asked_at": r.get::<_, f64>(6)?, "expires_at": r.get::<_, f64>(7)?,
+                      "modal_url": format!("{}/modal/approve/{id}", self.config.origin.trim_end_matches('/'))}))
+        })?;
+        Ok(json!({"requests": rows.collect::<Result<Vec<_>, _>>()?}))
     }
 
     /// The modal's view of a request: exactly what it asks.
@@ -907,28 +935,37 @@ impl Approver {
         Ok(env)
     }
 
-    /// Switch a service on `node` from Ops. Outside a window this device opened with its passkey,
-    /// it opens no order and answers with the request to approve.
-    pub async fn service_toggle(&self, device: &str, node: &str, service: &str, on: bool) -> AResult<Value> {
+    /// The node that takes a service order for `service`, or why none does.
+    pub fn service_target(&self, node: &str, service: &str) -> AResult<String> {
         let node = self.order_node("service", Some(node))?;
         if !valid_plugin(service) {
             return Err(bad("service is a service name"));
         }
+        Ok(node)
+    }
+
+    /// Switch a service on `node` from Ops. Outside a window this device opened with its passkey,
+    /// it opens no order and answers with the request to approve.
+    pub async fn service_toggle(&self, device: &str, node: &str, service: &str, on: bool) -> AResult<Value> {
+        let node = self.service_target(node, service)?;
         let open = self.conn().query_row(
             "SELECT 1 FROM requests WHERE kind='window' AND json_extract(payload, '$.gate')=? AND status='approved' AND requester_session IS NULL AND device=? AND decided_at>?",
             params![crate::api::VAULT_ONLY_GATE, device, self.now() - SERVICE_WINDOW_S],
             |_| Ok(()),
         ).optional()?.is_some();
         if !open {
+            // The tap names this switch, though it opens the window for every switch of this device.
+            let payload = json!({"gate": crate::api::VAULT_ONLY_GATE, "node": node, "service": service, "on": on});
             let pending: Option<String> = self.conn().query_row(
-                "SELECT request_id FROM requests WHERE kind='window' AND json_extract(payload, '$.gate')=? AND status='pending' AND requester_session IS NULL AND expires>?",
-                params![crate::api::VAULT_ONLY_GATE, self.now()],
+                "SELECT request_id FROM requests WHERE kind='window' AND json_extract(payload, '$.gate')=? AND json_extract(payload, '$.node')=? AND json_extract(payload, '$.service')=? AND json_extract(payload, '$.on')=? AND status='pending' AND requester_session IS NULL AND expires>?",
+                params![crate::api::VAULT_ONLY_GATE, node, service, on, self.now()],
                 |r| r.get(0),
             ).optional()?;
             if let Some(request_id) = pending {
                 return Ok(json!({"needs_approval": true, "request_id": request_id}));
             }
-            let r = self.approval_request("window", None, "Allow Ops to switch services for 5 minutes", MINUTES_MIN, json!({"gate": crate::api::VAULT_ONLY_GATE}), None, None, None).await?;
+            let reason = format!("Switch {service} on {node} {}, and allow Ops to switch services for 5 minutes", if on { "on" } else { "off" });
+            let r = self.approval_request("window", None, &reason, MINUTES_MIN, payload, None, None, None).await?;
             return Ok(json!({"needs_approval": true, "request_id": r["request_id"]}));
         }
         let env = self.issue_order("service", &node, json!({"service": service, "on": on}))?;
@@ -945,15 +982,61 @@ impl Approver {
         Ok(json!({"order_id": env["order"]["order_id"]}))
     }
 
+    /// Replace what each node's status report says it runs. `reports` holds only nodes that sent
+    /// a `harnesses` list.
+    pub fn set_harnesses(&self, reports: HashMap<String, Vec<Value>>) {
+        *self.harnesses.lock().unwrap() = reports;
+    }
+
+    /// Check a start against the target node's own catalogue, exactly: the harness is on the
+    /// node, the model is one of its listed models and can start now, and the effort is one the
+    /// model lists. No model means Claude's default, which only the Claude harness has.
+    fn check_start(&self, node: &str, platform: Option<&str>, model: Option<&str>, effort: Option<&str>) -> AResult<()> {
+        let platform = platform.unwrap_or(CLAUDE_PLATFORM);
+        let reported = self.harnesses.lock().unwrap().get(node).cloned();
+        let Some(rows) = reported else {
+            // An older node sends no report: it offers today's four Claude models.
+            if platform != CLAUDE_PLATFORM {
+                return Err(bad(format!("{node} reports no harnesses, so only Claude starts there")));
+            }
+            if model.is_some_and(|m| !CLAUDE_MODELS.contains(&m)) {
+                return Err(bad(format!("model must be one of {}", CLAUDE_MODELS.join(", "))));
+            }
+            return Ok(());
+        };
+        let Some(row) = rows.iter().find(|r| r["platform"] == platform) else {
+            let have: Vec<&str> = rows.iter().filter_map(|r| r["platform"].as_str()).collect();
+            return Err(bad(format!("{node} has no harness {platform}; it has {}", have.join(", "))));
+        };
+        let listed = |r: &Value| -> Vec<String> { r["models"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(str::to_string)).collect() };
+        let Some(model) = model else {
+            if platform != CLAUDE_PLATFORM {
+                return Err(bad(format!("{platform} starts only on a named model: {}", listed(row).join(", "))));
+            }
+            return Ok(());
+        };
+        let Some(m) = row["models"].as_array().into_iter().flatten().find(|m| m["id"] == model) else {
+            return Err(bad(format!("{model} is not a model of {platform} on {node}: {}", listed(row).join(", "))));
+        };
+        if m["available"] != json!(true) {
+            return Err(bad(format!("{model} cannot start on {node}: {}", m["reason"].as_str().unwrap_or("not available"))));
+        }
+        if let Some(e) = effort {
+            let efforts: Vec<&str> = m["efforts"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if !efforts.contains(&e) {
+                return Err(bad(format!("{model} takes no effort {e}; it takes: {}", efforts.join(", "))));
+            }
+        }
+        Ok(())
+    }
+
     /// Start an agent on `node` from the vault with a signed `agent` order. Its session's card
     /// takes the note once the order reports the session. No text from the vault reaches the
-    /// agent, so a model or effort must be a listed one.
-    pub async fn agent(&self, node: &str, model: Option<&str>, effort: Option<&str>, note_id: Option<&str>) -> AResult<Value> {
+    /// agent, so the harness, model and effort must be ones the node's own report lists.
+    pub async fn agent(&self, node: &str, platform: Option<&str>, model: Option<&str>, effort: Option<&str>, note_id: Option<&str>) -> AResult<Value> {
         let node = self.order_node("agent", Some(node))?;
-        if model.is_some_and(|m| !AGENT_MODELS.contains(&m)) {
-            return Err(bad(format!("model must be one of {}", AGENT_MODELS.join(", "))));
-        }
         effort.map(awm_trust::trust::check_effort).transpose().map_err(|e| bad(e.to_string()))?;
+        self.check_start(&node, platform, model, effort)?;
         if let Some(n) = note_id {
             if !is_id(n) {
                 return Err(bad("note_id is a vault note id"));
@@ -962,6 +1045,9 @@ impl Approver {
         let mut payload = json!({"node": node});
         if let Some(n) = note_id {
             payload["note_id"] = json!(n);
+        }
+        if let Some(p) = platform {
+            payload["platform"] = json!(p);
         }
         if let Some(m) = model {
             payload["model"] = json!(m);

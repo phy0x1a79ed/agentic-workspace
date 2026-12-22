@@ -57,11 +57,11 @@ pub fn os_error(e: &std::io::Error, path: &Path) -> String {
     }
 }
 
-fn mkdirs(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn mkdirs(dir: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new().recursive(true).mode(DIR_MODE).create(dir)
 }
 
-fn tmp_of(dest: &Path) -> PathBuf {
+pub(crate) fn tmp_of(dest: &Path) -> PathBuf {
     let mut s = dest.as_os_str().to_owned();
     s.push(".tmp");
     PathBuf::from(s)
@@ -280,6 +280,8 @@ pub fn prune_sessions(tree: &Tree, days: f64, dry_run: bool, hide: Option<&dyn F
     let victims = aged(&tree.archive, Side::Archive, days, hide);
     let freed: u64 = victims.iter().map(Session::bytes).sum();
     if !dry_run {
+        let mirrors: Vec<(String, f64)> = victims.iter().filter(|s| crate::foreign::kind_of_id(&s.session_id).is_some()).map(|s| (s.session_id.clone(), s.mtime())).collect();
+        crate::foreign::remember_pruned(tree, &mirrors);
         for s in &victims {
             if let Some(t) = &s.transcript {
                 let _ = std::fs::remove_file(t);
@@ -334,6 +336,13 @@ fn unpack(src: &Path, dst: &Path) -> std::io::Result<()> {
 pub fn restore(tree: &Tree, project: &str, session: &str) -> Result<Value, Fail> {
     if !plain_name(project) || !plain_name(session) {
         return Err(not_archived(project, session));
+    }
+    if let Some(kind) = crate::foreign::kind_of_id(session) {
+        let home = match kind {
+            crate::foreign::Kind::Codex => "CODEX_HOME/sessions",
+            crate::foreign::Kind::DeepSeek => "DSH_HOME/sessions",
+        };
+        return Err(Fail::new("ValueError", format!("{session} is a {} session: this archive holds a text copy only, and Claude Code cannot resume it. The original is in the harness's own store ({home})", kind.name())));
     }
     let src_t = tree.archive.join(project).join(format!("{session}.jsonl.gz"));
     let src_d = tree.archive.join(project).join(session);

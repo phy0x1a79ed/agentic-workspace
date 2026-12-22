@@ -12,3 +12,11 @@ path = "${AWM_WORKSPACE:-${HOME}/agentic_workspace}/projects/*/.bare/hooks/*"
 [[extra]]
 name = "gitconfig"
 path = "${AWM_WORKSPACE:-${HOME}/agentic_workspace}/projects/*/.bare/config"
+
+[[extra]]
+name = "private-hooks"
+path = "${AWM_WORKSPACE:-${HOME}/agentic_workspace}/private/projects/*/.bare/hooks/*"
+
+[[extra]]
+name = "private-gitconfig"
+path = "${AWM_WORKSPACE:-${HOME}/agentic_workspace}/private/projects/*/.bare/config"

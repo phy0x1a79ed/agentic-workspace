@@ -1,0 +1,10 @@
+[package]
+name = "awm-projects"
+description = "Where a project's folder is: in projects/, or in the private folder beside it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+tempfile.workspace = true

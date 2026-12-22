@@ -16,15 +16,17 @@ pub struct BadSessionId(pub String);
 pub enum Platform {
     Claude,
     DeepSeek,
+    Codex,
 }
 
 impl Platform {
-    pub const ALL: [Platform; 2] = [Platform::Claude, Platform::DeepSeek];
+    pub const ALL: [Platform; 3] = [Platform::Claude, Platform::DeepSeek, Platform::Codex];
 
     pub const fn code(self) -> &'static str {
         match self {
             Platform::Claude => "cc",
             Platform::DeepSeek => "ds",
+            Platform::Codex => "cx",
         }
     }
 
@@ -33,6 +35,11 @@ impl Platform {
             let known: Vec<_> = Self::ALL.iter().map(|p| p.code()).collect();
             BadSessionId(format!("unknown platform code {code:?}; known: {}", known.join(", ")))
         })
+    }
+
+    /// Whether the harness names a session by a UUID, so its id has 32 hex digits.
+    const fn uuid(self) -> bool {
+        matches!(self, Platform::Claude | Platform::Codex)
     }
 }
 
@@ -47,23 +54,23 @@ pub struct SessionId {
 }
 
 impl SessionId {
-    /// The id whose canonical form is `text`: lowercase `cc` + 32 hex, or `ds` + hex.
+    /// The id whose canonical form is `text`: lowercase `cc` or `cx` + 32 hex, or `ds` + hex.
     pub fn parse(text: &str) -> Result<Self, BadSessionId> {
         let bad = |why: &str| {
-            BadSessionId(format!("{text:?} is not a canonical session id ({why}); the form is cc<32 hex> or ds<hex>"))
+            BadSessionId(format!("{text:?} is not a canonical session id ({why}); the form is cc<32 hex>, cx<32 hex> or ds<hex>"))
         };
         let (code, hex) = (text.get(..2).ok_or_else(|| bad("too short"))?, text.get(2..).unwrap_or(""));
         let platform = Platform::from_code(code).map_err(|_| bad("no platform code"))?;
         if !is_hex(hex) {
             return Err(bad("not lowercase hex"));
         }
-        if platform == Platform::Claude && hex.len() != 32 {
-            return Err(bad(&format!("{} hex digits, a cc id has 32", hex.len())));
+        if platform.uuid() && hex.len() != 32 {
+            return Err(bad(&format!("{} hex digits, a {code} id has 32", hex.len())));
         }
         Ok(Self { platform, hex: hex.into() })
     }
 
-    /// The id of the harness's own session id `raw`: a Claude session UUID, or a DeepSeek hex id.
+    /// The id of the harness's own session id `raw`: a Claude or Codex UUID, or a DeepSeek hex id.
     pub fn from_harness_native(platform: Platform, raw: &str) -> Result<Self, BadSessionId> {
         let hex = raw.trim().to_lowercase().replace('-', "");
         Self::parse(&format!("{}{hex}", platform.code()))
@@ -88,15 +95,13 @@ impl SessionId {
         format!("{}{}", self.platform.code(), self.hex)
     }
 
-    /// The form the harness itself uses: a dashed UUID for Claude Code, the hex for DeepSeek.
+    /// The form the harness itself uses: a dashed UUID for Claude Code and Codex, the hex for DeepSeek.
     pub fn harness_native(&self) -> String {
-        match self.platform {
-            Platform::Claude => {
-                let h = &self.hex;
-                format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
-            }
-            Platform::DeepSeek => self.hex.clone(),
+        let h = &self.hex;
+        if !self.platform.uuid() {
+            return h.clone();
         }
+        format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
     }
 
     /// The name of the session's `~/.claude/jobs/` dir. Only Claude Code sessions have one.

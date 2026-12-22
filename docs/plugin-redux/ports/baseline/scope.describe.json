@@ -189,7 +189,7 @@
       "verb": "delete"
     },
     {
-      "description": "Idempotent get-or-create of an agent/scope record. A worktree outside projects/<project>/ is refused. An unknown project is refused unless new_project=true, which registers the project too. An existing active record is returned unchanged, whatever the other fields say. Returns {project, scope, created, status}.",
+      "description": "Idempotent get-or-create of an agent/scope record. A worktree outside the project's folder is refused. An unknown project is refused unless new_project=true, which registers the project too. An existing active record is returned unchanged, whatever the other fields say. Returns {project, scope, created, status}.",
       "params": [
         {
           "name": "project",
@@ -280,7 +280,7 @@
       "verb": "git_scatter"
     },
     {
-      "description": "Idempotent repair pass over active scopes: drop an untracked AGENTS.md / CLAUDE.md, and bring a DVC project's data view to whatever its checkout implies — installing the DVC merge driver + hooks, materialising the pinned chunks and building missing shared copies. Pass dry_run=true to preview. The reply also lists worktrees under projects/<project>/ that no scope row names (unregistered_worktrees) and active or allocated rows whose worktree is gone (orphaned_rows). Heal never registers or retires a row for either list.",
+      "description": "Idempotent repair pass over active scopes: drop an untracked AGENTS.md / CLAUDE.md, and bring a DVC project's data view to whatever its checkout implies — installing the DVC merge driver + hooks, materialising the pinned chunks and building missing shared copies. Pass dry_run=true to preview. The reply also lists worktrees in the project's folder that no scope row names (unregistered_worktrees) and active or allocated rows whose worktree is gone (orphaned_rows). Heal never registers or retires a row for either list.",
       "params": [
         {
           "name": "project",

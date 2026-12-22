@@ -58,17 +58,32 @@ fn differences() -> Vec<String> {
 }
 
 /// The listed changes against the baseline. `start` drops both copies of `task_id` and `role`,
-/// which cards no longer take, and its duplicate `suggest`. `private` is new. `stop` also types /exit into a terminal session. `resume` gains `model` and `effort`. `daemon_ensure` names `awm gateway service-restart`. Every verb but `resolve` drops `pid`: the call's identity names the caller. The rows of `list` gain `session_id`, `parent`, `alive`, `transcript` and `task_id`,
+/// which cards no longer take, and its duplicate `suggest`. `private`, `models`, `allowance`, `plan`, `plan_answer`, `plan_mode`, `work`, `work_output`, `work_stop` and `take_back` are new, and `resolve` takes `key`. `stop` also types /exit into a terminal session. `resume` gains `model` and `effort`. `start`'s `brief` has new help text. `daemon_ensure` names `awm gateway service-restart`. Every verb but `resolve` drops `pid`: the call's identity names the caller. The rows of `list` gain `session_id`, `parent`, `alive`, `transcript` and `task_id`,
 /// which the describe does not show: `verbs.rs` tests them.
 #[test]
 fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
     let want = [
+        "models: new verb",
+        "allowance: new verb",
         "private: new verb",
+        "read: new verb",
+        "plan: new verb",
+        "plan_answer: new verb",
+        "plan_mode: new verb",
+        "work: new verb",
+        "work_output: new verb",
+        "work_stop: new verb",
+        "take_back: new verb",
+        r#"resolve: param "pid" changed or moved"#,
+        r#"resolve: param "key" changed or moved"#,
+        "resolve: drops param pid",
         "status: drops param pid",
         "send: drops param pid",
         "interrupt: drops param pid",
+        r#"start: param "brief" changed or moved"#,
         "start: drops param task_id",
         "start: drops param role",
+        "start: drops param brief",
         "start: drops param pid",
         "start: drops param task_id",
         "start: drops param role",
@@ -92,7 +107,7 @@ fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
 
 #[test]
 fn the_timeouts_match_the_python_manifest() {
-    let want: [(&str, Option<u64>); 31] = [
+    let want: [(&str, Option<u64>); 41] = [
         ("platform", None),
         ("resolve", Some(30)),
         ("find", Some(30)),
@@ -108,6 +123,8 @@ fn the_timeouts_match_the_python_manifest() {
         ("mode", Some(60)),
         ("remote_control", Some(60)),
         ("mcp", Some(60)),
+        ("models", None),
+        ("allowance", Some(40)),
         ("link", Some(30)),
         ("adopt", Some(30)),
         ("revive_pinned", Some(600)),
@@ -116,6 +133,14 @@ fn the_timeouts_match_the_python_manifest() {
         ("probe", Some(30)),
         ("live_session_ids", Some(30)),
         ("private", Some(30)),
+        ("read", Some(40)),
+        ("plan", Some(30)),
+        ("plan_answer", Some(40)),
+        ("plan_mode", Some(60)),
+        ("work", Some(30)),
+        ("work_output", Some(40)),
+        ("work_stop", Some(30)),
+        ("take_back", Some(60)),
         ("caller_of_token", Some(10)),
         ("pool_claim", Some(9)),
         ("pool_seed", Some(60)),

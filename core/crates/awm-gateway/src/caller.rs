@@ -3,12 +3,15 @@
 //! A caller names a pid: `awm mcp` its session's (`X-Awm-Session-Pid`), the CLI its own
 //! (`X-Awm-Caller-Pid`). The gateway walks that pid's ancestors and asks reflection
 //! `session_of` for each, which asks the harness plugins (install.md R135 item 6). The first
-//! session found is the caller. A chain no harness claims is a user's shell, which passes as
-//! trusted. A lookup that fails is untrusted with mode `unknown` (fleet.md R103 item 2), and so
+//! session found is the caller. A harness that runs many sessions in one process owns the pid
+//! but needs the session's key to name one, so a call that brings no valid key
+//! (`X-Awm-Session-Key`) is untrusted. A chain no harness claims is a user's shell, which passes
+//! as trusted. A lookup that fails is untrusted with mode `unknown` (fleet.md R103 item 2), and so
 //! is every lookup on a node whose plugin set holds reflection but did not load it.
 
 use std::path::Path;
 
+use awm_projects::Projects;
 use awm_proto::Caller;
 use serde_json::Value;
 
@@ -18,6 +21,8 @@ pub const SCOPE_KEY: &str = "_caller_scope";
 pub const SESSION_KEY: &str = "_caller_session_id";
 /// Where `resolve_caller` records which pid of the walk the session answered for.
 pub const FOUND_PID: &str = "_found_pid";
+/// The `session_of` key that says a harness owns the pid, though not which session calls.
+pub const OWNED: &str = "owned";
 pub const FAILED_LOOKUP_TRUST: &str = "untrusted";
 /// A caller that is no session: a user's shell on this node, or a plugin's service.
 pub const NO_SESSION_TRUST: &str = "trusted";
@@ -40,7 +45,7 @@ pub enum Lookup {
     /// reflection answered for every pid and no harness claims any: a user's shell. `mode` is
     /// what the harnesses said of the first pid.
     NoOwner { mode: Option<String> },
-    /// reflection answered nonsense.
+    /// A harness owns the pid but no valid key names the session, or reflection answered nonsense.
     Failed,
     /// reflection is not registered, or did not answer within the lookup wait.
     Unreachable,
@@ -60,6 +65,18 @@ pub fn lookup_expected(load: &crate::loader::LoadResult, cfg: &crate::config::Co
     named || load.refused.iter().any(|r| r.plugin == LOOKUP_PLUGIN)
 }
 
+/// The variable a harness plugin sets on the process that runs its sessions. Their shells and
+/// tools inherit it, so a caller is a session's even while the plugin is down.
+pub const HARNESS_ENV: &str = "AWM_HARNESS";
+
+/// Whether `pid` started inside a process that runs a harness's sessions. The kernel keeps the
+/// environment a process started with, so a later `unset` hides nothing.
+pub fn in_harness(pid: u32) -> bool {
+    let prefix = format!("{HARNESS_ENV}=");
+    std::fs::read(format!("/proc/{pid}/environ"))
+        .is_ok_and(|env| env.split(|b| *b == 0).any(|v| v.starts_with(prefix.as_bytes()) && v.len() > prefix.len()))
+}
+
 /// The parent of `pid`, from `/proc/<pid>/stat` field 4. The comm field may hold spaces
 /// and parens, so the fields are counted from the last `)`.
 pub fn ppid_of(pid: u32) -> Option<u32> {
@@ -67,30 +84,15 @@ pub fn ppid_of(pid: u32) -> Option<u32> {
     stat[stat.rfind(')')? + 2..].split_whitespace().nth(1)?.parse().ok()
 }
 
-/// `<project>/<scope>` of a directory under `projects`, as `awm.config.scope_of` reads it:
-/// the deepest enclosing git worktree, the directory that holds a `.git`, else the path below
-/// the project.
-pub fn scope_of(cwd: &Path, projects: &Path) -> Option<String> {
-    let root = projects.canonicalize().ok()?;
-    let cwd = cwd.canonicalize().ok()?;
-    let parts: Vec<String> =
-        cwd.strip_prefix(&root).ok()?.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-    if parts.len() < 2 {
-        return None;
-    }
-    let depth = (2..=parts.len()).rev().find(|&d| root.join(parts[..d].join("/")).join(".git").exists()).unwrap_or(parts.len());
-    Some(format!("{}/{}", parts[0], parts[1..depth].join("/")))
-}
-
 /// Fill `session`, `trust` and `scope` of a local caller from what the walk found, and
 /// return the mode the session runs in, when a mode may gate it.
-pub fn fill(caller: &mut Caller, lookup: &Lookup, projects: &Path) -> Option<String> {
+pub fn fill(caller: &mut Caller, lookup: &Lookup, projects: &Projects) -> Option<String> {
     let text = |a: &Value, k: &str| a.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
     match lookup {
         Lookup::Session(a) => {
             caller.session = text(a, "session_id");
             caller.trust = Some(text(a, "trust").unwrap_or_else(|| FAILED_LOOKUP_TRUST.to_string()));
-            caller.scope = text(a, "cwd").and_then(|cwd| scope_of(Path::new(&cwd), projects));
+            caller.scope = text(a, "cwd").and_then(|cwd| projects.scope_of(Path::new(&cwd))).and_then(|(p, s)| Some(format!("{p}/{}", s?)));
             caller.name = text(a, "name");
             caller.kind = text(a, "kind");
             // reflection says `null` for a session no restricted mode started, and leaves the
@@ -137,19 +139,31 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn projects() -> (tempfile::TempDir, std::path::PathBuf) {
+    fn projects() -> (tempfile::TempDir, Projects) {
         let tmp = tempfile::tempdir().unwrap();
         let projects = tmp.path().join("projects");
         std::fs::create_dir_all(projects.join("awm/redux-x/core/src")).unwrap();
         std::fs::write(projects.join("awm/redux-x/.git"), "gitdir: ../.bare/worktrees/redux-x\n").unwrap();
-        std::fs::create_dir_all(projects.join("loose/a/b")).unwrap();
+        let projects = Projects::of(tmp.path());
         (tmp, projects)
+    }
+
+    /// A shell in a Codex or DeepSeek session that drops its key still runs below a marked one.
+    #[test]
+    fn a_process_started_in_a_harness_is_marked_and_a_shell_is_not() {
+        for (name, value, marked) in [(HARNESS_ENV, "cx", true), (HARNESS_ENV, "", false), ("XAWM_HARNESS", "cx", false)] {
+            let mut child = std::process::Command::new("sleep").arg("30").env_clear().env("PATH", "/usr/bin:/bin").env(name, value).spawn().unwrap();
+            let got = in_harness(child.id());
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert_eq!(got, marked, "{name}={value}");
+        }
     }
 
     #[test]
     fn a_lookup_answer_fills_the_caller_and_names_its_mode() {
         let (_tmp, projects) = projects();
-        let cwd = projects.join("awm/redux-x/core/src");
+        let cwd = projects.dir("awm").join("redux-x/core/src");
         let answer = json!({"ok": true, "known": true, "session_id": "cc0f1e", "trust": "cooperative", "mode": null, "cwd": cwd,
                             "name": "redux/x"});
         let unread = json!({"known": true, "session_id": "cc0f1e", "trust": "cooperative", "cwd": cwd});
@@ -201,46 +215,6 @@ mod tests {
         });
         assert!(lookup_expected(&refused, &config(&["*"])), "refused at load");
         assert!(lookup_expected(&load, &config(&["journal", "reflection"])), "named but in no root");
-    }
-
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git").current_dir(dir).args(args).output().expect("git runs");
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
-    }
-
-    /// The workspace layout: a bare repo per project, a worktree per scope, a scope nested
-    /// inside another, and a session whose cwd is a subfolder.
-    #[test]
-    fn a_scope_is_the_deepest_enclosing_worktree_of_a_bare_repo() {
-        let tmp = tempfile::tempdir().unwrap();
-        let projects = tmp.path().join("projects");
-        let p = projects.join("proj");
-        std::fs::create_dir_all(&p).unwrap();
-        git(&p, &["init", "-q", "--bare", ".bare"]);
-        let bare = p.join(".bare");
-        let tree = git(&bare, &["mktree"]);
-        let commit = git(&bare, &["-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "-m", "root", &tree]);
-        git(&bare, &["branch", "dev", &commit]);
-        git(&bare, &["branch", "feat/build", &commit]);
-        git(&bare, &["branch", "feat/build-x", &commit]);
-        git(&bare, &["worktree", "add", "-q", "../dev", "dev"]);
-        git(&bare, &["worktree", "add", "-q", "../redux-build", "feat/build"]);
-        git(&bare, &["worktree", "add", "-q", "../redux-build/x", "feat/build-x"]);
-        std::fs::create_dir_all(p.join("redux-build/x/core/src")).unwrap();
-        std::fs::create_dir_all(p.join("redux-build/docs")).unwrap();
-        std::fs::create_dir_all(p.join("dev/.awm")).unwrap();
-        std::fs::create_dir_all(p.join("loose/a")).unwrap();
-        let at = |rel: &str| scope_of(&p.join(rel), &projects);
-        assert_eq!(at("dev").as_deref(), Some("proj/dev"));
-        assert_eq!(at("dev/.awm").as_deref(), Some("proj/dev"), "a leftover .awm/ marks nothing");
-        assert_eq!(at("redux-build").as_deref(), Some("proj/redux-build"));
-        assert_eq!(at("redux-build/docs").as_deref(), Some("proj/redux-build"));
-        assert_eq!(at("redux-build/x").as_deref(), Some("proj/redux-build/x"), "the nested worktree wins");
-        assert_eq!(at("redux-build/x/core/src").as_deref(), Some("proj/redux-build/x"));
-        assert_eq!(at("loose/a").as_deref(), Some("proj/loose/a"), "under no worktree: its own path");
-        assert_eq!(at("").as_deref(), None);
-        assert_eq!(scope_of(tmp.path(), &projects), None);
     }
 
     #[test]

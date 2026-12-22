@@ -232,14 +232,14 @@ async fn context(gw: &Gateway, h: &HeaderMap, default: Surface) -> Result<CallCo
         // A local request with no pid comes from no session: a user's tool on this node.
         // A service that forwards a session's pid acts for that session.
         let lookup = match pid.map(str::parse::<u32>) {
-            Some(Ok(pid)) => gw.resolve_caller(pid).await,
+            Some(Ok(pid)) => gw.resolve_caller(pid, header(h, awm_proto::native::SESSION_KEY_HEADER)).await,
             Some(Err(_)) => crate::caller::Lookup::Failed,
             None => crate::caller::Lookup::NoOwner { mode: None },
         };
         if let crate::caller::Lookup::Session(a) = &lookup {
             session_pid = a.get(crate::caller::FOUND_PID).and_then(Value::as_u64).map(|p| p as u32);
         }
-        mode = crate::caller::fill(&mut caller, &lookup, &gw.projects_dir());
+        mode = crate::caller::fill(&mut caller, &lookup, &gw.projects());
     }
     let as_ = header(h, "x-awm-as").map(str::to_string);
     Ok(CallContext { caller, as_, surface, plugin, mode, pid: session_pid, stable: false })
@@ -254,8 +254,9 @@ fn page_plugin(referer: &str) -> Option<String> {
     Some(plugin.to_string())
 }
 
+/// A probe that names no session sees no private plugin.
 async fn status(State(gw): Gw) -> Json<Value> {
-    Json(gw.status())
+    Json(gw.status(&Caller::default()))
 }
 
 #[derive(Deserialize)]
@@ -322,8 +323,9 @@ struct UsageQuery {
     days: Option<i64>,
 }
 
-async fn usage_get(State(gw): Gw, Query(q): Query<UsageQuery>) -> Json<Value> {
-    Json(json!(gw.usage.tally(q.days.unwrap_or(crate::usage::WINDOW_DAYS))))
+async fn usage_get(State(gw): Gw, h: HeaderMap, Query(q): Query<UsageQuery>) -> Result<Json<Value>, ApiError> {
+    let ctx = context(&gw, &h, Surface::Http).await?;
+    Ok(Json(gw.usage_view(q.days.unwrap_or(crate::usage::WINDOW_DAYS), &ctx.caller)))
 }
 
 async fn usage_post(State(gw): Gw, Json(ev): Json<UsageEvent>) -> Result<Json<Value>, ApiError> {
@@ -563,8 +565,9 @@ async fn contract_providers(State(gw): Gw, Path(contract): Path<String>) -> Resu
     Ok(Json(json!(gw.providers(&name, major))))
 }
 
-async fn plugins(State(gw): Gw) -> Json<Value> {
-    Json(gw.load_snapshot())
+async fn plugins(State(gw): Gw, h: HeaderMap) -> Result<Json<Value>, ApiError> {
+    let ctx = context(&gw, &h, Surface::Http).await?;
+    Ok(Json(gw.plugins_view(&ctx.caller)))
 }
 
 async fn reload(State(gw): Gw, h: HeaderMap, body: Option<Json<Value>>) -> Result<Json<Value>, ApiError> {
@@ -578,11 +581,14 @@ struct InstallBody {
     sources: Vec<String>,
     #[serde(default)]
     approval: Option<String>,
+    #[serde(flatten)]
+    home: Option<crate::install::Home>,
 }
 
 async fn install(State(gw): Gw, h: HeaderMap, Json(body): Json<InstallBody>) -> Result<Json<Value>, ApiError> {
     refuse_token(&h)?;
-    gw.install(&body.sources, body.approval.as_deref(), None).await.map(Json)
+    let ctx = context(&gw, &h, Surface::Http).await?;
+    gw.install(&body.sources, body.approval.as_deref(), body.home, &ctx.caller).await.map(Json)
 }
 
 #[derive(Deserialize)]

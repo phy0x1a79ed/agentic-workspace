@@ -124,7 +124,9 @@ impl Chrome {
             }
             if tony {
                 let t = tony_profile.filter(|t| t.is_dir()).ok_or_else(|| anyhow::anyhow!("no copy of Tony's profile is configured on this browser"))?;
-                copy_profile(&t, &p)?;
+                let started = Instant::now();
+                let bytes = copy_profile(&t, &p, Path::new(""))?;
+                tracing::info!(mb = bytes >> 20, secs = started.elapsed().as_secs_f32(), "copied Tony's profile for a seat");
             } else {
                 std::fs::create_dir_all(&p)?;
             }
@@ -208,14 +210,29 @@ pub fn container_name(short: &str) -> String {
     format!("{SEAT_PREFIX}{}", short.to_lowercase().replace('_', "-"))
 }
 
-/// Copy a Chrome profile, keeping symlinks and leaving out its lock files.
-fn copy_profile(from: &Path, to: &Path) -> std::io::Result<()> {
+/// The profile folders Chrome rebuilds on its own, by path from the profile root. A copy
+/// leaves them out, because together they reach gigabytes and a seat waits on the copy.
+///
+/// **CAUTION** Never skip `Service Worker/ScriptCache` without `Service Worker/Database`.
+/// A registration whose scripts are gone fails every extension's worker, the awm one included.
+const REBUILT: [&str; 16] = [
+    "OptGuideOnDeviceModel", "optimization_guide_model_store", "component_crx_cache", "Crash Reports",
+    "GrShaderCache", "GraphiteDawnCache", "ShaderCache",
+    "Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/DawnGraphiteCache", "Default/DawnWebGPUCache",
+    "Default/GrShaderCache", "Default/GraphiteDawnCache", "Default/ShaderCache", "Default/Service Worker/CacheStorage",
+];
+
+/// Copy a Chrome profile, keeping symlinks and leaving out its lock files and the folders
+/// Chrome rebuilds. `at` is `from`'s path within the profile. Answers the bytes copied.
+fn copy_profile(from: &Path, to: &Path, at: &Path) -> std::io::Result<u64> {
     std::fs::create_dir_all(to)?;
+    let mut bytes = 0;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let name = entry.file_name();
         let s = name.to_string_lossy();
-        if s.starts_with("Singleton") || s.ends_with(".lock") {
+        let rel = at.join(&name);
+        if s.starts_with("Singleton") || s.ends_with(".lock") || REBUILT.iter().any(|r| rel == Path::new(r)) {
             continue;
         }
         let (src, dst) = (entry.path(), to.join(&name));
@@ -223,12 +240,12 @@ fn copy_profile(from: &Path, to: &Path) -> std::io::Result<()> {
         if kind.is_symlink() {
             std::os::unix::fs::symlink(std::fs::read_link(&src)?, &dst)?;
         } else if kind.is_dir() {
-            copy_profile(&src, &dst)?;
+            bytes += copy_profile(&src, &dst, &rel)?;
         } else {
-            std::fs::copy(&src, &dst)?;
+            bytes += std::fs::copy(&src, &dst)?;
         }
     }
-    Ok(())
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -244,9 +261,19 @@ mod tests {
         std::fs::write(from.join("SingletonLock"), "").unwrap();
         std::fs::write(from.join("x.lock"), "").unwrap();
         std::os::unix::fs::symlink("Default", from.join("link")).unwrap();
+        for d in ["Default/Cache", "Default/Service Worker/CacheStorage", "Default/Service Worker/ScriptCache", "Default/Service Worker/Database", "OptGuideOnDeviceModel", "Default/Extensions/Cache"] {
+            std::fs::create_dir_all(from.join(d)).unwrap();
+            std::fs::write(from.join(d).join("f"), "x").unwrap();
+        }
         let to = tmp.path().join("q");
-        copy_profile(&from, &to).unwrap();
+        copy_profile(&from, &to, Path::new("")).unwrap();
         assert!(to.join("Default/Cookies").exists());
+        for gone in ["Default/Cache", "Default/Service Worker/CacheStorage", "OptGuideOnDeviceModel"] {
+            assert!(!to.join(gone).exists(), "{gone} should be skipped");
+        }
+        for kept in ["Default/Service Worker/ScriptCache/f", "Default/Service Worker/Database/f", "Default/Extensions/Cache/f"] {
+            assert!(to.join(kept).exists(), "{kept} should be copied");
+        }
         assert!(!to.join("SingletonLock").exists() && !to.join("x.lock").exists());
         assert!(std::fs::symlink_metadata(to.join("link")).unwrap().file_type().is_symlink());
     }

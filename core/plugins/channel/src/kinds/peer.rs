@@ -77,9 +77,11 @@ impl Kind for Peer {
             return vec![];
         }
         let me = call.caller_session().unwrap_or_default().to_string();
+        let sight = awm_sight::Sight::of(call);
         let mut rows = vec![];
         for node in call.hub().nodes_with("reflection") {
             let Ok(out) = backend(call, "reflection", "list_other", json!({}), Some(&node), 20).await else { continue };
+            let out = sight.trim(out, "sessions");
             for s in out["sessions"].as_array().into_iter().flatten().filter(|s| s["session_id"].as_str().is_some_and(|id| id != me)) {
                 let id = s["session_id"].as_str().unwrap_or("");
                 let label = s["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(id);

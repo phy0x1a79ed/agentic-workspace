@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use awm_plugin_sdk::privacy;
+use awm_sight::Sight;
 use awm_store::rusqlite::{Connection, OptionalExtension, Row};
 use serde_json::{json, Map, Value};
 
@@ -125,15 +126,14 @@ impl Op {
 
     /// `ScopeListResponse` as the handler dumps it: `degraded`, `projects` and `tags` only
     /// when set.
-    pub fn search_scopes(&self, ask: &Ask, remote: bool) -> Result<Value, Fail> {
-        let peer = remote;
+    pub fn search_scopes(&self, ask: &Ask, sight: &Sight) -> Result<Value, Fail> {
         let project = ask.project.as_deref().filter(|p| !p.is_empty());
         let table = self.load_tags(project)?;
         let tag = match &ask.tag {
             Some(t) => Some(normalise(&json!([t]))?.into_iter().next().ok_or_else(|| Fail::new("IndexError", "list index out of range"))?),
             None => None,
         };
-        let visible = |info: &ScopeInfo| !(peer && (privacy::hidden(&info.project, Some(&info.scope)) || privacy::hidden_path(&info.worktree)));
+        let visible = |info: &ScopeInfo| !sight.hides(&info.project, Some(&info.scope)) && !sight.hides_path(&info.worktree);
         let shown = |info: &ScopeInfo, table: &Table| visible(info) && tag.as_ref().is_none_or(|t| resolve(table, &info.project, Some(&info.scope)).contains(t));
 
         let status = ask.status.as_deref();
@@ -232,9 +232,7 @@ impl Op {
         if project.is_none() {
             let plimit = query.map(|_| limit.max(0) as usize);
             let mut listing = self.search_projects(query, plimit, ranked_projects.as_deref())?;
-            if peer {
-                listing.retain(|p| !privacy::hidden(&p.name, None));
-            }
+            listing.retain(|p| !sight.hides(&p.name, None));
             for p in listing.iter_mut() {
                 p.tags = resolve(&table, &p.name, None);
             }

@@ -1,4 +1,4 @@
-//! The node's pick: the tools every MCP session lists beside `gateway` and `tools`, chosen
+//! The node's pick: the tools every MCP session lists beside `gateway`, `tools` and `basic`, chosen
 //! daily from what this node's agents call (DECISIONS § surface-model/threshold).
 //!
 //! A tool's day score saturates at [`BOUND`], so one burst cannot rank it, and each day's score
@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 pub const SIZE: usize = 10;
 pub const KEEP_RANK: usize = 12;
 pub const LOG_DAYS: i64 = 31;
+/// Houston's tool for agents. Every session lists it, and it takes no place in the pick.
+pub const BASIC: &str = "basic";
 const BOUND: f64 = 150.0;
 const HALF_LIFE_DAYS: f64 = 7.0;
 pub const FILE: &str = "pick.json";
@@ -92,7 +94,7 @@ pub fn scores(events: &[(NaiveDate, UsageEvent)], today: NaiveDate, marked_since
     let mut calls: BTreeMap<(&str, NaiveDate), u64> = BTreeMap::new();
     for (day, ev) in events {
         let Some(tool) = ev.tool.as_deref() else { continue };
-        if [native::GATEWAY, native::TOOLS].contains(&tool) || !agent_call(*day, ev, marked_since) {
+        if [native::GATEWAY, native::TOOLS, BASIC].contains(&tool) || !agent_call(*day, ev, marked_since) {
             continue;
         }
         *calls.entry((tool, *day)).or_default() += ev.n.unwrap_or(1);
@@ -183,6 +185,7 @@ mod tests {
             (day("2026-12-10"), ev("mcp-before-marks", Surface::Mcp, 50, false)),
             (day("2026-12-10"), ev("cli-before-marks", Surface::Cli, 50, false)),
             (day("2026-12-20"), ev("gateway", Surface::Mcp, 50, true)),
+            (day("2026-12-20"), ev("basic", Surface::Mcp, 50, true)),
         ];
         let s = scores(&rows, today, marked);
         assert_eq!(s.keys().collect::<Vec<_>>(), ["cli-agent", "mcp-before-marks"]);

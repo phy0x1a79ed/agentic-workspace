@@ -5,6 +5,7 @@ pub mod lineage;
 pub mod sessions;
 
 pub mod transcript;
+pub mod read;
 pub mod watcher;
 
 pub mod termscreen;
@@ -20,6 +21,8 @@ pub mod sender;
 pub mod promises;
 pub mod resume;
 pub mod control;
+pub mod plan;
+pub mod work;
 
 pub mod gateway;
 pub mod migrate;
@@ -43,5 +46,6 @@ pub mod hooks;
 pub mod hooks_reconcile;
 pub mod session_events;
 
+pub mod catalogue;
 pub mod verbs;
 pub mod app;

@@ -1,5 +1,5 @@
 # The outsource core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/outsource.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=outsource-1a81ec21f4f4
-file=awm-plugin-outsource-1a81ec21f4f4-linux-x86_64-musl
-sha256=bc6266c0c74344afea617c642daf44153f9f5deb0d6289d4d4128b2a29249487
+version=outsource-15a1be86ac76
+file=awm-plugin-outsource-15a1be86ac76-linux-x86_64-musl
+sha256=49747154a8234c086e224c23ef7418f51e27bee7f7596341a377c3da53ab7e66

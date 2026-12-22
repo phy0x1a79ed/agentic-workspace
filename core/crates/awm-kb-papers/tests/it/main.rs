@@ -3,10 +3,9 @@
 
 use awm_embed::{Embedder, Stub};
 use awm_index::grammar::{parse_source, parse_text};
-use awm_index::Veil;
 use awm_kb_papers::import::{build, make_current, run, Opts};
 use awm_kb_papers::{fields, Papers, NAME};
-use awm_kb_source::{Ask, Source};
+use awm_kb_source::{Ask, Reader, Source};
 use lancedb::arrow::arrow_array::{ArrayRef, Int64Array, ListArray, RecordBatch, StringArray};
 use lancedb::arrow::arrow_array::builder::{ListBuilder, StringBuilder};
 use serde_json::{json, Value};
@@ -117,8 +116,7 @@ async fn ask(src: &Papers, text: Value, filter: Value) -> Vec<String> {
         source: parse_source(&filter, &fields(), NAME, NAME).unwrap(),
         max: 10,
         vector: None,
-        veil: Veil::None,
-        session: None,
+        reader: Reader::default(),
     };
     let out = src.query(ask).await.unwrap();
     out["exact"].as_array().unwrap().iter().map(|h| h["id"].as_str().unwrap().to_string()).collect()
@@ -149,7 +147,7 @@ async fn import_then_query_by_meaning_keyword_and_collection() {
     recent.sort();
     assert_eq!(recent, ["doi:10.1/d", "zotero:users/0/K2"]);
 
-    let whole = src.get("doi:10.1/a", &Veil::None, None).await.unwrap().unwrap();
+    let whole = src.get("doi:10.1/a", &Reader::default()).await.unwrap().unwrap();
     assert_eq!(whole["body"], json!("Heap leaching runs for months.\n\nFerrous iron oxidation drives it."));
     assert_eq!(whole["cited_by"], json!(["doi:10.1/b"]));
 }

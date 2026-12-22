@@ -1,0 +1,28 @@
+{
+ "session_id": "cb4bcde6-73ef-48e5-bc54-87add8a94f6e",
+ "cwd": "/tmp/t10/work",
+ "prompt_id": "0b2fc7e1-db69-4371-be21-4f37f160f967",
+ "permission_mode": "bypassPermissions",
+ "effort": {
+  "level": "medium"
+ },
+ "model": "claude-haiku-5-5",
+ "context_window": {
+  "context_window_size": 1000000
+ },
+ "hook_event_name": "PostToolUse",
+ "tool_name": "Bash",
+ "tool_input": {
+  "command": "echo hello",
+  "description": "Print hello to stdout"
+ },
+ "tool_response": {
+  "stdout": "hello",
+  "stderr": "",
+  "interrupted": false,
+  "isImage": false,
+  "noOutputExpected": false
+ },
+ "tool_use_id": "toolu_017rnce5eu7EvRCWVGRoDSkv",
+ "duration_ms": 61
+}

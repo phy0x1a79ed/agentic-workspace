@@ -10,7 +10,7 @@ description = "AWM rlm-factorio realm service: Factorio appliance (Docker) sessi
 dependencies = [
     "awm-config",
     "awm-persistence",
-    "awm-gatewayclient==0.3.2",
+    "awm-gatewayclient==0.4.0",
     "cryptography>=42",
     "awm-usage",
 ]

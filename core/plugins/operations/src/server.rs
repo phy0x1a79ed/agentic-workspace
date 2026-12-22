@@ -242,6 +242,26 @@ async fn modal_twofa(State(v): S, Query(q): Query<TwofaQ>) -> Response {
     page(&v, "twofa", "2fa", json!({"count": count, "device": q.device, "board_origins": v.board_origins}))
 }
 
+#[derive(serde::Deserialize)]
+struct ServiceQ {
+    node: String,
+    service: String,
+    on: String,
+}
+
+/// One service switch for Houston's frame: the page names the switch, and the tap it asks for names it too.
+async fn modal_service(State(v): S, Query(q): Query<ServiceQ>) -> Response {
+    if let Err(e) = v.approver.service_target(&q.node, &q.service) {
+        return refused(e);
+    }
+    let on = match q.on.as_str() {
+        "1" | "true" => true,
+        "0" | "false" => false,
+        _ => return deny("bad_request", "on is 1 or 0"),
+    };
+    page(&v, "service", "Switch a service", json!({"node": q.node, "service": q.service, "on": on, "board_origins": v.board_origins}))
+}
+
 async fn enrol_page(State(v): S) -> Response {
     page(&v, "enrol", "Enrol a device", json!({}))
 }
@@ -377,7 +397,7 @@ async fn agent(State(v): S, method: Method, h: HeaderMap, Json(b): Json<Value>) 
     }
     let pick = |key| b.get(key).and_then(Value::as_str);
     let note = pick("note_id").filter(|s| !s.is_empty());
-    ok(v.approver.agent(sv(&b, "node"), pick("model"), pick("effort"), note).await)
+    ok(v.approver.agent(sv(&b, "node"), pick("platform").filter(|s| !s.is_empty()), pick("model"), pick("effort"), note).await)
 }
 
 async fn seat_rc(State(v): S, method: Method, h: HeaderMap, Json(b): Json<Value>) -> Response {
@@ -531,6 +551,7 @@ pub fn router(v: Arc<Vault>) -> Router {
         .route("/devices", get(devices_page))
         .route("/modal/approve/{request_id}", get(modal_approve))
         .route("/modal/twofa", get(modal_twofa))
+        .route("/modal/service", get(modal_service))
         .route("/static/{name}", get(asset))
         .route("/api/keys", get(keys))
         .route("/api/enrol/begin", post(enrol_begin))

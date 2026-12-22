@@ -57,8 +57,7 @@ AWM drives Claude Code. A session loads three context tiers: the workspace `AGEN
 ### Set up Claude Code
 
 1. Put the `claude` CLI on `PATH`.
-2. Start awm. On each start, `cch` writes its four hooks, the brief hook among them, into `~/.claude/settings.json` as `cch hook <name>`.
-3. Run `awm/scripts/deploy-hooks.sh`. It writes the other plugins' hooks.
+2. Start awm. On each start, `cch` writes its own hooks, the brief hook among them, into `~/.claude/settings.json` as `cch hook <name>`. It writes the release's other hooks from `core/hooks/table.json` in the same pass, and they run from the deployed checkout.
 
 ### Verify the setup
 
@@ -176,6 +175,21 @@ Use `@awm/client`. Never hand-roll a `fetch`.
 - `apiFetch(path, init?)` JSON-encodes object bodies and turns a non-2xx reply into a typed `HttpError`.
 
 A page may call any tool. The gateway knows the page's plugin by its `Referer` and stamps it on the call.
+
+### Giving a page its own backend
+
+A page that saves needs a service, not a tool. Publish a tool only when an agent or another plugin calls it.
+
+1. Declare a `[[service]]` and the `[[page]]` in `awm-plugin.toml`. Declare no `[[tool]]`.
+2. Register each function in the service, as for a tool.
+3. Post the arguments as a JSON object to `/p/<plugin>/<page>/<function>`. Use `apiFetch` from `@awm/client`, or a plain `fetch` in a page with no build. The reply is the function's result as JSON. A refusal is `{"detail": …}`.
+4. Open a WebSocket at `/p/<plugin>/<page>/<kind>` for a session of that kind. Send the session's init object as the first frame.
+
+The portal sends each call and session straight to the service's socket, so an open page keeps working while the gateway restarts or stays down. Only a signed-in person reaches them.
+
+**CAUTION** A service that publishes a tool answers no page call, because the call would skip the tool's level and mode checks.
+
+Keep the plugin of a private project in that project's own repository. Run `awm install <folder>` on it. The install records the project and scope that hold the folder, and sessions outside a private one do not see the plugin. Pass `--project` and `--scope` for a folder that no scope holds.
 
 ## Running the gateway
 
