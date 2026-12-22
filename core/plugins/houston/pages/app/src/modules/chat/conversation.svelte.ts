@@ -1,9 +1,10 @@
 import { ApiError, type Api } from '../../lib/api';
+import type { Delivery } from './draft';
 import type { ConvPage, Item, LiveText, LivePush, Queued, RunState } from '../../lib/types';
 
 const PAGE = 60;
 
-export interface Pending { key: number; text: string; at: number; after: string | null; status: 'sending' | 'sent' | 'feedback' | 'failed'; error?: string }
+export interface Pending { key: number; text: string; deliver: Delivery; at: number; after: string | null; status: 'sending' | 'sent' | 'feedback' | 'failed'; error?: string }
 
 type News = Omit<ConvPage, 'start'>;
 
@@ -76,8 +77,8 @@ export class Conversation {
     }
   }
 
-  async send(text: string): Promise<void> {
-    const p: Pending = { key: ++this.seq, text, at: Date.now(), after: this.items.at(-1)?.id ?? null, status: 'sending' };
+  async send(text: string, deliver: Delivery): Promise<void> {
+    const p: Pending = { key: ++this.seq, text, deliver, at: Date.now(), after: this.items.at(-1)?.id ?? null, status: 'sending' };
     this.pending = [...this.pending, p];
     await this.deliver(p);
   }
@@ -94,7 +95,7 @@ export class Conversation {
   private async deliver(p: Pending): Promise<void> {
     this.setPending(p.key, { status: 'sending', error: undefined });
     try {
-      const done = await this.api.send(this.node, this.id, p.text);
+      const done = await p.deliver();
       this.setPending(p.key, { status: done.feedback ? 'feedback' : 'sent' });
     } catch (e) {
       this.setPending(p.key, { status: 'failed', error: e instanceof ApiError ? e.detail || e.code : 'Not sent' });

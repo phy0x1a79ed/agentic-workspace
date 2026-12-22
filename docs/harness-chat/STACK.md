@@ -21,13 +21,9 @@ Tony, 2026-12-17: "I can't use the Claude app and Claude like remote control to 
 
 The build runs release by release. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways".
 
-Topic now: **weekly-quotas**. Tony asked "can we have some alcor service to get the currently weekly quota's for each subscription?" and "some math would be helpful to actually tell me how much to speed up/slow down by?" The secretary could use the same figures.
+Topic now: **events/organization**. Tony asked "Let's review events. I'm starting to think its poorly named. It also shares some overlap with files." Decide what belongs together before choosing the name.
 
-Checked on 2026-12-20. Alcor's roster already receives the harness allowances. Read them through `gateway nodes`. Four machines report the same Claude and Codex limits. Count each subscription once. OpenRouter reports a credit balance. Alcor can run Chrome in a container if another provider needs it.
-
-Tony chose adaptive daily budgets. Alcor's telemetry service provides the history and calculations for Houston and the secretary. The open question is where Tony wants to see the figures in Houston.
-
-Alcor's roster replaces the previous reading. Save a history to learn a typical week. On 2026-12-21 all four hosts reported the next reset on Saturday, December 26. Claude printed 3 pm and Codex reported 2:58:37 pm BC time. Keep each reset separate.
+An agent can attach a live file path to a Markdown report. The session opens that path in Files. Closing the report moves it to History. Tony wants to discuss Claude-style HTML artifacts here. Keep the GUI walkthrough separate.
 
 State, 2026-12-20:
 - **Live:** awm release d7d0a511, with the fork link, the tree that goes round, joined waiting messages, Retire, maths and `basic` on every session's list. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair, capella and lyra; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`. lyra's and capella's lists gained `cxh` and `houston-node` in place on 2026-12-20, with `DSH_OPENROUTER_PROVIDER = "morph/fp8"` in `[env]` as on mizar (copies `.awm/config.toml.pre-harnesses-20261220`); the cloud inventory holds neither, so a cloud awm_config run drops them.
@@ -43,6 +39,7 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Waiting on the user
 
+- events/organization: should things that need a reply and things to keep share a home?
 - weekly-quotas/display: where should Houston show the weekly figures?
 - The Retire button, live in d7d0a511. Tony: "cant retire session on houston, no button". The button was there but styled as a dim label, and it now has a border. That this was the cause is a guess. If he still sees none, ask which session: the button needs the session to be in Houston's list.
 - Whether the tree now shows gen3d/solver hanging off gen3d/topology.
@@ -52,7 +49,10 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Stack (top first)
 
-- weekly-quotas: the current topic, above.
+- events/organization: review the purpose and name of Events.
+  - artifacts: "Do you know of Claude's HTML report system? Artifacts? Can we discuss adding that to Houston as part of events?"
+  - files: "Speaking of files, it can leave the scope and I'm starting to question its usefulness". Review what belongs to the session and what belongs to the machine.
+- weekly-quotas: the service is live. Return to the display question after Events.
   - display: decide where to show usage and pace.
 - capella-listing: seen 2026-12-20 from mizar. `reflection list_other` with `node: capella` printed each session three times, labelled capella, lyra and mizar, and answered "node capella is not in the catalogue". `harness-ds list` refused `node` minutes after dsh came up on lyra and capella. Not rechecked. Check that DeepSeek sessions there show in Houston and start from it: the setup was tested on each node, not through Houston.
 - inventory: the cloud inventory does not hold the plugin lists that were edited in place on altair, lyra and capella, so a cloud awm_config run drops them.
@@ -91,7 +91,6 @@ Give each parallel subagent its own worktree and branch, because they share this
     - Found: awm's `scopeview` service already has this as a Svelte page. Sentences cite down to table rows through question, figure, interpretation, point and prose. The page takes node, project and scope from its address.
     - Proposed: the tab frames that page for the session's scope, so it has one home and Houston follows its changes. Not checked: how it looks on a phone. Its panels sit side by side.
     - The service is switched off on mizar and altair (`.awm/enabled.json`), so it must be switched on again first. Why it is off is not known. The example study is on altair, `projects/cyanoverse/engcyc-visualizer`.
-- artifacts (later): "in the future we may want to replicate other parts of Claude, like the artifact system"
 
 ## Facts found
 
@@ -188,13 +187,21 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Workers
 
-The quota worker returned the history and pacing calculations for review. See `API.md` under Weekly quotas.
+The drafts worker finished the chat changes. Browser checks covered switching devices and retrying an old message after a newer draft arrived.
+
+The Events review found that a review approval covers the text. Changing a linked file leaves that approval valid. Discuss which version a review of an HTML report should cover.
+
+Tony leads the GUI walkthrough with `houston-gui/redesign` in `awm/houston-gui` on mizar. Keep the redesign discussion there and the support queue here.
+
+Release `e2e36b29` shipped weekly quotas on alcor. See `API.md` under Weekly quotas.
 
 Release `bbe9061f` shipped the slash menu. All 18 Houston tests passed. Browser checks with a mock API covered Claude, Codex and DeepSeek. The menu omits project and synced skills. It leaves Claude's `/usage` disabled because only its headless form was verified.
 
 Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4 (journal 5704341c-cf6a-4704-8443-fe0a54597f9b).
 
 ## Closed
+
+- chat/drafts: save unsent text on the Houston server.
 
 - weekly-quotas/patterns: let the usual weekly pattern shape the daily budget.
 

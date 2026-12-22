@@ -462,3 +462,13 @@ Tony said "Like typically I'd be at x usage now and so we are above or below etc
 Compare current usage with typical usage at the same point in past weeks. Give busier days a larger share of the remaining quota. Keep the target at 100% by each reset. Use an even pace while the history builds.
 
 Alcor's telemetry service provides this calculation to both readers. See `API.md` under Weekly quotas.
+
+## chat/drafts, 2026-12-21
+
+Where should Houston keep unfinished messages?
+
+Tony asked for "text entered into a chat gets persisted somehow? server side".
+
+Keep unsent text in Houston on mizar. Each chat has a separate draft. If two browsers edit the same draft, let Tony choose which text to keep. Clear the sent version when the message goes through. Keep attached files local to the browser until send.
+
+See `API.md` under Drafts.
