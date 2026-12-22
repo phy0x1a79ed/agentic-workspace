@@ -624,7 +624,7 @@ async fn a14_a15_a16_caller_verbs() {
     let id = award_to(&mut p, &mut c, 1.0).await;
     p.settle(&id, Outcome::Broken { message: "boom".into() }).await;
     let st = c.status(&id).await;
-    assert_eq!(st.phase, Phase::Failed { name: raise::NO_BIDS.into(), message: "no eligible provider; earlier: p could not stage: boom".into() });
+    assert_eq!(st.phase, Phase::Failed { name: raise::STAGING_FAILED.into(), message: "no eligible provider; earlier: p could not stage: boom".into() });
 
     // A job that ran and failed is the result: it settles with its error, with no second round.
     let id = award_to(&mut p, &mut c, 1.0).await;
@@ -674,7 +674,7 @@ async fn a20_dropped_link_and_reregister() {
     while seen != (true, true) {
         let ev = c.event().await;
         seen.0 |= ev.promise == ida && matches!(ev.phase, Phase::Settled { .. });
-        seen.1 |= ev.promise == idb && matches!(&ev.phase, Phase::Failed { name, .. } if name == raise::NO_BIDS);
+        seen.1 |= ev.promise == idb && matches!(&ev.phase, Phase::Failed { name, .. } if name == raise::STAGING_FAILED);
     }
     assert!(matches!(c.status(&ida).await.phase, Phase::Settled { .. }));
 }

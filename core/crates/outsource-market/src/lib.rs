@@ -596,7 +596,8 @@ impl Inner {
         self.set_phase(id, Phase::Failed { name: name.into(), message: message.into() });
     }
 
-    /// Fails with `NoBids`, naming each provider the round left out and each award that broke before.
+    /// Fails with `StagingFailed` when an award broke before its job started, else `NoBids`,
+    /// naming each provider the round left out and each award that broke.
     fn no_bids(&mut self, id: &str, why: &str) {
         let p = &self.promises[id];
         let earlier: Vec<String> = p.excluded.iter().map(|(p, m)| format!("{p} could not stage: {m}")).collect();
@@ -607,7 +608,8 @@ impl Inner {
         if !earlier.is_empty() {
             message += &format!("; earlier: {}", earlier.join("; "));
         }
-        self.fail(id, raise::NO_BIDS, &message);
+        let name = if earlier.is_empty() { raise::NO_BIDS } else { raise::STAGING_FAILED };
+        self.fail(id, name, &message);
     }
 
     /// The weights an offer's scoring names.

@@ -389,21 +389,25 @@ async fn vanished_task_without_exit_is_settled_as_failed() {
 fn a_memory_kill_ends_the_task_and_names_the_cause() {
     let v1 = ("4:memory:/slurm/uid_1/job_7/step_batch/task_0\n0::/\n", "memory/slurm/uid_1/job_7/step_batch/task_0/memory.oom_control");
     let v2 = ("0::/system.slice/slurmstepd.scope/job_7/step_batch/user/task_0\n", "system.slice/slurmstepd.scope/job_7/step_batch/memory.events");
-    for (proc, counter) in [v1, v2] {
-        for (cmd, kills, exit) in [("sleep 60", 1, "137 OUT_OF_MEMORY"), ("sh -c 'exit 3'", 1, "3 OUT_OF_MEMORY"), ("sh -c 'exit 3'", 0, "3")] {
-            let dir = tempfile::tempdir().unwrap();
-            let (root, at) = (dir.path().join("cg"), dir.path().join("cg").join(counter));
-            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            std::fs::write(&at, format!("oom 9\noom_kill {kills}\n")).unwrap();
-            let cgroup = dir.path().join("cgroup");
-            std::fs::write(&cgroup, proc).unwrap();
-            let script = watched(cmd, cgroup.to_str().unwrap(), root.to_str().unwrap());
-            let began = std::time::Instant::now();
-            std::process::Command::new("sh").arg("-c").arg(script).current_dir(dir.path()).status().unwrap();
-            assert_eq!(std::fs::read_to_string(dir.path().join("exit")).unwrap().trim(), exit, "{counter}");
-            assert!(began.elapsed().as_secs() < 30);
+    std::thread::scope(|threads| {
+        for (proc, counter) in [v1, v2] {
+            for (cmd, kills, exit) in [("sleep 60", 1, "137 OUT_OF_MEMORY"), ("sh -c 'exit 3'", 1, "3 OUT_OF_MEMORY"), ("sh -c 'exit 3'", 0, "3")] {
+                threads.spawn(move || {
+                    let dir = tempfile::tempdir().unwrap();
+                    let (root, at) = (dir.path().join("cg"), dir.path().join("cg").join(counter));
+                    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                    std::fs::write(&at, format!("oom 9\noom_kill {kills}\n")).unwrap();
+                    let cgroup = dir.path().join("cgroup");
+                    std::fs::write(&cgroup, proc).unwrap();
+                    let script = watched(cmd, cgroup.to_str().unwrap(), root.to_str().unwrap());
+                    let began = std::time::Instant::now();
+                    std::process::Command::new("sh").arg("-c").arg(script).current_dir(dir.path()).status().unwrap();
+                    assert_eq!(std::fs::read_to_string(dir.path().join("exit")).unwrap().trim(), exit, "{counter}");
+                    assert!(began.elapsed().as_secs() < 30);
+                });
+            }
         }
-    }
+    });
 }
 
 #[tokio::test(start_paused = true)]

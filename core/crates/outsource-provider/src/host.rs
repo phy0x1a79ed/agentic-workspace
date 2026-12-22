@@ -4,10 +4,30 @@
 
 use crate::jobs::q;
 use anyhow::bail;
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+use tokio::sync::Semaphore;
+
+/// Most scripts this process runs at once on one ssh destination.
+const SESSIONS: usize = 4;
+/// Most transfers this process runs at once over one route. They share the destination's one
+/// connection, so more gain no speed.
+const COPIES: usize = 2;
+
+/// The process-wide limit named `key`, made with `n` permits the first time it is asked for.
+fn limit(key: String, n: usize) -> Arc<Semaphore> {
+    static LIMITS: Mutex<Option<HashMap<String, Arc<Semaphore>>>> = Mutex::new(None);
+    LIMITS.lock().unwrap().get_or_insert_default().entry(key).or_insert_with(|| Arc::new(Semaphore::new(n))).clone()
+}
+
+/// The limit on transfers over the route `ssh`.
+pub fn copies(ssh: &str) -> Arc<Semaphore> {
+    limit(format!("copy {ssh}"), COPIES)
+}
 
 /// What a script run printed, and whether it exited zero.
 pub struct Ran {
@@ -19,12 +39,15 @@ pub struct Ran {
 #[derive(Debug, Clone, Default)]
 pub struct Host {
     ssh: Option<String>,
+    /// Shared by every `Host` of the same destination.
+    sessions: Option<Arc<Semaphore>>,
 }
 
 impl Host {
     /// `None` is this host; `Some` is an ssh destination, e.g. `fir`.
     pub fn new(ssh: Option<String>) -> Host {
-        Host { ssh }
+        let sessions = ssh.as_ref().map(|s| limit(format!("session {s}"), SESSIONS));
+        Host { ssh, sessions }
     }
 
     pub fn is_local(&self) -> bool {
@@ -57,6 +80,10 @@ impl Host {
 
     /// Like `sh`, but a script that exits nonzero still returns what it printed.
     pub async fn run(&self, script: &str) -> anyhow::Result<Ran> {
+        let _session = match &self.sessions {
+            Some(s) => Some(s.acquire().await?),
+            None => None,
+        };
         let mut child = self
             .command()
             .stdin(Stdio::piped())

@@ -5,7 +5,7 @@
 
 use crate::backend::{fill, parse_stats, template_vars, Backend, Done, End, JobSpec, RUN_SH};
 use crate::config::ProviderConfig;
-use crate::host::Host;
+use crate::host::{copies, Host};
 use crate::index::{normalize, Entry, Flight, Found, Index, Pair};
 use crate::jobs::{find_cargo, find_on_path, glob_match, is_local_route, once, q};
 use crate::local::LocalBackend;
@@ -187,6 +187,14 @@ struct Source<'a> {
     holder: &'a str,
     route: Option<&'a str>,
     path: Option<&'a str>,
+}
+
+/// A claimed copy: its index entry, and where the material comes from as in `Source`.
+struct Copy {
+    eid: u64,
+    holder: ProviderId,
+    route: Option<String>,
+    src: String,
 }
 
 fn resolve(resolved: &Resolved, id: &str) -> Id {
@@ -1047,7 +1055,7 @@ impl Inner {
                 }
                 "task" | "cargo" => here.extend(self.compute(promise, idx, step, set, &mut resolved, run).await?),
                 "prep" => {
-                    here.extend(self.prep(promise, idx, step, set, &mut resolved).await?);
+                    here.extend(self.prep(promise, step, set, &mut resolved).await?);
                     add(&mut run.stats.stage_s, t);
                 }
                 other => return Err(format!("unknown op {other}")),
@@ -1149,7 +1157,7 @@ impl Inner {
                 Act::Wait(mut rx) => while rx.changed().await.is_ok() {},
                 Act::Run(eid, typed) => {
                     let t = Instant::now();
-                    let received = self.receive(promise, set, stage_sources(step, resolved)).await;
+                    let received = self.receive(promise, set, stage_sources(step, resolved), false).await;
                     add(&mut run.stats.stage_s, t);
                     let made = match received {
                         Ok(()) => self.run_job(promise, idx, step, set, resolved, run).await,
@@ -1429,99 +1437,92 @@ impl Inner {
         self.work_dir.with_file_name("held").join(id)
     }
 
-    /// Has each holder this provider has no route to push its material into `held/<id>/` here,
-    /// through the market, and holds it under `pairs`. Items are `(id, src, pairs)`.
-    async fn receive(&self, promise: &str, set: &OfferSet, items: Vec<(Id, Option<String>, Vec<Pair>)>) -> Result<(), String> {
+    /// Brings each material not held here into `held/<id>/`, one at a time, and holds it under
+    /// `pairs`: a holder this provider has no route to pushes it, asked through the market, and
+    /// with `pull` this provider fetches the others over its own routes. Items are `(id, src, pairs)`.
+    async fn receive(&self, promise: &str, set: &OfferSet, items: Vec<(Id, Option<String>, Vec<Pair>)>, pull: bool) -> Result<(), String> {
         for (id, src, pairs) in items {
-            let (holder, src) = {
-                let st = self.state.lock().unwrap();
-                if st.instances.contains_key(&id) || self.held_here(set, &id).is_some() {
-                    continue;
-                }
-                match self.nearest(set, &id, 0.0, &|_| true) {
-                    Some(Source { route: None, holder, path, .. }) => {
-                        let src = src.or(path.map(String::from)).ok_or_else(|| format!("cannot stage {id}: no path in its fact or spec"))?;
-                        (holder.to_string(), src)
-                    }
-                    _ => continue,
-                }
-            };
-            let dir = self.held_dir(&id);
-            let ask = TransferArgs { from: holder, to: self.cfg.id.clone(), src: src.clone(), dest: dir.to_string_lossy().into(), files: vec![], via: self.cfg.ingress.clone() };
-            self.ask_market(promise, Msg::Transfer(ask)).await.map_err(|e| format!("cannot stage {id}: {e}"))?;
-            let path = dir.join(Path::new(src.trim_end_matches('/')).file_name().ok_or_else(|| format!("{src} has no base name"))?);
-            let files = self.host.files(&path).await.map_err(|e| format!("cannot stage {id}: {e}"))?;
+            let Some(copy) = self.claim(promise, set, &id, src, pairs, pull).await? else { continue };
+            let made = self.copy_in(promise, &id, &copy).await;
             let mut st = self.state.lock().unwrap();
-            st.index.insert(Entry { pairs, slots: [(OUT.to_string(), id.clone())].into(), flight: None });
-            st.instances.insert(id, Instance::of(path, &files, |f| !f.is_empty()));
-            self.persist(&st);
+            st.waiters.remove(&copy.eid);
+            match made {
+                Ok(instance) => {
+                    st.index.finish(copy.eid);
+                    st.instances.insert(id, instance);
+                    self.persist(&st);
+                }
+                Err(e) => {
+                    st.index.remove(copy.eid);
+                    return Err(format!("cannot stage {id}: {e}"));
+                }
+            }
         }
         Ok(())
     }
 
-    /// Settles a `prep` step: fetches each staged material not already held into `held/<id>/`,
-    /// holds it, and pulls the environment image. Returns the ids now held here.
-    async fn prep(self: &Arc<Self>, promise: &str, idx: usize, step: &Step, set: &OfferSet, resolved: &mut Resolved) -> Result<Vec<Id>, String> {
+    /// Waits out any copy of `id` in flight, then claims its copy for `promise`, so later callers
+    /// wait on this one; `None` when there is nothing to copy. A caller finishes one claim before
+    /// it makes the next, so two jobs never wait on each other. A copier that fails or is
+    /// cancelled wakes its waiters, and one of them claims.
+    async fn claim(&self, promise: &str, set: &OfferSet, id: &str, src: Option<String>, pairs: Vec<Pair>, pull: bool) -> Result<Option<Copy>, String> {
+        loop {
+            let mut in_flight = {
+                let mut st = self.state.lock().unwrap();
+                if st.instances.contains_key(id) || self.held_here(set, id).is_some() {
+                    return Ok(None);
+                }
+                match st.index.flying(id, promise).and_then(|eid| st.waiters.get(&eid)) {
+                    Some(w) => w.subscribe(),
+                    None => {
+                        let (holder, route, path) = match self.nearest(set, id, 0.0, &|_| true) {
+                            Some(Source { route, holder, path, .. }) if pull || route.is_none() => (holder.to_string(), route.map(String::from), path),
+                            None if pull => return Err(format!("cannot stage {id}: no route to a holder")),
+                            _ => return Ok(None),
+                        };
+                        let src = src.or(path.map(String::from)).ok_or_else(|| format!("cannot stage {id}: no path in its fact or spec"))?;
+                        let flight = Some(Flight { since: Instant::now(), est: self.cfg.route_overhead_s, owner: promise.into() });
+                        let eid = st.index.insert(Entry { pairs, slots: [(OUT.to_string(), id.to_string())].into(), flight });
+                        st.waiters.insert(eid, watch::channel(()).0);
+                        return Ok(Some(Copy { eid, holder, route, src }));
+                    }
+                }
+            };
+            while in_flight.changed().await.is_ok() {}
+        }
+    }
+
+    async fn copy_in(&self, promise: &str, id: &str, copy: &Copy) -> Result<Instance, String> {
+        let (dir, src) = (self.held_dir(id), &copy.src);
+        let base = Path::new(src.trim_end_matches('/')).file_name().ok_or_else(|| format!("{src} has no base name"))?;
+        match &copy.route {
+            None => {
+                let ask = TransferArgs { from: copy.holder.clone(), to: self.cfg.id.clone(), src: src.clone(), dest: dir.to_string_lossy().into(), files: vec![], via: self.cfg.ingress.clone() };
+                self.ask_market(promise, Msg::Transfer(ask)).await?;
+            }
+            Some(route) => {
+                let copy = if is_local_route(route) { format!("cp -a {} \"$t\"/", q(src)) } else { format!("rsync -a {} \"$t\"/", q(&format!("{route}:{src}"))) };
+                let made = once(&q(&dir.to_string_lossy()), &format!("mkdir -p \"$t\" && {copy}"));
+                self.host.sh(&format!("set -e\nmkdir -p {}\n{made}\n", q(&self.work_dir.with_file_name("held").to_string_lossy()))).await.map_err(|e| e.to_string())?;
+            }
+        }
+        let path = dir.join(base);
+        let files = self.host.files(&path).await.map_err(|e| e.to_string())?;
+        Ok(Instance::of(path, &files, |f| !f.is_empty()))
+    }
+
+    /// Settles a `prep` step: brings in each staged material not already held and pulls the
+    /// environment image. Returns the ids now held here.
+    async fn prep(self: &Arc<Self>, promise: &str, step: &Step, set: &OfferSet, resolved: &mut Resolved) -> Result<Vec<Id>, String> {
         self.resolve_staged(step, resolved).await;
-        self.receive(promise, set, stage_sources(step, resolved)).await?;
-        let mut lines = self.script_head(promise, idx);
-        let (mut ids, mut fetched) = (vec![], vec![]);
-        {
-            let mut st = self.state.lock().unwrap();
-            for item in step.spec["stage"].as_object().into_iter().flat_map(|m| m.values()) {
-                let id = item["id"].as_str().ok_or("stage item has no id")?;
-                let held = resolve(resolved, id);
-                ids.push(held.clone());
-                if st.instances.contains_key(&held) || self.held_here(set, id).is_some() {
-                    continue;
-                }
-                let Some(Source { route: Some(route), path, .. }) = self.nearest(set, id, 0.0, &|_| false) else {
-                    return Err(format!("cannot stage {id}: no route to a holder"));
-                };
-                let src = item["src"].as_str().or(path).ok_or_else(|| format!("cannot stage {id}: no path in its fact or spec"))?;
-                let dir = self.held_dir(id);
-                lines.push(format!("mkdir -p {}", q(&self.work_dir.with_file_name("held").to_string_lossy())));
-                let d = q(&dir.to_string_lossy());
-                let copy = if is_local_route(route) {
-                    format!("cp -a {} \"$t\"/", q(src))
-                } else {
-                    format!("rsync -a {} \"$t\"/", q(&format!("{route}:{src}")))
-                };
-                lines.push(once(&d, &format!("mkdir -p \"$t\" && {copy}")));
-                let base = Path::new(src.trim_end_matches('/')).file_name().ok_or_else(|| format!("{src} has no base name"))?;
-                let pairs = stage_pairs(item, id);
-                let flight = Some(Flight { since: Instant::now(), est: self.cfg.route_overhead_s, owner: promise.into() });
-                let eid = st.index.insert(Entry { pairs, slots: [(OUT.to_string(), id.to_string())].into(), flight });
-                st.waiters.insert(eid, watch::channel(()).0);
-                fetched.push((id.to_string(), dir.join(base), eid));
-            }
-        }
+        let items = stage_sources(step, resolved);
+        let ids = items.iter().map(|i| i.0.clone()).collect();
+        self.receive(promise, set, items, true).await?;
         if let (Some(Env { id, image: Image::Pull(container) }), Some(apptainer)) = (self.env_of(step)?, &self.apptainer) {
-            lines.extend(self.pull_lines(&id, &container, apptainer));
+            let pull = format!("set -e\n{}\n", self.pull_lines(&id, &container, apptainer).join("\n"));
+            self.host.sh(&pull).await.map_err(|e| format!("pulling {container}: {e}"))?;
         }
-        let mut ran = if lines.len() > 2 { self.host.sh(&(lines.join("\n") + "\n")).await.map(drop).map_err(|e| format!("prep failed: {e}")) } else { Ok(()) };
-        let mut made = vec![];
-        for (id, path, _) in &fetched {
-            if ran.is_ok() {
-                match self.host.files(path).await {
-                    Ok(files) => made.push((id.clone(), Instance::of(path.clone(), &files, |f| !f.is_empty()))),
-                    Err(e) => ran = Err(format!("prep: {e}")),
-                }
-            }
-        }
-        let mut st = self.state.lock().unwrap();
-        if ran.is_ok() {
-            st.instances.extend(made);
-        }
-        for (_, _, eid) in fetched {
-            match &ran {
-                Ok(()) => st.index.finish(eid),
-                Err(_) => st.index.remove(eid),
-            }
-            st.waiters.remove(&eid);
-        }
-        self.persist(&st);
-        ran.map(|()| ids)
+        Ok(ids)
     }
 
     /// The first lines of a script run on the host: stop at the first failure, in the step's work dir.
@@ -1545,7 +1546,7 @@ impl Inner {
         let files_only = step.spec["files"].as_bool().unwrap_or(false);
         if !files_only {
             let items = ids.iter().map(|id| (id.clone(), step.spec["src"][id].as_str().map(String::from), stage_pairs(&Value::Null, id))).collect();
-            self.receive(promise, set, items).await?;
+            self.receive(promise, set, items, false).await?;
         }
         let workdir = self.work_dir.join(format!("{promise}-{idx}"));
         let mut lines = self.script_head(promise, idx);
@@ -1606,6 +1607,11 @@ impl Inner {
             lines.push(format!("printf '%s\\n' {} > \"$l\"", a.files.iter().map(|f| q(f)).collect::<Vec<_>>().join(" ")));
         }
         lines.push(copy_line(route, hop, push, &a.src, &a.dest, (!a.files.is_empty()).then_some("\"$l\"")));
+        let limit = (hop.is_some() || !is_local_route(route)).then(|| copies(route));
+        let _slot = match &limit {
+            Some(l) => l.acquire().await.ok(),
+            None => None,
+        };
         match self.host.sh(&(lines.join("\n") + "\n")).await {
             Ok(_) => Msg::Return(Value::Null),
             Err(e) => raise_msg(TRANSFER_FAILED, e.to_string()),
