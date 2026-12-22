@@ -15,6 +15,8 @@ const qs = (o: Record<string, string | number | undefined>): URLSearchParams =>
   new URLSearchParams(Object.entries(o).filter((e): e is [string, string | number] => e[1] !== undefined).map(([k, v]) => [k, String(v)]));
 
 export interface ReadOpts { before?: string; after?: string; limit?: number }
+export interface Draft { text: string; version: number }
+export interface Sent { submitted: boolean; confirmed: boolean; feedback?: boolean; draft_version?: number }
 export interface StartArgs { node: string; platform: Platform; model: string; effort: string }
 
 /** Every request of docs/harness-chat/API.md, typed. */
@@ -63,8 +65,16 @@ export class Api {
     return this.request('GET', `${this.sessionPath(node, id)}/read?${qs({ ...opts })}`);
   }
 
-  send(node: string, id: string, text: string): Promise<{ submitted: boolean; confirmed: boolean; feedback?: boolean }> {
-    return this.request('POST', `${this.sessionPath(node, id)}/send`, { text });
+  draft(node: string, id: string): Promise<Draft> {
+    return this.request('GET', `${this.sessionPath(node, id)}/draft`);
+  }
+
+  saveDraft(node: string, id: string, draft: Draft): Promise<Draft> {
+    return this.request('POST', `${this.sessionPath(node, id)}/draft`, draft, true);
+  }
+
+  send(node: string, id: string, text: string, draft_version?: number): Promise<Sent> {
+    return this.request('POST', `${this.sessionPath(node, id)}/send`, { text, draft_version });
   }
 
   interrupt(node: string, id: string): Promise<{ interrupted: boolean }> {
@@ -197,14 +207,16 @@ export class Api {
     for (const fn of this.pushListeners) fn(push);
   }
 
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async request<T>(method: string, path: string, body?: unknown, keepalive = false): Promise<T> {
+    const payload = body === undefined ? undefined : body instanceof Blob ? body : JSON.stringify(body);
     let res: Response;
     try {
       res = await fetch(path, {
         method,
         credentials: 'same-origin',
         headers: body === undefined ? undefined : { 'Content-Type': body instanceof Blob ? 'application/octet-stream' : 'application/json' },
-        body: body === undefined ? undefined : body instanceof Blob ? body : JSON.stringify(body),
+        body: payload,
+        keepalive: keepalive && typeof payload === 'string' && new Blob([payload]).size < 64 * 1024,
       });
     } catch (e) {
       throw new ApiError(0, 'network', 'No connection to Houston');

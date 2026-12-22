@@ -5,6 +5,7 @@
   import { harnessLabel, store, tokens, when } from '../../lib/format';
   import type { EventEntry, ModuleContext } from '../../lib/types';
   import Composer from './Composer.svelte';
+  import type { Delivery } from './draft';
   import { Conversation } from './conversation.svelte';
   import { buildRows, type Row as RowData } from './fold';
   import Said from './Said.svelte';
@@ -163,9 +164,9 @@
   $effect(() => ctx.space.set('about', { model, percent }));
 
   const stop = () => act(() => ctx.api.interrupt(node, id));
-  function sendText(text: string) {
+  function sendText(text: string, deliver: Delivery) {
     atEnd = true;
-    void conv.send(text);
+    void conv.send(text, deliver);
   }
 </script>
 
@@ -226,7 +227,7 @@
       <button class="plink" class:wait={plan.waiting} onclick={() => ctx.space.post('open_event', { entry: plan })}>{plan.title}{plan.waiting ? ' · waiting for you' : ''}</button>
     {/if}
   </div>
-  <Composer draftKey="{node}/{id}" onsend={sendText} {ctx} {node} platform={session?.platform} {planning} onplan={switching || !session || session.state === 'stopped' ? undefined : switchPlan} />
+  <Composer {id} onsend={sendText} {ctx} {node} platform={session?.platform} {planning} onplan={switching || !session || session.state === 'stopped' ? undefined : switchPlan} />
 </div>
 
 <style>

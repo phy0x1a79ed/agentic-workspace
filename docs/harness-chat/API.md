@@ -124,7 +124,9 @@ Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST 
 | `GET /api/where/{id}` | `{node}`, the machine that holds the chat of an ended session. 404 `gone` when none does |
 | `GET /api/models?node=` | `reflection models` of that node, and `nodes` |
 | `GET /api/session/<node>/<id>/read?before=&after=&limit=` | the harness's `read` |
-| `POST /api/session/<node>/<id>/send {text}` | `{submitted, confirmed, feedback?}`. `feedback: true` says that `text` rejected a proposed plan and is not a message of its own |
+| `GET /api/session/<node>/<id>/draft` | Unsent `{text, version}` for this chat. All browsers signed in as the same person share it. |
+| `POST /api/session/<node>/<id>/draft {text, version}` | Save against the last version read. Returns `{text, version}` with a new version or 409 `changed`. Empty text clears the draft. |
+| `POST /api/session/<node>/<id>/send {text, draft_version?}` | `{submitted, confirmed, feedback?, draft_version?}`. Feedback sends a plan back. The returned version identifies the cleared draft. |
 | `POST /api/session/<node>/<id>/interrupt` | `{interrupted}`. Also "force now": it ends the step, and the session takes up its queue |
 | `POST /api/session/<node>/<id>/retire {}` | `{}`. `reflection stop`: the session and its job end, and the chat stays. A later message resumes it. 422 `refused` with the reason |
 | `POST /api/start {node, platform, model, effort}` | `{node, session_id, name}` |
@@ -154,6 +156,12 @@ Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST 
 | `GET /api/live` (WebSocket) | below |
 
 Errors are `{error: <code>, detail}`. Times in `me` and the sessions are epoch milliseconds. `GET .../read` answers 409 `stale_cursor` for a cursor that no longer fits, 404 `gone` for a session that is gone, and 501 `unsupported` for a harness with no `read`.
+
+### Drafts
+
+Send the draft version with the message. Houston clears only that version after the harness accepts the message. If another browser saved newer text, the send can succeed without clearing the draft. Read the draft again in that case. Retrying the send could duplicate the message.
+
+Keep unsent attachments in the browser. The draft carries only text.
 
 ### Weekly quotas
 

@@ -49,7 +49,6 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Stack (top first)
 
-- chat/drafts: Tony asked "text entered into a chat gets persisted somehow? server side". The drafts worker handles this while the Events discussion stays open.
 - events/organization: review the purpose and name of Events.
   - artifacts: "Do you know of Claude's HTML report system? Artifacts? Can we discuss adding that to Houston as part of events?"
   - files: "Speaking of files, it can leave the scope and I'm starting to question its usefulness". Review what belongs to the session and what belongs to the machine.
@@ -188,7 +187,7 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Workers
 
-The drafts worker implements server-side unsent text per chat. Check recovery on another browser, switching sessions, clearing text and failed sends.
+The drafts worker finished the chat changes. Browser checks covered switching devices and retrying an old message after a newer draft arrived.
 
 The Events review found that a review approval covers the text. Changing a linked file leaves that approval valid. Discuss which version a review of an HTML report should cover.
 
@@ -201,6 +200,8 @@ Release `bbe9061f` shipped the slash menu. All 18 Houston tests passed. Browser 
 Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4 (journal 5704341c-cf6a-4704-8443-fe0a54597f9b).
 
 ## Closed
+
+- chat/drafts: save unsent text on the Houston server.
 
 - weekly-quotas/patterns: let the usual weekly pattern shape the daily budget.
 

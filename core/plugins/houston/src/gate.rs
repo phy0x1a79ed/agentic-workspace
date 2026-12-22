@@ -17,7 +17,7 @@ pub const COOKIE: &str = "__Host-houston";
 pub const CALLBACK: &str = "/__auth/portal";
 const SESSION_S: i64 = 24 * 3600;
 const LOGIN_KIND: &str = "portal_login";
-const SUBJECT: &str = "tony";
+pub const SUBJECT: &str = "tony";
 
 /// Epoch seconds, so a test sets the time.
 pub type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
