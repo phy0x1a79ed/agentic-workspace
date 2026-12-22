@@ -29,3 +29,18 @@
 **Design.** A shared-host provider sums the `mem_mb` of the jobs it runs. When a new job does not fit in its memory, it still bids, and the bid's exec leg includes the wait until enough memory frees, priced as the core wait is. No refusal: the job loses to a machine with room, or waits its turn when none has.
 
 **Landed.** Not built yet.
+
+## idle-while-loaded — 2026-12-22
+
+**Question.** Why did capella sit idle 23 min while lyra still ran five jobs, and what should a machine do with an award it has no room for?
+
+**Found.** A provider starts every award at once. Its queue wait is priced (cores on a shared host, `slots` on a cluster), never enforced. lyra won a sixth job with one core free and ran 15+ solver processes on its 16 hybrid threads. Nothing waited, so nothing could move.
+
+**Tony.** "yes... this was why we had slots?"; "I think updates from other providers should be able to rebid opportunistically, if their jobs finish early"; "a job is only considered if: fnishes sooner + can start now".
+
+**Design.**
+- A shared-host provider holds each award until the cores and memory it was granted are free, then starts it, oldest first. The wait it bid is now real. On a cluster, Slurm already holds jobs; `slots` stays a pricing figure there.
+- When a provider frees capacity, it tells the market (an event, no polling). The market offers it the awards still waiting at other providers, longest first, and it bids on them as on any offer, staging included.
+- A waiting job moves only if the new provider can start it now and its bid finishes sooner than the holder's remaining wait plus run. The holder drops the job before it starts. No other margin: a job that starts at once cannot bounce.
+
+**Landed.** Not built yet.
