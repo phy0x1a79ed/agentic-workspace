@@ -4,11 +4,11 @@ Goal: redesign Houston's GUI, walked through screen by screen with Tony. Decisio
 
 ## Current
 
-chat-bars
+events-files
 
 ## Waiting on the user
 
-- chat-bars: what Tony thinks of the mock.
+- events-files: where questions, approvals and plans live once the tab becomes Exhibits.
 
 ## Preferences
 
@@ -20,19 +20,23 @@ chat-bars
 ## Stack
 
 - walkthrough: "redesign the GUI? I will walk through it with them"
-  - chat-bars: "The stacked top bars. This needs to be easier to view events, status, and go back. The retire button does not need to be always shown." Mocked as one floating row. The name opens Status, Events and Files have buttons, all three are sheets over the chat, and Retire is at the end of Status. The row hides on scroll down. Second round: "session title, then model and effort as sub title. Context and quota can be thin bars with different colours. Click for label". The quota bar shows the used part, then a paler part to where the last 24 hours' pace lands at the reset, red when that passes 100%. Tony: "That works. Can it be smarter and factor in weekly trends? can the bars be stacked?" Stacked, context over quota. Proposed rule: compare the last 24 hours with the same 24 hours of past weeks, then scale the usual rest of the week by that ratio. Today's `quotas` (`core/plugins/telemetry/src/quotas.rs`) weights only the coming day by the weekly pattern, so a quiet Sunday reads as too slow. The rule needs a change there. Third round: "The 2 buttons. Can we make it 1that does a drop down to select the other views? Can this expand the top bar down fully and offer preview cards? Then I can retire in 2 clicks." One arrow button with the count of waiting events pulls the bar down over the screen. It shows a card each for Events, Status and Files, and Retire. A card opens its view. Back goes up one level and the arrow goes to the chat. Retire asks nothing and gives 5 seconds to undo. This replaces the sheets.
-  - tab-views: "We should also redesign each tab"
-    - events-view: the support session holds an open topic, events/organization, on the name of Events, its overlap with Files, HTML artifacts in Events, and whether Files should leave the session's scope (`docs/harness-chat/STACK.md` on `dev`). Ask Tony where it continues.
-    - status-view: "status should be the first card." "a thin clickable region with each sections name on the right would work for tabs." "model and effort are redundant. the bars have information that shouldnt be collapsed in the full status page." "expand and collapse should preserve state." Mocked: Status card first, a strip of view names on the right, the page opens with context and quota in full, no model line.
-    - files-view
+  - events-files: "lets just drop file browser, diff, and terminal (move terminal to somewhere else that's global and have an "open terminal in workspace" button in status." The Events and Files tabs become one Exhibits screen. Not mocked yet. The support session's topic events/organization (`docs/harness-chat/STACK.md`) moves here and to awm/exhibits. Tony on this session's part: it "continues with the supporting infrastructure around".
+    - questions: where questions, approvals and plans go.
+    - terminal: the global place for the terminal, and the button in Status.
+  - quota-rule: "Can it be smarter and factor in weekly trends?" The rule is in `DECISIONS.md`. It needs a change in `core/plugins/telemetry/src/quotas.rs` when the build starts.
   - bars-hide: "Top and bottom search and tabs bars should hide." Covers Chrome's address bar and the home tabs. The page scrolls inside itself, so Chrome never hides its bar.
 - desktop: "At the end of all this, we can make a pass at the desktop versions too."
 
 ## Workers
 
-None.
+These are sessions Tony drives himself, not workers of this one.
+
+- awm/exhibits (`exhibits/design`): how the Exhibits screen works, and the information representation behind it.
+- awm/feat-dataviz (`dataviz/standard`): the templates for each exhibit.
 
 ## Closed
 
 - typing-space
 - plus-share
+- chat-bars
+- status-view
