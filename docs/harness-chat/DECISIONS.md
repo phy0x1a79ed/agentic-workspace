@@ -472,3 +472,13 @@ Tony asked for "text entered into a chat gets persisted somehow? server side".
 Keep unsent text in Houston on mizar. Each chat has a separate draft. If two browsers edit the same draft, let Tony choose which text to keep. Clear the sent version when the message goes through. Keep attached files local to the browser until send.
 
 See `API.md` under Drafts.
+
+## chat/multiline-scroll, 2026-12-22
+
+What should the chat do when the message box changes height?
+
+Tony: "I cant see the last lines in chat. the scroll doesnt go to and stay and the bottom."
+
+A reader at the end stays at the end as the message box grows, shrinks or clears. A reader who scrolled up keeps their place.
+
+**Where it landed.** fa9c4aff, release e04d65b1. The browser check is `grow_act.py` in `~/.local/state/houston-tree-mock`.
