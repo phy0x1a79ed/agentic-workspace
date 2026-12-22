@@ -86,7 +86,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .card h2 em{font-style:normal;font-weight:400;font-size:14px;color:var(--tx2)}.card h2 .n{background:var(--ac);color:#fff;font-weight:700;border-radius:12px;padding:1px 10px}
 .cg{display:grid;gap:4px;padding:4px 0 8px}.cg small{white-space:normal;font-size:13px;line-height:1.35;color:var(--tx2);padding:2px 0 7px}.cg small b{color:var(--tx);font-weight:600}
 .card p{margin:0;padding:3px 0;color:var(--tx2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.card p b{color:var(--tx);font-weight:400}.card .w{white-space:normal}
-.in.v{height:calc(100% - 8px);margin:8px 46px 0 10px;background:var(--s2);border-radius:22px 0 0 0}
+.in.v{height:calc(100% - 8px);margin:8px 46px 0 10px;background:var(--s2);border-radius:22px 0 0 0;scrollbar-width:none}.in.v::-webkit-scrollbar{display:none}
 #rail{position:absolute;right:0;bottom:0;top:calc(var(--h,140px) + 8px);width:46px;display:flex;flex-direction:column;padding:0 6px calc(12px + env(safe-area-inset-bottom,0px)) 0;gap:6px}
 #rail button{flex:1;writing-mode:vertical-rl;border-radius:0 14px 14px 0;background:var(--s3);color:var(--tx3);font-size:14px;letter-spacing:.02em;display:flex;align-items:center;justify-content:center;max-height:150px}
 #rail button.on{background:var(--s2);color:var(--tx);font-weight:600}
@@ -266,7 +266,7 @@ function events(){
  $('more').innerHTML=ic('down')+(n?`<span class="bdg">${n}</span>`:'');
  $('events').innerHTML=evs.map((e,i)=>`<div class="ev"><small>Question</small><b>${e.q}</b><div class="opts">${e.o.map((o,j)=>`<button data-i="${i}" data-j="${j}">${o}</button>`).join('')}</div></div>`).join('')+'<h3>Answered</h3>'+old.map(o=>`<div class="ev done"><b>${o}</b></div>`).join('');
  const card=(v,h,k,ls)=>`<button class="card" data-v="${v}"><h2>${h}${k}</h2>${ls.map(l=>`<p>${l}</p>`).join('')}</button>`;
- $('cards').innerHTML=card('status','Status','',[`<span class="cg">${bars}</span>`,`<span class="w">Doing <b>${todo.find(t=>t[0]==='now')[1]}</b> + ${todo.filter(t=>t[0]!=='ok').length-1} others</span>`,`<span class="w">Running ${run.jobs}</span>`])
+ $('cards').innerHTML=card('status','Status',`<em>${todo.filter(t=>t[0]==='ok').length} of ${todo.length} done</em>`,[`<span class="cg">${bars}</span>`,`<span class="w">Doing <b>${todo.find(t=>t[0]==='now')[1]}</b> + ${todo.filter(t=>t[0]!=='ok').length-1} others</span>`,`<span class="w">Running ${run.jobs}</span>`])
  +card('events','Events',n?`<em class="n">${n}</em>`:'',n?evs.map(e=>`<b>${e.q}</b>`):['Nothing waits for you'])
  +card('files','Files','<em>2 changed</em>',['<b>calendar.md</b> · now','<b>watering.md</b> · 1m ago'])
  +'<button class="quit" id="quit">Retire session</button>';
