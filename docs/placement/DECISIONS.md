@@ -12,8 +12,8 @@
 - Each provider has a speed profile, relative to mizar, from one benchmark: `core` (one core alone), `parallel` (per-core speed as the machine fills), `memory` (memory bandwidth), `disk` (work-dir reads and writes).
 - An offer may name `bottleneck`: one or more of `cpu`, `memory`, `disk`, default `cpu`. The bid's run-time speed is the average of the named axes (geometric mean, since they are ratios). The parameter text says "what the job is bottlenecked by", never "depends on".
 - The `parallel` curve applies to every job: the provider prices a job at the per-core speed it would have with its running jobs plus this one.
-- The market no longer learns the exec leg from finished jobs. A wrong `est` scales every bid alike, so the ranking holds; `est` only weighs run time against transfers and queues. Stage and return legs keep their learned bias, because they depend on bytes, not on `est`.
-- Runs keep their stats for inspection. The benchmark reruns when a machine's hardware or setup changes, not on a timer.
+- The market no longer learns the exec leg as measured ÷ bid per provider. A wrong `est` scales every bid alike, so the ranking holds; `est` only weighs run time against transfers and queues. Stage and return legs keep their learned bias, because they depend on bytes, not on `est`.
+- The profile is seeded by one benchmark and then learned from batches (rewritten by `bench`).
 - Supersedes the bias part of `legs-accuracy` and the speed part of `scu` (docs/outsource/DECISIONS.md) for the exec leg.
 
 **Landed.** Not built yet.
@@ -42,5 +42,18 @@
 - A shared-host provider holds each award until the cores and memory it was granted are free, then starts it, oldest first. The wait it bid is now real. On a cluster, Slurm already holds jobs; `slots` stays a pricing figure there.
 - When a provider frees capacity, it tells the market (an event, no polling). The market offers it the awards still waiting at other providers, longest first, and it bids on them as on any offer, staging included.
 - A waiting job moves only if the new provider can start it now and its bid finishes sooner than the holder's remaining wait plus run. The holder drops the job before it starts. No other margin: a job that starts at once cannot bounce.
+
+**Landed.** Not built yet.
+
+## bench — 2026-12-22
+
+**Question.** How does each provider get its speed profile, and how does it stay right?
+
+**Tony.** "lets just bench once to seed, then continually learn"; on learning from within-batch comparisons only: "ok".
+
+**Design.**
+- Seed: each provider benchmarks once (core alone, all cores, memory copy, work-dir write and read, mizar = 1.0). A cluster benchmarks through one small Slurm job on a typical compute node.
+- Learn: when a batch (one caller, posted close together) settles on two or more providers, the market compares each provider's mean log₂(cpu_s ÷ est) with the batch's mean. A caller's estimate bias cancels. Each batch nudges only the axes the batch named in `bottleneck`, a small step per batch. A batch on one provider teaches nothing about speed.
+- On the 2026-12-20 batch this rates lyra about 3.5x slower than capella. The old exec bias rated it 1.8x faster.
 
 **Landed.** Not built yet.

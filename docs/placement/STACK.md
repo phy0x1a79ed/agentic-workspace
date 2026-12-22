@@ -6,11 +6,11 @@
 
 ## Current
 
-`bench`
+None: the stack is empty. The build plan carries the decisions and the three handover topics.
 
 ## Waiting on the user
 
-- `bench`: should each provider benchmark itself on start when its hardware fingerprint is new, clusters through one small Slurm job?
+None.
 
 ## Preferences
 
@@ -20,11 +20,7 @@
 
 ## Stack
 
-- `bench`: how the four-axis benchmark runs, where, and when it reruns.
-- From the buckle-drift handover (plan /home/tony/.claude/plans/nested-popping-abelson-of-d76d3023-7d2e-4c56-b35d-ea4eefbc5e3e.md, a draft Tony has not approved):
-  - `oom-silent`: on sockeye a memory kill in a pool worker leaves the job `started` until its walltime; Slurm's reason never reaches the caller (plan T2, T3).
-  - `stage-once`: jobs sharing an input each copy it (`receive` has no in-flight claim, `prep` does); no cap on ssh sessions per host, sockeye refused 8 of 18 (plan T4, T5).
-  - `staging-errors`: staging failures read as NoBids; `max_rss_kb` is the largest process, described as the total (plan T6).
+Empty.
 
 ## Workers
 
@@ -32,6 +28,8 @@ None.
 
 ## Closed
 
+- `oom-silent`, `stage-once`, `staging-errors`: taken into the build plan as the buckle-drift handover drafted them (plan /home/tony/.claude/plans/nested-popping-abelson-of-d76d3023-7d2e-4c56-b35d-ea4eefbc5e3e.md); Tony approves them with the plan.
+- `bench`: benchmark once to seed each profile, then learn relative speed from batches that ran on two or more machines.
 - `idle-while-loaded`: a provider holds an award until its cores and memory are free; a machine with room re-bids on jobs waiting elsewhere, and a job moves only if the new machine can start it now and finishes sooner.
 - `memory-reserve`: a machine sums its running jobs' `mem_mb`; a job that does not fit bids with the wait until memory frees.
 - `machine-speed`: benchmarked four-axis speed profile; offers name `bottleneck` axes; no learning of speed from job runtimes.
