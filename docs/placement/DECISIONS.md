@@ -68,4 +68,4 @@
 
 **Design.** The score is time, utilization and, when an offer weights it, the spread of measured time. The `reliability` axis, its counts and the `safe` preset are gone. An offer that names either is refused with the valid names. A provider that goes down mid-job still has the job posted again, and it may win it again.
 
-**Landed.** Built on feat/outsource: `score.rs` in the market, `scoring` in the proto.
+**Landed.** Live in release 86f71025 (697f0bc3): `score.rs` in the market, `scoring` in the proto.
