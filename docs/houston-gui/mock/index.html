@@ -288,7 +288,7 @@ function show(v){
  if(v)$('phone').style.setProperty('--h',top.offsetHeight+'px');
 }
 const flip=()=>show(view?'':kept);
-$('rail').onclick=e=>{const v=e.target.dataset.v;if(v)show(v)};
+$('rail').onclick=e=>{const v=e.target.dataset.v;if(v)show(v===view?'cards':v)};
 $('more').onclick=$('who').onclick=flip;
 $('back').onclick=()=>view==='cards'?show(''):view?show('cards'):toast('The session list comes in a later mock');
 $('cards').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.id==='quit'){show('');toast('Retiring this session',true,()=>{state(false);text.placeholder='Retired. A message wakes it.'})}else show(b.dataset.v)};
