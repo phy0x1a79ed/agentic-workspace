@@ -79,7 +79,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 #drop{position:absolute;inset:0;z-index:4;background:var(--s1);padding-top:var(--h,140px);transform:translateY(-101%);visibility:hidden;transition:transform .24s,visibility 0s .24s}
 #drop.on{transform:none;visibility:visible;transition:transform .24s}
 .in{height:100%;overflow-y:auto;overscroll-behavior:contain;padding:8px 16px calc(20px + env(safe-area-inset-bottom,0px))}
-.in h2{margin:0 0 10px;font-size:22px;font-weight:600}
+
 #cards{display:flex;flex-direction:column;gap:12px}
 .card{flex:none;background:var(--s2);border-radius:22px;padding:14px 18px 16px;text-align:left;display:block;width:100%}
 .card h2{font-size:17px;margin:0 0 6px;display:flex;justify-content:space-between;align-items:center}
@@ -261,7 +261,7 @@ const files=[['folder','beds',''],['folder','photos',''],['file','calendar.md','
 function events(){
  const n=evs.length;
  $('more').innerHTML=ic('down')+(n?`<span class="bdg">${n}</span>`:'');
- $('events').innerHTML='<h2>Events</h2>'+evs.map((e,i)=>`<div class="ev"><small>Question</small><b>${e.q}</b><div class="opts">${e.o.map((o,j)=>`<button data-i="${i}" data-j="${j}">${o}</button>`).join('')}</div></div>`).join('')+'<h3>Answered</h3>'+old.map(o=>`<div class="ev done"><b>${o}</b></div>`).join('');
+ $('events').innerHTML=evs.map((e,i)=>`<div class="ev"><small>Question</small><b>${e.q}</b><div class="opts">${e.o.map((o,j)=>`<button data-i="${i}" data-j="${j}">${o}</button>`).join('')}</div></div>`).join('')+'<h3>Answered</h3>'+old.map(o=>`<div class="ev done"><b>${o}</b></div>`).join('');
  const card=(v,h,k,ls)=>`<button class="card" data-v="${v}"><h2>${h}${k}</h2>${ls.map(l=>`<p>${l}</p>`).join('')}</button>`;
  $('cards').innerHTML=card('status','Status','<em>2 of 4 done</em>',['<b>Write the watering plan</b>','Next: finish the calendar','1 subagent running, 3m'])
  +card('events','Events',n?`<em class="n">${n}</em>`:'',n?evs.map(e=>`<b>${e.q}</b>`):['Nothing waits for you'])
@@ -270,7 +270,7 @@ function events(){
 }
 $('events').onclick=e=>{const b=e.target.closest('[data-i]');if(!b)return;const [q]=evs.splice(b.dataset.i,1);old.unshift(`${q.q} · ${q.o[b.dataset.j]}`);events()};
 function drawStatus(){const [,u,e,say,why]=quota[qk],hot=e>105;
- $('status').innerHTML=`<h2>Status</h2>
+ $('status').innerHTML=`
 <h3>Context</h3><div class="big"><b>38% full</b><span>76k of 200k tokens</span></div><div class="g g2"><i class="c" style="width:38%"></i></div>
 <h3>Weekly quota, Claude</h3><div class="big"><b>${say}</b><span>${u}% used</span></div><div class="g g2"><i class="q" style="width:${u}%"></i><i class="t${hot?' hot':''}" style="width:${Math.min(100,e)-u}%"></i></div>
 <p class="note">${why[0].toUpperCase()+why.slice(1)}. ${hot?'At this pace it runs out before':`At this pace you reach ${e}% by`} the reset, Thursday 3 pm.</p>
@@ -278,7 +278,7 @@ function drawStatus(){const [,u,e,say,why]=quota[qk],hot=e>105;
 <h3>To do</h3>${todo.map(([c,t])=>`<div class="td ${c}"><i>${c==='ok'?ic('tick'):''}</i>${t}</div>`).join('')}
 <h3>Running</h3><div class="ln">Subagent: compare seed prices<span>3m</span></div>
 <h3>Session</h3><div class="ln"><span>Machine</span>mizar</div><div class="ln"><span>Started</span>today, 9:40 am</div>`}
-$('files').innerHTML='<h2>Files</h2>'+files.map(([i,n,t])=>`<button class="fl">${ic(i)}${n}<em>${t}</em></button>`).join('');
+$('files').innerHTML=files.map(([i,n,t])=>`<button class="fl">${ic(i)}${n}<em>${t}</em></button>`).join('');
 const views=['cards','events','status','files'];let view='',kept='cards';
 function show(v){
  const top=$('top');view=v;
