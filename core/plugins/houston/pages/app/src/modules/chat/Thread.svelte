@@ -92,6 +92,12 @@
     void tail;
     if (ready && atEnd) void tick().then(toEnd);
   });
+  $effect(() => {
+    if (!box) return;
+    const resized = new ResizeObserver(() => { if (ready && atEnd) toEnd(); });
+    resized.observe(box);
+    return () => resized.disconnect();
+  });
 
   function savePlace() {
     if (!box) return;

@@ -116,9 +116,12 @@
   }
 
   function grow() {
-    if (!box) return;
+    if (!box || !root) return;
+    // Measuring collapses the textarea. Holding the bar's height keeps the thread above from being scrolled by it.
+    root.style.minHeight = `${root.offsetHeight}px`;
     box.style.height = 'auto';
     box.style.height = `${Math.min(box.scrollHeight, 132)}px`;
+    root.style.minHeight = '';
   }
 
   function submit() {
