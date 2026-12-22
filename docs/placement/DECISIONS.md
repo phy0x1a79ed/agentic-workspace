@@ -1,0 +1,19 @@
+# placement: Decisions
+
+## machine-speed — 2026-12-21
+
+**Question.** Where does a machine's speed come from, so that the market sends heavy jobs to the faster machine?
+
+**Found.** No provider config set `speed`, so capella and lyra both bid at 1.0. The exec-leg bias, learned as log₂(measured ÷ bid), blamed callers' estimate errors on the machine: going into the batch it rated lyra 1.8x faster than capella. Within the batch, CPU time over estimate put lyra about 3.5x slower.
+
+**Tony.** "we cant really estiamte how long a job will take accurately / what we can really only do is estiamte the relative speed of each machine / and speed has different axis like disk, memory, core parallelism, etc"; "should prolly be multi select that just averages between. (careful of wording. something like bottlenecked by rather than depends on so that agents dont jhsut always select eveything)".
+
+**Design.**
+- Each provider has a speed profile, relative to mizar, from one benchmark: `core` (one core alone), `parallel` (per-core speed as the machine fills), `memory` (memory bandwidth), `disk` (work-dir reads and writes).
+- An offer may name `bottleneck`: one or more of `cpu`, `memory`, `disk`, default `cpu`. The bid's run-time speed is the average of the named axes (geometric mean, since they are ratios). The parameter text says "what the job is bottlenecked by", never "depends on".
+- The `parallel` curve applies to every job: the provider prices a job at the per-core speed it would have with its running jobs plus this one.
+- The market no longer learns the exec leg from finished jobs. A wrong `est` scales every bid alike, so the ranking holds; `est` only weighs run time against transfers and queues. Stage and return legs keep their learned bias, because they depend on bytes, not on `est`.
+- Runs keep their stats for inspection. The benchmark reruns when a machine's hardware or setup changes, not on a timer.
+- Supersedes the bias part of `legs-accuracy` and the speed part of `scu` (docs/outsource/DECISIONS.md) for the exec leg.
+
+**Landed.** Not built yet.
