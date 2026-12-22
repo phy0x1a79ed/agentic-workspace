@@ -169,6 +169,18 @@
   const model = $derived(conv.model ? `${conv.model}${conv.effort ? `, ${conv.effort}` : ''}` : null);
   $effect(() => ctx.space.set('about', { model, percent }));
 
+  let composer: Composer | undefined = $state();
+  let taking = $state(false);
+  async function takeBack() {
+    taking = true;
+    await act(async () => {
+      const text = await conv.takeBack();
+      if (text) composer?.putBack(text);
+      else actionError = 'None of your messages are waiting any more';
+    });
+    taking = false;
+  }
+
   const stop = () => act(() => ctx.api.interrupt(node, id));
   function sendText(text: string, deliver: Delivery) {
     atEnd = true;
@@ -206,7 +218,10 @@
         <div class="m waiting"><Said message={q.text} {ctx} {node} /><span class="meta">Waiting, {when(q.at)}</span></div>
       {/each}
       {#if conv.queued.length}
-        <button class="force" onclick={() => act(() => ctx.api.interrupt(node, id))}>Force now</button>
+        <div class="force">
+          <button disabled={taking} onclick={takeBack}>{taking ? 'Taking back' : 'Take back'}</button>
+          <button onclick={() => act(() => ctx.api.interrupt(node, id))}>Force now</button>
+        </div>
       {/if}
       {#each conv.pending as p (p.key)}
         <div class="m sending">
@@ -233,7 +248,7 @@
       <button class="plink" class:wait={plan.waiting} onclick={() => ctx.space.post('open_event', { entry: plan })}>{plan.title}{plan.waiting ? ' · waiting for you' : ''}</button>
     {/if}
   </div>
-  <Composer {id} onsend={sendText} {ctx} {node} platform={session?.platform} {planning} onplan={switching || !session || session.state === 'stopped' ? undefined : switchPlan} />
+  <Composer bind:this={composer} {id} onsend={sendText} {ctx} {node} platform={session?.platform} {planning} onplan={switching || !session || session.state === 'stopped' ? undefined : switchPlan} />
 </div>
 
 <style>
@@ -253,7 +268,7 @@
   .meta { font-size: 12px; color: var(--tx3); }
   .meta.fail { color: var(--dng); }
   .acts { display: flex; gap: 8px; }
-  .force { align-self: flex-end; }
+  .force { align-self: flex-end; display: flex; gap: 8px; }
   .err { margin: 0; padding: 6px 12px; color: var(--dng); font-size: 13px; background: var(--s1); }
   .wbar { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-top: 1px solid var(--bd); background: var(--s1); font-size: 13px; color: var(--tx2); flex: none; }
   .wbar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }

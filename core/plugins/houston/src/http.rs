@@ -40,6 +40,8 @@ const MODELS_KEEP: Duration = Duration::from_secs(6 * 3600);
 const WORK_TIMEOUT: Duration = Duration::from_secs(30);
 /// Walking Claude Code's modes takes longer than another verb.
 const PLAN_MODE_WAIT_S: u64 = 30;
+/// Claude Code gives its messages back through its terminal.
+const TAKE_BACK_WAIT_S: u64 = 30;
 const RETIRE_TIMEOUT: Duration = Duration::from_secs(60);
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 const DAYS_DEFAULT: u32 = 30;
@@ -339,6 +341,12 @@ async fn interrupt(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, 
     Ok(Json(conv::interrupt(app.fleet.as_ref(), &target).await?))
 }
 
+async fn take_back(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>, body: Bytes) -> Reply {
+    app.own_page(&headers)?;
+    json_body::<Value>(&headers, &body)?;
+    passed(&app, &app.target(&node, &id)?, "take_back", json!({}), TAKE_BACK_WAIT_S).await
+}
+
 #[derive(Deserialize)]
 struct EventsQuery {
     closed: Option<usize>,
@@ -636,6 +644,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/session/{node}/{id}/draft", get(draft).post(save_draft))
         .route("/api/session/{node}/{id}/send", post(send))
         .route("/api/session/{node}/{id}/interrupt", post(interrupt))
+        .route("/api/session/{node}/{id}/take_back", post(take_back))
         .route("/api/session/{node}/{id}/retire", post(retire))
         .route("/api/events", get(events_list))
         .route("/api/events/refresh", post(events_refresh))

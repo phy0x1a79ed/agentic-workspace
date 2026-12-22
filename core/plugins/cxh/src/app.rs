@@ -26,9 +26,9 @@ const DOC_MAX_BYTES: u64 = 131072;
 /// Each read of the allowance is a server call, so one answer serves this long.
 const USAGE_TTL_MS: i64 = 5 * 60 * 1000;
 
-pub const CAPABILITIES: [&str; 15] = [
+pub const CAPABILITIES: [&str; 16] = [
     "models", "allowance", "shared_process", "mcp", "pending", "revive_pinned", "revive_report", "live_session_ids", "read", "plan",
-    "plan_answer", "plan_mode", "work", "work_output", "work_stop",
+    "plan_answer", "plan_mode", "work", "work_output", "work_stop", "take_back",
 ];
 /// Every argument `start` honours. A start that sets another is refused by name before it begins.
 pub const START_OPTIONS: [&str; 14] = [

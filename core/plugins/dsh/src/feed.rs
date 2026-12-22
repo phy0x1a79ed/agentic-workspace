@@ -92,6 +92,19 @@ impl Feed {
         self.queues.lock().unwrap().get(session)?.last().map(|h| (h.id.clone(), h.text.clone()))
     }
 
+    /// Every message `session` has not taken up yet: its id and text, oldest first.
+    pub fn held(&self, session: &str) -> Vec<(String, String)> {
+        self.queues.lock().unwrap().get(session).into_iter().flatten().map(|h| (h.id.clone(), h.text.clone())).collect()
+    }
+
+    /// A waiting message left the queue unsent. The next send must not join it before the fork's frame comes.
+    pub fn removed(&self, session: &str, id: &str) {
+        if let Some(held) = self.queues.lock().unwrap().get_mut(session) {
+            held.retain(|h| h.id != id);
+        }
+        let _ = self.news.send(session.to_string());
+    }
+
     /// A waiting message now says `text`. The next send must not read the old one before the fork's frame comes.
     pub fn edited(&self, session: &str, id: &str, text: &str) {
         let mut queues = self.queues.lock().unwrap();

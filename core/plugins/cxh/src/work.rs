@@ -40,7 +40,7 @@ fn doc_rule(doc: &Path) -> String {
     )
 }
 
-fn only_houston(who: &Who, what: &str) -> Done<()> {
+pub(crate) fn only_houston(who: &Who, what: &str) -> Done<()> {
     if who.houston {
         Ok(())
     } else {

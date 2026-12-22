@@ -42,7 +42,7 @@ An `Item` has `id` (stable, unique in the session), `at` (epoch ms) and `kind`:
 | `kind` | Fields |
 |---|---|
 | `user` | `text`, `from`: `person`, `agent` or `system`, `sender` (for `agent`, as in `from <sender>@<node>:`), `images: [{ref, mime}]` |
-| `text` | `text` (markdown, what the agent says) |
+| `text` | `text` (markdown, what the agent says). Claude Code records some of what it says between steps as thinking, and cch gives that as `text` too. Its real thinking is recorded blank |
 | `tool` | `tool`, `title` (one line a person can read, such as the command's description or the file's name), `input` (text, cut at 4,000 characters), `cut` |
 | `tool_result` | `for` (the id of its `tool` item), `error` (boolean), `text` (cut at 4,000 characters), `cut`, `images` |
 | `file` | `path`, `caption` (a file the agent shows to a person, or a picture that Codex views) |
@@ -52,7 +52,7 @@ Reasoning is left out. A `system` message is text that the harness or a hook put
 
 ## The harness verbs for plans and background work
 
-All are optional verbs of `harness@1`. A private session refuses another node the same way `read` does. `plan_answer` and `work_stop` act, so they answer only the plugin `houston` (`call.caller_plugin()`), never an agent. Otherwise an agent could approve its own plan.
+All are optional verbs of `harness@1`. A private session refuses another node the same way `read` does. `plan_answer`, `work_stop` and `take_back` act, so they answer only the plugin `houston` (`call.caller_plugin()`), never an agent. Otherwise an agent could approve its own plan.
 
 A session keeps one plan doc, a markdown file that the agent edits through every round. A later plan of the same session reuses it. Each harness has its own folder: `~/.claude/plans/`, `~/.codex/plans/` and `<cwd>/.dsh/plans/`. A row of `list` carries `plan_mode: true` while the session is in plan mode.
 
@@ -76,6 +76,8 @@ A session keeps one plan doc, a markdown file that the agent edits through every
 **`work_output {session_id, id, after?, wait_s?}`** gives `{ok, text, end, done, skipped}`: a task's output. With no `after` it returns the last 64 KB, and `skipped` says that more came before. `end` goes into `after`. `wait_s` (at most 25) waits for new output or the end.
 
 **`work_stop {session_id, id}`** gives `{stopped}`. For work that cannot be stopped from outside, such as a subagent of Claude Code, it gives `{stopped: false, unsupported: true}`, and `can_stop` is false.
+
+**`take_back {session_id}`** gives `{texts}`: the person's waiting messages, taken out of the queue, oldest first. A message from an agent stays. An empty list means that the session took them up first. Claude Code can only pull its whole queue into the terminal's prompt, so cch types the agents' messages again, and refuses while the prompt holds unsent text.
 
 A harness's `read` gives a `file` item for a call of the awm tool `basic` with the verb `file`, from its `path` and `caption`. The call's own result is left out.
 
@@ -128,6 +130,7 @@ Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST 
 | `POST /api/session/<node>/<id>/draft {text, version}` | Save against the last version read. Returns `{text, version}` with a new version or 409 `changed`. Empty text clears the draft. |
 | `POST /api/session/<node>/<id>/send {text, draft_version?}` | `{submitted, confirmed, feedback?, draft_version?}`. Feedback sends a plan back. The returned version identifies the cleared draft. |
 | `POST /api/session/<node>/<id>/interrupt` | `{interrupted}`. Also "force now": it ends the step, and the session takes up its queue |
+| `POST /api/session/<node>/<id>/take_back {}` | `{texts}`: the person's waiting messages, now out of the queue, oldest first |
 | `POST /api/session/<node>/<id>/retire {}` | `{}`. `reflection stop`: the session and its job end, and the chat stays. A later message resumes it. 422 `refused` with the reason |
 | `POST /api/start {node, platform, model, effort}` | `{node, session_id, name}` |
 | `GET /api/events?closed=50` | `{entries: [Entry]}`: every open entry, then the newest closed ones |

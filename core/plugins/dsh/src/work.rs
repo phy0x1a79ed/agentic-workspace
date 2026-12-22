@@ -31,7 +31,7 @@ fn work_state(status: &str) -> &'static str {
 
 impl Sessions {
     /// The visible session `args` name, or the refusal to answer.
-    async fn visible(&self, args: &Value, who: &Who) -> Result<Result<Value, Value>, ForkError> {
+    pub(crate) async fn visible(&self, args: &Value, who: &Who) -> Result<Result<Value, Value>, ForkError> {
         let row = self.target(args, who).await?;
         Ok(match Self::barred(&row, who) {
             Some(refusal) => Err(refusal),

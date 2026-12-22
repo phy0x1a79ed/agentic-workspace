@@ -83,6 +83,15 @@ export class Conversation {
     await this.deliver(p);
   }
 
+  /** Take the person's waiting messages out of the queue. Returns their text. */
+  async takeBack(): Promise<string> {
+    const { texts } = await this.api.takeBack(this.node, this.id);
+    const back = texts.join('\n\n');
+    this.queued = this.queued.filter((q) => !holds(back, q.text.trim()));
+    this.pending = this.pending.filter((p) => p.status !== 'sent' || !holds(back, p.text.trim()));
+    return back;
+  }
+
   retry(key: number): Promise<void> {
     const p = this.pending.find((x) => x.key === key);
     return p ? this.deliver(p) : Promise.resolve();
