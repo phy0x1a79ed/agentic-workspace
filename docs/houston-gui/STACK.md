@@ -8,7 +8,7 @@ events-files
 
 ## Waiting on the user
 
-- events-files: where questions, approvals and plans live once the tab becomes Exhibits.
+- events-files: what Tony thinks of the line above the message box and the Exhibits list in the mock.
 
 ## Preferences
 
@@ -21,8 +21,11 @@ events-files
 
 - walkthrough: "redesign the GUI? I will walk through it with them"
   - events-files: "lets just drop file browser, diff, and terminal (move terminal to somewhere else that's global and have an "open terminal in workspace" button in status." The Events and Files tabs become one Exhibits screen. Not mocked yet. The support session's topic events/organization (`docs/harness-chat/STACK.md`) moves here and to awm/exhibits. Tony on this session's part: it "continues with the supporting infrastructure around".
-    - questions: where questions, approvals and plans go.
+    - questions: "so all are exhibits". "questions maybe mark key decisions and should be added to teh overall exhibit view. Id be permissive and place approvals there too as part of the journey that produced the outcome of that session. just need to be careful that when the agent doesnt need it, the infrastructure doesnt get in the way." Mocked: a line above the message box shows what waits for an answer and leaves when nothing does. A session with no exhibits has no Exhibits card or tab.
+    - plan-mode: "I dont actually ever press the button, I think I always just tell agents through text." The button leaves the share panel. It was also the only way to drop a plan, so Drop goes beside Approve.
+    - harness-logo: "Can I get a logo for each harness to the left of the model name?" Mocked.
     - terminal: the global place for the terminal, and the button in Status.
+  - home: "the main page should be tabs of different overviews, which is the session tree, and machines. I dont think events are productive here."
   - quota-rule: "Can it be smarter and factor in weekly trends?" The rule is in `DECISIONS.md`. It needs a change in `core/plugins/telemetry/src/quotas.rs` when the build starts.
   - bars-hide: "Top and bottom search and tabs bars should hide." Covers Chrome's address bar and the home tabs. The page scrolls inside itself, so Chrome never hides its bar.
 - desktop: "At the end of all this, we can make a pass at the desktop versions too."

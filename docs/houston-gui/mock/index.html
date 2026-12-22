@@ -48,7 +48,13 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .who{flex:1;text-align:left;min-height:46px;padding:0 6px;display:flex;flex-direction:column;justify-content:center}
 .who b{font-weight:600;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .who small{color:var(--tx2);font-size:13px;line-height:16px;margin-top:6px;display:flex;align-items:center;gap:6px;white-space:nowrap}
-.bdg{position:absolute;top:-2px;right:-2px;min-width:20px;height:20px;border-radius:10px;background:var(--ac);color:#fff;font-size:12px;font-weight:700;display:grid;place-items:center;padding:0 5px}
+
+/* what waits for an answer, above the message box */
+#ask{padding:0 6px 8px}
+#ask .go{display:flex;align-items:center;gap:10px;width:100%;min-height:40px;padding:0 8px;text-align:left}
+#ask .go svg{flex:none;width:20px;height:20px;color:#9cc2ff}#ask .go b{font-weight:400;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#ask.on .go b{white-space:normal}#ask .go em{font-style:normal;color:var(--tx2);font-size:13px;flex:none}
+#ask .opts{padding:4px 0 2px}#ask .opts button,.ev .opts button{background:var(--s3)}
 
 /* message box */
 #foot{flex:none;padding:4px 10px calc(10px + env(safe-area-inset-bottom,0px))}
@@ -96,19 +102,21 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .g2{height:8px;border-radius:4px}
 .note{color:var(--tx2);font-size:14px;margin:8px 0 0}
 .quit{flex:none;margin-top:auto;min-height:50px;border-radius:18px;background:var(--s3);color:#ff8b8b}
-.ev{padding:12px 0 16px}
-.ev small{color:var(--tx3);font-size:13px}
+.ev{padding:10px 0 14px}
+.ev small,.ex small{color:var(--tx3);font-size:13px}
 .ev b{display:block;font-weight:600;margin:1px 0 10px}
 .opts{display:grid;gap:8px}
-.opts button{background:var(--s3);border-radius:14px;min-height:46px;padding:8px 16px;text-align:left}
-.done{color:var(--tx3)}.done b{font-weight:400;margin-bottom:0}
+.opts button{border-radius:14px;min-height:46px;padding:8px 16px;text-align:left}
+.ex{display:flex;gap:12px;width:100%;text-align:left;padding:9px 0;align-items:center}
+.ex i{width:46px;height:46px;border-radius:12px;background:var(--s3);display:grid;place-items:center;flex:none;color:var(--tx2)}
+.ex span{min-width:0;flex:1}.ex b{display:block;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.term{display:flex;align-items:center;gap:12px;width:100%;min-height:50px;border-radius:18px;background:var(--s3);padding:0 16px;margin-top:22px}
 .in h3{font-size:14px;font-weight:600;color:var(--tx2);margin:22px 0 8px}.in h3:first-child{margin-top:4px}
 .bar{height:8px;border-radius:4px;background:var(--s3);overflow:hidden}.bar i{display:block;height:100%;width:38%;background:var(--ac)}
 .ln{display:flex;justify-content:space-between;gap:14px;min-height:36px;align-items:center}
 .ln span{color:var(--tx2)}
 .td{display:flex;gap:10px;padding:5px 0}.td i{width:20px;height:20px;border-radius:50%;background:var(--s3);flex:none;margin-top:2px;display:grid;place-items:center}
 .td i svg{width:13px;height:13px;stroke-width:3}.td.ok{color:var(--tx3)}.td.ok i{background:var(--ok);color:#06251a}.td.now i{background:var(--ac)}
-.fl{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;text-align:left}.fl svg{color:var(--tx2)}.fl em{margin-left:auto;font-style:normal;color:var(--tx3);font-size:13px}
 #toast{position:absolute;z-index:6;left:50%;top:76px;transform:translateX(-50%);background:var(--s4);border-radius:18px;padding:8px 16px;font-size:14px;width:max-content;max-width:86%;opacity:0;transition:opacity .2s;pointer-events:none;display:flex;align-items:center;gap:14px}
 #toast.on{opacity:1}#toast button{pointer-events:auto;font-weight:600;color:#9cc2ff;min-height:32px}#toast:not(.on) button{pointer-events:none}
 
@@ -132,6 +140,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
     <li>Tap plus. The share panel takes the keyboard's place.</li>
     <li>Tap the two thin bars for their labels, and try the quota and harness samples.</li>
     <li>Tap the arrow or the session name. The top bar comes down with a card for each view, and Retire. The bars slide into the Status card, and open up on the Status page.</li>
+    <li>Tap the line above the message box to answer. It leaves when nothing waits. Under the bars' labels, a button shows a session with no exhibits.</li>
     <li>Scroll down through the chat. The top bar leaves, and comes back when you scroll up.</li>
     <li>In a view, the strip on the right switches views. Tap the open view's name, or back, for the cards. The arrow goes to the chat, and brings you back to where you were.</li>
   </ul>
@@ -141,13 +150,14 @@ p{margin:0 0 .7em}p:last-child{margin:0}
     <div class="r1">
       <button class="rd" id="back" aria-label="Back to sessions"></button>
       <button class="who" id="who" aria-label="Session overview"><b>garden/planner</b><small id="model"></small></button>
-      <button class="rd" id="more" aria-expanded="false" aria-label="Events, Status and Files"></button>
+      <button class="rd" id="more" aria-expanded="false" aria-label="Status and Exhibits"></button>
     </div>
     <button id="gauge" aria-expanded="false" aria-label="Context and quota"></button>
     <div id="try"></div>
   </header>
   <div id="msgs"></div>
   <footer id="foot">
+    <div id="ask" hidden></div>
     <div id="box">
       <button class="ic" id="share" aria-label="Share"></button>
       <textarea id="text" rows="1" placeholder="Message" aria-label="Message"></textarea>
@@ -162,11 +172,10 @@ p{margin:0 0 .7em}p:last-child{margin:0}
   <div id="kb" aria-hidden="true"></div>
   <div id="drop" role="dialog" aria-label="Session overview">
     <div class="in" id="cards"></div>
-    <div class="in v" id="events" hidden></div>
+    <div class="in v" id="exhibits" hidden></div>
     <div class="in v" id="status" hidden></div>
-    <div class="in v" id="files" hidden></div>
     <div id="sb" hidden><i></i></div>
-    <nav id="rail" hidden aria-label="Views"><button data-v="status">Status</button><button data-v="events">Events</button><button data-v="files">Files</button></nav>
+    <nav id="rail" hidden aria-label="Views"><button data-v="status">Status</button><button data-v="exhibits">Exhibits</button></nav>
   </div>
   <div id="toast" role="status"></div>
 </main>
@@ -180,7 +189,7 @@ const P={
  up:'<path d="M12 19V5M6 11l6-6 6 6"/>',events:'<path d="M5 4h14v12H9l-4 4z"/>',folder:'<path d="M3 6h6l2 2h10v11H3z"/>',
  file:'<path d="M6 3h8l4 4v14H6zM14 3v4h4"/>',image:'<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M4 18l5-5 4 4 3-3 4 4"/>',
  camera:'<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',paste:'<path d="M8 5H5v16h14V5h-3"/><rect x="8" y="3" width="8" height="4" rx="1"/>',
- plan:'<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',down:'<path d="M6 9l6 6 6-6"/>',chev:'<path d="M9 5l7 7-7 7"/>',tick:'<path d="M5 12l5 5 9-10"/>',term:'<path d="M5 7l5 5-5 5M12 18h7"/>'};
+ plan:'<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',down:'<path d="M6 9l6 6 6-6"/>',chev:'<path d="M9 5l7 7-7 7"/>',tick:'<path d="M5 12l5 5 9-10"/>',ask:'<circle cx="12" cy="12" r="9"/><path d="M9.500 9.500a2.500 2.500 0 114 2c-1 .7-1.500 1.200-1.500 2M12 16.500h.01"/>',key:'<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/>',term:'<path d="M5 7l5 5-5 5M12 18h7"/>'};
 const ic=n=>`<svg viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
 $('back').innerHTML=ic('back');$('share').innerHTML=ic('plus');$('clear').innerHTML=ic('x');$('mic').innerHTML=ic('mic');$('send').innerHTML=ic('up');
 
@@ -192,7 +201,7 @@ const chat=[
  ['it','<p>Put them at the ends of the long bed, where you walk past. Basil sits well beside the tomatoes. Keep mint in its own pot, because it takes over any bed it is planted in.</p><p>Here is the order I would plant in:</p><p>Peas and spinach go in first, as soon as the soil can be worked. Lettuce follows two weeks later, and again every two weeks so it does not all arrive at once. Beans wait until the nights stay warm. Tomatoes and peppers go out last.</p>'],
  ['me','Good. Draw it up as a calendar, and check the frost dates first.'],
  ['steps','Searched 3 sources, wrote calendar.md'],
- ['it','<p>The calendar is in your files. I have two questions before I finish it, and they are waiting in Events. Neither one stops me, so I am carrying on with the watering plan.</p>']];
+ ['it','<p>The calendar is in Exhibits. I have two questions before I finish it. Neither one stops me, so I am carrying on with the watering plan.</p>']];
 const msgs=$('msgs');
 const row=([k,t])=>k==='steps'?`<button class="steps">${ic('chev')}${t}</button>`:`<div class="${k}">${t}</div>`;
 msgs.innerHTML=chat.map(row).join('')+`<div class="work" id="work"><i class="beat"></i><span>Working 2m · Writing the watering plan</span><button id="halt">Stop</button></div>`;
@@ -211,9 +220,9 @@ let bars='';
 function gauge(k){qk=k;const [,u,e,say,why]=quota[k],hot=e>105;
  $('gauge').innerHTML=bars=`<span class="g"><i class="c" style="width:38%"></i></span><small><b>Context 38% full</b> · 76k of 200k tokens</small><span class="g"><i class="q" style="width:${u}%"></i><i class="t${hot?' hot':''}" style="width:${Math.min(100,e)-u}%"></i></span><small><b>${say}</b> · ${why}<br>Quota ${u}% used, ${hot?'runs out before':`heading for ${e}% by`} Thursday's reset</small>`;
  onquota?.();
- $('try').innerHTML='Try: '+quota.map((q,i)=>`<button class="${i===k?'on':''}" data-k="${i}">${q[0]}</button>`).join('')+harness.map((h,i)=>`<button class="${i===hk?'on':''}" data-h="${i}">${h[0]}</button>`).join('')}
+ $('try').innerHTML='Try: '+quota.map((q,i)=>`<button class="${i===k?'on':''}" data-k="${i}">${q[0]}</button>`).join('')+harness.map((h,i)=>`<button class="${i===hk?'on':''}" data-h="${i}">${h[0]}</button>`).join('')+'<button data-x="1">With and without exhibits</button>'}
 $('gauge').onclick=()=>view||($('gauge').ariaExpanded=String($('top').classList.toggle('lab')));
-$('try').onclick=e=>{if(e.target.dataset.h){hk=+e.target.dataset.h;drawModel();gauge(qk)}if(e.target.dataset.k)gauge(+e.target.dataset.k)};
+$('try').onclick=e=>{if(e.target.dataset.x){ex=ex.length?[]:sample();if(kept==='exhibits')kept='cards';events()}if(e.target.dataset.h){hk=+e.target.dataset.h;drawModel();gauge(qk)}if(e.target.dataset.k)gauge(+e.target.dataset.k)};
 gauge(0);
 
 /* The bar leaves while you read down, and returns when you scroll up. */
@@ -262,22 +271,37 @@ msgs.addEventListener('pointerdown',()=>{$('top').classList.remove('lab');$('gau
 $('kb').innerHTML=['1234567890','qwertyuiop','asdfghjkl','zxcvbnm'].map(r=>`<div>${[...r].map(c=>`<span>${c}</span>`).join('')}</div>`).join('')+'<div><span class="sp">English</span></div>';
 
 /* the overview and its views */
-let evs=[{q:'Do you want the watering on a timer?',o:['Yes, twice a day','No, by hand']},{q:'Which frost date should I plan from?',o:['The average date','The latest on record']}];
-const old=['How many beds are there? · Three'];
+/* Everything the session shows or asks is an exhibit, newest first. One with options and no answer is waiting. */
+const sample=()=>[
+ {k:'Plan',i:'plan',t:'Watering plan',o:['Approve','Drop the plan'],w:'now'},
+ {k:'Question',i:'ask',t:'Which frost date should I plan from?',o:['The average date','The latest on record'],w:'1m'},
+ {k:'Question',i:'ask',t:'Do you want the watering on a timer?',o:['Yes, twice a day','No, by hand'],w:'2m'},
+ {k:'Doc',i:'file',t:'Planting calendar',w:'6m'},
+ {k:'Approval',i:'key',t:'Order the seeds',a:'Approved',w:'14m'},
+ {k:'Image',i:'image',t:'The long bed in April sun',w:'22m'},
+ {k:'Question',i:'ask',t:'How many beds are there?',a:'Three',w:'31m'}];
+let ex=sample(),asking=false;
+const waits=()=>ex.filter(e=>e.o&&!e.a),opts=e=>`<div class="opts">${e.o.map((o,j)=>`<button data-i="${ex.indexOf(e)}" data-j="${j}">${o}</button>`).join('')}</div>`;
+const settle=e=>{const b=e.target.closest('[data-i]');if(!b)return;const q=ex[b.dataset.i];q.a=q.o[b.dataset.j];events();return true};
 const run={jobs:'2 jobs, 1m and 1 subagent, 30m',list:[['Bash: fetch the frost tables','1m'],['Bash: resize the bed photos','40s'],['Subagent: compare seed prices','30m']]};
 const todo=[['ok','Measure the beds'],['ok','Check the frost dates'],['now','Write the watering plan'],['now','Draw the bed layout'],['','Finish the calendar'],['','Price the seeds']];
-const files=[['folder','beds',''],['folder','photos',''],['file','calendar.md','changed now'],['file','watering.md','changed 1m ago'],['file','plan.md','2 days ago'],['term','Open terminal','']];
 function events(){
- const n=evs.length;
- $('more').innerHTML=ic('down')+(n?`<span class="bdg">${n}</span>`:'');
- $('events').innerHTML=evs.map((e,i)=>`<div class="ev"><small>Question</small><b>${e.q}</b><div class="opts">${e.o.map((o,j)=>`<button data-i="${i}" data-j="${j}">${o}</button>`).join('')}</div></div>`).join('')+'<h3>Answered</h3>'+old.map(o=>`<div class="ev done"><b>${o}</b></div>`).join('');
+ const w=waits(),n=near(),f=w.find(e=>e.k!=='Plan')??w[0];if(!w.length)asking=false;
+ $('more').innerHTML=ic('down');
+ $('ask').hidden=!f;$('ask').classList.toggle('on',asking);
+ $('ask').innerHTML=f?`<button class="go" aria-expanded="${asking}">${ic(f.i)}<b>${f.k==='Plan'?'Plan ready: ':''}${f.t}</b>${w.length>1?`<em>1 of ${w.length}</em>`:''}</button>${asking&&f.k!=='Plan'?opts(f):''}`:'';
+ $('exhibits').innerHTML=(w.length?'<h3>Waiting for you</h3>'+w.map(e=>`<div class="ev"><small>${e.k} · ${e.w}</small><b>${e.t}</b>${opts(e)}</div>`).join(''):'')+(ex.some(e=>!w.includes(e))?'<h3>So far</h3>':'')+ex.filter(e=>!w.includes(e)).map(e=>`<button class="ex"><i>${ic(e.i)}</i><span><b>${e.t}</b><small>${e.k} · ${e.a?e.a+' · ':''}${e.w}</small></span></button>`).join('');
+ $('rail').lastElementChild.hidden=!ex.length;
  const card=(v,h,k,ls)=>`<button class="card" data-v="${v}"><h2>${h}${k}</h2>${ls.map(l=>`<p>${l}</p>`).join('')}</button>`;
  $('cards').innerHTML=card('status','Status',`<em>${todo.filter(t=>t[0]==='ok').length} of ${todo.length} done</em>`,[`<span class="cg">${bars}</span>`,`<span class="w">Doing <b>${todo.find(t=>t[0]==='now')[1]}</b> + ${todo.filter(t=>t[0]!=='ok').length-1} others</span>`,`<span class="w">Running ${run.jobs}</span>`])
- +card('events','Events',n?`<em class="n">${n}</em>`:'',n?evs.map(e=>`<b>${e.q}</b>`):['Nothing waits for you'])
- +card('files','Files','<em>2 changed</em>',['<b>calendar.md</b> · now','<b>watering.md</b> · 1m ago'])
+ +(ex.length?card('exhibits','Exhibits',w.length?`<em>${w.length} waiting</em>`:`<em>${ex.length}</em>`,ex.slice(0,3).map(e=>`<b>${e.t}</b> · ${e.k.toLowerCase()}`)):'')
  +'<button class="quit" id="quit">Retire session</button>';
+
+ if(n)bottom();
 }
-$('events').onclick=e=>{const b=e.target.closest('[data-i]');if(!b)return;const [q]=evs.splice(b.dataset.i,1);old.unshift(`${q.q} · ${q.o[b.dataset.j]}`);events()};
+$('exhibits').onclick=e=>{if(!settle(e)&&e.target.closest('.ex'))toast('Opening an exhibit is designed in its own session')};
+$('ask').onclick=e=>{if(settle(e))return;if(waits().every(x=>x.k==='Plan'))return show('exhibits');asking=!asking;events()};
+$('ask').addEventListener('mousedown',e=>e.preventDefault());
 function drawStatus(){const [,u,e,say,why]=quota[qk],hot=e>105;
  $('status').innerHTML=`
 <h3>Context</h3><div class="big"><b>38% full</b><span>76k of 200k tokens</span></div><div class="g g2"><i class="c" style="width:38%"></i></div>
@@ -286,9 +310,10 @@ function drawStatus(){const [,u,e,say,why]=quota[qk],hot=e>105;
 <h3>Now</h3><div class="ln">Writing the watering plan<span>2m</span></div>
 <h3>To do</h3>${todo.map(([c,t])=>`<div class="td ${c}"><i>${c==='ok'?ic('tick'):''}</i>${t}</div>`).join('')}
 <h3>Running</h3>${run.list.map(([n,t])=>`<div class="ln">${n}<span>${t}</span></div>`).join('')}
-<h3>Session</h3><div class="ln"><span>Machine</span>mizar</div><div class="ln"><span>Started</span>today, 9:40 am</div>`}
-$('files').innerHTML=files.map(([i,n,t])=>`<button class="fl">${ic(i)}${n}<em>${t}</em></button>`).join('');
-const views=['cards','events','status','files'];let view='',kept='cards';
+<h3>Session</h3><div class="ln"><span>Machine</span>mizar</div><div class="ln"><span>Started</span>today, 9:40 am</div>
+<button class="term" id="term">${ic('term')}Open terminal in workspace</button>`}
+$('status').onclick=e=>{if(e.target.closest('#term'))toast('The terminal opens in ~/garden/planner')};
+const views=['cards','status','exhibits'];let view='',kept='cards';
 function show(v){
  const top=$('top');view=v;
  if(v){kept=v;text.blur();panel(false);for(const n of views)$(n).hidden=n!==v;$('rail').hidden=v==='cards';for(const b of $('rail').children)b.classList.toggle('on',b.dataset.v===v)}
