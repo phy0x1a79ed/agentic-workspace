@@ -73,6 +73,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 #kb span{flex:0 1 32px;background:#333;border-radius:6px;display:grid;place-items:center;font-size:18px}
 #kb .sp{flex-basis:190px;font-size:13px}
 
+.who .logo{width:14px;height:14px;flex:none}
 /* the top bar pulled down over the whole screen */
 #top{z-index:5}#top.full{background:var(--s1)}#top.full #try{display:none}#top.full #gauge{display:none}
 #more svg{transition:transform .2s}#top.full #more svg{transform:rotate(180deg)}
@@ -129,7 +130,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
   <ul>
     <li>Type past one line. The box opens to full width.</li>
     <li>Tap plus. The share panel takes the keyboard's place.</li>
-    <li>Tap the two thin bars for their labels, and try the quota samples.</li>
+    <li>Tap the two thin bars for their labels, and try the quota and harness samples.</li>
     <li>Tap the arrow or the session name. The top bar comes down with a card for each view, and Retire. The bars slide into the Status card, and open up on the Status page.</li>
     <li>Scroll down through the chat. The top bar leaves, and comes back when you scroll up.</li>
     <li>In a view, the strip on the right switches views. Tap the open view's name, or back, for the cards. The arrow goes to the chat, and brings you back to where you were.</li>
@@ -139,7 +140,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
   <header id="top">
     <div class="r1">
       <button class="rd" id="back" aria-label="Back to sessions"></button>
-      <button class="who" id="who" aria-label="Session overview"><b>garden/planner</b><small>Opus 5.5, medium</small></button>
+      <button class="who" id="who" aria-label="Session overview"><b>garden/planner</b><small id="model"></small></button>
       <button class="rd" id="more" aria-expanded="false" aria-label="Events, Status and Files"></button>
     </div>
     <button id="gauge" aria-expanded="false" aria-label="Context and quota"></button>
@@ -202,14 +203,17 @@ $('halt').onclick=()=>state(false);
 
 /* used: share of the week's quota spent. ends: where a normal rest of the week lands, scaled by how the last 24 hours compare with the same hours of past weeks. */
 const quota=[['Heavy, then slowed',68,98,'On track','0.7x your usual pace'],['Quiet Sunday',52,97,'On track','quiet, as usual for a Sunday'],['Too fast',45,140,'Slow down to 0.6x','1.8x your usual pace'],['Too slow',30,62,'Speed up to 2.2x','0.5x your usual pace']];
-let qk=0,onquota;
+const harness=[['Claude Code','Opus 5.5, medium','#d97757','m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z'],['Codex','GPT-6.3 Astra, medium','currentColor','M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z'],['DeepSeek','V4.1 Flash, medium','#4d6bfe','M23.748 4.651c-.254-.124-.364.113-.512.233-.051.04-.094.09-.137.137-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.155-.708-.311-.955-.65-.172-.24-.219-.509-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.094.172.187.129.323-.082.28-.18.553-.266.833-.055.179-.137.218-.328.14a5.5 5.5 0 0 1-1.737-1.179c-.857-.828-1.631-1.743-2.597-2.46a12 12 0 0 0-.689-.47c-.985-.957.13-1.743.387-1.836.27-.098.094-.433-.778-.428-.872.003-1.67.295-2.687.685a3 3 0 0 1-.465.136 9.6 9.6 0 0 0-2.883-.101c-1.885.21-3.39 1.1-4.497 2.622C.082 8.776-.231 10.854.152 13.02c.403 2.284 1.568 4.175 3.36 5.653 1.857 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.132-.284 4.994-1.86.47.234.962.328 1.78.398.629.058 1.235-.031 1.705-.129.735-.155.684-.836.418-.961-2.155-1.004-1.682-.595-2.112-.926 1.095-1.295 2.768-3.598 3.284-6.733.05-.346.115-.834.108-1.114-.004-.171.035-.238.23-.257a4.2 4.2 0 0 0 1.545-.475c1.397-.763 1.96-2.016 2.093-3.517.02-.23-.004-.467-.247-.588M11.58 18.168c-2.088-1.642-3.101-2.183-3.52-2.16-.39.024-.32.472-.234.763.09.288.207.487.371.74.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.168-1.361-.801-2.5-1.86-3.301-3.306-.775-1.393-1.225-2.888-1.299-4.482-.02-.385.094-.522.477-.592a4.7 4.7 0 0 1 1.53-.038c2.131.311 3.946 1.264 5.467 2.774.868.86 1.525 1.887 2.202 2.89.72 1.066 1.494 2.082 2.48 2.915.348.291.626.513.892.677-.802.09-2.14.109-3.055-.615zm1.001-6.44a.306.306 0 0 1 .415-.287.3.3 0 0 1 .113.074.3.3 0 0 1 .086.214c0 .17-.136.307-.308.307a.303.303 0 0 1-.306-.307m3.11 1.596c-.2.081-.4.151-.591.16a1.25 1.25 0 0 1-.798-.254c-.274-.23-.47-.358-.551-.758a1.7 1.7 0 0 1 .015-.588c.07-.327-.007-.537-.238-.727-.188-.156-.426-.199-.689-.199a.6.6 0 0 1-.254-.078.253.253 0 0 1-.114-.358 1 1 0 0 1 .192-.21c.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.392.451.462.576.685.915.176.264.336.536.446.848.066.194-.02.353-.25.45']];
+let hk=0,qk=0,onquota;
+const drawModel=()=>{const [n,m,c,d]=harness[hk];$('model').innerHTML=`<svg class="logo" viewBox="0 0 24 24" role="img" aria-label="${n}" style="fill:${c};stroke:none"><path d="${d}"/></svg>${m}`};
+drawModel();
 let bars='';
 function gauge(k){qk=k;const [,u,e,say,why]=quota[k],hot=e>105;
  $('gauge').innerHTML=bars=`<span class="g"><i class="c" style="width:38%"></i></span><small><b>Context 38% full</b> · 76k of 200k tokens</small><span class="g"><i class="q" style="width:${u}%"></i><i class="t${hot?' hot':''}" style="width:${Math.min(100,e)-u}%"></i></span><small><b>${say}</b> · ${why}<br>Quota ${u}% used, ${hot?'runs out before':`heading for ${e}% by`} Thursday's reset</small>`;
  onquota?.();
- $('try').innerHTML='Try: '+quota.map((q,i)=>`<button class="${i===k?'on':''}" data-k="${i}">${q[0]}</button>`).join('')}
+ $('try').innerHTML='Try: '+quota.map((q,i)=>`<button class="${i===k?'on':''}" data-k="${i}">${q[0]}</button>`).join('')+harness.map((h,i)=>`<button class="${i===hk?'on':''}" data-h="${i}">${h[0]}</button>`).join('')}
 $('gauge').onclick=()=>view||($('gauge').ariaExpanded=String($('top').classList.toggle('lab')));
-$('try').onclick=e=>{if(e.target.dataset.k)gauge(+e.target.dataset.k)};
+$('try').onclick=e=>{if(e.target.dataset.h){hk=+e.target.dataset.h;drawModel();gauge(qk)}if(e.target.dataset.k)gauge(+e.target.dataset.k)};
 gauge(0);
 
 /* The bar leaves while you read down, and returns when you scroll up. */
@@ -249,11 +253,11 @@ $('mic').onclick=()=>{if(rec)return hush();wi=0;$('mic').classList.add('rec');$(
  rec=setInterval(()=>{if(wi>=words.length)return hush();text.value+=(text.value&&!/\s$/.test(text.value)?' ':'')+words[wi++];const n=near();draw();text.scrollTop=text.scrollHeight;if(n)bottom()},260)};
 
 /* share panel */
-const items=[['image','Photos'],['camera','Camera'],['file','Files'],['paste','Paste image'],['plan','Plan mode']];
+const items=[['image','Photos'],['camera','Camera'],['file','Files'],['paste','Paste image']];
 $('panel').innerHTML=items.map(([i,l])=>`<button data-l="${l}"><i>${ic(i)}</i>${l}</button>`).join('');
 function panel(on){const n=near();$('panel').hidden=!on;$('share').innerHTML=ic(on?'keys':'plus');$('share').ariaLabel=on?'Back to the keyboard':'Share';if(n)bottom()}
 $('share').onclick=()=>{if($('panel').hidden){text.blur();panel(true)}else{panel(false);text.focus()}};
-$('panel').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.l==='Plan mode'){b.classList.toggle('on');toast(b.classList.contains('on')?'Plan mode on':'Plan mode off')}else toast(b.dataset.l+' opens the phone\'s own picker')};
+$('panel').onclick=e=>{const b=e.target.closest('button');if(!b)return;toast(b.dataset.l+' opens the phone\'s own picker')};
 msgs.addEventListener('pointerdown',()=>{$('top').classList.remove('lab');$('gauge').ariaExpanded='false';panel(false);text.blur()});
 $('kb').innerHTML=['1234567890','qwertyuiop','asdfghjkl','zxcvbnm'].map(r=>`<div>${[...r].map(c=>`<span>${c}</span>`).join('')}</div>`).join('')+'<div><span class="sp">English</span></div>';
 
