@@ -93,11 +93,11 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .card h2 em{font-style:normal;font-weight:400;font-size:14px;color:var(--tx2)}.card h2 .n{background:var(--ac);color:#fff;font-weight:700;border-radius:12px;padding:1px 10px}
 .cg{display:grid;gap:4px;padding:4px 0 8px}.cg small{white-space:normal;font-size:13px;line-height:1.35;color:var(--tx2);padding:2px 0 7px}.cg small b{color:var(--tx);font-weight:600}
 .card p{margin:0;padding:3px 0;color:var(--tx2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.card p b{color:var(--tx);font-weight:400}.card .w{white-space:normal}
-.in.v{height:calc(100% - 8px);margin:8px 46px 0 10px;background:var(--s2);border-radius:22px 0 0 0;scrollbar-width:none}.in.v::-webkit-scrollbar{display:none}
-#rail{position:absolute;right:0;bottom:0;top:calc(var(--h,140px) + 8px);width:46px;display:flex;flex-direction:column;padding:0 6px calc(12px + env(safe-area-inset-bottom,0px)) 0;gap:6px}
-#rail button{flex:1;writing-mode:vertical-rl;border-radius:0 14px 14px 0;background:var(--s3);color:var(--tx3);font-size:14px;letter-spacing:.02em;display:flex;align-items:center;justify-content:center;max-height:150px}
-#sb{position:absolute;left:0;width:10px;top:calc(var(--h,140px) + 8px);bottom:calc(12px + env(safe-area-inset-bottom,0px));touch-action:none;z-index:1}#sb i{position:absolute;left:3px;width:3px;border-radius:2px;background:var(--tx3);opacity:.5;transition:opacity .2s,width .2s}#sb.drag i{opacity:1;width:5px}
-#rail button.on{background:var(--s2);color:var(--tx);font-weight:600}
+.in.v{height:calc(100% - 8px);margin:8px 32px 0 10px;background:var(--s2);border-radius:22px 0 0 0;scrollbar-width:none}.in.v::-webkit-scrollbar{display:none}
+.rail{position:absolute;right:0;bottom:0;top:calc(var(--h,140px) + 8px);width:32px;display:flex;flex-direction:column;padding:0 4px calc(12px + env(safe-area-inset-bottom,0px)) 0;gap:6px}
+.rail button{flex:1;writing-mode:vertical-rl;border-radius:0 12px 12px 0;background:var(--s3);color:var(--tx3);font-size:14px;letter-spacing:.02em;display:flex;align-items:center;justify-content:center;max-height:150px}
+.sb{position:absolute;left:0;width:10px;top:calc(var(--h,140px) + 8px);bottom:calc(12px + env(safe-area-inset-bottom,0px));touch-action:none;z-index:1}.sb i{position:absolute;left:3px;width:3px;border-radius:2px;background:var(--tx3);opacity:.5;transition:opacity .2s,width .2s}.sb.drag i{opacity:1;width:5px}
+.rail button.on{background:var(--s2);color:var(--tx);font-weight:600}
 .big{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin:2px 0 8px}.big b{font-size:20px;font-weight:600}.big span{color:var(--tx2);font-size:14px}
 .g2{height:8px;border-radius:4px}
 .note{color:var(--tx2);font-size:14px;margin:8px 0 0}
@@ -117,7 +117,34 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .ln span{color:var(--tx2)}
 .td{display:flex;gap:10px;padding:5px 0}.td i{width:20px;height:20px;border-radius:50%;background:var(--s3);flex:none;margin-top:2px;display:grid;place-items:center}
 .td i svg{width:13px;height:13px;stroke-width:3}.td.ok{color:var(--tx3)}.td.ok i{background:var(--ok);color:#06251a}.td.now i{background:var(--ac)}
-#toast{position:absolute;z-index:6;left:50%;top:76px;transform:translateX(-50%);background:var(--s4);border-radius:18px;padding:8px 16px;font-size:14px;width:max-content;max-width:86%;opacity:0;transition:opacity .2s;pointer-events:none;display:flex;align-items:center;gap:14px}
+/* home: two overviews */
+#home{--h:66px;position:absolute;inset:0;z-index:7;background:var(--s1);padding-top:66px;transition:transform .24s,visibility 0s}
+#home.off{transform:translateX(-101%);visibility:hidden;transition:transform .24s,visibility 0s .24s}
+#home header{position:absolute;inset:0 0 auto;padding:10px;display:flex;gap:8px;align-items:center;min-height:66px}
+#home h1{font-size:20px;font-weight:600;margin:0;flex:1;padding-left:8px}
+#home header input{flex:1;min-width:0;height:46px;border:0;border-radius:23px;background:var(--s2);color:inherit;font:inherit;font-size:16px;padding:0 18px;outline:0}
+#home .rail button{position:relative}
+.rail .al::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--c);margin-top:8px}
+input::-webkit-search-cancel-button{display:none}
+#new{position:absolute;z-index:2;right:14px;bottom:calc(16px + env(safe-area-inset-bottom,0px));width:58px;height:58px;border-radius:50%;background:var(--ac);color:#fff;display:grid;place-items:center;box-shadow:0 4px 16px #0008}
+.chips{display:flex;gap:8px;margin:4px 0 12px}.chips button{border-radius:17px;min-height:34px;padding:0 13px;font-size:14px;color:var(--tx2);background:var(--s3)}.chips .on{background:var(--tx);color:#222}
+#sessions{padding-bottom:90px;padding-right:6px}#machines{padding-bottom:90px}
+#tree{position:relative}#tree svg.ln2{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
+.when{display:flex;width:44%;font-size:11px;color:var(--tx3);margin-bottom:4px}.when span{flex:1;text-align:right}
+.pj{height:30px;display:flex;align-items:end;padding-left:46%;font-size:13px;font-weight:600}
+.ss{display:block;width:100%;height:46px;padding-left:46%;text-align:left;border-radius:12px}.ss.me2{background:var(--s3)}
+.ss b{display:flex;gap:7px;align-items:center;font-weight:400;line-height:1.3}.ss b span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ss.end b{color:var(--tx3)}
+.ss .logo{width:13px;height:13px;flex:none}.ss small{display:block;color:var(--tx3);font-size:12px;padding-left:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ss small.w{color:#f3c74f}
+.sum{font-size:20px;font-weight:600;margin:4px 0 4px}.prob{color:#ff9d9d;margin:2px 0 6px}
+.mc{border-top:1px solid var(--s3);padding:12px 0}.mc:first-of-type{border-top:0}
+.mc>button{display:grid;grid-template-columns:1fr auto;gap:8px 12px;width:100%;text-align:left}.mc b{font-weight:600}.mc em{font-style:normal;color:var(--tx2);font-size:13px;align-self:center}.mc em.bad{color:#ff9d9d}
+.tri{grid-column:1/3;display:grid;grid-template-columns:repeat(3,1fr);gap:12px;font-size:12px;color:var(--tx2)}.tri .g{margin-top:4px}
+.g .hi{background:var(--warn)}.g .ok2{background:#8d8b84}
+.mc.off b{color:var(--tx3)}.det{padding-top:8px}.det .ln{min-height:32px;font-size:15px}
+.fold{display:flex;align-items:center;width:100%;min-height:48px;text-align:left;border-top:1px solid var(--s3)}.fold em{margin-left:auto;font-style:normal;color:var(--tx2);font-size:14px}
+.sv{display:flex;gap:10px;align-items:center;min-height:34px}.sv i{width:9px;height:9px;border-radius:50%;background:var(--ok)}.sv.bad i{background:var(--dng)}.sv.idle i{background:#66645e}.sv span{margin-left:auto;color:var(--tx2);font-size:14px}
+#sure{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:auto;flex:none}#sure p{grid-column:1/3;margin:0;text-align:center;color:var(--tx2)}#sure button{min-height:50px;border-radius:18px;background:var(--s3)}#sure .yes{background:var(--dng);color:#fff}
+#toast{position:absolute;z-index:9;left:50%;top:76px;transform:translateX(-50%);background:var(--s4);border-radius:18px;padding:8px 16px;font-size:14px;width:max-content;max-width:86%;opacity:0;transition:opacity .2s;pointer-events:none;display:flex;align-items:center;gap:14px}
 #toast.on{opacity:1}#toast button{pointer-events:auto;font-weight:600;color:#9cc2ff;min-height:32px}#toast:not(.on) button{pointer-events:none}
 
 @media(min-width:700px){
@@ -136,6 +163,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
   <h1>Houston chat, mobile mock</h1>
   <p>Sample content. Things to try:</p>
   <ul>
+    <li>Home has two overviews on the right strip. Tap a session to open its chat, and back to return. Tap a machine for its details.</li>
     <li>Type past one line. The box opens to full width.</li>
     <li>Tap plus. The share panel takes the keyboard's place.</li>
     <li>Tap the two thin bars for their labels, and try the quota and harness samples.</li>
@@ -174,9 +202,17 @@ p{margin:0 0 .7em}p:last-child{margin:0}
     <div class="in" id="cards"></div>
     <div class="in v" id="exhibits" hidden></div>
     <div class="in v" id="status" hidden></div>
-    <div id="sb" hidden><i></i></div>
-    <nav id="rail" hidden aria-label="Views"><button data-v="status">Status</button><button data-v="exhibits">Exhibits</button></nav>
+    <div class="sb" id="sb" hidden><i></i></div>
+    <nav class="rail" id="rail" hidden aria-label="Views"><button data-v="status">Status</button><button data-v="exhibits">Exhibits</button></nav>
   </div>
+  <section id="home" aria-label="Home">
+    <header id="hh"></header>
+    <div class="in v" id="sessions"></div>
+    <div class="in v" id="machines" hidden></div>
+    <div class="sb" id="sb2" hidden><i></i></div>
+    <nav class="rail" id="hrail" aria-label="Overviews"><button data-v="sessions" class="al" style="--c:var(--warn)">Sessions</button><button data-v="machines" class="al" style="--c:var(--dng)">Machines</button></nav>
+    <button id="new" aria-label="New session"></button>
+  </section>
   <div id="toast" role="status"></div>
 </main>
 <script>
@@ -189,7 +225,7 @@ const P={
  up:'<path d="M12 19V5M6 11l6-6 6 6"/>',events:'<path d="M5 4h14v12H9l-4 4z"/>',folder:'<path d="M3 6h6l2 2h10v11H3z"/>',
  file:'<path d="M6 3h8l4 4v14H6zM14 3v4h4"/>',image:'<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M4 18l5-5 4 4 3-3 4 4"/>',
  camera:'<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',paste:'<path d="M8 5H5v16h14V5h-3"/><rect x="8" y="3" width="8" height="4" rx="1"/>',
- plan:'<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',down:'<path d="M6 9l6 6 6-6"/>',chev:'<path d="M9 5l7 7-7 7"/>',tick:'<path d="M5 12l5 5 9-10"/>',ask:'<circle cx="12" cy="12" r="9"/><path d="M9.500 9.500a2.500 2.500 0 114 2c-1 .7-1.500 1.200-1.500 2M12 16.500h.01"/>',key:'<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/>',term:'<path d="M5 7l5 5-5 5M12 18h7"/>'};
+ plan:'<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',down:'<path d="M6 9l6 6 6-6"/>',chev:'<path d="M9 5l7 7-7 7"/>',tick:'<path d="M5 12l5 5 9-10"/>',ask:'<circle cx="12" cy="12" r="9"/><path d="M9.500 9.500a2.500 2.500 0 114 2c-1 .7-1.500 1.200-1.500 2M12 16.500h.01"/>',key:'<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/>',find:'<circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/>',gear:'<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',term:'<path d="M5 7l5 5-5 5M12 18h7"/>'};
 const ic=n=>`<svg viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
 $('back').innerHTML=ic('back');$('share').innerHTML=ic('plus');$('clear').innerHTML=ic('x');$('mic').innerHTML=ic('mic');$('send').innerHTML=ic('up');
 
@@ -253,7 +289,7 @@ text.addEventListener('focus',()=>{panel(false);typing(true)});
 text.addEventListener('blur',()=>typing(false));
 for(const b of['clear','mic','send'])$(b).addEventListener('mousedown',e=>e.preventDefault());
 $('clear').onclick=()=>{hush();text.value='';draw();text.focus()};
-$('send').onclick=()=>{hush();const d=document.createElement('div');d.className='me';d.textContent=text.value.trim();if(d.textContent)$('work').before(d);text.value='';draw();state(true);$('top').classList.remove('away');bottom()};
+$('send').onclick=()=>{hush();SS[0][6]='run';SS[0][7]='working, now';text.placeholder='Message';const d=document.createElement('div');d.className='me';d.textContent=text.value.trim();if(d.textContent)$('work').before(d);text.value='';draw();state(true);$('top').classList.remove('away');bottom()};
 
 /* sample dictation */
 const words='and leave room at the end of the short bed for a few strawberries because the kids will want to pick them'.split(' ');let rec=0,wi=0;
@@ -280,7 +316,7 @@ const sample=()=>[
  {k:'Approval',i:'key',t:'Order the seeds',a:'Approved',w:'14m'},
  {k:'Image',i:'image',t:'The long bed in April sun',w:'22m'},
  {k:'Question',i:'ask',t:'How many beds are there?',a:'Three',w:'31m'}];
-let ex=sample(),asking=false;
+let ex=sample(),asking=false,sure=false;
 const waits=()=>ex.filter(e=>e.o&&!e.a),opts=e=>`<div class="opts">${e.o.map((o,j)=>`<button data-i="${ex.indexOf(e)}" data-j="${j}">${o}</button>`).join('')}</div>`;
 const settle=e=>{const b=e.target.closest('[data-i]');if(!b)return;const q=ex[b.dataset.i];q.a=q.o[b.dataset.j];events();return true};
 const run={jobs:'2 jobs, 1m and 1 subagent, 30m',list:[['Bash: fetch the frost tables','1m'],['Bash: resize the bed photos','40s'],['Subagent: compare seed prices','30m']]};
@@ -295,7 +331,7 @@ function events(){
  const card=(v,h,k,ls)=>`<button class="card" data-v="${v}"><h2>${h}${k}</h2>${ls.map(l=>`<p>${l}</p>`).join('')}</button>`;
  $('cards').innerHTML=card('status','Status',`<em>${todo.filter(t=>t[0]==='ok').length} of ${todo.length} done</em>`,[`<span class="cg">${bars}</span>`,`<span class="w">Doing <b>${todo.find(t=>t[0]==='now')[1]}</b> + ${todo.filter(t=>t[0]!=='ok').length-1} others</span>`,`<span class="w">Running ${run.jobs}</span>`])
  +(ex.length?card('exhibits','Exhibits',w.length?`<em>${w.length} waiting</em>`:`<em>${ex.length}</em>`,ex.slice(0,3).map(e=>`<b>${e.t}</b> · ${e.k.toLowerCase()}`)):'')
- +'<button class="quit" id="quit">Retire session</button>';
+ +(sure?'<div id="sure"><p>Retire garden/planner?</p><button id="no">Keep it</button><button class="yes" id="yes">Retire</button></div>':'<button class="quit" id="quit">Retire session</button>');
 
  if(n)bottom();
 }
@@ -310,12 +346,12 @@ function drawStatus(){const [,u,e,say,why]=quota[qk],hot=e>105;
 <h3>Now</h3><div class="ln">Writing the watering plan<span>2m</span></div>
 <h3>To do</h3>${todo.map(([c,t])=>`<div class="td ${c}"><i>${c==='ok'?ic('tick'):''}</i>${t}</div>`).join('')}
 <h3>Running</h3>${run.list.map(([n,t])=>`<div class="ln">${n}<span>${t}</span></div>`).join('')}
-<h3>Session</h3><div class="ln"><span>Machine</span>mizar</div><div class="ln"><span>Started</span>today, 9:40 am</div>
+<h3>Session</h3><div class="ln"><span>Machine</span>oak</div><div class="ln"><span>Started</span>today, 9:40 am</div>
 <button class="term" id="term">${ic('term')}Open terminal in workspace</button>`}
 $('status').onclick=e=>{if(e.target.closest('#term'))toast('The terminal opens in ~/garden/planner')};
 const views=['cards','status','exhibits'];let view='',kept='cards';
 function show(v){
- const top=$('top');view=v;
+ const top=$('top');view=v;if(sure&&v!=='cards'){sure=false;events()}
  if(v){kept=v;text.blur();panel(false);for(const n of views)$(n).hidden=n!==v;$('rail').hidden=v==='cards';for(const b of $('rail').children)b.classList.toggle('on',b.dataset.v===v)}
  const from=!view&&v==='cards'&&!top.classList.contains('away')&&$('gauge').getBoundingClientRect(),card=view==='cards'&&v==='status'&&$('cards').querySelectorAll('.cg .g');
  top.classList.remove('away','lab');top.classList.toggle('full',!!v);$('gauge').ariaExpanded='false';
@@ -329,21 +365,68 @@ function slideIn(from){const d=$('drop'),g=$('cards').querySelector('.cg'),y=fro
 function grow(old){$('status').querySelectorAll('.g2').forEach((b,i)=>{const a=old[i].getBoundingClientRect(),n=b.getBoundingClientRect();
  b.animate([{transformOrigin:'0 0',transform:`translate(${a.left-n.left}px,${a.top-n.top}px) scale(${a.width/n.width},${a.height/n.height})`},{transformOrigin:'0 0',transform:'none'}],{duration:260,easing:'ease'})})}
 /* The page's own scroll bar sits in the left margin, clear of the tabs. */
-const sb=$('sb'),thumb=sb.firstChild,page=()=>$(view);
-function bar(){const p=page(),on=!!p&&view!=='cards'&&p.scrollHeight>p.clientHeight;sb.hidden=!on;if(!on)return;
- const h=sb.clientHeight,t=Math.max(32,h*p.clientHeight/p.scrollHeight);thumb.style.height=t+'px';thumb.style.top=(h-t)*p.scrollTop/(p.scrollHeight-p.clientHeight)+'px'}
-for(const n of views.slice(1))$(n).addEventListener('scroll',bar);
-sb.onpointerdown=e=>{sb.setPointerCapture(e.pointerId);sb.classList.add('drag');drag(e)};
-const drag=e=>{const p=page(),r=sb.getBoundingClientRect();p.scrollTop=(e.clientY-r.top)/r.height*(p.scrollHeight-p.clientHeight)};
-sb.onpointermove=e=>sb.classList.contains('drag')&&drag(e);
-sb.onpointerup=sb.onpointercancel=()=>sb.classList.remove('drag');
+function scroller(sb,page,ids){const i=sb.firstChild;
+ const bar=()=>{const p=page(),on=!!p&&p.scrollHeight>p.clientHeight+1;sb.hidden=!on;if(!on)return;
+  const h=sb.clientHeight,t=Math.max(32,h*p.clientHeight/p.scrollHeight);i.style.height=t+'px';i.style.top=(h-t)*p.scrollTop/(p.scrollHeight-p.clientHeight)+'px'};
+ const drag=e=>{const p=page(),r=sb.getBoundingClientRect();p.scrollTop=(e.clientY-r.top)/r.height*(p.scrollHeight-p.clientHeight)};
+ for(const n of ids)$(n).addEventListener('scroll',bar);
+ sb.onpointerdown=e=>{sb.setPointerCapture(e.pointerId);sb.classList.add('drag');drag(e)};
+ sb.onpointermove=e=>sb.classList.contains('drag')&&drag(e);
+ sb.onpointerup=sb.onpointercancel=()=>sb.classList.remove('drag');
+ return bar}
+const bar=scroller($('sb'),()=>view&&view!=='cards'&&$(view),views.slice(1));
 const flip=()=>show(view?'':kept);
 $('rail').onclick=e=>{const v=e.target.dataset.v;if(v)show(v===view?'cards':v)};
 $('more').onclick=$('who').onclick=flip;
-$('back').onclick=()=>view==='cards'?show(''):view?show('cards'):toast('The session list comes in a later mock');
-$('cards').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.id==='quit'){show('');toast('Retiring this session',true,()=>{state(false);text.placeholder='Retired. A message wakes it.'})}else show(b.dataset.v)};
+$('back').onclick=()=>view==='cards'?show(''):view?show('cards'):home(true);
+$('cards').onclick=e=>{const b=e.target.closest('button');if(!b)return;
+ if(b.id==='quit'||b.id==='no'){sure=b.id==='quit';events();if(sure)$('cards').scrollTop=1e4}
+ else if(b.id==='yes'){sure=false;events();show('');state(false);text.placeholder='Retired. A message wakes it.';SS[0][6]='end';SS[0][7]='retired just now';home(true)}
+ else show(b.dataset.v)};
 addEventListener('keydown',e=>{if(e.key==='Escape'&&view)$('back').click()});
-onquota=()=>{drawStatus();events()};onquota();draw();bottom();
+/* home */
+const PJ=[['garden','#7cc47f'],['kitchen','#e0a26a'],['radio','#8fb3ff']];
+/* name, project, harness, parent row, start and last activity as 0 (a month ago) to 1 (now), state, note */
+const SS=[['garden/planner',0,0,-1,.55,1,'ask','3 waiting for you'],['garden/seed-prices',0,1,0,.82,1,'run','working, 30m'],['garden/frost-tables',0,0,0,.7,.88,'end','ended 2h ago'],['garden/soil-notes',0,2,-1,.12,.42,'end','ended 9 days ago'],
+ ['kitchen/layout',1,0,-1,.3,1,'run','working, 4m'],['kitchen/lighting',1,0,4,.62,1,'idle','idle 20m'],['kitchen/quotes',1,1,4,.68,1,'ask','plan ready'],['kitchen/tiles',1,0,5,.74,.8,'end','ended yesterday'],
+ ['radio/antenna',2,2,-1,.2,1,'idle','idle 3h'],['radio/case-model',2,1,8,.5,1,'run','working, 1m'],['radio/parts',2,0,8,.36,.6,'end','ended 4 days ago']];
+let filt='all',find='',looking=false,tab='sessions',openM='';
+const logo=k=>`<svg class="logo" viewBox="0 0 24 24" style="fill:${harness[k][2]};stroke:none"><path d="${harness[k][3]}"/></svg>`;
+function drawTree(){
+ const want=s=>(filt==='all'||(filt==='ask'?s[6]==='ask':s[6]!=='end'))&&s[0].includes(find),W=$('sessions').clientWidth-22,T=W*.44;
+ let y=0,h='',g='';const at={};
+ PJ.forEach(([n,c],p)=>{const rows=SS.map((s,i)=>[s,i]).filter(([s])=>s[1]===p&&want(s));if(!rows.length)return;
+  h+=`<div class="pj" style="color:${c}">${n}</div>`;y+=30;
+  for(const [s,i] of rows){const cy=y+16,x0=s[4]*T,x1=s[5]*T-6,end=s[6]==='end';at[i]=cy;
+   const up=at[s[3]];g+=`<path d="M${x0} ${up??cy}${up?`V${cy-8}Q${x0} ${cy} ${x0+8} ${cy}`:''}H${x1}" fill="none" stroke="${c}" stroke-width="2" opacity="${end?.4:.9}"/><circle cx="${x1}" cy="${cy}" r="5.500" fill="${{ask:'#eab308',run:'#3b82f6',idle:'#aaa8a0',end:'#66645e'}[s[6]]}" stroke="var(--s2)" stroke-width="2"/>`;
+   h+=`<button class="ss ${end?'end':''} ${i===0?'me2':''}" data-s="${i}"><b>${logo(s[2])}<span>${s[0].split('/')[1]}</span></b><small class="${s[6]==='ask'?'w':''}">${s[7]}</small></button>`;y+=46}});
+ const asks=SS.filter(s=>s[6]==='ask').length,runs=SS.filter(s=>s[6]!=='end').length;
+ $('sessions').innerHTML=`<div class="chips">${[['all','All'],['live',`Live ${runs}`],['ask',`Needs you ${asks}`]].map(([k,l])=>`<button data-f="${k}" class="${filt===k?'on':''}">${l}</button>`).join('')}</div><div class="when"><span>week</span><span>day</span><span>hour</span><span>now</span></div><div id="tree"><svg class="ln2" width="${T}" height="${y}">${g}</svg>${h||'<p class="note">No sessions match</p>'}</div>`;
+ bar2()}
+const MC=[['oak','server, always on',34,61,48,'5 sessions','42 of 42 services',[['CPU temperature','52°C'],['Network','1.2 MB/s down'],['Disk free','940 GB of 1.8 TB']]],
+ ['fern','big builds',88,72,91,'3 sessions','18 of 19 services',[['CPU temperature','78°C'],['Graphics card','64%, 71°C'],['Disk free','86 GB of 1 TB'],['Failed service','search']],1],
+ ['moss','sign-ins and approvals',6,38,22,'','11 of 11 services',[['CPU temperature','44°C'],['Disk free','390 GB of 500 GB']]],
+ ['pine','desktop',0,0,0,'','asleep since 11 pm',[],2]];
+const SV=[['search on fern','failed 12m ago','bad'],['sign-in','moss',''],['journal','oak',''],['speech to text','moss',''],['local model','asleep with pine','idle']];
+const pct=(n,v)=>`<span>${n} ${v}%<span class="g"><i class="${v>85?'hi':'ok2'}" style="width:${v}%"></i></span></span>`;
+let folds={};
+function drawMachines(){
+ $('machines').innerHTML=`<div class="sum">3 of 4 machines up</div><div class="prob">search failed on fern. Its disk is 91% full.</div>`+MC.map(([n,role,c,m,d,ses,sv,det,st])=>`<div class="mc ${st===2?'off':''}"><button data-m="${n}" aria-expanded="${openM===n}"><b>${n}</b><em class="${st===1?'bad':''}">${sv}</em>${st===2?'':`<span class="tri">${pct('CPU',c)}${pct('Memory',m)}${pct('Disk',d)}</span>`}</button>${openM===n?`<div class="det"><div class="ln"><span>For</span>${role}</div>${ses?`<div class="ln"><span>Running</span>${ses}</div>`:''}${det.map(([a,b])=>`<div class="ln"><span>${a}</span>${b}</div>`).join('')}${st===2?'':`<button class="term" data-t="${n}">${ic('term')}Open terminal</button>`}</div>`:''}</div>`).join('')
+ +`<button class="fold" data-o="sv" aria-expanded="${!!folds.sv}">Services<em>1 failed of 72</em></button>${folds.sv?SV.map(([a,b,c])=>`<div class="sv ${c}"><i></i>${a}<span>${b}</span></div>`).join(''):''}<button class="fold" data-o="cn" aria-expanded="${!!folds.cn}">Connections<em>all links up</em></button>${folds.cn?'<div class="sv"><i></i>oak to fern<span>4 ms</span></div><div class="sv"><i></i>oak to moss<span>9 ms</span></div>':''}`;
+ bar2()}
+const bar2=scroller($('sb2'),()=>$(tab),['sessions','machines']);
+function drawHead(){$('hh').innerHTML=looking?`<input id="q" type="search" placeholder="Search sessions" aria-label="Search sessions" value="${find}"><button class="rd" id="qx" aria-label="Close the search">${ic('x')}</button>`:`<h1>Houston</h1>${tab==='sessions'?`<button class="rd" id="qo" aria-label="Search sessions">${ic('find')}</button>`:''}<button class="rd" id="set" aria-label="Settings">${ic('gear')}</button>`;if(looking)$('q').focus()}
+function overview(t){tab=t;looking=false;find='';for(const b of $('hrail').children){const on=b.dataset.v===t;b.classList.toggle('on',on);$(b.dataset.v).hidden=!on}$('new').hidden=t!=='sessions';drawHead();t==='sessions'?drawTree():drawMachines()}
+function home(on){text.blur();$('home').classList.toggle('off',!on);if(on)overview(tab);else bottom()}
+$('new').innerHTML=ic('plus');$('new').onclick=()=>toast('The new session page comes next');
+$('hrail').onclick=e=>{const v=e.target.closest('button')?.dataset.v;if(v)overview(v)};
+$('hh').onclick=e=>{const id=e.target.closest('button')?.id;if(id==='set')return toast('Settings comes later');if(id){looking=id==='qo';find='';drawHead();drawTree()}};
+$('hh').oninput=e=>{find=e.target.value.trim().toLowerCase();drawTree()};
+$('sessions').onclick=e=>{const f=e.target.closest('[data-f]'),s=e.target.closest('[data-s]');if(f){filt=f.dataset.f;drawTree()}else if(s){home(false);if(s.dataset.s!=='0')toast('Every sample session opens the same chat')}};
+$('machines').onclick=e=>{const t=e.target.closest('[data-t]'),m=e.target.closest('[data-m]'),o=e.target.closest('[data-o]');if(t)toast(`A terminal opens on ${t.dataset.t}`);else if(m){openM=openM===m.dataset.m?'':m.dataset.m;drawMachines()}else if(o){folds[o.dataset.o]=!folds[o.dataset.o];drawMachines()}};
+addEventListener('resize',()=>{if(!$('home').classList.contains('off')&&tab==='sessions')drawTree()});
+
+onquota=()=>{drawStatus();events()};onquota();draw();bottom();overview('sessions');
 }
 </script>
 </body>

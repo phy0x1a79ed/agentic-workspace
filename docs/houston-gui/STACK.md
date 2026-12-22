@@ -4,11 +4,12 @@ Goal: redesign Houston's GUI, walked through screen by screen with Tony. Decisio
 
 ## Current
 
-events-files
+home
 
 ## Waiting on the user
 
-- events-files: what Tony thinks of the line above the message box and the Exhibits list in the mock.
+- home: what Tony thinks of the two overviews in the mock.
+- events-files: waits for exhibits/design and dataviz/standard. Tony, 2026-12-22: "I think we can wait for the other sessions and move on to the home page".
 
 ## Preferences
 
@@ -25,7 +26,7 @@ events-files
     - plan-mode: "I dont actually ever press the button, I think I always just tell agents through text." The button leaves the share panel. It was also the only way to drop a plan, so Drop goes beside Approve.
     - harness-logo: "Can I get a logo for each harness to the left of the model name?" Mocked.
     - terminal: the global place for the terminal, and the button in Status.
-  - home: "the main page should be tabs of different overviews, which is the session tree, and machines. I dont think events are productive here."
+  - home: "the main page should be tabs of different overviews, which is the session tree, and machines. I dont think events are productive here." "I can only think of sessions (tree) and the machines including services and health, etc." Mocked: a strip on the right switches Sessions and Machines, as in a session. No bottom bar. New is a round button, and search and settings are at the top. The tree keeps its rows and gains a harness logo and a state line. Machines opens with what is wrong, then one row per machine, then Services and Connections folded. Each machine has the global terminal. The ring view of the tree is not in the mock.
   - quota-rule: "Can it be smarter and factor in weekly trends?" The rule is in `DECISIONS.md`. It needs a change in `core/plugins/telemetry/src/quotas.rs` when the build starts.
   - bars-hide: "Top and bottom search and tabs bars should hide." Covers Chrome's address bar and the home tabs. The page scrolls inside itself, so Chrome never hides its bar.
 - desktop: "At the end of all this, we can make a pass at the desktop versions too."

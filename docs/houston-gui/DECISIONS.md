@@ -43,7 +43,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - The quota bar shows the used part, then a paler part up to where the week will end. The paler part turns red when the forecast passes the limit. The label says to speed up, slow down or carry on.
 - The forecast compares the last 24 hours with the same 24 hours of past weeks, then scales the usual rest of the week by that ratio. The live service weights only the coming day by the weekly pattern, so a quiet Sunday reads as too slow there.
 - The arrow or the title pulls the bar down over the whole screen, with one card per view and Retire at the end. The arrow goes back to the chat. A second pull opens the view that was last open.
-- Retire asks nothing and gives five seconds to undo.
+- Retire asks for a confirmation in place, then goes to the home page. Tony, 2026-12-22: "retire needs a confirm rather than an undo".
 
 **Where it landed.** The mock. Not built.
 
