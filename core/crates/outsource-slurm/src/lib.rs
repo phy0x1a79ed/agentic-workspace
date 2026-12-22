@@ -403,7 +403,7 @@ impl Inner {
         body += &format!("n='\n'\nm=\nk=\nl=$({squeue}) && k=1 && {{ echo '#queue'; echo \"$l\"; }}\necho '#exits'\n");
         for (key, exit) in &sent {
             let e = q(&exit.to_string_lossy());
-            body += &format!("if [ -f {e} ]; then echo \"{key} $(cat {e})\"; else case \"$n$l\" in *\"$n{key} \"*) ;; *) m=$m,{key} ;; esac; fi\n");
+            body += &format!("if [ -f {e} ]; then echo \"{key} $(cat {e})\"; else case \"$n$l\" in *\"${{n}}{key} \"*) ;; *) m=$m,{key} ;; esac; fi\n");
         }
         if !sent.is_empty() {
             let sacct = self.cmd("sacct", &["-n", "-X", "-P", "--delimiter= ", "-o", "JobID,State"].map(String::from));

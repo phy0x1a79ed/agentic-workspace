@@ -385,38 +385,31 @@ impl Provider {
     }
 
     /// Measures this provider once, when it keeps no profile: as one job through the backend, or in
-    /// process for a backend that runs jobs on this host, where it waits until none runs and holds
-    /// every core meanwhile.
+    /// process for a backend that runs jobs on this host. A failed job is tried again
+    /// when another job ends.
     pub async fn seed_speed(&self) {
         let i = &self.inner;
         let path = i.state_dir.join(SPEED_FILE);
         if path.exists() {
             return;
         }
-        let measured = if i.backend.pooled() {
-            let all = Load { cores: i.facts.consumables.get(CPUS).copied().unwrap_or(1), runtime_s: speed::TAKES_S, speed: 1.0, ..Load::default() };
-            while !i.take_all(all) {
-                i.idle.notified().await;
+        let measured = loop {
+            let measured = if i.backend.pooled() { i.bench_here().await } else { i.bench_job().await };
+            match measured {
+                Ok(p) => break p,
+                Err(e) => tracing::warn!("{}: benchmark failed, pricing at mizar's speed: {e}", i.cfg.id),
             }
-            let dir = i.work_dir.clone();
-            let measured = tokio::task::spawn_blocking(move || std::fs::create_dir_all(&dir).and_then(|()| speed::measure(&dir))).await;
-            i.state.lock().unwrap().running.remove(BENCH);
-            measured.map_err(|e| e.to_string()).and_then(|r| r.map(|raw| Profile::from(&raw)).map_err(|e| e.to_string()))
-        } else {
-            i.bench_job().await
+            if i.backend.pooled() {
+                return;
+            }
+            // A cluster with no open login fails; the end of a job shows it has one.
+            i.idle.notified().await;
         };
-        match measured {
-            Ok(p) => {
-                tracing::info!("{}: speed {p:?}", i.cfg.id);
-                if let Err(e) = crate::backend::write_json(&path, &p) {
-                    tracing::error!("{}: keeping speed: {e}", i.cfg.id);
-                }
-                *i.speed.lock().unwrap() = p;
-            }
-            Err(e) => tracing::warn!("{}: benchmark failed, pricing at mizar's speed: {e}", i.cfg.id),
+        tracing::info!("{}: speed {measured:?}", i.cfg.id);
+        if let Err(e) = crate::backend::write_json(&path, &measured) {
+            tracing::error!("{}: keeping speed: {e}", i.cfg.id);
         }
-        i.start_held(i.state.lock().unwrap());
-        i.offer_room();
+        *i.speed.lock().unwrap() = measured;
     }
 
     pub(crate) fn attach(&self, entry: &str, tx: mpsc::UnboundedSender<Envelope>) {
@@ -445,6 +438,8 @@ impl Provider {
                 ingress: c.ingress.clone(),
             }),
         );
+        // A machine that joins with room can take what waits elsewhere.
+        self.inner.offer_room();
     }
 
     /// Picks up every promise not yet final: a held one waits its turn again, any other runs.
@@ -914,6 +909,21 @@ impl Inner {
             self.idle.notify_one();
         }
         self.persist(&st);
+    }
+
+    /// Measures this host once no job runs here, holding every core meanwhile.
+    async fn bench_here(self: &Arc<Self>) -> Result<Profile, String> {
+        let all = Load { cores: self.facts.consumables.get(CPUS).copied().unwrap_or(1), runtime_s: speed::TAKES_S, speed: 1.0, ..Load::default() };
+        while !self.take_all(all) {
+            self.idle.notified().await;
+        }
+        let dir = self.work_dir.clone();
+        let measured = tokio::task::spawn_blocking(move || std::fs::create_dir_all(&dir).and_then(|()| speed::measure(&dir))).await;
+        let mut st = self.state.lock().unwrap();
+        st.running.remove(BENCH);
+        self.start_held(st);
+        self.offer_room();
+        measured.map_err(|e| e.to_string())?.map(|raw| Profile::from(&raw)).map_err(|e| e.to_string())
     }
 
     /// Takes the whole host for the benchmark, if no job runs or waits.
