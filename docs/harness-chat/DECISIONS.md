@@ -482,3 +482,23 @@ Tony: "I cant see the last lines in chat. the scroll doesnt go to and stay and t
 A reader at the end stays at the end as the message box grows, shrinks or clears. A reader who scrolled up keeps their place.
 
 **Where it landed.** fa9c4aff, release e04d65b1. The browser check is `grow_act.py` in `~/.local/state/houston-tree-mock`.
+
+## chat/unqueue, 2026-12-22
+
+How does a person take back messages that wait in the queue?
+
+Tony: "Id like for a way to take back message(s) that are queued but not sent yet." He chose one button for all of them.
+
+"Take back" sits beside "Force now". It takes all of the person's waiting messages out of the queue and puts their text in the message box, above what is typed there. Messages from other agents stay. When the session took them up first, the page says so.
+
+**Where it landed.** The verb `take_back` in cch, cxh and dsh. The browser check is `takeback_act.py` in `~/.local/state/houston-tree-mock`.
+
+## chat/missing-narration, 2026-12-22
+
+Why did Claude's short messages between steps go missing?
+
+Tony: "where did the small diagnostic messages inbetween go?"
+
+Claude Code records some of them as thinking, which Houston hid. The terminal marks them "summary". Houston shows thinking that has text as a normal message. Real thinking is recorded blank, so it stays out of the chat.
+
+**Where it landed.** `cch/src/read.rs` `assistant_items`.

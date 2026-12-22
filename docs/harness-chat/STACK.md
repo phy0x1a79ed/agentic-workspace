@@ -21,9 +21,7 @@ Tony, 2026-12-17: "I can't use the Claude app and Claude like remote control to 
 
 The build runs release by release. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways".
 
-Topic now: **chat/unqueue**. Tony, 2026-12-22: "Id like for a way to take back message(s) that are queued but not sent yet." Codex (`thread/queue/delete`) and DeepSeek (`session.updateQueue`, `remove`) take back one entry, and a person's waiting messages are already joined into one. Claude's terminal takes back all of them at once with Up (`popAll` in the transcript). Asked: one button for all with the text back in the message box (recommended), a button per message, or delete only.
-
-Next, return to **events/organization**. Tony asked "Let's review events. I'm starting to think its poorly named. It also shares some overlap with files." Decide what belongs together before choosing the name. The open choices are one shared space with filters, Inbox and Artifacts with reviews in both, or one session workspace. Keep the GUI walkthrough separate.
+Topic now: **events/organization**. Tony asked "Let's review events. I'm starting to think its poorly named. It also shares some overlap with files." Decide what belongs together before choosing the name. The open choices are one shared space with filters, Inbox and Artifacts with reviews in both, or one session workspace. Keep the GUI walkthrough separate.
 
 State, 2026-12-22:
 - **Live:** awm release e04d65b1, with the multiline scroll fix, server-side chat drafts, weekly quota tracking and the slash menu. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair, capella and lyra; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`. lyra's and capella's lists gained `cxh` and `houston-node` in place on 2026-12-20, with `DSH_OPENROUTER_PROVIDER = "morph/fp8"` in `[env]` as on mizar (copies `.awm/config.toml.pre-harnesses-20261220`); the cloud inventory holds neither, so a cloud awm_config run drops them.
@@ -39,7 +37,6 @@ Run Rust builds and tests on altair. The page's browser checks are in `~/.local/
 
 ## Waiting on the user
 
-- chat/unqueue: all at once, one by one, or delete only?
 - events/organization: should things that need a reply and things to keep share a home?
 - weekly-quotas/display: where should Houston show the weekly figures?
 - The Retire button, live in d7d0a511. Tony: "cant retire session on houston, no button". The button was there but styled as a dim label, and it now has a border. That this was the cause is a guess. If he still sees none, ask which session: the button needs the session to be in Houston's list.
@@ -50,7 +47,6 @@ Run Rust builds and tests on altair. The page's browser checks are in `~/.local/
 
 ## Stack (top first)
 
-- chat/unqueue: take back messages that wait in the queue.
 - events/organization: review the purpose and name of Events.
   - artifacts: "Do you know of Claude's HTML report system? Artifacts? Can we discuss adding that to Houston as part of events?"
   - files: "Speaking of files, it can leave the scope and I'm starting to question its usefulness". Review what belongs to the session and what belongs to the machine.
@@ -211,6 +207,8 @@ Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4
 
 - slash-commands: pass commands through and grey out interactive commands.
 - chat/multiline-scroll: the chat follows its end as the message box changes height.
+- chat/unqueue: one button takes all waiting messages back into the message box.
+- chat/missing-narration: Claude's messages between steps show again.
 
 - scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update, migrate-panel, deneb-endpoint, order, harness-side, layout, tree/layout, tree/active, columns, single-sign-in, tree/unlinked, replaced-summary (given in the chat, nothing to record)
 - tree/layout, tree/parents, tree/active, tree/unlinked: rows that bend into a ring, placed by cited, opened, started, then same scope.

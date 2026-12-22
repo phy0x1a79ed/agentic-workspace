@@ -135,6 +135,15 @@
   }
 
   /** Empty the box and drop a running dictation, whose next words would fill it again. */
+  /** Put messages taken back from the queue above what is typed already. */
+  export function putBack(taken: string) {
+    text = [taken, text].filter((t) => t.trim()).join('\n\n');
+    draft.change(text);
+    void draft.flush();
+    if (keyboard) box?.focus();
+    void tick().then(grow);
+  }
+
   function clear() {
     voice?.cancel();
     text = '';

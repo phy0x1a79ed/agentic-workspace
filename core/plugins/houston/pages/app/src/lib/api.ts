@@ -81,6 +81,10 @@ export class Api {
     return this.request('POST', `${this.sessionPath(node, id)}/interrupt`, {});
   }
 
+  takeBack(node: string, id: string): Promise<{ texts: string[] }> {
+    return this.request('POST', `${this.sessionPath(node, id)}/take_back`, {});
+  }
+
   retire(node: string, id: string): Promise<unknown> {
     return this.request('POST', `${this.sessionPath(node, id)}/retire`, {});
   }

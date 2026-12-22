@@ -33,6 +33,8 @@ pub enum Key {
     Enter,
     Down,
     Up,
+    /// Ctrl-U: deletes from the cursor to the start of its line, then the line break before it.
+    KillLine,
 }
 
 impl Key {
@@ -56,6 +58,7 @@ impl Key {
             Self::Enter => "Enter",
             Self::Down => "Down",
             Self::Up => "Up",
+            Self::KillLine => "C-u",
         }
     }
 
@@ -67,6 +70,7 @@ impl Key {
             Self::Enter => b"\r",
             Self::Down => b"\x1b[B",
             Self::Up => b"\x1b[A",
+            Self::KillLine => b"\x15",
         }
     }
 }

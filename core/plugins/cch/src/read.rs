@@ -214,6 +214,11 @@ fn classify(raw: &str, origin: &Origin) -> Said {
     }
 }
 
+/// Whether a waiting message is a person's own words.
+pub(crate) fn from_person(raw: &str) -> bool {
+    matches!(classify(raw, &Origin { kind: "", meta: false, summary: false }), Said::User { from: "person", .. })
+}
+
 fn user_item(id: &str, at: i64, said: Said, images: Vec<Value>) -> Option<Value> {
     let (text, from, sender) = match said {
         Said::User { text, from, sender } => (text, from, sender),
@@ -326,6 +331,10 @@ fn assistant_items(entry: &Map<String, Value>, uuid: &str, at: i64) -> Vec<Value
         match str_of(block.get("type")) {
             "text" if !str_of(block.get("text")).trim().is_empty() => {
                 out.push(item(format!("{uuid}:{i}"), at, "text", json!({"text": str_of(block.get("text"))})));
+            }
+            // Some of what the agent says between steps is recorded as thinking. Its real thinking is recorded blank.
+            "thinking" if !str_of(block.get("thinking")).trim().is_empty() => {
+                out.push(item(format!("{uuid}:{i}"), at, "text", json!({"text": str_of(block.get("thinking"))})));
             }
             "tool_use" => out.extend(tool_items(at, block)),
             _ => {}
@@ -505,6 +514,20 @@ fn apply_queue(waiting: &mut Vec<Waiting>, entry: &Map<String, Value>) {
         }
         _ => {}
     }
+}
+
+/// How many messages wait in the session's queue.
+pub(crate) fn waiting(path: &Path) -> io::Result<usize> {
+    Ok(tail_facts(path)?.queued.len())
+}
+
+/// The messages that were pulled out of the queue and into the prompt since byte `from`.
+pub(crate) fn pulled_back(path: &Path, from: u64) -> io::Result<Vec<String>> {
+    let mut file = File::open(path)?;
+    let size = file.metadata()?.len();
+    let bytes = read_range(&mut file, from.min(size), size)?;
+    let entries = bytes.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice::<Map<String, Value>>(l).ok());
+    Ok(entries.filter(|e| str_of(e.get("operation")) == "popAll").filter_map(|e| text(e.get("content")).map(|c| unwrapped(&c))).collect())
 }
 
 fn assistant_facts(entry: &Map<String, Value>) -> Option<(String, Option<String>, u64)> {
@@ -892,7 +915,7 @@ mod tests {
             lines.push(user(&format!("u{n}"), json!(format!("question {n}"))));
             lines.push(json!({"type": "api-request-blob", "blob": "x".repeat(1000)}));
             let call = json!({"type": "tool_use", "id": format!("toolu_{n}"), "name": "Bash", "input": {"command": "ls", "description": "list"}});
-            lines.push(assistant(&format!("a{n}"), json!([{"type": "text", "text": "looking"}, call, {"type": "thinking", "thinking": "hm"}])));
+            lines.push(assistant(&format!("a{n}"), json!([{"type": "text", "text": "looking"}, call, {"type": "thinking", "thinking": ""}])));
             // One line longer than the first chunk read backward.
             lines.push(result(&format!("r{n}"), &format!("toolu_{n}"), &"y".repeat(if n == 13 { 300_000 } else { 10 })));
         }
@@ -973,7 +996,7 @@ mod tests {
             user("u10", json!("<local-command-stdout>Moved to \u{1b}[1m/tmp\u{1b}[0m</local-command-stdout>")),
             user("u11", json!("<local-command-stdout></local-command-stdout>")),
             user("u12", json!("\n\n<pasted_content id=\"a1\">\nlong text\n</pasted_content id=\"a1\">")),
-            assistant("a1", json!([{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": "answer"},
+            assistant("a1", json!([{"type": "thinking", "thinking": ""}, {"type": "thinking", "thinking": "found it, so next"}, {"type": "text", "text": "answer"},
                 call("t1", "Bash", json!({"command": "ls -la", "description": "List the files"})),
                 call("t2", "Read", json!({"file_path": "/a/b/c.rs"})),
                 call("t3", "mcp__awm__journal", json!({"verb": "inbox", "args": {}})),
@@ -1003,6 +1026,7 @@ mod tests {
             "user/person/-:/cd /tmp:0",
             "user/system/-:Moved to /tmp:0",
             "user/person/-:long text:0",
+            "text:found it, so next",
             "text:answer",
             "tool:Bash|List the files",
             "tool:Read|c.rs",
@@ -1016,9 +1040,9 @@ mod tests {
             "notice:The conversation was compacted",
             "notice:API Error: down",
         ]);
-        assert_eq!(ids(&page)[11..19], ["a1:1", "t1", "t2", "t3", "t4", "t5:0", "t5:1", "t6:0"]);
+        assert_eq!(ids(&page)[11..20], ["a1:1", "a1:2", "t1", "t2", "t3", "t4", "t5:0", "t5:1", "t6:0"]);
         assert_eq!(page["items"][1]["images"], json!([{"ref": "u2:1", "mime": "image/png"}]));
-        assert_eq!(page["items"][12]["input"], "ls -la");
+        assert_eq!(page["items"][13]["input"], "ls -la");
     }
 
     #[tokio::test]

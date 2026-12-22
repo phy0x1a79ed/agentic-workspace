@@ -207,6 +207,12 @@ impl Tracker {
         self.stir();
     }
 
+    /// An entry left the server's queue unsent.
+    pub fn dequeued(&self, thread: &str, entry: &str) {
+        self.change(thread, |l| l.queued.retain(|q| q.entry != entry));
+        self.stir();
+    }
+
     pub fn get(&self, thread: &str) -> Option<Live> {
         lock(&self.map).get(thread).cloned()
     }

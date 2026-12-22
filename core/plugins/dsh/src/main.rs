@@ -67,10 +67,10 @@ fn refuse_caller(tool: &str, verb: &str, c: &Call) -> Result<(), VerbError> {
     Ok(())
 }
 
-/// `plan_answer` and `work_stop` act for a person, so only Houston may call them: an agent that
+/// `plan_answer`, `work_stop` and `take_back` act for a person, so only Houston may call them: an agent that
 /// could would approve its own plan.
 fn houston_only(verb: &str, plugin: Option<&str>) -> Result<(), VerbError> {
-    match matches!(verb, "plan_answer" | "work_stop") && plugin != Some("houston") {
+    match matches!(verb, "plan_answer" | "work_stop" | "take_back") && plugin != Some("houston") {
         true => Err(VerbError::permission(format!("{verb} answers for a person, so only the plugin houston may call it"))),
         false => Ok(()),
     }
@@ -238,7 +238,7 @@ mod tests {
 
     #[test]
     fn only_houston_answers_a_plan_or_stops_work() {
-        for verb in ["plan_answer", "work_stop"] {
+        for verb in ["plan_answer", "work_stop", "take_back"] {
             assert!(houston_only(verb, Some("houston")).is_ok());
             assert!(houston_only(verb, Some("other")).is_err(), "{verb} by another plugin");
             assert!(houston_only(verb, None).is_err(), "{verb} by a session or a person's shell");
