@@ -21,12 +21,12 @@ Tony, 2026-12-17: "I can't use the Claude app and Claude like remote control to 
 
 The build runs release by release. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways".
 
-Topic now: **events/organization**. Tony asked "Let's review events. I'm starting to think its poorly named. It also shares some overlap with files." Decide what belongs together before choosing the name.
+Topic now: **chat/multiline-scroll**. Tony reported "when I type messages and they become multiple lines, the chat scroll moves up a bit to compensate, but htis means I cant see the last lines in chat. the scroll doesnt go to and stay and the bottom." Reproduce on a phone. Keep the bottom in view as the composer grows when the reader was at the end. Preserve the reading position when they scrolled up.
 
-An agent can attach a live file path to a Markdown report. The session opens that path in Files. Closing the report moves it to History. Tony wants to discuss Claude-style HTML artifacts here. Keep the GUI walkthrough separate.
+Next, return to **events/organization**. Tony asked "Let's review events. I'm starting to think its poorly named. It also shares some overlap with files." Decide what belongs together before choosing the name. The open choices are one shared space with filters, Inbox and Artifacts with reviews in both, or one session workspace. Keep the GUI walkthrough separate.
 
-State, 2026-12-20:
-- **Live:** awm release d7d0a511, with the fork link, the tree that goes round, joined waiting messages, Retire, maths and `basic` on every session's list. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair, capella and lyra; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`. lyra's and capella's lists gained `cxh` and `houston-node` in place on 2026-12-20, with `DSH_OPENROUTER_PROVIDER = "morph/fp8"` in `[env]` as on mizar (copies `.awm/config.toml.pre-harnesses-20261220`); the cloud inventory holds neither, so a cloud awm_config run drops them.
+State, 2026-12-22:
+- **Live:** awm release 61846356, with server-side chat drafts, weekly quota tracking and the slash menu. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair, capella and lyra; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`. lyra's and capella's lists gained `cxh` and `houston-node` in place on 2026-12-20, with `DSH_OPENROUTER_PROVIDER = "morph/fp8"` in `[env]` as on mizar (copies `.awm/config.toml.pre-harnesses-20261220`); the cloud inventory holds neither, so a cloud awm_config run drops them.
 - **The train:** page-backends' merge e8c15460 is reverted on release and dev (4c15b561). One test assertion that needs its private plugins (417d5925) returns with their rework.
 - **Checked live from an agent:** harness-cc `work` and `read`; `plan_answer` and `work_stop` refuse an agent; houston-node lists no verbs to agents; `basic mine` answers.
 - **Not checked live:** anything behind the sign-in: chat, Events, plans, Files, the terminal, voice and Machines through the page. They need Tony's passkey in a browser.
@@ -35,7 +35,7 @@ State, 2026-12-20:
 
 Run `scripts/train.sh <branch> <merge-message-file>` on mizar in the background. It shipped `bbe9061f` to all seven nodes. If a node fails at rollout, rerun `scripts/rollout.sh --restart <list> <sha>` from `projects/awm/dev`. Two trains cannot run at once.
 
-Give each parallel subagent its own worktree and branch, because they share this checkout otherwise. Rust tests run on capella in `~/tmp-75d8-test`, a detached worktree of awm with a warm build cache (11 GB in `~/.cache/awm-target/tmp-75d8-test`). It holds one commit at a time. Remove both when the support ends. The page's browser checks are in `~/.local/state/houston-tree-mock` on mizar.
+Run Rust builds and tests on altair. The page's browser checks are in `~/.local/state/houston-tree-mock` on mizar. The previous session left `~/tmp-75d8-test` and `~/.cache/awm-target/tmp-75d8-test` on capella for cleanup when Houston support ends.
 
 ## Waiting on the user
 
@@ -49,6 +49,7 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Stack (top first)
 
+- chat/multiline-scroll: latest lines disappear while the message box grows. Check `Thread.svelte` and `Composer.svelte`. The effect follows the conversation tail. Composer height can change without a new message.
 - events/organization: review the purpose and name of Events.
   - artifacts: "Do you know of Claude's HTML report system? Artifacts? Can we discuss adding that to Houston as part of events?"
   - files: "Speaking of files, it can leave the scope and I'm starting to question its usefulness". Review what belongs to the session and what belongs to the machine.
@@ -187,7 +188,7 @@ Give each parallel subagent its own worktree and branch, because they share this
 
 ## Workers
 
-The drafts worker finished the chat changes. Browser checks covered switching devices and retrying an old message after a newer draft arrived.
+No implementation workers are running. Browser checks for drafts covered switching devices and retrying an old message after a newer draft arrived.
 
 The Events review found that a review approval covers the text. Changing a linked file leaves that approval valid. Discuss which version a review of an HTML report should cover.
 
