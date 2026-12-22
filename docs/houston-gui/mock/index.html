@@ -89,6 +89,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .in.v{height:calc(100% - 8px);margin:8px 46px 0 10px;background:var(--s2);border-radius:22px 0 0 0;scrollbar-width:none}.in.v::-webkit-scrollbar{display:none}
 #rail{position:absolute;right:0;bottom:0;top:calc(var(--h,140px) + 8px);width:46px;display:flex;flex-direction:column;padding:0 6px calc(12px + env(safe-area-inset-bottom,0px)) 0;gap:6px}
 #rail button{flex:1;writing-mode:vertical-rl;border-radius:0 14px 14px 0;background:var(--s3);color:var(--tx3);font-size:14px;letter-spacing:.02em;display:flex;align-items:center;justify-content:center;max-height:150px}
+#sb{position:absolute;right:0;width:8px;top:calc(var(--h,140px) + 8px);bottom:calc(12px + env(safe-area-inset-bottom,0px));touch-action:none;z-index:1}#sb i{position:absolute;right:2px;width:3px;border-radius:2px;background:var(--tx3);opacity:.5;transition:opacity .2s,width .2s}#sb.drag i{opacity:1;width:5px}
 #rail button.on{background:var(--s2);color:var(--tx);font-weight:600}
 .big{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin:2px 0 8px}.big b{font-size:20px;font-weight:600}.big span{color:var(--tx2);font-size:14px}
 .g2{height:8px;border-radius:4px}
@@ -163,6 +164,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
     <div class="in v" id="events" hidden></div>
     <div class="in v" id="status" hidden></div>
     <div class="in v" id="files" hidden></div>
+    <div id="sb" hidden><i></i></div>
     <nav id="rail" hidden aria-label="Views"><button data-v="status">Status</button><button data-v="events">Events</button><button data-v="files">Files</button></nav>
   </div>
   <div id="toast" role="status"></div>
@@ -290,13 +292,22 @@ function show(v){
  top.classList.remove('away','lab');top.classList.toggle('full',!!v);$('gauge').ariaExpanded='false';
  $('drop').classList.toggle('on',!!v);$('more').ariaExpanded=String(!!v);$('back').ariaLabel=v==='cards'?'Back to the chat':v?'Back to the overview':'Back to sessions';
  if(v)$('phone').style.setProperty('--h',top.offsetHeight+'px');
- if(from)slideIn(from);if(card)grow(card);
+ requestAnimationFrame(bar);if(from)slideIn(from);if(card)grow(card);
 }
 /* The bars ride down with the panel into the Status card, then grow into the Status page. */
 function slideIn(from){const d=$('drop'),g=$('cards').querySelector('.cg'),y=from.top-(g.getBoundingClientRect().top-d.getBoundingClientRect().top+$('phone').getBoundingClientRect().top)+d.offsetHeight*1.01;
  g.animate([{transform:`translateY(${y}px)`},{transform:'none'}],{duration:240,easing:'ease'})}
 function grow(old){$('status').querySelectorAll('.g2').forEach((b,i)=>{const a=old[i].getBoundingClientRect(),n=b.getBoundingClientRect();
  b.animate([{transformOrigin:'0 0',transform:`translate(${a.left-n.left}px,${a.top-n.top}px) scale(${a.width/n.width},${a.height/n.height})`},{transformOrigin:'0 0',transform:'none'}],{duration:260,easing:'ease'})})}
+/* The page's own scroll bar sits on the screen's edge, past the tabs. */
+const sb=$('sb'),thumb=sb.firstChild,page=()=>$(view);
+function bar(){const p=page(),on=!!p&&view!=='cards'&&p.scrollHeight>p.clientHeight;sb.hidden=!on;if(!on)return;
+ const h=sb.clientHeight,t=Math.max(32,h*p.clientHeight/p.scrollHeight);thumb.style.height=t+'px';thumb.style.top=(h-t)*p.scrollTop/(p.scrollHeight-p.clientHeight)+'px'}
+for(const n of views.slice(1))$(n).addEventListener('scroll',bar);
+sb.onpointerdown=e=>{sb.setPointerCapture(e.pointerId);sb.classList.add('drag');drag(e)};
+const drag=e=>{const p=page(),r=sb.getBoundingClientRect();p.scrollTop=(e.clientY-r.top)/r.height*(p.scrollHeight-p.clientHeight)};
+sb.onpointermove=e=>sb.classList.contains('drag')&&drag(e);
+sb.onpointerup=sb.onpointercancel=()=>sb.classList.remove('drag');
 const flip=()=>show(view?'':kept);
 $('rail').onclick=e=>{const v=e.target.dataset.v;if(v)show(v===view?'cards':v)};
 $('more').onclick=$('who').onclick=flip;
