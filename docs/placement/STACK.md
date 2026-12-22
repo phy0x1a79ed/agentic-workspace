@@ -6,11 +6,11 @@
 
 ## Current
 
-`memory-reserve`
+`idle-while-loaded`
 
 ## Waiting on the user
 
-- `memory-reserve`: should a machine reserve each running job's `mem_mb` and decline or queue past its RAM?
+- `idle-while-loaded`: should a machine hold an award until it has the cores and memory, instead of starting it at once?
 
 ## Preferences
 
@@ -19,9 +19,12 @@
 
 ## Stack
 
-- `memory-reserve`: lyra took 6 jobs asking 19.8 GB on a 7.7 GB machine; memory is a per-job cap, never summed over running jobs.
 - `idle-while-loaded`: capella sat idle 23 min while lyra still ran 5 jobs; a provider starts every award at once, so nothing is left to move.
 - `bench`: how the four-axis benchmark runs, where, and when it reruns.
+- From the buckle-drift handover (plan /home/tony/.claude/plans/nested-popping-abelson-of-d76d3023-7d2e-4c56-b35d-ea4eefbc5e3e.md, a draft Tony has not approved):
+  - `oom-silent`: on sockeye a memory kill in a pool worker leaves the job `started` until its walltime; Slurm's reason never reaches the caller (plan T2, T3).
+  - `stage-once`: jobs sharing an input each copy it (`receive` has no in-flight claim, `prep` does); no cap on ssh sessions per host, sockeye refused 8 of 18 (plan T4, T5).
+  - `staging-errors`: staging failures read as NoBids; `max_rss_kb` is the largest process, described as the total (plan T6).
 
 ## Workers
 
@@ -29,4 +32,5 @@ None.
 
 ## Closed
 
+- `memory-reserve`: a machine sums its running jobs' `mem_mb`; a job that does not fit bids with the wait until memory frees.
 - `machine-speed`: benchmarked four-axis speed profile; offers name `bottleneck` axes; no learning of speed from job runtimes.

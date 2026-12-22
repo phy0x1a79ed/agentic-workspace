@@ -17,3 +17,15 @@
 - Supersedes the bias part of `legs-accuracy` and the speed part of `scu` (docs/outsource/DECISIONS.md) for the exec leg.
 
 **Landed.** Not built yet.
+
+## memory-reserve — 2026-12-22
+
+**Question.** Should a machine count the memory its running jobs asked for when it bids?
+
+**Found.** `mem_mb` is a per-job cap only. The market's `busy` check skips cpus and mem_mb, and the provider's `queue_wait` sums cores alone. lyra (7.7 GB) took six jobs asking 19.8 GB in total.
+
+**Tony.** On "a machine adds up the memory of the jobs it's already running. If a new job won't fit, it still bids, but includes the wait until enough memory frees up": "sensible".
+
+**Design.** A shared-host provider sums the `mem_mb` of the jobs it runs. When a new job does not fit in its memory, it still bids, and the bid's exec leg includes the wait until enough memory frees, priced as the core wait is. No refusal: the job loses to a machine with room, or waits its turn when none has.
+
+**Landed.** Not built yet.
