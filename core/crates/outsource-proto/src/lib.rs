@@ -29,7 +29,11 @@ pub type PromiseId = String;
 
 pub mod raise {
     pub const NO_BIDS: &str = "NoBids";
+    /// Every award broke before its job started, and nobody else bid.
+    pub const STAGING_FAILED: &str = "StagingFailed";
     pub const BROKEN_PROMISE: &str = "BrokenPromise";
+    /// How a provider records an award it gave up to a `release`.
+    pub const RELEASED: &str = "Released";
     pub const CANCELLED: &str = "Cancelled";
     pub const UNSUPPORTED_VERSION: &str = "UnsupportedVersion";
     pub const BAD_ARGS: &str = "BadArgs";
@@ -73,10 +77,14 @@ pub enum Msg {
     Bid(BidArgs),
     Started(StartedArgs),
     Settle(SettleArgs),
+    /// A provider that frees room on a shared host says how much, so a job held elsewhere can move.
+    Room(RoomArgs),
     Transfer(TransferArgs),
     // Market to provider and market to watcher.
     Award(AwardArgs),
     Event(PromiseStatus),
+    /// Market to holder: give up an award it has not started; it returns whether it did.
+    Release(PromiseRef),
     // Replies.
     Return(Value),
     Raise(RaiseArgs),
@@ -84,8 +92,8 @@ pub enum Msg {
 }
 
 pub const SELECTORS: &[&str] = &[
-    "offer", "status", "cancel", "dispose", "import", "property_add", "preset_add", "properties", "vocab", "review", "watch", "register", "bid", "started", "settle", "transfer",
-    "award", "event", "return", "raise", "doesNotUnderstand",
+    "offer", "status", "cancel", "dispose", "import", "property_add", "preset_add", "properties", "vocab", "review", "watch", "register", "bid", "started", "settle", "room", "transfer",
+    "award", "event", "release", "return", "raise", "doesNotUnderstand",
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -327,6 +335,14 @@ pub enum Hit {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct RoomArgs {
+    pub provider: ProviderId,
+    pub cpus: u64,
+    pub mem_mb: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StartedArgs {
     pub promise: PromiseId,
     pub provider: ProviderId,
@@ -345,7 +361,8 @@ pub struct SettleArgs {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunStats {
-    /// Peak resident memory of the protocol and its children, in KiB.
+    /// Peak resident memory of the largest single process of the protocol, in KiB. Processes that
+    /// ran side by side used more together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_rss_kb: Option<u64>,
     /// User plus system CPU seconds.
@@ -555,6 +572,26 @@ pub struct OfferSet {
     /// The requester's estimate of input size in bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
+    /// What the job is bottlenecked by; empty means cpu.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bottleneck: Vec<Axis>,
+}
+
+impl OfferSet {
+    /// The axes in `bottleneck`, each once and in order; cpu when it names none.
+    pub fn axes(&self) -> Vec<Axis> {
+        let named: BTreeSet<Axis> = self.bottleneck.iter().copied().collect();
+        if named.is_empty() { vec![Axis::Cpu] } else { named.into_iter().collect() }
+    }
+}
+
+/// A provider speed a job's runtime can scale with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Axis {
+    Cpu,
+    Memory,
+    Disk,
 }
 
 /// `op` names the job kind; `docs/outsource/JOBS.md` defines each kind's `spec` and slots. `props` is the declared request set:
@@ -689,6 +726,10 @@ pub const RETURN: &str = "return";
 pub const LEGS: [&str; 3] = [STAGE, EXEC, RETURN];
 /// Share of the allocated cores a job uses: `requested / allocated`.
 pub const UTILIZATION: &str = "utilization";
+/// Bid values beside the legs: the seconds of the exec leg before the job runs (for room, a
+/// scheduler or a result in flight), and the speed per core the rest was priced at.
+pub const WAIT: &str = "wait";
+pub const SPEED: &str = "speed";
 /// An offer's `est` when it gives none: 40 minutes on one mizar core.
 pub const DEFAULT_EST_S: f64 = 2400.0;
 
@@ -862,7 +903,7 @@ Example: \
 {\"requires\":[\"/data/iphop.env\",\"/data/counts.tsv\",{\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"},\"name\":\"uniref50\"}],\"produces\":[\"out/fit.rds\"],\"protocol\":\"mkdir out && Rscript fit.R counts.tsv uniref50 out/fit.rds\",\"est\":\"6h\",\"resources\":{\"cpus\":{\"min\":4,\"max\":16},\"mem_mb\":32000},\"clearance\":1}. \
 A download keeps a typed output at the provider: {\"requires\":[],\"produces\":[{\"path\":\"uniref50.dmnd\",\"type\":{\"db\":\"uniref50\",\"release\":\"2024_01\"}}],\"protocol\":\"wget -q https://example.org/uniref50.fa.gz && diamond makedb --in uniref50.fa.gz -d uniref50\",\"to\":\"sockeye\",\"clearance\":1,\"internet\":true}";
 
-const OFFER_SCHEMA: &str = r#"{"type":"object","properties":{"requires":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}},"name":{"type":"string"}},"additionalProperties":false}]},"description":"Inputs: a path on the caller's node (file or folder, lands in the work dir under its base name), or {path?, type?, name?}. One may be a .env file."},"produces":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}}},"required":["path","type"],"additionalProperties":false}]},"description":"Paths relative to the work dir to copy back (a folder brings its files), or {path, type} to keep at the provider under that type."},"protocol":{"type":"string","description":"One bash command, run in the work dir."},"est":{"type":["string","number"],"description":"Runtime alone on one mizar core: seconds, or 90s, 40m, 2h, 1.5d. Default 40m. Estimate; never time the job first."},"resources":{"type":"object","additionalProperties":{"oneOf":[{"type":"integer"},{"type":"object","properties":{"min":{"type":"integer"},"max":{"type":"integer"}},"required":["min","max"],"additionalProperties":false}]},"description":"Counts of consumables (see `properties`): cpus, mem_mb, gpu, ...; default {cpus:1, mem_mb:2048}. cpus may be {min, max}: the provider grants what it can spare."},"clearance":{"type":"integer","description":"0 (default) any job, on Tony's own machines only; 1 research, including chasing ideas, may also use general research accelerators (altair, sockeye); 2 the lab's academic research, may also use DRAC HPCs (fir, nibi, trillium)."},"internet":{"type":"boolean","description":"The protocol itself downloads; image pulls need no flag. Default false."},"scoring":{"type":["string","object"],"description":"A preset (balanced default, fast, safe, frugal, or any in `properties`), or weights {time, reliability, utilization, time.spread}; lowest weighted cost wins."},"place":{"type":"object","additionalProperties":{"type":"string"},"description":"Provider properties a provider must have."},"omit":{"type":"array","items":{"type":"object","additionalProperties":{"type":"string"}},"description":"Property sets; a provider that has every property of any one is left out, e.g. [{\"name\":\"fir\"}]."},"to":{"type":"string","description":"Provider id: only it is asked to bid."},"dest":{"type":"string","description":"Directory the produces are copied into; default the caller's cwd."}},"required":["requires","produces","protocol"],"additionalProperties":false}"#;
+const OFFER_SCHEMA: &str = r#"{"type":"object","properties":{"requires":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}},"name":{"type":"string"}},"additionalProperties":false}]},"description":"Inputs: a path on the caller's node (file or folder, lands in the work dir under its base name), or {path?, type?, name?}. One may be a .env file."},"produces":{"type":"array","items":{"oneOf":[{"type":"string"},{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"object","additionalProperties":{"type":"string"}}},"required":["path","type"],"additionalProperties":false}]},"description":"Paths relative to the work dir to copy back (a folder brings its files), or {path, type} to keep at the provider under that type."},"protocol":{"type":"string","description":"One bash command, run in the work dir."},"est":{"type":["string","number"],"description":"Runtime alone on one mizar core: seconds, or 90s, 40m, 2h, 1.5d. Default 40m. Estimate; never time the job first."},"resources":{"type":"object","additionalProperties":{"oneOf":[{"type":"integer"},{"type":"object","properties":{"min":{"type":"integer"},"max":{"type":"integer"}},"required":["min","max"],"additionalProperties":false}]},"description":"Counts of consumables (see `properties`): cpus, mem_mb, gpu, ...; default {cpus:1, mem_mb:2048}. mem_mb covers every process of the job together, and a cluster ends a job that passes it. cpus may be {min, max}: the provider grants what it can spare."},"clearance":{"type":"integer","description":"0 (default) any job, on Tony's own machines only; 1 research, including chasing ideas, may also use general research accelerators (altair, sockeye); 2 the lab's academic research, may also use DRAC HPCs (fir, nibi, trillium)."},"internet":{"type":"boolean","description":"The protocol itself downloads; image pulls need no flag. Default false."},"bottleneck":{"type":"array","items":{"enum":["cpu","memory","disk"]},"description":"What the job is bottlenecked by, which picks the machine speeds its runtime scales with. Default [cpu]. Name another only when it limits the job."},"scoring":{"type":["string","object"],"description":"A preset (balanced default, fast, safe, frugal, or any in `properties`), or weights {time, reliability, utilization, time.spread}; lowest weighted cost wins."},"place":{"type":"object","additionalProperties":{"type":"string"},"description":"Provider properties a provider must have."},"omit":{"type":"array","items":{"type":"object","additionalProperties":{"type":"string"}},"description":"Property sets; a provider that has every property of any one is left out, e.g. [{\"name\":\"fir\"}]."},"to":{"type":"string","description":"Provider id: only it is asked to bid."},"dest":{"type":"string","description":"Directory the produces are copied into; default the caller's cwd."}},"required":["requires","produces","protocol"],"additionalProperties":false}"#;
 
 const PREP_SUMMARY: &str = "Stage materials at one provider ahead of the jobs that need them: the data-transfer form of a directed offer, with no protocol. \
 The provider fetches each material it lacks (rsync) and pulls a `.env` image into its cache; material it holds, or has in flight, costs nothing. Returns a promise id like `offer`. \
@@ -932,7 +973,7 @@ pub const CALLER_VERBS: &[VerbSpec] = &[
     },
     VerbSpec {
         name: "status",
-        summary: "A promise's phase and caller; once settled, its facts, true sizes, `error` if the job ran and failed, and run stats (`stats`: max_rss_kb, cpu_s user+sys, wall_s of the protocol, and the legs stage_s, exec_s with any queue, return_s; a field is absent when not measured, and a reused result has no exec_s).",
+        summary: "A promise's phase and caller; once settled, its facts, true sizes, `error` if the job ran and failed, and run stats (`stats`: max_rss_kb of the largest single process, not the total, cpu_s user+sys, wall_s of the protocol, and the legs stage_s, exec_s with any queue, return_s; a field is absent when not measured, and a reused result has no exec_s).",
         cli_only: false,
         schema: r#"{"type":"object","properties":{"promise":{"type":"string"}},"required":["promise"],"additionalProperties":false}"#,
     },

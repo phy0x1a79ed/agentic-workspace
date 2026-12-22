@@ -149,6 +149,10 @@ pub async fn providers() -> anyhow::Result<Hosted> {
             }
         }
     }
+    for (p, _) in &providers {
+        let p = p.clone();
+        tokio::spawn(async move { p.seed_speed().await });
+    }
     let mut vocab = Vocab::seeded();
     vocab.keep(outsource_dir().join("vocab.json"))?;
     Ok(Hosted::new(providers.into_iter().map(|(p, _)| p).collect(), vocab))

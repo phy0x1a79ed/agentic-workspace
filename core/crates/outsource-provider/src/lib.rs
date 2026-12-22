@@ -10,6 +10,7 @@ mod jobs;
 mod local;
 mod provider;
 mod serve;
+pub mod speed;
 
 pub use backend::{Backend, Done, DoneTx, JobSpec};
 pub use config::ProviderConfig;

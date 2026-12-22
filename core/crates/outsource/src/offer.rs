@@ -66,6 +66,8 @@ pub struct Transform {
     pub omit: Vec<PropSet>,
     #[serde(default)]
     pub dest: Option<String>,
+    #[serde(default)]
+    pub bottleneck: Vec<outsource_proto::Axis>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -250,7 +252,7 @@ pub async fn compile(args: Value, site: &Site) -> Result<OfferSet, String> {
     };
     set.scoring = t.scoring.unwrap_or_default();
     set.resources = t.resources.unwrap_or_default();
-    (set.clearance, set.internet, set.place, set.omit) = (t.clearance, t.internet, t.place, t.omit);
+    (set.clearance, set.internet, set.place, set.omit, set.bottleneck) = (t.clearance, t.internet, t.place, t.omit, t.bottleneck);
     Ok(set)
 }
 

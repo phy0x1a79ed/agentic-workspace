@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 pub struct JobSpec {
     pub promise: PromiseId,
     /// Gets `run.sh`. The script writes its outputs here. The backend writes `exit` here when the
-    /// script ends, holding its exit code, so a restarted provider can recover the result.
+    /// script ends, as `End::parse` reads it, so a restarted provider can recover the result.
     pub workdir: PathBuf,
     /// The content of `run.sh`.
     pub script: String,
@@ -24,9 +24,25 @@ pub struct JobSpec {
     pub runtime_s: f64,
 }
 
-/// A job that ended: its promise and exit code. Each backend sends these on the channel it was
-/// built with, once per launched job.
-pub type Done = (PromiseId, i32);
+/// How a job ended: its exit code, -1 when it left none, and why the scheduler ended it, if it did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct End {
+    pub code: i32,
+    pub reason: Option<String>,
+}
+
+impl End {
+    /// What an `exit` file says: the code, then the reason after a space when there is one.
+    pub fn parse(text: &str) -> Option<End> {
+        let text = text.trim();
+        let (code, reason) = text.split_once(' ').map_or((text, None), |(c, r)| (c, Some(r.to_string())));
+        Some(End { code: code.parse().ok()?, reason })
+    }
+}
+
+/// A job that ended. Each backend sends these on the channel it was built with, once per
+/// launched job.
+pub type Done = (PromiseId, End);
 pub type DoneTx = mpsc::UnboundedSender<Done>;
 
 /// The command that runs a job's `run.sh` when the provider has no `wrap`.
@@ -34,9 +50,10 @@ pub const RUN_SH: &str = "sh ./run.sh";
 
 /// The shell line a backend runs for a job in its work dir: `cmd` into `log`, then its exit code
 /// into `exit`, written atomically. Where GNU `time` exists it leaves `stats`
-/// (`maxrss_kb user_s sys_s wall_s`) beside `exit`; elsewhere the job runs unmeasured.
-pub fn run_line(cmd: &str) -> String {
-    format!("{{ if [ -x /usr/bin/time ]; then /usr/bin/time -f '%M %U %S %e' -o stats {cmd}; else {cmd}; fi; }} >log 2>&1; echo $? > exit.tmp && mv exit.tmp exit")
+/// (`maxrss_kb user_s sys_s wall_s`) beside `exit`; elsewhere the job runs unmeasured. `note` is
+/// shell text expanded after the code on the same line, for a reason.
+pub fn run_line(cmd: &str, note: &str) -> String {
+    format!("{{ if [ -x /usr/bin/time ]; then /usr/bin/time -f '%M %U %S %e' -o stats {cmd}; else {cmd}; fi; }} >log 2>&1; echo \"$?{note}\" > exit.tmp && mv exit.tmp exit")
 }
 
 /// `template` with each `{name}` replaced by its value in `vars`; a name with no value is an error.

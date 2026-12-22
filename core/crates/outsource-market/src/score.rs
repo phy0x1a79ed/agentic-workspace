@@ -1,10 +1,12 @@
 //! Bid scoring and the track record it reads. Every axis sits on log₂ units: log₂ seconds for
 //! time, log₂ odds for the 0–1 axes. A bid's cost is the weighted sum, and the lowest cost wins.
-//! The track record persists: reliability counts per provider, and per provider and leg the
-//! bias and spread of log₂(measured ÷ bid), which correct the next bids.
+//! The track record persists: reliability counts per provider; per provider and staging or
+//! return leg the bias and spread of log₂(measured ÷ bid), which correct the next bids; and per
+//! provider and speed axis a factor on its run time, learned from batches that ran on several
+//! providers.
 
 use outsource_proto::scoring::{RELIABILITY, TIME, TIME_SPREAD, UTILIZATION};
-use outsource_proto::ProviderId;
+use outsource_proto::{Axis, ProviderId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -15,6 +17,11 @@ const PRIOR: (f64, f64) = (19.0, 20.0);
 const ODDS_CLAMP: f64 = 0.01;
 /// One measurement moves a bias at most this many doublings.
 const ERR_CLAMP: f64 = 4.0;
+/// The share of the way one batch moves a speed factor toward what it showed.
+const SPEED_STEP: f64 = 0.25;
+/// Most doublings one batch may show a provider off from what was predicted: jobs of one batch can
+/// differ in how well their estimates fit.
+const SPEED_CLAMP: f64 = 1.0;
 
 fn log2_odds(p: f64) -> f64 {
     let p = p.clamp(ODDS_CLAMP, 1.0 - ODDS_CLAMP);
@@ -70,17 +77,31 @@ impl Errors {
 #[serde(default)]
 pub struct Ledger {
     pub reliability: BTreeMap<ProviderId, Tally>,
-    /// Keyed by `provider/axis`, with `/contract` after the exec leg.
+    /// Keyed by `provider/leg`, for the staging and return legs and reviewed axes.
     pub errors: BTreeMap<String, Errors>,
+    /// log₂ of how much longer than its profile says each provider runs, per axis; the mean over
+    /// an axis's providers stays 0.
+    pub speed: BTreeMap<Axis, BTreeMap<ProviderId, f64>>,
     #[serde(skip)]
     file: Option<PathBuf>,
 }
 
-pub fn err_key(provider: &str, axis: &str, contract: Option<&str>) -> String {
-    match contract {
-        Some(c) => format!("{provider}/{axis}/{c}"),
-        None => format!("{provider}/{axis}"),
-    }
+pub fn err_key(provider: &str, axis: &str) -> String {
+    format!("{provider}/{axis}")
+}
+
+/// One settled job of a batch: where it ran, its `est`, its CPU seconds, and the speed per core
+/// its bid was priced at.
+pub struct Ran<'a> {
+    pub provider: &'a str,
+    pub est: f64,
+    pub cpu_s: f64,
+    pub speed: f64,
+}
+
+fn mean(xs: impl Iterator<Item = f64>) -> f64 {
+    let (n, sum) = xs.fold((0.0, 0.0), |(n, s), x| (n + 1.0, s + x));
+    sum / n
 }
 
 impl Ledger {
@@ -91,8 +112,47 @@ impl Ledger {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ledger::default(),
             Err(e) => return Err(e),
         };
+        l.errors.retain(|k, _| !k.contains("/exec"));
         l.file = Some(file);
         Ok(l)
+    }
+
+    /// How many times longer than its bid says `provider` runs a job bottlenecked by `axes`.
+    pub fn slowdown(&self, provider: &str, axes: &[Axis]) -> f64 {
+        mean(axes.iter().map(|a| self.speed.get(a).and_then(|m| m.get(provider)).copied().unwrap_or(0.0))).exp2()
+    }
+
+    /// Learns relative speed from one batch bottlenecked by `axes`. The caller's estimate errs the
+    /// same way for every job of a batch, so only each provider's log₂(CPU seconds ÷ est) against
+    /// the batch's mean says anything, set against what its bids already predicted. A batch on
+    /// one provider teaches nothing. Returns whether it learned.
+    pub fn learn_batch(&mut self, axes: &[Axis], ran: &[Ran]) -> bool {
+        let mut providers: Vec<&str> = ran.iter().map(|r| r.provider).collect();
+        providers.sort();
+        providers.dedup();
+        if providers.len() < 2 {
+            return false;
+        }
+        // Per provider: what it showed, and what its bids and factor predicted.
+        let per: Vec<(&str, f64, f64)> = providers
+            .iter()
+            .map(|p| {
+                let mine = || ran.iter().filter(|r| r.provider == *p);
+                let shown = mean(mine().map(|r| (r.cpu_s.max(1e-3) / r.est.max(1e-3)).log2()));
+                let predicted = mean(mine().map(|r| -r.speed.max(1e-6).log2())) + self.slowdown(p, axes).log2();
+                (*p, shown, predicted)
+            })
+            .collect();
+        let (shown, predicted) = (mean(per.iter().map(|x| x.1)), mean(per.iter().map(|x| x.2)));
+        for a in axes {
+            let of = self.speed.entry(*a).or_default();
+            for (p, s, pr) in &per {
+                *of.entry(p.to_string()).or_default() += SPEED_STEP * ((s - shown) - (pr - predicted)).clamp(-SPEED_CLAMP, SPEED_CLAMP);
+            }
+            let m = mean(of.values().copied());
+            of.values_mut().for_each(|v| *v -= m);
+        }
+        true
     }
 
     pub fn reliability(&self, provider: &str) -> f64 {

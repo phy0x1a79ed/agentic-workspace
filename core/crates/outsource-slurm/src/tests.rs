@@ -43,7 +43,7 @@ fn rig() -> Rig {
             "echo \"squeue $*\" >> $D/calls.log\nfor f in $D/q/*; do [ -e \"$f\" ] || continue; p=$(cat $f); grep -q \"^State:.[RSD]\" /proc/$p/status 2>/dev/null && echo \"$(basename $f) RUNNING\"; done; true",
         ),
         ("sshare", "echo \"sshare $*\" >> $D/calls.log\ncat $D/share.txt"),
-        ("sacct", "echo \"sacct $*\" >> $D/calls.log"),
+        ("sacct", "echo \"sacct $*\" >> $D/calls.log\n[ -e $D/sacct.txt ] && echo \"101_0 $(cat $D/sacct.txt)\""),
         ("scancel", "echo \"scancel $*\" >> $D/calls.log"),
     ] {
         let p = bin.join(name);
@@ -80,7 +80,11 @@ impl Rig {
         let workdir = self.dir.path().join("work").join(name);
         JobSpec { promise: name.into(), workdir, script: script.into(), res: Resources::of([("cpus", cpus as u64), ("mem_mb", mem_mb)]), cmd: RUN_SH.into(), runtime_s: 0.0 }
     }
-    async fn done(&mut self) -> Done {
+    async fn done(&mut self) -> (PromiseId, i32) {
+        let (promise, end) = self.end().await;
+        (promise, end.code)
+    }
+    async fn end(&mut self) -> Done {
         self.rx.recv().await.unwrap()
     }
 }
@@ -345,27 +349,65 @@ async fn life_reports_cached_state() {
     r.done().await;
 }
 
+/// A task that leaves the queue with no `exit` settles at once with the state Slurm ended it
+/// with; any other state, or none yet, waits out the grace.
 #[tokio::test(start_paused = true)]
 async fn vanished_task_without_exit_is_settled_as_failed() {
-    let mut r = rig();
-    // The task script is killed before it can write `exit`, as Slurm does at walltime. The job
-    // finds task.sh among its ancestors, since a `time` wrapper may sit in between.
-    let a = r.job(
-        "lost",
-        1,
-        1024,
-        "p=$PPID; until grep -aq task.sh /proc/$p/cmdline; do p=$(cut -d' ' -f4 /proc/$p/stat); done; kill -9 $p",
-    );
-    let b = r.job("fine", 1, 1024, "exit 0");
-    r.be.launch(a).await.unwrap();
-    r.be.launch(b).await.unwrap();
-    let mut got = HashMap::new();
-    for _ in 0..2 {
-        let (p, c) = r.done().await;
-        got.insert(p, c);
+    for (state, reason, waits) in [
+        ("OUT_OF_MEMORY", Some("OUT_OF_MEMORY"), false),
+        ("TIMEOUT", Some("TIMEOUT"), false),
+        ("NODE_FAIL", Some("NODE_FAIL"), false),
+        ("CANCELLED by 1234", Some("CANCELLED"), false),
+        ("COMPLETED", Some("COMPLETED"), true),
+        ("", None, true),
+    ] {
+        let mut r = rig();
+        if !state.is_empty() {
+            std::fs::write(r.dir.path().join("sacct.txt"), state).unwrap();
+        }
+        // The task script is killed before it can write `exit`, as Slurm does at walltime. The job
+        // finds task.sh among its ancestors, since a `time` wrapper may sit in between.
+        let lost = r.job("lost", 1, 1024, "p=$PPID; until grep -aq task.sh /proc/$p/cmdline; do p=$(cut -d' ' -f4 /proc/$p/stat); done; kill -9 $p");
+        r.be.launch(lost).await.unwrap();
+        r.be.launch(r.job("fine", 1, 1024, "exit 0")).await.unwrap();
+        let mut got = HashMap::new();
+        for _ in 0..2 {
+            let (p, e) = r.end().await;
+            got.insert(p, e);
+        }
+        assert_eq!(got["lost"], End { code: -1, reason: reason.map(String::from) }, "{state}");
+        assert_eq!(got["fine"], End { code: 0, reason: None });
+        let asked = r.count("sacct");
+        assert!(if waits { asked > 5 } else { asked == 1 }, "{state}: asked {asked} times");
+        assert_gated(&r.be.calls());
     }
-    assert_eq!(got, HashMap::from([("lost".into(), -1), ("fine".into(), 0)]));
-    assert_gated(&r.be.calls());
+}
+
+/// The task script against a made-up cgroup tree of each version: a kill count that rises ends a
+/// hung task, and one that rose before the command failed names the cause.
+#[test]
+fn a_memory_kill_ends_the_task_and_names_the_cause() {
+    let v1 = ("4:memory:/slurm/uid_1/job_7/step_batch/task_0\n0::/\n", "memory/slurm/uid_1/job_7/step_batch/task_0/memory.oom_control");
+    let v2 = ("0::/system.slice/slurmstepd.scope/job_7/step_batch/user/task_0\n", "system.slice/slurmstepd.scope/job_7/step_batch/memory.events");
+    std::thread::scope(|threads| {
+        for (proc, counter) in [v1, v2] {
+            for (cmd, kills, exit) in [("sleep 60", 1, "137 OUT_OF_MEMORY"), ("sh -c 'exit 3'", 1, "3 OUT_OF_MEMORY"), ("sh -c 'exit 3'", 0, "3")] {
+                threads.spawn(move || {
+                    let dir = tempfile::tempdir().unwrap();
+                    let (root, at) = (dir.path().join("cg"), dir.path().join("cg").join(counter));
+                    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                    std::fs::write(&at, format!("oom 9\noom_kill {kills}\n")).unwrap();
+                    let cgroup = dir.path().join("cgroup");
+                    std::fs::write(&cgroup, proc).unwrap();
+                    let script = watched(cmd, cgroup.to_str().unwrap(), root.to_str().unwrap());
+                    let began = std::time::Instant::now();
+                    std::process::Command::new("sh").arg("-c").arg(script).current_dir(dir.path()).status().unwrap();
+                    assert_eq!(std::fs::read_to_string(dir.path().join("exit")).unwrap().trim(), exit, "{counter}");
+                    assert!(began.elapsed().as_secs() < 30);
+                });
+            }
+        }
+    });
 }
 
 #[tokio::test(start_paused = true)]
@@ -400,7 +442,7 @@ async fn restarted_provider_recovers_persisted_jobs() {
     let mut got = HashMap::new();
     for _ in 0..2 {
         let (p, c) = rx.recv().await.unwrap();
-        got.insert(p, c);
+        got.insert(p, c.code);
     }
     assert_eq!(got, HashMap::from([("done".into(), 5), ("lost".into(), -1)]));
     // x is still alive in the fake queue, so it stays outstanding.

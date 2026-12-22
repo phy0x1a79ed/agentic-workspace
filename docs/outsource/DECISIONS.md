@@ -282,7 +282,7 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 - Every axis that a bid states and the market measures (time, reviewed quality axes) keeps a bias and a spread of log₂(measured ÷ bid) per provider (exec also per job type). The market adds the bias to the bid; a scoring function may weight the spread as `<axis>.spread`. Exec learns only from exit-0 runs; stage and return learn from every job. The records persist with the reliability counts.
 - The presets do not change. Spread terms have weight 0 unless an offer names them.
 
-**Landed.** Built in A2 (11cf512f): legs in `RunStats`, bids by leg, bias and spread in the market ledger. The bias corrects the bid. The provider config keeps its benchmarked `speed` and `bandwidth`.
+**Landed.** Built in A2 (11cf512f): legs in `RunStats`, bids by leg, bias and spread in the market ledger. The bias corrects the bid. Superseded for the exec leg by `machine-speed` and `bench` in `docs/placement/DECISIONS.md`: exec keeps no bias or spread, and the provider config keeps only `bandwidth`.
 
 ## caller (2026-12-10)
 
@@ -306,7 +306,7 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 - A provider's config states `speed` (per core, mizar = 1.0) and `bandwidth`. Run time = est ÷ (speed × granted cores); transfers = bytes ÷ bandwidth, plus the fixed overheads (queue, transfer setup, image pull). The bias correction refines speed and bandwidth from real jobs.
 - The starting `speed` of each provider is benchmarked once, when it is set up. Callers estimate `est` from what they know and never run or time the job first. The offer verb's description and the skill say so in one line.
 
-**Landed.** Built in A2 (11cf512f): `est_s`, `Count` ranges, the grant, the thread variables and `taskset`. Benchmarks wait for the cutover.
+**Landed.** Built in A2 (11cf512f): `est_s`, `Count` ranges, the grant, the thread variables and `taskset`. Superseded for `speed` by `machine-speed` and `bench` in `docs/placement/DECISIONS.md`: each provider benchmarks itself, and the market learns relative speed from batches.
 
 ## usage-review (2026-12-10)
 

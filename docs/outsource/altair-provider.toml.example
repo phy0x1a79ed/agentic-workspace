@@ -1,7 +1,7 @@
 # altair's ~/.outsource/provider.toml: altair's own provider plus one provider per Slurm cluster.
 # Each cluster's state_dir defaults to ~/.outsource/<id> on altair (state.json, jobs.json).
-# clearance: the lowest offer clearance a provider takes. speed and bandwidth: benchmarked once at setup
-# (mizar's core is speed 1.0). [cluster.slurm] flags and consumables are the sbatch options per job.
+# clearance: the lowest offer clearance a provider takes. bandwidth: measured once at setup.
+# Each provider benchmarks its own speed at its first start and keeps it in <state_dir>/speed.json. [cluster.slurm] flags and consumables are the sbatch options per job.
 
 id = "altair"
 slots = 16

@@ -2,12 +2,27 @@
 //! script run there: `sh -s` on this host, or one `ssh -o BatchMode=yes` riding the host's
 //! ControlMaster. BatchMode turns a dead master into a failed call instead of a login prompt.
 
-use crate::jobs::q;
+use crate::jobs::{is_local_route, q};
 use anyhow::bail;
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+use tokio::sync::Semaphore;
+
+/// Most scripts this process runs at once on one ssh destination.
+const SESSIONS: usize = 4;
+/// Most long scripts (copies, image pulls) this process runs at once on one ssh destination. They
+/// share its one connection, so more gain no speed, and the other sessions stay free for short calls.
+const COPIES: usize = 2;
+
+/// The process-wide limit named `key`, made with `n` permits the first time it is asked for.
+fn limit(key: String, n: usize) -> Arc<Semaphore> {
+    static LIMITS: Mutex<Option<HashMap<String, Arc<Semaphore>>>> = Mutex::new(None);
+    LIMITS.lock().unwrap().get_or_insert_default().entry(key).or_insert_with(|| Arc::new(Semaphore::new(n))).clone()
+}
 
 /// What a script run printed, and whether it exited zero.
 pub struct Ran {
@@ -19,12 +34,15 @@ pub struct Ran {
 #[derive(Debug, Clone, Default)]
 pub struct Host {
     ssh: Option<String>,
+    /// Shared by every `Host` of the same destination.
+    sessions: Option<Arc<Semaphore>>,
 }
 
 impl Host {
     /// `None` is this host; `Some` is an ssh destination, e.g. `fir`.
     pub fn new(ssh: Option<String>) -> Host {
-        Host { ssh }
+        let sessions = ssh.as_ref().map(|s| limit(format!("session {s}"), SESSIONS));
+        Host { ssh, sessions }
     }
 
     pub fn is_local(&self) -> bool {
@@ -55,8 +73,23 @@ impl Host {
         Ok(ran.stdout)
     }
 
+    /// Like `sh`, for a script that copies over `route` or pulls an image: it first waits for one
+    /// of the `COPIES` of this host, or, when run here, of `route`.
+    pub async fn sh_long(&self, route: &str, script: &str) -> anyhow::Result<String> {
+        let dest = self.ssh.as_deref().unwrap_or(route);
+        let _copy = match is_local_route(dest) {
+            true => None,
+            false => Some(limit(format!("copy {dest}"), COPIES).acquire_owned().await?),
+        };
+        self.sh(script).await
+    }
+
     /// Like `sh`, but a script that exits nonzero still returns what it printed.
     pub async fn run(&self, script: &str) -> anyhow::Result<Ran> {
+        let _session = match &self.sessions {
+            Some(s) => Some(s.acquire().await?),
+            None => None,
+        };
         let mut child = self
             .command()
             .stdin(Stdio::piped())

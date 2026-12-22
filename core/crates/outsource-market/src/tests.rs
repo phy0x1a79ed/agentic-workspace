@@ -1,5 +1,5 @@
 use super::*;
-use outsource_proto::{Hit, ImportItem, PropertiesArgs, RegisterArgs, RunStats, WatchArgs, SUPPORTED};
+use outsource_proto::{Axis, Hit, ImportItem, PropertiesArgs, RegisterArgs, RunStats, WatchArgs, SUPPORTED};
 use std::collections::VecDeque;
 use tokio::time::Instant;
 use tokio::sync::mpsc::unbounded_channel;
@@ -136,7 +136,11 @@ impl Peer {
     }
 
     async fn offer(&mut self, set: OfferSet) -> PromiseId {
-        match self.ask(Msg::Offer(OfferArgs { set, promise: None, inbound: vec![], caller: None })).await {
+        self.offer_as(set, None).await
+    }
+
+    async fn offer_as(&mut self, set: OfferSet, caller: Option<Caller>) -> PromiseId {
+        match self.ask(Msg::Offer(OfferArgs { set, promise: None, inbound: vec![], caller })).await {
             Msg::Return(v) => v["promise"].as_str().unwrap().into(),
             m => panic!("{m:?}"),
         }
@@ -269,11 +273,36 @@ fn scoring_on_doublings() {
     l.count("p", false);
     assert!((l.reliability("p") - 19.0 / 21.0).abs() < 1e-9);
     for _ in 0..3 {
-        l.learn(score::err_key("p", "exec", Some("c")), 40.0, 10.0);
+        l.learn(score::err_key("p", "stage"), 40.0, 10.0);
     }
-    let (corrected, spread) = l.correct("p/exec/c", 10.0);
+    let (corrected, spread) = l.correct("p/stage", 10.0);
     assert!((corrected - 10.0 * 1.5f64.exp2()).abs() < 1e-9 && spread > 0.0, "{corrected} {spread}");
-    assert_eq!(l.correct("p/exec/other", 10.0), (10.0, 0.0));
+    assert_eq!(l.correct("q/stage", 10.0), (10.0, 0.0));
+}
+
+/// Dec 20's gen3d batch: both machines bid at mizar's speed, and CPU time over `est` came out
+/// near 0.25 on capella and 0.88 on lyra. Learning from it rates lyra slower, by a quarter of the
+/// gap per batch; a batch on one provider teaches nothing.
+#[test]
+fn a_batch_over_two_providers_teaches_their_relative_speed() {
+    let ran = |provider, ratios: &[f64]| ratios.iter().map(move |r| score::Ran { provider, est: 600.0, cpu_s: 600.0 * r, speed: 1.0 }).collect::<Vec<_>>();
+    let mut batch = ran("capella", &[0.21, 0.24, 0.25, 0.27, 0.22, 0.30, 0.26, 0.23, 0.28, 0.25, 0.24, 0.25]);
+    batch.extend(ran("lyra", &[0.80, 0.95, 0.85, 0.90, 0.92, 0.86]));
+    let mut l = score::Ledger::default();
+    l.learn_batch(&[Axis::Cpu], &batch[..12]);
+    assert_eq!(l.slowdown("capella", &[Axis::Cpu]), 1.0);
+    l.learn_batch(&[Axis::Cpu], &batch);
+    let gap = (0.88f64 / 0.25).log2();
+    let (lyra, capella) = (l.slowdown("lyra", &[Axis::Cpu]).log2(), l.slowdown("capella", &[Axis::Cpu]).log2());
+    assert!((lyra - capella - gap / 4.0).abs() < 0.05, "{lyra} {capella}");
+    assert!((lyra + capella).abs() < 1e-9, "the mean stays 0");
+    assert_eq!(l.slowdown("lyra", &[Axis::Disk]), 1.0, "only the batch's bottleneck learns");
+    // A bid that already prices lyra slower by the whole gap teaches nothing more.
+    let mut priced = score::Ledger::default();
+    let mut fair = ran("capella", &[0.25]);
+    fair.extend([score::Ran { provider: "lyra", est: 600.0, cpu_s: 600.0 * 0.88, speed: 0.25 / 0.88 }]);
+    priced.learn_batch(&[Axis::Cpu], &fair);
+    assert!((priced.slowdown("lyra", &[Axis::Cpu]) - 1.0).abs() < 1e-9);
 }
 
 #[tokio::test]
@@ -599,7 +628,7 @@ async fn a14_a15_a16_caller_verbs() {
     let id = award_to(&mut p, &mut c, 1.0).await;
     p.settle(&id, Outcome::Broken { message: "boom".into() }).await;
     let st = c.status(&id).await;
-    assert_eq!(st.phase, Phase::Failed { name: raise::NO_BIDS.into(), message: "no eligible provider; earlier: p could not stage: boom".into() });
+    assert_eq!(st.phase, Phase::Failed { name: raise::STAGING_FAILED.into(), message: "no eligible provider; earlier: p could not stage: boom".into() });
 
     // A job that ran and failed is the result: it settles with its error, with no second round.
     let id = award_to(&mut p, &mut c, 1.0).await;
@@ -649,7 +678,7 @@ async fn a20_dropped_link_and_reregister() {
     while seen != (true, true) {
         let ev = c.event().await;
         seen.0 |= ev.promise == ida && matches!(ev.phase, Phase::Settled { .. });
-        seen.1 |= ev.promise == idb && matches!(&ev.phase, Phase::Failed { name, .. } if name == raise::NO_BIDS);
+        seen.1 |= ev.promise == idb && matches!(&ev.phase, Phase::Failed { name, .. } if name == raise::STAGING_FAILED);
     }
     assert!(matches!(c.status(&ida).await.phase, Phase::Settled { .. }));
 }
@@ -774,16 +803,12 @@ async fn a_scarce_consumable_holds_the_next_job_until_an_award_ends() {
     let (mut c, mut g) = (Peer::new(&m, "c"), Peer::new(&m, "g"));
     g.reg_as(Facts { consumables: [("gpu".to_string(), 1)].into(), ..Facts::default() }, &[], None).await;
     let caller = Caller { node: "mizar".into(), session: Some("s1".into()), project: Some("awm".into()), scope: Some("outsource".into()) };
-    let gpu_job = || Msg::Offer(OfferArgs { set: set(json!({"resources": {"gpu": 1}})), promise: None, inbound: vec![], caller: Some(caller.clone()) });
-    let promise_of = |m: Msg| match m {
-        Msg::Return(v) => v["promise"].as_str().unwrap().to_string(),
-        m => panic!("{m:?}"),
-    };
-    let first = promise_of(c.ask(gpu_job()).await);
+    let gpu_job = || set(json!({"resources": {"gpu": 1}}));
+    let first = c.offer_as(gpu_job(), Some(caller.clone())).await;
     assert_eq!(g.expect_offer().await, first);
     g.bid(&first, Some(t(5.0))).await;
     assert_eq!(g.expect_award().await, first);
-    let second = promise_of(c.ask(gpu_job()).await);
+    let second = c.offer_as(gpu_job(), Some(caller.clone())).await;
     tokio::time::sleep(Duration::from_secs(5)).await;
     let st = c.status(&second).await;
     assert!(matches!(st.phase, Phase::Open), "{st:?}");
@@ -807,11 +832,99 @@ async fn the_track_record_survives_a_restart() {
     p.started(&id).await;
     let stats = RunStats { exec_s: Some(40.0), stage_s: Some(1.0), ..Default::default() };
     p.settle(&id, Outcome::Kept { facts: vec![], sizes: BTreeMap::new(), listing: BTreeMap::new(), stats: Some(stats), error: None }).await;
+    // An exec bias from before batches taught speed is dropped on load.
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved["errors"]["p/exec/c"] = json!({"n": 3, "sum": 6.0, "sumsq": 12.0});
+    std::fs::write(&file, saved.to_string()).unwrap();
     let again = Market::new("market");
     again.keep(file).unwrap();
     let g = again.lock();
     assert_eq!(g.ledger.reliability.get("p").map(|t| (t.handed, t.reported)), Some((1, 1)));
-    assert!(g.ledger.correct("p/exec/c", 10.0).0 > 10.0, "exec learned it runs long");
+    assert!(g.ledger.errors.keys().all(|k| !k.contains("/exec")), "{:?}", g.ledger.errors);
     drop(g);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A provider with room is offered the award held longest elsewhere. It takes it only when it can
+/// start now and finish sooner, and only once the holder gives it up.
+#[tokio::test(start_paused = true)]
+async fn a_held_award_moves_to_a_provider_with_room() {
+    let m = Market::new("market");
+    let (mut c, mut a, mut b) = (Peer::new(&m, "c"), Peer::new(&m, "a"), Peer::new(&m, "b"));
+    let gpu = || Facts { consumables: [("gpu".to_string(), 1)].into(), ..Facts::default() };
+    a.reg_as(gpu(), &[], None).await;
+    let held = c.offer(set(json!({"resources": {"gpu": 1}}))).await;
+    assert_eq!(a.expect_offer().await, held);
+    a.bid(&held, Some(vals(&[("exec", 100.0), ("wait", 90.0)]))).await;
+    assert_eq!(a.expect_award().await, held);
+    let room = Msg::Room(RoomArgs { provider: "b".into(), cpus: 4, mem_mb: 8192 });
+    b.send(&room).await; // not registered yet: ignored
+    b.reg_as(gpu(), &[], None).await;
+
+    // Free cores are no use while its one GPU is taken.
+    let own = c.offer(set(json!({"resources": {"gpu": 1}, "to": "b"}))).await;
+    assert_eq!(b.expect_offer().await, own);
+    b.bid(&own, Some(t(5.0))).await;
+    assert_eq!(b.expect_award().await, own);
+    b.send(&room).await;
+    b.settle(&own, Outcome::Kept { facts: vec![], sizes: BTreeMap::new(), listing: BTreeMap::new(), stats: None, error: None }).await;
+    assert!(m.lock().promises[&held].moving.is_none());
+
+    // A provider that goes away while it is asked is asked no longer.
+    b.send(&room).await;
+    assert_eq!(b.expect_offer().await, held);
+    m.detach(b.link);
+    assert!(m.lock().promises[&held].moving.is_none());
+    let mut b = Peer::new(&m, "b");
+    b.reg_as(gpu(), &[], None).await;
+
+    // Finishing later is no reason to move.
+    b.send(&room).await;
+    assert_eq!(b.expect_offer().await, held);
+    b.bid(&held, Some(vals(&[("exec", 120.0), ("wait", 0.0)]))).await;
+    assert_eq!(b.event().await.phase, Phase::Awarded { provider: "a".into() });
+
+    // Sooner and at once: the holder is asked, and its yes moves the award.
+    b.send(&room).await;
+    assert_eq!(b.expect_offer().await, held);
+    b.bid(&held, Some(vals(&[("exec", 20.0), ("wait", 0.0)]))).await;
+    let ask = a.next_env().await;
+    assert_eq!(ask.msg().unwrap(), Msg::Release(PromiseRef { promise: held.clone() }));
+    a.reply(&ask, Msg::Return(json!(true))).await;
+    tokio::task::yield_now().await;
+    assert_eq!(b.expect_award().await, held);
+    assert_eq!(m.lock().promises[&held].phase, Phase::Awarded { provider: "b".into() });
+}
+
+/// A caller's offers posted close together are one batch; once all are final, the slower
+/// provider of the two learns it runs longer. A job that mostly waited says nothing.
+#[tokio::test(start_paused = true)]
+async fn a_settled_batch_teaches_speed() {
+    let m = Market::new("market");
+    let (mut c, mut a, mut b) = (Peer::new(&m, "c"), Peer::new(&m, "a"), Peer::new(&m, "b"));
+    a.reg(SUPPORTED, &[]).await;
+    b.reg(SUPPORTED, &[]).await;
+    let caller = Caller { node: "n".into(), session: Some("s".into()), project: None, scope: None };
+    let mut ids = vec![];
+    for (winner, cpu_s, wall_s) in [("a", 100.0, 100.0), ("b", 400.0, 400.0), ("b", 4.0, 400.0)] {
+        let id = c.offer_as(set(json!({"est_s": 200.0})), Some(caller.clone())).await;
+        let (win, lose) = if winner == "a" { (&mut a, &mut b) } else { (&mut b, &mut a) };
+        assert_eq!(win.expect_offer().await, id);
+        assert_eq!(lose.expect_offer().await, id);
+        win.bid(&id, Some(vals(&[("exec", 10.0), ("speed", 1.0)]))).await;
+        lose.bid(&id, Some(vals(&[("exec", 50.0), ("speed", 1.0)]))).await;
+        assert_eq!(win.expect_award().await, id);
+        lose.event().await;
+        win.started(&id).await;
+        ids.push((id, winner, cpu_s, wall_s));
+    }
+    for (id, winner, cpu_s, wall_s) in &ids {
+        assert_eq!(m.lock().ledger.slowdown("b", &[Axis::Cpu]), 1.0, "nothing learned while the batch is open");
+        let stats = RunStats { cpu_s: Some(*cpu_s), wall_s: Some(*wall_s), ..Default::default() };
+        let outcome = Outcome::Kept { facts: vec![], sizes: BTreeMap::new(), listing: BTreeMap::new(), stats: Some(stats), error: None };
+        let p = if *winner == "a" { &a } else { &b };
+        p.settle(id, outcome).await;
+    }
+    let g = m.lock();
+    assert!(g.ledger.slowdown("b", &[Axis::Cpu]) > 1.0 && g.ledger.slowdown("a", &[Axis::Cpu]) < 1.0);
 }
