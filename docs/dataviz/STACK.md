@@ -29,6 +29,7 @@
 - `home`: where it lives. Provisional: awm `core/skills`, not confirmed
   - `name`: "use dataviz" collides with the bundled `dataviz` skill
 - `test`: how to tell it works. Idea: replay past tables and count corrections
+- `exhibits`: widen from charts to templates for every kind of exhibit (manuscript, doc, diagram, figure, image, 3D model, page mock). Relayed by houston-gui/redesign on 2026-12-22; Tony takes the details up himself. Tony: "agents should only use templates", "the agent can focus on the task at hand rather than constantly have to build visualizations". This scope owns each exhibit: which templates, when to use each, its data, how it looks inside. Layout between exhibits belongs to awm/exhibits. Possible later need: report what is in view or selected, and highlight a part on request. Bears on `code`: shared template code over written rules.
 - `story-arc`: an outer skill that draws a series of figures as a story. Tony: "later"
 
 ## Workers
