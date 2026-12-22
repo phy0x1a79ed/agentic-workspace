@@ -65,14 +65,14 @@ impl LocalBackend {
             }
             drop(loads);
             if !cancelled.load(Ordering::SeqCst) {
-                let _ = done.send((promise, End { code: read_exit(&workdir).unwrap_or(-1), reason: None }));
+                let _ = done.send((promise, read_exit(&workdir).unwrap_or(End { code: -1, reason: None })));
             }
         });
     }
 }
 
-fn read_exit(workdir: &Path) -> Option<i32> {
-    std::fs::read_to_string(workdir.join("exit")).ok()?.trim().parse().ok()
+fn read_exit(workdir: &Path) -> Option<End> {
+    End::parse(&std::fs::read_to_string(workdir.join("exit")).ok()?)
 }
 
 fn alive(pid: i32) -> bool {
@@ -102,8 +102,8 @@ impl Backend for LocalBackend {
     async fn launch(&self, job: JobSpec) -> anyhow::Result<()> {
         let JobSpec { promise, workdir, script, res, cmd, .. } = job;
         let cancelled = Arc::new(AtomicBool::new(false));
-        if let Some(code) = read_exit(&workdir) {
-            let _ = self.done.send((promise, End { code, reason: None }));
+        if let Some(end) = read_exit(&workdir) {
+            let _ = self.done.send((promise, end));
             return Ok(());
         }
         let pid_file = workdir.join("pid");

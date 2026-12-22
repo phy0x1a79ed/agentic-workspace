@@ -76,19 +76,15 @@ pub struct Ledger {
     pub reliability: BTreeMap<ProviderId, Tally>,
     /// Keyed by `provider/leg`, for the staging and return legs and reviewed axes.
     pub errors: BTreeMap<String, Errors>,
-    /// log₂ of how much longer than its profile says a provider runs, keyed by `provider/axis`;
-    /// the mean over providers of each axis stays 0.
-    pub speed: BTreeMap<String, f64>,
+    /// log₂ of how much longer than its profile says each provider runs, per axis; the mean over
+    /// an axis's providers stays 0.
+    pub speed: BTreeMap<Axis, BTreeMap<ProviderId, f64>>,
     #[serde(skip)]
     file: Option<PathBuf>,
 }
 
 pub fn err_key(provider: &str, axis: &str) -> String {
     format!("{provider}/{axis}")
-}
-
-fn axis_key(provider: &str, axis: Axis) -> String {
-    format!("{provider}/{}", serde_json::to_value(axis).expect("axis serializes").as_str().expect("a name"))
 }
 
 /// One settled job of a batch: where it ran, its `est`, its CPU seconds, and the speed per core
@@ -120,21 +116,19 @@ impl Ledger {
 
     /// How many times longer than its bid says `provider` runs a job bottlenecked by `axes`.
     pub fn slowdown(&self, provider: &str, axes: &[Axis]) -> f64 {
-        let axes = if axes.is_empty() { &[Axis::Cpu][..] } else { axes };
-        mean(axes.iter().map(|a| self.speed.get(&axis_key(provider, *a)).copied().unwrap_or(0.0))).exp2()
+        mean(axes.iter().map(|a| self.speed.get(a).and_then(|m| m.get(provider)).copied().unwrap_or(0.0))).exp2()
     }
 
     /// Learns relative speed from one batch bottlenecked by `axes`. The caller's estimate errs the
     /// same way for every job of a batch, so only each provider's log₂(CPU seconds ÷ est) against
     /// the batch's mean says anything, set against what its bids already predicted. A batch on
-    /// one provider teaches nothing.
-    pub fn learn_batch(&mut self, axes: &[Axis], ran: &[Ran]) {
-        let axes = if axes.is_empty() { &[Axis::Cpu][..] } else { axes };
+    /// one provider teaches nothing. Returns whether it learned.
+    pub fn learn_batch(&mut self, axes: &[Axis], ran: &[Ran]) -> bool {
         let mut providers: Vec<&str> = ran.iter().map(|r| r.provider).collect();
         providers.sort();
         providers.dedup();
         if providers.len() < 2 {
-            return;
+            return false;
         }
         // Per provider: what it showed, and what its bids and factor predicted.
         let per: Vec<(&str, f64, f64)> = providers
@@ -147,20 +141,15 @@ impl Ledger {
             })
             .collect();
         let (shown, predicted) = (mean(per.iter().map(|x| x.1)), mean(per.iter().map(|x| x.2)));
-        for (p, s, pr) in &per {
-            let step = SPEED_STEP * ((s - shown) - (pr - predicted));
-            for a in axes {
-                *self.speed.entry(axis_key(p, *a)).or_default() += step;
-            }
-        }
         for a in axes {
-            let suffix = axis_key("", *a);
-            let keys: Vec<String> = self.speed.keys().filter(|k| k.ends_with(&suffix)).cloned().collect();
-            let m = mean(keys.iter().map(|k| self.speed[k]));
-            for k in keys {
-                *self.speed.get_mut(&k).unwrap() -= m;
+            let of = self.speed.entry(*a).or_default();
+            for (p, s, pr) in &per {
+                *of.entry(p.to_string()).or_default() += SPEED_STEP * ((s - shown) - (pr - predicted));
             }
+            let m = mean(of.values().copied());
+            of.values_mut().for_each(|v| *v -= m);
         }
+        true
     }
 
     pub fn reliability(&self, provider: &str) -> f64 {

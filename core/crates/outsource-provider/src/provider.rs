@@ -5,7 +5,7 @@
 
 use crate::backend::{fill, parse_stats, template_vars, Backend, Done, End, JobSpec, RUN_SH};
 use crate::config::ProviderConfig;
-use crate::host::{copies, Host};
+use crate::host::Host;
 use crate::index::{normalize, Entry, Flight, Found, Index, Pair};
 use crate::jobs::{find_cargo, find_on_path, glob_match, is_local_route, once, q};
 use crate::local::LocalBackend;
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot, watch, OnceCell};
 
@@ -53,6 +53,9 @@ impl Instance {
 struct PromiseRec {
     set: OfferSet,
     phase: Phase,
+    /// What the award was granted.
+    #[serde(default)]
+    load: Load,
     /// The entry that awarded it, which every message about it goes back to.
     #[serde(default)]
     entry: String,
@@ -82,7 +85,7 @@ struct SavedView<'a> {
     entries: Vec<&'a Entry>,
     instances: &'a BTreeMap<Id, Instance>,
     reviews: &'a BTreeMap<String, Vec<Review>>,
-    held: Vec<&'a PromiseId>,
+    held: &'a [PromiseId],
 }
 
 #[derive(Default)]
@@ -96,7 +99,7 @@ pub(crate) struct State {
     /// The won jobs started and not yet finished, with when they started.
     running: HashMap<PromiseId, (Instant, Load)>,
     /// The won jobs waiting for room, oldest first.
-    held: Vec<(PromiseId, Load)>,
+    held: Vec<PromiseId>,
     tasks: HashMap<PromiseId, tokio::task::AbortHandle>,
     /// One per running entry; dropping the sender wakes everyone waiting on it.
     waiters: HashMap<u64, watch::Sender<()>>,
@@ -132,8 +135,9 @@ pub struct Provider {
     pub(crate) inner: Arc<Inner>,
 }
 
-/// What a won job holds and the seconds it is expected to hold it, at `speed` per core.
-#[derive(Debug, Clone, Copy, Default)]
+/// What a won job holds and the seconds it is expected to hold it, at `speed` per core. The default
+/// is a job that runs nothing on the backend: a move or a stored result.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 struct Load {
     cores: u64,
     mem_mb: u64,
@@ -147,7 +151,7 @@ struct Quote {
     hit: Option<Hit>,
     /// What the set loads the backend with; `None` when nothing runs there.
     load: Option<Load>,
-    /// Seconds of the exec leg spent waiting for room.
+    /// Seconds of the exec leg spent waiting: for room, or for a result in flight.
     wait: f64,
 }
 
@@ -320,7 +324,7 @@ impl Provider {
             promises: saved.promises,
             instances: saved.instances,
             reviews: saved.reviews,
-            held: saved.held.into_iter().map(|p| (p, Load::default())).collect(),
+            held: saved.held,
             index: Index::from_entries(saved.entries),
             ..Default::default()
         };
@@ -439,23 +443,16 @@ impl Provider {
         let open: Vec<PromiseId> = {
             let mut guard = self.inner.state.lock().unwrap();
             let st = &mut *guard;
-            let live = |p: &PromiseId| st.promises.get(p).filter(|r| !r.phase.is_final()).map(|r| self.inner.load_of(&r.set));
-            st.held = st.held.iter().filter_map(|(p, _)| Some((p.clone(), live(p)?))).collect();
-            let ids: Vec<(PromiseId, Load)> = st
-                .promises
-                .iter()
-                .filter(|(p, r)| !r.phase.is_final() && !st.held.iter().any(|h| h.0 == **p))
-                .map(|(p, r)| (p.clone(), self.inner.load_of(&r.set)))
-                .collect();
-            for (p, load) in &ids {
-                st.running.insert(p.clone(), (Instant::now(), *load));
+            st.held.retain(|p| st.promises.get(p).is_some_and(|r| !r.phase.is_final()));
+            for (p, r) in st.promises.iter().filter(|(p, r)| !r.phase.is_final() && !st.held.contains(p)) {
+                st.running.insert(p.clone(), (Instant::now(), r.load));
             }
-            ids.into_iter().map(|(p, _)| p).collect()
+            st.running.keys().cloned().collect()
         };
         for p in open {
             self.inner.spawn_run(p);
         }
-        self.inner.start_held();
+        self.inner.start_held(self.inner.state.lock().unwrap());
     }
 
     /// Handles one envelope addressed to this provider.
@@ -569,7 +566,7 @@ impl Inner {
             entries: st.index.finished(),
             instances: &st.instances,
             reviews: &st.reviews,
-            held: st.held.iter().map(|h| &h.0).collect(),
+            held: &st.held,
         };
         if let Err(e) = crate::backend::write_json(&self.state_dir.join("state.json"), &view) {
             tracing::error!("persisting state failed: {e}");
@@ -596,14 +593,19 @@ impl Inner {
         self.load(set, cores, busy)
     }
 
-    /// `grant` for a promise already won, with nothing else counted.
+    /// The least `set` can be granted, for a job whose bid counted on running nothing or is unknown here.
     fn load_of(&self, set: &OfferSet) -> Load {
         let cores = set.resources.count(CPUS).min().max(1);
         self.load(set, cores, cores)
     }
 
+    /// What `promise` was granted, or the least it can run on when it was granted nothing.
+    fn load_now(&self, st: &State, promise: &str, set: &OfferSet) -> Load {
+        st.promises.get(promise).map(|r| r.load).filter(|l| l.cores > 0).unwrap_or_else(|| self.load_of(set))
+    }
+
     fn load(&self, set: &OfferSet, cores: u64, busy: u64) -> Load {
-        let speed = self.speed.lock().unwrap().speed(&set.bottleneck, busy);
+        let speed = self.speed.lock().unwrap().speed(&set.axes(), busy);
         Load { cores, mem_mb: set.resources.mem_mb(), runtime_s: set.est_s / (speed * cores.max(1) as f64), speed }
     }
 
@@ -619,7 +621,7 @@ impl Inner {
         }
         let mut active: Vec<(f64, Load)> = st.running.values().map(|(t, l)| (left(t, l), *l)).collect();
         let mut now = 0.0f64;
-        for next in st.held.iter().map(|h| h.1).chain([load]) {
+        for next in st.held.iter().map(|p| st.promises[p].load).chain([load]) {
             while !self.fits(active.iter().map(|a| &a.1), &next) {
                 let Some(first) = (0..active.len()).min_by(|&a, &b| active[a].0.total_cmp(&active[b].0)) else { break };
                 now = now.max(active.remove(first).0);
@@ -822,15 +824,13 @@ impl Inner {
             }
         }
         let hit = (all_hit && !places).then_some(if all_done { Hit::Done } else { Hit::InFlight });
+        let load = (runs && hit.is_none()).then_some(load);
+        st.open.insert(promise.to_string(), load.unwrap_or_default());
         if hit.is_some() {
-            return Ok(Quote { legs: [0.0, flying, 0.0], hit, load: None, wait: 0.0 });
+            return Ok(Quote { legs: [0.0, flying, 0.0], hit, load: None, wait: flying });
         }
-        let load = runs.then_some(load);
-        let wait = load.map_or(0.0, |l| self.queue_wait(&st, l));
-        if let Some(l) = load {
-            st.open.insert(promise.to_string(), l);
-        }
-        Ok(Quote { legs: [stage, exec + wait + flying, ret], hit, load, wait })
+        let wait = flying + load.map_or(0.0, |l| self.queue_wait(&st, l));
+        Ok(Quote { legs: [stage, exec + wait, ret], hit, load, wait })
     }
 
     async fn on_offer(&self, env: &Envelope, a: OfferArgs) {
@@ -838,15 +838,18 @@ impl Inner {
             return self.reply_env(env.reply(&raise_msg(raise::BAD_ARGS, "offer carries no promise")));
         };
         let bid = match self.quote(&promise, &a.set, &a.inbound) {
-            Ok(Quote { mut legs, hit, load, wait }) => {
+            Ok(Quote { mut legs, hit, load, mut wait }) => {
                 let granted = a.set.resources.granted(load.map_or(1, |l| l.cores));
                 if load.is_some() {
-                    legs[1] += self.backend.start_eta(&granted).await;
+                    let eta = self.backend.start_eta(&granted).await;
+                    legs[1] += eta;
+                    wait += eta;
                 }
                 let mut values: BTreeMap<String, f64> = LEGS.iter().zip(legs).map(|(l, v)| (l.to_string(), v)).collect();
                 values.insert(UTILIZATION.into(), self.backend.utilization(&granted));
+                values.insert(WAIT.into(), wait);
                 if let Some(l) = load {
-                    values.extend([(WAIT.to_string(), wait), (SPEED.to_string(), l.speed)]);
+                    values.insert(SPEED.into(), l.speed);
                 }
                 BidArgs { promise, provider: self.cfg.id.clone(), values: Some(values), hit, reason: None }
             }
@@ -871,38 +874,33 @@ impl Inner {
     // ---- running -------------------------------------------------------------------------
 
     fn on_award(self: &Arc<Self>, entry: &str, a: AwardArgs) {
-        {
-            let mut st = self.state.lock().unwrap();
-            if st.promises.get(&a.promise).is_some_and(|r| !r.phase.is_final()) {
-                return;
-            }
-            let load = st.open.remove(&a.promise).unwrap_or_else(|| self.load_of(&a.set));
-            st.held.push((a.promise.clone(), load));
-            let phase = Phase::Awarded { provider: self.cfg.id.clone() };
-            st.promises.insert(a.promise.clone(), PromiseRec { set: a.set, phase, entry: entry.into(), ended: None });
-            self.persist(&st);
+        let mut st = self.state.lock().unwrap();
+        if st.promises.get(&a.promise).is_some_and(|r| !r.phase.is_final()) {
+            return;
         }
-        self.start_held();
+        let load = st.open.remove(&a.promise).unwrap_or_else(|| self.load_of(&a.set));
+        st.held.push(a.promise.clone());
+        let phase = Phase::Awarded { provider: self.cfg.id.clone() };
+        st.promises.insert(a.promise, PromiseRec { set: a.set, phase, load, entry: entry.into(), ended: None });
+        self.start_held(st);
     }
 
-    /// Starts the held jobs in turn, oldest first, while the next one fits.
-    fn start_held(self: &Arc<Self>) {
-        let started = {
-            let mut st = self.state.lock().unwrap();
-            let mut started = vec![];
-            while let Some((p, load)) = st.held.first().cloned() {
-                if !self.fits(st.running.values().map(|r| &r.1), &load) {
-                    break;
-                }
-                st.held.remove(0);
-                st.running.insert(p.clone(), (Instant::now(), load));
-                started.push(p);
+    /// Starts the held jobs in turn, oldest first, while the next one fits; a job that takes no
+    /// room starts at once. Persists `st`.
+    fn start_held(self: &Arc<Self>, mut st: MutexGuard<State>) {
+        let mut started = vec![];
+        let free = |st: &State, p: &PromiseId| st.promises[p].load.cores == 0;
+        while let Some(i) = st.held.iter().position(|p| free(&st, p)).or_else(|| (!st.held.is_empty()).then_some(0)) {
+            let load = st.promises[&st.held[i]].load;
+            if load.cores > 0 && !self.fits(st.running.values().map(|r| &r.1), &load) {
+                break;
             }
-            if !started.is_empty() {
-                self.persist(&st);
-            }
-            started
-        };
+            let p = st.held.remove(i);
+            st.running.insert(p.clone(), (Instant::now(), load));
+            started.push(p);
+        }
+        self.persist(&st);
+        drop(st);
         for p in started {
             self.spawn_run(p);
         }
@@ -911,7 +909,7 @@ impl Inner {
     /// Gives up a held award, which then never runs here; one already started stays.
     fn on_release(&self, env: &Envelope, r: PromiseRef) {
         let mut st = self.state.lock().unwrap();
-        let held = st.held.iter().position(|h| h.0 == r.promise);
+        let held = st.held.iter().position(|h| *h == r.promise);
         if let Some(i) = held {
             st.held.remove(i);
             if let Some(rec) = st.promises.get_mut(&r.promise) {
@@ -964,17 +962,16 @@ impl Inner {
                 }
                 _ => return,
             };
-            self.persist(&st);
+            self.start_held(st);
             entry
         };
         self.send(&entry, Msg::Settle(SettleArgs { promise, provider: self.cfg.id.clone(), outcome }));
-        self.share_room();
+        self.offer_room();
         self.prune().await;
     }
 
-    /// After a job left: starts what now fits, then offers the rest of the room to the entries.
-    fn share_room(self: &Arc<Self>) {
-        self.start_held();
+    /// Offers the room no held job here takes to the entries.
+    fn offer_room(&self) {
         let room = self.room(&self.state.lock().unwrap());
         if let Some(room) = room {
             let entries: Vec<String> = self.out.lock().unwrap().keys().cloned().collect();
@@ -1118,6 +1115,7 @@ impl Inner {
             }
             let act = {
                 let mut st = self.state.lock().unwrap();
+                let est = self.load_now(&st, promise, set).runtime_s;
                 match st.index.lookup(&pairs, &step.slots) {
                     Some(Found::Done(s)) => Act::Hit(s),
                     Some(Found::Flying { eid, .. }) => Act::Wait(st.waiters[&eid].subscribe()),
@@ -1125,14 +1123,14 @@ impl Inner {
                         let eid = st.index.insert(Entry {
                             pairs: normalize(pairs.iter().cloned().chain(extras.iter().cloned())),
                             slots: wanted.iter().cloned().collect(),
-                            flight: Some(Flight { since: Instant::now(), est: self.load_of(set).runtime_s, owner: promise.into() }),
+                            flight: Some(Flight { since: Instant::now(), est, owner: promise.into() }),
                         });
                         st.waiters.insert(eid, watch::channel(()).0);
                         let kept = typed_outputs(step)
                             .into_iter()
                             .map(|(id, pairs, _)| {
                                 st.index.drop_ids(std::slice::from_ref(&id));
-                                let flight = Some(Flight { since: Instant::now(), est: self.load_of(set).runtime_s, owner: promise.into() });
+                                let flight = Some(Flight { since: Instant::now(), est, owner: promise.into() });
                                 let teid = st.index.insert(Entry { pairs, slots: [(OUT.to_string(), id)].into(), flight });
                                 st.waiters.insert(teid, watch::channel(()).0);
                                 teid
@@ -1192,21 +1190,17 @@ impl Inner {
     ) -> Result<Vec<(Id, Instance)>, String> {
         let t = Instant::now();
         let workdir = self.work_dir.join(format!("{promise}-{idx}"));
-        let load = self.state.lock().unwrap().running.get(promise).map_or_else(|| self.load_of(set), |r| r.1);
+        let load = self.load_now(&self.state.lock().unwrap(), promise, set);
         let res = set.resources.granted(load.cores);
         let (fetch, script) = match step.op.as_str() {
             "cargo" => (vec![], self.compile_cargo(step, &res)?),
             _ => self.compile_task(set, step, resolved, &workdir, &res)?,
         };
-        if !fetch.is_empty() {
-            let lines = format!("set -e\n{}\n", fetch.join("\n"));
-            self.host.sh(&lines).await.map_err(|e| format!("staging inputs: {e}"))?;
-        }
+        self.fetch(fetch).await.map_err(|e| format!("staging inputs: {e}"))?;
         self.hand_over(promise, run);
         if let (Some(Env { id, image: Image::Pull(container) }), Some(apptainer)) = (self.env_of(step)?, &self.apptainer) {
             if !self.state.lock().unwrap().pulled.contains(&id) {
-                let pull = format!("set -e\n{}\n", self.pull_lines(&id, &container, apptainer).join("\n"));
-                self.host.sh(&pull).await.map_err(|e| format!("pulling {container}: {e}"))?;
+                self.pull(&id, &container, apptainer).await?;
                 self.state.lock().unwrap().pulled.insert(id);
             }
         }
@@ -1270,7 +1264,7 @@ impl Inner {
 
     // ---- job scripts ---------------------------------------------------------------------
 
-    /// A local path for `id`, appending fetch lines to `lines` when it is held elsewhere.
+    /// A local path for `id`, adding its copy to `fetch` when it is held elsewhere.
     fn locate(
         &self,
         st: &State,
@@ -1278,7 +1272,7 @@ impl Inner {
         id: &str,
         src: Option<&str>,
         fetched: &Path,
-        lines: &mut Vec<String>,
+        fetch: &mut Vec<(String, String)>,
     ) -> Result<String, String> {
         if let Some(n) = st.instances.get(id) {
             return Ok(n.path.to_string_lossy().into_owned());
@@ -1294,9 +1288,16 @@ impl Inner {
             return Ok(src.to_string());
         }
         let dest = fetched.to_string_lossy().into_owned();
-        lines.push(format!("mkdir -p {}", q(&fetched.parent().unwrap_or(Path::new(".")).to_string_lossy())));
-        lines.push(format!("rsync -a {} {}", q(&format!("{route}:{src}")), q(&dest)));
+        let parent = q(&fetched.parent().unwrap_or(Path::new(".")).to_string_lossy());
+        fetch.push((route.to_string(), format!("mkdir -p {parent} && rsync -a {} {}", q(&format!("{route}:{src}")), q(&dest))));
         Ok(dest)
+    }
+
+    async fn fetch(&self, copies: Vec<(String, String)>) -> anyhow::Result<()> {
+        for (route, line) in copies {
+            self.host.sh_long(&route, &line).await?;
+        }
+        Ok(())
     }
 
     /// The environment a task runs in, if its spec names one. Declines without apptainer.
@@ -1328,6 +1329,11 @@ impl Inner {
         format!("export APPTAINER_TMPDIR={} APPTAINER_CACHEDIR={}", q(&tmp.to_string_lossy()), q(&dir.join("cache").to_string_lossy()))
     }
 
+    async fn pull(&self, id: &str, container: &str, apptainer: &Path) -> Result<(), String> {
+        let script = format!("set -e\n{}\n", self.pull_lines(id, container, apptainer).join("\n"));
+        self.host.sh_long("", &script).await.map(drop).map_err(|e| format!("pulling {container}: {e}"))
+    }
+
     /// Shell lines that pull the environment's image into the cache unless it is there, one pull
     /// per image at a time. They run on the host itself (a cluster's login node), because compute
     /// nodes may have no route to the registry.
@@ -1348,8 +1354,9 @@ impl Inner {
         ["set -e".to_string(), "cd \"$(dirname \"$0\")\"".to_string(), format!("export {exports}")].into_iter().chain(self.cfg.prelude.iter().cloned()).collect()
     }
 
-    /// The shell lines that fetch the task's inputs here, run before handover, and its `run.sh`.
-    fn compile_task(&self, set: &OfferSet, step: &Step, resolved: &Resolved, workdir: &Path, res: &Resources) -> Result<(Vec<String>, String), String> {
+    /// The `(route, shell line)` copies that fetch the task's inputs here, run before handover, and
+    /// its `run.sh`.
+    fn compile_task(&self, set: &OfferSet, step: &Step, resolved: &Resolved, workdir: &Path, res: &Resources) -> Result<(Vec<(String, String)>, String), String> {
         let script = step.spec["script"].as_str().ok_or("task needs a script")?;
         let env = self.env_of(step)?;
         let (mut fetch, mut lines) = (vec![], self.job_head(res));
@@ -1419,17 +1426,20 @@ impl Inner {
         let bin_dir = self.work_dir.with_file_name("bin");
         let route = self.cfg.ssh.as_deref().unwrap_or("local");
         let copy = copy_line(route, None, true, &exe.to_string_lossy(), &bin_dir.to_string_lossy(), None);
-        Host::new(None).sh(&copy).await.map_err(|e| format!("copying the binary: {e}"))?;
+        Host::new(None).sh_long(route, &copy).await.map_err(|e| format!("copying the binary: {e}"))?;
         let name = exe.file_name().ok_or("the binary has no name")?.to_string_lossy().into_owned();
-        let workdir = self.work_dir.join("bench");
+        // A work dir of its own: a backend reports one that already holds `exit` without running it.
+        let promise = format!("bench-{}-{}", self.cfg.id, unix_now());
+        let workdir = self.work_dir.join(&promise);
         let cpus = self.facts.consumables.get(CPUS).copied().unwrap_or(4).min(4);
         let script = format!("{} bench . > speed.json\n", q(&bin_dir.join(name).to_string_lossy()));
-        let spec = JobSpec { promise: format!("bench-{}", self.cfg.id), workdir: workdir.clone(), script, res: Resources::of([(CPUS, cpus), (MEM_MB, 2048)]), cmd: RUN_SH.into(), runtime_s: 60.0 };
+        let spec = JobSpec { promise, workdir: workdir.clone(), script, res: Resources::of([(CPUS, cpus), (MEM_MB, 2048)]), cmd: RUN_SH.into(), runtime_s: 60.0 };
         match self.exec(spec).await? {
             End { code: 0, .. } => {}
             End { code, reason } => return Err(format!("bench exited {code}: {}", reason.unwrap_or_default())),
         }
-        let out = self.host.sh(&format!("cat {}", q(&workdir.join("speed.json").to_string_lossy()))).await.map_err(|e| e.to_string())?;
+        let dir = q(&workdir.to_string_lossy());
+        let out = self.host.sh(&format!("cat {dir}/speed.json && rm -rf {dir}")).await.map_err(|e| e.to_string())?;
         serde_json::from_str(out.trim()).map_err(|e| format!("bench printed {out:?}: {e}"))
     }
 
@@ -1503,7 +1513,8 @@ impl Inner {
             Some(route) => {
                 let copy = if is_local_route(route) { format!("cp -a {} \"$t\"/", q(src)) } else { format!("rsync -a {} \"$t\"/", q(&format!("{route}:{src}"))) };
                 let made = once(&q(&dir.to_string_lossy()), &format!("mkdir -p \"$t\" && {copy}"));
-                self.host.sh(&format!("set -e\nmkdir -p {}\n{made}\n", q(&self.work_dir.with_file_name("held").to_string_lossy()))).await.map_err(|e| e.to_string())?;
+                let parent = q(&dir.parent().expect("under held").to_string_lossy());
+                self.host.sh_long(route, &format!("set -e\nmkdir -p {parent}\n{made}\n")).await.map_err(|e| e.to_string())?;
             }
         }
         let path = dir.join(base);
@@ -1519,8 +1530,7 @@ impl Inner {
         let ids = items.iter().map(|i| i.0.clone()).collect();
         self.receive(promise, set, items, true).await?;
         if let (Some(Env { id, image: Image::Pull(container) }), Some(apptainer)) = (self.env_of(step)?, &self.apptainer) {
-            let pull = format!("set -e\n{}\n", self.pull_lines(&id, &container, apptainer).join("\n"));
-            self.host.sh(&pull).await.map_err(|e| format!("pulling {container}: {e}"))?;
+            self.pull(&id, &container, apptainer).await?;
         }
         Ok(ids)
     }
@@ -1550,7 +1560,7 @@ impl Inner {
         }
         let workdir = self.work_dir.join(format!("{promise}-{idx}"));
         let mut lines = self.script_head(promise, idx);
-        let (mut placed, mut pulls) = (vec![], vec![]);
+        let (mut placed, mut pulls, mut fetch) = (vec![], vec![], vec![]);
         {
             let st = self.state.lock().unwrap();
             for (n, id) in ids.iter().enumerate() {
@@ -1562,7 +1572,7 @@ impl Inner {
                     }
                     (inst.path.to_string_lossy().into_owned(), inst.listing.clone())
                 } else {
-                    let from = self.locate(&st, set, id, step.spec["src"][id].as_str(), &workdir.join("in").join(id), &mut lines)?;
+                    let from = self.locate(&st, set, id, step.spec["src"][id].as_str(), &workdir.join("in").join(id), &mut fetch)?;
                     let name = Path::new(&from).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     placed.push((id.clone(), format!("{dest}/{name}")));
                     (from, vec![])
@@ -1578,7 +1588,8 @@ impl Inner {
                 lines.push(copy_line(route, None, true, &from, dest, list.as_deref()));
             }
         }
-        self.host.sh(&(lines.join("\n") + "\n")).await.map_err(|e| format!("place failed: {e}"))?;
+        self.fetch(fetch).await.map_err(|e| format!("place failed: {e}"))?;
+        self.host.sh_long(route.unwrap_or_default(), &(lines.join("\n") + "\n")).await.map_err(|e| format!("place failed: {e}"))?;
         for pull in pulls {
             self.ask_market(promise, Msg::Transfer(pull)).await.map_err(|e| format!("place failed: {e}"))?;
         }
@@ -1607,12 +1618,7 @@ impl Inner {
             lines.push(format!("printf '%s\\n' {} > \"$l\"", a.files.iter().map(|f| q(f)).collect::<Vec<_>>().join(" ")));
         }
         lines.push(copy_line(route, hop, push, &a.src, &a.dest, (!a.files.is_empty()).then_some("\"$l\"")));
-        let limit = (hop.is_some() || !is_local_route(route)).then(|| copies(route));
-        let _slot = match &limit {
-            Some(l) => l.acquire().await.ok(),
-            None => None,
-        };
-        match self.host.sh(&(lines.join("\n") + "\n")).await {
+        match self.host.sh_long(route, &(lines.join("\n") + "\n")).await {
             Ok(_) => Msg::Return(Value::Null),
             Err(e) => raise_msg(TRANSFER_FAILED, e.to_string()),
         }
@@ -1638,7 +1644,7 @@ impl Inner {
     async fn on_status(&self, env: &Envelope, r: PromiseRef) {
         let (rec, ahead) = {
             let st = self.state.lock().unwrap();
-            (st.promises.get(&r.promise).map(|p| (p.phase.clone(), p.set.steps.iter().all(Step::is_move))), st.held.iter().position(|h| h.0 == r.promise))
+            (st.promises.get(&r.promise).map(|p| (p.phase.clone(), p.set.steps.iter().all(Step::is_move))), st.held.iter().position(|h| *h == r.promise))
         };
         let Some((phase, moves_only)) = rec else {
             return self.reply_env(env.reply(&raise_msg(raise::UNKNOWN_PROMISE, r.promise)));
@@ -1672,12 +1678,13 @@ impl Inner {
             }
             st.open.remove(&r.promise);
             st.running.remove(&r.promise);
-            st.held.retain(|h| h.0 != r.promise);
+            st.held.retain(|h| *h != r.promise);
             self.persist(&st);
         }
         self.jobs.lock().unwrap().remove(&r.promise);
         self.backend.kill(&r.promise).await;
-        self.share_room();
+        self.start_held(self.state.lock().unwrap());
+        self.offer_room();
         self.reply_env(env.reply(&Msg::Return(Value::Null)));
     }
 

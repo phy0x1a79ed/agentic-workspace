@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 pub struct JobSpec {
     pub promise: PromiseId,
     /// Gets `run.sh`. The script writes its outputs here. The backend writes `exit` here when the
-    /// script ends, holding its exit code, so a restarted provider can recover the result.
+    /// script ends, as `End::parse` reads it, so a restarted provider can recover the result.
     pub workdir: PathBuf,
     /// The content of `run.sh`.
     pub script: String,
@@ -29,6 +29,15 @@ pub struct JobSpec {
 pub struct End {
     pub code: i32,
     pub reason: Option<String>,
+}
+
+impl End {
+    /// What an `exit` file says: the code, then the reason after a space when there is one.
+    pub fn parse(text: &str) -> Option<End> {
+        let text = text.trim();
+        let (code, reason) = text.split_once(' ').map_or((text, None), |(c, r)| (c, Some(r.to_string())));
+        Some(End { code: code.parse().ok()?, reason })
+    }
 }
 
 /// A job that ended. Each backend sends these on the channel it was built with, once per

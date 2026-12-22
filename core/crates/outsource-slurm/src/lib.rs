@@ -242,9 +242,8 @@ fn parse_reply(text: &str) -> Reply {
                     m.insert(k.into(), v.into());
                 }
                 ("exits", _) => {
-                    let (code, reason) = v.split_once(' ').map_or((v, None), |(c, r)| (c, Some(r.into())));
-                    if let Ok(code) = code.parse() {
-                        r.exits.insert(k.into(), End { code, reason });
+                    if let Some(end) = End::parse(v) {
+                        r.exits.insert(k.into(), end);
                     }
                 }
                 ("ended", _) => {

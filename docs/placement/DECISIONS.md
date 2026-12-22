@@ -16,7 +16,7 @@
 - The profile is seeded by one benchmark and then learned from batches (rewritten by `bench`).
 - Supersedes the bias part of `legs-accuracy` and the speed part of `scu` (docs/outsource/DECISIONS.md) for the exec leg.
 
-**Landed.** Not built yet.
+**Landed.** Built on feat/outsource (313c1af2, 5ee8df4d): `speed.rs` in the provider, `bottleneck` on the offer, `slowdown` in the market ledger.
 
 ## memory-reserve — 2026-12-22
 
@@ -28,7 +28,7 @@
 
 **Design.** A shared-host provider sums the `mem_mb` of the jobs it runs. When a new job does not fit in its memory, it still bids, and the bid's exec leg includes the wait until enough memory frees, priced as the core wait is. No refusal: the job loses to a machine with room, or waits its turn when none has.
 
-**Landed.** Not built yet.
+**Landed.** Built on feat/outsource (313c1af2): `queue_wait` and `fits` in the provider count cores and memory.
 
 ## idle-while-loaded — 2026-12-22
 
@@ -43,7 +43,7 @@
 - When a provider frees capacity, it tells the market (an event, no polling). The market offers it the awards still waiting at other providers, longest first, and it bids on them as on any offer, staging included.
 - A waiting job moves only if the new provider can start it now and its bid finishes sooner than the holder's remaining wait plus run. The holder drops the job before it starts. No other margin: a job that starts at once cannot bounce.
 
-**Landed.** Not built yet.
+**Landed.** Built on feat/outsource (313c1af2, 5ee8df4d): held awards, `room` and `release`. The message order is in `docs/outsource/JOBS.md`.
 
 ## bench — 2026-12-22
 
@@ -56,4 +56,4 @@
 - Learn: when a batch (one caller, posted close together) settles on two or more providers, the market compares each provider's mean log₂(cpu_s ÷ est) with the batch's mean. A caller's estimate bias cancels. Each batch nudges only the axes the batch named in `bottleneck`, a small step per batch. A batch on one provider teaches nothing about speed.
 - On the 2026-12-20 batch this rates lyra about 3.5x slower than capella. The old exec bias rated it 1.8x faster.
 
-**Landed.** Not built yet.
+**Landed.** Built on feat/outsource (313c1af2, 5ee8df4d): `outsource bench`, kept in `speed.json` in the provider's state dir, and `learn_batch` in the market ledger. A batch moves a speed a quarter of the way toward what it showed.

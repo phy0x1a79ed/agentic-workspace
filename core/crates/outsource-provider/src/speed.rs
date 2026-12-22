@@ -14,7 +14,9 @@ const LOOP: Duration = Duration::from_secs(4);
 const BUF_MB: usize = 256;
 /// What `bench` measured on mizar: compute loops per second on one core, bytes per second
 /// copied in memory, and bytes per second written, synced and read back.
-const MIZAR: Raw = Raw { core: 4.5e7, parallel: 2.7e7, cores: 4, memory: 7.6e9, disk: 6.3e8 };
+const MIZAR_CORE: f64 = 4.5e7;
+const MIZAR_MEMORY: f64 = 7.6e9;
+const MIZAR_DISK: f64 = 6.3e8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
@@ -34,10 +36,9 @@ impl Default for Profile {
 
 impl Profile {
     /// Work per core per second, as a multiple of one mizar core alone, for a job bottlenecked
-    /// by `axes` (none means cpu) when `busy` cores are in use with it: the geometric mean of the
+    /// by `axes` (at least one) when `busy` cores are in use with it: the geometric mean of the
     /// axes, with cpu read off the line from one core alone to all cores busy.
     pub fn speed(&self, axes: &[Axis], busy: u64) -> f64 {
-        let axes = if axes.is_empty() { &[Axis::Cpu][..] } else { axes };
         let along = match self.cores {
             0 | 1 => 0.0,
             n => ((busy.max(1) - 1) as f64 / (n - 1) as f64).min(1.0),
@@ -67,43 +68,41 @@ pub struct Raw {
     disk: f64,
 }
 
-/// Iterations of a fixed integer and float mix per second, over the second half of `LOOP`.
-fn compute_rate() -> f64 {
-    let (start, mut x, mut f, mut n, mut counted) = (Instant::now(), 0x9e3779b97f4a7c15u64, 1.0f64, 0u64, None);
+/// Units of work per second over the second half of `LOOP`, where each `pass` does `units`.
+fn rate(units: f64, mut pass: impl FnMut()) -> f64 {
+    let (start, mut n, mut counted) = (Instant::now(), 0u64, None);
     loop {
+        pass();
+        n += 1;
+        let t = start.elapsed();
+        match counted {
+            None if t >= LOOP / 2 => counted = Some((n, t)),
+            Some((n0, t0)) if t >= LOOP => return (n - n0) as f64 * units / (t - t0).as_secs_f64(),
+            _ => {}
+        }
+    }
+}
+
+/// Iterations of a fixed integer and float mix per second.
+fn compute_rate() -> f64 {
+    let (mut x, mut f) = (0x9e3779b97f4a7c15u64, 1.0f64);
+    rate(1000.0, || {
         for _ in 0..1000 {
             x ^= x << 13;
             x ^= x >> 7;
             x ^= x << 17;
             f = f.mul_add(1.000001, (x & 0xff) as f64 * 1e-9);
         }
-        n += 1;
-        let t = start.elapsed();
-        match counted {
-            None if t >= LOOP / 2 => counted = Some((n, t)),
-            Some((n0, t0)) if t >= LOOP => {
-                black_box((x, f));
-                return (n - n0) as f64 * 1000.0 / (t - t0).as_secs_f64();
-            }
-            _ => {}
-        }
-    }
+        black_box((x, f));
+    })
 }
 
 fn memory_rate() -> f64 {
     let (src, mut dst) = (vec![1u8; BUF_MB << 20], vec![0u8; BUF_MB << 20]);
-    let (start, mut n, mut counted) = (Instant::now(), 0u64, None);
-    loop {
+    rate((BUF_MB << 20) as f64, || {
         dst.copy_from_slice(black_box(&src));
         black_box(&dst);
-        n += 1;
-        let t = start.elapsed();
-        match counted {
-            None if t >= LOOP / 2 => counted = Some((n, t)),
-            Some((n0, t0)) if t >= LOOP => return ((n - n0) as usize * (BUF_MB << 20)) as f64 / (t - t0).as_secs_f64(),
-            _ => {}
-        }
-    }
+    })
 }
 
 fn disk_rate(dir: &Path) -> std::io::Result<f64> {
@@ -135,7 +134,7 @@ pub fn measure(dir: &Path) -> std::io::Result<Raw> {
 
 impl From<&Raw> for Profile {
     fn from(r: &Raw) -> Profile {
-        Profile { core: r.core / MIZAR.core, parallel: r.parallel / MIZAR.core, cores: r.cores, memory: r.memory / MIZAR.memory, disk: r.disk / MIZAR.disk }
+        Profile { core: r.core / MIZAR_CORE, parallel: r.parallel / MIZAR_CORE, cores: r.cores, memory: r.memory / MIZAR_MEMORY, disk: r.disk / MIZAR_DISK }
     }
 }
 
@@ -146,7 +145,7 @@ mod tests {
     #[test]
     fn cpu_speed_runs_from_one_core_alone_to_all_cores_busy_and_axes_average_geometrically() {
         let p = Profile { core: 2.0, parallel: 1.0, cores: 5, memory: 4.0, disk: 0.25 };
-        assert_eq!(p.speed(&[], 1), 2.0);
+        assert_eq!(p.speed(&[Axis::Cpu], 1), 2.0);
         assert_eq!(p.speed(&[Axis::Cpu], 3), 1.5);
         assert_eq!(p.speed(&[Axis::Cpu], 9), 1.0);
         assert!((p.speed(&[Axis::Memory, Axis::Disk], 1) - 1.0).abs() < 1e-9);

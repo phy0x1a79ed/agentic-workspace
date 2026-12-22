@@ -575,6 +575,14 @@ pub struct OfferSet {
     pub bottleneck: Vec<Axis>,
 }
 
+impl OfferSet {
+    /// The axes in `bottleneck`, each once and in order; cpu when it names none.
+    pub fn axes(&self) -> Vec<Axis> {
+        let named: BTreeSet<Axis> = self.bottleneck.iter().copied().collect();
+        if named.is_empty() { vec![Axis::Cpu] } else { named.into_iter().collect() }
+    }
+}
+
 /// A provider speed a job's runtime can scale with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -716,8 +724,8 @@ pub const RETURN: &str = "return";
 pub const LEGS: [&str; 3] = [STAGE, EXEC, RETURN];
 /// Share of the allocated cores a job uses: `requested / allocated`.
 pub const UTILIZATION: &str = "utilization";
-/// Bid values beside the legs: the seconds of the exec leg spent waiting for room, and the
-/// speed per core it was priced at.
+/// Bid values beside the legs: the seconds of the exec leg before the job runs (for room, a
+/// scheduler or a result in flight), and the speed per core the rest was priced at.
 pub const WAIT: &str = "wait";
 pub const SPEED: &str = "speed";
 /// An offer's `est` when it gives none: 40 minutes on one mizar core.

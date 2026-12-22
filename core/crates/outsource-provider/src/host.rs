@@ -2,7 +2,7 @@
 //! script run there: `sh -s` on this host, or one `ssh -o BatchMode=yes` riding the host's
 //! ControlMaster. BatchMode turns a dead master into a failed call instead of a login prompt.
 
-use crate::jobs::q;
+use crate::jobs::{is_local_route, q};
 use anyhow::bail;
 use std::collections::HashMap;
 use std::path::Path;
@@ -14,19 +14,14 @@ use tokio::sync::Semaphore;
 
 /// Most scripts this process runs at once on one ssh destination.
 const SESSIONS: usize = 4;
-/// Most transfers this process runs at once over one route. They share the destination's one
-/// connection, so more gain no speed.
+/// Most long scripts (copies, image pulls) this process runs at once on one ssh destination. They
+/// share its one connection, so more gain no speed, and the other sessions stay free for short calls.
 const COPIES: usize = 2;
 
 /// The process-wide limit named `key`, made with `n` permits the first time it is asked for.
 fn limit(key: String, n: usize) -> Arc<Semaphore> {
     static LIMITS: Mutex<Option<HashMap<String, Arc<Semaphore>>>> = Mutex::new(None);
     LIMITS.lock().unwrap().get_or_insert_default().entry(key).or_insert_with(|| Arc::new(Semaphore::new(n))).clone()
-}
-
-/// The limit on transfers over the route `ssh`.
-pub fn copies(ssh: &str) -> Arc<Semaphore> {
-    limit(format!("copy {ssh}"), COPIES)
 }
 
 /// What a script run printed, and whether it exited zero.
@@ -76,6 +71,17 @@ impl Host {
             bail!("{}", ran.stderr.trim());
         }
         Ok(ran.stdout)
+    }
+
+    /// Like `sh`, for a script that copies over `route` or pulls an image: it first waits for one
+    /// of the `COPIES` of this host, or, when run here, of `route`.
+    pub async fn sh_long(&self, route: &str, script: &str) -> anyhow::Result<String> {
+        let dest = self.ssh.as_deref().unwrap_or(route);
+        let _copy = match is_local_route(dest) {
+            true => None,
+            false => Some(limit(format!("copy {dest}"), COPIES).acquire_owned().await?),
+        };
+        self.sh(script).await
     }
 
     /// Like `sh`, but a script that exits nonzero still returns what it printed.

@@ -444,7 +444,7 @@ async fn a_bid_prices_the_profile_of_its_bottleneck_and_cores_in_use() {
 
 /// A shared host counts memory as well as cores: an award that does not fit is held, priced
 /// with the wait, and starts when the job before it ends; a held award can be released, and a
-/// host left with free cores says so.
+/// host left with free cores says so. A set that runs nothing takes no room and waits for none.
 #[tokio::test]
 async fn an_award_that_does_not_fit_is_held_until_room_frees() {
     let d = tempfile::tempdir().unwrap();
@@ -468,6 +468,10 @@ async fn an_award_that_does_not_fit_is_held_until_room_frees() {
     assert_eq!((life["backend"].as_str(), life["ahead"].as_u64()), (Some("held"), Some(0)));
     assert_eq!(m.ask("p", Msg::Release(PromiseRef { promise: "3".into() })).await, Msg::Return(json!(true)));
     assert_eq!(m.ask("p", Msg::Release(PromiseRef { promise: "1".into() })).await, Msg::Return(json!(false)), "a started job stays");
+    let db = d.path().join("db");
+    std::fs::write(&db, "DB").unwrap();
+    let (prep, _) = prep_of(&[("db", "here")], vec![Fact::at_path(&instance_id(&ty(&[("db", "here")])), "p", &db.to_string_lossy())]);
+    assert_eq!(error_of(&m.run("p", "4", &prep).await), None, "a prep passes the held job");
     std::fs::write(d.path().join("gate"), "").unwrap();
     m.settle("1").await;
     let room = m.wait(|_, msg| if let Msg::Room(r) = msg { Some(r) } else { None }).await;
