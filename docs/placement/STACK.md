@@ -6,7 +6,7 @@
 
 ## Current
 
-None: the stack is empty. The build plan carries the decisions and the three handover topics.
+None: the stack is empty. The build is live (release ccf2a8dc). Its plan and run log are in `docs/placement/PLAN.md`.
 
 ## Waiting on the user
 
