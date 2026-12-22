@@ -57,3 +57,15 @@
 - On the 2026-12-20 batch this rates lyra about 3.5x slower than capella. The old exec bias rated it 1.8x faster.
 
 **Landed.** Built on feat/outsource (313c1af2, 5ee8df4d): `outsource bench`, kept in `speed.json` in the provider's state dir, and `learn_batch` in the market ledger. A batch moves a speed a quarter of the way toward what it showed.
+
+## no-reliability — 2026-12-22
+
+**Question.** Should a provider's record of reporting jobs back count when bids are scored?
+
+**Found.** alcor bid 83 s against lyra's 192 s and lost. On log₂ odds, a long clean record beat a short clean one by more than a doubling of time.
+
+**Tony.** "Reliability should not factor into the bid I think. We estimate the best value that we can".
+
+**Design.** The score is time, utilization and, when an offer weights it, the spread of measured time. The `reliability` axis, its counts and the `safe` preset are gone. An offer that names either is refused with the valid names. A provider that goes down mid-job still has the job posted again, and it may win it again.
+
+**Landed.** Built on feat/outsource: `score.rs` in the market, `scoring` in the proto.

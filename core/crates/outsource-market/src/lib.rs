@@ -177,7 +177,7 @@ impl Market {
         Market { inner }
     }
 
-    /// Keeps reliability, bias and spread in `file` across restarts.
+    /// Keeps bias, spread and learned speed in `file` across restarts.
     pub fn keep(&self, file: PathBuf) -> std::io::Result<()> {
         self.lock().ledger = Ledger::kept(file)?;
         Ok(())
@@ -823,14 +823,13 @@ impl Inner {
         (time, if time > 0.0 { spread_sum / time } else { 0.0 })
     }
 
-    /// What a bid costs under `weights`: its corrected time and spread, the provider's
-    /// reliability, and the bid's utilization.
+    /// What a bid costs under `weights`: its corrected time and spread, and the bid's
+    /// utilization.
     fn cost(&self, pid: &str, set: &OfferSet, weights: &Values, bid: &Values) -> f64 {
         let (time, spread) = self.time(pid, set, bid);
         let view = score::View {
             time,
             spread,
-            reliability: self.ledger.reliability(pid),
             utilization: bid.get(UTILIZATION).copied().unwrap_or(1.0),
         };
         score::cost(weights, &view)
@@ -926,8 +925,7 @@ impl Inner {
 
     /// Applies a settle from the provider holding the live award; anything else is stale and
     /// ignored. A job handed over (`Started`) and reported back is the result, whatever its exit.
-    /// One that broke after handover counts against the provider and goes to a fresh round that
-    /// may ask it again. One that broke before handover never ran: that provider is left out of
+    /// One that broke after handover goes to a fresh round that may ask the same provider again. One that broke before handover never ran: that provider is left out of
     /// the later rounds of this promise only.
     fn settle(&mut self, id: &str, provider: &str, outcome: Outcome) {
         let p = &self.promises[id];
@@ -936,11 +934,10 @@ impl Inner {
         let who = p.who();
         match outcome {
             Outcome::Kept { facts, sizes, listing, stats, error } => {
-                self.ledger.count(provider, true);
                 if let Some(run) = &stats {
                     self.learn(provider, &bid, run);
+                    self.ledger.save();
                 }
-                self.ledger.save();
                 for f in &facts {
                     if let Some((fid, _)) = f.as_at() {
                         self.holders.insert(fid.to_string(), f.clone());
@@ -956,8 +953,6 @@ impl Inner {
                 let p = self.promises.get_mut(id).unwrap();
                 if handed {
                     tracing::info!("{provider} dropped {id} for {who} after handover, re-posting: {message}");
-                    self.ledger.count(provider, false);
-                    self.ledger.save();
                 } else {
                     tracing::info!("{provider} could not stage {id} for {who}, re-posting without it: {message}");
                     p.excluded.push((provider.into(), message));

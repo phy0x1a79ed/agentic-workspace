@@ -1,18 +1,15 @@
 //! Bid scoring and the track record it reads. Every axis sits on log₂ units: log₂ seconds for
-//! time, log₂ odds for the 0–1 axes. A bid's cost is the weighted sum, and the lowest cost wins.
-//! The track record persists: reliability counts per provider; per provider and staging or
-//! return leg the bias and spread of log₂(measured ÷ bid), which correct the next bids; and per
+//! time, log₂ odds for utilization. A bid's cost is the weighted sum, and the lowest cost wins.
+//! The track record persists: per provider and staging or return leg the bias and spread of log₂(measured ÷ bid), which correct the next bids; and per
 //! provider and speed axis a factor on its run time, learned from batches that ran on several
 //! providers.
 
-use outsource_proto::scoring::{RELIABILITY, TIME, TIME_SPREAD, UTILIZATION};
+use outsource_proto::scoring::{TIME, TIME_SPREAD, UTILIZATION};
 use outsource_proto::{Axis, ProviderId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// The prior every provider starts from: 19 of 20 handed-over jobs reported back.
-const PRIOR: (f64, f64) = (19.0, 20.0);
 /// Keeps log₂ odds finite: a 0–1 value is read inside [ODDS_CLAMP, 1 - ODDS_CLAMP].
 const ODDS_CLAMP: f64 = 0.01;
 /// One measurement moves a bias at most this many doublings.
@@ -28,29 +25,21 @@ fn log2_odds(p: f64) -> f64 {
     (p / (1.0 - p)).log2()
 }
 
-/// One bid as the market scores it: corrected seconds, their spread in doublings, and 0–1 values.
+/// One bid as the market scores it: corrected seconds, their spread in doublings, and utilization.
 pub struct View {
     pub time: f64,
     pub spread: f64,
-    pub reliability: f64,
     pub utilization: f64,
 }
 
 pub fn cost(weights: &BTreeMap<String, f64>, v: &View) -> f64 {
     let w = |axis: &str| weights.get(axis).copied().unwrap_or(0.0);
-    w(TIME) * v.time.max(1.0).log2() - w(RELIABILITY) * log2_odds(v.reliability) - w(UTILIZATION) * log2_odds(v.utilization)
-        + w(TIME_SPREAD) * v.spread
+    w(TIME) * v.time.max(1.0).log2() - w(UTILIZATION) * log2_odds(v.utilization) + w(TIME_SPREAD) * v.spread
 }
 
 /// Index of the lowest cost; the first wins a tie.
 pub fn pick(costs: &[f64]) -> usize {
     (0..costs.len()).fold(0, |best, i| if costs[i] < costs[best] { i } else { best })
-}
-
-#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
-pub struct Tally {
-    pub handed: u64,
-    pub reported: u64,
 }
 
 /// Running sums of log₂(measured ÷ bid).
@@ -76,7 +65,6 @@ impl Errors {
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ledger {
-    pub reliability: BTreeMap<ProviderId, Tally>,
     /// Keyed by `provider/leg`, for the staging and return legs and reviewed axes.
     pub errors: BTreeMap<String, Errors>,
     /// log₂ of how much longer than its profile says each provider runs, per axis; the mean over
@@ -153,17 +141,6 @@ impl Ledger {
             of.values_mut().for_each(|v| *v -= m);
         }
         true
-    }
-
-    pub fn reliability(&self, provider: &str) -> f64 {
-        let t = self.reliability.get(provider).copied().unwrap_or_default();
-        (t.reported as f64 + PRIOR.0) / (t.handed as f64 + PRIOR.1)
-    }
-
-    pub fn count(&mut self, provider: &str, reported: bool) {
-        let t = self.reliability.entry(provider.into()).or_default();
-        t.handed += 1;
-        t.reported += u64::from(reported);
     }
 
     /// Learns from one measurement against its bid; sub-second values read as one second.
