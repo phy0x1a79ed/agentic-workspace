@@ -1,5 +1,5 @@
 # The cxh core plugin binary (static musl) that a deploy places at <AWM_DIR>/bin/cxh.
 # Written by the deploy on mizar (scripts/refresh-pins.sh). Do not edit.
-version=cxh-0868d8aa887f
-file=awm-plugin-cxh-0868d8aa887f-linux-x86_64-musl
-sha256=7714336b72329cc55273e0846d5fabe1ba50acc4d89571c448b335d5ecbb5c4c
+version=cxh-ddd30b724c17
+file=awm-plugin-cxh-ddd30b724c17-linux-x86_64-musl
+sha256=5e2f8fd2f9ce216c32ed0b1cd71e2a4143411dd87f61ef7561d376b950d16f93
