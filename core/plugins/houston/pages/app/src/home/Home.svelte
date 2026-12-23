@@ -8,6 +8,7 @@
   import { views, type SystemsView } from '../systems/views';
 
   const off = $derived(!app.desk && !app.home);
+  const slim = $derived(app.desk && app.slim);
   let view = $state<SystemsView>('resources');
   let menu = $state(false);
   let page: HTMLElement | undefined = $state();
@@ -29,10 +30,10 @@
 <svelte:window onpointerdown={(e) => { if (menu && !(e.target as Element).closest('#srail,[data-v=machines]')) menu = false; }} onkeydown={(e) => { if (e.key === 'Escape') menu = false; }} />
 
 <section id="home" class:off aria-label="Home" inert={off}>
-  <div class="in v" id="sessions" hidden={systems}><Sessions shown={!systems && !off} /></div>
+  <div class="in v" id="sessions" hidden={systems || slim}><Sessions shown={!systems && !off && !slim} /></div>
   {#if once}
-    <div class="in v" id="machines" hidden={!systems} bind:this={page}>
-      {#await import('../systems/Systems.svelte') then s}<s.default {view} shown={systems && !off} />{/await}
+    <div class="in v" id="machines" hidden={!systems || slim} bind:this={page}>
+      {#await import('../systems/Systems.svelte') then s}<s.default {view} shown={systems && !off && !slim} />{/await}
     </div>
   {/if}
   <div class="sb" id="sb2" use:scrollbar={() => (systems ? page : null)} bind:this={list}></div>

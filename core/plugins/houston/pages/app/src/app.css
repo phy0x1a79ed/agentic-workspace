@@ -208,7 +208,7 @@ input::-webkit-search-cancel-button{display:none}
 .desk #new{order:-1;flex:none;justify-content:center;width:104px;height:var(--bar);margin:0 auto 0 -14px;padding:0}.desk #new i{width:72px;height:var(--bar)}.desk #new svg{width:72px;height:23px}
 /* the views of Systems are a menu under its name */
 .desk .tabs{z-index:8;inset:calc(var(--bar) + 6px) 12px auto auto;width:190px;height:auto;padding:6px;flex-direction:column;background:var(--s4);border-radius:16px;box-shadow:0 8px 30px #000a}.desk .tabs button{flex:none;height:40px;padding:0 14px;text-align:left;border-radius:11px;font-size:15px}.desk .tabs .on{background:var(--s3)}.desk .tabs .on::before,.desk .tabs .on::after{display:none}.desk .tabs button:hover{background:var(--s3)}
-.desk #machines.in{padding-top:36px}.desk .rail:not(#hrail) button{padding:0 10px}.desk .rail [data-v=machines]>svg{margin-left:auto;width:15px;height:15px;transition:transform .2s}.desk .rail [aria-expanded=true]>svg{transform:rotate(180deg)}.desk #hh{top:calc(var(--bar) + 40px)}.desk #hh.look{top:var(--bar)}.desk #conn{bottom:8px}
+.desk #machines.in{padding-top:36px}.desk .rail:not(#hrail) button{padding:0 10px}.desk .rail [data-v=machines]>svg{margin-left:auto;width:15px;height:15px;transition:transform .2s}.desk .rail [aria-expanded=true]>svg{transform:rotate(180deg)}.desk #hh{top:0}.desk #conn{bottom:8px}
 .desk #sure{inset:calc(var(--bar) + 10px) 10px auto;--at:calc((100% - 2px)/6 + 4px)}.desk #sure::after{top:auto;bottom:calc(100% - 1px);transform:scaleY(-1)}
 .desk.fresh .rail:not(#hrail) button{visibility:hidden}
 .desk #drop{inset:0 0 0 auto;width:var(--wr)}.desk :is(#sub,#picks){inset:var(--bar) 0 0 auto;width:var(--wr)}
@@ -314,3 +314,10 @@ input::-webkit-search-cancel-button{display:none}
 .dots .dot{display:grid;place-items:center;width:20px;height:32px;border-radius:6px}.dots .dot.lit{background:var(--s3);border-radius:0}.dots .gn.lit{color:var(--tx)}.chips+.chips{margin-top:8px}.where .tog{display:flex;align-items:center;margin-left:10px;min-height:34px}.sv .tog i{width:38px;height:22px;border-radius:11px;background:var(--s4)}.sv .tog[aria-checked=true] i{background:var(--ac)}.where .sv>i.o{background:none;box-shadow:inset 0 0 0 1.5px var(--tx3)}.where .sv>i.d{background:var(--dng)}
 #foot.over{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--tx2);padding-left:20px;min-height:52px}#foot.over button{background:var(--s4);color:var(--tx);border-radius:20px;height:40px;padding:0 18px}
 #frame:not(.desk) #foot.over{padding:8px 12px calc(20px + env(safe-area-inset-bottom,0px)) 20px}
+/* the left column folds to the eyes. A tab in its edge, under the wheel's three buttons, folds it and brings it back */
+#fold{position:absolute;z-index:7;left:calc(var(--wl) - 34px);width:34px;height:46px;overflow:hidden;pointer-events:none}
+#fold button{width:100%;height:100%;display:grid;place-items:center;border-radius:14px 0 0 14px;background:var(--s4);transform:translateX(100%);transition:transform .16s}#fold svg{width:18px;height:18px;transform:rotate(180deg)}
+.slim #fold{left:0}.slim #fold button{border-radius:0 14px 14px 0;transform:translateX(-100%)}.slim #fold svg{transform:none}
+#frame #fold:is(.near,:focus-within) button{transform:none;pointer-events:auto}@media(hover:none){#frame #fold button{transform:none;pointer-events:auto}}
+.slim{--eyes:104px}.slim #home{width:var(--eyes);bottom:auto;height:var(--bar)}.slim #hrail [data-v]{display:none}
+.slim #top{left:var(--eyes);padding-left:max(18px,calc((100% - var(--wr) - 736px)/2 - var(--eyes)))}.slim #who small,.slim .mist u{left:calc(-1*var(--eyes))}.slim #who small{padding:0 max(24px,calc((100% + var(--eyes) - 720px)/2))}
