@@ -117,7 +117,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .ex{display:flex;gap:12px;width:100%;text-align:left;padding:9px 0;align-items:center}
 .ex i{width:46px;height:46px;border-radius:12px;background:var(--s3);display:grid;place-items:center;flex:none;color:var(--tx2)}
 .ex span{min-width:0;flex:1}.ex b{display:block;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.term{display:flex;align-items:center;gap:12px;width:100%;min-height:50px;border-radius:18px;background:var(--s3);padding:0 16px;margin-top:22px}
+.term{display:flex;align-items:center;gap:12px;width:100%;min-height:50px;border-radius:18px;background:var(--s3);padding:0 16px;margin-top:22px}.term+.term{margin-top:8px}
 .in h3{font-size:14px;font-weight:600;color:var(--tx2);margin:22px 0 8px}.in h3:first-child{margin-top:4px}
 .bar{height:8px;border-radius:4px;background:var(--s3);overflow:hidden}.bar i{display:block;height:100%;width:38%;background:var(--ac)}
 .ln{display:flex;justify-content:space-between;gap:14px;min-height:36px;align-items:center}
@@ -234,7 +234,7 @@ const P={
  up:'<path d="M21 3L10 14M21 3l-6.500 18-4.500-7-7-4.500z"/>',events:'<path d="M5 4h14v12H9l-4 4z"/>',folder:'<path d="M3 6h6l2 2h10v11H3z"/>',
  file:'<path d="M6 3h8l4 4v14H6zM14 3v4h4"/>',image:'<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M4 18l5-5 4 4 3-3 4 4"/>',
  camera:'<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',paste:'<path d="M8 5H5v16h14V5h-3"/><rect x="8" y="3" width="8" height="4" rx="1"/>',
- plan:'<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',down:'<path d="M6 9l6 6 6-6"/>',chev:'<path d="M9 5l7 7-7 7"/>',tick:'<path d="M5 12l5 5 9-10"/>',ask:'<circle cx="12" cy="12" r="9"/><path d="M9.500 9.500a2.500 2.500 0 114 2c-1 .7-1.500 1.200-1.500 2M12 16.500h.01"/>',key:'<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/>',find:'<circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/>',gear:'<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',pulse:'<path d="M3 12h4l3-7 4 14 3-7h4"/>',easel:'<rect x="4" y="4" width="16" height="11" rx="2"/><path d="M12 15v2M8 21l4-4 4 4"/>',power:'<path d="M12 3v9M7 6.500a8 8 0 1010 0"/>',tree:'<path d="M4 6h14M8 6v6a2 2 0 002 2h8M8 12v5a2 2 0 002 2h4"/>',rack:'<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.500h.01M8 16.500h.01"/>',term:'<path d="M5 7l5 5-5 5M12 18h7"/>'};
+ plan:'<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',fork:'<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-12 2-12 7"/>',down:'<path d="M6 9l6 6 6-6"/>',chev:'<path d="M9 5l7 7-7 7"/>',tick:'<path d="M5 12l5 5 9-10"/>',ask:'<circle cx="12" cy="12" r="9"/><path d="M9.500 9.500a2.500 2.500 0 114 2c-1 .7-1.500 1.200-1.500 2M12 16.500h.01"/>',key:'<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/>',find:'<circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/>',gear:'<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',pulse:'<path d="M3 12h4l3-7 4 14 3-7h4"/>',easel:'<rect x="4" y="4" width="16" height="11" rx="2"/><path d="M12 15v2M8 21l4-4 4 4"/>',power:'<path d="M12 3v9M7 6.500a8 8 0 1010 0"/>',tree:'<path d="M4 6h14M8 6v6a2 2 0 002 2h8M8 12v5a2 2 0 002 2h4"/>',rack:'<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.500h.01M8 16.500h.01"/>',term:'<path d="M5 7l5 5-5 5M12 18h7"/>'};
 const ic=n=>`<svg viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
 $('back').innerHTML=ic('back');$('share').innerHTML=ic('plus');$('clear').innerHTML=ic('x');$('mic').innerHTML=ic('mic');$('send').innerHTML=ic('up');
 
@@ -384,14 +384,14 @@ function drawStatus(){const [,u,e,say,why]=quota[qk],hot=e>105;
 <h3 class="sp2">To do<span>${todo.filter(t=>t[0]==='ok').length} of ${todo.length} done</span></h3>${todo.map(([c,t])=>`<div class="td ${c}"><i>${c==='ok'?ic('tick'):''}</i>${t}</div>`).join('')}
 ${Object.entries(run).map(([k,l])=>`<h3 class="sp2">${k}<span>${l.length} running</span></h3>${l.map(([n,t],i)=>`<button class="ln" data-w="${k}" data-i="${i}">${n}<span>${t}</span>${ic('chev')}</button>`).join('')}`).join('')}
 <h3>Session</h3><div class="ln"><span>Machine</span>oak</div><div class="ln"><span>Started</span>today, 9:40 am</div>
-<button class="term" id="term">${ic('term')}Open terminal in workspace</button>`}
+<button class="term" id="fork">${ic('fork')}Fork into a new session</button><button class="term" id="term">${ic('term')}Open terminal in workspace</button>`}
 function sub(k,i){const [n,t,body,now]=run[k][i],[,m,c,d]=harness[hk];$('stitle').textContent=n;
  $('sline').innerHTML=k==='Agents'?`<svg class="logo" viewBox="0 0 24 24" aria-hidden="true" style="fill:${c};stroke:none"><path d="${d}"/></svg>${m} · running ${t}`:`Command · running ${t}`;
  $('smsgs').innerHTML=k==='Agents'?body.map(row).join('')+`<div class="work"><i class="beat"></i><span>${now}</span></div>`:`<pre>${body}</pre>`;
  $('sub').inert=false;$('sub').classList.add('on');$('smsgs').scrollTop=1e5}
 const unsub=()=>{$('sub').classList.remove('on');$('sub').inert=true};
 $('sback').innerHTML=ic('back');$('sback').onclick=unsub;
-$('status').onclick=e=>{const w=e.target.closest('[data-w]');if(w)sub(w.dataset.w,w.dataset.i);if(e.target.closest('#term'))toast('The terminal opens in ~/garden/planner')};
+$('status').onclick=e=>{const w=e.target.closest('[data-w]');if(w)sub(w.dataset.w,w.dataset.i);if(e.target.closest('#fork'))toast('The new session page opens with this session as its parent');if(e.target.closest('#term'))toast('The terminal opens in ~/garden/planner')};
 const views=['status','exhibits'];let view='',kept='status';
 function show(v){
  const top=$('top'),was=view;view=v;sure(false);
