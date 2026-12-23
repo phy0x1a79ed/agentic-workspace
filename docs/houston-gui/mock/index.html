@@ -154,7 +154,9 @@ input::-webkit-search-cancel-button{display:none}
 .ss{height:44px;padding:2px 8px;text-align:left;border-radius:12px}.ss.me2{background:var(--s3)}
 .ss b{display:flex;gap:7px;align-items:center;font-weight:400;line-height:1.3}.ss b span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ss.end b{color:var(--tx3)}
 .ss .logo{width:13px;height:13px;flex:none}.ss small{display:block;color:var(--tx3);font-size:12px;line-height:1.35;padding-left:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ss small.w{color:#f3c74f}
-:is([i=map],#_){position:absolute;right:10px;bottom:10px;width:54px;height:54px;touch-action:none;cursor:pointer;border-radius:50%}:is([i=map],#_) svg{width:100%;height:100%;stroke:none}
+:is([i=map],#_){position:absolute;right:10px;bottom:10px;width:54px;height:54px;touch-action:none;cursor:pointer;border-radius:50%;z-index:1;transition:width .16s,height .16s,right .16s,bottom .16s}
+/* a press lifts the pie off the corner and enlarges it, so that a finger reaches every slice. GROWN in the script has the same sizes. */
+:is([i=map],#_).grown{width:200px;height:200px;right:30px;bottom:30px;background:var(--bg);box-shadow:0 0 0 8px var(--bg),0 8px 40px 8px #000b}:is([i=map],#_) svg{width:100%;height:100%;stroke:none}
 .sum{font-size:20px;font-weight:600;margin:4px 0 4px}.prob{color:#ff9d9d;margin:2px 0 6px}
 .mc{border-top:1px solid var(--s3);padding:12px 0}.mc:first-of-type{border-top:0}
 .mc>button{display:grid;grid-template-columns:1fr auto;gap:8px 12px;width:100%;text-align:left}.mc b{font-weight:600}.mc em{font-style:normal;color:var(--tx2);font-size:13px;align-self:center}.mc em.bad{color:#ff9d9d}
@@ -489,13 +491,20 @@ function drawTree(){
  $('stage').style.height=H+'px';$('turn').style.height=(loops?L*TURNS:Math.max(0,L-H))+'px';$('map').hidden=!loops;
  rows.forEach((w,n)=>w.el=$('stage').children[n+1]);
  $('spin').onscroll=turn;const m=$('map');
- m.onpointerdown=e=>{m.setPointerCapture(e.pointerId);m.onpointermove=jump;jump(e)};m.onpointerup=m.onpointercancel=()=>m.onpointermove=null;
+
+ /* a drag turns the wheel and shrinks the pie at its end. A tap leaves the pie large for a second tap on a slice. */
+ let from=null,open=false;
+ m.onpointerdown=e=>{m.setPointerCapture(e.pointerId);from=[e.clientX,e.clientY];open=m.classList.contains('grown');m.classList.add('grown');if(open)jump(e)};
+ m.onpointermove=e=>{if(!from)return;if(from[0]!==true&&Math.hypot(e.clientX-from[0],e.clientY-from[1])<6)return;from[0]=true;jump(e)};
+ m.onpointerup=()=>{if(open||from?.[0]===true)m.classList.remove('grown');from=null};m.onpointercancel=()=>{m.classList.remove('grown');from=null};
+ $('stage').onpointerdown=e=>{if(!e.target.closest('[i=map]'))m.classList.remove('grown')};
  go(was??by[0]?.y??rows[0]?.y??0);turn();bar2()}
 /* the place on the wheel that sits in the middle of the view */
 const centre=()=>loops?mod($('spin').scrollTop,L):Math.min(L,wheel.H)/2+$('spin').scrollTop;
 function go(y){const e=$('spin');if(!loops)return e.scrollTop=y-wheel.H/2;
  const d=mod(y-e.scrollTop+L/2,L)-L/2;e.scrollTop=e.scrollTop<L?L*TURNS/2+y:e.scrollTop+d}
-const jump=e=>{const b=$('map').getBoundingClientRect(),a=Math.atan2(e.clientY-b.top-b.height/2,e.clientX-b.left-b.width/2)+Math.PI/2;go(mod(a/2/Math.PI,1)*L)};
+/* measured from the corner, because the pie is still moving when the drag begins */
+const GROWN=30+100,jump=e=>{const b=$('spin').getBoundingClientRect(),a=Math.atan2(e.clientY-b.bottom+GROWN,e.clientX-b.right+GROWN)+Math.PI/2;go(mod(a/2/Math.PI,1)*L)};
 function turn(){
  const {H,W,R,c,T}=wheel,mid=centre(),off=y=>loops?mod(y-mid+L/2,L)-L/2:y-mid,far=R*Math.asin(H/2/R)+30,rad=t=>R-T*(1-t);
  const g=[['hour',.75],['day',.5],['week',.25]].map(([n,t])=>{const r=rad(t),y=Math.max(14,H/2-Math.sqrt(Math.max(0,r*r-(16-c[0])**2)));return [`<circle cx="${c[0]}" cy="${c[1]}" r="${r}" fill="none" stroke="var(--s3)"/>`,`<text class="t" text-anchor="middle" x="${Math.max(18,c[0]+Math.sqrt(r*r-(H/2-y)**2))}" y="${y+4}">${n}</text>`]});
