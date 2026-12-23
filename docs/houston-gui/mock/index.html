@@ -467,16 +467,16 @@ const SS=[['garden/planner',0,0,-1,.55,1,'ask'],['garden/seed-prices',0,1,0,.82,
  ['radio/antenna',2,2,-1,.2,1,'idle'],['radio/case-model',2,1,8,.5,1,'run'],['radio/parts',2,0,8,.28,.36,'end'],
  ['garden/compost',0,0,3,.14,.3,'end'],['garden/greenhouse',0,1,-1,.4,1,'idle'],['garden/vents',0,1,12,.66,.74,'end'],
  ['kitchen/sink',1,2,-1,.1,.2,'end'],['kitchen/permits',1,0,14,.15,.4,'end'],
- ['radio/firmware',2,0,-1,.45,1,'run'],['radio/tests',2,0,16,.78,1,'run'],['radio/power',2,1,16,.6,.7,'end'],
+ ['radio/firmware',2,0,-1,.62,1,'run'],['radio/tests',2,0,16,.78,1,'run'],['radio/power',2,1,16,.7,.85,'end'],
  ['photos/album',3,0,-1,.18,1,'idle'],['photos/dedupe',3,1,19,.3,.45,'end'],['photos/captions',3,0,19,.52,1,'run'],['photos/faces',3,2,21,.58,.73,'end'],['photos/prints',3,0,-1,.06,.16,'end'],
  ['taxes/receipts',4,0,-1,.35,1,'ask'],['taxes/mileage',4,1,24,.55,.62,'end'],['taxes/last-year',4,0,-1,.04,.12,'end'],
  ['bike/route',5,0,-1,.48,1,'idle'],['bike/gears',5,2,27,.56,.68,'end'],['bike/lights',5,1,27,.8,1,'run'],['bike/log',5,0,-1,.2,.33,'end']];
-/* links that are not branches: who, whom, how */
-const LK=[[0,4,'read'],[9,0,'read'],[16,0,'from'],[0,28,'like'],[5,16,'read'],[6,24,'like'],[21,19,'read'],[17,29,'like'],[27,8,'from']];
+/* links that are not branches: who, whom, how, and when the content was written, on the scale of SS */
+const LK=[[0,4,'read',.42],[9,0,'read',.7],[16,0,'from',.62],[0,28,'like',.58],[5,16,'read',.72],[6,24,'like',.75],[21,19,'read',.4],[17,29,'like',.88],[27,8,'from',.48]];
 const SAY={read:[n=>`${n} read it`,n=>`read ${n}`],from:[n=>`${n} came from it`,n=>`came from ${n}`],like:[()=>'similar work',()=>'similar work']};
 /* With info on, a tap selects a session, and the wheel gathers to it and the sessions it relates to. */
 let info=false,sel=-1,before=0;
-const cross=i=>LK.filter(l=>l[0]===i||l[1]===i).map(([a,b,k])=>a===i?[b,k,0]:[a,k,1]);
+const cross=i=>LK.filter(l=>l[0]===i||l[1]===i).map(([a,b,k,t])=>a===i?[b,k,0,t]:[a,k,1,t]);
 const related=i=>{const n=SS[i][0].split('/')[1],m=new Map(cross(i).map(([j,k,d])=>[j,SAY[k][d](n)]));if(SS[i][3]>=0)m.set(SS[i][3],SAY.from[0](n));SS.forEach((s,j)=>s[3]===i&&m.set(j,SAY.from[1](n)));return m};
 /* what a link holds, by who-whom: a heading, a title, the text, and where it comes from */
 const CT={'0-4':[['Journal it read','Shelf sizes on the south wall','The shelves are 40 cm deep, so a seedling tray may be 35 cm at most. The window end stays free for the sink.','Cited in planner’s own journal'],['Journal it read','Which wall gets the morning light','The south wall has light from 8 am to 1 pm in April.','Opened, not cited']],
@@ -504,13 +504,15 @@ function links(at,rad,c){const gap=8;let g='';
   g+=`<path d="${up}L${P(r1,a)}" fill="none" stroke="${PJ[s[1]][1]}" stroke-width="${end?1.2:2.4}" stroke-linecap="round" opacity="${end?.4:1}"${sel>=0&&lk>=0&&w.up&&(w.i===lk&&w.up.i===sel||w.i===sel&&w.up.i===lk)?' class="lit"':''}/>`;
   if(sel>=0&&w.up&&(w.i===sel||w.up.i===sel))g+=hit(`${up}L${P(r1,a)}`,w.i===sel?w.up.i:w.i);
   /* the colour is the project, so the shape is the state: a small dot is done, a full dot needs you, a ring is live and fine alone */
-  w.xy=[c[0]+r1*Math.cos(a),c[1]+r1*Math.sin(a)];const spot=P(r1,a).replace(' ','" cy="'),c1=PJ[s[1]][1];
+  w.a=a;w.xy=[c[0]+r1*Math.cos(a),c[1]+r1*Math.sin(a)];const spot=P(r1,a).replace(' ','" cy="'),c1=PJ[s[1]][1];
   g+=end?`<circle cx="${spot}" r="3" fill="${c1}" opacity=".55"/>`:`<circle cx="${spot}" r="${s[6]==='ask'?7:5.5}" fill="${s[6]==='ask'?c1:'var(--bg)'}" stroke="${s[6]==='ask'?'var(--bg)':c1}" stroke-width="2.4"/>`}
  return g}
-/* the links of the selected session that are not branches, bowed into the wheel, away from the names */
-function knots(){if(sel<0)return '';const on=i=>rows.find(w=>w.i===i&&w.s)?.xy,a=on(sel);if(!a)return '';
- return cross(sel).map(([j,k])=>{const b=on(j);if(!b)return '';const bow=Math.min(110,30+Math.abs(b[1]-a[1])*.35);
-  return `<path d="M${a}C${a[0]-bow} ${a[1]} ${b[0]-bow} ${b[1]} ${b}" fill="none" stroke="#fff" stroke-width="1.5" opacity=".6" stroke-linecap="round"${k==='like'?' stroke-dasharray="1 6"':''}${j===lk?' class="lit"':''}/>${hit(`M${a}C${a[0]-bow} ${a[1]} ${b[0]-bow} ${b[1]} ${b}`,j)}`}).join('')}
+/* The links of the selected session that are not branches. Each is an arc at the time its content was written, with a dot on the line of the session that wrote it. Where a line had not begun or had already ended, a thin stem joins the two. */
+function knots(rad,c){if(sel<0)return '';const on=i=>rows.find(w=>w.i===i&&w.xy),p=on(sel);if(!p)return '';
+ const P=(r,a)=>`${(c[0]+r*Math.cos(a)).toFixed(1)} ${(c[1]+r*Math.sin(a)).toFixed(1)}`;
+ return cross(sel).map(([j,k,d,t])=>{const q=on(j);if(!q)return '';const r=rad(t),stem=w=>P(rad(Math.min(Math.max(t,w.s[4]),w.s[5])),w.a),
+  path=`M${stem(p)}L${P(r,p.a)}A${r} ${r} 0 0 ${q.a>p.a?1:0} ${P(r,q.a)}L${stem(q)}`,by=P(r,(d?p:q).a).replace(' ','" cy="');
+  return `<path d="${path}" fill="none" stroke="#fff" stroke-width="1.5" opacity=".6" stroke-linecap="round" stroke-linejoin="round"${k==='like'?' stroke-dasharray="1 6"':''}${j===lk?' class="lit"':''}/>${k==='like'?'':`<circle cx="${by}" r="3.500" fill="#fff"/>`}${hit(path,j)}`}).join('')}
 /* a line is thin, so a wide clear one over it takes the tap */
 const hit=(d,j)=>`<path data-k="${j}" d="${d}" fill="none" stroke="transparent" stroke-width="24" pointer-events="stroke"/>`;
 const mod=(v,n)=>((v%n)+n)%n;
@@ -549,7 +551,7 @@ function turn(){
  const axis=`<path d="M${at(-c[0]/Math.cos(cut)-20)}L${at(R+W)}${marks.map(([,t])=>`M${at(rad(t))}L${at(rad(t),7)}`).join('')}" fill="none" stroke="var(--tx3)" stroke-width="1.500"/>`+marks.map(([n,t])=>`<text class="t" text-anchor="middle" transform="translate(${at(Math.max(rad(t),23-c[0]/Math.cos(cut)),12)}) rotate(${(cut*180/Math.PI).toFixed(2)})">${n}</text>`).join('');
  /* a band per project, in its colour, darkened for the white name. Its round end stops at now, clear of the tree. */
  const BAR=R+12,bands=rows.map(w=>{const a=off(w.y)/R;return !w.pj||Math.abs(a*R)>far?'':`<path d="M${c[0]+BAR*Math.cos(a)} ${c[1]+BAR*Math.sin(a)}L${c[0]+(R+W)*Math.cos(a)} ${c[1]+(R+W)*Math.sin(a)}" stroke="color-mix(in srgb,${w.pj[1]} 48%,var(--bg))" stroke-width="24" stroke-linecap="round"/>`}).join('');
- $('web').innerHTML=rings+bands+links(w=>{const d=off(w.y),u=w.up?d-(w.y-w.up.y):undefined;return Math.min(d,u??d)>far||Math.max(d,u??d)<-far?null:[d/R,u===undefined?u:u/R]},rad,c)+knots();$('axis').innerHTML=axis;const edge=x=>c[1]+(x-c[0])*Math.tan(cut);$('haze').style.clipPath=`polygon(0 0,100% 0,100% ${Math.max(0,edge(W))}px,0 ${edge(0)}px)`;
+ $('web').innerHTML=rings+bands+links(w=>{const d=off(w.y),u=w.up?d-(w.y-w.up.y):undefined;return Math.min(d,u??d)>far||Math.max(d,u??d)<-far?null:[d/R,u===undefined?u:u/R]},rad,c)+knots(rad,c);$('axis').innerHTML=axis;const edge=x=>c[1]+(x-c[0])*Math.tan(cut);$('haze').style.clipPath=`polygon(0 0,100% 0,100% ${Math.max(0,edge(W))}px,0 ${edge(0)}px)`;
  for(const w of rows){const d=off(w.y),a=d/R,on=Math.abs(d)<far;w.el.style.visibility=on?'':'hidden';if(!on)continue;
   const r=(w.s?.[6]==='end'&&!find&&sel<0?rad(w.s[5]):R)+10,x=c[0]+r*Math.cos(a),y=c[1]+r*Math.sin(a),room=W-x-8-(loops&&y>H-84||!looking&&y<166?58:0);
   w.el.style.transform=`translate(${x}px,${y-(w.pj?12:w.h<42?13:w.h>50?22:18)}px) rotate(${a.toFixed(4)}rad)`;w.el.style.maxWidth=room+'px'}
