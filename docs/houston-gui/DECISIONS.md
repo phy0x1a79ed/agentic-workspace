@@ -42,22 +42,22 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - Two thin bars sit under the title: context in blue, then quota in purple. A tap shows their labels.
 - The quota bar shows the used part, then a paler part up to where the week will end. The paler part turns red when the forecast passes the limit. The label says to speed up, slow down or carry on.
 - The forecast compares the last 24 hours with the same 24 hours of past weeks, then scales the usual rest of the week by that ratio. The live service weights only the coming day by the weekly pattern, so a quiet Sunday reads as too slow there.
-- The arrow or the title pulls the bar down over the whole screen, with one card per view. The arrow goes back to the chat. A second pull opens the view that was last open.
+- The arrow or the title pulls the bar down over the whole screen and opens Status. The arrow goes back to the chat, and a second pull opens the view that was last open. The back button always goes to the home page. Tony, 2026-12-23, dropping the preview cards: "lets remove the summary cards and instead just open to the status view".
 - Retire is a power button in the bottom bar of the pulled-down view. It asks for a confirmation above the bar, then goes to the home page. Tony, 2026-12-22: "retire needs a confirm rather than an undo".
 
 **Where it landed.** The mock. Not built.
 
 ## status-view, 2026-12-22
 
-**Question.** What do the Status card and page show, and how do the views connect?
+**Question.** What does the Status page show, and how do the views connect?
 
-**Tony's words.** "status summary can be 2 bars + current tasks ("doing x + 3 others") + running tasks". "I liked your x of y for todo as well". The bars "should slide down into status preview card -> then expand more in full card rather than be redundant".
+**Tony's words.** "I liked your x of y for todo as well". "running should split bash/executions and actual agents". "intead of side tabs, lets do a bottom nav bar for mobile for the drop down during chat and for the home page. retire can be one of these buttons (with a power symbol?)"
 
 **Design.**
-- Status is the first card. It shows the done count, the two bars with labels, the current task with the number of others, and what runs with its time.
-- The bars move from the top bar into the card as it opens, then grow into the Status page. They never show twice.
-- The page shows context and quota in full, then Now, To do, Running and Session. It has no heading and no model line, because the bottom bar and the title already say them.
-- A bottom bar switches Status and Exhibits and holds Retire. A tap on the open view goes back to the cards. Tony, 2026-12-22, replacing the folder tabs on the right: "intead of side tabs, lets do a bottom nav bar for mobile for the drop down during chat and for the home page. retire can be one of these buttons (with a power symbol?)"
-- The page's scroll bar sits in the right margin and can be dragged. It was on the left only to keep clear of the side tabs.
+- The page shows context and quota in full, then Now, To do with its done count, Agents, Commands and Session. Agents and Commands each show how many run and for how long. "Open terminal in workspace" is at the end.
+- It has no heading and no model line, because the bottom bar and the title already say them.
+- The two bars travel from the top bar to their places on the page as it opens.
+- A bottom bar switches Status and Exhibits and holds Retire.
+- The page's scroll bar sits in the right margin and can be dragged.
 
 **Where it landed.** The mock. Not built.

@@ -88,12 +88,6 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 #drop.on{transform:none;visibility:visible;transition:transform .24s}
 .in{height:100%;overflow-y:auto;overscroll-behavior:contain;padding:8px 16px calc(20px + env(safe-area-inset-bottom,0px))}
 
-#cards{display:flex;flex-direction:column;gap:12px}
-.card{flex:none;background:var(--s2);border-radius:22px;padding:14px 18px 16px;text-align:left;display:block;width:100%}
-.card h2{font-size:17px;margin:0 0 6px;display:flex;justify-content:space-between;align-items:center}
-.card h2 em{font-style:normal;font-weight:400;font-size:14px;color:var(--tx2)}.card h2 .n{background:var(--ac);color:#fff;font-weight:700;border-radius:12px;padding:1px 10px}
-.cg{display:grid;gap:4px;padding:4px 0 8px}.cg small{white-space:normal;font-size:13px;line-height:1.35;color:var(--tx2);padding:2px 0 7px}.cg small b{color:var(--tx);font-weight:600}
-.card p{margin:0;padding:3px 0;color:var(--tx2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.card p b{color:var(--tx);font-weight:400}.card .w{white-space:normal}
 .in.v{height:calc(100% - 8px);margin:8px 10px 0;background:var(--s2);border-radius:22px;scrollbar-width:none}.in.v::-webkit-scrollbar{display:none}
 .rail{position:absolute;z-index:2;inset:auto 0 0;height:var(--nav);padding:4px 10px env(safe-area-inset-bottom,0px);display:flex}
 .rail button{flex:1;height:58px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:12px;color:var(--tx3)}
@@ -103,6 +97,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .rail .on{color:var(--tx);font-weight:600}.rail .on i{background:var(--s3)}
 .big{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin:2px 0 8px}.big b{font-size:20px;font-weight:600}.big span{color:var(--tx2);font-size:14px}
 .g2{height:8px;border-radius:4px}
+.fly{position:absolute;z-index:6;transform-origin:0 0}
 .note{color:var(--tx2);font-size:14px;margin:8px 0 0}
 .ev{padding:10px 0 14px}
 .ev small,.ex small{color:var(--tx3);font-size:13px}
@@ -116,6 +111,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .in h3{font-size:14px;font-weight:600;color:var(--tx2);margin:22px 0 8px}.in h3:first-child{margin-top:4px}
 .bar{height:8px;border-radius:4px;background:var(--s3);overflow:hidden}.bar i{display:block;height:100%;width:38%;background:var(--ac)}
 .ln{display:flex;justify-content:space-between;gap:14px;min-height:36px;align-items:center}
+.sp2{display:flex;justify-content:space-between}.sp2 span{font-weight:400}
 .ln span{color:var(--tx2)}
 .td{display:flex;gap:10px;padding:5px 0}.td i{width:20px;height:20px;border-radius:50%;background:var(--s3);flex:none;margin-top:2px;display:grid;place-items:center}
 .td i svg{width:13px;height:13px;stroke-width:3}.td.ok{color:var(--tx3)}.td.ok i{background:var(--ok);color:#06251a}.td.now i{background:var(--ac)}
@@ -168,10 +164,10 @@ input::-webkit-search-cancel-button{display:none}
     <li>Type past one line. The box opens to full width.</li>
     <li>Tap plus. The share panel takes the keyboard's place.</li>
     <li>Tap the two thin bars for their labels, and try the quota and harness samples.</li>
-    <li>Tap the arrow or the session name. The top bar comes down with a card for each view. The bars slide into the Status card, and open up on the Status page.</li>
+    <li>Tap the arrow or the session name. The top bar comes down over the screen and opens Status. The two bars grow into it.</li>
     <li>Tap the line above the message box to answer. It leaves when nothing waits. Under the bars' labels, a button shows a session with no exhibits.</li>
     <li>Scroll down through the chat. The top bar leaves, and comes back when you scroll up.</li>
-    <li>The bottom bar switches views and holds Retire. Tap the open view again, or back, for the cards. The arrow goes to the chat, and brings you back to where you were.</li>
+    <li>The bottom bar switches views and holds Retire. The arrow goes to the chat, and brings you back to where you were.</li>
   </ul>
 </section>
 <main id="phone">
@@ -200,7 +196,6 @@ input::-webkit-search-cancel-button{display:none}
   <div id="panel" hidden></div>
   <div id="kb" aria-hidden="true"></div>
   <div id="drop" role="dialog" aria-label="Session overview">
-    <div class="in" id="cards"></div>
     <div class="in v" id="exhibits" hidden></div>
     <div class="in v" id="status" hidden></div>
     <div class="sb" id="sb" hidden><i></i></div>
@@ -253,13 +248,12 @@ const harness=[['Claude Code','Opus 5.5, medium','#d97757','m4.7144 15.9555 4.71
 let hk=0,qk=0,onquota;
 const drawModel=()=>{const [n,m,c,d]=harness[hk];$('model').innerHTML=`<svg class="logo" viewBox="0 0 24 24" role="img" aria-label="${n}" style="fill:${c};stroke:none"><path d="${d}"/></svg>${m}`};
 drawModel();
-let bars='';
 function gauge(k){qk=k;const [,u,e,say,why]=quota[k],hot=e>105;
- $('gauge').innerHTML=bars=`<span class="g"><i class="c" style="width:38%"></i></span><small><b>Context 38% full</b> · 76k of 200k tokens</small><span class="g"><i class="q" style="width:${u}%"></i><i class="t${hot?' hot':''}" style="width:${Math.min(100,e)-u}%"></i></span><small><b>${say}</b> · ${why}<br>Quota ${u}% used, ${hot?'runs out before':`heading for ${e}% by`} Thursday's reset</small>`;
+ $('gauge').innerHTML=`<span class="g"><i class="c" style="width:38%"></i></span><small><b>Context 38% full</b> · 76k of 200k tokens</small><span class="g"><i class="q" style="width:${u}%"></i><i class="t${hot?' hot':''}" style="width:${Math.min(100,e)-u}%"></i></span><small><b>${say}</b> · ${why}<br>Quota ${u}% used, ${hot?'runs out before':`heading for ${e}% by`} Thursday's reset</small>`;
  onquota?.();
  $('try').innerHTML='Try: '+quota.map((q,i)=>`<button class="${i===k?'on':''}" data-k="${i}">${q[0]}</button>`).join('')+harness.map((h,i)=>`<button class="${i===hk?'on':''}" data-h="${i}">${h[0]}</button>`).join('')+'<button data-x="1">With and without exhibits</button>'}
 $('gauge').onclick=()=>view||($('gauge').ariaExpanded=String($('top').classList.toggle('lab')));
-$('try').onclick=e=>{if(e.target.dataset.x){ex=ex.length?[]:sample();if(kept==='exhibits')kept='cards';events()}if(e.target.dataset.h){hk=+e.target.dataset.h;drawModel();gauge(qk)}if(e.target.dataset.k)gauge(+e.target.dataset.k)};
+$('try').onclick=e=>{if(e.target.dataset.x){ex=ex.length?[]:sample();if(!ex.length)kept='status';events()}if(e.target.dataset.h){hk=+e.target.dataset.h;drawModel();gauge(qk)}if(e.target.dataset.k)gauge(+e.target.dataset.k)};
 gauge(0);
 
 /* The bar leaves while you read down, and returns when you scroll up. */
@@ -323,7 +317,7 @@ nav('rail',[['status','pulse','Status'],['exhibits','easel','Exhibits'],['retire
 const sure=on=>{$('sure').hidden=!on;$('rail').lastElementChild.classList.toggle('on',on)};
 const waits=()=>ex.filter(e=>e.o&&!e.a),opts=e=>`<div class="opts">${e.o.map((o,j)=>`<button data-i="${ex.indexOf(e)}" data-j="${j}">${o}</button>`).join('')}</div>`;
 const settle=e=>{const b=e.target.closest('[data-i]');if(!b)return;const q=ex[b.dataset.i];q.a=q.o[b.dataset.j];events();return true};
-const run={jobs:'2 jobs, 1m and 1 subagent, 30m',list:[['Bash: fetch the frost tables','1m'],['Bash: resize the bed photos','40s'],['Subagent: compare seed prices','30m']]};
+const run={Agents:[['Compare seed prices','30m']],Commands:[['Fetch the frost tables','1m'],['Resize the bed photos','40s']]};
 const todo=[['ok','Measure the beds'],['ok','Check the frost dates'],['now','Write the watering plan'],['now','Draw the bed layout'],['','Finish the calendar'],['','Price the seeds']];
 function events(){
  const w=waits(),n=near(),f=w.find(e=>e.k!=='Plan')??w[0];if(!w.length)asking=false;
@@ -332,11 +326,6 @@ function events(){
  $('ask').innerHTML=f?`<button class="go" aria-expanded="${asking}">${ic(f.i)}<b>${f.k==='Plan'?'Plan ready: ':''}${f.t}</b>${w.length>1?`<em>1 of ${w.length}</em>`:''}</button>${asking&&f.k!=='Plan'?opts(f):''}`:'';
  $('exhibits').innerHTML=(w.length?'<h3>Waiting for you</h3>'+w.map(e=>`<div class="ev"><small>${e.k} · ${e.w}</small><b>${e.t}</b>${opts(e)}</div>`).join(''):'')+(ex.some(e=>!w.includes(e))?'<h3>So far</h3>':'')+ex.filter(e=>!w.includes(e)).map(e=>`<button class="ex"><i>${ic(e.i)}</i><span><b>${e.t}</b><small>${e.k} · ${e.a?e.a+' · ':''}${e.w}</small></span></button>`).join('');
  $('rail').children[1].hidden=!ex.length;
- const card=(v,h,k,ls)=>`<button class="card" data-v="${v}"><h2>${h}${k}</h2>${ls.map(l=>`<p>${l}</p>`).join('')}</button>`;
- $('cards').innerHTML=card('status','Status',`<em>${todo.filter(t=>t[0]==='ok').length} of ${todo.length} done</em>`,[`<span class="cg">${bars}</span>`,`<span class="w">Doing <b>${todo.find(t=>t[0]==='now')[1]}</b> + ${todo.filter(t=>t[0]!=='ok').length-1} others</span>`,`<span class="w">Running ${run.jobs}</span>`])
- +(ex.length?card('exhibits','Exhibits',w.length?`<em>${w.length} waiting</em>`:`<em>${ex.length}</em>`,ex.slice(0,3).map(e=>`<b>${e.t}</b> · ${e.k.toLowerCase()}`)):'');
-
- if(n)bottom();
 }
 $('exhibits').onclick=e=>{if(!settle(e)&&e.target.closest('.ex'))toast('Opening an exhibit is designed in its own session')};
 $('ask').onclick=e=>{if(settle(e))return;if(waits().every(x=>x.k==='Plan'))return show('exhibits');asking=!asking;events()};
@@ -347,26 +336,26 @@ function drawStatus(){const [,u,e,say,why]=quota[qk],hot=e>105;
 <h3>Weekly quota, Claude</h3><div class="big"><b>${say}</b><span>${u}% used</span></div><div class="g g2"><i class="q" style="width:${u}%"></i><i class="t${hot?' hot':''}" style="width:${Math.min(100,e)-u}%"></i></div>
 <p class="note">${why[0].toUpperCase()+why.slice(1)}. ${hot?'At this pace it runs out before':`At this pace you reach ${e}% by`} the reset, Thursday 3 pm.</p>
 <h3>Now</h3><div class="ln">Writing the watering plan<span>2m</span></div>
-<h3>To do</h3>${todo.map(([c,t])=>`<div class="td ${c}"><i>${c==='ok'?ic('tick'):''}</i>${t}</div>`).join('')}
-<h3>Running</h3>${run.list.map(([n,t])=>`<div class="ln">${n}<span>${t}</span></div>`).join('')}
+<h3 class="sp2">To do<span>${todo.filter(t=>t[0]==='ok').length} of ${todo.length} done</span></h3>${todo.map(([c,t])=>`<div class="td ${c}"><i>${c==='ok'?ic('tick'):''}</i>${t}</div>`).join('')}
+${Object.entries(run).map(([k,l])=>`<h3 class="sp2">${k}<span>${l.length} running</span></h3>${l.map(([n,t])=>`<div class="ln">${n}<span>${t}</span></div>`).join('')}`).join('')}
 <h3>Session</h3><div class="ln"><span>Machine</span>oak</div><div class="ln"><span>Started</span>today, 9:40 am</div>
 <button class="term" id="term">${ic('term')}Open terminal in workspace</button>`}
 $('status').onclick=e=>{if(e.target.closest('#term'))toast('The terminal opens in ~/garden/planner')};
-const views=['cards','status','exhibits'];let view='',kept='cards';
+const views=['status','exhibits'];let view='',kept='status';
 function show(v){
- const top=$('top');view=v;sure(false);
+ const top=$('top'),was=view;view=v;sure(false);
  if(v){kept=v;text.blur();panel(false);for(const n of views)$(n).hidden=n!==v;for(const b of $('rail').children)if(b.dataset.v!=='retire')b.classList.toggle('on',b.dataset.v===v)}
- const from=!view&&v==='cards'&&!top.classList.contains('away')&&$('gauge').getBoundingClientRect(),card=view==='cards'&&v==='status'&&$('cards').querySelectorAll('.cg .g');
+ const from=!was&&v==='status'&&!top.classList.contains('away')&&[...$('gauge').querySelectorAll('.g')].map(b=>b.getBoundingClientRect());
  top.classList.remove('away','lab');top.classList.toggle('full',!!v);$('gauge').ariaExpanded='false';
- $('drop').classList.toggle('on',!!v);$('more').ariaExpanded=String(!!v);$('back').ariaLabel=v==='cards'?'Back to the chat':v?'Back to the overview':'Back to sessions';
+ $('drop').classList.toggle('on',!!v);$('more').ariaExpanded=String(!!v);$('back').ariaLabel='Back to sessions';
  if(v)$('phone').style.setProperty('--h',top.offsetHeight+'px');
- requestAnimationFrame(bar);if(from)slideIn(from);if(card)grow(card);
+ requestAnimationFrame(bar);if(from)grow(from);
 }
-/* The bars ride down with the panel into the Status card, then grow into the Status page. */
-function slideIn(from){const d=$('drop'),g=$('cards').querySelector('.cg'),y=from.top-(g.getBoundingClientRect().top-d.getBoundingClientRect().top+$('phone').getBoundingClientRect().top)+d.offsetHeight*1.01;
- g.animate([{transform:`translateY(${y}px)`},{transform:'none'}],{duration:240,easing:'ease'})}
-function grow(old){$('status').querySelectorAll('.g2').forEach((b,i)=>{const a=old[i].getBoundingClientRect(),n=b.getBoundingClientRect();
- b.animate([{transformOrigin:'0 0',transform:`translate(${a.left-n.left}px,${a.top-n.top}px) scale(${a.width/n.width},${a.height/n.height})`},{transformOrigin:'0 0',transform:'none'}],{duration:260,easing:'ease'})})}
+/* The top bar's two bars travel to their places on the Status page. Copies make the trip, because the page clips its own. */
+function grow(old){const ph=$('phone'),o=ph.getBoundingClientRect(),hid=$('drop').getBoundingClientRect().top-o.top;$('status').scrollTop=0;
+ $('status').querySelectorAll('.g2').forEach((b,i)=>{const a=old[i],n=b.getBoundingClientRect(),c=b.cloneNode(true);
+ c.className='g fly';c.style.cssText=`left:${n.left-o.left}px;top:${n.top-o.top-hid}px;width:${n.width}px;height:${n.height}px`;ph.append(c);b.style.visibility='hidden';
+ c.animate([{transform:`translate(${a.left-n.left}px,${a.top-n.top+hid}px) scale(${a.width/n.width},${a.height/n.height})`},{transform:'none'}],{duration:300,easing:'ease'}).onfinish=()=>{c.remove();b.style.visibility=''}})}
 /* The page's own scroll bar sits in the right margin. */
 function scroller(sb,page,ids){const i=sb.firstChild;
  const bar=()=>{const p=page(),on=!!p&&p.scrollHeight>p.clientHeight+1;sb.hidden=!on;if(!on)return;
@@ -377,15 +366,14 @@ function scroller(sb,page,ids){const i=sb.firstChild;
  sb.onpointermove=e=>sb.classList.contains('drag')&&drag(e);
  sb.onpointerup=sb.onpointercancel=()=>sb.classList.remove('drag');
  return bar}
-const bar=scroller($('sb'),()=>view&&view!=='cards'&&$(view),views.slice(1));
+const bar=scroller($('sb'),()=>view&&$(view),views);
 const flip=()=>show(view?'':kept);
-$('rail').onclick=e=>{const v=e.target.closest('button')?.dataset.v;if(v==='retire')sure($('sure').hidden);else if(v)show(v===view?'cards':v)};
+$('rail').onclick=e=>{const v=e.target.closest('button')?.dataset.v;if(v==='retire')sure($('sure').hidden);else if(v)show(v)};
 $('no').onclick=()=>sure(false);
 $('yes').onclick=()=>{show('');state(false);text.placeholder='Retired. A message wakes it.';SS[0][6]='end';SS[0][7]='retired just now';home(true)};
 $('more').onclick=$('who').onclick=flip;
-$('back').onclick=()=>view==='cards'?show(''):view?show('cards'):home(true);
-$('cards').onclick=e=>{const b=e.target.closest('button');if(b)show(b.dataset.v)};
-addEventListener('keydown',e=>{if(e.key==='Escape'&&view)$('back').click()});
+$('back').onclick=()=>{home(true);show('')};
+addEventListener('keydown',e=>{if(e.key==='Escape'&&view)show('')});
 /* home */
 const PJ=[['garden','#7cc47f'],['kitchen','#e0a26a'],['radio','#8fb3ff']];
 /* name, project, harness, parent row, start and last activity as 0 (a month ago) to 1 (now), state, note */
