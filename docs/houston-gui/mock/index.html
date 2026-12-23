@@ -29,6 +29,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .work{display:flex;align-items:center;gap:10px;color:var(--tx2);font-size:14px}
 .work span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .work button{background:var(--s2);border-radius:18px;padding:0 16px;min-height:36px;color:var(--tx)}
+#halt{box-shadow:inset 0 0 0 1.500px var(--dng)}#halt.sure{background:var(--dng);color:#fff}
 .beat{width:8px;height:8px;border-radius:50%;background:var(--ac);flex:none;animation:p 1s ease-in-out infinite alternate}
 @keyframes p{to{opacity:.25}}
 
@@ -247,7 +248,11 @@ msgs.innerHTML=chat.map(row).join('')+`<div id="qs"></div><div class="work" id="
 
 let tt;const toast=(m,undo,after)=>{const t=$('toast');clearTimeout(tt);t.textContent=m;const end=()=>t.classList.remove('on');if(undo){const b=document.createElement('button');b.textContent='Undo';b.onclick=()=>{clearTimeout(tt);end()};t.append(b)}t.classList.add('on');tt=setTimeout(()=>{end();after?.()},undo?5000:2200)};
 const state=s=>{$('work').hidden=!s};
-$('halt').onclick=()=>state(false);
+/* Stop takes two taps. The first arms it for 3 seconds, and a double tap counts as one. */
+let armed=0,disarm;
+const arm=on=>{armed=on?Date.now():0;clearTimeout(disarm);$('halt').classList.toggle('sure',on);$('halt').textContent=on?'Tap to stop':'Stop';if(on)disarm=setTimeout(()=>arm(false),3000)};
+$('halt').onclick=()=>{if(!armed)arm(true);else if(Date.now()-armed>350){arm(false);state(false)}};
+addEventListener('pointerdown',e=>{if(armed&&e.target!==$('halt'))arm(false)});
 
 /* used: share of the week's quota spent. ends: where a normal rest of the week lands, scaled by how the last 24 hours compare with the same hours of past weeks. */
 const quota=[['Heavy, then slowed',68,98,'On track','0.7x your usual pace'],['Quiet Sunday',52,97,'On track','quiet, as usual for a Sunday'],['Too fast',45,140,'Slow down to 0.6x','1.8x your usual pace'],['Too slow',30,62,'Speed up to 2.2x','0.5x your usual pace']];
