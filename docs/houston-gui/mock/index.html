@@ -64,14 +64,14 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 /* With the keyboard or the share panel below, the bar needs no space of its own. */
 .typing #foot,#foot:has(+#panel:not([hidden])){padding-bottom:4px}
 #box{display:grid;grid-template-columns:auto 1fr auto;align-items:center}
-#share{grid-area:1/1}#text{grid-area:1/2}#tools{grid-area:1/3;display:flex;gap:2px}
+#share{grid-area:1/1}#text{grid-area:1/2}#tools{grid-area:1/3;display:flex;align-items:center}#clear,#mic{width:36px;border-radius:18px}
 #box.open #text{grid-area:1/1/2/4}#box.open #share{grid-area:2/1}#box.open #tools{grid-area:2/3}
 #text{width:100%;height:44px;padding:10px 6px;line-height:24px;font-size:16px;overflow-y:hidden;display:block}
 #box.open #text{padding:9px 12px 5px}
 #text::placeholder{color:var(--tx3)}
 .ic{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:var(--tx2);flex:none}
-#send{transition:background .15s}#send:enabled{background:var(--ac);color:#fff}#send:disabled{color:var(--tx3);cursor:default}#send svg{transform:translate(-1px,1px)}
-#mic.rec{background:var(--dng);color:#fff}
+#send{width:40px;height:40px;margin-left:2px;transition:background .15s}#send:enabled{background:var(--ac);color:#fff}#send:disabled{color:var(--tx3);cursor:default}#send svg{transform:translate(-1px,1px)}
+#mic.rec{background:radial-gradient(circle,var(--dng) 17.500px,transparent 18px);color:#fff}
 #live{grid-area:1/1/2/4;padding:9px 12px 5px;line-height:24px;max-height:158px;overflow-y:auto;overflow-wrap:anywhere;min-height:38px}#live i{color:var(--tx2)}#live i:empty::before{content:"Listening";color:var(--tx3)}
 #wave{grid-area:2/2;display:flex;align-items:center;gap:3px;height:44px;padding:0 10px;overflow:hidden;justify-content:flex-end}#wave u{flex:none;width:3px;border-radius:2px;background:var(--tx2)}
 #box:not(.live) #live,#box:not(.live) #wave,#box.live #text{display:none}
