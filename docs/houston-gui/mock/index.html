@@ -54,11 +54,10 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .bdg{position:absolute;top:-2px;right:-2px;min-width:20px;height:20px;border-radius:10px;background:var(--ac);color:#fff;font-size:12px;font-weight:700;display:grid;place-items:center;padding:0 5px}
 .rail .bdg{font-style:normal;top:-3px;right:4px;min-width:17px;height:17px;font-size:11px}
 #qs{display:grid;gap:2px}#qs:empty{display:none}
-.q button.go{display:flex;align-items:center;gap:10px;width:100%;min-height:40px;text-align:left}
-.q svg{flex:none;width:18px;height:18px;color:#9cc2ff}.q.done svg{color:var(--tx3)}
-.q b{font-weight:400;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.q.on b{white-space:normal}
-.q em{font-style:normal;color:var(--tx2);flex:none;margin-left:auto;font-size:14px}
-.q .opts{padding:4px 0 10px 28px}
+.q{display:flex;gap:10px;width:100%;min-height:40px;padding:8px 0;text-align:left}
+.q svg{flex:none;width:18px;height:18px;margin-top:3px;color:#9cc2ff}.q.done svg{color:var(--tx3)}
+.q span{min-width:0}.q.done span{color:var(--tx2)}.q b{display:block;font-weight:400;color:var(--tx)}
+.ev,.ex{border-radius:14px;box-shadow:0 0 0 8px transparent;transition:background .4s,box-shadow .4s}.here{background:var(--s3);box-shadow:0 0 0 8px var(--s3)}.here .opts button{background:var(--s4)}
 
 /* message box */
 #foot{flex:none;background:var(--s2);padding:4px 8px calc(20px + env(safe-area-inset-bottom,0px))}
@@ -299,7 +298,7 @@ text.addEventListener('focus',()=>{panel(false);typing(true)});
 text.addEventListener('blur',()=>typing(false));
 for(const b of['clear','mic','send','kb'])$(b).addEventListener('mousedown',e=>e.preventDefault());
 $('clear').onclick=()=>{hush(false);spoke=false;text.value='';draw();text.focus()};
-$('send').onclick=()=>{hush();const said=text.value;setTimeout(()=>{const q=ex.find(e=>e.o&&!e.a&&e.t.includes('frost'));if(q&&/average|latest|record/i.test(said)){q.a='Withdrawn';events()}},1200);SS[0][6]='run';SS[0][7]='working, now';text.placeholder='Message';const d=document.createElement('div');d.className=spoke?'me mic':'me';spoke=false;d.textContent=text.value.trim();if(d.textContent)$('work').before(d);text.value='';draw();state(true);$('top').classList.remove('away');bottom()};
+$('send').onclick=()=>{hush();const said=text.value;setTimeout(()=>{const q=ex.find(e=>e.o&&!e.a&&e.t.includes('frost'));if(q&&/average|latest|record/i.test(said)){q.a='Withdrawn, you answered in the chat';events()}},1200);SS[0][6]='run';SS[0][7]='working, now';text.placeholder='Message';const d=document.createElement('div');d.className=spoke?'me mic':'me';spoke=false;d.textContent=text.value.trim();if(d.textContent)$('work').before(d);text.value='';draw();state(true);$('top').classList.remove('away');bottom()};
 
 /* sample dictation */
 const words='and leave room at the end of the short bed for a few strawberries because the kids will want to pick them'.split(' ');let rec=0,wi=0,base='',tick=0,spoke=false;
@@ -335,7 +334,7 @@ const sample=()=>[
  {k:'Approval',i:'key',t:'Order the seeds',a:'Approved',w:'14m'},
  {k:'Image',i:'image',t:'The long bed in April sun',w:'22m'},
  {k:'Question',i:'ask',t:'How many beds are there?',a:'Withdrawn, you answered in the chat',w:'31m'}];
-let ex=sample(),asking=-1;
+let ex=sample();
 const nav=(id,l)=>$(id).innerHTML=l.map(([v,i,t,c,x])=>`<button data-v="${v}" class="${c??''}" ${x??''}><i>${ic(i)}</i>${t}</button>`).join('');
 nav('rail',[['status','pulse','Status'],['exhibits','easel','Exhibits'],['retire','power','Retire','cut']]);
 const sure=on=>{$('sure').hidden=!on;$('rail').lastElementChild.classList.toggle('on',on)};
@@ -353,13 +352,14 @@ function events(){
  const w=waits(),n=near();
  $('more').innerHTML=ic('down')+(w.length?`<span class="bdg">${w.length}</span>`:'');
  $('rail').children[1].firstElementChild.innerHTML=ic('easel')+(w.length?`<span class="bdg">${w.length}</span>`:'');
- $('qs').innerHTML=ex.map((e,i)=>[e,i]).filter(([e])=>e.o).reverse().map(([e,i])=>{const on=asking===i&&!e.a;return `<div class="q ${e.a?'done':''} ${on?'on':''}"><button class="go" data-q="${i}" aria-expanded="${on}">${ic(e.a?'tick':e.i)}<b>${e.k==='Plan'?'Plan: ':''}${e.t}</b>${e.a?`<em>${e.a}</em>`:''}</button>${on?opts(e):''}</div>`}).join('');
- $('exhibits').innerHTML=(w.length?'<h3>Waiting for you</h3>'+w.map(e=>`<div class="ev"><small>${e.k} · ${e.w}</small><b>${e.t}</b>${opts(e)}</div>`).join(''):'')+(ex.some(e=>!w.includes(e))?'<h3>So far</h3>':'')+ex.filter(e=>!w.includes(e)).map(e=>`<button class="ex"><i>${ic(e.i)}</i><span><b>${e.t}</b><small>${e.k} · ${e.a?e.a+' · ':''}${e.w}</small></span></button>`).join('');
+ $('qs').innerHTML=ex.map((e,i)=>[e,i]).filter(([e])=>e.o).reverse().map(([e,i])=>`<button class="q ${e.a?'done':''}" data-q="${i}">${ic(e.a?'tick':e.i)}<span>${e.k==='Plan'?'Plan: ':''}${e.t}${e.a?`<b>${e.a}</b>`:''}</span></button>`).join('');
+ $('exhibits').innerHTML=(w.length?'<h3>Waiting for you</h3>'+w.map(e=>`<div class="ev" data-e="${ex.indexOf(e)}"><small>${e.k} · ${e.w}</small><b>${e.t}</b>${opts(e)}</div>`).join(''):'')+(ex.some(e=>!w.includes(e))?'<h3>So far</h3>':'')+ex.filter(e=>!w.includes(e)).map(e=>`<button class="ex" data-e="${ex.indexOf(e)}"><i>${ic(e.i)}</i><span><b>${e.t}</b><small>${e.k} · ${e.a?e.a+' · ':''}${e.w}</small></span></button>`).join('');
  $('rail').children[1].hidden=!ex.length;
  if(n)bottom();
 }
 $('exhibits').onclick=e=>{if(!settle(e)&&e.target.closest('.ex'))toast('Opening an exhibit is designed in its own session')};
-$('qs').onclick=e=>{if(settle(e))return;const q=e.target.closest('[data-q]');if(!q)return;const i=+q.dataset.q;if(ex[i].k==='Plan'||ex[i].a)return show('exhibits');asking=asking===i?-1:i;events()};
+$('qs').onclick=e=>{const q=e.target.closest('[data-q]');if(!q)return;show('exhibits');const x=$('exhibits').querySelector(`[data-e="${q.dataset.q}"]`);
+ $('exhibits').scrollTop+=x.getBoundingClientRect().top-$('exhibits').getBoundingClientRect().top-12;x.classList.add('here');setTimeout(()=>x.classList.remove('here'),1600)};
 function drawStatus(){const [,u,e,say,why]=quota[qk],hot=e>105;
  $('status').innerHTML=`
 <h3>Context</h3><div class="big"><b>38% full</b><span>76k of 200k tokens</span></div><div class="g g2"><i class="c" style="width:38%"></i></div>
