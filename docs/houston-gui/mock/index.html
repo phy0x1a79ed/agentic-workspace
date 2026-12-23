@@ -136,16 +136,17 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 :is([i=smsgs],#_) pre{margin:0;font:13px/1.6 ui-monospace,monospace;color:var(--tx2);white-space:pre-wrap;overflow-wrap:anywhere}
 button.ln{width:100%;text-align:left;min-height:44px}button.ln svg{width:16px;height:16px;color:var(--tx3);margin-left:-6px}button.ln span{margin-left:auto}
 /* home: two overviews */
-:is([i=home],#_){padding-bottom:var(--nav);--h:66px;position:absolute;inset:0;z-index:7;background:var(--bg);padding-top:66px;transition:transform .24s,visibility 0s}
+:is([i=home],#_){padding-bottom:var(--nav);--h:0px;position:absolute;inset:0;z-index:7;background:var(--bg);display:flex;flex-direction:column;transition:transform .24s,visibility 0s}
 :is([i=home],#_).off{transform:translateX(-101%);visibility:hidden;transition:transform .24s,visibility 0s .24s}
-:is([i=home],#_) header{background:var(--s2);position:absolute;inset:0 0 auto;padding:10px;display:flex;gap:8px;align-items:center;min-height:66px}
-:is([i=home],#_) h1{font-size:20px;font-weight:600;margin:0;flex:1;padding-left:8px}
-:is([i=home],#_) header input{flex:1;min-width:0;height:46px;border:0;border-radius:23px;background:var(--s3);color:inherit;font:inherit;font-size:16px;padding:0 18px;outline:0}
+/* Home has no top bar. The filters and the search belong to Sessions. */
+:is([i=hh],#_){flex:none;height:62px;padding:8px 10px 8px 16px;display:flex;gap:8px;align-items:center}:is([i=hh],#_) .rd{margin-left:auto}
+:is([i=hh],#_) input{flex:1;min-width:0;height:46px;border:0;border-radius:23px;background:var(--s3);color:inherit;font:inherit;font-size:16px;padding:0 18px;outline:0}
+:is([i=home],#_)>.in{flex:1;min-height:0}
 .rail .al i::after{content:"";position:absolute;right:10px;top:2px;width:8px;height:8px;border-radius:50%;background:var(--c)}
 input::-webkit-search-cancel-button{display:none}
 :is([i=new],#_) i{background:var(--ac);color:#fff}
-.chips{display:flex;gap:8px;margin:4px 0 12px}.chips button{border-radius:17px;min-height:34px;padding:0 13px;font-size:14px;color:var(--tx2);background:var(--s3)}.chips .on{background:var(--tx);color:#222}
-:is([i=sessions],#_){padding:14px 0 0;overflow:hidden;display:flex;flex-direction:column}:is([i=sessions],#_) .chips{padding:0 16px;margin:0 0 4px}
+.chips{display:flex;gap:8px}.chips button{border-radius:17px;min-height:34px;padding:0 13px;font-size:14px;color:var(--tx2);background:var(--s3)}.chips .on{background:var(--tx);color:#222}
+:is([i=sessions],#_){padding:0;overflow:hidden;display:flex;flex-direction:column}
 :is([i=spin],#_){flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}:is([i=spin],#_)::-webkit-scrollbar{display:none}
 :is([i=stage],#_){position:sticky;top:0;overflow:hidden}:is([i=stage],#_)>svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;stroke:none}
 :is([i=stage],#_) .t{fill:var(--tx3);font-size:11px;stroke:var(--bg);stroke-width:5px;paint-order:stroke}
@@ -260,7 +261,7 @@ const P={
  up:'<path d="M21 3L10 14M21 3l-6.500 18-4.500-7-7-4.500z"/>',events:'<path d="M5 4h14v12H9l-4 4z"/>',folder:'<path d="M3 6h6l2 2h10v11H3z"/>',
  file:'<path d="M6 3h8l4 4v14H6zM14 3v4h4"/>',image:'<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M4 18l5-5 4 4 3-3 4 4"/>',
  camera:'<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',paste:'<path d="M8 5H5v16h14V5h-3"/><rect x="8" y="3" width="8" height="4" rx="1"/>',
- plan:'<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',fork:'<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-12 2-12 7"/>',down:'<path d="M6 9l6 6 6-6"/>',chev:'<path d="M9 5l7 7-7 7"/>',tick:'<path d="M5 12l5 5 9-10"/>',ask:'<circle cx="12" cy="12" r="9"/><path d="M9.500 9.500a2.500 2.500 0 114 2c-1 .7-1.500 1.200-1.500 2M12 16.500h.01"/>',key:'<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/>',find:'<circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/>',gear:'<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',pulse:'<path d="M3 12h4l3-7 4 14 3-7h4"/>',easel:'<rect x="4" y="4" width="16" height="11" rx="2"/><path d="M12 15v2M8 21l4-4 4 4"/>',power:'<path d="M12 3v9M7 6.500a8 8 0 1010 0"/>',tree:'<path d="M2 5H22M10 5V12H22M6 5V19H22" stroke-linecap="butt" stroke-linejoin="miter"/>',rack:'<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.500h.01M8 16.500h.01"/>',term:'<path d="M5 7l5 5-5 5M12 18h7"/>'};
+ plan:'<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',fork:'<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-12 2-12 7"/>',down:'<path d="M6 9l6 6 6-6"/>',chev:'<path d="M9 5l7 7-7 7"/>',tick:'<path d="M5 12l5 5 9-10"/>',ask:'<circle cx="12" cy="12" r="9"/><path d="M9.500 9.500a2.500 2.500 0 114 2c-1 .7-1.500 1.200-1.500 2M12 16.500h.01"/>',key:'<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/>',find:'<circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/>',gear:'<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',pulse:'<path d="M3 12h4l3-7 4 14 3-7h4"/>',easel:'<rect x="4" y="4" width="16" height="11" rx="2"/><path d="M12 15v2M8 21l4-4 4 4"/>',power:'<path d="M12 3v9M7 6.500a8 8 0 1010 0"/>',tree:'<path d="M2 5H22M10 5V12H22M6 5V19H22" stroke-linecap="butt" stroke-linejoin="miter"/>',term:'<path d="M5 7l5 5-5 5M12 18h7"/>'};
 const ic=n=>`<svg viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
 $('back').innerHTML=ic('back');$('share').innerHTML=ic('plus');$('clear').innerHTML=ic('x');$('mic').innerHTML=ic('mic');$('send').innerHTML=ic('up');
 
@@ -484,8 +485,7 @@ function drawTree(){
   /* children follow their parent */
   const out=[],add=w=>{out.push(w);got.filter(c=>c.s[3]===w.i).forEach(add)};got.filter(w=>!got.some(o=>o.i===w.s[3])).forEach(add);
   const from=L;L+=10;rows.push({pj,y:L+12});L+=26;for(const w of out){w.y=L+25;by[w.i]=w;w.up=by[w.s[3]];rows.push(w);L+=50}slices.push([pj[1],from,L])});
- const asks=SS.filter(s=>s[6]==='ask').length,runs=SS.filter(s=>s[6]!=='end').length;
- $('sessions').innerHTML=`<div class="chips">${[['all','All'],['live',`Live ${runs}`],['ask',`Needs you ${asks}`]].map(([k,l])=>`<button data-f="${k}" class="${filt===k?'on':''}">${l}</button>`).join('')}</div><div i="spin"><div i="stage"><svg i="web"></svg>${rows.map(({pj,s,i})=>pj?`<div class="pj" style="color:${pj[1]}">${pj[0]}</div>`:`<button class="ss ${s[6]==='end'?'end':''} ${i===0?'me2':''}" data-s="${i}"><b>${logo(s[2])}<span>${s[0].split('/')[1]}</span></b><small class="${s[6]==='ask'?'w':''}">${s[7]}</small></button>`).join('')||'<p class="note" style="padding:16px">No sessions match</p>'}<div i="map" role="slider" aria-label="Place on the wheel" aria-valuemin="0" aria-valuemax="100"></div></div><div i="turn"></div></div>`;
+ $('sessions').innerHTML=`<div i="spin"><div i="stage"><svg i="web"></svg>${rows.map(({pj,s,i})=>pj?`<div class="pj" style="color:${pj[1]}">${pj[0]}</div>`:`<button class="ss ${s[6]==='end'?'end':''} ${i===0?'me2':''}" data-s="${i}"><b>${logo(s[2])}<span>${s[0].split('/')[1]}</span></b><small class="${s[6]==='ask'?'w':''}">${s[7]}</small></button>`).join('')||'<p class="note" style="padding:16px">No sessions match</p>'}<div i="map" role="slider" aria-label="Place on the wheel" aria-valuemin="0" aria-valuemax="100"></div></div><div i="turn"></div></div>`;
  const H=$('spin').clientHeight,W=$('spin').clientWidth,R=H*1.7,x=W*.44;
  loops=L>H*1.25;wheel={H,W,R,c:[x-R,H/2],T:x-6};
  $('stage').style.height=H+'px';$('turn').style.height=(loops?L*TURNS:Math.max(0,L-H))+'px';$('map').hidden=!loops;
@@ -526,18 +526,19 @@ const pct=(n,v)=>`<span>${n} ${v}%<span class="g"><i class="${v>85?'hi':'ok2'}" 
 let folds={};
 function drawMachines(){
  $('machines').innerHTML=`<div class="sum">3 of 4 machines up</div><div class="prob">search failed on fern. Its disk is 91% full.</div>`+MC.map(([n,role,c,m,d,ses,sv,det,st])=>`<div class="mc ${st===2?'off':''}"><button data-m="${n}" aria-expanded="${openM===n}"><b>${n}</b><em class="${st===1?'bad':''}">${sv}</em>${st===2?'':`<span class="tri">${pct('CPU',c)}${pct('Memory',m)}${pct('Disk',d)}</span>`}</button>${openM===n?`<div class="det"><div class="ln"><span>For</span>${role}</div>${ses?`<div class="ln"><span>Running</span>${ses}</div>`:''}${det.map(([a,b])=>`<div class="ln"><span>${a}</span>${b}</div>`).join('')}${st===2?'':`<button class="term" data-t="${n}">${ic('term')}Open terminal</button>`}</div>`:''}</div>`).join('')
- +`<button class="fold" data-o="sv" aria-expanded="${!!folds.sv}">Services<em>1 failed of 72</em></button>${folds.sv?SV.map(([a,b,c])=>`<div class="sv ${c}"><i></i>${a}<span>${b}</span></div>`).join(''):''}<button class="fold" data-o="cn" aria-expanded="${!!folds.cn}">Connections<em>all links up</em></button>${folds.cn?'<div class="sv"><i></i>oak to fern<span>4 ms</span></div><div class="sv"><i></i>oak to moss<span>9 ms</span></div>':''}`;
+ +`<button class="fold" data-o="sv" aria-expanded="${!!folds.sv}">Services<em>1 failed of 72</em></button>${folds.sv?SV.map(([a,b,c])=>`<div class="sv ${c}"><i></i>${a}<span>${b}</span></div>`).join(''):''}<button class="fold" data-o="cn" aria-expanded="${!!folds.cn}">Connections<em>all links up</em></button>${folds.cn?'<div class="sv"><i></i>oak to fern<span>4 ms</span></div><div class="sv"><i></i>oak to moss<span>9 ms</span></div>':''}<button class="fold" i="set">Settings<em>${ic('chev')}</em></button>`;
  bar2()}
 const bar2=scroller($('sb2'),()=>$(tab),['sessions','machines']);
-function drawHead(){$('hh').innerHTML=looking?`<input i="q" type="search" placeholder="Search sessions" aria-label="Search sessions" value="${find}"><button class="rd" i="qx" aria-label="Close the search">${ic('x')}</button>`:`<h1>Houston</h1>${tab==='sessions'?`<button class="rd" i="qo" aria-label="Search sessions">${ic('find')}</button>`:''}<button class="rd" i="set" aria-label="Settings">${ic('gear')}</button>`;if(looking)$('q').focus()}
-nav('hrail',[['sessions','tree','Sessions','al','style="--c:var(--warn)"'],['new','plus','New','','i="new"'],['machines','rack','Machines','al','style="--c:var(--dng)"']]);
+function drawHead(){const n=f=>SS.filter(f).length;$('hh').hidden=tab!=='sessions';
+ $('hh').innerHTML=looking?`<input i="q" type="search" placeholder="Search sessions" aria-label="Search sessions" value="${find}"><button class="rd" i="qx" aria-label="Close the search">${ic('x')}</button>`:`<div class="chips">${[['all','All'],['live',`Live ${n(s=>s[6]!=='end')}`],['ask',`Needs you ${n(s=>s[6]==='ask')}`]].map(([k,l])=>`<button data-f="${k}" class="${filt===k?'on':''}">${l}</button>`).join('')}</div><button class="rd" i="qo" aria-label="Search sessions">${ic('find')}</button>`;if(looking)$('q').focus()}
+nav('hrail',[['sessions','tree','Sessions','al','style="--c:var(--warn)"'],['new','plus','New','','i="new"'],['machines','gear','Control','al','style="--c:var(--dng)"']]);
 function overview(t){tab=t;looking=false;find='';for(const b of $('hrail').children){const on=b.dataset.v===t;if(b.getAttribute('i')==='new')continue;b.classList.toggle('on',on);$(b.dataset.v).hidden=!on}drawHead();t==='sessions'?drawTree():drawMachines()}
 function home(on){text.blur();$('home').classList.toggle('off',!on);if(on)overview(tab);else bottom()}
 $('hrail').onclick=e=>{const v=e.target.closest('button')?.dataset.v;if(v==='new')toast('The new session page comes next');else if(v)overview(v)};
-$('hh').onclick=e=>{const id=e.target.closest('button')?.getAttribute('i');if(id==='set')return toast('Settings comes later');if(id){looking=id==='qo';find='';drawHead();drawTree()}};
+$('hh').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.f)filt=b.dataset.f;else{looking=b.getAttribute('i')==='qo';find=''}drawHead();drawTree()};
 $('hh').oninput=e=>{find=e.target.value.trim().toLowerCase();drawTree()};
-$('sessions').onclick=e=>{const f=e.target.closest('[data-f]'),s=e.target.closest('[data-s]');if(f){filt=f.dataset.f;drawTree()}else if(s){home(false);if(s.dataset.s!=='0')toast('Every sample session opens the same chat')}};
-$('machines').onclick=e=>{const t=e.target.closest('[data-t]'),m=e.target.closest('[data-m]'),o=e.target.closest('[data-o]');if(t)toast(`A terminal opens on ${t.dataset.t}`);else if(m){openM=openM===m.dataset.m?'':m.dataset.m;drawMachines()}else if(o){folds[o.dataset.o]=!folds[o.dataset.o];drawMachines()}};
+$('sessions').onclick=e=>{const s=e.target.closest('[data-s]');if(s){home(false);if(s.dataset.s!=='0')toast('Every sample session opens the same chat')}};
+$('machines').onclick=e=>{if(e.target.closest('[i=set]'))return toast('Settings is not designed yet');const t=e.target.closest('[data-t]'),m=e.target.closest('[data-m]'),o=e.target.closest('[data-o]');if(t)toast(`A terminal opens on ${t.dataset.t}`);else if(m){openM=openM===m.dataset.m?'':m.dataset.m;drawMachines()}else if(o){folds[o.dataset.o]=!folds[o.dataset.o];drawMachines()}};
 addEventListener('resize',()=>{if(!$('home').classList.contains('off')&&tab==='sessions')drawTree()});
 
 onquota=()=>{drawStatus();events();$('model').lastChild.textContent=run.Agents.length?`+${run.Agents.length}`:'';$('model').lastChild.ariaLabel=`${run.Agents.length} agents running`};onquota();draw();bottom();overview('sessions');
@@ -556,7 +557,7 @@ return {
 /* the board */
 const by=i=>document.getElementById(i);
 /* id, name, column, how to open it, what else it leads to */
-const LEVELS=[['Home','The bottom bar switches between Sessions, New, Machines and Usage.',[['sessions','Sessions',1,m=>{m.home(true);m.overview('sessions')}],['new','New session',2],['machines','Machines',3,m=>{m.home(true);m.overview('machines')}],['usage','Usage',4],['settings','Settings',5,0,'From the button at the top right.']]],
+const LEVELS=[['Home','The bottom bar switches between Sessions, New, Control and Usage.',[['sessions','Sessions',1,m=>{m.home(true);m.overview('sessions')}],['new','New session',2],['machines','Control',3,m=>{m.home(true);m.overview('machines')},'Machines, services and connections, with Settings at the end.'],['usage','Usage',4],['settings','Settings',5,0,'From Control.']]],
  ['Chat','Back goes to Home.',[['chat','Chat',1,()=>{}],['share','Share panel',2,m=>m.panel(true)]]],
  ['Pull-down','The bottom bar switches between them. Back, or the arrow, goes to the chat.',[['status','Status',1,m=>m.show('status'),'Seed new session opens New session.'],['exhibits','Exhibits',2,m=>m.show('exhibits')],['retire','Retire',3,m=>{m.show('status');m.sure(true)},'Retire ends the session and goes to Home.']]],
  ['Agent chat','Read only. Back goes to Status.',[['agent','Agent chat',1,m=>{m.show('status');m.sub('Agents',0)},'A command opens its output the same way.']]]];
