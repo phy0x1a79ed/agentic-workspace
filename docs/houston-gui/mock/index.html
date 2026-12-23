@@ -171,10 +171,14 @@ input::-webkit-search-cancel-button{display:none}
 .tabs em{position:absolute;top:5px;right:8px;width:6px;height:6px;border-radius:50%;background:var(--dng)}
 :is([i=machines],#_).in{padding-top:64px}
 .when{display:flex;align-items:center;justify-content:space-between;min-height:34px;font-size:13px;color:var(--tx2)}.when button{background:var(--s3);border-radius:16px;min-height:32px;padding:0 14px;color:var(--tx)}
-.mc{padding:6px 0 18px}.mc>button{display:flex;align-items:center;gap:8px;width:100%;min-height:40px;text-align:left}.mc b{font-weight:600}.mc small{color:var(--tx3);font-size:13px}.mc>button svg{width:16px;height:16px;margin-left:auto;color:var(--tx3);transition:transform .2s}.mc>button[aria-expanded=true] svg{transform:rotate(90deg)}
+.mc{padding:4px 0 14px}.mc>button{display:flex;align-items:center;gap:8px;width:100%;min-height:40px;text-align:left}.mc b{font-weight:600}.mc small{color:var(--tx3);font-size:13px}.mc>button svg{width:16px;height:16px;margin-left:auto;color:var(--tx3);transition:transform .2s}.mc>button[aria-expanded=true] svg{transform:rotate(90deg)}
 .mc .gone{color:#ff9d9d}.vals{display:flex;gap:14px;font-size:13px;line-height:20px;color:var(--tx2);padding-bottom:4px;font-variant-numeric:tabular-nums}.vals .m{color:#7db0ff}.vals .t{color:#ff9d9d}.vals span:last-child{margin-left:auto}
 .ch{position:relative;height:64px;background:var(--s1);border-radius:6px;overflow:hidden;touch-action:pan-y;cursor:crosshair}.ch.lo{height:44px}.ch svg{width:100%;height:100%;stroke:none}.ch path{vector-effect:non-scaling-stroke}
 .ch u{position:absolute;top:0;bottom:0;left:calc(var(--x)*100%);width:1.5px;background:#fff;display:none}.cut .ch u{display:block}
+/* slants mean no signal */
+.g .hi{background:var(--warn)}.g .ok2{background:#a3a199}
+.nil{background:repeating-linear-gradient(-55deg,#ef444466 0 2.500px,transparent 2.500px 9px)}.ch .nil{position:absolute;inset:0 0 0 auto;border-left:1.5px solid #ef4444}
+.bars{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;padding-top:9px;font-size:12px;line-height:17px;color:var(--tx3)}.bars p{display:flex;justify-content:space-between;margin:0 0 3px;white-space:nowrap}.bars p b{font-weight:400;color:var(--tx2);font-variant-numeric:tabular-nums}.bars .g{height:6px;border-radius:3px}.bars .g i{transition:width .15s}
 .hog{font-size:14px;padding:8px 0 0}.hog div{display:flex;gap:10px;min-height:26px}.hog span{margin-left:auto;color:var(--tx2);white-space:nowrap}.hog small{display:block;color:#9cc2ff;font-size:13px;margin:-3px 0 4px}
 .lab2{display:flex;justify-content:space-between;font-size:13px;color:var(--tx2);padding:14px 0 4px}
 .net{position:relative;height:330px;margin:0 -6px}.net svg{position:absolute;inset:0;width:100%;height:100%;stroke-width:2}.net button{position:absolute;transform:translate(-50%,-17px);min-width:84px;min-height:64px;display:flex;flex-direction:column;align-items:center;font-size:15px;line-height:19px;transition:opacity .15s}
@@ -628,15 +632,18 @@ const CO=[[0,'Claude',21,67,'Sat 2 am',['oak','moss']],[1,'ChatGPT',23,40,'Sat 2
 const VW=[['res','Resources'],['net','Network'],['svc','Services'],['mod','Models']];
 let sview='res',cutAt=-1,cutM='',netM='';
 const area=v=>`<path fill="#5b5a55" d="M0 100${v.map((y,i)=>`L${i} ${100-y}L${i+1} ${100-y}`).join('')}L${v.length} 100Z"/>`,line=(v,c)=>`<path fill="none" stroke="${c}" stroke-width="1.8" d="M${v.map((y,i)=>`${i+.5} ${98-y*.96}`).join('L')}"/>`;
-const chart=(m,l,lo)=>`<div class="ch ${lo?'lo':''}" data-ch="${m.n}"><svg viewBox="0 0 ${HR} 100" preserveAspectRatio="none" aria-hidden="true">${l}</svg><u></u></div>`;
+const chart=(m,l,lo)=>`<div class="ch ${lo?'lo':''}" data-ch="${m.n}"><svg viewBox="0 0 ${HR} 100" preserveAspectRatio="none" aria-hidden="true">${l}</svg>${m.gone?`<div class="nil" style="width:${100-m.gone/HR*100}%"></div>`:''}<u></u></div>`;
 const till=(m,v)=>m.gone?v.slice(0,m.gone):v,ago=i=>HR-1-i,rate=v=>v<10?`${(v*12).toFixed(0)} KB/s`:`${(v/12).toFixed(1)} MB/s`;
 function drawRes(){return `<div class="when"><span i="when"></span><button i="now">Back to now</button></div>`+MC.map(m=>{const open=openM===m.n;if(m.asleep)return `<div class="mc"><button disabled><b>${m.n}</b><small>${m.role}, ${m.asleep}</small></button></div>`;
- return `<div class="mc"><button data-m="${m.n}" aria-expanded="${open}"><b>${m.n}</b>${m.gone?`<small class="gone">silent for ${HR-m.gone} min</small>`:`<small>${m.role}</small>`}${ic('chev')}</button><div class="vals" data-v="${m.n}"></div>${chart(m,area(till(m,m.cpu))+line(till(m,m.mem),'#3b82f6')+line(till(m,m.temp),'#ef6a6a'))}<div class="hog" data-h="${m.n}"></div>${open?
+ return `<div class="mc"><button data-m="${m.n}" aria-expanded="${open}"><b>${m.n}</b>${m.gone?`<small class="gone">silent for ${HR-m.gone} min</small>`:`<small>${m.role}</small>`}${ic('chev')}</button><div class="vals" data-v="${m.n}"></div>${chart(m,area(till(m,m.cpu))+line(till(m,m.mem),'#3b82f6')+line(till(m,m.temp),'#ef6a6a'))}${open?'':`<div class="bars" data-b="${m.n}"></div>`}<div class="hog" data-h="${m.n}"></div>${open?
  `<div class="lab2"><span>Download</span><span data-r="down"></span></div>${chart(m,area(till(m,m.down)),1)}<div class="lab2"><span>Upload</span><span data-r="up"></span></div>${chart(m,area(till(m,m.up)),1)}${m.gpu?`<div class="lab2"><span>${m.gpu[0]}</span><span data-r="gpu"></span></div>${chart(m,area(till(m,m.gpu[1])),1)}`:''}${m.disks.map(([d,free,used,v])=>`<div class="lab2"><span>Disk ${d}</span><span>${free}</span></div><div class="g" style="margin:2px 0 6px"><i class="${used>85?'hi':'ok2'}" style="width:${used}%"></i></div>${chart(m,area(till(m,v)),1)}`).join('')}`:''}</div>`}).join('')}
 /* fills in the figures for the moment under the line, or for now */
 function read(){const box=$('machines'),on=cutAt>=0;box.classList.toggle('cut',on);box.style.setProperty('--x',(cutAt+.5)/HR);$('when').textContent=on?ago(cutAt)?`${ago(cutAt)} min ago`:'Now':'Last hour. Touch a chart to go back.';$('now').hidden=!on;
- for(const m of MC){if(m.asleep)continue;const last=(m.gone||HR)-1,i=on?cutAt:last,live=i<=last,q=box.querySelector(`[data-v=${m.n}]`);
-  q.innerHTML=live?`<span>CPU ${m.cpu[i].toFixed(0)}%</span><span class="m">Memory ${(m.mem[i]*m.ram/100).toFixed(0)} of ${m.ram} GB</span><span class="t">${m.temp[i].toFixed(0)}°C</span>`:'<span>No report</span>';
+ for(const m of MC){if(m.asleep)continue;const last=(m.gone||HR)-1,i=on?cutAt:HR-1,live=i<=last,q=box.querySelector(`[data-v=${m.n}]`);
+  q.innerHTML=live?`<span>CPU ${m.cpu[i].toFixed(0)}%</span><span class="m">Memory ${(m.mem[i]*m.ram/100).toFixed(0)} of ${m.ram} GB</span><span class="t">${m.temp[i].toFixed(0)}°C</span>`:'<span>No signal</span>';
+  /* the load over the last five minutes, each as a share of what the machine can do */
+  const av=v=>{const w=v.slice(Math.max(0,i-4),i+1);return w.reduce((a,b)=>a+b,0)/w.length},bar=(n,v,say)=>`<div><p>${n}<b>${live?say(v):''}</b></p><div class="g ${live?'':'nil'}">${live?`<i class="${v>85?'hi':'ok2'}" style="width:${v}%"></i>`:''}</div></div>`,b=box.querySelector(`[data-b=${m.n}]`),pc=v=>v.toFixed(0)+'%';
+  if(b)b.innerHTML=bar('Net',av(m.down.map((d,k)=>Math.min(100,d+m.up[k]))),rate)+bar('Disk',av(m.disks[0][3]),pc)+(m.gpu?bar('GPU',av(m.gpu[1]),pc):'');
   if(openM===m.n)for(const e of box.querySelectorAll('[data-r]'))e.textContent=!live?'':e.dataset.r==='gpu'?`${m.gpu[1][i].toFixed(0)}%`:rate(m[e.dataset.r][i]);
   box.querySelector(`[data-h=${m.n}]`).innerHTML=on&&cutM===m.n&&live?m.hogs(i).map(([c,g,w])=>`<div>${c}<span>${g}</span></div>${w?`<small>${w}</small>`:''}`).join(''):''}}
 function drawNet(){const at=n=>NET.find(k=>k[0]===n),W=100,near=n=>WAY.some(w=>w.includes(n)&&w.includes(netM));
