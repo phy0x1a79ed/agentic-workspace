@@ -61,8 +61,8 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .q .opts{padding:4px 0 10px 28px}
 
 /* message box */
-#foot{flex:none;padding:4px 10px calc(10px + env(safe-area-inset-bottom,0px))}
-#box{background:var(--s2);border-radius:27px;padding:5px;display:grid;grid-template-columns:auto 1fr auto;align-items:center}
+#foot{flex:none;background:var(--s2);border-radius:20px 20px 0 0;padding:5px 8px calc(5px + env(safe-area-inset-bottom,0px))}
+#box{display:grid;grid-template-columns:auto 1fr auto;align-items:center}
 #share{grid-area:1/1}#text{grid-area:1/2}#tools{grid-area:1/3;display:flex;gap:2px}
 #box.open #text{grid-area:1/1/2/4}#box.open #share{grid-area:2/1}#box.open #tools{grid-area:2/3}
 #text{width:100%;height:44px;padding:10px 6px;line-height:24px;font-size:16px;overflow-y:hidden;display:block}
@@ -77,9 +77,9 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .me.mic::after{content:"";display:inline-block;width:14px;height:14px;margin-left:7px;vertical-align:-2px;background:var(--tx3);mask:var(--mic) center/contain no-repeat;-webkit-mask:var(--mic) center/contain no-repeat}
 
 /* what sits where the keyboard was */
-#panel{flex:none;height:290px;padding:14px 14px 0;display:grid;grid-template-columns:repeat(4,1fr);align-content:start;gap:18px 8px}
+#panel{background:var(--s2);flex:none;height:290px;padding:14px 14px 0;display:grid;grid-template-columns:repeat(4,1fr);align-content:start;gap:18px 8px}
 #panel button{display:flex;flex-direction:column;align-items:center;gap:7px;font-size:13px;color:var(--tx2)}
-#panel i{width:62px;height:62px;border-radius:20px;background:var(--s2);display:grid;place-items:center;color:var(--tx)}
+#panel i{width:62px;height:62px;border-radius:20px;background:var(--s3);display:grid;place-items:center;color:var(--tx)}
 #panel svg{width:26px;height:26px}
 #panel .on i{background:var(--ac);color:#fff}
 #kb{flex:none;height:290px;background:#111;padding:12px 6px;display:none;flex-direction:column;gap:9px}

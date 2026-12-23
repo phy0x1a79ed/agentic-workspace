@@ -14,6 +14,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - At rest the box is one line: share, text, mic, send. Send is a paper airplane at the far right, a disabled icon while the box is empty and a blue button with text. The mic and Send never move. Clear shows with text, left of the mic. Tony, 2026-12-23: "this keeps the order stable".
 - When the text does not fit one line, the box opens. The text takes the full width, and the buttons go in a row under it. It stays open until the box is empty.
 - It grows to six lines and then scrolls.
+- The box is a bar over the full width, down to the bottom edge, with only its top corners rounded. The share panel has the same shade and opens as part of it. Tony, 2026-12-23: "instead of a chip, can you make this a bar? no outline on the bottom, this just owns teh bottom space".
 - The box and its buttons have no outlines.
 
 **Where it landed.** The mock. Not built.
