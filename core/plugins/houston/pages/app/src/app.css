@@ -264,7 +264,9 @@ input::-webkit-search-cancel-button{display:none}
 #end{bottom:calc(var(--foot) + 10px)}.desk #end{right:calc(var(--wr) + 16px);bottom:calc(var(--foot) + 26px)}
 .desk #sbm{top:calc(var(--bar) + 34px);bottom:calc(var(--foot) + 20px);right:var(--wr)}.desk #sbs{top:70px;bottom:40px}
 .none{margin:auto;color:var(--tx3)}
-#home .hidden{display:none}
+/* the wheel turns in a box that fills the screen, for the address bar as above */
+.rim,.rim>*{min-height:0}.rim{flex:1;display:flex;flex-direction:column}#frame:not(.desk) #home>#sessions{overflow:visible}#frame:not(.desk) #spin{position:fixed;inset:0}#frame:not(.desk) #home.off #spin{visibility:hidden;transition:visibility 0s .24s}
+#frame:not(.desk) #conn{position:fixed;bottom:calc(var(--nav) + 8px)}#stage>.note{position:absolute;top:120px;left:0;right:0;text-align:center}.none.wait{position:absolute;inset:40% 0 auto;text-align:center}#hh .rd:disabled{opacity:.45}
 .work.on{display:flex!important}
 #halt,.halt{white-space:nowrap}.halt{background:var(--s3);border-radius:18px;padding:0 16px;min-height:36px;box-shadow:inset 0 0 0 1.5px var(--dng);flex:none}.halt.sure{background:var(--dng);color:#fff}
 #picks[hidden]{display:none}
