@@ -161,7 +161,7 @@ input::-webkit-search-cancel-button{display:none}
 .ft{display:flex;gap:8px;padding:8px}.ft button{flex:none;width:46px;height:42px;border-radius:21px;display:grid;place-items:center}.ft .go{flex:1;background:var(--bg);display:flex;gap:8px;justify-content:center;align-items:center}.ft .go{min-width:0;padding:0 14px}.ft .go span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ft small{flex:none;color:var(--tx2);font-size:12px}
 .ss.at small{color:#fff}
 .lit{stroke:#fff;stroke-width:3.5;opacity:1}
-.ss small{display:block;padding-left:23px;font-size:12px;line-height:1.2;color:var(--tx2);white-space:nowrap}.ss.end small{padding:0;flex:none}.ss:has(b+small){height:44px}.ss.end{z-index:1;background:var(--s3);color:var(--tx);height:26px;padding:0 8px;display:flex;align-items:center;gap:8px;font-size:13px}.ss.end span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ss small{display:block;padding-left:23px;font-size:12px;line-height:1.2;color:var(--tx2);white-space:nowrap}.ss.end small{padding:0;flex:none}.ss:has(b+small){height:44px}.run{position:absolute;left:0;top:0;transform-origin:0 50%;height:24px;font-size:12px;color:var(--tx3);white-space:nowrap}.ss.end{z-index:1;background:var(--s3);color:var(--tx);height:26px;padding:0 8px;display:flex;align-items:center;gap:8px;font-size:13px}.ss.end span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :is([i=map],#_){position:absolute;right:10px;bottom:10px;width:54px;height:54px;touch-action:none;cursor:pointer;border-radius:50%;z-index:1;transition:width .16s,height .16s,right .16s,bottom .16s}
 /* a press lifts the pie off the corner and enlarges it, so that a finger reaches every slice. GROWN in the script has the same sizes. */
 :is([i=map],#_).grown{width:200px;height:200px;right:30px;bottom:30px;background:var(--bg);box-shadow:0 0 0 8px var(--bg),0 8px 40px 8px #000b}:is([i=map],#_) svg{width:100%;height:100%;stroke:none}
@@ -515,17 +515,17 @@ function select(i){lk=-1;if(sel<0&&i>=0)before=centre();const back=i<0&&sel>=0;s
 let find='',looking=false,tab='sessions',openM='';
 /* The sessions sit on the rim of a wheel whose centre is off the left edge. Rows keep a fixed distance on the rim, so a turn may hold more than a full circle's worth of them. The map shows the true circle: a slice per project, and a lit arc for the part in view. */
 const TURNS=60;
-/* The wheel names only live sessions. An ended one shows its name after a tap on its dot, or in a search. */
+/* The wheel names only live sessions. Ended ones that sit together fold into one line, which opens to their names after a tap. A search and a selection name every session they show. */
 let peek=-1,rows=[],slices=[],L=0,loops=false,wheel=null,drawn='';
 function links(at,rad,c){const gap=8;let g='';
  const P=(r,a)=>`${(c[0]+r*Math.cos(a)).toFixed(1)} ${(c[1]+r*Math.sin(a)).toFixed(1)}`;
- for(const w of rows){w.xy=null;if(!w.s)continue;const q=at(w);if(!q)continue;const [a,ap]=q,s=w.s,end=s[6]==='end',r0=rad(s[4]),r1=rad(s[5]);
-  const k=Math.sign(a-(ap??a)),up=ap===undefined?`M${P(r0,a)}`:`M${P(r0,ap)}A${r0} ${r0} 0 ${Math.abs(a-ap)>Math.PI?1:0} ${k>0?1:0} ${P(r0,a-k*gap/r0)}Q${P(r0,a)} ${P(r0+gap,a)}`;
+ for(const w of rows){w.xy=null;if(!w.s)continue;const q=at(w);if(!q||w.fold&&(!w.up||w.up.of===w.of))continue;const [a,ap]=q,s=w.s,end=s[6]==='end',r0=rad(s[4]),r1=rad(s[5]);
+  const k=Math.sign(a-(ap??a)),up=ap===undefined?`M${P(r0,a)}`:`M${w.up.fold?P(rad(w.up.s[5]),ap)+'L':''}${P(r0,ap)}A${r0} ${r0} 0 ${Math.abs(a-ap)>Math.PI?1:0} ${k>0?1:0} ${P(r0,a-k*gap/r0)}Q${P(r0,a)} ${P(r0+gap,a)}`;
   g+=`<path d="${up}L${P(r1,a)}" fill="none" stroke="${PJ[s[1]][1]}" stroke-width="${end?1.2:2.4}" stroke-linecap="round" opacity="${end?.4:1}"${sel>=0&&lk>=0&&w.up&&(w.i===lk&&w.up.i===sel||w.i===sel&&w.up.i===lk)?' class="lit"':''}/>`;
   if(sel>=0&&w.up&&(w.i===sel||w.up.i===sel))g+=hit(`${up}L${P(r1,a)}`,w.i===sel?w.up.i:w.i);
   /* the colour is the project, so the shape is the state: a small dot is done, a full dot needs you, a ring is live and fine alone */
   w.a=a;w.xy=[c[0]+r1*Math.cos(a),c[1]+r1*Math.sin(a)];const spot=P(r1,a).replace(' ','" cy="'),c1=PJ[s[1]][1];
-  g+=end?`<circle cx="${spot}" r="3" fill="${c1}" opacity=".55"/>`:`<circle cx="${spot}" r="${s[6]==='ask'?7:5.5}" fill="${s[6]==='ask'?c1:'var(--bg)'}" stroke="${s[6]==='ask'?'var(--bg)':c1}" stroke-width="2.4"/>`}
+  if(!w.fold)g+=end?`<circle cx="${spot}" r="3" fill="${c1}" opacity=".55"/>`:`<circle cx="${spot}" r="${s[6]==='ask'?7:5.5}" fill="${s[6]==='ask'?c1:'var(--bg)'}" stroke="${s[6]==='ask'?'var(--bg)':c1}" stroke-width="2.4"/>`}
  return g}
 /* The links of the selected session that are not branches. Each is an arc at the time its content was written, with a dot on the line of the session that wrote it. Where a line had not begun or had already ended, a thin stem joins the two. */
 function knots(rad,c){if(sel<0)return '';const on=i=>rows.find(w=>w.i===i&&w.xy),p=on(sel);if(!p)return '';
@@ -542,9 +542,16 @@ function drawTree(){
  PJ.forEach((pj,p)=>{const got=SS.map((s,i)=>({s,i})).filter(w=>w.s[1]===p&&want(w));if(!got.length)return;
   /* children follow their parent */
   const out=[],add=w=>{out.push(w);got.filter(c=>c.s[3]===w.i).forEach(add)};got.filter(w=>!got.some(o=>o.i===w.s[3])).forEach(add);
-  const from=L;L+=12;rows.push({pj,y:L+12});L+=30;for(const w of out){w.h=w.s[6]!=='end'?rel?54:42:named?rel?32:27:15;w.y=L+w.h/2;by[w.i]=w;w.up=by[w.s[3]];rows.push(w);L+=w.h}slices.push([pj[1],from,L])});
+  const from=L;L+=12;rows.push({pj,y:L+12});L+=30;let run=null;for(const w of out){by[w.i]=w;w.up=by[w.s[3]];
+   if(named||w.s[6]!=='end')run=null;else{if(!run){run={run:w.i,all:[],c:pj[1],y:0};rows.push(run)}run.all.push(w);w.of=run}
+   rows.push(w)}
+  for(const w of rows.slice(rows.findIndex(r=>r.pj===pj)+1)){if(w.of&&w.of.run!==peek)continue;
+   if(!w.run&&w.run!==0){w.h=w.s[6]!=='end'?rel?54:42:rel?32:27;w.y=L+w.h/2;L+=w.h;continue}
+   /* a folded run stands in the order of time, so that its line goes one way, from its oldest session to its newest */
+   const n=w.all.length,h=w.run===peek?28:Math.min(64,30+n);w.y=L+h/2;if(w.run!==peek)[...w.all].sort((a,b)=>a.s[5]-b.s[5]).forEach((m,k,o)=>{m.y=L+9+(n>1?k/(n-1):.5)*(h-18);m.fold=1;if(!k)w.line=o});L+=h}
+  slices.push([pj[1],from,L])});
  if(sel>=0&&!joins().includes(lk))lk=joins()[0]??-1;
- $('sessions').innerHTML=`<div i="spin"><div i="stage"><svg i="web"></svg>${rows.map(({pj,s,i})=>pj?`<div class="pj">${pj[0]}</div>`:s[6]==='end'&&!named&&i!==peek?'<i></i>':s[6]==='end'?`<button class="ss end" data-s="${i}"><span>${s[0].split('/')[1]}</span>${rel?`<small${i===sel?'':` data-k="${i}"`}>${rel.get(i)}${i===sel?'':' ›'}</small>`:''}</button>`:`<button class="ss ${i===(rel?sel:0)?'me2':''}" data-s="${i}"><b>${logo(s[2])}<span>${s[0].split('/')[1]}</span></b>${rel?`<small${i===sel?'':` data-k="${i}"`}>${rel.get(i)}${i===sel?'':' ›'}</small>`:''}</button>`).join('')||'<p class="note" style="padding:16px">No sessions match</p>'}<div i="haze"></div><svg i="axis"></svg><div i="map" role="slider" aria-label="Place on the wheel" aria-valuemin="0" aria-valuemax="100"></div></div><div i="turn"></div></div>${card()}`;
+ $('sessions').innerHTML=`<div i="spin"><div i="stage"><svg i="web"></svg>${rows.map(({pj,s,i,all,run,fold})=>pj?`<div class="pj">${pj[0]}</div>`:all?`<button class="run" data-r="${run}" aria-expanded="${run===peek}">${all.length} session${all.length>1?"s":""}</button>`:fold?'<i></i>':s[6]==='end'?`<button class="ss end" data-s="${i}"><span>${s[0].split('/')[1]}</span>${rel?`<small${i===sel?'':` data-k="${i}"`}>${rel.get(i)}${i===sel?'':' ›'}</small>`:''}</button>`:`<button class="ss ${i===(rel?sel:0)?'me2':''}" data-s="${i}"><b>${logo(s[2])}<span>${s[0].split('/')[1]}</span></b>${rel?`<small${i===sel?'':` data-k="${i}"`}>${rel.get(i)}${i===sel?'':' ›'}</small>`:''}</button>`).join('')||'<p class="note" style="padding:16px">No sessions match</p>'}<div i="haze"></div><svg i="axis"></svg><div i="map" role="slider" aria-label="Place on the wheel" aria-valuemin="0" aria-valuemax="100"></div></div><div i="turn"></div></div>${card()}`;
  const H=$('spin').clientHeight,W=$('spin').clientWidth,R=H*1.7,x=W*.44;
  loops=L>H*1.25;if(!loops){for(const w of rows)w.y+=90;L+=90}wheel={H,W,R,c:[x-R,H/2],T:x-6};
  $('stage').style.height=H+'px';$('turn').style.height=(loops?L*TURNS:Math.max(0,L-H)+($('conn')?$('conn').offsetHeight+60:0))+'px';$('map').hidden=!loops;
@@ -571,11 +578,15 @@ function turn(){
  const rings=marks.slice(0,3).map(([,t])=>`<circle cx="${c[0]}" cy="${c[1]}" r="${rad(t)}" fill="none" stroke="var(--s3)"/>`).join('');
  const axis=`<path d="M${at(-c[0]/Math.cos(cut)-20)}L${at(R+W)}${marks.map(([,t])=>`M${at(rad(t))}L${at(rad(t),7)}`).join('')}" fill="none" stroke="var(--tx3)" stroke-width="1.500"/>`+marks.map(([n,t])=>`<text class="t" text-anchor="middle" transform="translate(${at(Math.max(rad(t),23-c[0]/Math.cos(cut)),12)}) rotate(${(cut*180/Math.PI).toFixed(2)})">${n}</text>`).join('');
  /* a band per project, in its colour, darkened for the white name. Its round end stops at now, clear of the tree. */
+ const lines=rows.map(w=>{if(!w.line)return '';const d=off(w.y);if(Math.abs(d)>far+40)return '';const pt=(t,y)=>{const a=(d+y-w.y)/R,r=rad(t);return [c[0]+r*Math.cos(a),c[1]+r*Math.sin(a)]},f=w.line[0],ps=w.line.map(m=>pt(m.s[5],m.y));
+  ps.unshift(pt(Math.min(f.s[4],f.s[5]-.07),f.y));const z=p=>p.map(v=>v.toFixed(1)).join(' '),half=(p,q)=>[(p[0]+q[0])/2,(p[1]+q[1])/2];let path='M'+z(ps[0]);
+  for(let k=1;k<ps.length-1;k++)path+=`Q${z(ps[k])} ${z(half(ps[k],ps[k+1]))}`;path+='L'+z(ps[ps.length-1]);
+  return `<path d="${path}" fill="none" stroke="${w.c}" stroke-width="1.6" stroke-linecap="round" opacity=".55"/><path data-r="${w.run}" d="${path}" fill="none" stroke="transparent" stroke-width="24" pointer-events="stroke"/>`}).join('');
  const BAR=R+12,bands=rows.map(w=>{const a=off(w.y)/R;return !w.pj||Math.abs(a*R)>far?'':`<path d="M${c[0]+BAR*Math.cos(a)} ${c[1]+BAR*Math.sin(a)}L${c[0]+(R+W)*Math.cos(a)} ${c[1]+(R+W)*Math.sin(a)}" stroke="color-mix(in srgb,${w.pj[1]} 48%,var(--bg))" stroke-width="24" stroke-linecap="round"/>`}).join('');
- $('web').innerHTML=rings+bands+links(w=>{const d=off(w.y),u=w.up?d-(w.y-w.up.y):undefined;return Math.min(d,u??d)>far||Math.max(d,u??d)<-far?null:[d/R,u===undefined?u:u/R]},rad,c)+knots(rad,c);$('axis').innerHTML=axis;const edge=x=>c[1]+(x-c[0])*Math.tan(cut);$('haze').style.clipPath=`polygon(0 0,100% 0,100% ${Math.max(0,edge(W))}px,0 ${edge(0)}px)`;
+ $('web').innerHTML=rings+bands+lines+links(w=>{const d=off(w.y),u=w.up?d-(w.y-w.up.y):undefined;return Math.min(d,u??d)>far||Math.max(d,u??d)<-far?null:[d/R,u===undefined?u:u/R]},rad,c)+knots(rad,c);$('axis').innerHTML=axis;const edge=x=>c[1]+(x-c[0])*Math.tan(cut);$('haze').style.clipPath=`polygon(0 0,100% 0,100% ${Math.max(0,edge(W))}px,0 ${edge(0)}px)`;
  for(const w of rows){const d=off(w.y),a=d/R,on=Math.abs(d)<far;w.el.style.visibility=on?'':'hidden';if(!on)continue;
-  const r=(w.s?.[6]==='end'&&!find&&sel<0?rad(w.s[5]):R)+10,x=c[0]+r*Math.cos(a),y=c[1]+r*Math.sin(a),room=W-x-8-(loops&&y>H-84||!looking&&y<166?58:0);
-  w.el.style.transform=`translate(${x}px,${y-(w.pj?12:w.h<42?13:w.h>50?22:18)}px) rotate(${a.toFixed(4)}rad)`;w.el.style.maxWidth=room+'px'}
+  const r=R+10,x=c[0]+r*Math.cos(a),y=c[1]+r*Math.sin(a),room=W-x-8-(loops&&y>H-84||!looking&&y<166?58:0);
+  w.el.style.transform=`translate(${x}px,${y-(w.pj||w.all?12:w.h<42?13:w.h>50?22:18)}px) rotate(${a.toFixed(4)}rad)`;w.el.style.maxWidth=room+'px'}
  if(!loops)return;
  const A=y=>y/L*2*Math.PI-Math.PI/2,h=(far-30)/L*2*Math.PI,m=A(mid),m0=A(mid+cut*R),P=(r,a)=>`${56+r*Math.cos(a)} ${56+r*Math.sin(a)}`;
  $('map').ariaValueNow=Math.round(mid/L*100);
@@ -602,9 +613,8 @@ $('hrail').onclick=e=>{const v=e.target.closest('button')?.dataset.v;if(v==='new
 $('hh').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.getAttribute('i')==='inf'){info=!info;drawHead();if(!info&&sel>=0)select(-1);else if(info)toast('Tap a session to see what it relates to');return}sel=-1;looking=b.getAttribute('i')==='qo';find='';drawHead();drawTree()};
 $('hh').oninput=e=>{find=e.target.value.trim().toLowerCase();drawTree()};
 $('sessions').onclick=e=>{const k=e.target.closest('[data-k]'),o=e.target.closest('[data-go]');const n=e.target.closest('[data-by]');if(n)return $('pages').scrollBy({left:n.dataset.by*$('pages').clientWidth,behavior:'smooth'});if(k)return link(+k.dataset.k);if(o){home(false);return toast('Every sample session opens the same chat')}if(e.target.closest('[i=conn]'))return;
- const s=e.target.closest('[data-s]');if(!s){if(e.target.closest('[i=map]')||find)return;if(sel>=0)return select(-1);
-  const b=$('stage').getBoundingClientRect(),far=w=>Math.hypot(w.xy[0]-e.clientX+b.left,w.xy[1]-e.clientY+b.top),near=rows.filter(w=>w.s?.[6]==='end'&&w.xy).sort((p,q)=>far(p)-far(q))[0];
-  const hit=near&&far(near)<22?near.i:-1;if(hit!==peek){peek=hit;drawTree()}}else if(info&&+s.dataset.s!==sel)select(+s.dataset.s);else{peek=-1;home(false);if(s.dataset.s!=='0')toast('Every sample session opens the same chat')}};
+ const s=e.target.closest('[data-s]'),r=e.target.closest('[data-r]');if(r){peek=+r.dataset.r===peek?-1:+r.dataset.r;return drawTree()}if(!s){if(e.target.closest('[i=map]')||find)return;if(sel>=0)return select(-1);
+  if(peek>=0){peek=-1;drawTree()}return}else if(info&&+s.dataset.s!==sel)select(+s.dataset.s);else{peek=-1;home(false);if(s.dataset.s!=='0')toast('Every sample session opens the same chat')}};
 $('machines').onclick=e=>{if(e.target.closest('[i=set]'))return toast('Settings is not designed yet');const t=e.target.closest('[data-t]'),m=e.target.closest('[data-m]'),o=e.target.closest('[data-o]');if(t)toast(`A terminal opens on ${t.dataset.t}`);else if(m){openM=openM===m.dataset.m?'':m.dataset.m;drawMachines()}else if(o){folds[o.dataset.o]=!folds[o.dataset.o];drawMachines()}};
 addEventListener('resize',()=>{if(!$('home').classList.contains('off')&&tab==='sessions')drawTree()});
 
