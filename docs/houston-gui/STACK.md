@@ -15,7 +15,7 @@ desktop
 - exhibits/design has not been told that questions, plans and approvals are exhibits. Tony has not answered whether this session may pass such decisions on.
 - events-files: waits for exhibits/design and dataviz/standard. Tony, 2026-12-22: "I think we can wait for the other sessions and move on to the home page".
 
-- desktop: whether "all should be parallel" means only what lies near the time line, which is done, or every row of the tree [pick: only near the line]. Whether Systems stays in the left column or may also take the middle [pick: left]. The eyes on New, 2026-12-23: "the blink is correct but the eyes have lost "their edge"", then "ask genai for "intellegent eyes"". Of the eight pairs it drew: "I want to try 2 and 8". The mock has both as shapes that blink, with a switch above the board. He picks one, then the other pair and the switch go.
+- desktop: whether "all should be parallel" means only what lies near the time line, which is done, or every row of the tree [pick: only near the line]. Whether Systems stays in the left column or may also take the middle [pick: left]. The eyes on New, 2026-12-23: "the blink is correct but the eyes have lost "their edge"", then "ask genai for "intellegent eyes"". Of the eight pairs it drew: "I want to try 2 and 8". After both were in the mock: "lets go with 2", and "when they are closed, they need to be thicker". Redrawn as shapes that blink. On a phone: "remove new, vertically center teh eyyes", so the button has no word there either.
 
 ## Preferences
 
