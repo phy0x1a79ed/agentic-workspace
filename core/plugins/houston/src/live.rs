@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 use crate::conv::{self, Target};
 use crate::http::App;
 use crate::sessions::Snapshot;
+use crate::term;
 
 const PING: Duration = Duration::from_secs(25);
 const POLL: Duration = Duration::from_secs(15);
@@ -93,12 +94,18 @@ impl Drop for Joined<'_> {
 /// Keep the sessions fresh at a node's news, and at intervals: short ones while a browser is connected.
 pub async fn keep_fresh(app: Arc<App>) {
     let mut watched = app.live.browsers.subscribe();
+    let mut places = term::Places::default();
     loop {
         let (settle, poll) = if *watched.borrow_and_update() > 0 { (COALESCE, POLL) } else { (UNSEEN, UNSEEN_POLL) };
         app.sessions.watch_events();
         app.sessions.refresh().await;
         let now = app.sessions.snapshot();
         app.tree.note(&now);
+        let left = places.left(&now);
+        if !left.is_empty() {
+            let app = app.clone();
+            tokio::spawn(async move { term::discard(&app, left).await });
+        }
         app.live.publish(now);
         let news = async {
             app.sessions.wake.notified().await;

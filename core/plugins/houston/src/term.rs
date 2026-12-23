@@ -2,6 +2,7 @@
 //!
 //! The socket lasts at most as long as the browser's sign-in.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,15 +11,18 @@ use awm_plugin_sdk::WsMsg;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
+use axum::body::Bytes;
 use axum::response::{IntoResponse, Response};
+use axum::Json;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::fleet::TermSpec;
 use crate::gate::Browser;
-use crate::http::{ApiError, App};
+use crate::http::{json_body, ApiError, App};
 use crate::live::write;
+use crate::sessions::{RunState, Snapshot};
 
 const IN_MAX: usize = 64 * 1024;
 const PING: Duration = Duration::from_secs(25);
@@ -26,6 +30,11 @@ const CLOSING: Duration = Duration::from_secs(2);
 const OPEN_MAX: usize = 8;
 const SIZE_MAX: u64 = 500;
 const PART_MAX: usize = 60;
+const CALL: Duration = Duration::from_secs(10);
+/// A harness that starts again lists nothing for a moment, so a scope is left only after this long without a session.
+const LEFT_AFTER: Duration = Duration::from_secs(120);
+/// The project that the page names for a session with none.
+const LOBBY: &str = "lobby";
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Deserialize)]
@@ -48,6 +57,69 @@ fn session_name(project: Option<&str>, scope: Option<&str>) -> String {
         (Some(project), Some(scope)) => format!("houston-{project}-{scope}"),
         (Some(project), None) => format!("houston-{project}"),
         (None, _) => "houston".into(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ShellQuery {
+    project: Option<String>,
+    scope: Option<String>,
+}
+
+async fn shell(app: &App, node: &str, name: &str, end: bool) -> Result<Json<Value>, ApiError> {
+    app.run("houston-node", "shell", json!({"name": name, "end": end}), node, CALL, "the node did not answer for its terminal").await.map(Json)
+}
+
+/// Whether the shell of a scope runs.
+pub async fn running(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, Query(q): Query<ShellQuery>) -> Result<Json<Value>, ApiError> {
+    app.reader(&headers)?;
+    app.known_node(&node)?;
+    shell(&app, &node, &session_name(q.project.as_deref(), q.scope.as_deref()), false).await
+}
+
+/// End the shell of a scope, with all that runs in it.
+pub async fn end_shell(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, Query(q): Query<ShellQuery>, body: Bytes) -> Result<Json<Value>, ApiError> {
+    app.own_page(&headers)?;
+    json_body::<Value>(&headers, &body)?;
+    app.known_node(&node)?;
+    shell(&app, &node, &session_name(q.project.as_deref(), q.scope.as_deref()), true).await
+}
+
+/// Which sessions worked at each terminal's place, by node and terminal name, and since when all of them have ended.
+/// A session that moved on still counts for the place it left.
+#[derive(Default)]
+pub struct Places(BTreeMap<(String, String), (BTreeSet<String>, Option<tokio::time::Instant>)>);
+
+impl Places {
+    /// The terminals whose last session has ended. A node that does not answer changes nothing.
+    pub fn left(&mut self, now: &Snapshot) -> Vec<(String, String)> {
+        let live: Vec<_> = now.sessions.iter().filter(|s| s.state != RunState::Stopped).collect();
+        for s in &live {
+            let name = session_name(s.project.as_deref().or(Some(LOBBY)), s.scope.as_deref());
+            self.0.entry((s.node.clone(), name)).or_default().0.insert(s.id.clone());
+        }
+        let ids: BTreeSet<&String> = live.iter().map(|s| &s.id).collect();
+        let mut left = vec![];
+        self.0.retain(|place, (sessions, since)| {
+            if sessions.iter().any(|s| ids.contains(s)) {
+                *since = None;
+            } else if now.nodes.iter().any(|n| n.node == place.0 && n.ok) && since.get_or_insert_with(tokio::time::Instant::now).elapsed() >= LEFT_AFTER {
+                left.push(place.clone());
+                return false;
+            }
+            true
+        });
+        left
+    }
+}
+
+/// A terminal goes with the last session of its scope.
+pub async fn discard(app: &App, left: Vec<(String, String)>) {
+    for (node, name) in left {
+        match shell(app, &node, &name, true).await {
+            Ok(_) => tracing::info!("houston: the terminal {name} of {node} went with its last session"),
+            Err(e) => tracing::warn!("houston: the terminal {name} of {node} was not ended: {e:?}"),
+        }
     }
 }
 
@@ -197,6 +269,34 @@ mod tests {
     #[test]
     fn a_request_with_no_project_gets_the_machines_own_terminal() {
         assert_eq!([session_name(None, Some("s")), session_name(Some(""), None), session_name(Some("p"), None)], ["houston", "houston", "houston-p"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_terminal_goes_with_the_last_session_of_its_scope() {
+        use crate::sessions::{session_of, NodeStatus};
+        let row = |n: u8, scope: &str, state: &str| session_of("mizar", &json!({"session_id": format!("cc{n:032x}"), "state": state, "project": "p", "scope": scope})).unwrap();
+        let seen = |ok: bool, sessions| Snapshot { sessions, nodes: vec![NodeStatus { node: "mizar".into(), ok, error: None }] };
+        let mut places = Places::default();
+        assert!(places.left(&seen(true, vec![row(1, "a", "idle"), row(2, "a", "idle"), row(3, "b", "idle")])).is_empty());
+        let one = || vec![row(1, "elsewhere", "idle"), row(3, "b", "stopped")];
+        assert!(places.left(&seen(true, one())).is_empty(), "not at once");
+        tokio::time::advance(LEFT_AFTER).await;
+        assert!(places.left(&seen(false, one())).is_empty(), "a node that does not answer says nothing");
+        assert_eq!(places.left(&seen(true, one())), [("mizar".to_string(), "houston-p-b".to_string())], "the session of a moved, and lives");
+        assert!(places.left(&seen(true, one())).is_empty(), "once");
+    }
+
+    #[tokio::test]
+    async fn only_our_own_page_ends_a_shell() {
+        let site = site();
+        site.fake.say("mizar", "shell", json!({"running": false}));
+        let uri = "/api/term/mizar/shell?project=p&scope=s";
+        assert_eq!(ask(&site, Method::GET, uri, &site.signed_in, HOST, "").await.2, json!({"running": false}));
+        assert_eq!(ask(&site, Method::POST, uri, &HeaderMap::new(), HOST, "{}").await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(ask(&site, Method::POST, uri, &json_headers(&site.signed_in), HOST, "{}").await.0, StatusCode::OK);
+        let calls = site.fake.calls.lock().unwrap();
+        let shells: Vec<_> = calls.iter().filter(|c| c.2 == "shell").map(|c| c.3.clone()).collect();
+        assert_eq!(shells, [json!({"name": "houston-p-s", "end": false}), json!({"name": "houston-p-s", "end": true})]);
     }
 
     #[tokio::test]

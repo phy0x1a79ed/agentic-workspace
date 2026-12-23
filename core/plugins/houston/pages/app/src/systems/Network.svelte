@@ -3,8 +3,9 @@
   import { timeOf } from '../lib/format';
   import { xy } from '../lib/geometry';
   import { marks } from '../lib/icons';
+  import type { Coarse } from '../lib/types';
   import Icon from '../ui/Icon.svelte';
-  import { GROUPS, hour, isKey, jobRow, lately, openJobs, pairs, places, problems, serviceName, silentSince, ways, type Place, type Way } from './data';
+  import { GROUPS, hour, isKey, jobRow, lately, openJobs, pairs, places, problems, serviceName, silentSince, tiers, ways, type Place, type Tiers, type Way } from './data';
   import { facts, sessionName } from './facts.svelte';
   import { arcs, bend, middle, pol, ring, wire } from './ring';
 
@@ -26,13 +27,21 @@
   const out = (a: string, b: string) => { const l = lines.find((p) => (p.a === a && p.b === b) || (p.a === b && p.b === a)); return l && (l.a === a ? l.ab : l.ba); };
   const linked = (n: string) => (chosen.length ? mine(n) : !machine || n === machine || !!out(machine, n));
 
-  /** The person's load and everyone else's, in percent of the machine or the cluster. */
-  function load(p: Place): { mine: number; others: number; at: number | null } | null {
+  function load(p: Place): Tiers | null {
     const l = p.provider?.load;
-    if (l && l.total) return { mine: (100 * l.mine) / l.total, others: Math.min(100 - (100 * l.mine) / l.total, (100 * l.others) / l.total), at: l.at };
+    const of = (n: number) => (100 * n) / l!.total, sent = l?.jobs ?? 0;
+    if (l && l.total) return tiers(of(l.mine + l.others), of(sent), of(l.mine - sent), l.at);
     const held = p.node && !p.state ? facts.history?.nodes[p.name]?.samples : undefined;
-    const cpu = held?.length ? lately(hour(held, facts.history!.at).map((s) => s?.cpu ?? null), 119) : null;
-    return cpu === null ? null : { mine: cpu, others: 0, at: null };
+    const past = held?.length ? hour(held, facts.history!.at) : [];
+    const now = (f: (s: Coarse) => number | null | undefined) => lately(past.map((s) => (s && f(s)) ?? null), 119);
+    const cpu = past.length ? now((s) => s.cpu) : null;
+    return cpu === null ? null : tiers(cpu, now((s) => s.work?.jobs) ?? 0, now((s) => s.work?.agents) ?? 0, null);
+  }
+  const TIERS = [['jobs', 'Outsourced', 'var(--ac)'], ['agents', 'Agents and awm', 'var(--ok)'], ['rest', 'Everything else', '#77756e']] as const;
+  const share = (n: number) => `${n.toFixed(n < 1 && n >= .05 ? 1 : 0)}%`;
+  function parts(l: Tiers) {
+    let from = 0;
+    return TIERS.map(([k, name, color]) => ({ name, color, from, to: (from += l[k]) }));
   }
   const tint = (k: string) => (k === 'service' ? '#8a8880' : '#fff');
 
@@ -100,8 +109,7 @@
         {@const l = load(p)}
         <g fill="none" stroke-width="7" opacity={linked(p.name) ? 1 : .25}>
           <path d={bend(122, a - d * w, a + d * w)} stroke="var(--s3)" />
-          {#if l && l.others > .5}<path d={bend(122, a + d * w * (l.mine / 50 - 1), a + d * w * ((l.mine + l.others) / 50 - 1))} stroke="#77756e" />{/if}
-          {#if l && l.mine > .5}<path d={bend(122, a - d * w, a + d * w * (Math.min(100, l.mine) / 50 - 1))} stroke="var(--ac)" />{/if}
+          {#each l ? parts(l) : [] as t (t.name)}{#if t.to - t.from > .5}<path d={bend(122, a + d * w * (t.from / 50 - 1), a + d * w * (t.to / 50 - 1))} stroke={t.color} />{/if}{/each}
         </g>
       {/each}
       {#each jobs.filter((j) => chosen.includes(j.job.id) && map.at.has(j.to) && map.at.has(j.from) && j.to !== j.from) as j, k (j.job.id)}
@@ -114,7 +122,7 @@
     {#each at as p (p.name)}{@const [x, y] = pol(130, map.at.get(p.name)!)}<button aria-pressed={p.name === machine} aria-label="{p.name}{{ '': '', down: ', no answer', login: ', logged out', off: ', off' }[p.state]}" style="left:{(x - 10) / 3.4}%;top:{(y - 10) / 3.4}%" onclick={() => pick(p.name)}></button>{/each}
   </div>
   <div class="key"><span>{@render swatch('user')}SSH login</span><span>{@render swatch('service')}service only</span></div>
-  <div class="key"><span><b style="background:var(--ac)"></b>my load, live</span><span><b style="background:#77756e"></b>all other load, checked hourly</span></div>
+  <div class="key">{#each TIERS as [k, name, color] (k)}<span><b style:background={color}></b>{name}</span>{/each}</div>
 
   {#if here}
     {@const l = load(here)}
@@ -122,9 +130,9 @@
       <h3>{here.name}</h3>
       {#each trouble as t (t.text)}<p class:bad={t.bad} class:warn={!t.bad}>{t.text}</p>{/each}
       {#if l}
-        <div class="lab2"><span>{here.provider && !here.node ? 'Cluster' : 'Load'}</span><span>{l.mine.toFixed(l.mine < 1 && l.mine > 0 ? 1 : 0)}%{l.at === null ? '' : ` mine, ${(l.mine + l.others).toFixed(0)}% in all`}</span></div>
-        <div class="g g2"><i class="c" style:width="{l.mine}%"></i><i class="others" style:width="{l.others}%"></i></div>
-        {#if l.at !== null}<p class="note">All other load was checked at {timeOf(l.at)}</p>{/if}
+        <div class="lab2"><span>{here.provider && !here.node ? 'Cluster' : 'Load'}</span><span>{share(l.jobs + l.agents + l.rest)}</span></div>
+        <div class="g g2">{#each parts(l) as t (t.name)}<i style:width="{t.to - t.from}%" style:background={t.color}></i>{/each}</div>
+        <p class="note">{parts(l).map((t) => `${t.name} ${share(t.to - t.from)}`).join(', ')}{l.at === null ? '' : `. Checked at ${timeOf(l.at)}`}</p>
       {/if}
       {@render fact('Logs in to', ends((w) => w.from === machine && w.key === 'user', 'to'))}
       {@render fact('Uses services on', ends((w) => w.from === machine && w.key === 'service', 'to'))}

@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { area, hour, jobRow, line, lost, mergeHistory, pairs, places, SLOTS } from './data.ts';
+import { area, hour, jobRow, line, lost, mergeHistory, pairs, places, SLOTS, tiers } from './data.ts';
 import type { Coarse, Fleet, FleetNode, Job } from '../lib/types.ts';
 
 const AT = 1e12;
@@ -52,4 +52,9 @@ test('a job says its time against the estimate', () => {
   assert.deepEqual(at({ estimate_s: 300 }, []), ['fern', 100, '5 min over its estimate']);
   assert.deepEqual(at({ started_at: null }), ['beech', 0, 'waiting for a slot']);
   assert.deepEqual(at({ estimate_s: null }), ['beech', 0, '10 min so far']);
+});
+
+test('a load splits into jobs, agents and the rest, and never past what was measured', () => {
+  assert.deepEqual(tiers(60, 25, 15, null), { jobs: 25, agents: 15, rest: 20, at: null });
+  assert.deepEqual(tiers(30, 25, 15, 1), { jobs: 25, agents: 5, rest: 0, at: 1 });
 });

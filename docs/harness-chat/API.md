@@ -211,7 +211,7 @@ Every node sends one coarse sample to alcor every 30 s, watched or not. Alcor ke
 > {at, step_s: 30, nodes: {<node>: {samples: [Coarse], seen}}}
 
 - Times are epoch ms. `after` leaves out the samples up to that time. A node on an older build has no entry, which differs from an entry with old samples.
-- `Coarse` is `{at, cpu, cpu_temp, mem: {used, total}, net: {down, up}, drives: [{name, label, size, used, read, write}], gpus: [{name, util, mem_used, mem_total, temp}], top: [{name, cpu, mem, platform?, session?}]}`. Bytes, bytes per second and percent. CPU percent is of the whole machine. A value that the machine does not give is left out.
+- `Coarse` is `{at, cpu, cpu_temp, mem: {used, total}, net: {down, up}, drives: [{name, label, size, used, read, write}], gpus: [{name, util, mem_used, mem_total, temp}], top: [{name, cpu, mem, platform?, session?}], work: {jobs, agents}}`. `work` is the CPU load of outsourced jobs, and of agents with awm itself. Bytes, bytes per second and percent. CPU percent is of the whole machine. A value that the machine does not give is left out.
 - A drive is a physical drive, whatever its partitions are. `label` is a name that a person knows, such as the size and the kind.
 - `top` holds the biggest processes by CPU and by memory, at most 8. `name` is only the program. A process below a session's own process names that session, and the parts of one session add up, under the name of the busiest part. A process of a harness whose session nothing proves has a `platform` and no `session`: the servers that Codex and DeepSeek run all their sessions in are such. Command lines never leave the node.
 
@@ -223,7 +223,7 @@ Each row of `nodes` in `fleet` gains:
 
 - `links: [{to, key: user|service, network, state, detail, checked_at}]`, the connections that the node itself has. `state` is `up`, `down`, `signed_out` or `off`. `off` is a machine that is silent or being retired, or one that awm keeps no connection to. A check opens no login and prompts nobody: the gateway knows its own links, and `ssh status` the logins that ask a person. When the check itself fails, the last rows stay, with their time. `edges` stays as alcor's own list for the services that use it.
 - `backups: [{name, enabled, last_run, ok, error, next_run}]`, times in epoch ms.
-- Each row of `providers` gains `load: {mine, others, unit: cores|nodes, total, at} | null`, for a cluster account. `mine` is what the person's own running jobs hold, `others` is what everybody else on the cluster holds, and `total` is the whole cluster. The provider reads it at most once an hour, and only over a login that is already open, so `at` can be older while the login is closed. It is null until the first read.
+- Each row of `providers` gains `load: {mine, jobs, others, unit: cores|nodes, total, at} | null`, for a cluster account. `mine` is what the person's own running jobs hold, `jobs` is the outsourced part of it, `others` is what everybody else on the cluster holds, and `total` is the whole cluster. The provider reads it at most once an hour, and only over a login that is already open, so `at` can be older while the login is closed. It is null until the first read.
 
 ### Outsourced jobs
 
@@ -282,7 +282,9 @@ The types are in `core/plugins/houston/pages/app/src/lib/types.ts`.
 
 ### The terminal WebSocket
 
-It shows one tmux session per scope, `houston-<project>-<scope>` with every sign of the two names that is no ASCII letter or digit as `_`, or `houston` for the machine when the request names no project. The session starts in `cwd` and stays when the page goes. Binary frames carry the terminal's bytes both ways. A text frame from the page is `{op: "resize", cols, rows}`. A text frame to the page is `{t: "end", reason}`, and then the socket closes.
+It shows one tmux session per scope, `houston-<project>-<scope>` with every sign of the two names that is no ASCII letter or digit as `_`, or `houston` for the machine when the request names no project. The session starts in `cwd` and stays when the page goes. Houston ends it two minutes after the last agent session of its scope ended. Binary frames carry the terminal's bytes both ways. A text frame from the page is `{op: "resize", cols, rows}`. A text frame to the page is `{t: "end", reason}`, and then the socket closes. The reason is `exit` when the shell ended, and `left` when Ctrl+D came at a shell's prompt, which leaves the shell running.
+
+`GET /api/term/<node>/shell?project=&scope=` gives `{running}`. A `POST` with `{}` ends the shell first.
 
 ### The voice WebSocket
 
@@ -299,7 +301,7 @@ A singleton on alcor. It serves the direct session `listen` as above, and the ve
 
 ## `houston-node`
 
-The plugin runs on every node but alcor and deneb. Its tool `houston-node` has the verbs `list`, `text`, `raw` (pieces of at most 1 MB) and `upload` (pieces), and its direct session `terminal`. All answer only the plugin `houston`, so no agent reaches them. A refusal is an answer, `{ok: false, code, detail}`, with a code such as `not_found`, `denied`, `not_text`, `too_big` or `busy`. Houston turns each into an HTTP status.
+The plugin runs on every node but alcor and deneb. Its tool `houston-node` has the verbs `list`, `text`, `raw` (pieces of at most 1 MB) `upload` (pieces) and `shell {name, end?}`, and its direct session `terminal`. All answer only the plugin `houston`, so no agent reaches them. A refusal is an answer, `{ok: false, code, detail}`, with a code such as `not_found`, `denied`, `not_text`, `too_big` or `busy`. Houston turns each into an HTTP status.
 - An upload piece is `{id?, dir, name, offset, b64, last}`. A `raw` call is `{path, offset, len}`.
 - The terminal is two direct sessions, because a bridge cannot be read and written at once. Houston opens both with the same `id` in their init: `half: "out"` (with `name`, `cwd`, `cols`, `rows`) starts the shell client and sends its output, and `half: "in"` takes input and `{op: "resize"}` frames. The `out` session sends `{t: "end", reason}` when the shell ends.
 

@@ -23,11 +23,13 @@
 
   type Pick = (s: Coarse) => number | null | undefined;
   const list = (slots: (Coarse | null)[], f: Pick) => slots.map((s) => (s ? f(s) ?? null : null));
-  /** A rate has no known limit, so the busiest moment of the hour is the full height, from a floor that keeps noise small. */
+  /** A chart shows the shape of its hour, so the busiest moment is the full height, from a floor that keeps noise small. */
   const share = (v: (number | null)[], floor: number) => { const top = Math.max(floor, ...v.map((x) => x ?? 0)); return v.map((x) => (x === null ? null : (100 * x) / top)); };
   const NET = 1e6, DISK = 20e6;
+  /** The full width of a bar, the same on every machine: a gigabit down, a tenth of it up, and a fast SATA drive. */
+  const FULL = { down: 125e6, up: 12.5e6, disk: 500e6 };
+  const wide = (v: number | null, full: number) => (v === null ? null : Math.min(100, (100 * v) / full));
   const down: Pick = (s) => s.net?.down, up: Pick = (s) => s.net?.up;
-  const both: Pick = (s) => (s.net ? (s.net.down ?? 0) + (s.net.up ?? 0) : null);
   const drive = (name: string): Pick => (s) => { const d = s.drives?.find((v) => v.name === name); return d ? flow(d) : null; };
   const disks: Pick = (s) => { const v = (s.drives ?? []).map(flow).filter((x) => x !== null); return v.length ? v.reduce((a, b) => a + b, 0) : null; };
   const rate = (v: number | null) => (v === null ? '' : `${bytes(v)}/s`);
@@ -86,11 +88,14 @@
           </div>
           {@render chart(m.name, [{ v: list(m.slots, (x) => pct(x.mem?.used, x.mem?.total)), color: MEM, fill: true }, { v: list(m.slots, (x) => x.cpu), color: CPU }, { v: list(m.slots, (x) => x.cpu_temp), color: HOT }], gone)}
           {#if !isOpen}
-            {@const net = list(m.slots, both)}
-            {@const disk = list(m.slots, disks)}
+            {@const got = s ? lately(list(m.slots, down), place) : null}
+            {@const sent = s ? lately(list(m.slots, up), place) : null}
+            {@const disk = s ? lately(list(m.slots, disks), place) : null}
             <div class="bars">
-              {@render bar('Net', s ? lately(share(net, NET), place) : null, s ? rate(lately(net, place)) : '')}
-              {@render bar('Disk', s ? lately(share(disk, DISK), place) : null, s ? rate(lately(disk, place)) : '')}
+              <div class="two"><p>Net<b>{got === null ? '' : `↓${bytes(got)} ↑${bytes(sent ?? 0)}`}</b></p>
+                {#each [wide(got, FULL.down), wide(sent, FULL.up)] as share, i (i)}<div class="g" class:nil={share === null}>{#if share !== null}<i class="ok2" style:width="{share}%"></i>{/if}</div>{/each}
+              </div>
+              {@render bar('Disk', wide(disk, FULL.disk), rate(disk))}
               {#if gpu?.mem_total}{@const used = lately(list(m.slots, (x) => x.gpus?.[0]?.mem_used), place)}{@render bar('GPU', s ? pct(used ?? undefined, gpu.mem_total) : null, s && used !== null ? `${(used / 2 ** 30).toFixed(0)}/${(gpu.mem_total / 2 ** 30).toFixed(0)} GB` : '', true)}{/if}
             </div>
           {/if}

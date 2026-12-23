@@ -195,6 +195,12 @@ export class Api {
   }
 
   /** The terminal's WebSocket. */
+  /** Whether the shell of a terminal runs. With `end` it is ended. */
+  shell({ node, project, scope }: { node: string; project?: string; scope?: string }, end = false): Promise<{ running: boolean }> {
+    const path = `/api/term/${encodeURIComponent(node)}/shell?${qs({ project, scope })}`;
+    return end ? this.request('POST', path, {}) : this.request('GET', path);
+  }
+
   termUrl(at: { node: string; project?: string; scope?: string; cwd?: string }, cols: number, rows: number): string {
     const { node, project, scope, cwd } = at;
     const q = qs({ project, scope, cwd, cols, rows });

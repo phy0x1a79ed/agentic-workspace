@@ -3,6 +3,7 @@
   import { dated, span, tokens } from '../lib/format';
   import type { Work } from '../lib/types';
   import Icon from '../ui/Icon.svelte';
+  import EndShell from './EndShell.svelte';
 
   const session = $derived(app.session);
   const { context, percent, week: quota } = $derived(app);
@@ -14,6 +15,18 @@
     const all = (app.work?.work ?? []).filter((w) => w.kind === kind);
     return { title, live: all.filter((w) => w.state === 'running'), over: all.filter((w) => w.state !== 'running') };
   }));
+  const at = $derived(app.selected && { node: app.selected.node, name: `${place} on ${app.selected.node}`, project: session?.project ?? 'lobby', scope: session?.scope ?? undefined, cwd: session?.cwd ?? undefined });
+  /** Whether the workspace's terminal has a shell that runs, asked again when the terminal opens or closes. */
+  let shelled = $state(false);
+  const which = $derived(at && JSON.stringify([at.node, at.project, at.scope]));
+  $effect(() => {
+    const open = app.tty;
+    if (!which || !session) { shelled = false; return; }
+    let stale = false;
+    const [node, project, scope] = JSON.parse(which);
+    void app.api.shell({ node, project, scope }).then((s) => { if (!stale) shelled = s.running || open; }).catch(() => { if (!stale) shelled = false; });
+    return () => { stale = true; };
+  });
   let paced = $state(false);
   let past = $state<string[]>([]);
 
@@ -65,4 +78,7 @@
   {#if session.state !== 'stopped'}<div class="ln"><span>Run time</span>{span(now - session.started_at)}</div>{/if}
 {/if}
 <button class="term" onclick={() => { const s = app.selected!; app.openFresh({ on: s.node, parent: { ...s, name: session?.name ?? 'this session' } }); }}><Icon name="fork" />Seed new session</button>
-<button class="term" onclick={() => { app.openShell({ node: app.selected!.node, name: `${place} on ${app.selected!.node}`, project: session?.project ?? 'lobby', scope: session?.scope ?? undefined, cwd: session?.cwd ?? undefined }); if (!app.desk) app.show(''); }}><Icon name="term" />Open terminal in workspace</button>
+<div class="terms">
+  <button class="term" onclick={() => { app.openShell(at!); if (!app.desk) app.show(''); }}><Icon name="term" />{shelled ? 'Back to the terminal' : 'Open terminal in workspace'}</button>
+  {#if shelled}<EndShell at={at!} onend={() => { shelled = false; app.tty = false; }} />{/if}
+</div>

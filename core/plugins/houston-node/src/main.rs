@@ -22,6 +22,7 @@ const HALVES_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 const TOOL: &str = "houston-node";
 const CALLER: &str = "houston";
 const FRAME_IN_MAX: usize = 64 * 1024;
+const CTRL_D: [u8; 1] = [4];
 
 fn allowed(plugin: Option<&str>) -> bool {
     plugin == Some(CALLER)
@@ -105,6 +106,11 @@ fn build(service: Service, node: Arc<Node>) -> Service {
             answer(blocking(move || n.uploads.piece(&n.guard, &piece, remote)).await?)
         },
     );
+    let service = verb(service, &node, "shell", "Whether a terminal's shell runs. With `end` it is ended first.", &[("name", true), ("end", false)], |n, c, _| async move {
+        let (name, end) = (Name::new(&text_arg(&c, "name")?).ok_or_else(|| VerbError::value("not a terminal's name"))?, c.arg("end")?.unwrap_or(false));
+        let running = blocking(move || if end { n.tmux.end(&name) } else { Ok(()) }.and_then(|_| n.tmux.runs(&name))).await?;
+        Ok(json!({"running": running.map_err(|e| VerbError::runtime(e.to_string()))?}))
+    });
     let terminal = node.clone();
     service.session("terminal", move |s: Session| terminal_session(terminal.clone(), s))
 }
@@ -127,8 +133,9 @@ fn size(init: &Value, key: &str, default: u16) -> u16 {
 /// A terminal that has its client and waits for its input half.
 struct Live {
     pty: Arc<Pty>,
-    /// Goes true when either half ends, and ends the other.
-    ended: tokio::sync::watch::Sender<bool>,
+    name: Name,
+    /// Set when either half ends, and ends the other. It holds the reason that the page is told, or none.
+    ended: tokio::sync::watch::Sender<Option<Option<&'static str>>>,
 }
 
 /// The terminals in the making, by the id Houston gave both of its sessions.
@@ -172,9 +179,14 @@ async fn terminal_session(node: Arc<Node>, s: Session) -> anyhow::Result<()> {
 }
 
 async fn terminal_out(node: &Node, init: &Value, id: String, mut bridge: Bridge) -> anyhow::Result<()> {
-    let name = Name::new(init["name"].as_str().unwrap_or_default());
+    let Some(name) = Name::new(init["name"].as_str().unwrap_or_default()) else {
+        let _ = bridge.send_json(&json!({"t": "end", "reason": "no terminal: not a terminal's name"})).await;
+        bridge.close().await;
+        return Ok(());
+    };
+    let own = name.clone();
     let (cwd, cols, rows, tmux) = (start_dir(node, init), size(init, "cols", 80), size(init, "rows", 24), node.tmux.clone());
-    let attach = move || Pty::attach(&tmux, &name.ok_or_else(|| std::io::Error::other("not a terminal's name"))?, &cwd, cols, rows);
+    let attach = move || Pty::attach(&tmux, &name, &cwd, cols, rows);
     let (pty, mut output) = match tokio::task::spawn_blocking(attach).await? {
         Ok(made) => made,
         Err(e) => {
@@ -183,7 +195,7 @@ async fn terminal_out(node: &Node, init: &Value, id: String, mut bridge: Bridge)
             return Ok(());
         }
     };
-    let live = Arc::new(Live { pty: Arc::new(pty), ended: tokio::sync::watch::channel(false).0 });
+    let live = Arc::new(Live { pty: Arc::new(pty), name: own, ended: tokio::sync::watch::channel(None).0 });
     node.terminals.live.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), live.clone());
     node.terminals.arrived.notify_waiters();
     let mut ended = live.ended.subscribe();
@@ -197,11 +209,11 @@ async fn terminal_out(node: &Node, init: &Value, id: String, mut bridge: Bridge)
                 }
                 None => break Some("exit"),
             },
-            _ = ended.changed() => break None,
+            _ = ended.changed() => break ended.borrow().flatten(),
         }
     };
     node.terminals.live.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
-    live.ended.send_replace(true);
+    live.ended.send_replace(Some(None));
     if let Some(reason) = reason {
         let _ = bridge.send_json(&json!({"t": "end", "reason": reason})).await;
     }
@@ -212,13 +224,20 @@ async fn terminal_out(node: &Node, init: &Value, id: String, mut bridge: Bridge)
 async fn terminal_in(node: &Node, id: &str, mut bridge: Bridge) -> anyhow::Result<()> {
     let live = node.terminals.wait_for(id).await.ok_or_else(|| anyhow::anyhow!("no terminal {id} came up"))?;
     let mut ended = live.ended.subscribe();
-    loop {
+    let left = loop {
         // Cancelling a read can lose the part of a frame already read, which is fine only because the session ends here.
         tokio::select! {
             msg = bridge.recv() => match msg {
                 Some(WsMsg::Binary(bytes)) if bytes.len() <= FRAME_IN_MAX => {
+                    // At a prompt Ctrl+D would end the shell, and Houston's means to leave it running.
+                    if bytes == CTRL_D {
+                        let (tmux, name) = (node.tmux.clone(), live.name.clone());
+                        if tokio::task::spawn_blocking(move || tmux.at_prompt(&name)).await? {
+                            break Some("left");
+                        }
+                    }
                     if !live.pty.write(bytes) {
-                        break;
+                        break None;
                     }
                 }
                 Some(WsMsg::Text(text)) => {
@@ -227,12 +246,12 @@ async fn terminal_in(node: &Node, id: &str, mut bridge: Bridge) -> anyhow::Resul
                         live.pty.resize(size(&frame, "cols", 80), size(&frame, "rows", 24));
                     }
                 }
-                _ => break,
+                _ => break None,
             },
-            _ = ended.changed() => break,
+            _ = ended.changed() => break None,
         }
-    }
-    live.ended.send_replace(true);
+    };
+    live.ended.send_replace(Some(left));
     bridge.close().await;
     Ok(())
 }
@@ -252,11 +271,12 @@ mod tests {
 
     use super::*;
 
-    const VERBS: [(&str, &str); 4] = [
+    const VERBS: [(&str, &str); 5] = [
         ("list", r#"{"path": "~"}"#),
         ("text", r#"{"path": "~/a.txt"}"#),
         ("raw", r#"{"path": "~/a.txt"}"#),
         ("upload", r#"{"offset": 0, "b64": "", "dir": "~", "name": "u", "last": true}"#),
+        ("shell", r#"{"name": "houston-test-none"}"#),
     ];
 
     async fn rig() -> (tempfile::TempDir, TestService) {

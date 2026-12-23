@@ -87,7 +87,7 @@ soft = true
 # shows no Files module.
 [[calls]]
 tool = "houston-node"
-verbs = ["list", "text", "raw", "upload"]
+verbs = ["list", "text", "raw", "upload", "shell"]
 sessions = ["terminal"]
 soft = true
 

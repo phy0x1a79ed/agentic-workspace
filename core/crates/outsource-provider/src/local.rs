@@ -137,6 +137,8 @@ impl Backend for LocalBackend {
                 Ok(())
             });
         }
+        // Every process of the job inherits it, so the machine's load can be told apart by it (awm-procs).
+        cmd.env("OUTSOURCE_PROMISE", &promise);
         let child = cmd.spawn()?;
         let pid = child.id().ok_or_else(|| anyhow::anyhow!("job exited before it was tracked"))? as i32;
         std::fs::write(&pid_file, pid.to_string())?;

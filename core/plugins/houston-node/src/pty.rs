@@ -18,6 +18,7 @@ const CHUNK: usize = 16 * 1024;
 const QUEUE: usize = 64;
 const PREFIX: &str = "houston";
 const NAME_MAX: usize = 160;
+const SHELLS: [&str; 5] = ["bash", "zsh", "fish", "sh", "dash"];
 
 /// The name of a tmux session of Houston's, `houston` or `houston-…`: nothing in it is a target's syntax or an option, and
 /// no other session of the node has one.
@@ -84,6 +85,22 @@ impl Tmux {
         // SAFETY: setsid runs in the child between fork and exec and touches no memory of the parent.
         unsafe { plain.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) }) };
         quiet(&mut plain)?.then_some(()).ok_or_else(|| std::io::Error::other("tmux did not start"))
+    }
+
+    /// Whether the session runs.
+    pub fn runs(&self, name: &Name) -> std::io::Result<bool> {
+        Ok(self.command(&["has-session", "-t", &name.target()]).output()?.status.success())
+    }
+
+    /// End the session and all that runs in it.
+    pub fn end(&self, name: &Name) -> std::io::Result<()> {
+        self.command(&["kill-session", "-t", &name.target()]).output().map(|_| ())
+    }
+
+    /// Whether the session's pane shows a shell's prompt, and no program that reads the keys itself.
+    pub fn at_prompt(&self, name: &Name) -> bool {
+        let shown = self.command(&["display-message", "-p", "-t", &format!("{}:", name.target()), "#{pane_current_command}"]).output();
+        shown.is_ok_and(|o| SHELLS.contains(&String::from_utf8_lossy(&o.stdout).trim()))
     }
 
     /// End the server of a named socket, for a test to clean up. The node's own server is never touched.
@@ -263,10 +280,18 @@ mod tests {
         };
         let (here, there) = (dir.path().display().to_string(), tempfile::tempdir().unwrap());
         assert_eq!(sessions(), [format!("houston-p-s {here}")], "closing the page detaches and keeps the session");
-        let (_again, mut out) = Pty::attach(&own.0, &name("houston-p-s"), there.path(), 80, 24).unwrap();
+        let (again, mut out) = Pty::attach(&own.0, &name("houston-p-s"), there.path(), 80, 24).unwrap();
         until(&own, &mut out, "mark-42").await;
+        assert!(own.0.at_prompt(&name("houston-p-s")));
+        again.write(b"cat\r".to_vec());
+        let reads = async { while own.0.at_prompt(&name("houston-p-s")) { tokio::time::sleep(Duration::from_millis(50)).await } };
+        tokio::time::timeout(Duration::from_secs(15), reads).await.expect("a program that reads the keys is no prompt");
         let _node = Pty::attach(&own.0, &name("houston"), there.path(), 80, 24).unwrap();
         assert_eq!(sessions(), [format!("houston {}", there.path().display()), format!("houston-p-s {here}")], "the node's own is another session");
+        own.0.end(&name("houston-p")).unwrap();
+        assert!(own.0.runs(&name("houston-p-s")).unwrap(), "a name ends only the session that has it whole");
+        own.0.end(&name("houston-p-s")).unwrap();
+        assert_eq!(["houston-p-s", "houston"].map(|n| own.0.runs(&name(n)).unwrap()), [false, true]);
     }
 
     #[tokio::test]

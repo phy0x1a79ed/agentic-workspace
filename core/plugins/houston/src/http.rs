@@ -621,6 +621,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/live", get(live::upgrade))
         .merge(files::routes())
         .route("/api/term/{node}", get(term::upgrade))
+        .route("/api/term/{node}/shell", get(term::running).post(term::end_shell))
         .route("/api/voice", get(voice::upgrade))
         .fallback(web::serve)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))

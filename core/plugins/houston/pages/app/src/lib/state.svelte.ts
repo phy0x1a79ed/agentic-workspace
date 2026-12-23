@@ -65,8 +65,8 @@ class App {
   choice = $state<Choice>(kept('houston.new', START));
   /** A first message on its way. */
   starting = $state.raw<{ text: string; dictated: boolean; choice: Choice } | null>(null);
-  /** The terminal: 0 closed, 1 folded, 2 open. */
-  tty = $state<0 | 1 | 2>(0);
+  /** Whether the terminal shows. Its shell runs on while it does not. */
+  tty = $state(false);
   shell = $state.raw<Shell | null>(null);
   note = $state.raw<Toast | null>(null);
   sizes = $state({ foot: 0, top: 0 });
@@ -250,7 +250,7 @@ class App {
       this.plan = null;
       this.subs = [];
       this.conv = s ? new Conversation(this.api, s.node, s.id, said) : null;
-      if (this.tty && !this.isMachine) this.tty = 0;
+      if (!this.isMachine) this.tty = false;
       if (s) {
         if (this.desk) void this.loadWork();
         void this.loadPlan();
@@ -293,7 +293,7 @@ class App {
 
   openShell(at: Shell): void {
     this.shell = at;
-    this.tty = 2;
+    this.tty = true;
   }
   /** Whether the open terminal belongs to a machine and not to a session's workspace. */
   isMachine = $derived(!!this.shell && !this.shell.project);
@@ -310,13 +310,13 @@ class App {
     ...(this.home ? [] : ['chat']),
     ...(this.view ? ['view'] : []),
     ...this.subs.map(() => 'sub'),
-    ...(this.tty === 2 ? ['tty'] : []),
+    ...(this.tty ? ['tty'] : []),
   ]);
   private depth = 0;
   private leaving = 0;
 
   private closeTop(): void {
-    if (this.tty === 2) this.tty = 0;
+    if (this.tty) this.tty = false;
     else if (this.subs.length) this.pop();
     else if (this.view) this.view = '';
     else this.goHome();
