@@ -5,15 +5,17 @@ use serde::Serialize;
 use std::io::ErrorKind;
 use std::path::Path;
 
-/// The value in `path`, or the default when there is none. A file this build cannot read is moved
-/// aside, never silently dropped.
+pub fn load<T: DeserializeOwned>(path: &Path) -> std::io::Result<T> {
+    Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+}
+
+/// The value in `path`, or the default when there is none. The next `write` replaces the file, so
+/// one this build cannot read is moved aside first.
 pub fn read<T: DeserializeOwned + Default>(path: &Path) -> T {
-    let parsed = match std::fs::read(path) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|e| e.to_string()),
-        Err(e) if e.kind() == ErrorKind::NotFound => return T::default(),
-        Err(e) => Err(e.to_string()),
-    };
-    parsed.unwrap_or_else(|e| {
+    load(path).unwrap_or_else(|e| {
+        if e.kind() == ErrorKind::NotFound {
+            return T::default();
+        }
         let aside = path.with_extension("unreadable");
         tracing::error!("{}: {e}; moved to {}", path.display(), aside.display());
         let _ = std::fs::rename(path, aside);

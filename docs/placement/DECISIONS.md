@@ -83,5 +83,7 @@
 - After a restart, a promise at a provider uses the re-ask that a dropped link already had. An open promise loses its round and gets a new one.
 - Rounds wait 30 s after a restart, because a round that opens before the providers register fails with `NoBids` or picks from too few of them. No event says that the last provider is in.
 - An ended promise stays for 7 days, as long as its provider keeps it.
+- A promise file that a build cannot read stays in place, so the build that wrote it still can.
+- A failed save is logged and the award still goes out. A full disk and then a restart can award a job twice. Refusing awards on a full disk would stop the market.
 
 **Also fixed.** A link that dropped failed every promise still in line, and the window of a finished round could close a re-posted one.

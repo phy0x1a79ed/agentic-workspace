@@ -675,8 +675,9 @@ async fn a20_dropped_link_and_reregister() {
     while seen != (true, true) {
         let ev = c.event().await;
         seen.0 |= ev.promise == ida && matches!(ev.phase, Phase::Settled { .. });
-        seen.1 |= ev.promise == idb && matches!(&ev.phase, Phase::Failed { name, .. } if name == raise::STAGING_FAILED);
+        seen.1 |= ev.promise == idb && ev.phase == Phase::Open;
     }
+    assert_eq!(p2.expect_offer().await, idb);
     assert!(matches!(c.status(&ida).await.phase, Phase::Settled { .. }));
 }
 
@@ -848,9 +849,15 @@ async fn promises_survive_a_restart() {
     let awarded = award_to(&mut p, &mut c, 1.0).await;
     let cut = c.offer(set(json!({}))).await; // its round is open at the restart
     let queued = c.offer(set(json!({}))).await;
+    let dropped = c.offer(set(json!({"to": "p"}))).await;
+    while p.expect_offer().await != dropped {}
+    p.bid(&dropped, Some(t(1.0))).await;
+    assert_eq!(p.expect_award().await, dropped);
+    p.started(&dropped).await;
     m.lock().closed = true; // a directed round would open at once
     let directed = c.offer(set(json!({"to": "p"}))).await;
 
+    m.lock().dir = None; // the old entry writes no more
     let m = kept_market(&dir);
     let (mut c, mut p) = (Peer::new(&m, "c"), Peer::new(&m, "p"));
     let file = |id: &str| dir.join("promises").join(format!("{id}.json"));
@@ -858,7 +865,10 @@ async fn promises_survive_a_restart() {
     assert_eq!(c.status(&awarded).await.phase, Phase::Awarded { provider: "p".into() });
     // A link that drops before any round opened fails nothing.
     m.detach(Peer::new(&m, "caller").link);
+    // Cancelled while its provider is away: the provider hears of it when it registers.
+    assert_eq!(c.ask(Msg::Cancel(PromiseRef { promise: dropped.clone() })).await, ok());
     p.reg(SUPPORTED, &[]).await;
+    assert_eq!(p.next().await, Msg::Cancel(PromiseRef { promise: dropped }));
     for _ in 0..2 {
         let e = p.next_env().await;
         let Msg::Status(r) = e.msg().unwrap() else { panic!("expected a status ask, no offer yet") };
@@ -891,15 +901,24 @@ async fn promises_survive_a_restart() {
         p.reply(&e, ok()).await;
     });
 
-    // Ended long ago: forgotten. Unreadable: set aside.
+    // Ended long ago: forgotten, with the results in its work dir only. Unreadable: left alone.
     let mut rec: Value = serde_json::from_slice(&std::fs::read(file(&ended)).unwrap()).unwrap();
     rec["ended_ms"] = json!(1);
+    let at = |id: &str, path: String| {
+        let mut f = Fact::at(id, "p");
+        f.o.insert("path".into(), path);
+        f
+    };
+    let (work, held) = (at("work", format!("/w/{ended}-0/out")), at("held", "/held/x".into()));
+    rec["phase"]["settled"]["facts"] = json!([work, held]);
+    std::fs::write(dir.join("holders.json"), json!({"work": work, "held": held}).to_string()).unwrap();
     std::fs::write(file(&ended), rec.to_string()).unwrap();
     std::fs::write(file(&directed), "{").unwrap();
     let m = kept_market(&dir);
     let known = |id: &str| m.lock().promises.contains_key(id);
     assert!(!known(&ended) && !file(&ended).exists());
-    assert!(!known(&directed) && file(&directed).with_extension("unreadable").exists());
+    assert!(!known(&directed) && file(&directed).exists());
+    assert_eq!(m.lock().holders.keys().collect::<Vec<_>>(), ["held"]);
     assert!(known(&running));
     std::fs::remove_dir_all(dir).unwrap();
 }

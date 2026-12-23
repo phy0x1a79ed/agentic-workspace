@@ -127,6 +127,9 @@ struct Promise {
     left_out: Vec<String>,
     award: Option<Award>,
     batch: Option<PromiseId>,
+    /// The provider that held the award when the caller cancelled. It is told again each time it
+    /// registers, because it may have been away.
+    cancelled_at: Option<ProviderId>,
     /// The provider asked to take this award over from its holder, while it is asked.
     #[serde(skip)]
     moving: Option<ProviderId>,
@@ -222,7 +225,14 @@ impl Market {
             .flatten()
             .filter_map(|e| Some(e.ok()?.path()))
             .filter(|f| f.extension().is_some_and(|x| x == "json"))
-            .filter_map(|f| Some((f.file_stem()?.to_str()?.to_string(), store::read::<Option<Promise>>(&f)?)))
+            .filter_map(|f| match store::load(&f) {
+                Ok(p) => Some((f.file_stem()?.to_str()?.to_string(), p)),
+                // The file stays for a build that can read it.
+                Err(e) => {
+                    tracing::error!("{}: {e}; this promise is unknown here", f.display());
+                    None
+                }
+            })
             .collect();
         let mut open: Vec<(u64, PromiseId)> = g.promises.iter().filter(|(_, p)| matches!(p.phase, Phase::Open)).map(|(id, p)| (p.seq, id.clone())).collect();
         open.sort();
@@ -324,7 +334,11 @@ impl Market {
             self.lock().send(link, env.reply(&r));
         }
         if let Msg::Register(a) = msg {
-            let open = self.lock().open_awards(&a.provider);
+            let open = {
+                let g = self.lock();
+                g.resend_cancels(&a.provider);
+                g.open_awards(&a.provider)
+            };
             for id in open {
                 let m = self.clone();
                 tokio::spawn(async move { m.probe(&id).await });
@@ -347,7 +361,7 @@ impl Market {
                 ps.life
             }
             Answer::Lost => {
-                g.settle(id, &provider, Outcome::Broken { message: "provider lost the promise".into() });
+                g.take_back(id, &provider);
                 g.pump();
                 None
             }
@@ -521,6 +535,12 @@ impl Inner {
         Some((provider, rx))
     }
 
+    fn resend_cancels(&self, pid: &str) {
+        for (id, p) in self.promises.iter().filter(|(_, p)| p.cancelled_at.as_deref() == Some(pid)) {
+            self.to_provider(pid, Some(p.v), &Msg::Cancel(PromiseRef { promise: id.clone() }));
+        }
+    }
+
     fn open_awards(&self, pid: &str) -> Vec<PromiseId> {
         let held = |p: &Promise| matches!(&p.phase, Phase::Awarded { provider } | Phase::Started { provider } if provider == pid);
         self.promises.iter().filter(|(_, p)| held(p)).map(|(id, _)| id.clone()).collect()
@@ -623,8 +643,8 @@ impl Inner {
         }
     }
 
-    /// Forgets each promise that ended long ago, and where its results were: its provider deleted
-    /// them, unless the job had a typed output.
+    /// Forgets each promise that ended long ago, and the results in its work dirs: its provider
+    /// deleted those, unless the job had a typed output.
     fn prune(&mut self) {
         let Some(dir) = &self.dir else { return };
         let cutoff = now_ms().saturating_sub(PRUNE_AFTER_MS);
@@ -636,7 +656,8 @@ impl Inner {
             let p = self.promises.remove(id).expect("listed");
             let typed = p.set.steps.iter().any(|s| s.spec["typed"].as_array().is_some_and(|t| !t.is_empty()));
             if let (Phase::Settled { facts, .. }, false) = (&p.phase, typed) {
-                self.holders.retain(|_, f| !facts.contains(f));
+                let in_work_dir = |f: &Fact| f.o.get("path").is_some_and(|at| at.contains(id.as_str()));
+                self.holders.retain(|_, f| !(in_work_dir(f) && facts.contains(f)));
             }
         }
         if !old.is_empty() {
@@ -778,6 +799,7 @@ impl Inner {
                 left_out: vec![],
                 award: None,
                 batch,
+                cancelled_at: None,
                 moving: None,
             },
         );
@@ -1005,9 +1027,7 @@ impl Inner {
             }
             // The reply to a `release` was lost: the award is free, and the provider did not fail it.
             Phase::Failed { name, .. } if name == raise::RELEASED => {
-                if holder(&self.promises[id].phase) == Some(provider) {
-                    self.repost(id);
-                }
+                self.take_back(id, provider)
             }
             Phase::Failed { message, .. } => self.settle(id, provider, Outcome::Broken { message: message.clone() }),
             Phase::Started { .. } => {
@@ -1054,6 +1074,14 @@ impl Inner {
                 }
                 self.repost(id);
             }
+        }
+    }
+
+    /// Posts again an award that `provider` does not have, through no failure of its own.
+    fn take_back(&mut self, id: &str, provider: &str) {
+        if holder(&self.promises[id].phase) == Some(provider) {
+            tracing::info!("{provider} does not have {id}, re-posting");
+            self.repost(id);
         }
     }
 
@@ -1158,16 +1186,17 @@ impl Inner {
     }
 
     fn cancel(&mut self, id: &str) -> Msg {
-        let Some(p) = self.promises.get(id) else { return unknown(id) };
-        let v = p.v;
-        match p.phase.clone() {
-            Phase::Open => {}
-            Phase::Awarded { provider } | Phase::Started { provider } => {
-                self.to_provider(&provider, Some(v), &Msg::Cancel(PromiseRef { promise: id.into() }));
-            }
-            _ => return ok(),
+        let Some(p) = self.promises.get_mut(id) else { return unknown(id) };
+        if p.phase.is_final() {
+            return ok();
         }
+        let v = p.v;
+        p.cancelled_at = holder(&p.phase).map(Into::into);
+        let provider = p.cancelled_at.clone();
         self.fail(id, raise::CANCELLED, "cancelled by caller");
+        if let Some(provider) = provider {
+            self.to_provider(&provider, Some(v), &Msg::Cancel(PromiseRef { promise: id.into() }));
+        }
         ok()
     }
 
