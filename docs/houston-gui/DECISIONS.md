@@ -66,3 +66,18 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - The page's scroll bar sits in the right margin and can be dragged.
 
 **Where it landed.** The mock. Not built.
+
+## mic, 2026-12-23
+
+**Question.** How does dictation look in the chat, and does the agent know that a message was dictated?
+
+**Tony's words.** "claude.ai has some indicator for audio signal and words are streamed in. they are italics at first to indicate that it is STT. also, STT messages get a custom mic marker (does the agent see this?)" "yes, please tell the agent when a message was dictated and to ask for clarification if words dont make sense and cant be guessed."
+
+**Design.**
+- While recording, the box shows a moving sound level, and the words stream in as italics after any typed text. Stop turns them plain and tidied, ready to edit. Clear drops the recording. Send sends what was heard so far.
+- A message with dictated text carries a small mic in the chat.
+- Houston adds a short note to such a message that only the agent sees. It says that the message was dictated and may hold misheard words, that the agent should work out the likely word, and that it should ask when a word makes no sense and cannot be guessed. The chat hides the note and shows the mic.
+
+**For the build.** The live page already streams the words and reads the sound level (`lib/voice.ts`, `VoiceButton.svelte`). A textarea cannot show part of its text in italics, so a text layer takes its place while recording. The note must work in all three harnesses, and the page must strip it when it reads the transcript back.
+
+**Where it landed.** The mock, without the note. Not built.

@@ -8,7 +8,8 @@ home
 
 ## Waiting on the user
 
-- home: what Tony thinks of the two overviews in the mock.
+- home: whether usage, with the weekly quotas, is a third overview. Then the New session page.
+- exhibits/design has not been told that questions, plans and approvals are exhibits. Tony has not answered whether this session may pass such decisions on.
 - events-files: waits for exhibits/design and dataviz/standard. Tony, 2026-12-22: "I think we can wait for the other sessions and move on to the home page".
 
 ## Preferences
@@ -17,6 +18,8 @@ home
 - 2026-12-21: One question per message, in plain chat text, short enough for a phone.
 - 2026-12-21: "no outlines unless needed", as a general rule for every view.
 - 2026-12-21: Iterate each view as a mock artifact before any build. The source is `docs/houston-gui/mock/index.html`, shown at https://claude.ai/artifact/NeHAfwzAVUzaByfCXRpGEp
+- 2026-12-23: Keep replies short. Tony has the mock's link, so do not send it again.
+- 2026-12-23: Tony comments on the mock itself. A comment's anchor can be wrong, so read which control he means. Fix, update the artifact, reply, resolve, commit and push.
 
 ## Stack
 
@@ -29,7 +32,6 @@ home
     - plan-mode: "I dont actually ever press the button, I think I always just tell agents through text." The button leaves the share panel. It was also the only way to drop a plan, so Drop goes beside Approve.
     - harness-logo: "Can I get a logo for each harness to the left of the model name?" Mocked.
     - terminal: the global place for the terminal, and the button in Status.
-  - mic: "claude.ai has some indicator for audio signal and words are streamed in. they are italics at first to indicate that it is STT. also, STT messages get a custom mic marker (does the agent see this?)" Mocked: a moving sound level, italic words that turn plain on stop, and a small mic on a dictated message. The live page streams the words and has the sound level already, but not the italics or the marker. A textarea cannot show italics in part, so the build shows a text layer in its place while recording. Asked: whether the agent is told that a message was dictated.
   - home: "the main page should be tabs of different overviews, which is the session tree, and machines. I dont think events are productive here." "I can only think of sessions (tree) and the machines including services and health, etc." Mocked: a bottom bar holds Sessions, New and Machines. Search and settings are at the top. Asked: whether usage, with the weekly quotas, is a third overview. The tree keeps its rows and gains a harness logo and a state line. Machines opens with what is wrong, then one row per machine, then Services and Connections folded. Each machine has the global terminal. The ring view of the tree is not in the mock.
   - quota-rule: "Can it be smarter and factor in weekly trends?" The rule is in `DECISIONS.md`. It needs a change in `core/plugins/telemetry/src/quotas.rs` when the build starts.
   - bars-hide: "Top and bottom search and tabs bars should hide." Covers Chrome's address bar and the home tabs. The page scrolls inside itself, so Chrome never hides its bar.
@@ -48,3 +50,4 @@ These are sessions Tony drives himself, not workers of this one.
 - plus-share
 - chat-bars
 - status-view
+- mic
