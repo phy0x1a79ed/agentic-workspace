@@ -138,14 +138,13 @@ button.ln{width:100%;text-align:left;min-height:44px}button.ln svg{width:16px;he
 /* home: two overviews */
 :is([i=home],#_){padding-bottom:var(--nav);--h:0px;position:absolute;inset:0;z-index:7;background:var(--bg);display:flex;flex-direction:column;transition:transform .24s,visibility 0s}
 :is([i=home],#_).off{transform:translateX(-101%);visibility:hidden;transition:transform .24s,visibility 0s .24s}
-/* Home has no top bar. The filters and the search belong to Sessions. */
-:is([i=hh],#_){flex:none;height:62px;padding:8px 10px 8px 16px;display:flex;gap:8px;align-items:center}:is([i=hh],#_) .rd{margin-left:auto}
+/* Home has no top bar. The search button floats over the wheel, and opens into a field. */
+:is([i=hh],#_){position:absolute;z-index:2;top:0;right:0;height:62px;padding:8px 10px;display:flex;gap:8px;align-items:center}:is([i=hh],#_).look{left:0;background:var(--bg)}:is([i=hh],#_) .rd{background:var(--s2)}
 :is([i=hh],#_) input{flex:1;min-width:0;height:46px;border:0;border-radius:23px;background:var(--s3);color:inherit;font:inherit;font-size:16px;padding:0 18px;outline:0}
 :is([i=home],#_)>.in{flex:1;min-height:0}
 .rail .al i::after{content:"";position:absolute;right:10px;top:2px;width:8px;height:8px;border-radius:50%;background:var(--c)}
 input::-webkit-search-cancel-button{display:none}
 :is([i=new],#_) i{background:var(--ac);color:#fff}
-.chips{display:flex;gap:8px}.chips button{border-radius:17px;min-height:34px;padding:0 13px;font-size:14px;color:var(--tx2);background:var(--s3)}.chips .on{background:var(--tx);color:#222}
 :is([i=sessions],#_){padding:0;overflow:hidden;display:flex;flex-direction:column}
 :is([i=spin],#_){flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}:is([i=spin],#_)::-webkit-scrollbar{display:none}
 :is([i=stage],#_){position:sticky;top:0;overflow:hidden}:is([i=stage],#_)>svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;stroke:none}
@@ -153,8 +152,8 @@ input::-webkit-search-cancel-button{display:none}
 .pj,.ss{position:absolute;left:0;top:0;transform-origin:0 50%;will-change:transform}
 .pj{height:24px;line-height:24px;font-size:13px;font-weight:600;padding-left:8px}
 .ss{height:44px;padding:2px 8px;text-align:left;border-radius:12px}.ss.me2{background:var(--s3)}
-.ss b{display:flex;gap:7px;align-items:center;font-weight:400;line-height:1.3}.ss b span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ss.end b{color:var(--tx3)}
-.ss .logo{width:13px;height:13px;flex:none}.ss small{display:block;color:var(--tx3);font-size:12px;line-height:1.35;padding-left:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ss small.w{color:#f3c74f}
+.ss b{display:flex;gap:7px;align-items:center;font-weight:400;line-height:1.3}.ss b span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ss .logo{width:13px;height:13px;flex:none}.ss small{display:block;color:var(--tx3);font-size:12px;line-height:1.35;padding-left:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ss.end{height:26px;padding:0 8px;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--tx3)}.ss.end span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ss.end small{padding:0;font-size:11px;opacity:.75;flex:none}.ss small.w{color:#f3c74f}
 :is([i=map],#_){position:absolute;right:10px;bottom:10px;width:54px;height:54px;touch-action:none;cursor:pointer;border-radius:50%;z-index:1;transition:width .16s,height .16s,right .16s,bottom .16s}
 /* a press lifts the pie off the corner and enlarges it, so that a finger reaches every slice. GROWN in the script has the same sizes. */
 :is([i=map],#_).grown{width:200px;height:200px;right:30px;bottom:30px;background:var(--bg);box-shadow:0 0 0 8px var(--bg),0 8px 40px 8px #000b}:is([i=map],#_) svg{width:100%;height:100%;stroke:none}
@@ -465,7 +464,7 @@ const SS=[['garden/planner',0,0,-1,.55,1,'ask','3 waiting for you'],['garden/see
  ['photos/album',3,0,-1,.18,1,'idle','idle 2h'],['photos/dedupe',3,1,19,.3,.45,'end','ended 2 days ago'],['photos/captions',3,0,19,.52,1,'run','working, 9m'],['photos/faces',3,2,21,.58,.73,'end','ended 2h ago'],['photos/prints',3,0,-1,.06,.16,'end','ended 2 weeks ago'],
  ['taxes/receipts',4,0,-1,.35,1,'ask','1 question'],['taxes/mileage',4,1,24,.55,.62,'end','ended 12h ago'],['taxes/last-year',4,0,-1,.04,.12,'end','ended 3 weeks ago'],
  ['bike/route',5,0,-1,.48,1,'idle','idle 4h'],['bike/gears',5,2,27,.56,.68,'end','ended 6h ago'],['bike/lights',5,1,27,.8,1,'run','working, 2m'],['bike/log',5,0,-1,.2,.33,'end','ended 5 days ago']];
-let filt='all',find='',looking=false,tab='sessions',openM='';
+let find='',looking=false,tab='sessions',openM='';
 const logo=k=>`<svg class="logo" viewBox="0 0 24 24" style="fill:${harness[k][2]};stroke:none"><path d="${harness[k][3]}"/></svg>`;
 /* The sessions sit on the rim of a wheel whose centre is off the left edge. Rows keep a fixed distance on the rim, so a turn may hold more than a full circle's worth of them. The map shows the true circle: a slice per project, and a lit arc for the part in view. */
 const DOT={ask:'#eab308',run:'#3b82f6',idle:'#aaa8a0',end:'#66645e'},TURNS=60;
@@ -474,18 +473,18 @@ function links(at,rad,c){const gap=8;let g='';
  const P=(r,a)=>`${(c[0]+r*Math.cos(a)).toFixed(1)} ${(c[1]+r*Math.sin(a)).toFixed(1)}`;
  for(const w of rows){if(!w.s)continue;const q=at(w);if(!q)continue;const [a,ap]=q,s=w.s,end=s[6]==='end',r0=rad(s[4]),r1=rad(s[5]);
   const k=Math.sign(a-(ap??a)),up=ap===undefined?`M${P(r0,a)}`:`M${P(r0,ap)}A${r0} ${r0} 0 ${Math.abs(a-ap)>Math.PI?1:0} ${k>0?1:0} ${P(r0,a-k*gap/r0)}Q${P(r0,a)} ${P(r0+gap,a)}`;
-  g+=`<path d="${up}L${P(r1,a)}" fill="none" stroke="${PJ[s[1]][1]}" stroke-width="2" stroke-linecap="round" opacity="${end?.4:.9}"/>`;
-  g+=`<circle cx="${P(r1,a).replace(' ','" cy="')}" r="5.5" fill="${DOT[s[6]]}" stroke="var(--bg)" stroke-width="2"/>`}
+  g+=`<path d="${up}L${P(r1,a)}" fill="none" stroke="${PJ[s[1]][1]}" stroke-width="${end?1.2:2.4}" stroke-linecap="round" opacity="${end?.4:1}"/>`;
+  g+=`<circle cx="${P(r1,a).replace(' ','" cy="')}" r="${end?3.5:6}" fill="${DOT[s[6]]}" stroke="var(--bg)" stroke-width="2"/>`}
  return g}
 const mod=(v,n)=>((v%n)+n)%n;
 function drawTree(){
- const want=s=>(filt==='all'||(filt==='ask'?s[6]==='ask':s[6]!=='end'))&&s[0].includes(find),key=filt+'|'+find,same=key===drawn&&$('spin'),was=same?centre():null;drawn=key;
+ const want=s=>s[0].includes(find),same=find===drawn&&$('spin'),was=same?centre():null;drawn=find;
  rows=[];slices=[];L=0;const by={};
  PJ.forEach((pj,p)=>{const got=SS.map((s,i)=>({s,i})).filter(w=>w.s[1]===p&&want(w.s));if(!got.length)return;
   /* children follow their parent */
   const out=[],add=w=>{out.push(w);got.filter(c=>c.s[3]===w.i).forEach(add)};got.filter(w=>!got.some(o=>o.i===w.s[3])).forEach(add);
-  const from=L;L+=10;rows.push({pj,y:L+12});L+=26;for(const w of out){w.y=L+25;by[w.i]=w;w.up=by[w.s[3]];rows.push(w);L+=50}slices.push([pj[1],from,L])});
- $('sessions').innerHTML=`<div i="spin"><div i="stage"><svg i="web"></svg>${rows.map(({pj,s,i})=>pj?`<div class="pj" style="color:${pj[1]}">${pj[0]}</div>`:`<button class="ss ${s[6]==='end'?'end':''} ${i===0?'me2':''}" data-s="${i}"><b>${logo(s[2])}<span>${s[0].split('/')[1]}</span></b><small class="${s[6]==='ask'?'w':''}">${s[7]}</small></button>`).join('')||'<p class="note" style="padding:16px">No sessions match</p>'}<div i="map" role="slider" aria-label="Place on the wheel" aria-valuemin="0" aria-valuemax="100"></div></div><div i="turn"></div></div>`;
+  const from=L;L+=10;rows.push({pj,y:L+12});L+=26;for(const w of out){w.h=w.s[6]==='end'?27:50;w.y=L+w.h/2;by[w.i]=w;w.up=by[w.s[3]];rows.push(w);L+=w.h}slices.push([pj[1],from,L])});
+ $('sessions').innerHTML=`<div i="spin"><div i="stage"><svg i="web"></svg>${rows.map(({pj,s,i})=>pj?`<div class="pj" style="color:${pj[1]}">${pj[0]}</div>`:s[6]==='end'?`<button class="ss end" data-s="${i}"><span>${s[0].split('/')[1]}</span><small>${s[7].replace('ended ','')}</small></button>`:`<button class="ss ${i===0?'me2':''}" data-s="${i}"><b>${logo(s[2])}<span>${s[0].split('/')[1]}</span></b><small class="${s[6]==='ask'?'w':''}">${s[7]}</small></button>`).join('')||'<p class="note" style="padding:16px">No sessions match</p>'}<div i="map" role="slider" aria-label="Place on the wheel" aria-valuemin="0" aria-valuemax="100"></div></div><div i="turn"></div></div>`;
  const H=$('spin').clientHeight,W=$('spin').clientWidth,R=H*1.7,x=W*.44;
  loops=L>H*1.25;wheel={H,W,R,c:[x-R,H/2],T:x-6};
  $('stage').style.height=H+'px';$('turn').style.height=(loops?L*TURNS:Math.max(0,L-H))+'px';$('map').hidden=!loops;
@@ -511,7 +510,7 @@ function turn(){
  $('web').innerHTML=g.map(v=>v[0]).join('')+links(w=>{const d=off(w.y),u=w.up?d-(w.y-w.up.y):undefined;return Math.min(d,u??d)>far||Math.max(d,u??d)<-far?null:[d/R,u===undefined?u:u/R]},rad,c)+g.map(v=>v[1]).join('');
  for(const w of rows){const d=off(w.y),a=d/R,on=Math.abs(d)<far;w.el.style.visibility=on?'':'hidden';if(!on)continue;
   const x=c[0]+(R+10)*Math.cos(a),y=c[1]+(R+10)*Math.sin(a),room=W-x-8-(loops&&y>H-84?58:0);
-  w.el.style.transform=`translate(${x}px,${y-(w.pj?12:22)}px) rotate(${a.toFixed(4)}rad)`;w.el.style.maxWidth=room+'px'}
+  w.el.style.transform=`translate(${x}px,${y-(w.pj?12:w.h===27?13:22)}px) rotate(${a.toFixed(4)}rad)`;w.el.style.maxWidth=room+'px'}
  if(!loops)return;
  const A=y=>y/L*2*Math.PI-Math.PI/2,h=(far-30)/L*2*Math.PI,m=A(mid),P=(r,a)=>`${56+r*Math.cos(a)} ${56+r*Math.sin(a)}`;
  $('map').ariaValueNow=Math.round(mid/L*100);
@@ -529,13 +528,13 @@ function drawMachines(){
  +`<button class="fold" data-o="sv" aria-expanded="${!!folds.sv}">Services<em>1 failed of 72</em></button>${folds.sv?SV.map(([a,b,c])=>`<div class="sv ${c}"><i></i>${a}<span>${b}</span></div>`).join(''):''}<button class="fold" data-o="cn" aria-expanded="${!!folds.cn}">Connections<em>all links up</em></button>${folds.cn?'<div class="sv"><i></i>oak to fern<span>4 ms</span></div><div class="sv"><i></i>oak to moss<span>9 ms</span></div>':''}<button class="fold" i="set">Settings<em>${ic('chev')}</em></button>`;
  bar2()}
 const bar2=scroller($('sb2'),()=>$(tab),['sessions','machines']);
-function drawHead(){const n=f=>SS.filter(f).length;$('hh').hidden=tab!=='sessions';
- $('hh').innerHTML=looking?`<input i="q" type="search" placeholder="Search sessions" aria-label="Search sessions" value="${find}"><button class="rd" i="qx" aria-label="Close the search">${ic('x')}</button>`:`<div class="chips">${[['all','All'],['live',`Live ${n(s=>s[6]!=='end')}`],['ask',`Needs you ${n(s=>s[6]==='ask')}`]].map(([k,l])=>`<button data-f="${k}" class="${filt===k?'on':''}">${l}</button>`).join('')}</div><button class="rd" i="qo" aria-label="Search sessions">${ic('find')}</button>`;if(looking)$('q').focus()}
+function drawHead(){$('hh').hidden=tab!=='sessions';$('hh').classList.toggle('look',looking);
+ $('hh').innerHTML=looking?`<input i="q" type="search" placeholder="Search sessions" aria-label="Search sessions" value="${find}"><button class="rd" i="qx" aria-label="Close the search">${ic('x')}</button>`:`<button class="rd" i="qo" aria-label="Search sessions">${ic('find')}</button>`;if(looking)$('q').focus()}
 nav('hrail',[['sessions','tree','Sessions','al','style="--c:var(--warn)"'],['new','plus','New','','i="new"'],['machines','gear','Control','al','style="--c:var(--dng)"']]);
 function overview(t){tab=t;looking=false;find='';for(const b of $('hrail').children){const on=b.dataset.v===t;if(b.getAttribute('i')==='new')continue;b.classList.toggle('on',on);$(b.dataset.v).hidden=!on}drawHead();t==='sessions'?drawTree():drawMachines()}
 function home(on){text.blur();$('home').classList.toggle('off',!on);if(on)overview(tab);else bottom()}
 $('hrail').onclick=e=>{const v=e.target.closest('button')?.dataset.v;if(v==='new')toast('The new session page comes next');else if(v)overview(v)};
-$('hh').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.f)filt=b.dataset.f;else{looking=b.getAttribute('i')==='qo';find=''}drawHead();drawTree()};
+$('hh').onclick=e=>{const b=e.target.closest('button');if(!b)return;looking=b.getAttribute('i')==='qo';find='';drawHead();drawTree()};
 $('hh').oninput=e=>{find=e.target.value.trim().toLowerCase();drawTree()};
 $('sessions').onclick=e=>{const s=e.target.closest('[data-s]');if(s){home(false);if(s.dataset.s!=='0')toast('Every sample session opens the same chat')}};
 $('machines').onclick=e=>{if(e.target.closest('[i=set]'))return toast('Settings is not designed yet');const t=e.target.closest('[data-t]'),m=e.target.closest('[data-m]'),o=e.target.closest('[data-o]');if(t)toast(`A terminal opens on ${t.dataset.t}`);else if(m){openM=openM===m.dataset.m?'':m.dataset.m;drawMachines()}else if(o){folds[o.dataset.o]=!folds[o.dataset.o];drawMachines()}};
@@ -547,10 +546,10 @@ const scrolls=['msgs','status','exhibits','machines','smsgs'];
 return {
  /* opens a view */
  place(open){home(false);show('');unsub();panel(false);open({home,overview,show,sub,panel,sure})},
- snap:()=>({home:!$('home').classList.contains('off'),tab,view,kept,seen,filt,openM,folds,hk,qk,why2,none:!ex.length,draft:text.value,wheel:centre(),at:scrolls.map(n=>$(n).scrollTop)}),
+ snap:()=>({home:!$('home').classList.contains('off'),tab,view,kept,seen,openM,folds,hk,qk,why2,none:!ex.length,draft:text.value,wheel:centre(),at:scrolls.map(n=>$(n).scrollTop)}),
  restore(d){unsub();panel(false);
   if(d.none){ex=[];events()}hk=d.hk|0;drawModel();gauge(d.qk|0);why2=!!d.why2;drawStatus();
-  filt=d.filt||'all';openM=d.openM||'';folds=d.folds||{};if(d.draft){text.value=d.draft;draw()}
+  openM=d.openM||'';folds=d.folds||{};if(d.draft){text.value=d.draft;draw()}
   home(!!d.home);overview(d.tab||'sessions');show(d.view||'');if(d.seen&&run[d.seen[0]]?.[d.seen[1]])sub(...d.seen);
   kept=d.kept||'status';if(tab==='sessions'&&d.wheel)go(d.wheel);scrolls.forEach((n,i)=>$(n).scrollTop=d.at?.[i]||0)}}}
 
