@@ -221,8 +221,8 @@ input::-webkit-search-cancel-button{display:none}
 .desk :is([i=msgs],#_){padding:84px max(24px,calc((100% - 720px)/2)) 18px}
 .desk :is([i=foot],#_),.desk.typing :is([i=foot],#_){width:min(752px,calc(100% - 32px));margin:0 auto 16px;border-radius:26px;padding:4px 6px}
 .desk :is([i=toast],#_){left:calc(50% + (var(--wl) - var(--wr))/2);max-width:420px}
-/* a new session has no Status yet, so its choices have the right column, and the message box waits in the middle */
-.desk.fresh :is([i=picks],#_){display:block!important;z-index:5;position:absolute;max-height:none;padding:10px 18px 24px}.desk.fresh :is([i=msgs],#_){flex:0 0 42%}.desk.fresh [data-open]{display:none!important}.desk.fresh .ss.me2{background:none}
+/* a new session has no Status yet, so its choices have the right column */
+.desk.fresh :is([i=picks],#_){display:block!important;z-index:5;position:absolute;max-height:none;padding:10px 18px 24px}.desk.fresh [data-open]{display:none!important}.desk.fresh .ss.me2{background:none}
 .born :is([i=rail],#_) [data-v=exhibits]{visibility:hidden}
 .desk .hd{position:absolute;z-index:6;top:0;bottom:0;width:12px;cursor:col-resize;touch-action:none}.desk .hd:is(:hover,.drag){background:linear-gradient(90deg,transparent 4px,var(--s4) 4px 8px,transparent 8px)}
 @media(hover:hover){.desk :is(.rail,.tabs) button:not(.on):hover{color:var(--tx)}.desk .ss:not(.end,.me2):hover{background:var(--s2)}.desk :is(.ln,.ex)[data-w]:hover,.desk .ex:hover{color:#fff}.desk :is(.opts,.chips) button:not(.on,:disabled):hover,.desk .term:hover{background:var(--s4)}}
