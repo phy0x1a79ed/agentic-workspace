@@ -30,13 +30,16 @@ export interface Session {
 export interface NodeStatus { node: string; ok: boolean; error: string | null }
 export interface ImageRef { ref: string; mime: string }
 
+export type AgentEvent = 'started' | 'finished' | 'failed' | 'stopped';
+
 interface ItemBase { id: string; at: number }
 export type Item =
   | (ItemBase & { kind: 'user'; text: string; from: 'person' | 'agent' | 'system'; sender?: string; images?: ImageRef[] })
   | (ItemBase & { kind: 'text'; text: string })
-  | (ItemBase & { kind: 'tool'; tool: string; title: string; input: string; cut: boolean })
-  | (ItemBase & { kind: 'tool_result'; for: string; error: boolean; text: string; cut: boolean; images?: ImageRef[] })
+  | (ItemBase & { kind: 'tool'; tool: string; title: string; input: string; cut: boolean; agent?: boolean })
+  | (ItemBase & { kind: 'tool_result'; for: string; error: boolean; text: string; cut: boolean; launched?: boolean; images?: ImageRef[] })
   | (ItemBase & { kind: 'file'; path: string; caption: string | null })
+  | (ItemBase & { kind: 'agent'; title: string; event: AgentEvent; text: string })
   | (ItemBase & { kind: 'notice'; text: string });
 
 export interface LiveText { id: string; kind: 'text'; text: string }
