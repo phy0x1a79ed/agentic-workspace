@@ -532,7 +532,8 @@ function knots(rad,c){if(sel<0)return '';const on=i=>rows.find(w=>w.i===i&&w.xy)
  const P=(r,a)=>`${(c[0]+r*Math.cos(a)).toFixed(1)} ${(c[1]+r*Math.sin(a)).toFixed(1)}`;
  return cross(sel).map(([j,k,d,t])=>{const q=on(j);if(!q)return '';const r=rad(t),stem=w=>P(rad(Math.min(Math.max(t,w.s[4]),w.s[5])),w.a),
   path=`M${stem(p)}L${P(r,p.a)}A${r} ${r} 0 0 ${q.a>p.a?1:0} ${P(r,q.a)}L${stem(q)}`,by=P(r,(d?p:q).a).replace(' ','" cy="');
-  return `<path d="${path}" fill="none" stroke="#fff" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"${j===lk?' class="lit"':''}/>${k==='like'?'':`<circle cx="${by}" r="3.500" fill="#fff"/>`}${hit(path,j)}`}).join('')}
+  /* the current one is drawn last, over the dim ones */
+  return [j===lk,`<g${j===lk?'':' opacity=".4"'}><path d="${path}" fill="none" stroke="#fff" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"${j===lk?' class="lit"':''}/>${k==='like'?'':`<circle cx="${by}" r="${j===lk?4.5:3}" fill="#fff"/>`}</g>${hit(path,j)}`]}).filter(Boolean).sort((a,b)=>a[0]-b[0]).map(v=>v[1]).join('')}
 /* a line is thin, so a wide clear one over it takes the tap */
 const hit=(d,j)=>`<path data-k="${j}" d="${d}" fill="none" stroke="transparent" stroke-width="24" pointer-events="stroke"/>`;
 const mod=(v,n)=>((v%n)+n)%n;
