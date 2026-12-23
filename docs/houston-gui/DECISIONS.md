@@ -11,7 +11,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Tony's words.** "Claude gives full width and uses the input space most efficiently". "As soon as the message doesn't fit 1 line. I want the. Clear button to stay. Can we also cap with scroll?" On the mock: "Chat is excellent."
 
 **Design.**
-- At rest the box is one line: share, text, mic. With text it also shows clear and send. The mic stays at the far right in every state, and clear and send come to its left.
+- At rest the box is one line: share, text, mic, send. Send is a paper airplane at the far right, a disabled icon while the box is empty and a blue button with text. The mic and Send never move. Clear shows with text, left of the mic. Tony, 2026-12-23: "this keeps the order stable".
 - When the text does not fit one line, the box opens. The text takes the full width, and the buttons go in a row under it. It stays open until the box is empty.
 - It grows to six lines and then scrolls.
 - The box and its buttons have no outlines.

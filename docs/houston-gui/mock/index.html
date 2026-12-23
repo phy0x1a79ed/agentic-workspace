@@ -69,7 +69,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 #box.open #text{padding:9px 12px 5px}
 #text::placeholder{color:var(--tx3)}
 .ic{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:var(--tx2);flex:none}
-#send{background:var(--ac);color:#fff}
+#send{transition:background .15s}#send:enabled{background:var(--ac);color:#fff}#send:disabled{color:var(--tx3);cursor:default}#send svg{transform:translate(-1px,1px)}
 #mic.rec{background:var(--dng);color:#fff}
 #live{grid-area:1/1/2/4;padding:9px 12px 5px;line-height:24px;max-height:158px;overflow-y:auto;overflow-wrap:anywhere;min-height:38px}#live i{color:var(--tx2)}#live i:empty::before{content:"Listening";color:var(--tx3)}
 #wave{grid-area:2/2;display:flex;align-items:center;gap:3px;height:44px;padding:0 10px;overflow:hidden;justify-content:flex-end}#wave u{flex:none;width:3px;border-radius:2px;background:var(--tx2)}
@@ -191,8 +191,8 @@ input::-webkit-search-cancel-button{display:none}
       <div id="live" aria-live="polite"><span></span><i></i></div><div id="wave" aria-hidden="true"></div>
       <div id="tools">
         <button class="ic" id="clear" aria-label="Clear the message" hidden></button>
-        <button class="ic" id="send" aria-label="Send" hidden></button>
         <button class="ic" id="mic" aria-label="Dictate"></button>
+        <button class="ic" id="send" aria-label="Send" disabled></button>
       </div>
     </div>
   </footer>
@@ -226,7 +226,7 @@ const P={
  back:'<path d="M15 5l-7 7 7 7"/>',plus:'<path d="M12 5v14M5 12h14"/>',x:'<path d="M6 6l12 12M18 6L6 18"/>',
  mic:'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/>',stop:'<rect x="7" y="7" width="10" height="10" rx="2"/>',
  keys:'<rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 15h8"/>',
- up:'<path d="M12 19V5M6 11l6-6 6 6"/>',events:'<path d="M5 4h14v12H9l-4 4z"/>',folder:'<path d="M3 6h6l2 2h10v11H3z"/>',
+ up:'<path d="M21 3L10 14M21 3l-6.500 18-4.500-7-7-4.500z"/>',events:'<path d="M5 4h14v12H9l-4 4z"/>',folder:'<path d="M3 6h6l2 2h10v11H3z"/>',
  file:'<path d="M6 3h8l4 4v14H6zM14 3v4h4"/>',image:'<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M4 18l5-5 4 4 3-3 4 4"/>',
  camera:'<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',paste:'<path d="M8 5H5v16h14V5h-3"/><rect x="8" y="3" width="8" height="4" rx="1"/>',
  plan:'<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',down:'<path d="M6 9l6 6 6-6"/>',chev:'<path d="M9 5l7 7-7 7"/>',tick:'<path d="M5 12l5 5 9-10"/>',ask:'<circle cx="12" cy="12" r="9"/><path d="M9.500 9.500a2.500 2.500 0 114 2c-1 .7-1.500 1.200-1.500 2M12 16.500h.01"/>',key:'<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/>',find:'<circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/>',gear:'<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',pulse:'<path d="M3 12h4l3-7 4 14 3-7h4"/>',easel:'<rect x="4" y="4" width="16" height="11" rx="2"/><path d="M12 15v2M8 21l4-4 4 4"/>',power:'<path d="M12 3v9M7 6.500a8 8 0 1010 0"/>',tree:'<path d="M4 6h14M8 6v6a2 2 0 002 2h8M8 12v5a2 2 0 002 2h4"/>',rack:'<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.500h.01M8 16.500h.01"/>',term:'<path d="M5 7l5 5-5 5M12 18h7"/>'};
@@ -286,8 +286,8 @@ function fit(){
  text.style.overflowY=open&&want>cap?'auto':'hidden';
 }
 function draw(){
- const had=$('send').hidden,has=!!text.value||!!rec;
- $('send').hidden=$('clear').hidden=!has;
+ const had=$('clear').hidden,has=!!text.value||!!rec;
+ $('clear').hidden=$('send').disabled=!has;
  fit();if(had===has&&has)fit();
 }
 const near=()=>msgs.scrollHeight-msgs.scrollTop-msgs.clientHeight<90;
