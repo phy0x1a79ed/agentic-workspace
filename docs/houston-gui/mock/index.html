@@ -494,7 +494,7 @@ function drawStatus(){const [,u,e,say,why]=quota[qk],hot=e>105,young=mode==='bor
 ${why2?`<p class="note">${why[0].toUpperCase()+why.slice(1)}. ${hot?'At this pace it runs out before':`At this pace you reach ${e}% by`} the reset, Thursday 3 pm.</p>`:''}
 ${young?'':`<h3 class="sp2">To do<span>${todo.filter(t=>t[0]==='ok').length} of ${todo.length} done</span></h3>${todo.map(([c,t])=>`<div class="td ${c}"><i>${c==='ok'?ic('tick'):''}</i>${t}</div>`).join('')}
 ${Object.entries(run).map(([k,l])=>`<h3 class="sp2">${k}<span>${l.length} running</span></h3>${l.map(([n,t],i)=>`<button class="ln" data-w="${k}" data-i="${i}">${n}<span>${t}</span>${ic('chev')}</button>`).join('')}`).join('')}`}
-<h3>Session</h3><div class="ln"><span>Machine</span>${young?np.m:'oak'}</div><div class="ln"><span>Started</span>${young?'just now':'today, 9:40 am'}</div><div class="ln"><span>Run time</span>${young?'0m':'3h 12m'}</div>
+<h3>Session</h3><div class="ln"><span>Scope</span>${young?'lobby':'garden/spring-beds'}</div><div class="ln"><span>Machine</span>${young?np.m:'oak'}</div><div class="ln"><span>Started</span>${young?'just now':'today, 9:40 am'}</div><div class="ln"><span>Run time</span>${young?'0m':'3h 12m'}</div>
 <button class="term" i="fork">${ic('fork')}Seed new session</button><button class="term" i="term">${ic('term')}Open terminal in workspace</button>`}
 let seen=null;
 function sub(k,i){seen=[k,i];const [n,t,body,now]=run[k][i],[,m]=harness[hk];$('stitle').textContent=n;
@@ -503,7 +503,7 @@ function sub(k,i){seen=[k,i];const [n,t,body,now]=run[k][i],[,m]=harness[hk];$('
  $('sub').inert=false;$('sub').classList.add('on');$('smsgs').scrollTop=1e5}
 const unsub=()=>{seen=null;$('sub').classList.remove('on');$('sub').inert=true};
 $('sback').innerHTML=ic('back');$('sback').onclick=unsub;
-$('status').onclick=e=>{const w=e.target.closest('[data-w]');if(w)sub(w.dataset.w,w.dataset.i);if(e.target.closest('[i=why]')){why2=!why2;drawStatus();bar()}if(e.target.closest('[i=fork]')){show('');fresh({from:'garden/planner'})};if(e.target.closest('[i=term]'))toast('The terminal opens in ~/garden/planner')};
+$('status').onclick=e=>{const w=e.target.closest('[data-w]');if(w)sub(w.dataset.w,w.dataset.i);if(e.target.closest('[i=why]')){why2=!why2;drawStatus();bar()}if(e.target.closest('[i=fork]')){show('');fresh({from:'garden/planner'})};if(e.target.closest('[i=term]'))toast('The terminal opens in ~/garden/spring-beds')};
 const views=['status','exhibits'];let view='',kept='status';
 function show(v){
  if(desk){v||=kept;unsub()}
