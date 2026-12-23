@@ -5,7 +5,6 @@
  */
 import { many } from '../lib/format';
 import { mod, xy, type Point } from '../lib/geometry';
-import { logo } from '../lib/icons';
 import { place, sayJoin, type Join, type Leaf, type Model } from './model';
 
 interface Row {
@@ -235,7 +234,7 @@ export class Wheel {
       this.rows.push(...own);
       this.slices.push({ color: p.color, from, to: y });
     }
-    for (const r of this.rows) { r.el = old.get(r.key); if (r.el) { old.delete(r.key); this.dress(r); } }
+    for (const r of this.rows) { if (r.folded) continue; r.el = old.get(r.key); if (r.el) { old.delete(r.key); this.dress(r); } }
     for (const el of old.values()) el?.remove();
     this.none.hidden = !!this.rows.length;
 
@@ -375,7 +374,7 @@ export class Wheel {
       const join = this.sel && !chosen ? this.model!.joins.get(this.sel)?.find((j) => j.other === l.id) : undefined;
       const said = !this.sel ? '' : chosen ? '<small>tap again to open</small>' : join ? `<small data-k="${l.id}">${sayJoin(join)} ›</small>` : '';
       el.className = `ss${end ? ' end' : ''}${!end && l.id === (this.sel ?? this.current) ? ' me2' : ''}${this.lit === l.id ? ' at' : ''}`;
-      const html = end ? `<span>${esc(l.name)}</span>${said}` : `<b>${logo(l.platform)}<span>${esc(l.name)}</span></b>${said}`;
+      const html = end ? `<span>${esc(l.name)}</span>${said}` : `<b><span>${esc(l.name)}</span></b>${said}`;
       if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
     }
   }
@@ -393,7 +392,8 @@ export class Wheel {
       // A name whose place is off the screen is left out.
       TICKS.filter(([, t]) => this.rad(t) > left + 12).map(([n, t]) => `<text class="t" text-anchor="middle" transform="translate(${at(this.rad(t), 12)}) rotate(${((cut * 180) / Math.PI).toFixed(2)})">${n}</text>`).join('');
     const edge = (x: number) => c[1] + (x - c[0]) * Math.tan(cut);
-    this.haze.style.clipPath = `polygon(0 0,100% 0,100% ${Math.max(0, edge(W))}px,0 ${edge(0)}px)`;
+    // On a wide column the line leaves through the top, so the corners above it lie outside the box.
+    this.haze.style.clipPath = `polygon(0 ${-H}px,100% ${-H}px,100% ${edge(W)}px,0 ${edge(0)}px)`;
     if (!this.loops) return;
     const wedge = (s: { color: string; from: number; to: number }) => `<path d="M56 56L${this.rim(42, s.from)}A42 42 0 ${s.to - s.from > this.L / 2 ? 1 : 0} 1 ${this.rim(42, s.to)}Z" fill="${s.color}" stroke="var(--bg)" stroke-width="3"/>`;
     this.pie.innerHTML = `<svg viewBox="0 0 112 112">${this.slices.length > 1 ? this.slices.map(wedge).join('') : `<circle cx="56" cy="56" r="42" fill="${this.slices[0].color}"/>`}<path fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/></svg>`;
@@ -418,13 +418,15 @@ export class Wheel {
       if (past >= 0 && past < len) pin = r.d = Math.min(stick, stick + len - past - 28);
     });
 
-    let bands = '', lines = '', branches = '';
+    let bands = '', lines = '', branches = '', frozen = '';
     for (const r of this.rows) {
       const color = r.project.color;
       if (r.kind === 'project') {
         // A band in the project's colour, darkened for the white name. Its round end stops at now, clear of the tree.
         if (Math.abs(r.d!) > far) continue;
-        bands += `<path d="M${xy(P(R + 12, r.d! / R))}l${W * 1.2 * Math.cos(tilt(r.d!))} ${W * 1.2 * Math.sin(tilt(r.d!))}" stroke="color-mix(in srgb,${color} 48%,var(--bg))" stroke-width="24" stroke-linecap="round"/>`;
+        const band = `<path d="M${xy(P(R + 12, r.d! / R))}l${W * 1.2 * Math.cos(tilt(r.d!))} ${W * 1.2 * Math.sin(tilt(r.d!))}" stroke="color-mix(in srgb,${color} 48%,var(--bg))" stroke-width="24" stroke-linecap="round"/>`;
+        // The one that stays covers the nodes that pass under it.
+        if (r.d === pin) frozen = band; else bands += band;
       } else if (r.line) {
         const d = off(r.y);
         if (Math.abs(d) > far + 40) continue;
@@ -439,7 +441,7 @@ export class Wheel {
       } else if (r.kind === 'leaf') branches += this.branch(r, off, far, time, P);
     }
     const rings = TICKS.slice(0, 3).map(([, t]) => `<circle cx="${c[0]}" cy="${c[1]}" r="${this.rad(t)}" fill="none" stroke="var(--s3)"/>`).join('');
-    this.web.innerHTML = rings + bands + lines + branches + this.arcs(time, P);
+    this.web.innerHTML = rings + bands + lines + branches + this.arcs(time, P) + frozen;
 
     for (const r of this.rows) {
       if (r.folded) continue;

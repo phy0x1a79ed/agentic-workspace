@@ -79,6 +79,9 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move { axum::serve(listener, http::router(serving)).await });
     tokio::spawn(live::keep_fresh(fresh));
     tokio::spawn(events::keep(app.clone()));
+    // The first read of every journal takes seconds, so no page waits for it.
+    let early = app.clone();
+    tokio::spawn(async move { early.tree.get(http::DAYS_DEFAULT, &early.sessions.current(http::FRESH).await).await });
 
     let status = app.clone();
     let service = basic::register(service, app.clone());
