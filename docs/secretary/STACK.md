@@ -14,7 +14,8 @@ name
 
 ## Waiting on the user
 
-- authenticator trial: step 1 passed on 2026-12-23. Latchkey is on his phone (SM-S942W, Android 17), installed by USB through capella. He said "looks good". Step 2 is set up (cloud dev 7216193, authenticator feat/opus b0515cc3), not yet paired: the relay on deneb at latchkey (direct) and latchkey-cf (through Cloudflare) under his domain, his choice A on 2026-12-23, through the deneb_station role in scope `cloud/latchkey-relay`. Also the plugin on alcor under its own account, and latchkey-sync on capella. He pairs once it is ready.
+- authenticator: a pause of AWM access set and lifted on the phone, with no re-pairing. Asked on 2026-12-23 whether the notice button pauses, and whether cut-off stays.
+- authenticator trial: step 1 passed on 2026-12-23. Latchkey is on his phone (SM-S942W, Android 17), installed by USB through capella. He said "looks good". Step 2 is set up (cloud dev 7216193, authenticator feat/opus b0515cc3). Tony paired at 16:04 on 2026-12-23. `status` was refused (403) after the pairing, and the deploy subagent is finding why: the relay on deneb at latchkey (direct) and latchkey-cf (through Cloudflare) under his domain, his choice A on 2026-12-23, through the deneb_station role in scope `cloud/latchkey-relay`. Also the plugin on alcor under its own account, and latchkey-sync on capella. He pairs once it is ready.
 - name: Iris, Milo, Wren, his own pick, or later with the secretary.
 - Tony renews mizar's Claude sign-in by hand between 2026-12-19 and 2026-12-22, because `credentials` will not exist by then. He was told on 2026-12-17.
 
@@ -34,6 +35,7 @@ name
 - order: how it ships beside the Houston build.
   - Found on 2026-12-21: an agent in the gateway's account can ask the authenticator for codes in the browser plugin's name, with `keys/plugins/browser.key` or with `keys/node.key`. Real logins stay at confirm or never until awm closes both. That takes two changes: the browser plugin gets an account of its own, and the SDK admits callers of `authenticator-codes` only against a pinned browser key. The same hole applies to the `secrets` plugin's design.
   - Found on 2026-12-23: the gateway's account on alcor has passwordless sudo, so any agent there can read the plugin's `pairing.json`, whatever account the plugin runs under. Closing this is Tony's call.
+  - alcor-service-box: Tony, 2026-12-23: "lets make alcor a service only box and prevent agents from running there." No agent works on alcor now. Agents on mizar, capella, lyra and rtmac log in there as tony, with passwordless sudo, and awm's rollout uses the same path. He chose C on 2026-12-23: agents lose their logins on alcor, and one locked-down account can only install awm releases.
 - conversation: "some mechanism which probably involves like a skill among other infrastructure to allow conversations", with "no long essays", "knowing when to talk, knowing when I've finished saying what I needed to say, taking turns". Other agents reuse it. He uses it "mostly from like when I'm driving", and this agent pilots it.
   - Houston's voice decision covers speech to text that Tony checks before he sends it. It has no speech out and no hands-free turn taking.
   - Tony, 2026-12-17: "Let's do the conversation skill at the end."
