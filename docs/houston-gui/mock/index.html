@@ -247,7 +247,16 @@ input::-webkit-search-cancel-button{display:none}
 .desk.fresh :is([i=picks],#_){display:block!important;z-index:5;position:absolute;max-height:none;padding:10px 18px 24px}.desk.fresh [data-open]{display:none!important}.desk.fresh .ss.me2{background:none}
 .born :is([i=rail],#_) [data-v=exhibits]{visibility:hidden}
 .desk :is([i=msgs],[i=smsgs],#_){scrollbar-width:none}.desk .sb{width:14px}.desk .sb i{width:5px;border-radius:3px}.desk .sb:is(:hover,.drag) i{opacity:1}
+/* a cut name shows in full under the pointer, over the chat if it needs the room */
+.ss.tip{z-index:8;max-width:none;pointer-events:none;background:var(--s4);width:max-content;box-shadow:0 4px 18px #0009}
+.ss.tip:not(.end){display:grid;align-content:center}
 .desk .hd{position:absolute;z-index:6;top:0;bottom:0;width:12px;cursor:col-resize;touch-action:none}.desk .hd:is(:hover,.drag){background:linear-gradient(90deg,transparent 4px,var(--s4) 4px 8px,transparent 8px)}
+/* the terminal of the workspace opens below the chat, and folds into its own title */
+:is([i=tty],#_){flex:none;background:#131312;display:flex;flex-direction:column;z-index:1}:is([i=tty],#_)[hidden],.fresh :is([i=tty],#_){display:none}
+.th{display:flex;align-items:center;height:42px;padding:0 4px 0 16px;color:var(--tx2);font-size:13px;flex:none}.th svg{width:17px;height:17px}.th button{height:42px;min-width:42px;display:grid;place-items:center}.th .nm{flex:1;min-width:0;display:flex;align-items:center;gap:9px;text-align:left}.th .nm span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.th [i=tfold] svg{transition:transform .2s}.tdown [i=tfold] svg{transform:rotate(180deg)}
+.tb{height:286px;overflow-y:auto;padding:0 16px 12px;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#d5d2ca;scrollbar-width:thin;scrollbar-color:var(--s4) transparent}.tdown .tb{display:none}.tb pre{margin:0;font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}.tb label{display:flex;gap:8px}.tb input{flex:1;min-width:0;background:none;border:0;outline:0;color:inherit;font:inherit;padding:0}.tb em{font-style:normal;color:#7fb3ff}
+/* on a phone the open terminal has the place of the message box */
+.vw .shell:not(.desk) .tb{height:min(46vh,340px)}.shell:not(.desk) :is([i=foot],#_){display:none}.shell:not(.desk) .tb input{font-size:16px}
 @media(hover:hover){.desk :is(.rail,.tabs) button:not(.on):hover{color:var(--tx)}.desk .ss:not(.end,.me2):hover{background:var(--s2)}.desk :is(.ln,.ex)[data-w]:hover,.desk .ex:hover{color:#fff}.desk :is(.opts,.chips) button:not(.on,:disabled):hover,.desk .term:hover{background:var(--s4)}}
 
 /* In a phone, an element is named by its i attribute, because the board holds many phones and an id may occur once.
@@ -293,6 +302,7 @@ input::-webkit-search-cancel-button{display:none}
     <div i="try"></div>
   </header>
   <div i="msgs"></div>
+  <section i="tty" aria-label="Terminal" hidden><div class="th"><button class="nm" i="tname"></button><button i="tfold"></button><button i="tx" aria-label="Close the terminal"></button></div><div class="tb" i="tb"><pre i="tout"></pre><label><em>$</em><input i="tin" aria-label="Command" autocomplete="off" autocapitalize="off" spellcheck="false"></label></div></section>
   <footer i="foot">
     <button i="end" aria-label="Go to the newest message" inert></button>
     <div i="line" hidden></div>
@@ -514,7 +524,7 @@ function sub(k,i){seen=[k,i];const [n,t,body,now]=run[k][i],[,m]=harness[hk];$('
  $('sub').inert=false;$('sub').classList.add('on');$('smsgs').scrollTop=1e5}
 const unsub=()=>{seen=null;$('sub').classList.remove('on');$('sub').inert=true};
 $('sback').innerHTML=ic('back');$('sback').onclick=unsub;
-$('status').onclick=e=>{const w=e.target.closest('[data-w]');if(w)sub(w.dataset.w,w.dataset.i);if(e.target.closest('[i=why]')){why2=!why2;drawStatus();bar()}if(e.target.closest('[i=fork]')){show('');fresh({from:'garden/planner'})};if(e.target.closest('[i=term]'))toast('The terminal opens in ~/garden/spring-beds')};
+$('status').onclick=e=>{const w=e.target.closest('[data-w]');if(w)sub(w.dataset.w,w.dataset.i);if(e.target.closest('[i=why]')){why2=!why2;drawStatus();bar()}if(e.target.closest('[i=fork]')){show('');fresh({from:'garden/planner'})};if(e.target.closest('[i=term]')){if(!desk)show('');shell(2)}};
 const views=['status','exhibits'];let view='',kept='status';
 function show(v){
  if(desk){v||=kept;unsub()}
@@ -849,16 +859,26 @@ if(desk){$('top').insertAdjacentHTML('afterbegin','<div class="mist" aria-hidden
  root.addEventListener('pointerdown',e=>{if(!e.target.closest('[i=srail],[data-v=machines]'))menu(false)});root.addEventListener('keydown',e=>{if(e.key==='Escape')menu(false)});
  columns();show('status')}
 
+/* the terminal: 0 closed, 1 folded, 2 open. tmux keeps it alive while it is closed. */
+let tty=0;$('tout').innerHTML='<em>~/garden/spring-beds</em>\n$ git status --short\n M watering.md\n?? calendar.md';$('tname').innerHTML=ic('term')+'<span>garden/spring-beds on oak</span>';$('tfold').innerHTML=ic('down');$('tx').innerHTML=ic('x');if(desk)$('foot').after($('tty'));
+function shell(n,focus=true){const b=near();tty=n;$('tty').hidden=!n;$('tty').classList.toggle('tdown',n===1);root.classList.toggle('shell',n===2);$('tfold').ariaLabel=$('tname').ariaLabel=n===1?'Open the terminal':'Fold the terminal';$('tb').scrollTop=1e5;if(b)bottom();if(n===2&&focus)$('tin').focus({preventScroll:true})}
+$('tfold').onclick=$('tname').onclick=()=>shell(tty===1?2:1);$('tx').onclick=()=>shell(0);$('tb').onclick=()=>{if(!String(getSelection()))$('tin').focus({preventScroll:true})};
+$('tin').onkeydown=e=>{if(e.key!=='Enter')return;const c=e.target.value.trim(),o={ls:'beds.csv  calendar.md  watering.md',pwd:'~/garden/spring-beds','git status':' M watering.md\n?? calendar.md'};$('tout').append(`\n$ ${c}`+(c?`\n${o[c]||'This is a sample terminal.'}`:''));e.target.value='';$('tb').scrollTop=1e5};
+if(desk){let tip;const off=()=>{tip?.remove();tip=null};
+ $('sessions').addEventListener('pointerover',e=>{off();const r=e.target.closest('.ss'),n=r?.querySelector('span');if(!n||e.pointerType==='touch'||n.scrollWidth<=n.clientWidth)return;const a=$('spin').getBoundingClientRect(),b=root.getBoundingClientRect();
+  tip=document.createElement('div');tip.className=(r.classList.contains('end')?'ss end':'ss')+' tip';tip.innerHTML=r.innerHTML;tip.style.cssText=`left:${a.left-b.left}px;top:${a.top-b.top}px;transform:${r.style.transform}`;root.append(tip)});
+ for(const n of['pointerleave','pointerdown','wheel'])$('sessions').addEventListener(n,off,{passive:true})}
+
 const scrolls=['msgs','status','exhibits','machines','smsgs'];
 return {
  /* opens a view */
- place(open){home(false);show('');unsub();panel(false);open({fresh,picks,home,overview,show,sub,panel,sure,system:k=>{sview=k;drawMachines()}})},
- snap:()=>({home:!$('home').classList.contains('off'),tab,view,kept,seen,openM,sview,cutAt,cutM,netM,svcAt,jobOn,hid:[...hid],hk,qk,why2,none:!ex.length,draft:mode?chatIn:text.value,mode:desk||$('home').classList.contains('off')?mode:'',cols,np,from,first,picking:!$('picks').hidden,kin:mode==='fresh'?text.value:kin,wheel:centre(),info,sel,lk,before,at:scrolls.map(n=>$(n).scrollTop)}),
+ place(open){home(false);shell(0);show('');unsub();panel(false);open({fresh,picks,home,overview,show,sub,panel,sure,system:k=>{sview=k;drawMachines()}})},
+ snap:()=>({home:!$('home').classList.contains('off'),tab,view,kept,seen,openM,sview,cutAt,cutM,netM,svcAt,jobOn,hid:[...hid],hk,qk,why2,none:!ex.length,draft:mode?chatIn:text.value,mode:desk||$('home').classList.contains('off')?mode:'',cols,np,from,first,picking:!$('picks').hidden,kin:mode==='fresh'?text.value:kin,wheel:centre(),info,sel,lk,before,tty,at:scrolls.map(n=>$(n).scrollTop)}),
  restore(d){unsub();panel(false);
   if(d.none){ex=[];events()}hk=d.hk|0;drawModel();gauge(d.qk|0);why2=!!d.why2;drawStatus();
   openM=d.openM||'';sview=d.sview||'res';cutAt=d.cutAt??-1;cutM=d.cutM||'';netM=d.netM||'';svcAt=d.svcAt??-1;hid=new Set(d.hid||[]);jobOn=d.jobOn||[];if(d.draft){text.value=d.draft;draw()}
   if(d.cols){cols=d.cols;columns()}info=!!d.info;sel=info?d.sel??-1:-1;lk=sel<0?-1:d.lk??-1;before=d.before||0;home(!!d.home);overview(d.tab||'sessions');show(d.view||'');if(d.seen&&run[d.seen[0]]?.[d.seen[1]])sub(...d.seen);
-  kept=d.kept||'status';if(tab==='sessions'&&d.wheel)go(d.wheel);scrolls.forEach((n,i)=>$(n).scrollTop=d.at?.[i]||0);np=MODELS[d.np?.h]?.[d.np.k]?d.np:np;kin=d.kin||'';if(d.mode){fresh({from:d.from});if(d.mode==='born')born(d.first);else if(d.picking)picks(true)}}}}
+  shell(d.tty|0,false);kept=d.kept||'status';if(tab==='sessions'&&d.wheel)go(d.wheel);scrolls.forEach((n,i)=>$(n).scrollTop=d.at?.[i]||0);np=MODELS[d.np?.h]?.[d.np.k]?d.np:np;kin=d.kin||'';if(d.mode){fresh({from:d.from});if(d.mode==='born')born(d.first);else if(d.picking)picks(true)}}}}
 
 /* the board */
 const by=i=>document.getElementById(i);
