@@ -89,7 +89,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 :is([i=kb],#_){flex:none;height:290px;background:#111;padding:12px 6px;display:none;flex-direction:column;gap:9px}
 :is([i=kb],#_) div{display:flex;gap:6px;justify-content:center;flex:1}
 :is([i=kb],#_) span{flex:0 1 32px;background:#333;border-radius:6px;display:grid;place-items:center;font-size:18px}
-:is([i=kb],#_) .sp{flex-basis:190px;font-size:13px}
+:is([i=kb],#_) .sp{flex-basis:170px;font-size:13px}:is([i=kb],#_) .fn{flex-basis:50px;font-size:14px;background:#444}
 
 /* a new session: an empty chat, with what it will run on above the message box */
 .fresh :is([i=top],#_) :is([i=more],[i=gauge],[i=try],small),.fresh .work,.fresh .old,.born .old,.born :is([i=top],#_) .bdg{display:none}.fresh .who{pointer-events:none}
@@ -257,7 +257,8 @@ input::-webkit-search-cancel-button{display:none}
 .tb{height:286px;overflow-y:auto;padding:0 16px 12px;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#d5d2ca;scrollbar-width:thin;scrollbar-color:var(--s4) transparent}.tdown .tb{display:none}.tb pre{margin:0;font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}.tb label{display:flex;gap:8px}.tb input{flex:1;min-width:0;background:none;border:0;outline:0;color:inherit;font:inherit;padding:0}.tb em{font-style:normal;color:#7fb3ff}
 /* the keys that a phone's keyboard lacks */
 .keys{display:none}.shell2:not(.desk) .keys{display:flex;flex:none;gap:4px;padding:6px 8px;overflow-x:auto;scrollbar-width:none}.keys button{flex:1 0 auto;min-width:36px;height:38px;border-radius:10px;background:var(--s2);font:13px ui-monospace,Menlo,monospace;padding:0 8px}.keys .on{background:var(--ac);color:#fff}
-/* on a phone the open terminal has the place of the message box */
+/* on a phone the open terminal has the place of the message box, and of the bottom bar, with the keyboard below it */
+.shell2:not(.desk) :is([i=home],#_){padding-bottom:0}.shell2:not(.desk) :is([i=hrail],#_){display:none}
 .vw .shell:not(.desk) .tb{height:min(46vh,340px)}.shell:not(.desk) :is([i=foot],#_){display:none}.shell:not(.desk) .tb input{font-size:16px}
 @media(hover:hover){.desk :is(.rail,.tabs) button:not(.on):hover{color:var(--tx)}.desk .ss:not(.end,.me2):hover{background:var(--s2)}.desk :is(.ln,.ex)[data-w]:hover,.desk .ex:hover{color:#fff}.desk :is(.opts,.chips) button:not(.on,:disabled):hover,.desk .term:hover{background:var(--s4)}}
 
@@ -283,7 +284,7 @@ input::-webkit-search-cancel-button{display:none}
  .vw.solo .pic{position:fixed;clip-path:none;inset:0;z-index:20;height:auto;border-radius:0}
  body.solo #views{display:block;position:fixed;z-index:21;left:0;top:44%;height:64px;width:15px;border-radius:0 8px 8px 0;background:var(--ac);color:#fff;font-size:11px;line-height:15px;writing-mode:vertical-rl;text-align:center}
 }
-@media(min-width:700px) and (hover:hover){:is([i=phone],#_).typing :is([i=kb],#_){display:flex}}
+@media(min-width:700px) and (hover:hover){:is([i=phone],#_):is(.typing,.shell2:not(.desk)) :is([i=kb],#_){display:flex}.shell2:not(.desk) :is([i=home],#_){bottom:290px}.vw .shell2:not(.desk) .tb{height:210px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
@@ -469,7 +470,7 @@ function panel(on){const n=near();$('panel').hidden=!on;$('share').innerHTML=ic(
 $('share').onclick=()=>{if(desk)return toast('The file picker opens. Paste and drop work too');if($('panel').hidden){text.blur();panel(true)}else{panel(false);text.focus()}};
 $('panel').onclick=e=>{const b=e.target.closest('button');if(!b)return;toast(b.dataset.l+' opens the phone\'s own picker')};
 msgs.addEventListener('pointerdown',()=>{$('top').classList.remove('lab');$('gauge').ariaExpanded='false';panel(false);text.blur()});
-$('kb').innerHTML=['1234567890','qwertyuiop','asdfghjkl','zxcvbnm'].map(r=>`<div>${[...r].map(c=>`<span>${c}</span>`).join('')}</div>`).join('')+'<div><span class="sp">English</span></div>';
+$('kb').innerHTML=['1234567890','qwertyuiop','asdfghjkl','⇧zxcvbnm⌫'].map(r=>`<div>${[...r].map(c=>`<span>${c}</span>`).join('')}</div>`).join('')+'<div><span class="fn">?123</span><span>,</span><span class="sp">English</span><span>.</span><span class="fn">↵</span></div>';
 
 /* the overview and its views */
 /* Everything the session shows or asks is an exhibit, newest first. One with options and no answer is waiting. */
@@ -859,7 +860,7 @@ if(desk){$('top').insertAdjacentHTML('afterbegin','<div class="mist" aria-hidden
 let tty=0,host='';const OUT={'':'<em>~/garden/spring-beds</em>\n$ git status --short\n M watering.md\n?? calendar.md'};$('tout').innerHTML=OUT[''];$('tfold').innerHTML=ic('down');$('tx').innerHTML=ic('x');if(desk)$('foot').after($('tty'));
 /* on: a machine, or nothing for the workspace of the open chat. On a phone a machine's terminal opens in Systems, above the bottom bar. */
 function shell(n,focus=true,on=host){const b=near();tty=n;if(on!==host){OUT[host]=$('tout').innerHTML;$('tout').innerHTML=OUT[on]??'<em>~</em>';host=on}if(!desk)on?$('srail').before($('tty')):$('foot').before($('tty'));
- $('tname').innerHTML=ic('term')+`<span>${on||'garden/spring-beds on oak'}</span>`;$('tty').hidden=!n;$('tty').classList.toggle('tdown',n===1);root.classList.toggle('shell',n===2&&!on);root.classList.toggle('shell2',n===2);$('tfold').ariaLabel=$('tname').ariaLabel=n===1?'Open the terminal':'Fold the terminal';$('tb').scrollTop=1e5;if(b)bottom();bar2();if(n===2&&focus)$('tin').focus({preventScroll:true})}
+ $('tname').innerHTML=ic('term')+`<span>${on||'garden/spring-beds on oak'}</span>`;$('tty').hidden=!n;$('tty').classList.toggle('tdown',n===1);root.classList.toggle('shell',n===2&&!on);root.classList.toggle('shell2',n===2);$('tfold').ariaLabel=$('tname').ariaLabel=n===1?'Open the terminal':'Fold the terminal';$('tb').scrollTop=1e5;if(b)bottom();if(tab==='sessions'&&on)drawTree();bar2();if(n===2&&focus)$('tin').focus({preventScroll:true})}
 $('keys').innerHTML=['Esc','Tab','Ctrl','\u2190','\u2193','\u2191','\u2192','|','/'].map(k=>`<button tabindex="-1">${k}</button>`).join('');$('keys').onmousedown=e=>e.preventDefault();
 $('keys').onclick=e=>{const k=e.target.closest('button'),t=k?.textContent;if(t==='Ctrl')k.classList.toggle('on');else if(t==='|'||t==='/')$('tin').setRangeText(t,$('tin').selectionStart,$('tin').selectionEnd,'end')};
 $('tfold').onclick=$('tname').onclick=()=>shell(tty===1?2:1);$('tx').onclick=()=>shell(0);$('tb').onclick=()=>{if(!String(getSelection()))$('tin').focus({preventScroll:true})};
