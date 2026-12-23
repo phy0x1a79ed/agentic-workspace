@@ -250,7 +250,7 @@ let tt;const toast=(m,undo,after)=>{const t=$('toast');clearTimeout(tt);t.textCo
 const state=s=>{$('work').hidden=!s};
 /* Stop takes two taps. The first arms it for 3 seconds, and a double tap counts as one. */
 let armed=0,disarm;
-const arm=on=>{armed=on?Date.now():0;clearTimeout(disarm);$('halt').classList.toggle('sure',on);$('halt').textContent=on?'Tap to stop':'Stop';if(on)disarm=setTimeout(()=>arm(false),3000)};
+const arm=on=>{armed=on?Date.now():0;clearTimeout(disarm);$('halt').classList.toggle('sure',on);$('halt').textContent=on?'Confirm':'Stop';if(on)disarm=setTimeout(()=>arm(false),3000)};
 $('halt').onclick=()=>{if(!armed)arm(true);else if(Date.now()-armed>350){arm(false);state(false)}};
 addEventListener('pointerdown',e=>{if(armed&&e.target!==$('halt'))arm(false)});
 
