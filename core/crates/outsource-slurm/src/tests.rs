@@ -40,7 +40,7 @@ fn rig() -> Rig {
         ("sbatch", SBATCH),
         (
             "squeue",
-            "echo \"squeue $*\" >> $D/calls.log\ncase \"$*\" in *%C) printf '16\\n4\\n'; exit;; esac\nfor f in $D/q/*; do [ -e \"$f\" ] || continue; p=$(cat $f); grep -q \"^State:.[RSD]\" /proc/$p/status 2>/dev/null && echo \"$(basename $f) RUNNING\"; done; true",
+            "echo \"squeue $*\" >> $D/calls.log\ncase \"$*\" in *%j) printf '16 outsource\\n4 my outsource\\n'; exit;; esac\nfor f in $D/q/*; do [ -e \"$f\" ] || continue; p=$(cat $f); grep -q \"^State:.[RSD]\" /proc/$p/status 2>/dev/null && echo \"$(basename $f) RUNNING\"; done; true",
         ),
         ("sinfo", "echo \"sinfo $*\" >> $D/calls.log\necho 90/8/2/100"),
         ("sshare", "echo \"sshare $*\" >> $D/calls.log\ncat $D/share.txt"),
@@ -131,7 +131,7 @@ async fn the_cluster_load_is_read_once_an_hour() {
     let r = rig();
     until(|| r.be.load().is_some()).await;
     let load = r.be.load().unwrap();
-    assert_eq!((&load["mine"], &load["others"], &load["unit"], &load["total"]), (&json!(20), &json!(70), &json!("cores"), &json!(100)));
+    assert_eq!((&load["mine"], &load["jobs"], &load["others"], &load["unit"], &load["total"]), (&json!(20), &json!(16), &json!(70), &json!("cores"), &json!(100)));
     until(|| r.be.load().is_some() && r.count("sinfo") == 2).await;
     let calls = r.be.calls();
     assert!(calls[1].0 - calls[0].0 >= LOAD_EVERY);

@@ -15,7 +15,7 @@ name = "houston-node"
 major = 1
 level = "public"
 user = false
-verbs = ["list", "text", "raw", "upload"]
+verbs = ["list", "text", "raw", "upload", "shell"]
 
 [needs]
 secrets = []

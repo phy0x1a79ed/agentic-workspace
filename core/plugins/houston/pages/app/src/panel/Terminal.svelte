@@ -6,14 +6,14 @@
   import { app, type Shell } from '../lib/state.svelte';
 
   /** One tmux session, of a scope or of a machine. */
-  let { at, folded }: { at: Shell; folded: boolean } = $props();
+  let { at }: { at: Shell } = $props();
 
-  type Status = 'connecting' | 'live' | 'ended' | 'down';
+  type Status = 'connecting' | 'live' | 'down';
   let status = $state<Status>('connecting');
   let why = $state('');
   let ctrl = $state(false);
   let host: HTMLElement | undefined = $state();
-  const act = { paste: async () => {}, press: (_: string) => {}, again: () => {} };
+  const act = { paste: async () => {}, press: (_: string) => {} };
 
   const BACKOFF_MS = [500, 1000, 2000, 4000, 8000];
   const bytes = new TextEncoder();
@@ -61,7 +61,8 @@
       sock.onclose = () => {
         if (gone || ws !== sock) return;
         ws = null;
-        if (why === 'exit') { status = 'ended'; return; }
+        // The shell ended, or Ctrl+D at its prompt left it running.
+        if (why === 'exit' || why === 'left') { app.tty = false; return; }
         status = 'down';
         retry = setTimeout(() => connect(), BACKOFF_MS[Math.min(attempt++, BACKOFF_MS.length - 1)]);
       };
@@ -79,7 +80,6 @@
       }
     };
     act.press = (seq: string) => { send(seq); term.focus(); };
-    act.again = () => { why = ''; connect(); };
 
     return () => { gone = true; clearTimeout(retry); resized.disconnect(); ws?.close(); term.dispose(); };
   });
@@ -87,12 +87,11 @@
   const keep = (e: PointerEvent) => e.preventDefault();
 </script>
 
-<div class="tb" class:gone={folded}>
+<div class="tb">
   <div class="screen" bind:this={host}></div>
   {#if status !== 'live'}
     <div class="over">
-      {#if status === 'connecting'}Connecting{:else if status === 'down'}No connection. Trying again
-      {:else}The shell ended. <button onclick={() => act.again()}>Start again</button>{/if}
+      {status === 'connecting' ? 'Connecting' : 'No connection. Trying again'}
     </div>
   {/if}
 </div>
@@ -105,8 +104,6 @@
 
 <style>
   .tb { position: relative; padding: 0 10px 8px 16px; }
-  .gone { display: none; }
   .screen { height: 100%; overflow: hidden; }
   .over { position: absolute; z-index: 2; inset: 0 0 auto; padding: 4px 16px 8px; background: #131312; color: var(--tx2); display: flex; gap: 12px; }
-  .over button { color: #9cc2ff; }
 </style>

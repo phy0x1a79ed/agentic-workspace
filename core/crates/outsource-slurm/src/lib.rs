@@ -28,6 +28,8 @@ const MISSING_GRACE: Duration = Duration::from_secs(150);
 const KILLED: [&str; 7] = [OOM, "TIMEOUT", "NODE_FAIL", "CANCELLED", "BOOT_FAIL", "DEADLINE", "PREEMPTED"];
 const OOM: &str = "OUT_OF_MEMORY";
 const OOM_POLL_S: u64 = 5;
+/// The name of each job this backend sends.
+const JOB_NAME: &str = "outsource";
 /// How long a reading of the cluster's load serves.
 const LOAD_EVERY: Duration = Duration::from_secs(3600);
 /// Queue wait at fair-share factor 0; the wait scales with `(1 - factor)^2`.
@@ -276,15 +278,17 @@ fn parse_reply(text: &str) -> Reply {
     r
 }
 
-/// `{mine, others, unit, total, at}` from the `#load` section: the person's running jobs, and
-/// everybody else's on the whole cluster. A default account has no share of its own to fill.
+/// `{mine, jobs, others, unit, total, at}` from the `#load` section: the person's running jobs, how
+/// much of that is outsourced, and everybody else's on the whole cluster. A default account has no share of its own to fill.
 fn parse_load(lines: &[String], unit: &str) -> Option<Value> {
     let (states, mine) = lines.split_first()?;
     let states: Vec<u64> = states.split('/').map(|n| n.parse().ok()).collect::<Option<_>>()?;
     let [allocated, _, _, total] = states[..] else { return None };
-    let mine: u64 = mine.iter().filter_map(|n| n.parse::<u64>().ok()).sum();
+    let mine: Vec<(u64, &str)> = mine.iter().filter_map(|l| l.split_once(' ')).filter_map(|(n, name)| Some((n.parse().ok()?, name))).collect();
+    let jobs: u64 = mine.iter().filter(|(_, name)| *name == JOB_NAME).map(|(n, _)| n).sum();
+    let mine: u64 = mine.iter().map(|(n, _)| n).sum();
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
-    Some(json!({"mine": mine, "others": allocated.saturating_sub(mine), "unit": unit, "total": total, "at": at}))
+    Some(json!({"mine": mine, "jobs": jobs, "others": allocated.saturating_sub(mine), "unit": unit, "total": total, "at": at}))
 }
 
 /// The task script's job part: `cmd` run beside a watcher that ends the task once the kernel
@@ -354,7 +358,7 @@ impl Inner {
 
     /// What the cluster hands out, and the `sinfo` and `squeue` formats that count it.
     fn unit(&self) -> (&'static str, &'static str, &'static str) {
-        if self.cfg.node_cpus.is_some() { ("nodes", "%F", "%D") } else { ("cores", "%C", "%C") }
+        if self.cfg.node_cpus.is_some() { ("nodes", "%F", "%D %j") } else { ("cores", "%C", "%C %j") }
     }
 
     /// The job's `sbatch` options: `flags`, then each consumable option the job counts.
@@ -395,7 +399,7 @@ impl Inner {
         body += &write(&script_path, &task);
         let mut args = vec![format!("--array=0-{}", queue.jobs.len() - 1)];
         args.extend(flags.iter().cloned());
-        args.extend(["--job-name=outsource".into(), format!("--output={}/slurm-%A_%a.out", dir.display()), script_path.display().to_string()]);
+        args.extend([format!("--job-name={JOB_NAME}"), format!("--output={}/slurm-%A_%a.out", dir.display()), script_path.display().to_string()]);
         body + &format!("r=$({} 2>&1 | tr '\\n' ' ')\necho \"#sbatch {key} $r\"\n", self.cmd("sbatch", &args))
     }
 

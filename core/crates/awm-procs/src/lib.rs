@@ -22,6 +22,20 @@ pub struct Owner {
     pub name: Option<String>,
 }
 
+/// The variable that marks an outsourced job, for every process it starts.
+const JOB_MARK: &str = "OUTSOURCE_PROMISE";
+/// How the control group of awm's services, of its singletons and of each agent's command begins.
+const AWM_GROUP: &str = "/awm";
+
+/// Whose work a process does, when that is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Work {
+    /// An outsourced job.
+    Job,
+    /// An agent, or awm itself.
+    Agent,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Proc {
     pub pid: u32,
@@ -32,6 +46,7 @@ pub struct Proc {
     /// The share of the whole machine's CPU since the scan before, in percent. 0 on the first scan.
     pub cpu: f64,
     pub owner: Option<Owner>,
+    pub work: Option<Work>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -48,6 +63,7 @@ struct Seen {
     start: u64,
     ticks: u64,
     env: Option<Owner>,
+    work: Option<Work>,
 }
 
 /// Reads every process, and remembers their CPU time between scans.
@@ -84,10 +100,11 @@ impl Scanner {
             .map(|(&pid, s)| {
                 let old = self.seen.remove(&pid).filter(|o| o.start == s.start);
                 let used = s.ticks.saturating_sub(old.as_ref().map_or(0, |o| o.ticks));
-                let env = old.map_or_else(|| env_owner(pid), |o| o.env);
+                let (env, work) = old.map_or_else(|| marks(pid), |o| (o.env, o.work));
                 let owner = above(pid, &stats, &claude).or(env.as_ref()).cloned();
-                seen.insert(pid, Seen { start: s.start, ticks: s.ticks, env });
-                Proc { pid, name: program(pid, &s.name), rss: s.pages * page, cpu: spent.map_or(0.0, |t| 100.0 * used as f64 / t as f64), owner }
+                seen.insert(pid, Seen { start: s.start, ticks: s.ticks, env, work });
+                let work = work.or(owner.as_ref().map(|_| Work::Agent));
+                Proc { pid, name: program(pid, &s.name), rss: s.pages * page, cpu: spent.map_or(0.0, |t| 100.0 * used as f64 / t as f64), owner, work }
             })
             .collect();
         (self.seen, self.machine) = (seen, machine);
@@ -144,9 +161,17 @@ fn above<'a>(mut pid: u32, stats: &HashMap<u32, Stat>, sessions: &'a HashMap<u32
     None
 }
 
-/// Who the environment that `pid` started with names. Another user's process does not show its own.
-fn env_owner(pid: u32) -> Option<Owner> {
-    owner_in(&std::fs::read(format!("/proc/{pid}/environ")).ok()?)
+/// Who the environment that `pid` started with names, and whose work it does. Another user's process does not show
+/// its environment, and shows its control group.
+fn marks(pid: u32) -> (Option<Owner>, Option<Work>) {
+    let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+    let group = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+    (owner_in(&env), work_in(&env, &group))
+}
+
+fn work_in(env: &[u8], group: &str) -> Option<Work> {
+    let job = env.split(|b| *b == 0).any(|kv| kv.strip_prefix(JOB_MARK.as_bytes()).is_some_and(|v| v.starts_with(b"=")));
+    job.then_some(Work::Job).or_else(|| group.contains(AWM_GROUP).then_some(Work::Agent))
 }
 
 /// The variables only label a process here, so a session key is read and not checked.
@@ -182,6 +207,14 @@ mod tests {
             assert_eq!(owner_in(env.as_bytes()), Some(Owner { platform, session, name: None }), "{env:?}");
         }
         assert_eq!(owner_in(b"HOME=/home/u\0AWM_HARNESS=\0XAWM_HARNESS=cx\0"), None);
+    }
+
+    #[test]
+    fn a_job_is_a_job_also_under_awm_and_a_strange_process_is_nobodys() {
+        let awm = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/awm.service\n";
+        assert_eq!(work_in(b"HOME=/h\0OUTSOURCE_PROMISE=p1\0", awm), Some(Work::Job));
+        assert_eq!(work_in(b"HOME=/h\0", awm), Some(Work::Agent));
+        assert_eq!(work_in(b"XOUTSOURCE_PROMISE=p1\0", "0::/system.slice/docker.service\n"), None);
     }
 
     #[test]

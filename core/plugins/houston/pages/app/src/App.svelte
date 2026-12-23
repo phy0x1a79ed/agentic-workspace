@@ -64,7 +64,7 @@
   else if (!app.desk && app.view) app.show('');
 }} />
 
-<div id="frame" class:desk={app.desk} class:slim={app.desk && app.slim} class:fresh={app.fresh} class:shell={app.tty === 2 && !app.isMachine} class:shell2={app.tty === 2} class:under={!chatShown}
+<div id="frame" class:desk={app.desk} class:slim={app.desk && app.slim} class:fresh={app.fresh} class:shell={app.tty && !app.isMachine} class:shell2={app.tty} class:under={!chatShown}
   style:--wl="{app.slim ? 0 : left}px" style:--wr="{right}px" style:--foot="{app.sizes.foot}px" style:--h="{app.sizes.top}px">
   <TopBar />
   {#if app.fresh}

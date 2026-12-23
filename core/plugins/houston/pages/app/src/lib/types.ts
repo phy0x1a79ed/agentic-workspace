@@ -161,7 +161,8 @@ interface Load {
 }
 export interface Hog { name: string; cpu: number; mem: number; platform?: Platform; session?: string }
 /** One sample of the machine history, every 30 s. */
-export interface Coarse extends Load { at: number; top?: Hog[] }
+/** `work` is the CPU load of outsourced jobs and of agents with awm itself, in percent of the machine. */
+export interface Coarse extends Load { at: number; top?: Hog[]; work?: { jobs: number; agents: number } }
 export interface History { at: number; step_s: number; nodes: Record<string, { samples: Coarse[]; seen: number | null }> }
 
 /** A time of the roster: epoch seconds or an ISO string. */
@@ -171,7 +172,7 @@ export interface Link { to: string; key: 'user' | 'service'; network?: string; s
 export interface Backup { name: string; enabled: boolean; last_run: number | null; ok: boolean | null; error: string | null; next_run: number | null }
 export interface Provider {
   id: string; ssh?: string; slots: number; running: number; cpus?: number; mem_mb?: number;
-  load?: { mine: number; others: number; unit: string; total: number; at: number } | null;
+  load?: { mine: number; jobs?: number; others: number; unit: string; total: number; at: number } | null;
 }
 export interface FleetNode {
   node: string;

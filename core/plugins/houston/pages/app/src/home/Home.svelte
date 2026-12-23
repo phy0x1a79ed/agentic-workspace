@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app } from '../lib/state.svelte';
+  import { store } from '../lib/format';
   import { eyes } from '../ui/eyes';
   import Icon from '../ui/Icon.svelte';
   import { scrollbar } from '../ui/scrollbar';
@@ -9,7 +10,9 @@
 
   const off = $derived(!app.desk && !app.home);
   const slim = $derived(app.desk && app.slim);
-  let view = $state<SystemsView>('resources');
+  const kept = store('houston.systems');
+  /** The view of Systems that was open last. On a wide screen the tab carries its name. */
+  let view = $state<SystemsView>(views.find((v) => v.id === kept.get())?.id ?? 'resources');
   let menu = $state(false);
   let page: HTMLElement | undefined = $state();
   let list: HTMLElement | undefined = $state();
@@ -18,6 +21,7 @@
 
   function choose(v: SystemsView) {
     view = v;
+    kept.set(v);
     app.tab = 'systems';
     menu = false;
     if (page) page.scrollTop = 0;
@@ -44,8 +48,8 @@
   <nav class="rail" id="hrail" aria-label="Overviews">
     <button data-v="sessions" class:on={!systems} aria-pressed={!systems} onclick={() => (app.tab = 'sessions')}><i><Icon name="tree" /></i>Sessions</button>
     <button id="new" aria-label="New session" onclick={() => app.openFresh()} {@attach (b: HTMLElement) => eyes(b, app.desk && closed)}><i><svg viewBox="0 0 50 16" aria-hidden="true"></svg></i></button>
-    <button data-v="machines" class:on={systems} aria-pressed={systems} aria-expanded={app.desk ? menu : undefined} onclick={() => { if (app.desk) menu = !menu; else app.tab = 'systems'; }}>
-      <i><Icon name="net" /></i>{app.desk && systems ? views.find((v) => v.id === view)!.name : 'Systems'}{#if app.desk}<Icon name="down" />{/if}
+    <button data-v="machines" class:on={systems} aria-pressed={systems} aria-expanded={app.desk ? menu : undefined} onclick={(e) => { if (app.desk && (e.target as Element).closest('.arr')) menu = !menu; else { menu = false; app.tab = 'systems'; } }} onkeydown={(e) => { if (app.desk && e.key === 'ArrowDown') { e.preventDefault(); menu = true; } }}>
+      <i><Icon name="net" /></i>{app.desk ? views.find((v) => v.id === view)!.name : 'Systems'}{#if app.desk}<span class="arr"><Icon name="down" /></span>{/if}
     </button>
   </nav>
 </section>

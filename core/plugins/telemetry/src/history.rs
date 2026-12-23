@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use awm_harness::claude::ClaudeHome;
-use awm_procs::{Proc, Scanner};
+use awm_procs::{Proc, Scanner, Work};
 use awm_plugin_sdk::{Call, VerbError};
 use serde_json::{json, Map, Value};
 
@@ -62,7 +62,10 @@ pub async fn sample_loop(live: Ring, coarse: Ring) {
         if ring.len() == KEEP {
             ring.pop_front();
         }
-        ring.push_back(fold(&window, top(procs), (now * 1000.0) as u64));
+        let work = work(&procs);
+        let mut sample = fold(&window, top(procs), (now * 1000.0) as u64);
+        sample["work"] = work;
+        ring.push_back(sample);
     }
 }
 
@@ -102,6 +105,12 @@ fn drop_nulls(v: &mut Value) {
         Value::Array(a) => a.iter_mut().for_each(drop_nulls),
         _ => {}
     }
+}
+
+/// The CPU load of outsourced jobs and of agents with awm itself, in percent of the machine. The rest of its load is nobody's here.
+fn work(procs: &[Proc]) -> Value {
+    let of = |work| (procs.iter().filter(|p| p.work == Some(work)).map(|p| p.cpu).sum::<f64>() * 10.0).round() / 10.0;
+    json!({"jobs": of(Work::Job), "agents": of(Work::Agent)})
 }
 
 /// The biggest processes, half of them by CPU and the rest by memory. The parts of one session are
@@ -309,7 +318,7 @@ mod tests {
             "drives": [{"name": "sda", "label": "1 TB SSD", "size": 10, "used": 3, "read": read, "write": 2.0}], "gpus": [{"name": "GPU", "util": 50.0, "temp": null}]});
         let proc = |pid, name: &str, cpu, rss, session: Option<&str>| {
             let owner = session.map(|s| Owner { platform: Platform::Claude, session: Some(s.into()), name: Some("private title".into()) });
-            Proc { pid, name: name.into(), rss, cpu, owner }
+            Proc { pid, name: name.into(), rss, cpu, owner, work: None }
         };
         let mut procs = vec![proc(1, "claude", 1.0, 500, Some("cc01")), proc(2, "cargo", 20.0, 300, Some("cc01")), proc(3, "postgres", 0.0, 900, None)];
         procs.extend((10..30).map(|i| proc(i, "sh", 0.0, 1, None)));
