@@ -31,6 +31,7 @@ use crate::settings::{self, Prefs};
 use crate::start;
 use crate::term;
 use crate::tree::TreeCache;
+use crate::util::{refusal, safe};
 use crate::voice;
 use crate::web::{self, Web};
 
@@ -123,6 +124,15 @@ impl App {
 
     pub fn target(&self, node: &str, id: &str) -> Result<Target, ApiError> {
         Target::new(&self.sessions.known_nodes(), node, id)
+    }
+
+    /// Runs a verb that a person's tap asked for. No answer is a 502, and the callee's own refusal a 422.
+    pub async fn run(&self, tool: &str, verb: &str, args: Value, node: &str, timeout: Duration, otherwise: &str) -> Result<Value, ApiError> {
+        let done = self.fleet.call(tool, verb, args, node, timeout).await.map_err(|e| ApiError::new(502, "node", &e.to_string()))?;
+        if done.get("ok") == Some(&Value::Bool(false)) {
+            return Err(ApiError::new(422, "refused", &refusal(&done, otherwise)));
+        }
+        Ok(done)
     }
 
     pub fn known_node(&self, node: &str) -> Result<(), ApiError> {
@@ -221,13 +231,6 @@ async fn whereabouts(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): 
     app.target(&app.node, &id)?;
     let found = handover::locate(&app, &id).await.ok_or_else(|| ApiError::new(404, "gone", "no machine holds this conversation"))?;
     Ok(Json(json!({"node": found.node})))
-}
-
-/// What a session would hand to a new one.
-async fn handover(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>) -> Reply {
-    app.reader(&headers)?;
-    let given = handover::of(&app, &app.target(&node, &id)?, &node).await?;
-    Ok(Json(serde_json::to_value(given).unwrap_or_default()))
 }
 
 async fn draft(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>) -> Result<Json<Draft>, ApiError> {
@@ -480,7 +483,7 @@ async fn work(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)):
 /// The session a subagent route names, with an origin check for writes.
 fn work_target(app: &App, headers: &HeaderMap, act: bool, (node, id, wid): &(String, String, String)) -> Result<Target, ApiError> {
     if act { app.own_page(headers)? } else { app.reader(headers)? };
-    start::safe(wid, "_-:.", 128).then_some(()).ok_or_else(|| ApiError::new(400, "bad_id", "not a work id"))?;
+    safe(wid, "_-:.", 128).then_some(()).ok_or_else(|| ApiError::new(400, "bad_id", "not a work id"))?;
     app.target(node, id)
 }
 
@@ -516,11 +519,7 @@ async fn retire(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)
     json_body::<Value>(&headers, &body)?;
     app.target(&node, &id)?;
     let args = json!({"to": {"id": id}, "confirm": true});
-    let done = app.fleet.call("reflection", "stop", args, &node, RETIRE_TIMEOUT).await.map_err(|e| ApiError::new(502, "node", &e.to_string()))?;
-    if done["ok"] != json!(true) {
-        let why = done["reason"].as_str().or(done["error"].as_str()).unwrap_or("the node did not retire the session");
-        return Err(ApiError::new(422, "refused", why));
-    }
+    app.run("reflection", "stop", args, &node, RETIRE_TIMEOUT, "the node did not retire the session").await?;
     Ok(Json(json!({})))
 }
 
@@ -600,7 +599,6 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/settings", get(settings::read).post(settings::save))
         .route("/api/where/{id}", get(whereabouts))
         .route("/api/session/{node}/{id}/read", get(read))
-        .route("/api/session/{node}/{id}/handover", get(handover))
         .route("/api/session/{node}/{id}/draft", get(draft).post(save_draft))
         .route("/api/session/{node}/{id}/send", post(send))
         .route("/api/session/{node}/{id}/interrupt", post(interrupt))
@@ -618,7 +616,6 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/session/{node}/{id}/work/{wid}/output", get(work_output))
         .route("/api/session/{node}/{id}/work/{wid}/stop", post(work_stop))
         .route("/api/start", post(start::start))
-        .route("/api/machines", get(machines::machines))
         .route("/api/fleet", get(machines::fleet))
         .route("/api/history", get(machines::history))
         .route("/api/live", get(live::upgrade))
@@ -955,22 +952,16 @@ pub mod tests {
     #[tokio::test]
     async fn the_machines_and_fleet_reads_need_the_sign_in_and_go_to_alcors_telemetry() {
         let site = site();
-        site.fake.say("alcor", "metrics", json!({"node": "lyra", "samples": [{"ts": 5.0, "cpu": 1.0}], "ssh": null}));
         site.fake.say("alcor", "fleet", json!({"nodes": [], "services": [], "edges": [], "mesh": {"nodes": []}}));
         site.fake.say("alcor", "history", json!({"at": 9, "step_s": 30, "nodes": {}}));
-        for uri in ["/api/machines", "/api/machines?node=lyra", "/api/fleet"] {
+        for uri in ["/api/history", "/api/fleet"] {
             assert_eq!(ask(&site, Method::GET, uri, &HeaderMap::new(), HOST, "").await.0, StatusCode::UNAUTHORIZED, "{uri} signed out");
         }
-        let (status, _, body) = ask(&site, Method::GET, "/api/machines?node=lyra&after=4.5", &site.signed_in, HOST, "").await;
-        assert_eq!((status, body["samples"][0]["ts"].as_f64()), (StatusCode::OK, Some(5.0)));
         assert_eq!(ask(&site, Method::GET, "/api/fleet", &site.signed_in, HOST, "").await.0, StatusCode::OK);
         let sent = site.fake.calls.lock().unwrap().iter().map(|c| (c.0.clone(), c.1.clone(), c.2.clone(), c.3.clone())).collect::<Vec<_>>();
-        assert_eq!(sent[0], ("alcor".into(), "telemetry".into(), "metrics".into(), json!({"node": "lyra", "after": 4.5, "wait_s": 20})));
-        assert_eq!(sent[1].2, "fleet");
+        assert_eq!(sent, [("alcor".into(), "telemetry".into(), "fleet".into(), json!({}))]);
         assert_eq!(ask(&site, Method::GET, "/api/history?after=7", &site.signed_in, HOST, "").await.2["step_s"], 30);
         assert_eq!(site.fake.calls.lock().unwrap().last().unwrap().3, json!({"after": 7}));
-        let (status, _, body) = ask(&site, Method::GET, "/api/machines?node=a%20b%3B", &site.signed_in, HOST, "").await;
-        assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some("bad_node")));
         site.fake.script("alcor", "fleet", vec![Err(CallError::Unsupported)]);
         assert_eq!(ask(&site, Method::GET, "/api/fleet", &site.signed_in, HOST, "").await.0, StatusCode::BAD_GATEWAY);
         site.fake.say("alcor", "fleet", json!({"ok": false, "error": "refused"}));

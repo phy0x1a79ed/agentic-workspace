@@ -11,8 +11,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use crate::http::{json_body, ApiError, App};
-use crate::machines::node_name;
-use crate::util::lock;
+use crate::util::{self, lock, safe};
 
 const GROUPS_MAX: usize = 100;
 const HIDDEN_MAX: usize = 200;
@@ -59,7 +58,7 @@ impl Prefs {
     }
 
     fn save(&self, change: Change) -> Result<Kept, ApiError> {
-        let groups_ok = change.groups.as_ref().is_none_or(|g| g.len() <= GROUPS_MAX && g.keys().all(|n| node_name(n)));
+        let groups_ok = change.groups.as_ref().is_none_or(|g| g.len() <= GROUPS_MAX && g.keys().all(|n| safe(n, "._-", 40)));
         let hidden_ok = change.hidden.as_ref().is_none_or(|h| h.len() <= HIDDEN_MAX && h.iter().all(|s| !s.is_empty() && s.len() <= SERVICE_MAX));
         if !groups_ok || !hidden_ok {
             return Err(ApiError::new(400, "bad_settings", "groups are by machine, and hidden lists services"));
@@ -69,9 +68,7 @@ impl Prefs {
             return Err(ApiError::new(409, "changed", "the settings changed on another page"));
         }
         let next = Kept { version: kept.version + 1, groups: change.groups.unwrap_or_else(|| kept.groups.clone()), hidden: change.hidden.unwrap_or_else(|| kept.hidden.clone()) };
-        let tmp = self.file.with_extension("tmp");
-        let written = serde_json::to_vec(&next).map_err(std::io::Error::from).and_then(|bytes| std::fs::write(&tmp, bytes)).and_then(|_| std::fs::rename(&tmp, &self.file));
-        written.map_err(|_| ApiError::new(500, "store", "Houston could not keep the settings"))?;
+        util::save(&self.file, &next).map_err(|_| ApiError::new(500, "store", "Houston could not keep the settings"))?;
         *kept = next.clone();
         Ok(next)
     }

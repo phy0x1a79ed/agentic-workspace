@@ -12,7 +12,7 @@ test('children follow their parent, newest first, and a branch into another proj
   const tree: Tree = {
     nodes: [node('a', 'p', 1), node('b', 'p', 2), node('c', 'p', 3), node('d', 'q', 4), node('z', 'p', 9)],
     edges: [edge('a', 'b', 'started', true), edge('a', 'c', 'scope', true), edge('a', 'd', 'started', true), edge('b', 'c', 'cites', false), edge('b', 'c', 'opened', false)],
-    projects: ['q', 'p'], order: { projects: ['q', 'p'], families: ['a', 'z'] }, at: 0,
+    order: { projects: ['q', 'p'], families: ['a', 'z'] }, at: 0,
   };
   const live = [{ id: 'n', node: 'oak', platform: 'cx', name: 'new', project: null, state: 'busy', started_at: 5 }] as unknown as Session[];
   const m = build(tree, live, new Set());

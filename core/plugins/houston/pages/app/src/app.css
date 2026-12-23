@@ -42,7 +42,6 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 /* a question's line in the chat */
 .bdg{position:absolute;top:-2px;right:-2px;min-width:20px;height:20px;border-radius:10px;background:var(--ac);color:#fff;font-size:12px;font-weight:700;display:grid;place-items:center;padding:0 5px}
 .rail .bdg{font-style:normal;top:-3px;right:4px;min-width:17px;height:17px;font-size:11px}
-.slot:empty{display:none}
 .q{display:flex;gap:10px;width:100%;min-height:40px;padding:8px 0;text-align:left}
 .q svg{flex:none;width:18px;height:18px;margin-top:3px;color:#9cc2ff}.q.done svg{color:var(--tx3)}
 .q span{min-width:0}.q.done span{color:var(--tx2)}.q b{display:block;font-weight:400;color:var(--tx)}
@@ -52,7 +51,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 #foot{flex:none;background:var(--s2);padding:4px 8px calc(20px + env(safe-area-inset-bottom,0px))}
 #foot{position:relative}
 /* the way back to the newest message. It comes up while you scroll down, and leaves at the end or when you scroll up. */
-#end{position:absolute;right:12px;bottom:calc(100% + 10px);width:40px;height:40px;border-radius:50%;background:var(--s3);color:var(--tx2);display:grid;place-items:center;box-shadow:0 2px 12px #0006;opacity:0;transform:translateY(26px);transition:opacity .2s,transform .2s}#end.up{opacity:1;transform:none}#end:hover{color:var(--tx)}
+#end{position:absolute;right:12px;width:40px;height:40px;border-radius:50%;background:var(--s3);color:var(--tx2);display:grid;place-items:center;box-shadow:0 2px 12px #0006;opacity:0;transform:translateY(26px);transition:opacity .2s,transform .2s}#end.up{opacity:1;transform:none}#end:hover{color:var(--tx)}
 .fresh #end{display:none}
 /* With the keyboard or the share panel below, the bar needs no space of its own. */
 #foot.low{padding-bottom:4px}
@@ -75,7 +74,6 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 #panel button{display:flex;flex-direction:column;align-items:center;gap:7px;font-size:13px;color:var(--tx2)}
 #panel i{width:62px;height:62px;border-radius:20px;background:var(--s3);display:grid;place-items:center;color:var(--tx)}
 #panel svg{width:26px;height:26px}
-#panel .on i{background:var(--ac);color:#fff}
 
 /* a new session: an empty chat, with what it will run on above the message box */
 .fresh #top :is(#more,#gauge,small){display:none}.fresh .who{pointer-events:none}
@@ -119,7 +117,6 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .ex span{min-width:0;flex:1}.ex b{display:block;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .term{display:flex;align-items:center;gap:12px;width:100%;min-height:50px;border-radius:18px;background:var(--s3);padding:0 16px;margin-top:22px}.term+.term{margin-top:8px}
 .in h3{font-size:14px;font-weight:600;color:var(--tx2);margin:22px 0 8px}.in h3:first-child{margin-top:4px}
-.bar{height:8px;border-radius:4px;background:var(--s3);overflow:hidden}.bar i{display:block;height:100%;width:38%;background:var(--ac)}
 .ln{display:flex;justify-content:space-between;gap:14px;min-height:36px;align-items:center}
 .sp2{display:flex;justify-content:space-between}.sp2 span{font-weight:400}
 .ln span{color:var(--tx2)}
@@ -180,7 +177,7 @@ input::-webkit-search-cancel-button{display:none}
 .nil{background:repeating-linear-gradient(-55deg,#ef444466 0 2.5px,transparent 2.5px 9px)}.ch .nil{position:absolute;inset:0 0 0 auto;border-left:1.5px solid #ef4444}
 .bars{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;padding-top:9px;font-size:12px;line-height:17px;color:var(--tx3)}.bars p{display:flex;justify-content:space-between;margin:0 0 3px;white-space:nowrap}.bars p b{font-weight:400;color:var(--tx2);font-variant-numeric:tabular-nums}.bars .g{height:6px;border-radius:3px}.bars .g i{transition:width .15s}
 .mx{display:flex;align-items:center;width:100%;min-height:32px;text-align:left}.mx>span:first-child{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.mx.bad>span:first-child{color:#ff9d9d}
-.edit{flex:1;text-align:left;min-height:44px;color:#9cc2ff;font-size:14px}.more2 span{color:var(--tx2);font-size:14px}.more2 b{font-weight:400;color:#ff9d9d}.tog{min-height:44px}.tog i{width:38px;height:22px;border-radius:11px;background:var(--s4);position:relative}.tog i::after{content:'';position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:var(--tx2);transition:transform .15s}.tog[aria-checked=true] i{background:var(--ac)}.tog[aria-checked=true] i::after{background:#fff;transform:translateX(16px)}.tog[aria-checked=false]>span{color:var(--tx3)}.dots{display:flex;align-items:center;gap:12px}.dots>span{min-width:46px;justify-content:center;display:grid;grid-auto-flow:column;grid-auto-columns:20px;align-items:center;justify-items:center}.dots .gn{display:block;text-align:center;font-size:12.5px;color:var(--tx3)}.dots i{width:9px;height:9px;border-radius:50%}.dots .u{background:#a3a199}.dots .d{background:var(--dng);width:11px;height:11px}.dots .o{box-shadow:inset 0 0 0 1.5px var(--tx3)}.dots .n{width:3px;height:3px;background:var(--s4)}.dots svg{width:18px;height:18px;margin:auto;color:var(--tx3)}
+.edit{flex:1;text-align:left;min-height:44px;color:#9cc2ff;font-size:14px}.more2 span{color:var(--tx2);font-size:14px}.more2 b{font-weight:400;color:#ff9d9d}.tog{min-height:44px}.tog i{width:38px;height:22px;border-radius:11px;background:var(--s4);position:relative}.tog i::after{content:'';position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:var(--tx2);transition:transform .15s}.tog[aria-checked=true] i{background:var(--ac)}.tog[aria-checked=true] i::after{background:#fff;transform:translateX(16px)}.tog[aria-checked=false]>span{color:var(--tx3)}.dots{display:flex;align-items:center;gap:12px}.dots>span{min-width:46px;justify-content:center;display:grid;grid-auto-flow:column;grid-auto-columns:20px;align-items:center;justify-items:center}.dots .gn{display:block;text-align:center;font-size:12.5px;color:var(--tx3)}.dots i{width:9px;height:9px;border-radius:50%}.dots .u{background:#a3a199}.dots .d{background:var(--dng);width:11px;height:11px}.dots .o{box-shadow:inset 0 0 0 1.5px var(--tx3)}.dots .n{width:3px;height:3px;background:var(--s4)}
 .where{font-size:13px;color:var(--tx2);margin:-2px 0 8px}
 .hog{font-size:14px;padding:8px 0 0}.hog div{display:flex;gap:10px;min-height:26px}.hog span{margin-left:auto;color:var(--tx2);white-space:nowrap}.hog small{display:block;color:#9cc2ff;font-size:13px;margin:-3px 0 4px}
 .lab2{display:flex;justify-content:space-between;font-size:13px;color:var(--tx2);padding:14px 0 4px}
@@ -192,10 +189,10 @@ input::-webkit-search-cancel-button{display:none}
 .what{padding:6px 0}.what h4,.grp{font-size:13px;font-weight:400;color:var(--tx3);margin:16px 0 2px}.what p{margin:0}.what h3{font-size:18px;font-weight:600;margin:0!important;color:var(--tx)}
 .co{padding:4px 0 20px}.co header{display:flex;align-items:center;gap:10px;font-weight:600;min-height:40px}.co header span{margin-left:auto;font-weight:400;font-size:14px;color:var(--tx2)}.src{display:flex;min-height:30px;align-items:center}.src span{margin-left:auto;font-size:14px;color:var(--tx2)}.co .logo{width:20px;height:20px}
 .job.sender{font-weight:600;min-height:40px;margin-top:10px}
-.fold{display:flex;align-items:center;width:100%;min-height:48px;text-align:left;border-top:1px solid var(--s3)}.fold em{margin-left:auto;font-style:normal;color:var(--tx2);font-size:14px}
+.fold{display:flex;align-items:center;width:100%;min-height:48px;text-align:left}.fold em{margin-left:auto;font-style:normal;color:var(--tx2);font-size:14px}
 .sv{display:flex;gap:10px;align-items:center;min-height:34px}.sv i{width:9px;height:9px;border-radius:50%;background:var(--ok)}.sv .st{display:flex;align-items:center;gap:8px}.sv.bad i{background:var(--dng)}.sv.warn i{background:var(--warn)}.sv.idle i{background:#66645e}.sv span{margin-left:auto;color:var(--tx2);font-size:14px}
-#sure{position:absolute;z-index:3;inset:auto 10px calc(var(--nav) + 8px);--at:calc(100%/6 - 6.67px);background:var(--s4);border-radius:22px;padding:14px;display:grid;grid-template-columns:1fr 1fr;gap:12px 10px;box-shadow:0 6px 24px #0009}#sure::after{content:"";position:absolute;top:calc(100% - 1px);right:var(--at);width:24px;height:12px;margin-right:-12px;background:inherit;clip-path:polygon(0 0,100% 0,50% 100%)}#drop:has(.rail [hidden]) #sure{--at:calc(25% + 8px)}
-#sure[hidden]{display:none}#sure p{grid-column:1/3;margin:0;text-align:center}#sure button{min-height:48px;border-radius:16px;background:var(--s2)}#sure .yes{background:var(--dng);color:#fff}
+#sure{position:absolute;z-index:3;inset:auto 10px calc(var(--nav) + 8px);--at:calc(100%/6 - 6.67px);background:var(--s4);border-radius:22px;padding:14px;display:grid;grid-template-columns:1fr 1fr;gap:12px 10px;box-shadow:0 6px 24px #0009}#sure::after{content:"";position:absolute;top:calc(100% - 1px);right:var(--at);width:24px;height:12px;margin-right:-12px;background:inherit;clip-path:polygon(0 0,100% 0,50% 100%)}
+#sure p{grid-column:1/3;margin:0;text-align:center}#sure button{min-height:48px;border-radius:16px;background:var(--s2)}#sure .yes{background:var(--dng);color:#fff}
 #toast{position:absolute;z-index:9;left:50%;top:76px;transform:translateX(-50%);background:var(--s4);border-radius:18px;padding:8px 16px;font-size:14px;width:max-content;max-width:86%;opacity:0;transition:opacity .2s;pointer-events:none;display:flex;align-items:center;gap:14px}
 #toast.on{opacity:1}#toast button{pointer-events:auto;font-weight:600;color:#9cc2ff;min-height:32px}#toast:not(.on) button{pointer-events:none}
 
@@ -228,22 +225,22 @@ input::-webkit-search-cancel-button{display:none}
 .desk #foot,.desk #foot.low{width:min(752px,calc(100% - 32px));margin:0 auto 16px;border-radius:26px;padding:4px 6px}
 .desk #toast{left:calc(50% + (var(--wl) - var(--wr))/2);max-width:420px}
 /* a new session has no Status yet, so its choices have the right column */
-.desk.fresh #picks{display:block!important;z-index:5;position:absolute;max-height:none;padding:10px 18px 24px}.desk.fresh [data-open]{display:none!important}.desk.fresh .ss.me2{background:none}
+.desk.fresh #picks{display:block!important;z-index:5;position:absolute;max-height:none;padding:10px 18px 24px}.desk.fresh .ss.me2{background:none}
 .desk :is(#msgs,#smsgs){scrollbar-width:none}.desk .sb{width:14px}.desk .sb i{width:5px;border-radius:3px}.desk .sb:is(:hover,.drag) i{opacity:1}
 /* a cut name shows in full under the pointer, over the chat if it needs the room */
 .ss.tip{z-index:8;max-width:none;pointer-events:none;background:var(--s4);width:max-content;box-shadow:0 4px 18px #0009}
 .ss.tip:not(.end){display:grid;align-content:center}
 .desk .hd{position:absolute;z-index:6;top:0;bottom:0;width:12px;cursor:col-resize;touch-action:none}.desk .hd:is(:hover,.drag){background:linear-gradient(90deg,transparent 4px,var(--s4) 4px 8px,transparent 8px)}
 /* the terminal of the workspace opens below the chat, and folds into its own title */
-#tty{flex:none;background:#131312;display:flex;flex-direction:column;z-index:1}#tty[hidden],.fresh #tty{display:none}
+#tty{flex:none;background:#131312;display:flex;flex-direction:column;z-index:1}
 .th{display:flex;align-items:center;height:42px;padding:0 4px 0 16px;color:var(--tx2);font-size:13px;flex:none}.th svg{width:17px;height:17px}.th button{height:42px;min-width:42px;display:grid;place-items:center}.th .nm{flex:1;min-width:0;display:flex;align-items:center;gap:9px;text-align:left}.th .nm span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.th #tfold svg{transition:transform .2s}.tdown #tfold svg{transform:rotate(180deg)}
-.tb{height:286px;overflow-y:auto;padding:0 16px 12px;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#d5d2ca;scrollbar-width:thin;scrollbar-color:var(--s4) transparent}.tdown .tb{display:none}.tb pre{margin:0;font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}.tb label{display:flex;gap:8px}.tb input{flex:1;min-width:0;background:none;border:0;outline:0;color:inherit;font:inherit;padding:0}.tb em{font-style:normal;color:#7fb3ff}
+.tb{height:286px;overflow-y:auto;padding:0 16px 12px;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#d5d2ca;scrollbar-width:thin;scrollbar-color:var(--s4) transparent}.tdown .tb{display:none}
 /* the keys that a phone's keyboard lacks */
 .keys{display:none}.shell2:not(.desk) .keys{display:flex;flex:none;gap:4px;padding:6px 8px;overflow-x:auto;scrollbar-width:none}.keys button{flex:1 0 auto;min-width:36px;height:38px;border-radius:10px;background:var(--s2);font:13px ui-monospace,Menlo,monospace;padding:0 8px}.keys .on{background:var(--ac);color:#fff}
 /* on a phone the open terminal has the place of the message box, and of the bottom bar, with the keyboard below it */
 .shell2:not(.desk) #home{padding-bottom:0}.shell2:not(.desk) #hrail{display:none}
-.shell:not(.desk) .tb{height:min(46vh,340px)}.shell:not(.desk) #foot{display:none}.shell:not(.desk) .tb input{font-size:16px}
-@media(hover:hover){.desk :is(.rail,.tabs) button:not(.on):hover{color:var(--tx)}.desk .ss:not(.end,.me2):hover{background:var(--s2)}.desk :is(.ln,.ex)[data-w]:hover,.desk .ex:hover{color:#fff}.desk :is(.opts,.chips) button:not(.on,:disabled):hover,.desk .term:hover{background:var(--s4)}}
+.shell:not(.desk) .tb{height:min(46vh,340px)}.shell:not(.desk) #foot{display:none}
+@media(hover:hover){.desk :is(.rail,.tabs) button:not(.on):hover{color:var(--tx)}.desk .ss:not(.end,.me2):hover{background:var(--s2)}.desk .ex:hover{color:#fff}.desk :is(.opts,.chips) button:not(.on,:disabled):hover,.desk .term:hover{background:var(--s4)}}
 
 /* --- What the live page needs beyond the mock --- */
 /* On a phone the page in view is a box that fills the screen exactly. Only then does Chrome hide its address bar as it scrolls, so nothing above it may clip and what covers it hides it. */
@@ -267,9 +264,7 @@ input::-webkit-search-cancel-button{display:none}
 /* the wheel turns in a box that fills the screen, for the address bar as above */
 .rim,.rim>*{min-height:0}.rim{flex:1;display:flex;flex-direction:column}#frame:not(.desk) #home>#sessions{overflow:visible}#frame:not(.desk) #spin{position:fixed;inset:0}#frame:not(.desk) #home.off #spin{visibility:hidden;transition:visibility 0s .24s}
 #frame:not(.desk) #conn{position:fixed;bottom:calc(var(--nav) + 8px)}#stage>.note{position:absolute;top:120px;left:0;right:0;text-align:center}.none.wait{position:absolute;inset:40% 0 auto;text-align:center}#hh .rd:disabled{opacity:.45}
-.work.on{display:flex!important}
 #halt,.halt{white-space:nowrap}.halt{background:var(--s3);border-radius:18px;padding:0 16px;min-height:36px;box-shadow:inset 0 0 0 1.5px var(--dng);flex:none}.halt.sure{background:var(--dng);color:#fff}
-#picks[hidden]{display:none}
 
 /* the chat's own pieces */
 .rw{display:flex;flex-direction:column;min-width:0}
@@ -315,5 +310,5 @@ input::-webkit-search-cancel-button{display:none}
 .md a{color:#9cc2ff}.md hr{border:0;border-top:1px solid var(--s3)}
 .md .codeblock{position:relative;margin:.6em 0}.md pre{background:var(--s1);border-radius:12px;padding:12px 14px;overflow-x:auto;font-size:13px;line-height:1.5;margin:0;white-space:pre;tab-size:4}.md pre code{background:none;padding:0;font-size:inherit}.md .copy{position:absolute;top:5px;right:5px;min-height:32px;padding:0 12px;font-size:13px;background:var(--s3);border-radius:10px}
 /* Systems: rows that open, a column that is named, and what the mock had as inline styles */
-.pin{position:sticky;top:0;z-index:1;background:var(--bg)}.gap{height:14px}.g.room{margin:2px 0 6px}.g i.others{background:#77756e}.src.local{margin-top:14px}.what p.bad{color:#ff9d9d}.what p.warn{color:var(--warn)}button.sv{width:100%;text-align:left}.fold{border:0}.hog small button{color:inherit}
+.pin{position:sticky;top:0;z-index:1;background:var(--bg)}.gap{height:14px}.g.room{margin:2px 0 6px}.g i.others{background:#77756e}.src.local{margin-top:14px}.what p.bad{color:#ff9d9d}.what p.warn{color:var(--warn)}button.sv{width:100%;text-align:left}.hog small button{color:inherit}
 .dots .dot{display:grid;place-items:center;width:20px;height:32px;border-radius:6px}.dots .dot.lit{background:var(--s3);border-radius:0}.dots .gn.lit{color:var(--tx)}.chips+.chips{margin-top:8px}.where .tog{display:flex;align-items:center;margin-left:10px;min-height:34px}.sv .tog i{width:38px;height:22px;border-radius:11px;background:var(--s4)}.sv .tog[aria-checked=true] i{background:var(--ac)}.where .sv>i.o{background:none;box-shadow:inset 0 0 0 1.5px var(--tx3)}.where .sv>i.d{background:var(--dng)}

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { app, problem } from '../lib/state.svelte';
+  import { problem } from '../lib/api';
+  import { app } from '../lib/state.svelte';
   import { marks } from '../lib/icons';
   import type { HarnessRow } from '../lib/types';
   import Logo from '../ui/Logo.svelte';

@@ -74,10 +74,12 @@ export function build(tree: Tree, sessions: Session[], asking: Set<string>): Mod
 
   const rank = (list: string[]) => { const m = new Map(list.map((v, i) => [v, i])); return (v: string) => m.get(v) ?? list.length; };
   const family = rank(tree.order.families), circle = rank(tree.order.projects.map((p) => p || LOBBY));
-  const names = [...new Set([...leaves.values()].map((l) => l.project))].sort((a, b) => circle(a) - circle(b) || a.localeCompare(b));
+  const owns = new Map<string, Leaf[]>();
+  for (const l of leaves.values()) owns.get(l.project)?.push(l) ?? owns.set(l.project, [l]);
+  const names = [...owns.keys()].sort((a, b) => circle(a) - circle(b) || a.localeCompare(b));
   const kids = new Map<string, Leaf[]>();
   for (const l of leaves.values()) if (l.up) kids.get(l.up)?.push(l) ?? kids.set(l.up, [l]);
-  const alive = names.filter((p) => [...leaves.values()].some((l) => l.project === p && l.mark !== 'end'));
+  const alive = names.filter((p) => owns.get(p)!.some((l) => l.mark !== 'end'));
   const color = colours(names, alive);
   const projects = names.map((name) => {
     const ids: string[] = [], seen = new Set<string>();
@@ -88,7 +90,7 @@ export function build(tree: Tree, sessions: Session[], asking: Set<string>): Mod
       // Newest first, so that no branch crosses another.
       (kids.get(l.id) ?? []).sort((a, b) => b.first - a.first).forEach(add);
     };
-    const own = [...leaves.values()].filter((l) => l.project === name);
+    const own = owns.get(name)!;
     own.filter((l) => !l.up).sort((a, b) => family(a.id) - family(b.id) || b.first - a.first).forEach(add);
     // Records that go round in a circle have no root.
     own.forEach((l) => { if (!seen.has(l.id)) { l.up = null; add(l); } });

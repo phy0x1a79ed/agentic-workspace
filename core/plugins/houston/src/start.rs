@@ -13,18 +13,14 @@ use serde_json::{json, Value};
 use crate::handover::{self, How};
 use crate::http::{json_body, ApiError, App};
 use crate::notes::{self, Note};
-use crate::sessions::platform_of;
+use crate::sessions::{platform_of, PLATFORMS};
+use crate::util::safe;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Not empty, within `max` bytes, and only letters, digits and the bytes of `extra`.
-pub fn safe(text: &str, extra: &str, max: usize) -> bool {
-    !text.is_empty() && text.len() <= max && text.bytes().all(|b| b.is_ascii_alphanumeric() || extra.as_bytes().contains(&b))
-}
-
 /// Whether these can be a choice that `models` offers. The harness judges the rest. An empty effort is for a model that takes none.
 pub fn offered(platform: &str, model: &str, effort: &str) -> bool {
-    ["cc", "cx", "ds"].contains(&platform) && safe(model, "._:/-", 64) && (effort.is_empty() || safe(effort, "._:/-", 64))
+    PLATFORMS.contains(&platform) && safe(model, "._:/-", 64) && (effort.is_empty() || safe(effort, "._:/-", 64))
 }
 
 pub fn bad_model() -> ApiError {
@@ -97,10 +93,10 @@ pub async fn start(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes)
         }
         args["prompt"] = json!(notes::write(&s.text, &notes));
     }
-    let done = app.fleet.call("reflection", "start_other", args, &s.node, TIMEOUT).await.map_err(|e| ApiError::new(502, "node", &e.to_string()))?;
+    let otherwise = "the node did not start a session";
+    let done = app.run("reflection", "start_other", args, &s.node, TIMEOUT, otherwise).await?;
     let text = |key: &str| done.get(key).and_then(Value::as_str);
-    let id = text("session_id").filter(|id| done.get("ok") != Some(&Value::Bool(false)) && platform_of(id).is_some());
-    let id = id.ok_or_else(|| ApiError::new(422, "refused", text("reason").or(text("error")).unwrap_or("the node did not start a session")))?;
+    let id = text("session_id").filter(|id| platform_of(id).is_some()).ok_or_else(|| ApiError::new(422, "refused", otherwise))?;
     if let Some((from, text)) = &parent {
         if let Err(e) = handover::record(&app, How::Seeded, &app.target(&s.node, id)?, from, text).await {
             tracing::warn!("houston: the parent of {id} is not recorded: {e:?}");

@@ -1,4 +1,5 @@
-import { app, problem } from '../lib/state.svelte';
+import { problem } from '../lib/api';
+import { app } from '../lib/state.svelte';
 import type { Group, History, Job, Settings } from '../lib/types';
 import { mergeHistory } from './data';
 

@@ -32,35 +32,27 @@ pub enum How {
     Seeded,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Note {
-    pub title: String,
-    pub text: String,
-    pub at: i64,
+struct Note {
+    title: String,
+    text: String,
+    at: i64,
 }
 
 /// One message of the chat. `from` is `person` or `agent`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Said {
-    pub from: &'static str,
-    pub text: String,
-    pub at: i64,
+struct Said {
+    from: &'static str,
+    text: String,
+    at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Handover {
-    pub node: String,
-    pub session_id: String,
     pub title: String,
-    pub journal: Option<Note>,
-    pub todos: Vec<Value>,
-    pub tail: Vec<Said>,
-    /// All of it as markdown, which is what an agent gets.
+    /// The journal, the tasks and the chat's end as markdown.
     pub text: String,
 }
 
-/// The handover of `from`, for a session on the node `to`, or for Tony's own page when `to` is `from`'s
-/// node. A private session gives none to another node. One that left neither a chat nor a journal is `Gone`.
+/// The handover of `from`, for a session on the node `to`. A private session gives none to
+/// another node. One that left neither a chat nor a journal is `Gone`.
 pub async fn of(app: &App, from: &Target, to: &str) -> Result<Handover, Failure> {
     let away = to != from.node;
     let private = || Failure::Refused("a private session gives no handover to another node".into());
@@ -72,15 +64,15 @@ pub async fn of(app: &App, from: &Target, to: &str) -> Result<Handover, Failure>
         return Err(private());
     }
     let journal = journal.map(|(note, _)| note);
-    let mut tail = match tail {
+    let tail = match tail {
         Ok(tail) => tail,
         Err(Failure::Gone | Failure::Unsupported) if journal.is_some() => vec![],
         Err(why) => return Err(why),
     };
     let row = app.sessions.snapshot().sessions.into_iter().find(|s| s.node == from.node && s.id == from.id);
     let title = row.map(|s| s.name).or_else(|| journal.as_ref().map(|j| j.title.clone())).unwrap_or_else(|| from.id.clone());
-    let text = compose(&title, from, journal.as_ref(), &todos, &mut tail);
-    Ok(Handover { node: from.node.clone(), session_id: from.id.clone(), title, journal, todos, tail, text })
+    let text = compose(&title, from, journal.as_ref(), &todos, &tail);
+    Ok(Handover { title, text })
 }
 
 /// Record that `child` took up the work of `parent`, with the text it was given.
@@ -181,8 +173,8 @@ fn clock(at: i64) -> String {
     chrono::DateTime::from_timestamp_millis(at).map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
 }
 
-/// The markdown of a handover. `tail` keeps only the newest messages, whole, that fit in it.
-fn compose(title: &str, from: &Target, journal: Option<&Note>, todos: &[Value], tail: &mut Vec<Said>) -> String {
+/// The markdown of a handover. Of `tail` it takes the newest messages, whole, that fit.
+fn compose(title: &str, from: &Target, journal: Option<&Note>, todos: &[Value], tail: &[Said]) -> String {
     let mut out = format!("# Handover: {}\n\nWhat session `{}` on {} left behind.\n", cut(title, 200), from.id, from.node);
     if let Some(j) = journal {
         out += &format!("\n## Its last journal, {}\n\n{}\n", clock(j.at), cut(&j.text, JOURNAL_MAX));
@@ -207,7 +199,6 @@ fn compose(title: &str, from: &Target, journal: Option<&Note>, todos: &[Value], 
         room -= b.chars().count();
         kept.push(b);
     }
-    tail.drain(..tail.len() - kept.len());
     if !kept.is_empty() {
         out += head;
         out.extend(kept.into_iter().rev());
@@ -229,18 +220,17 @@ mod tests {
     fn a_handover_keeps_the_newest_whole_messages_and_stays_within_its_length() {
         let item = |n: i64, kind: &str, from: &str, len: usize| json!({"id": n, "at": n, "kind": kind, "from": from, "sender": "peer", "text": format!("m{n} {}", "é".repeat(len))});
         let items = [item(1, "user", "person", 9000), item(2, "text", "", 5000), item(3, "tool", "", 10), item(4, "user", "system", 10), item(5, "user", "agent", 3000), item(6, "user", "person", 3)];
-        let mut tail: Vec<Said> = items.iter().filter_map(said).collect();
+        let tail: Vec<Said> = items.iter().filter_map(said).collect();
         assert_eq!(tail.iter().map(|s| s.from).collect::<Vec<_>>(), ["person", "agent", "agent", "person"]);
         let journal = Note { title: "Done".into(), text: "j".repeat(20_000), at: 0 };
         let todos = [json!({"id": "1", "text": "Ship it", "state": "in_progress"})];
-        let text = compose("a name", &target(), Some(&journal), &todos, &mut tail);
+        let text = compose("a name", &target(), Some(&journal), &todos, &tail);
         assert!(text.chars().count() <= TEXT_MAX, "{}", text.chars().count());
         assert!(text.contains("- Ship it (in progress)") && text.contains("(a message from peer) m5"));
-        assert_eq!(tail.iter().map(|s| s.at).collect::<Vec<_>>(), [2, 5, 6], "the older message does not fit whole");
-        assert!(!text.contains("m1 "));
+        assert!(text.contains("m2 ") && text.contains("m6 ") && !text.contains("m1 "), "the older message does not fit whole");
 
-        let mut huge = vec![Said { from: "agent", text: "x".repeat(50_000), at: 1 }];
-        let text = compose("a name", &target(), Some(&journal), &todos, &mut huge);
-        assert!(text.chars().count() <= TEXT_MAX && text.ends_with("x…\n") && huge.len() == 1);
+        let huge = [Said { from: "agent", text: "x".repeat(50_000), at: 1 }];
+        let text = compose("a name", &target(), Some(&journal), &todos, &huge);
+        assert!(text.chars().count() <= TEXT_MAX && text.ends_with("x…\n"));
     }
 }

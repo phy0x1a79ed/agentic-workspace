@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { app, problem } from '../lib/state.svelte';
+  import { problem } from '../lib/api';
+  import { app } from '../lib/state.svelte';
   import type { View } from '../lib/route';
   import type { IconName } from '../lib/icons';
   import Icon from '../ui/Icon.svelte';

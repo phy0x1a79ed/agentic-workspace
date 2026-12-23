@@ -11,6 +11,7 @@ use crate::fleet::{CallError, Fleet};
 use crate::http::ApiError;
 use crate::notes;
 use crate::sessions::platform_of;
+use crate::util::refusal;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long `read` holds the call open for news.
@@ -27,7 +28,7 @@ const PAGE_DEFAULT: u64 = 60;
 pub struct Target {
     pub node: String,
     pub id: String,
-    tool: &'static str,
+    tool: String,
 }
 
 impl Target {
@@ -36,13 +37,8 @@ impl Target {
         if !known.iter().any(|n| n == node) {
             return Err(ApiError::new(404, "no_node", "no such node"));
         }
-        let tool = match platform_of(id) {
-            Some("cc") => "harness-cc",
-            Some("cx") => "harness-cx",
-            Some("ds") => "harness-ds",
-            _ => return Err(ApiError::new(400, "bad_id", "not a session id")),
-        };
-        Ok(Target { node: node.into(), id: id.into(), tool })
+        let platform = platform_of(id).ok_or_else(|| ApiError::new(400, "bad_id", "not a session id"))?;
+        Ok(Target { node: node.into(), id: id.into(), tool: format!("harness-{platform}") })
     }
 }
 
@@ -77,7 +73,7 @@ impl From<Failure> for ApiError {
 /// A harness verb's result. The verb's own refusal is read from its `code` and `reason`.
 pub async fn harness(fleet: &dyn Fleet, t: &Target, verb: &str, mut args: Value, timeout: Duration) -> Result<Value, Failure> {
     args["session_id"] = json!(t.id);
-    let answer = fleet.call(t.tool, verb, args, &t.node, timeout).await.map_err(|e| match e {
+    let answer = fleet.call(&t.tool, verb, args, &t.node, timeout).await.map_err(|e| match e {
         CallError::Unsupported => Failure::Unsupported,
         CallError::Failed(why) => Failure::Mesh(why),
     })?;
@@ -92,7 +88,7 @@ pub async fn harness(fleet: &dyn Fleet, t: &Target, verb: &str, mut args: Value,
         "gone" => Failure::Gone,
         _ if answer.get("unsupported") == Some(&Value::Bool(true)) => Failure::Unsupported,
         _ if answer.get("unknown_ref").is_some() => Failure::Gone,
-        _ => Failure::Refused(["reason", "error"].iter().find_map(|k| answer.get(*k).and_then(Value::as_str)).unwrap_or("refused").to_string()),
+        _ => Failure::Refused(refusal(&answer, "refused")),
     })
 }
 

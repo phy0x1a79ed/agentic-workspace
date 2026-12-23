@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { app, problem } from '../lib/state.svelte';
+  import { problem } from '../lib/api';
+  import { app } from '../lib/state.svelte';
   import { ApiError } from '../lib/api';
   import { isPicture } from '../lib/attached';
   import { basename } from '../lib/paths';

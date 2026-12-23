@@ -1,15 +1,11 @@
 <script lang="ts">
   import { app } from '../lib/state.svelte';
   import { dated, span, tokens } from '../lib/format';
-  import { forecast } from '../lib/quota';
   import type { Work } from '../lib/types';
   import Icon from '../ui/Icon.svelte';
 
-  const conv = $derived(app.conv);
   const session = $derived(app.session);
-  const context = $derived(conv?.context ?? null);
-  const percent = $derived(context ? Math.min(100, Math.round((context.used / context.limit) * 100)) : null);
-  const quota = $derived(forecast(app.quota(session?.platform, conv?.model ?? session?.model)));
+  const { context, percent, week: quota } = $derived(app);
   const credit = $derived(app.accounts.find((a) => a.node === session?.node && a.platform === session?.platform)?.credit);
   const todos = $derived(app.work?.todos ?? []);
   const done = $derived(todos.filter((t) => t.state === 'completed').length);

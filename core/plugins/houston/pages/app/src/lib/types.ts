@@ -80,14 +80,14 @@ export interface TreeNode {
 /** `from` is the older session. A session has at most one `main` edge to it, which places it in the tree. */
 export type EdgeKind = 'continued' | 'seeded' | 'cleared' | 'started' | 'scope' | 'cites' | 'opened' | 'alike';
 export interface TreeEdge { from: string; to: string; kind: EdgeKind; main: boolean; at: number; title: string | null; score?: number }
-export interface Tree { nodes: TreeNode[]; edges: TreeEdge[]; projects: string[]; order: { projects: string[]; families: string[] }; at: number }
+export interface Tree { nodes: TreeNode[]; edges: TreeEdge[]; order: { projects: string[]; families: string[] }; at: number }
 export interface Join { title: string | null; text: string; at: number | null }
 
 export interface ModelRow {
   id: string; label: string; family?: string; efforts: string[]; default_effort: string | null;
   available: boolean; reason?: string; named_only: boolean;
 }
-export interface ModelsAnswer { harnesses: HarnessRow[]; nodes: string[] }
+export interface ModelsAnswer { harnesses: HarnessRow[] }
 export interface HarnessRow {
   harness: string; platform: Platform; label: string; models: ModelRow[];
   allowance?: { service: string; label: string; error?: string; windows?: { label: string; used_percent: number; resets_at_ms: number }[] }[];
@@ -210,4 +210,4 @@ export interface Settings { version: number; groups: Record<string, Group>; hidd
 
 export interface FileEntry { name: string; dir: boolean; link: boolean; size: number; mtime: number }
 export interface FolderList { path: string; parent: string | null; entries: FileEntry[]; cut: boolean }
-export interface FileText { path: string; text: string; size: number; mtime: number; hash: string; writable: boolean }
+export interface FileText { path: string; text: string; size: number; mtime: number }

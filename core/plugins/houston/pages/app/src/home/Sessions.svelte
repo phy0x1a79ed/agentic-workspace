@@ -24,7 +24,7 @@
   let joins = $state.raw<Join[]>([]);
 
   const model = $derived(tree && app.listed ? build(tree, app.sessions, app.asking) : null);
-  $effect(() => { if (wheel && model) wheel.setModel(model); });
+  $effect(() => { if (shown && wheel && model) wheel.setModel(model); });
   $effect(() => { wheel?.setCurrent(app.selected?.id ?? null); });
   $effect(() => { wheel?.setBottom(app.desk ? 0 : 62); });
 

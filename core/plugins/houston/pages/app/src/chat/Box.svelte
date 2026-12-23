@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { app, problem } from '../lib/state.svelte';
+  import { problem } from '../lib/api';
+  import { app } from '../lib/state.svelte';
   import { isPicture, withFiles } from '../lib/attached';
   import { store } from '../lib/format';
   import { basename } from '../lib/paths';
@@ -164,7 +165,6 @@
     const mine = ++turn;
     try {
       const started = await Recording.start({
-        ready: () => {},
         partial: (t) => { heard = t; },
         final: (t) => rest(joined(t), !!t),
         fail: (m) => { app.toast(m); rest(joined(heard), !!heard); },
@@ -243,7 +243,7 @@
   }
   async function start(message: string, spoken: boolean) {
     const choice = { ...app.choice }, parent = app.parent;
-    app.starting = { text: message, dictated: spoken, choice, at: Date.now() };
+    app.starting = { text: message, dictated: spoken, choice };
     text = '';
     void tick().then(fit);
     try {

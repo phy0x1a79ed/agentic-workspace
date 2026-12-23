@@ -1,10 +1,11 @@
-import { ApiError, type Api } from '../lib/api';
+import { ApiError, problem, type Api } from '../lib/api';
+import { mergeItems } from './fold';
 import type { Delivery } from './draft';
 import type { ConvPage, Item, LiveText, LivePush, Queued, RunState } from '../lib/types';
 
 const PAGE = 60;
 
-export interface Pending { key: number; text: string; dictated: boolean; deliver: Delivery; at: number; after: string | null; status: 'sending' | 'sent' | 'feedback' | 'failed'; error?: string }
+export interface Pending { key: number; text: string; dictated: boolean; deliver: Delivery; after: string | null; status: 'sending' | 'sent' | 'feedback' | 'failed'; error?: string }
 
 type News = Omit<ConvPage, 'start'>;
 
@@ -35,7 +36,7 @@ export class Conversation {
 
   /** `said` is the message that started the session, shown until the transcript holds it. */
   constructor(private api: Api, readonly node: string, readonly id: string, said?: { text: string; dictated: boolean }) {
-    if (said) this.pending = [{ key: ++this.seq, ...said, deliver: () => Promise.reject(new Error('Sent with the start')), at: Date.now(), after: null, status: 'sent' }];
+    if (said) this.pending = [{ key: ++this.seq, ...said, deliver: () => Promise.reject(new Error('Sent with the start')), after: null, status: 'sent' }];
     this.off = api.onPush((p) => this.receive(p));
     void this.open();
   }
@@ -60,7 +61,7 @@ export class Conversation {
     } catch (e) {
       if (this.closed) return;
       this.unreached = e instanceof ApiError && [0, 502, 503, 504].includes(e.status);
-      this.error = e instanceof ApiError ? e.detail || e.code : 'Could not read this session';
+      this.error = problem(e, 'Could not read this session');
     }
   }
 
@@ -82,7 +83,7 @@ export class Conversation {
   }
 
   async send(text: string, dictated: boolean, deliver: Delivery): Promise<void> {
-    const p: Pending = { key: ++this.seq, text, dictated, deliver, at: Date.now(), after: this.items.at(-1)?.id ?? null, status: 'sending' };
+    const p: Pending = { key: ++this.seq, text, dictated, deliver, after: this.items.at(-1)?.id ?? null, status: 'sending' };
     this.pending = [...this.pending, p];
     await this.deliver(p);
   }
@@ -111,7 +112,7 @@ export class Conversation {
       const done = await p.deliver();
       this.setPending(p.key, { status: done.feedback ? 'feedback' : 'sent' });
     } catch (e) {
-      this.setPending(p.key, { status: 'failed', error: e instanceof ApiError ? e.detail || e.code : 'Not sent' });
+      this.setPending(p.key, { status: 'failed', error: problem(e, 'Not sent') });
     }
   }
 
@@ -130,17 +131,7 @@ export class Conversation {
   }
 
   private merge(news: News): void {
-    const items = [...this.items];
-    for (const it of news.items) {
-      const at = this.index.get(it.id);
-      if (at === undefined) {
-        this.index.set(it.id, items.length);
-        items.push(it);
-      } else {
-        items[at] = it;
-      }
-    }
-    this.items = items;
+    if (news.items.length) this.items = mergeItems(this.items, news.items, this.index);
     this.state = news.state;
     this.queued = news.queued;
     this.live = news.live.filter((l) => !this.index.has(l.id));

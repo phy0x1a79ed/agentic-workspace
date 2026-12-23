@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
-  import { app, problem } from '../lib/state.svelte';
+  import { problem } from '../lib/api';
+  import { app } from '../lib/state.svelte';
   import { store } from '../lib/format';
   import Icon from '../ui/Icon.svelte';
   import { scrollbar } from '../ui/scrollbar';

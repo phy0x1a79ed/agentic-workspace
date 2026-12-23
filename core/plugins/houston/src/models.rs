@@ -51,23 +51,22 @@ fn family(label: &str) -> (String, Vec<u32>) {
 }
 
 /// One row per family, in the order the harness gives, as its newest version. A version that can run goes before one that
-/// cannot. `older` lists the ids of the others: a session can still run on one, and a start still takes it.
+/// cannot. A start still takes the others.
 fn newest(models: &[Value]) -> Vec<Value> {
-    let mut out: Vec<(String, bool, Vec<u32>, Value, Vec<Value>)> = vec![];
+    let mut out: Vec<(String, bool, Vec<u32>, Value)> = vec![];
     for model in models {
         let (name, version) = family(model["label"].as_str().or(model["id"].as_str()).unwrap_or_default());
         let available = model["available"] != json!(false);
         match out.iter_mut().find(|row| row.0 == name) {
-            None => out.push((name, available, version, model.clone(), vec![])),
+            None => out.push((name, available, version, model.clone())),
             Some(row) if (available, &version) > (row.1, &row.2) => {
-                row.4.push(row.3["id"].clone());
                 (row.1, row.2, row.3) = (available, version, model.clone());
             }
-            Some(row) => row.4.push(model["id"].clone()),
+            Some(_) => {}
         }
     }
-    let row = |(name, _, _, mut model, older): (String, bool, Vec<u32>, Value, Vec<Value>)| {
-        (model["family"], model["older"]) = (json!(name), json!(older));
+    let row = |(name, _, _, mut model): (String, bool, Vec<u32>, Value)| {
+        model["family"] = json!(name);
         model
     };
     out.into_iter().map(row).collect()
@@ -94,7 +93,7 @@ pub async fn models(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Q
     let node = q.node.unwrap_or_else(|| app.node.clone());
     app.known_node(&node)?;
     let held = lock(&app.models).get(&node).cloned();
-    let mut answer = match held {
+    let answer = match held {
         Some((at, answer)) if at.elapsed() < KEEP => {
             if at.elapsed() > FRESH {
                 let (app, node) = (app.clone(), node.clone());
@@ -104,7 +103,6 @@ pub async fn models(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Q
         }
         _ => read(&app, &node).await?,
     };
-    answer["nodes"] = json!(app.sessions.known_nodes());
     Ok(Json(answer))
 }
 
@@ -128,12 +126,10 @@ mod tests {
             {"platform": "xx", "error": "down"},
         ]}));
         let (status, _, body) = ask(&site, Method::GET, "/api/models", &site.signed_in, HOST, "").await;
-        assert_eq!((status, &body["nodes"]), (StatusCode::OK, &json!(["mizar"])));
-        let rows: Vec<Value> = body["harnesses"].as_array().unwrap().iter().flat_map(|h| h["models"].as_array().cloned().unwrap_or_default()).map(|m| json!([m["family"], m["id"], m["older"]])).collect();
+        assert_eq!(status, StatusCode::OK);
+        let rows: Vec<Value> = body["harnesses"].as_array().unwrap().iter().flat_map(|h| h["models"].as_array().cloned().unwrap_or_default()).map(|m| json!([m["family"], m["id"]])).collect();
         assert_eq!(json!(rows), json!([
-            ["Opus", "opus", []], ["Fable", "fable", []],
-            ["Sol", "gpt-6.10-sol", ["gpt-6-sol", "gpt-6.2-sol"]], ["Astra", "gpt-6.3-astra", []],
-            ["Flash", "d/flash-1", ["d/flash-2"]], ["Qwen uncensored (local)", "q", []],
+            ["Opus", "opus"], ["Fable", "fable"], ["Sol", "gpt-6.10-sol"], ["Astra", "gpt-6.3-astra"], ["Flash", "d/flash-1"], ["Qwen uncensored (local)", "q"],
         ]));
         assert_eq!(body["harnesses"][3], json!({"platform": "xx", "error": "down"}));
     }

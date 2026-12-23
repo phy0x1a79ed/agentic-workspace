@@ -74,8 +74,7 @@ fn read_text(path: &Path) -> Done<(String, std::fs::Metadata)> {
 pub fn text(g: &Guard, raw: &str, remote: bool) -> Done<Value> {
     let path = g.open(raw, remote)?;
     let (text, meta) = read_text(&path)?;
-    let writable = meta.permissions().mode() & 0o222 != 0 && path.parent().is_some_and(|d| std::fs::metadata(d).is_ok_and(|m| m.permissions().mode() & 0o222 != 0));
-    Ok(json!({"path": path.to_string_lossy(), "size": meta.len(), "mtime": mtime_ms(&meta), "hash": hash(text.as_bytes()), "writable": writable, "text": text}))
+    Ok(json!({"path": path.to_string_lossy(), "size": meta.len(), "mtime": mtime_ms(&meta), "text": text}))
 }
 
 /// One piece of a file, from `offset`, at most 1 MB. The first piece also says how big the file is.

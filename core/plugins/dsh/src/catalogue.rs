@@ -247,14 +247,11 @@ impl Catalogue {
 
     /// The contract's `account` answer: the key's state and credit, the default, and the local engine.
     pub async fn account(&self, key: Option<String>) -> Value {
-        let (_, credit) = self.credit(key).await;
-        let engine = match self.local() {
-            Ok(route) => {
-                let e = self.engine(&route).await;
-                json!({"node": LOCAL_NODE, "model": route.model, "state": e.state, "reason": e.reason})
-            }
-            Err(_) => Value::Null,
-        };
+        let ((_, credit), engine) = tokio::join!(self.credit(key), async {
+            let Ok(route) = self.local() else { return Value::Null };
+            let e = self.engine(&route).await;
+            json!({"node": LOCAL_NODE, "model": route.model, "state": e.state, "reason": e.reason})
+        });
         let default = self.default_model();
         let (signed_in, detail) = match &credit {
             Ok(_) => (Some(true), None),

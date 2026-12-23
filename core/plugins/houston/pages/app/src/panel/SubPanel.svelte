@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { app, problem } from '../lib/state.svelte';
+  import { problem } from '../lib/api';
+  import { app } from '../lib/state.svelte';
   import { kindName } from '../lib/exhibit';
   import { span, when } from '../lib/format';
   import { basename } from '../lib/paths';
@@ -37,7 +38,7 @@
 <section id="sub" class:on={!!app.sub} aria-label="Detail" inert={!app.sub}>
   {#if sub}
     <div class="r1">
-      <button class="rd" id="sback" aria-label="Back" onclick={() => (app.subs = app.subs.slice(0, -1))}><Icon name="back" /></button>
+      <button class="rd" id="sback" aria-label="Back" onclick={() => app.pop()}><Icon name="back" /></button>
       <div class="who">
         <b>{work?.title ?? entry?.title ?? (sub.kind === 'file' ? basename(sub.path) : '')}</b>
         <small>

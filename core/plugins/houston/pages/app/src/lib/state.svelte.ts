@@ -1,8 +1,9 @@
-import { Api, ApiError } from './api';
+import { Api, ApiError, problem } from './api';
 import { Conversation } from '../chat/conversation.svelte';
 import { store } from './format';
+import { forecast } from './quota';
 import { hashOf, parseHash, type Tab, type View } from './route';
-import type { Accounts, EventEntry, Fleet, ModelsAnswer, NodeStatus, Platform, QuotaRow, Selected, Session, Work, WorkList } from './types';
+import type { Account, EventEntry, Fleet, ModelsAnswer, NodeStatus, Platform, QuotaRow, Selected, Session, Work, WorkList } from './types';
 
 /** What slides over Status: one agent's chat, a command's output, an exhibit, or a file. */
 export type Sub =
@@ -16,7 +17,8 @@ export interface Shell { node: string; name: string; project?: string; scope?: s
 interface Toast { text: string; undo?: () => void }
 
 const START: Choice = { node: 'mizar', platform: 'cc', model: '', effort: '' };
-const LIMIT_OF: Record<Platform, string> = { cc: 'claude', cx: 'chatgpt', ds: '' };
+/** The service whose limits a harness spends. DeepSeek spends credit instead. */
+const LIMIT_OF: Partial<Record<Platform, string>> = { cc: 'claude', cx: 'chatgpt' };
 const WORK_AFTER_MS = 800;
 const FACTS_EVERY_MS = 60_000;
 
@@ -38,7 +40,7 @@ class App {
   /** The names of the sessions of the tree, ended ones too. */
   titles = $state.raw(new Map<string, string>());
   fleet = $state.raw<Fleet | null>(null);
-  accounts = $state.raw<Accounts['accounts']>([]);
+  accounts = $state.raw<Account[]>([]);
   private catalogues = $state.raw<Record<string, ModelsAnswer>>({});
 
   selected = $state.raw<Selected | null>(null);
@@ -58,7 +60,7 @@ class App {
   parent = $state.raw<{ node: string; id: string; name: string } | null>(null);
   choice = $state<Choice>(kept('houston.new', START));
   /** A first message on its way. */
-  starting = $state.raw<{ text: string; dictated: boolean; choice: Choice; at: number } | null>(null);
+  starting = $state.raw<{ text: string; dictated: boolean; choice: Choice } | null>(null);
   /** The terminal: 0 closed, 1 folded, 2 open. */
   tty = $state<0 | 1 | 2>(0);
   shell = $state.raw<Shell | null>(null);
@@ -82,6 +84,11 @@ class App {
   private workRow = '';
 
   session = $derived(this.selected ? this.sessions.find((s) => s.node === this.selected!.node && s.id === this.selected!.id) : undefined);
+  model = $derived(this.conv?.model ?? this.session?.model ?? null);
+  context = $derived(this.conv?.context ?? null);
+  /** How full the context is. */
+  percent = $derived(this.context ? Math.min(100, Math.round((this.context.used / this.context.limit) * 100)) : null);
+  week = $derived.by(() => forecast(this.quota(this.session?.platform, this.model)));
   mine = $derived(this.open.filter((e) => this.ours(e)));
   waiting = $derived(this.mine.filter((e) => e.waiting));
   /** Ids of the sessions that wait for the person. */
@@ -105,7 +112,7 @@ class App {
     void this.loadClosed();
     void this.models(this.choice.node).catch(() => {});
     void this.loadFacts();
-    const timer = setInterval(() => { if (!document.hidden) void this.loadFacts(); }, FACTS_EVERY_MS);
+    const timer = setInterval(() => { if (!document.hidden) void this.loadFleet(); }, FACTS_EVERY_MS);
     return () => { off(); clearInterval(timer); };
   }
 
@@ -158,11 +165,11 @@ class App {
   }
 
   async loadFacts(): Promise<void> {
-    await Promise.all([
-      this.api.fleet().then((f) => { this.fleet = f; }).catch(() => {}),
-      this.api.accounts().then((a) => { this.accounts = a.accounts; }).catch(() => {}),
-    ]);
+    await Promise.all([this.loadFleet(), this.loadAccounts()]);
   }
+  private loadFleet = () => this.api.fleet().then((f) => { this.fleet = f; }).catch(() => {});
+  /** Each read asks every harness of every machine, so only a view that shows the accounts repeats it. */
+  private loadAccounts = () => this.api.accounts().then((a) => { this.accounts = a.accounts; }).catch(() => {});
 
   async models(node: string): Promise<ModelsAnswer> {
     const got = await this.api.models(node);
@@ -171,9 +178,10 @@ class App {
   }
   catalogue = (node: string): ModelsAnswer | undefined => this.catalogues[node];
 
+  limits = (platform: Platform): QuotaRow[] => (this.fleet?.quotas ?? []).filter((q) => q.service === LIMIT_OF[platform]);
   /** The week's quota that a session of this harness spends. A limit of the model itself comes before the shared one when it is fuller. */
   quota(platform: Platform | undefined, model: string | null | undefined): QuotaRow | undefined {
-    const rows = (this.fleet?.quotas ?? []).filter((q) => platform && q.service === LIMIT_OF[platform]);
+    const rows = platform ? this.limits(platform) : [];
     const name = model?.toLowerCase() ?? '';
     const fits = rows.filter((q) => {
       const only = /\(([^)]+)\)/.exec(q.label)?.[1].toLowerCase();
@@ -182,8 +190,10 @@ class App {
     return fits.sort((a, b) => b.used_percent - a.used_percent)[0];
   }
 
+  /** A read of the work goes through the whole transcript, so it waits until something shows it. */
   private workSoon(): void {
     clearTimeout(this.workTimer);
+    if (!this.desk && !this.view && !this.subs.length) return;
     this.workTimer = setTimeout(() => void this.loadWork(), WORK_AFTER_MS);
   }
 
@@ -210,8 +220,7 @@ class App {
       this.conv = s ? new Conversation(this.api, s.node, s.id, said) : null;
       if (this.tty && !this.isMachine) this.tty = 0;
       if (s) {
-        store('houston.tree.chat').set(s.id);
-        void this.loadWork();
+        if (this.desk) void this.loadWork();
         void this.loadPlan();
       }
     }
@@ -229,8 +238,7 @@ class App {
   }
 
   show(v: View): void {
-    if (v) this.last = v;
-    else this.subs = [];
+    if (v) { this.last = v; if (!this.view) void this.loadWork(); } else this.subs = [];
     this.view = v;
   }
 
@@ -239,8 +247,11 @@ class App {
     this.subs = [...this.subs, sub];
   }
 
+  pop(): void { this.subs = this.subs.slice(0, -1); }
+
   openFresh(opts: { on?: string; parent?: App['parent'] } = {}): void {
     if (opts.on) this.choice.node = opts.on;
+    void this.loadAccounts();
     this.parent = opts.parent ?? null;
     this.view = '';
     this.subs = [];
@@ -274,7 +285,7 @@ class App {
 
   private closeTop(): void {
     if (this.tty === 2) this.tty = 0;
-    else if (this.subs.length) this.subs = this.subs.slice(0, -1);
+    else if (this.subs.length) this.pop();
     else if (this.view) this.view = '';
     else this.goHome();
   }
@@ -322,7 +333,5 @@ class App {
     return () => removeEventListener('popstate', pop);
   }
 }
-
-export const problem = (e: unknown): string => (e instanceof ApiError ? e.detail || e.code : e instanceof Error ? e.message : 'That did not work');
 
 export const app = new App();

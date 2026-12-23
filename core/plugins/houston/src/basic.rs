@@ -120,7 +120,7 @@ async fn continued(call: Call, app: Arc<App>) -> Result<Value, Value> {
     if let Err(e) = &recorded {
         tracing::warn!("houston: the parent of {session} is not recorded: {e:?}");
     }
-    Ok(json!({"ok": true, "node": given.node, "session_id": given.session_id, "title": given.title, "text": given.text, "recorded": recorded.is_ok()}))
+    Ok(json!({"ok": true, "node": parent.node, "session_id": parent.id, "title": given.title, "text": given.text, "recorded": recorded.is_ok()}))
 }
 
 type Verb = fn(&Call, &Events) -> Result<Value, Value>;

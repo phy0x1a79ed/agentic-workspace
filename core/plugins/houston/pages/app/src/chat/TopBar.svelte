@@ -1,6 +1,5 @@
 <script lang="ts">
   import { app } from '../lib/state.svelte';
-  import { forecast } from '../lib/quota';
   import { tokens } from '../lib/format';
   import Icon from '../ui/Icon.svelte';
   import Logo from '../ui/Logo.svelte';
@@ -9,12 +8,9 @@
   const conv = $derived(app.conv);
   const full = $derived(!!app.view && !app.desk);
   const platform = $derived(app.session?.platform);
-  const model = $derived(conv?.model ?? app.session?.model ?? null);
   const effort = $derived(conv?.effort ?? app.session?.effort ?? null);
-  const context = $derived(conv?.context ?? null);
-  const percent = $derived(context ? Math.min(100, Math.round((context.used / context.limit) * 100)) : null);
-  const quota = $derived(forecast(app.quota(platform, model)));
-  const agents = $derived(app.work ? app.running.filter((w) => w.kind === 'agent').length : conv?.agents ?? 0);
+  const { model, context, percent, week: quota } = $derived(app);
+  const agents = $derived(conv?.agents ?? 0);
   const title = $derived(app.fresh ? 'New session' : app.session?.name ?? conv?.id ?? '');
 
   const flip = () => { if (!app.desk && !app.fresh) app.show(app.view ? '' : app.last); };

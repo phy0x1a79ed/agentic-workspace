@@ -1,6 +1,6 @@
+import { zone } from './format.ts';
 import type { QuotaRow } from './types.ts';
 
-const zone = 'Etc/GMT+7';
 const weekday = new Intl.DateTimeFormat('en-CA', { timeZone: zone, weekday: 'long' });
 const hour = new Intl.DateTimeFormat('en-US', { timeZone: zone, hour: 'numeric' });
 

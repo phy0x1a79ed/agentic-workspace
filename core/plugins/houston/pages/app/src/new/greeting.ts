@@ -1,7 +1,7 @@
+import { many } from '../lib/format';
 import { app } from '../lib/state.svelte';
 
 let at = -1;
-const many = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /** The welcome in the empty message box, from what the page already knows. It changes at each opening. */
 export function greeting(now = new Date()): string {

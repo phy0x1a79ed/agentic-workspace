@@ -1,10 +1,12 @@
 <script lang="ts">
   import { app } from '../lib/state.svelte';
-  import { harnessLabel } from '../lib/format';
+  import { timeOf } from '../lib/format';
+  import { xy } from '../lib/geometry';
+  import { marks } from '../lib/icons';
   import Icon from '../ui/Icon.svelte';
   import { GROUPS, hour, isKey, jobRow, lately, openJobs, pairs, places, problems, serviceName, silentSince, ways, type Place, type Way } from './data';
   import { facts, sessionName } from './facts.svelte';
-  import { arcs, bend, middle, pol, ring, wire, xy } from './ring';
+  import { arcs, bend, middle, pol, ring, wire } from './ring';
 
   let machine = $state('');
   let chosen = $state.raw<string[]>([]);
@@ -33,13 +35,12 @@
     return cpu === null ? null : { mine: cpu, others: 0, at: null };
   }
   const tint = (k: string) => (k === 'service' ? '#8a8880' : '#fff');
-  const short = (ms: number) => new Intl.DateTimeFormat('en-US', { timeZone: 'Etc/GMT+7', hour: 'numeric', minute: '2-digit' }).format(ms).toLowerCase();
 
   const NOT: Record<Way['state'], string> = { up: '', down: ' (no answer)', signed_out: ' (logged out)', off: ' (not connected)' };
   const ends = (f: (w: Way) => boolean, end: 'from' | 'to') => all.filter(f).map((w) => w[end] + NOT[w.state]).join(', ');
   function canRun(p: Place): string {
     if (!p.node) return p.provider ? `Batch jobs, ${p.provider.slots} at once` : '';
-    const h = [...new Set(app.accounts.filter((a) => a.node === p.name && a.ok).map((a) => harnessLabel[a.platform]))];
+    const h = [...new Set(app.accounts.filter((a) => a.node === p.name && a.ok).map((a) => marks[a.platform].name))];
     const own = p.node.providers.find((x) => !x.ssh);
     return [...h, ...(own?.cpus ? [`${own.cpus} cores`] : []), ...(own?.mem_mb ? [`${Math.round(own.mem_mb / 1024)} GB memory`] : [])].join(', ');
   }
@@ -123,7 +124,7 @@
       {#if l}
         <div class="lab2"><span>{here.provider && !here.node ? 'Cluster' : 'Load'}</span><span>{l.mine.toFixed(l.mine < 1 && l.mine > 0 ? 1 : 0)}%{l.at === null ? '' : ` mine, ${(l.mine + l.others).toFixed(0)}% in all`}</span></div>
         <div class="g g2"><i class="c" style:width="{l.mine}%"></i><i class="others" style:width="{l.others}%"></i></div>
-        {#if l.at !== null}<p class="note">All other load was checked at {short(l.at)}</p>{/if}
+        {#if l.at !== null}<p class="note">All other load was checked at {timeOf(l.at)}</p>{/if}
       {/if}
       {@render fact('Logs in to', ends((w) => w.from === machine && w.key === 'user', 'to'))}
       {@render fact('Uses services on', ends((w) => w.from === machine && w.key === 'service', 'to'))}

@@ -18,7 +18,6 @@
   const LEAST = { left: 380, right: 320, chat: 420 };
   let left = $state(420);
   let right = $state(380);
-  let foot = $state(0);
   let choosing = $state(false);
   try {
     const [l, r] = (JSON.parse(cols.get() ?? '[]') as (string | number)[]).map((v) => parseInt(String(v)));
@@ -28,12 +27,11 @@
 
   $effect.pre(() => app.route());
   onMount(() => {
-    const turn = () => { app.desk = wide.matches; };
+    const turn = () => { app.desk = wide.matches; if (app.desk) void app.loadWork(); };
     wide.addEventListener('change', turn);
     const off = app.start();
     return () => { wide.removeEventListener('change', turn); off(); };
   });
-  $effect(() => { app.sizes.foot = foot; });
 
   /** Drags the edge of a side column. The chat keeps its least width. */
   function edge(bar: HTMLElement, side: 'left' | 'right') {
@@ -54,12 +52,12 @@
 
 <svelte:window onkeydown={(e) => {
   if (e.key !== 'Escape' || e.defaultPrevented) return;
-  if (app.subs.length) app.subs = app.subs.slice(0, -1);
+  if (app.subs.length) app.pop();
   else if (!app.desk && app.view) app.show('');
 }} />
 
 <div id="frame" class:desk={app.desk} class:fresh={app.fresh} class:shell={app.tty === 2 && !app.isMachine} class:shell2={app.tty === 2} class:under={!chatShown}
-  style:--wl="{left}px" style:--wr="{right}px" style:--foot="{foot}px" style:--h="{app.sizes.top}px">
+  style:--wl="{left}px" style:--wr="{right}px" style:--foot="{app.sizes.foot}px" style:--h="{app.sizes.top}px">
   <TopBar />
   {#if app.fresh}
     <NewChat />
@@ -68,7 +66,7 @@
   {:else}
     <div id="msgs"><p class="none">Choose a session</p></div>
   {/if}
-  <div id="dock" bind:clientHeight={foot}>
+  <div id="dock" bind:clientHeight={app.sizes.foot}>
     {#if !app.desk && !app.isMachine}<TerminalDock />{/if}
     {#if app.fresh}
       <Box fresh onchoose={() => (choosing = !choosing)} onfocus={() => (choosing = false)} {choosing} />

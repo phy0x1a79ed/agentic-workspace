@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { app, problem } from '../lib/state.svelte';
-  import { ApiError } from '../lib/api';
+  import { ApiError, problem } from '../lib/api';
+  import { app } from '../lib/state.svelte';
   import type { EventAnswer, EventEntry } from '../lib/types';
   import ApprovalFrame from '../ui/ApprovalFrame.svelte';
 
@@ -35,10 +35,14 @@
   }
 </script>
 
+{#snippet own(placeholder: string, label: string, more: { approve?: boolean } = {})}
+  <div class="own"><textarea rows="1" bind:value={words} {placeholder} aria-label={label}></textarea>{#if words.trim()}<button class="go" disabled={busy} onclick={() => answer({ ...more, text: words })}>Send</button>{/if}</div>
+{/snippet}
+
 {#if entry.kind === 'question'}
   {#if entry.options.length}<div class="opts">{#each entry.options as o (o)}<button disabled={busy} onclick={() => answer({ option: o })}>{o}</button>{/each}</div>{/if}
   {#if !brief || !entry.options.length}
-    <div class="own"><textarea rows="1" bind:value={words} placeholder={entry.options.length ? 'Another answer' : 'Your answer'} aria-label="Your answer"></textarea>{#if words.trim()}<button class="go" disabled={busy} onclick={() => answer({ text: words })}>Send</button>{/if}</div>
+    {@render own(entry.options.length ? 'Another answer' : 'Your answer', 'Your answer')}
   {/if}
   {#if !brief}<button class="quiet" disabled={busy} onclick={() => act(() => app.api.dismissEvent(entry.id))}>No answer needed</button>{/if}
 {:else if entry.kind === 'plan' && entry.waiting}
@@ -50,11 +54,11 @@
 {:else if entry.kind === 'review'}
   {#if brief}<div class="opts"><button disabled={busy} onclick={() => answer({ approve: true, version: entry.version })}>Approve</button><button onclick={read}>Ask for a change</button></div>
   {:else}
-    <div class="own"><textarea rows="1" bind:value={words} placeholder="What should change" aria-label="Feedback"></textarea>{#if words.trim()}<button class="go" disabled={busy} onclick={() => answer({ approve: false, text: words })}>Send</button>{/if}</div>
+    {@render own('What should change', 'Feedback', { approve: false })}
     <div class="opts"><button class="go" disabled={busy || !complete || !!words.trim()} onclick={() => answer({ approve: true, version: entry.version })}>Approve</button></div>
   {/if}
 {:else if entry.kind === 'report' && !brief}
-  <div class="own"><textarea rows="1" bind:value={words} placeholder="Reply, if you want" aria-label="Reply"></textarea>{#if words.trim()}<button class="go" disabled={busy} onclick={() => answer({ text: words })}>Send</button>{/if}</div>
+  {@render own('Reply, if you want', 'Reply')}
   {#if !words.trim()}<div class="opts"><button disabled={busy} onclick={() => act(() => app.api.dismissEvent(entry.id))}>Done</button></div>{/if}
 {:else if entry.kind === 'approval' && entry.frame}
   <div class="opts"><button onclick={() => (tapping = true)}>Approve or deny with the passkey</button></div>

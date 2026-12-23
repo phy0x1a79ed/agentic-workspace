@@ -1,10 +1,11 @@
+import { many } from '../lib/format.ts';
 import type { AgentEvent, Item } from '../lib/types';
 
 type Tool = Extract<Item, { kind: 'tool' }>;
 type Result = Extract<Item, { kind: 'tool_result' }>;
 
 /** One step of agent work: a tool call with its result, or a message the harness put in. */
-export interface Step { id: string; title: string; at: number; tool?: Tool; result?: Result; note?: string }
+export interface Step { id: string; title: string; tool?: Tool; result?: Result; note?: string }
 
 export type Row =
   | { kind: 'message'; key: string; item: Extract<Item, { kind: 'user' | 'text' }>; live?: boolean }
@@ -103,7 +104,7 @@ export function buildRows(items: Item[]): Row[] {
     } else if (it.kind === 'user' && it.from === 'person' && asked.has(ANSWER.exec(it.text)?.[1] ?? '')) {
       steps = null;
     } else if (it.kind === 'tool') {
-      const step: Step = { id: it.id, title: it.title || it.tool, at: it.at, tool: it };
+      const step: Step = { id: it.id, title: it.title || it.tool, tool: it };
       byTool.set(it.id, step);
       if (isPlan(it)) {
         steps = null;
@@ -117,7 +118,7 @@ export function buildRows(items: Item[]): Row[] {
     } else if (it.kind === 'tool_result') {
       const step = byTool.get(it.for);
       if (step) step.result = it;
-      else fold().push({ id: it.id, title: 'Result', at: it.at, result: it });
+      else fold().push({ id: it.id, title: 'Result', result: it });
       const said = feedback(step, it);
       if (said && step) {
         // Sent back is an answer, not a failure.
@@ -126,7 +127,7 @@ export function buildRows(items: Item[]): Row[] {
         rows.push({ kind: 'message', key: it.id, item: { id: it.id, at: it.at, kind: 'user', from: 'person', text: said } });
       }
     } else if (it.kind === 'user' && systemNote(it)) {
-      fold().push({ id: it.id, title: 'System message', at: it.at, note: it.text });
+      fold().push({ id: it.id, title: 'System message', note: it.text });
     } else {
       steps = null;
       if (it.kind === 'user' || it.kind === 'text') rows.push({ kind: 'message', key: it.id, item: it });
@@ -136,6 +137,22 @@ export function buildRows(items: Item[]): Row[] {
   }
   for (const r of rows) if (r.kind === 'fold') r.key = `f:${r.steps[0].id}`;
   return rows;
+}
+
+/** What the agent does now: the last step of the last fold. */
+export function stepOf(rows: Row[]): string {
+  const r = rows.at(-1);
+  return (r?.kind === 'fold' ? r.steps.at(-1)?.title : undefined) ?? 'Thinking';
+}
+
+/** The items with `news` in place. `index` holds where each id is, and is brought up to date. */
+export function mergeItems(items: Item[], news: Item[], index = new Map(items.map((it, i) => [it.id, i]))): Item[] {
+  const out = [...items];
+  for (const it of news) {
+    const at = index.get(it.id);
+    if (at === undefined) { index.set(it.id, out.length); out.push(it); } else out[at] = it;
+  }
+  return out;
 }
 
 /** What the common tools of the three harnesses do, in words. */
@@ -148,7 +165,6 @@ const DOES: [RegExp, (n: number) => string][] = [
   [/^(todowrite|taskcreate|taskupdate|tasklist|update_plan)$/i, () => 'updated its list'],
 ];
 const LISTED = 4;
-const many = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /** What a fold's steps did, the most frequent first. What does not fit is counted. */
 export function summarize(steps: Step[], running = false): string {

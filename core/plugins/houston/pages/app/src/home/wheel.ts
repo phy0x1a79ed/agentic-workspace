@@ -3,10 +3,11 @@
  * Rows keep a fixed distance on the rim, so a turn may hold more than a full circle's worth of them. The pie shows the
  * true circle. Only the rows in view have elements.
  */
-import { icon, marks } from '../lib/icons';
+import { many } from '../lib/format';
+import { mod, xy, type Point } from '../lib/geometry';
+import { logo } from '../lib/icons';
 import { place, sayJoin, type Join, type Leaf, type Model } from './model';
 
-type Point = [number, number];
 interface Row {
   key: string;
   /** Where the middle of the row lies on the rim, and how much of it the row takes. */
@@ -44,11 +45,8 @@ const GROWN = 30 + 100;
 const TICKS: [string, number][] = [['month', .25], ['week', .55], ['day', .78], ['now', 1]];
 const ROW = { live: 42, liveSaid: 54, end: 27, endSaid: 32, opened: 28, project: 42 };
 
-const mod = (v: number, n: number) => ((v % n) + n) % n;
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
-const xy = (p: Point) => `${p[0].toFixed(1)} ${p[1].toFixed(1)}`;
 const wide = (d: string, attrs: string) => `<path ${attrs} d="${d}" fill="none" stroke="transparent" stroke-width="24" pointer-events="stroke"/>`;
-const logo = (p: Leaf['platform']) => { const m = marks[p]; return `<svg class="logo" viewBox="0 0 24 24" role="img" aria-label="${m.name}" style="fill:${m.color};stroke:${m.color};stroke-width:${m.stroke ?? 0}"><path d="${m.path}"/></svg>`; };
 
 export class Wheel {
   private spin: HTMLElement;
@@ -72,6 +70,8 @@ export class Wheel {
   private R = 1;
   private c: Point = [0, 0];
   private span = 1;
+  /** The angle at which the view begins. It is also the time line, and what lies above it is blurred. */
+  private cut = 0;
   private now = Date.now();
 
   private find = '';
@@ -101,7 +101,8 @@ export class Wheel {
     this.haze = part('#haze'); this.pie = part('#map'); this.turner = part('#turn'); this.none = part('.note');
     const on = <K extends keyof HTMLElementEventMap>(el: HTMLElement, type: K, fn: (e: HTMLElementEventMap[K]) => void, passive = true) => el.addEventListener(type, fn, { signal: this.stop.signal, passive });
     on(this.spin, 'scroll', () => { this.turn(); this.busy(); });
-    on(this.spin, 'pointerdown', () => { this.touching = true; });
+    on(this.spin, 'pointerdown', () => { this.touching = true; this.gliding++; });
+    on(this.spin, 'wheel', () => { this.gliding++; });
     for (const type of ['pointerup', 'pointercancel', 'pointerleave'] as const) on(this.spin, type, () => { this.touching = false; this.busy(); });
     on(this.stage, 'click', (e) => this.tapped(e));
     on(this.stage, 'pointerdown', (e) => { if (!(e.target as Element).closest('#map')) this.pie.classList.remove('grown'); });
@@ -148,7 +149,7 @@ export class Wheel {
     this.find = '';
     this.hooks.select(id);
     this.arrange(true);
-    if (back) { this.go(this.before); this.turn(); }
+    if (back) this.go(this.before);
     this.mark(this.joined()[0]?.other ?? null, false);
   }
 
@@ -246,9 +247,11 @@ export class Wheel {
     const x = Math.min(395, this.W) * .38;
     this.c = [x - this.R, this.H / 2];
     this.span = x - 36;
+    this.cut = Math.asin(((this.looking ? 112 : 64) - this.H / 2) / this.R);
     this.stage.style.height = `${this.H}px`;
     this.pie.hidden = !this.loops;
     this.sizeTurner();
+    this.still();
     const at = held && this.rows.find((r) => r.key === held.key);
     this.go(at ? at.y + held.off : (this.leaves.get(this.sel ?? '')?.y ?? this.leaves.get(this.current ?? '')?.y ?? this.rows[0]?.y ?? 0));
     this.turn();
@@ -289,8 +292,6 @@ export class Wheel {
     const e = this.spin, from = e.scrollTop, mine = ++this.gliding;
     const by = this.loops ? mod(y - from + this.L / 2, this.L) - this.L / 2 : Math.max(0, Math.min(y - this.H / 2, e.scrollHeight - e.clientHeight)) - from;
     const t0 = performance.now();
-    const halt = () => { this.gliding++; };
-    for (const type of ['wheel', 'pointerdown']) e.addEventListener(type, halt, { once: true, passive: true });
     const step = (t: number) => {
       if (mine !== this.gliding || !e.isConnected) return;
       const k = Math.min(1, Math.max(0, (t - t0) / 450));
@@ -367,7 +368,7 @@ export class Wheel {
     const el = r.el;
     if (!el) return;
     if (r.kind === 'run') {
-      el.textContent = `${r.all!.length} session${r.all!.length > 1 ? 's' : ''}`;
+      el.textContent = many(r.all!.length, 'session');
       el.setAttribute('aria-expanded', String(r.key === this.opened));
     } else if (r.kind === 'leaf') {
       const l = r.leaf!, end = l.mark === 'end', chosen = l.id === this.sel;
@@ -379,23 +380,32 @@ export class Wheel {
     }
   }
 
-  private turn(): void {
-    if (!this.rows.length || !this.H) { this.web.innerHTML = this.axis.innerHTML = ''; return; }
-    const { H, W, R, L, c, span, loops } = this;
-    const mid = this.middle(), off = (y: number) => (loops ? mod(y - mid + L / 2, L) - L / 2 : y - mid);
-    const far = R * Math.asin(H / 2 / R) + 30;
-    const rad = (t: number) => R - span * (1 - t), time = (ms: number) => rad(place(ms, this.now));
-    const P = (r: number, a: number): Point => [c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)];
+  /** The place of a time from 0 to 1 on the radius. */
+  private rad(t: number): number { return this.R - this.span * (1 - t); }
 
-    // The view begins at one radius of the wheel, which is also the time axis. What lies above it is blurred.
-    const cut = Math.asin(((this.looking ? 112 : 64) - H / 2) / R);
+  /** What stays while the wheel turns: the time line, the blur above it, and the slices of the pie. */
+  private still(): void {
+    const { H, W, R, c, cut } = this;
+    if (!this.rows.length) { this.axis.innerHTML = ''; return; }
     const at = (r: number, t = 0) => xy([c[0] + r * Math.cos(cut) + t * Math.sin(cut), c[1] + r * Math.sin(cut) - t * Math.cos(cut)]);
     const left = -c[0] / Math.cos(cut);
-    this.axis.innerHTML = `<path d="M${at(left - 20)}L${at(R + W)}${TICKS.map(([, t]) => `M${at(rad(t))}L${at(rad(t), 7)}`).join('')}" fill="none" stroke="var(--tx3)" stroke-width="1.5"/>` +
+    this.axis.innerHTML = `<path d="M${at(left - 20)}L${at(R + W)}${TICKS.map(([, t]) => `M${at(this.rad(t))}L${at(this.rad(t), 7)}`).join('')}" fill="none" stroke="var(--tx3)" stroke-width="1.5"/>` +
       // A name whose place is off the screen is left out.
-      TICKS.filter(([, t]) => rad(t) > left + 12).map(([n, t]) => `<text class="t" text-anchor="middle" transform="translate(${at(rad(t), 12)}) rotate(${((cut * 180) / Math.PI).toFixed(2)})">${n}</text>`).join('');
+      TICKS.filter(([, t]) => this.rad(t) > left + 12).map(([n, t]) => `<text class="t" text-anchor="middle" transform="translate(${at(this.rad(t), 12)}) rotate(${((cut * 180) / Math.PI).toFixed(2)})">${n}</text>`).join('');
     const edge = (x: number) => c[1] + (x - c[0]) * Math.tan(cut);
     this.haze.style.clipPath = `polygon(0 0,100% 0,100% ${Math.max(0, edge(W))}px,0 ${edge(0)}px)`;
+    if (!this.loops) return;
+    const wedge = (s: { color: string; from: number; to: number }) => `<path d="M56 56L${this.rim(42, s.from)}A42 42 0 ${s.to - s.from > this.L / 2 ? 1 : 0} 1 ${this.rim(42, s.to)}Z" fill="${s.color}" stroke="var(--bg)" stroke-width="3"/>`;
+    this.pie.innerHTML = `<svg viewBox="0 0 112 112">${this.slices.length > 1 ? this.slices.map(wedge).join('') : `<circle cx="56" cy="56" r="42" fill="${this.slices[0].color}"/>`}<path fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/></svg>`;
+  }
+
+  private turn(): void {
+    if (!this.rows.length || !this.H) { this.web.innerHTML = ''; return; }
+    const { H, W, R, L, c, span, loops, cut } = this;
+    const mid = this.middle(), off = (y: number) => (loops ? mod(y - mid + L / 2, L) - L / 2 : y - mid);
+    const far = R * Math.asin(H / 2 / R) + 30;
+    const time = (ms: number) => this.rad(place(ms, this.now));
+    const P = (r: number, a: number): Point => [c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)];
 
     // The name of the project in view stays under the time line, until the next one pushes it out.
     const stick = cut * R + 24;
@@ -428,7 +438,7 @@ export class Wheel {
         lines += `<path d="${path}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linecap="round" opacity=".55"/>${wide(path, `data-r="${r.key}"`)}`;
       } else if (r.kind === 'leaf') branches += this.branch(r, off, far, time, P);
     }
-    const rings = TICKS.slice(0, 3).map(([, t]) => `<circle cx="${c[0]}" cy="${c[1]}" r="${rad(t)}" fill="none" stroke="var(--s3)"/>`).join('');
+    const rings = TICKS.slice(0, 3).map(([, t]) => `<circle cx="${c[0]}" cy="${c[1]}" r="${this.rad(t)}" fill="none" stroke="var(--s3)"/>`).join('');
     this.web.innerHTML = rings + bands + lines + branches + this.arcs(time, P);
 
     for (const r of this.rows) {
@@ -488,13 +498,15 @@ export class Wheel {
     }).sort((a, b) => Number(a[0]) - Number(b[0])).map((v) => v[1]).join('');
   }
 
+  /** A place on the pie. */
+  private rim(r: number, y: number): string {
+    const a = (y / this.L) * 2 * Math.PI - Math.PI / 2;
+    return `${(56 + r * Math.cos(a)).toFixed(2)} ${(56 + r * Math.sin(a)).toFixed(2)}`;
+  }
+
+  /** Moves the pie's white arc over the part in view. */
   private drawPie(mid: number, top: number, half: number): void {
-    const A = (y: number) => (y / this.L) * 2 * Math.PI - Math.PI / 2, P = (r: number, a: number) => `${(56 + r * Math.cos(a)).toFixed(2)} ${(56 + r * Math.sin(a)).toFixed(2)}`;
-    const m0 = A(mid + top), m1 = A(mid) + (half / this.L) * 2 * Math.PI;
     this.pie.setAttribute('aria-valuenow', String(Math.round((mid / this.L) * 100)));
-    const wedge = (s: { color: string; from: number; to: number }) => `<path d="M56 56L${P(42, A(s.from))}A42 42 0 ${s.to - s.from > this.L / 2 ? 1 : 0} 1 ${P(42, A(s.to))}Z" fill="${s.color}" stroke="var(--bg)" stroke-width="3"/>`;
-    this.pie.innerHTML = `<svg viewBox="0 0 112 112">${this.slices.length > 1 ? this.slices.map(wedge).join('') : `<circle cx="56" cy="56" r="42" fill="${this.slices[0].color}"/>`}<path d="M${P(52, m0)}A52 52 0 ${m1 - m0 > Math.PI ? 1 : 0} 1 ${P(52, m1)}" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/></svg>`;
+    this.pie.querySelector('path:last-child')!.setAttribute('d', `M${this.rim(52, mid + top)}A52 52 0 ${half - top > this.L / 2 ? 1 : 0} 1 ${this.rim(52, mid + half)}`);
   }
 }
-
-

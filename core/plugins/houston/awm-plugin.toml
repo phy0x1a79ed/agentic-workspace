@@ -74,7 +74,7 @@ soft = true
 # alcor's machine samples and roster, for the Systems page. The verbs answer this plugin and the plugins of alcor only.
 [[calls]]
 tool = "telemetry"
-verbs = ["fleet", "history", "metrics"]
+verbs = ["fleet", "history"]
 soft = true
 
 # The outsourced jobs that each node's own market holds.

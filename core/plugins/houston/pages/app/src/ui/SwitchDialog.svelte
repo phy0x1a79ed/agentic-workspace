@@ -1,7 +1,6 @@
 <script lang="ts">
   // One service switch: alcor's own page names the switch and takes the passkey tap. A core service asks first.
   import { app } from '../lib/state.svelte';
-  import Icon from './Icon.svelte';
   import ApprovalFrame from './ApprovalFrame.svelte';
 
   let { node, service, on, risky, onclose }: {
@@ -10,7 +9,6 @@
   let src = $state('');
   let error = $state('');
   let sure = $state(!risky || on);
-  const word = $derived(on ? 'on' : 'off');
 
   $effect(() => {
     if (!sure) return;
@@ -20,17 +18,10 @@
   });
 </script>
 
-{#if src}
-  <ApprovalFrame title="Switch {service} on {node} {word}" {src} {onclose} />
-{:else}
-  <div class="veil" role="presentation">
-    <div class="sheet" role="dialog" aria-modal="true" aria-label="Switch {service} {word}">
-      <header><b>Switch {service} on {node} {word}</b><button class="rd" onclick={() => onclose(false)} aria-label="Close"><Icon name="x" /></button></header>
-      {#if !sure}
-        <span class="note">This is a core service. Without it Houston, or the machine's links, can stop working.</span>
-        <button class="yes" onclick={() => (sure = true)}>Switch it off</button>
-      {/if}
-      {#if error}<p class="note" role="alert">{error}</p>{/if}
-    </div>
-  </div>
-{/if}
+<ApprovalFrame title="Switch {service} on {node} {on ? 'on' : 'off'}" {src} {onclose}>
+  {#if !sure}
+    <span class="note">This is a core service. Without it Houston, or the machine's links, can stop working.</span>
+    <button class="yes" onclick={() => (sure = true)}>Switch it off</button>
+  {/if}
+  {#if error}<p class="note" role="alert">{error}</p>{/if}
+</ApprovalFrame>

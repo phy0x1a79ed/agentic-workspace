@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::Notify;
 
-use crate::fleet::{Fleet, Harness};
+use crate::fleet::{self, Fleet, Harness};
 use crate::notes::label;
 use crate::util::{cut, lock, text};
 
@@ -84,10 +84,13 @@ pub struct Snapshot {
     pub nodes: Vec<NodeStatus>,
 }
 
+/// Claude Code, Codex and DeepSeek. The tool of each is `harness-<platform>`.
+pub const PLATFORMS: [&str; 3] = ["cc", "cx", "ds"];
+
 /// The platform of an R9 session id, from its two-letter prefix.
 pub fn platform_of(id: &str) -> Option<&'static str> {
     let canonical = awm_plugin_sdk::ids::SessionId::checked(id)?;
-    ["cc", "cx", "ds"].into_iter().find(|p| canonical.starts_with(p))
+    PLATFORMS.into_iter().find(|p| canonical.starts_with(p))
 }
 
 fn epoch_ms(row: &Value, key: &str) -> Option<i64> {
@@ -166,11 +169,7 @@ impl Sessions {
     }
 
     async fn ask(&self, h: &Harness) -> Result<Vec<Session>, String> {
-        let call = self.fleet.call(&h.tool, "list", serde_json::json!({}), &h.node, NODE_TIMEOUT);
-        let answer = tokio::time::timeout(NODE_TIMEOUT, call).await.map_err(|_| "no answer in time".to_string())?.map_err(|e| e.to_string())?;
-        if answer.get("ok") == Some(&Value::Bool(false)) {
-            return Err("it refused the list".into());
-        }
+        let answer = fleet::ask(self.fleet.as_ref(), &h.tool, "list", &h.node, NODE_TIMEOUT).await?;
         let rows = answer.get("sessions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
         Ok(rows.iter().filter_map(|r| session_of(&h.node, r)).collect())
     }

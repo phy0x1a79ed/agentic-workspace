@@ -1,8 +1,10 @@
 <script lang="ts">
   import { effortName, familyName } from '../new/choices';
-  import { harnessLabel, span } from '../lib/format';
+  import { span } from '../lib/format';
+  import { marks } from '../lib/icons';
   import { forecast } from '../lib/quota';
-  import { app, problem } from '../lib/state.svelte';
+  import { problem } from '../lib/api';
+  import { app } from '../lib/state.svelte';
   import type { Account, Engine, Platform } from '../lib/types';
   import Icon from '../ui/Icon.svelte';
   import Logo from '../ui/Logo.svelte';
@@ -10,7 +12,6 @@
   import { silentSince } from './data';
   import { facts } from './facts.svelte';
 
-  const SERVICE: Record<Platform, string> = { cc: 'claude', cx: 'chatgpt', ds: 'deepseek' };
   const ENGINE: Record<Engine['state'], [string, string, string]> = {
     active: ['active', 'It is answering now', ''], ready: ['ready', 'Loaded, nothing running', ''], stopped: ['stopped', 'It starts on the first message', 'idle'],
     starting: ['starting', 'Loading', 'warn'], busy: ['GPU occupied', 'Another job holds the graphics card', 'warn'], unknown: ['unknown', 'Its machine does not answer', 'idle'],
@@ -23,14 +24,14 @@
 
   const up = $derived(new Set((app.fleet?.nodes ?? []).filter((n) => silentSince(n) === null).map((n) => n.node)));
   const of = (p: Platform): Account[] => app.accounts.filter((a) => a.platform === p);
-  const limits = (p: Platform) => (app.fleet?.quotas ?? []).filter((q) => q.service === SERVICE[p]).map((q) => ({ label: q.label, f: forecast(q)! }));
+  const limits = (p: Platform) => app.limits(p).map((q) => ({ label: q.label, f: forecast(q)! }));
 
   function hands(p: Platform): { node: string; text: string; bad: boolean }[] {
     return of(p).flatMap((a): { node: string; text: string; bad: boolean }[] => {
       if (!a.ok) return up.has(a.node) ? [{ node: a.node, text: 'did not answer', bad: false }] : [];
       if (a.signed_in === false) return [{ node: a.node, text: 'not logged in', bad: true }];
       const left = a.expires_at ? a.expires_at - facts.now : Infinity;
-      return left < 0 ? [{ node: a.node, text: 'login ended', bad: true }] : left < SOON_MS ? [{ node: a.node, text: `login ends in ${left < 86400e3 ? span(left) : `${Math.floor(left / 86400e3)} days`}`, bad: false }] : [];
+      return left < SOON_MS ? [{ node: a.node, text: `login ends in ${left < 86400e3 ? span(Math.max(0, left)) : `${Math.floor(left / 86400e3)} days`}`, bad: false }] : [];
     });
   }
 
@@ -72,7 +73,7 @@
   {@const engine = of(p).find((a) => a.engine)?.engine}
   {@const uses = nowUses(p)}
   <div class="co">
-    <header><Logo of={p} />{harnessLabel[p]}{#if ls.length}<span>{ls[0].f.used}% used</span>{/if}</header>
+    <header><Logo of={p} />{marks[p].name}{#if ls.length}<span>{ls[0].f.used}% used</span>{/if}</header>
     {#each ls as l, i (l.label)}
       {#if i}<div class="src">{l.label}<span>{l.f.used}% used</span></div>{/if}
       <div class="g g2"><i class={l.f.hot ? 'hi' : 'q'} style:width="{l.f.used}%"></i><i class="t" style:width="{l.f.ahead}%"></i></div>

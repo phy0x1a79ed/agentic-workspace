@@ -10,13 +10,16 @@ export class ApiError extends Error {
   }
 }
 
+/** What went wrong, in words. `otherwise` is for a failure that is not the server's. */
+export const problem = (e: unknown, otherwise = e instanceof Error ? e.message : 'That did not work'): string => (e instanceof ApiError ? e.detail || e.code : otherwise);
+
 const qs = (o: Record<string, string | number | undefined>): URLSearchParams =>
   new URLSearchParams(Object.entries(o).filter((e): e is [string, string | number] => e[1] !== undefined).map(([k, v]) => [k, String(v)]));
 
 export interface ReadOpts { before?: string; after?: string; limit?: number }
 export interface Draft { text: string; version: number }
 export interface Sent { submitted: boolean; confirmed: boolean; feedback?: boolean; draft_version?: number }
-export interface StartArgs { node: string; platform: Platform; model: string; effort: string; text?: string; dictated?: boolean; parent?: Selected; project?: string; scope?: string }
+export interface StartArgs { node: string; platform: Platform; model: string; effort: string; text?: string; dictated?: boolean; parent?: Selected }
 
 /** Every request of docs/harness-chat/API.md, typed. */
 export class Api {
@@ -58,9 +61,8 @@ export class Api {
   /** What one edge of the tree holds. */
   join(from: string, to: string, kind: string): Promise<Join> { return this.request('GET', `/api/join?${qs({ from, to, kind })}`); }
 
-  async models(node: string): Promise<ModelsAnswer> {
-    const r = await this.request<Partial<ModelsAnswer>>('GET', `/api/models?node=${encodeURIComponent(node)}`);
-    return { harnesses: r.harnesses ?? [], nodes: r.nodes ?? [] };
+  models(node: string): Promise<ModelsAnswer> {
+    return this.request('GET', `/api/models?node=${encodeURIComponent(node)}`);
   }
 
   read(node: string, id: string, opts: ReadOpts = {}): Promise<ConvPage> {

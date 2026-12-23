@@ -1,6 +1,4 @@
-import type { Platform } from './types';
-
-const zone = 'Etc/GMT+7';
+export const zone = 'Etc/GMT+7';
 export const clock = new Intl.DateTimeFormat('en-CA', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const day = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });
 export const dayName = new Intl.DateTimeFormat('en-CA', { timeZone: zone, month: 'short', day: 'numeric' });
@@ -13,10 +11,11 @@ export function when(ms: number | null): string {
 }
 
 const spoken = new Intl.DateTimeFormat('en-US', { timeZone: zone, hour: 'numeric', minute: '2-digit' });
+export const timeOf = (ms: number): string => spoken.format(ms).toLowerCase();
 /** A day and a time as a person says them: `today, 9:40 am`. */
 export function dated(ms: number): string {
   const name = [0, 1].map((n) => day.format(Date.now() - n * 86400e3)).indexOf(day.format(ms));
-  return `${['today', 'yesterday'][name] ?? dayName.format(ms)}, ${spoken.format(ms).toLowerCase()}`;
+  return `${['today', 'yesterday'][name] ?? dayName.format(ms)}, ${timeOf(ms)}`;
 }
 
 export function ago(ms: number | null, now = Date.now()): string {
@@ -37,7 +36,7 @@ export function span(ms: number): string {
   return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
 }
 
-export const harnessLabel: Record<Platform, string> = { cc: 'Claude Code', cx: 'Codex', ds: 'DeepSeek' };
+export const many = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 export function tokens(n: number): string {
   return n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);

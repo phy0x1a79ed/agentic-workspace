@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { app, problem } from '../lib/state.svelte';
+  import { problem } from '../lib/api';
+  import { app } from '../lib/state.svelte';
   import { span } from '../lib/format';
   import type { Conversation } from './conversation.svelte';
-  import type { Row } from './fold';
+  import { stepOf, type Row } from './fold';
 
   let { conv, rows }: { conv: Conversation; rows: Row[] } = $props();
   const ARMED_MS = 3000;
@@ -15,11 +16,7 @@
   });
   // The turn runs from the last message that came in.
   const since = $derived(conv.items.filter((it) => it.kind === 'user').at(-1)?.at ?? null);
-  const step = $derived.by(() => {
-    if (conv.task) return conv.task;
-    const r = rows.at(-1);
-    return (r?.kind === 'fold' ? r.steps.at(-1)?.title : undefined) ?? 'Thinking';
-  });
+  const step = $derived(conv.task || stepOf(rows));
 
   // Stop takes two taps. The first arms it, and a quick double tap counts as one.
   let armed = $state(0);

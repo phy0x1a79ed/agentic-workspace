@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { mod } from '../lib/geometry';
   import { tick } from 'svelte';
   import { app } from '../lib/state.svelte';
   import { when } from '../lib/format';
@@ -44,7 +45,6 @@
   let box: HTMLElement | undefined = $state();
   let height = $state(0);
   $effect(() => { onheight(height); return () => onheight(0); });
-  const mod = (v: number, n: number) => ((v % n) + n) % n;
   const at = () => (box ? Math.round(box.scrollLeft / box.clientWidth) : 0);
   const pageOf = (i: number) => (joins.length > 1 ? i + 1 : i);
 

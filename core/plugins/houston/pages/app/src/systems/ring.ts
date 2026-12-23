@@ -1,17 +1,16 @@
 /** The shapes of the network ring, in a box 360 wide with its centre at 180. */
+import { mod, xy, type Point } from '../lib/geometry.ts';
 import type { Group } from '../lib/types.ts';
 import type { pairs, Place } from './data.ts';
 
-type Point = [number, number];
 type Pair = ReturnType<typeof pairs>[number];
 /** The space between groups, as a share of a machine's slice. */
 const GAP = .5;
 const TAU = 2 * Math.PI;
 
 export const pol = (r: number, a: number): Point => [180 + r * Math.cos(a), 180 + r * Math.sin(a)];
-export const xy = (p: Point): string => `${p[0].toFixed(1)} ${p[1].toFixed(1)}`;
 export const bend = (r: number, a: number, b: number): string => `M${xy(pol(r, a))}A${r} ${r} 0 ${Math.abs(b - a) > Math.PI ? 1 : 0} ${b > a ? 1 : 0} ${xy(pol(r, b))}`;
-const turn = (a: number) => ((a % TAU) + TAU) % TAU;
+const turn = (a: number) => mod(a, TAU);
 
 const runs = (at: Place[]) => {
   const out: { group: Group; n: number }[] = [];

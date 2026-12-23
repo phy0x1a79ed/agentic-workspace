@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
-use crate::fleet::Harness;
+use crate::fleet::{ask, Harness};
 use crate::http::{json_body, ApiError, App};
 use crate::sessions::NodeStatus;
 use crate::start::{bad_model, offered};
@@ -29,22 +29,8 @@ type Reply = Result<Json<Value>, ApiError>;
 /// The last answer of `accounts`. One read serves the requests that come while it runs.
 pub type Held = Mutex<Option<(Instant, Value)>>;
 
-/// A verb's answer from one node in time, or why there is none.
-async fn ask(app: &App, tool: &str, verb: &str, node: &str) -> Result<Value, String> {
-    let call = app.fleet.call(tool, verb, json!({}), node, NODE_TIMEOUT);
-    let answer = tokio::time::timeout(NODE_TIMEOUT, call).await.map_err(|_| "no answer in time".to_string())?.map_err(|e| e.to_string())?;
-    if answer.get("ok") == Some(&Value::Bool(false)) || !answer.is_object() {
-        return Err(refusal(&answer, "it refused"));
-    }
-    Ok(answer)
-}
-
-fn refusal(answer: &Value, otherwise: &str) -> String {
-    ["reason", "error"].iter().find_map(|k| answer[*k].as_str()).unwrap_or(otherwise).to_string()
-}
-
 async fn account(app: &App, h: &Harness) -> Value {
-    let got = if h.up { ask(app, &h.tool, "account", &h.node).await } else { Err("not reachable now".into()) };
+    let got = if h.up { ask(app.fleet.as_ref(), &h.tool, "account", &h.node, NODE_TIMEOUT).await } else { Err("not reachable now".into()) };
     let mut row = got.unwrap_or_else(|error| json!({"ok": false, "error": error}));
     if row.get("ok").is_none() {
         row["ok"] = json!(true);
@@ -87,10 +73,7 @@ pub async fn set_default(State(app): State<Arc<App>>, headers: HeaderMap, body: 
     if let Some(effort) = effort.filter(|e| !e.is_empty()) {
         args["effort"] = json!(effort);
     }
-    let done = app.fleet.call(&format!("harness-{platform}"), "default_model", args, &node, SET_TIMEOUT).await.map_err(|e| ApiError::new(502, "node", &e.to_string()))?;
-    if done.get("ok") == Some(&Value::Bool(false)) {
-        return Err(ApiError::new(422, "refused", &refusal(&done, "the harness did not take the default")));
-    }
+    let done = app.run(&format!("harness-{platform}"), "default_model", args, &node, SET_TIMEOUT, "the harness did not take the default").await?;
     *app.accounts.lock().await = None;
     Ok(Json(json!({"default_model": done["default_model"], "default_effort": done["default_effort"]})))
 }
@@ -98,7 +81,7 @@ pub async fn set_default(State(app): State<Arc<App>>, headers: HeaderMap, body: 
 pub async fn jobs(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
     app.reader(&headers)?;
     let markets = app.fleet.serving("outsource");
-    let answers = join_all(markets.iter().map(|node| ask(&app, "outsource", "jobs", node))).await;
+    let answers = join_all(markets.iter().map(|node| ask(app.fleet.as_ref(), "outsource", "jobs", node, NODE_TIMEOUT))).await;
     let (mut jobs, mut nodes) = (vec![], vec![]);
     for (node, answer) in markets.into_iter().zip(answers) {
         let error = answer.as_ref().err().cloned();

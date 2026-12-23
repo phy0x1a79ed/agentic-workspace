@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { ApiError } from '../lib/api';
+  import { ApiError, problem } from '../lib/api';
   import { app } from '../lib/state.svelte';
 
   let { node, id, work, box = $bindable() }: { node: string; id: string; work: string; box?: HTMLElement } = $props();
@@ -28,7 +28,7 @@
         if (near) queueMicrotask(() => box && (box.scrollTop = box.scrollHeight));
       } catch (e) {
         if (e instanceof ApiError && e.status === 501) { error = 'Not available for this harness'; return; }
-        error = e instanceof ApiError ? e.detail || e.code : 'Could not read';
+        error = problem(e, 'Could not read');
         await new Promise((r) => setTimeout(r, 4000));
       }
     }

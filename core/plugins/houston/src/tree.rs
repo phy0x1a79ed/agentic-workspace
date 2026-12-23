@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use self::likeness::{pair, Item, Known, Links, Order, Vectors};
 use crate::fleet::Fleet;
 use crate::sessions::{platform_of, RunState, Session, Snapshot};
-use crate::util::{cut, lock, now_ms, text};
+use crate::util::{self, cut, lock, now_ms, text};
 
 const TTL: Duration = Duration::from_secs(300);
 const PAGE: usize = 200;
@@ -142,8 +142,6 @@ pub struct Placing {
 pub struct Tree {
     pub nodes: Vec<TreeNode>,
     pub edges: Vec<TreeEdge>,
-    /// Every project ever shown. A project keeps its index, which gives its colour.
-    pub projects: Vec<String>,
     pub order: Placing,
     pub at: i64,
 }
@@ -254,24 +252,9 @@ impl Places {
 }
 
 fn save(file: &Path, kept: &impl Serialize) {
-    let tmp = file.with_extension("tmp");
-    let written = serde_json::to_vec(kept).map_err(std::io::Error::other).and_then(|b| std::fs::write(&tmp, b)).and_then(|_| std::fs::rename(&tmp, file));
-    if let Err(e) = written {
+    if let Err(e) = util::save(file, kept) {
         tracing::warn!("houston: {} is not kept: {e}", file.display());
     }
-}
-
-/// `known` with the projects of `nodes` it lacks at its end, the oldest first. True when there was one.
-fn add_projects(known: &mut Vec<String>, nodes: &[TreeNode]) -> bool {
-    let before = known.len();
-    let mut by_age: Vec<&TreeNode> = nodes.iter().collect();
-    by_age.sort_by_key(|n| (n.first, &n.id));
-    for project in by_age.into_iter().filter_map(|n| n.project.as_ref()) {
-        if !known.contains(project) {
-            known.push(project.clone());
-        }
-    }
-    known.len() > before
 }
 
 /// What the tree is made of, beside the live sessions.
@@ -516,9 +499,6 @@ pub struct TreeCache {
     private: PrivateCheck,
     marks: fn() -> Option<Vec<privacy::Mark>>,
     places: Places,
-    /// The projects in the order they first showed, kept across a restart.
-    projects: Mutex<Vec<String>>,
-    projects_file: PathBuf,
     /// Per window of days.
     bases: Mutex<HashMap<u32, Base>>,
     /// One build at a time, so a second browser waits for the first build instead of making another.
@@ -540,15 +520,13 @@ fn kept<T: Default + serde::de::DeserializeOwned>(file: &Path) -> T {
 
 impl TreeCache {
     pub fn new(fleet: Arc<dyn Fleet>, node: &str, state_dir: &Path, private: PrivateCheck) -> Arc<TreeCache> {
-        let (projects_file, order_file) = (state_dir.join("projects.json"), state_dir.join("order.json"));
+        let order_file = state_dir.join("order.json");
         Arc::new(TreeCache {
             fleet,
             node: node.into(),
             private,
             marks: || privacy::marks().ok(),
             places: Places::open(state_dir.join("places.json")),
-            projects: Mutex::new(kept(&projects_file)),
-            projects_file,
             bases: Mutex::default(),
             building: Default::default(),
             parents: Mutex::default(),
@@ -629,11 +607,6 @@ impl TreeCache {
         let (projects, families) = lock(&self.sorted).order.of(&items);
         tree.order = Placing { projects, families };
         self.sort_behind(days, items, links);
-        let mut projects = lock(&self.projects);
-        if add_projects(&mut projects, &tree.nodes) {
-            save(&self.projects_file, &*projects);
-        }
-        tree.projects = projects.clone();
         lock(&self.edges).insert(days, Arc::new(tree.edges.clone()));
         Ok(tree)
     }
@@ -969,9 +942,6 @@ mod tests {
         let tree = grown(&[post("a", 1, 100, "p", &[])], &links, &[], &[], &[row(3, json!({"project": "p", "started_at": 0.05}))]);
         assert_eq!(tree.nodes.iter().map(|n| (n.first, n.node.as_str())).collect::<Vec<_>>(), [(100, ""), (500, "mizar")]);
         assert_eq!(lines(&tree), [(1, 3, EdgeKind::Cleared, true)]);
-        let mut projects = vec!["q".to_string()];
-        assert!(add_projects(&mut projects, &tree.nodes) && !add_projects(&mut projects, &tree.nodes));
-        assert_eq!(projects, ["q", "p"], "a project keeps its place");
     }
 
     #[test]
