@@ -64,6 +64,14 @@ impl Host {
         }
     }
 
+    /// Whether a call there rides a login that is already open. It asks the ControlMaster's socket
+    /// here, so it opens no connection and nothing can prompt.
+    pub async fn signed_in(&self) -> bool {
+        let Some(dest) = &self.ssh else { return true };
+        let check = Command::new("ssh").args(["-O", "check", dest]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().await;
+        check.is_ok_and(|s| s.success())
+    }
+
     /// Runs `script` there and returns its stdout. Dropping the future kills the run.
     pub async fn sh(&self, script: &str) -> anyhow::Result<String> {
         let ran = self.run(script).await?;

@@ -40,8 +40,9 @@ fn rig() -> Rig {
         ("sbatch", SBATCH),
         (
             "squeue",
-            "echo \"squeue $*\" >> $D/calls.log\nfor f in $D/q/*; do [ -e \"$f\" ] || continue; p=$(cat $f); grep -q \"^State:.[RSD]\" /proc/$p/status 2>/dev/null && echo \"$(basename $f) RUNNING\"; done; true",
+            "echo \"squeue $*\" >> $D/calls.log\ncase \"$*\" in *%C) printf '16\\n4\\n'; exit;; esac\nfor f in $D/q/*; do [ -e \"$f\" ] || continue; p=$(cat $f); grep -q \"^State:.[RSD]\" /proc/$p/status 2>/dev/null && echo \"$(basename $f) RUNNING\"; done; true",
         ),
+        ("sinfo", "echo \"sinfo $*\" >> $D/calls.log\necho 90/8/2/100"),
         ("sshare", "echo \"sshare $*\" >> $D/calls.log\ncat $D/share.txt"),
         ("sacct", "echo \"sacct $*\" >> $D/calls.log\n[ -e $D/sacct.txt ] && echo \"101_0 $(cat $D/sacct.txt)\""),
         ("scancel", "echo \"scancel $*\" >> $D/calls.log"),
@@ -123,6 +124,17 @@ async fn burst_makes_one_call_per_slot() {
     let slots: Vec<_> = r.be.calls().into_iter().filter(|c| c.1.starts_with("slot 3 sbatch")).collect();
     assert_eq!(slots.len(), 1, "{:?}", r.be.calls());
     assert_gated(&r.be.calls());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_cluster_load_is_read_once_an_hour() {
+    let r = rig();
+    until(|| r.be.load().is_some()).await;
+    let load = r.be.load().unwrap();
+    assert_eq!((&load["mine"], &load["others"], &load["unit"], &load["total"]), (&json!(20), &json!(70), &json!("cores"), &json!(100)));
+    until(|| r.be.load().is_some() && r.count("sinfo") == 2).await;
+    let calls = r.be.calls();
+    assert!(calls[1].0 - calls[0].0 >= LOAD_EVERY);
 }
 
 #[tokio::test(start_paused = true)]

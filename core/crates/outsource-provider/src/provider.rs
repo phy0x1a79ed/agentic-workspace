@@ -368,11 +368,12 @@ impl Provider {
         &self.inner.cfg.id
     }
 
-    /// What Fleet status shows of this provider: its capacity and how many jobs it runs now.
+    /// What Fleet status shows of this provider: its capacity, how many jobs it runs now, and the load
+    /// of its cluster account.
     pub fn summary(&self) -> serde_json::Value {
         let i = &self.inner;
         let running = i.state.lock().unwrap().running.len();
-        serde_json::json!({"id": i.cfg.id, "ssh": i.cfg.ssh, "slots": i.cfg.slots, "cpus": i.facts.consumables.get(CPUS), "mem_mb": i.facts.consumables.get(MEM_MB), "running": running})
+        serde_json::json!({"id": i.cfg.id, "ssh": i.cfg.ssh, "slots": i.cfg.slots, "cpus": i.facts.consumables.get(CPUS), "mem_mb": i.facts.consumables.get(MEM_MB), "running": running, "load": i.backend.load()})
     }
 
     /// Stops this process's work on running promises. Jobs keep running; a new `Provider` on the

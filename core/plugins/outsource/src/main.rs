@@ -117,6 +117,13 @@ mod awm {
                 async move { Ok::<_, VerbError>(json!({"node": config::here(), "providers": rows})) }
             })
             .hidden();
+        let jobs = market.clone();
+        svc = svc
+            .verb("outsource", "jobs", "The promises this node's market holds: every open one, and those that ended in the last hour. It answers only a plugin.", json!([]), move |call: Call| {
+                let listed = call.caller_plugin().is_some().then(|| json!({"jobs": jobs.jobs()}));
+                async move { listed.ok_or_else(|| VerbError::permission("only a plugin may list the jobs; ask `status` for your own")) }
+            })
+            .hidden();
         let ctx = svc.context();
         let events = roles::local_client(&market, "awm-events");
         let mut rx = events.events().expect("fresh client");
