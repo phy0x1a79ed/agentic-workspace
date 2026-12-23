@@ -70,7 +70,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Tony's words.** "houston has no way to retire sessions"
 
 - The chat's header has Retire, with one confirmation. It calls `reflection stop`, which also wakes the sessions that wait on this one.
-- The chat stays readable. A message to a session that has stopped resumes it.
+- The chat stays readable. A message to a session that has stopped resumes it, once Reopen in Houston brings the message box back.
 
 ## basic-listed, 2026-12-19
 

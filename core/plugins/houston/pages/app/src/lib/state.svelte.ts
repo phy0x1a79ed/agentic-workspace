@@ -96,6 +96,31 @@ class App {
   running = $derived((this.work?.work ?? []).filter((w) => w.state === 'running'));
   sub = $derived(this.subs.at(-1) ?? null);
 
+  /** The session whose retire went out, and the ended one that the person opened again. */
+  private leavingId = $state('');
+  reopened = $state('');
+  /** A session just started, which the list does not hold yet. */
+  private born = $state('');
+  retiring = $derived(!!this.selected && this.selected.id === this.leavingId && !!this.session && this.session.state !== 'stopped');
+  /** Whether the open session takes no message: it has ended, or its retire is out. */
+  ended = $derived.by(() => {
+    const s = this.selected;
+    if (!s || s.id === this.reopened) return false;
+    if (s.id === this.leavingId) return true;
+    if (this.session) return this.session.state === 'stopped';
+    return this.listed && s.id !== this.born && this.nodes.some((n) => n.node === s.node && n.ok);
+  });
+
+  async retire(): Promise<void> {
+    const s = this.selected;
+    if (!s) return;
+    this.leavingId = s.id;
+    this.reopened = '';
+    try { await this.api.retire(s.node, s.id); } catch (e) { this.leavingId = ''; throw e; }
+  }
+  /** Brings the message box back. The first message wakes the session. */
+  reopen(): void { this.reopened = this.selected?.id ?? ''; this.leavingId = ''; }
+
   private ours = (e: EventEntry | null) => !!e && e.node === this.selected?.node && e.session === this.selected?.id;
 
   // --- what the server says
@@ -120,6 +145,7 @@ class App {
     this.sessions = sessions;
     this.nodes = nodes;
     this.listed = true;
+    if (sessions.some((s) => s.id === this.born)) this.born = '';
     const row = JSON.stringify(this.session ?? null);
     if (row !== this.workRow) { this.workRow = row; this.workSoon(); }
   }
@@ -214,6 +240,8 @@ class App {
     if (s?.id !== this.selected?.id || s?.node !== this.selected?.node) {
       this.conv?.close();
       this.selected = s;
+      this.reopened = '';
+      if (said && s) this.born = s.id;
       this.work = null;
       this.plan = null;
       this.subs = [];

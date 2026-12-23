@@ -35,7 +35,7 @@
   let open = $state(false);
   let dictated = false;
   const welcome = conv ? 'Message' : greeting();
-  const placeholder = $derived(!conv ? welcome : app.session?.state === 'stopped' ? 'Retired. A message wakes it.' : 'Message');
+  const placeholder = $derived(!conv ? welcome : app.reopened ? 'A message wakes it' : 'Message');
 
   function change(t: string) {
     text = t;
