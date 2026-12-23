@@ -233,7 +233,7 @@ input::-webkit-search-cancel-button{display:none}
 .desk :is([i=drop],#_){inset:0 0 0 auto;width:var(--wr)}.desk :is([i=sub],[i=picks],#_){inset:var(--bar) 0 0 auto;width:var(--wr)}
 .desk :is([i=sub],#_):not(.on){visibility:hidden}.desk :is([i=sub],#_){z-index:5}
 .desk :is([i=back],[i=more],[i=gauge],[i=try],[i=kb],#_){display:none!important}
-.desk :is([i=top],#_){left:var(--wl);right:var(--wr);padding:10px max(18px,calc((100% - var(--wl) - var(--wr) - 736px)/2)) 0;height:var(--bar);background:var(--s2)}.desk .r1{height:100%}.desk :is([i=who],#_){min-height:0}
+.desk :is([i=top],#_){left:var(--wl);right:var(--wr);padding:10px max(18px,calc((100% - var(--wl) - var(--wr) - 736px)/2)) 0;height:var(--bar);background:var(--s2)}.desk :is([i=top],#_) .r1{height:100%}.desk :is([i=who],#_){min-height:0}
 /* the model has a strip of its own under the title */
 .desk :is([i=who],#_) small{position:absolute;inset:var(--bar) 0 auto;height:var(--strip);margin:0;padding:0 max(24px,calc((100% - 720px)/2))}
 /* the chat blurs little by little as it goes under the strip: three panes, each stronger and shorter than the one below it, as in Metasmith's plan view */
