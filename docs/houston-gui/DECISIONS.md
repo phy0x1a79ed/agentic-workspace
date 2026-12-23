@@ -55,6 +55,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Design.**
 - The page shows context and quota in full, then Now, To do with its done count, Agents, Commands and Session. Agents and Commands each show how many run and for how long. "Open terminal in workspace" is at the end.
+- A tap on an agent opens its chat, read only, in the same style as the main chat. A tap on a command opens its output. Tony, 2026-12-23: "agents should allow a read-only chat panel for inspection of their work". The live Status panel already reads both (`modules/status/Transcript.svelte` and `Output.svelte`), so only the look is new.
 - It has no heading and no model line, because the bottom bar and the title already say them.
 - The two bars travel from the top bar to their places on the page as it opens.
 - A bottom bar switches Status and Exhibits and holds Retire.

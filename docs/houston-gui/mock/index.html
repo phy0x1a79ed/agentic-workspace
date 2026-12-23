@@ -21,8 +21,8 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 #phone{height:100%;position:relative;overflow:hidden;display:flex;flex-direction:column;background:var(--bg)}
 
 /* chat */
-#msgs{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:98px 16px 10px;display:flex;flex-direction:column;gap:18px}
-#msgs>*{flex:none}
+#msgs,#smsgs{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:98px 16px 10px;display:flex;flex-direction:column;gap:18px}
+#msgs>*,#smsgs>*{flex:none}
 .me{align-self:flex-end;max-width:86%;background:var(--s3);border-radius:20px;padding:10px 15px;white-space:pre-wrap;overflow-wrap:anywhere}
 .steps{align-self:flex-start;color:var(--tx3);font-size:14px;display:flex;align-items:center;gap:6px;min-height:32px}
 .steps svg{width:15px;height:15px}
@@ -115,6 +115,13 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .ln span{color:var(--tx2)}
 .td{display:flex;gap:10px;padding:5px 0}.td i{width:20px;height:20px;border-radius:50%;background:var(--s3);flex:none;margin-top:2px;display:grid;place-items:center}
 .td i svg{width:13px;height:13px;stroke-width:3}.td.ok{color:var(--tx3)}.td.ok i{background:var(--ok);color:#06251a}.td.now i{background:var(--ac)}
+/* one agent's chat or one command's output, read only */
+#sub{position:absolute;inset:0;z-index:7;background:var(--bg);display:flex;flex-direction:column;transform:translateX(101%);visibility:hidden;transition:transform .24s,visibility 0s .24s}
+#sub.on{transform:none;visibility:visible;transition:transform .24s}
+#sub .r1{padding:10px}#smsgs{padding-top:8px}
+#sub footer{flex:none;text-align:center;color:var(--tx3);font-size:13px;padding:12px 16px calc(14px + env(safe-area-inset-bottom,0px))}
+#smsgs pre{margin:0;font:13px/1.6 ui-monospace,monospace;color:var(--tx2);white-space:pre-wrap;overflow-wrap:anywhere}
+button.ln{width:100%;text-align:left;min-height:44px}button.ln svg{width:16px;height:16px;color:var(--tx3);margin-left:-6px}button.ln span{margin-left:auto}
 /* home: two overviews */
 #home{padding-bottom:var(--nav);--h:66px;position:absolute;inset:0;z-index:7;background:var(--s1);padding-top:66px;transition:transform .24s,visibility 0s}
 #home.off{transform:translateX(-101%);visibility:hidden;transition:transform .24s,visibility 0s .24s}
@@ -161,6 +168,7 @@ input::-webkit-search-cancel-button{display:none}
   <p>Sample content. Things to try:</p>
   <ul>
     <li>Home has two overviews in the bottom bar. Tap a session to open its chat, and back to return. Tap a machine for its details.</li>
+    <li>In Status, tap an agent to read its chat, or a command to read its output.</li>
     <li>Type past one line. The box opens to full width.</li>
     <li>Tap plus. The share panel takes the keyboard's place.</li>
     <li>Tap the two thin bars for their labels, and try the quota and harness samples.</li>
@@ -202,6 +210,11 @@ input::-webkit-search-cancel-button{display:none}
     <div id="sure" role="alertdialog" aria-label="Retire garden/planner?" hidden><p>Retire garden/planner?</p><button id="no">Keep it</button><button class="yes" id="yes">Retire</button></div>
     <nav class="rail" id="rail" aria-label="Views"></nav>
   </div>
+  <section id="sub" aria-label="Agent" inert>
+    <div class="r1"><button class="rd" id="sback" aria-label="Back to Status"></button><div class="who"><b id="stitle"></b><small id="sline"></small></div></div>
+    <div id="smsgs"></div>
+    <footer>Read only</footer>
+  </section>
   <section id="home" aria-label="Home">
     <header id="hh"></header>
     <div class="in v" id="sessions"></div>
@@ -317,7 +330,13 @@ nav('rail',[['status','pulse','Status'],['exhibits','easel','Exhibits'],['retire
 const sure=on=>{$('sure').hidden=!on;$('rail').lastElementChild.classList.toggle('on',on)};
 const waits=()=>ex.filter(e=>e.o&&!e.a),opts=e=>`<div class="opts">${e.o.map((o,j)=>`<button data-i="${ex.indexOf(e)}" data-j="${j}">${o}</button>`).join('')}</div>`;
 const settle=e=>{const b=e.target.closest('[data-i]');if(!b)return;const q=ex[b.dataset.i];q.a=q.o[b.dataset.j];events();return true};
-const run={Agents:[['Compare seed prices','30m']],Commands:[['Fetch the frost tables','1m'],['Resize the bed photos','40s']]};
+const run={Agents:[['Compare seed prices','30m',[
+  ['me','Compare the prices of the seeds in calendar.md at three shops. Report the cheapest total, and say which seeds each shop lacks.'],
+  ['steps','Read calendar.md, searched 3 shops'],
+  ['it','<p>All three shops carry the peas, lettuce and beans. Only two of them have the spinach.</p>'],
+  ['steps','Opened 6 pages'],
+  ['it','<p>The first shop is cheapest so far, at 31 dollars with shipping. I am checking whether the pepper seeds are the same variety.</p>']],'Opening the pepper page']],
+ Commands:[['Fetch the frost tables','1m','$ fetch-frost --years 30\nreading 1996 to 2025\n1996 ok\n1997 ok\n1998 ok\n1999 retrying, the server was slow\n1999 ok\n2000 ok'],['Resize the bed photos','40s','$ resize photos/*.jpg --width 1600\nlong-bed-april.jpg\nlong-bed-may.jpg\nshort-bed-1.jpg']]};
 const todo=[['ok','Measure the beds'],['ok','Check the frost dates'],['now','Write the watering plan'],['now','Draw the bed layout'],['','Finish the calendar'],['','Price the seeds']];
 function events(){
  const w=waits(),n=near(),f=w.find(e=>e.k!=='Plan')??w[0];if(!w.length)asking=false;
@@ -337,10 +356,16 @@ function drawStatus(){const [,u,e,say,why]=quota[qk],hot=e>105;
 <p class="note">${why[0].toUpperCase()+why.slice(1)}. ${hot?'At this pace it runs out before':`At this pace you reach ${e}% by`} the reset, Thursday 3 pm.</p>
 <h3>Now</h3><div class="ln">Writing the watering plan<span>2m</span></div>
 <h3 class="sp2">To do<span>${todo.filter(t=>t[0]==='ok').length} of ${todo.length} done</span></h3>${todo.map(([c,t])=>`<div class="td ${c}"><i>${c==='ok'?ic('tick'):''}</i>${t}</div>`).join('')}
-${Object.entries(run).map(([k,l])=>`<h3 class="sp2">${k}<span>${l.length} running</span></h3>${l.map(([n,t])=>`<div class="ln">${n}<span>${t}</span></div>`).join('')}`).join('')}
+${Object.entries(run).map(([k,l])=>`<h3 class="sp2">${k}<span>${l.length} running</span></h3>${l.map(([n,t],i)=>`<button class="ln" data-w="${k}" data-i="${i}">${n}<span>${t}</span>${ic('chev')}</button>`).join('')}`).join('')}
 <h3>Session</h3><div class="ln"><span>Machine</span>oak</div><div class="ln"><span>Started</span>today, 9:40 am</div>
 <button class="term" id="term">${ic('term')}Open terminal in workspace</button>`}
-$('status').onclick=e=>{if(e.target.closest('#term'))toast('The terminal opens in ~/garden/planner')};
+function sub(k,i){const [n,t,body,now]=run[k][i],[,m,c,d]=harness[hk];$('stitle').textContent=n;
+ $('sline').innerHTML=k==='Agents'?`<svg class="logo" viewBox="0 0 24 24" aria-hidden="true" style="fill:${c};stroke:none"><path d="${d}"/></svg>${m} · running ${t}`:`Command · running ${t}`;
+ $('smsgs').innerHTML=k==='Agents'?body.map(row).join('')+`<div class="work"><i class="beat"></i><span>${now}</span></div>`:`<pre>${body}</pre>`;
+ $('sub').inert=false;$('sub').classList.add('on');$('smsgs').scrollTop=1e5}
+const unsub=()=>{$('sub').classList.remove('on');$('sub').inert=true};
+$('sback').innerHTML=ic('back');$('sback').onclick=unsub;
+$('status').onclick=e=>{const w=e.target.closest('[data-w]');if(w)sub(w.dataset.w,w.dataset.i);if(e.target.closest('#term'))toast('The terminal opens in ~/garden/planner')};
 const views=['status','exhibits'];let view='',kept='status';
 function show(v){
  const top=$('top'),was=view;view=v;sure(false);
@@ -373,7 +398,7 @@ $('no').onclick=()=>sure(false);
 $('yes').onclick=()=>{show('');state(false);text.placeholder='Retired. A message wakes it.';SS[0][6]='end';SS[0][7]='retired just now';home(true)};
 $('more').onclick=$('who').onclick=flip;
 $('back').onclick=()=>{home(true);show('')};
-addEventListener('keydown',e=>{if(e.key==='Escape'&&view)show('')});
+addEventListener('keydown',e=>{if(e.key!=='Escape')return;if($('sub').classList.contains('on'))unsub();else if(view)show('')});
 /* home */
 const PJ=[['garden','#7cc47f'],['kitchen','#e0a26a'],['radio','#8fb3ff']];
 /* name, project, harness, parent row, start and last activity as 0 (a month ago) to 1 (now), state, note */
