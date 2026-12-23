@@ -68,4 +68,22 @@
 
 **Design.** The score is time, utilization and, when an offer weights it, the spread of measured time. The `reliability` axis, its counts and the `safe` preset are gone. An offer that names either is refused with the valid names. A provider that goes down mid-job still has the job posted again, and it may win it again.
 
-**Landed.** Built on feat/outsource: `score.rs` in the market, `scoring` in the proto.
+**Landed.** Live in release 86f71025 (697f0bc3): `score.rs` in the market, `scoring` in the proto.
+
+## restart-memory — 2026-12-22
+
+**Question.** Should the market remember open jobs across a restart?
+
+**Found.** A rollout restarted the market 10 s after a session posted three jobs. The jobs ran and delivered, but `status` and `cancel` answered `UnknownPromise`, so their caller could not follow them.
+
+**Tony.** "please do".
+
+**Design.**
+- The entry writes one file per promise on each phase change, before it tells the provider or the watchers. One file each keeps the cost of a change constant and the damage of a bad file to one promise.
+- After a restart, a promise at a provider uses the re-ask that a dropped link already had. An open promise loses its round and gets a new one.
+- Rounds wait 30 s after a restart, because a round that opens before the providers register fails with `NoBids` or picks from too few of them. No event says that the last provider is in.
+- An ended promise stays for 7 days, as long as its provider keeps it.
+- A promise file that a build cannot read stays in place, so the build that wrote it still can.
+- A failed save is logged and the award still goes out. A full disk and then a restart can award a job twice. Refusing awards on a full disk would stop the market.
+
+**Also fixed.** A link that dropped failed every promise still in line, and the window of a finished round could close a re-posted one.

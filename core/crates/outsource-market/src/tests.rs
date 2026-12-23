@@ -675,8 +675,9 @@ async fn a20_dropped_link_and_reregister() {
     while seen != (true, true) {
         let ev = c.event().await;
         seen.0 |= ev.promise == ida && matches!(ev.phase, Phase::Settled { .. });
-        seen.1 |= ev.promise == idb && matches!(&ev.phase, Phase::Failed { name, .. } if name == raise::STAGING_FAILED);
+        seen.1 |= ev.promise == idb && ev.phase == Phase::Open;
     }
+    assert_eq!(p2.expect_offer().await, idb);
     assert!(matches!(c.status(&ida).await.phase, Phase::Settled { .. }));
 }
 
@@ -816,13 +817,142 @@ async fn a_scarce_consumable_holds_the_next_job_until_an_award_ends() {
     assert_eq!(g.expect_offer().await, second);
 }
 
+fn kept_market(dir: &Path) -> Market {
+    let m = Market::new("market");
+    m.keep(dir);
+    m
+}
+
+/// A restarted entry still knows every promise: one in line gets its round once the entry opens,
+/// one that ran or settled meanwhile is asked after when its provider registers, and an ended one
+/// answers `status`. A file it cannot read costs only that promise.
+#[tokio::test(start_paused = true)]
+async fn promises_survive_a_restart() {
+    let dir = std::env::temp_dir().join(format!("promises-{}", outsource_proto::new_id()));
+    let m = kept_market(&dir);
+    m.open();
+    let (mut c, mut p) = (Peer::new(&m, "c"), Peer::new(&m, "p"));
+    p.reg(SUPPORTED, &[]).await;
+    let ended = award_to(&mut p, &mut c, 1.0).await;
+    p.started(&ended).await;
+    p.settle(&ended, kept("o", "p", 1)).await;
+    let disposed = award_to(&mut p, &mut c, 1.0).await;
+    p.started(&disposed).await;
+    p.settle(&disposed, kept("gone", "p", 1)).await;
+    let dispose = |id: &str| Msg::Dispose(DisposeArgs { ids: vec![id.into()], holder: None });
+    let (_, ()) = tokio::join!(c.ask(dispose("gone")), async {
+        let e = p.next_env().await;
+        p.reply(&e, ok()).await;
+    });
+    let running = award_to(&mut p, &mut c, 1.0).await;
+    p.started(&running).await;
+    let awarded = award_to(&mut p, &mut c, 1.0).await;
+    let cut = c.offer(set(json!({}))).await; // its round is open at the restart
+    let queued = c.offer(set(json!({}))).await;
+    let dropped = c.offer(set(json!({"to": "p"}))).await;
+    while p.expect_offer().await != dropped {}
+    p.bid(&dropped, Some(t(1.0))).await;
+    assert_eq!(p.expect_award().await, dropped);
+    p.started(&dropped).await;
+    m.lock().closed = true; // a directed round would open at once
+    let directed = c.offer(set(json!({"to": "p"}))).await;
+
+    m.lock().dir = None; // the old entry writes no more
+    let m = kept_market(&dir);
+    let (mut c, mut p) = (Peer::new(&m, "c"), Peer::new(&m, "p"));
+    let file = |id: &str| dir.join("promises").join(format!("{id}.json"));
+    assert!(matches!(c.status(&ended).await.phase, Phase::Settled { .. }));
+    assert_eq!(c.status(&awarded).await.phase, Phase::Awarded { provider: "p".into() });
+    // A link that drops before any round opened fails nothing.
+    m.detach(Peer::new(&m, "caller").link);
+    // Cancelled while its provider is away: the provider hears of it when it registers.
+    assert_eq!(c.ask(Msg::Cancel(PromiseRef { promise: dropped.clone() })).await, ok());
+    p.reg(SUPPORTED, &[]).await;
+    assert_eq!(p.next().await, Msg::Cancel(PromiseRef { promise: dropped }));
+    for _ in 0..2 {
+        let e = p.next_env().await;
+        let Msg::Status(r) = e.msg().unwrap() else { panic!("expected a status ask, no offer yet") };
+        let phase = if r.promise == running {
+            Phase::Settled { provider: "p".into(), facts: vec![Fact::at("r", "p")], sizes: BTreeMap::new(), listing: BTreeMap::new(), stats: None, error: None }
+        } else {
+            assert_eq!(r.promise, awarded);
+            Phase::Started { provider: "p".into() }
+        };
+        p.reply(&e, Msg::Return(serde_json::to_value(PromiseStatus { promise: r.promise, phase, life: None, caller: None }).unwrap())).await;
+    }
+    tokio::task::yield_now().await;
+    assert!(matches!(m.lock().promises[&running].phase, Phase::Settled { .. }));
+    assert_eq!(m.lock().promises[&awarded].phase, Phase::Started { provider: "p".into() });
+    let late = c.offer(set(json!({"to": "p"}))).await;
+    assert!(p.none_pending(), "no round opens before `open`");
+    m.open();
+    assert_eq!(p.expect_offer().await, cut);
+    p.bid(&cut, Some(t(1.0))).await;
+    assert_eq!(p.expect_award().await, cut);
+    assert_eq!(p.expect_offer().await, queued);
+    p.bid(&queued, None).await;
+    assert_eq!([p.expect_offer().await, p.expect_offer().await], [directed.clone(), late]);
+
+    assert_eq!(c.ask(dispose("gone")).await, ok());
+    assert!(p.none_pending(), "a disposed id stays disposed");
+    let (_, ()) = tokio::join!(c.ask(dispose("o")), async {
+        let e = p.next_env().await;
+        assert!(matches!(e.msg().unwrap(), Msg::Dispose(a) if a.ids == ["o"]));
+        p.reply(&e, ok()).await;
+    });
+
+    // Ended long ago: forgotten, with the results in its work dir only. Unreadable: left alone.
+    let mut rec: Value = serde_json::from_slice(&std::fs::read(file(&ended)).unwrap()).unwrap();
+    rec["ended_ms"] = json!(1);
+    let at = |id: &str, path: String| {
+        let mut f = Fact::at(id, "p");
+        f.o.insert("path".into(), path);
+        f
+    };
+    let (work, held) = (at("work", format!("/w/{ended}-0/out")), at("held", "/held/x".into()));
+    rec["phase"]["settled"]["facts"] = json!([work, held]);
+    std::fs::write(dir.join("holders.json"), json!({"work": work, "held": held}).to_string()).unwrap();
+    std::fs::write(file(&ended), rec.to_string()).unwrap();
+    std::fs::write(file(&directed), "{").unwrap();
+    let m = kept_market(&dir);
+    let known = |id: &str| m.lock().promises.contains_key(id);
+    assert!(!known(&ended) && !file(&ended).exists());
+    assert!(!known(&directed) && file(&directed).exists());
+    assert_eq!(m.lock().holders.keys().collect::<Vec<_>>(), ["held"]);
+    assert!(known(&running));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A promise posted again waits in line with no bids: the window of the round it won is over.
+#[tokio::test(start_paused = true)]
+async fn a_promise_back_in_line_keeps_nothing_of_its_last_round() {
+    let m = Market::new("market");
+    let (mut c, mut p) = (Peer::new(&m, "c"), Peer::new(&m, "p"));
+    p.reg(SUPPORTED, &[]).await;
+    let again = c.offer(set(json!({"window_ms": 1000}))).await;
+    assert_eq!(p.expect_offer().await, again);
+    p.bid(&again, Some(t(1.0))).await;
+    assert_eq!(p.expect_award().await, again);
+    p.started(&again).await;
+    let first = c.offer(set(json!({"window_ms": 60000}))).await;
+    assert_eq!(p.expect_offer().await, first);
+    p.settle(&again, Outcome::Broken { message: "node lost".into() }).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    m.detach(c.link);
+    assert_eq!(m.lock().promises[&again].phase, Phase::Open);
+    assert!(p.none_pending(), "no award from old bids");
+    p.bid(&first, Some(t(1.0))).await;
+    assert_eq!(p.expect_award().await, first);
+    assert_eq!(p.expect_offer().await, again);
+}
+
 /// Bias survives a restart of the entry.
 #[tokio::test(start_paused = true)]
 async fn the_track_record_survives_a_restart() {
     let dir = std::env::temp_dir().join(format!("ledger-{}", outsource_proto::new_id()));
     let file = dir.join("market.json");
-    let m = Market::new("market");
-    m.keep(file.clone()).unwrap();
+    let m = kept_market(&dir);
+    m.open();
     let (mut c, mut p) = (Peer::new(&m, "c"), Peer::new(&m, "p"));
     p.reg(SUPPORTED, &[]).await;
     let id = c.offer(set(json!({}))).await;
@@ -837,8 +967,7 @@ async fn the_track_record_survives_a_restart() {
     saved["reliability"] = json!({"p": {"handed": 1, "reported": 1}});
     saved["errors"]["p/exec/c"] = json!({"n": 3, "sum": 6.0, "sumsq": 12.0});
     std::fs::write(&file, saved.to_string()).unwrap();
-    let again = Market::new("market");
-    again.keep(file).unwrap();
+    let again = kept_market(&dir);
     let g = again.lock();
     assert_eq!(g.ledger.errors.get("p/stage").map(|e| e.n), Some(1));
     assert!(g.ledger.errors.keys().all(|k| !k.contains("/exec")), "{:?}", g.ledger.errors);

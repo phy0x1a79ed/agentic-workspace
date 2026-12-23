@@ -90,9 +90,7 @@ mod awm {
     pub async fn run() -> anyhow::Result<()> {
         awm_plugin_sdk::telemetry::init();
         let market = outsource_market::Market::new(&config::here());
-        if let Err(e) = market.keep(roles::outsource_dir().join("market.json")) {
-            tracing::error!("outsource: bias and learned speed start empty and stay in memory: {e:#}");
-        }
+        market.keep(&roles::outsource_dir());
         let client = Arc::new(roles::local_client(&market, "awm"));
         let mut svc = Service::from_env()?.emitter("promise", Some("A outsource promise changed phase."));
         for v in surfaces::remote_verbs() {
@@ -137,6 +135,8 @@ mod awm {
                     tracing::error!("outsource service: {e:#}");
                 }
             });
+        } else {
+            market.open();
         }
         svc.run().await
     }
