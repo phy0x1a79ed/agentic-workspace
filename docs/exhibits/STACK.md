@@ -10,12 +10,12 @@ Track open questions about the information that manuscripts, figures and other p
 
 ## Waiting on the user
 
-What should the plan show when the agent skips a formal plan?
+Should the bug fix read as a continuous document or appear as connected objects on a canvas? The proposed phone view stacks four sections with expandable evidence. Tony asked about Claude Artifacts for UI mocks. No mock exists yet.
 
 ## Preferences
 
+- 2026-12-23 — “we should try to capture what information is available and useful without forcing the agent to call explicit tools”
 - 2026-12-22 — Work from simple user stories to complex ones before choosing a representation.
-
 - 2026-12-22 — Tony guides the discussion. Ask one short question at a time in chat with a recommendation. Keep the work at design until Tony requests a build.
 - 2026-12-22 — Use templates so agents can focus on the work. The template designs belong to dataviz/standard. The surrounding GUI belongs to houston-gui/redesign.
 
