@@ -22,7 +22,7 @@ parents
 - 2026-12-21: Iterate each view as a mock artifact before any build. The source is `docs/houston-gui/mock/index.html`, shown at https://claude.ai/artifact/NeHAfwzAVUzaByfCXRpGEp
 - 2026-12-23: Keep replies short. Tony has the mock's link, so do not send it again.
 - 2026-12-23: Tony comments on the mock itself. A comment's anchor can be wrong, so read which control he means. Fix, update the artifact, reply, resolve, commit and push.
-- 2026-12-23: "can we have a live mock, tehn a place/card/main prop for each view?", "with some indicator or flow as to how navigation works between each". The mock opens on a board: a card per view by level, with arrows for the taps, beside the live phone. Add each new view to `LEVELS` and `FLOW` in the mock. The page keeps its place across an update, so extend `snap` and `restore` when a view gains state.
+- 2026-12-23: "can we have a live mock, tehn a place/card/main prop for each view?", "with some indicator or flow as to how navigation works between each". "the mock pages need to be larger and not images so that I can point to things and edit them". The mock is a board with one full-size live phone per view, by level, with arrows for the taps. `mount` makes a phone from the template, and its parts are named by an `i` attribute, so that no id occurs twice. Add each new view to `LEVELS` and `FLOW`. A phone in use keeps its state across an update, so extend `snap` and `restore` when a view gains state.
 
 ## Stack
 
