@@ -164,12 +164,25 @@ input::-webkit-search-cancel-button{display:none}
 :is([i=map],#_){position:absolute;right:10px;bottom:10px;width:54px;height:54px;touch-action:none;cursor:pointer;border-radius:50%;z-index:1;transition:width .16s,height .16s,right .16s,bottom .16s}
 /* a press lifts the pie off the corner and enlarges it, so that a finger reaches every slice. GROWN in the script has the same sizes. */
 :is([i=map],#_).grown{width:200px;height:200px;right:30px;bottom:30px;background:var(--bg);box-shadow:0 0 0 8px var(--bg),0 8px 40px 8px #000b}:is([i=map],#_) svg{width:100%;height:100%;stroke:none}
-.sum{font-size:20px;font-weight:600;margin:4px 0 4px}.prob{color:#ff9d9d;margin:2px 0 6px}
-.mc{border-top:1px solid var(--s3);padding:12px 0}.mc:first-of-type{border-top:0}
-.mc>button{display:grid;grid-template-columns:1fr auto;gap:8px 12px;width:100%;text-align:left}.mc b{font-weight:600}.mc em{font-style:normal;color:var(--tx2);font-size:13px;align-self:center}.mc em.bad{color:#ff9d9d}
-.tri{grid-column:1/3;display:grid;grid-template-columns:repeat(3,1fr);gap:12px;font-size:12px;color:var(--tx2)}.tri .g{margin-top:4px}
-.g .hi{background:var(--warn)}.g .ok2{background:#8d8b84}
-.mc.off b{color:var(--tx3)}.det{padding-top:8px}.det .ln{min-height:32px;font-size:15px}
+/* Systems: four views, with their names in a bar at the top. The open one is a tab that stands on the page. */
+.tabs{position:absolute;z-index:2;inset:0 0 auto;height:54px;padding:8px 14px 0;background:var(--s2);display:flex}
+.tabs button{position:relative;flex:1;color:var(--tx2);font-size:14px}.tabs .on{color:var(--tx);font-weight:600;background:var(--bg);border-radius:16px 16px 0 0}
+.tabs .on::before,.tabs .on::after{content:"";position:absolute;bottom:0;width:12px;height:12px;background:radial-gradient(circle at 0 0,transparent 11.5px,var(--bg) 12px)}.tabs .on::before{right:100%}.tabs .on::after{left:100%;transform:scaleX(-1)}
+.tabs em{position:absolute;top:5px;right:8px;width:6px;height:6px;border-radius:50%;background:var(--dng)}
+:is([i=machines],#_).in{padding-top:64px}
+.when{display:flex;align-items:center;justify-content:space-between;min-height:34px;font-size:13px;color:var(--tx2)}.when button{background:var(--s3);border-radius:16px;min-height:32px;padding:0 14px;color:var(--tx)}
+.mc{padding:6px 0 18px}.mc>button{display:flex;align-items:center;gap:8px;width:100%;min-height:40px;text-align:left}.mc b{font-weight:600}.mc small{color:var(--tx3);font-size:13px}.mc>button svg{width:16px;height:16px;margin-left:auto;color:var(--tx3);transition:transform .2s}.mc>button[aria-expanded=true] svg{transform:rotate(90deg)}
+.mc .gone{color:#ff9d9d}.vals{display:flex;gap:14px;font-size:13px;line-height:20px;color:var(--tx2);padding-bottom:4px;font-variant-numeric:tabular-nums}.vals .m{color:#7db0ff}.vals .t{color:#ff9d9d}.vals span:last-child{margin-left:auto}
+.ch{position:relative;height:64px;background:var(--s1);border-radius:6px;overflow:hidden;touch-action:pan-y;cursor:crosshair}.ch.lo{height:44px}.ch svg{width:100%;height:100%;stroke:none}.ch path{vector-effect:non-scaling-stroke}
+.ch u{position:absolute;top:0;bottom:0;left:calc(var(--x)*100%);width:1.5px;background:#fff;display:none}.cut .ch u{display:block}
+.hog{font-size:14px;padding:8px 0 0}.hog div{display:flex;gap:10px;min-height:26px}.hog span{margin-left:auto;color:var(--tx2);white-space:nowrap}.hog small{display:block;color:#9cc2ff;font-size:13px;margin:-3px 0 4px}
+.lab2{display:flex;justify-content:space-between;font-size:13px;color:var(--tx2);padding:14px 0 4px}
+.net{position:relative;height:330px;margin:0 -6px}.net svg{position:absolute;inset:0;width:100%;height:100%;stroke-width:2}.net button{position:absolute;transform:translate(-50%,-17px);min-width:84px;min-height:64px;display:flex;flex-direction:column;align-items:center;font-size:15px;line-height:19px;transition:opacity .15s}
+.net button i{width:22px;height:22px;margin:6px 0 5px;border-radius:50%;background:var(--tx2);box-shadow:0 0 0 6px var(--bg)}.net .cl i{border-radius:6px}.net .down i{background:var(--dng)}.net .down{color:#ff9d9d}.net .zz i{background:var(--bg);border:2.500px solid var(--tx3)}.net .zz{color:var(--tx3)}.net button small{font-size:12px;color:var(--tx3);line-height:15px}.net .on i{background:#fff}.net .on.down i{background:var(--dng)}.net .far{opacity:.3}
+/* the machine in the middle has its name above, clear of the lines below it */
+.net .mid{flex-direction:column-reverse;transform:translate(-50%,-47px)}
+.what{padding:6px 0}.what h4,.grp{font-size:13px;font-weight:400;color:var(--tx3);margin:16px 0 2px}.what p{margin:0}.what h3{font-size:18px;font-weight:600;margin:0}
+.co{padding:4px 0 20px}.co header{display:flex;align-items:center;gap:10px;font-weight:600;min-height:40px}.co header span{margin-left:auto;font-weight:400;font-size:14px;color:var(--tx2)}.co .logo{width:20px;height:20px}
 .fold{display:flex;align-items:center;width:100%;min-height:48px;text-align:left;border-top:1px solid var(--s3)}.fold em{margin-left:auto;font-style:normal;color:var(--tx2);font-size:14px}
 .sv{display:flex;gap:10px;align-items:center;min-height:34px}.sv i{width:9px;height:9px;border-radius:50%;background:var(--ok)}.sv.bad i{background:var(--dng)}.sv.idle i{background:#66645e}.sv span{margin-left:auto;color:var(--tx2);font-size:14px}
 :is([i=sure],#_){position:absolute;z-index:3;inset:auto 10px calc(var(--nav) + 8px);--at:calc(100%/6 + 10.67px);background:var(--s4);border-radius:22px;padding:14px;display:grid;grid-template-columns:1fr 1fr;gap:12px 10px;box-shadow:0 6px 24px #0009}:is([i=sure],#_)::after{content:"";position:absolute;top:calc(100% - 1px);right:var(--at);width:24px;height:12px;margin-right:-12px;background:inherit;clip-path:polygon(0 0,100% 0,50% 100%)}:is([i=drop],#_):has(.rail [hidden]) :is([i=sure],#_){--at:calc(25% + 8px)}
@@ -250,6 +263,7 @@ input::-webkit-search-cancel-button{display:none}
     <div class="in v" i="sessions"></div>
     <div class="in v" i="machines" hidden></div>
     <div class="sb" i="sb2" hidden><i></i></div>
+    <nav class="tabs" i="srail" aria-label="Systems views" hidden></nav>
     <nav class="rail" i="hrail" aria-label="Overviews"></nav>
   </section>
   <div i="toast" role="status"></div>
@@ -595,19 +609,50 @@ function turn(){
  $('map').ariaValueNow=Math.round(mid/L*100);
  const wedge=([c,y0,y1])=>`<path d="M56 56L${P(42,A(y0))}A42 42 0 ${y1-y0>L/2?1:0} 1 ${P(42,A(y1))}Z" fill="${c}" stroke="var(--bg)" stroke-width="3"/>`;
  $('map').innerHTML=`<svg viewBox="0 0 112 112">${slices.length>1?slices.map(wedge).join(''):`<circle cx="56" cy="56" r="42" fill="${slices[0][0]}"/>`}<path d="M${P(52,m0)}A52 52 0 ${m+h-m0>Math.PI?1:0} 1 ${P(52,m+h)}" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/></svg>`}
-const MC=[['oak','server, always on',34,61,48,'5 sessions','42 of 42 services',[['CPU temperature','52°C'],['Network','1.2 MB/s down'],['Disk free','940 GB of 1.8 TB']]],
- ['fern','big builds',88,72,91,'3 sessions','18 of 19 services',[['CPU temperature','78°C'],['Graphics card','64%, 71°C'],['Disk free','86 GB of 1 TB'],['Failed service','search']],1],
- ['moss','sign-ins and approvals',6,38,22,'','11 of 11 services',[['CPU temperature','44°C'],['Disk free','390 GB of 500 GB']]],
- ['pine','desktop',0,0,0,'','asleep since 11 pm',[],2]];
-const SV=[['search on fern','failed 12m ago','bad'],['sign-in','moss',''],['journal','oak',''],['speech to text','moss',''],['local model','asleep with pine','idle']];
-const pct=(n,v)=>`<span>${n} ${v}%<span class="g"><i class="${v>85?'hi':'ok2'}" style="width:${v}%"></i></span></span>`;
-let folds={};
-function drawMachines(){
- $('machines').innerHTML=`<div class="sum">3 of 4 machines up</div><div class="prob">search failed on fern. Its disk is 91% full.</div>`+MC.map(([n,role,c,m,d,ses,sv,det,st])=>`<div class="mc ${st===2?'off':''}"><button data-m="${n}" aria-expanded="${openM===n}"><b>${n}</b><em class="${st===1?'bad':''}">${sv}</em>${st===2?'':`<span class="tri">${pct('CPU',c)}${pct('Memory',m)}${pct('Disk',d)}</span>`}</button>${openM===n?`<div class="det"><div class="ln"><span>For</span>${role}</div>${ses?`<div class="ln"><span>Running</span>${ses}</div>`:''}${det.map(([a,b])=>`<div class="ln"><span>${a}</span>${b}</div>`).join('')}${st===2?'':`<button class="term" data-t="${n}">${ic('term')}Open terminal</button>`}</div>`:''}</div>`).join('')
- +`<button class="fold" data-o="sv" aria-expanded="${!!folds.sv}">Services<em>1 failed of 72</em></button>${folds.sv?SV.map(([a,b,c])=>`<div class="sv ${c}"><i></i>${a}<span>${b}</span></div>`).join(''):''}<button class="fold" data-o="cn" aria-expanded="${!!folds.cn}">Connections<em>all links up</em></button>${folds.cn?'<div class="sv"><i></i>oak to fern<span>4 ms</span></div><div class="sv"><i></i>oak to moss<span>9 ms</span></div>':''}<button class="fold" i="set">Settings<em>${ic('chev')}</em></button>`;
- bar2()}
+/* Systems. One sample a minute for an hour. A machine's samples stop when it does. */
+const HR=60,wob=(seed,base,by,peaks=[])=>Array.from({length:HR},(_,i)=>{const n=Math.sin(i*12.9898+seed*78.233)*43758.5453;return Math.max(.5,Math.min(100,base+by*(n-Math.floor(n)-.5)+(peaks.find(p=>i>=p[0]&&i<p[1])?.[2]||0)))});
+const climb=(a,f,t,to)=>a.map((v,i)=>i<f?v:Math.min(to,v+(to-v)*(i-f)/(t-f)));
+const MC=[
+ {n:'oak',role:'server, always on',cpu:wob(1,26,22,[[34,41,35]]),mem:wob(2,61,2),temp:wob(3,52,4,[[35,42,9]]),ram:64,down:wob(4,8,12,[[20,22,70]]),up:wob(5,6,9,[[44,46,60]]),disks:[['/','940 GB free of 1.8 TB',48,wob(6,10,18,[[30,33,50]])]],hogs:()=>[['node server','9.1 GB','houston'],['python index.py','4.2 GB','greenhouse/search'],['postgres','2.0 GB','']]},
+ {n:'fern',role:'big builds',gone:48,cpu:wob(7,30,24,[[24,48,58]]),mem:climb(wob(8,38,2),24,46,98),temp:wob(9,56,4,[[25,48,24]]),ram:128,down:wob(10,8,10,[[23,25,80]]),up:wob(11,5,6),disks:[['/','86 GB free of 1 TB',91,wob(12,12,14,[[40,48,75]])]],gpu:['Graphics card',wob(13,20,20,[[24,48,55]])],
+  hogs:t=>t<24?[['cargo build','6.8 GB','kitchen/timer'],['search','3.1 GB','']]:[['python fit_beds.py',Math.round(6+(t-24)*4.6)+' GB','greenhouse/bed-fit'],['cargo build','6.8 GB','kitchen/timer'],['search','3.1 GB','']]},
+ {n:'moss',role:'sign-ins and approvals',cpu:wob(14,7,8),mem:wob(15,38,1),temp:wob(16,44,2),ram:16,down:wob(17,5,8),up:wob(18,5,8,[[50,52,40]]),disks:[['/','390 GB free of 500 GB',22,wob(19,8,14)]],hogs:()=>[['sign-in','0.6 GB',''],['approvals','0.4 GB','']]},
+ {n:'pine',role:'desktop',asleep:'asleep since 11 pm'}];
+/* the map: name, what it is, x and y in percent, state, what it can do, the key systems it runs */
+const NET=[['oak','server',50,45,'','Claude, Codex, awm builds','journal, search index'],['fern','big builds',17,15,'down','Claude, Codex, graphics card, large builds','speech to text'],['moss','sign-ins',83,15,'','Claude, awm','sign-in, approvals, 2FA'],['pine','desktop',17,76,'zz','Claude, graphics card, Windows','local model'],['larch','cluster',50,86,'cl','Batch jobs, 48 cores each',''],['beech','cluster',83,72,'cl','Batch jobs, graphics cards','']];
+/* from, to, whether both ways, state */
+const WAY=[['oak','fern',1,'down'],['oak','moss',1,''],['fern','moss',1,'down'],['pine','oak',1,'zz'],['oak','larch',0,''],['oak','beech',0,'login']];
+const KEYS=[['sign-in','moss',''],['approvals','moss',''],['2FA','moss',''],['journal','oak',''],['speech to text','down with fern','bad'],['local model','asleep with pine','idle']],REST=[['oak','42 of 42 up',''],['fern','19 down with it','bad'],['moss','11 of 11 up',''],['pine','asleep','idle']],SAFE=[['oak to cloud','2 h ago',''],['moss to oak','5 h ago',''],['fern to oak','missed at 1 am','bad']];
+/* harness, plan, quota used, where it lands by the reset, reset, machines that can run it */
+const CO=[[0,'Claude',21,67,'Sat 2 am',['oak','moss']],[1,'ChatGPT',23,40,'Sat 2 am',['oak']]];
+const VW=[['res','Resources'],['net','Network'],['svc','Services'],['mod','Models']];
+let sview='res',cutAt=-1,cutM='',netM='';
+const area=v=>`<path fill="#5b5a55" d="M0 100${v.map((y,i)=>`L${i} ${100-y}L${i+1} ${100-y}`).join('')}L${v.length} 100Z"/>`,line=(v,c)=>`<path fill="none" stroke="${c}" stroke-width="1.8" d="M${v.map((y,i)=>`${i+.5} ${98-y*.96}`).join('L')}"/>`;
+const chart=(m,l,lo)=>`<div class="ch ${lo?'lo':''}" data-ch="${m.n}"><svg viewBox="0 0 ${HR} 100" preserveAspectRatio="none" aria-hidden="true">${l}</svg><u></u></div>`;
+const till=(m,v)=>m.gone?v.slice(0,m.gone):v,ago=i=>HR-1-i,rate=v=>v<10?`${(v*12).toFixed(0)} KB/s`:`${(v/12).toFixed(1)} MB/s`;
+function drawRes(){return `<div class="when"><span i="when"></span><button i="now">Back to now</button></div>`+MC.map(m=>{const open=openM===m.n;if(m.asleep)return `<div class="mc"><button disabled><b>${m.n}</b><small>${m.role}, ${m.asleep}</small></button></div>`;
+ return `<div class="mc"><button data-m="${m.n}" aria-expanded="${open}"><b>${m.n}</b>${m.gone?`<small class="gone">silent for ${HR-m.gone} min</small>`:`<small>${m.role}</small>`}${ic('chev')}</button><div class="vals" data-v="${m.n}"></div>${chart(m,area(till(m,m.cpu))+line(till(m,m.mem),'#3b82f6')+line(till(m,m.temp),'#ef6a6a'))}<div class="hog" data-h="${m.n}"></div>${open?
+ `<div class="lab2"><span>Download</span><span data-r="down"></span></div>${chart(m,area(till(m,m.down)),1)}<div class="lab2"><span>Upload</span><span data-r="up"></span></div>${chart(m,area(till(m,m.up)),1)}${m.gpu?`<div class="lab2"><span>${m.gpu[0]}</span><span data-r="gpu"></span></div>${chart(m,area(till(m,m.gpu[1])),1)}`:''}${m.disks.map(([d,free,used,v])=>`<div class="lab2"><span>Disk ${d}</span><span>${free}</span></div><div class="g" style="margin:2px 0 6px"><i class="${used>85?'hi':'ok2'}" style="width:${used}%"></i></div>${chart(m,area(till(m,v)),1)}`).join('')}`:''}</div>`}).join('')}
+/* fills in the figures for the moment under the line, or for now */
+function read(){const box=$('machines'),on=cutAt>=0;box.classList.toggle('cut',on);box.style.setProperty('--x',(cutAt+.5)/HR);$('when').textContent=on?ago(cutAt)?`${ago(cutAt)} min ago`:'Now':'Last hour. Touch a chart to go back.';$('now').hidden=!on;
+ for(const m of MC){if(m.asleep)continue;const last=(m.gone||HR)-1,i=on?cutAt:last,live=i<=last,q=box.querySelector(`[data-v=${m.n}]`);
+  q.innerHTML=live?`<span>CPU ${m.cpu[i].toFixed(0)}%</span><span class="m">Memory ${(m.mem[i]*m.ram/100).toFixed(0)} of ${m.ram} GB</span><span class="t">${m.temp[i].toFixed(0)}°C</span>`:'<span>No report</span>';
+  if(openM===m.n)for(const e of box.querySelectorAll('[data-r]'))e.textContent=!live?'':e.dataset.r==='gpu'?`${m.gpu[1][i].toFixed(0)}%`:rate(m[e.dataset.r][i]);
+  box.querySelector(`[data-h=${m.n}]`).innerHTML=on&&cutM===m.n&&live?m.hogs(i).map(([c,g,w])=>`<div>${c}<span>${g}</span></div>${w?`<small>${w}</small>`:''}`).join(''):''}}
+function drawNet(){const at=n=>NET.find(k=>k[0]===n),W=100,near=n=>WAY.some(w=>w.includes(n)&&w.includes(netM));
+ const wires=WAY.map(([a,b,both,st])=>{const p=at(a),q=at(b),on=!netM||a===netM||b===netM,c=st==='down'?'#ef6a6a':st==='login'?'var(--warn)':st==='zz'?'#5f5e58':'#8d8b84',x=(p[2]+q[2])/2,y=(p[3]+q[3])/2,ang=Math.atan2((q[3]-p[3])*3.5,(q[2]-p[2])*3.7)*180/Math.PI;
+  return `<g opacity="${on?1:.2}"><line x1="${p[2]}%" y1="${p[3]}%" x2="${q[2]}%" y2="${q[3]}%" stroke="${c}" ${st&&st!=='login'?'stroke-dasharray="4 7"':''}/>${both?'':`<svg x="${x}%" y="${y}%" width="1" height="1" overflow="visible" style="width:1px;height:1px;position:static"><path d="M-5 -6L4 0L-5 6" stroke="${c}" transform="rotate(${ang})"/></svg>`}</g>`}).join('');
+ const m=at(netM),to=(l,f,t)=>l.map(w=>w[f]===netM?w[t]:'').filter(Boolean),ok=WAY.filter(w=>!w[3]||w[3]==='login'),reach=m?[...to(ok,0,1),...to(ok.filter(w=>w[2]),1,0)]:[];
+ return `<div class="net"><svg>${wires}</svg>${NET.map(([n,k,x,y,st])=>`<button class="${st} ${n==='oak'?'mid':''} ${n===netM?'on':netM&&!near(n)?'far':''}" data-n="${n}" aria-pressed="${n===netM}" style="left:${x}%;top:${y}%"><i></i>${n}<small>${st==='down'?'no answer':st==='zz'?'asleep':k}</small></button>`).join('')}</div>`+
+ (m?`<div class="what"><h3>${m[0]}</h3>${m[4]==='down'?'<p class="gone" style="color:#ff9d9d">oak and moss both lost it 12 min ago</p>':''}<h4>Can run</h4><p>${m[5]}</p>${m[6]?`<h4>Key systems on it</h4><p>${m[6]}</p>`:''}<h4>Reaches</h4><p>${reach.join(', ')||(m[4]==='cl'?'Nothing. oak logs in to it.':'Nothing right now')}</p>${m[4]==='down'?`<button class="term" data-a="Asks first, then starts fern">${ic('up')}Start machine</button>`:m[4]==='zz'?`<button class="term" data-a="Asks first, then wakes pine">${ic('up')}Wake machine</button>`:m[4]==='cl'?(m[0]==='beech'?`<button class="term" data-a="Sends a 2FA prompt">${ic('up')}Log in again</button>`:''):`<button class="term" data-a="A new session opens on ${m[0]}">${ic('plus')}New session here</button><button class="term" data-a="A terminal opens on ${m[0]}">${ic('term')}Open terminal</button>`}</div>`
+ :`<div class="what"><div class="sv bad"><i></i>fern does not answer<span>12 min</span></div><div class="sv"><i style="background:var(--warn)"></i>beech needs a new login<span>today</span></div></div>`)}
+const list=(t,l)=>`<h4 class="grp">${t}</h4>${l.map(([a,b,c])=>`<div class="sv ${c}"><i></i>${a}<span>${b}</span></div>`).join('')}`;
+const drawSvc=()=>list('Key systems',KEYS)+list('Everything else',REST)+list('Backups',SAFE);
+const drawMod=()=>CO.map(([h,n,used,end,when,on])=>`<div class="co"><header>${logo(h)}${n}<span>${used}% used</span></header><div class="g g2"><i class="q" style="width:${used}%"></i><i class="t" style="width:${end-used}%"></i></div><p class="note">About ${end}% by the reset, ${when}</p>${['oak','fern','moss'].map(m=>`<div class="sv ${on.includes(m)?'':m==='fern'?'bad':'idle'}"><i></i>${m}<span>${on.includes(m)?'logged in':m==='fern'?'no answer':'not set up'}</span></div>`).join('')}</div>`).join('')+`<h4 class="grp">Settings</h4><button class="fold" style="border:0" data-a="Settings are not designed yet">New sessions use<em>${harness[0][1]}</em></button>`;
+function drawMachines(){$('srail').innerHTML=VW.map(([k,t])=>`<button data-w="${k}" class="${k===sview?'on':''}" aria-pressed="${k===sview}">${t}${k!=='mod'?'<em role="img" aria-label="has a problem"></em>':''}</button>`).join('');
+ $('machines').classList.remove('cut');$('machines').innerHTML={res:drawRes,net:drawNet,svc:drawSvc,mod:drawMod}[sview]();if(sview==='res')read();bar2()}
 const bar2=scroller($('sb2'),()=>$(tab),['sessions','machines']);
-function drawHead(){$('hh').hidden=tab!=='sessions';$('hh').classList.toggle('look',looking);
+function drawHead(){$('hh').hidden=tab!=='sessions';$('srail').hidden=tab==='sessions';$('hh').classList.toggle('look',looking);
  $('hh').innerHTML=looking?`<input i="q" type="search" placeholder="Search sessions" aria-label="Search sessions" value="${find}"><button class="rd" i="qx" aria-label="Close the search">${ic('x')}</button>`:`<button class="rd" i="qo" aria-label="Search sessions">${ic('find')}</button><button class="rd" i="inf" aria-label="Show relationships" aria-pressed="${info}">${ic('info')}</button>`;if(looking)$('q').focus()}
 nav('hrail',[['sessions','tree','Sessions',''],['new','plus','New','','i="new"'],['machines','gear','Systems','']]);
 function overview(t){tab=t;looking=false;find='';for(const b of $('hrail').children){const on=b.dataset.v===t;if(b.getAttribute('i')==='new')continue;b.classList.toggle('on',on);$(b.dataset.v).hidden=!on}drawHead();t==='sessions'?drawTree():drawMachines()}
@@ -618,7 +663,9 @@ $('hh').oninput=e=>{find=e.target.value.trim().toLowerCase();drawTree()};
 $('sessions').onclick=e=>{const k=e.target.closest('[data-k]'),o=e.target.closest('[data-go]');const n=e.target.closest('[data-by]');if(n)return $('pages').scrollBy({left:n.dataset.by*$('pages').clientWidth,behavior:'smooth'});if(k)return link(+k.dataset.k);if(o){home(false);return toast('Every sample session opens the same chat')}if(e.target.closest('[i=conn]'))return;
  const s=e.target.closest('[data-s]'),r=e.target.closest('[data-r]');if(r){peek=+r.dataset.r===peek?-1:+r.dataset.r;return drawTree()}if(!s){if(e.target.closest('[i=map]')||find)return;if(sel>=0)return select(-1);
   if(peek>=0){peek=-1;drawTree()}return}else if(info&&+s.dataset.s!==sel)select(+s.dataset.s);else{peek=-1;home(false);if(s.dataset.s!=='0')toast('Every sample session opens the same chat')}};
-$('machines').onclick=e=>{if(e.target.closest('[i=set]'))return toast('Settings is not designed yet');const t=e.target.closest('[data-t]'),m=e.target.closest('[data-m]'),o=e.target.closest('[data-o]');if(t)toast(`A terminal opens on ${t.dataset.t}`);else if(m){openM=openM===m.dataset.m?'':m.dataset.m;drawMachines()}else if(o){folds[o.dataset.o]=!folds[o.dataset.o];drawMachines()}};
+$('srail').onclick=e=>{const w=e.target.closest('[data-w]')?.dataset.w;if(w){sview=w;$('machines').scrollTop=0;drawMachines()}};
+$('machines').onclick=e=>{const a=e.target.closest('[data-a]'),m=e.target.closest('[data-m]'),n=e.target.closest('[data-n]');if(a)toast(a.dataset.a);else if(e.target.closest('[i=now]')){cutAt=-1;read()}else if(m){openM=openM===m.dataset.m?'':m.dataset.m;drawMachines()}else if(n||netM&&sview==='net'&&e.target.closest('.net')){netM=n&&n.dataset.n!==netM?n.dataset.n:'';drawMachines()}};
+$('machines').onpointerdown=$('machines').onpointermove=e=>{const c=e.target.closest('.ch');if(!c||e.type==='pointermove'&&!e.buttons)return;const b=c.getBoundingClientRect();cutM=c.dataset.ch;cutAt=Math.max(0,Math.min(HR-1,Math.floor((e.clientX-b.left)/b.width*HR)));read()};
 addEventListener('resize',()=>{if(!$('home').classList.contains('off')&&tab==='sessions')drawTree()});
 
 onquota=()=>{drawStatus();events();$('model').lastChild.textContent=run.Agents.length?`+${run.Agents.length}`:'';$('model').lastChild.ariaLabel=`${run.Agents.length} agents running`};onquota();draw();bottom();overview('sessions');
@@ -627,17 +674,17 @@ const scrolls=['msgs','status','exhibits','machines','smsgs'];
 return {
  /* opens a view */
  place(open){home(false);show('');unsub();panel(false);open({home,overview,show,sub,panel,sure})},
- snap:()=>({home:!$('home').classList.contains('off'),tab,view,kept,seen,openM,folds,hk,qk,why2,none:!ex.length,draft:text.value,wheel:centre(),info,sel,lk,before,at:scrolls.map(n=>$(n).scrollTop)}),
+ snap:()=>({home:!$('home').classList.contains('off'),tab,view,kept,seen,openM,sview,cutAt,cutM,netM,hk,qk,why2,none:!ex.length,draft:text.value,wheel:centre(),info,sel,lk,before,at:scrolls.map(n=>$(n).scrollTop)}),
  restore(d){unsub();panel(false);
   if(d.none){ex=[];events()}hk=d.hk|0;drawModel();gauge(d.qk|0);why2=!!d.why2;drawStatus();
-  openM=d.openM||'';folds=d.folds||{};if(d.draft){text.value=d.draft;draw()}
+  openM=d.openM||'';sview=d.sview||'res';cutAt=d.cutAt??-1;cutM=d.cutM||'';netM=d.netM||'';if(d.draft){text.value=d.draft;draw()}
   info=!!d.info;sel=info?d.sel??-1:-1;lk=sel<0?-1:d.lk??-1;before=d.before||0;home(!!d.home);overview(d.tab||'sessions');show(d.view||'');if(d.seen&&run[d.seen[0]]?.[d.seen[1]])sub(...d.seen);
   kept=d.kept||'status';if(tab==='sessions'&&d.wheel)go(d.wheel);scrolls.forEach((n,i)=>$(n).scrollTop=d.at?.[i]||0)}}}
 
 /* the board */
 const by=i=>document.getElementById(i);
 /* id, name, column, how to open it, what else it leads to */
-const LEVELS=[['Home','The bottom bar switches between Sessions, New, Systems and Usage.',[['sessions','Sessions',1,m=>{m.home(true);m.overview('sessions')}],['new','New session',2],['machines','Systems',3,m=>{m.home(true);m.overview('machines')},'Machines, services and connections, with Settings at the end.'],['usage','Usage',4],['settings','Settings',5,0,'From Systems.']]],
+const LEVELS=[['Home','The bottom bar switches between Sessions, New and Systems.',[['sessions','Sessions',1,m=>{m.home(true);m.overview('sessions')}],['new','New session',2],['machines','Systems',3,m=>{m.home(true);m.overview('machines')},'Four views, by the names at the top. Models holds most settings.']]],
  ['Chat','Back goes to Home.',[['chat','Chat',1,()=>{}],['share','Share panel',2,m=>m.panel(true)]]],
  ['Pull-down','The bottom bar switches between them. Back, or the arrow, goes to the chat.',[['status','Status',1,m=>m.show('status'),'Seed new session opens New session.'],['exhibits','Exhibits',2,m=>m.show('exhibits')],['retire','Retire',3,m=>{m.show('status');m.sure(true)},'Retire ends the session and goes to Home.']]],
  ['Agent chat','Read only. Back goes to Status.',[['agent','Agent chat',1,m=>{m.show('status');m.sub('Agents',0)},'A command opens its output the same way.']]]];
