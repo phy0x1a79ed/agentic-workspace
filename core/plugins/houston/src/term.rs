@@ -1,4 +1,4 @@
-//! The terminal WebSocket (docs/harness-chat/API.md): the tmux session `houston` of one node.
+//! The terminal WebSocket (docs/harness-chat/API.md): one tmux session per scope of a node, and one for the node itself.
 //!
 //! The socket lasts at most as long as the browser's sign-in.
 
@@ -15,6 +15,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::fleet::TermSpec;
 use crate::gate::Browser;
 use crate::http::{ApiError, App};
 use crate::live::write;
@@ -24,10 +25,13 @@ const PING: Duration = Duration::from_secs(25);
 const CLOSING: Duration = Duration::from_secs(2);
 const OPEN_MAX: usize = 8;
 const SIZE_MAX: u64 = 500;
+const PART_MAX: usize = 60;
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Deserialize)]
 pub struct TermQuery {
+    project: Option<String>,
+    scope: Option<String>,
     cwd: Option<String>,
     cols: Option<u64>,
     rows: Option<u64>,
@@ -35,6 +39,16 @@ pub struct TermQuery {
 
 fn size(n: Option<u64>, default: u16) -> u16 {
     n.map(|n| n.clamp(1, SIZE_MAX) as u16).unwrap_or(default)
+}
+
+/// `houston-<project>-<scope>` with every sign that tmux could read as more than a name as `_`, or `houston` for the machine's own.
+fn session_name(project: Option<&str>, scope: Option<&str>) -> String {
+    let given = |part: Option<&str>| part.filter(|p| !p.is_empty()).map(|p| p.chars().take(PART_MAX).map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>());
+    match (given(project), given(scope)) {
+        (Some(project), Some(scope)) => format!("houston-{project}-{scope}"),
+        (Some(project), None) => format!("houston-{project}"),
+        (None, _) => "houston".into(),
+    }
 }
 
 /// Counts a terminal as open until it is dropped.
@@ -64,8 +78,13 @@ pub async fn upgrade(State(app): State<Arc<App>>, headers: HeaderMap, Path(node)
         return ApiError::new(404, "no_node", "that node has no terminal").into_response();
     }
     let Some(slot) = Slot::take() else { return ApiError::new(429, "busy", "too many terminals are open").into_response() };
-    let (cwd, cols, rows) = (q.cwd.filter(|c| !c.is_empty() && c.len() <= 4096 && !c.contains('\0')).unwrap_or_else(|| "~".into()), size(q.cols, 80), size(q.rows, 24));
-    ws.max_message_size(IN_MAX).on_upgrade(move |socket| run(app, browser, node, (cwd, cols, rows), socket, slot))
+    let spec = TermSpec {
+        name: session_name(q.project.as_deref(), q.scope.as_deref()),
+        cwd: q.cwd.filter(|c| !c.is_empty() && c.len() <= 4096 && !c.contains('\0')).unwrap_or_else(|| "~".into()),
+        cols: size(q.cols, 80),
+        rows: size(q.rows, 24),
+    };
+    ws.max_message_size(IN_MAX).on_upgrade(move |socket| run(app, browser, node, spec, socket, slot))
 }
 
 fn end(reason: &str) -> Message {
@@ -78,14 +97,14 @@ fn resize(text: &str) -> Option<WsMsg> {
     (frame["op"] == "resize").then(|| WsMsg::Text(json!({"op": "resize", "cols": size(frame["cols"].as_u64(), 80), "rows": size(frame["rows"].as_u64(), 24)}).to_string()))
 }
 
-async fn run(app: Arc<App>, browser: Browser, node: String, (cwd, cols, rows): (String, u16, u16), socket: WebSocket, _slot: Slot) {
+async fn run(app: Arc<App>, browser: Browser, node: String, spec: TermSpec, socket: WebSocket, _slot: Slot) {
     let (mut sink, mut incoming) = socket.split();
     let ended = app.gate.ended(&browser);
     tokio::pin!(ended);
     let opened = tokio::select! {
         biased;
         _ = &mut ended => return,
-        link = app.fleet.terminal(&node, &cwd, cols, rows) => link,
+        link = app.fleet.terminal(&node, &spec) => link,
     };
     let mut link = match opened {
         Ok(link) => link,
@@ -161,7 +180,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (port, router) = (listener.local_addr().unwrap().port(), site.router.clone());
         tokio::spawn(async move { axum::serve(listener, router).await });
-        let mut request = format!("ws://127.0.0.1:{port}/api/term/mizar?cols=100&rows=30&cwd=~/w").into_client_request().unwrap();
+        let mut request = format!("ws://127.0.0.1:{port}/api/term/mizar?project=lab.x&scope=fix/a-b&cols=100&rows=30&cwd=~/w").into_client_request().unwrap();
         let h = request.headers_mut();
         h.insert(header::HOST, HeaderValue::from_static(HOST));
         for (name, value) in headers {
@@ -173,6 +192,11 @@ mod tests {
 
     fn own() -> String {
         format!("https://{HOST}")
+    }
+
+    #[test]
+    fn a_request_with_no_project_gets_the_machines_own_terminal() {
+        assert_eq!([session_name(None, Some("s")), session_name(Some(""), None), session_name(Some("p"), None)], ["houston", "houston", "houston-p"]);
     }
 
     #[tokio::test]
@@ -196,7 +220,7 @@ mod tests {
         let (mut socket, _) = tokio_tungstenite::connect_async(serve(&site, &site.signed_in, &own()).await).await.unwrap();
         let (mut from_page, to_page) = loop {
             if let Some((who, from, to)) = site.fake.terminals.lock().unwrap().pop() {
-                assert_eq!(who, "mizar:~/w");
+                assert_eq!(who, "mizar:houston-lab_x-fix_a_b:~/w");
                 break (from, to);
             }
             tokio::time::sleep(Duration::from_millis(10)).await;

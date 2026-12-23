@@ -13,7 +13,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-use crate::roster::{parse_ts, Boot, Item, PluginRow, ProviderRow, ServiceRow, Session, ToolRow, Ts};
+use crate::roster::{parse_ts, BackupRow, Boot, Item, LinkRow, PluginRow, ProviderRow, ServiceRow, Session, ToolRow, Ts};
 
 /// The node part reports at least this often, so the roster can tell a silent node.
 pub const BEAT: Duration = Duration::from_secs(60);
@@ -349,7 +349,77 @@ pub fn this_boot() -> anyhow::Result<(String, Ts)> {
     Ok((id, at.ok_or_else(|| anyhow::anyhow!("/proc/stat has no btime"))?))
 }
 
+/// The connections of `here`, one per edge. `linked` holds the peers whose awm link is up, which
+/// the gateway keeps open to every node that runs awm. `ssh` is the answer of `ssh status`, which
+/// holds the logins to the machines that ask a person.
+fn links(edges: &config::EdgeList, here: &str, linked: &[&str], ssh: &Value, now: i64) -> Vec<LinkRow> {
+    let awm = edges.dialable_from(here);
+    let word = |v: Value| v.as_str().unwrap_or_default().to_string();
+    let own = edges.edges.get(here).into_iter().flatten().filter(|(to, _)| edges.nodes.get(*to).is_some_and(|n| !n.planned));
+    own.map(|(to, edge)| {
+        let login = ssh["connections"][to]["status"].as_str();
+        let (state, detail) = match login {
+            _ if linked.contains(&to.as_str()) => ("up", None),
+            _ if awm.contains(to) => ("down", Some("the awm link is down".into())),
+            Some("connected") => ("up", None),
+            Some(_) => ("signed_out", ssh["arbiter"]["holds"][to]["reason"].as_str().map(|why| format!("held: {why}"))),
+            None if edges.retiring(to) => ("off", Some("the machine is being retired".into())),
+            None => ("off", Some("awm keeps no connection to it".into())),
+        };
+        LinkRow { to: to.clone(), key: word(json!(edge.key)), network: word(json!(edge.network)), state: state.into(), detail, checked_at: now }
+    })
+    .collect()
+}
+
+/// The jobs of `dvc jobs` as backups.
+fn backups(jobs: &Value) -> Vec<BackupRow> {
+    let ms = |v: &Value| v.as_f64().filter(|t| *t > 0.0).map(|t| (t * 1000.0) as i64);
+    let row = |j: &Value| {
+        let last = &j["last_run"];
+        let ok = match last["status"].as_str() {
+            Some("SUCCEEDED") => Some(true),
+            None | Some("submitting" | "running") => None,
+            Some(_) => Some(false),
+        };
+        let error = last["error"].as_str().filter(|e| !e.is_empty()).map(|e| e.chars().take(300).collect());
+        Some(BackupRow {
+            name: j["name"].as_str()?.into(),
+            enabled: j["enabled"] == true,
+            last_run: ms(&last["started_at"]),
+            ok,
+            error: error.or_else(|| (ok == Some(false)).then(|| format!("the run ended {}", last["status"].as_str().unwrap_or_default()))),
+            // With no timer installed the job is due and never runs.
+            next_run: ms(&j["next_due"]).filter(|_| j["registered"] == true),
+        })
+    };
+    jobs["jobs"].as_array().into_iter().flatten().filter_map(row).collect()
+}
+
 impl GatewayProbe {
+    /// `verb` of this node's own `tool`, or null when the node does not serve the tool: the gateway
+    /// would route the call to another node's.
+    async fn own(&self, tool: &str, verb: &str) -> Result<Value, awm_plugin_sdk::HubError> {
+        if self.hub.catalogue().local().is_none_or(|n| n.entry(tool).is_none()) {
+            return Ok(Value::Null);
+        }
+        self.hub.call_with(tool, verb, json!({}), &awm_plugin_sdk::CallOpts { timeout: Duration::from_secs(20), ..Default::default() }).await
+    }
+
+    /// None when the edge list or the ssh plugin cannot be read: the roster keeps the last check,
+    /// with its time.
+    async fn links(&self) -> Option<Item> {
+        let edges = config::edges().inspect_err(|e| tracing::debug!("edges.yml: {e:#}")).ok()?;
+        let ssh = self.own("ssh", "status").await.inspect_err(|e| tracing::debug!("ssh status: {e}")).ok()?;
+        let cat = self.hub.catalogue();
+        let linked: Vec<&str> = cat.nodes.values().filter(|n| n.connected).map(|n| n.node.as_str()).collect();
+        Some(Item::Links { rows: links(&edges, &self.node, &linked, &ssh, Utc::now().timestamp_millis()) })
+    }
+
+    async fn backups(&self) -> Option<Item> {
+        let jobs = self.own("dvc", "jobs").await.inspect_err(|e| tracing::debug!("dvc jobs: {e}")).ok()?;
+        Some(Item::Backups { rows: backups(&jobs) })
+    }
+
     /// The harness plugins of this node: a peer's would report that node's sessions.
     async fn local_harnesses(&self) -> Vec<String> {
         let rows = self.hub.providers("harness", 1).await.unwrap_or_default();
@@ -386,8 +456,9 @@ impl GatewayProbe {
         }
     }
 
-    /// Send the node's boot and its outsource providers to the roster every [`BEAT`], with the
-    /// harness's revive report once it says the report is this boot's, and the whole state every [`RESYNC_BEATS`].
+    /// Send the node's boot, its connections and its outsource providers to the roster every [`BEAT`],
+    /// with the harness's revive report once it says the report is this boot's, and the backups, the
+    /// harnesses and the whole state every [`RESYNC_BEATS`].
     pub async fn beat(self: Arc<Self>, tx: mpsc::UnboundedSender<Msg>) {
         let (id, at) = match this_boot() {
             Ok(b) => b,
@@ -403,21 +474,20 @@ impl GatewayProbe {
             if tx.send(Msg::Item(Box::new(Item::Boot(Boot { id: id.clone(), at, revive })))).is_err() {
                 return;
             }
+            let mut items: Vec<Item> = self.links().await.into_iter().collect();
             if beat % RESYNC_BEATS == 1 {
-                if let Some(rows) = self.harnesses().await {
-                    if tx.send(Msg::Item(Box::new(Item::Harnesses { rows }))).is_err() {
-                        return;
-                    }
-                }
+                items.extend(self.backups().await);
+                items.extend(self.harnesses().await.map(|rows| Item::Harnesses { rows }));
             }
             // The gateway routes a node's call to another node's outsource when it has none. That
             // answer names the other node, and this node hosts no providers.
             if let Ok(v) = self.hub.call("outsource", "providers", json!({}), None).await {
                 let mine = v["node"].as_str().map(config::label) == Some(self.node.clone());
                 let rows: Vec<ProviderRow> = if mine { serde_json::from_value(v["providers"].clone()).unwrap_or_default() } else { vec![] };
-                if tx.send(Msg::Item(Box::new(Item::Providers { rows }))).is_err() {
-                    return;
-                }
+                items.push(Item::Providers { rows });
+            }
+            if items.into_iter().any(|i| tx.send(Msg::Item(Box::new(i))).is_err()) {
+                return;
             }
         }
     }
@@ -519,6 +589,35 @@ mod tests {
             let row = session_of(&bare).unwrap();
             assert!(row.open.is_none() && serde_json::to_value(&row).unwrap().get("open").is_none(), "{bare}");
         }
+    }
+
+    #[test]
+    fn a_link_says_what_already_knows_of_it_and_a_backup_what_its_last_run_did() {
+        let edges = config::EdgeList::parse(
+            "nodes: {oak: {role: homebase}, fern: {role: laptop}, moss: {role: work}, old: {role: retiring}, hpc: {role: station, managed: false}, hpc2: {role: station, managed: false}, soon: {role: work, planned: true}}\n\
+             edges: {oak: {fern: tailscale, moss: {network: lan, key: service}, old: lan, hpc: internet, hpc2: internet, soon: lan}, fern: {oak: lan}}\n",
+        )
+        .unwrap();
+        let ssh = json!({"connections": {"hpc": {"status": "connected"}, "hpc2": {"status": "disconnected"}}, "arbiter": {"holds": {"hpc2": {"reason": "no answer"}}}});
+        let rows = links(&edges, "oak", &["oak", "fern"], &ssh, 5);
+        let seen: Vec<_> = rows.iter().map(|l| (l.to.as_str(), l.key.as_str(), l.network.as_str(), l.state.as_str(), l.detail.as_deref())).collect();
+        assert_eq!(seen, [
+            ("fern", "user", "tailscale", "up", None),
+            ("hpc", "user", "internet", "up", None),
+            ("hpc2", "user", "internet", "signed_out", Some("held: no answer")),
+            ("moss", "service", "lan", "down", Some("the awm link is down")),
+            ("old", "user", "lan", "off", Some("the machine is being retired")),
+        ]);
+
+        let jobs = json!({"jobs": [
+            {"name": "a", "enabled": true, "registered": true, "next_due": 9.5, "last_run": {"status": "SUCCEEDED", "started_at": 1.0, "error": ""}},
+            {"name": "b", "enabled": false, "registered": false, "next_due": null, "last_run": {"status": "FAILED", "started_at": 2.0, "error": ""}},
+            {"name": "c", "enabled": true, "registered": false, "next_due": 9.0, "last_run": null}]});
+        let row = |name: &str, enabled, last_run, ok, error: Option<&str>, next_run| BackupRow { name: name.into(), enabled, last_run, ok, error: error.map(str::to_string), next_run };
+        assert_eq!(backups(&jobs), [
+            row("a", true, Some(1000), Some(true), None, Some(9500)),
+            row("b", false, Some(2000), Some(false), Some("the run ended FAILED"), None),
+            row("c", true, None, None, None, None)]);
     }
 
     #[test]

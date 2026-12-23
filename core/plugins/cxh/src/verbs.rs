@@ -31,7 +31,7 @@ fn target_plus(extra: &[(&str, &str)]) -> Value {
 
 // A verb's timeout is the sum of its slowest steps: a cold server (90 s), the connection's setup
 // (about three calls of 60 s), then its own calls of 60 s each. `start` adds a scope creation of up to 600 s.
-const VERBS: [(&str, &str, u64); 27] = [
+const VERBS: [(&str, &str, u64); 29] = [
     ("platform", "The harness's name, its optional verbs and the arguments its start honours.", 10),
     ("resolve", "Whose session a process or key is. A key signed for a Codex thread names it, and a Codex process with none names no session.", 10),
     ("find", "The sessions answering to a name.", 10),
@@ -58,6 +58,8 @@ const VERBS: [(&str, &str, u64); 27] = [
     ("work_output", "The output of one background command, from an offset, with an optional wait for more.", 40),
     ("work_stop", "Stop a background command or interrupt a subagent. Houston only.", 100),
     ("take_back", "Take a person's waiting messages out of the session's queue, and give their `texts`. An agent's stay. Houston only.", 100),
+    ("account", "Whether Codex is signed in on this node, and the model and effort a new session gets. For a plugin.", 630),
+    ("default_model", "Set the model and effort in Codex's own config. Houston only.", 630),
     ("live_session_ids", "The Codex thread ids a running process holds.", 200),
 ];
 
@@ -77,6 +79,10 @@ fn params(verb: &str) -> Value {
         "plan_mode" => target_plus(&[("on", "boolean")]),
         "work_output" => target_plus(&[("id", "string"), ("after", "string"), ("wait_s", "integer")]),
         "work_stop" => target_plus(&[("id", "string")]),
+        "default_model" => json!([
+            {"name": "model", "type": "string", "required": true, "description": "An id from `models`."},
+            {"name": "effort", "type": "string", "required": false, "description": "A level the model takes. Left out, the saved one stays when the model takes it."},
+        ]),
         "find" => Value::Array(find_params()),
         "status" | "interrupt" => target_plus(&[]),
         "stop" => target_plus(&[("keep", "boolean"), ("confirm", "boolean")]),
@@ -137,6 +143,8 @@ impl App {
             "work_output" => answer(self.work_output(args, who).await),
             "work_stop" => answer(self.work_stop(args, who).await),
             "take_back" => answer(self.take_back(args, who).await),
+            "account" => answer(self.account(who).await),
+            "default_model" => answer(self.default_model(args, who).await),
             "pending" => self.pending(),
             "revive_pinned" => self.revive_pinned().await,
             "revive_report" => self.revive_report(),

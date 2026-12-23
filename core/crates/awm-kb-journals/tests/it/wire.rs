@@ -186,7 +186,6 @@ async fn reads_tells_an_opened_journal_from_a_listed_one() {
     let mine = r.call_as("reads", json!({}), &me).await.unwrap();
     let marks: BTreeMap<String, bool> = mine["reads"].as_array().unwrap().iter().map(|x| (str_of(&x["journal"]), x["opened"].is_i64())).collect();
     assert_eq!(marks, BTreeMap::from([(a.id, false), (b.id, true)]), "both stay candidates to cite, and a later list keeps the mark");
-    r.call_as("reads", json!({"sessions": [reader]}), &peer("away")).await.expect_err("reads stay on their node");
 }
 
 #[tokio::test]
@@ -199,4 +198,49 @@ async fn many_sessions_parents_come_in_one_answer_with_their_own_parents() {
     let got = r.call("lineage", json!({"sessions": [ids[2], ids[3], ids[2], "not an id"]})).await.unwrap();
     let links: Vec<(String, String)> = got["edges"].as_array().unwrap().iter().map(|e| (str_of(&e["from"]), str_of(&e["to"]))).collect();
     assert_eq!(links, [(ids[2].clone(), ids[1].clone()), (ids[1].clone(), ids[0].clone())]);
+}
+
+#[tokio::test]
+async fn a_handover_stands_beside_the_start_and_only_this_node_reads_its_text() {
+    let r = rig().await;
+    let ids: Vec<String> = (1..=3u8).map(|n| format!("cc{n:032x}")).collect();
+    let link = |parent: usize, how: &str, text: &str| json!({"session_id": ids[2], "parent": ids[parent], "how": how, "node": "altair", "text": text});
+    for (args, new) in [(link(0, "start", ""), true), (link(1, "continued", "the work"), true), (link(1, "seeded", "again"), false), (link(1, "clear", ""), false)] {
+        assert_eq!(r.call("session_parent", args.clone()).await.unwrap()["recorded"], json!(new), "{args}");
+    }
+    r.call("session_parent", link(1, "adopted", "")).await.expect_err("an unknown how");
+
+    let ask = json!({"sessions": [ids[2]], "text": true});
+    let edges = |v: Value| -> Vec<(String, String, Value)> { v["edges"].as_array().unwrap().iter().map(|e| (str_of(&e["to"]), str_of(&e["how"]), e["text"].clone())).collect() };
+    let want = |text: Value| vec![(ids[1].clone(), "continued".to_string(), text), (ids[0].clone(), "start".to_string(), Value::Null)];
+    assert_eq!(edges(r.call("lineage", ask.clone()).await.unwrap()), want(json!("the work")));
+
+    let _marks = marks(&[]).await;
+    let houston = Who { plugin: Some("houston".into()), ..peer("away") };
+    assert_eq!(edges(r.call_as("lineage", ask.clone(), &houston).await.unwrap()), want(Value::Null));
+    r.call_as("reads", ask.clone(), &houston).await.expect("Houston reads the history of every node");
+    let cooperative = Who { trust: Some("cooperative".into()), ..houston.clone() };
+    for who in [peer("away"), Who { plugin: Some("other".into()), ..peer("away") }, cooperative] {
+        for verb in ["reads", "lineage"] {
+            r.call_as(verb, ask.clone(), &who).await.expect_err("a session's history stays on its node");
+        }
+    }
+    r.call_as("session_parent", link(0, "seeded", "x"), &houston).await.expect_err("a link is written on its own node");
+}
+
+#[tokio::test]
+async fn a_sessions_vector_is_the_average_of_the_journals_the_caller_may_see() {
+    let r = rig_with_model().await;
+    let ids: Vec<String> = (1..=2u8).map(|n| format!("cc{n:032x}")).collect();
+    for (project, session, body) in [("awm", 0, "one body"), ("awm", 0, "another body"), ("avatar", 1, "hidden body")] {
+        let args = json!({"project": project, "scope": "dev", "author": "agent:awm/dev", "tags": ["journal"], "meta": {"session": ids[session]}, "body": body});
+        r.call("post", args).await.unwrap();
+    }
+    let _marks = marks(&[("avatar", None)]).await;
+    let mine = r.j.session_vectors(&ids, &Who::service().sight()).await.unwrap();
+    assert_eq!((mine.len(), mine[&ids[0]].len()), (2, awm_embed::MINILM.dim));
+    let theirs = r.j.session_vectors(&ids, &peer("away").sight()).await.unwrap();
+    assert_eq!(theirs.keys().collect::<Vec<_>>(), [&ids[0]]);
+    let covered = r.call("fetch", json!({"session": ids[1], "tags": "journal"})).await.unwrap();
+    assert_eq!((covered["total"].clone(), covered["posts"][0]["body"].clone()), (json!(1), json!("hidden body")));
 }

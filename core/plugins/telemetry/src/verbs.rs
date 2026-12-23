@@ -10,7 +10,8 @@ pub const SERVICES: &str = "Each singleton service of the edge list, with its ho
 pub const REPORT: &str = "Take a batch of facts from one node's telemetry-node part: a hello with its whole state, or session, service, usage and tool changes. Answers resync true when the roster needs a hello first. Only that node may report for itself.";
 
 pub const FLEET: &str = "The roster as Houston's Machines page draws it: each node with its sessions counted and never named, its services, plugins and outsource providers; the singleton services; the edge list; and the plugins' declared calls. For this node's plugins and houston.";
-pub const METRICS_SYNC: &str = "A node's telemetry-node part sends its new machine samples and waits until someone watches it. Answers want and the last sample alcor holds. Only that node may sync for itself.";
+pub const METRICS_SYNC: &str = "A node's telemetry-node part sends its new machine samples and waits until someone watches it. Answers want and the last live and coarse sample alcor holds. Only that node may sync for itself.";
+pub const HISTORY: &str = "Every node's last hour of coarse machine samples, one per 30 s, with the biggest processes and their sessions. A machine that stopped keeps the hour before it did. For this node's plugins and houston.";
 pub const METRICS: &str = "One node's machine samples after a time, waiting up to wait_s for the first, or every node's held samples at once. Asking keeps the node sending while you ask. For this node's plugins.";
 
 pub const ROSTER_TOPIC: &str = "Each change of the roster: {rev, node, changed, ts}, where changed names the parts that changed (nodes, sessions, services, usage, seats).";
@@ -28,13 +29,17 @@ pub fn params(verb: &str) -> Value {
         "metrics_sync" => json!([
             {"name": "swarm", "type": "string", "required": true, "description": "The swarm the node opted in to."},
             {"name": "node", "type": "string", "required": true, "description": "The syncing node."},
-            {"name": "samples", "type": "array", "required": false, "description": "Samples after the last one alcor holds, each {ts, cpu?, mem?, disks, net?, gpus?}."},
+            {"name": "samples", "type": "array", "required": false, "description": "Samples after the last one alcor holds, each {ts, cpu?, mem?, drives, net?, gpus?}."},
+            {"name": "coarse", "type": "array", "required": false, "description": "Coarse samples after the last one alcor holds, which the history keeps."},
             {"name": "ssh", "type": "object", "required": false, "description": "The node's SSH connections, as ssh status lists them."},
         ]),
         "metrics" => json!([
             {"name": "node", "type": "string", "required": false, "description": "The node. Without it, every node's held samples at once, with no wait."},
             {"name": "after", "type": "number", "required": false, "description": "Only samples after this time, in epoch seconds."},
             {"name": "wait_s", "type": "number", "required": false, "description": "How long to wait for the first sample, up to 25."},
+        ]),
+        "history" => json!([
+            {"name": "after", "type": "number", "required": false, "description": "Only samples after this time, in epoch ms."},
         ]),
         _ => json!([]),
     }

@@ -28,6 +28,8 @@ const MISSING_GRACE: Duration = Duration::from_secs(150);
 const KILLED: [&str; 7] = [OOM, "TIMEOUT", "NODE_FAIL", "CANCELLED", "BOOT_FAIL", "DEADLINE", "PREEMPTED"];
 const OOM: &str = "OUT_OF_MEMORY";
 const OOM_POLL_S: u64 = 5;
+/// How long a reading of the cluster's load serves.
+const LOAD_EVERY: Duration = Duration::from_secs(3600);
 /// Queue wait at fair-share factor 0; the wait scales with `(1 - factor)^2`.
 const MAX_QUEUE_WAIT: f64 = 3600.0;
 /// Fair-share factor assumed before the first `sshare` answer.
@@ -93,6 +95,11 @@ struct State {
     kills: Vec<String>,
     squeue: Option<(Instant, HashMap<String, String>)>,
     share: Option<(Instant, f64)>,
+    load: Option<Value>,
+    /// When the load was last asked for, whether or not an answer came.
+    load_asked: Option<Instant>,
+    /// The load is due and the login is open.
+    load_wanted: bool,
     /// A bid or sign-of-life asked about a stale cache; refresh at the next free slot.
     wanted: bool,
     next_ok: Option<Instant>,
@@ -171,6 +178,10 @@ impl State {
         want
     }
 
+    fn load_due(&self) -> bool {
+        self.load_asked.is_none_or(|t| t.elapsed() >= LOAD_EVERY)
+    }
+
     fn has_sent(&self) -> bool {
         self.jobs.values().any(|(_, s)| matches!(s, Slot::Sent(_)))
     }
@@ -186,7 +197,8 @@ impl State {
         let holds = self.queues.iter().map(|q| q.since + HOLD).min();
         // Outstanding tasks keep the `squeue` listing fresh, which is how a vanished task is noticed.
         let squeue = (self.wanted || self.has_sent()).then(|| due_at(self.squeue.as_ref().map(|c| c.0), now));
-        let t = [kills, holds, squeue, self.share_at(now)].into_iter().flatten().min()?;
+        let load = self.load_wanted.then_some(now);
+        let t = [kills, holds, squeue, load, self.share_at(now)].into_iter().flatten().min()?;
         Some(t.max(self.next_ok.unwrap_or(now)))
     }
 }
@@ -215,6 +227,8 @@ struct Reply {
     /// Final state of each task that is unlisted and has no `exit`, where `sacct` knows it.
     ended: HashMap<String, String>,
     share: Option<f64>,
+    /// `sinfo`'s `allocated/idle/other/total`, then the size of each of the account's running jobs.
+    load: Vec<String>,
 }
 
 fn parse_reply(text: &str) -> Reply {
@@ -234,8 +248,11 @@ fn parse_reply(text: &str) -> Reply {
                 "exits" => "exits",
                 "ended" => "ended",
                 "share" => "share",
+                "load" => "load",
                 _ => "",
             };
+        } else if section == "load" {
+            r.load.push(line.trim().into());
         } else if let Some((k, v)) = line.split_once(' ').map(|(k, v)| (k.trim(), v.trim())) {
             match (section, r.queue.as_mut()) {
                 ("queue", Some(m)) => {
@@ -257,6 +274,17 @@ fn parse_reply(text: &str) -> Reply {
         }
     }
     r
+}
+
+/// `{mine, others, unit, total, at}` from the `#load` section: the person's running jobs, and
+/// everybody else's on the whole cluster. A default account has no share of its own to fill.
+fn parse_load(lines: &[String], unit: &str) -> Option<Value> {
+    let (states, mine) = lines.split_first()?;
+    let states: Vec<u64> = states.split('/').map(|n| n.parse().ok()).collect::<Option<_>>()?;
+    let [allocated, _, _, total] = states[..] else { return None };
+    let mine: u64 = mine.iter().filter_map(|n| n.parse::<u64>().ok()).sum();
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
+    Some(json!({"mine": mine, "others": allocated.saturating_sub(mine), "unit": unit, "total": total, "at": at}))
 }
 
 /// The task script's job part: `cmd` run beside a watcher that ends the task once the kernel
@@ -324,6 +352,11 @@ impl Inner {
         if hours * 3600 < cap { format!("{hours}:00:00") } else { self.cfg.walltime.clone() }
     }
 
+    /// What the cluster hands out, and the `sinfo` and `squeue` formats that count it.
+    fn unit(&self) -> (&'static str, &'static str, &'static str) {
+        if self.cfg.node_cpus.is_some() { ("nodes", "%F", "%D") } else { ("cores", "%C", "%C") }
+    }
+
     /// The job's `sbatch` options: `flags`, then each consumable option the job counts.
     fn profile(&self, job: &JobSpec) -> Result<Profile, String> {
         let mut vars = template_vars(&job.res);
@@ -368,12 +401,13 @@ impl Inner {
 
     /// One slot: everything due, as one script in one ssh. Sections run in order and none stops
     /// the others: pending `scancel`, one `sbatch` per due group, the `squeue` and exit-file
-    /// listing, `sacct` for the tasks in neither, `sshare` when stale. Slurm gives a login node no completion event and
+    /// listing, `sacct` for the tasks in neither, `sshare` when stale, the
+    /// cluster's load when wanted. Slurm gives a login node no completion event and
     /// compute-node writes on a parallel filesystem raise no inotify event, so the listing is
     /// also the completion check.
     async fn slot(&self) {
         let now = Instant::now();
-        let (kills, queues, sent, share) = {
+        let (kills, queues, sent, share, load) = {
             let mut st = self.st.lock().unwrap();
             let due: Vec<Queue> = {
                 let (due, rest) = std::mem::take(&mut st.queues).into_iter().partition(|q| q.since + HOLD <= now);
@@ -389,7 +423,11 @@ impl Inner {
                 })
                 .collect();
             let share = st.share_at(now).is_some_and(|t| t <= now);
-            (std::mem::take(&mut st.kills), due, sent, share)
+            let load = std::mem::take(&mut st.load_wanted);
+            if load {
+                st.load_asked = Some(now);
+            }
+            (std::mem::take(&mut st.kills), due, sent, share, load)
         };
         let mut body = String::new();
         if !kills.is_empty() {
@@ -413,6 +451,12 @@ impl Inner {
             // `$USER` expands on the cluster, where the account name differs from this host's.
             let args = ["-h", "-P", "-A", &self.cfg.account, "-o", "FairShare"].map(String::from);
             body += &format!("s=$({} -u \"$USER\") && {{ echo '#share'; echo \"$s\"; }}\n", self.cmd("sshare", &args));
+        }
+        if load {
+            let (_, all, mine) = self.unit();
+            let sinfo = self.cmd("sinfo", &["-h", "-o", all].map(String::from));
+            let squeue = self.cmd("squeue", &["-h", "--me", "-t", "R", "-o", mine].map(String::from));
+            body += &format!("t=$({sinfo}) && u=$({squeue}) && {{ echo '#load'; echo \"$t\"; echo \"$u\"; }}\n");
         }
         let label = format!("slot {} sbatch, {} scancel, {} tracked", keyed.len(), kills.len(), sent.len());
         let Some(text) = self.call(label, &body).await else {
@@ -486,6 +530,9 @@ impl Inner {
         if share_asked {
             let f = reply.share.unwrap_or(DEFAULT_SHARE).clamp(0.0, 1.0);
             st.share = Some((now, f));
+        }
+        if let Some(load) = parse_load(&reply.load, self.unit().0) {
+            st.load = Some(load);
         }
         let mut ended: Vec<(PromiseId, End)> = vec![];
         let mut missing = HashMap::new();
@@ -563,6 +610,23 @@ impl Backend for SlurmBackend {
 
     fn pooled(&self) -> bool {
         false
+    }
+
+    /// Reads the load again once the last reading is an hour old, but only over an open login.
+    fn load(&self) -> Option<Value> {
+        let st = self.inner.st.lock().unwrap();
+        if st.load_due() {
+            let inner = self.inner.clone();
+            tokio::spawn(async move {
+                if inner.host.signed_in().await {
+                    let mut st = inner.st.lock().unwrap();
+                    st.load_wanted = st.load_due();
+                    drop(st);
+                    inner.wake.notify_one();
+                }
+            });
+        }
+        st.load.clone()
     }
 
     /// A promise already submitted (recovered from `jobs.json`) is left to the next slot.

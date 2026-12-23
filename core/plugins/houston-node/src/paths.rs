@@ -81,14 +81,11 @@ impl Guard {
     }
 
     /// The path with every link resolved. A part that does not exist yet stays as written, and may not hold `..`.
-    /// With `follow_last` false the last part stays a link: a rename or a delete works on the link itself.
-    fn resolve(&self, raw: &str, follow_last: bool) -> Done<PathBuf> {
+    fn resolve(&self, raw: &str) -> Done<PathBuf> {
         let path = self.expand(raw)?;
-        let parts: Vec<Component> = path.components().collect();
         let mut at = PathBuf::from("/");
         let mut missing = false;
-        for (i, part) in parts.iter().enumerate() {
-            let last = i + 1 == parts.len();
+        for part in path.components() {
             match part {
                 Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
                 Component::ParentDir if missing => return Err(Fail::new("bad_path", "`..` after a part that does not exist")),
@@ -101,7 +98,7 @@ impl Guard {
                         continue;
                     }
                     match std::fs::symlink_metadata(&at) {
-                        Ok(m) if m.is_symlink() && (follow_last || !last) => {
+                        Ok(m) if m.is_symlink() => {
                             at = std::fs::canonicalize(&at).map_err(|e| Fail::new("denied", format!("a link that leads nowhere: {e}")))?;
                         }
                         Ok(_) => {}
@@ -114,13 +111,13 @@ impl Guard {
         Ok(at)
     }
 
-    fn secret(&self, path: &Path, contains: bool) -> bool {
+    fn secret(&self, path: &Path) -> bool {
         let codex = path.ends_with(CODEX_AUTH.iter().collect::<PathBuf>());
-        codex || self.stores.iter().any(|s| path.starts_with(s) || (contains && s.starts_with(path)))
+        codex || self.stores.iter().any(|s| path.starts_with(s))
     }
 
-    fn check(&self, path: &Path, contains: bool, remote: bool) -> Done<()> {
-        if self.secret(path, contains) {
+    fn check(&self, path: &Path, remote: bool) -> Done<()> {
+        if self.secret(path) {
             return Err(Fail::new("denied", "that holds sign-ins or keys"));
         }
         if remote && (self.hidden)(&path.to_string_lossy()) {
@@ -131,21 +128,8 @@ impl Guard {
 
     /// A path to read, list or write, links followed. A folder that holds a store may be listed.
     pub fn open(&self, raw: &str, remote: bool) -> Done<PathBuf> {
-        let path = self.resolve(raw, true)?;
-        self.check(&path, false, remote)?;
-        Ok(path)
-    }
-
-    /// A path to rename, move or delete: the link itself, never its target, and never a folder that holds a store, or the home folder.
-    pub fn entry(&self, raw: &str, remote: bool) -> Done<PathBuf> {
-        let path = self.resolve(raw, false)?;
-        self.check(&path, true, remote)?;
-        if self.home.starts_with(&path) {
-            return Err(Fail::new("denied", "that holds the home folder"));
-        }
-        if let Ok(target) = std::fs::canonicalize(&path) {
-            self.check(&target, true, remote)?;
-        }
+        let path = self.resolve(raw)?;
+        self.check(&path, remote)?;
         Ok(path)
     }
 
@@ -215,19 +199,6 @@ mod tests {
         symlink(home.join("nowhere"), home.join("work/dangling")).unwrap();
         assert_eq!(code(g.open("~/work/trap", false)), "denied");
         assert_eq!(code(g.open("~/work/dangling", false)), "denied");
-    }
-
-    #[test]
-    fn a_rename_or_delete_works_on_the_link_and_spares_the_folders_that_hold_stores() {
-        let (_dir, g) = rig();
-        let home = g.home().to_path_buf();
-        symlink(home.join("work/note.txt"), home.join("work/fine")).unwrap();
-        symlink(home.join(".ssh/id"), home.join("work/bad")).unwrap();
-        assert_eq!(g.entry("~/work/fine", false).unwrap(), home.join("work/fine"));
-        assert_eq!(code(g.entry("~/work/bad", false)), "denied");
-        for raw in ["~", "~/.claude", "~/.ssh", "/"] {
-            assert_eq!(code(g.entry(raw, false)), "denied", "{raw}");
-        }
     }
 
     #[test]

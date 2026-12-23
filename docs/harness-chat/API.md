@@ -82,6 +82,17 @@ A session keeps one plan doc, a markdown file that the agent edits through every
 
 **`take_back {session_id}`** gives `{texts}`: the person's waiting messages, taken out of the queue, oldest first. A message from an agent stays. An empty list means that the session took them up first. Claude Code can only pull its whole queue into the terminal's prompt, so cch types the agents' messages again, and refuses while the prompt holds unsent text.
 
+**`account {}`** gives `{ok, service, signed_in, expires_at, detail, default_model, default_effort, can_set_default, credit, engine}`, level `public`, for a plugin only.
+
+- `signed_in` is true, false, or null when the harness cannot tell. `expires_at` (epoch ms) is when the login ends, or null. `detail` is one line on what is wrong, or null. It never holds an account name or an address.
+- `default_model` and `default_effort` are the harness's saved default: what a session gets when a person starts it by hand, and what a start form preselects. Of the three `start` verbs only DeepSeek's takes a start that names no model, and it uses this default.
+- `credit` is `{left, total, currency}` for a harness that pays per use, else null.
+- `engine` is the state of a model that the harness runs itself, else null: `{node, model, state, reason}`. `state` is `stopped`, `starting`, `ready`, `active` (it answers a session now), `busy` (something else holds it, named in `reason`) or `unknown`.
+
+**`default_model {model, effort?}`** sets the default and gives `{default_model, default_effort}`. It answers only the plugin `houston`.
+
+`read` also gives `agents`, the number of subagents that run now, or null when the harness does not say.
+
 A harness's `read` gives a `file` item for a call of the awm tool `basic` with the verb `file`, from its `path` and `caption`. The call's own result is left out.
 
 ## The tool `basic`
@@ -96,6 +107,20 @@ Houston's plugin serves a second tool, `basic`, to the agents of every node. An 
 | `edit` | `id`, and any of `title`, `text`, `options`, `path` | changes the session's own open entry |
 | `withdraw` | `id` | closes the session's own open entry |
 | `mine` | | the session's open entries |
+| `continue` | `session_id`, `node?` | gives the handover of an earlier session, and records it as the parent of the calling session |
+
+### The handover
+
+A handover is markdown of at most 24,000 characters: the last journal, the open tasks, and the newest whole messages of the chat that fit, without the tool calls. `basic continue` and a seeded start use one function. A private session gives no handover to another node.
+
+`basic continue` answers `{ok, node, session_id, title, text, recorded}`, and only a trusted session. `recorded` is false when the parent could not be recorded, and the text is good all the same.
+
+## Houston's notes to the agent
+
+Houston adds a note at the end of a message for what only the agent needs. The form is `\n\n<houston-note kind="dictated">…</houston-note>`. The note comes last, because a message that starts with a tag shows as a system line. Houston writes the notes and takes them out again: every `user` item, waiting message and taken-back text that passes through Houston loses its notes, and so do the names and details that a harness makes from a message. The item gains `dictated: true` or `seeded: {node, id}` instead. A message from an agent keeps its text as it is, so that no agent can hide words from the page. A person's own text that holds such a tag gets a `\` in the tag, which Houston takes out again. A slash command takes no note.
+
+- `dictated` says that the message was dictated, that a misheard word can usually be worked out, and that the agent should ask about one that makes no sense.
+- `seed` carries the `text` of a handover, with the attributes `node` and `session`.
 
 ## Events
 
@@ -125,17 +150,20 @@ Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST 
 | `GET /api/me` | `{subject, signed_in_until, approver_origin}` |
 | `POST /api/signout {}` | `{}`. Revoke this browser's Houston session and clear its cookie. Show `/signed-out` so the shared portal waits for an explicit sign-in link. |
 | `GET /api/sessions` | `{sessions: [Session], nodes: [{node, ok, error}]}` |
-| `GET /api/tree?days=30` | `{nodes: [TreeNode], edges: [TreeEdge], projects: [name], at}`, below |
+| `GET /api/tree?days=30` | `{nodes: [TreeNode], edges: [TreeEdge], order: {projects: [name], families: [id]}, at}`, below |
+| `GET /api/join?from=&to=&kind=` | `{title, text, at}`: what one edge holds, such as the journal or the handover, at most 4,000 characters |
 | `GET /api/where/{id}` | `{node}`, the machine that holds the chat of an ended session. 404 `gone` when none does |
-| `GET /api/models?node=` | `reflection models` of that node, and `nodes` |
+| `GET /api/models?node=` | `reflection models` of that node. Each family of models shows once, as its newest version. Its row gains `family`, the name with no version. A session can still run on another version, and a start takes it |
+| `GET /api/accounts` | `{accounts: [{node, platform, ok, error, …account}]}`: every harness's `account`, at most 60 s old |
+| `POST /api/accounts/default {node, platform, model, effort?}` | `{default_model, default_effort}` |
 | `GET /api/session/<node>/<id>/read?before=&after=&limit=` | the harness's `read` |
 | `GET /api/session/<node>/<id>/draft` | Unsent `{text, version}` for this chat. All browsers signed in as the same person share it. |
 | `POST /api/session/<node>/<id>/draft {text, version}` | Save against the last version read. Returns `{text, version}` with a new version or 409 `changed`. Empty text clears the draft. |
-| `POST /api/session/<node>/<id>/send {text, draft_version?}` | `{submitted, confirmed, feedback?, draft_version?}`. Feedback sends a plan back. The returned version identifies the cleared draft. |
+| `POST /api/session/<node>/<id>/send {text, draft_version?, dictated?}` | `{submitted, confirmed, feedback?, draft_version?}`. Feedback sends a plan back. The returned version identifies the cleared draft. |
 | `POST /api/session/<node>/<id>/interrupt` | `{interrupted}`. Also "force now": it ends the step, and the session takes up its queue |
 | `POST /api/session/<node>/<id>/take_back {}` | `{texts}`: the person's waiting messages, now out of the queue, oldest first |
 | `POST /api/session/<node>/<id>/retire {}` | `{}`. `reflection stop`: the session and its job end, and the chat stays. A later message resumes it. 422 `refused` with the reason |
-| `POST /api/start {node, platform, model, effort}` | `{node, session_id, name}` |
+| `POST /api/start {node, platform, model, effort, text?, dictated?, parent?: {node, id}, project?, scope?}` | `{node, session_id, name}`. `text` is the first message, in the person's own words. `parent` seeds the session with that session's handover and records the parent, and needs a `text`. With a `scope` the session starts in it, and 422 `refused` says that another session holds it. Without one it starts in the lobby. Any effort that the model offers is allowed |
 | `GET /api/events?closed=50` | `{entries: [Entry]}`: every open entry, then the newest closed ones |
 | `GET /api/event/<id>` | `Entry` with its whole `text`. The list cuts `text` at 600 characters and says so with `cut` |
 | `POST /api/event/<id>/answer {text?, option?, approve?, version?}` | the `Entry` as it is now. `approve` is for a plan or a review, with `text` as the feedback when false. Approving needs the `version` on the screen. 409 `changed` when the doc differs now, and the entry then holds the new one |
@@ -148,16 +176,15 @@ Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST 
 | `GET /api/session/<node>/<id>/work/<work id>/output?after=&wait_s=` | a task's `work_output` |
 | `POST /api/session/<node>/<id>/work/<work id>/stop {}` | `{stopped}` |
 | `GET /api/files/<node>/list?path=` | `{path, parent, entries: [{name, dir, link, size, mtime}], cut}`. No `path` gives the home folder |
-| `GET /api/files/<node>/text?path=` | `{path, text, size, mtime, hash, writable}`, for UTF-8 up to 2 MB. Else 415 `not_text` or 413 `too_big` |
+| `GET /api/files/<node>/text?path=` | `{path, text, size, mtime}`, for UTF-8 up to 2 MB. Else 415 `not_text` or 413 `too_big` |
 | `GET /api/files/<node>/raw?path=&download=` | the bytes. Only png, jpeg, gif, webp and avif come inline. Everything else is a download |
-| `GET /api/files/<node>/changes?path=` | `{root, branch, files: [{path, status}]}`: git's changes of the folder's repository, or `{root: null}` |
-| `GET /api/files/<node>/diff?path=` | `{path, before, after}`: one file at HEAD and now |
-| `POST /api/files/<node>/write {path, text, hash}` | `{hash, mtime}`. `hash` is of the text that was read, or null for a new file. 409 `changed` when the file on disk differs |
-| `POST /api/files/<node>/mkdir {path}`, `rename {path, to}`, `delete {path}` | `{}`. `rename` never replaces a file |
-| `POST /api/files/<node>/upload?dir=&name=` | `{path}`. The body is the file, up to 64 MB, as `application/octet-stream`. A taken name gets a number |
-| `GET /api/term/<node>?cwd=&cols=&rows=` (WebSocket) | below |
-| `GET /api/machines?node=&after=` | `telemetry metrics` of alcor. With `node` it holds until that node sends a sample, at most 20 s |
+| `POST /api/files/<node>/upload?dir=&name=` | `{path}`. The body is the file, up to 64 MB, as `application/octet-stream`. A taken name gets a number, and a missing folder is made |
+| `GET /api/term/<node>?project=&scope=&cwd=&cols=&rows=` (WebSocket) | below |
 | `GET /api/fleet` | Alcor returns `{nodes, services, edges, mesh, quotas}`. Each node gives session counts `{all, need}` without names. The mesh shows declared calls and their counts. |
+| `GET /api/history?after=` | `telemetry history` of alcor, below |
+| `GET /api/jobs` | `{jobs: [Job], nodes: [{node, ok, error}]}`: the outsourced jobs of every node, below |
+| `GET /api/settings` | `{version, groups: {<machine>: personal\|service\|lab\|hpc}, hidden: [service]}` |
+| `POST /api/settings {version, groups?, hidden?}` | the settings with a new version, or 409 `changed`. A field that is left out stays. `groups` is empty until Tony moves a machine |
 | `GET /api/voice` (WebSocket) | below |
 | `GET /api/live` (WebSocket) | below |
 
@@ -173,19 +200,63 @@ Keep unsent attachments in the browser. The draft carries only text.
 
 Read `quotas` from the fleet response or from `gateway nodes` without a node filter. Use one row per service and weekly limit. The harnesses give no account ID, so this assumes all machines share one subscription per provider. Keep model limits separate from the overall limit.
 
-Show `rate_24h` and `rate_7d` in percentage points of the weekly allowance per day. A null means the history is insufficient. A positive `difference_points` means usage exceeds the median for this point in the week. A `projected_percent` above 100 means the current pace would exhaust the allowance before reset.
+`rate_24h` and `rate_7d` are in percentage points of the weekly allowance per day. A null means that the history is too short.
 
-Use `budget_points` for the period from `at_ms` to `budget_until_ms`. It ends after 24 hours or at reset, whichever comes first. Multiply the rate named by `pace_basis` by `pace_multiplier` to get the recommended rate. When `adaptive` is false, the budget spreads the remaining allowance evenly.
+`projected_percent` is where the week will end. `ratio` compares the use of the last 24 hours with the median use of the same 24 hours in past weeks, and the usual rest of the week is scaled by it. `basis` names what the forecast rests on: `weeks` for that rule, or `pace` when no past week covers it, where the last 24 hours, or else the time since the reset, simply go on. `ratio` is null with `pace`. `advice` is `slower` when the week would end over 100, `faster` when it would end under 90, else `steady`. `typical_percent` is the median use at this point of past weeks, or null.
+
+### Machine history
+
+Every node sends one coarse sample to alcor every 30 s, watched or not. Alcor keeps the last hour in telemetry's own folder, so the hour of a machine that died stays. `telemetry history {after?}` gives:
+
+> {at, step_s: 30, nodes: {<node>: {samples: [Coarse], seen}}}
+
+- Times are epoch ms. `after` leaves out the samples up to that time. A node on an older build has no entry, which differs from an entry with old samples.
+- `Coarse` is `{at, cpu, cpu_temp, mem: {used, total}, net: {down, up}, drives: [{name, label, size, used, read, write}], gpus: [{name, util, mem_used, mem_total, temp}], top: [{name, cpu, mem, platform?, session?}]}`. Bytes, bytes per second and percent. CPU percent is of the whole machine. A value that the machine does not give is left out.
+- A drive is a physical drive, whatever its partitions are. `label` is a name that a person knows, such as the size and the kind.
+- `top` holds the biggest processes by CPU and by memory, at most 8. `name` is only the program. A process below a session's own process names that session, and the parts of one session add up, under the name of the busiest part. A process of a harness whose session nothing proves has a `platform` and no `session`: the servers that Codex and DeepSeek run all their sessions in are such. Command lines never leave the node.
+
+The live samples of `metrics` use the same `drives` in place of `disks`.
+
+### Connections and backups
+
+Each row of `nodes` in `fleet` gains:
+
+- `links: [{to, key: user|service, network, state, detail, checked_at}]`, the connections that the node itself has. `state` is `up`, `down`, `signed_out` or `off`. `off` is a machine that is silent or being retired, or one that awm keeps no connection to. A check opens no login and prompts nobody: the gateway knows its own links, and `ssh status` the logins that ask a person. When the check itself fails, the last rows stay, with their time. `edges` stays as alcor's own list for the services that use it.
+- `backups: [{name, enabled, last_run, ok, error, next_run}]`, times in epoch ms.
+- Each row of `providers` gains `load: {mine, others, unit: cores|nodes, total, at} | null`, for a cluster account. `mine` is what the person's own running jobs hold, `others` is what everybody else on the cluster holds, and `total` is the whole cluster. The provider reads it at most once an hour, and only over a login that is already open, so `at` can be older while the login is closed. It is null until the first read.
+
+### Outsourced jobs
+
+`outsource jobs {}` lists the promises that the node's own market holds: every open one, and those that ended in the last hour. It answers only a plugin. A `Job` is:
+
+> {id, title, node, caller: {node, session} | null, provider, provider_node, phase, asked_at, started_at, ended_at, estimate_s}
+
+`node` holds the market. `phase` is the market's own word: `open`, `awarded`, `started`, `settled` or `failed`. `title` names the files that the job makes and reads, never its command. No provider reports true progress, so the page shows the time since `started_at` against `estimate_s`, which is null until a provider has the job. `asked_at` is null for a job from before this field, and `provider_node` for a provider that has not registered since the market restarted.
 
 ### The tree
 
-A `TreeEdge` is `{from, to, kind, main}`. `from` is the older session. `kind` is `cites`, `opened`, `started` or `continues` (the same scope). A session has at most one `main` edge to it, which places it in the tree. The page shows the others only for the selected session.
+A `TreeEdge` is `{from, to, kind, main, at, title}`. `from` is the older session. `at` is when the content of the edge was written, and `title` names it, or null.
 
-`projects` only grows, and the index of a project gives its colour. `node` is empty when no record names the machine.
+| `kind` | Means | Can be `main` |
+|---|---|---|
+| `continued` | an agent called `basic continue` | 1st |
+| `seeded` | Tony started it with "Seed new session" | 1st |
+| `cleared` | the chat was cleared | 2nd |
+| `started` | another session started it | 3rd |
+| `scope` | the session before it in the same scope, not recorded | 4th |
+| `cites` | a journal of `to` cites one of `from` | no |
+| `opened` | `to` opened a journal of `from` | no |
+| `alike` | the two are about the same things. It also has `score`, from 0 to 1 | no |
+
+A session has at most one `main` edge to it, which places it in the tree. The page shows the others only for a selected session. A parent in another project never is `main`, and a scope needs a project, so `scope` never links two sessions of the lobby.
+
+An edge holds the handover, the cited or opened journal, or the last journal that `from` wrote before `to` began. For `alike` it is the last journal of `from`. `title` is null when there is no journal, and when the journal or its title is about something private. `join` then gives an empty `text`. A node whose title names something private has an empty `title`.
+
+`order` places the projects round the circle and the families, by the id of their root, inside them. It is stable between reads: a new one slots in beside its closest match, and a full sort runs once a week at most. The sort runs behind the answer, so what is new comes last until the next read. The sessions with no project are the project `""` in `order`. `node` is empty when no record names the machine.
 
 A node's `project` is null for a session that stands apart from the projects. The rules are in `DECISIONS.md` § tree/parents.
 
-An `opened` edge exists only for a session of Houston's own node. Each node keeps its sessions' reading to itself.
+The records come from the journals of every node that answers. `reads`, `lineage` and `vectors` answer another node only when the plugin `houston` asks at the trusted level. Houston records a handover in the journal of its own node, beside the session's start or clear, and only that node gives its text. `journal vectors {sessions}` gives the average vector of each session's journals, `{dim, vectors: {<id>: <base64 of little-endian f32>}}`, for a plugin only. A session with no journal gets the vector of its transcript's first message when the index holds it. `journal fetch {session}` gives the posts that cover one session. `journal session_parent` takes the `how` `continued` and `seeded` beside `start` and `clear`, and `text`, what was handed over.
 
 Houston notes the projects that it sees each session work in, in `places.json` in its state folder. No other record says where a session worked before it moved. Without the file, an open in a former project places nothing.
 
@@ -199,7 +270,7 @@ The browser holds one WebSocket. It sends:
 The server sends:
 
 - `{t: "sessions", sessions, nodes}`: on connect and on each change.
-- `{t: "conv", node, id, items, end, state, queued, live, model, effort, context}`: news of the watched conversation.
+- `{t: "conv", node, id, items, end, state, queued, live, model, effort, context, agents}`: news of the watched conversation.
 - `{t: "stale", node, id}`: the cursor no longer fits. The page reads again from the end.
 - `{t: "error", node, id, error: "unsupported"}`: the watched session's harness has no `read`. The watch has ended.
 
@@ -211,7 +282,7 @@ The types are in `core/plugins/houston/pages/app/src/lib/types.ts`.
 
 ### The terminal WebSocket
 
-It shows the tmux session `houston` of one node, which stays when the page goes. Binary frames carry the terminal's bytes both ways. A text frame from the page is `{op: "resize", cols, rows}`. A text frame to the page is `{t: "end", reason}`, and then the socket closes.
+It shows one tmux session per scope, `houston-<project>-<scope>` with every sign of the two names that is no ASCII letter or digit as `_`, or `houston` for the machine when the request names no project. The session starts in `cwd` and stays when the page goes. Binary frames carry the terminal's bytes both ways. A text frame from the page is `{op: "resize", cols, rows}`. A text frame to the page is `{t: "end", reason}`, and then the socket closes.
 
 ### The voice WebSocket
 
@@ -228,9 +299,9 @@ A singleton on alcor. It serves the direct session `listen` as above, and the ve
 
 ## `houston-node`
 
-The plugin runs on every node but alcor and deneb. Its tool `houston-node` has the verbs `list`, `text`, `raw` (pieces of at most 1 MB), `changes`, `diff`, `write`, `mkdir`, `rename`, `delete`, `upload` (pieces), and its direct session `terminal`. All answer only the plugin `houston`, so no agent reaches them. A refusal is an answer, `{ok: false, code, detail}`, with the codes `not_found`, `not_repo`, `denied`, `bad_*`, `not_text`, `too_big`, `changed`, `exists`, `busy` and `git`. Houston turns each into an HTTP status.
-- An upload piece is `{id?, dir, name, offset, b64, last}`. A `raw` call is `{path, offset, len}`. `mkdir` takes `parents`.
-- The terminal is two direct sessions, because a bridge cannot be read and written at once. Houston opens both with the same `id` in their init: `half: "out"` (with `cwd`, `cols`, `rows`) starts the shell client and sends its output, and `half: "in"` takes input and `{op: "resize"}` frames. The `out` session sends `{t: "end", reason}` when the shell ends.
+The plugin runs on every node but alcor and deneb. Its tool `houston-node` has the verbs `list`, `text`, `raw` (pieces of at most 1 MB) and `upload` (pieces), and its direct session `terminal`. All answer only the plugin `houston`, so no agent reaches them. A refusal is an answer, `{ok: false, code, detail}`, with a code such as `not_found`, `denied`, `not_text`, `too_big` or `busy`. Houston turns each into an HTTP status.
+- An upload piece is `{id?, dir, name, offset, b64, last}`. A `raw` call is `{path, offset, len}`.
+- The terminal is two direct sessions, because a bridge cannot be read and written at once. Houston opens both with the same `id` in their init: `half: "out"` (with `name`, `cwd`, `cols`, `rows`) starts the shell client and sends its output, and `half: "in"` takes input and `{op: "resize"}` frames. The `out` session sends `{t: "end", reason}` when the shell ends.
 
 - A path is absolute, or starts with `~/`. Links are resolved before any check.
 - It refuses the stores of sign-ins and keys in both directions, such as `~/.ssh`, `~/.claude/.credentials.json` and `.codex/auth.json`.
@@ -243,14 +314,6 @@ Service switches and the 2FA window keep their own passkey tap on alcor. Houston
 
 ## The page
 
-The page is one build. Each module is a folder under `src/modules/` whose `index.ts` exports a `Module` (`src/lib/types.ts`), and the shell loads it with a dynamic import into the slot it names. Modules never import each other. They talk over the board in `src/lib/space.ts`:
-
-| Fact or message | Posted by | Meaning |
-|---|---|---|
-| `sessions` (fact) | shell | the latest `sessions` push |
-| `selected` (fact) | any | `{node, id}` or null: the open session |
-| `events` (fact) | shell | the open entries of the latest `events` push |
-| `open_file` (message) | any | `{node, path}`: show this file in the Files module |
-| `view` (fact) | shell | `home`, `session`, `events`, `machines` |
+The page is one build, and its parts share the store in `src/lib/state.svelte.ts`. One set of parts serves both widths: the class `desk` puts them side by side from 1100 px. The page's look is `docs/houston-gui/mock/index.html`.
 
 A front-end update needs no awm release: the server serves `<state>/web/<version>/` when `<state>/web/current` names one, else the build that came with the plugin. A refresh loads it, and the version before stays on disk.

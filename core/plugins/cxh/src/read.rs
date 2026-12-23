@@ -625,7 +625,7 @@ impl Convo<'_> {
         Ok(json!({
             "ok": true, "items": page.items, "start": (page.start > 0).then(|| self.cursor(page.start)), "end": self.cursor(page.end),
             "state": snap.state, "queued": snap.queued, "live": snap.live, "model": self.rec.model, "effort": self.rec.effort,
-            "context": self.context().await?, "task": snap.task,
+            "context": self.context().await?, "task": snap.task, "agents": self.app.agents(&self.rec).await,
         }))
     }
 

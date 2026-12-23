@@ -10,7 +10,8 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::Notify;
 
-use crate::fleet::{Fleet, Harness};
+use crate::fleet::{self, Fleet, Harness};
+use crate::notes::label;
 use crate::util::{cut, lock, text};
 
 /// How long one node may take before its last good rows stand in for it.
@@ -83,10 +84,13 @@ pub struct Snapshot {
     pub nodes: Vec<NodeStatus>,
 }
 
+/// Claude Code, Codex and DeepSeek. The tool of each is `harness-<platform>`.
+pub const PLATFORMS: [&str; 3] = ["cc", "cx", "ds"];
+
 /// The platform of an R9 session id, from its two-letter prefix.
 pub fn platform_of(id: &str) -> Option<&'static str> {
     let canonical = awm_plugin_sdk::ids::SessionId::checked(id)?;
-    ["cc", "cx", "ds"].into_iter().find(|p| canonical.starts_with(p))
+    PLATFORMS.into_iter().find(|p| canonical.starts_with(p))
 }
 
 fn epoch_ms(row: &Value, key: &str) -> Option<i64> {
@@ -110,13 +114,13 @@ pub fn session_of(node: &str, row: &Value) -> Option<Session> {
     let place = if text(row, "project").is_some() { row } else { row.get("worked_in").unwrap_or(row) };
     let open = given.or_else(|| text(row, "link").map(|link| serde_json::json!({"kind": "url", "value": link})));
     Some(Session {
-        name: text(row, "name").unwrap_or_else(|| id.clone()),
+        name: text(row, "name").map(|t| label(&t)).filter(|t| !t.is_empty()).unwrap_or_else(|| id.clone()),
         node: node.into(),
         project: text(place, "project"),
         scope: text(place, "scope"),
         cwd: text(row, "cwd"),
-        needs: (state == RunState::Waiting).then(|| text(row, "needs")).flatten().map(|t| cut(&t, TEXT_MAX)),
-        detail: text(row, "detail").map(|t| cut(&t, TEXT_MAX)),
+        needs: (state == RunState::Waiting).then(|| text(row, "needs")).flatten().map(|t| cut(&label(&t), TEXT_MAX)),
+        detail: text(row, "detail").map(|t| cut(&label(&t), TEXT_MAX)),
         model: text(row, "model"),
         effort: text(row, "effort"),
         parent: text(row, "parent"),
@@ -165,11 +169,7 @@ impl Sessions {
     }
 
     async fn ask(&self, h: &Harness) -> Result<Vec<Session>, String> {
-        let call = self.fleet.call(&h.tool, "list", serde_json::json!({}), &h.node, NODE_TIMEOUT);
-        let answer = tokio::time::timeout(NODE_TIMEOUT, call).await.map_err(|_| "no answer in time".to_string())?.map_err(|e| e.to_string())?;
-        if answer.get("ok") == Some(&Value::Bool(false)) {
-            return Err("it refused the list".into());
-        }
+        let answer = fleet::ask(self.fleet.as_ref(), &h.tool, "list", &h.node, NODE_TIMEOUT).await?;
         let rows = answer.get("sessions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
         Ok(rows.iter().filter_map(|r| session_of(&h.node, r)).collect())
     }

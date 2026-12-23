@@ -1025,6 +1025,7 @@ dependencies = [
  "awm-harness 0.4.0",
  "awm-plan",
  "awm-plugin-sdk 0.4.0",
+ "awm-procs",
  "awm-projects",
  "awm-proto 0.4.0",
  "awm-sight",
@@ -1258,7 +1259,9 @@ dependencies = [
  "awm-kb-transcripts",
  "awm-kb-trilium",
  "awm-plugin-sdk 0.4.0",
+ "awm-sight",
  "awm-statecheck",
+ "base64 0.22.1",
  "clap",
  "serde_json",
  "tokio",
@@ -1505,7 +1508,9 @@ name = "awm-plugin-telemetry"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "awm-harness 0.4.0",
  "awm-plugin-sdk 0.4.0",
+ "awm-procs",
  "chrono",
  "futures-util",
  "libc",
@@ -1525,6 +1530,17 @@ dependencies = [
  "awm-plugin-sdk 0.4.0",
  "awm-plugin-telemetry",
  "tokio",
+]
+
+[[package]]
+name = "awm-procs"
+version = "0.1.0"
+dependencies = [
+ "awm-harness 0.4.0",
+ "awm-plugin-sdk 0.4.0",
+ "libc",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

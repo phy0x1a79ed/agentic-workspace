@@ -4,6 +4,7 @@ pub mod paths;
 pub mod lineage;
 pub mod sessions;
 
+pub mod account;
 pub mod transcript;
 pub mod read;
 pub mod watcher;

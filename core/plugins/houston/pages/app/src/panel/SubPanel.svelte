@@ -1,0 +1,62 @@
+<script lang="ts">
+  import { problem } from '../lib/api';
+  import { app } from '../lib/state.svelte';
+  import { kindName } from '../lib/exhibit';
+  import { span, when } from '../lib/format';
+  import { basename } from '../lib/paths';
+  import { scrollbar } from '../ui/scrollbar';
+  import Icon from '../ui/Icon.svelte';
+  import Logo from '../ui/Logo.svelte';
+  import Doc from './Doc.svelte';
+  import FileView from './FileView.svelte';
+  import Output from './Output.svelte';
+  import Transcript from './Transcript.svelte';
+
+  // The page that goes away stays drawn until it is off the screen.
+  let held = $state.raw(app.sub);
+  $effect(() => {
+    if (app.sub) { held = app.sub; return; }
+    const timer = setTimeout(() => { held = null; }, 260);
+    return () => clearTimeout(timer);
+  });
+  const sub = $derived(app.sub ?? held);
+  const work = $derived(sub?.kind === 'work' ? app.work?.work.find((w) => w.id === sub.work.id) ?? sub.work : null);
+  const entry = $derived(sub?.kind === 'entry' ? app.entry(sub.id) : undefined);
+  let box: HTMLElement | undefined = $state();
+  let sure = $state(false);
+  $effect(() => { void sub; sure = false; });
+
+  async function stop() {
+    if (!work) return;
+    if (!sure) { sure = true; setTimeout(() => { sure = false; }, 3000); return; }
+    sure = false;
+    try { await app.api.stopWork(app.selected!.node, app.selected!.id, work.id); await app.loadWork(); } catch (e) { app.toast(problem(e)); }
+  }
+  const took = $derived(work?.started_at ? ` ${span((work.ended_at ?? Date.now()) - work.started_at)}` : '');
+</script>
+
+<section id="sub" class:on={!!app.sub} aria-label="Detail" inert={!app.sub}>
+  {#if sub}
+    <div class="r1">
+      <button class="rd" id="sback" aria-label="Back" onclick={() => app.pop()}><Icon name="back" /></button>
+      <div class="who">
+        <b>{work?.title ?? entry?.title ?? (sub.kind === 'file' ? basename(sub.path) : '')}</b>
+        <small>
+          {#if work}{#if work.kind === 'agent' && app.session}<Logo of={app.session.platform} />{/if}{work.kind === 'agent' ? 'Agent' : 'Command'} · {work.state === 'running' ? `running${took}` : work.state === 'done' ? `done${took ? ` in${took}` : ''}` : work.state}
+          {:else if entry}{kindName[entry.kind]} · {when(entry.closed_at ?? entry.at)}
+          {:else if sub.kind === 'file'}<span class="cutl"><bdi>{sub.path}</bdi></span>{/if}
+        </small>
+      </div>
+      {#if work?.can_stop && work.state === 'running'}<button class="halt" class:sure onclick={stop}>{sure ? 'Confirm' : 'Stop'}</button>{/if}
+      {#if sub.kind === 'file'}<a class="rd" href={app.api.rawUrl(sub.node, sub.path, true)} download={basename(sub.path)} aria-label="Download"><Icon name="download" /></a>{/if}
+    </div>
+    {#key sub}
+      {#if sub.kind === 'file'}<FileView node={sub.node} path={sub.path} bind:box />
+      {:else if sub.kind === 'entry'}{#if entry}<Doc {entry} bind:box />{/if}
+      {:else if work!.kind === 'agent'}<Transcript node={app.selected!.node} id={app.selected!.id} work={sub.work.id} bind:box />
+      {:else}<Output node={app.selected!.node} id={app.selected!.id} work={sub.work.id} bind:box />{/if}
+    {/key}
+    {#if app.desk}<div class="sb" id="sbs" use:scrollbar={() => box}></div>{/if}
+    {#if sub.kind === 'work'}<footer>Read only</footer>{/if}
+  {/if}
+</section>

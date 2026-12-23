@@ -1,0 +1,337 @@
+import { Api, ApiError, problem } from './api';
+import { Conversation } from '../chat/conversation.svelte';
+import { store } from './format';
+import { forecast } from './quota';
+import { hashOf, parseHash, type Tab, type View } from './route';
+import type { Account, EventEntry, Fleet, ModelsAnswer, NodeStatus, Platform, QuotaRow, Selected, Session, Work, WorkList } from './types';
+
+/** What slides over Status: one agent's chat, a command's output, an exhibit, or a file. */
+export type Sub =
+  | { kind: 'work'; work: Work }
+  | { kind: 'entry'; id: string }
+  | { kind: 'file'; node: string; path: string };
+
+export interface Choice { node: string; platform: Platform; model: string; effort: string }
+/** A terminal's place: a machine, or the workspace of one session. */
+export interface Shell { node: string; name: string; project?: string; scope?: string; cwd?: string }
+interface Toast { text: string; undo?: () => void }
+
+const START: Choice = { node: 'mizar', platform: 'cc', model: '', effort: '' };
+/** The service whose limits a harness spends. DeepSeek spends credit instead. */
+const LIMIT_OF: Partial<Record<Platform, string>> = { cc: 'claude', cx: 'chatgpt' };
+const WORK_AFTER_MS = 800;
+const FACTS_EVERY_MS = 60_000;
+
+function kept<T>(key: string, fallback: T): T {
+  try { return { ...fallback, ...JSON.parse(store(key).get() ?? '{}') }; } catch { return fallback; }
+}
+
+/** Everything the page's parts share: what the server says, and what is open. */
+class App {
+  readonly api = new Api();
+
+  sessions = $state.raw<Session[]>([]);
+  nodes = $state.raw<NodeStatus[]>([]);
+  listed = $state(false);
+  /** The open exhibits of every session, and the closed ones that were asked for. */
+  open = $state.raw<EventEntry[]>([]);
+  private closed = $state.raw<EventEntry[]>([]);
+  plan = $state.raw<EventEntry | null>(null);
+  /** The names of the sessions of the tree, ended ones too. */
+  titles = $state.raw(new Map<string, string>());
+  fleet = $state.raw<Fleet | null>(null);
+  accounts = $state.raw<Account[]>([]);
+  private catalogues = $state.raw<Record<string, ModelsAnswer>>({});
+
+  selected = $state.raw<Selected | null>(null);
+  conv = $state.raw<Conversation | null>(null);
+  work = $state.raw<WorkList | null>(null);
+  workError = $state('');
+
+  desk = $state(false);
+  home = $state(true);
+  tab = $state<Tab>('sessions');
+  view = $state<View>('');
+  /** The view that a pull opens: the one that was open last. */
+  last = $state<Exclude<View, ''>>('status');
+  subs = $state.raw<Sub[]>([]);
+  /** The page of a session that has no first message yet. */
+  fresh = $state(false);
+  parent = $state.raw<{ node: string; id: string; name: string } | null>(null);
+  choice = $state<Choice>(kept('houston.new', START));
+  /** A first message on its way. */
+  starting = $state.raw<{ text: string; dictated: boolean; choice: Choice } | null>(null);
+  /** The terminal: 0 closed, 1 folded, 2 open. */
+  tty = $state<0 | 1 | 2>(0);
+  shell = $state.raw<Shell | null>(null);
+  note = $state.raw<Toast | null>(null);
+  sizes = $state({ foot: 0, top: 0 });
+  /** The top bar is out of the way while the reader goes down. */
+  away = $state(false);
+  /** The share panel stands where the keyboard was. */
+  sharing = $state(false);
+
+  /** The exhibit that a line of the chat led to. */
+  focus = $state('');
+
+  // What one part asks of another: the chat to go to its end, the message box to take text, the top bar where its bars are.
+  follow?: () => void;
+  putBack?: (text: string) => void;
+  bars?: () => DOMRect[];
+
+  private noteTimer?: ReturnType<typeof setTimeout>;
+  private workTimer?: ReturnType<typeof setTimeout>;
+  private workRow = '';
+
+  session = $derived(this.selected ? this.sessions.find((s) => s.node === this.selected!.node && s.id === this.selected!.id) : undefined);
+  model = $derived(this.conv?.model ?? this.session?.model ?? null);
+  context = $derived(this.conv?.context ?? null);
+  /** How full the context is. */
+  percent = $derived(this.context ? Math.min(100, Math.round((this.context.used / this.context.limit) * 100)) : null);
+  week = $derived.by(() => forecast(this.quota(this.session?.platform, this.model)));
+  mine = $derived(this.open.filter((e) => this.ours(e)));
+  waiting = $derived(this.mine.filter((e) => e.waiting));
+  /** Ids of the sessions that wait for the person. */
+  asking = $derived(new Set(this.open.filter((e) => e.waiting).map((e) => e.session)));
+  running = $derived((this.work?.work ?? []).filter((w) => w.state === 'running'));
+  sub = $derived(this.subs.at(-1) ?? null);
+
+  private ours = (e: EventEntry | null) => !!e && e.node === this.selected?.node && e.session === this.selected?.id;
+
+  // --- what the server says
+
+  start(): () => void {
+    const off = this.api.onPush((p) => {
+      if (p.t === 'sessions') this.take(p.sessions, p.nodes);
+      else if (p.t === 'events') this.takeOpen(p.open);
+      else if (p.t === 'conv' && p.node === this.selected?.node && p.id === this.selected.id) this.workSoon();
+    });
+    this.api.startLive();
+    void this.api.me().catch(() => {});
+    void this.api.sessions().then((s) => this.take(s.sessions, s.nodes)).catch(() => {});
+    void this.loadClosed();
+    void this.models(this.choice.node).catch(() => {});
+    void this.loadFacts();
+    const timer = setInterval(() => { if (!document.hidden) void this.loadFleet(); }, FACTS_EVERY_MS);
+    return () => { off(); clearInterval(timer); };
+  }
+
+  private take(sessions: Session[], nodes: NodeStatus[]): void {
+    this.sessions = sessions;
+    this.nodes = nodes;
+    this.listed = true;
+    const row = JSON.stringify(this.session ?? null);
+    if (row !== this.workRow) { this.workRow = row; this.workSoon(); }
+  }
+
+  private takeOpen(open: EventEntry[]): void {
+    const now = new Set(open.map((e) => e.id));
+    const left = this.open.some((e) => !now.has(e.id));
+    this.open = open;
+    if (left) void this.loadClosed();
+  }
+
+  async loadClosed(): Promise<void> {
+    try {
+      const { entries } = await this.api.events(100);
+      this.closed = [...entries.filter((e) => e.state !== 'open'), ...this.closed.filter((e) => !entries.some((n) => n.id === e.id))];
+      if (!this.open.length) this.open = entries.filter((e) => e.state === 'open');
+    } catch { /* the live list still holds what waits */ }
+  }
+
+  /** An exhibit by its id. One that is not held yet is asked for once. */
+  entry(id: string): EventEntry | undefined {
+    return this.open.find((e) => e.id === id) ?? this.closed.find((e) => e.id === id) ?? (this.plan?.id === id ? this.plan : undefined);
+  }
+  private asked = new Set<string>();
+  wantEntry(id: string): void {
+    if (this.entry(id) || this.asked.has(id)) return;
+    this.asked.add(id);
+    void this.api.event(id).then((e) => { if (e.state !== 'open') this.closed = [...this.closed, e]; }).catch(() => {});
+  }
+
+  /** The exhibits of the open session that are settled, newest first. */
+  settled = $derived.by(() => {
+    const l = this.closed.filter((e) => this.ours(e));
+    if (this.plan && this.ours(this.plan) && this.plan.state !== 'open' && !l.some((e) => e.id === this.plan!.id)) l.push(this.plan);
+    return l.sort((a, b) => (b.closed_at ?? b.at) - (a.closed_at ?? a.at));
+  });
+
+  /** An answer's result, before the push that says the same. */
+  settle(now: EventEntry): void {
+    this.open = now.state === 'open' ? this.open.map((e) => (e.id === now.id ? now : e)) : this.open.filter((e) => e.id !== now.id);
+    if (now.state !== 'open') this.closed = [now, ...this.closed.filter((e) => e.id !== now.id)];
+    if (now.kind === 'plan' && this.ours(now)) this.plan = now;
+  }
+
+  async loadFacts(): Promise<void> {
+    await Promise.all([this.loadFleet(), this.loadAccounts()]);
+  }
+  private loadFleet = () => this.api.fleet().then((f) => { this.fleet = f; }).catch(() => {});
+  /** Each read asks every harness of every machine, so only a view that shows the accounts repeats it. */
+  private loadAccounts = () => this.api.accounts().then((a) => { this.accounts = a.accounts; }).catch(() => {});
+
+  async models(node: string): Promise<ModelsAnswer> {
+    const got = await this.api.models(node);
+    this.catalogues = { ...this.catalogues, [node]: got };
+    return got;
+  }
+  catalogue = (node: string): ModelsAnswer | undefined => this.catalogues[node];
+
+  limits = (platform: Platform): QuotaRow[] => (this.fleet?.quotas ?? []).filter((q) => q.service === LIMIT_OF[platform]);
+  /** The week's quota that a session of this harness spends. A limit of the model itself comes before the shared one when it is fuller. */
+  quota(platform: Platform | undefined, model: string | null | undefined): QuotaRow | undefined {
+    const rows = platform ? this.limits(platform) : [];
+    const name = model?.toLowerCase() ?? '';
+    const fits = rows.filter((q) => {
+      const only = /\(([^)]+)\)/.exec(q.label)?.[1].toLowerCase();
+      return !only || only.startsWith('all') || only.split(/\s+/).some((w) => w.length > 3 && name.includes(w));
+    });
+    return fits.sort((a, b) => b.used_percent - a.used_percent)[0];
+  }
+
+  /** A read of the work goes through the whole transcript, so it waits until something shows it. */
+  private workSoon(): void {
+    clearTimeout(this.workTimer);
+    if (!this.desk && !this.view && !this.subs.length) return;
+    this.workTimer = setTimeout(() => void this.loadWork(), WORK_AFTER_MS);
+  }
+
+  async loadWork(): Promise<void> {
+    const s = this.selected;
+    if (!s) return;
+    try {
+      const got = await this.api.work(s.node, s.id);
+      if (this.selected === s) { this.work = got; this.workError = ''; }
+    } catch (e) {
+      if (this.selected === s) this.workError = e instanceof ApiError && e.status === 501 ? '' : problem(e);
+    }
+  }
+
+  // --- what is open
+
+  select(s: Selected | null, said?: { text: string; dictated: boolean }): void {
+    if (s?.id !== this.selected?.id || s?.node !== this.selected?.node) {
+      this.conv?.close();
+      this.selected = s;
+      this.work = null;
+      this.plan = null;
+      this.subs = [];
+      this.conv = s ? new Conversation(this.api, s.node, s.id, said) : null;
+      if (this.tty && !this.isMachine) this.tty = 0;
+      if (s) {
+        if (this.desk) void this.loadWork();
+        void this.loadPlan();
+      }
+    }
+    this.fresh = false;
+    if (s) this.home = false;
+  }
+
+  async loadPlan(): Promise<void> {
+    const s = this.selected;
+    if (!s) return;
+    try {
+      const { entry } = await this.api.plan(s.node, s.id);
+      if (this.selected === s) this.plan = entry;
+    } catch { /* the open list still shows a plan that waits */ }
+  }
+
+  show(v: View): void {
+    if (v) { this.last = v; if (!this.view) void this.loadWork(); } else this.subs = [];
+    this.view = v;
+  }
+
+  push(sub: Sub): void {
+    if (!this.desk && !this.view && sub.kind === 'work') this.show('status');
+    this.subs = [...this.subs, sub];
+  }
+
+  pop(): void { this.subs = this.subs.slice(0, -1); }
+
+  openFresh(opts: { on?: string; parent?: App['parent'] } = {}): void {
+    if (opts.on) this.choice.node = opts.on;
+    void this.loadAccounts();
+    this.parent = opts.parent ?? null;
+    this.view = '';
+    this.subs = [];
+    this.fresh = true;
+    this.home = false;
+  }
+
+  openShell(at: Shell): void {
+    this.shell = at;
+    this.tty = 2;
+  }
+  /** Whether the open terminal belongs to a machine and not to a session's workspace. */
+  isMachine = $derived(!!this.shell && !this.shell.project);
+
+  toast(text: string, undo?: () => void): void {
+    clearTimeout(this.noteTimer);
+    this.note = { text, undo };
+    this.noteTimer = setTimeout(() => { this.note = null; }, undo ? 5000 : 2600);
+  }
+
+  // --- the browser's back button closes the topmost of these, one at a time
+
+  private layers = $derived(this.desk ? [] : [
+    ...(this.home ? [] : ['chat']),
+    ...(this.view ? ['view'] : []),
+    ...this.subs.map(() => 'sub'),
+    ...(this.tty === 2 ? ['tty'] : []),
+  ]);
+  private depth = 0;
+  private leaving = 0;
+
+  private closeTop(): void {
+    if (this.tty === 2) this.tty = 0;
+    else if (this.subs.length) this.pop();
+    else if (this.view) this.view = '';
+    else this.goHome();
+  }
+
+  goHome(): void {
+    this.home = true;
+    this.view = '';
+    this.subs = [];
+  }
+
+  /** Reads the address once and then keeps it. Call it in a component's setup. */
+  route(): () => void {
+    const r = parseHash(location.hash);
+    this.tab = r.tab;
+    if (!this.desk) history.replaceState({ depth: 0 }, '', hashOf({ ...r, selected: null }));
+    if (r.selected) { this.select(r.selected); if (r.view) this.show(r.view); }
+    const want = () => hashOf({ selected: this.home && !this.desk ? null : this.selected, view: this.desk ? '' : this.view, tab: this.tab });
+    const pop = (e: PopStateEvent) => {
+      if (this.leaving) { this.leaving -= 1; history.replaceState({ depth: this.depth }, '', want()); return; }
+      const to = (e.state as { depth?: number } | null)?.depth;
+      if (to === undefined) {
+        // A link or an address that was typed. Its entry stands for where the page was, and what it opens goes on top.
+        const next = parseHash(location.hash);
+        history.replaceState({ depth: this.depth }, '', want());
+        this.tab = next.tab;
+        if (next.selected) { this.select(next.selected); this.show(next.view); } else if (!this.desk) this.goHome();
+        return;
+      }
+      this.depth = to;
+      while (this.layers.length > to) this.closeTop();
+    };
+    addEventListener('popstate', pop);
+    $effect(() => {
+      const hash = want();
+      const n = this.layers.length;
+      if (n < this.depth) {
+        this.leaving += 1;
+        history.go(n - this.depth);
+        this.depth = n;
+      } else if (n > this.depth) {
+        // One step for each layer, so that a page that opens deep still closes layer by layer.
+        while (this.depth < n) history.pushState({ depth: ++this.depth }, '', hash);
+      } else history.replaceState({ depth: n }, '', hash);
+    });
+    return () => removeEventListener('popstate', pop);
+  }
+}
+
+export const app = new App();

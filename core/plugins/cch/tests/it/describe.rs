@@ -74,6 +74,8 @@ fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
         "work_output: new verb",
         "work_stop: new verb",
         "take_back: new verb",
+        "account: new verb",
+        "default_model: new verb",
         r#"resolve: param "pid" changed or moved"#,
         r#"resolve: param "key" changed or moved"#,
         "resolve: drops param pid",
@@ -107,7 +109,7 @@ fn the_describe_differs_from_the_baseline_only_by_the_listed_changes() {
 
 #[test]
 fn the_timeouts_match_the_python_manifest() {
-    let want: [(&str, Option<u64>); 41] = [
+    let want: [(&str, Option<u64>); 43] = [
         ("platform", None),
         ("resolve", Some(30)),
         ("find", Some(30)),
@@ -141,6 +143,8 @@ fn the_timeouts_match_the_python_manifest() {
         ("work_output", Some(40)),
         ("work_stop", Some(30)),
         ("take_back", Some(60)),
+        ("account", Some(30)),
+        ("default_model", Some(30)),
         ("caller_of_token", Some(10)),
         ("pool_claim", Some(9)),
         ("pool_seed", Some(60)),

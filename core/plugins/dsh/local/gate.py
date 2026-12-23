@@ -155,6 +155,7 @@ def make_handler(backend, key):
                 return
             if self.path == "/status":
                 s = backend.state()
+                s["active"] = backend.inflight > 0
                 s["idle_seconds"] = backend.idle
                 s["last_start_seconds"] = backend.last_start_seconds
                 return self.reply(200, s)

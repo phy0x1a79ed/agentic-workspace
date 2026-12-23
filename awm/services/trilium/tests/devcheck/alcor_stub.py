@@ -29,7 +29,7 @@ def sample(node: str, t: float) -> dict:
     w = lambda k, lo, hi: lo + (hi - lo) * (0.5 + 0.5 * math.sin(t / 7 + k))
     return {"ts": round(t, 1), "cpu": round(w(1, 5, 80), 1), "cpu_temp": round(w(2, 40, 70), 1),
             "mem": {"used": w(3, 10, 40) * GiB, "total": 64 * GiB},
-            "disks": [{"mount": mt, "total": tot, "used": used, "read": w(4 + i, 0, 5e7), "write": w(5 + i, 0, 2e7)}
+            "drives": [{"name": mt, "size": tot, "used": used, "read": w(4 + i, 0, 5e7), "write": w(5 + i, 0, 2e7)}
                       for i, (mt, tot, used) in enumerate(m["disks"])],
             "net": {"iface": "eth0", "ip": "100.64.0.2", "down": w(6, 0, 3e6), "up": w(7, 0, 1e6)},
             "gpus": [{"name": n, "util": w(8 + i, 0, 100), "mem_used": w(9, 0.1, 0.9) * vram, "mem_total": vram, "temp": w(10, 35, 75)}
