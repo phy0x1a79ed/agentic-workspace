@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
-<title>Houston mobile mock</title>
+<title>Houston mock</title>
 <meta name="claude:search" content="A clickable phone mock of the Houston app with a board of all its views. Cards show each screen, and arrows show which tap leads to which. Tap a card to try that screen in the live phone. Dark theme. Also called a wireframe, prototype or user flow map.">
 <style>
 :root{--bg:#222220;--s1:#292927;--s2:#31312e;--s3:#3b3b38;--s4:#4a4a46;--tx:#d8d6cf;--tx2:#aaa8a0;--tx3:#96948c;--ac:#3b82f6;--ok:#10b981;--warn:#eab308;--dng:#ef4444;color-scheme:dark}
@@ -159,7 +159,7 @@ input::-webkit-search-cancel-button{display:none}
 :is([i=spin],#_){flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}:is([i=spin],#_)::-webkit-scrollbar{display:none}
 :is([i=stage],#_){position:sticky;top:0;overflow:hidden}:is([i=stage],#_)>svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;stroke:none}
 :is([i=stage],#_) .t{fill:var(--tx3);font-size:11px;stroke:var(--bg);stroke-width:5px;paint-order:stroke}
-:is([i=haze],#_){position:absolute;inset:0 0 auto;height:260px;z-index:1;-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px);background:#22222066}:is([i=axis],#_){z-index:1}
+:is([i=haze],#_){position:absolute;inset:0 0 auto;height:260px;z-index:1;-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px);background:color-mix(in srgb,var(--bg) 40%,transparent)}:is([i=axis],#_){z-index:1}
 .pj,.ss{position:absolute;left:0;top:0;transform-origin:0 50%;will-change:transform}
 .pj{color:#fff;height:24px;line-height:24px;font-size:13px;font-weight:600;padding-left:8px}
 .ss{height:36px;padding:0 10px 0 8px;text-align:left;border-radius:12px}.ss.me2{background:var(--s3)}
@@ -209,6 +209,24 @@ input::-webkit-search-cancel-button{display:none}
 :is([i=toast],#_){position:absolute;z-index:9;left:50%;top:76px;transform:translateX(-50%);background:var(--s4);border-radius:18px;padding:8px 16px;font-size:14px;width:max-content;max-width:86%;opacity:0;transition:opacity .2s;pointer-events:none;display:flex;align-items:center;gap:14px}
 :is([i=toast],#_).on{opacity:1}:is([i=toast],#_) button{pointer-events:auto;font-weight:600;color:#9cc2ff;min-height:32px}:is([i=toast],#_):not(.on) button{pointer-events:none}
 
+/* A wide screen: the same parts, side by side. Home is the left column, the chat the middle one, and Status and Exhibits the right one.
+   The side columns are a shade darker, so that nothing needs a line between them. */
+.desk:is([i=phone],#_){--wl:380px;--wr:380px;--nav:62px;padding:0 var(--wr) 0 var(--wl)}
+.desk :is([i=home],[i=drop],[i=sub],[i=picks],#_){--bg:#1b1b1a;transform:none;visibility:visible;transition:none;z-index:4;background:var(--bg)}
+.desk :is([i=home],#_){inset:0 auto 0 0;width:var(--wl)}
+.desk :is([i=drop],[i=sub],[i=picks],#_){--h:0px;inset:0 0 0 auto;width:var(--wr)}
+.desk :is([i=sub],#_):not(.on){visibility:hidden}.desk :is([i=sub],#_){z-index:5}
+.desk :is([i=back],[i=more],[i=gauge],[i=try],[i=kb],#_){display:none!important}
+.desk :is([i=top],#_){left:var(--wl);right:var(--wr);padding:10px max(18px,calc((100% - var(--wl) - var(--wr) - 736px)/2)) 16px}.desk :is([i=who],#_){cursor:default}
+.desk :is([i=msgs],#_){padding:84px max(24px,calc((100% - 720px)/2)) 18px}
+.desk :is([i=foot],#_),.desk.typing :is([i=foot],#_){width:min(752px,calc(100% - 32px));margin:0 auto 16px;border-radius:26px;padding:4px 6px}
+.desk :is([i=toast],#_){left:calc(50% + (var(--wl) - var(--wr))/2);max-width:420px}
+/* a new session has no Status yet, so its choices have the right column, and the message box waits in the middle */
+.desk.fresh :is([i=picks],#_){display:block!important;z-index:5;position:absolute;max-height:none;padding:10px 18px 24px}.desk.fresh :is([i=msgs],#_){flex:0 0 42%}.desk.fresh [data-open]{display:none!important}.desk.fresh .ss.me2{background:none}
+.born :is([i=rail],#_) [data-v=exhibits]{visibility:hidden}
+.desk .hd{position:absolute;z-index:6;top:0;bottom:0;width:12px;cursor:col-resize;touch-action:none}.desk .hd:is(:hover,.drag){background:linear-gradient(90deg,transparent 4px,var(--s4) 4px 8px,transparent 8px)}
+@media(hover:hover){.desk :is(.rail,.tabs) button:not(.on):hover{color:var(--tx)}.desk .ss:not(.end,.me2):hover{background:var(--s2)}.desk :is(.ln,.ex)[data-w]:hover,.desk .ex:hover{color:#fff}.desk :is(.opts,.chips) button:not(.on,:disabled):hover,.desk .term:hover{background:var(--s4)}}
+
 /* In a phone, an element is named by its i attribute, because the board holds many phones and an id may occur once.
    The :is(…,#_) form gives that name the weight of an id. */
 /* the board: a full-size live phone per view */
@@ -219,10 +237,11 @@ input::-webkit-search-cancel-button{display:none}
 .lv h2{grid-column:1/-1;justify-self:start;position:sticky;left:0;font-size:24px;line-height:1.2;margin:0 0 14px;font-weight:600;max-width:calc(100vw - 40px)}.lv h2 span{display:block;font-weight:400;font-size:15px;line-height:1.45;color:var(--tx2)}
 #flow{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;color:#9cc2ff;stroke-width:3}#flow text{fill:#9cc2ff;stroke:#161615;stroke-width:7px;paint-order:stroke;font-size:16px;font-weight:600}
 .vw{position:relative;margin:0}.vw figcaption{display:flex;align-items:center;gap:16px;min-height:44px;font-weight:600}.vw figcaption button{font-weight:400;font-size:14px;color:#9cc2ff;min-height:44px}.vw.on figcaption b{color:#9cc2ff}.vw p.more{font-size:14px;color:var(--tx2);margin:10px 0 0}
+.lv.wide{grid-template-columns:repeat(3,var(--w));--w:1440px;--ht:900px}.wide .pic{clip-path:inset(0 round 14px)}.wide .big{display:none}
 .pic{height:var(--ht);isolation:isolate;clip-path:inset(0 round 32px);background:var(--bg)}.none{display:grid;place-items:center;height:100%;color:var(--tx3)}
 .still *{transition:none!important;animation:none!important}
 /* A phone scrolls only after a tap in it, so that a drag or a wheel moves the board. */
-.vw:not(.on) :is([i=msgs],[i=smsgs],[i=spin],.in){overflow:hidden!important;overscroll-behavior:auto!important}
+.vw:not(.on) :is([i=msgs],[i=picks],[i=smsgs],[i=spin],.in){overflow:hidden!important;overscroll-behavior:auto!important}
 #views{display:none}
 @media(min-width:700px){.big{display:none}}
 @media(max-width:699px){
@@ -236,8 +255,8 @@ input::-webkit-search-cancel-button{display:none}
 </head>
 <body>
 <section id="board">
-  <h1>Houston mobile mock</h1>
-  <p>Every phone here is live. Arrows show what a tap opens. Tap in a phone to scroll it, and tap outside it to move the board.</p>
+  <h1>Houston mock</h1>
+  <p>Every screen here is live. Arrows show what a tap opens. Tap in a screen to scroll it, and tap outside it to move the board.</p>
   <div id="cards"></div>
 </section>
 <template id="tpl"><div i="phone">
@@ -294,7 +313,7 @@ input::-webkit-search-cancel-button{display:none}
 {
 /* One phone. root is its element, and $ finds the parts of this phone only. */
 function mount(root){
-const $=i=>i==='phone'?root:root.querySelector(`[i=${i}]`);
+const $=i=>i==='phone'?root:root.querySelector(`[i=${i}]`),desk=root.classList.contains('desk');
 const P={
  server:'<rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M8 7.500h.01M8 16.500h.01"/>',
  desktop:'<rect x="3" y="4" width="18" height="12" rx="1.500"/><path d="M8 20h8M12 16v4"/>',
@@ -360,7 +379,7 @@ gauge(0);
 /* The bar leaves while you read down, and returns when you scroll up. */
 let last=0,auto=true;
 const bottom=()=>{auto=true;msgs.scrollTop=msgs.scrollHeight;last=msgs.scrollTop;setTimeout(()=>auto=false,120)};
-msgs.addEventListener('scroll',()=>{const y=msgs.scrollTop;if(auto){last=y;return}if(Math.abs(y-last)<8)return;$('top').classList.toggle('away',y>last&&y>40);last=y},{passive:true});
+msgs.addEventListener('scroll',()=>{const y=msgs.scrollTop;if(auto){last=y;return}if(desk||Math.abs(y-last)<8)return;$('top').classList.toggle('away',y>last&&y>40);last=y},{passive:true});
 
 /* message box */
 const text=$('text'),box=$('box'),LINE=24,MAX=6;
@@ -407,7 +426,7 @@ document.documentElement.style.setProperty('--mic',`url("data:image/svg+xml,${en
 const items=[['image','Photos'],['camera','Camera'],['file','Files'],['paste','Paste image']];
 $('panel').innerHTML=items.map(([i,l])=>`<button data-l="${l}"><i>${ic(i)}</i>${l}</button>`).join('');
 function panel(on){const n=near();$('panel').hidden=!on;$('share').innerHTML=ic(on?'keys':'plus');$('share').ariaLabel=on?'Back to the keyboard':'Share';if(n)bottom()}
-$('share').onclick=()=>{if($('panel').hidden){text.blur();panel(true)}else{panel(false);text.focus()}};
+$('share').onclick=()=>{if(desk)return toast('The file picker opens. Paste and drop work too');if($('panel').hidden){text.blur();panel(true)}else{panel(false);text.focus()}};
 $('panel').onclick=e=>{const b=e.target.closest('button');if(!b)return;toast(b.dataset.l+' opens the phone\'s own picker')};
 msgs.addEventListener('pointerdown',()=>{$('top').classList.remove('lab');$('gauge').ariaExpanded='false';panel(false);text.blur()});
 $('kb').innerHTML=['1234567890','qwertyuiop','asdfghjkl','zxcvbnm'].map(r=>`<div>${[...r].map(c=>`<span>${c}</span>`).join('')}</div>`).join('')+'<div><span class="sp">English</span></div>';
@@ -451,14 +470,14 @@ $('exhibits').onclick=e=>{if(!settle(e)&&e.target.closest('.ex'))toast('Opening 
 msgs.onclick=e=>{const q=e.target.closest('[data-q]');if(!q)return;show('exhibits');const x=$('exhibits').querySelector(`[data-e="${q.dataset.q}"]`);
  $('exhibits').scrollTop+=x.getBoundingClientRect().top-$('exhibits').getBoundingClientRect().top-12;x.classList.add('here');setTimeout(()=>x.classList.remove('here'),1600)};
 let why2=false;
-function drawStatus(){const [,u,e,say,why]=quota[qk],hot=e>105;
+function drawStatus(){const [,u,e,say,why]=quota[qk],hot=e>105,young=mode==='born',full=young?2:38;
  $('status').innerHTML=`
-<div class="mt"><b>Context</b><span>38%, 76k of 200k</span></div><div class="g g2"><i class="c" style="width:38%"></i></div>
+<div class="mt"><b>Context</b><span>${full}%, ${full*2}k of 200k</span></div><div class="g g2"><i class="c" style="width:${full}%"></i></div>
 <button class="mt" i="why" aria-expanded="${why2}"><b>Weekly quota</b><span class="${hot?'hot':''}">${u}%, ${say[0].toLowerCase()+say.slice(1)}</span></button><div class="g g2"><i class="q" style="width:${u}%"></i><i class="t${hot?' hot':''}" style="width:${Math.min(100,e)-u}%"></i></div>
 ${why2?`<p class="note">${why[0].toUpperCase()+why.slice(1)}. ${hot?'At this pace it runs out before':`At this pace you reach ${e}% by`} the reset, Thursday 3 pm.</p>`:''}
-<h3 class="sp2">To do<span>${todo.filter(t=>t[0]==='ok').length} of ${todo.length} done</span></h3>${todo.map(([c,t])=>`<div class="td ${c}"><i>${c==='ok'?ic('tick'):''}</i>${t}</div>`).join('')}
-${Object.entries(run).map(([k,l])=>`<h3 class="sp2">${k}<span>${l.length} running</span></h3>${l.map(([n,t],i)=>`<button class="ln" data-w="${k}" data-i="${i}">${n}<span>${t}</span>${ic('chev')}</button>`).join('')}`).join('')}
-<h3>Session</h3><div class="ln"><span>Machine</span>oak</div><div class="ln"><span>Started</span>today, 9:40 am</div><div class="ln"><span>Run time</span>3h 12m</div>
+${young?'':`<h3 class="sp2">To do<span>${todo.filter(t=>t[0]==='ok').length} of ${todo.length} done</span></h3>${todo.map(([c,t])=>`<div class="td ${c}"><i>${c==='ok'?ic('tick'):''}</i>${t}</div>`).join('')}
+${Object.entries(run).map(([k,l])=>`<h3 class="sp2">${k}<span>${l.length} running</span></h3>${l.map(([n,t],i)=>`<button class="ln" data-w="${k}" data-i="${i}">${n}<span>${t}</span>${ic('chev')}</button>`).join('')}`).join('')}`}
+<h3>Session</h3><div class="ln"><span>Machine</span>${young?np.m:'oak'}</div><div class="ln"><span>Started</span>${young?'just now':'today, 9:40 am'}</div><div class="ln"><span>Run time</span>${young?'0m':'3h 12m'}</div>
 <button class="term" i="fork">${ic('fork')}Seed new session</button><button class="term" i="term">${ic('term')}Open terminal in workspace</button>`}
 let seen=null;
 function sub(k,i){seen=[k,i];const [n,t,body,now]=run[k][i],[,m]=harness[hk];$('stitle').textContent=n;
@@ -470,10 +489,11 @@ $('sback').innerHTML=ic('back');$('sback').onclick=unsub;
 $('status').onclick=e=>{const w=e.target.closest('[data-w]');if(w)sub(w.dataset.w,w.dataset.i);if(e.target.closest('[i=why]')){why2=!why2;drawStatus();bar()}if(e.target.closest('[i=fork]')){show('');fresh({from:'garden/planner'})};if(e.target.closest('[i=term]'))toast('The terminal opens in ~/garden/planner')};
 const views=['status','exhibits'];let view='',kept='status';
 function show(v){
+ if(desk){v||=kept;unsub()}
  const top=$('top'),was=view;view=v;sure(false);
  if(v){kept=v;text.blur();panel(false);for(const n of views)$(n).hidden=n!==v;for(const b of $('rail').children)if(b.dataset.v!=='retire')b.classList.toggle('on',b.dataset.v===v)}
- const from=!root.classList.contains('still')&&!was&&v==='status'&&!top.classList.contains('away')&&[...$('gauge').querySelectorAll('.g')].map(b=>b.getBoundingClientRect());
- top.classList.remove('away','lab');top.classList.toggle('full',!!v);$('gauge').ariaExpanded='false';
+ const from=!desk&&!root.classList.contains('still')&&!was&&v==='status'&&!top.classList.contains('away')&&[...$('gauge').querySelectorAll('.g')].map(b=>b.getBoundingClientRect());
+ top.classList.remove('away','lab');top.classList.toggle('full',!!v&&!desk);$('gauge').ariaExpanded='false';
  $('drop').classList.toggle('on',!!v);$('more').ariaExpanded=String(!!v);$('back').ariaLabel=v?'Back to the chat':'Back to sessions';
  if(v)$('phone').style.setProperty('--h',top.offsetHeight+'px');
  requestAnimationFrame(bar);if(from)grow(from);
@@ -498,7 +518,7 @@ const flip=()=>show(view?'':kept);
 $('rail').onclick=e=>{const v=e.target.closest('button')?.dataset.v;if(v==='retire')sure($('sure').hidden);else if(v)show(v)};
 $('no').onclick=()=>sure(false);
 $('yes').onclick=()=>{show('');state(false);text.placeholder='Retired. A message wakes it.';SS[0][6]='end';home(true)};
-$('more').onclick=$('who').onclick=flip;
+$('more').onclick=$('who').onclick=()=>desk||flip();
 $('back').onclick=()=>view?show(''):home(true);
 addEventListener('keydown',e=>{if(e.key!=='Escape'||!root.closest('.on'))return;if($('sub').classList.contains('on'))unsub();else if(view)show('')});
 /* home */
@@ -714,7 +734,7 @@ function drawHead(){$('hh').hidden=tab!=='sessions';$('srail').hidden=tab==='ses
  $('hh').innerHTML=looking?`<input i="q" type="search" placeholder="Search sessions" aria-label="Search sessions" value="${find}"><button class="rd" i="qx" aria-label="Close the search">${ic('x')}</button>`:`<button class="rd" i="qo" aria-label="Search sessions">${ic('find')}</button><button class="rd" i="inf" aria-label="Show relationships" aria-pressed="${info}">${ic('info')}</button>`;if(looking)$('q').focus()}
 nav('hrail',[['sessions','tree','Sessions',''],['new','eyes','New','','i="new"'],['machines','net','Systems','']]);
 function overview(t){tab=t;looking=false;find='';for(const b of $('hrail').children){const on=b.dataset.v===t;if(b.getAttribute('i')==='new')continue;b.classList.toggle('on',on);$(b.dataset.v).hidden=!on}drawHead();t==='sessions'?drawTree():drawMachines()}
-function home(on){text.blur();if(on&&mode)later=setTimeout(unfresh,340);else unfresh();$('home').classList.toggle('off',!on);if(on)overview(tab);else bottom()}
+function home(on){if(desk){unfresh();return on?overview(tab):bottom()}text.blur();if(on&&mode)later=setTimeout(unfresh,340);else unfresh();$('home').classList.toggle('off',!on);if(on)overview(tab);else bottom()}
 $('hrail').onclick=e=>{const v=e.target.closest('button')?.dataset.v;if(v==='new')fresh({focus:1});else if(v)overview(v)};
 $('hh').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.getAttribute('i')==='inf'){info=!info;drawHead();if(!info&&sel>=0)select(-1);else if(info)toast('Tap a session to see what it relates to');return}sel=-1;looking=b.getAttribute('i')==='qo';find='';drawHead();drawTree()};
 $('hh').oninput=e=>{find=e.target.value.trim().toLowerCase();drawTree()};
@@ -747,7 +767,7 @@ function greet(){const n=k=>SS.filter(s=>s[6]===k).length,run=n('run'),ask=n('as
  hiAt=hiAt<0?Math.floor(Math.random()*l.length):(hiAt+1)%l.length;text.placeholder=l[hiAt]}
 function fresh(o={}){greet();home(false);if(o.on)np.m=o.on;from=o.from||'';if(!has(np.m,np.h)){pickModel(RUNSON.findIndex((_,h)=>has(np.m,h)),0)}
  for(const c of msgs.children)if(c.id!=='work'&&c.getAttribute('i')!=='work')c.classList.add('old');idle=$('work').hidden;chatIn=text.value;text.value=kin;setMode('fresh');$('who').firstChild.textContent='New session';draw();drawNew();$('top').classList.remove('away','lab');if(o.focus)text.focus()}
-function born(t){first=t;kin='';text.value='';setMode('born');text.placeholder='Message';$('model').innerHTML=logo(np.h)+chosen()+'<em class="plus"></em>';const d=document.createElement('div');d.className=spoke?'me mic':'me';spoke=false;d.textContent=t;$('work').before(d);$('work').children[1].textContent='Starting on '+np.m;state(true);draw();bottom()}
+function born(t){first=t;kin='';text.value='';setMode('born');show('status');drawStatus();text.placeholder='Message';$('model').innerHTML=logo(np.h)+chosen()+'<em class="plus"></em>';const d=document.createElement('div');d.className=spoke?'me mic':'me';spoke=false;d.textContent=t;$('work').before(d);$('work').children[1].textContent='Starting on '+np.m;state(true);draw();bottom()}
 /* puts the sample chat back */
 function unfresh(){clearTimeout(later);if(!mode)return;hush();if(mode==='fresh')kin=text.value;for(const c of [...msgs.children])if(c.classList.contains('old'))c.classList.remove('old');else if(c!==$('work'))c.remove();
  $('work').children[1].textContent='Drawing the bed layout · 2m';state(!idle);setMode('');first='';text.value=chatIn;text.placeholder='Message';$('who').firstChild.textContent='garden/planner';drawModel();onquota();draw()}
@@ -759,22 +779,31 @@ text.addEventListener('focus',()=>{if(mode==='fresh')picks(false)});$('share').a
 
 onquota=()=>{drawStatus();events();$('model').lastChild.textContent=run.Agents.length?`+${run.Agents.length}`:'';$('model').lastChild.ariaLabel=`${run.Agents.length} agents running`};onquota();draw();bottom();overview('sessions');
 
+/* on a wide screen Enter sends, and the edges of the side columns drag */
+let cols=[380,380];
+const columns=()=>{['--wl','--wr'].forEach((n,i)=>root.style.setProperty(n,cols[i]+'px'));[...root.querySelectorAll('.hd')].forEach((h,i)=>h.style[i?'right':'left']=cols[i]-6+'px')};
+if(desk){text.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('send').click()}});
+ for(const i of[0,1]){const h=document.createElement('div');h.className='hd';root.append(h);h.onpointerdown=e=>{h.setPointerCapture(e.pointerId);h.classList.add('drag')};h.onpointerup=h.onpointercancel=()=>h.classList.remove('drag');
+  h.onpointermove=e=>{if(!h.classList.contains('drag'))return;const n=near(),b=root.getBoundingClientRect();cols[i]=Math.round(Math.max(320,Math.min(b.width-cols[1-i]-420,i?b.right-e.clientX:e.clientX-b.left)));columns();if(n)bottom();if(tab==='sessions')drawTree();bar();bar2()}}
+ columns();show('status')}
+
 const scrolls=['msgs','status','exhibits','machines','smsgs'];
 return {
  /* opens a view */
  place(open){home(false);show('');unsub();panel(false);open({fresh,picks,home,overview,show,sub,panel,sure,system:k=>{sview=k;drawMachines()}})},
- snap:()=>({home:!$('home').classList.contains('off'),tab,view,kept,seen,openM,sview,cutAt,cutM,netM,svcAt,jobOn,hid:[...hid],hk,qk,why2,none:!ex.length,draft:mode?chatIn:text.value,mode:$('home').classList.contains('off')?mode:'',np,from,first,picking:!$('picks').hidden,kin:mode==='fresh'?text.value:kin,wheel:centre(),info,sel,lk,before,at:scrolls.map(n=>$(n).scrollTop)}),
+ snap:()=>({home:!$('home').classList.contains('off'),tab,view,kept,seen,openM,sview,cutAt,cutM,netM,svcAt,jobOn,hid:[...hid],hk,qk,why2,none:!ex.length,draft:mode?chatIn:text.value,mode:desk||$('home').classList.contains('off')?mode:'',cols,np,from,first,picking:!$('picks').hidden,kin:mode==='fresh'?text.value:kin,wheel:centre(),info,sel,lk,before,at:scrolls.map(n=>$(n).scrollTop)}),
  restore(d){unsub();panel(false);
   if(d.none){ex=[];events()}hk=d.hk|0;drawModel();gauge(d.qk|0);why2=!!d.why2;drawStatus();
   openM=d.openM||'';sview=d.sview||'res';cutAt=d.cutAt??-1;cutM=d.cutM||'';netM=d.netM||'';svcAt=d.svcAt??-1;hid=new Set(d.hid||[]);jobOn=d.jobOn||[];if(d.draft){text.value=d.draft;draw()}
-  info=!!d.info;sel=info?d.sel??-1:-1;lk=sel<0?-1:d.lk??-1;before=d.before||0;home(!!d.home);overview(d.tab||'sessions');show(d.view||'');if(d.seen&&run[d.seen[0]]?.[d.seen[1]])sub(...d.seen);
+  if(d.cols){cols=d.cols;columns()}info=!!d.info;sel=info?d.sel??-1:-1;lk=sel<0?-1:d.lk??-1;before=d.before||0;home(!!d.home);overview(d.tab||'sessions');show(d.view||'');if(d.seen&&run[d.seen[0]]?.[d.seen[1]])sub(...d.seen);
   kept=d.kept||'status';if(tab==='sessions'&&d.wheel)go(d.wheel);scrolls.forEach((n,i)=>$(n).scrollTop=d.at?.[i]||0);np=MODELS[d.np?.h]?.[d.np.k]?d.np:np;kin=d.kin||'';if(d.mode){fresh({from:d.from});if(d.mode==='born')born(d.first);else if(d.picking)picks(true)}}}}
 
 /* the board */
 const by=i=>document.getElementById(i);
 /* id, name, column, how to open it, what else it leads to */
 const sys=k=>m=>{m.home(true);m.overview('machines');m.system(k)};
-const LEVELS=[['Systems','The third button of the bottom bar. Its four views, by the names at the top.',[['machines','Resources',1,sys('res')],['net','Network',2,sys('net')],['svc','Services',3,sys('svc')],['mod','Models',4,sys('mod'),'Models holds most settings.']]],
+const LEVELS=[['Desktop','Always three columns: Home, the chat, then Status or Exhibits. Drag the edge of a side column to change its width.',[['desk','Sessions, chat, Status',1,()=>{}],['desk2','Systems, chat, Exhibits',2,m=>{sys('res')(m);m.show('exhibits')}],['desk3','New session',3,m=>m.fresh(),'The machine, the model and the effort have the right column until the first message starts the session.']],1],
+ ['Systems','The third button of the bottom bar. Its four views, by the names at the top.',[['machines','Resources',1,sys('res')],['net','Network',2,sys('net')],['svc','Services',3,sys('svc')],['mod','Models',4,sys('mod'),'Models holds most settings.']]],
  ['Home','The bottom bar switches between Sessions, New and Systems.',[['sessions','Sessions',1,m=>{m.home(true);m.overview('sessions')}],['new','New session',2,m=>m.fresh(),'It opens on the last choices. The first message starts the session, and the agent finds its project from that.'],['pick','Machine and model',3,m=>{m.fresh();m.picks(true)},'A machine or harness that cannot run now is dimmed, and says why.']]],
  ['Chat','Back goes to Home.',[['chat','Chat',1,()=>{}],['share','Share panel',2,m=>m.panel(true)]]],
  ['Pull-down','The bottom bar switches between them. Back, or the arrow, goes to the chat.',[['status','Status',1,m=>m.show('status'),'Seed new session opens New session.'],['exhibits','Exhibits',2,m=>m.show('exhibits')],['retire','Retire',3,m=>{m.show('status');m.sure(true)},'Retire ends the session and goes to Home.']]],
@@ -792,14 +821,14 @@ function drawFlow(){const o=by('cards').getBoundingClientRect(),box=id=>{const b
 const KEY='houston-mock-4',phones={},touched={};
 let kept={};try{kept=JSON.parse(localStorage.getItem(KEY))||{}}catch{}
 const fig=id=>by('view-'+id);
-function start(id,was){const pic=fig(id).querySelector('.pic'),v=VIEWS.find(v=>v[0]===id);pic.replaceChildren(by('tpl').content.firstElementChild.cloneNode(true));const el=pic.firstChild;el.classList.add('still');
+function start(id,was){const pic=fig(id).querySelector('.pic'),v=VIEWS.find(v=>v[0]===id);pic.replaceChildren(by('tpl').content.firstElementChild.cloneNode(true));const el=pic.firstChild;el.classList.add('still');el.classList.toggle('desk',!!pic.closest('.wide'));
  const m=phones[id]=mount(el);m.place(v[3]);touched[id]=false;if(was)try{m.restore(was);touched[id]=true}catch(e){console.warn(e);return start(id)}
  fig(id).querySelector('.reset').hidden=!touched[id];requestAnimationFrame(()=>requestAnimationFrame(()=>el.classList.remove('still')))}
 let full='';
 function solo(id){if(full)fig(full).classList.remove('solo');full=id;document.body.classList.toggle('solo',!!id);if(id){fig(id).classList.add('solo');pick(fig(id))}dispatchEvent(new Event('resize'));save()}
 const pick=f=>{for(const o of document.querySelectorAll('.vw.on'))if(o!==f)o.classList.remove('on');f?.classList.add('on')};
 let sv;const keep=()=>{const inst={};for(const id in phones)if(touched[id])inst[id]=phones[id].snap();try{localStorage.setItem(KEY,JSON.stringify({x:by('board').scrollLeft,y:by('board').scrollTop,full,inst}))}catch{}},save=()=>{clearTimeout(sv);sv=setTimeout(keep,250)};
-by('cards').innerHTML=LEVELS.map(([h,say,vs])=>`<div class="lv"><h2>${h}<span>${say}</span></h2>${vs.map(([id,name,col,f,more])=>`<figure class="vw" id="view-${id}" style="grid-column:${col}"><figcaption><b>${name}</b>${f?`<button class="big" data-big="${id}">Full screen</button><button class="reset" data-reset="${id}" hidden>Reset</button>`:''}</figcaption><div class="pic">${f?'':'<div class="none">Not designed yet</div>'}</div>${more?`<p class="more">${more}</p>`:''}</figure>`).join('')}</div>`).join('')+'<svg id="flow"></svg>';
+by('cards').innerHTML=LEVELS.map(([h,say,vs,wide])=>`<div class="lv${wide?' wide':''}"><h2>${h}<span>${say}</span></h2>${vs.map(([id,name,col,f,more])=>`<figure class="vw" id="view-${id}" style="grid-column:${col}"><figcaption><b>${name}</b>${f?`<button class="big" data-big="${id}">Full screen</button><button class="reset" data-reset="${id}" hidden>Reset</button>`:''}</figcaption><div class="pic">${f?'':'<div class="none">Not designed yet</div>'}</div>${more?`<p class="more">${more}</p>`:''}</figure>`).join('')}</div>`).join('')+'<svg id="flow"></svg>';
 for(const [id,,,f] of VIEWS)if(f)start(id,kept.inst?.[id]);
 drawFlow();if(kept.full&&phones[kept.full])solo(kept.full);by('board').scrollTo(kept.x||0,kept.y||0);
 const asked=fig(location.hash.slice(1));if(asked)asked.scrollIntoView();
