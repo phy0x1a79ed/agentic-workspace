@@ -213,6 +213,12 @@ impl Tracker {
         self.stir();
     }
 
+    /// The server's queue, read whole.
+    pub fn recalled(&self, thread: &str, queued: Vec<Queued>) {
+        self.change(thread, |l| l.queued = queued);
+        self.stir();
+    }
+
     /// An entry left the server's queue unsent.
     pub fn dequeued(&self, thread: &str, entry: &str) {
         self.change(thread, |l| l.queued.retain(|q| q.entry != entry));
