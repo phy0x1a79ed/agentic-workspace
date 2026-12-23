@@ -90,19 +90,20 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .who .logo{width:14px;height:14px;flex:none}
 .plus{font-style:normal;font-weight:600;color:var(--tx)}.plus:empty{display:none}
 /* the top bar pulled down over the whole screen */
-:is([i=top],#_){z-index:5}:is([i=top],#_).full{background:var(--s1)}:is([i=top],#_).full :is([i=try],#_){display:none}:is([i=top],#_).full :is([i=gauge],#_){display:none}
+:is([i=top],#_){z-index:5}/* A page is as wide as the screen, in the shade of the chat, between two bars in the shade of the message box. */
+:is([i=top],#_).full{background:var(--s2);padding-bottom:10px}.full .rd,header .rd{background:var(--s3)}:is([i=top],#_):not(.full) .rd{background:var(--s2)}:is([i=top],#_).full :is([i=try],#_){display:none}:is([i=top],#_).full :is([i=gauge],#_){display:none}
 :is([i=more],#_) svg{transition:transform .2s}:is([i=top],#_).full :is([i=more],#_) svg{transform:rotate(180deg)}
 :is([i=phone],#_){--nav:calc(62px + env(safe-area-inset-bottom,0px))}
-:is([i=drop],#_){padding-bottom:var(--nav);position:absolute;inset:0;z-index:4;background:var(--s1);padding-top:var(--h,140px);transform:translateY(-101%);visibility:hidden;transition:transform .24s,visibility 0s .24s}
+:is([i=drop],#_){padding-bottom:var(--nav);position:absolute;inset:0;z-index:4;background:var(--bg);padding-top:var(--h,140px);transform:translateY(-101%);visibility:hidden;transition:transform .24s,visibility 0s .24s}
 :is([i=drop],#_).on{transform:none;visibility:visible;transition:transform .24s}
 .in{height:100%;overflow-y:auto;overscroll-behavior:contain;padding:8px 16px calc(20px + env(safe-area-inset-bottom,0px))}
 
-.in.v{height:calc(100% - 8px);margin:8px 10px 0;background:var(--s2);border-radius:22px;scrollbar-width:none}.in.v::-webkit-scrollbar{display:none}
-.rail{position:absolute;z-index:2;inset:auto 0 0;height:var(--nav);padding:4px 10px env(safe-area-inset-bottom,0px);display:flex}
+.in.v{padding-top:14px;scrollbar-width:none}.in.v::-webkit-scrollbar{display:none}
+.rail{background:var(--s2);position:absolute;z-index:2;inset:auto 0 0;height:var(--nav);padding:4px 10px env(safe-area-inset-bottom,0px);display:flex}
 .rail button{flex:1;height:58px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:12px;color:var(--tx3)}
 .rail i{position:relative;width:56px;height:30px;border-radius:15px;display:grid;place-items:center}.rail svg{width:22px;height:22px}
 .rail .cut{color:#ff8b8b}.rail .cut.on i{background:var(--dng);color:#fff}
-.sb{position:absolute;right:0;width:10px;top:calc(var(--h,140px) + 8px);bottom:calc(var(--nav) + 12px);touch-action:none;z-index:1}.sb i{position:absolute;right:3px;width:3px;border-radius:2px;background:var(--tx3);opacity:.5;transition:opacity .2s,width .2s}.sb.drag i{opacity:1;width:5px}
+.sb{position:absolute;right:0;width:10px;top:calc(var(--h,140px) + 4px);bottom:calc(var(--nav) + 4px);touch-action:none;z-index:1}.sb i{position:absolute;right:3px;width:3px;border-radius:2px;background:var(--tx3);opacity:.5;transition:opacity .2s,width .2s}.sb.drag i{opacity:1;width:5px}
 .rail .on{color:var(--tx);font-weight:600}.rail .on i{background:var(--s3)}
 .mt{display:flex;justify-content:space-between;gap:10px;width:100%;font-size:14px;line-height:20px;padding:0 0 6px}.g+.mt{padding-top:12px}.mt b{font-weight:600}.mt span{color:var(--tx2)}.mt .hot{color:#ff9d9d}
 .g2{height:6px;border-radius:3px}
@@ -132,11 +133,11 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 :is([i=smsgs],#_) pre{margin:0;font:13px/1.6 ui-monospace,monospace;color:var(--tx2);white-space:pre-wrap;overflow-wrap:anywhere}
 button.ln{width:100%;text-align:left;min-height:44px}button.ln svg{width:16px;height:16px;color:var(--tx3);margin-left:-6px}button.ln span{margin-left:auto}
 /* home: two overviews */
-:is([i=home],#_){padding-bottom:var(--nav);--h:66px;position:absolute;inset:0;z-index:7;background:var(--s1);padding-top:66px;transition:transform .24s,visibility 0s}
+:is([i=home],#_){padding-bottom:var(--nav);--h:66px;position:absolute;inset:0;z-index:7;background:var(--bg);padding-top:66px;transition:transform .24s,visibility 0s}
 :is([i=home],#_).off{transform:translateX(-101%);visibility:hidden;transition:transform .24s,visibility 0s .24s}
-:is([i=home],#_) header{position:absolute;inset:0 0 auto;padding:10px;display:flex;gap:8px;align-items:center;min-height:66px}
+:is([i=home],#_) header{background:var(--s2);position:absolute;inset:0 0 auto;padding:10px;display:flex;gap:8px;align-items:center;min-height:66px}
 :is([i=home],#_) h1{font-size:20px;font-weight:600;margin:0;flex:1;padding-left:8px}
-:is([i=home],#_) header input{flex:1;min-width:0;height:46px;border:0;border-radius:23px;background:var(--s2);color:inherit;font:inherit;font-size:16px;padding:0 18px;outline:0}
+:is([i=home],#_) header input{flex:1;min-width:0;height:46px;border:0;border-radius:23px;background:var(--s3);color:inherit;font:inherit;font-size:16px;padding:0 18px;outline:0}
 .rail .al i::after{content:"";position:absolute;right:10px;top:2px;width:8px;height:8px;border-radius:50%;background:var(--c)}
 input::-webkit-search-cancel-button{display:none}
 :is([i=new],#_) i{background:var(--ac);color:#fff}
@@ -144,13 +145,13 @@ input::-webkit-search-cancel-button{display:none}
 :is([i=sessions],#_){padding:14px 0 0;overflow:hidden;display:flex;flex-direction:column}:is([i=sessions],#_) .chips{padding:0 16px;margin:0 0 4px}
 :is([i=spin],#_){flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}:is([i=spin],#_)::-webkit-scrollbar{display:none}
 :is([i=stage],#_){position:sticky;top:0;overflow:hidden}:is([i=stage],#_)>svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;stroke:none}
-:is([i=stage],#_) .t{fill:var(--tx3);font-size:11px;stroke:var(--s2);stroke-width:5px;paint-order:stroke}
+:is([i=stage],#_) .t{fill:var(--tx3);font-size:11px;stroke:var(--bg);stroke-width:5px;paint-order:stroke}
 .pj,.ss{position:absolute;left:0;top:0;transform-origin:0 50%;will-change:transform}
 .pj{height:24px;line-height:24px;font-size:13px;font-weight:600;padding-left:8px}
 .ss{height:44px;padding:2px 8px;text-align:left;border-radius:12px}.ss.me2{background:var(--s3)}
 .ss b{display:flex;gap:7px;align-items:center;font-weight:400;line-height:1.3}.ss b span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ss.end b{color:var(--tx3)}
 .ss .logo{width:13px;height:13px;flex:none}.ss small{display:block;color:var(--tx3);font-size:12px;line-height:1.35;padding-left:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ss small.w{color:#f3c74f}
-:is([i=map],#_){position:absolute;right:8px;bottom:8px;width:84px;height:84px;touch-action:none;cursor:pointer;border-radius:50%;background:var(--s1)}:is([i=map],#_) svg{width:100%;height:100%;stroke:none}
+:is([i=map],#_){position:absolute;right:8px;bottom:8px;width:84px;height:84px;touch-action:none;cursor:pointer;border-radius:50%;background:var(--s2)}:is([i=map],#_) svg{width:100%;height:100%;stroke:none}
 .sum{font-size:20px;font-weight:600;margin:4px 0 4px}.prob{color:#ff9d9d;margin:2px 0 6px}
 .mc{border-top:1px solid var(--s3);padding:12px 0}.mc:first-of-type{border-top:0}
 .mc>button{display:grid;grid-template-columns:1fr auto;gap:8px 12px;width:100%;text-align:left}.mc b{font-weight:600}.mc em{font-style:normal;color:var(--tx2);font-size:13px;align-self:center}.mc em.bad{color:#ff9d9d}
@@ -467,7 +468,7 @@ function links(at,rad,c,line,dot,gap){let g='';
  for(const w of rows){if(!w.s)continue;const q=at(w);if(!q)continue;const [a,ap]=q,s=w.s,end=s[6]==='end',r0=rad(s[4]),r1=rad(s[5]);
   const k=Math.sign(a-(ap??a)),up=ap===undefined?`M${P(r0,a)}`:`M${P(r0,ap)}A${r0} ${r0} 0 ${Math.abs(a-ap)>Math.PI?1:0} ${k>0?1:0} ${P(r0,a-k*gap/r0)}Q${P(r0,a)} ${P(r0+gap,a)}`;
   g+=`<path d="${up}L${P(r1,a)}" fill="none" stroke="${PJ[s[1]][1]}" stroke-width="${line}" stroke-linecap="round" opacity="${end?.4:.9}"/>`;
-  if(dot||!end)g+=`<circle cx="${P(r1,a).replace(' ','" cy="')}" r="${dot||(s[6]==='ask'?3:2)}" fill="${DOT[s[6]]}" ${dot?'stroke="var(--s2)" stroke-width="2"':''}/>`}
+  if(dot||!end)g+=`<circle cx="${P(r1,a).replace(' ','" cy="')}" r="${dot||(s[6]==='ask'?3:2)}" fill="${DOT[s[6]]}" ${dot?'stroke="var(--bg)" stroke-width="2"':''}/>`}
  return g}
 const mod=(v,n)=>((v%n)+n)%n;
 function drawTree(){
