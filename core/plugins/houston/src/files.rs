@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, MethodRouter};
@@ -19,14 +19,13 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::fleet::CallError;
-use crate::http::{json_body, ApiError, App};
+use crate::http::{ApiError, App};
 
 const TOOL: &str = "houston-node";
 const CALL: Duration = Duration::from_secs(30);
 const PIECE: usize = 512 * 1024;
 const RAW_PIECE: u64 = 1 << 20;
 const UPLOAD_MAX: usize = 64 << 20;
-const WRITE_BODY: usize = 3 << 20;
 const PATH_MAX: usize = 4096;
 
 type Reply = Result<Json<Value>, ApiError>;
@@ -36,25 +35,18 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/files/{node}/list", read_route("list", true))
         .route("/api/files/{node}/text", read_route("text", false))
         .route("/api/files/{node}/raw", get(raw))
-        .route("/api/files/{node}/changes", read_route("changes", true))
-        .route("/api/files/{node}/diff", read_route("diff", false))
-        .route("/api/files/{node}/write", post(write).layer(DefaultBodyLimit::max(WRITE_BODY)))
-        .route("/api/files/{node}/mkdir", post(mkdir))
-        .route("/api/files/{node}/rename", post(rename))
-        .route("/api/files/{node}/delete", post(delete))
         .route("/api/files/{node}/upload", post(upload))
 }
 
 fn status_of(code: &str) -> u16 {
     match code {
-        "not_found" | "not_repo" => 404,
+        "not_found" => 404,
         "denied" => 403,
         "bad_path" | "bad_name" | "bad_piece" | "not_file" => 400,
         "not_text" => 415,
         "too_big" => 413,
-        "changed" | "exists" => 409,
+        "exists" => 409,
         "busy" => 429,
-        "git" => 502,
         _ => 500,
     }
 }
@@ -174,45 +166,6 @@ async fn raw(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<S
 }
 
 #[derive(Deserialize)]
-struct PathBody {
-    path: String,
-    to: Option<String>,
-    text: Option<String>,
-    hash: Option<String>,
-}
-
-/// A change route: needs the page's own origin and a JSON body naming a path.
-async fn change(app: &App, node: &str, headers: &HeaderMap, body: &Bytes, verb: &str) -> Reply {
-    app.own_page(headers)?;
-    let PathBody { path, to, text, hash } = json_body(headers, body)?;
-    serving(app, node)?;
-    let mut args = json!({"path": path_arg(Some(path))?});
-    match verb {
-        "rename" => args["to"] = json!(path_arg(to)?),
-        "write" => (args["text"], args["hash"]) = (json!(text.ok_or_else(|| ApiError::new(400, "bad_json", "the body is not the JSON this call takes"))?), json!(hash)),
-        _ => {}
-    }
-    let answer = ask(app, node, verb, args).await?;
-    Ok(Json(if verb == "write" { answer } else { json!({}) }))
-}
-
-async fn write(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, body: Bytes) -> Reply {
-    change(&app, &node, &headers, &body, "write").await
-}
-
-async fn mkdir(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, body: Bytes) -> Reply {
-    change(&app, &node, &headers, &body, "mkdir").await
-}
-
-async fn rename(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, body: Bytes) -> Reply {
-    change(&app, &node, &headers, &body, "rename").await
-}
-
-async fn delete(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Path<String>, body: Bytes) -> Reply {
-    change(&app, &node, &headers, &body, "delete").await
-}
-
-#[derive(Deserialize)]
 struct UploadQuery {
     dir: Option<String>,
     name: Option<String>,
@@ -232,16 +185,10 @@ async fn upload(State(app): State<Arc<App>>, headers: HeaderMap, Path(node): Pat
         return Err(too_big());
     }
     let send = |args: Value| {
-        let (app, node, dir, headers) = (app.clone(), node.clone(), dir.clone(), &headers);
+        let (app, node, headers) = (app.clone(), node.clone(), &headers);
         async move {
             app.reader(headers)?;
-            match ask(&app, &node, "upload", args.clone()).await {
-                Err(e) if e.status == 404 && args["id"].is_null() => {
-                    ask(&app, &node, "mkdir", json!({"path": dir, "parents": true})).await?;
-                    ask(&app, &node, "upload", args).await
-                }
-                other => other,
-            }
+            ask(&app, &node, "upload", args).await
         }
     };
     let (mut sent, mut id) = (0usize, None::<String>);
@@ -292,23 +239,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_route_wants_the_sign_in_and_each_change_wants_the_pages_origin() {
+    async fn every_route_wants_the_sign_in_and_an_upload_wants_the_pages_origin() {
         let site = site();
         let none = HeaderMap::new();
-        for uri in ["list", "text?path=~/a", "raw?path=~/a", "changes", "diff?path=~/a"] {
+        for uri in ["list", "text?path=~/a", "raw?path=~/a"] {
             let uri = format!("/api/files/mizar/{uri}");
             assert_eq!(ask(&site, Method::GET, &uri, &none, HOST, "").await.0, StatusCode::UNAUTHORIZED, "{uri}");
         }
-        let body = r#"{"path": "~/a", "to": "~/b", "text": "x", "hash": null}"#;
-        for verb in ["write", "mkdir", "rename", "delete"] {
-            let uri = format!("/api/files/mizar/{verb}");
-            assert_eq!(ask(&site, Method::POST, &uri, &json_headers(&none), HOST, body).await.0, StatusCode::UNAUTHORIZED, "{verb} with no sign-in");
-            let mut foreign = json_headers(&site.signed_in);
-            foreign.insert(header::ORIGIN, HeaderValue::from_static("https://evil.test"));
-            assert_eq!(ask(&site, Method::POST, &uri, &foreign, HOST, body).await.0, StatusCode::FORBIDDEN, "{verb} from another page");
-        }
         let up = "/api/files/mizar/upload?dir=~/d&name=n";
         assert_eq!(post_octets(&site, up, &none, vec![1]).await.0, StatusCode::UNAUTHORIZED);
+        let mut foreign = site.signed_in.clone();
+        foreign.insert(header::ORIGIN, HeaderValue::from_static("https://evil.test"));
+        assert_eq!(post_octets(&site, up, &foreign, vec![1]).await.0, StatusCode::FORBIDDEN);
         assert!(site.fake.calls.lock().unwrap().iter().all(|c| c.1 != TOOL), "nothing reached a node");
     }
 
@@ -322,18 +264,11 @@ mod tests {
     #[tokio::test]
     async fn a_node_refusal_keeps_its_meaning() {
         let site = site();
-        let uri = "/api/files/mizar/write";
-        let body = r#"{"path": "~/a", "text": "x", "hash": "old"}"#;
-        for (code, status) in [("changed", 409), ("denied", 403), ("not_found", 404), ("too_big", 413), ("exists", 409)] {
-            say(&site, "write", json!({"ok": false, "code": code, "detail": "d"}));
-            let (got, _, body) = ask(&site, Method::POST, uri, &json_headers(&site.signed_in), HOST, body).await;
+        for (code, status) in [("not_text", 415), ("denied", 403), ("not_found", 404), ("too_big", 413)] {
+            say(&site, "text", json!({"ok": false, "code": code, "detail": "d"}));
+            let (got, _, body) = ask(&site, Method::GET, "/api/files/mizar/text?path=~/a", &site.signed_in, HOST, "").await;
             assert_eq!((got.as_u16(), body["error"].as_str()), (status, Some(code)));
         }
-        say(&site, "write", json!({"hash": "h2", "mtime": 5}));
-        let (got, _, body) = ask(&site, Method::POST, uri, &json_headers(&site.signed_in), HOST, body).await;
-        assert_eq!((got, body["hash"].as_str()), (StatusCode::OK, Some("h2")));
-        let sent = site.fake.calls.lock().unwrap().last().cloned().unwrap();
-        assert_eq!((sent.1.as_str(), sent.3["hash"].as_str()), (TOOL, Some("old")));
     }
 
     fn piece(bytes: &[u8], size: usize, name: &str) -> Value {

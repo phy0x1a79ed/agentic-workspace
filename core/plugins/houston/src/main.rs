@@ -9,10 +9,16 @@ mod events;
 mod files;
 mod fleet;
 mod gate;
+mod handover;
 mod http;
 mod live;
 mod machines;
+mod models;
+mod notes;
+mod services;
 mod sessions;
+mod settings;
+mod start;
 mod term;
 mod tree;
 mod util;
@@ -60,7 +66,9 @@ async fn main() -> anyhow::Result<()> {
         tree: tree::TreeCache::new(fleet.clone(), &env.node, &state_dir, Box::new(|project, scope| awm_plugin_sdk::privacy::hidden(project, Some(scope).filter(|s| !s.is_empty())))),
         web: web::Web::new(&state_dir, env.plugin_dir.as_deref()),
         live: live::Live::new(),
+        prefs: settings::Prefs::open(state_dir.join("settings.json"))?,
         models: Default::default(),
+        accounts: Default::default(),
         fleet,
         settings,
     });
@@ -73,7 +81,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(events::keep(app.clone()));
 
     let status = app.clone();
-    let service = basic::register(service, app.events.clone());
+    let service = basic::register(service, app.clone());
     service
         .verb("houston", "status", "Where Houston listens, which page version it serves, and whether each node answered last.", json!([]), move |_call: Call| {
             let app = status.clone();

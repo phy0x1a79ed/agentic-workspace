@@ -11,6 +11,7 @@ use serde_json::Value;
 use tokio::sync::Notify;
 
 use crate::fleet::{Fleet, Harness};
+use crate::notes::label;
 use crate::util::{cut, lock, text};
 
 /// How long one node may take before its last good rows stand in for it.
@@ -110,13 +111,13 @@ pub fn session_of(node: &str, row: &Value) -> Option<Session> {
     let place = if text(row, "project").is_some() { row } else { row.get("worked_in").unwrap_or(row) };
     let open = given.or_else(|| text(row, "link").map(|link| serde_json::json!({"kind": "url", "value": link})));
     Some(Session {
-        name: text(row, "name").unwrap_or_else(|| id.clone()),
+        name: text(row, "name").map(|t| label(&t)).filter(|t| !t.is_empty()).unwrap_or_else(|| id.clone()),
         node: node.into(),
         project: text(place, "project"),
         scope: text(place, "scope"),
         cwd: text(row, "cwd"),
-        needs: (state == RunState::Waiting).then(|| text(row, "needs")).flatten().map(|t| cut(&t, TEXT_MAX)),
-        detail: text(row, "detail").map(|t| cut(&t, TEXT_MAX)),
+        needs: (state == RunState::Waiting).then(|| text(row, "needs")).flatten().map(|t| cut(&label(&t), TEXT_MAX)),
+        detail: text(row, "detail").map(|t| cut(&label(&t), TEXT_MAX)),
         model: text(row, "model"),
         effort: text(row, "effort"),
         parent: text(row, "parent"),
