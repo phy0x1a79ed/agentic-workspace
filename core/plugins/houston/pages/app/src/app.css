@@ -158,7 +158,7 @@ input::-webkit-search-cancel-button{display:none}
 .ft{display:flex;gap:8px;padding:8px}.ft button{flex:none;width:46px;height:42px;border-radius:21px;display:grid;place-items:center}.ft .go{width:auto;padding:0 28px;margin-left:auto;background:var(--bg)}.ft span{align-self:center;min-width:48px;text-align:center;color:var(--tx2);font-size:13px;font-variant-numeric:tabular-nums}
 .ss.at small{color:#fff}
 .lit{stroke:#fff;stroke-width:3.5;opacity:1}
-.ss small{display:block;padding-left:23px;font-size:12px;line-height:1.2;color:var(--tx2);white-space:nowrap}.ss.end small{padding:0;flex:none}.ss:has(b+small){height:44px}.run{position:absolute;left:0;top:0;transform-origin:0 50%;height:24px;font-size:12px;color:var(--tx3);white-space:nowrap}.ss.end{z-index:1;background:var(--s3);color:var(--tx);height:26px;padding:0 8px;display:flex;align-items:center;gap:8px;font-size:13px}.ss.end span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ss small{display:block;font-size:12px;line-height:1.2;color:var(--tx2);white-space:nowrap}.ss.end small{padding:0;flex:none}.ss:has(b+small){height:44px}.run{position:absolute;left:0;top:0;transform-origin:0 50%;height:24px;font-size:12px;color:var(--tx3);white-space:nowrap}.ss.end{z-index:1;background:var(--s3);color:var(--tx);height:26px;padding:0 8px;display:flex;align-items:center;gap:8px;font-size:13px}.ss.end span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #map{position:absolute;right:10px;bottom:10px;width:54px;height:54px;touch-action:none;cursor:pointer;border-radius:50%;z-index:1;transition:width .16s,height .16s,right .16s,bottom .16s}
 /* a press lifts the pie off the corner and enlarges it, so that a finger reaches every slice. GROWN in the script has the same sizes. */
 #map.grown{width:200px;height:200px;right:30px;bottom:30px;background:var(--bg);box-shadow:0 0 0 8px var(--bg),0 8px 40px 8px #000b}#map svg{width:100%;height:100%;stroke:none}
@@ -202,8 +202,8 @@ input::-webkit-search-cancel-button{display:none}
 .desk :is(#home,#drop,#sub,#picks){--bg:#1b1b1a;transform:none;visibility:visible;transition:none;z-index:4;background:var(--bg)}
 .desk #home{inset:0 auto 0 0;width:var(--wl);padding-top:var(--bar)}.desk :is(#home,#drop){--h:var(--bar)}
 /* one navigation bar runs across the top of all three columns. The open view's name is a tab that stands on its page. */
-.desk .rail{inset:0 0 auto;height:var(--bar);padding:0 14px 0 0;align-items:flex-end;gap:4px}
-.desk .rail button{flex:1 1 0;flex-direction:row;justify-content:flex-start;padding:0 14px;gap:8px;height:38px;font-size:14px}.desk .rail i{width:24px;flex:none}.desk .rail:is(#hrail){padding:0 0 0 14px}.desk .rail [data-v=machines]{flex-grow:1.3;min-width:0;padding-right:12px}.desk .rail [data-v=machines].on::after,.desk .rail [data-v=status].on::before{display:none}.desk .rail .cut i{width:32px;height:32px;border-radius:50%;margin:0 -4px}.desk .rail .bdg{right:-7px}
+.desk .rail{inset:0 0 auto;height:var(--bar);padding:0 14px;align-items:flex-end;justify-content:flex-end;gap:4px}
+.desk .rail button{flex:none;flex-direction:row;justify-content:flex-start;padding:0 14px;gap:8px;height:38px;font-size:14px}.desk .rail i{width:24px;flex:none}.desk .rail:is(#hrail){padding:0 0 0 14px}.desk .rail [data-v=machines]{padding-right:12px}.desk .rail [data-v=machines].on::after{display:none}.desk .rail .cut i{width:32px;height:32px;border-radius:50%;margin:0 -4px}.desk .rail .bdg{right:-7px}
 .desk .rail .on:not(.cut){border-radius:14px 14px 0 0}.desk .rail .on:not(.cut)::before,.desk .rail .on:not(.cut)::after{top:auto;bottom:0;background:radial-gradient(circle at 0 0,transparent 11.5px,var(--bg) 12px)}
 .desk #new{order:-1;flex:none;justify-content:center;width:104px;height:var(--bar);margin-left:-14px;padding:0}.desk #new i{width:72px;height:var(--bar)}.desk #new svg{width:72px;height:23px}
 /* the views of Systems are a menu under its name */

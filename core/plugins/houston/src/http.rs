@@ -36,14 +36,14 @@ use crate::voice;
 use crate::web::{self, Web};
 
 const BODY_LIMIT: usize = 256 * 1024;
-const FRESH: Duration = Duration::from_secs(3);
+pub const FRESH: Duration = Duration::from_secs(3);
 const WORK_TIMEOUT: Duration = Duration::from_secs(30);
 /// Walking Claude Code's modes takes longer than another verb.
 const PLAN_MODE_WAIT_S: u64 = 30;
 /// Claude Code gives its messages back through its terminal.
 const TAKE_BACK_WAIT_S: u64 = 30;
 const RETIRE_TIMEOUT: Duration = Duration::from_secs(60);
-const DAYS_DEFAULT: u32 = 30;
+pub const DAYS_DEFAULT: u32 = 30;
 pub const DAYS_MAX: u32 = 365;
 
 pub struct Settings {

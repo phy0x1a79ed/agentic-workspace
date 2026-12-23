@@ -89,8 +89,8 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Design.** This replaces `tree/layout` and the parents of `tree/parents` in `docs/harness-chat/DECISIONS.md`.
 - The sessions sit on the rim of a gently curved wheel, by project, with the names at the angle of their branches. Time runs along the radius. One line near the top marks month, week, day and now, and the wheel is blurred above it.
-- A project's name is white on a band in its colour, from "now" to the right edge. The name of the project in view stays under the time line until the next one pushes it out. Neighbours have clearly different colours. A project with nothing active is left out, except in a search or a selection. Warm agents are not sessions.
-- A live session shows its harness logo and name. A full dot needs Tony, and a ring is fine alone. Ended sessions that sit together fold into one thin line in the order of time, with a dim count. A tap opens the names. There are no filters.
+- A project's name is white on a band in its colour, from "now" to the right edge. The name of the project in view stays under the time line until the next one pushes it out, and it covers the nodes that pass under it. Neighbours have clearly different colours. A project with nothing active is left out, except in a search or a selection. Warm agents are not sessions.
+- A live session shows its name. A full dot needs Tony, and a ring is fine alone. Ended sessions that sit together fold into one thin line in the order of time, with a dim count. A tap opens the names. There are no filters.
 - A small pie of the projects shows the place on the wheel. It grows towards the centre under a finger, and a drag turns the wheel.
 - A branch means "this work came from that work". It comes from `basic continue` or "Seed new session", a cleared chat, a start by another session, and last the session before it in the same scope. The card then says "Same scope, not recorded".
 - `basic continue` returns the old session's last journal, its open tasks and the end of its chat. "Seed new session" in Status does the same. Both record the parent and keep what they handed over.
@@ -161,7 +161,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Design.** This replaces `columns` in `docs/harness-chat/DECISIONS.md`.
 - Three columns show at all times from 1100 px: Sessions or Systems, the chat, then Status or Exhibits. The side columns are a shade darker, so no line divides them, and their edges drag. The phone's own parts are laid side by side by the class `desk`.
-- One bar across the top holds the names of the views. An open tab beside the chat ends straight at the column's edge with one round corner. The four views of Systems are a menu under its name.
+- One bar across the top holds the names of the views. A tab is as wide as its label, and the tabs of a column sit at its right. An open tab beside the chat ends straight at the column's edge with one round corner. The four views of Systems are a menu under its name.
 - The model stands in a thin strip under the title. The strip blurs the chat behind it in three stacked panes.
 - New session keeps the message box at the bottom and puts machine, model and effort in the right column.
 - New is only the pair of eyes, on phones too. On a desktop they are closed and open under the pointer. The lids move and the iris follows them up. Closed, an eye is one thick curved line. On a phone they stay open and blink on a press.
