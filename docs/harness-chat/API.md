@@ -111,7 +111,7 @@ Houston's plugin serves a second tool, `basic`, to the agents of every node. An 
 
 ### The handover
 
-A handover is `{node, session_id, title, journal: {title, text, at} | null, todos: [Todo], tail: [{from: person|agent, text, at}], text}`. `text` is the whole of it as markdown, at most 24,000 characters, and is what an agent gets. `basic continue` and a seeded start use one function. `tail` holds the newest whole messages that fit in `text`, without the tool calls. A private session gives no handover to another node.
+A handover is markdown of at most 24,000 characters: the last journal, the open tasks, and the newest whole messages of the chat that fit, without the tool calls. `basic continue` and a seeded start use one function. A private session gives no handover to another node.
 
 `basic continue` answers `{ok, node, session_id, title, text, recorded}`, and only a trusted session. `recorded` is false when the parent could not be recorded, and the text is good all the same.
 
@@ -150,11 +150,10 @@ Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST 
 | `GET /api/me` | `{subject, signed_in_until, approver_origin}` |
 | `POST /api/signout {}` | `{}`. Revoke this browser's Houston session and clear its cookie. Show `/signed-out` so the shared portal waits for an explicit sign-in link. |
 | `GET /api/sessions` | `{sessions: [Session], nodes: [{node, ok, error}]}` |
-| `GET /api/tree?days=30` | `{nodes: [TreeNode], edges: [TreeEdge], projects: [name], order: {projects: [name], families: [id]}, at}`, below |
+| `GET /api/tree?days=30` | `{nodes: [TreeNode], edges: [TreeEdge], order: {projects: [name], families: [id]}, at}`, below |
 | `GET /api/join?from=&to=&kind=` | `{title, text, at}`: what one edge holds, such as the journal or the handover, at most 4,000 characters |
-| `GET /api/session/<node>/<id>/handover` | the session's handover |
 | `GET /api/where/{id}` | `{node}`, the machine that holds the chat of an ended session. 404 `gone` when none does |
-| `GET /api/models?node=` | `reflection models` of that node, and `nodes`. Each family of models shows once, as its newest version. Its row gains `family`, the name with no version, and `older`, the ids of the family's other versions. A session can still run on one, and a start takes it |
+| `GET /api/models?node=` | `reflection models` of that node. Each family of models shows once, as its newest version. Its row gains `family`, the name with no version. A session can still run on another version, and a start takes it |
 | `GET /api/accounts` | `{accounts: [{node, platform, ok, error, …account}]}`: every harness's `account`, at most 60 s old |
 | `POST /api/accounts/default {node, platform, model, effort?}` | `{default_model, default_effort}` |
 | `GET /api/session/<node>/<id>/read?before=&after=&limit=` | the harness's `read` |
@@ -177,11 +176,10 @@ Require Houston's own `Origin` for every POST and WebSocket. Send JSON for POST 
 | `GET /api/session/<node>/<id>/work/<work id>/output?after=&wait_s=` | a task's `work_output` |
 | `POST /api/session/<node>/<id>/work/<work id>/stop {}` | `{stopped}` |
 | `GET /api/files/<node>/list?path=` | `{path, parent, entries: [{name, dir, link, size, mtime}], cut}`. No `path` gives the home folder |
-| `GET /api/files/<node>/text?path=` | `{path, text, size, mtime, hash, writable}`, for UTF-8 up to 2 MB. Else 415 `not_text` or 413 `too_big` |
+| `GET /api/files/<node>/text?path=` | `{path, text, size, mtime}`, for UTF-8 up to 2 MB. Else 415 `not_text` or 413 `too_big` |
 | `GET /api/files/<node>/raw?path=&download=` | the bytes. Only png, jpeg, gif, webp and avif come inline. Everything else is a download |
 | `POST /api/files/<node>/upload?dir=&name=` | `{path}`. The body is the file, up to 64 MB, as `application/octet-stream`. A taken name gets a number, and a missing folder is made |
 | `GET /api/term/<node>?project=&scope=&cwd=&cols=&rows=` (WebSocket) | below |
-| `GET /api/machines?node=&after=` | `telemetry metrics` of alcor. With `node` it holds until that node sends a sample, at most 20 s |
 | `GET /api/fleet` | Alcor returns `{nodes, services, edges, mesh, quotas}`. Each node gives session counts `{all, need}` without names. The mesh shows declared calls and their counts. |
 | `GET /api/history?after=` | `telemetry history` of alcor, below |
 | `GET /api/jobs` | `{jobs: [Job], nodes: [{node, ok, error}]}`: the outsourced jobs of every node, below |
@@ -254,7 +252,7 @@ A session has at most one `main` edge to it, which places it in the tree. The pa
 
 An edge holds the handover, the cited or opened journal, or the last journal that `from` wrote before `to` began. For `alike` it is the last journal of `from`. `title` is null when there is no journal, and when the journal or its title is about something private. `join` then gives an empty `text`. A node whose title names something private has an empty `title`.
 
-`projects` only grows, and the index of a project gives its colour. `order` places the projects round the circle and the families, by the id of their root, inside them. It is stable between reads: a new one slots in beside its closest match, and a full sort runs once a week at most. The sort runs behind the answer, so what is new comes last until the next read. The sessions with no project are the project `""` in `order`. `node` is empty when no record names the machine.
+`order` places the projects round the circle and the families, by the id of their root, inside them. It is stable between reads: a new one slots in beside its closest match, and a full sort runs once a week at most. The sort runs behind the answer, so what is new comes last until the next read. The sessions with no project are the project `""` in `order`. `node` is empty when no record names the machine.
 
 A node's `project` is null for a session that stands apart from the projects. The rules are in `DECISIONS.md` § tree/parents.
 
@@ -301,7 +299,7 @@ A singleton on alcor. It serves the direct session `listen` as above, and the ve
 
 ## `houston-node`
 
-The plugin runs on every node but alcor and deneb. Its tool `houston-node` has the verbs `list`, `text`, `raw` (pieces of at most 1 MB) and `upload` (pieces), and its direct session `terminal`. All answer only the plugin `houston`, so no agent reaches them. A refusal is an answer, `{ok: false, code, detail}`, with the codes `not_found`, `not_repo`, `denied`, `bad_*`, `not_text`, `too_big`, `changed`, `exists`, `busy` and `git`. Houston turns each into an HTTP status.
+The plugin runs on every node but alcor and deneb. Its tool `houston-node` has the verbs `list`, `text`, `raw` (pieces of at most 1 MB) and `upload` (pieces), and its direct session `terminal`. All answer only the plugin `houston`, so no agent reaches them. A refusal is an answer, `{ok: false, code, detail}`, with a code such as `not_found`, `denied`, `not_text`, `too_big` or `busy`. Houston turns each into an HTTP status.
 - An upload piece is `{id?, dir, name, offset, b64, last}`. A `raw` call is `{path, offset, len}`.
 - The terminal is two direct sessions, because a bridge cannot be read and written at once. Houston opens both with the same `id` in their init: `half: "out"` (with `name`, `cwd`, `cols`, `rows`) starts the shell client and sends its output, and `half: "in"` takes input and `{op: "resize"}` frames. The `out` session sends `{t: "end", reason}` when the shell ends.
 
@@ -316,14 +314,6 @@ Service switches and the 2FA window keep their own passkey tap on alcor. Houston
 
 ## The page
 
-The page is one build. Each module is a folder under `src/modules/` whose `index.ts` exports a `Module` (`src/lib/types.ts`), and the shell loads it with a dynamic import into the slot it names. Modules never import each other. They talk over the board in `src/lib/space.ts`:
-
-| Fact or message | Posted by | Meaning |
-|---|---|---|
-| `sessions` (fact) | shell | the latest `sessions` push |
-| `selected` (fact) | any | `{node, id}` or null: the open session |
-| `events` (fact) | shell | the open entries of the latest `events` push |
-| `open_file` (message) | any | `{node, path}`: show this file in the Files module |
-| `view` (fact) | shell | `home`, `session`, `events`, `machines` |
+The page is one build, and its parts share the store in `src/lib/state.svelte.ts`. One set of parts serves both widths: the class `desk` puts them side by side from 1100 px. The page's look is `docs/houston-gui/mock/index.html`.
 
 A front-end update needs no awm release: the server serves `<state>/web/<version>/` when `<state>/web/current` names one, else the build that came with the plugin. A refresh loads it, and the version before stays on disk.

@@ -17,7 +17,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - The box is a bar over the full width, down to the bottom edge, with square corners. Its contents sit high, with space below them that closes while the keyboard or the share panel is open. The share panel has the same shade and opens as part of it. Tony, 2026-12-23: "instead of a chip, can you make this a bar? no outline on the bottom, this just owns teh bottom space".
 - The box and its buttons have no outlines.
 
-**Where it landed.** The mock. Not built.
+**Where it landed.** `core/plugins/houston/pages/app/src/chat/Box.svelte`.
 
 ## plus-share, 2026-12-21
 
@@ -26,11 +26,12 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Tony's words.** "The plus should function more like a share to a chat like discord and we chat". On the mock: "Chat is excellent."
 
 **Design.**
-- The plus swaps the keyboard for a panel of labelled buttons: Photos, Camera, Files, Paste image and Plan mode. The draft stays in view above it.
+- The plus swaps the keyboard for a panel of labelled buttons: Photos, Camera, Files and Paste image. The draft stays in view above it.
 - While the panel is open, the plus is a keyboard button that swaps back.
 - The panel shows no recent photos, because a website cannot list them.
+- It has no Plan mode. Tony, 2026-12-23: "I dont actually ever press the button, I think I always just tell agents through text." Drop, for a plan, stands beside Approve.
 
-**Where it landed.** The mock. Not built.
+**Where it landed.** `core/plugins/houston/pages/app/src/chat/Box.svelte`.
 
 ## chat-bars, 2026-12-22
 
@@ -42,14 +43,14 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - The top bar holds back, the title over model and effort, and one arrow button. The arrow carries the count of waiting events. The bar hides on scroll down and returns on scroll up.
 - Two thin bars sit under the title: context in blue, then quota in purple. A tap shows their labels.
 - The quota bar shows the used part, then a paler part up to where the week will end. The paler part turns red when the forecast passes the limit. The label says to speed up, slow down or carry on.
-- The forecast compares the last 24 hours with the same 24 hours of past weeks, then scales the usual rest of the week by that ratio. The live service weights only the coming day by the weekly pattern, so a quiet Sunday reads as too slow there.
+- The forecast compares the last 24 hours with the same 24 hours of past weeks, then scales the usual rest of the week by that ratio. Weighting only the coming day made a quiet Sunday read as too slow. A subscription with no past week falls back to its pace.
 - The arrow or the title pulls the bar down over the whole screen and opens Status. The arrow goes back to the chat, and a second pull opens the view that was last open. The back button does the same from the pulled-down view, and goes to the home page only from the chat. Tony, 2026-12-23, dropping the preview cards: "lets remove the summary cards and instead just open to the status view".
 - The harness logo stands before the model, and the number of running agents after it, as "+3". No number shows when none run.
 - The chat's working line says what the agent is doing, then for how long. It does not say "Working".
 - Stop, in that line, has a red outline and takes two taps. The first arms it for three seconds, and a quick double tap counts as one. Tony, 2026-12-23: "this needs a red outline and a confirm (2 taps, not 1)".
 - Retire is a power button in the bottom bar of the pulled-down view. It asks for a confirmation above the bar, then goes to the home page. Tony, 2026-12-22: "retire needs a confirm rather than an undo".
 
-**Where it landed.** The mock. Not built.
+**Where it landed.** `core/plugins/houston/pages/app/src/chat/TopBar.svelte` and `chat/WorkLine.svelte`. The forecast is `core/plugins/telemetry/src/quotas.rs`.
 
 ## status-view, 2026-12-22
 
@@ -59,13 +60,13 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Design.**
 - The page shows context and quota on one line each with a thin bar, then To do with its done count, Agents, Commands and Session. A tap on the quota shows the pace and the reset. Session holds the machine, the start and the run time. Agents and Commands each show how many run and for how long. "Seed new session" and "Open terminal in workspace" are at the end.
-- A tap on an agent opens its chat, read only, in the same style as the main chat. A tap on a command opens its output. Tony, 2026-12-23: "agents should allow a read-only chat panel for inspection of their work". The live Status panel already reads both (`modules/status/Transcript.svelte` and `Output.svelte`), so only the look is new.
+- A tap on an agent opens its chat, read only, in the same style as the main chat. A tap on a command opens its output. Tony, 2026-12-23: "agents should allow a read-only chat panel for inspection of their work".
 - It has no heading and no model line, because the bottom bar and the title already say them.
 - The two bars travel from the top bar to their places on the page as it opens.
 - A bottom bar switches Status and Exhibits and holds Retire.
 - The page's scroll bar sits in the right margin and can be dragged.
 
-**Where it landed.** The mock. Not built.
+**Where it landed.** `core/plugins/houston/pages/app/src/panel/`.
 
 ## mic, 2026-12-23
 
@@ -78,9 +79,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - A message with dictated text carries a small mic in the chat.
 - Houston adds a short note to such a message that only the agent sees. It says that the message was dictated and may hold misheard words, that the agent should work out the likely word, and that it should ask when a word makes no sense and cannot be guessed. The chat hides the note and shows the mic.
 
-**For the build.** The live page already streams the words and reads the sound level (`lib/voice.ts`, `VoiceButton.svelte`). A textarea cannot show part of its text in italics, so a text layer takes its place while recording. The note must work in all three harnesses, and the page must strip it when it reads the transcript back.
-
-**Where it landed.** The mock, without the note. Not built.
+**Where it landed.** `core/plugins/houston/pages/app/src/chat/Box.svelte`, and the note in `core/plugins/houston/src/notes.rs`.
 
 ## sessions-wheel, 2026-12-23
 
@@ -95,17 +94,14 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - A small pie of the projects shows the place on the wheel. It grows towards the centre under a finger, and a drag turns the wheel.
 - A branch means "this work came from that work". It comes from `basic continue` or "Seed new session", a cleared chat, a start by another session, and last the session before it in the same scope. The card then says "Same scope, not recorded".
 - `basic continue` returns the old session's last journal, its open tasks and the end of its chat. "Seed new session" in Status does the same. Both record the parent and keep what they handed over.
+- Likeness is the average vector of a session's journals with its project's average taken off, because otherwise everything in a project sounds alike. A session with no journal uses its first message. A project with one short session lands close to chance.
+- A journal's title can name a private project, so the card and the server check titles too.
 - A link is a citation, a journal that the session opened, a branch that crosses projects, or similar work. Links show only for a selected session, in solid white. Messages between agents draw nothing.
 - The info button is off by default. With it on, a tap selects a session, and the wheel gathers to it and what it relates to. A link is an arc at the time its content was written, with a dot on the line of the session that wrote it. The current one is bright and thick, and the others are dim.
 - A card at the bottom has one page per join, branches included, with what the join holds. A sideways swipe or the arrows go round them. The count sits between the arrows, and the button says Open.
 - Order: alike projects sit side by side round the circle, and alike families of sessions within a project. Newest first within a family, so that no branch crosses. A new project or family slots in beside its closest match, and a full sort runs once a week at most.
 
-**For the build.**
-- Likeness comes from the vectors that the journal service stores for search (`journals_2026__chunks` in its Lance store), plus a boost for each recorded link. Subtract the average of the project first, or everything in it sounds alike. A session with no journal uses its first message. On 122 real sessions the sort took two seconds, and neighbours were far more alike than at random. A project with one short session lands close to chance.
-- A journal's title can name a private project, so the card must check titles too.
-- The journal's read log already tells an opened journal from a listed one.
-
-**Where it landed.** The mock. The private mock page shows Tony's real sessions, and the mock in git keeps samples. Not built.
+**Where it landed.** `core/plugins/houston/pages/app/src/home/`, and the parents and the order in `core/plugins/houston/src/tree.rs` and `tree/likeness.rs`. The mock in git keeps samples.
 
 ## systems, 2026-12-23
 
@@ -118,12 +114,12 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - Network is a ring of machines in the groups Personal, Service, Lab and HPC. Each machine has one load bar: Tony's load is blue and live, all other load is grey and checked once an hour. A pair of machines has one even line, white for SSH and grey for a service. A connection that does not work has no line. A tap on a machine shows only its outgoing links, thicker toward the machine they reach, and its details below.
 - Outsourced jobs are listed under the ring by the session that sent them. A tap on a job or a session draws dotted blue lines that flow from the machine that supplies the compute.
 - Services has a row per service, key services first, and a dot per machine. Edit chooses which services show, and a count names the hidden ones and any that are down.
+- A tap on a dot in Services names its machine and brightens its column.
+- An outsourced job shows its time against the estimate, because no job reports true progress. A cluster's load is read only over a login that is already open.
 - Models has a section per harness, with its quota, its default model and the logins that need a hand. OpenRouter credit and the state of the local model are separate rows.
-- The bottom bar has no notification dots.
+- The bottom bar has no notification dots. Sign out is the last row of Models.
 
-**For the build.** The notes are in `STACK.md` under systems, with the questions that Tony has not answered.
-
-**Where it landed.** The mock. Not built.
+**Where it landed.** `core/plugins/houston/pages/app/src/systems/`, on the hour of history in `core/plugins/telemetry/src/history.rs`.
 
 ## new-session, 2026-12-23
 
@@ -138,10 +134,39 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - The placeholder is a short welcome filled from what Houston knows, so it costs no tokens. It changes at each opening.
 - "Seed new session" in Status opens the page with its parent on it, which can be dropped. "New session here" in Network opens it on that machine.
 - A draft stays when Tony leaves the page.
+- Tony may start a session above High effort. Agents stay capped at High, so only the Houston service may pass the limit.
 
-**For the build.**
-- Houston has to send the first message with the start.
-- `reflection models` lists every Codex version, so Houston has to keep the latest of each family.
-- `start_other` refuses an effort above high (`over_limit` in `core/plugins/reflection/src/verbs.rs`), and Houston starts through it.
+**Where it landed.** `core/plugins/houston/pages/app/src/new/`, `ui/eyes.ts` and `core/plugins/houston/src/start.rs`.
 
-**Where it landed.** The mock. Not built.
+## exhibits-screen, 2026-12-23
+
+**Question.** Where do an agent's questions, plans, approvals and files go?
+
+**Tony's words.** "lets just drop file browser, diff, and terminal (move terminal to somewhere else that's global and have an "open terminal in workspace" button in status." "so all are exhibits". "do not have a banner above text entry for questions." "when anwered these should be filled in so that the chat can read consistently".
+
+**Design.** This replaces the Events and Files tabs of `docs/harness-chat/DECISIONS.md`.
+- Exhibits, beside Status, lists what waits for Tony, then what came before. How one exhibit looks inside is for the scope awm/exhibits.
+- The chat shows a question or a plan as one line, which opens it in Exhibits. An answered line is filled in. The agent withdraws a question that the chat has answered.
+- The count of what waits is on the arrow and on Exhibits.
+- There is no file browser, diff or editor. A file or picture that an agent shows still opens.
+- A terminal belongs to a scope, or to a machine when it opens from Network. It folds below the chat on a desktop, and takes the place of the message box on a phone. Each is its own tmux session, so it is still there after it closes.
+
+**Where it landed.** `core/plugins/houston/pages/app/src/panel/`, `core/plugins/houston/src/term.rs` and `core/plugins/houston-node/src/pty.rs`.
+
+## desktop, 2026-12-23
+
+**Question.** How do the same parts sit on a wide screen?
+
+**Tony's words.** "3, always". "can we move these to the top? and make them look more like desktop nav bar?" "desktop tabs should look lik ethis when they border the chat window". "scroll bar always visible". "lets go with 2", on the eyes.
+
+**Design.** This replaces `columns` in `docs/harness-chat/DECISIONS.md`.
+- Three columns show at all times from 1100 px: Sessions or Systems, the chat, then Status or Exhibits. The side columns are a shade darker, so no line divides them, and their edges drag. The phone's own parts are laid side by side by the class `desk`.
+- One bar across the top holds the names of the views. An open tab beside the chat ends straight at the column's edge with one round corner. The four views of Systems are a menu under its name.
+- The model stands in a thin strip under the title. The strip blurs the chat behind it in three stacked panes.
+- New session keeps the message box at the bottom and puts machine, model and effort in the right column.
+- New is only the pair of eyes, on phones too. On a desktop they are closed and open under the pointer. The lids move and the iris follows them up. Closed, an eye is one thick curved line. On a phone they stay open and blink on a press.
+- A round button to the newest message rises from the message box while Tony scrolls down.
+- A cut session name shows in full under the pointer, over the chat if it needs the room.
+- Enter sends, and the plus opens the file picker.
+
+**Where it landed.** `core/plugins/houston/pages/app/src/App.svelte` and `app.css`.
