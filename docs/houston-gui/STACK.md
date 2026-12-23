@@ -11,7 +11,6 @@ control
 - status-requests: Tony's requests for the Status page.
 - run time in Status: from the start of the session, or only the time the agent worked. The mock shows the time since the start.
 - control: the name, with Settings folded in.
-- Sessions icon: three plain bars, and the bolder OpenAI mark.
 - exhibits/design has not been told that questions, plans and approvals are exhibits. Tony has not answered whether this session may pass such decisions on.
 - events-files: waits for exhibits/design and dataviz/standard. Tony, 2026-12-22: "I think we can wait for the other sessions and move on to the home page".
 
