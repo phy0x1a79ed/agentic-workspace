@@ -58,6 +58,11 @@ impl Frame {
         Self { plugin: Some("operations".into()), plugin_node: Some("alcor".into()), ..Self::default() }
     }
 
+    /// Whether this is Tony through Houston: the plugin's own key says so, and no session stands behind the call.
+    pub fn is_person(&self) -> bool {
+        self.plugin.as_deref() == Some("houston") && self.session_id.is_none()
+    }
+
     /// How a provider names the caller's own session.
     pub fn me(&self) -> Value {
         json!({"session_id": self.session_id})

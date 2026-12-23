@@ -74,13 +74,10 @@ fn reason(text: &str) -> Value {
     json!({"ok": false, "reason": text})
 }
 
-/// The refusal of an effort above high, the upper limit for any session reflection starts or
-/// retunes.
+/// The refusal of an effort above high, the upper limit for any session an agent starts or retunes.
+/// Codex has levels above `max`, so a level that is not known to be low enough is refused too.
 fn over_limit(level: Option<&Value>) -> Option<Value> {
-    let level = level.and_then(Value::as_str)?;
-    if !awm_trust::trust::OVER_CEILING.contains(&level) {
-        return None;
-    }
+    let level = level.and_then(Value::as_str).filter(|l| !l.is_empty())?;
     awm_trust::trust::check_effort(level).err().map(|e| reason(&e.to_string()))
 }
 
@@ -448,7 +445,7 @@ impl<G: Gateway> App<G> {
     async fn start_other(&self, frame: &Frame, args: &Value) -> Result<Value, Failure> {
         let caller = self.caller_level(frame).await;
         self.check_steer(caller.as_ref(), "start_other", None).await?;
-        if let Some(refused) = over_limit(args.get("effort")) {
+        if let Some(refused) = over_limit(args.get("effort")).filter(|_| !frame.is_person()) {
             return Ok(refused);
         }
         let mut fwd = declared(args);
@@ -479,7 +476,13 @@ impl<G: Gateway> App<G> {
                 return Ok(json!({"ok": false, "holder": holder, "reason": why}));
             }
         }
-        if fwd.contains_key("prompt") {
+        if frame.is_person() {
+            // The words are Tony's own, so no sender goes before them. cch holds the effort limit itself and
+            // takes this mark from reflection alone; `declared` drops one that a caller sends.
+            if p.code.as_deref() == Some(ids::Platform::Claude.code()) {
+                fwd.insert("_person".into(), json!(true));
+            }
+        } else if fwd.contains_key("prompt") {
             let prompt = self.provider_value(frame, args.get("prompt"), Some(&level)).await;
             fwd.insert("prompt".into(), prompt);
         }
