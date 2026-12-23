@@ -395,7 +395,7 @@ function show(v){
  if(v){kept=v;text.blur();panel(false);for(const n of views)$(n).hidden=n!==v;for(const b of $('rail').children)if(b.dataset.v!=='retire')b.classList.toggle('on',b.dataset.v===v)}
  const from=!was&&v==='status'&&!top.classList.contains('away')&&[...$('gauge').querySelectorAll('.g')].map(b=>b.getBoundingClientRect());
  top.classList.remove('away','lab');top.classList.toggle('full',!!v);$('gauge').ariaExpanded='false';
- $('drop').classList.toggle('on',!!v);$('more').ariaExpanded=String(!!v);$('back').ariaLabel='Back to sessions';
+ $('drop').classList.toggle('on',!!v);$('more').ariaExpanded=String(!!v);$('back').ariaLabel=v?'Back to the chat':'Back to sessions';
  if(v)$('phone').style.setProperty('--h',top.offsetHeight+'px');
  requestAnimationFrame(bar);if(from)grow(from);
 }
@@ -420,7 +420,7 @@ $('rail').onclick=e=>{const v=e.target.closest('button')?.dataset.v;if(v==='reti
 $('no').onclick=()=>sure(false);
 $('yes').onclick=()=>{show('');state(false);text.placeholder='Retired. A message wakes it.';SS[0][6]='end';SS[0][7]='retired just now';home(true)};
 $('more').onclick=$('who').onclick=flip;
-$('back').onclick=()=>{home(true);show('')};
+$('back').onclick=()=>view?show(''):home(true);
 addEventListener('keydown',e=>{if(e.key!=='Escape')return;if($('sub').classList.contains('on'))unsub();else if(view)show('')});
 /* home */
 const PJ=[['garden','#7cc47f'],['kitchen','#e0a26a'],['radio','#8fb3ff']];
