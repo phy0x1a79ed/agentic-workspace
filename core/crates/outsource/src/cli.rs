@@ -14,6 +14,12 @@ pub fn command() -> Command {
         ))
         .subcommand(Command::new("attach").about("Bridge stdio to this node's providers, as a link for another node's entry."))
         .subcommand(Command::new("connect").about("Bridge stdio to this node's entry, for a Nextflow plugin."))
+        .subcommand(
+            Command::new("bench")
+                .about("Measure this machine's speed profile relative to mizar and print it as JSON. Takes about 15 s.")
+                .arg(Arg::new("dir").default_value(".").help("Where the disk test writes"))
+                .arg(Arg::new("raw").long("raw").action(clap::ArgAction::SetTrue).help("Print the measured figures instead of the ratios")),
+        )
         .subcommand(Command::new("mcp").about("Serve the caller verbs over MCP on stdio (no watch)."))
         .subcommand(Command::new("http").about("Serve POST /invoke (no watch).").arg(Arg::new("addr").long("addr").default_value("127.0.0.1:7890")));
     surfaces::clap_verbs(roles)
@@ -31,6 +37,11 @@ pub async fn run(m: ArgMatches) -> anyhow::Result<()> {
         "serve" => {
             let cfg = roles::MarketConfig::load()?;
             roles::serve(outsource_market::Market::new(&roles::node()), roles::providers().await?, cfg.socket.unwrap_or_else(roles::default_socket), cfg.links).await
+        }
+        "bench" => {
+            let raw = outsource_provider::speed::measure(std::path::Path::new(sub.get_one::<String>("dir").unwrap()))?;
+            let out = if sub.get_flag("raw") { serde_json::to_value(&raw)? } else { serde_json::to_value(outsource_provider::speed::Profile::from(&raw))? };
+            Ok(println!("{out}"))
         }
         "attach" => roles::bridge(roles::provider_socket()).await,
         "connect" => roles::bridge(roles::default_socket()).await,

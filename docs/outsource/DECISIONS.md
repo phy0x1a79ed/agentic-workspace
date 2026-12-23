@@ -233,8 +233,8 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 
 **Design.**
 - A job is handed over once staging succeeds. Whatever the provider reports when the job ends (any exit code, an image-pull error) is the result. The promise settles with it, and the caller judges it.
-- Only a provider that goes down mid-job (no report back) fails the job. The market then re-posts the offer to a fresh round. The provider that died is not excluded. It loses reliability.
-- Reliability = jobs reported back ÷ jobs handed over, per provider. It is an axis, not a filter, and it replaces dividing the time bid by a per-contract success rate. Old scores are discarded: on this definition every provider's history is clean (lyra 36/36, capella 76/76, altair 120/120, fir 27/27, nibi 29/29, trillium 16/16, sockeye 10/10).
+- Only a provider that goes down mid-job (no report back) fails the job. The market then re-posts the offer to a fresh round. The provider that died is not excluded.
+- Reliability is not measured. `no-reliability` in `docs/placement/DECISIONS.md` removed it from the score.
 
 **Landed.** Built in A2 (11cf512f): `started` marks the handover, `Outcome::Kept.error` carries a failed run, the market `settle`.
 
@@ -253,12 +253,12 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 **Tony.** "we dont want to hard code this, since different offers will care about different things"; "we should have a bunch of agnostic axes that are scaled to behave nicely ... Then whoever makes the offer can define a scoring function, or maybe pick from a few presets, or make presets"; "a provider can also cancel jobs and these would count as failures, unless it was the original offering agent that requested a cancel"; "default to balanced is fine ... can tune later".
 
 **Design.**
-- Providers report raw axis values only. Each axis gets a fixed transform onto log₂ units ("doublings"): log₂ for positive unbounded values (time, queue wait, bytes), log₂ odds for 0–1 values (reliability, utilization = 1 − waste). Robust-z, the hard-coded waste weight and the success-rate division of time go.
+- Providers report raw axis values only. Each axis gets a fixed transform onto log₂ units ("doublings"): log₂ for positive unbounded values (time, queue wait, bytes), log₂ odds for 0–1 values (utilization = 1 − waste). Robust-z, the hard-coded waste weight and the success-rate division of time go.
 - Cost = Σ weight × transformed value, lowest wins. An offer gives weights or names a preset.
-- Presets live in a shared registry, like the property vocabulary, and anyone can add one. Seed set (time / reliability / utilization): `balanced` 1/1/0.5 (default), `fast` 1/0.5/0, `safe` 1/3/0.5, `frugal` 0.5/1/2.
-- Reliability counts (handed over, reported back) persist across restarts, with a prior of 19 in 20. A provider-side cancel counts as a failure. A cancel the offering agent requested does not.
+- Presets live in a shared registry, like the property vocabulary, and anyone can add one. Seed set (time / utilization): `balanced` 1/0.5 (default), `fast` 1/0, `frugal` 0.5/2.
+- Reliability was an axis until `no-reliability` in `docs/placement/DECISIONS.md` removed it, with the `safe` preset.
 
-**Landed.** Built in A2 (11cf512f): `score.rs` in the market, presets in the vocabulary (`preset_add`), the ledger in `~/.outsource/market.json`. Reliability on log₂ odds favours a provider with a long clean record over a new one by about log₂ of the ratio of their counts, so watch the spread at the acceptance run.
+**Landed.** Built in A2 (11cf512f): `score.rs` in the market, presets in the vocabulary (`preset_add`), the ledger in `~/.outsource/market.json`.
 
 ## fanout (2026-12-10)
 
@@ -279,10 +279,10 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 **Design.**
 - Each job has three legs, timed by whoever does them and kept in the settled promise's `stats`: `stage_s` (inputs in), `exec_s` (handed to the executor until the exit is reported, Slurm queue included) and `return_s` (results out). `wall_s` stays, so `exec_s − wall_s` shows the queue when inspected.
 - The time axis is stage + exec + return. A bid states each leg.
-- Every axis that a bid states and the market measures (time, reviewed quality axes) keeps a bias and a spread of log₂(measured ÷ bid) per provider (exec also per job type). The market adds the bias to the bid; a scoring function may weight the spread as `<axis>.spread`. Exec learns only from exit-0 runs; stage and return learn from every job. The records persist with the reliability counts.
+- Every axis that a bid states and the market measures (time, reviewed quality axes) keeps a bias and a spread of log₂(measured ÷ bid) per provider (exec also per job type). The market adds the bias to the bid; a scoring function may weight the spread as `<axis>.spread`. Exec learns only from exit-0 runs; stage and return learn from every job. The records persist across restarts.
 - The presets do not change. Spread terms have weight 0 unless an offer names them.
 
-**Landed.** Built in A2 (11cf512f): legs in `RunStats`, bids by leg, bias and spread in the market ledger. The bias corrects the bid. The provider config keeps its benchmarked `speed` and `bandwidth`.
+**Landed.** Built in A2 (11cf512f): legs in `RunStats`, bids by leg, bias and spread in the market ledger. The bias corrects the bid. Superseded for the exec leg by `machine-speed` and `bench` in `docs/placement/DECISIONS.md`: exec keeps no bias or spread, and the provider config keeps only `bandwidth`.
 
 ## caller (2026-12-10)
 
@@ -306,7 +306,7 @@ The descriptions go in the offer verb's schema and the outsource skill. shogun s
 - A provider's config states `speed` (per core, mizar = 1.0) and `bandwidth`. Run time = est ÷ (speed × granted cores); transfers = bytes ÷ bandwidth, plus the fixed overheads (queue, transfer setup, image pull). The bias correction refines speed and bandwidth from real jobs.
 - The starting `speed` of each provider is benchmarked once, when it is set up. Callers estimate `est` from what they know and never run or time the job first. The offer verb's description and the skill say so in one line.
 
-**Landed.** Built in A2 (11cf512f): `est_s`, `Count` ranges, the grant, the thread variables and `taskset`. Benchmarks wait for the cutover.
+**Landed.** Built in A2 (11cf512f): `est_s`, `Count` ranges, the grant, the thread variables and `taskset`. Superseded for `speed` by `machine-speed` and `bench` in `docs/placement/DECISIONS.md`: each provider benchmarks itself, and the market learns relative speed from batches.
 
 ## usage-review (2026-12-10)
 
