@@ -58,7 +58,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Tony's words.** "I liked your x of y for todo as well". "running should split bash/executions and actual agents". "intead of side tabs, lets do a bottom nav bar for mobile for the drop down during chat and for the home page. retire can be one of these buttons (with a power symbol?)"
 
 **Design.**
-- The page shows context and quota in full, then Now, To do with its done count, Agents, Commands and Session. Agents and Commands each show how many run and for how long. "Open terminal in workspace" is at the end.
+- The page shows context and quota on one line each with a thin bar, then To do with its done count, Agents, Commands and Session. A tap on the quota shows the pace and the reset. Session holds the machine, the start and the run time. Agents and Commands each show how many run and for how long. "Seed new session" and "Open terminal in workspace" are at the end.
 - A tap on an agent opens its chat, read only, in the same style as the main chat. A tap on a command opens its output. Tony, 2026-12-23: "agents should allow a read-only chat panel for inspection of their work". The live Status panel already reads both (`modules/status/Transcript.svelte` and `Output.svelte`), so only the look is new.
 - It has no heading and no model line, because the bottom bar and the title already say them.
 - The two bars travel from the top bar to their places on the page as it opens.

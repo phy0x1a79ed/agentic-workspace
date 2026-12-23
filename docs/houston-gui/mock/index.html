@@ -394,11 +394,10 @@ function drawStatus(){const [,u,e,say,why]=quota[qk],hot=e>105;
 <div class="mt"><b>Context</b><span>38%, 76k of 200k</span></div><div class="g g2"><i class="c" style="width:38%"></i></div>
 <button class="mt" id="why" aria-expanded="${why2}"><b>Weekly quota</b><span class="${hot?'hot':''}">${u}%, ${say[0].toLowerCase()+say.slice(1)}</span></button><div class="g g2"><i class="q" style="width:${u}%"></i><i class="t${hot?' hot':''}" style="width:${Math.min(100,e)-u}%"></i></div>
 ${why2?`<p class="note">${why[0].toUpperCase()+why.slice(1)}. ${hot?'At this pace it runs out before':`At this pace you reach ${e}% by`} the reset, Thursday 3 pm.</p>`:''}
-<h3>Now</h3><div class="ln">Drawing the bed layout<span>2m</span></div>
 <h3 class="sp2">To do<span>${todo.filter(t=>t[0]==='ok').length} of ${todo.length} done</span></h3>${todo.map(([c,t])=>`<div class="td ${c}"><i>${c==='ok'?ic('tick'):''}</i>${t}</div>`).join('')}
 ${Object.entries(run).map(([k,l])=>`<h3 class="sp2">${k}<span>${l.length} running</span></h3>${l.map(([n,t],i)=>`<button class="ln" data-w="${k}" data-i="${i}">${n}<span>${t}</span>${ic('chev')}</button>`).join('')}`).join('')}
-<h3>Session</h3><div class="ln"><span>Machine</span>oak</div><div class="ln"><span>Started</span>today, 9:40 am</div>
-<button class="term" id="fork">${ic('fork')}Fork into a new session</button><button class="term" id="term">${ic('term')}Open terminal in workspace</button>`}
+<h3>Session</h3><div class="ln"><span>Machine</span>oak</div><div class="ln"><span>Started</span>today, 9:40 am</div><div class="ln"><span>Run time</span>3h 12m</div>
+<button class="term" id="fork">${ic('fork')}Seed new session</button><button class="term" id="term">${ic('term')}Open terminal in workspace</button>`}
 let seen=null;
 function sub(k,i){seen=[k,i];const [n,t,body,now]=run[k][i],[,m,c,d]=harness[hk];$('stitle').textContent=n;
  $('sline').innerHTML=k==='Agents'?`<svg class="logo" viewBox="0 0 24 24" aria-hidden="true" style="fill:${c};stroke:none"><path d="${d}"/></svg>${m} · running ${t}`:`Command · running ${t}`;
@@ -526,7 +525,7 @@ onquota=()=>{drawStatus();events();$('model').lastChild.textContent=run.Agents.l
 /* id, name, column, how to open it, what else it leads to */
 const LEVELS=[['Home','The bottom bar switches between Sessions, New, Machines and Usage.',[['sessions','Sessions',1,()=>{home(true);overview('sessions')}],['new','New session',2],['machines','Machines',3,()=>{home(true);overview('machines')}],['usage','Usage',4],['settings','Settings',5,0,'From the button at the top right.']]],
  ['Chat','Back goes to Home.',[['chat','Chat',1,()=>{}],['share','Share panel',2,()=>panel(true)]]],
- ['Pull-down','The bottom bar switches between them. Back, or the arrow, goes to the chat.',[['status','Status',1,()=>show('status'),'Fork opens New session.'],['exhibits','Exhibits',2,()=>show('exhibits')],['retire','Retire',3,()=>{show('status');sure(true)},'Retire ends the session and goes to Home.']]],
+ ['Pull-down','The bottom bar switches between them. Back, or the arrow, goes to the chat.',[['status','Status',1,()=>show('status'),'Seed new session opens New session.'],['exhibits','Exhibits',2,()=>show('exhibits')],['retire','Retire',3,()=>{show('status');sure(true)},'Retire ends the session and goes to Home.']]],
  ['Agent chat','Read only. Back goes to Status.',[['agent','Agent chat',1,()=>{show('status');sub('Agents',0)},'A command opens its output the same way.']]]];
 const VIEWS=LEVELS.flatMap(l=>l[2].map(([id,name,,f])=>[id,name,f]));
 /* from, to, the tap, where the label sits along the line */
