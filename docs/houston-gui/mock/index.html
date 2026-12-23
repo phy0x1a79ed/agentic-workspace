@@ -153,7 +153,7 @@ input::-webkit-search-cancel-button{display:none}
 .pj{height:24px;line-height:24px;font-size:13px;font-weight:600;padding-left:8px}
 .ss{height:44px;padding:2px 8px;text-align:left;border-radius:12px}.ss.me2{background:var(--s3)}
 .ss b{display:flex;gap:7px;align-items:center;font-weight:400;line-height:1.3}.ss b span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ss .logo{width:13px;height:13px;flex:none}.ss small{display:block;color:var(--tx3);font-size:12px;line-height:1.35;padding-left:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ss.end{height:26px;padding:0 8px;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--tx3)}.ss.end span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ss.end small{padding:0;font-size:11px;opacity:.75;flex:none}.ss small.w{color:#f3c74f}
+.ss .logo{width:13px;height:13px;flex:none}.ss small{display:block;color:var(--tx3);font-size:12px;line-height:1.35;padding-left:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ss.end{height:26px;padding:0 8px;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--tx3)}.ss.end span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ss.end small{padding:0;font-size:11px;opacity:.75;flex:none}.ss small.w{color:var(--tx);font-weight:600}
 :is([i=map],#_){position:absolute;right:10px;bottom:10px;width:54px;height:54px;touch-action:none;cursor:pointer;border-radius:50%;z-index:1;transition:width .16s,height .16s,right .16s,bottom .16s}
 /* a press lifts the pie off the corner and enlarges it, so that a finger reaches every slice. GROWN in the script has the same sizes. */
 :is([i=map],#_).grown{width:200px;height:200px;right:30px;bottom:30px;background:var(--bg);box-shadow:0 0 0 8px var(--bg),0 8px 40px 8px #000b}:is([i=map],#_) svg{width:100%;height:100%;stroke:none}
@@ -467,14 +467,16 @@ const SS=[['garden/planner',0,0,-1,.55,1,'ask','3 waiting for you'],['garden/see
 let find='',looking=false,tab='sessions',openM='';
 const logo=k=>`<svg class="logo" viewBox="0 0 24 24" style="fill:${harness[k][2]};stroke:none"><path d="${harness[k][3]}"/></svg>`;
 /* The sessions sit on the rim of a wheel whose centre is off the left edge. Rows keep a fixed distance on the rim, so a turn may hold more than a full circle's worth of them. The map shows the true circle: a slice per project, and a lit arc for the part in view. */
-const DOT={ask:'#eab308',run:'#3b82f6',idle:'#aaa8a0',end:'#66645e'},TURNS=60;
+const TURNS=60;
 let rows=[],slices=[],L=0,loops=false,wheel=null,drawn='';
 function links(at,rad,c){const gap=8;let g='';
  const P=(r,a)=>`${(c[0]+r*Math.cos(a)).toFixed(1)} ${(c[1]+r*Math.sin(a)).toFixed(1)}`;
  for(const w of rows){if(!w.s)continue;const q=at(w);if(!q)continue;const [a,ap]=q,s=w.s,end=s[6]==='end',r0=rad(s[4]),r1=rad(s[5]);
   const k=Math.sign(a-(ap??a)),up=ap===undefined?`M${P(r0,a)}`:`M${P(r0,ap)}A${r0} ${r0} 0 ${Math.abs(a-ap)>Math.PI?1:0} ${k>0?1:0} ${P(r0,a-k*gap/r0)}Q${P(r0,a)} ${P(r0+gap,a)}`;
   g+=`<path d="${up}L${P(r1,a)}" fill="none" stroke="${PJ[s[1]][1]}" stroke-width="${end?1.2:2.4}" stroke-linecap="round" opacity="${end?.4:1}"/>`;
-  g+=`<circle cx="${P(r1,a).replace(' ','" cy="')}" r="${end?3.5:6}" fill="${DOT[s[6]]}" stroke="var(--bg)" stroke-width="2"/>`}
+  /* the colour is the project, so the shape is the state: a small dot is done, a full dot needs you, a ring is live and fine alone */
+  const spot=P(r1,a).replace(' ','" cy="'),c1=PJ[s[1]][1];
+  g+=end?`<circle cx="${spot}" r="3" fill="${c1}" opacity=".55"/>`:`<circle cx="${spot}" r="${s[6]==='ask'?7:5.5}" fill="${s[6]==='ask'?c1:'var(--bg)'}" stroke="${s[6]==='ask'?'var(--bg)':c1}" stroke-width="2.4"/>`}
  return g}
 const mod=(v,n)=>((v%n)+n)%n;
 function drawTree(){
