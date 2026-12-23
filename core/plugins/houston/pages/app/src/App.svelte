@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { app } from './lib/state.svelte';
   import { store } from './lib/format';
   import Box from './chat/Box.svelte';
@@ -25,7 +25,7 @@
     if (r >= LEAST.right) right = r;
   } catch { /* a damaged value */ }
 
-  $effect.pre(() => app.route());
+  onDestroy(app.route());
   onMount(() => {
     const turn = () => { app.desk = wide.matches; if (app.desk) void app.loadWork(); };
     wide.addEventListener('change', turn);
