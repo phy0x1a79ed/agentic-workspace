@@ -266,6 +266,17 @@ fn plain_call<'a>(id: &'a str, tool: String, title: String, it: &Map<String, Val
     Call { id, tool, title, input: pretty(&Value::Object(rest)), started: at.0, result: failed.then(|| (true, "failed".into())), ended: at.1 }
 }
 
+/// What became of a subagent, from the kind of its activity. Codex gives no report with it.
+fn agent_event(kind: &str) -> Option<&'static str> {
+    match kind {
+        "started" => Some("started"),
+        "completed" => Some("finished"),
+        "failed" | "errored" => Some("failed"),
+        "interrupted" => Some("stopped"),
+        _ => None,
+    }
+}
+
 /// The items one `item_completed` event gives.
 fn event_items(it: &Map<String, Value>, line_at: i64) -> Vec<Value> {
     let id = str_of(it.get("id"));
@@ -320,7 +331,13 @@ fn event_items(it: &Map<String, Value>, line_at: i64) -> Vec<Value> {
             let title = if names.is_empty() { "apply_patch".into() } else { first_line(&names) };
             plain_call(id, "apply_patch".into(), title, it, at).items()
         }
-        other => plain_call(id, other.into(), other.into(), it, at).items(),
+        other => match (other, agent_event(str_of(it.get("kind")))) {
+            ("SubAgentActivity", Some(event)) => {
+                let title = str_of(it.get("agent_path")).rsplit('/').next().unwrap_or_default();
+                vec![item(format!("{id}:{event}"), at.0, "agent", json!({"title": title, "event": event, "text": ""}))]
+            }
+            _ => plain_call(id, other.into(), other.into(), it, at).items(),
+        },
     }
 }
 
@@ -809,6 +826,7 @@ mod tests {
             "tool" => format!("tool:{}|{}", s("tool"), s("title")),
             "tool_result" => format!("result:{}|{}|{}", s("for"), item["error"], s("text")),
             "file" => format!("file:{}", s("path")),
+            "agent" => format!("agent:{}|{}", s("event"), s("title")),
             kind => format!("{kind}:{}", s("text")),
         }
     }
@@ -895,6 +913,9 @@ mod tests {
             line("response_item", json!({"type": "function_call_output", "id": "q", "call_id": "k2", "output": "answered"})),
             line("retained_context", json!({"type": "verified_answer", "turn_id": "t1", "call_id": "k2", "questions": [{"question": "Which one?", "answer": "this"}], "acceptance_order": 1})),
             done(json!({"type": "ImageView", "id": "v1", "path": "file:///w/two%20parts.png"})),
+            done(json!({"type": "SubAgentActivity", "id": "k3", "kind": "started", "agent_thread_id": "x", "agent_path": "/root/survey"})),
+            done(json!({"type": "SubAgentActivity", "id": "k4", "kind": "interacted", "agent_thread_id": "x", "agent_path": "/root/survey"})),
+            done(json!({"type": "SubAgentActivity", "id": "subagent-completed-1", "kind": "completed", "agent_thread_id": "x", "agent_path": "/root/survey"})),
             done(json!({"type": "ContextCompaction", "id": "z1"})),
             line("event_msg", json!({"type": "turn_aborted", "turn_id": "t1", "reason": "interrupted"})),
             line("event_msg", json!({"type": "error", "message": "stream failed"})),
@@ -923,6 +944,9 @@ mod tests {
             "tool:request_user_input|Which one?",
             "result:k2|false|Which one?\nthis",
             "file:/w/two parts.png",
+            "agent:started|survey",
+            "tool:SubAgentActivity|SubAgentActivity",
+            "agent:finished|survey",
             "notice:The conversation was compacted",
             "notice:Interrupted",
             "notice:stream failed",

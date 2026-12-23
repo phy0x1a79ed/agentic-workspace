@@ -43,9 +43,10 @@ An `Item` has `id` (stable, unique in the session), `at` (epoch ms) and `kind`:
 |---|---|
 | `user` | `text`, `from`: `person`, `agent` or `system`, `sender` (for `agent`, as in `from <sender>@<node>:`), `images: [{ref, mime}]` |
 | `text` | `text` (markdown, what the agent says). Claude Code records some of what it says between steps as thinking, and cch gives that as `text` too. Its real thinking is recorded blank |
-| `tool` | `tool`, `title` (one line a person can read, such as the command's description or the file's name), `input` (text, cut at 4,000 characters), `cut` |
-| `tool_result` | `for` (the id of its `tool` item), `error` (boolean), `text` (cut at 4,000 characters), `cut`, `images` |
+| `tool` | `tool`, `title` (one line a person can read, such as the command's description or the file's name), `input` (text, cut at 4,000 characters), `cut`, `agent: true` when the call starts a subagent |
+| `tool_result` | `for` (the id of its `tool` item), `error` (boolean), `text` (cut at 4,000 characters), `cut`, `images`, `launched: true` when the subagent goes on in the background |
 | `file` | `path`, `caption` (a file the agent shows to a person, or a picture that Codex views) |
+| `agent` | `title`, `event`: `started`, `finished`, `failed` or `stopped`, `text` (the subagent's report or the reason, else empty). Codex gives `started` here and no report. Claude Code and DeepSeek mark the `tool` item instead |
 | `notice` | `text` (compaction, interruption, API error) |
 
 Reasoning is left out. A `system` message is text that the harness or a hook put in, not a person or an agent: reminders, command output, task notifications.

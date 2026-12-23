@@ -504,3 +504,13 @@ Tony: "where did the small diagnostic messages inbetween go?"
 Claude Code records some of them as thinking, which Houston hid. The terminal marks them "summary". Houston shows thinking that has text as a normal message. Real thinking is recorded blank, so it stays out of the chat.
 
 **Where it landed.** `cch/src/read.rs` `assistant_items`.
+
+## chat/subagent-lines, 2026-12-23
+
+Should the start and end of a subagent show outside the folded tool calls?
+
+Tony: "A yes, subagents finishing are core".
+
+Each start and each end is one line of its own, "Agent finished: Build the hip form". A tap opens the task or the report. A background command's end stays in the fold. So does an agent that only waits on its own work, because it has not ended. All three harnesses do this. DeepSeek's reader had dropped the ends as setup text.
+
+**Where it landed.** The `agent` item in API.md, from the `read.rs` of cch, cxh and dsh. The page draws it in `AgentLine.svelte`. The browser check is `agents_act.py` in `~/.local/state/houston-tree-mock`.

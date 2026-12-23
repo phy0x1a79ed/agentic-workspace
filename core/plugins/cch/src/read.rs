@@ -56,6 +56,10 @@ static SENDER_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\Afrom ([^\n@]+)@[A-Za-z0-9_.-]+(?: \[[^\]]*\])?: ").expect("valid regex"));
 static TASK_HEADER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\AYour task, from the session (\S+)(?: \([^)]*\))?:\n\n").expect("valid regex"));
+/// How a background agent ended, in the notice of its end. An agent that only waits on its own work has not ended.
+static AGENT_ENDED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?s)<summary>(Agent "(.*?)" (finished|failed|was stopped)\b.*?)</summary>"#).expect("valid regex"));
+static AGENT_REPORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<result>(.*)</result>").expect("valid regex"));
 static DELIVERED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A\d+ files? delivered to user").expect("valid regex"));
 
 // --- the request ------------------------------------------------------------
@@ -224,7 +228,24 @@ pub(crate) fn from_person(raw: &str) -> bool {
     matches!(classify(raw, &Origin { kind: "", meta: false, summary: false }), Said::User { from: "person", .. })
 }
 
+/// The end of a background agent, with its report or else the reason.
+fn agent_end(id: &str, at: i64, notice: &str) -> Option<Value> {
+    if !notice.starts_with("<task-notification>") {
+        return None;
+    }
+    let end = AGENT_ENDED.captures(notice)?;
+    let event = if &end[3] == "was stopped" { "stopped" } else { &end[3] };
+    let report = AGENT_REPORT.captures(notice).map(|r| r[1].trim().to_string());
+    let text = report.or_else(|| (event != "finished").then(|| end[1].to_string())).unwrap_or_default();
+    Some(item(id.into(), at, "agent", json!({"title": &end[2], "event": event, "text": text})))
+}
+
 fn user_item(id: &str, at: i64, said: Said, images: Vec<Value>) -> Option<Value> {
+    if let Said::User { text, from: "system", .. } = &said {
+        if let Some(end) = agent_end(id, at, text) {
+            return Some(end);
+        }
+    }
     let (text, from, sender) = match said {
         Said::User { text, from, sender } => (text, from, sender),
         Said::Notice(text) => return Some(item(id.into(), at, "notice", json!({"text": text}))),
@@ -322,7 +343,11 @@ fn tool_items(at: i64, block: &Value) -> Vec<Value> {
         _ => serde_json::to_string_pretty(input).unwrap_or_default(),
     };
     let (input_text, cut) = cut(&shown);
-    vec![item(id.into(), at, "tool", json!({"tool": tool, "title": title_of(tool, input), "input": input_text, "cut": cut}))]
+    let mut out = item(id.into(), at, "tool", json!({"tool": tool, "title": title_of(tool, input), "input": input_text, "cut": cut}));
+    if matches!(tool, "Agent" | "Task") {
+        out["agent"] = json!(true);
+    }
+    vec![out]
 }
 
 fn assistant_items(entry: &Map<String, Value>, uuid: &str, at: i64) -> Vec<Value> {
@@ -363,7 +388,13 @@ fn entry_items(entry: &Map<String, Value>, sidechain: bool) -> Vec<Value> {
     let (uuid, at) = (str_of(entry.get("uuid")), stamp_ms(entry));
     match str_of(entry.get("type")) {
         "assistant" => assistant_items(entry, uuid, at),
-        "user" => prompt_items(uuid, at, entry.get("message").and_then(|m| m.get("content")).unwrap_or(&Value::Null), &origin_of(entry)),
+        "user" => {
+            let mut out = prompt_items(uuid, at, entry.get("message").and_then(|m| m.get("content")).unwrap_or(&Value::Null), &origin_of(entry));
+            if entry.get("toolUseResult").is_some_and(|r| str_of(r.get("status")) == "async_launched") {
+                out.iter_mut().filter(|i| i["kind"] == "tool_result").for_each(|i| i["launched"] = json!(true));
+            }
+            out
+        }
         "attachment" => match entry.get("attachment").and_then(Value::as_object) {
             Some(a) if str_of(a.get("type")) == "queued_command" => {
                 prompt_items(uuid, at, a.get("prompt").unwrap_or(&Value::Null), &origin_of(a))
@@ -909,6 +940,7 @@ mod tests {
             "tool" => format!("tool:{}|{}", s("tool"), s("title")),
             "tool_result" => format!("result:{}|{}|{}", s("for"), item["error"], s("text")),
             "file" => format!("file:{}|{}", s("path"), s("caption")),
+            "agent" => format!("agent:{}|{}|{}", s("event"), s("title"), s("text")),
             kind => format!("{kind}:{}", s("text")),
         }
     }
@@ -981,6 +1013,32 @@ mod tests {
                 assert_eq!((answer["ok"].clone(), answer["code"].clone()), (json!(false), json!("stale_cursor")), "{key} {cursor}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn test_a_subagent_shows_when_it_starts_and_how_it_ends() {
+        let fx = fx();
+        let notice = |status: &str, summary: &str, rest: &str| format!("<task-notification>\n<task-id>x</task-id>\n<status>{status}</status>\n<summary>{summary}</summary>\n{rest}</task-notification>");
+        let mut launched = result("r1", "t1", "Async agent launched successfully.");
+        launched["toolUseResult"] = json!({"status": "async_launched", "agentId": "x"});
+        fx.append(&[
+            assistant("a1", json!([{"type": "tool_use", "id": "t1", "name": "Agent", "input": {"description": "Build the \"hip\"", "prompt": "do it"}}])),
+            launched,
+            queued_command("q1", &notice("completed", "Agent \"Build the \"hip\"\" finished", "<note>n</note>\n<result>All\ndone.</result>\n<usage>u</usage>\n")),
+            user("u1", json!(notice("failed", "Agent \"b\" failed: stalled", ""))),
+            user("u2", json!(notice("killed", "Agent \"c\" was stopped by Claude", ""))),
+            user("u3", json!(notice("completed", "Agent \"d\" is waiting on its own background work", ""))),
+            user("u4", json!(notice("completed", "Background command \"Agent \"e\" finished\" completed (exit code 0)", ""))),
+        ]);
+        let page = fx.read(json!({"limit": 100})).await;
+        let items = page["items"].as_array().unwrap();
+        assert_eq!((items[0]["agent"].clone(), items[1]["launched"].clone()), (json!(true), json!(true)));
+        assert_eq!(items[2..5].iter().map(brief).collect::<Vec<_>>(), [
+            "agent:finished|Build the \"hip\"|All\ndone.",
+            "agent:failed|b|Agent \"b\" failed: stalled",
+            "agent:stopped|c|Agent \"c\" was stopped by Claude",
+        ]);
+        assert_eq!(items[5..].iter().map(|i| i["from"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "system"]);
     }
 
     #[tokio::test]

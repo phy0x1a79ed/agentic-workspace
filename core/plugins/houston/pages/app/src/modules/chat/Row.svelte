@@ -4,6 +4,7 @@
   import { basename } from '../../lib/paths';
   import type { ModuleContext } from '../../lib/types';
   import Icon from '../../shell/Icon.svelte';
+  import AgentLine from './AgentLine.svelte';
   import Fold from './Fold.svelte';
   import type { Row } from './fold';
   import Markdown from './Markdown.svelte';
@@ -22,6 +23,8 @@
 
 {#if row.kind === 'fold'}
   <Fold steps={row.steps} {running} />
+{:else if row.kind === 'agent'}
+  <AgentLine title={row.title} event={row.event} text={row.text} />
 {:else if row.kind === 'notice'}
   <div class="notice">{row.item.text}</div>
 {:else if row.kind === 'file'}

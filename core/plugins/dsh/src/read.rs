@@ -158,7 +158,32 @@ pub fn from_person(raw: &str) -> bool {
     classify(raw, &json!({"kind": "user"})).is_some_and(|s| s.from == "person")
 }
 
+/// The tools that start a subagent.
+const SPAWNS: [&str; 4] = ["subagent", "subagent_fork", "subagent_codex", "subagent_claude_code"];
+/// What such a call answers when the subagent goes on in the background.
+const LAUNCHED: [&str; 2] = ["started subagent ", "started background subagent job "];
+
+/// The end of a background subagent. `child` is its id, which [`Convo::back`] turns into a title.
+fn agent_end(seq: i64, at: i64, data: &Value) -> Value {
+    let summary = data["source"]["summary"].as_str().unwrap_or_default();
+    let event = match summary {
+        s if s.contains(" finished and ") => "finished",
+        s if s.contains(" was stopped ") => "stopped",
+        _ => "failed",
+    };
+    let said: Vec<&str> = blocks(&data["content"], "text").filter_map(|b| b["text"].as_str()).collect();
+    let text = match said.iter().position(|t| *t == "Its closing message:") {
+        Some(i) => said[i + 1..].join("\n"),
+        None if event == "finished" => String::new(),
+        None => summary.to_string(),
+    };
+    item(seq.to_string(), at, "agent", json!({"title": "subagent", "event": event, "text": text, "child": data["source"]["senderSessionId"]}))
+}
+
 fn user_items(seq: i64, at: i64, data: &Value) -> Vec<Value> {
+    if data["source"]["kind"] == "subagent-settled" {
+        return vec![agent_end(seq, at, data)];
+    }
     let (raw, images) = (texts(&data["content"]), images(&data["content"]));
     let Some(said) = classify(&raw, &data["source"]).filter(|s| !s.text.is_empty() || !images.is_empty()) else { return vec![] };
     let mut out = item(seq.to_string(), at, "user", json!({"text": said.text, "from": said.from}));
@@ -211,7 +236,11 @@ fn tool_items(at: i64, data: &Value) -> Vec<Value> {
         _ => serde_json::to_string_pretty(&input).unwrap_or_default(),
     };
     let (input_text, cut) = cut(&shown);
-    vec![item(id.into(), at, "tool", json!({"tool": tool, "title": title_of(tool, &input), "input": input_text, "cut": cut}))]
+    let mut out = item(id.into(), at, "tool", json!({"tool": tool, "title": title_of(tool, &input), "input": input_text, "cut": cut}));
+    if SPAWNS.contains(&tool) {
+        out["agent"] = json!(true);
+    }
+    vec![out]
 }
 
 fn result_items(seq: i64, at: i64, data: &Value) -> Vec<Value> {
@@ -225,6 +254,9 @@ fn result_items(seq: i64, at: i64, data: &Value) -> Vec<Value> {
                 "tool_result",
                 json!({"for": block["toolCallId"], "error": block["isError"] == true, "text": text, "cut": cut}),
             );
+            if LAUNCHED.iter().any(|l| out["text"].as_str().is_some_and(|t| t.starts_with(l))) {
+                out["launched"] = json!(true);
+            }
             let pictures = images(&block["content"]);
             if !pictures.is_empty() {
                 out["images"] = json!(pictures);
@@ -415,7 +447,24 @@ impl Convo<'_> {
             }
         }
         rows.iter_mut().for_each(|r| r.items.retain(|i| !i.is_null()));
+        self.name_agents(&mut rows).await?;
         Ok((rows, more))
+    }
+
+    /// Give the subagents that ended their titles, which only the fork's list holds.
+    async fn name_agents(&self, rows: &mut [Row]) -> Result<(), ForkError> {
+        let mut ends: Vec<&mut Value> = rows.iter_mut().flat_map(|r| &mut r.items).filter(|i| i["kind"] == "agent").collect();
+        if ends.is_empty() {
+            return Ok(());
+        }
+        let children = self.s.children(self.row).await?;
+        for end in &mut ends {
+            let child = end.as_object_mut().and_then(|e| e.remove("child")).unwrap_or_default();
+            if let Some(label) = children.iter().find(|c| child == c.0.as_str()).and_then(|c| c.3.clone()) {
+                end["title"] = json!(label);
+            }
+        }
+        Ok(())
     }
 
     fn state(&self, running: bool) -> &'static str {
@@ -615,6 +664,7 @@ mod tests {
             "user" => format!("user/{}/{}:{}:{}", s("from"), s("sender"), s("text"), item["images"].as_array().map_or(0, Vec::len)),
             "tool" => format!("tool:{}|{}", s("tool"), s("title")),
             "tool_result" => format!("result:{}|{}|{}", s("for"), item["error"], s("text")),
+            "agent" => format!("agent:{}|{}|{}", s("event"), s("title"), s("text")),
             kind => format!("{kind}:{}", s("text")),
         }
     }
@@ -729,6 +779,35 @@ mod tests {
         assert_eq!(page["items"][6]["input"], "ls -la");
         let file = page["items"].as_array().unwrap().iter().find(|i| i["kind"] == "file").unwrap();
         assert_eq!((file["path"].clone(), file["caption"].clone(), file["id"].clone()), (json!("/tmp/report.txt"), json!("the report"), json!("t4")));
+    }
+
+    #[tokio::test]
+    async fn a_subagent_shows_when_it_starts_and_how_it_ends() {
+        let settled = |seq: i64, child: &str, summary: &str, closing: Option<&str>| {
+            let mut content = vec![json!({"type": "text", "text": summary})];
+            match closing {
+                Some(c) => content.extend([json!({"type": "text", "text": "Its closing message:"}), json!({"type": "text", "text": c})]),
+                None => content.push(json!({"type": "text", "text": "It left no closing message."})),
+            }
+            said(seq, json!({"kind": "subagent-settled", "form": "notice", "summary": summary, "senderSessionId": child}), json!(content))
+        };
+        let w = rig(vec![
+            call(1, "t1", "subagent", json!({"description": "Review it", "prompt": "p"})),
+            result(2, "t1", false, "started subagent session-c1"),
+            settled(3, "session-c1", "Background subagent session-c1 finished and will do no further work unless you send it more.", Some("All good.")),
+            settled(4, "session-c2", "Background subagent session-c2 was stopped before it finished.", None),
+            settled(5, "session-c2", "Background subagent session-c2 ran out of room before it finished.", None),
+        ])
+        .await;
+        w.stub.with(|g| g.children = vec![json!({"kind": "child", "id": "session-c1", "mode": "continuable", "activity": "idle", "hasChildren": false, "label": "Review it"})]);
+        let page = read(&w, json!({})).await;
+        let items = page["items"].as_array().unwrap();
+        assert_eq!((items[0]["agent"].clone(), items[1]["launched"].clone()), (json!(true), json!(true)));
+        assert_eq!(items[2..].iter().map(brief).collect::<Vec<_>>(), [
+            "agent:finished|Review it|All good.",
+            "agent:stopped|subagent|Background subagent session-c2 was stopped before it finished.",
+            "agent:failed|subagent|Background subagent session-c2 ran out of room before it finished.",
+        ]);
     }
 
     #[tokio::test]

@@ -53,6 +53,8 @@ Run Rust builds and tests on altair. The page's browser checks are in `~/.local/
   - files: "Speaking of files, it can leave the scope and I'm starting to question its usefulness". Review what belongs to the session and what belongs to the machine.
 - weekly-quotas: the service is live. Return to the display question after Events.
   - display: decide where to show usage and pace.
+- browser-attach: joining a tab with `channel open` groups it in Chrome's current window, so the tab leaves its own window. Tony, 2026-12-22: "you've closed my browser window". The fix is a `windowId` in the extension's `group` call. Not reproduced, and not yet agreed.
+- compact-order: after a compaction the chat shows "compacted" before `/compact`, and shows a `/compact` that the session sent itself as Tony's. Offered 2026-12-22.
 - capella-listing: seen 2026-12-20 from mizar. `reflection list_other` with `node: capella` printed each session three times, labelled capella, lyra and mizar, and answered "node capella is not in the catalogue". `harness-ds list` refused `node` minutes after dsh came up on lyra and capella. Not rechecked. Check that DeepSeek sessions there show in Houston and start from it: the setup was tested on each node, not through Houston.
 - inventory: the cloud inventory does not hold the plugin lists that were edited in place on altair, lyra and capella, so a cloud awm_config run drops them.
 - stop-comes-back: a Claude session on capella that `reflection stop_other` stopped came back about 15 s later as "resumed-51ebbd93". Cause not found.
@@ -210,6 +212,7 @@ Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4
 - chat/multiline-scroll: the chat follows its end as the message box changes height.
 - chat/unqueue: one button takes all waiting messages back into the message box.
 - chat/missing-narration: Claude's messages between steps show again.
+- chat/subagent-lines: a subagent's start and end show outside the fold.
 
 - scope, front-end (tentative), cases/send-and-read, cases/images-and-files, names, cases/voice, cases/session-tree (first version), cases/files-and-terminal, cases/questions-plans-approvals, cases/subagents-and-status, cases/workspace-view, names/events, cases/model-and-effort, cases/new-session, cases/notification, cases/module-update, migrate-panel, deneb-endpoint, order, harness-side, layout, tree/layout, tree/active, columns, single-sign-in, tree/unlinked, replaced-summary (given in the chat, nothing to record)
 - tree/layout, tree/parents, tree/active, tree/unlinked: rows that bend into a ring, placed by cited, opened, started, then same scope.

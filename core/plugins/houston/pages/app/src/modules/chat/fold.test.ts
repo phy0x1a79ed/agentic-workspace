@@ -40,3 +40,19 @@ test('feedback on a plan shows as a message of the person, in the words each har
     assert.equal(row?.kind === 'message' && row.item.kind === 'user' ? row.item.text : null, want);
   }
 });
+
+test('a subagent that starts or ends stands outside the fold', () => {
+  const agent = (id: string, title: string) => ({ id, at: 1, kind: 'tool', tool: 'Agent', title, input: 'task', cut: false, agent: true });
+  const items = [
+    { id: 'b1', at: 1, kind: 'tool', tool: 'Bash', title: 'ls', input: '' },
+    agent('a1', 'behind'),
+    agent('a2', 'waited for'),
+    { id: 'r0', at: 2, kind: 'tool_result', for: 'b1', text: 'out', error: false },
+    { id: 'r1', at: 2, kind: 'tool_result', for: 'a1', text: 'launched', error: false, launched: true },
+    { id: 'r2', at: 3, kind: 'tool_result', for: 'a2', text: 'report', error: false },
+    { id: 'b2', at: 4, kind: 'tool', tool: 'Bash', title: 'ls', input: '' },
+    { id: 'n1', at: 5, kind: 'agent', title: 'behind', event: 'stopped', text: '' },
+  ] as Item[];
+  const got = buildRows(items).map((r) => (r.kind === 'agent' ? `${r.event} ${r.title}` : r.kind));
+  assert.deepEqual(got, ['fold', 'started behind', 'started waited for', 'finished waited for', 'fold', 'stopped behind']);
+});
