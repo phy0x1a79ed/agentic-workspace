@@ -44,7 +44,9 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - The quota bar shows the used part, then a paler part up to where the week will end. The paler part turns red when the forecast passes the limit. The label says to speed up, slow down or carry on.
 - The forecast compares the last 24 hours with the same 24 hours of past weeks, then scales the usual rest of the week by that ratio. The live service weights only the coming day by the weekly pattern, so a quiet Sunday reads as too slow there.
 - The arrow or the title pulls the bar down over the whole screen and opens Status. The arrow goes back to the chat, and a second pull opens the view that was last open. The back button always goes to the home page. Tony, 2026-12-23, dropping the preview cards: "lets remove the summary cards and instead just open to the status view".
-- Stop, in the chat's working line, has a red outline and takes two taps. The first arms it for three seconds, and a quick double tap counts as one. Tony, 2026-12-23: "this needs a red outline and a confirm (2 taps, not 1)".
+- The harness logo stands before the model, and the number of running agents after it, as "+3". No number shows when none run.
+- The chat's working line says what the agent is doing, then for how long. It does not say "Working".
+- Stop, in that line, has a red outline and takes two taps. The first arms it for three seconds, and a quick double tap counts as one. Tony, 2026-12-23: "this needs a red outline and a confirm (2 taps, not 1)".
 - Retire is a power button in the bottom bar of the pulled-down view. It asks for a confirmation above the bar, then goes to the home page. Tony, 2026-12-22: "retire needs a confirm rather than an undo".
 
 **Where it landed.** The mock. Not built.
