@@ -491,6 +491,8 @@ Tony: "Id like for a way to take back message(s) that are queued but not sent ye
 
 "Take back" sits beside "Force now". It takes all of the person's waiting messages out of the queue and puts their text in the message box, above what is typed there. Messages from other agents stay. When the session took them up first, the page says so.
 
+The harness's own notices never show as waiting. Tony, 2026-12-22: "the only thing now is the "<notification>" blocks that appear as if I had sent them where I can take back, but I never sent this".
+
 **Where it landed.** The verb `take_back` in cch, cxh and dsh. The browser check is `takeback_act.py` in `~/.local/state/houston-tree-mock`.
 
 ## chat/missing-narration, 2026-12-22

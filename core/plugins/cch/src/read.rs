@@ -214,6 +214,11 @@ fn classify(raw: &str, origin: &Origin) -> Said {
     }
 }
 
+/// Whether a waiting entry is the harness's own, such as the notice that a background task ended.
+fn from_harness(raw: &str) -> bool {
+    matches!(classify(raw, &Origin { kind: "", meta: false, summary: false }), Said::User { from: "system", .. })
+}
+
 /// Whether a waiting message is a person's own words.
 pub(crate) fn from_person(raw: &str) -> bool {
     matches!(classify(raw, &Origin { kind: "", meta: false, summary: false }), Said::User { from: "person", .. })
@@ -566,7 +571,8 @@ fn tail_facts(path: &Path) -> io::Result<Facts> {
                     apply_queue(&mut waiting, &entry);
                 }
             }
-            let queued = waiting.iter().map(|w| json!({"text": w.text.as_deref().unwrap_or(""), "at": w.at})).collect();
+            let said = waiting.iter().filter(|w| !from_harness(w.text.as_deref().unwrap_or("")));
+            let queued = said.map(|w| json!({"text": w.text.as_deref().unwrap_or(""), "at": w.at})).collect();
             let (model, effort, used) = last.map_or((None, None, None), |(m, e, u)| (Some(m), e, Some(u)));
             return Ok(Facts { queued, model, effort, used });
         }
@@ -953,6 +959,8 @@ mod tests {
         let pid = std::process::id();
         std::fs::write(fx.home.session_record(pid), json!({"status": "busy"}).to_string()).unwrap();
         fx.append(&[user("u1", json!("go")), queue("enqueue", Some("<pasted_content id=\"p1\">\nand then this\n</pasted_content id=\"p1\">")), queue("enqueue", None)]);
+        // The end of a background task waits in the same queue, and nobody sent it.
+        fx.append(&[queue("enqueue", Some("<task-notification>\n<status>completed</status>\n</task-notification>"))]);
         let waiting = fx.read_as(Some(pid), json!({})).await;
         assert_eq!(waiting["queued"].as_array().unwrap().iter().map(|q| q["text"].as_str().unwrap()).collect::<Vec<_>>(), ["and then this", ""]);
         fx.append(&[queue("remove", Some("and then this")), queued_command("q1", "and then this"), queue("dequeue", None)]);
