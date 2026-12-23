@@ -134,13 +134,14 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **Design.** This replaces the form of `cases/new-session` in `docs/harness-chat/DECISIONS.md`.
 - The New button is a pair of eyes traced from Tony's reference drawing. Home goes up like a curtain to show the page, and Back brings it down.
 - The page is an empty chat with the keyboard up. The first message starts the session. No project is asked for.
-- A line above the message box says what the session will run on, from the last choices. A tap on it opens machine, model and effort where the keyboard was. Models sit under their harness with the quota left. The efforts are the ones the chosen model offers.
+- A line above the message box says what the session will run on, from the last choices. A tap on it opens machine, model and effort where the keyboard was. Models sit under their harness with the quota left. Each family shows once, by name, and means its latest version. Tony: "no versions, just latest like claude code". The efforts are the ones the chosen model offers.
 - The placeholder is a short welcome filled from what Houston knows, so it costs no tokens. It changes at each opening.
 - "Seed new session" in Status opens the page with its parent on it, which can be dropped. "New session here" in Network opens it on that machine.
 - A draft stays when Tony leaves the page.
 
 **For the build.**
 - Houston has to send the first message with the start.
+- `reflection models` lists every Codex version, so Houston has to keep the latest of each family.
 - `start_other` refuses an effort above high (`over_limit` in `core/plugins/reflection/src/verbs.rs`), and Houston starts through it.
 
 **Where it landed.** The mock. Not built.

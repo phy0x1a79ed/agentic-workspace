@@ -728,15 +728,15 @@ addEventListener('resize',()=>{if(!$('home').classList.contains('off')&&tab==='s
 
 /* a new session. It opens on the last choices. The first message starts it, and the agent finds its project from that */
 const START='oak',EFFORT=['Low','Medium','High','Extra high','Max','Ultra','Persistent'],
- /* per harness, each model with how many of the efforts it offers and which one it starts on */
- MODELS=[[['Opus',3,1],['Sonnet',3,1],['Haiku',3,1],['Fable',3,1]],[['GPT-6.3 Astra',7,1],['GPT-6.2 Astra',6,0],['GPT-6.2 Sol',6,0],['GPT-6.1 Terra',6,0],['GPT-6.1 Sol',6,0],['GPT-6 Astra',6,1],['GPT-6 Sol',6,1],['GPT-6 Luna',5,1],['GPT-5.6 Luna',5,1]],[['V4.1 Flash',3,1],['Qwen 35B, local',0]]],RUNSON=[/Claude/,/Codex/,/dsh|DeepSeek/];
-let np={m:START,h:0,k:0,e:1},from='',mode='',first='',kin='',chatIn='',moreM=false,idle=false,later=0;
+ /* per harness, the latest of each model family by its name alone, with how many of the efforts it offers and which one it starts on */
+ MODELS=[[['Opus',3,1],['Sonnet',3,1],['Haiku',3,1],['Fable',3,1]],[['Astra',7,1],['Sol',6,0],['Terra',6,0],['Luna',5,1]],[['Flash',3,1],['Qwen, local',0]]],RUNSON=[/Claude/,/Codex/,/dsh|DeepSeek/];
+let np={m:START,h:0,k:0,e:1},from='',mode='',first='',kin='',chatIn='',idle=false,later=0;
 const has=(n,h)=>RUNSON[h].test(NET.find(m=>m[0]===n)[3]),model=()=>MODELS[np.h][np.k],pickModel=(h,k)=>{np.h=h;np.k=k;const [,n,e]=model();if(np.e>=n)np.e=e??1},chosen=()=>`${model()[0]}${!model()[1]?'':', '+EFFORT[np.e].toLowerCase()} on ${np.m}`;
 function drawNew(){const open=!$('picks').hidden,top=$('picks').scrollTop;
  $('line').innerHTML=`<button data-open aria-expanded="${open}" aria-label="Runs ${chosen()}. Change">${logo(np.h)}${chosen()}${ic('down')}</button>${from?`<button data-drop aria-label="Do not continue from ${from}">From ${from}${ic('x')}</button>`:''}`;
  const chip=(on,at,t,off)=>`<button ${at} class="${on?'on':''}" aria-pressed="${on}" ${off?'disabled':''}>${t}</button>`;
  $('picks').innerHTML=`<h4>Machine</h4><div class="chips">${NET.filter(m=>RUNSON.some(r=>r.test(m[3]))).map(([n,,st])=>chip(n===np.m,`data-pm="${n}"`,n+(st==='down'?', no answer':st==='zz'?', off':''),st)).join('')}</div>`+
-  MODELS.map((l,h)=>{const ok=has(np.m,h),c=CO[h];return `<h4>${logo(h)}${c[1]}<span>${ok?h<2?100-c[3]+'% left':c[2].split(' of')[0]:'not on '+np.m}</span></h4>${ok?`<div class="chips">${l.map(([t],k)=>k>2&&l.length>4&&!moreM&&!(h===np.h&&k===np.k)?'':chip(h===np.h&&k===np.k,`data-ph="${h}" data-pk="${k}"`,t)).join('')}${l.length>4&&!moreM?chip(false,'data-more','More'):''}</div>`:''}`}).join('')+
+  MODELS.map((l,h)=>{const ok=has(np.m,h),c=CO[h];return `<h4>${logo(h)}${c[1]}<span>${ok?h<2?100-c[3]+'% left':c[2].split(' of')[0]:'not on '+np.m}</span></h4>${ok?`<div class="chips">${l.map(([t],k)=>chip(h===np.h&&k===np.k,`data-ph="${h}" data-pk="${k}"`,t)).join('')}</div>`:''}`}).join('')+
   (!model()[1]?'':`<h4>Effort</h4><div class="chips even">${EFFORT.slice(0,model()[1]).map((t,i)=>chip(i===np.e,`data-pe="${i}"`,t)).join('')}</div>`);$('picks').scrollTop=top}
 function picks(on){$('picks').hidden=!on;if(on){text.blur();panel(false)}drawNew()}
 const setMode=m=>{mode=m;root.classList.toggle('fresh',m==='fresh');root.classList.toggle('born',m==='born');$('line').hidden=m!=='fresh';if(m!=='fresh')$('picks').hidden=true};
@@ -754,7 +754,7 @@ function unfresh(){clearTimeout(later);if(!mode)return;hush();if(mode==='fresh')
 const say=$('send').onclick;$('send').onclick=()=>{if(mode!=='fresh')return say();hush();const t=text.value.trim();if(t)born(t)};
 for(const n of['line','picks'])$(n).addEventListener('mousedown',e=>e.preventDefault());
 $('line').onclick=e=>{if(e.target.closest('[data-drop]')){from='';drawNew()}else if(e.target.closest('[data-open]'))picks($('picks').hidden)};
-$('picks').onclick=e=>{const d=e.target.closest('button')?.dataset;if(!d)return;if(d.pm){np.m=d.pm;if(!has(np.m,np.h)){pickModel(RUNSON.findIndex((_,h)=>has(np.m,h)),0)}}else if(d.ph)pickModel(+d.ph,+d.pk);else if(d.pe)np.e=+d.pe;else moreM=true;drawNew()};
+$('picks').onclick=e=>{const d=e.target.closest('button')?.dataset;if(!d)return;if(d.pm){np.m=d.pm;if(!has(np.m,np.h)){pickModel(RUNSON.findIndex((_,h)=>has(np.m,h)),0)}}else if(d.ph)pickModel(+d.ph,+d.pk);else if(d.pe)np.e=+d.pe;;drawNew()};
 text.addEventListener('focus',()=>{if(mode==='fresh')picks(false)});$('share').addEventListener('click',()=>{if(mode==='fresh'){$('picks').hidden=true;drawNew()}});msgs.addEventListener('pointerdown',()=>{if(mode==='fresh')picks(false)});
 
 onquota=()=>{drawStatus();events();$('model').lastChild.textContent=run.Agents.length?`+${run.Agents.length}`:'';$('model').lastChild.ariaLabel=`${run.Agents.length} agents running`};onquota();draw();bottom();overview('sessions');
@@ -768,7 +768,7 @@ return {
   if(d.none){ex=[];events()}hk=d.hk|0;drawModel();gauge(d.qk|0);why2=!!d.why2;drawStatus();
   openM=d.openM||'';sview=d.sview||'res';cutAt=d.cutAt??-1;cutM=d.cutM||'';netM=d.netM||'';svcAt=d.svcAt??-1;hid=new Set(d.hid||[]);jobOn=d.jobOn||[];if(d.draft){text.value=d.draft;draw()}
   info=!!d.info;sel=info?d.sel??-1:-1;lk=sel<0?-1:d.lk??-1;before=d.before||0;home(!!d.home);overview(d.tab||'sessions');show(d.view||'');if(d.seen&&run[d.seen[0]]?.[d.seen[1]])sub(...d.seen);
-  kept=d.kept||'status';if(tab==='sessions'&&d.wheel)go(d.wheel);scrolls.forEach((n,i)=>$(n).scrollTop=d.at?.[i]||0);np=d.np||np;kin=d.kin||'';if(d.mode){fresh({from:d.from});if(d.mode==='born')born(d.first);else if(d.picking)picks(true)}}}}
+  kept=d.kept||'status';if(tab==='sessions'&&d.wheel)go(d.wheel);scrolls.forEach((n,i)=>$(n).scrollTop=d.at?.[i]||0);np=MODELS[d.np?.h]?.[d.np.k]?d.np:np;kin=d.kin||'';if(d.mode){fresh({from:d.from});if(d.mode==='born')born(d.first);else if(d.picking)picks(true)}}}}
 
 /* the board */
 const by=i=>document.getElementById(i);
