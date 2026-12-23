@@ -52,8 +52,9 @@ static CROSS_SESSION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)\A<cross-session-message([^>]*)>(.*?)</cross-session-message>").expect("valid regex"));
 static FROM_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"from-name="([^"]*)""#).expect("valid regex"));
 static FROM_ADDR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\bfrom="([^"]*)""#).expect("valid regex"));
+/// Who a line is from. A peer's line comes through channel, which names the peer after itself.
 static SENDER_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\Afrom ([^\n@]+)@[A-Za-z0-9_.-]+(?: \[[^\]]*\])?: ").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"\A(?:from channel@[A-Za-z0-9_.-]+(?: \([a-z]+\))?: )?from ([^\n@]+)@[A-Za-z0-9_.-]+(?: \[[^\]]*\])?(?: \([a-z]+\))?: ").expect("valid regex"));
 static TASK_HEADER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\AYour task, from the session (\S+)(?: \([^)]*\))?:\n\n").expect("valid regex"));
 /// How a background agent ended, in the notice of its end. An agent that only waits on its own work has not ended.
@@ -218,9 +219,13 @@ fn classify(raw: &str, origin: &Origin) -> Said {
     }
 }
 
-/// Whether a waiting entry is the harness's own, such as the notice that a background task ended.
-fn from_harness(raw: &str) -> bool {
-    matches!(classify(raw, &Origin { kind: "", meta: false, summary: false }), Said::User { from: "system", .. })
+/// A waiting message and who sent it; None for the harness's own, such as the notice that a background task ended.
+fn queued_item(raw: &str, at: i64) -> Option<Value> {
+    match classify(raw, &Origin { kind: "", meta: false, summary: false }) {
+        Said::User { from: "system", .. } => None,
+        Said::User { text, from: "agent", sender } => Some(json!({"text": text, "at": at, "from": "agent", "sender": sender})),
+        _ => Some(json!({"text": raw, "at": at, "from": "person"})),
+    }
 }
 
 /// Whether a waiting message is a person's own words.
@@ -577,6 +582,19 @@ fn assistant_facts(entry: &Map<String, Value>) -> Option<(String, Option<String>
     Some((model.into(), text(entry.get("effort")), used))
 }
 
+/// The size of the conversation a compaction kept, from its boundary entry. It leaves out the system prompt and the tools.
+fn kept_tokens(line: &str) -> Option<u64> {
+    let entry: Value = line.contains(r#""compact_boundary""#).then(|| serde_json::from_str(line).ok())??;
+    (entry["subtype"] == "compact_boundary").then(|| entry["compactMetadata"]["postTokens"].as_u64())?
+}
+
+/// The size of the first turn, which is mostly the system prompt and the tools.
+fn first_used(file: &mut File, size: u64) -> Option<u64> {
+    let head = read_range(file, 0, size.min(TAIL_WINDOW)).ok()?;
+    let mut entries = head.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice::<Map<String, Value>>(l).ok());
+    entries.find_map(|e| (str_of(e.get("type")) == "assistant").then(|| assistant_facts(&e)).flatten()).map(|(_, _, used)| used)
+}
+
 /// What the end of the file says: the queue, and the model, effort and size of the last turn.
 fn tail_facts(path: &Path) -> io::Result<Facts> {
     let mut file = File::open(path)?;
@@ -602,9 +620,12 @@ fn tail_facts(path: &Path) -> io::Result<Facts> {
                     apply_queue(&mut waiting, &entry);
                 }
             }
-            let said = waiting.iter().filter(|w| !from_harness(w.text.as_deref().unwrap_or("")));
-            let queued = said.map(|w| json!({"text": w.text.as_deref().unwrap_or(""), "at": w.at})).collect();
+            let queued = waiting.iter().filter_map(|w| queued_item(w.text.as_deref().unwrap_or(""), w.at)).collect();
             let (model, effort, used) = last.map_or((None, None, None), |(m, e, u)| (Some(m), e, Some(u)));
+            let used = match lines.iter().rev().take_while(|l| !l.contains(r#""type":"assistant""#)).find_map(|l| kept_tokens(l)) {
+                Some(kept) => used.map(|u| u.min(kept + first_used(&mut file, size).unwrap_or(0))),
+                None => used,
+            };
             return Ok(Facts { queued, model, effort, used });
         }
         window *= 4;
@@ -1064,7 +1085,7 @@ mod tests {
         fx.append(&[
             user("u1", json!("hello there")),
             user("u2", json!([{"type": "text", "text": "look"}, {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA"}}])),
-            user("u3", json!("from sam jones@mizar [cc0a]: do it")),
+            user("u3", json!("from channel@mizar: from sam jones@mizar [cc0a] (untrusted): do it")),
             meta(user("u4", json!("Another Claude session sent a message:\n<cross-session-message from=\"uds:/x\" from-name=\"peer/one\">\nFrom peer/one: ping\n</cross-session-message>")), "origin", json!({"kind": "peer"})),
             meta(user("u5", json!("<task-notification>\n<status>completed</status>\n</task-notification>")), "origin", json!({"kind": "task-notification"})),
             meta(user("u6", json!("<system-reminder>\nnote\n</system-reminder>")), "isMeta", json!(true)),
@@ -1121,6 +1142,32 @@ mod tests {
         assert_eq!(ids(&page)[11..20], ["a1:1", "a1:2", "t1", "t2", "t3", "t4", "t5:0", "t5:1", "t6:0"]);
         assert_eq!(page["items"][1]["images"], json!([{"ref": "u2:1", "mime": "image/png"}]));
         assert_eq!(page["items"][13]["input"], "ls -la");
+    }
+
+    #[tokio::test]
+    async fn test_a_waiting_message_names_the_agent_that_sent_it() {
+        let fx = fx();
+        let pid = std::process::id();
+        std::fs::write(fx.home.session_record(pid), json!({"status": "busy"}).to_string()).unwrap();
+        fx.append(&[queue("enqueue", Some("from lead/x@mizar [cc0a]: ping")), queue("enqueue", Some("from channel@mizar: from lead/y@mizar [cc0b]: pong")), queue("enqueue", Some("mine"))]);
+        let queued = fx.read_as(Some(pid), json!({})).await["queued"].clone();
+        let said = queued.as_array().unwrap().iter().map(|q| json!([q["from"], q["sender"], q["text"]])).collect::<Vec<_>>();
+        assert_eq!(json!(said), json!([["agent", "lead/x", "ping"], ["agent", "lead/y", "pong"], ["person", null, "mine"]]));
+    }
+
+    #[tokio::test]
+    async fn test_a_compaction_sets_the_context_before_the_next_reply() {
+        let fx = fx();
+        let turn = |id: &str, used: u64| {
+            let mut a = assistant(id, json!([{"type": "text", "text": "x"}]));
+            a["message"]["usage"] = json!({"input_tokens": used});
+            a
+        };
+        let boundary = json!({"type": "system", "subtype": "compact_boundary", "uuid": "b1", "timestamp": stamp(3), "compactMetadata": {"postTokens": 14_000}});
+        fx.append(&[turn("a1", 47_000), turn("a2", 350_000), boundary]);
+        assert_eq!(fx.read(json!({})).await["context"]["used"], 61_000);
+        fx.append(&[turn("a3", 60_500)]);
+        assert_eq!(fx.read(json!({})).await["context"]["used"], 60_500);
     }
 
     #[tokio::test]

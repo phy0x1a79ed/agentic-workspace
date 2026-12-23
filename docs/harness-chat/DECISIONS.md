@@ -536,3 +536,17 @@ Tony: "you've closed my browser window".
 Chrome makes a new tab group in the current window unless the call names one, and moves the tab there. A window left with no tab closes. The extension now names the tab's own window. `attach_act.py` in `~/.local/state/houston-tree-mock` reproduces it: the old extension closes the window and the new one keeps it.
 
 **Where it landed.** The `group` operation in `core/plugins/browser/extension/background.js`.
+
+## chat/waiting-sender, 2026-12-23
+
+How does Tony tell his own waiting messages from those of other agents, and when does the context bar follow a compaction?
+
+Tony: "somehow distinguish my messages vs system? this should be easy since all injected messages has a "from" prefix?" and "context bar also doesnt update after compact and needs an agent output..."
+
+- A waiting message carries who sent it, read from the same prefix as a delivered one. An agent's shows on the left under its name, with a dashed line until the session takes it up.
+- Take back shows only when a message of Tony's waits.
+- A peer's line sent through channel now names the peer. It named only channel before.
+- The readers also know a prefix that carries a trust level. Without that, such a message showed as Tony's even after delivery.
+- The context bar drops at the compaction. API.md says how each figure is made.
+
+**Where it landed.** `queued_item` in each harness reader, `signed` in channel's `peer.rs`, and `Peer.svelte`. The browser check is `peer_act.py` in `~/.local/state/houston-tree-mock`.

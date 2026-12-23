@@ -43,7 +43,7 @@ export type Item =
   | (ItemBase & { kind: 'notice'; text: string });
 
 export interface LiveText { id: string; kind: 'text'; text: string }
-export interface Queued { text: string; at: number }
+export interface Queued { text: string; at: number; from: 'person' | 'agent'; sender?: string }
 
 export interface ConvPage {
   items: Item[];
