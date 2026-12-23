@@ -1,6 +1,6 @@
-//! The terminal: a tmux client on a pty, attached to the tmux session `houston` of this node.
+//! The terminal: a tmux client on a pty, attached to a tmux session that Houston names, one per scope and one for the node.
 //!
-//! The tmux server holds the session, so it must outlive this plugin: it starts in a transient systemd
+//! The tmux server holds the sessions, so it must outlive this plugin: it starts in a transient systemd
 //! scope of its own, where a restart of the plugin's unit does not reach it. Closing the pty only
 //! detaches the client.
 
@@ -14,9 +14,28 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc;
 
-pub const SESSION: &str = "houston";
 const CHUNK: usize = 16 * 1024;
 const QUEUE: usize = 64;
+const PREFIX: &str = "houston";
+const NAME_MAX: usize = 160;
+
+/// The name of a tmux session of Houston's, `houston` or `houston-…`: nothing in it is a target's syntax or an option, and
+/// no other session of the node has one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Name(String);
+
+impl Name {
+    pub fn new(name: &str) -> Option<Name> {
+        let ours = name == PREFIX || name.strip_prefix(PREFIX).is_some_and(|rest| rest.starts_with('-'));
+        let plain = name.len() <= NAME_MAX && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b));
+        (ours && plain).then(|| Name(name.into()))
+    }
+
+    /// The name as a target that means this session alone. A bare one also matches a longer name that starts with it.
+    fn target(&self) -> String {
+        format!("={}", self.0)
+    }
+}
 
 /// Which tmux server to use: the node's own, or the one named by `-L` (for a test).
 #[derive(Clone, Default)]
@@ -48,13 +67,13 @@ impl Tmux {
     }
 
     /// Make sure the server and the session are there. A new server starts in a scope of its own.
-    pub fn ensure(&self, cwd: &Path) -> std::io::Result<()> {
+    pub fn ensure(&self, name: &Name, cwd: &Path) -> std::io::Result<()> {
         let quiet = |cmd: &mut Command| cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success());
-        if quiet(&mut self.command(&["has-session", "-t", SESSION]))? {
+        if quiet(&mut self.command(&["has-session", "-t", &name.target()]))? {
             return Ok(());
         }
         let cwd = cwd.to_string_lossy();
-        let new = ["new-session", "-d", "-s", SESSION, "-c", &cwd];
+        let new = ["new-session", "-d", "-s", &name.0, "-c", &cwd];
         let mut scoped = Command::new("systemd-run");
         scoped.env_clear().envs(Self::env()).args(["--user", "--scope", "--quiet", "--collect", "--description=houston terminal", "--", "tmux"]).args(self.args(&new));
         if quiet(&mut scoped).unwrap_or(false) {
@@ -89,12 +108,11 @@ fn winsize(cols: u16, rows: u16) -> libc::winsize {
 
 impl Pty {
     /// The client, and the terminal's bytes, which end when the client ends.
-    pub fn attach(tmux: &Tmux, cwd: &Path, cols: u16, rows: u16) -> std::io::Result<(Pty, mpsc::Receiver<Vec<u8>>)> {
-        tmux.ensure(cwd)?;
+    pub fn attach(tmux: &Tmux, name: &Name, cwd: &Path, cols: u16, rows: u16) -> std::io::Result<(Pty, mpsc::Receiver<Vec<u8>>)> {
+        tmux.ensure(name, cwd)?;
         let size = winsize(cols, rows);
         let pty = nix::pty::openpty(Some(&size), None).map_err(std::io::Error::from)?;
-        let cwd = cwd.to_string_lossy();
-        let mut cmd = tmux.command(&["new-session", "-A", "-s", SESSION, "-c", &cwd]);
+        let mut cmd = tmux.command(&["attach-session", "-t", &name.target()]);
         let (slave_in, slave_out, slave_err) = (pty.slave.try_clone()?, pty.slave.try_clone()?, pty.slave);
         cmd.stdin(Stdio::from(slave_in)).stdout(Stdio::from(slave_out)).stderr(Stdio::from(slave_err));
         // SAFETY: setsid and the ioctl run in the child between fork and exec, on its own descriptor 0.
@@ -172,12 +190,16 @@ mod tests {
         }
     }
 
-    /// Read the terminal's bytes until the pane, as tmux draws it, shows `want`.
+    fn name(name: &str) -> Name {
+        Name::new(name).unwrap()
+    }
+
+    /// Read the terminal's bytes until the pane of `houston-p-s`, as tmux draws it, shows `want`.
     async fn until(own: &Own, out: &mut mpsc::Receiver<Vec<u8>>, want: &str) -> String {
         let mut pane = String::new();
         let wait = async {
             loop {
-                pane = String::from_utf8_lossy(&own.0.command(&["capture-pane", "-p", "-t", SESSION]).output().unwrap().stdout).into_owned();
+                pane = String::from_utf8_lossy(&own.0.command(&["capture-pane", "-p", "-t", "=houston-p-s:"]).output().unwrap().stdout).into_owned();
                 if pane.contains(want) {
                     return pane.clone();
                 }
@@ -194,13 +216,23 @@ mod tests {
         std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default()
     }
 
+    #[test]
+    fn a_name_is_houstons_and_holds_no_target_syntax() {
+        for good in ["houston", "houston-lab_x-fix_a_b"] {
+            assert!(Name::new(good).is_some(), "{good}");
+        }
+        for bad in ["", "main", "houstonx", "houston-a:1", "houston-a.0", "houston-*", "=houston", "-houston", "houston-a b", "houston-é"] {
+            assert!(Name::new(bad).is_none(), "{bad}");
+        }
+    }
+
     #[tokio::test]
     async fn the_shell_outlives_the_page_and_runs_clean_and_resizes() {
         let own = Own::new("a");
         std::env::set_var("AWM_HOUSTON_TEST_TOKEN", "leak");
         std::env::set_var("SOME_API_KEY", "leak");
         let dir = tempfile::tempdir().unwrap();
-        let (pty, mut out) = Pty::attach(&own.0, dir.path(), 100, 30).unwrap();
+        let (pty, mut out) = Pty::attach(&own.0, &name("houston-p-s"), dir.path(), 100, 30).unwrap();
         pty.write(b"echo mark-$((6*7)); echo env-[$(env | grep -e AWM_HOUSTON -e SOME_API -e leak | cut -d= -f1 | tr -d '\\n')]; echo size-$(stty size | tr -d ' ')\r".to_vec());
         let pane = until(&own, &mut out, "size-29100").await;
         assert!(pane.contains("mark-42\n") && pane.contains("env-[]"), "the plugin's own AWM_ and key variables stay out of the shell:\n{pane}");
@@ -225,17 +257,23 @@ mod tests {
         }
 
         drop(pty);
-        let has = || own.0.command(&["has-session", "-t", SESSION]).status().unwrap().success();
-        assert!(has(), "closing the page detaches and keeps the session");
-        let (_again, mut out) = Pty::attach(&own.0, dir.path(), 80, 24).unwrap();
+        let sessions = || {
+            let listed = own.0.command(&["list-sessions", "-F", "#{session_name} #{session_path}"]).output().unwrap().stdout;
+            String::from_utf8(listed).unwrap().lines().map(str::to_string).collect::<Vec<_>>()
+        };
+        let (here, there) = (dir.path().display().to_string(), tempfile::tempdir().unwrap());
+        assert_eq!(sessions(), [format!("houston-p-s {here}")], "closing the page detaches and keeps the session");
+        let (_again, mut out) = Pty::attach(&own.0, &name("houston-p-s"), there.path(), 80, 24).unwrap();
         until(&own, &mut out, "mark-42").await;
+        let _node = Pty::attach(&own.0, &name("houston"), there.path(), 80, 24).unwrap();
+        assert_eq!(sessions(), [format!("houston {}", there.path().display()), format!("houston-p-s {here}")], "the node's own is another session");
     }
 
     #[tokio::test]
     async fn a_shell_that_exits_closes_the_output() {
         let own = Own::new("b");
         let dir = tempfile::tempdir().unwrap();
-        let (pty, mut out) = Pty::attach(&own.0, dir.path(), 80, 24).unwrap();
+        let (pty, mut out) = Pty::attach(&own.0, &name("houston"), dir.path(), 80, 24).unwrap();
         pty.write(b"exit\r".to_vec());
         let ended = tokio::time::timeout(Duration::from_secs(15), async { while out.recv().await.is_some() {} }).await;
         assert!(ended.is_ok(), "the output closes when the session ends");

@@ -4,7 +4,6 @@
 //! no user verbs. A call from a plugin carries the name its key proves, on this node or across an
 //! edge. Each verb and the session check it, so that an agent cannot read a file or open a shell here.
 
-mod git;
 mod ops;
 mod paths;
 mod pty;
@@ -16,7 +15,7 @@ use serde_json::{json, Value};
 
 use crate::ops::{PieceArgs, Uploads};
 use crate::paths::{Done, Guard};
-use crate::pty::{Pty, Tmux};
+use crate::pty::{Name, Pty, Tmux};
 
 const HALVES_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -88,33 +87,11 @@ fn build(service: Service, node: Arc<Node>) -> Service {
         let (path, offset, len) = (text_arg(&c, "path")?, c.arg::<u64>("offset")?.unwrap_or(0), c.arg::<u64>("len")?.unwrap_or(ops::PIECE_MAX));
         answer(blocking(move || ops::raw(&n.guard, &path, offset, len, remote)).await?)
     });
-    let service = verb(service, &node, "changes", "The changed files of the git repository that holds a folder.", &path, |n, c, remote| async move {
-        answer(git::changes(&n.guard, &text_arg(&c, "path")?, remote).await)
-    });
-    let service = verb(service, &node, "diff", "A file as the last commit has it and as it is now.", &path, |n, c, remote| async move {
-        answer(git::diff(&n.guard, &text_arg(&c, "path")?, remote).await)
-    });
-    let service = verb(service, &node, "write", "Replace a file's text if it is still the text with `hash`, or create it when `hash` is null.", &[("path", true), ("text", true), ("hash", false)], |n, c, remote| async move {
-        let (path, text, hash) = (text_arg(&c, "path")?, text_arg(&c, "text")?, c.arg::<String>("hash")?);
-        answer(blocking(move || ops::write(&n.guard, &path, &text, hash.as_deref(), remote)).await?)
-    });
-    let service = verb(service, &node, "mkdir", "Make a folder, with its parents when asked.", &[("path", true), ("parents", false)], |n, c, remote| async move {
-        let (path, parents) = (text_arg(&c, "path")?, c.arg::<bool>("parents")?.unwrap_or(false));
-        answer(blocking(move || ops::mkdir(&n.guard, &path, parents, remote)).await?)
-    });
-    let service = verb(service, &node, "rename", "Move a file or folder to a name that is free.", &[("path", true), ("to", true)], |n, c, remote| async move {
-        let (path, to) = (text_arg(&c, "path")?, text_arg(&c, "to")?);
-        answer(blocking(move || ops::rename(&n.guard, &path, &to, remote)).await?)
-    });
-    let service = verb(service, &node, "delete", "Delete a file, a link, or a folder with what is in it.", &path, |n, c, remote| async move {
-        let path = text_arg(&c, "path")?;
-        answer(blocking(move || ops::delete(&n.guard, &path, remote)).await?)
-    });
     let service = verb(
         service,
         &node,
         "upload",
-        "One piece of an upload. The first names `dir` and `name` and gets an `id`; the piece with `last` puts the file in place and gives its `path`.",
+        "One piece of an upload. The first names `dir`, which is made when it is not there, and `name`, and gets an `id`; the piece with `last` puts the file in place and gives its `path`.",
         &[("id", false), ("dir", false), ("name", false), ("offset", true), ("b64", true), ("last", false)],
         |n, c, remote| async move {
             let piece = PieceArgs {
@@ -132,7 +109,7 @@ fn build(service: Service, node: Arc<Node>) -> Service {
     service.session("terminal", move |s: Session| terminal_session(terminal.clone(), s))
 }
 
-/// The folder a terminal opens in: the one asked for, else the home folder.
+/// The folder a new terminal starts in: the one asked for, or the home folder when that is gone.
 fn start_dir(node: &Node, init: &Value) -> std::path::PathBuf {
     let asked = init["cwd"].as_str().unwrap_or_default();
     let path = match asked.strip_prefix("~/") {
@@ -195,8 +172,10 @@ async fn terminal_session(node: Arc<Node>, s: Session) -> anyhow::Result<()> {
 }
 
 async fn terminal_out(node: &Node, init: &Value, id: String, mut bridge: Bridge) -> anyhow::Result<()> {
+    let name = Name::new(init["name"].as_str().unwrap_or_default());
     let (cwd, cols, rows, tmux) = (start_dir(node, init), size(init, "cols", 80), size(init, "rows", 24), node.tmux.clone());
-    let (pty, mut output) = match tokio::task::spawn_blocking(move || Pty::attach(&tmux, &cwd, cols, rows)).await? {
+    let attach = move || Pty::attach(&tmux, &name.ok_or_else(|| std::io::Error::other("not a terminal's name"))?, &cwd, cols, rows);
+    let (pty, mut output) = match tokio::task::spawn_blocking(attach).await? {
         Ok(made) => made,
         Err(e) => {
             let _ = bridge.send_json(&json!({"t": "end", "reason": format!("no terminal: {e}")})).await;
@@ -273,16 +252,10 @@ mod tests {
 
     use super::*;
 
-    const VERBS: [(&str, &str); 10] = [
+    const VERBS: [(&str, &str); 4] = [
         ("list", r#"{"path": "~"}"#),
         ("text", r#"{"path": "~/a.txt"}"#),
         ("raw", r#"{"path": "~/a.txt"}"#),
-        ("changes", r#"{"path": "~"}"#),
-        ("diff", r#"{"path": "~/a.txt"}"#),
-        ("write", r#"{"path": "~/w.txt", "text": "x"}"#),
-        ("mkdir", r#"{"path": "~/d"}"#),
-        ("rename", r#"{"path": "~/a.txt", "to": "~/b.txt"}"#),
-        ("delete", r#"{"path": "~/a.txt"}"#),
         ("upload", r#"{"offset": 0, "b64": "", "dir": "~", "name": "u", "last": true}"#),
     ];
 
