@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { app } from './lib/state.svelte';
   import { store } from './lib/format';
+  import Icon from './ui/Icon.svelte';
   import Box from './chat/Box.svelte';
   import Thread from './chat/Thread.svelte';
   import TopBar from './chat/TopBar.svelte';
@@ -40,24 +41,31 @@
       if (!bar.classList.contains('drag')) return;
       const fit = (want: number, other: number) => Math.round(Math.max(LEAST[side], Math.min(innerWidth - other - LEAST.chat, want)));
       if (side === 'left') left = fit(e.clientX, right);
-      else right = fit(innerWidth - e.clientX, left);
+      else right = fit(innerWidth - e.clientX, app.slim ? 0 : left);
     };
     bar.onpointerup = bar.onpointercancel = () => {
       bar.classList.remove('drag');
       cols.set(JSON.stringify([left, right]));
     };
   }
+  /** The tab that folds the left column slides out of its edge while the mouse is near. A folded column's whole edge calls it. */
+  const FOLD = 239;
+  let near = $state(false);
+  function nearing(e: PointerEvent) {
+    if (!app.desk || e.pointerType !== 'mouse') return;
+    near = (Math.abs(e.clientX - (app.slim ? 0 : left)) < 70 && Math.abs(e.clientY - FOLD) < 60) || (app.slim && e.clientX < 16);
+  }
   const chatShown = $derived(app.desk || (!app.home && !app.view && !app.subs.length));
 </script>
 
-<svelte:window onkeydown={(e) => {
+<svelte:window onpointermove={nearing} onkeydown={(e) => {
   if (e.key !== 'Escape' || e.defaultPrevented) return;
   if (app.subs.length) app.pop();
   else if (!app.desk && app.view) app.show('');
 }} />
 
-<div id="frame" class:desk={app.desk} class:fresh={app.fresh} class:shell={app.tty === 2 && !app.isMachine} class:shell2={app.tty === 2} class:under={!chatShown}
-  style:--wl="{left}px" style:--wr="{right}px" style:--foot="{app.sizes.foot}px" style:--h="{app.sizes.top}px">
+<div id="frame" class:desk={app.desk} class:slim={app.desk && app.slim} class:fresh={app.fresh} class:shell={app.tty === 2 && !app.isMachine} class:shell2={app.tty === 2} class:under={!chatShown}
+  style:--wl="{app.slim ? 0 : left}px" style:--wr="{right}px" style:--foot="{app.sizes.foot}px" style:--h="{app.sizes.top}px">
   <TopBar />
   {#if app.fresh}
     <NewChat />
@@ -82,7 +90,8 @@
   <SubPanel />
   <Home />
   {#if app.desk}
-    <div class="hd" style:left="{left - 6}px" use:edge={'left'}></div>
+    <div id="fold" class:near style:top="{FOLD - 23}px"><button aria-label={app.slim ? 'Show the left panel' : 'Hide the left panel'} aria-expanded={!app.slim} onclick={() => { app.fold(!app.slim); near = false; }}><Icon name="chev" /></button></div>
+    {#if !app.slim}<div class="hd" style:left="{left - 6}px" use:edge={'left'}></div>{/if}
     <div class="hd" style:right="{right - 6}px" use:edge={'right'}></div>
   {/if}
   <div id="toast" class:on={!!app.note} role="status">{app.note?.text ?? ''}{#if app.note?.undo}<button onclick={() => { app.note?.undo?.(); app.note = null; }}>Undo</button>{/if}</div>

@@ -161,7 +161,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Design.** This replaces `columns` in `docs/harness-chat/DECISIONS.md`.
 - Three columns show at all times from 1100 px: Sessions or Systems, the chat, then Status or Exhibits. The side columns are a shade darker, so no line divides them, and their edges drag. The phone's own parts are laid side by side by the class `desk`.
-- One bar across the top holds the names of the views. A tab is as wide as its label, and the tabs of a column sit at its right. An open tab beside the chat ends straight at the column's edge with one round corner. The four views of Systems are a menu under its name.
+- One bar across the top holds the names of the views. A tab is as wide as its label, and the tabs of a column sit at its right. The left column folds away to its eyes, and the page remembers that. A tab with an arrow slides out of the column's edge, under the wheel's three buttons, while the mouse is near. When the column is folded, the tab slides out of the screen's left edge. An open tab beside the chat ends straight at the column's edge with one round corner. The four views of Systems are a menu under its name.
 - The model stands in a thin strip under the title. The strip blurs the chat behind it in three stacked panes.
 - New session keeps the message box at the bottom and puts machine, model and effort in the right column.
 - New is only the pair of eyes, on phones too. On a desktop they are closed and open under the pointer. The lids move and the iris follows them up. Closed, an eye is one thick curved line. On a phone they stay open and blink on a press.

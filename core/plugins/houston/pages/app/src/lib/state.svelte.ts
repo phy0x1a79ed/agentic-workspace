@@ -27,6 +27,8 @@ function kept<T>(key: string, fallback: T): T {
 }
 
 /** Everything the page's parts share: what the server says, and what is open. */
+const SLIM = store('houston.slim');
+
 class App {
   readonly api = new Api();
 
@@ -50,6 +52,8 @@ class App {
 
   desk = $state(false);
   home = $state(true);
+  /** On a wide screen, the left column is folded away. */
+  slim = $state(!!SLIM.get());
   tab = $state<Tab>('sessions');
   view = $state<View>('');
   /** The view that a pull opens: the one that was open last. */
@@ -317,6 +321,8 @@ class App {
     else if (this.view) this.view = '';
     else this.goHome();
   }
+
+  fold(on: boolean): void { this.slim = on; SLIM.set(on ? '1' : null); }
 
   goHome(): void {
     this.home = true;
