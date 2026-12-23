@@ -6,11 +6,12 @@
 
 ## Current
 
-`form`
+`cases`, under `form`
 
 ## Waiting on the user
 
-- `form`: which of the 16 candidate templates to keep, merge, cut or add. Gallery: https://claude.ai/artifact/Tjt87JMnHg6dFh753FegpP (private; upright points are his corrections, italic ones are the agent's reading)
+- `cases`: asked 2026-12-23, not answered: is "default chart plus switching conditions" the way to choose within a case, or should the agent offer the viable charts and let Tony pick? Recommendation given: default plus conditions; conditions come from his past choices, the agent asks when no condition fits, and each correction becomes a new condition.
+- `form`: which of the 17 candidate templates to keep, merge, cut or add (asked, not answered). Gallery: https://claude.ai/artifact/Tjt87JMnHg6dFh753FegpP (private). Tony commented "pies are good", so packed pies became template 15; its key points are the agent's reading and that comment thread is still open.
 
 ## Preferences
 
@@ -21,6 +22,7 @@
 - `form`: stage 1, how the agent identifies the visualization
   - Tony, 2026-12-20: no explicit ask condition. The skill is a guide and the agent asks when unsure. The guide is compositional, in the order the agent works: decompose (how many panels), a catalogue of templates (rough layout and key points), implementation style (no grid lines, Arial, palettes, a starter HTML template with a light/dark toggle at the top right, shared axes), then review pointers curated from what he looked at and questioned.
   - Tony, 2026-12-20: a draft of the skill is "too eager" and not one-shottable. First gather the visualization sessions and curate a set of figure templates.
+  - `cases`: Tony, 2026-12-23: "differnet charts may satisfy the same case and a case may have multiple different charts that are viable". A case is what the reader should see in the data; cases and charts are many-to-many. Draft cases, with charts from his figures: sizes and spread across groups (totals over distributions, bars with replicates); many items, one number each (ranked bars, row table); what each item is made of (stacked bars, packed pies, row table); how sets overlap (Venn, nested intervals, bars with a shared solid centre); kept or lost at each step (flow, nested intervals); which samples are alike (PCA or UMAP, dendrogram, heatmap); how one measure follows another (scatter with a fit, density with margins, model curve); change over time (shared timeline, density over time). Examples of switching conditions: bars with replicates for few groups and three replicates, violin and box when there are enough points; Venn up to three sets, shared-centre bars when per sample; PCA with a dendrogram, because he trusted the tree over UMAP.
   - `tuning`: how a correction feeds back so the next request needs less specification
 - `style`: stage 2, the style template
   - `style-contexts`: report page versus manuscript figure, where fonts differ
