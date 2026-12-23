@@ -106,3 +106,41 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - The journal's read log already tells an opened journal from a listed one.
 
 **Where it landed.** The mock. The private mock page shows Tony's real sessions, and the mock in git keeps samples. Not built.
+
+## systems, 2026-12-23
+
+**Question.** How does Tony see the health of every machine, service and model from his phone?
+
+**Tony's words.** "I need to be able to monitor full system health." On the button's name: "Systems". On the whole mobile mock: "this looks like eveytrhing".
+
+**Design.** Systems is the third button of Home's bottom bar, with a network icon. It replaces Machines and holds the settings. Its four views are tabs at the top.
+- Resources has one chart per machine on one shared hour. CPU is a bright line over a grey memory fill, with temperature. Slants mark a time with no signal. A touch moves one line across every chart and names the biggest processes then, with their sessions. Bars for network, disk and GPU memory average five minutes and open into charts.
+- Network is a ring of machines in the groups Personal, Service, Lab and HPC. Each machine has one load bar: Tony's load is blue and live, all other load is grey and checked once an hour. A pair of machines has one even line, white for SSH and grey for a service. A connection that does not work has no line. A tap on a machine shows only its outgoing links, thicker toward the machine they reach, and its details below.
+- Outsourced jobs are listed under the ring by the session that sent them. A tap on a job or a session draws dotted blue lines that flow from the machine that supplies the compute.
+- Services has a row per service, key services first, and a dot per machine. Edit chooses which services show, and a count names the hidden ones and any that are down.
+- Models has a section per harness, with its quota, its default model and the logins that need a hand. OpenRouter credit and the state of the local model are separate rows.
+- The bottom bar has no notification dots.
+
+**For the build.** The notes are in `STACK.md` under systems, with the questions that Tony has not answered.
+
+**Where it landed.** The mock. Not built.
+
+## new-session, 2026-12-23
+
+**Question.** How does Tony start a session?
+
+**Tony's words.** "I think shojld be pretty standard". "animation can be up intead, like curtains". "for the new agent, can you try a pair of intense eyes?" On the efforts: "need to be dynamic". On the whole mobile mock: "this looks like eveytrhing".
+
+**Design.** This replaces the form of `cases/new-session` in `docs/harness-chat/DECISIONS.md`.
+- The New button is a pair of eyes traced from Tony's reference drawing. Home goes up like a curtain to show the page, and Back brings it down.
+- The page is an empty chat with the keyboard up. The first message starts the session. No project is asked for.
+- A line above the message box says what the session will run on, from the last choices. A tap on it opens machine, model and effort where the keyboard was. Models sit under their harness with the quota left. The efforts are the ones the chosen model offers.
+- The placeholder is a short welcome filled from what Houston knows, so it costs no tokens. It changes at each opening.
+- "Seed new session" in Status opens the page with its parent on it, which can be dropped. "New session here" in Network opens it on that machine.
+- A draft stays when Tony leaves the page.
+
+**For the build.**
+- Houston has to send the first message with the start.
+- `start_other` refuses an effort above high (`over_limit` in `core/plugins/reflection/src/verbs.rs`), and Houston starts through it.
+
+**Where it landed.** The mock. Not built.
