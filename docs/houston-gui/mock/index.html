@@ -158,7 +158,7 @@ input::-webkit-search-cancel-button{display:none}
 :is([i=pages],#_){display:flex;height:178px;overflow-x:auto;scroll-snap-type:x mandatory;overscroll-behavior:contain;scrollbar-width:none}:is([i=pages],#_)::-webkit-scrollbar{display:none}
 .pg{flex:0 0 100%;overflow-y:auto;scroll-snap-align:start;scroll-snap-stop:always;padding:12px 16px;font-size:14px;line-height:1.35;scrollbar-width:none}
 .pg h4{margin:0 0 2px;font-size:15px;font-weight:600}.ct{padding:6px 0}.ct small{display:block;color:var(--tx2);font-size:12px}.ct b{display:block;font-weight:500;margin:1px 0}.ct p{margin:1px 0 2px;color:var(--tx2)}
-.ft{display:flex;gap:8px;padding:8px}.ft button{flex:none;width:46px;height:42px;border-radius:21px;display:grid;place-items:center}.ft .go{flex:1;background:var(--bg);display:flex;gap:8px;justify-content:center;align-items:center}.ft .go{min-width:0;padding:0 14px}.ft .go span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ft small{flex:none;color:var(--tx2);font-size:12px}
+.ft{display:flex;gap:8px;padding:8px}.ft button{flex:none;width:46px;height:42px;border-radius:21px;display:grid;place-items:center}.ft .go{width:auto;padding:0 28px;margin-left:auto;background:var(--bg)}.ft span{align-self:center;min-width:48px;text-align:center;color:var(--tx2);font-size:13px;font-variant-numeric:tabular-nums}
 .ss.at small{color:#fff}
 .lit{stroke:#fff;stroke-width:3.5;opacity:1}
 .ss small{display:block;padding-left:23px;font-size:12px;line-height:1.2;color:var(--tx2);white-space:nowrap}.ss.end small{padding:0;flex:none}.ss:has(b+small){height:44px}.run{position:absolute;left:0;top:0;transform-origin:0 50%;height:24px;font-size:12px;color:var(--tx3);white-space:nowrap}.ss.end{z-index:1;background:var(--s3);color:var(--tx);height:26px;padding:0 8px;display:flex;align-items:center;gap:8px;font-size:13px}.ss.end span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -496,10 +496,10 @@ function page(j){const x=cross(sel).find(l=>l[0]===j),k=x?x[1]:'from',out=x?!x[2
  return `<div class="pg"><h4>${{read:`${nm(a)} read ${nm(b)}`,from:`${nm(a)} came from ${nm(b)}`,like:`${nm(a)} and ${nm(b)} are similar`}[k]}</h4>${(CT[a+'-'+b]||CTX[k](nm(b))).map(([h,t,d,f])=>`<div class="ct"><small>${h}</small><b>${t}</b>${d?`<p>${d}</p>`:''}<small>${f}</small></div>`).join('')}</div>`}
 /* One page per join of the selected session, in the order of the wheel. The last page also stands before the first, and the first after the last, so that the swipe goes round. */
 function card(){if(sel<0)return '';const js=joins(),n=js.length;
- return `<div i="conn">${n?`<div i="pages">${(n>1?[js[n-1],...js,js[0]]:js).map(page).join('')}</div><div class="ft">${n>1?`<button data-by="-1" aria-label="Previous connection">${ic('back')}</button>`:''}<button class="go" i="jgo"></button>${n>1?`<button data-by="1" aria-label="Next connection">${ic('chev')}</button>`:''}</div>`:'<div class="pg">No other session is linked to this one.</div>'}</div>`}
+ return `<div i="conn">${n?`<div i="pages">${(n>1?[js[n-1],...js,js[0]]:js).map(page).join('')}</div><div class="ft">${n>1?`<button data-by="-1" aria-label="Previous connection">${ic('back')}</button><span i="jn"></span>`:''}${n>1?`<button data-by="1" aria-label="Next connection">${ic('chev')}</button>`:''}<button class="go" i="jgo">Open</button></div>`:'<div class="pg">No other session is linked to this one.</div>'}</div>`}
 /* lights one join, and turns the wheel so that both its ends show between the time line and the card */
 function mark(j,smooth){lk=j;turn();if(j<0)return;const js=joins();
- $('jgo').innerHTML=`<span>Open ${nm(j)}</span><small>${js.indexOf(j)+1} of ${js.length}</small>`;$('jgo').dataset.go=j;
+ if($('jn'))$('jn').textContent=`${js.indexOf(j)+1} of ${js.length}`;$('jgo').ariaLabel=`Open ${nm(j)}`;$('jgo').dataset.go=j;
  const y=i=>wheel.H/2+rows.find(w=>w.s&&w.i===i).y-$('spin').scrollTop-(loops?0:Math.min(L,wheel.H)/2);
  for(const w of rows)w.el.classList.toggle('at',!!w.s&&w.i===j);
  if(loops)return go(rows.find(w=>w.s&&w.i===j).y+wheel.H/5);
@@ -539,8 +539,8 @@ const mod=(v,n)=>((v%n)+n)%n;
 function drawTree(){
  const rel=sel<0?null:related(sel).set(sel,'tap again to open'),named=find||rel,key=find+'|'+sel,want=w=>rel?rel.has(w.i):w.s[0].includes(find),same=key===drawn&&$('spin'),was=same?centre():null;drawn=key;
  rows=[];slices=[];L=0;const by={};
- PJ.forEach((pj,p)=>{const got=SS.map((s,i)=>({s,i})).filter(w=>w.s[1]===p&&want(w));if(!got.length)return;
-  /* children follow their parent */
+ PJ.forEach((pj,p)=>{const got=SS.map((s,i)=>({s,i})).filter(w=>w.s[1]===p&&want(w));if(!got.length||!named&&got.every(w=>w.s[6]==='end'))return;
+  /* a project with nothing live shows only in a search or a selection. Children follow their parent */
   const out=[],add=w=>{out.push(w);got.filter(c=>c.s[3]===w.i).forEach(add)};got.filter(w=>!got.some(o=>o.i===w.s[3])).forEach(add);
   const from=L;L+=12;rows.push({pj,y:L+12});L+=30;let run=null;for(const w of out){by[w.i]=w;w.up=by[w.s[3]];
    if(named||w.s[6]!=='end')run=null;else{if(!run){run={run:w.i,all:[],c:pj[1],y:0};rows.push(run)}run.all.push(w);w.of=run}
