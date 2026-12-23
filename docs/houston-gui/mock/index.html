@@ -53,7 +53,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 /* a question's line in the chat */
 .bdg{position:absolute;top:-2px;right:-2px;min-width:20px;height:20px;border-radius:10px;background:var(--ac);color:#fff;font-size:12px;font-weight:700;display:grid;place-items:center;padding:0 5px}
 .rail .bdg{font-style:normal;top:-3px;right:4px;min-width:17px;height:17px;font-size:11px}
-#qs{display:grid;gap:2px}#qs:empty{display:none}
+.slot:empty{display:none}
 .q{display:flex;gap:10px;width:100%;min-height:40px;padding:8px 0;text-align:left}
 .q svg{flex:none;width:18px;height:18px;margin-top:3px;color:#9cc2ff}.q.done svg{color:var(--tx3)}
 .q span{min-width:0}.q.done span{color:var(--tx2)}.q b{display:block;font-weight:400;color:var(--tx)}
@@ -242,10 +242,19 @@ const chat=[
  ['it','<p>Put them at the ends of the long bed, where you walk past. Basil sits well beside the tomatoes. Keep mint in its own pot, because it takes over any bed it is planted in.</p><p>Here is the order I would plant in:</p><p>Peas and spinach go in first, as soon as the soil can be worked. Lettuce follows two weeks later, and again every two weeks so it does not all arrive at once. Beans wait until the nights stay warm. Tomatoes and peppers go out last.</p>'],
  ['me','Good. Draw it up as a calendar, and check the frost dates first.'],
  ['steps','Searched 3 sources, wrote calendar.md'],
- ['it','<p>The calendar is in Exhibits. I am carrying on with the watering plan.</p>']];
+ ['it','<p>The calendar is in Exhibits. I am carrying on with the watering plan.</p>'],
+ ['ask',2],
+ ['steps','Read 2 files, ran 1 command'],
+ ['it','<p>The long bed dries out fastest. In July it needs water every second day, and the two short ones can wait three.</p><p>The plan works by hand or on a timer, so I am writing it for both.</p>'],
+ ['ask',1],
+ ['me','Does the mint need its own schedule?'],
+ ['it','<p>Yes. A pot dries out faster than a bed, so the mint needs water every day in hot weather. I have added it to the plan.</p>'],
+ ['steps','Wrote watering.md'],
+ ['it','<p>The watering plan is ready to read. I am moving on to the bed layout, which does not depend on it.</p>'],
+ ['ask',0]];
 const msgs=$('msgs');
-const row=([k,t])=>k==='steps'?`<button class="steps">${ic('chev')}${t}</button>`:`<div class="${k}">${t}</div>`;
-msgs.innerHTML=chat.map(row).join('')+`<div id="qs"></div><div class="work" id="work"><i class="beat"></i><span>Working 2m · Writing the watering plan</span><button id="halt">Stop</button></div>`;
+const row=([k,t])=>k==='ask'?`<div class="slot" data-n="${t}"></div>`:k==='steps'?`<button class="steps">${ic('chev')}${t}</button>`:`<div class="${k}">${t}</div>`;
+msgs.innerHTML=chat.map(row).join('')+`<div class="work" id="work"><i class="beat"></i><span>Working 2m · Drawing the bed layout</span><button id="halt">Stop</button></div>`;
 
 let tt;const toast=(m,undo,after)=>{const t=$('toast');clearTimeout(tt);t.textContent=m;const end=()=>t.classList.remove('on');if(undo){const b=document.createElement('button');b.textContent='Undo';b.onclick=()=>{clearTimeout(tt);end()};t.append(b)}t.classList.add('on');tt=setTimeout(()=>{end();after?.()},undo?5000:2200)};
 const state=s=>{$('work').hidden=!s};
@@ -339,7 +348,7 @@ const nav=(id,l)=>$(id).innerHTML=l.map(([v,i,t,c,x])=>`<button data-v="${v}" cl
 nav('rail',[['status','pulse','Status'],['exhibits','easel','Exhibits'],['retire','power','Retire','cut']]);
 const sure=on=>{$('sure').hidden=!on;$('rail').lastElementChild.classList.toggle('on',on)};
 const waits=()=>ex.filter(e=>e.o&&!e.a),opts=e=>`<div class="opts">${e.o.map((o,j)=>`<button data-i="${ex.indexOf(e)}" data-j="${j}">${o}</button>`).join('')}</div>`;
-const settle=e=>{const b=e.target.closest('[data-i]');if(!b)return;const q=ex[b.dataset.i];q.a=q.o[b.dataset.j];events();return true};
+const settle=e=>{const b=e.target.closest('[data-i]');if(!b)return;const q=ex[b.dataset.i];q.a=q.k==='Plan'?['Approved','Dropped'][b.dataset.j]:q.o[b.dataset.j];events();return true};
 const run={Agents:[['Compare seed prices','30m',[
   ['me','Compare the prices of the seeds in calendar.md at three shops. Report the cheapest total, and say which seeds each shop lacks.'],
   ['steps','Read calendar.md, searched 3 shops'],
@@ -347,25 +356,25 @@ const run={Agents:[['Compare seed prices','30m',[
   ['steps','Opened 6 pages'],
   ['it','<p>The first shop is cheapest so far, at 31 dollars with shipping. I am checking whether the pepper seeds are the same variety.</p>']],'Opening the pepper page']],
  Commands:[['Fetch the frost tables','1m','$ fetch-frost --years 30\nreading 1996 to 2025\n1996 ok\n1997 ok\n1998 ok\n1999 retrying, the server was slow\n1999 ok\n2000 ok'],['Resize the bed photos','40s','$ resize photos/*.jpg --width 1600\nlong-bed-april.jpg\nlong-bed-may.jpg\nshort-bed-1.jpg']]};
-const todo=[['ok','Measure the beds'],['ok','Check the frost dates'],['now','Write the watering plan'],['now','Draw the bed layout'],['','Finish the calendar'],['','Price the seeds']];
+const todo=[['ok','Measure the beds'],['ok','Check the frost dates'],['ok','Write the watering plan'],['now','Draw the bed layout'],['','Finish the calendar'],['','Price the seeds']];
 function events(){
  const w=waits(),n=near();
  $('more').innerHTML=ic('down')+(w.length?`<span class="bdg">${w.length}</span>`:'');
  $('rail').children[1].firstElementChild.innerHTML=ic('easel')+(w.length?`<span class="bdg">${w.length}</span>`:'');
- $('qs').innerHTML=ex.map((e,i)=>[e,i]).filter(([e])=>e.o).reverse().map(([e,i])=>`<button class="q ${e.a?'done':''}" data-q="${i}">${ic(e.a?'tick':e.i)}<span>${e.k==='Plan'?'Plan: ':''}${e.t}${e.a?`<b>${e.a}</b>`:''}</span></button>`).join('');
+ for(const d of msgs.querySelectorAll('.slot')){const e=ex[d.dataset.n];d.innerHTML=e?`<button class="q ${e.a?'done':''}" data-q="${d.dataset.n}">${ic(e.a?'tick':e.i)}<span>${e.k==='Plan'?'Plan: ':''}${e.t}${e.a?`<b>${e.a}</b>`:''}</span></button>`:''}
  $('exhibits').innerHTML=(w.length?'<h3>Waiting for you</h3>'+w.map(e=>`<div class="ev" data-e="${ex.indexOf(e)}"><small>${e.k} · ${e.w}</small><b>${e.t}</b>${opts(e)}</div>`).join(''):'')+(ex.some(e=>!w.includes(e))?'<h3>So far</h3>':'')+ex.filter(e=>!w.includes(e)).map(e=>`<button class="ex" data-e="${ex.indexOf(e)}"><i>${ic(e.i)}</i><span><b>${e.t}</b><small>${e.k} · ${e.a?e.a+' · ':''}${e.w}</small></span></button>`).join('');
  $('rail').children[1].hidden=!ex.length;
  if(n)bottom();
 }
 $('exhibits').onclick=e=>{if(!settle(e)&&e.target.closest('.ex'))toast('Opening an exhibit is designed in its own session')};
-$('qs').onclick=e=>{const q=e.target.closest('[data-q]');if(!q)return;show('exhibits');const x=$('exhibits').querySelector(`[data-e="${q.dataset.q}"]`);
+msgs.onclick=e=>{const q=e.target.closest('[data-q]');if(!q)return;show('exhibits');const x=$('exhibits').querySelector(`[data-e="${q.dataset.q}"]`);
  $('exhibits').scrollTop+=x.getBoundingClientRect().top-$('exhibits').getBoundingClientRect().top-12;x.classList.add('here');setTimeout(()=>x.classList.remove('here'),1600)};
 function drawStatus(){const [,u,e,say,why]=quota[qk],hot=e>105;
  $('status').innerHTML=`
 <h3>Context</h3><div class="big"><b>38% full</b><span>76k of 200k tokens</span></div><div class="g g2"><i class="c" style="width:38%"></i></div>
 <h3>Weekly quota, Claude</h3><div class="big"><b>${say}</b><span>${u}% used</span></div><div class="g g2"><i class="q" style="width:${u}%"></i><i class="t${hot?' hot':''}" style="width:${Math.min(100,e)-u}%"></i></div>
 <p class="note">${why[0].toUpperCase()+why.slice(1)}. ${hot?'At this pace it runs out before':`At this pace you reach ${e}% by`} the reset, Thursday 3 pm.</p>
-<h3>Now</h3><div class="ln">Writing the watering plan<span>2m</span></div>
+<h3>Now</h3><div class="ln">Drawing the bed layout<span>2m</span></div>
 <h3 class="sp2">To do<span>${todo.filter(t=>t[0]==='ok').length} of ${todo.length} done</span></h3>${todo.map(([c,t])=>`<div class="td ${c}"><i>${c==='ok'?ic('tick'):''}</i>${t}</div>`).join('')}
 ${Object.entries(run).map(([k,l])=>`<h3 class="sp2">${k}<span>${l.length} running</span></h3>${l.map(([n,t],i)=>`<button class="ln" data-w="${k}" data-i="${i}">${n}<span>${t}</span>${ic('chev')}</button>`).join('')}`).join('')}
 <h3>Session</h3><div class="ln"><span>Machine</span>oak</div><div class="ln"><span>Started</span>today, 9:40 am</div>
