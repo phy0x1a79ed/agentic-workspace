@@ -795,7 +795,14 @@ impl Sessions {
                 return Err(format!("a live session is already named {n}"));
             }
         }
-        let wanted = text_arg(given("model"), "model")?.unwrap_or_else(|| crate::catalogue::HOSTED_MODEL.to_string());
+        let (model, effort) = (text_arg(given("model"), "model")?, text_arg(given("effort"), "effort")?);
+        let (wanted, effort) = match model {
+            Some(model) => (model, effort),
+            None => {
+                let default = self.catalogue.default_model();
+                (default.model, effort.or(default.effort))
+            }
+        };
         let offered = self.catalogue.models(self.paths.openrouter_key()).await;
         let Some(provider) = self.catalogue.provider_of(&wanted) else {
             let known: Vec<String> = offered.into_iter().map(|m| m.id).collect();
@@ -805,7 +812,7 @@ impl Sessions {
             return Err(format!("{wanted} is not available: {}", row.reason.unwrap_or_default()));
         }
         let model = (wanted, provider);
-        let effort = self.catalogue.effort_for(&model.0, text_arg(given("effort"), "effort")?.as_deref())?;
+        let effort = self.catalogue.effort_for(&model.0, effort.as_deref())?;
         let replaces = match text_arg(given("replaces"), "replaces")? {
             None => None,
             Some(r) if SessionId::parse(&r).is_ok_and(|id| id.platform() == Platform::DeepSeek) => Some(r),

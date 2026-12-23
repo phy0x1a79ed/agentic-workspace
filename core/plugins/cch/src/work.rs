@@ -246,6 +246,21 @@ fn ended_state(status: &str) -> &'static str {
     }
 }
 
+/// How many subagents run now, from the job record, or without one from the subagents' own marks.
+/// Cheaper than [`list`], which reads the whole transcript.
+pub fn running_agents(s: &Session) -> usize {
+    // The record of a stopped session still lists what ran when it stopped.
+    if s.pid.is_none() {
+        return 0;
+    }
+    if let Some(fan) = fan(s) {
+        return fan.iter().filter(|f| f.kind == "agent").count();
+    }
+    let Some(dir) = s.transcript.map(subagents_dir) else { return 0 };
+    let marks = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(".meta.json"));
+    marks.filter(|p| !truthy(records::read_json(p).get("finished"))).count()
+}
+
 // --- the list ----------------------------------------------------------------------
 
 /// All running work, then the newest [`ENDED_KEPT`] that ended.
@@ -531,6 +546,7 @@ mod tests {
             ("bg2".into(), "task", "stopped", "sleep 9".into()),
         ]);
         assert!(list(&s).iter().all(|w| !w.can_stop), "no process holds these outputs");
+        assert_eq!((running_agents(&s), running_agents(&Session { pid: None, ..s })), (1, 0));
     }
 
     #[test]

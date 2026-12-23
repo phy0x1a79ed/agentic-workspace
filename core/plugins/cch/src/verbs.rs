@@ -24,7 +24,7 @@ use crate::lifecycle;
 use crate::resume::{r9, PLATFORM};
 use crate::sender::{SendError, SendRequest};
 use crate::target::ResolveError;
-use crate::{catalogue, plan, read, transcript, watcher, work};
+use crate::{account, catalogue, plan, read, settings_guard, transcript, watcher, work};
 
 pub const TOOL: &str = "harness-cc";
 pub const NAME: &str = "Claude Code";
@@ -36,7 +36,7 @@ pub const DESCRIPTION: &str = "The Claude Code harness: finds, starts, stops, re
 pub const CONTRACT_VERBS: [&str; 12] =
     ["platform", "resolve", "find", "status", "list", "send", "interrupt", "start", "stop", "resume", "set", "compact"];
 /// The optional verbs `platform` lists as capabilities: every verb outside the contract.
-pub const OPTIONAL_VERBS: [&str; 29] = [
+pub const OPTIONAL_VERBS: [&str; 31] = [
     "models",
     "read",
     "plan",
@@ -46,6 +46,8 @@ pub const OPTIONAL_VERBS: [&str; 29] = [
     "work_output",
     "work_stop",
     "take_back",
+    "account",
+    "default_model",
     "allowance",
     "mode",
     "remote_control",
@@ -322,6 +324,18 @@ pub fn specs() -> Vec<Spec> {
             "Take a person's waiting messages out of the session's queue, and give their `texts`. An agent's stay. Only the plugin houston may call it.",
             json!([req("session_id", "string", "")]),
             Some(60),
+        ),
+        spec(
+            "account",
+            "Whether Claude Code is signed in on this node, when that ends, and the saved default model and effort. For a plugin.",
+            json!([]),
+            Some(30),
+        ),
+        spec(
+            "default_model",
+            "Save the default model and effort of new Claude Code sessions. Only the plugin houston may call it.",
+            json!([req("model", "string", "An id from `models`."), opt("effort", "string", "A level the model takes. Left out, the saved one stays.")]),
+            Some(30),
         ),
         spec(
             "caller_of_token",
@@ -759,13 +773,16 @@ impl<B: Backend> App<B> {
             "plan" => self.plan(args, who).await,
             "work" => self.work(args, who).await,
             "work_output" => self.work_output(args, who).await,
-            "plan_answer" | "work_stop" | "take_back" if who.plugin.as_deref() != Some("houston") => {
+            "account" if who.plugin.is_none() => Ok(contract::refusal("account answers only a plugin")),
+            "account" => Ok(self.account().await),
+            "plan_answer" | "work_stop" | "take_back" | "default_model" if who.plugin.as_deref() != Some("houston") => {
                 Ok(contract::refusal(format!("{verb} answers only the plugin houston")))
             }
             "plan_answer" => self.plan_answer(args, who).await,
             "plan_mode" => self.plan_mode(args, who).await,
             "work_stop" => self.work_stop(args, who).await,
             "take_back" => self.take_back(args, who).await,
+            "default_model" => Ok(self.default_model(args).await),
             "caller_of_token" => {
                 Ok(self.backend.isolated().caller_answer(args.get("token").unwrap_or(&Value::Null)).await)
             }
@@ -778,6 +795,34 @@ impl<B: Backend> App<B> {
             other => return Err(VerbError::value(format!("{TOOL} has no verb {other}"))),
         };
         guarded(verb, who, out)
+    }
+
+    async fn account(&self) -> Value {
+        let paths = self.backend.paths();
+        let login = account::sign_in(&paths.claude_bin, &paths.home.root).await;
+        let (model, effort) = settings_guard::default(&paths.home.settings()).await;
+        json!({
+            "ok": true, "service": "claude", "signed_in": login.signed_in, "expires_at": login.expires_at, "detail": login.detail,
+            "default_model": model, "default_effort": effort, "can_set_default": true, "credit": null, "engine": null,
+        })
+    }
+
+    async fn default_model(&self, args: &Value) -> Value {
+        let (model, effort) = (text_or_empty(args.get("model")), opt_text(args.get("effort")));
+        let models = catalogue::models();
+        let Some(found) = models.iter().find(|m| m.id == model) else {
+            let known: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+            return contract::refusal(format!("Claude Code has no model {model:?} here; it offers {}", known.join(", ")));
+        };
+        if effort.as_ref().is_some_and(|e| !found.efforts.contains(e)) {
+            return contract::refusal(format!("{} takes the efforts {}", found.label, found.efforts.join(", ")));
+        }
+        let settings = self.backend.home().settings();
+        if let Err(e) = settings_guard::set_default(&settings, &model, effort.as_deref()).await {
+            return contract::refusal(format!("could not save the default: {e}"));
+        }
+        let (model, effort) = settings_guard::default(&settings).await;
+        json!({"ok": true, "default_model": model, "default_effort": effort})
     }
 
     async fn control(&self, args: &Value, who: &Who, op: Op) -> Result<Value, Failure> {
@@ -1814,7 +1859,7 @@ mod tests {
     async fn only_houston_may_answer_a_plan_or_stop_work() {
         let b = rig(|f| f);
         let args = json!({"session_id": R9, "version": "v1", "approve": true, "on": false});
-        for (verb, plugin, refused) in [("plan_answer", None, true), ("work_stop", Some("cxh"), true), ("take_back", None, true), ("work_stop", Some("houston"), false)] {
+        for (verb, plugin, refused) in [("plan_answer", None, true), ("work_stop", Some("cxh"), true), ("take_back", None, true), ("default_model", Some("cxh"), true), ("work_stop", Some("houston"), false)] {
             let who = Who { plugin: plugin.map(str::to_string), ..Who::default() };
             let out = b.app.handle(verb, &args, &who).await.unwrap();
             let said = out["error"].as_str().is_some_and(|e| e.contains("only the plugin houston"));

@@ -71,6 +71,14 @@ impl App {
         Ok(got["data"].as_array().cloned().unwrap_or_default())
     }
 
+    /// How many subagents of `rec` run now, or None when the server does not say.
+    pub async fn agents(&self, rec: &Record) -> Option<usize> {
+        if !rec.is_live() || self.attached().await.is_none() {
+            return Some(0);
+        }
+        Some(self.children(rec).await.ok()?.iter().filter(|t| t["status"]["type"] == "active").count())
+    }
+
     /// One subagent of `rec`, by its thread id.
     pub async fn child(&self, rec: &Record, id: &str) -> Done<Value> {
         let all = self.children(rec).await?;

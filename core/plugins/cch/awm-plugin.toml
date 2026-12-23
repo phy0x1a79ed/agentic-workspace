@@ -13,8 +13,8 @@ major = 1
 implements = ["harness@1"]
 level = "public"
 verbs = [
-    "adopt", "allowance", "caller_of_token", "compact", "daemon_ensure", "daemon_hold", "daemon_release",
-    "daemon_status", "find", "interrupt", "link", "list", "live_session_ids", "mcp", "mode",
+    "account", "adopt", "allowance", "caller_of_token", "compact", "daemon_ensure", "daemon_hold", "daemon_release",
+    "daemon_status", "default_model", "find", "interrupt", "link", "list", "live_session_ids", "mcp", "mode",
     "models",
     "pending", "plan", "plan_answer", "plan_mode", "platform", "pool_claim", "pool_remove", "pool_seed", "private", "probe", "read",
     "remote_control", "resolve", "resume", "revive_pinned", "revive_report", "send", "set",
