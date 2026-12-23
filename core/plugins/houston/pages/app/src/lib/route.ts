@@ -1,24 +1,15 @@
 import type { Selected } from './types';
 
-export type Home = 'tree' | 'events' | 'machines';
-export type Tab = 'chat' | 'events' | 'status' | 'files';
-export const tabs: { id: Tab; label: string }[] = [
-  { id: 'chat', label: 'Chat' }, { id: 'events', label: 'Events' }, { id: 'status', label: 'Status' }, { id: 'files', label: 'Files' },
-];
+export type View = '' | 'status' | 'exhibits';
+export type Tab = 'sessions' | 'systems';
+export interface Route { selected: Selected | null; view: View; tab: Tab }
 
-export interface Route { selected: Selected | null; tab: Tab; home: Home }
-
-/** `#/s/<machine>/<id>/<tab>` opens a session, `#/events` and `#/machines` a home view. */
+/** `#/s/<machine>/<id>` opens a session, with `/status` or `/exhibits` behind it. `#/systems` opens Systems. */
 export function parseHash(hash: string): Route {
-  const [kind, node, id, tab] = hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
-  if (kind === 's' && node && id) {
-    return { selected: { node, id }, tab: tabs.some((t) => t.id === tab) ? (tab as Tab) : 'chat', home: 'tree' };
-  }
-  return { selected: null, tab: 'chat', home: kind === 'events' || kind === 'machines' ? kind : 'tree' };
+  const [kind, node, id, view] = hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
+  if (kind === 's' && node && id) return { selected: { node, id }, view: view === 'status' || view === 'exhibits' ? view : '', tab: 'sessions' };
+  return { selected: null, view: '', tab: kind === 'systems' ? 'systems' : 'sessions' };
 }
 
-export function sessionHash(s: Selected, tab: Tab): string {
-  return `#/s/${encodeURIComponent(s.node)}/${encodeURIComponent(s.id)}/${tab}`;
-}
-
-export const homeHash = (home: Home): string => `#/${home}`;
+export const hashOf = ({ selected: s, view, tab }: Route): string =>
+  s ? `#/s/${encodeURIComponent(s.node)}/${encodeURIComponent(s.id)}${view ? `/${view}` : ''}` : tab === 'systems' ? '#/systems' : '#/';

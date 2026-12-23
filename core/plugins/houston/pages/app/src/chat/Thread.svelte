@@ -1,0 +1,187 @@
+<script lang="ts">
+  import { onDestroy, tick } from 'svelte';
+  import { app, problem } from '../lib/state.svelte';
+  import { store } from '../lib/format';
+  import Icon from '../ui/Icon.svelte';
+  import { scrollbar } from '../ui/scrollbar';
+  import type { Conversation } from './conversation.svelte';
+  import { buildRows, compactsItself, isCompact, type Row as RowData } from './fold';
+  import Peer from './Peer.svelte';
+  import Row from './Row.svelte';
+  import Said from './Said.svelte';
+  import WorkLine from './WorkLine.svelte';
+
+  // The thread is rebuilt for each conversation, so `conv` never changes here.
+  let { conv }: { conv: Conversation } = $props();
+  // svelte-ignore state_referenced_locally
+  const { node, id } = conv;
+  const place = store(`houston.place.${node}/${id}`);
+
+  const START_ROWS = 120;
+  const MAX_ROWS = 400;
+  const NEAR_END = 90;
+
+  let box: HTMLElement | undefined = $state();
+  let from = $state(0);
+  let atEnd = $state(true);
+  let ready = $state(false);
+  let lifted = $state(false);
+  let loadingOlder = false;
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const folded = $derived(buildRows(conv.items));
+  const rows = $derived(conv.live.length
+    ? [...folded, ...conv.live.map((l): RowData => ({ kind: 'message', key: l.id, item: { id: l.id, at: Date.now(), kind: 'text', text: l.text }, live: true }))]
+    : folded);
+  const shown = $derived(rows.slice(from));
+  const waiting = $derived(compactsItself(conv.items) ? conv.queued.filter((q) => !isCompact(q.text)) : conv.queued);
+  const busy = $derived(conv.state === 'busy');
+  const lastFold = $derived(rows.at(-1)?.kind === 'fold' ? rows.at(-1)!.key : '');
+  const tail = $derived(`${rows.length}:${conv.live.map((l) => l.text.length)}:${waiting.length}:${conv.pending.length}:${busy}:${rows.at(-1)?.key}:${(rows.at(-1) as { steps?: unknown[] } | undefined)?.steps?.length}`);
+
+  const isEnd = () => !!box && box.scrollHeight - box.scrollTop - box.clientHeight < NEAR_END;
+  // What the page moves by itself neither hides the top bar nor brings up the way down.
+  let last = 0;
+  function toEnd() {
+    if (!box) return;
+    box.scrollTop = box.scrollHeight;
+    last = box.scrollTop;
+  }
+
+  // First load: put the reader where they left, else at the end.
+  $effect(() => {
+    if (conv.loaded && !ready) void restore();
+  });
+
+  async function restore() {
+    const saved = place.get() ? (JSON.parse(place.get()!) as { key?: string; off?: number }) : null;
+    let at = saved?.key ? rows.findIndex((r) => r.key === saved.key) : -1;
+    for (let tries = 0; saved?.key && at < 0 && conv.start && tries < 15; tries++) {
+      if (!(await conv.loadOlder())) break;
+      at = rows.findIndex((r) => r.key === saved.key);
+    }
+    from = at >= 0 ? Math.max(0, at - 20) : Math.max(0, rows.length - START_ROWS);
+    ready = true;
+    await tick();
+    const target = at >= 0 ? box?.querySelector<HTMLElement>(`[data-key="${CSS.escape(saved!.key!)}"]`) : null;
+    if (target && box) box.scrollTop += target.getBoundingClientRect().top - box.getBoundingClientRect().top - (saved?.off ?? 0);
+    else toEnd();
+    if (box) last = box.scrollTop;
+    atEnd = isEnd();
+  }
+
+  // Follow the end while the reader is there, also when the message box or the keyboard takes room.
+  $effect(() => {
+    void tail;
+    void app.sizes.foot;
+    if (ready && atEnd) void tick().then(toEnd);
+  });
+  $effect(() => {
+    if (!box) return;
+    const resized = new ResizeObserver(() => { if (ready && atEnd) toEnd(); });
+    resized.observe(box);
+    return () => resized.disconnect();
+  });
+
+  function savePlace() {
+    if (!box) return;
+    if (isEnd()) return place.set(null);
+    const top = box.getBoundingClientRect().top;
+    for (const child of box.children) {
+      const r = child.getBoundingClientRect();
+      const key = (child as HTMLElement).dataset.key;
+      if (key && r.bottom > top + 4) return place.set(JSON.stringify({ key, off: r.top - top }));
+    }
+  }
+
+  async function keepPosition(change: () => Promise<unknown> | void) {
+    if (!box) return;
+    const before = box.scrollHeight - box.scrollTop;
+    await change();
+    await tick();
+    box.scrollTop = box.scrollHeight - before;
+    last = box.scrollTop;
+  }
+
+  async function earlier() {
+    if (loadingOlder || !ready) return;
+    loadingOlder = true;
+    try {
+      if (from > 0) await keepPosition(() => { from = Math.max(0, from - 40); });
+      else if (conv.start) await keepPosition(() => conv.loadOlder());
+    } finally {
+      loadingOlder = false;
+    }
+  }
+
+  function onScroll() {
+    if (!box || !ready) return;
+    const y = box.scrollTop, moved = y - last;
+    atEnd = isEnd();
+    if (Math.abs(moved) >= 8) {
+      app.away = moved > 0 && y > 40;
+      lifted = moved > 0 && !atEnd;
+      last = y;
+    } else if (atEnd) lifted = false;
+    if (atEnd && rows.length - from > MAX_ROWS) {
+      from = rows.length - START_ROWS;
+      void tick().then(toEnd);
+    }
+    if (y < 500) void earlier();
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(savePlace, 250);
+  }
+
+  $effect(() => { app.follow = () => { atEnd = true; app.away = false; }; });
+  onDestroy(() => { app.away = false; clearTimeout(saveTimer); });
+
+  let taking = $state(false);
+  async function takeBack() {
+    taking = true;
+    try {
+      const text = await conv.takeBack();
+      if (text) app.putBack?.(text);
+      else app.toast('None of your messages are waiting any more');
+    } catch (e) { app.toast(problem(e)); }
+    taking = false;
+  }
+  const force = () => app.api.interrupt(node, id).catch((e) => app.toast(problem(e)));
+</script>
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div id="msgs" bind:this={box} onscroll={onScroll} onpointerdown={() => { if (!app.desk) (document.activeElement as HTMLElement | null)?.blur(); app.sharing = false; }}>
+  {#if conv.error && !conv.loaded}
+    <p class="none">{conv.error}</p>
+  {:else if conv.loaded}
+    {#each shown as r (r.key)}
+      <div class="rw" data-key={r.key}><Row row={r} running={busy && r.key === lastFold} {node} /></div>
+    {/each}
+  {:else if !conv.pending.length}
+    <p class="none">Loading</p>
+  {/if}
+  {#each waiting as q (q.at + q.text)}
+    {#if q.from === 'agent'}
+      <Peer sender={q.sender} text={q.text} waiting />
+    {:else}
+      <div class="mine wait"><Said message={q.text} dictated={q.dictated} {node} /><small>Waiting its turn</small></div>
+    {/if}
+  {/each}
+  {#if waiting.length}
+    <div class="turn">
+      {#if waiting.some((q) => q.from !== 'agent')}<button disabled={taking} onclick={takeBack}>Take back</button>{/if}
+      <button onclick={force}>Send now</button>
+    </div>
+  {/if}
+  {#each conv.pending as p (p.key)}
+    <div class="mine wait">
+      <Said message={p.text} dictated={p.dictated} {node} />
+      {#if p.status === 'failed'}
+        <small class="bad">Not sent: {p.error}</small>
+        <div class="turn"><button onclick={() => conv.dismiss(p.key)}>Remove</button><button onclick={() => conv.retry(p.key)}>Try again</button></div>
+      {:else if p.status === 'feedback'}<small>Sent as feedback on the plan</small>{/if}
+    </div>
+  {/each}
+  {#if busy}<WorkLine {conv} {rows} />{/if}
+</div>
+{#if app.desk}<div class="sb" id="sbm" use:scrollbar={() => box}></div>{/if}
+<button id="end" class:up={lifted} inert={!lifted} aria-label="Go to the newest message" onclick={() => box?.scrollTo({ top: box.scrollHeight, behavior: 'smooth' })}><Icon name="down" /></button>

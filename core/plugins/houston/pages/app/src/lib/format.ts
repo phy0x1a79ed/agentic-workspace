@@ -1,4 +1,4 @@
-import type { Platform, RunState } from './types';
+import type { Platform } from './types';
 
 const zone = 'Etc/GMT+7';
 export const clock = new Intl.DateTimeFormat('en-CA', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -12,6 +12,13 @@ export function when(ms: number | null): string {
   return day.format(d) === day.format(new Date()) ? clock.format(d) : `${dayName.format(d)}, ${clock.format(d)}`;
 }
 
+const spoken = new Intl.DateTimeFormat('en-US', { timeZone: zone, hour: 'numeric', minute: '2-digit' });
+/** A day and a time as a person says them: `today, 9:40 am`. */
+export function dated(ms: number): string {
+  const name = [0, 1].map((n) => day.format(Date.now() - n * 86400e3)).indexOf(day.format(ms));
+  return `${['today', 'yesterday'][name] ?? dayName.format(ms)}, ${spoken.format(ms).toLowerCase()}`;
+}
+
 export function ago(ms: number | null, now = Date.now()): string {
   if (ms == null) return '';
   const s = Math.max(0, Math.round((now - ms) / 1000));
@@ -21,14 +28,19 @@ export function ago(ms: number | null, now = Date.now()): string {
   return `${Math.floor(s / 86400)} d ago`;
 }
 
+/** How long something took or runs, in one or two units. */
+export function span(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
+}
+
 export const harnessLabel: Record<Platform, string> = { cc: 'Claude Code', cx: 'Codex', ds: 'DeepSeek' };
 
-export const stateLabel: Record<RunState, string> = {
-  idle: 'Idle', busy: 'Working', waiting: 'Waiting', stopped: 'Stopped', unknown: 'Unknown',
-};
-
 export function tokens(n: number): string {
-  return n >= 1000 ? `${Math.round(n / 100) / 10}k` : String(n);
+  return n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
 }
 
 export function store(key: string): { get(): string | null; set(v: string | null): void } {

@@ -1,7 +1,7 @@
 import { Live } from './live';
 import type {
-  Changes, ConvPage, EventAnswer, FileDiff, FileText, Fleet, FolderList, MachinesAnswer, EventEntry, HarnessRow, LivePush, Me, Session,
-  NodeStatus, Platform, Tree, WorkList, WorkOutput,
+  Accounts, ConvPage, EventAnswer, EventEntry, FileText, Fleet, FolderList, History, Job, Join, LivePush, Me, ModelsAnswer, NodeStatus,
+  Platform, Selected, Session, Settings, Tree, WorkList, WorkOutput,
 } from './types';
 
 export class ApiError extends Error {
@@ -10,14 +10,13 @@ export class ApiError extends Error {
   }
 }
 
-export interface ModelsAnswer { harnesses: HarnessRow[]; nodes: string[] }
 const qs = (o: Record<string, string | number | undefined>): URLSearchParams =>
   new URLSearchParams(Object.entries(o).filter((e): e is [string, string | number] => e[1] !== undefined).map(([k, v]) => [k, String(v)]));
 
 export interface ReadOpts { before?: string; after?: string; limit?: number }
 export interface Draft { text: string; version: number }
 export interface Sent { submitted: boolean; confirmed: boolean; feedback?: boolean; draft_version?: number }
-export interface StartArgs { node: string; platform: Platform; model: string; effort: string }
+export interface StartArgs { node: string; platform: Platform; model: string; effort: string; text?: string; dictated?: boolean; parent?: Selected; project?: string; scope?: string }
 
 /** Every request of docs/harness-chat/API.md, typed. */
 export class Api {
@@ -56,6 +55,9 @@ export class Api {
     return this.request('GET', `/api/tree?days=${days}`);
   }
 
+  /** What one edge of the tree holds. */
+  join(from: string, to: string, kind: string): Promise<Join> { return this.request('GET', `/api/join?${qs({ from, to, kind })}`); }
+
   async models(node: string): Promise<ModelsAnswer> {
     const r = await this.request<Partial<ModelsAnswer>>('GET', `/api/models?node=${encodeURIComponent(node)}`);
     return { harnesses: r.harnesses ?? [], nodes: r.nodes ?? [] };
@@ -73,8 +75,8 @@ export class Api {
     return this.request('POST', `${this.sessionPath(node, id)}/draft`, draft, true);
   }
 
-  send(node: string, id: string, text: string, draft_version?: number): Promise<Sent> {
-    return this.request('POST', `${this.sessionPath(node, id)}/send`, { text, draft_version });
+  send(node: string, id: string, text: string, draft_version?: number, dictated?: boolean): Promise<Sent> {
+    return this.request('POST', `${this.sessionPath(node, id)}/send`, { text, draft_version, dictated });
   }
 
   interrupt(node: string, id: string): Promise<{ interrupted: boolean }> {
@@ -143,14 +145,15 @@ export class Api {
     return this.request('POST', `${this.sessionPath(node, id)}/work/${encodeURIComponent(work)}/stop`, {});
   }
 
-  // Machines.
-  /** With a node, its samples after `after`, held until it sends one. Without, every node's held samples. */
-  machines(node?: string, after?: number): Promise<MachinesAnswer> {
-    const q = new URLSearchParams();
-    if (node) q.set('node', node);
-    if (after) q.set('after', String(after));
-    return this.request('GET', `/api/machines?${q}`);
+  // Systems.
+  history(after?: number): Promise<History> { return this.request('GET', `/api/history?${qs({ after })}`); }
+  accounts(): Promise<Accounts> { return this.request('GET', '/api/accounts'); }
+  setDefault(node: string, platform: Platform, model: string, effort?: string): Promise<unknown> {
+    return this.request('POST', '/api/accounts/default', { node, platform, model, effort });
   }
+  jobs(): Promise<{ jobs: Job[] }> { return this.request('GET', '/api/jobs'); }
+  settings(): Promise<Settings> { return this.request('GET', '/api/settings'); }
+  saveSettings(s: Partial<Settings> & { version: number }): Promise<Settings> { return this.request('POST', '/api/settings', s); }
 
   fleet(): Promise<Fleet> {
     return this.request('GET', '/api/fleet');
@@ -168,14 +171,6 @@ export class Api {
 
   fileList(node: string, path: string): Promise<FolderList> { return this.request('GET', this.filesPath(node, 'list', { path })); }
   fileText(node: string, path: string): Promise<FileText> { return this.request('GET', this.filesPath(node, 'text', { path })); }
-  fileChanges(node: string, path: string): Promise<Changes> { return this.request('GET', this.filesPath(node, 'changes', { path })); }
-  fileDiff(node: string, path: string): Promise<FileDiff> { return this.request('GET', this.filesPath(node, 'diff', { path })); }
-  fileWrite(node: string, path: string, text: string, hash: string | null): Promise<{ hash: string; mtime: number }> {
-    return this.request('POST', this.filesPath(node, 'write'), { path, text, hash });
-  }
-  fileMkdir(node: string, path: string): Promise<object> { return this.request('POST', this.filesPath(node, 'mkdir'), { path }); }
-  fileRename(node: string, path: string, to: string): Promise<object> { return this.request('POST', this.filesPath(node, 'rename'), { path, to }); }
-  fileDelete(node: string, path: string): Promise<object> { return this.request('POST', this.filesPath(node, 'delete'), { path }); }
   fileUpload(node: string, dir: string, file: Blob, name: string): Promise<{ path: string }> {
     return this.request('POST', this.filesPath(node, 'upload', { dir, name }), file);
   }
@@ -198,8 +193,9 @@ export class Api {
   }
 
   /** The terminal's WebSocket. */
-  termUrl(node: string, cwd: string, cols: number, rows: number): string {
-    const q = new URLSearchParams({ cwd, cols: String(cols), rows: String(rows) });
+  termUrl(at: { node: string; project?: string; scope?: string; cwd?: string }, cols: number, rows: number): string {
+    const { node, project, scope, cwd } = at;
+    const q = qs({ project, scope, cwd, cols, rows });
     return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/term/${encodeURIComponent(node)}?${q}`;
   }
 
