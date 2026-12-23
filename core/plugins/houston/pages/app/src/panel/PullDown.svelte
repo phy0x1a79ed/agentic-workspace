@@ -13,23 +13,16 @@
   const shown = $derived(app.desk ? app.view || app.last : app.view);
   /** The view that stays on the page while it goes up. */
   const page = $derived(shown || app.last);
-  const alive = $derived(!!app.session && app.session.state !== 'stopped');
+  const alive = $derived(!!app.session && app.session.state !== 'stopped' && !(app.ended && !app.retiring));
   let asking = $state(false);
-  let retiring = $state(false);
   let drop: HTMLElement | undefined = $state();
   let box: HTMLElement | undefined = $state();
   $effect(() => { void shown; void app.selected; asking = false; });
 
   async function retire() {
-    const s = app.session;
-    if (!s) return;
-    retiring = true;
-    try {
-      await app.api.retire(s.node, s.id);
-      asking = false;
-      if (!app.desk) app.goHome();
-    } catch (e) { app.toast(problem(e)); }
-    retiring = false;
+    asking = false;
+    if (!app.desk) app.goHome();
+    try { await app.retire(); } catch (e) { app.toast(`Not retired: ${problem(e)}`); }
   }
 
   // The top bar's two bars travel to their places on the Status page. Copies make the trip, because the page clips its own.
@@ -69,7 +62,7 @@
     <div id="sure" role="alertdialog" aria-label="Retire {app.session?.name}?">
       <p>Retire {app.session?.name}?</p>
       <button onclick={() => (asking = false)}>Keep it</button>
-      <button class="yes" disabled={retiring} onclick={retire}>{retiring ? 'Retiring' : 'Retire'}</button>
+      <button class="yes" onclick={retire}>Retire</button>
     </div>
   {/if}
   <nav class="rail" id="rail" aria-label="Views">
@@ -78,6 +71,6 @@
         <i><Icon name={v.icon} />{#if v.id === 'exhibits' && app.waiting.length}<span class="bdg">{app.waiting.length}</span>{/if}</i>{v.name}
       </button>
     {/each}
-    {#if alive}<button class="cut" class:on={asking} aria-expanded={asking} onclick={() => (asking = !asking)}><i><Icon name="power" /></i>Retire</button>{/if}
+    {#if alive}<button class="cut" class:on={asking} disabled={app.retiring} aria-expanded={asking} onclick={() => (asking = !asking)}><i><Icon name="power" /></i>Retire</button>{/if}
   </nav>
 </div>

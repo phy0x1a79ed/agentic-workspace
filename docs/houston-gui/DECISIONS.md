@@ -48,7 +48,7 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 - The harness logo stands before the model, and the number of running agents after it, as "+3". No number shows when none run.
 - The chat's working line says what the agent is doing, then for how long. It does not say "Working".
 - Stop, in that line, has a red outline and takes two taps. The first arms it for three seconds, and a quick double tap counts as one. Tony, 2026-12-23: "this needs a red outline and a confirm (2 taps, not 1)".
-- Retire is a power button in the bottom bar of the pulled-down view. It asks for a confirmation above the bar, then goes to the home page. Tony, 2026-12-22: "retire needs a confirm rather than an undo".
+- Retire is a power button in the bottom bar of the pulled-down view. It asks for a confirmation above the bar, then goes to the home page. From that moment the chat has no message box. It says that the session retires or has ended, and Reopen brings the box back. A refused retire brings it back too. Tony, 2026-12-22: "retire needs a confirm rather than an undo".
 
 **Where it landed.** `core/plugins/houston/pages/app/src/chat/TopBar.svelte` and `chat/WorkLine.svelte`. The forecast is `core/plugins/telemetry/src/quotas.rs`.
 

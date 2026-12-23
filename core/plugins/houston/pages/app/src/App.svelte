@@ -71,6 +71,8 @@
     {#if app.fresh}
       <Box fresh onchoose={() => (choosing = !choosing)} onfocus={() => (choosing = false)} {choosing} />
       <Choices open={choosing || app.desk} />
+    {:else if app.ended}
+      <footer id="foot" class="over"><span role="status">{app.retiring ? 'Retiring' : 'This session has ended'}</span>{#if !app.retiring}<button onclick={() => app.reopen()}>Reopen</button>{/if}</footer>
     {:else if app.selected}
       {#key app.conv}<Box />{/key}
     {/if}
