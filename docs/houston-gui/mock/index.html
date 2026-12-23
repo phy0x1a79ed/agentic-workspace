@@ -142,13 +142,16 @@ button.ln{width:100%;text-align:left;min-height:44px}button.ln svg{width:16px;he
 input::-webkit-search-cancel-button{display:none}
 #new i{background:var(--ac);color:#fff}
 .chips{display:flex;gap:8px;margin:4px 0 12px}.chips button{border-radius:17px;min-height:34px;padding:0 13px;font-size:14px;color:var(--tx2);background:var(--s3)}.chips .on{background:var(--tx);color:#222}
-#sessions{padding-right:6px}
-#tree{position:relative}#tree svg.ln2{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
-.when{display:flex;width:44%;font-size:11px;color:var(--tx3);margin-bottom:4px}.when span{flex:1;text-align:right}
-.pj{height:30px;display:flex;align-items:end;padding-left:46%;font-size:13px;font-weight:600}
-.ss{display:block;width:100%;height:46px;padding-left:46%;text-align:left;border-radius:12px}.ss.me2{background:var(--s3)}
+#sessions{padding:14px 0 0;overflow:hidden;display:flex;flex-direction:column}#sessions .chips{padding:0 16px;margin:0 0 4px}
+#spin{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}#spin::-webkit-scrollbar{display:none}
+#stage{position:sticky;top:0;overflow:hidden}#stage>svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;stroke:none}
+#stage .t{fill:var(--tx3);font-size:11px;stroke:var(--s2);stroke-width:5px;paint-order:stroke}
+.pj,.ss{position:absolute;left:0;top:0;will-change:transform}
+.pj{height:24px;line-height:24px;font-size:13px;font-weight:600;padding-left:8px}
+.ss{height:44px;padding:2px 8px;text-align:left;border-radius:12px}.ss.me2{background:var(--s3)}
 .ss b{display:flex;gap:7px;align-items:center;font-weight:400;line-height:1.3}.ss b span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ss.end b{color:var(--tx3)}
-.ss .logo{width:13px;height:13px;flex:none}.ss small{display:block;color:var(--tx3);font-size:12px;padding-left:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ss small.w{color:#f3c74f}
+.ss .logo{width:13px;height:13px;flex:none}.ss small{display:block;color:var(--tx3);font-size:12px;line-height:1.35;padding-left:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ss small.w{color:#f3c74f}
+#map{position:absolute;right:8px;bottom:8px;width:96px;height:96px;touch-action:none;cursor:pointer;border-radius:50%;background:var(--s1)}#map svg{width:100%;height:100%;stroke:none}
 .sum{font-size:20px;font-weight:600;margin:4px 0 4px}.prob{color:#ff9d9d;margin:2px 0 6px}
 .mc{border-top:1px solid var(--s3);padding:12px 0}.mc:first-of-type{border-top:0}
 .mc>button{display:grid;grid-template-columns:1fr auto;gap:8px 12px;width:100%;text-align:left}.mc b{font-weight:600}.mc em{font-style:normal;color:var(--tx2);font-size:13px;align-self:center}.mc em.bad{color:#ff9d9d}
@@ -423,24 +426,62 @@ $('more').onclick=$('who').onclick=flip;
 $('back').onclick=()=>view?show(''):home(true);
 addEventListener('keydown',e=>{if(e.key!=='Escape')return;if($('sub').classList.contains('on'))unsub();else if(view)show('')});
 /* home */
-const PJ=[['garden','#7cc47f'],['kitchen','#e0a26a'],['radio','#8fb3ff']];
-/* name, project, harness, parent row, start and last activity as 0 (a month ago) to 1 (now), state, note */
-const SS=[['garden/planner',0,0,-1,.55,1,'ask','3 waiting for you'],['garden/seed-prices',0,1,0,.82,1,'run','working, 30m'],['garden/frost-tables',0,0,0,.7,.88,'end','ended 2h ago'],['garden/soil-notes',0,2,-1,.12,.42,'end','ended 9 days ago'],
- ['kitchen/layout',1,0,-1,.3,1,'run','working, 4m'],['kitchen/lighting',1,0,4,.62,1,'idle','idle 20m'],['kitchen/quotes',1,1,4,.68,1,'ask','plan ready'],['kitchen/tiles',1,0,5,.74,.8,'end','ended yesterday'],
- ['radio/antenna',2,2,-1,.2,1,'idle','idle 3h'],['radio/case-model',2,1,8,.5,1,'run','working, 1m'],['radio/parts',2,0,8,.36,.6,'end','ended 4 days ago']];
+const PJ=[['garden','#7cc47f'],['kitchen','#e0a26a'],['radio','#8fb3ff'],['photos','#d79be0'],['taxes','#6cc5c0'],['bike','#e58a9a']];
+/* name, project, harness, parent row, start and last activity as 0 (a month ago) to 1 (now) with a quarter each for week, day and hour, state, note */
+const SS=[['garden/planner',0,0,-1,.55,1,'ask','3 waiting for you'],['garden/seed-prices',0,1,0,.82,1,'run','working, 30m'],['garden/frost-tables',0,0,0,.6,.72,'end','ended 2h ago'],['garden/soil-notes',0,2,-1,.08,.22,'end','ended 9 days ago'],
+ ['kitchen/layout',1,0,-1,.3,1,'run','working, 4m'],['kitchen/lighting',1,0,4,.62,1,'idle','idle 20m'],['kitchen/quotes',1,1,4,.68,1,'ask','plan ready'],['kitchen/tiles',1,0,4,.38,.49,'end','ended yesterday'],
+ ['radio/antenna',2,2,-1,.2,1,'idle','idle 3h'],['radio/case-model',2,1,8,.5,1,'run','working, 1m'],['radio/parts',2,0,8,.28,.36,'end','ended 4 days ago'],
+ ['garden/compost',0,0,3,.14,.3,'end','ended 6 days ago'],['garden/greenhouse',0,1,-1,.4,1,'idle','idle 50m'],['garden/vents',0,1,12,.66,.74,'end','ended 1h ago'],
+ ['kitchen/sink',1,2,-1,.1,.2,'end','ended 11 days ago'],['kitchen/permits',1,0,14,.15,.4,'end','ended 3 days ago'],
+ ['radio/firmware',2,0,-1,.45,1,'run','working, 12m'],['radio/tests',2,0,16,.78,1,'run','working, 6m'],['radio/power',2,1,16,.6,.7,'end','ended 5h ago'],
+ ['photos/album',3,0,-1,.18,1,'idle','idle 2h'],['photos/dedupe',3,1,19,.3,.45,'end','ended 2 days ago'],['photos/captions',3,0,19,.52,1,'run','working, 9m'],['photos/faces',3,2,21,.58,.73,'end','ended 2h ago'],['photos/prints',3,0,-1,.06,.16,'end','ended 2 weeks ago'],
+ ['taxes/receipts',4,0,-1,.35,1,'ask','1 question'],['taxes/mileage',4,1,24,.55,.62,'end','ended 12h ago'],['taxes/last-year',4,0,-1,.04,.12,'end','ended 3 weeks ago'],
+ ['bike/route',5,0,-1,.48,1,'idle','idle 4h'],['bike/gears',5,2,27,.56,.68,'end','ended 6h ago'],['bike/lights',5,1,27,.8,1,'run','working, 2m'],['bike/log',5,0,-1,.2,.33,'end','ended 5 days ago']];
 let filt='all',find='',looking=false,tab='sessions',openM='';
 const logo=k=>`<svg class="logo" viewBox="0 0 24 24" style="fill:${harness[k][2]};stroke:none"><path d="${harness[k][3]}"/></svg>`;
+/* The sessions sit on the rim of a wheel whose centre is off the left edge. Rows keep a fixed distance on the rim, so a turn may hold more than a full circle's worth of them. The map shows the true circle. */
+const DOT={ask:'#eab308',run:'#3b82f6',idle:'#aaa8a0',end:'#66645e'},TURNS=60;
+let rows=[],L=0,loops=false,wheel=null,drawn='';
+function links(at,rad,c,line,dot,gap){let g='';
+ const P=(r,a)=>`${(c[0]+r*Math.cos(a)).toFixed(1)} ${(c[1]+r*Math.sin(a)).toFixed(1)}`;
+ for(const w of rows){if(!w.s)continue;const q=at(w);if(!q)continue;const [a,ap]=q,s=w.s,end=s[6]==='end',r0=rad(s[4]),r1=rad(s[5]);
+  const k=Math.sign(a-(ap??a)),up=ap===undefined?`M${P(r0,a)}`:`M${P(r0,ap)}A${r0} ${r0} 0 ${Math.abs(a-ap)>Math.PI?1:0} ${k>0?1:0} ${P(r0,a-k*gap/r0)}Q${P(r0,a)} ${P(r0+gap,a)}`;
+  g+=`<path d="${up}L${P(r1,a)}" fill="none" stroke="${PJ[s[1]][1]}" stroke-width="${line}" stroke-linecap="round" opacity="${end?.4:.9}"/>`;
+  if(dot||!end)g+=`<circle cx="${P(r1,a).replace(' ','" cy="')}" r="${dot||(s[6]==='ask'?3:2)}" fill="${DOT[s[6]]}" ${dot?'stroke="var(--s2)" stroke-width="2"':''}/>`}
+ return g}
+const mod=(v,n)=>((v%n)+n)%n;
 function drawTree(){
- const want=s=>(filt==='all'||(filt==='ask'?s[6]==='ask':s[6]!=='end'))&&s[0].includes(find),W=$('sessions').clientWidth-22,T=W*.44;
- let y=0,h='',g='';const at={};
- PJ.forEach(([n,c],p)=>{const rows=SS.map((s,i)=>[s,i]).filter(([s])=>s[1]===p&&want(s));if(!rows.length)return;
-  h+=`<div class="pj" style="color:${c}">${n}</div>`;y+=30;
-  for(const [s,i] of rows){const cy=y+16,x0=s[4]*T,x1=s[5]*T-6,end=s[6]==='end';at[i]=cy;
-   const up=at[s[3]];g+=`<path d="M${x0} ${up??cy}${up?`V${cy-8}Q${x0} ${cy} ${x0+8} ${cy}`:''}H${x1}" fill="none" stroke="${c}" stroke-width="2" opacity="${end?.4:.9}"/><circle cx="${x1}" cy="${cy}" r="5.500" fill="${{ask:'#eab308',run:'#3b82f6',idle:'#aaa8a0',end:'#66645e'}[s[6]]}" stroke="var(--s2)" stroke-width="2"/>`;
-   h+=`<button class="ss ${end?'end':''} ${i===0?'me2':''}" data-s="${i}"><b>${logo(s[2])}<span>${s[0].split('/')[1]}</span></b><small class="${s[6]==='ask'?'w':''}">${s[7]}</small></button>`;y+=46}});
+ const want=s=>(filt==='all'||(filt==='ask'?s[6]==='ask':s[6]!=='end'))&&s[0].includes(find),key=filt+'|'+find,same=key===drawn&&$('spin'),was=same?centre():null;drawn=key;
+ rows=[];L=0;const by={};
+ PJ.forEach((pj,p)=>{const got=SS.map((s,i)=>({s,i})).filter(w=>w.s[1]===p&&want(w.s));if(!got.length)return;
+  /* children follow their parent */
+  const out=[],add=w=>{out.push(w);got.filter(c=>c.s[3]===w.i).forEach(add)};got.filter(w=>!got.some(o=>o.i===w.s[3])).forEach(add);
+  L+=10;rows.push({pj,y:L+12});L+=26;for(const w of out){w.y=L+25;by[w.i]=w;w.up=by[w.s[3]];rows.push(w);L+=50}});
  const asks=SS.filter(s=>s[6]==='ask').length,runs=SS.filter(s=>s[6]!=='end').length;
- $('sessions').innerHTML=`<div class="chips">${[['all','All'],['live',`Live ${runs}`],['ask',`Needs you ${asks}`]].map(([k,l])=>`<button data-f="${k}" class="${filt===k?'on':''}">${l}</button>`).join('')}</div><div class="when"><span>week</span><span>day</span><span>hour</span><span>now</span></div><div id="tree"><svg class="ln2" width="${T}" height="${y}">${g}</svg>${h||'<p class="note">No sessions match</p>'}</div>`;
- bar2()}
+ $('sessions').innerHTML=`<div class="chips">${[['all','All'],['live',`Live ${runs}`],['ask',`Needs you ${asks}`]].map(([k,l])=>`<button data-f="${k}" class="${filt===k?'on':''}">${l}</button>`).join('')}</div><div id="spin"><div id="stage"><svg id="web"></svg>${rows.map(({pj,s,i})=>pj?`<div class="pj" style="color:${pj[1]}">${pj[0]}</div>`:`<button class="ss ${s[6]==='end'?'end':''} ${i===0?'me2':''}" data-s="${i}"><b>${logo(s[2])}<span>${s[0].split('/')[1]}</span></b><small class="${s[6]==='ask'?'w':''}">${s[7]}</small></button>`).join('')||'<p class="note" style="padding:16px">No sessions match</p>'}<div id="map" role="slider" aria-label="Place on the wheel" aria-valuemin="0" aria-valuemax="100"></div></div><div id="turn"></div></div>`;
+ const H=$('spin').clientHeight,W=$('spin').clientWidth,R=H*.85,x=W*.44;
+ loops=L>H*1.25;wheel={H,W,R,c:[x-R,H/2],T:x-6};
+ $('stage').style.height=H+'px';$('turn').style.height=(loops?L*TURNS:Math.max(0,L-H))+'px';$('map').hidden=!loops;
+ rows.forEach((w,n)=>w.el=$('stage').children[n+1]);
+ $('spin').onscroll=turn;const m=$('map');
+ m.onpointerdown=e=>{m.setPointerCapture(e.pointerId);m.onpointermove=jump;jump(e)};m.onpointerup=m.onpointercancel=()=>m.onpointermove=null;
+ go(was??by[0]?.y??rows[0]?.y??0);turn();bar2()}
+/* the place on the wheel that sits in the middle of the view */
+const centre=()=>loops?mod($('spin').scrollTop,L):Math.min(L,wheel.H)/2+$('spin').scrollTop;
+function go(y){const e=$('spin');if(!loops)return e.scrollTop=y-wheel.H/2;
+ const d=mod(y-e.scrollTop+L/2,L)-L/2;e.scrollTop=e.scrollTop<L?L*TURNS/2+y:e.scrollTop+d}
+const jump=e=>{const b=$('map').getBoundingClientRect(),a=Math.atan2(e.clientY-b.top-b.height/2,e.clientX-b.left-b.width/2)+Math.PI/2;go(mod(a/2/Math.PI,1)*L)};
+function turn(){
+ const {H,W,R,c,T}=wheel,mid=centre(),off=y=>loops?mod(y-mid+L/2,L)-L/2:y-mid,far=R*Math.asin(H/2/R)+30,rad=t=>R-T*(1-t);
+ const g=[['hour',.75],['day',.5],['week',.25]].map(([n,t])=>{const r=rad(t),y=Math.max(14,H/2-Math.sqrt(Math.max(0,r*r-(16-c[0])**2)));return [`<circle cx="${c[0]}" cy="${c[1]}" r="${r}" fill="none" stroke="var(--s3)"/>`,`<text class="t" x="6" y="${y+4}">${n}</text>`]});
+ $('web').innerHTML=g.map(v=>v[0]).join('')+links(w=>{const d=off(w.y),u=w.up?d-(w.y-w.up.y):undefined;return Math.min(d,u??d)>far||Math.max(d,u??d)<-far?null:[d/R,u===undefined?u:u/R]},rad,c,2,5.5,8)+g.map(v=>v[1]).join('');
+ for(const w of rows){const d=off(w.y),a=d/R,on=Math.abs(d)<far;w.el.style.visibility=on?'':'hidden';if(!on)continue;
+  const x=c[0]+R*Math.cos(a)+10,y=c[1]+R*Math.sin(a),room=W-x-8-(loops&&y>H-122?98:0);
+  w.el.style.transform=`translate(${x}px,${y-(w.pj?12:22)}px)`;w.el.style.maxWidth=room+'px'}
+ if(!loops)return;
+ const A=y=>y/L*2*Math.PI-Math.PI/2,h=(far-30)/L*2*Math.PI,m=A(mid),P=(r,a)=>`${56+r*Math.cos(a)} ${56+r*Math.sin(a)}`;
+ $('map').ariaValueNow=Math.round(mid/L*100);
+ $('map').innerHTML=`<svg viewBox="0 0 112 112"><path d="M56 56L${P(53,m-h)}A53 53 0 ${h>Math.PI/2?1:0} 1 ${P(53,m+h)}Z" fill="var(--s4)"/>${links(w=>[A(w.y),w.up&&A(w.up.y)],t=>10+36*t,[56,56],1.2,0,1.5)}</svg>`}
 const MC=[['oak','server, always on',34,61,48,'5 sessions','42 of 42 services',[['CPU temperature','52°C'],['Network','1.2 MB/s down'],['Disk free','940 GB of 1.8 TB']]],
  ['fern','big builds',88,72,91,'3 sessions','18 of 19 services',[['CPU temperature','78°C'],['Graphics card','64%, 71°C'],['Disk free','86 GB of 1 TB'],['Failed service','search']],1],
  ['moss','sign-ins and approvals',6,38,22,'','11 of 11 services',[['CPU temperature','44°C'],['Disk free','390 GB of 500 GB']]],
