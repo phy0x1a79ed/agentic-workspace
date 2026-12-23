@@ -757,13 +757,19 @@ impl Convo<'_> {
         }
     }
 
+    /// The task the terminal names while a turn runs: the first one in progress.
+    fn task(&self) -> Option<Value> {
+        let tasks = if self.sidechain() { vec![] } else { crate::hook_report::task_items(&self.home.root, &self.who.uuid) };
+        tasks.into_iter().find(|t| t["status"] == "in_progress").map(|t| t["subject"].clone())
+    }
+
     async fn answer(&self, page: Page, state: String, facts: Facts) -> Value {
         let settings = records::read_json(&self.home.settings());
         let context = facts.model.as_deref().zip(facts.used).map(|(model, used)| json!({"used": used, "limit": window_of(model, used, &self.launch, &settings)}));
         json!({
             "ok": true, "items": page.items, "start": (page.start > 0).then(|| self.cursor(page.start)), "end": self.cursor(page.end),
             "state": state, "queued": if state == "stopped" { vec![] } else { facts.queued }, "live": [], "model": facts.model, "effort": facts.effort.or_else(|| self.launch.effort.clone()),
-            "context": context,
+            "context": context, "task": self.task(),
         })
     }
 
@@ -993,7 +999,13 @@ mod tests {
         fx.append(&[user("u1", json!("go")), queue("enqueue", Some("<pasted_content id=\"p1\">\nand then this\n</pasted_content id=\"p1\">")), queue("enqueue", None)]);
         // The end of a background task waits in the same queue, and nobody sent it.
         fx.append(&[queue("enqueue", Some("<task-notification>\n<status>completed</status>\n</task-notification>"))]);
+        let tasks = fx.home.root.join("tasks").join(UUID);
+        std::fs::create_dir_all(&tasks).unwrap();
+        for (id, status) in [("1", "completed"), ("10", "in_progress"), ("2", "in_progress")] {
+            std::fs::write(tasks.join(format!("{id}.json")), json!({"id": id, "subject": format!("task {id}"), "status": status}).to_string()).unwrap();
+        }
         let waiting = fx.read_as(Some(pid), json!({})).await;
+        assert_eq!(waiting["task"], "task 2");
         assert_eq!(waiting["queued"].as_array().unwrap().iter().map(|q| q["text"].as_str().unwrap()).collect::<Vec<_>>(), ["and then this", ""]);
         fx.append(&[queue("remove", Some("and then this")), queued_command("q1", "and then this"), queue("dequeue", None)]);
         let taken = fx.read_as(Some(pid), json!({})).await;

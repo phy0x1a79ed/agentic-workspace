@@ -55,6 +55,8 @@ export interface ConvPage {
   model: string | null;
   effort: string | null;
   context: { used: number; limit: number } | null;
+  /** The task in progress, from the session's own list. */
+  task?: string | null;
 }
 
 export interface Me { subject: string; signed_in_until: number; approver_origin: string }

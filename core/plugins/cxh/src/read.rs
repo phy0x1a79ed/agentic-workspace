@@ -582,6 +582,7 @@ struct Snap {
     state: &'static str,
     queued: Vec<Value>,
     live: Vec<Value>,
+    task: Option<String>,
 }
 
 struct Convo<'a> {
@@ -598,8 +599,9 @@ impl Convo<'_> {
     fn snap(&self) -> Snap {
         let (state, live) = (self.app.state_of(&self.rec), self.app.live(&self.rec));
         let queued = live.queued.iter().map(|q| json!({"text": q.text, "at": q.at})).collect();
+        let task = live.todos.iter().find(|(_, state)| *state == "in_progress").map(|(step, _)| step.clone());
         let live = live.drafts.iter().map(|d| json!({"id": d.id, "kind": "text", "text": d.text})).collect();
-        Snap { state, queued: if matches!(state, "busy" | "waiting") { queued } else { vec![] }, live }
+        Snap { state, queued: if matches!(state, "busy" | "waiting") { queued } else { vec![] }, live, task }
     }
 
     async fn context(&self) -> io::Result<Option<Value>> {
@@ -613,7 +615,7 @@ impl Convo<'_> {
         Ok(json!({
             "ok": true, "items": page.items, "start": (page.start > 0).then(|| self.cursor(page.start)), "end": self.cursor(page.end),
             "state": snap.state, "queued": snap.queued, "live": snap.live, "model": self.rec.model, "effort": self.rec.effort,
-            "context": self.context().await?,
+            "context": self.context().await?, "task": snap.task,
         }))
     }
 
@@ -984,7 +986,9 @@ mod tests {
         delta("Hel");
         delta("lo");
         fx.app.server.tracker.enqueued(THREAD, Queued { entry: "e1".into(), client_id: "q1".into(), text: "next".into(), at: 5 });
+        fx.notice("turn/plan/updated", json!({"threadId": THREAD, "plan": [{"step": "First", "status": "completed"}, {"step": "Second", "status": "inProgress"}]}));
         let page = fx.read(json!({})).await;
+        assert_eq!(page["task"], "Second");
         assert_eq!((page["state"].clone(), page["live"].clone(), page["queued"].clone()), (json!("busy"), json!([{"id": "a1", "kind": "text", "text": "Hello"}]), json!([{"text": "next", "at": 5}])));
         fx.notice("item/completed", json!({"threadId": THREAD, "item": {"type": "agentMessage", "id": "a1", "text": "Hello"}}));
         fx.notice("item/completed", json!({"threadId": THREAD, "item": {"type": "userMessage", "id": "u9", "clientId": "q1", "content": []}}));

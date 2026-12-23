@@ -22,6 +22,33 @@ function feedback(step: Step | undefined, result: Result): string | null {
 
 const systemNote = (it: Extract<Item, { kind: 'user' }>) => it.from === 'system';
 
+const COMPACTED = 'The conversation was compacted';
+export const isCompact = (text: string) => /^\/compact\b/.test(text.trim());
+const isBoundary = (it: Item) => it.kind === 'notice' && it.text === COMPACTED;
+const callsCompact = (it: Item) => it.kind === 'tool' && /(^|__)(reflection|harness-cc)$/.test(it.tool) && it.title.endsWith(' compact');
+
+/** Whether the session asked for a compaction of its own since the last one before `end`. */
+export function compactsItself(items: Item[], end = items.length): boolean {
+  for (let i = end - 1; i >= 0 && !isBoundary(items[i]); i--) if (callsCompact(items[i])) return true;
+  return false;
+}
+
+/** Claude Code records `/compact` after the compaction it caused. Put it before, or leave it out when the session sent it itself. */
+function settleCompactions(items: Item[]): Item[] {
+  const out: Item[] = [];
+  let boundary = -1;
+  for (const it of items) {
+    if (it.kind === 'user' && isCompact(it.text) && boundary >= 0 && it.at <= out[boundary].at) {
+      if (!compactsItself(out, boundary)) out.splice(boundary, 0, it);
+      boundary = -1;
+      continue;
+    }
+    if (isBoundary(it)) boundary = out.length;
+    out.push(it);
+  }
+  return out;
+}
+
 /** Consecutive tool calls, their results and system messages become one fold. A subagent's start and end stand on their own. */
 export function buildRows(items: Item[]): Row[] {
   const rows: Row[] = [];
@@ -37,7 +64,7 @@ export function buildRows(items: Item[]): Row[] {
     return steps;
   };
 
-  for (const it of items) {
+  for (const it of settleCompactions(items)) {
     if (it.kind === 'agent') {
       steps = null;
       rows.push({ kind: 'agent', key: it.id, title: it.title, event: it.event, text: it.text });

@@ -389,6 +389,11 @@ pub struct Child {
     pub mode: String,
 }
 
+/// The task in progress, from the todos of a session's row.
+fn task_of(todos: &Value) -> Value {
+    todos.as_array().into_iter().flatten().find(|t| t["status"] == "in_progress").map_or(Value::Null, |t| t["subject"].clone())
+}
+
 struct Convo<'a> {
     s: &'a Sessions,
     fork_id: String,
@@ -484,7 +489,7 @@ impl Convo<'_> {
             "start": start.map(|s| self.cursor(s)), "end": self.cursor(end),
             "state": state, "queued": queued, "live": facts.live,
             "model": facts.model.or_else(|| row_text("model")), "effort": facts.effort.or_else(|| row_text("effort")),
-            "context": facts.context,
+            "context": facts.context, "task": task_of(&self.row["todos"]),
         })
     }
 
@@ -779,6 +784,12 @@ mod tests {
         assert_eq!(page["items"][6]["input"], "ls -la");
         let file = page["items"].as_array().unwrap().iter().find(|i| i["kind"] == "file").unwrap();
         assert_eq!((file["path"].clone(), file["caption"].clone(), file["id"].clone()), (json!("/tmp/report.txt"), json!("the report"), json!("t4")));
+    }
+
+    #[test]
+    fn the_task_is_the_first_todo_in_progress() {
+        let todos = crate::sessions::card_todos(&json!([{"content": "a", "status": "completed"}, {"content": "b", "status": "in_progress"}, {"content": "c", "status": "in_progress"}]));
+        assert_eq!((task_of(&json!(todos)), task_of(&json!([]))), (json!("b"), Value::Null));
     }
 
     #[tokio::test]
