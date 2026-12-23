@@ -14,7 +14,7 @@ name
 
 ## Waiting on the user
 
-- authenticator trial: step 1 is the app alone on his phone with made-up accounts. Step 2 is the relay on deneb, the plugin on alcor and the sync program on capella or lyra. Step 3 is a week connected. Asked on 2026-12-21 to start step 1. The signing keys get copied off altair first.
+- authenticator trial: step 1 passed on 2026-12-23. Latchkey is on his phone (SM-S942W, Android 17), installed by USB through capella. He said "looks good". Step 2 is being set up by a subagent: the relay on deneb at latchkey (direct) and latchkey-cf (through Cloudflare) under his domain, his choice A on 2026-12-23, through the deneb_station role in scope `cloud/latchkey-relay`. Also the plugin on alcor under its own account, and latchkey-sync on capella. He pairs once it is ready.
 - name: Iris, Milo, Wren, his own pick, or later with the secretary.
 - Tony renews mizar's Claude sign-in by hand between 2026-12-19 and 2026-12-22, because `credentials` will not exist by then. He was told on 2026-12-17.
 
@@ -61,7 +61,7 @@ Both builders finished on 2026-12-19 and were retired on 2026-12-20 at Tony's re
 - Fixes for Opus's build, checked in its code by this session: the reminder makes the plugin drop every later answer until it reconnects (`service.py` `on_frame`, `pairing.py` `mark_reminded`), the inherited export can write all keys without a password, an answered code can still be collected after a cut-off, and `adb` is not limited to USB.
 - Fixes from the reviews, not checked: the unlocked app stays open for 30 s after leaving it, the pairing prompt does not name the relay, setup does not ask for the battery exemption, and the plugin needs an account of its own.
 - License: 107 upstream files carry BUSL-1.1 headers, the first from August 2026, while LICENSE and README say GPL-3.0. 105 of them are in Opus's build, the Keystore code included. Upstream has no BUSL text in the repository.
-- The signing keys of Opus's build exist only on altair under `/tmp/scratch/authenticator-opus`.
+- The signing keys of Opus's build are copied to mizar, `~/.local/share/latchkey-signing/` (0700), and still on altair.
 
 ## Closed
 
