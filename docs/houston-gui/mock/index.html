@@ -212,14 +212,22 @@ input::-webkit-search-cancel-button{display:none}
 
 /* A wide screen: the same parts, side by side. Home is the left column, the chat the middle one, and Status and Exhibits the right one.
    The side columns are a shade darker, so that nothing needs a line between them. */
-.desk:is([i=phone],#_){--wl:380px;--wr:380px;--nav:62px;padding:0 var(--wr) 0 var(--wl)}
+.desk:is([i=phone],#_){--wl:380px;--wr:380px;--bar:72px;--nav:0px;padding:0 var(--wr) 0 var(--wl)}
 .desk :is([i=home],[i=drop],[i=sub],[i=picks],#_){--bg:#1b1b1a;transform:none;visibility:visible;transition:none;z-index:4;background:var(--bg)}
-.desk :is([i=home],#_){inset:0 auto 0 0;width:var(--wl)}
-.desk :is([i=drop],[i=sub],[i=picks],#_){--h:0px;inset:0 0 0 auto;width:var(--wr)}
+.desk :is([i=home],#_){inset:0 auto 0 0;width:var(--wl);padding-top:var(--bar)}.desk :is([i=home],[i=drop],#_){--h:var(--bar)}
+/* one navigation bar runs across the top of all three columns. The open view's name is a tab that stands on its page. */
+.desk .rail{inset:0 0 auto;height:var(--bar);padding:0 14px;align-items:flex-end;gap:4px}
+.desk .rail button{flex-direction:row;gap:8px;height:50px;font-size:15px}.desk .rail i{width:24px}.desk .rail .cut.on i{width:32px}.desk .rail .bdg{right:-7px}
+.desk .rail .on:not(.cut){border-radius:16px 16px 0 0}.desk .rail .on:not(.cut)::before,.desk .rail .on:not(.cut)::after{top:auto;bottom:0;background:radial-gradient(circle at 0 0,transparent 11.5px,var(--bg) 12px)}
+.desk :is([i=new],#_){order:-1;flex:none;width:62px;height:62px;margin:0 8px 5px 0}.desk :is([i=new],#_) i{inset:0;margin:0;width:62px;height:62px}.desk :is([i=new],#_) svg{width:48px;height:13px}
+.desk .tabs{top:var(--bar)}.desk :is([i=hh],#_){top:calc(var(--bar) + 40px)}.desk :is([i=hh],#_).look{top:var(--bar)}.desk :is([i=conn],#_){bottom:8px}
+.desk :is([i=sure],#_){inset:calc(var(--bar) + 10px) 10px auto;--at:calc((100% - 8px)/6 + 4px)}.desk :is([i=sure],#_)::after{top:auto;bottom:calc(100% - 1px);transform:scaleY(-1)}
+.desk.fresh .rail:not([i=hrail]) button{visibility:hidden}
+.desk :is([i=drop],#_){inset:0 0 0 auto;width:var(--wr)}.desk :is([i=sub],[i=picks],#_){inset:var(--bar) 0 0 auto;width:var(--wr)}
 .desk :is([i=sub],#_):not(.on){visibility:hidden}.desk :is([i=sub],#_){z-index:5}
 .desk :is([i=back],[i=more],[i=gauge],[i=try],[i=kb],#_){display:none!important}
-.desk :is([i=top],#_){left:var(--wl);right:var(--wr);padding:10px max(18px,calc((100% - var(--wl) - var(--wr) - 736px)/2)) 16px}.desk :is([i=who],#_){cursor:default}
-.desk :is([i=msgs],#_){padding:84px max(24px,calc((100% - 720px)/2)) 18px}
+.desk :is([i=top],#_){left:var(--wl);right:var(--wr);padding:10px max(18px,calc((100% - var(--wl) - var(--wr) - 736px)/2)) 0;height:var(--bar);background:var(--s2)}.desk :is([i=who],#_){cursor:default}
+.desk :is([i=msgs],#_){padding:calc(var(--bar) + 20px) max(24px,calc((100% - 720px)/2)) 18px}
 .desk :is([i=foot],#_),.desk.typing :is([i=foot],#_){width:min(752px,calc(100% - 32px));margin:0 auto 16px;border-radius:26px;padding:4px 6px}
 .desk :is([i=toast],#_){left:calc(50% + (var(--wl) - var(--wr))/2);max-width:420px}
 /* a new session has no Status yet, so its choices have the right column */
@@ -613,7 +621,7 @@ function drawTree(){
   slices.push([pj[1],from,L])});
  if(sel>=0&&!joins().includes(lk))lk=joins()[0]??-1;
  $('sessions').innerHTML=`<div i="spin"><div i="stage"><svg i="web"></svg>${rows.map(({pj,s,i,all,run,fold})=>pj?`<div class="pj">${pj[0]}</div>`:all?`<button class="run" data-r="${run}" aria-expanded="${run===peek}">${all.length} session${all.length>1?"s":""}</button>`:fold?'<i></i>':s[6]==='end'?`<button class="ss end" data-s="${i}"><span>${s[0].split('/')[1]}</span>${rel?`<small${i===sel?'':` data-k="${i}"`}>${rel.get(i)}${i===sel?'':' ›'}</small>`:''}</button>`:`<button class="ss ${i===(rel?sel:0)?'me2':''}" data-s="${i}"><b>${logo(s[2])}<span>${s[0].split('/')[1]}</span></b>${rel?`<small${i===sel?'':` data-k="${i}"`}>${rel.get(i)}${i===sel?'':' ›'}</small>`:''}</button>`).join('')||'<p class="note" style="padding:16px">No sessions match</p>'}<div i="haze"></div><svg i="axis"></svg><div i="map" role="slider" aria-label="Place on the wheel" aria-valuemin="0" aria-valuemax="100"></div></div><div i="turn"></div></div>${card()}`;
- const H=$('spin').clientHeight,W=$('spin').clientWidth,R=H*1.7,x=W*.44;
+ const H=$('spin').clientHeight,W=$('spin').clientWidth,R=H*1.7,x=(desk?380:W)*.44;
  loops=L>H*1.25;if(!loops){for(const w of rows)w.y+=90;L+=90}wheel={H,W,R,c:[x-R,H/2],T:x-6};
  $('stage').style.height=H+'px';$('turn').style.height=(loops?L*TURNS:Math.max(0,L-H)+($('conn')?$('conn').offsetHeight+60:0))+'px';$('map').hidden=!loops;
  rows.forEach((w,n)=>w.el=$('stage').children[n+1]);
