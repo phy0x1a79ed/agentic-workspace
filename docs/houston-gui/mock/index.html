@@ -230,7 +230,7 @@ input::-webkit-search-cancel-button{display:none}
 .desk :is([i=back],[i=more],[i=gauge],[i=try],[i=kb],#_){display:none!important}
 .desk :is([i=top],#_){left:var(--wl);right:var(--wr);padding:10px max(18px,calc((100% - var(--wl) - var(--wr) - 736px)/2)) 0;height:var(--bar);background:var(--s2)}.desk .r1{height:100%}.desk :is([i=who],#_){min-height:0}
 /* the model has a strip of its own under the title */
-.desk :is([i=who],#_) small{position:absolute;inset:var(--bar) 0 auto;height:var(--strip);margin:0;padding:0 max(24px,calc((100% - 720px)/2));background:var(--s1)}
+.desk :is([i=who],#_) small{position:absolute;inset:var(--bar) 0 auto;height:var(--strip);margin:0;padding:0 max(24px,calc((100% - 720px)/2));-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px);background:color-mix(in srgb,var(--bg) 40%,transparent)}
 .desk :is([i=who],#_){cursor:default}
 .desk :is([i=msgs],#_){padding:calc(var(--bar) + var(--strip) + 16px) max(24px,calc((100% - 720px)/2)) 18px}
 .desk :is([i=foot],#_),.desk.typing :is([i=foot],#_){width:min(752px,calc(100% - 32px));margin:0 auto 16px;border-radius:26px;padding:4px 6px}
