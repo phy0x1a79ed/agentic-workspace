@@ -87,6 +87,14 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 :is([i=kb],#_) span{flex:0 1 32px;background:#333;border-radius:6px;display:grid;place-items:center;font-size:18px}
 :is([i=kb],#_) .sp{flex-basis:190px;font-size:13px}
 
+/* a new session: an empty chat, with what it will run on above the message box */
+.fresh :is([i=top],#_) :is([i=more],[i=gauge],[i=try],small),.fresh .work,.fresh .old,.born .old,.born :is([i=top],#_) .bdg{display:none}.fresh .who{pointer-events:none}.born :is([i=gauge],#_) .c{width:2%!important}
+:is([i=line],#_){display:flex;flex-wrap:wrap;gap:0 14px;padding:0 6px}:is([i=line],#_) button{display:flex;align-items:center;gap:7px;min-height:40px;font-size:14px;color:var(--tx2)}:is([i=line],#_) svg:last-child{width:15px;height:15px;transition:transform .2s}:is([i=line],#_) [aria-expanded=true] svg:last-child{transform:rotate(180deg)}
+.fresh :is([i=foot],#_):has(~:is([i=picks],#_):not([hidden])){padding-bottom:4px}
+:is([i=picks],#_){flex:none;max-height:76%;overflow-y:auto;overscroll-behavior:contain;background:var(--s2);padding:4px 14px calc(22px + env(safe-area-inset-bottom,0px))}
+:is([i=picks],#_) h4{display:flex;align-items:center;gap:8px;margin:14px 0 6px;font-size:14px;font-weight:400;color:var(--tx2)}:is([i=picks],#_) h4:first-child{margin-top:8px}:is([i=picks],#_) h4 span{margin-left:auto;color:var(--tx3)}
+.chips{display:flex;flex-wrap:wrap;gap:8px}.chips button{background:var(--s3);border-radius:14px;min-height:44px;padding:0 15px}.chips .on{background:var(--ac);color:#fff}.chips :disabled{opacity:.45;cursor:default}.chips.even button{flex:1}
+
 .logo{width:16px;height:16px;flex:none;overflow:visible}
 .plus{font-style:normal;font-weight:600;color:var(--tx)}.plus:empty{display:none}
 /* the top bar pulled down over the whole screen */
@@ -241,6 +249,7 @@ input::-webkit-search-cancel-button{display:none}
   </header>
   <div i="msgs"></div>
   <footer i="foot">
+    <div i="line" hidden></div>
     <div i="box">
       <button class="ic" i="share" aria-label="Share"></button>
       <textarea i="text" rows="1" placeholder="Message" aria-label="Message"></textarea>
@@ -253,6 +262,7 @@ input::-webkit-search-cancel-button{display:none}
     </div>
   </footer>
   <div i="panel" hidden></div>
+  <div i="picks" hidden></div>
   <div i="kb" aria-hidden="true"></div>
   <div i="drop" role="dialog" aria-label="Session overview">
     <div class="in v" i="exhibits" hidden></div>
@@ -454,7 +464,7 @@ function sub(k,i){seen=[k,i];const [n,t,body,now]=run[k][i],[,m]=harness[hk];$('
  $('sub').inert=false;$('sub').classList.add('on');$('smsgs').scrollTop=1e5}
 const unsub=()=>{seen=null;$('sub').classList.remove('on');$('sub').inert=true};
 $('sback').innerHTML=ic('back');$('sback').onclick=unsub;
-$('status').onclick=e=>{const w=e.target.closest('[data-w]');if(w)sub(w.dataset.w,w.dataset.i);if(e.target.closest('[i=why]')){why2=!why2;drawStatus();bar()}if(e.target.closest('[i=fork]'))toast('The new session page opens with this session as its parent');if(e.target.closest('[i=term]'))toast('The terminal opens in ~/garden/planner')};
+$('status').onclick=e=>{const w=e.target.closest('[data-w]');if(w)sub(w.dataset.w,w.dataset.i);if(e.target.closest('[i=why]')){why2=!why2;drawStatus();bar()}if(e.target.closest('[i=fork]')){show('');fresh({from:'garden/planner'})};if(e.target.closest('[i=term]'))toast('The terminal opens in ~/garden/planner')};
 const views=['status','exhibits'];let view='',kept='status';
 function show(v){
  const top=$('top'),was=view;view=v;sure(false);
@@ -683,7 +693,7 @@ const CHECKED='3:00 pm',LOAD={};NET.forEach(([n,,st],i)=>{const [k,all]=SLOTS[n]
 function load(){const w=SLICE*.43;return NET.map(([n])=>{const l=LOAD[n],a=AT[n],d=Math.sin(a)>.05?-1:1,bar=(u,v,c)=>v>u?`<path d="${bend(122,a+d*w*(u/50-1),a+d*w*(v/50-1))}" stroke="${c}"/>`:'';return `<g fill="none" stroke-width="7" opacity="${linked(n)?1:.25}">${bar(0,100,'var(--s3)')}${l?bar(l[0],l[0]+l[1],'#77756e')+bar(0,l[0],'var(--ac)'):''}</g>`}).join('')+jobOn.map((i,k)=>{const j=JOBS[i],p=pol(117,AT[j[3]]),q=pol(117,AT[j[2]]),same=jobOn.slice(0,k).filter(o=>JOBS[o][2]===j[2]&&JOBS[o][3]===j[3]).length,d=Math.hypot(q[0]-p[0],q[1]-p[1])||1,c=[180+(p[1]-q[1])/d*30*same,180+(q[0]-p[0])/d*30*same];return `<path d="M${xy(p)}Q${xy(c)} ${xy(q)}" fill="none" stroke="var(--ac)" stroke-width="4" class="go ${j[4]?'':'hold'}" stroke-dasharray="1 9"/>`}).join('')}
 function drawNet(){const m=NET.find(k=>k[0]===netM),ls=(f,t,k)=>WAY.filter(w=>w[f]===netM&&(!k||w[2]===k)).map(w=>w[t]+(w[3]==='down'?' (no answer)':w[3]==='zz'?' (not connected)':w[3]==='login'?' (logged out)':'')).join(', '),row=(t,v)=>v?`<h4>${t}</h4><p>${v}</p>`:'',swatch=k=>`<svg viewBox="0 0 24 10"><path fill="${tint(k)}" stroke="none" d="${m?'M1 4.400L14 4L23 1.800V8.200L14 6L1 5.600Z':'M1 4.200H23V5.800H1Z'}"/></svg>`;
  return `<div class="net"><svg viewBox="10 10 340 340">${ARCS.map(([g,a,b],i)=>`<path d="${bend(146,a+.03,b-.03)}" fill="none" stroke="#77756e" stroke-width="2"/>${along('g'+i,g,152,(a+b)/2,.7,'gr')}`).join('')}<clipPath id="${ringId}-in"><circle cx="180" cy="180" r="118.700"/></clipPath><g clip-path="url(#${ringId}-in)">${PAIRS.map(wire).sort((a,b)=>b.includes(tint('service'))-a.includes(tint('service'))).join('')}</g>${load()}${NET.map(([n,,st])=>along(n,n,130,AT[n],SLICE*.75,`${st} ${n===netM?'on':''} ${linked(n)?'':'far'}`)).join('')}</svg>${NET.map(([n,k,st])=>{const [x,y]=pol(130,AT[n]);return `<button data-n="${n}" aria-pressed="${n===netM}" aria-label="${n}, ${k}${st==='down'?', no answer':st==='zz'?', off':st==='login'?', logged out':''}" style="left:${(x-10)/3.4}%;top:${(y-10)/3.4}%"></button>`}).join('')}</div><div class="key"><span>${swatch('shell')}SSH login</span><span>${swatch('service')}service only</span></div><div class="key"><span><b style="background:var(--ac)"></b>my load, live</span><span><b style="background:#77756e"></b>all other load, checked hourly</span></div>`+
- (m?`<div class="what"><h3>${m[0]}</h3>${m[5]?`<p style="color:#ff9d9d">${m[5]}</p>`:''}${LOAD[netM]?(([a,b])=>`<div class="lab2"><span>${m[1]==='cluster'?'Allocation':'Load'}</span><span>${a.toFixed(0)}% mine, ${(a+b).toFixed(0)}% in all</span></div><div class="g g2"><i class="c" style="width:${a}%"></i><i style="width:${b}%;background:#77756e"></i></div><p class="note">All other load was checked at ${CHECKED}</p>`)(LOAD[netM]):''}${row('Logs in to',ls(0,1,'shell'))}${row('Uses services on',ls(0,1,'service'))}${row('Reached from',ls(1,0))}${SLOTS[netM]?row('Outsourced work',`${SLOTS[netM][0]} of ${SLOTS[netM][1]} slots busy`)+jobs(j=>j[3]===netM):''}${row('Can run',m[3])}${row('Key systems on it',m[4])}${m[6]?`<button class="term" data-a="${m[6]} asks first">${ic('up')}${m[6]}</button>`:m[2]||m[1]==='cluster'?'':`${/Claude/.test(m[3])?`<button class="term" data-a="A new session opens on ${m[0]}">${ic('plus')}New session here</button>`:''}<button class="term" data-a="A terminal opens on ${m[0]}">${ic('term')}Open terminal</button>`}</div>`
+ (m?`<div class="what"><h3>${m[0]}</h3>${m[5]?`<p style="color:#ff9d9d">${m[5]}</p>`:''}${LOAD[netM]?(([a,b])=>`<div class="lab2"><span>${m[1]==='cluster'?'Allocation':'Load'}</span><span>${a.toFixed(0)}% mine, ${(a+b).toFixed(0)}% in all</span></div><div class="g g2"><i class="c" style="width:${a}%"></i><i style="width:${b}%;background:#77756e"></i></div><p class="note">All other load was checked at ${CHECKED}</p>`)(LOAD[netM]):''}${row('Logs in to',ls(0,1,'shell'))}${row('Uses services on',ls(0,1,'service'))}${row('Reached from',ls(1,0))}${SLOTS[netM]?row('Outsourced work',`${SLOTS[netM][0]} of ${SLOTS[netM][1]} slots busy`)+jobs(j=>j[3]===netM):''}${row('Can run',m[3])}${row('Key systems on it',m[4])}${m[6]?`<button class="term" data-a="${m[6]} asks first">${ic('up')}${m[6]}</button>`:m[2]||m[1]==='cluster'?'':`${/Claude/.test(m[3])?`<button class="term" data-new="${m[0]}">${ic('plus')}New session here</button>`:''}<button class="term" data-a="A terminal opens on ${m[0]}">${ic('term')}Open terminal</button>`}</div>`
  :`<div class="what">${NET.filter(k=>k[5]).map(k=>`<div class="sv ${k[2]==='down'?'bad':''}"><i ${k[2]==='down'?'':'style="background:var(--warn)"'}></i>${k[0]}<span>${k[5]}</span></div>`).join('')}<div class="lab2"><span>Outsourced work</span><span>${Object.values(SLOTS).reduce((a,k)=>a+k[0],0)} of ${Object.values(SLOTS).reduce((a,k)=>a+k[1],0)} slots busy</span></div>${jobs(()=>1)||'<p class="note">Nothing is running</p>'}</div>`)}
 /* outsourced jobs, under the session that sent them */
 const jobs=ok=>[...new Set(JOBS.filter(ok).map(j=>j[1]))].map(who=>`<button class="job sender" data-who="${who}" aria-pressed="${JOBS.every((j,i)=>(j[1]===who)===jobOn.includes(i))}">${who}</button>`+JOBS.map((j,i)=>j[1]!==who||!ok(j)?'':`<button class="job" data-j="${i}" aria-pressed="${jobOn.includes(i)}"><span>${j[0]}<em>on ${j[3]} for ${j[2]}</em></span><small><span>${j[5]}</span></small>${j[4]?`<span class="g"><i class="c" style="width:${j[4]}%"></i></span>`:''}</button>`).join('')).join('');
@@ -701,43 +711,67 @@ function drawHead(){$('hh').hidden=tab!=='sessions';$('srail').hidden=tab==='ses
  $('hh').innerHTML=looking?`<input i="q" type="search" placeholder="Search sessions" aria-label="Search sessions" value="${find}"><button class="rd" i="qx" aria-label="Close the search">${ic('x')}</button>`:`<button class="rd" i="qo" aria-label="Search sessions">${ic('find')}</button><button class="rd" i="inf" aria-label="Show relationships" aria-pressed="${info}">${ic('info')}</button>`;if(looking)$('q').focus()}
 nav('hrail',[['sessions','tree','Sessions',''],['new','plus','New','','i="new"'],['machines','gear','Systems','']]);
 function overview(t){tab=t;looking=false;find='';for(const b of $('hrail').children){const on=b.dataset.v===t;if(b.getAttribute('i')==='new')continue;b.classList.toggle('on',on);$(b.dataset.v).hidden=!on}drawHead();t==='sessions'?drawTree():drawMachines()}
-function home(on){text.blur();$('home').classList.toggle('off',!on);if(on)overview(tab);else bottom()}
-$('hrail').onclick=e=>{const v=e.target.closest('button')?.dataset.v;if(v==='new')toast('The new session page comes next');else if(v)overview(v)};
+function home(on){text.blur();unfresh();$('home').classList.toggle('off',!on);if(on)overview(tab);else bottom()}
+$('hrail').onclick=e=>{const v=e.target.closest('button')?.dataset.v;if(v==='new')fresh({focus:1});else if(v)overview(v)};
 $('hh').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.getAttribute('i')==='inf'){info=!info;drawHead();if(!info&&sel>=0)select(-1);else if(info)toast('Tap a session to see what it relates to');return}sel=-1;looking=b.getAttribute('i')==='qo';find='';drawHead();drawTree()};
 $('hh').oninput=e=>{find=e.target.value.trim().toLowerCase();drawTree()};
 $('sessions').onclick=e=>{const k=e.target.closest('[data-k]'),o=e.target.closest('[data-go]');const n=e.target.closest('[data-by]');if(n)return $('pages').scrollBy({left:n.dataset.by*$('pages').clientWidth,behavior:'smooth'});if(k)return link(+k.dataset.k);if(o){home(false);return toast('Every sample session opens the same chat')}if(e.target.closest('[i=conn]'))return;
  const s=e.target.closest('[data-s]'),r=e.target.closest('[data-r]');if(r){peek=+r.dataset.r===peek?-1:+r.dataset.r;return drawTree()}if(!s){if(e.target.closest('[i=map]')||find)return;if(sel>=0)return select(-1);
   if(peek>=0){peek=-1;drawTree()}return}else if(info&&+s.dataset.s!==sel)select(+s.dataset.s);else{peek=-1;home(false);if(s.dataset.s!=='0')toast('Every sample session opens the same chat')}};
 $('srail').onclick=e=>{const w=e.target.closest('[data-w]')?.dataset.w;if(w){sview=w;pickSvc=false;$('machines').scrollTop=0;drawMachines()}};
-$('machines').onclick=e=>{const v=e.target.closest('[data-sv]'),jb=e.target.closest('[data-j],[data-who]');const hd=e.target.closest('[data-hid]');if(hd){const i=+hd.dataset.hid;hid.has(i)?hid.delete(i):hid.add(i);return drawMachines()}if(e.target.closest('[data-pick]')){pickSvc=!pickSvc;$('machines').scrollTop=0;return drawMachines()}if(e.target.closest('[data-run]')){runAt=((runAt<0?CO.find(c=>c[7])[7][2]:runAt)+1)%RUNS.length;return drawMachines()}if(v){svcAt=+v.dataset.sv===svcAt?-1:+v.dataset.sv;return drawMachines()}if(jb){const l=JOBS.flatMap((j,i)=>jb.dataset.who?j[1]===jb.dataset.who?[i]:[]:i===+jb.dataset.j?[i]:[]);jobOn=l.join()===jobOn.join()?[]:l;netM='';$('machines').scrollTop=0;return drawMachines()}const a=e.target.closest('[data-a]'),m=e.target.closest('[data-m]'),n=e.target.closest('[data-n]');if(a)toast(a.dataset.a);else if(e.target.closest('[i=now]')){cutAt=-1;read()}else if(m){openM=openM===m.dataset.m?'':m.dataset.m;drawMachines()}else if(n||(netM||jobOn.length)&&sview==='net'&&e.target.closest('.net')){jobOn=[];netM=n&&n.dataset.n!==netM?n.dataset.n:'';drawMachines()}};
+$('machines').onclick=e=>{const nw=e.target.closest('[data-new]');if(nw)return fresh({on:nw.dataset.new,focus:1});const v=e.target.closest('[data-sv]'),jb=e.target.closest('[data-j],[data-who]');const hd=e.target.closest('[data-hid]');if(hd){const i=+hd.dataset.hid;hid.has(i)?hid.delete(i):hid.add(i);return drawMachines()}if(e.target.closest('[data-pick]')){pickSvc=!pickSvc;$('machines').scrollTop=0;return drawMachines()}if(e.target.closest('[data-run]')){runAt=((runAt<0?CO.find(c=>c[7])[7][2]:runAt)+1)%RUNS.length;return drawMachines()}if(v){svcAt=+v.dataset.sv===svcAt?-1:+v.dataset.sv;return drawMachines()}if(jb){const l=JOBS.flatMap((j,i)=>jb.dataset.who?j[1]===jb.dataset.who?[i]:[]:i===+jb.dataset.j?[i]:[]);jobOn=l.join()===jobOn.join()?[]:l;netM='';$('machines').scrollTop=0;return drawMachines()}const a=e.target.closest('[data-a]'),m=e.target.closest('[data-m]'),n=e.target.closest('[data-n]');if(a)toast(a.dataset.a);else if(e.target.closest('[i=now]')){cutAt=-1;read()}else if(m){openM=openM===m.dataset.m?'':m.dataset.m;drawMachines()}else if(n||(netM||jobOn.length)&&sview==='net'&&e.target.closest('.net')){jobOn=[];netM=n&&n.dataset.n!==netM?n.dataset.n:'';drawMachines()}};
 $('machines').onpointerdown=$('machines').onpointermove=e=>{const c=e.target.closest('.ch');if(!c||e.type==='pointermove'&&!e.buttons)return;const b=c.getBoundingClientRect();cutM=c.dataset.ch;cutAt=Math.max(0,Math.min(HR-1,Math.floor((e.clientX-b.left)/b.width*HR)));read()};
 addEventListener('resize',()=>{if(!$('home').classList.contains('off')&&tab==='sessions')drawTree()});
+
+/* a new session. It opens on the last choices. The first message starts it, and the agent finds its project from that */
+const START='oak',MODELS=[['Opus','Sonnet','Haiku','Fable'],['GPT-6.3 Astra','GPT-6.2 Astra','GPT-6.2 Sol','GPT-6.1 Terra','GPT-6.1 Sol','GPT-6 Astra','GPT-6 Sol','GPT-6 Luna','GPT-5.6 Luna'],['V4.1 Flash','Qwen 35B, local']],EFFORT=['Low','Medium','High'],RUNSON=[/Claude/,/Codex/,/dsh|DeepSeek/];
+let np={m:START,h:0,k:0,e:1},from='',mode='',first='',kin='',chatIn='',moreM=false,idle=false;
+const has=(n,h)=>RUNSON[h].test(NET.find(m=>m[0]===n)[3]),noEffort=()=>/local/.test(MODELS[np.h][np.k]),chosen=()=>`${MODELS[np.h][np.k]}${noEffort()?'':', '+EFFORT[np.e].toLowerCase()} on ${np.m}`;
+function drawNew(){const open=!$('picks').hidden,top=$('picks').scrollTop;
+ $('line').innerHTML=`<button data-open aria-expanded="${open}" aria-label="Runs ${chosen()}. Change">${logo(np.h)}${chosen()}${ic('down')}</button>${from?`<button data-drop aria-label="Do not continue from ${from}">From ${from}${ic('x')}</button>`:''}`;
+ const chip=(on,at,t,off)=>`<button ${at} class="${on?'on':''}" aria-pressed="${on}" ${off?'disabled':''}>${t}</button>`;
+ $('picks').innerHTML=`<h4>Machine</h4><div class="chips">${NET.filter(m=>RUNSON.some(r=>r.test(m[3]))).map(([n,,st])=>chip(n===np.m,`data-pm="${n}"`,n+(st==='down'?', no answer':st==='zz'?', off':''),st)).join('')}</div>`+
+  MODELS.map((l,h)=>{const ok=has(np.m,h),c=CO[h];return `<h4>${logo(h)}${c[1]}<span>${ok?h<2?100-c[3]+'% left':c[2].split(' of')[0]:'not on '+np.m}</span></h4>${ok?`<div class="chips">${l.map((t,k)=>k>2&&l.length>4&&!moreM&&!(h===np.h&&k===np.k)?'':chip(h===np.h&&k===np.k,`data-ph="${h}" data-pk="${k}"`,t)).join('')}${l.length>4&&!moreM?chip(false,'data-more','More'):''}</div>`:''}`}).join('')+
+  (noEffort()?'':`<h4>Effort</h4><div class="chips even">${EFFORT.map((t,i)=>chip(i===np.e,`data-pe="${i}"`,t)).join('')}</div>`);$('picks').scrollTop=top}
+function picks(on){$('picks').hidden=!on;if(on){text.blur();panel(false)}drawNew()}
+const setMode=m=>{mode=m;root.classList.toggle('fresh',m==='fresh');root.classList.toggle('born',m==='born');$('line').hidden=m!=='fresh';if(m!=='fresh')$('picks').hidden=true};
+function fresh(o={}){home(false);if(o.on)np.m=o.on;from=o.from||'';if(!has(np.m,np.h)){np.h=RUNSON.findIndex((_,h)=>has(np.m,h));np.k=0}
+ for(const c of msgs.children)if(c.id!=='work'&&c.getAttribute('i')!=='work')c.classList.add('old');idle=$('work').hidden;chatIn=text.value;text.value=kin;setMode('fresh');$('who').firstChild.textContent='New session';text.placeholder='What should it do?';draw();drawNew();$('top').classList.remove('away','lab');if(o.focus)text.focus()}
+function born(t){first=t;kin='';text.value='';setMode('born');text.placeholder='Message';$('model').innerHTML=logo(np.h)+chosen()+'<em class="plus"></em>';const d=document.createElement('div');d.className=spoke?'me mic':'me';spoke=false;d.textContent=t;$('work').before(d);$('work').children[1].textContent='Starting on '+np.m;state(true);draw();bottom()}
+/* puts the sample chat back */
+function unfresh(){if(!mode)return;hush();if(mode==='fresh')kin=text.value;for(const c of [...msgs.children])if(c.classList.contains('old'))c.classList.remove('old');else if(c!==$('work'))c.remove();
+ $('work').children[1].textContent='Drawing the bed layout · 2m';state(!idle);setMode('');first='';text.value=chatIn;text.placeholder='Message';$('who').firstChild.textContent='garden/planner';drawModel();onquota();draw()}
+const say=$('send').onclick;$('send').onclick=()=>{if(mode!=='fresh')return say();hush();const t=text.value.trim();if(t)born(t)};
+for(const n of['line','picks'])$(n).addEventListener('mousedown',e=>e.preventDefault());
+$('line').onclick=e=>{if(e.target.closest('[data-drop]')){from='';drawNew()}else if(e.target.closest('[data-open]'))picks($('picks').hidden)};
+$('picks').onclick=e=>{const d=e.target.closest('button')?.dataset;if(!d)return;if(d.pm){np.m=d.pm;if(!has(np.m,np.h)){np.h=RUNSON.findIndex((_,h)=>has(np.m,h));np.k=0}}else if(d.ph){np.h=+d.ph;np.k=+d.pk}else if(d.pe)np.e=+d.pe;else moreM=true;drawNew()};
+text.addEventListener('focus',()=>{if(mode==='fresh')picks(false)});$('share').addEventListener('click',()=>{if(mode==='fresh'){$('picks').hidden=true;drawNew()}});msgs.addEventListener('pointerdown',()=>{if(mode==='fresh')picks(false)});
 
 onquota=()=>{drawStatus();events();$('model').lastChild.textContent=run.Agents.length?`+${run.Agents.length}`:'';$('model').lastChild.ariaLabel=`${run.Agents.length} agents running`};onquota();draw();bottom();overview('sessions');
 
 const scrolls=['msgs','status','exhibits','machines','smsgs'];
 return {
  /* opens a view */
- place(open){home(false);show('');unsub();panel(false);open({home,overview,show,sub,panel,sure,system:k=>{sview=k;drawMachines()}})},
- snap:()=>({home:!$('home').classList.contains('off'),tab,view,kept,seen,openM,sview,cutAt,cutM,netM,svcAt,jobOn,hid:[...hid],hk,qk,why2,none:!ex.length,draft:text.value,wheel:centre(),info,sel,lk,before,at:scrolls.map(n=>$(n).scrollTop)}),
+ place(open){home(false);show('');unsub();panel(false);open({fresh,picks,home,overview,show,sub,panel,sure,system:k=>{sview=k;drawMachines()}})},
+ snap:()=>({home:!$('home').classList.contains('off'),tab,view,kept,seen,openM,sview,cutAt,cutM,netM,svcAt,jobOn,hid:[...hid],hk,qk,why2,none:!ex.length,draft:mode?chatIn:text.value,mode,np,from,first,picking:!$('picks').hidden,kin:mode==='fresh'?text.value:kin,wheel:centre(),info,sel,lk,before,at:scrolls.map(n=>$(n).scrollTop)}),
  restore(d){unsub();panel(false);
   if(d.none){ex=[];events()}hk=d.hk|0;drawModel();gauge(d.qk|0);why2=!!d.why2;drawStatus();
   openM=d.openM||'';sview=d.sview||'res';cutAt=d.cutAt??-1;cutM=d.cutM||'';netM=d.netM||'';svcAt=d.svcAt??-1;hid=new Set(d.hid||[]);jobOn=d.jobOn||[];if(d.draft){text.value=d.draft;draw()}
   info=!!d.info;sel=info?d.sel??-1:-1;lk=sel<0?-1:d.lk??-1;before=d.before||0;home(!!d.home);overview(d.tab||'sessions');show(d.view||'');if(d.seen&&run[d.seen[0]]?.[d.seen[1]])sub(...d.seen);
-  kept=d.kept||'status';if(tab==='sessions'&&d.wheel)go(d.wheel);scrolls.forEach((n,i)=>$(n).scrollTop=d.at?.[i]||0)}}}
+  kept=d.kept||'status';if(tab==='sessions'&&d.wheel)go(d.wheel);scrolls.forEach((n,i)=>$(n).scrollTop=d.at?.[i]||0);np=d.np||np;kin=d.kin||'';if(d.mode){fresh({from:d.from});if(d.mode==='born')born(d.first);else if(d.picking)picks(true)}}}}
 
 /* the board */
 const by=i=>document.getElementById(i);
 /* id, name, column, how to open it, what else it leads to */
 const sys=k=>m=>{m.home(true);m.overview('machines');m.system(k)};
 const LEVELS=[['Systems','The third button of the bottom bar. Its four views, by the names at the top.',[['machines','Resources',1,sys('res')],['net','Network',2,sys('net')],['svc','Services',3,sys('svc')],['mod','Models',4,sys('mod'),'Models holds most settings.']]],
- ['Home','The bottom bar switches between Sessions, New and Systems.',[['sessions','Sessions',1,m=>{m.home(true);m.overview('sessions')}],['new','New session',2]]],
+ ['Home','The bottom bar switches between Sessions, New and Systems.',[['sessions','Sessions',1,m=>{m.home(true);m.overview('sessions')}],['new','New session',2,m=>m.fresh(),'It opens on the last choices. The first message starts the session, and the agent finds its project from that.'],['pick','Machine and model',3,m=>{m.fresh();m.picks(true)},'A machine or harness that cannot run now is dimmed, and says why.']]],
  ['Chat','Back goes to Home.',[['chat','Chat',1,()=>{}],['share','Share panel',2,m=>m.panel(true)]]],
  ['Pull-down','The bottom bar switches between them. Back, or the arrow, goes to the chat.',[['status','Status',1,m=>m.show('status'),'Seed new session opens New session.'],['exhibits','Exhibits',2,m=>m.show('exhibits')],['retire','Retire',3,m=>{m.show('status');m.sure(true)},'Retire ends the session and goes to Home.']]],
  ['Agent chat','Read only. Back goes to Status.',[['agent','Agent chat',1,m=>{m.show('status');m.sub('Agents',0)},'A command opens its output the same way.']]]];
 const VIEWS=LEVELS.flatMap(l=>l[2]);
 /* from, to, the tap, where the label sits along the line */
-const FLOW=[['sessions','chat','tap a session',.5],['new','chat','start',.5],['chat','share','+'],['chat','status','arrow or title',.5],['chat','exhibits','tap a question',.5],['status','agent','tap an agent',.5]];
+const FLOW=[['sessions','chat','tap a session',.5],['new','chat','send',.5],['new','pick','tap'],['chat','share','+'],['chat','status','arrow or title',.5],['chat','exhibits','tap a question',.5],['status','agent','tap an agent',.5]];
 function drawFlow(){const o=by('cards').getBoundingClientRect(),box=id=>{const b=by('view-'+id).getBoundingClientRect(),p=by('view-'+id).querySelector('.none,[i=phone]').parentNode;return {x:b.left-o.left+b.width/2,l:b.left-o.left,r:b.right-o.left,b:b.bottom-o.top,m:b.top-o.top+44+p.offsetHeight/2}};
  const head=(x,y,a)=>`<path d="M-9 -10L0 0L9 -10" transform="translate(${x} ${y}) rotate(${a})"/>`;
  by('flow').innerHTML=FLOW.map(([f,t,say,at])=>{const a=box(f),b=box(t);
