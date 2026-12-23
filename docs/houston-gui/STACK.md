@@ -4,11 +4,12 @@ Goal: redesign Houston's GUI, walked through screen by screen with Tony. Decisio
 
 ## Current
 
-sessions-wheel
+parents
 
 ## Waiting on the user
 
-- sessions-wheel: what Tony thinks of the wheel in the mock.
+- sessions-wheel: whether the curve is right.
+- parents: what looks wrong to Tony in the current tree.
 - exhibits/design has not been told that questions, plans and approvals are exhibits. Tony has not answered whether this session may pass such decisions on.
 - events-files: waits for exhibits/design and dataviz/standard. Tony, 2026-12-22: "I think we can wait for the other sessions and move on to the home page".
 
@@ -33,6 +34,7 @@ sessions-wheel
     - harness-logo: "Can I get a logo for each harness to the left of the model name?" Mocked.
     - terminal: the global place for the terminal, and the button in Status.
   - sessions-wheel: "I want this to be a circle with the most zoomed in setting still a slice of teh wheel. we can do a bit of hacking though since once the circle is hidden we no longer have to actually fit all tasks along the circle. A small minmap of where we are on the circle would be nice too and this will make it where we prolly dont have to zoom." Mocked 2026-12-23. For the build: it replaces the straight rows and the zoom of tree/layout in `docs/harness-chat/DECISIONS.md`.
+    - parents: "you may not have to use houston's current tree since I think it's flawed, lets talk about this". What makes one session the parent of another. The mock keeps its sample sessions until this is settled. Tony first asked to "pull and use my live tree". Real names go only into the private mock page, never into git.
   - usage-tab: "lets add usage tab to stack". A third overview on Home, with each harness's weekly quota and whether it will last the week.
   - new-session: the page behind New.
   - home: "the main page should be tabs of different overviews, which is the session tree, and machines. I dont think events are productive here." "I can only think of sessions (tree) and the machines including services and health, etc." Mocked: a bottom bar holds Sessions, New and Machines. Search and settings are at the top. Asked: whether usage, with the weekly quotas, is a third overview. The tree keeps its rows and gains a harness logo and a state line. Machines opens with what is wrong, then one row per machine, then Services and Connections folded. Each machine has the global terminal. The ring view of the tree is not in the mock.
