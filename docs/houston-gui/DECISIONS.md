@@ -81,3 +81,28 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 **For the build.** The live page already streams the words and reads the sound level (`lib/voice.ts`, `VoiceButton.svelte`). A textarea cannot show part of its text in italics, so a text layer takes its place while recording. The note must work in all three harnesses, and the page must strip it when it reads the transcript back.
 
 **Where it landed.** The mock, without the note. Not built.
+
+## sessions-wheel, 2026-12-23
+
+**Question.** How does the Sessions page show every session, what do its lines mean, and what decides its order?
+
+**Tony's words.** "I want this to be a circle with the most zoomed in setting still a slice of teh wheel". "layout by project is sensible and unclaimed can just be called "lobby"". "we want to establish the main tree branch ("this work came from that work") vs other links from citations". "the current list is fine. messages between agents could get messy". "this is just for relative place,ment so dont be too intense". "I think the sessions page is good".
+
+**Design.** This replaces `tree/layout` and the parents of `tree/parents` in `docs/harness-chat/DECISIONS.md`.
+- The sessions sit on the rim of a gently curved wheel, by project, with the names at the angle of their branches. Time runs along the radius. One line near the top marks month, week, day and now, and the wheel is blurred above it.
+- A project's name is white on a band in its colour, from "now" to the right edge. The name of the project in view stays under the time line until the next one pushes it out. Neighbours have clearly different colours. A project with nothing active is left out, except in a search or a selection. Warm agents are not sessions.
+- A live session shows its harness logo and name. A full dot needs Tony, and a ring is fine alone. Ended sessions that sit together fold into one thin line in the order of time, with a dim count. A tap opens the names. There are no filters.
+- A small pie of the projects shows the place on the wheel. It grows towards the centre under a finger, and a drag turns the wheel.
+- A branch means "this work came from that work". It comes from `basic continue` or "Seed new session", a cleared chat, a start by another session, and last the session before it in the same scope. The card then says "Same scope, not recorded".
+- `basic continue` returns the old session's last journal, its open tasks and the end of its chat. "Seed new session" in Status does the same. Both record the parent and keep what they handed over.
+- A link is a citation, a journal that the session opened, a branch that crosses projects, or similar work. Links show only for a selected session, in solid white. Messages between agents draw nothing.
+- The info button is off by default. With it on, a tap selects a session, and the wheel gathers to it and what it relates to. A link is an arc at the time its content was written, with a dot on the line of the session that wrote it. The current one is bright and thick, and the others are dim.
+- A card at the bottom has one page per join, branches included, with what the join holds. A sideways swipe or the arrows go round them. The count sits between the arrows, and the button says Open.
+- Order: alike projects sit side by side round the circle, and alike families of sessions within a project. Newest first within a family, so that no branch crosses. A new project or family slots in beside its closest match, and a full sort runs once a week at most.
+
+**For the build.**
+- Likeness comes from the vectors that the journal service stores for search (`journals_2026__chunks` in its Lance store), plus a boost for each recorded link. Subtract the average of the project first, or everything in it sounds alike. A session with no journal uses its first message. On 122 real sessions the sort took two seconds, and neighbours were far more alike than at random. A project with one short session lands close to chance.
+- A journal's title can name a private project, so the card must check titles too.
+- The journal's read log already tells an opened journal from a listed one.
+
+**Where it landed.** The mock. The private mock page shows Tony's real sessions, and the mock in git keeps samples. Not built.

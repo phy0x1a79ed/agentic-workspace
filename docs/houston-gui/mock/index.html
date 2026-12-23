@@ -142,7 +142,6 @@ button.ln{width:100%;text-align:left;min-height:44px}button.ln svg{width:16px;he
 :is([i=hh],#_){position:absolute;z-index:2;top:40px;right:0;padding:8px 10px;display:flex;flex-direction:column;gap:8px;align-items:center}:is([i=hh],#_).look{flex-direction:row;top:0;left:0;height:62px;background:var(--bg)}:is([i=hh],#_) .rd{background:var(--s2)}:is([i=hh],#_) .rd[aria-pressed=true]{background:var(--ac);color:#fff}
 :is([i=hh],#_) input{flex:1;min-width:0;height:46px;border:0;border-radius:23px;background:var(--s3);color:inherit;font:inherit;font-size:16px;padding:0 18px;outline:0}
 :is([i=home],#_)>.in{flex:1;min-height:0}
-.rail .al i::after{content:"";position:absolute;right:10px;top:2px;width:8px;height:8px;border-radius:50%;background:var(--c)}
 input::-webkit-search-cancel-button{display:none}
 :is([i=new],#_) i{background:var(--ac);color:#fff}
 :is([i=sessions],#_){position:relative;padding:0;overflow:hidden;display:flex;flex-direction:column}
@@ -610,7 +609,7 @@ function drawMachines(){
 const bar2=scroller($('sb2'),()=>$(tab),['sessions','machines']);
 function drawHead(){$('hh').hidden=tab!=='sessions';$('hh').classList.toggle('look',looking);
  $('hh').innerHTML=looking?`<input i="q" type="search" placeholder="Search sessions" aria-label="Search sessions" value="${find}"><button class="rd" i="qx" aria-label="Close the search">${ic('x')}</button>`:`<button class="rd" i="qo" aria-label="Search sessions">${ic('find')}</button><button class="rd" i="inf" aria-label="Show relationships" aria-pressed="${info}">${ic('info')}</button>`;if(looking)$('q').focus()}
-nav('hrail',[['sessions','tree','Sessions','al','style="--c:var(--warn)"'],['new','plus','New','','i="new"'],['machines','gear','Control','al','style="--c:var(--dng)"']]);
+nav('hrail',[['sessions','tree','Sessions',''],['new','plus','New','','i="new"'],['machines','gear','Control','']]);
 function overview(t){tab=t;looking=false;find='';for(const b of $('hrail').children){const on=b.dataset.v===t;if(b.getAttribute('i')==='new')continue;b.classList.toggle('on',on);$(b.dataset.v).hidden=!on}drawHead();t==='sessions'?drawTree():drawMachines()}
 function home(on){text.blur();$('home').classList.toggle('off',!on);if(on)overview(tab);else bottom()}
 $('hrail').onclick=e=>{const v=e.target.closest('button')?.dataset.v;if(v==='new')toast('The new session page comes next');else if(v)overview(v)};
