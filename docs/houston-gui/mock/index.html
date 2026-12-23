@@ -233,11 +233,14 @@ input::-webkit-search-cancel-button{display:none}
 /* a new session has no Status yet, so its choices have the right column */
 .desk.fresh :is([i=picks],#_){display:block!important;z-index:5;position:absolute;max-height:none;padding:10px 18px 24px}.desk.fresh [data-open]{display:none!important}.desk.fresh .ss.me2{background:none}
 .born :is([i=rail],#_) [data-v=exhibits]{visibility:hidden}
+.desk :is([i=msgs],[i=smsgs],#_){scrollbar-width:none}.desk .sb{width:14px}.desk .sb i{width:5px;border-radius:3px}.desk .sb:is(:hover,.drag) i{opacity:1}
 .desk .hd{position:absolute;z-index:6;top:0;bottom:0;width:12px;cursor:col-resize;touch-action:none}.desk .hd:is(:hover,.drag){background:linear-gradient(90deg,transparent 4px,var(--s4) 4px 8px,transparent 8px)}
 @media(hover:hover){.desk :is(.rail,.tabs) button:not(.on):hover{color:var(--tx)}.desk .ss:not(.end,.me2):hover{background:var(--s2)}.desk :is(.ln,.ex)[data-w]:hover,.desk .ex:hover{color:#fff}.desk :is(.opts,.chips) button:not(.on,:disabled):hover,.desk .term:hover{background:var(--s4)}}
 
 /* In a phone, an element is named by its i attribute, because the board holds many phones and an id may occur once.
    The :is(…,#_) form gives that name the weight of an id. */
+.eyo{display:flex;gap:44px;flex-wrap:wrap;margin:-56px 0 104px}.eyo figure{margin:0;max-width:210px;font-size:14px;color:var(--tx2)}.eyo figure>div{display:flex;align-items:end;gap:14px;background:var(--s2);border-radius:14px;padding:16px;margin-bottom:10px}.eyo b{color:var(--tx);display:block}
+.eyo u{position:relative;flex:none;width:62px;height:62px;border-radius:50%;overflow:hidden;background:#0e0e0d}.eyo u+u{zoom:1.6}.eyo svg{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:48px;height:13px;color:#fff;overflow:visible}
 /* the board: a full-size live phone per view */
 #board{--w:390px;--ht:800px;--gap:72px;height:100%;overflow:auto;padding:28px 32px 60px;background:#161615;overscroll-behavior:contain}
 #board>h1{font-size:30px;line-height:1.1;margin:0 0 4px;font-weight:600}#board>p{color:var(--tx2);margin:0 0 24px;max-width:min(60ch,calc(100vw - 40px))}
@@ -794,6 +797,9 @@ const columns=()=>{['--wl','--wr'].forEach((n,i)=>root.style.setProperty(n,cols[
 if(desk){text.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('send').click()}});
  for(const i of[0,1]){const h=document.createElement('div');h.className='hd';root.append(h);h.onpointerdown=e=>{h.setPointerCapture(e.pointerId);h.classList.add('drag')};h.onpointerup=h.onpointercancel=()=>h.classList.remove('drag');
   h.onpointermove=e=>{if(!h.classList.contains('drag'))return;const n=near(),b=root.getBoundingClientRect();cols[i]=Math.round(Math.max(320,Math.min(b.width-cols[1-i]-420,i?b.right-e.clientX:e.clientX-b.left)));columns();if(n)bottom();if(tab==='sessions')drawTree();bar();bar2()}}
+ /* the chat's scroll bar, in view whenever there is more to scroll to */
+ for(const n of['msgs','smsgs']){const m=$(n),s=document.createElement('div');s.className='sb';s.innerHTML='<i></i>';m.after(s);const b=scroller(s,()=>m,[n]),place=()=>{s.style.cssText=`top:${m.offsetTop+(n==='msgs'?76:4)}px;height:${m.clientHeight-(n==='msgs'?80:8)}px;bottom:auto;right:${n==='msgs'?'var(--wr)':0}`;b()};
+  new ResizeObserver(place).observe(m);new MutationObserver(b).observe(m,{childList:true,subtree:true});place()}
  columns();show('status')}
 
 const scrolls=['msgs','status','exhibits','machines','smsgs'];
@@ -837,8 +843,10 @@ let full='';
 function solo(id){if(full)fig(full).classList.remove('solo');full=id;document.body.classList.toggle('solo',!!id);if(id){fig(id).classList.add('solo');pick(fig(id))}dispatchEvent(new Event('resize'));save()}
 const pick=f=>{for(const o of document.querySelectorAll('.vw.on'))if(o!==f)o.classList.remove('on');f?.classList.add('on')};
 let sv;const keep=()=>{const inst={};for(const id in phones)if(touched[id])inst[id]=phones[id].snap();try{localStorage.setItem(KEY,JSON.stringify({x:by('board').scrollLeft,y:by('board').scrollTop,full,inst}))}catch{}},save=()=>{clearTimeout(sv);sv=setTimeout(keep,250)};
-by('cards').innerHTML=LEVELS.map(([h,say,vs,wide])=>`<div class="lv${wide?' wide':''}"><h2>${h}<span>${say}</span></h2>${vs.map(([id,name,col,f,more])=>`<figure class="vw" id="view-${id}" style="grid-column:${col}"><figcaption><b>${name}</b>${f?`<button class="big" data-big="${id}">Full screen</button><button class="reset" data-reset="${id}" hidden>Reset</button>`:''}</figcaption><div class="pic">${f?'':'<div class="none">Not designed yet</div>'}</div>${more?`<p class="more">${more}</p>`:''}</figure>`).join('')}</div>`).join('')+'<svg id="flow"></svg>';
+by('cards').innerHTML=LEVELS.map(([h,say,vs,wide])=>`<div class="lv${wide?' wide':''}"><h2>${h}<span>${say}</span></h2>${vs.map(([id,name,col,f,more])=>`<figure class="vw" id="view-${id}" style="grid-column:${col}"><figcaption><b>${name}</b>${f?`<button class="big" data-big="${id}">Full screen</button><button class="reset" data-reset="${id}" hidden>Reset</button>`:''}</figcaption><div class="pic">${f?'':'<div class="none">Not designed yet</div>'}</div>${more?`<p class="more">${more}</p>`:''}</figure>`).join('')}</div>${wide?'<div class="eyo" id="eyo"></div>':''}`).join('')+'<svg id="flow"></svg>';
 for(const [id,,,f] of VIEWS)if(f)start(id,kept.inst?.[id]);
+/* the looks of the New button that wait for a choice */
+by('eyo').innerHTML=[['1. As it is','A grey disc with eyes in the middle reads as a head.','background:#4a4a46',''],['2. Dark','No face to see, only eyes in the dark.','',''],['3. Close-up','Too near to see a face. The edge cuts the eyes off.','','width:70px;height:18.2px;stroke-width:1.7'],['4. Low','They look over the edge from below.','','top:72%;stroke-width:1.7']].map(([n,t,d,e])=>{const u=`<u style="${d}"><svg viewBox="0 0 50 13" style="${e}">${document.querySelector('[i=new] svg').innerHTML}</svg></u>`;return `<figure><div>${u+u}</div><b>${n}</b>${t}</figure>`}).join('');
 drawFlow();if(kept.full&&phones[kept.full])solo(kept.full);by('board').scrollTo(kept.x||0,kept.y||0);
 const asked=fig(location.hash.slice(1));if(asked)asked.scrollIntoView();
 addEventListener('click',e=>{const d=e.target.dataset??{};if(d.big)return solo(d.big);if(d.reset)return start(d.reset),save();if(e.target.id==='views')return solo('');if(!full)pick(e.target.closest?.('.pic')?.parentNode)},true);
