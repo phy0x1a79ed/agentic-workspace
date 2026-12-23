@@ -60,6 +60,10 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 
 /* message box */
 :is([i=foot],#_){flex:none;background:var(--s2);padding:4px 8px calc(20px + env(safe-area-inset-bottom,0px))}
+:is([i=foot],#_){position:relative}
+/* the way back to the newest message. It comes up while you scroll down, and leaves at the end or when you scroll up. */
+:is([i=end],#_){position:absolute;right:12px;bottom:calc(100% + 10px);width:40px;height:40px;border-radius:50%;background:var(--s3);color:var(--tx2);display:grid;place-items:center;box-shadow:0 2px 12px #0006;opacity:0;transform:translateY(26px);transition:opacity .2s,transform .2s}:is([i=end],#_).up{opacity:1;transform:none}:is([i=end],#_):hover{color:var(--tx)}
+.fresh :is([i=end],#_){display:none}
 /* With the keyboard or the share panel below, the bar needs no space of its own. */
 .typing :is([i=foot],#_),:is([i=foot],#_):has(+:is([i=panel],#_):not([hidden])){padding-bottom:4px}
 :is([i=box],#_){display:grid;grid-template-columns:auto 1fr auto;align-items:center}
@@ -291,6 +295,7 @@ input::-webkit-search-cancel-button{display:none}
   </header>
   <div i="msgs"></div>
   <footer i="foot">
+    <button i="end" aria-label="Go to the newest message" inert></button>
     <div i="line" hidden></div>
     <div i="box">
       <button class="ic" i="share" aria-label="Share"></button>
@@ -401,6 +406,10 @@ let last=0,auto=true;
 const bottom=()=>{auto=true;msgs.scrollTop=msgs.scrollHeight;last=msgs.scrollTop;setTimeout(()=>auto=false,120)};
 msgs.addEventListener('scroll',()=>{const y=msgs.scrollTop;if(auto){last=y;return}if(desk||Math.abs(y-last)<8)return;$('top').classList.toggle('away',y>last&&y>40);last=y},{passive:true});
 
+let was=0;const lift=on=>{$('end').classList.toggle('up',on);$('end').inert=!on};
+$('end').innerHTML=ic('down');$('end').onclick=()=>msgs.scrollTo({top:msgs.scrollHeight,behavior:'smooth'});
+msgs.addEventListener('scroll',()=>{const y=msgs.scrollTop,left=msgs.scrollHeight-y-msgs.clientHeight;if(left<120||y<was-4)lift(false);else if(y>was+4)lift(true);was=y},{passive:true});
+
 /* message box */
 const text=$('text'),box=$('box'),LINE=24,MAX=6;
 function fit(){
@@ -423,7 +432,7 @@ text.addEventListener('input',()=>{const n=near();draw();if(n)bottom()});
 const typing=on=>{const n=near();$('phone').classList.toggle('typing',on);if(n)bottom()};
 text.addEventListener('focus',()=>{panel(false);typing(true)});
 text.addEventListener('blur',()=>typing(false));
-for(const b of['clear','mic','send','kb'])$(b).addEventListener('mousedown',e=>e.preventDefault());
+for(const b of['clear','mic','send','kb','end'])$(b).addEventListener('mousedown',e=>e.preventDefault());
 $('clear').onclick=()=>{hush(false);spoke=false;text.value='';draw();text.focus()};
 $('send').onclick=()=>{hush();const said=text.value;setTimeout(()=>{const q=ex.find(e=>e.o&&!e.a&&e.t.includes('frost'));if(q&&/average|latest|record/i.test(said)){q.a='Withdrawn, you answered in the chat';events()}},1200);SS[0][6]='run';text.placeholder='Message';const d=document.createElement('div');d.className=spoke?'me mic':'me';spoke=false;d.textContent=text.value.trim();if(d.textContent)$('work').before(d);text.value='';draw();state(true);$('top').classList.remove('away');bottom()};
 
