@@ -88,9 +88,8 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 :is([i=kb],#_) .sp{flex-basis:190px;font-size:13px}
 
 /* a new session: an empty chat, with what it will run on above the message box */
-.fresh :is([i=top],#_) :is([i=more],[i=gauge],[i=try],small),.fresh .work,.fresh .old,.born .old,.born :is([i=top],#_) .bdg{display:none}.fresh :is([i=msgs],#_){display:none}.fresh .who{pointer-events:none}
-:is([i=hi],#_){flex:1;min-height:0;overflow:hidden;display:flex;align-items:center;justify-content:center;padding-top:60px}:is([i=hi],#_) svg{width:120px;height:31px;animation:blink 5s infinite}@keyframes blink{0%,95%,100%{transform:none}97.5%{transform:scaleY(.06)}}
-.fresh:has(:is([i=picks],#_):not([hidden])) :is([i=hi],#_)>*{display:none}.born :is([i=gauge],#_) .c{width:2%!important}
+.fresh :is([i=top],#_) :is([i=more],[i=gauge],[i=try],small),.fresh .work,.fresh .old,.born .old,.born :is([i=top],#_) .bdg{display:none}.fresh .who{pointer-events:none}
+.born :is([i=gauge],#_) .c{width:2%!important}
 :is([i=line],#_){display:flex;flex-wrap:wrap;gap:0 14px;padding:0 6px}:is([i=line],#_) button{display:flex;align-items:center;gap:7px;min-height:40px;font-size:14px;color:var(--tx2)}:is([i=line],#_) svg:last-child{width:15px;height:15px;transition:transform .2s}:is([i=line],#_) [aria-expanded=true] svg:last-child{transform:rotate(180deg)}
 .fresh :is([i=foot],#_):has(~:is([i=picks],#_):not([hidden])){padding-bottom:4px}
 :is([i=picks],#_){flex:none;max-height:79%;overflow-y:auto;overscroll-behavior:contain;background:var(--s2);padding:4px 14px calc(22px + env(safe-area-inset-bottom,0px))}
@@ -252,7 +251,6 @@ input::-webkit-search-cancel-button{display:none}
     <div i="try"></div>
   </header>
   <div i="msgs"></div>
-  <button i="hi" aria-label="Another welcome" hidden></button>
   <footer i="foot">
     <div i="line" hidden></div>
     <div i="box">
@@ -741,13 +739,12 @@ function drawNew(){const open=!$('picks').hidden,top=$('picks').scrollTop;
   MODELS.map((l,h)=>{const ok=has(np.m,h),c=CO[h];return `<h4>${logo(h)}${c[1]}<span>${ok?h<2?100-c[3]+'% left':c[2].split(' of')[0]:'not on '+np.m}</span></h4>${ok?`<div class="chips">${l.map(([t],k)=>k>2&&l.length>4&&!moreM&&!(h===np.h&&k===np.k)?'':chip(h===np.h&&k===np.k,`data-ph="${h}" data-pk="${k}"`,t)).join('')}${l.length>4&&!moreM?chip(false,'data-more','More'):''}</div>`:''}`}).join('')+
   (!model()[1]?'':`<h4>Effort</h4><div class="chips even">${EFFORT.slice(0,model()[1]).map((t,i)=>chip(i===np.e,`data-pe="${i}"`,t)).join('')}</div>`);$('picks').scrollTop=top}
 function picks(on){$('picks').hidden=!on;if(on){text.blur();panel(false)}drawNew()}
-const setMode=m=>{mode=m;root.classList.toggle('fresh',m==='fresh');root.classList.toggle('born',m==='born');$('line').hidden=$('hi').hidden=m!=='fresh';if(m!=='fresh')$('picks').hidden=true};
+const setMode=m=>{mode=m;root.classList.toggle('fresh',m==='fresh');root.classList.toggle('born',m==='born');$('line').hidden=m!=='fresh';if(m!=='fresh')$('picks').hidden=true};
 /* the welcome, in the message box. Each line fits on one row there, and is filled from what Houston already knows, so it costs no tokens */
 let hiAt=-1;
 function greet(){const n=k=>SS.filter(s=>s[6]===k).length,run=n('run'),ask=n('ask'),d=new Date(),h=d.getHours(),left=100-CO[0][3],many=(c,w)=>`${c} ${w}${c===1?'':'s'}`;
  const l=[h<5?'Late. What can’t wait?':h<12?'Morning. What’s first?':h<18?'Afternoon. What’s next?':'Evening. One last thing?','I’m all eyes.',run&&`${many(run,'agent')} busy. One more?`,ask&&`${ask===1?'1 agent needs':ask+' agents need'} you. More?`,left>50&&`${left}% quota left. Think big.`,left<20&&`${left}% quota left. Go easy.`,d.getDay()%6===0&&'Weekend? I won’t tell.'].filter(Boolean);
  hiAt=hiAt<0?Math.floor(Math.random()*l.length):(hiAt+1)%l.length;text.placeholder=l[hiAt]}
-$('hi').innerHTML=ic('eyes');$('hi').onclick=()=>{const typed=root.classList.contains('typing');text.blur();picks(false);if(!typed)greet()};
 function fresh(o={}){greet();home(false);if(o.on)np.m=o.on;from=o.from||'';if(!has(np.m,np.h)){pickModel(RUNSON.findIndex((_,h)=>has(np.m,h)),0)}
  for(const c of msgs.children)if(c.id!=='work'&&c.getAttribute('i')!=='work')c.classList.add('old');idle=$('work').hidden;chatIn=text.value;text.value=kin;setMode('fresh');$('who').firstChild.textContent='New session';draw();drawNew();$('top').classList.remove('away','lab');if(o.focus)text.focus()}
 function born(t){first=t;kin='';text.value='';setMode('born');text.placeholder='Message';$('model').innerHTML=logo(np.h)+chosen()+'<em class="plus"></em>';const d=document.createElement('div');d.className=spoke?'me mic':'me';spoke=false;d.textContent=t;$('work').before(d);$('work').children[1].textContent='Starting on '+np.m;state(true);draw();bottom()}
@@ -778,7 +775,7 @@ const by=i=>document.getElementById(i);
 /* id, name, column, how to open it, what else it leads to */
 const sys=k=>m=>{m.home(true);m.overview('machines');m.system(k)};
 const LEVELS=[['Systems','The third button of the bottom bar. Its four views, by the names at the top.',[['machines','Resources',1,sys('res')],['net','Network',2,sys('net')],['svc','Services',3,sys('svc')],['mod','Models',4,sys('mod'),'Models holds most settings.']]],
- ['Home','The bottom bar switches between Sessions, New and Systems.',[['sessions','Sessions',1,m=>{m.home(true);m.overview('sessions')}],['new','New session',2,m=>m.fresh(),'It opens on the last choices. The first message starts the session, and the agent finds its project from that. Tap the eyes for another welcome.'],['pick','Machine and model',3,m=>{m.fresh();m.picks(true)},'A machine or harness that cannot run now is dimmed, and says why.']]],
+ ['Home','The bottom bar switches between Sessions, New and Systems.',[['sessions','Sessions',1,m=>{m.home(true);m.overview('sessions')}],['new','New session',2,m=>m.fresh(),'It opens on the last choices. The first message starts the session, and the agent finds its project from that.'],['pick','Machine and model',3,m=>{m.fresh();m.picks(true)},'A machine or harness that cannot run now is dimmed, and says why.']]],
  ['Chat','Back goes to Home.',[['chat','Chat',1,()=>{}],['share','Share panel',2,m=>m.panel(true)]]],
  ['Pull-down','The bottom bar switches between them. Back, or the arrow, goes to the chat.',[['status','Status',1,m=>m.show('status'),'Seed new session opens New session.'],['exhibits','Exhibits',2,m=>m.show('exhibits')],['retire','Retire',3,m=>{m.show('status');m.sure(true)},'Retire ends the session and goes to Home.']]],
  ['Agent chat','Read only. Back goes to Status.',[['agent','Agent chat',1,m=>{m.show('status');m.sub('Agents',0)},'A command opens its output the same way.']]]];
