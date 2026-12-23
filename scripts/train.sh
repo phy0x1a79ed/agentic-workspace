@@ -25,7 +25,7 @@ git worktree add ../release-candidate -b release-candidate dev
 git push -q github dev
 
 cd "$awm/release-candidate"
-scripts/refresh-pins.sh
+scripts/remote-pins.sh
 PATH="$HOME/miniforge3/envs/dsh/bin:$PATH" scripts/run-tests.sh --smoke --changed release
 git add -u scripts
 git diff --cached --quiet || git commit -m "release: refresh the pins"
