@@ -295,7 +295,7 @@ text.addEventListener('input',()=>{const n=near();draw();if(n)bottom()});
 const typing=on=>{const n=near();$('phone').classList.toggle('typing',on);if(n)bottom()};
 text.addEventListener('focus',()=>{panel(false);typing(true)});
 text.addEventListener('blur',()=>typing(false));
-for(const b of['clear','mic','send'])$(b).addEventListener('mousedown',e=>e.preventDefault());
+for(const b of['clear','mic','send','kb'])$(b).addEventListener('mousedown',e=>e.preventDefault());
 $('clear').onclick=()=>{hush(false);spoke=false;text.value='';draw();text.focus()};
 $('send').onclick=()=>{hush();const said=text.value;setTimeout(()=>{const q=ex.find(e=>e.o&&!e.a&&e.t.includes('frost'));if(q&&/average|latest|record/i.test(said)){q.a='Withdrawn';events()}},1200);SS[0][6]='run';SS[0][7]='working, now';text.placeholder='Message';const d=document.createElement('div');d.className=spoke?'me mic':'me';spoke=false;d.textContent=text.value.trim();if(d.textContent)$('work').before(d);text.value='';draw();state(true);$('top').classList.remove('away');bottom()};
 
