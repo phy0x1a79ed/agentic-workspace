@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>Houston mobile mock</title>
-<meta name="claude:search" content="A clickable phone mock of the Houston chat page, for trying design ideas before they are built. Type in the message box, open the share panel, and tap the context and quota bars, and pull the top bar down to a card for each of Events, Status and Files. Dark grey, no outlines, fills a phone screen and shows a phone frame on a computer. Also: chat app prototype, UI mock-up.">
+<meta name="claude:search" content="A clickable phone mock of the Houston app with a board of all its views. Cards show each screen, and arrows show which tap leads to which. Tap a card to try that screen in the live phone. Dark theme. Also called a wireframe, prototype or user flow map.">
 <style>
 :root{--bg:#222220;--s1:#292927;--s2:#31312e;--s3:#3b3b38;--s4:#4a4a46;--tx:#d8d6cf;--tx2:#aaa8a0;--tx3:#96948c;--ac:#3b82f6;--ok:#10b981;--warn:#eab308;--dng:#ef4444;color-scheme:dark}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
@@ -17,7 +17,6 @@ textarea{outline:none;resize:none}
 svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none;display:block}
 p{margin:0 0 .7em}p:last-child{margin:0}
 [hidden]{display:none!important}
-#notes{display:none}
 #phone{height:100%;position:relative;overflow:hidden;display:flex;flex-direction:column;background:var(--bg)}
 
 /* chat */
@@ -164,19 +163,32 @@ input::-webkit-search-cancel-button{display:none}
 #toast{position:absolute;z-index:9;left:50%;top:76px;transform:translateX(-50%);background:var(--s4);border-radius:18px;padding:8px 16px;font-size:14px;width:max-content;max-width:86%;opacity:0;transition:opacity .2s;pointer-events:none;display:flex;align-items:center;gap:14px}
 #toast.on{opacity:1}#toast button{pointer-events:auto;font-weight:600;color:#9cc2ff;min-height:32px}#toast:not(.on) button{pointer-events:none}
 
+/* the board around the mock: one card per view, and the live phone. On a phone the live mock covers the board. */
+#board{--w:150px;height:100%;overflow:auto;padding:18px 14px 40px;background:#161615}
+#board h1{font-size:24px;line-height:1.1;margin:0 0 4px;font-weight:600}#board>p{color:var(--tx2);font-size:14px;margin:0 0 16px}
+#cards{position:relative;width:max-content;padding-right:14px}
+.lv{display:grid;grid-template-columns:repeat(5,var(--w));gap:0 14px;margin-bottom:58px}.lv:last-of-type{margin:0}.lv h2{grid-column:1/-1;font-size:16px;margin:0 0 10px;font-weight:600;max-width:calc(100vw - 28px)}.lv h2 span{display:block;font-weight:400;font-size:14px;color:var(--tx2)}
+#flow{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;color:#9cc2ff;stroke-width:2.5}#flow text{fill:#9cc2ff;stroke:#161615;stroke-width:6px;paint-order:stroke;font-size:13px;font-weight:600}
+.vw{position:relative;margin:0}.vw figcaption{font-weight:600;font-size:14px;padding:0 2px 6px}.vw p{font-size:13px;line-height:1.35;color:var(--tx2);margin:6px 2px 0}.vw .pic{position:relative;overflow:hidden;border-radius:16px;background:var(--bg)}
+.vw>button{position:absolute;inset:0;width:100%;border-radius:16px}.vw.on figcaption{color:#9cc2ff}
+.vw .none{display:grid;place-items:center;height:100%;padding:12px;text-align:center;color:var(--tx3);font-size:14px}
+#views{position:fixed;z-index:9;left:0;top:44%;height:64px;width:15px;border-radius:0 8px 8px 0;background:var(--ac);color:#fff;font-size:11px;line-height:15px;writing-mode:vertical-rl;text-align:center}
+#phone.still *{transition:none!important;animation:none!important}
+@media(max-width:699px){#phone{position:fixed;inset:0}body.board #phone,body.board #views{visibility:hidden}body.board #phone *{visibility:hidden!important}body:not(.board) #board{visibility:hidden}}
 @media(min-width:700px){
- body{display:grid;grid-template-columns:minmax(0,300px) 400px;gap:48px;justify-content:center;align-items:center;background:#161615;padding:16px}
+ body{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:32px;align-items:center;background:#161615;padding:0 32px 0 0}
+ #board{padding:28px 0 40px 32px}#views{display:none}
  #phone{height:min(860px,calc(100vh - 32px));border-radius:40px}
- #notes{display:block}
- #notes h1{font-size:32px;line-height:1.05;margin:0 0 16px;font-weight:600}
 }
 @media(min-width:700px) and (hover:hover){#phone.typing #kb{display:flex}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
 <body>
-<section id="notes">
-  <h1>Houston chat, mobile mock</h1>
+<section id="board">
+  <h1>Houston mobile mock</h1>
+  <p>Arrows show what a tap opens. Tap a view to try it live.</p>
+  <div id="cards"></div>
 </section>
 <main id="phone">
   <header id="top">
@@ -224,6 +236,7 @@ input::-webkit-search-cancel-button{display:none}
   </section>
   <div id="toast" role="status"></div>
 </main>
+<button id="views">Views</button>
 <script>
 {
 const $=i=>document.getElementById(i);
@@ -386,18 +399,19 @@ ${why2?`<p class="note">${why[0].toUpperCase()+why.slice(1)}. ${hot?'At this pac
 ${Object.entries(run).map(([k,l])=>`<h3 class="sp2">${k}<span>${l.length} running</span></h3>${l.map(([n,t],i)=>`<button class="ln" data-w="${k}" data-i="${i}">${n}<span>${t}</span>${ic('chev')}</button>`).join('')}`).join('')}
 <h3>Session</h3><div class="ln"><span>Machine</span>oak</div><div class="ln"><span>Started</span>today, 9:40 am</div>
 <button class="term" id="fork">${ic('fork')}Fork into a new session</button><button class="term" id="term">${ic('term')}Open terminal in workspace</button>`}
-function sub(k,i){const [n,t,body,now]=run[k][i],[,m,c,d]=harness[hk];$('stitle').textContent=n;
+let seen=null;
+function sub(k,i){seen=[k,i];const [n,t,body,now]=run[k][i],[,m,c,d]=harness[hk];$('stitle').textContent=n;
  $('sline').innerHTML=k==='Agents'?`<svg class="logo" viewBox="0 0 24 24" aria-hidden="true" style="fill:${c};stroke:none"><path d="${d}"/></svg>${m} · running ${t}`:`Command · running ${t}`;
  $('smsgs').innerHTML=k==='Agents'?body.map(row).join('')+`<div class="work"><i class="beat"></i><span>${now}</span></div>`:`<pre>${body}</pre>`;
  $('sub').inert=false;$('sub').classList.add('on');$('smsgs').scrollTop=1e5}
-const unsub=()=>{$('sub').classList.remove('on');$('sub').inert=true};
+const unsub=()=>{seen=null;$('sub').classList.remove('on');$('sub').inert=true};
 $('sback').innerHTML=ic('back');$('sback').onclick=unsub;
 $('status').onclick=e=>{const w=e.target.closest('[data-w]');if(w)sub(w.dataset.w,w.dataset.i);if(e.target.closest('#why')){why2=!why2;drawStatus();bar()}if(e.target.closest('#fork'))toast('The new session page opens with this session as its parent');if(e.target.closest('#term'))toast('The terminal opens in ~/garden/planner')};
 const views=['status','exhibits'];let view='',kept='status';
 function show(v){
  const top=$('top'),was=view;view=v;sure(false);
  if(v){kept=v;text.blur();panel(false);for(const n of views)$(n).hidden=n!==v;for(const b of $('rail').children)if(b.dataset.v!=='retire')b.classList.toggle('on',b.dataset.v===v)}
- const from=!was&&v==='status'&&!top.classList.contains('away')&&[...$('gauge').querySelectorAll('.g')].map(b=>b.getBoundingClientRect());
+ const from=!$('phone').classList.contains('still')&&!was&&v==='status'&&!top.classList.contains('away')&&[...$('gauge').querySelectorAll('.g')].map(b=>b.getBoundingClientRect());
  top.classList.remove('away','lab');top.classList.toggle('full',!!v);$('gauge').ariaExpanded='false';
  $('drop').classList.toggle('on',!!v);$('more').ariaExpanded=String(!!v);$('back').ariaLabel=v?'Back to the chat':'Back to sessions';
  if(v)$('phone').style.setProperty('--h',top.offsetHeight+'px');
@@ -507,6 +521,51 @@ $('machines').onclick=e=>{const t=e.target.closest('[data-t]'),m=e.target.closes
 addEventListener('resize',()=>{if(!$('home').classList.contains('off')&&tab==='sessions')drawTree()});
 
 onquota=()=>{drawStatus();events();$('model').lastChild.textContent=run.Agents.length?`+${run.Agents.length}`:'';$('model').lastChild.ariaLabel=`${run.Agents.length} agents running`};onquota();draw();bottom();overview('sessions');
+
+/* the board */
+/* id, name, column, how to open it, what else it leads to */
+const LEVELS=[['Home','The bottom bar switches between Sessions, New, Machines and Usage.',[['sessions','Sessions',1,()=>{home(true);overview('sessions')}],['new','New session',2],['machines','Machines',3,()=>{home(true);overview('machines')}],['usage','Usage',4],['settings','Settings',5,0,'From the button at the top right.']]],
+ ['Chat','Back goes to Home.',[['chat','Chat',1,()=>{}],['share','Share panel',2,()=>panel(true)]]],
+ ['Pull-down','The bottom bar switches between them. Back, or the arrow, goes to the chat.',[['status','Status',1,()=>show('status'),'Fork opens New session.'],['exhibits','Exhibits',2,()=>show('exhibits')],['retire','Retire',3,()=>{show('status');sure(true)},'Retire ends the session and goes to Home.']]],
+ ['Agent chat','Read only. Back goes to Status.',[['agent','Agent chat',1,()=>{show('status');sub('Agents',0)},'A command opens its output the same way.']]]];
+const VIEWS=LEVELS.flatMap(l=>l[2].map(([id,name,,f])=>[id,name,f]));
+/* from, to, the tap, where the label sits along the line */
+const FLOW=[['sessions','chat','tap a session',.5],['new','chat','start',.4],['chat','share','+'],['chat','status','arrow or title',.5],['chat','exhibits','tap a question',.62],['status','agent','tap an agent',.5]];
+function drawFlow(){const o=$('cards').getBoundingClientRect(),box=id=>{const b=$('view-'+id).getBoundingClientRect(),p=$('view-'+id).querySelector('.pic').getBoundingClientRect();return {x:b.left-o.left+b.width/2,l:b.left-o.left,r:b.right-o.left,t:b.top-o.top,b:b.bottom-o.top,m:(p.top+p.bottom)/2-o.top}};
+ const n={},head=(x,y,a)=>`<path d="M-7 -8L0 0L7 -8" transform="translate(${x} ${y}) rotate(${a})"/>`;
+ $('flow').innerHTML=FLOW.map(([f,t,say,at])=>{const a=box(f),b=box(t);
+  if(at===undefined)return `<path d="M${a.r-6} ${a.m}H${b.l+6}"/>${head(b.l+6,a.m,-90)}<text x="${(a.r+b.l)/2}" y="${a.m-12}" text-anchor="middle">${say}</text>`;
+  /* the row headings lie between the rows, so an arrow stops above them */
+  const y=$('view-'+t).parentNode.firstChild.getBoundingClientRect().top-o.top-4,x0=a.x===b.x?a.x+32:f==='chat'?a.x+60:a.x,x1=a.x===b.x?x0:f==='new'?b.x+60:b.x,m=(a.b+y)/2;
+  return `<path d="M${x0} ${a.b+4}C${x0} ${m+6} ${x1} ${m-6} ${x1} ${y}"/>${head(x1,y,0)}<text x="${x0+(x1-x0)*at+(x0===x1?-10:12)}" y="${m+4}" text-anchor="${x0===x1?'end':'start'}">${say}</text>`}).join('')}
+const KEY='houston-mock';
+function place(id){const v=VIEWS.find(v=>v[0]===id);if(!v?.[2])return;home(false);show('');unsub();panel(false);v[2]()}
+const scrolls=['msgs','status','exhibits','machines','smsgs','board'];
+const snap=()=>({board:document.body.classList.contains('board'),home:!$('home').classList.contains('off'),tab,view,kept,seen,filt,openM,folds,hk,qk,why2,none:!ex.length,draft:text.value,wheel:centre(),at:scrolls.map(n=>$(n).scrollTop)});
+function restore(d){unsub();panel(false);
+ if(d.none){ex=[];events()}hk=d.hk|0;drawModel();gauge(d.qk|0);why2=!!d.why2;drawStatus();
+ filt=d.filt||'all';openM=d.openM||'';folds=d.folds||{};if(d.draft){text.value=d.draft;text.dispatchEvent(new Event('input',{bubbles:true}))}
+ home(!!d.home);overview(d.tab||'sessions');show(d.view||'');if(d.seen&&run[d.seen[0]]?.[d.seen[1]])sub(...d.seen);
+ kept=d.kept||'status';if(tab==='sessions'&&d.wheel)go(d.wheel);document.body.classList.toggle('board',!!d.board);scrolls.forEach((n,i)=>$(n).scrollTop=d.at?.[i]||0)}
+/* Each card is a still copy of the phone in that view, in its own shadow tree so that ids do not clash. */
+function drawCards(){
+ const ph=$('phone'),W=ph.clientWidth,H=ph.clientHeight,css=document.querySelector('style').textContent,was=snap();ph.classList.add('still');
+ $('cards').innerHTML=LEVELS.map(([h,say,vs])=>`<div class="lv"><h2>${h}<span>${say}</span></h2>${vs.map(([id,name,col,f,more])=>`<figure class="vw" id="view-${id}" style="grid-column:${col}"><figcaption>${name}</figcaption><div class="pic">${f?'':'<div class="none">Not designed yet</div>'}</div>${more?`<p>${more}</p>`:''}${f?`<button data-go="${id}" aria-label="Open ${name}"></button>`:''}</figure>`).join('')}</div>`).join('')+'<svg id="flow"></svg>';
+ const w=$('cards').querySelector('.pic').clientWidth,k=w/W;
+ for(const [id,,f] of VIEWS){const pic=$('view-'+id).querySelector('.pic');pic.style.height=H*k+'px';if(!f)continue;
+  place(id);bar();bar2();const c=ph.cloneNode(true),from=[...ph.querySelectorAll('*')],to=[...c.querySelectorAll('*')],root=pic.attachShadow({mode:'open'});c.inert=true;
+  c.style.cssText+=`;position:absolute;inset:auto;left:0;top:0;width:${W}px;height:${H}px;transform:scale(${k});transform-origin:0 0;border-radius:0`;
+  root.innerHTML=`<style>${css}</style>`;root.append(c);from.forEach((e,i)=>{if(e.scrollTop)to[i].scrollTop=e.scrollTop})}
+ drawFlow();restore(was);ph.offsetWidth;ph.classList.remove('still')}
+let sv;const save=()=>{clearTimeout(sv);sv=setTimeout(keep,250)},keep=()=>{try{localStorage.setItem(KEY,JSON.stringify(snap()))}catch{}};
+$('cards').onclick=e=>{const id=e.target.dataset.go;if(!id)return;document.body.classList.remove('board');place(id);save()};
+$('views').onclick=()=>{document.body.classList.add('board');text.blur();save()};
+let first=null;try{first=JSON.parse(localStorage.getItem(KEY))}catch{}
+document.body.classList.add('board');drawCards();
+const asked=location.hash.slice(1);
+if(VIEWS.some(v=>v[0]===asked&&v[2])){document.body.classList.remove('board');place(asked);history.replaceState(null,'',location.pathname)}else if(first)try{restore(first)}catch{localStorage.removeItem(KEY)}
+for(const n of['click','input','scroll'])addEventListener(n,save,true);addEventListener('pagehide',keep);
+let wide=innerWidth,rs;addEventListener('resize',()=>{if(innerWidth===wide)return;wide=innerWidth;clearTimeout(rs);rs=setTimeout(drawCards,200)});
 }
 </script>
 </body>
