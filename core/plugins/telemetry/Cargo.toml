@@ -15,6 +15,8 @@ path = "src/main.rs"
 
 [dependencies]
 awm-plugin-sdk = { path = "../../sdk/0.4.0/awm-plugin-sdk" }
+awm-harness = { path = "../../sdk/0.4.0/awm-harness", default-features = false, features = ["claude"] }
+awm-procs = { path = "../../crates/awm-procs" }
 anyhow.workspace = true
 chrono.workspace = true
 futures-util.workspace = true

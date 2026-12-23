@@ -36,4 +36,4 @@ A node part with no swarm reports nothing. A roster with no swarm refuses every 
 
 The node part reads the node's whole state only at connect: reflection `list_other`, `GET /hub/table` and `GET /hub/plugins`. It reads it again when the roster answers `resync`, when a report fails, or when a stream drops. A failed report waits for the node's next event, so a node that stays quiet stays stale on the roster until it reports again.
 
-The roster keeps its state in `<AWM_DIR>/services/telemetry/roster.json`, rewritten whole on each change.
+The roster keeps its state in `<AWM_DIR>/services/telemetry/roster.json`, rewritten whole on each change. The machine history is beside it in `history/`, two small files per node that are only appended to. A retired node's files stay until someone deletes them.

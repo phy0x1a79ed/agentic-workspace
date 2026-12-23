@@ -12,6 +12,7 @@ use chrono::Utc;
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 
+use crate::history::{self, Store};
 use crate::roster::{Applied, Item, Roster, Ts};
 use crate::verbs;
 
@@ -36,6 +37,7 @@ pub struct RosterPart {
     changed: Notify,
     /// Each node's machine figures, while someone watches the Fleet status page.
     desk: crate::metrics::Desk,
+    history: Store,
 }
 
 /// This node's edge list and its catalogue's singletons. An unreadable edge list is no edges.
@@ -81,6 +83,9 @@ fn fleet_view(roster: &Roster, f: &Fleet, now: Ts) -> Value {
         let sessions = n["sessions"].as_array().cloned().unwrap_or_default();
         let need = sessions.iter().filter(|s| s["state"] == "blocked").count();
         n["sessions"] = json!({"all": sessions.len(), "need": need});
+        let name = n["node"].as_str().unwrap_or_default().to_string();
+        n["links"] = json!(roster.links_view(&name));
+        n["backups"] = json!(roster.nodes.get(&name).map(|s| &s.backups));
         n.as_object_mut().map(|m| m.remove("uses"));
     }
     let mut mesh = roster.mesh_view(&f.seen);
@@ -92,7 +97,8 @@ fn fleet_view(roster: &Roster, f: &Fleet, now: Ts) -> Value {
 }
 
 impl RosterPart {
-    /// Load the roster kept in `<state_dir>/roster.json`. A missing file is an empty roster.
+    /// Load the roster kept in `<state_dir>/roster.json`, and the machine history in
+    /// `<state_dir>/history`. A missing file is an empty roster.
     pub fn load(state_dir: PathBuf, swarm: Option<String>, edges: Edges) -> anyhow::Result<Arc<Self>> {
         let file = state_dir.join("roster.json");
         let roster = match std::fs::read_to_string(&file) {
@@ -100,7 +106,7 @@ impl RosterPart {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Roster::default(),
             Err(e) => return Err(anyhow::anyhow!("{}: {e}", file.display())),
         };
-        Ok(Arc::new(Self { roster: Mutex::new(roster), file, swarm, edges, changed: Notify::new(), desk: Default::default() }))
+        Ok(Arc::new(Self { roster: Mutex::new(roster), file, swarm, edges, changed: Notify::new(), desk: Default::default(), history: Store::load(state_dir.join("history")) }))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Roster> {
@@ -288,7 +294,7 @@ fn sees_private(c: &Call) -> bool {
 /// The `telemetry` tool on alcor.
 pub fn service(svc: Service, part: Arc<RosterPart>) -> Service {
     let (p1, p2, p4, p5) = (part.clone(), part.clone(), part.clone(), part.clone());
-    let (p6, p7) = (part.clone(), part);
+    let (p6, p7, p8) = (part.clone(), part.clone(), part);
     svc.emitter("roster", Some(verbs::ROSTER_TOPIC))
         .emitter("sessions", Some(verbs::SESSIONS_TOPIC))
         .verb(verbs::TOOL, "nodes", verbs::NODES, verbs::params("nodes"), move |c: Call| {
@@ -322,7 +328,7 @@ pub fn service(svc: Service, part: Arc<RosterPart>) -> Service {
         })
         .verb(verbs::TOOL, "metrics_sync", verbs::METRICS_SYNC, verbs::params("metrics_sync"), move |c: Call| {
             let p = p5.clone();
-            async move { crate::metrics::sync_verb(&p.desk, p.swarm.as_deref(), &c).await }
+            async move { crate::metrics::sync_verb(&p.desk, &p.history, p.swarm.as_deref(), &c).await }
         })
         .hidden()
         .timeout(crate::metrics::HOLD + Duration::from_secs(20))
@@ -332,6 +338,10 @@ pub fn service(svc: Service, part: Arc<RosterPart>) -> Service {
         })
         .hidden()
         .timeout(Duration::from_secs(40))
+        .verb(verbs::TOOL, "history", verbs::HISTORY, verbs::params("history"), move |c: Call| {
+            let p = p8.clone();
+            async move { history::verb(&p.history, &c) }
+        })
         .hidden()
 }
 
@@ -385,8 +395,7 @@ mod tests {
         assert_eq!(view["quotas"].as_array().unwrap().len(), 1);
         let q = &view["quotas"][0];
         assert_eq!(q["used_percent"], 20.0);
-        assert_eq!(q["budget_points"], 16.0);
-        assert_eq!(q["pace_basis"], "since_reset");
+        assert_eq!((q["projected_percent"].as_f64(), q["basis"].as_str()), (Some(70.0), Some("pace")));
         assert!(q["rate_24h"].is_null() && q["rate_7d"].is_null());
         assert!(restored.nodes_view(Some("mizar"), false, now).get("quotas").is_none());
     }
@@ -474,7 +483,7 @@ mod tests {
         assert!(!seen.to_string().contains("invented"), "no session's name or project leaves alcor");
         assert!(!seen.to_string().contains("\"hid\""), "nor a private plugin");
         assert!(seen["edges"].is_array() && seen["services"].is_array() && seen["mesh"]["nodes"].is_array());
-        for verb in ["fleet", "metrics"] {
+        for verb in ["fleet", "history", "metrics"] {
             assert!(t.call_from("houston", verb, json!({}), edge.clone(), None).await.is_ok(), "{verb} for houston");
             assert!(t.call_from("reflection", verb, json!({}), edge.clone(), None).await.is_err(), "{verb} for another node's plugin");
             assert!(t.call_from("houston", verb, json!({}), Caller { session: Some("s9".into()), ..edge.clone() }, None).await.is_err(), "{verb} for an agent");
