@@ -341,8 +341,10 @@ mod tests {
     }
 
     fn notice(app: &App, method: &str, params: Value) {
-        if let Some(crate::threads::Effect::Plan { thread, text }) = app.server.tracker.apply(&Notice { method: method.into(), params }) {
-            app.plan_moved(&thread, text);
+        match app.server.tracker.apply(&Notice { method: method.into(), params }) {
+            Some(crate::threads::Effect::Plan { thread, text }) => app.plan_moved(&thread, Some(text)),
+            Some(crate::threads::Effect::Said { thread, .. }) => app.plan_moved(&thread, None),
+            _ => {}
         }
     }
 

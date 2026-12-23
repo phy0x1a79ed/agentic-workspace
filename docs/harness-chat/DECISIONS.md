@@ -40,10 +40,11 @@ One section per closed topic, in the order they closed. Open topics are in `STAC
 
 **Tony's words.** "if I send 2 messages waiting, they should both send on next end turn."
 
-- Codex and the DeepSeek harness start one turn per waiting message. The plugin joins a person's new message to the person's message that waits last, so all of them go in with the next turn.
+- Waiting messages go in when a step ends (chat/mid-turn-delivery).
+- When no step ends first, Codex starts one turn per waiting message. The plugin joins a person's new message to the person's message that waits last, so all of them go in with the next turn. The DeepSeek harness takes them all at once.
 - A message from another agent waits apart, because its first line names its sender.
 
-**Where it landed.** `cxh/src/control.rs` `enqueue`, `dsh/src/sessions.rs` `join_waiting`.
+**Where it landed.** `cxh/src/control.rs` `enqueue`.
 
 ## tree/lobby-sessions, 2026-12-20
 
@@ -506,3 +507,17 @@ Tony: "some agent messages are long... can we not show the whole block?"
 The first four lines show, waiting or delivered, with **Show all** under them. It opens in place. A message that fits has no button.
 
 **Where it landed.** `Peer.svelte`. The browser check is `peer_long_act.py` in `~/.local/state/houston-tree-mock`.
+
+## chat/mid-turn-delivery, 2026-12-23
+
+Why could a message to a busy Codex session wait for hours?
+
+Tony: "it looks like codex doesnt have "breaks" and a queued message can wait "forever"".
+
+cases/send-and-read had already decided that Houston does not hold a message to the end of the turn. The Codex and DeepSeek plugins did, because they used each harness's end-of-turn queue.
+
+- Codex: the message waits in the server's queue, so Take back works. When a step ends, the plugin hands a copy to the running turn (`turn/steer`). The queued one goes only when the message shows in the conversation, because an interrupt drops what a turn was handed. This was tested against Codex 0.178.0.
+- DeepSeek: the message goes on the harness's own next-step list.
+- A step that runs one long command still holds the message until the command ends. Force now does not wait.
+
+**Where it landed.** `steer_waiting` and `drop_copy` in `cxh/src/control.rs`, and `prompt` in `dsh/src/sessions.rs`.
