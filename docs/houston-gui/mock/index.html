@@ -158,10 +158,10 @@ input::-webkit-search-cancel-button{display:none}
 :is([i=pages],#_){display:flex;height:178px;overflow-x:auto;scroll-snap-type:x mandatory;overscroll-behavior:contain;scrollbar-width:none}:is([i=pages],#_)::-webkit-scrollbar{display:none}
 .pg{flex:0 0 100%;overflow-y:auto;scroll-snap-align:start;scroll-snap-stop:always;padding:12px 16px;font-size:14px;line-height:1.35;scrollbar-width:none}
 .pg h4{margin:0 0 2px;font-size:15px;font-weight:600}.ct{padding:6px 0}.ct small{display:block;color:var(--tx2);font-size:12px}.ct b{display:block;font-weight:500;margin:1px 0}.ct p{margin:1px 0 2px;color:var(--tx2)}
-.ft{display:flex;gap:8px;padding:8px}.ft button{flex:none;width:46px;height:42px;border-radius:21px;display:grid;place-items:center}.ft .go{flex:1;background:var(--bg);display:flex;gap:8px;justify-content:center;align-items:center}.ft small{color:var(--tx2);font-size:12px}
+.ft{display:flex;gap:8px;padding:8px}.ft button{flex:none;width:46px;height:42px;border-radius:21px;display:grid;place-items:center}.ft .go{flex:1;background:var(--bg);display:flex;gap:8px;justify-content:center;align-items:center}.ft .go{min-width:0;padding:0 14px}.ft .go span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ft small{flex:none;color:var(--tx2);font-size:12px}
 .ss.at small{color:#fff}
 .lit{stroke:#fff;stroke-width:3.5;opacity:1}
-.ss small{display:block;padding-left:23px;font-size:12px;line-height:1.2;color:var(--tx2);white-space:nowrap}.ss.end small{padding:0}.ss:has(b+small){height:44px}.ss.end{z-index:1;background:var(--s3);color:var(--tx);height:26px;padding:0 8px;display:flex;align-items:center;gap:8px;font-size:13px}.ss.end span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ss small{display:block;padding-left:23px;font-size:12px;line-height:1.2;color:var(--tx2);white-space:nowrap}.ss.end small{padding:0;flex:none}.ss:has(b+small){height:44px}.ss.end{z-index:1;background:var(--s3);color:var(--tx);height:26px;padding:0 8px;display:flex;align-items:center;gap:8px;font-size:13px}.ss.end span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :is([i=map],#_){position:absolute;right:10px;bottom:10px;width:54px;height:54px;touch-action:none;cursor:pointer;border-radius:50%;z-index:1;transition:width .16s,height .16s,right .16s,bottom .16s}
 /* a press lifts the pie off the corner and enlarges it, so that a finger reaches every slice. GROWN in the script has the same sizes. */
 :is([i=map],#_).grown{width:200px;height:200px;right:30px;bottom:30px;background:var(--bg);box-shadow:0 0 0 8px var(--bg),0 8px 40px 8px #000b}:is([i=map],#_) svg{width:100%;height:100%;stroke:none}
@@ -476,11 +476,12 @@ const SS=[['garden/planner',0,0,-1,.55,1,'ask'],['garden/seed-prices',0,1,0,.82,
  ['bike/route',5,0,-1,.48,1,'idle'],['bike/gears',5,2,27,.56,.68,'end'],['bike/lights',5,1,27,.8,1,'run'],['bike/log',5,0,-1,.2,.33,'end']];
 /* links that are not branches: who, whom, how, and when the content was written, on the scale of SS */
 const LK=[[0,4,'read',.42],[9,0,'read',.7],[16,0,'from',.62],[0,28,'like',.58],[5,16,'read',.72],[6,24,'like',.75],[21,19,'read',.4],[17,29,'like',.88],[27,8,'from',.48]];
-const SAY={read:[n=>`${n} read it`,n=>`read ${n}`],from:[n=>`${n} came from it`,n=>`came from ${n}`],like:[()=>'similar work',()=>'similar work']};
+/* what a session is to the selected one, when the selected one is the who, and when it is the whom */
+const SAY={read:['read by this one','read this one'],from:['led to this one','came from this one'],like:['similar work','similar work']};
 /* With info on, a tap selects a session, and the wheel gathers to it and the sessions it relates to. */
 let info=false,sel=-1,before=0;
 const cross=i=>LK.filter(l=>l[0]===i||l[1]===i).map(([a,b,k,t])=>a===i?[b,k,0,t]:[a,k,1,t]);
-const related=i=>{const n=SS[i][0].split('/')[1],m=new Map(cross(i).map(([j,k,d])=>[j,SAY[k][d](n)]));if(SS[i][3]>=0)m.set(SS[i][3],SAY.from[0](n));SS.forEach((s,j)=>s[3]===i&&m.set(j,SAY.from[1](n)));return m};
+const related=i=>{const m=new Map(cross(i).map(([j,k,d])=>[j,SAY[k][d]]));if(SS[i][3]>=0)m.set(SS[i][3],SAY.from[0]);SS.forEach((s,j)=>s[3]===i&&m.set(j,SAY.from[1]));return m};
 /* what a link holds, by who-whom: a heading, a title, the text, and where it comes from */
 const CT={'0-4':[['Journal it read','Shelf sizes on the south wall','The shelves are 40 cm deep, so a seedling tray may be 35 cm at most. The window end stays free for the sink.','Cited in planner’s own journal'],['Journal it read','Which wall gets the morning light','The south wall has light from 8 am to 1 pm in April.','Opened, not cited']],
  '9-0':[['Journal it read','Bed sizes and the watering plan','The long bed is 4.2 m. The sensor box goes at its north end, out of the spray.','Cited in case-model’s own journal']],
@@ -498,7 +499,7 @@ function card(){if(sel<0)return '';const js=joins(),n=js.length;
  return `<div i="conn">${n?`<div i="pages">${(n>1?[js[n-1],...js,js[0]]:js).map(page).join('')}</div><div class="ft">${n>1?`<button data-by="-1" aria-label="Previous connection">${ic('back')}</button>`:''}<button class="go" i="jgo"></button>${n>1?`<button data-by="1" aria-label="Next connection">${ic('chev')}</button>`:''}</div>`:'<div class="pg">No other session is linked to this one.</div>'}</div>`}
 /* lights one join, and turns the wheel so that both its ends show between the time line and the card */
 function mark(j,smooth){lk=j;turn();if(j<0)return;const js=joins();
- $('jgo').innerHTML=`Open ${nm(j)}<small>${js.indexOf(j)+1} of ${js.length}</small>`;$('jgo').dataset.go=j;
+ $('jgo').innerHTML=`<span>Open ${nm(j)}</span><small>${js.indexOf(j)+1} of ${js.length}</small>`;$('jgo').dataset.go=j;
  const y=i=>wheel.H/2+rows.find(w=>w.s&&w.i===i).y-$('spin').scrollTop-(loops?0:Math.min(L,wheel.H)/2);
  for(const w of rows)w.el.classList.toggle('at',!!w.s&&w.i===j);
  if(loops)return go(rows.find(w=>w.s&&w.i===j).y+wheel.H/5);
