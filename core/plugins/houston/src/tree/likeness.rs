@@ -14,7 +14,7 @@ const CLOSEST: usize = 3;
 /// How many starting points the sort tries.
 const STARTS: usize = 12;
 /// The likeness from which two sessions are shown as alike.
-const ALIKE_MIN: f32 = 0.55;
+const ALIKE_MIN: f32 = 0.45;
 const ALIKE_MAX: usize = 5;
 
 /// A session as the sort sees it.
@@ -136,8 +136,13 @@ impl Known<'_> {
                     (Some(x), Some(y)) => x.iter().zip(y).map(|(x, y)| x * y).sum(),
                     _ => 0.0,
                 };
-                let linked = self.links.get(&pair(&self.items[of[a]].id, &self.items[of[b]].id)).map_or(0.0, |n| (0.1 + 0.1 * *n as f32).min(0.3));
-                m.set(a, b, cosine + linked);
+                m.set(a, b, cosine);
+            }
+        }
+        let place: HashMap<&str, usize> = of.iter().enumerate().map(|(n, i)| (self.items[*i].id.as_str(), n)).collect();
+        for ((a, b), n) in self.links {
+            if let (Some(a), Some(b)) = (place.get(a.as_str()), place.get(b.as_str())) {
+                m.set(*a, *b, m.get(*a, *b) + (0.1 + 0.1 * *n as f32).min(0.3));
             }
         }
         m
