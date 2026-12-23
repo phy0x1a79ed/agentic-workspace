@@ -4,13 +4,16 @@ Goal: redesign Houston's GUI, walked through screen by screen with Tony. Decisio
 
 ## Current
 
-parents
+meaning
 
 ## Waiting on the user
 
 - sessions-wheel: whether the curve is right.
 - status-requests: Tony's requests for the Status page.
-- parents: work that crosses projects.
+- meaning: what a branch means, and how links across branches and projects show.
+- run time in Status: from the start of the session, or only the time the agent worked. The mock shows the time since the start.
+- control: the name, with Settings folded in.
+- Sessions icon: three plain bars, and the bolder OpenAI mark.
 - exhibits/design has not been told that questions, plans and approvals are exhibits. Tony has not answered whether this session may pass such decisions on.
 - events-files: waits for exhibits/design and dataviz/standard. Tony, 2026-12-22: "I think we can wait for the other sessions and move on to the home page".
 
@@ -42,7 +45,8 @@ parents
       - Tony, 2026-12-23, on a new session that he asks to continue another's work: "currently not tracked as a branch or child, but the relationship is obvious". Decided: "basic gets a continue helper that pulls some seed context. additionally, the chat status page has a "fork" button". Tony then named the button "Seed new session". Both record the parent. The helper returns the old session's last journal, its open tasks and the end of its chat. Handoff or branch follows from whether the old session has ended.
       - Cause: agents list a scope's journals, search, or read the old chat file, and `tree.rs` counts none of these.
       - Open: whether a journal that a session read still places it, whether a guessed parent shows as a dotted line, and work that crosses projects.
-  - status-requests: "Im going to also make some requests for the status page". Done in the mock: context and quota on one line each, no Now section, a run time (the time since the start). Tony, on the filter row: "live should just get more focus. full sessions are viewable but diminished", "lets just remove needs you". The row is gone. A live session shows its logo and name, and an ended one only its small dot and thin branch ("dont name non-active sessions"). A tap on that dot shows the name, a tap on the name opens the session, and a search lists the names. No row has times or states: "this should be visual from the tree structure. exact numbers are available in session status". He raised pins and dropped them in the same comment. On the dots: "colour already indicates project. so we want to use small dots for done, filled dots for needed, and rings for live agents that are fine to leave alone".
+    - meaning: "we need to discuss what the tree actually means. and how to show cross relationships". Next topic. Known so far: the project places a session, "lobby" holds the unclaimed ones, `basic continue` and "Seed new session" record a parent, and today a citation or an opened journal can place a session (`docs/harness-chat/DECISIONS.md` § tree/parents). The agent's proposal, not answered: a branch means only "this work came from that work", and what a session read shows only when it is selected. A parent in another project never places a session today, so work that crosses projects breaks into separate trees.
+  - status-requests: "Im going to also make some requests for the status page". Done in the mock: context and quota on one line each, no Now section, a run time (the time since the start). Tony, on the filter row: "live should just get more focus. full sessions are viewable but diminished", "lets just remove needs you". The row is gone. A live session shows its logo and name, and an ended one only its small dot and thin branch ("dont name non-active sessions"). A tap on that dot shows the name, a tap on the name opens the session, and a search lists the names. Time is one radial cut near the top with a tick each for week, day, hour and now, and nothing shows above it (Tony's sketch, "as a slice with ticks where the text should go"). No row has times or states: "this should be visual from the tree structure. exact numbers are available in session status". He raised pins and dropped them in the same comment. On the dots: "colour already indicates project. so we want to use small dots for done, filled dots for needed, and rings for live agents that are fine to leave alone".
   - control: "remove this bar. settings added to bottom as another button -> or maybe we fold into machines. machines will need to be renamed. "Control"?" Mocked: Home has no top bar, the search sits beside the filters, and Machines is Control, with Settings as its last row. Waits for Tony's yes on the name and the fold.
   - usage-tab: "lets add usage tab to stack". A third overview on Home, with each harness's weekly quota and whether it will last the week.
   - new-session: the page behind New.

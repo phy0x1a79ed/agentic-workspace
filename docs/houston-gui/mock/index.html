@@ -490,7 +490,7 @@ function drawTree(){
   const from=L;L+=10;rows.push({pj,y:L+12});L+=26;for(const w of out){w.h=w.s[6]!=='end'?42:find?27:15;w.y=L+w.h/2;by[w.i]=w;w.up=by[w.s[3]];rows.push(w);L+=w.h}slices.push([pj[1],from,L])});
  $('sessions').innerHTML=`<div i="spin"><div i="stage"><svg i="web"></svg>${rows.map(({pj,s,i})=>pj?`<div class="pj" style="color:${pj[1]}">${pj[0]}</div>`:s[6]==='end'&&!find&&i!==peek?'<i></i>':s[6]==='end'?`<button class="ss end" data-s="${i}"><span>${s[0].split('/')[1]}</span></button>`:`<button class="ss ${i===0?'me2':''}" data-s="${i}"><b>${logo(s[2])}<span>${s[0].split('/')[1]}</span></b></button>`).join('')||'<p class="note" style="padding:16px">No sessions match</p>'}<div i="map" role="slider" aria-label="Place on the wheel" aria-valuemin="0" aria-valuemax="100"></div></div><div i="turn"></div></div>`;
  const H=$('spin').clientHeight,W=$('spin').clientWidth,R=H*1.7,x=W*.44;
- loops=L>H*1.25;wheel={H,W,R,c:[x-R,H/2],T:x-6};
+ loops=L>H*1.25;if(!loops){for(const w of rows)w.y+=90;L+=90}wheel={H,W,R,c:[x-R,H/2],T:x-6};
  $('stage').style.height=H+'px';$('turn').style.height=(loops?L*TURNS:Math.max(0,L-H))+'px';$('map').hidden=!loops;
  rows.forEach((w,n)=>w.el=$('stage').children[n+1]);
  $('spin').onscroll=turn;const m=$('map');
@@ -510,16 +510,19 @@ function go(y){const e=$('spin');if(!loops)return e.scrollTop=y-wheel.H/2;
 const GROWN=30+100,jump=e=>{const b=$('spin').getBoundingClientRect(),a=Math.atan2(e.clientY-b.bottom+GROWN,e.clientX-b.right+GROWN)+Math.PI/2;go(mod(a/2/Math.PI,1)*L)};
 function turn(){
  const {H,W,R,c,T}=wheel,mid=centre(),off=y=>loops?mod(y-mid+L/2,L)-L/2:y-mid,far=R*Math.asin(H/2/R)+30,rad=t=>R-T*(1-t);
- const g=[['hour',.75],['day',.5],['week',.25]].map(([n,t])=>{const r=rad(t),y=Math.max(14,H/2-Math.sqrt(Math.max(0,r*r-(16-c[0])**2)));return [`<circle cx="${c[0]}" cy="${c[1]}" r="${r}" fill="none" stroke="var(--s3)"/>`,`<text class="t" text-anchor="middle" x="${Math.max(18,c[0]+Math.sqrt(r*r-(H/2-y)**2))}" y="${y+4}">${n}</text>`]});
- $('web').innerHTML=g.map(v=>v[0]).join('')+links(w=>{const d=off(w.y),u=w.up?d-(w.y-w.up.y):undefined;return Math.min(d,u??d)>far||Math.max(d,u??d)<-far?null:[d/R,u===undefined?u:u/R]},rad,c)+g.map(v=>v[1]).join('');
- for(const w of rows){const d=off(w.y),a=d/R,on=Math.abs(d)<far;w.el.style.visibility=on?'':'hidden';if(!on)continue;
+ /* The view begins at one radius of the wheel, which is also the time axis. Nothing shows above it. */
+ const cut=Math.asin(((looking?112:64)-H/2)/R),at=(r,t=0)=>[c[0]+r*Math.cos(cut)+t*Math.sin(cut),c[1]+r*Math.sin(cut)-t*Math.cos(cut)].map(v=>v.toFixed(1)).join(' '),marks=[['week',.25],['day',.5],['hour',.75],['now',1]];
+ const rings=marks.slice(0,3).map(([,t])=>`<circle cx="${c[0]}" cy="${c[1]}" r="${rad(t)}" fill="none" stroke="var(--s3)"/>`).join('');
+ const axis=`<path d="M${at(-c[0]/Math.cos(cut)-60)}L${at(R+W)}L${W} -400L-60 -400Z" fill="var(--bg)"/><path d="M${at(-c[0]/Math.cos(cut)-20)}L${at(R+100)}${marks.map(([,t])=>`M${at(rad(t))}L${at(rad(t),7)}`).join('')}" fill="none" stroke="var(--tx3)" stroke-width="1.500"/>`+marks.map(([n,t])=>`<text class="t" text-anchor="middle" transform="translate(${at(Math.max(rad(t),19-c[0]/Math.cos(cut)),12)}) rotate(${(cut*180/Math.PI).toFixed(2)})">${n}</text>`).join('');
+ $('web').innerHTML=rings+links(w=>{const d=off(w.y),u=w.up?d-(w.y-w.up.y):undefined;return Math.min(d,u??d)>far||Math.max(d,u??d)<-far?null:[d/R,u===undefined?u:u/R]},rad,c)+axis;
+ for(const w of rows){const d=off(w.y),a=d/R,on=Math.abs(d)<far&&(a-cut)*R>(w.pj?12:16);w.el.style.visibility=on?'':'hidden';if(!on)continue;
   const r=(w.s?.[6]==='end'&&!find?rad(w.s[5]):R)+10,x=c[0]+r*Math.cos(a),y=c[1]+r*Math.sin(a),room=W-x-8-(loops&&y>H-84?58:0);
   w.el.style.transform=`translate(${x}px,${y-(w.pj?12:w.h<42?13:18)}px) rotate(${a.toFixed(4)}rad)`;w.el.style.maxWidth=room+'px'}
  if(!loops)return;
- const A=y=>y/L*2*Math.PI-Math.PI/2,h=(far-30)/L*2*Math.PI,m=A(mid),P=(r,a)=>`${56+r*Math.cos(a)} ${56+r*Math.sin(a)}`;
+ const A=y=>y/L*2*Math.PI-Math.PI/2,h=(far-30)/L*2*Math.PI,m=A(mid),m0=A(mid+cut*R),P=(r,a)=>`${56+r*Math.cos(a)} ${56+r*Math.sin(a)}`;
  $('map').ariaValueNow=Math.round(mid/L*100);
  const wedge=([c,y0,y1])=>`<path d="M56 56L${P(42,A(y0))}A42 42 0 ${y1-y0>L/2?1:0} 1 ${P(42,A(y1))}Z" fill="${c}" stroke="var(--bg)" stroke-width="3"/>`;
- $('map').innerHTML=`<svg viewBox="0 0 112 112">${slices.length>1?slices.map(wedge).join(''):`<circle cx="56" cy="56" r="42" fill="${slices[0][0]}"/>`}<path d="M${P(52,m-h)}A52 52 0 ${h>Math.PI/2?1:0} 1 ${P(52,m+h)}" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/></svg>`}
+ $('map').innerHTML=`<svg viewBox="0 0 112 112">${slices.length>1?slices.map(wedge).join(''):`<circle cx="56" cy="56" r="42" fill="${slices[0][0]}"/>`}<path d="M${P(52,m0)}A52 52 0 ${m+h-m0>Math.PI?1:0} 1 ${P(52,m+h)}" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/></svg>`}
 const MC=[['oak','server, always on',34,61,48,'5 sessions','42 of 42 services',[['CPU temperature','52°C'],['Network','1.2 MB/s down'],['Disk free','940 GB of 1.8 TB']]],
  ['fern','big builds',88,72,91,'3 sessions','18 of 19 services',[['CPU temperature','78°C'],['Graphics card','64%, 71°C'],['Disk free','86 GB of 1 TB'],['Failed service','search']],1],
  ['moss','sign-ins and approvals',6,38,22,'','11 of 11 services',[['CPU temperature','44°C'],['Disk free','390 GB of 500 GB']]],
