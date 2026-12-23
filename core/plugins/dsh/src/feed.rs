@@ -105,14 +105,6 @@ impl Feed {
         let _ = self.news.send(session.to_string());
     }
 
-    /// A waiting message now says `text`. The next send must not read the old one before the fork's frame comes.
-    pub fn edited(&self, session: &str, id: &str, text: &str) {
-        let mut queues = self.queues.lock().unwrap();
-        for held in queues.get_mut(session).into_iter().flatten().filter(|h| h.id == id) {
-            held.text = text.to_string();
-        }
-    }
-
     /// The fork session ids that frames name, from now on.
     pub fn subscribe(&self) -> broadcast::Receiver<String> {
         self.news.subscribe()

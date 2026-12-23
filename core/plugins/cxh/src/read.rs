@@ -995,7 +995,7 @@ mod tests {
         let delta = |text: &str| fx.notice("item/agentMessage/delta", json!({"threadId": THREAD, "turnId": "t1", "itemId": "a1", "delta": text}));
         delta("Hel");
         delta("lo");
-        fx.app.server.tracker.enqueued(THREAD, Queued { entry: "e1".into(), client_id: "q1".into(), text: "from lead/x@mizar [cx0a]: next".into(), at: 5 });
+        fx.app.server.tracker.enqueued(THREAD, Queued { entry: "e1".into(), client_id: "q1".into(), text: "from lead/x@mizar [cx0a]: next".into(), at: 5, steered: false });
         fx.notice("turn/plan/updated", json!({"threadId": THREAD, "plan": [{"step": "First", "status": "completed"}, {"step": "Second", "status": "inProgress"}]}));
         let page = fx.read(json!({})).await;
         assert_eq!(page["task"], "Second");

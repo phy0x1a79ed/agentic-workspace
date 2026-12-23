@@ -32,7 +32,14 @@ pub async fn run(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Effect>) {
                     }
                 }
             }
-            Effect::Plan { thread, text } => app.plan_moved(&thread, text),
+            Effect::Plan { thread, text } => app.plan_moved(&thread, Some(text)),
+            Effect::Said { thread, copy } => {
+                app.plan_moved(&thread, None);
+                if let Some(entry) = copy {
+                    app.drop_copy(&thread, &entry).await;
+                }
+            }
+            Effect::Step { thread, turn } => app.steer_waiting(&thread, &turn).await,
             Effect::Settings { thread, model, effort, cwd, mode } => app.settings_changed(&thread, model, effort, cwd, mode),
             Effect::TurnDone { thread } => {
                 let Some(rec) = app.store.get(&thread).filter(|r| r.is_live() && !r.pinned) else { continue };
