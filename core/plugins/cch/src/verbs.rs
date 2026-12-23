@@ -36,7 +36,7 @@ pub const DESCRIPTION: &str = "The Claude Code harness: finds, starts, stops, re
 pub const CONTRACT_VERBS: [&str; 12] =
     ["platform", "resolve", "find", "status", "list", "send", "interrupt", "start", "stop", "resume", "set", "compact"];
 /// The optional verbs `platform` lists as capabilities: every verb outside the contract.
-pub const OPTIONAL_VERBS: [&str; 28] = [
+pub const OPTIONAL_VERBS: [&str; 29] = [
     "models",
     "read",
     "plan",
@@ -45,6 +45,7 @@ pub const OPTIONAL_VERBS: [&str; 28] = [
     "work",
     "work_output",
     "work_stop",
+    "take_back",
     "allowance",
     "mode",
     "remote_control",
@@ -315,6 +316,12 @@ pub fn specs() -> Vec<Spec> {
             "Stop a background command through its process group. Only the plugin houston may call it. A subagent answers `unsupported`.",
             json!([req("session_id", "string", ""), req("id", "string", "The work id.")]),
             Some(30),
+        ),
+        spec(
+            "take_back",
+            "Take a person's waiting messages out of the session's queue, and give their `texts`. An agent's stay. Only the plugin houston may call it.",
+            json!([req("session_id", "string", "")]),
+            Some(60),
         ),
         spec(
             "caller_of_token",
@@ -752,12 +759,13 @@ impl<B: Backend> App<B> {
             "plan" => self.plan(args, who).await,
             "work" => self.work(args, who).await,
             "work_output" => self.work_output(args, who).await,
-            "plan_answer" | "work_stop" if who.plugin.as_deref() != Some("houston") => {
+            "plan_answer" | "work_stop" | "take_back" if who.plugin.as_deref() != Some("houston") => {
                 Ok(contract::refusal(format!("{verb} answers only the plugin houston")))
             }
             "plan_answer" => self.plan_answer(args, who).await,
             "plan_mode" => self.plan_mode(args, who).await,
             "work_stop" => self.work_stop(args, who).await,
+            "take_back" => self.take_back(args, who).await,
             "caller_of_token" => {
                 Ok(self.backend.isolated().caller_answer(args.get("token").unwrap_or(&Value::Null)).await)
             }
@@ -959,6 +967,13 @@ impl<B: Backend> App<B> {
             return Ok(refusal);
         }
         self.control(args, who, op).await
+    }
+
+    async fn take_back(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
+        if let Err(refusal) = self.viewed(args, who).await? {
+            return Ok(refusal);
+        }
+        self.control(args, who, Op::TakeBack).await
     }
 
     async fn plan_mode(&self, args: &Value, who: &Who) -> Result<Value, Failure> {
@@ -1799,7 +1814,7 @@ mod tests {
     async fn only_houston_may_answer_a_plan_or_stop_work() {
         let b = rig(|f| f);
         let args = json!({"session_id": R9, "version": "v1", "approve": true, "on": false});
-        for (verb, plugin, refused) in [("plan_answer", None, true), ("work_stop", Some("cxh"), true), ("work_stop", Some("houston"), false)] {
+        for (verb, plugin, refused) in [("plan_answer", None, true), ("work_stop", Some("cxh"), true), ("take_back", None, true), ("work_stop", Some("houston"), false)] {
             let who = Who { plugin: plugin.map(str::to_string), ..Who::default() };
             let out = b.app.handle(verb, &args, &who).await.unwrap();
             let said = out["error"].as_str().is_some_and(|e| e.contains("only the plugin houston"));

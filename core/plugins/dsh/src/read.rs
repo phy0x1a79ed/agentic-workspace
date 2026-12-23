@@ -29,7 +29,7 @@ const TITLE_MAX: usize = 120;
 const COMPACTED: &str = "The conversation was compacted";
 
 static SENDER_LINE: std::sync::LazyLock<Regex> =
-    std::sync::LazyLock::new(|| Regex::new(r"\Afrom ([^\n@]+)@[A-Za-z0-9_.-]+(?: \[[^\]]*\])?: ").expect("valid regex"));
+    std::sync::LazyLock::new(|| Regex::new(r"\A(?:from channel@[A-Za-z0-9_.-]+(?: \([a-z]+\))?: )?from ([^\n@]+)@[A-Za-z0-9_.-]+(?: \[[^\]]*\])?(?: \([a-z]+\))?: ").expect("valid regex"));
 static TASK_HEADER: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| Regex::new(r"\AYour task, from the session (\S+)(?: \([^)]*\))?:\n\n").expect("valid regex"));
 
@@ -153,12 +153,47 @@ fn classify(raw: &str, source: &Value) -> Option<Said> {
     })
 }
 
+/// A waiting message with who sent it.
+fn queued_item(held: &Value) -> Value {
+    let mut out = held.clone();
+    out["from"] = json!("person");
+    if let Some(said) = classify(held["text"].as_str().unwrap_or_default(), &json!({"kind": "user"})).filter(|s| s.from == "agent") {
+        (out["text"], out["from"], out["sender"]) = (json!(said.text), json!(said.from), json!(said.sender));
+    }
+    out
+}
+
 /// Whether a person wrote `raw`, and no agent.
 pub fn from_person(raw: &str) -> bool {
     classify(raw, &json!({"kind": "user"})).is_some_and(|s| s.from == "person")
 }
 
+/// The tools that start a subagent.
+const SPAWNS: [&str; 4] = ["subagent", "subagent_fork", "subagent_codex", "subagent_claude_code"];
+/// What such a call answers when the subagent goes on in the background.
+const LAUNCHED: [&str; 2] = ["started subagent ", "started background subagent job "];
+
+/// The end of a background subagent. `child` is its id, which [`Convo::back`] turns into a title.
+fn agent_end(seq: i64, at: i64, data: &Value) -> Value {
+    let summary = data["source"]["summary"].as_str().unwrap_or_default();
+    let event = match summary {
+        s if s.contains(" finished and ") => "finished",
+        s if s.contains(" was stopped ") => "stopped",
+        _ => "failed",
+    };
+    let said: Vec<&str> = blocks(&data["content"], "text").filter_map(|b| b["text"].as_str()).collect();
+    let text = match said.iter().position(|t| *t == "Its closing message:") {
+        Some(i) => said[i + 1..].join("\n"),
+        None if event == "finished" => String::new(),
+        None => summary.to_string(),
+    };
+    item(seq.to_string(), at, "agent", json!({"title": "subagent", "event": event, "text": text, "child": data["source"]["senderSessionId"]}))
+}
+
 fn user_items(seq: i64, at: i64, data: &Value) -> Vec<Value> {
+    if data["source"]["kind"] == "subagent-settled" {
+        return vec![agent_end(seq, at, data)];
+    }
     let (raw, images) = (texts(&data["content"]), images(&data["content"]));
     let Some(said) = classify(&raw, &data["source"]).filter(|s| !s.text.is_empty() || !images.is_empty()) else { return vec![] };
     let mut out = item(seq.to_string(), at, "user", json!({"text": said.text, "from": said.from}));
@@ -211,7 +246,11 @@ fn tool_items(at: i64, data: &Value) -> Vec<Value> {
         _ => serde_json::to_string_pretty(&input).unwrap_or_default(),
     };
     let (input_text, cut) = cut(&shown);
-    vec![item(id.into(), at, "tool", json!({"tool": tool, "title": title_of(tool, &input), "input": input_text, "cut": cut}))]
+    let mut out = item(id.into(), at, "tool", json!({"tool": tool, "title": title_of(tool, &input), "input": input_text, "cut": cut}));
+    if SPAWNS.contains(&tool) {
+        out["agent"] = json!(true);
+    }
+    vec![out]
 }
 
 fn result_items(seq: i64, at: i64, data: &Value) -> Vec<Value> {
@@ -225,6 +264,9 @@ fn result_items(seq: i64, at: i64, data: &Value) -> Vec<Value> {
                 "tool_result",
                 json!({"for": block["toolCallId"], "error": block["isError"] == true, "text": text, "cut": cut}),
             );
+            if LAUNCHED.iter().any(|l| out["text"].as_str().is_some_and(|t| t.starts_with(l))) {
+                out["launched"] = json!(true);
+            }
             let pictures = images(&block["content"]);
             if !pictures.is_empty() {
                 out["images"] = json!(pictures);
@@ -335,7 +377,7 @@ impl Facts {
         let model = newest(&["request/context"]).and_then(|e| e["data"]["model"].as_str()).or_else(|| header.and_then(|c| c["model"].as_str()));
         let pressure = &tail.projections["values"]["contextPressure"];
         let context = match (pressure["pressureTokens"].as_u64(), pressure["contextWindow"].as_u64()) {
-            (Some(used), Some(limit)) => json!({"used": used, "limit": limit}),
+            (Some(used), Some(limit)) => json!({"used": pressure["projectedTokens"].as_u64().unwrap_or(used), "limit": limit}),
             _ => Value::Null,
         };
         Self {
@@ -355,6 +397,11 @@ impl Facts {
 pub struct Child {
     pub parent: String,
     pub mode: String,
+}
+
+/// The task in progress, from the todos of a session's row.
+fn task_of(todos: &Value) -> Value {
+    todos.as_array().into_iter().flatten().find(|t| t["status"] == "in_progress").map_or(Value::Null, |t| t["subject"].clone())
 }
 
 struct Convo<'a> {
@@ -415,7 +462,24 @@ impl Convo<'_> {
             }
         }
         rows.iter_mut().for_each(|r| r.items.retain(|i| !i.is_null()));
+        self.name_agents(&mut rows).await?;
         Ok((rows, more))
+    }
+
+    /// Give the subagents that ended their titles, which only the fork's list holds.
+    async fn name_agents(&self, rows: &mut [Row]) -> Result<(), ForkError> {
+        let mut ends: Vec<&mut Value> = rows.iter_mut().flat_map(|r| &mut r.items).filter(|i| i["kind"] == "agent").collect();
+        if ends.is_empty() {
+            return Ok(());
+        }
+        let children = self.s.children(self.row).await?;
+        for end in &mut ends {
+            let child = end.as_object_mut().and_then(|e| e.remove("child")).unwrap_or_default();
+            if let Some(label) = children.iter().find(|c| child == c.0.as_str()).and_then(|c| c.3.clone()) {
+                end["title"] = json!(label);
+            }
+        }
+        Ok(())
     }
 
     fn state(&self, running: bool) -> &'static str {
@@ -428,14 +492,14 @@ impl Convo<'_> {
     }
 
     fn answer(&self, rows: Vec<Row>, start: Option<i64>, end: i64, facts: Facts, state: &str) -> Value {
-        let queued = if state == "stopped" { vec![] } else { self.s.lifecycle.feed.queued(&self.fork_id) };
+        let queued: Vec<Value> = if state == "stopped" { vec![] } else { self.s.lifecycle.feed.queued(&self.fork_id).iter().map(queued_item).collect() };
         let row_text = |k: &str| self.row[k].as_str().map(str::to_string);
         json!({
             "ok": true, "items": rows.into_iter().flat_map(|r| r.items).collect::<Vec<_>>(),
             "start": start.map(|s| self.cursor(s)), "end": self.cursor(end),
             "state": state, "queued": queued, "live": facts.live,
             "model": facts.model.or_else(|| row_text("model")), "effort": facts.effort.or_else(|| row_text("effort")),
-            "context": facts.context,
+            "context": facts.context, "task": task_of(&self.row["todos"]),
         })
     }
 
@@ -615,6 +679,7 @@ mod tests {
             "user" => format!("user/{}/{}:{}:{}", s("from"), s("sender"), s("text"), item["images"].as_array().map_or(0, Vec::len)),
             "tool" => format!("tool:{}|{}", s("tool"), s("title")),
             "tool_result" => format!("result:{}|{}|{}", s("for"), item["error"], s("text")),
+            "agent" => format!("agent:{}|{}|{}", s("event"), s("title"), s("text")),
             kind => format!("{kind}:{}", s("text")),
         }
     }
@@ -687,7 +752,7 @@ mod tests {
             said(2, json!({"kind": "agent-instructions", "form": "instructions"}), text("instructions")),
             user(3, "hello there"),
             said(4, json!({"kind": "user"}), json!([{"type": "text", "text": "look"}, {"type": "image", "attachment": {"attachmentId": "att1", "mediaType": "image/png"}}])),
-            user(5, "from sam jones@mizar [cc0a]: do it"),
+            user(5, "from channel@mizar: from sam jones@mizar [cc0a] (untrusted): do it"),
             user(6, "Your task, from the session lead/x (cc01):\n\nbuild it"),
             said(7, plugin(None), text("hook says hi")),
             assistant(8, 1, json!([{"type": "reasoning", "text": "hm"}, {"type": "text", "text": "answer"}, {"type": "tool-call", "id": "t1", "name": "bash", "arguments": "{}"}])),
@@ -731,18 +796,53 @@ mod tests {
         assert_eq!((file["path"].clone(), file["caption"].clone(), file["id"].clone()), (json!("/tmp/report.txt"), json!("the report"), json!("t4")));
     }
 
+    #[test]
+    fn the_task_is_the_first_todo_in_progress() {
+        let todos = crate::sessions::card_todos(&json!([{"content": "a", "status": "completed"}, {"content": "b", "status": "in_progress"}, {"content": "c", "status": "in_progress"}]));
+        assert_eq!((task_of(&json!(todos)), task_of(&json!([]))), (json!("b"), Value::Null));
+    }
+
+    #[tokio::test]
+    async fn a_subagent_shows_when_it_starts_and_how_it_ends() {
+        let settled = |seq: i64, child: &str, summary: &str, closing: Option<&str>| {
+            let mut content = vec![json!({"type": "text", "text": summary})];
+            match closing {
+                Some(c) => content.extend([json!({"type": "text", "text": "Its closing message:"}), json!({"type": "text", "text": c})]),
+                None => content.push(json!({"type": "text", "text": "It left no closing message."})),
+            }
+            said(seq, json!({"kind": "subagent-settled", "form": "notice", "summary": summary, "senderSessionId": child}), json!(content))
+        };
+        let w = rig(vec![
+            call(1, "t1", "subagent", json!({"description": "Review it", "prompt": "p"})),
+            result(2, "t1", false, "started subagent session-c1"),
+            settled(3, "session-c1", "Background subagent session-c1 finished and will do no further work unless you send it more.", Some("All good.")),
+            settled(4, "session-c2", "Background subagent session-c2 was stopped before it finished.", None),
+            settled(5, "session-c2", "Background subagent session-c2 ran out of room before it finished.", None),
+        ])
+        .await;
+        w.stub.with(|g| g.children = vec![json!({"kind": "child", "id": "session-c1", "mode": "continuable", "activity": "idle", "hasChildren": false, "label": "Review it"})]);
+        let page = read(&w, json!({})).await;
+        let items = page["items"].as_array().unwrap();
+        assert_eq!((items[0]["agent"].clone(), items[1]["launched"].clone()), (json!(true), json!(true)));
+        assert_eq!(items[2..].iter().map(brief).collect::<Vec<_>>(), [
+            "agent:finished|Review it|All good.",
+            "agent:stopped|subagent|Background subagent session-c2 was stopped before it finished.",
+            "agent:failed|subagent|Background subagent session-c2 ran out of room before it finished.",
+        ]);
+    }
+
     #[tokio::test]
     async fn the_tail_gives_state_model_effort_context_and_the_queue() {
         let header = entry(3, "request/header", json!({"header": {"config": {"provider": "p", "model": "deepseek/x", "reasoningEffort": "high"}}}));
         let w = rig(vec![user(1, "go"), entry(2, "turn/start", json!({"turn": 1})), header]).await;
         w.stub.with(|g| g.projections = json!({"contextPressure": {"pressureTokens": 15886, "projectedTokens": 16205, "contextWindow": 1048576}}));
         let queue = json!({"type": "server-request", "method": "session/queue", "payload": {"sessionId": FORK, "items": [
-            {"id": "q1", "placement": "queued", "message": {"role": "user", "content": [{"type": "text", "text": "and this"}]}}]}});
+            {"id": "q1", "placement": "queued", "message": {"role": "user", "content": [{"type": "text", "text": "from lead/x@mizar [cc0a]: and this"}]}}]}});
         w.s.lifecycle.frame(&queue);
         let page = read(&w, json!({})).await;
         assert_eq!((page["state"].clone(), page["model"].clone(), page["effort"].clone()), (json!("busy"), json!("deepseek/x"), json!("high")));
-        assert_eq!(page["context"], json!({"used": 15886, "limit": 1048576}));
-        assert_eq!(page["queued"][0]["text"], "and this");
+        assert_eq!(page["context"], json!({"used": 16205, "limit": 1048576}));
+        assert_eq!((page["queued"][0]["text"].clone(), page["queued"][0]["from"].clone(), page["queued"][0]["sender"].clone()), (json!("and this"), json!("agent"), json!("lead/x")));
         w.stub.with(|g| g.projections = Value::Null);
         assert_eq!(read(&w, json!({})).await["context"], Value::Null, "where the store does not say, null");
     }

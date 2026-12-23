@@ -14,6 +14,7 @@ use crate::read::from_person;
 use crate::rpc::{Notice, Rpc};
 use crate::store::{Phase, Record};
 use crate::threads::{Queued, Status};
+use crate::work::only_houston;
 
 /// How long a compaction and the turns before it may take before the follow-up is given up.
 pub const COMPACT_WAIT: Duration = Duration::from_secs(1800);
@@ -181,6 +182,24 @@ impl App {
             self.release_queue(&rpc, &rec.thread).await;
         }
         Ok(json!({"ok": true, "interrupted": true}))
+    }
+
+    /// Take a person's waiting messages out of the server's queue.
+    pub async fn take_back(&self, args: &Value, who: &Who) -> Done {
+        only_houston(who, "take messages back")?;
+        let (rec, _) = self.visible(args, who)?;
+        let rpc = self.rpc().await?;
+        let _one = self.queue_lock.lock().await;
+        let mut texts = vec![];
+        for entry in self.live(&rec).queued.chunk_by(|a, b| a.entry == b.entry).filter(|e| from_person(&e[0].text)) {
+            let id = &entry[0].entry;
+            // An entry whose turn started meanwhile is not deleted.
+            if rpc.call("thread/queue/delete", json!({"threadId": rec.thread, "queuedSubmissionId": id})).await?["deleted"] == true {
+                self.server.tracker.dequeued(&rec.thread, id);
+                texts.extend(entry.iter().map(|q| q.text.clone()));
+            }
+        }
+        Ok(json!({"ok": true, "texts": texts}))
     }
 
     /// Start the turn of the next waiting message. After an interrupt the server holds its queue until told to.
@@ -530,6 +549,7 @@ pub mod tests {
             "thread/resume" => Ok(json!({"thread": {"status": {"type": "active", "activeFlags": []}}})),
             "thread/queue/add" => Ok(json!({"queuedSubmission": {"id": format!("e:{}", p["input"][0]["text"].as_str().unwrap())}})),
             "thread/queue/update" if p["queuedSubmissionId"] == "e:gone" => Err("no such entry".into()),
+            "thread/queue/delete" => Ok(json!({"deleted": p["queuedSubmissionId"] != "e:gone"})),
             _ => Ok(json!({})),
         }))
         .await;
@@ -543,6 +563,11 @@ pub mod tests {
         let waiting = app.live(&rec).queued;
         assert_eq!(waiting.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["one", "two", "three", "from sam@mizar [cx0a]: hi", "gone", "four"]);
         assert!(waiting[0].client_id == waiting[2].client_id && waiting[2].client_id != waiting[4].client_id);
+        let args = json!({"session_id": crate::store::tests::R9});
+        assert!(app.take_back(&args, &Who::default()).await.is_err(), "an agent takes nothing back");
+        let houston = Who { houston: true, ..Who::default() };
+        assert_eq!(app.take_back(&args, &houston).await.unwrap()["texts"], json!(["one", "two", "three", "four"]), "gone had started");
+        assert_eq!(app.live(&rec).queued.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(), ["from sam@mizar [cx0a]: hi", "gone"]);
     }
 
     /// The server holds its queue after an interrupt.

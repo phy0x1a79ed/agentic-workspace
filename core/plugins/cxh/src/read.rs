@@ -45,8 +45,9 @@ const CUT_AT: usize = 4000;
 const TITLE_MAX: usize = 120;
 const COMPACTED: &str = "The conversation was compacted";
 
+/// Who a line is from. A peer's line comes through channel, which names the peer after itself.
 static SENDER_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\Afrom ([^\n@]+)@[A-Za-z0-9_.-]+(?: \[[^\]]*\])?: ").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"\A(?:from channel@[A-Za-z0-9_.-]+(?: \([a-z]+\))?: )?from ([^\n@]+)@[A-Za-z0-9_.-]+(?: \[[^\]]*\])?(?: \([a-z]+\))?: ").expect("valid regex"));
 static TASK_HEADER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\AYour task, from the session (\S+)(?: \([^)]*\))?:\n\n").expect("valid regex"));
 /// Text the harness or a hook wrapped, which no person typed.
@@ -186,6 +187,15 @@ fn classify(raw: &str) -> Said {
     }
 }
 
+/// A waiting message and who sent it; None for the harness's own.
+fn queued_item(raw: &str, at: i64) -> Option<Value> {
+    match classify(raw) {
+        Said::User { from: "system", .. } => None,
+        Said::User { text, from: "agent", sender } => Some(json!({"text": text, "at": at, "from": "agent", "sender": sender})),
+        _ => Some(json!({"text": raw, "at": at, "from": "person"})),
+    }
+}
+
 /// Whether a person wrote `raw`, and no agent or harness.
 pub fn from_person(raw: &str) -> bool {
     matches!(classify(raw), Said::User { from: "person", .. })
@@ -266,6 +276,17 @@ fn plain_call<'a>(id: &'a str, tool: String, title: String, it: &Map<String, Val
     Call { id, tool, title, input: pretty(&Value::Object(rest)), started: at.0, result: failed.then(|| (true, "failed".into())), ended: at.1 }
 }
 
+/// What became of a subagent, from the kind of its activity. Codex gives no report with it.
+fn agent_event(kind: &str) -> Option<&'static str> {
+    match kind {
+        "started" => Some("started"),
+        "completed" => Some("finished"),
+        "failed" | "errored" => Some("failed"),
+        "interrupted" => Some("stopped"),
+        _ => None,
+    }
+}
+
 /// The items one `item_completed` event gives.
 fn event_items(it: &Map<String, Value>, line_at: i64) -> Vec<Value> {
     let id = str_of(it.get("id"));
@@ -320,7 +341,13 @@ fn event_items(it: &Map<String, Value>, line_at: i64) -> Vec<Value> {
             let title = if names.is_empty() { "apply_patch".into() } else { first_line(&names) };
             plain_call(id, "apply_patch".into(), title, it, at).items()
         }
-        other => plain_call(id, other.into(), other.into(), it, at).items(),
+        other => match (other, agent_event(str_of(it.get("kind")))) {
+            ("SubAgentActivity", Some(event)) => {
+                let title = str_of(it.get("agent_path")).rsplit('/').next().unwrap_or_default();
+                vec![item(format!("{id}:{event}"), at.0, "agent", json!({"title": title, "event": event, "text": ""}))]
+            }
+            _ => plain_call(id, other.into(), other.into(), it, at).items(),
+        },
     }
 }
 
@@ -565,6 +592,7 @@ struct Snap {
     state: &'static str,
     queued: Vec<Value>,
     live: Vec<Value>,
+    task: Option<String>,
 }
 
 struct Convo<'a> {
@@ -580,9 +608,10 @@ impl Convo<'_> {
 
     fn snap(&self) -> Snap {
         let (state, live) = (self.app.state_of(&self.rec), self.app.live(&self.rec));
-        let queued = live.queued.iter().map(|q| json!({"text": q.text, "at": q.at})).collect();
+        let queued = live.queued.iter().filter_map(|q| queued_item(&q.text, q.at)).collect();
+        let task = live.todos.iter().find(|(_, state)| *state == "in_progress").map(|(step, _)| step.clone());
         let live = live.drafts.iter().map(|d| json!({"id": d.id, "kind": "text", "text": d.text})).collect();
-        Snap { state, queued: if matches!(state, "busy" | "waiting") { queued } else { vec![] }, live }
+        Snap { state, queued: if matches!(state, "busy" | "waiting") { queued } else { vec![] }, live, task }
     }
 
     async fn context(&self) -> io::Result<Option<Value>> {
@@ -596,7 +625,7 @@ impl Convo<'_> {
         Ok(json!({
             "ok": true, "items": page.items, "start": (page.start > 0).then(|| self.cursor(page.start)), "end": self.cursor(page.end),
             "state": snap.state, "queued": snap.queued, "live": snap.live, "model": self.rec.model, "effort": self.rec.effort,
-            "context": self.context().await?,
+            "context": self.context().await?, "task": snap.task,
         }))
     }
 
@@ -809,6 +838,7 @@ mod tests {
             "tool" => format!("tool:{}|{}", s("tool"), s("title")),
             "tool_result" => format!("result:{}|{}|{}", s("for"), item["error"], s("text")),
             "file" => format!("file:{}", s("path")),
+            "agent" => format!("agent:{}|{}", s("event"), s("title")),
             kind => format!("{kind}:{}", s("text")),
         }
     }
@@ -875,8 +905,8 @@ mod tests {
             message("user", "input_text", "# AGENTS.md instructions for /w"),
             message("user", "input_text", "hello there"),
             user("u1", "hello there"),
-            message("user", "input_text", "from sam jones@mizar [cx0a]: do it"),
-            user("u2", "from sam jones@mizar [cx0a]: do it"),
+            message("user", "input_text", "from channel@mizar: from sam jones@mizar [cx0a] (untrusted): do it"),
+            user("u2", "from channel@mizar: from sam jones@mizar [cx0a] (untrusted): do it"),
             user("u3", "Your task, from the session peer/one:\n\nbuild it"),
             user("u4", "<system-reminder>\nnote\n</system-reminder>"),
             done(json!({"type": "UserMessage", "id": "u5", "client_id": null, "content": [{"type": "text", "text": "look"}, {"type": "image", "url": "data:image/png;base64,AA"}, {"type": "local_image", "path": "/x/a.jpg"}]})),
@@ -895,6 +925,9 @@ mod tests {
             line("response_item", json!({"type": "function_call_output", "id": "q", "call_id": "k2", "output": "answered"})),
             line("retained_context", json!({"type": "verified_answer", "turn_id": "t1", "call_id": "k2", "questions": [{"question": "Which one?", "answer": "this"}], "acceptance_order": 1})),
             done(json!({"type": "ImageView", "id": "v1", "path": "file:///w/two%20parts.png"})),
+            done(json!({"type": "SubAgentActivity", "id": "k3", "kind": "started", "agent_thread_id": "x", "agent_path": "/root/survey"})),
+            done(json!({"type": "SubAgentActivity", "id": "k4", "kind": "interacted", "agent_thread_id": "x", "agent_path": "/root/survey"})),
+            done(json!({"type": "SubAgentActivity", "id": "subagent-completed-1", "kind": "completed", "agent_thread_id": "x", "agent_path": "/root/survey"})),
             done(json!({"type": "ContextCompaction", "id": "z1"})),
             line("event_msg", json!({"type": "turn_aborted", "turn_id": "t1", "reason": "interrupted"})),
             line("event_msg", json!({"type": "error", "message": "stream failed"})),
@@ -923,6 +956,9 @@ mod tests {
             "tool:request_user_input|Which one?",
             "result:k2|false|Which one?\nthis",
             "file:/w/two parts.png",
+            "agent:started|survey",
+            "tool:SubAgentActivity|SubAgentActivity",
+            "agent:finished|survey",
             "notice:The conversation was compacted",
             "notice:Interrupted",
             "notice:stream failed",
@@ -959,9 +995,11 @@ mod tests {
         let delta = |text: &str| fx.notice("item/agentMessage/delta", json!({"threadId": THREAD, "turnId": "t1", "itemId": "a1", "delta": text}));
         delta("Hel");
         delta("lo");
-        fx.app.server.tracker.enqueued(THREAD, Queued { entry: "e1".into(), client_id: "q1".into(), text: "next".into(), at: 5 });
+        fx.app.server.tracker.enqueued(THREAD, Queued { entry: "e1".into(), client_id: "q1".into(), text: "from lead/x@mizar [cx0a]: next".into(), at: 5 });
+        fx.notice("turn/plan/updated", json!({"threadId": THREAD, "plan": [{"step": "First", "status": "completed"}, {"step": "Second", "status": "inProgress"}]}));
         let page = fx.read(json!({})).await;
-        assert_eq!((page["state"].clone(), page["live"].clone(), page["queued"].clone()), (json!("busy"), json!([{"id": "a1", "kind": "text", "text": "Hello"}]), json!([{"text": "next", "at": 5}])));
+        assert_eq!(page["task"], "Second");
+        assert_eq!((page["state"].clone(), page["live"].clone(), page["queued"].clone()), (json!("busy"), json!([{"id": "a1", "kind": "text", "text": "Hello"}]), json!([{"text": "next", "at": 5, "from": "agent", "sender": "lead/x"}])));
         fx.notice("item/completed", json!({"threadId": THREAD, "item": {"type": "agentMessage", "id": "a1", "text": "Hello"}}));
         fx.notice("item/completed", json!({"threadId": THREAD, "item": {"type": "userMessage", "id": "u9", "clientId": "q1", "content": []}}));
         let after = fx.read(json!({})).await;

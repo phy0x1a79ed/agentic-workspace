@@ -141,7 +141,7 @@ pub async fn interrupt(fleet: &dyn Fleet, t: &Target) -> Result<Value, Failure> 
 fn status(page: &Value) -> Value {
     let field = |key: &str, empty: Value| page.get(key).cloned().unwrap_or(empty);
     json!({"end": field("end", Value::Null), "state": field("state", json!("unknown")), "queued": field("queued", json!([])), "live": field("live", json!([])),
-           "model": field("model", Value::Null), "effort": field("effort", Value::Null), "context": field("context", Value::Null)})
+           "model": field("model", Value::Null), "effort": field("effort", Value::Null), "context": field("context", Value::Null), "task": field("task", Value::Null)})
 }
 
 /// Follow the session from `after` and push each change to `tx` until the browser looks elsewhere (the task is aborted).

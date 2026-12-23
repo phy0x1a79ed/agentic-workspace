@@ -52,7 +52,7 @@ impl Feed {
             let before = queues.remove(session).unwrap_or_default();
             // The frame names no time, so a message dates from the first frame that held it.
             let held: Vec<Held> = items
-                .filter(|i| i["placement"] != "context")
+                .filter(|i| i["placement"] != "context" && i.pointer("/message/source/kind").is_none_or(|k| k == "user"))
                 .map(|i| {
                     let id = i["id"].as_str().unwrap_or_default().to_string();
                     let at = before.iter().find(|h| h.id == id).map_or_else(now_ms, |h| h.at);
@@ -92,6 +92,19 @@ impl Feed {
         self.queues.lock().unwrap().get(session)?.last().map(|h| (h.id.clone(), h.text.clone()))
     }
 
+    /// Every message `session` has not taken up yet: its id and text, oldest first.
+    pub fn held(&self, session: &str) -> Vec<(String, String)> {
+        self.queues.lock().unwrap().get(session).into_iter().flatten().map(|h| (h.id.clone(), h.text.clone())).collect()
+    }
+
+    /// A waiting message left the queue unsent. The next send must not join it before the fork's frame comes.
+    pub fn removed(&self, session: &str, id: &str) {
+        if let Some(held) = self.queues.lock().unwrap().get_mut(session) {
+            held.retain(|h| h.id != id);
+        }
+        let _ = self.news.send(session.to_string());
+    }
+
     /// A waiting message now says `text`. The next send must not read the old one before the fork's frame comes.
     pub fn edited(&self, session: &str, id: &str, text: &str) {
         let mut queues = self.queues.lock().unwrap();
@@ -125,6 +138,11 @@ mod tests {
         feed.apply(&queue("s1", json!([item("m1", "queued", "one"), item("c1", "context", "hidden")])));
         let first = feed.queued("s1");
         assert_eq!(first.iter().map(|q| q["text"].as_str().unwrap()).collect::<Vec<_>>(), ["one"]);
+        // The fork queues the end of a subagent for an idle parent, and nobody sent it.
+        let mut settled = item("n1", "queued", "Background subagent finished");
+        settled["message"]["source"] = json!({"kind": "subagent-settled", "form": "notice"});
+        feed.apply(&queue("s3", json!([settled])));
+        assert!(feed.queued("s3").is_empty());
         assert_eq!(news.recv().await.unwrap(), "s1");
         std::thread::sleep(std::time::Duration::from_millis(5));
         feed.apply(&queue("s1", json!([item("m1", "queued", "one"), item("m2", "steering", "two")])));

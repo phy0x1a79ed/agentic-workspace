@@ -4,9 +4,11 @@
   import { basename } from '../../lib/paths';
   import type { ModuleContext } from '../../lib/types';
   import Icon from '../../shell/Icon.svelte';
+  import AgentLine from './AgentLine.svelte';
   import Fold from './Fold.svelte';
   import type { Row } from './fold';
   import Markdown from './Markdown.svelte';
+  import Peer from './Peer.svelte';
   import Said from './Said.svelte';
 
   let { row, running = false, ctx, node }: { row: Row; running?: boolean; ctx: ModuleContext; node: string } = $props();
@@ -22,6 +24,8 @@
 
 {#if row.kind === 'fold'}
   <Fold steps={row.steps} {running} />
+{:else if row.kind === 'agent'}
+  <AgentLine title={row.title} event={row.event} text={row.text} />
 {:else if row.kind === 'notice'}
   <div class="notice">{row.item.text}</div>
 {:else if row.kind === 'file'}
@@ -48,11 +52,7 @@
     {#if row.live}<span class="meta writing">writing</span>{:else}<span class="meta">{when(row.item.at)}</span>{/if}
   </div>
 {:else if row.item.from === 'agent'}
-  <div class="m peer">
-    <span class="meta from">From {row.item.sender ?? 'another agent'}</span>
-    <div class="b">{row.item.text}</div>
-    <span class="meta">{when(row.item.at)}</span>
-  </div>
+  <Peer sender={row.item.sender} text={row.item.text} note={when(row.item.at)} />
 {:else}
   <div class="m u">
     <Said message={row.item.text} {ctx} {node} images={row.item.images} />
@@ -64,14 +64,12 @@
   .m { max-width: 92%; display: flex; flex-direction: column; gap: 4px; }
   .m.u { align-self: flex-end; align-items: flex-end; }
   .m.a { max-width: 100%; align-self: stretch; }
-  .m.peer, .m.file { align-self: flex-start; }
+  .m.file { align-self: flex-start; }
   .m :global(.b) { padding: 9px 13px; border-radius: 14px; overflow-wrap: anywhere; white-space: pre-wrap; min-width: 0; max-width: 100%; }
   .m.u { max-width: 80%; }
   .m.u :global(.b) { background: var(--s2); }
   .m.a .b { padding: 0; white-space: normal; line-height: 1.6; }
-  .m.peer .b { background: none; border-left: 2px solid var(--agent); border-radius: 0; padding: 2px 12px; }
   .meta { font-size: 12px; color: var(--tx3); }
-  .meta.from { color: var(--agent); font-weight: 600; }
   .writing { animation: pulse 1s ease-in-out infinite alternate; }
   .notice { align-self: center; text-align: center; font-size: 12px; color: var(--tx3); padding: 2px 10px; background: var(--s2); border-radius: 10px; max-width: 92%; overflow-wrap: anywhere; }
   .pic { background: none; border: 0; padding: 0; min-height: 0; max-width: 100%; }

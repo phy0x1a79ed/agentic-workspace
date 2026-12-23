@@ -83,6 +83,11 @@ impl Index {
         }
     }
 
+    /// The entry of another promise's running job or copy that will hold `id`.
+    pub fn flying(&self, id: &str, promise: &str) -> Option<u64> {
+        self.entries.iter().find(|(_, e)| e.flight.as_ref().is_some_and(|f| f.owner != promise) && e.slots.values().any(|i| i == id)).map(|(k, _)| *k)
+    }
+
     pub fn drop_ids(&mut self, ids: &[Id]) {
         let gone: Vec<u64> = self
             .entries

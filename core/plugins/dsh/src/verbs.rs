@@ -63,16 +63,16 @@ const DSH: [(&str, &str, Option<u64>); 8] = [
     ("respond", "Answer what a session waits on: allow or reject an approval, or pick the answer to a question. The harness's own page answers the same asks.", Some(30)),
 ];
 
-pub const CONTRACT_VERBS: [&str; 26] = [
+pub const CONTRACT_VERBS: [&str; 27] = [
     "platform", "resolve", "find", "status", "list", "send", "interrupt", "start", "stop", "resume", "set", "compact", "models",
     "allowance", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp", "read", "plan", "plan_answer", "plan_mode", "work",
-    "work_output", "work_stop",
+    "work_output", "work_stop", "take_back",
 ];
 
 /// The optional parts of harness@1 dsh serves.
 /// `work_output` is left out: the fork shows a client no output of a background command.
-pub const CAPABILITIES: [&str; 14] =
-    ["models", "allowance", "shared_process", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp", "read", "plan", "plan_answer", "plan_mode", "work", "work_stop"];
+pub const CAPABILITIES: [&str; 15] =
+    ["models", "allowance", "shared_process", "pending", "revive_pinned", "revive_report", "live_session_ids", "mcp", "read", "plan", "plan_answer", "plan_mode", "work", "work_stop", "take_back"];
 
 /// Every argument `start` honours. reflection refuses any other by name.
 pub const START_OPTIONS: [&str; 15] = [
@@ -146,6 +146,7 @@ fn contract_params(verb: &str) -> Value {
             {"name": "session_id", "type": "string", "required": true, "description": "The session."},
             {"name": "id", "type": "string", "required": true, "description": "The id of the work to stop, from `work`."},
         ]),
+        "take_back" => json!([{"name": "session_id", "type": "string", "required": true, "description": "The session."}]),
         "compact" => target_plus(&[("followup", "string"), ("delay_ms", "integer")]),
         _ => unreachable!("{verb} is no contract verb"),
     }
@@ -181,6 +182,7 @@ pub fn specs() -> Vec<Spec> {
             "work" => "The session's todos, its subagents and its background commands. Never writes.".into(),
             "work_output" => "A background command's output. The fork shows a client none, so it answers unsupported.".into(),
             "work_stop" => "Interrupt a continuable subagent. Only the plugin houston may call it. A background command cannot be stopped.".into(),
+            "take_back" => "Take a person's waiting messages out of the session's queue, and give their `texts`. An agent's stay. Only the plugin houston may call it.".into(),
             _ => format!("Harness contract verb `{verb}` for DeepSeek harness sessions."),
         },
         params: contract_params(verb),
@@ -374,6 +376,7 @@ impl App {
             "work" => s.work(args, who).await,
             "work_output" => Ok(Sessions::work_output()),
             "work_stop" => s.work_stop(args, who).await,
+            "take_back" => s.take_back(args, who).await,
             "revive_pinned" => Ok(self.revive().await),
             "revive_report" => Ok(self.revive_report()),
             other => Ok(contract::refusal(format!("harness-ds has no verb {other}"))),

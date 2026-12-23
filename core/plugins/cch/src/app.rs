@@ -69,6 +69,7 @@ pub enum Op {
     PlanAnswer { version: String, approve: bool, reason: String },
     /// Put the session in plan mode, or take it out with nothing approved.
     PlanMode(bool),
+    TakeBack,
     /// Stop the session. Without `keep` its job is removed; with it the job stays to resume.
     Stop { confirm: bool, keep: bool },
 }
@@ -637,6 +638,7 @@ impl Backend for Live {
             Op::RemoteControl { on, name } => control::remote_control(fx, on, name.as_deref(), job, caller).await,
             Op::Mcp { action, server } => control::mcp(fx, &action, &server, job, caller).await,
             Op::Link => control::link(fx, job, caller).await,
+            Op::TakeBack => control::take_back(fx, job, caller).await,
             Op::PlanAnswer { version, approve, reason } => crate::plan::answer(fx, &version, approve, &reason, job, caller).await,
             Op::PlanMode(on) => self.plan_mode(on, job, caller).await,
             Op::Stop { confirm, keep: false } => {

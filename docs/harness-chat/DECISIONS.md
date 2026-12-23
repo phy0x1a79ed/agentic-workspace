@@ -462,3 +462,101 @@ Tony said "Like typically I'd be at x usage now and so we are above or below etc
 Compare current usage with typical usage at the same point in past weeks. Give busier days a larger share of the remaining quota. Keep the target at 100% by each reset. Use an even pace while the history builds.
 
 Alcor's telemetry service provides this calculation to both readers. See `API.md` under Weekly quotas.
+
+## chat/drafts, 2026-12-21
+
+Where should Houston keep unfinished messages?
+
+Tony asked for "text entered into a chat gets persisted somehow? server side".
+
+Keep unsent text in Houston on mizar. Each chat has a separate draft. If two browsers edit the same draft, let Tony choose which text to keep. Clear the sent version when the message goes through. Keep attached files local to the browser until send.
+
+See `API.md` under Drafts.
+
+## chat/multiline-scroll, 2026-12-22
+
+What should the chat do when the message box changes height?
+
+Tony: "I cant see the last lines in chat. the scroll doesnt go to and stay and the bottom."
+
+A reader at the end stays at the end as the message box grows, shrinks or clears. A reader who scrolled up keeps their place.
+
+**Where it landed.** fa9c4aff, release e04d65b1. The browser check is `grow_act.py` in `~/.local/state/houston-tree-mock`.
+
+## chat/unqueue, 2026-12-22
+
+How does a person take back messages that wait in the queue?
+
+Tony: "Id like for a way to take back message(s) that are queued but not sent yet." He chose one button for all of them.
+
+"Take back" sits beside "Force now". It takes all of the person's waiting messages out of the queue and puts their text in the message box, above what is typed there. Messages from other agents stay. When the session took them up first, the page says so.
+
+The harness's own notices never show as waiting. Tony, 2026-12-22: "the only thing now is the "<notification>" blocks that appear as if I had sent them where I can take back, but I never sent this".
+
+**Where it landed.** The verb `take_back` in cch, cxh and dsh. The browser check is `takeback_act.py` in `~/.local/state/houston-tree-mock`.
+
+## chat/missing-narration, 2026-12-22
+
+Why did Claude's short messages between steps go missing?
+
+Tony: "where did the small diagnostic messages inbetween go?"
+
+Claude Code records some of them as thinking, which Houston hid. The terminal marks them "summary". Houston shows thinking that has text as a normal message. Real thinking is recorded blank, so it stays out of the chat.
+
+**Where it landed.** `cch/src/read.rs` `assistant_items`.
+
+## chat/subagent-lines, 2026-12-23
+
+Should the start and end of a subagent show outside the folded tool calls?
+
+Tony: "A yes, subagents finishing are core".
+
+Each start and each end is one line of its own, "Agent finished: Build the hip form". A tap opens the task or the report. A background command's end stays in the fold. So does an agent that only waits on its own work, because it has not ended. All three harnesses do this. DeepSeek's reader had dropped the ends as setup text.
+
+**Where it landed.** The `agent` item in API.md, from the `read.rs` of cch, cxh and dsh. The page draws it in `AgentLine.svelte`. The browser check is `agents_act.py` in `~/.local/state/houston-tree-mock`.
+
+## chat/compact-and-task, 2026-12-23
+
+How should the chat show a compaction, and what should the working line name?
+
+Tony: "ok, have a go at fixing all 3, but for the attach bug, yuou have to try and identify the problem." and "dont make changes to fix bugs that are not supported by evidence".
+
+- `/compact` shows before the compaction it caused. Claude Code records it after.
+- A `/compact` that the session sent itself is left out of the chat and of the waiting messages. The session's own compact call, since the last compaction, is the sign. 160 of 177 recent compactions had one. Without it, the `/compact` shows as the person's.
+- The working line names the task in progress. With no task, it names the latest step.
+
+**Where it landed.** `settleCompactions` in `fold.ts`, and `task` in API.md. The browser check is `compact_act.py` in `~/.local/state/houston-tree-mock`.
+
+## browser-attach, 2026-12-23
+
+Why did a tab leave its window when an agent joined it?
+
+Tony: "you've closed my browser window".
+
+Chrome makes a new tab group in the current window unless the call names one, and moves the tab there. A window left with no tab closes. The extension now names the tab's own window. `attach_act.py` in `~/.local/state/houston-tree-mock` reproduces it: the old extension closes the window and the new one keeps it.
+
+**Where it landed.** The `group` operation in `core/plugins/browser/extension/background.js`.
+
+## chat/waiting-sender, 2026-12-23
+
+How does Tony tell his own waiting messages from those of other agents, and when does the context bar follow a compaction?
+
+Tony: "somehow distinguish my messages vs system? this should be easy since all injected messages has a "from" prefix?" and "context bar also doesnt update after compact and needs an agent output..."
+
+- A waiting message carries who sent it, read from the same prefix as a delivered one. An agent's shows on the left under its name, with a dashed line until the session takes it up.
+- Take back shows only when a message of Tony's waits.
+- A peer's line sent through channel now names the peer. It named only channel before.
+- The readers also know a prefix that carries a trust level. Without that, such a message showed as Tony's even after delivery.
+- The context bar drops at the compaction. API.md says how each figure is made.
+
+**Where it landed.** `queued_item` in each harness reader, `signed` in channel's `peer.rs`, and `Peer.svelte`. The browser check is `peer_act.py` in `~/.local/state/houston-tree-mock`.
+
+## chat/long-agent-messages, 2026-12-23
+
+How much of another agent's message shows?
+
+Tony: "some agent messages are long... can we not show the whole block?"
+
+The first four lines show, waiting or delivered, with **Show all** under them. It opens in place. A message that fits has no button.
+
+**Where it landed.** `Peer.svelte`. The browser check is `peer_long_act.py` in `~/.local/state/houston-tree-mock`.

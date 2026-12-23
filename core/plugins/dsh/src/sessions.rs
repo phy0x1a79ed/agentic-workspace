@@ -513,6 +513,27 @@ impl Sessions {
         done
     }
 
+    /// Take a person's waiting messages out of the fork's queue.
+    pub async fn take_back(&self, args: &Value, who: &Who) -> Result<Value, ForkError> {
+        let row = match self.visible(args, who).await? {
+            Ok(row) => row,
+            Err(refusal) => return Ok(refusal),
+        };
+        let fork_id = text_of(&row, "fork_session_id");
+        let feed = &self.lifecycle.feed;
+        let _one = feed.sending.lock().await;
+        let mut texts = vec![];
+        for (item, text) in feed.held(&fork_id).into_iter().filter(|(_, t)| from_person(t)) {
+            let remove = json!({"sessionId": fork_id, "itemId": item, "action": {"kind": "remove"}});
+            // A refusal means that its turn started meanwhile.
+            if self.fork.rpc("session.updateQueue", remove).await.is_ok() {
+                feed.removed(&fork_id, &item);
+                texts.push(text);
+            }
+        }
+        Ok(json!({"ok": true, "texts": texts}))
+    }
+
     async fn background(self: &Arc<Self>, row: &Value, line: &str, followup: Option<&str>) -> Result<Value, ForkError> {
         let followup = followup.filter(|f| !f.is_empty()).map(str::to_string);
         let ticket = followup.as_ref().map(|_| uuid::Uuid::new_v4().simple().to_string());
@@ -1437,6 +1458,22 @@ pub mod tests {
         w.stub.with(|g| g.refuse.push("session.updateQueue".into()));
         w.s.interrupt(&row).await.unwrap();
         assert_eq!(w.stub.count("session.prompt"), 1, "its turn had started");
+    }
+
+    #[tokio::test]
+    async fn a_person_takes_back_their_waiting_messages_and_an_agents_stay() {
+        let w = world(vec![item("list_idle")]).await;
+        let args = json!({"session_id": R9});
+        let row = w.s.target(&args, &Who::default()).await.unwrap();
+        let fork_id = text_of(&row, "fork_session_id");
+        let waits = |id: &str, text: &str| json!({"id": id, "placement": "queued", "message": {"content": [{"type": "text", "text": text}]}});
+        w.s.lifecycle.feed.apply(&json!({"method": "session/queue", "payload": {"sessionId": fork_id, "items": [waits("m1", "one"), waits("m2", "from sam@mizar [cx0a]: hi"), waits("m3", "two")]}}));
+        assert_eq!(w.s.take_back(&args, &Who::default()).await.unwrap()["texts"], json!(["one", "two"]));
+        assert_eq!(w.stub.last().1["action"]["kind"], "remove");
+        assert_eq!(w.s.lifecycle.feed.held(&fork_id), [("m2".to_string(), "from sam@mizar [cx0a]: hi".to_string())]);
+        w.s.lifecycle.feed.apply(&json!({"method": "session/queue", "payload": {"sessionId": fork_id, "items": [waits("m4", "late")]}}));
+        w.stub.with(|g| g.refuse.push("session.updateQueue".into()));
+        assert_eq!(w.s.take_back(&args, &Who::default()).await.unwrap()["texts"], json!([]), "its turn had started");
     }
 
     #[tokio::test]

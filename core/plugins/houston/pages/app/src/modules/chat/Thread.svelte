@@ -5,8 +5,10 @@
   import { harnessLabel, store, tokens, when } from '../../lib/format';
   import type { EventEntry, ModuleContext } from '../../lib/types';
   import Composer from './Composer.svelte';
+  import type { Delivery } from './draft';
   import { Conversation } from './conversation.svelte';
-  import { buildRows, type Row as RowData } from './fold';
+  import { buildRows, compactsItself, isCompact, type Row as RowData } from './fold';
+  import Peer from './Peer.svelte';
   import Said from './Said.svelte';
   import Row from './Row.svelte';
 
@@ -37,13 +39,14 @@
     ? [...folded, ...conv.live.map((l): RowData => ({ kind: 'message', key: l.id, item: { id: l.id, at: Date.now(), kind: 'text', text: l.text }, live: true }))]
     : folded);
   const shown = $derived(rows.slice(from));
+  const waiting = $derived(compactsItself(conv.items) ? conv.queued.filter((q) => !isCompact(q.text)) : conv.queued);
   const lastFold = $derived(rows.at(-1)?.kind === 'fold' ? rows.at(-1)!.key : '');
   const percent = $derived(conv.context ? Math.round((conv.context.used / conv.context.limit) * 100) : null);
-  const tail = $derived(`${rows.length}:${conv.live.map((l) => l.text.length)}:${conv.queued.length}:${conv.pending.length}:${rows.at(-1)?.key}:${(rows.at(-1) as { steps?: unknown[] } | undefined)?.steps?.length}`);
+  const tail = $derived(`${rows.length}:${conv.live.map((l) => l.text.length)}:${waiting.length}:${conv.pending.length}:${rows.at(-1)?.key}:${(rows.at(-1) as { steps?: unknown[] } | undefined)?.steps?.length}`);
 
   // The turn runs from the last message that came in.
   const turnStart = $derived(conv.items.findLast((it) => it.kind === 'user')?.at ?? null);
-  const step = $derived.by(() => { const r = rows.at(-1); return r?.kind === 'fold' ? r.steps.at(-1)?.title ?? '' : ''; });
+  const step = $derived.by(() => { if (conv.task) return conv.task; const r = rows.at(-1); return r?.kind === 'fold' ? r.steps.at(-1)?.title ?? '' : ''; });
   let now = $state(Date.now());
   $effect(() => {
     if (conv.state !== 'busy') return;
@@ -90,6 +93,12 @@
   $effect(() => {
     void tail;
     if (ready && atEnd) void tick().then(toEnd);
+  });
+  $effect(() => {
+    if (!box) return;
+    const resized = new ResizeObserver(() => { if (ready && atEnd) toEnd(); });
+    resized.observe(box);
+    return () => resized.disconnect();
   });
 
   function savePlace() {
@@ -162,10 +171,22 @@
   const model = $derived(conv.model ? `${conv.model}${conv.effort ? `, ${conv.effort}` : ''}` : null);
   $effect(() => ctx.space.set('about', { model, percent }));
 
+  let composer: Composer | undefined = $state();
+  let taking = $state(false);
+  async function takeBack() {
+    taking = true;
+    await act(async () => {
+      const text = await conv.takeBack();
+      if (text) composer?.putBack(text);
+      else actionError = 'None of your messages are waiting any more';
+    });
+    taking = false;
+  }
+
   const stop = () => act(() => ctx.api.interrupt(node, id));
-  function sendText(text: string) {
+  function sendText(text: string, deliver: Delivery) {
     atEnd = true;
-    void conv.send(text);
+    void conv.send(text, deliver);
   }
 </script>
 
@@ -195,11 +216,18 @@
       {:else}
         <p class="empty">No messages yet</p>
       {/each}
-      {#each conv.queued as q (q.at + q.text)}
-        <div class="m waiting"><Said message={q.text} {ctx} {node} /><span class="meta">Waiting, {when(q.at)}</span></div>
+      {#each waiting as q (q.at + q.text)}
+        {#if q.from === 'agent'}
+          <Peer sender={q.sender} text={q.text} note="Waiting, {when(q.at)}" waiting />
+        {:else}
+          <div class="m waiting"><Said message={q.text} {ctx} {node} /><span class="meta">Waiting, {when(q.at)}</span></div>
+        {/if}
       {/each}
-      {#if conv.queued.length}
-        <button class="force" onclick={() => act(() => ctx.api.interrupt(node, id))}>Force now</button>
+      {#if waiting.length}
+        <div class="force">
+          {#if waiting.some((q) => q.from !== 'agent')}<button disabled={taking} onclick={takeBack}>{taking ? 'Taking back' : 'Take back'}</button>{/if}
+          <button onclick={() => act(() => ctx.api.interrupt(node, id))}>Force now</button>
+        </div>
       {/if}
       {#each conv.pending as p (p.key)}
         <div class="m sending">
@@ -226,7 +254,7 @@
       <button class="plink" class:wait={plan.waiting} onclick={() => ctx.space.post('open_event', { entry: plan })}>{plan.title}{plan.waiting ? ' · waiting for you' : ''}</button>
     {/if}
   </div>
-  <Composer draftKey="{node}/{id}" onsend={sendText} {ctx} {node} platform={session?.platform} {planning} onplan={switching || !session || session.state === 'stopped' ? undefined : switchPlan} />
+  <Composer bind:this={composer} {id} onsend={sendText} {ctx} {node} platform={session?.platform} {planning} onplan={switching || !session || session.state === 'stopped' ? undefined : switchPlan} />
 </div>
 
 <style>
@@ -246,7 +274,7 @@
   .meta { font-size: 12px; color: var(--tx3); }
   .meta.fail { color: var(--dng); }
   .acts { display: flex; gap: 8px; }
-  .force { align-self: flex-end; }
+  .force { align-self: flex-end; display: flex; gap: 8px; }
   .err { margin: 0; padding: 6px 12px; color: var(--dng); font-size: 13px; background: var(--s1); }
   .wbar { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-top: 1px solid var(--bd); background: var(--s1); font-size: 13px; color: var(--tx2); flex: none; }
   .wbar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }

@@ -6,16 +6,18 @@
   import { basename } from '../../lib/paths';
   import type { ModuleContext, Platform } from '../../lib/types';
   import Icon from '../../shell/Icon.svelte';
+  import { ChatDraft, type Delivery, type DraftIssue } from './draft';
   import { blocked, skills, suggestions, type Command } from './slash';
   import VoiceButton from './VoiceButton.svelte';
 
-  let { draftKey, onsend, ctx, node, platform, planning, onplan }: { draftKey: string; onsend: (text: string) => void; ctx: ModuleContext; node: string; platform?: Platform; planning: boolean; onplan?: () => void } = $props();
-  // svelte-ignore state_referenced_locally
-  const draft = store(`houston.draft.${draftKey}`);
+  let { id, onsend, ctx, node, platform, planning, onplan }: { id: string; onsend: (text: string, deliver: Delivery) => void; ctx: ModuleContext; node: string; platform?: Platform; planning: boolean; onplan?: () => void } = $props();
   const keyboard = matchMedia('(hover: hover) and (pointer: fine)').matches;
   // svelte-ignore state_referenced_locally
-  const kept = store(`houston.files.${draftKey}`);
-  let text = $state(draft.get() ?? '');
+  const kept = store(`houston.files.${node}/${id}`);
+  let text = $state('');
+  let issue = $state<DraftIssue>('');
+  // svelte-ignore state_referenced_locally
+  const draft = new ChatDraft(ctx.api, node, id, (t) => { text = t; void tick().then(grow); }, (i) => issue = i);
   let files = $state<string[]>(JSON.parse(kept.get() ?? '[]'));
   let box: HTMLTextAreaElement | undefined = $state();
   let voice: VoiceButton | undefined = $state();
@@ -43,7 +45,7 @@
 
   function choose(command: Command) {
     text = `/${command.name} `;
-    draft.set(text);
+    draft.change(text);
     box?.focus();
     void tick().then(() => {
       box?.setSelectionRange(text.length, text.length);
@@ -114,24 +116,39 @@
   }
 
   function grow() {
-    if (!box) return;
+    if (!box || !root) return;
+    // Measuring collapses the textarea. Holding the bar's height keeps the thread above from being scrolled by it.
+    root.style.minHeight = `${root.offsetHeight}px`;
     box.style.height = 'auto';
     box.style.height = `${Math.min(box.scrollHeight, 132)}px`;
+    root.style.minHeight = '';
   }
 
   function submit() {
     const t = text.trim();
-    if (sending || reason || (!t && !files.length)) return;
-    onsend(withFiles(t, files));
+    if (sending || issue === 'conflict' || reason || (!t && !files.length)) return;
+    voice?.cancel();
+    const message = withFiles(t, files);
+    onsend(message, draft.delivery(message));
     keep([]);
-    clear();
+    if (keyboard) box?.focus();
   }
 
   /** Empty the box and drop a running dictation, whose next words would fill it again. */
+  /** Put messages taken back from the queue above what is typed already. */
+  export function putBack(taken: string) {
+    text = [taken, text].filter((t) => t.trim()).join('\n\n');
+    draft.change(text);
+    void draft.flush();
+    if (keyboard) box?.focus();
+    void tick().then(grow);
+  }
+
   function clear() {
     voice?.cancel();
     text = '';
-    draft.set(null);
+    draft.change('');
+    void draft.flush();
     if (keyboard) box?.focus();
     void tick().then(grow);
   }
@@ -155,9 +172,22 @@
     }
   }
 
-  onMount(grow);
+  onMount(() => {
+    grow();
+    void draft.flush();
+    return () => { void draft.flush(); };
+  });
 </script>
 
+<svelte:document onvisibilitychange={() => void draft.flush(!document.hidden)} />
+{#if issue === 'conflict'}
+  <div class="note" role="alert">This draft changed elsewhere.
+    <button onclick={() => draft.resolve(false)}>Keep mine</button>
+    <button onclick={() => draft.resolve(true)}>Load saved</button>
+  </div>
+{:else if issue === 'offline'}
+  <div class="note" role="status">Draft not synced. <button onclick={() => void draft.flush(true)}>Retry</button></div>
+{/if}
 {#if sending || problem}<p class="note" class:err={!!problem} role="status">{problem || `Uploading ${sending}`}</p>{/if}
 {#if files.length}
   <div class="files">
@@ -169,7 +199,7 @@
     {/each}
   </div>
 {/if}
-<svelte:window onpointerdown={(e) => {
+<svelte:window onpagehide={() => void draft.flush()} ononline={() => void draft.flush(true)} onpointerdown={(e) => {
     const target = e.target as Node;
     if (!menuBox?.contains(target)) menu = false;
     if (target !== box && !list?.contains(target)) completing = false;
@@ -210,14 +240,14 @@
       aria-activedescendant={active ? `${listId}-${active.name}` : undefined}
       enterkeyhint={keyboard ? 'send' : 'enter'}
       onfocus={() => { completing = text.startsWith('/'); }}
-      oninput={(e) => { completing = e.currentTarget.value.startsWith('/'); draft.set(e.currentTarget.value); grow(); }}
+      oninput={(e) => { completing = e.currentTarget.value.startsWith('/'); draft.change(e.currentTarget.value); grow(); }}
       onkeydown={key}
       onpaste={pasted}
     ></textarea>
     {#if text}<button class="ghost clear" onclick={clear} aria-label="Clear the message" title="Clear the message"><Icon name="x" /></button>{/if}
   </div>
-  <VoiceButton bind:this={voice} value={text} onchange={(t) => { text = t; draft.set(t); void tick().then(grow); }} />
-  <button class="pri send" onclick={submit} disabled={!!sending || !!reason || (!text.trim() && !files.length)} title={reason} aria-label="Send"><Icon name="send" /></button>
+  <VoiceButton bind:this={voice} value={text} onchange={(t) => { text = t; draft.change(t); void tick().then(grow); }} />
+  <button class="pri send" onclick={submit} disabled={!!sending || issue === 'conflict' || !!reason || (!text.trim() && !files.length)} title={reason} aria-label="Send"><Icon name="send" /></button>
 </div>
 
 <style>

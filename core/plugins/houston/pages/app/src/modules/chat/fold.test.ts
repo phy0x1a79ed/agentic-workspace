@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildRows, summarize } from './fold.ts';
+import { buildRows, compactsItself, summarize } from './fold.ts';
 import type { Item } from '../../lib/types.ts';
 
 const steps = (tools: string[], failed: number[] = []) => {
@@ -39,4 +39,32 @@ test('feedback on a plan shows as a message of the person, in the words each har
     const row = buildRows(items)[1];
     assert.equal(row?.kind === 'message' && row.item.kind === 'user' ? row.item.text : null, want);
   }
+});
+
+test('a subagent that starts or ends stands outside the fold', () => {
+  const agent = (id: string, title: string) => ({ id, at: 1, kind: 'tool', tool: 'Agent', title, input: 'task', cut: false, agent: true });
+  const items = [
+    { id: 'b1', at: 1, kind: 'tool', tool: 'Bash', title: 'ls', input: '' },
+    agent('a1', 'behind'),
+    agent('a2', 'waited for'),
+    { id: 'r0', at: 2, kind: 'tool_result', for: 'b1', text: 'out', error: false },
+    { id: 'r1', at: 2, kind: 'tool_result', for: 'a1', text: 'launched', error: false, launched: true },
+    { id: 'r2', at: 3, kind: 'tool_result', for: 'a2', text: 'report', error: false },
+    { id: 'b2', at: 4, kind: 'tool', tool: 'Bash', title: 'ls', input: '' },
+    { id: 'n1', at: 5, kind: 'agent', title: 'behind', event: 'stopped', text: '' },
+  ] as Item[];
+  const got = buildRows(items).map((r) => (r.kind === 'agent' ? `${r.event} ${r.title}` : r.kind));
+  assert.deepEqual(got, ['fold', 'started behind', 'started waited for', 'finished waited for', 'fold', 'stopped behind']);
+});
+
+test('a compaction shows after the /compact that caused it, and only a person\'s /compact shows', () => {
+  const boundary = (id: string, at: number) => ({ id, at, kind: 'notice', text: 'The conversation was compacted' });
+  const typed = (id: string, at: number) => ({ id, at, kind: 'user', from: 'person', text: '/compact' });
+  const call = { id: 'c', at: 1, kind: 'tool', tool: 'mcp__awm__reflection', title: 'reflection compact', input: '', cut: false };
+  const keys = (items: unknown[]) => buildRows(items as Item[]).map((r) => r.key);
+  assert.deepEqual(keys([boundary('b', 9), typed('u', 2)]), ['u', 'b']);
+  assert.deepEqual(keys([call, boundary('b', 9), typed('u', 2)]), ['f:c', 'b']);
+  assert.deepEqual(keys([call, boundary('b', 9), typed('u', 2), boundary('b2', 20), typed('u2', 12)]), ['f:c', 'b', 'u2', 'b2']);
+  assert.equal(compactsItself([call] as Item[]), true);
+  assert.equal(compactsItself([call, boundary('b', 9)] as Item[]), false);
 });

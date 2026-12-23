@@ -17,10 +17,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::conv::{self, Failure, ReadQuery, Target};
+use crate::drafts::{Draft, Drafts};
 use crate::events::{self, Entry, Events, Kind, State as Closed};
 use crate::files;
 use crate::fleet::Fleet;
-use crate::gate::{Browser, Gate, Refusal};
+use crate::gate::{Browser, Gate, Refusal, SUBJECT};
 use crate::live::{self, Live};
 use crate::machines;
 use crate::voice;
@@ -39,11 +40,12 @@ const MODELS_KEEP: Duration = Duration::from_secs(6 * 3600);
 const WORK_TIMEOUT: Duration = Duration::from_secs(30);
 /// Walking Claude Code's modes takes longer than another verb.
 const PLAN_MODE_WAIT_S: u64 = 30;
+/// Claude Code gives its messages back through its terminal.
+const TAKE_BACK_WAIT_S: u64 = 30;
 const RETIRE_TIMEOUT: Duration = Duration::from_secs(60);
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 const DAYS_DEFAULT: u32 = 30;
 pub const DAYS_MAX: u32 = 365;
-const SUBJECT: &str = "tony";
 
 pub struct Settings {
     pub host: String,
@@ -59,6 +61,7 @@ pub struct App {
     pub gate: Gate,
     pub fleet: Arc<dyn Fleet>,
     pub sessions: Sessions,
+    pub drafts: Drafts,
     pub events: Arc<Events>,
     pub tree: Arc<TreeCache>,
     pub web: Web,
@@ -247,26 +250,44 @@ async fn whereabouts(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): 
     Err(ApiError::new(404, "gone", "no machine holds this conversation"))
 }
 
+async fn draft(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>) -> Result<Json<Draft>, ApiError> {
+    app.reader(&headers)?;
+    app.drafts.read(&app.target(&node, &id)?).await.map(Json)
+}
+
+async fn save_draft(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>, body: Bytes) -> Result<Json<Draft>, ApiError> {
+    app.own_page(&headers)?;
+    app.drafts.save(&app.target(&node, &id)?, json_body(&headers, &body)?).await.map(Json)
+}
+
 #[derive(Deserialize)]
 struct Say {
     text: String,
+    draft_version: Option<u64>,
 }
 
 async fn send(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>, body: Bytes) -> Reply {
     app.own_page(&headers)?;
-    let Say { text } = json_body(&headers, &body)?;
+    let Say { text, draft_version } = json_body(&headers, &body)?;
     if text.trim().is_empty() {
         return Err(ApiError::new(400, "empty", "there is nothing to send"));
     }
     let target = app.target(&node, &id)?;
-    if planning(&app, &target) && reject_plan(&app, &target, &text).await? {
-        return Ok(Json(json!({"submitted": true, "confirmed": true, "feedback": true})));
-    }
-    if ended(&app, &target) {
+    let mut result = if planning(&app, &target) && reject_plan(&app, &target, &text).await? {
+        json!({"submitted": true, "confirmed": true, "feedback": true})
+    } else if ended(&app, &target) {
         conv::resume(app.fleet.as_ref(), &target, &text).await?;
-        return Ok(Json(json!({"submitted": true, "confirmed": true})));
+        json!({"submitted": true, "confirmed": true})
+    } else {
+        conv::send(app.fleet.as_ref(), &target, &text).await?
+    };
+    // An accepted send must never turn into a retry if clearing the draft failed.
+    if let Some(version) = draft_version.filter(|_| result["submitted"] == true) {
+        if let Ok(saved) = app.drafts.save(&target, Draft { version, text: String::new() }).await {
+            result["draft_version"] = json!(saved.version);
+        }
     }
-    Ok(Json(conv::send(app.fleet.as_ref(), &target, &text).await?))
+    Ok(Json(result))
 }
 
 /// Whether the session has stopped: its node says so, or lists it no more.
@@ -318,6 +339,12 @@ async fn interrupt(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, 
     json_body::<Value>(&headers, &body)?;
     let target = app.target(&node, &id)?;
     Ok(Json(conv::interrupt(app.fleet.as_ref(), &target).await?))
+}
+
+async fn take_back(State(app): State<Arc<App>>, headers: HeaderMap, Path((node, id)): Path<(String, String)>, body: Bytes) -> Reply {
+    app.own_page(&headers)?;
+    json_body::<Value>(&headers, &body)?;
+    passed(&app, &app.target(&node, &id)?, "take_back", json!({}), TAKE_BACK_WAIT_S).await
 }
 
 #[derive(Deserialize)]
@@ -614,8 +641,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/models", get(models))
         .route("/api/where/{id}", get(whereabouts))
         .route("/api/session/{node}/{id}/read", get(read))
+        .route("/api/session/{node}/{id}/draft", get(draft).post(save_draft))
         .route("/api/session/{node}/{id}/send", post(send))
         .route("/api/session/{node}/{id}/interrupt", post(interrupt))
+        .route("/api/session/{node}/{id}/take_back", post(take_back))
         .route("/api/session/{node}/{id}/retire", post(retire))
         .route("/api/events", get(events_list))
         .route("/api/events/refresh", post(events_refresh))
@@ -674,6 +703,7 @@ pub mod tests {
             node: "mizar".into(),
             gate: rig.gate,
             sessions: Sessions::new(fleet.clone(), None),
+            drafts: Drafts::new(state.path()),
             events: Arc::new(Events::open(state.path().join("events.json"))),
             tree: TreeCache::new(fleet.clone(), "mizar", state.path(), Box::new(|_, _| false)),
             web: Web::new(state.path(), None),
@@ -776,6 +806,39 @@ pub mod tests {
     fn event(site: &Site, kind: Kind, options: &[&str]) -> Entry {
         let new = events::New { kind, node: "mizar".into(), session: CC.into(), name: String::new(), title: "Which?".into(), text: "t".into(), options: options.iter().map(|o| o.to_string()).collect(), path: None };
         site.app.events.add(new).unwrap()
+    }
+
+    #[tokio::test]
+    async fn drafts_survive_restart_and_only_the_sent_revision_is_cleared() {
+        let site = site();
+        let uri = format!("/api/session/mizar/{CC}/draft");
+        let send = format!("/api/session/mizar/{CC}/send");
+        let headers = json_headers(&site.signed_in);
+        let mut foreign = headers.clone();
+        foreign.remove(header::ORIGIN);
+        let first = r#"{"text":" hello ","version":0}"#;
+        assert_eq!(ask(&site, Method::GET, &uri, &HeaderMap::new(), HOST, "").await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(ask(&site, Method::POST, &uri, &foreign, HOST, first).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(ask(&site, Method::GET, &uri, &headers, HOST, "").await.2, json!({"text":"","version":0}));
+        assert_eq!(ask(&site, Method::POST, &uri, &headers, HOST, first).await.2, json!({"text":" hello ","version":1}));
+        let store = Drafts::new(site._state.path());
+        let target = site.app.target("mizar", CC).unwrap();
+        assert_eq!(store.read(&target).await.unwrap().text, " hello ");
+        let mut other = target.clone();
+        other.node = "other".into();
+        assert_eq!(store.read(&other).await.unwrap().text, "");
+        let say = r#"{"text":"hello","draft_version":1}"#;
+        site.fake.script("mizar", "send", vec![Err(CallError::Failed("down".into())), Ok(json!({"ok":true})), Ok(json!({"ok":true}))]);
+        assert_eq!(ask(&site, Method::POST, &send, &headers, HOST, say).await.0, StatusCode::BAD_GATEWAY);
+        assert_eq!(store.read(&target).await.unwrap().text, " hello ");
+        let second = r#"{"text":"another","version":1}"#;
+        assert_eq!(ask(&site, Method::POST, &uri, &headers, HOST, second).await.2["version"], 2);
+        assert_eq!(ask(&site, Method::POST, &send, &headers, HOST, say).await.0, StatusCode::OK);
+        assert_eq!(store.read(&target).await.unwrap().text, "another");
+        let say = r#"{"text":"another","draft_version":2}"#;
+        assert_eq!(ask(&site, Method::POST, &send, &headers, HOST, say).await.2["draft_version"], 3);
+        assert_eq!(ask(&site, Method::POST, &uri, &headers, HOST, first).await.0, StatusCode::CONFLICT);
+        assert_eq!(ask(&site, Method::GET, &uri, &headers, HOST, "").await.2, json!({"text":"","version":3}));
     }
 
     #[tokio::test]

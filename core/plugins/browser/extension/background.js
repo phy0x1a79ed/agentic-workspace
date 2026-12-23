@@ -90,7 +90,9 @@ function awm() {
         return row(w.tabs[0]);
       }
       case "group": {
-        const g = await chrome.tabs.group({tabIds: a.tabIds});
+        // Without a window, Chrome makes the group in the current one and moves the tabs there.
+        const {windowId} = await chrome.tabs.get(a.tabIds[0]);
+        const g = await chrome.tabs.group({tabIds: a.tabIds, createProperties: {windowId}});
         await chrome.tabGroups.update(g, {title: a.title, color: a.color});
         return g;
       }

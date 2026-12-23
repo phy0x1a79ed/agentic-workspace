@@ -89,7 +89,7 @@ fn every_msg_round_trips() {
         Msg::Settle(SettleArgs { promise: "p1".into(), provider: "capella".into(), outcome: Outcome::Broken { message: "exit 1".into() } }),
         Msg::Award(AwardArgs { promise: "p1".into(), set }),
         Msg::Event(PromiseStatus { promise: "p1".into(), phase: Phase::Awarded { provider: "capella".into() }, life: None, caller: None }),
-        Msg::PresetAdd(PresetAddArgs { name: "overnight".into(), description: "long jobs".into(), weights: [("reliability".into(), 4.0)].into() }),
+        Msg::PresetAdd(PresetAddArgs { name: "overnight".into(), description: "long jobs".into(), weights: [("time.spread".into(), 4.0)].into() }),
         Msg::Return(json!({"promise": "p1"})),
         raise_msg(raise::NO_BIDS, "nobody bid"),
         Msg::DoesNotUnderstand(DnuArgs { selector: "frob".into() }),
@@ -298,17 +298,17 @@ fn presets_seed_persist_and_merge() {
     let file = dir.join("vocab.json");
     let mut v = vocab::Vocab::seeded();
     v.keep(file.clone()).unwrap();
-    assert_eq!(v.preset("balanced").unwrap(), [("time".into(), 1.0), ("reliability".into(), 1.0), ("utilization".into(), 0.5)].into());
+    assert_eq!(v.preset("balanced").unwrap(), [("time".into(), 1.0), ("utilization".into(), 0.5)].into());
     assert!(v.preset("frugal").is_some() && v.preset("nope").is_none());
     assert!(v.add_preset("fast", "mine", [("time".into(), 2.0)].into()).unwrap_err().contains("seeded"));
     assert!(v.add_preset("odd", "x", [("cost".into(), 1.0)].into()).unwrap_err().contains("unknown scoring axis"));
-    v.add_preset("overnight", "long jobs", [("reliability".into(), 4.0)].into()).unwrap();
+    v.add_preset("overnight", "long jobs", [("time.spread".into(), 4.0)].into()).unwrap();
     let mut again = vocab::Vocab::seeded();
     again.keep(file).unwrap();
-    assert_eq!(again.preset("overnight").unwrap()["reliability"], 4.0);
+    assert_eq!(again.preset("overnight").unwrap()["time.spread"], 4.0);
     let mut other = vocab::Vocab::seeded();
     assert!(other.merge(&again.args()).unwrap());
-    assert!(other.list()["presets"]["overnight"].is_object() && other.list()["presets"]["safe"].is_object());
+    assert!(other.list()["presets"]["overnight"].is_object() && other.list()["presets"]["fast"].is_object());
     let mut stale = again.args();
     stale.presets.get_mut("overnight").unwrap().updated = 1;
     stale.presets.get_mut("overnight").unwrap().weights = [("time".into(), 9.0)].into();

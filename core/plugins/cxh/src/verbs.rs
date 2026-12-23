@@ -31,7 +31,7 @@ fn target_plus(extra: &[(&str, &str)]) -> Value {
 
 // A verb's timeout is the sum of its slowest steps: a cold server (90 s), the connection's setup
 // (about three calls of 60 s), then its own calls of 60 s each. `start` adds a scope creation of up to 600 s.
-const VERBS: [(&str, &str, u64); 26] = [
+const VERBS: [(&str, &str, u64); 27] = [
     ("platform", "The harness's name, its optional verbs and the arguments its start honours.", 10),
     ("resolve", "Whose session a process or key is. A key signed for a Codex thread names it, and a Codex process with none names no session.", 10),
     ("find", "The sessions answering to a name.", 10),
@@ -57,6 +57,7 @@ const VERBS: [(&str, &str, u64); 26] = [
     ("work", "The session's todo list, its subagents and its background commands.", 100),
     ("work_output", "The output of one background command, from an offset, with an optional wait for more.", 40),
     ("work_stop", "Stop a background command or interrupt a subagent. Houston only.", 100),
+    ("take_back", "Take a person's waiting messages out of the session's queue, and give their `texts`. An agent's stay. Houston only.", 100),
     ("live_session_ids", "The Codex thread ids a running process holds.", 200),
 ];
 
@@ -71,7 +72,7 @@ fn params(verb: &str) -> Value {
             {"name": "wait_s", "type": "integer", "required": false, "description": "With `after`, wait up to this many seconds (at most 25) for an item, the state, the queue or the live text to change."},
             {"name": "agent", "type": "string", "required": false, "description": "A subagent's work id: read its conversation instead."},
         ]),
-        "plan" | "work" => target_plus(&[]),
+        "plan" | "work" | "take_back" => target_plus(&[]),
         "plan_answer" => target_plus(&[("version", "string"), ("approve", "boolean"), ("reason", "string")]),
         "plan_mode" => target_plus(&[("on", "boolean")]),
         "work_output" => target_plus(&[("id", "string"), ("after", "string"), ("wait_s", "integer")]),
@@ -135,6 +136,7 @@ impl App {
             "work" => answer(self.work(args, who).await),
             "work_output" => answer(self.work_output(args, who).await),
             "work_stop" => answer(self.work_stop(args, who).await),
+            "take_back" => answer(self.take_back(args, who).await),
             "pending" => self.pending(),
             "revive_pinned" => self.revive_pinned().await,
             "revive_report" => self.revive_report(),

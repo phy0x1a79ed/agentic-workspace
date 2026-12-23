@@ -63,3 +63,21 @@ async fn the_plan_and_the_work_of_a_scratch_session() {
         println!("answer: {out:?}");
     }
 }
+
+#[tokio::test]
+#[ignore = "needs a scratch session with messages waiting"]
+async fn the_waiting_messages_of_a_scratch_session_come_back() {
+    let paths = Paths::from_env();
+    let host = Host::live(paths.home.clone(), std::env::var("LIVE_TMUX").ok());
+    let fx = Live::new(paths.clone(), host, Promises::new(paths.promises_dir()), Never);
+    if std::env::var("LIVE_SCREEN").is_ok() {
+        use cch::lane::{Lane, Opener};
+        let host = Host::live(paths.home.clone(), None);
+        let lane = host.resolve(std::env::var("LIVE_PID").unwrap().parse().unwrap(), None).await.unwrap();
+        let mut lane = host.open_session(&lane).await.unwrap();
+        println!("screen:\n{}", cch::guards::current_screen(&lane.read().await.unwrap()));
+        println!("repainted: {:?}\n{}", lane.repaint().await, cch::guards::current_screen(&lane.read().await.unwrap()));
+        lane.close().await;
+    }
+    println!("took back: {:?}", cch::control::take_back(&fx, Some(&std::env::var("LIVE_REF").unwrap()), None).await);
+}

@@ -1,9 +1,10 @@
 import { ApiError, type Api } from '../../lib/api';
+import type { Delivery } from './draft';
 import type { ConvPage, Item, LiveText, LivePush, Queued, RunState } from '../../lib/types';
 
 const PAGE = 60;
 
-export interface Pending { key: number; text: string; at: number; after: string | null; status: 'sending' | 'sent' | 'feedback' | 'failed'; error?: string }
+export interface Pending { key: number; text: string; deliver: Delivery; at: number; after: string | null; status: 'sending' | 'sent' | 'feedback' | 'failed'; error?: string }
 
 type News = Omit<ConvPage, 'start'>;
 
@@ -20,6 +21,7 @@ export class Conversation {
   model = $state<string | null>(null);
   effort = $state<string | null>(null);
   context = $state<ConvPage['context']>(null);
+  task = $state<string | null>(null);
   loaded = $state(false);
   error = $state('');
   pending = $state.raw<Pending[]>([]);
@@ -76,10 +78,19 @@ export class Conversation {
     }
   }
 
-  async send(text: string): Promise<void> {
-    const p: Pending = { key: ++this.seq, text, at: Date.now(), after: this.items.at(-1)?.id ?? null, status: 'sending' };
+  async send(text: string, deliver: Delivery): Promise<void> {
+    const p: Pending = { key: ++this.seq, text, deliver, at: Date.now(), after: this.items.at(-1)?.id ?? null, status: 'sending' };
     this.pending = [...this.pending, p];
     await this.deliver(p);
+  }
+
+  /** Take the person's waiting messages out of the queue. Returns their text. */
+  async takeBack(): Promise<string> {
+    const { texts } = await this.api.takeBack(this.node, this.id);
+    const back = texts.join('\n\n');
+    this.queued = this.queued.filter((q) => q.from === 'agent' || !holds(back, q.text.trim()));
+    this.pending = this.pending.filter((p) => p.status !== 'sent' || !holds(back, p.text.trim()));
+    return back;
   }
 
   retry(key: number): Promise<void> {
@@ -94,7 +105,7 @@ export class Conversation {
   private async deliver(p: Pending): Promise<void> {
     this.setPending(p.key, { status: 'sending', error: undefined });
     try {
-      const done = await this.api.send(this.node, this.id, p.text);
+      const done = await p.deliver();
       this.setPending(p.key, { status: done.feedback ? 'feedback' : 'sent' });
     } catch (e) {
       this.setPending(p.key, { status: 'failed', error: e instanceof ApiError ? e.detail || e.code : 'Not sent' });
@@ -133,6 +144,7 @@ export class Conversation {
     this.model = news.model;
     this.effort = news.effort;
     this.context = news.context;
+    this.task = news.task ?? null;
     this.reconcile();
   }
 
@@ -144,7 +156,7 @@ export class Conversation {
   private reconcile(): void {
     if (!this.pending.length) return;
     const taken = new Set<string>();
-    const queued = this.queued.map((q) => q.text.trim());
+    const queued = this.queued.filter((q) => q.from !== 'agent').map((q) => q.text.trim());
     const left = this.pending.filter((p) => {
       if (p.status === 'failed') return true;
       const text = p.text.trim();

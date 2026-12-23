@@ -1,4 +1,4 @@
-import type { Item } from '../../lib/types';
+import type { AgentEvent, Item } from '../../lib/types';
 
 type Tool = Extract<Item, { kind: 'tool' }>;
 type Result = Extract<Item, { kind: 'tool_result' }>;
@@ -10,6 +10,7 @@ export type Row =
   | { kind: 'message'; key: string; item: Extract<Item, { kind: 'user' | 'text' }>; live?: boolean }
   | { kind: 'fold'; key: string; steps: Step[] }
   | { kind: 'file'; key: string; item: Extract<Item, { kind: 'file' }> }
+  | { kind: 'agent'; key: string; title: string; event: AgentEvent; text: string }
   | { kind: 'notice'; key: string; item: Extract<Item, { kind: 'notice' }> };
 
 /** What the person said when they sent a proposed plan back, from the result each harness gives its plan tool. */
@@ -21,11 +22,39 @@ function feedback(step: Step | undefined, result: Result): string | null {
 
 const systemNote = (it: Extract<Item, { kind: 'user' }>) => it.from === 'system';
 
-/** Consecutive tool calls, their results and system messages become one fold. */
+const COMPACTED = 'The conversation was compacted';
+export const isCompact = (text: string) => /^\/compact\b/.test(text.trim());
+const isBoundary = (it: Item) => it.kind === 'notice' && it.text === COMPACTED;
+const callsCompact = (it: Item) => it.kind === 'tool' && /(^|__)(reflection|harness-cc)$/.test(it.tool) && it.title.endsWith(' compact');
+
+/** Whether the session asked for a compaction of its own since the last one before `end`. */
+export function compactsItself(items: Item[], end = items.length): boolean {
+  for (let i = end - 1; i >= 0 && !isBoundary(items[i]); i--) if (callsCompact(items[i])) return true;
+  return false;
+}
+
+/** Claude Code records `/compact` after the compaction it caused. Put it before, or leave it out when the session sent it itself. */
+function settleCompactions(items: Item[]): Item[] {
+  const out: Item[] = [];
+  let boundary = -1;
+  for (const it of items) {
+    if (it.kind === 'user' && isCompact(it.text) && boundary >= 0 && it.at <= out[boundary].at) {
+      if (!compactsItself(out, boundary)) out.splice(boundary, 0, it);
+      boundary = -1;
+      continue;
+    }
+    if (isBoundary(it)) boundary = out.length;
+    out.push(it);
+  }
+  return out;
+}
+
+/** Consecutive tool calls, their results and system messages become one fold. A subagent's start and end stand on their own. */
 export function buildRows(items: Item[]): Row[] {
   const rows: Row[] = [];
   let steps: Step[] | null = null;
   const byTool = new Map<string, Step>();
+  const agents = new Map<string, string>();
 
   const fold = (): Step[] => {
     if (!steps) {
@@ -35,8 +64,20 @@ export function buildRows(items: Item[]): Row[] {
     return steps;
   };
 
-  for (const it of items) {
-    if (it.kind === 'tool') {
+  for (const it of settleCompactions(items)) {
+    if (it.kind === 'agent') {
+      steps = null;
+      rows.push({ kind: 'agent', key: it.id, title: it.title, event: it.event, text: it.text });
+    } else if (it.kind === 'tool' && it.agent) {
+      steps = null;
+      agents.set(it.id, it.title);
+      rows.push({ kind: 'agent', key: it.id, title: it.title, event: 'started', text: it.input });
+    } else if (it.kind === 'tool_result' && agents.has(it.for)) {
+      // An agent that goes on in the background ends with an item of its own.
+      if (it.launched) continue;
+      steps = null;
+      rows.push({ kind: 'agent', key: it.id, title: agents.get(it.for)!, event: it.error ? 'failed' : 'finished', text: it.text });
+    } else if (it.kind === 'tool') {
       const step: Step = { id: it.id, title: it.title || it.tool, at: it.at, tool: it };
       byTool.set(it.id, step);
       fold().push(step);
