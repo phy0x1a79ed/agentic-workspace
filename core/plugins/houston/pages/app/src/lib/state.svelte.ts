@@ -35,6 +35,8 @@ class App {
   open = $state.raw<EventEntry[]>([]);
   private closed = $state.raw<EventEntry[]>([]);
   plan = $state.raw<EventEntry | null>(null);
+  /** The names of the sessions of the tree, ended ones too. */
+  titles = $state.raw(new Map<string, string>());
   fleet = $state.raw<Fleet | null>(null);
   accounts = $state.raw<Accounts['accounts']>([]);
   private catalogues = $state.raw<Record<string, ModelsAnswer>>({});

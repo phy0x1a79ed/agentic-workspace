@@ -14,7 +14,7 @@
     return () => clearInterval(timer);
   });
   // The turn runs from the last message that came in.
-  const since = $derived(conv.items.findLast((it) => it.kind === 'user')?.at ?? null);
+  const since = $derived(conv.items.filter((it) => it.kind === 'user').at(-1)?.at ?? null);
   const step = $derived.by(() => {
     if (conv.task) return conv.task;
     const r = rows.at(-1);

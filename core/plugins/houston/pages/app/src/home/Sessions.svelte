@@ -4,7 +4,7 @@
   import type { Tree } from '../lib/types';
   import Icon from '../ui/Icon.svelte';
   import Joins from './Joins.svelte';
-  import { build, type Join, type Leaf } from './model';
+  import { build, nameOf, type Join, type Leaf } from './model';
   import { Wheel } from './wheel';
 
   let { shown }: { shown: boolean } = $props();
@@ -52,7 +52,7 @@
   async function load() {
     if (loading) return;
     loading = true;
-    try { tree = await app.api.tree(DAYS); failed = false; } catch { failed = true; }
+    try { tree = await app.api.tree(DAYS); app.titles = new Map(tree.nodes.map((n) => [n.id, nameOf(n)])); failed = false; } catch { failed = true; }
     loadedAt = Date.now();
     loading = false;
     if (failed) soon(RETRY_MS);

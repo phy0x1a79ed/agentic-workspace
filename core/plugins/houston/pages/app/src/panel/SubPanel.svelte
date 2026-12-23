@@ -43,7 +43,7 @@
         <small>
           {#if work}{#if work.kind === 'agent' && app.session}<Logo of={app.session.platform} />{/if}{work.kind === 'agent' ? 'Agent' : 'Command'} · {work.state === 'running' ? `running${took}` : work.state === 'done' ? `done${took ? ` in${took}` : ''}` : work.state}
           {:else if entry}{kindName[entry.kind]} · {when(entry.closed_at ?? entry.at)}
-          {:else if sub.kind === 'file'}<span class="cutl">{sub.path}</span>{/if}
+          {:else if sub.kind === 'file'}<span class="cutl"><bdi>{sub.path}</bdi></span>{/if}
         </small>
       </div>
       {#if work?.can_stop && work.state === 'running'}<button class="halt" class:sure onclick={stop}>{sure ? 'Confirm' : 'Stop'}</button>{/if}
