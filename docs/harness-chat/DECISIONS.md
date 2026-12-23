@@ -550,3 +550,13 @@ Tony: "somehow distinguish my messages vs system? this should be easy since all 
 - The context bar drops at the compaction. API.md says how each figure is made.
 
 **Where it landed.** `queued_item` in each harness reader, `signed` in channel's `peer.rs`, and `Peer.svelte`. The browser check is `peer_act.py` in `~/.local/state/houston-tree-mock`.
+
+## chat/long-agent-messages, 2026-12-23
+
+How much of another agent's message shows?
+
+Tony: "some agent messages are long... can we not show the whole block?"
+
+The first four lines show, waiting or delivered, with **Show all** under them. It opens in place. A message that fits has no button.
+
+**Where it landed.** `Peer.svelte`. The browser check is `peer_long_act.py` in `~/.local/state/houston-tree-mock`.

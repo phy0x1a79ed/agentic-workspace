@@ -21,10 +21,10 @@ Tony, 2026-12-17: "I can't use the Claude app and Claude like remote control to 
 
 The build runs release by release. Tony, 2026-12-17: "just get something up and running. will need to iterate through use anyways".
 
-Topic now: **events/organization**. Tony asked "Let's review events. I'm starting to think its poorly named. It also shares some overlap with files." Decide what belongs together before choosing the name. The open choices are one shared space with filters, Inbox and Artifacts with reviews in both, or one session workspace. Keep the GUI walkthrough separate.
+No interview topic is open. The Events, artifacts and files questions belong to the redesign: Tony, 2026-12-23: "a redesign is underway dont worry about this". This session takes his fixes as they come.
 
 State, 2026-12-22:
-- **Live:** awm release 2ee32405, with a line per subagent start and end, the task on the working line, take-back, the messages between steps and the multiline scroll fix, server-side chat drafts, weekly quota tracking and the slash menu. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair, capella and lyra; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`. lyra's and capella's lists gained `cxh` and `houston-node` in place on 2026-12-20, with `DSH_OPENROUTER_PROVIDER = "morph/fp8"` in `[env]` as on mizar (copies `.awm/config.toml.pre-harnesses-20261220`); the cloud inventory holds neither, so a cloud awm_config run drops them.
+- **Live:** awm release 8acb5bc1, with the sender on waiting messages, a context bar that drops at a compaction, a line per subagent start and end, the task on the working line, take-back, the messages between steps and the multiline scroll fix, server-side chat drafts, weekly quota tracking and the slash menu. Houston runs on mizar as a core plugin at https://houston.tony-xy-liu.com; houston-node runs on mizar, altair, capella and lyra; stt runs on alcor as its own user with its own rootless Docker, signed in, "the dictation is ready". Cloud dev fd74055, release 11e0ca0. altair's plugin list was edited in place (its playbook would drop LOADOUT_WRITE); the copy before is `.awm/config.toml.pre-houston`. lyra's and capella's lists gained `cxh` and `houston-node` in place on 2026-12-20, with `DSH_OPENROUTER_PROVIDER = "morph/fp8"` in `[env]` as on mizar (copies `.awm/config.toml.pre-harnesses-20261220`); the cloud inventory holds neither, so a cloud awm_config run drops them.
 - **The train:** page-backends' merge e8c15460 is reverted on release and dev (4c15b561). One test assertion that needs its private plugins (417d5925) returns with their rework.
 - **Checked live from an agent:** harness-cc `work` and `read`; `plan_answer` and `work_stop` refuse an agent; houston-node lists no verbs to agents; `basic mine` answers.
 - **Not checked live:** anything behind the sign-in: chat, Events, plans, Files, the terminal, voice and Machines through the page. They need Tony's passkey in a browser.
@@ -37,7 +37,6 @@ Run Rust builds and tests on altair. The page's browser checks are in `~/.local/
 
 ## Waiting on the user
 
-- events/organization: asked 2026-12-22. A: Inbox for what needs him and Artifacts for what stays, a review in both until answered (recommended). B: one place with filters. C: everything inside its session.
 - Not confirmed by Tony: the scroll fix on his phone, and Take back on a live Codex or DeepSeek session.
 - weekly-quotas/display: where should Houston show the weekly figures?
 - The Retire button, live in d7d0a511. Tony: "cant retire session on houston, no button". The button was there but styled as a dim label, and it now has a border. That this was the cause is a guess. If he still sees none, ask which session: the button needs the session to be in Houston's list.
@@ -48,10 +47,7 @@ Run Rust builds and tests on altair. The page's browser checks are in `~/.local/
 
 ## Stack (top first)
 
-- events/organization: review the purpose and name of Events.
-  - artifacts: "Do you know of Claude's HTML report system? Artifacts? Can we discuss adding that to Houston as part of events?"
-  - files: "Speaking of files, it can leave the scope and I'm starting to question its usefulness". Review what belongs to the session and what belongs to the machine.
-- weekly-quotas: the service is live. Return to the display question after Events.
+- weekly-quotas: the service is live. The display question is open.
   - display: decide where to show usage and pace.
 - capella-listing: seen 2026-12-20 from mizar. `reflection list_other` with `node: capella` printed each session three times, labelled capella, lyra and mizar, and answered "node capella is not in the catalogue". `harness-ds list` refused `node` minutes after dsh came up on lyra and capella. Not rechecked. Check that DeepSeek sessions there show in Houston and start from it: the setup was tested on each node, not through Houston.
 - inventory: the cloud inventory does not hold the plugin lists that were edited in place on altair, lyra and capella, so a cloud awm_config run drops them.
@@ -212,6 +208,8 @@ Session journal-sync/plan reported on 2026-12-17: done, live in release 78566fd4
 - chat/missing-narration: Claude's messages between steps show again.
 - chat/subagent-lines: a subagent's start and end show outside the fold.
 - chat/compact-and-task: `/compact` shows before its compaction, and the working line names the task.
+- events/organization, with artifacts and files: handed to the redesign.
+- chat/long-agent-messages: an agent's message shows four lines, with Show all.
 - chat/waiting-sender: a waiting message from another agent shows as the agent's, and the context bar drops at a compaction.
 - browser-attach: a tab keeps its window when an agent joins it.
 
