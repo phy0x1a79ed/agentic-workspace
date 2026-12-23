@@ -49,12 +49,15 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .who b{font-weight:600;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .who small{color:var(--tx2);font-size:13px;line-height:16px;margin-top:6px;display:flex;align-items:center;gap:6px;white-space:nowrap}
 
-/* what waits for an answer, above the message box */
-#ask{padding:0 6px 8px}
-#ask .go{display:flex;align-items:center;gap:10px;width:100%;min-height:40px;padding:0 8px;text-align:left}
-#ask .go svg{flex:none;width:20px;height:20px;color:#9cc2ff}#ask .go b{font-weight:400;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#ask.on .go b{white-space:normal}#ask .go em{font-style:normal;color:var(--tx2);font-size:13px;flex:none}
-#ask .opts{padding:4px 0 2px}#ask .opts button,.ev .opts button{background:var(--s3)}
+/* a question's line in the chat */
+.bdg{position:absolute;top:-2px;right:-2px;min-width:20px;height:20px;border-radius:10px;background:var(--ac);color:#fff;font-size:12px;font-weight:700;display:grid;place-items:center;padding:0 5px}
+.rail .bdg{font-style:normal;top:-3px;right:4px;min-width:17px;height:17px;font-size:11px}
+#qs{display:grid;gap:2px}#qs:empty{display:none}
+.q button.go{display:flex;align-items:center;gap:10px;width:100%;min-height:40px;text-align:left}
+.q svg{flex:none;width:18px;height:18px;color:#9cc2ff}.q.done svg{color:var(--tx3)}
+.q b{font-weight:400;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.q.on b{white-space:normal}
+.q em{font-style:normal;color:var(--tx2);flex:none;margin-left:auto;font-size:14px}
+.q .opts{padding:4px 0 10px 28px}
 
 /* message box */
 #foot{flex:none;padding:4px 10px calc(10px + env(safe-area-inset-bottom,0px))}
@@ -67,6 +70,10 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .ic{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:var(--tx2);flex:none}
 #send{background:var(--ac);color:#fff}
 #mic.rec{background:var(--dng);color:#fff}
+#live{grid-area:1/1/2/4;padding:9px 12px 5px;line-height:24px;max-height:158px;overflow-y:auto;overflow-wrap:anywhere;min-height:38px}#live i{color:var(--tx2)}#live i:empty::before{content:"Listening";color:var(--tx3)}
+#wave{grid-area:2/2;display:flex;align-items:center;gap:3px;height:44px;padding:0 10px;overflow:hidden;justify-content:flex-end}#wave u{flex:none;width:3px;border-radius:2px;background:var(--tx2)}
+#box:not(.live) #live,#box:not(.live) #wave,#box.live #text{display:none}
+.me.mic::after{content:"";display:inline-block;width:14px;height:14px;margin-left:7px;vertical-align:-2px;background:var(--tx3);mask:var(--mic) center/contain no-repeat;-webkit-mask:var(--mic) center/contain no-repeat}
 
 /* what sits where the keyboard was */
 #panel{flex:none;height:290px;padding:14px 14px 0;display:grid;grid-template-columns:repeat(4,1fr);align-content:start;gap:18px 8px}
@@ -103,7 +110,7 @@ p{margin:0 0 .7em}p:last-child{margin:0}
 .ev small,.ex small{color:var(--tx3);font-size:13px}
 .ev b{display:block;font-weight:600;margin:1px 0 10px}
 .opts{display:grid;gap:8px}
-.opts button{border-radius:14px;min-height:46px;padding:8px 16px;text-align:left}
+.opts button{background:var(--s3);border-radius:14px;min-height:46px;padding:8px 16px;text-align:left}
 .ex{display:flex;gap:12px;width:100%;text-align:left;padding:9px 0;align-items:center}
 .ex i{width:46px;height:46px;border-radius:12px;background:var(--s3);display:grid;place-items:center;flex:none;color:var(--tx2)}
 .ex span{min-width:0;flex:1}.ex b{display:block;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -170,10 +177,11 @@ input::-webkit-search-cancel-button{display:none}
     <li>Home has two overviews in the bottom bar. Tap a session to open its chat, and back to return. Tap a machine for its details.</li>
     <li>In Status, tap an agent to read its chat, or a command to read its output.</li>
     <li>Type past one line. The box opens to full width.</li>
+    <li>Tap the mic. Words come in italics and turn plain when you stop. A dictated message carries a small mic.</li>
     <li>Tap plus. The share panel takes the keyboard's place.</li>
     <li>Tap the two thin bars for their labels, and try the quota and harness samples.</li>
     <li>Tap the arrow or the session name. The top bar comes down over the screen and opens Status. The two bars grow into it.</li>
-    <li>Tap the line above the message box to answer. It leaves when nothing waits. Under the bars' labels, a button shows a session with no exhibits.</li>
+    <li>Tap a question in the chat to answer it there. The number on the arrow counts what waits. Or type "use the average date" in the chat, and the agent withdraws that question. Under the bars' labels, a button shows a session with no exhibits.</li>
     <li>Scroll down through the chat. The top bar leaves, and comes back when you scroll up.</li>
     <li>The bottom bar switches views and holds Retire. The arrow goes to the chat, and brings you back to where you were.</li>
   </ul>
@@ -190,10 +198,10 @@ input::-webkit-search-cancel-button{display:none}
   </header>
   <div id="msgs"></div>
   <footer id="foot">
-    <div id="ask" hidden></div>
     <div id="box">
       <button class="ic" id="share" aria-label="Share"></button>
       <textarea id="text" rows="1" placeholder="Message" aria-label="Message"></textarea>
+      <div id="live" aria-live="polite"><span></span><i></i></div><div id="wave" aria-hidden="true"></div>
       <div id="tools">
         <button class="ic" id="clear" aria-label="Clear the message" hidden></button>
         <button class="ic" id="mic" aria-label="Dictate"></button>
@@ -246,10 +254,10 @@ const chat=[
  ['it','<p>Put them at the ends of the long bed, where you walk past. Basil sits well beside the tomatoes. Keep mint in its own pot, because it takes over any bed it is planted in.</p><p>Here is the order I would plant in:</p><p>Peas and spinach go in first, as soon as the soil can be worked. Lettuce follows two weeks later, and again every two weeks so it does not all arrive at once. Beans wait until the nights stay warm. Tomatoes and peppers go out last.</p>'],
  ['me','Good. Draw it up as a calendar, and check the frost dates first.'],
  ['steps','Searched 3 sources, wrote calendar.md'],
- ['it','<p>The calendar is in Exhibits. I have two questions before I finish it. Neither one stops me, so I am carrying on with the watering plan.</p>']];
+ ['it','<p>The calendar is in Exhibits. I am carrying on with the watering plan.</p>']];
 const msgs=$('msgs');
 const row=([k,t])=>k==='steps'?`<button class="steps">${ic('chev')}${t}</button>`:`<div class="${k}">${t}</div>`;
-msgs.innerHTML=chat.map(row).join('')+`<div class="work" id="work"><i class="beat"></i><span>Working 2m · Writing the watering plan</span><button id="halt">Stop</button></div>`;
+msgs.innerHTML=chat.map(row).join('')+`<div id="qs"></div><div class="work" id="work"><i class="beat"></i><span>Working 2m · Writing the watering plan</span><button id="halt">Stop</button></div>`;
 
 let tt;const toast=(m,undo,after)=>{const t=$('toast');clearTimeout(tt);t.textContent=m;const end=()=>t.classList.remove('on');if(undo){const b=document.createElement('button');b.textContent='Undo';b.onclick=()=>{clearTimeout(tt);end()};t.append(b)}t.classList.add('on');tt=setTimeout(()=>{end();after?.()},undo?5000:2200)};
 const state=s=>{$('work').hidden=!s};
@@ -278,6 +286,7 @@ msgs.addEventListener('scroll',()=>{const y=msgs.scrollTop;if(auto){last=y;retur
 const text=$('text'),box=$('box'),LINE=24,MAX=6;
 function fit(){
  const v=text.value;
+ if(rec)return;
  if(!v)box.classList.remove('open');
  text.style.height='0';
  if(!box.classList.contains('open')&&text.scrollHeight>LINE*1.5+20){box.classList.add('open')}
@@ -286,7 +295,7 @@ function fit(){
  text.style.overflowY=open&&want>cap?'auto':'hidden';
 }
 function draw(){
- const had=$('send').hidden,has=!!text.value;
+ const had=$('send').hidden,has=!!text.value||!!rec;
  $('send').hidden=$('clear').hidden=!has;
  fit();if(had===has&&has)fit();
 }
@@ -296,14 +305,23 @@ const typing=on=>{const n=near();$('phone').classList.toggle('typing',on);if(n)b
 text.addEventListener('focus',()=>{panel(false);typing(true)});
 text.addEventListener('blur',()=>typing(false));
 for(const b of['clear','mic','send'])$(b).addEventListener('mousedown',e=>e.preventDefault());
-$('clear').onclick=()=>{hush();text.value='';draw();text.focus()};
-$('send').onclick=()=>{hush();SS[0][6]='run';SS[0][7]='working, now';text.placeholder='Message';const d=document.createElement('div');d.className='me';d.textContent=text.value.trim();if(d.textContent)$('work').before(d);text.value='';draw();state(true);$('top').classList.remove('away');bottom()};
+$('clear').onclick=()=>{hush(false);spoke=false;text.value='';draw();text.focus()};
+$('send').onclick=()=>{hush();const said=text.value;setTimeout(()=>{const q=ex.find(e=>e.o&&!e.a&&e.t.includes('frost'));if(q&&/average|latest|record/i.test(said)){q.a='Withdrawn';events()}},1200);SS[0][6]='run';SS[0][7]='working, now';text.placeholder='Message';const d=document.createElement('div');d.className=spoke?'me mic':'me';spoke=false;d.textContent=text.value.trim();if(d.textContent)$('work').before(d);text.value='';draw();state(true);$('top').classList.remove('away');bottom()};
 
 /* sample dictation */
-const words='and leave room at the end of the short bed for a few strawberries because the kids will want to pick them'.split(' ');let rec=0,wi=0;
-function hush(){clearInterval(rec);rec=0;$('mic').classList.remove('rec');$('mic').innerHTML=ic('mic');$('mic').ariaLabel='Dictate'}
-$('mic').onclick=()=>{if(rec)return hush();wi=0;$('mic').classList.add('rec');$('mic').innerHTML=ic('stop');$('mic').ariaLabel='Stop recording';
- rec=setInterval(()=>{if(wi>=words.length)return hush();text.value+=(text.value&&!/\s$/.test(text.value)?' ':'')+words[wi++];const n=near();draw();text.scrollTop=text.scrollHeight;if(n)bottom()},260)};
+const words='and leave room at the end of the short bed for a few strawberries because the kids will want to pick them'.split(' ');let rec=0,wi=0,base='',tick=0,spoke=false;
+const heard=()=>words.slice(0,wi).join(' ');
+/* Stops the recording. The words turn from italic to plain, tidied, unless they are dropped. */
+function hush(keep=true){if(!rec)return;clearInterval(rec);rec=0;const t=heard();
+ text.value=base+(keep&&t?(base&&!/\s$/.test(base)?' ':'')+(/[^.?!\s]\s*$/.test(base)?t[0]:t[0].toUpperCase())+t.slice(1)+'.':'');if(keep&&t)spoke=true;
+ box.classList.remove('live');$('mic').classList.remove('rec');$('mic').innerHTML=ic('mic');$('mic').ariaLabel='Dictate';if(text.value)box.classList.add('open');draw()}
+$('mic').onclick=()=>{if(rec)return hush();const n=near();wi=0;tick=0;base=text.value;panel(false);
+ $('live').firstChild.textContent=base?base.trimEnd()+' ':'';$('live').lastChild.textContent='';$('wave').innerHTML='';
+ box.classList.add('open','live');$('mic').classList.add('rec');$('mic').innerHTML=ic('stop');$('mic').ariaLabel='Stop recording';
+ rec=setInterval(()=>{const loud=wi<words.length,h=loud?6+Math.abs(Math.sin(tick*.9)+Math.sin(tick*.37))*13:4;
+  $('wave').insertAdjacentHTML('beforeend',`<u style="height:${h}px"></u>`);if($('wave').children.length>60)$('wave').firstChild.remove();
+  if(++tick>6&&tick%3===0&&loud){wi++;$('live').lastChild.textContent=heard();$('live').scrollTop=1e4;if(n)bottom()}},100);draw();if(n)bottom()};
+document.documentElement.style.setProperty('--mic',`url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.2" stroke-linecap="round">'+P.mic+'</svg>')}")`);
 
 /* share panel */
 const items=[['image','Photos'],['camera','Camera'],['file','Files'],['paste','Paste image']];
@@ -323,8 +341,8 @@ const sample=()=>[
  {k:'Doc',i:'file',t:'Planting calendar',w:'6m'},
  {k:'Approval',i:'key',t:'Order the seeds',a:'Approved',w:'14m'},
  {k:'Image',i:'image',t:'The long bed in April sun',w:'22m'},
- {k:'Question',i:'ask',t:'How many beds are there?',a:'Three',w:'31m'}];
-let ex=sample(),asking=false;
+ {k:'Question',i:'ask',t:'How many beds are there?',a:'Withdrawn, you answered in the chat',w:'31m'}];
+let ex=sample(),asking=-1;
 const nav=(id,l)=>$(id).innerHTML=l.map(([v,i,t,c,x])=>`<button data-v="${v}" class="${c??''}" ${x??''}><i>${ic(i)}</i>${t}</button>`).join('');
 nav('rail',[['status','pulse','Status'],['exhibits','easel','Exhibits'],['retire','power','Retire','cut']]);
 const sure=on=>{$('sure').hidden=!on;$('rail').lastElementChild.classList.toggle('on',on)};
@@ -339,16 +357,16 @@ const run={Agents:[['Compare seed prices','30m',[
  Commands:[['Fetch the frost tables','1m','$ fetch-frost --years 30\nreading 1996 to 2025\n1996 ok\n1997 ok\n1998 ok\n1999 retrying, the server was slow\n1999 ok\n2000 ok'],['Resize the bed photos','40s','$ resize photos/*.jpg --width 1600\nlong-bed-april.jpg\nlong-bed-may.jpg\nshort-bed-1.jpg']]};
 const todo=[['ok','Measure the beds'],['ok','Check the frost dates'],['now','Write the watering plan'],['now','Draw the bed layout'],['','Finish the calendar'],['','Price the seeds']];
 function events(){
- const w=waits(),n=near(),f=w.find(e=>e.k!=='Plan')??w[0];if(!w.length)asking=false;
- $('more').innerHTML=ic('down');
- $('ask').hidden=!f;$('ask').classList.toggle('on',asking);
- $('ask').innerHTML=f?`<button class="go" aria-expanded="${asking}">${ic(f.i)}<b>${f.k==='Plan'?'Plan ready: ':''}${f.t}</b>${w.length>1?`<em>1 of ${w.length}</em>`:''}</button>${asking&&f.k!=='Plan'?opts(f):''}`:'';
+ const w=waits(),n=near();
+ $('more').innerHTML=ic('down')+(w.length?`<span class="bdg">${w.length}</span>`:'');
+ $('rail').children[1].firstElementChild.innerHTML=ic('easel')+(w.length?`<span class="bdg">${w.length}</span>`:'');
+ $('qs').innerHTML=ex.map((e,i)=>[e,i]).filter(([e])=>e.o).reverse().map(([e,i])=>{const on=asking===i&&!e.a;return `<div class="q ${e.a?'done':''} ${on?'on':''}"><button class="go" data-q="${i}" aria-expanded="${on}">${ic(e.a?'tick':e.i)}<b>${e.k==='Plan'?'Plan: ':''}${e.t}</b>${e.a?`<em>${e.a}</em>`:''}</button>${on?opts(e):''}</div>`}).join('');
  $('exhibits').innerHTML=(w.length?'<h3>Waiting for you</h3>'+w.map(e=>`<div class="ev"><small>${e.k} · ${e.w}</small><b>${e.t}</b>${opts(e)}</div>`).join(''):'')+(ex.some(e=>!w.includes(e))?'<h3>So far</h3>':'')+ex.filter(e=>!w.includes(e)).map(e=>`<button class="ex"><i>${ic(e.i)}</i><span><b>${e.t}</b><small>${e.k} · ${e.a?e.a+' · ':''}${e.w}</small></span></button>`).join('');
  $('rail').children[1].hidden=!ex.length;
+ if(n)bottom();
 }
 $('exhibits').onclick=e=>{if(!settle(e)&&e.target.closest('.ex'))toast('Opening an exhibit is designed in its own session')};
-$('ask').onclick=e=>{if(settle(e))return;if(waits().every(x=>x.k==='Plan'))return show('exhibits');asking=!asking;events()};
-$('ask').addEventListener('mousedown',e=>e.preventDefault());
+$('qs').onclick=e=>{if(settle(e))return;const q=e.target.closest('[data-q]');if(!q)return;const i=+q.dataset.q;if(ex[i].k==='Plan'||ex[i].a)return show('exhibits');asking=asking===i?-1:i;events()};
 function drawStatus(){const [,u,e,say,why]=quota[qk],hot=e>105;
  $('status').innerHTML=`
 <h3>Context</h3><div class="big"><b>38% full</b><span>76k of 200k tokens</span></div><div class="g g2"><i class="c" style="width:38%"></i></div>
